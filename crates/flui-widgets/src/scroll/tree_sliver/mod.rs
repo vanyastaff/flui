@@ -10,7 +10,7 @@
 //! them. A second toggle of a node while its block animates turns the animation back from where
 //! it is. When a block's rows leave the roster, every animation of a block inside them is
 //! dropped with them, so no hidden row keeps a running clock. Without a duration or without a
-//! `Vsync` a toggle changes the rows at once, and so it does under the platform's
+//! `AnimationRegistry` a toggle changes the rows at once, and so it does under the platform's
 //! reduced-motion policy, which settles a block's clock at its first sample.
 //!
 //! Each row carries its node's key, so its element and state follow the node when rows are
@@ -40,7 +40,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flui_animation::{
-    Animation, AnimationController, AnimationStatus, DrivenController, Vsync, VsyncUpdate,
+    Animation, AnimationController, AnimationRegistry, AnimationRegistryUpdate, AnimationStatus,
+    DrivenController,
 };
 use flui_foundation::CreationSite;
 use flui_foundation::geometry::Axis;
@@ -51,21 +52,21 @@ use flui_objects::{MAX_TREE_REVEALS, TreeIndentation, TreeReveal, TreeRowDelegat
 use flui_platform::input::keyboard::{ImeComposition, Key, KeyState, NamedKey};
 use flui_semantics::{SemanticsRole, SetSize};
 use flui_view::element::{SliverTree, SliverTreeConfig};
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView, StatelessView};
 use flui_view::{BoxedView, IntoView, RebuildHandle, RebuildReason, ViewExt, ViewState};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use self::expansion::Expansion;
-use self::retired::{Held, Retired};
+use self::retired::{RetiredModelValues, RetiringValue};
 pub use self::roster::TreeRowExtent;
 use self::roster::{Roster, Row};
 use crate::Directionality;
+use crate::command_modifiers::command_modifiers;
 use crate::interaction::{ExcludeFocus, Focus};
 use crate::scroll::list_focus::{FocusableList, ListFocusConfig, ListItemFocus};
 use crate::semantics::Semantics;
-use crate::support::command_modifiers;
 
 /// How long a block takes to reveal or hide when the tree names no duration.
 pub const DEFAULT_TREE_TOGGLE_DURATION: Duration = Duration::from_millis(150);
@@ -374,19 +375,19 @@ struct Model<N> {
     /// Oldest first, at most [`MAX_TREE_REVEALS`].
     reveals: Vec<Reveal<N>>,
     duration: Duration,
-    vsync: Option<Vsync>,
+    animation_registry: Option<AnimationRegistry>,
     rebuild: RebuildHandle,
     /// The builds a [`settle`](Self::settle) that fails may still ask for, restored when one
     /// completes.
     settle_retries: u8,
     /// What the model let go of while borrowed (rows, nodes, animations, a replaced roster),
     /// released once it is not: its `Drop` is code the tree does not own.
-    retired: Retired,
+    retired_model_values: RetiredModelValues,
 }
 
 /// What a walk of the source produced.
 struct Walk<N: 'static> {
-    rows: Held<Vec<Row<N>>>,
+    rows: RetiringValue<Vec<Row<N>>>,
     /// The rows of the nodes that start expanded and nothing was decided for, in walk order.
     starting: Vec<usize>,
 }
@@ -422,7 +423,7 @@ fn commit_model<N: 'static, R>(
     change: impl FnOnce(&mut Model<N>) -> R,
 ) -> R {
     commit(model, |model, outbox| {
-        model.retired.release_into(outbox);
+        model.retired_model_values.release_into(outbox);
         change(model)
     })
 }
@@ -469,10 +470,12 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Model<N> {
     /// panics leaves every node walked so far to be released after the model's borrow.
     fn rows_of(&self, nodes: Vec<N>, depth: usize, room: usize, under: Option<&N>) -> Walk<N> {
         let root_count = nodes.len();
-        let mut levels =
-            self.retired
-                .hold(vec![(depth, root_count, nodes.into_iter().enumerate())]);
-        let mut rows = self.retired.hold(Vec::<Row<N>>::new());
+        let mut levels = self.retired_model_values.hold(vec![(
+            depth,
+            root_count,
+            nodes.into_iter().enumerate(),
+        )]);
+        let mut rows = self.retired_model_values.hold(Vec::<Row<N>>::new());
         let mut starting = Vec::new();
         // The rows of the expanded nodes whose children this walk showed, by their nodes' hash.
         let hasher = RandomState::new();
@@ -487,7 +490,7 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Model<N> {
                 continue;
             };
             if rows.len() >= room {
-                self.retired.keep(node);
+                self.retired_model_values.keep(node);
                 tracing::error!(
                     limit = MAX_TREE_ROWS,
                     "a tree shows at most its limit of rows; the rows past it are left out"
@@ -550,7 +553,7 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Model<N> {
     fn start_expanded(&mut self, walk: &Walk<N>) {
         for &row in &walk.starting {
             self.expansion
-                .decide(&walk.rows[row].node, true, true, &self.retired);
+                .decide(&walk.rows[row].node, true, true, &self.retired_model_values);
         }
     }
 
@@ -566,7 +569,7 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Model<N> {
         if self.is_expanded(node) == expand {
             return;
         }
-        let animates = !self.duration.is_zero() && self.vsync.is_some();
+        let animates = !self.duration.is_zero() && self.animation_registry.is_some();
         // A toggle that may start an animation ends the oldest while the tree holds its limit,
         // so the tree never holds more than its render object animates.
         if animates
@@ -586,7 +589,7 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Model<N> {
             if self.source.has_children(node) {
                 let starts_expanded = !expand && self.source.is_initially_expanded(node);
                 self.expansion
-                    .decide(node, expand, starts_expanded, &self.retired);
+                    .decide(node, expand, starts_expanded, &self.retired_model_values);
             }
             return;
         };
@@ -601,7 +604,7 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Model<N> {
             // Decided before the clock turns: a clock that turned under a node still decided
             // the other way settles where nothing ends its block.
             self.expansion
-                .decide(node, expand, starts_expanded, &self.retired);
+                .decide(node, expand, starts_expanded, &self.retired_model_values);
             let _run = if expand {
                 controller.forward()
             } else {
@@ -614,27 +617,28 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Model<N> {
             let children = self.source.children(node);
             let room = MAX_TREE_ROWS.saturating_sub(self.roster.rows().len());
             let walk = self.rows_of(children, depth + 1, room, Some(node));
-            let revealed =
-                (animates && !walk.rows.is_empty()).then(|| self.retired.hold(node.clone()));
-            self.roster.unshare(&self.retired);
+            let revealed = (animates && !walk.rows.is_empty())
+                .then(|| self.retired_model_values.hold(node.clone()));
+            self.roster.unshare(&self.retired_model_values);
             self.start_expanded(&walk);
-            self.expansion.decide(node, true, false, &self.retired);
-            let gone = self
-                .roster
-                .splice(at + 1..at + 1, walk.rows.take(), &self.retired);
+            self.expansion
+                .decide(node, true, false, &self.retired_model_values);
+            let gone =
+                self.roster
+                    .splice(at + 1..at + 1, walk.rows.take(), &self.retired_model_values);
             self.retire(gone);
             if let Some(revealed) = revealed {
                 self.start(revealed.take(), 0.0, true);
             }
         } else if animates && !self.roster.block(at).is_empty() {
-            let hidden = self.retired.hold(node.clone());
+            let hidden = self.retired_model_values.hold(node.clone());
             self.expansion
-                .decide(node, false, starts_expanded, &self.retired);
+                .decide(node, false, starts_expanded, &self.retired_model_values);
             self.start(hidden.take(), 1.0, false);
         } else {
             let removal = self.removal_of(at);
             self.expansion
-                .decide(node, false, starts_expanded, &self.retired);
+                .decide(node, false, starts_expanded, &self.retired_model_values);
             let _animations_inside = self.remove(removal);
         }
         self.rebuild.schedule(RebuildReason::AnimationTick);
@@ -645,7 +649,7 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Model<N> {
     fn start(&mut self, node: N, from: f64, forward: bool) {
         let driver = AnimationController::builder(self.duration)
             .debug_label("TreeSliver.reveal")
-            .build_on(self.vsync.as_ref());
+            .build_on(self.animation_registry.as_ref());
         let controller = driver.controller();
         let _ = controller.set_value(from);
         let rebuild = self.rebuild.clone();
@@ -691,14 +695,16 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Model<N> {
             })
             .map(|(index, _)| index)
             .collect();
-        self.roster.unshare(&self.retired);
+        self.roster.unshare(&self.retired_model_values);
         Removal { block, inside }
     }
 
     /// Removes the rows of `removal` and the animations of the blocks inside them, whose places
     /// in `reveals` it returns, in order.
     fn remove(&mut self, removal: Removal) -> Vec<usize> {
-        let gone = self.roster.splice(removal.block, Vec::new(), &self.retired);
+        let gone = self
+            .roster
+            .splice(removal.block, Vec::new(), &self.retired_model_values);
         self.retire(gone);
         for &index in removal.inside.iter().rev() {
             let reveal = self.reveals.remove(index);
@@ -765,14 +771,14 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Model<N> {
         retry.0 = None;
     }
 
-    /// Moves every clock to `vsync`.
-    fn rebind(&mut self, vsync: Option<Vsync>) {
-        self.vsync = vsync;
-        let vsync = self.vsync.clone();
+    /// Moves every clock to `animation_registry`.
+    fn rebind(&mut self, animation_registry: Option<AnimationRegistry>) {
+        self.animation_registry = animation_registry;
+        let animation_registry = self.animation_registry.clone();
         let reveals = &mut self.reveals;
-        if let Err(error) = VsyncUpdate::run(|update| {
+        if let Err(error) = AnimationRegistryUpdate::run(|update| {
             for reveal in reveals.iter_mut() {
-                update.rebind_controller(&mut reveal.driver, vsync.as_ref());
+                update.rebind_controller(&mut reveal.driver, animation_registry.as_ref());
             }
         }) {
             tracing::error!(%error, "a tree sliver lost its frame registry");
@@ -792,7 +798,7 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Model<N> {
 
     /// Keeps `value` until the model is not borrowed: its `Drop` is code the tree does not own.
     fn retire(&mut self, value: impl Any) {
-        self.retired.keep(value);
+        self.retired_model_values.keep(value);
     }
 }
 
@@ -1002,10 +1008,10 @@ impl<S: TreeNodeSource> StatefulView for TreeSliver<S> {
             roster: Roster::new(Vec::new(), self.extent.clone()),
             reveals: Vec::new(),
             duration: self.duration,
-            vsync: None,
+            animation_registry: None,
             rebuild: ctx.rebuild_handle(),
             settle_retries: SETTLE_RETRIES,
-            retired: Retired::default(),
+            retired_model_values: RetiredModelValues::default(),
         };
         model.restart(self.extent.clone());
         let model = Rc::new(RefCell::new(model));
@@ -1020,16 +1026,16 @@ impl<S: TreeNodeSource> StatefulView for TreeSliver<S> {
 
 impl<S: TreeNodeSource> ViewState<TreeSliver<S>> for TreeSliverState<S::Node> {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        let vsync = VsyncScope::maybe_of(ctx);
+        let animation_registry = AnimationRegistryScope::maybe_of(ctx);
         commit_model(&self.model, |model| {
-            model.rebind(vsync);
+            model.rebind(animation_registry);
         });
     }
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        let vsync = VsyncScope::maybe_of(ctx);
+        let animation_registry = AnimationRegistryScope::maybe_of(ctx);
         commit_model(&self.model, |model| {
-            model.rebind(vsync);
+            model.rebind(animation_registry);
         });
     }
 
@@ -1073,7 +1079,7 @@ impl<S: TreeNodeSource> ViewState<TreeSliver<S>> for TreeSliverState<S::Node> {
                 .into_iter()
                 .map(|(block, progress)| TreeReveal::new(block, progress))
                 .collect();
-            let expanded = Rc::new(model.expansion.snapshot(&model.retired));
+            let expanded = Rc::new(model.expansion.snapshot(&model.retired_model_values));
             (revision, reveals, animating, expanded)
         });
 

@@ -7,10 +7,10 @@ use flui::geometry::Rect;
 use flui::painting::DrawOp;
 use flui::painting::paint::PaintStyle;
 use flui::prelude::Color;
-use flui::testing::scenario::find::Quantity;
-use flui::testing::scenario::gesture::{Gesture, Keys, Pointer};
-use flui::testing::scenario::matcher::Matcher;
-use flui::testing::scenario::{Find, Tester, find};
+use flui::testing::find::Quantity;
+use flui::testing::gesture::{Gesture, Keys, Pointer};
+use flui::testing::matcher::Matcher;
+use flui::testing::{Find, Tester, find};
 use flui::testing::{LogicalPoint, LogicalRect};
 use flui_driver::protocol::input::ActionSequence;
 

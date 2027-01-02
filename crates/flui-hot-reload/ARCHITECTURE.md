@@ -160,7 +160,7 @@ pending until the callback returns true; false or unwind does not acknowledge
 it, and an unchanged-image poll cannot erase it. Replacing the entire hook also
 starts pending. The callback receives the request alongside its scene borrow.
 
-`scene_frame_reset_recovery_matrix` pins first/replacement success, refusal,
+`hook::tests` pins first/replacement success, refusal,
 panic and the next render. Its private seam invokes the production image-update
 and callback-dispatch methods with a borrowed empty scene because installing a
 real replacement DSO is not needed to test acknowledgement chronology. It

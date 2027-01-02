@@ -76,7 +76,10 @@ fn an_address_and_a_header_are_sent_as_they_are_written() {
         let request = with(HttpRequest::get(server.url(target)), "x-name", b"ol\xe9");
         let (head, _) = fetch(&client, request).expect("the server answers");
         assert_eq!(bytes(&head, "x-reply"), Some(b"ol\xe9".as_slice()));
-        let seen = server.seen().pop().expect("the request arrived");
+        let seen = server
+            .received_requests()
+            .pop()
+            .expect("the request arrived");
         assert_eq!(seen.target(), target);
         assert_eq!(seen.header("x-name"), Some("ol\u{e9}"));
     }
@@ -90,7 +93,10 @@ fn a_request_says_what_its_body_is() {
     let client = HostClient::new();
     let framed = |request: HttpRequest| {
         fetch(&client, request).expect("the server answers");
-        let seen = server.seen().pop().expect("the request arrived");
+        let seen = server
+            .received_requests()
+            .pop()
+            .expect("the request arrived");
         let said = |name: &str| seen.header(name).map(str::to_owned);
         assert_eq!(said("transfer-encoding"), None, "{seen:?}");
         (said("content-length"), said("content-type"), seen.body)
@@ -128,7 +134,10 @@ fn a_body_is_held_to_what_its_head_says() {
     });
     let client = HostClient::new();
     let uncoded = || {
-        let seen = server.seen().pop().expect("the request arrived");
+        let seen = server
+            .received_requests()
+            .pop()
+            .expect("the request arrived");
         assert_eq!(seen.header("accept-encoding"), Some("identity"), "{seen:?}");
     };
 
@@ -205,7 +214,10 @@ fn a_connection_ended_before_an_answer_failed_to_connect() {
     let server = Server::start(|_| Vec::new());
     let ended = fetch(&HostClient::new(), HttpRequest::get(server.url("/"))).map(|_| ());
     assert!(matches!(ended, Err(HttpError::Connect { .. })), "{ended:?}");
-    assert!(!server.seen().is_empty(), "the request reached the server");
+    assert!(
+        !server.received_requests().is_empty(),
+        "the request reached the server"
+    );
 }
 
 /// A redirect is followed by [`HttpRequest::follow`], not by the stack: a
@@ -225,9 +237,9 @@ fn a_redirect_is_followed_by_the_clients_rules() {
     let (head, body) = fetch(&client, with(request, "x-api-key", "secret")).expect("an answer");
     assert_eq!((head.status().as_u16(), body), (200, b"there".to_vec()));
     let hops: Vec<(String, String, Vec<u8>, bool)> = server
-        .seen()
+        .received_requests()
         .into_iter()
-        .chain(other.seen())
+        .chain(other.received_requests())
         .map(|seen| {
             (
                 seen.method().to_owned(),
@@ -279,7 +291,7 @@ fn a_client_keeps_no_cookie_and_no_answer_unasked() {
         );
         assert_eq!(body, b"fresh");
     }
-    let seen = server.seen();
+    let seen = server.received_requests();
     assert_eq!(seen.len(), 4);
     assert!(
         seen.iter()
@@ -320,10 +332,14 @@ fn a_client_answers_from_the_disk_what_it_kept() {
     let (head, body) = fetch(&second, picture()).expect("the disk answers");
     assert_eq!(body, b"a picture");
     assert_eq!(bytes(&head, "content-type"), Some(b"image/png".as_slice()));
-    assert_eq!(server.seen().len(), 1, "the second client asked no server");
+    assert_eq!(
+        server.received_requests().len(),
+        1,
+        "the second client asked no server"
+    );
     assert_eq!(block_on(second.forget_kept()), Ok(()));
     assert!(fetch(&second, picture()).is_ok());
-    assert_eq!(server.seen().len(), 2);
+    assert_eq!(server.received_requests().len(), 2);
 }
 
 /// A body travels in gzip where the server can, and arrives decoded under a
@@ -344,7 +360,7 @@ fn a_body_travels_compressed_and_arrives_decoded() {
     let client = HostClient::new();
     let (head, body) =
         fetch(&client, HttpRequest::get(server.url("/a"))).expect("the server answers");
-    let offered = server.seen()[0]
+    let offered = server.received_requests()[0]
         .header("accept-encoding")
         .map(str::to_owned);
     assert!(
@@ -381,7 +397,7 @@ fn one_server_is_opened_a_few_connections() {
         let body = block_on(async { request.await?.into_body().into_bytes().await });
         assert_eq!(body, Ok(b"abc".to_vec()));
     }
-    assert_eq!(server.seen().len(), REQUESTS);
+    assert_eq!(server.received_requests().len(), REQUESTS);
     let most = busy.1.load(Ordering::SeqCst);
     assert!((2..=6).contains(&most), "{most} requests at once");
     assert!(

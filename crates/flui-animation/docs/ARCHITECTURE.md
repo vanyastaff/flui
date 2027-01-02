@@ -17,13 +17,13 @@ flui-widgets: animated / transitions
         ▼
 flui-animation: Animation<T> / AnimationController / DrivenController
                 Curve / Tween / Keyframes / Simulation / AnimatedValue
-                Vsync (registry handle) / MotionClock
+                AnimationRegistry (registry handle) / MotionClock
         ▲
-flui-runtime: owns one VsyncDriver per presentation (ADR-0382)
+flui-runtime: owns one AnimationRegistryDriver per presentation (ADR-0382)
 ```
 
-The only hidden item is `__runtime` (`VsyncDriver`, `VsyncRetirement`): the seam through
-which a frame driver ticks, binds and closes a registry. Application code uses `Vsync`.
+The only hidden item is `__runtime` (`AnimationRegistryDriver`, `AnimationRegistryRetirement`): the seam through
+which a frame driver ticks, binds and closes a registry. Application code uses `AnimationRegistry`.
 
 The root is the one path to every public item and every implementation module is private;
 `curves` is the one public module, the namespace of the easing presets. There is no prelude.
@@ -66,12 +66,12 @@ src/
 ├── run_future_recovery.rs  tests of continuation ownership and waiter recovery (cfg(test))
 ├── run_future_unwind.rs    tests of run_future under unwinding (cfg(test))
 │
-├── vsync.rs                Vsync registry, VsyncRegistration, VsyncRegistrationError
-├── vsync/
-│   ├── driver.rs           VsyncDriver
-│   ├── retirement.rs       VsyncRetirement: terminal close
+├── animation_registry.rs   AnimationRegistry, AnimationRegistration, AnimationRegistrationError
+├── animation_registry/
+│   ├── driver.rs           AnimationRegistryDriver
+│   ├── retirement.rs       AnimationRegistryRetirement: terminal close
 │   └── retirement_tests.rs private registration-identity tests (cfg(test))
-├── vsync_update.rs         VsyncUpdate, VsyncPublication: grouped registry migration
+├── animation_registry_update.rs  AnimationRegistryUpdate, AnimationRegistryPublication: grouped registry migration
 ├── motion.rs               MotionClock, FrameTick, AnimationTime, PlaybackRate,
 │                           MotionOverride, MotionPolicy
 ├── status.rs               AnimationStatus, AnimationBehavior
@@ -103,12 +103,11 @@ src/
 ├── refusal.rs              refusal and contained-panic diagnostics (ADR-0220)
 ├── observability.rs        tracing callouts and CPU span custody (ADR-0202)
 ├── origin.rs               a controller's debug label and creation site
-├── controller_tests.rs     controller failure-path matrix (cfg(test))
-└── test_cases.rs           table-test runner (cfg(test))
+└── controller_tests.rs     controller failure-path matrix (cfg(test))
 ```
 
 Integration tests are modules of one binary, `tests/main.rs` (`tests/contracts/`,
-`tests/support/`), plus two targets of their own: `tests/derive_motion_value.rs` and
+`tests/common/`), plus two targets of their own: `tests/derive_motion_value.rs` and
 `tests/tick_allocation.rs` (a counting global allocator is process-wide). `tests/compile_fail/`
 holds trybuild cases for the owner types.
 
@@ -118,7 +117,7 @@ holds trybuild cases for the owner types.
 `ChangeNotifier`) and a shared origin. A clone observes the same run and cannot register, remove
 a seat or dispose the kernel.
 
-`DrivenController` owns a controller's lifetime and its seat on a `Vsync`. It comes from
+`DrivenController` owns a controller's lifetime and its seat on an `AnimationRegistry`. It comes from
 `AnimationControllerBuilder::build_on` (the only admission path); `rebind` moves the seat and
 dropping or `dispose` unregisters before cancelling the run (ADR-0179). `build()` returns a bare
 controller that acquires no registry and advances only through `tick_at`. A manual controller is
@@ -163,7 +162,7 @@ run continuation or waker, and the `Drop` of anything retired.
 - **First failure wins** (ADR-0178, ADR-0281). A panic in user code is caught, the queue and
   the remaining retirements still run, each destructor under containment, and the first
   failure resumes after the queue is empty and the delivery latch is released. A destructor
-  that panics during an unwind aborts, as in std. `Vsync::tick_all` does the same across
+  that panics during an unwind aborts, as in std. `AnimationRegistry::tick_all` does the same across
   controllers and child registries: healthy peers still tick and the first failure resumes.
 - **Teardown closes admission first.** Disposing an owner commits closure, then retires its
   registry seat, motion, curves, simulations and targets through the same FIFO. A last owner's
@@ -185,10 +184,10 @@ run continuation or waker, and the `Drop` of anything retired.
   still finish.
 - **Sample epoch.** Each sample takes an epoch before calling its source. Exhaustion cancels
   the pending outcome without publishing a new sample; `stop` and `reset` stay available.
-- **Registration.** A `VsyncRegistration` names its registry by weak identity plus one slot
+- **Registration.** An `AnimationRegistration` names its registry by weak identity plus one slot
   from a monotonic namespace shared by controllers and children. Removal borrows the token, so a
   foreign, expired or stale token removes nothing. Slots are never reused; once exhausted,
-  admission and `attach_child` refuse with `VsyncRegistrationError::Exhausted` (ADR-0125).
+  admission and `attach_child` refuse with `AnimationRegistrationError::Exhausted` (ADR-0125).
 
 ## Runs and their outcome
 
@@ -290,9 +289,9 @@ agree. The leg, landing and phase arithmetic lives in one place (`controller/run
 
 ## Registry
 
-`Vsync` is the handle a tree receives; it registers owners, nests child registries and mutes.
-`VsyncDriver` is the presentation's side: it alone ticks (`tick_all`), binds the frame requester
-and build phase, and closes the registry (`prepare_close`, returning a `VsyncRetirement`)
+`AnimationRegistry` is the handle a tree receives; it registers owners, nests child registries and mutes.
+`AnimationRegistryDriver` is the presentation's side: it alone ticks (`tick_all`), binds the frame requester
+and build phase, and closes the registry (`prepare_close`, returning an `AnimationRegistryRetirement`)
 (ADR-0382). The registry is not process-global.
 
 - **Restart awareness.** The registry watches each controller's run generation and re-anchors a
@@ -328,6 +327,9 @@ and build phase, and closes the registry (`prepare_close`, returning a `VsyncRet
   attach, an unmute or a tick), so a host asking on every input event scans once per frame.
   Pending settlement and Full-policy resumption can need one frame even when continuous demand
   is false; the registry retains that obligation across gates and rebinding.
+  `next_tick` says when a running registry wants its tick: with the next frame, or at a time where each run has a
+  `TickDemand` that names one, since the window shows the run by itself until then
+  ([ADR-0641](../../../docs/adr/ADR-0641-a-run-that-the-window-shows-by-itself-asks-for-its-frame-when-it-needs-one.md)).
 
 ### Motion policy and time
 
@@ -368,7 +370,7 @@ formulas).
   Retargeting to the same target with the same spring continues the existing trajectory instead
   of rebuilding it.
 - A spring run holds the `RestDistance`s it was admitted with and the ratio it resolved them at.
-  The first tick that reads another ratio from its `Vsync` re-plans the rest before sampling:
+  The first tick that reads another ratio from its `AnimationRegistry` re-plans the rest before sampling:
   the analytic trajectory is kept, the rest time is searched again at the new distances, and all
   spring components take the latest new start, no earlier than that tick, so both joins stay C¹.
   No converter runs and nothing is allocated; a run already inside its Hermite transition keeps
@@ -384,7 +386,7 @@ components (`AnimationVector`, sealed to `[f64; N]`, so user code cannot run ins
 `to_vector`/`from_vector`, and `rest_distances`, one `RestDistance` per component
 (`AnimationVector::Each<RestDistance>`, `[RestDistance; N]`). A length in logical pixels states
 `DevicePixels(REST_DEVICE_PIXELS)`, half a device pixel, which admission resolves with
-`DevicePixelRatio::to_logical` at the ratio of the `Vsync` the value ticks on; any other
+`DevicePixelRatio::to_logical` at the ratio of the `AnimationRegistry` the value ticks on; any other
 component states `Units(d)` in its own units (ADR-0415 §2). `Offset`, `Size`, `Rect` and
 `EdgeInsets` are lengths; `f64`, `Alignment` and premultiplied Oklab `Color` rest within
 `Units(0.001)`. Admission refuses a `Units` distance that is not finite and positive and a
@@ -395,12 +397,12 @@ declaration order and rejects empty structs; a field written `f64` states its un
 `#[motion(length)]` or `#[motion(fraction)]`, and widths must be concrete. Interpolation is the
 separate `Lerp` derive of `flui_foundation::geometry`, which delegates to each field.
 
-`Vsync::device_pixel_ratio` answers, in this order: `DevicePixelRatio::ONE` when the registry,
+`AnimationRegistry::device_pixel_ratio` answers, in this order: `DevicePixelRatio::ONE` when the registry,
 or the attached ancestor it would read from, is closed, whatever its driver set; else the value
-of its own `VsyncDriver`'s store; else its parent's while attached, muted or not; else `ONE` for
+of its own `AnimationRegistryDriver`'s store; else its parent's while attached, muted or not; else `ONE` for
 a registry never attached or detached (ADR-0415 §3). A driver starts with a store of its own at
-`DevicePixelRatio::ONE`, which `VsyncDriver::set_device_pixel_ratio` writes; a presentation's
-runtime hands it the pipeline's store instead (`VsyncDriver::share_device_pixel_ratio`), so the
+`DevicePixelRatio::ONE`, which `AnimationRegistryDriver::set_device_pixel_ratio` writes; a presentation's
+runtime hands it the pipeline's store instead (`AnimationRegistryDriver::share_device_pixel_ratio`), so the
 registry reads every write of the presentation's ratio and holds no copy of it.
 
 `AnimatedValue<T>` owns one `DrivenController` for all components of a value, so geometry and
@@ -416,8 +418,8 @@ the whole previous sample authoritative.
 - `AnimatedValueView` observes sample and controller without a registry seat; the owner's drop
   or disposal unregisters and cancels even if views survive, and a view at rest reports the exact
   target.
-- `VsyncUpdate` and `MotionUpdate` stage several owners and commit every new seat or motion
-  before delivering any clock transition. `prepare` returns an owned `VsyncPublication` without
+- `AnimationRegistryUpdate` and `MotionUpdate` stage several owners and commit every new seat or motion
+  before delivering any clock transition. `prepare` returns an owned `AnimationRegistryPublication` without
   controller borrows, so a widget can restore extracted owner storage before a reentrant
   callback observes it; drop publishes the tail, and a drop during unwind keeps the incoming
   failure.
@@ -508,7 +510,7 @@ contained and never own an animation outcome. The crate depends on no profiler.
 | Topic | ADR |
 |---|---|
 | Completion is one controller-resolved future | [ADR-0064](../../../docs/adr/ADR-0064-animation-completion-is-one-controller-resolved-future.md) |
-| Registration authority, stale withdrawal, exhaustion | [ADR-0125](../../../docs/adr/ADR-0125-vsync-registration-authority.md) |
+| Registration authority, stale withdrawal, exhaustion | [ADR-0125](../../../docs/adr/ADR-0125-animation-registration-authority.md) |
 | Interpolation, premultiplied Oklab color | [ADR-0149](../../../docs/adr/ADR-0149-interpolation-contracts.md), [ADR-0194](../../../docs/adr/ADR-0194-continuous-color-and-opacity.md) |
 | Owner-local state | [ADR-0175](../../../docs/adr/ADR-0175-owner-local-scheduling-and-animation.md) |
 | Presentation playback and motion policy | [ADR-0176](../../../docs/adr/ADR-0176-presentation-animation-playback.md), [ADR-0195](../../../docs/adr/ADR-0195-presentation-motion-policy.md), [ADR-0192](../../../docs/adr/ADR-0192-accessible-loading-motion.md) |
@@ -521,6 +523,6 @@ contained and never own an animation outcome. The crate depends on no profiler.
 | Observation through tracing; misuse diagnostics | [ADR-0202](../../../docs/adr/ADR-0202-animation-observation-through-tracing.md), [ADR-0220](../../../docs/adr/ADR-0220-animation-misuse-diagnostics.md) |
 | Threads: values stay on the owner thread | [ADR-0323](../../../docs/adr/ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md) |
 | Status subscription is the foundation `Subscription` | [ADR-0379](../../../docs/adr/ADR-0379-an-animation-status-subscription-is-the-foundation-subscription.md) |
-| A presentation drives its registry through `VsyncDriver` | [ADR-0382](../../../docs/adr/ADR-0382-a-presentation-drives-its-animation-registry-through-a-vsyncdriver.md) |
+| A presentation drives its registry through `AnimationRegistryDriver` | [ADR-0382](../../../docs/adr/ADR-0382-a-presentation-drives-its-animation-registry-through-a-registry-driver.md) |
 
 Platform status and open gaps are in [docs/gaps.md](../../../docs/gaps.md), not here.

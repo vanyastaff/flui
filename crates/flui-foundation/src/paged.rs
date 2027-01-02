@@ -113,6 +113,11 @@ impl<T> PagedVec<T> {
         self.pages.iter().flatten()
     }
 
+    /// Mutable references to the values in order.
+    pub fn iter_mut(&mut self) -> impl DoubleEndedIterator<Item = &mut T> {
+        self.pages.iter_mut().flatten()
+    }
+
     /// Takes the last value out. The page it empties is given back, except the first, whose room
     /// stays for the next values.
     pub fn pop(&mut self) -> Option<T> {

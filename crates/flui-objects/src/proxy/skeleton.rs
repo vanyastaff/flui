@@ -30,7 +30,9 @@ use flui_painting::styling::Color;
 use flui_rendering::RenderResult;
 use flui_rendering::context::PaintContext;
 use flui_rendering::delegates::InkMotion;
-use flui_rendering::layout::{BoxLayout, Cx, Hooks, Render, RenderConfig, Room, Tracked};
+use flui_rendering::layout::{
+    BoxLayout, Hooks, LayoutContext, Render, RenderConfig, Room, Tracked,
+};
 
 use crate::shimmer::ShimmerBand;
 
@@ -168,7 +170,7 @@ impl Render for RenderSkeleton {
 }
 
 impl BoxLayout for RenderSkeleton {
-    fn layout(&self, room: Room, (): (), _: &mut Cx<'_, Self>) -> RenderResult<Size> {
+    fn layout(&self, room: Room, (): (), _: &mut LayoutContext<'_, Self>) -> RenderResult<Size> {
         let most = room.fill(Size::ZERO);
         Ok(Size::new(most.width * self.width_factor, most.height))
     }

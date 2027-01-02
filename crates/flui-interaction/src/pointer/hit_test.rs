@@ -17,7 +17,7 @@ use flui_platform::input::pointer::{
 };
 
 use crate::{
-    containment::{FirstPanic, catch, caught},
+    containment::{FirstPanic, caught},
     events::{Cursor, CursorIcon, PointerEvent},
     pointer::MouseTrackerAnnotation,
     pointer::interaction_lane::{
@@ -61,21 +61,26 @@ impl EventPropagation {
 #[derive(Clone)]
 pub(crate) struct ScrollRoute {
     target: ScrollTarget,
-    transform: Option<Matrix4>,
+    transform: super::interaction_lane::LocalEventTransform,
 }
 
 impl ScrollRoute {
     pub(crate) fn dispatch(&self, event: &ScrollEvent, claimed: impl FnOnce()) -> bool {
-        let local_event = if let Some(transform) = self.transform {
-            if !transform.is_invertible() {
-                return false;
+        let local_event = match self.transform {
+            super::interaction_lane::LocalEventTransform::Global => *event,
+            super::interaction_lane::LocalEventTransform::NonInvertible => return false,
+            super::interaction_lane::LocalEventTransform::Offset(offset) => {
+                let Some(local) = transform_scroll_event_offset(event, offset) else {
+                    return false;
+                };
+                local
             }
-            let Some(local) = transform_scroll_event(event, &transform) else {
-                return false;
-            };
-            local
-        } else {
-            *event
+            super::interaction_lane::LocalEventTransform::Local(transform) => {
+                let Some(local) = transform_scroll_event(event, &transform) else {
+                    return false;
+                };
+                local
+            }
         };
         let handle = match self.target.lane_handle() {
             Ok(handle) => handle,
@@ -104,7 +109,7 @@ impl ScrollRoute {
 #[derive(Clone)]
 pub(crate) struct PanZoomRoute {
     target: PanZoomTarget,
-    transform: Option<Matrix4>,
+    transform: super::interaction_lane::LocalEventTransform,
 }
 
 impl PanZoomRoute {
@@ -118,16 +123,21 @@ impl PanZoomRoute {
         claimed: impl FnOnce(),
         admission: Option<super::PanZoomAdmissionAuthority<'_>>,
     ) -> bool {
-        let local_event = if let Some(transform) = self.transform {
-            if !transform.is_invertible() {
-                return false;
+        let local_event = match self.transform {
+            super::interaction_lane::LocalEventTransform::Global => *event,
+            super::interaction_lane::LocalEventTransform::NonInvertible => return false,
+            super::interaction_lane::LocalEventTransform::Offset(offset) => {
+                let Some(local) = transform_pan_zoom_event_offset(event, offset) else {
+                    return false;
+                };
+                local
             }
-            let Some(local) = transform_pan_zoom_event(event, &transform) else {
-                return false;
-            };
-            local
-        } else {
-            *event
+            super::interaction_lane::LocalEventTransform::Local(transform) => {
+                let Some(local) = transform_pan_zoom_event(event, &transform) else {
+                    return false;
+                };
+                local
+            }
         };
         let handle = match self.target.lane_handle() {
             Ok(handle) => handle,
@@ -287,15 +297,169 @@ impl std::fmt::Debug for HitMetadata {
     }
 }
 
+const ZERO_BITS: u64 = 0.0_f64.to_bits();
+const ONE_BITS: u64 = 1.0_f64.to_bits();
+
+fn bit_exact_2d_translation(matrix: &Matrix4) -> Option<Offset<f64>> {
+    let m = &matrix.m;
+    if m[0].to_bits() == ONE_BITS
+        && m[1].to_bits() == ZERO_BITS
+        && m[2].to_bits() == ZERO_BITS
+        && m[3].to_bits() == ZERO_BITS
+        && m[4].to_bits() == ZERO_BITS
+        && m[5].to_bits() == ONE_BITS
+        && m[6].to_bits() == ZERO_BITS
+        && m[7].to_bits() == ZERO_BITS
+        && m[8].to_bits() == ZERO_BITS
+        && m[9].to_bits() == ZERO_BITS
+        && m[10].to_bits() == ONE_BITS
+        && m[11].to_bits() == ZERO_BITS
+        && m[14].to_bits() == ZERO_BITS
+        && m[15].to_bits() == ONE_BITS
+    {
+        Some(Offset::new(m[12], m[13]))
+    } else {
+        None
+    }
+}
+
+/// Compact representation of a [`HitTestEntry`]'s composed global-to-local transform.
+#[derive(Clone, Debug, Default)]
+pub(crate) enum EntryTransform {
+    #[default]
+    None,
+    Identity,
+    Offset(Offset<f64>),
+    Matrix(std::rc::Rc<Matrix4>),
+}
+
+const _: () = assert!(std::mem::size_of::<EntryTransform>() == 24);
+
+impl EntryTransform {
+    fn from_option(transform: Option<Matrix4>) -> Self {
+        match transform {
+            None => Self::None,
+            Some(matrix) => match bit_exact_2d_translation(&matrix) {
+                Some(offset)
+                    if offset.dx.to_bits() == ZERO_BITS && offset.dy.to_bits() == ZERO_BITS =>
+                {
+                    Self::Identity
+                }
+                Some(offset) => Self::Offset(offset),
+                None => Self::Matrix(std::rc::Rc::new(matrix)),
+            },
+        }
+    }
+
+    fn is_some(&self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    pub(crate) fn to_matrix(&self) -> Option<Matrix4> {
+        match self {
+            Self::None => None,
+            Self::Identity => Some(Matrix4::IDENTITY),
+            Self::Offset(offset) => Some(Matrix4::translation(offset.dx, offset.dy, 0.0)),
+            Self::Matrix(matrix) => Some(**matrix),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct HitEntryExtras {
+    metadata: Option<HitMetadata>,
+    scroll_target: Option<ScrollTarget>,
+    pan_zoom_target: Option<PanZoomTarget>,
+    smart_zoom_target: Option<SmartZoomTarget>,
+    mouse_annotation: Option<MouseTrackerAnnotation>,
+}
+
 /// Base hit test entry.
 ///
 /// Executable pointer callbacks live in the owner-local interaction lane and
 /// are addressed through the entry's [`PointerTarget`] identity, never stored
-/// here.
+/// here. Rare claim targets, hover annotations, and opaque metadata live behind
+/// `extras` so ordinary entries fit in `88` bytes instead of `320` bytes.
 #[derive(Clone)]
 pub struct HitTestEntry {
     /// Element/render ID.
     pub target: RenderId,
+
+    /// Data-plane identity of this target's owner-local pointer handler.
+    pub pointer_target: Option<PointerTarget>,
+
+    /// Mouse cursor for this target.
+    pub cursor: CursorRequest,
+
+    /// How many entries this target's subtree put on the path, immediately before this
+    /// entry (the path is leaf-first): the hits that landed inside it. Set by the render
+    /// walk; `0` for a leaf and for an entry made by hand.
+    pub subtree_entries: usize,
+
+    /// Composed global-to-local transform for this entry's coordinate space,
+    /// assembled by [`HitTestResult::add`] (see [`Self::transform`]).
+    pub(crate) transform: EntryTransform,
+
+    /// Rare scroll/pan-zoom/smart-zoom targets, hover annotation, and metadata.
+    extras: Option<Box<HitEntryExtras>>,
+}
+
+// The Web and 32-bit Android have shorter pointers.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<HitTestEntry>() == 88);
+
+impl std::fmt::Debug for HitTestEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let extras = self.extras.as_deref();
+        f.debug_struct("HitTestEntry")
+            .field("target", &self.target)
+            .field("has_transform", &self.transform.is_some())
+            .field("has_pointer_target", &self.pointer_target.is_some())
+            .field("cursor", &self.cursor)
+            .field(
+                "has_scroll_target",
+                &extras.is_some_and(|e| e.scroll_target.is_some()),
+            )
+            .field(
+                "has_pan_zoom_target",
+                &extras.is_some_and(|e| e.pan_zoom_target.is_some()),
+            )
+            .field(
+                "has_smart_zoom_target",
+                &extras.is_some_and(|e| e.smart_zoom_target.is_some()),
+            )
+            .field(
+                "has_mouse_annotation",
+                &extras.is_some_and(|e| e.mouse_annotation.is_some()),
+            )
+            // Presence, not contents: the payload is `dyn Any` and has no
+            // useful `Debug`. It is the flag that separates "no tag here" from
+            // "tagged, but the downcast asked for another type" -- two states a
+            // hit-test log otherwise cannot tell apart.
+            .field(
+                "has_metadata",
+                &extras.is_some_and(|e| e.metadata.is_some()),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+impl HitTestEntry {
+    /// Creates a new entry with just a target.
+    pub fn new(target: RenderId) -> Self {
+        Self {
+            target,
+            pointer_target: None,
+            cursor: CursorRequest::Defer,
+            subtree_entries: 0,
+            transform: EntryTransform::None,
+            extras: None,
+        }
+    }
+
+    fn extras_mut(&mut self) -> &mut HitEntryExtras {
+        self.extras.get_or_insert_with(Box::default)
+    }
 
     /// The composed global-to-local transform for this entry's coordinate
     /// space.
@@ -310,88 +474,15 @@ pub struct HitTestEntry {
     /// left-multiplied in descent order and the result already maps global
     /// to local -- no further inversion is needed at delivery.
     ///
-    /// Set automatically when added to HitTestResult.
-    pub transform: Option<Matrix4>,
-
-    /// Data-plane identity of this target's owner-local pointer handler.
-    pub pointer_target: Option<PointerTarget>,
-    /// Opaque payload this render object attaches to anything that hits it.
-    ///
-    /// The mechanism `RenderMetadata` uses to make a widget findable from a
-    /// hit-test path without the searcher knowing anything about it — how
-    /// `DragTarget` is discovered by a drag that has moved over it, since a
-    /// drag cannot ask the element tree "who is under this point".
-    ///
-    /// Rides on the entry rather than being resolved afterwards because the
-    /// only place a `RenderId` can be turned back into a render object is
-    /// inside the pipeline, holding the tree; a caller resolving it later
-    /// would need the pipeline itself, and would be reading a tree that may
-    /// have moved on.
-    ///
-    /// After dispatch the framework destroys each entry's payload on its own,
-    /// under containment, so a later entry's destructor cannot replace the
-    /// first failure. A payload destructor that panics while the thread is
-    /// already unwinding aborts, as in std (ADR-0281). Use [`Option::take`] to
-    /// move the payload out of an owned entry.
-    pub metadata: Option<HitMetadata>,
-
-    /// Data-plane identity of this target's owner-local scroll handler.
-    pub scroll_target: Option<ScrollTarget>,
-
-    /// Data-plane identity of this target's owner-local pan-zoom handler.
-    pub pan_zoom_target: Option<PanZoomTarget>,
-
-    /// Data-plane identity of this target's owner-local smart zoom handler.
-    pub smart_zoom_target: Option<SmartZoomTarget>,
-
-    /// Mouse cursor for this target.
-    pub cursor: CursorRequest,
-
-    /// Mouse-tracker annotation contributed by this target, if it wants
-    /// enter/exit/hover tracking.
-    pub mouse_annotation: Option<MouseTrackerAnnotation>,
-
-    /// How many entries this target's subtree put on the path, immediately before this
-    /// entry (the path is leaf-first): the hits that landed inside it. Set by the render
-    /// walk; `0` for a leaf and for an entry made by hand.
-    pub subtree_entries: usize,
-}
-
-impl std::fmt::Debug for HitTestEntry {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HitTestEntry")
-            .field("target", &self.target)
-            .field("has_transform", &self.transform.is_some())
-            .field("has_pointer_target", &self.pointer_target.is_some())
-            .field("cursor", &self.cursor)
-            .field("has_scroll_target", &self.scroll_target.is_some())
-            .field("has_pan_zoom_target", &self.pan_zoom_target.is_some())
-            .field("has_smart_zoom_target", &self.smart_zoom_target.is_some())
-            .field("has_mouse_annotation", &self.mouse_annotation.is_some())
-            // Presence, not contents: the payload is `dyn Any` and has no
-            // useful `Debug`. It is the flag that separates "no tag here" from
-            // "tagged, but the downcast asked for another type" -- two states a
-            // hit-test log otherwise cannot tell apart.
-            .field("has_metadata", &self.metadata.is_some())
-            .finish_non_exhaustive()
+    /// Set automatically when added to [`HitTestResult`].
+    #[must_use]
+    pub fn transform(&self) -> Option<Matrix4> {
+        self.transform.to_matrix()
     }
-}
 
-impl HitTestEntry {
-    /// Creates a new entry with just a target.
-    pub fn new(target: RenderId) -> Self {
-        Self {
-            target,
-            transform: None,
-            pointer_target: None,
-            scroll_target: None,
-            pan_zoom_target: None,
-            smart_zoom_target: None,
-            cursor: CursorRequest::Defer,
-            mouse_annotation: None,
-            metadata: None,
-            subtree_entries: 0,
-        }
+    /// Replaces the composed global-to-local transform on a standalone entry.
+    pub fn set_transform(&mut self, transform: Option<Matrix4>) {
+        self.transform = EntryTransform::from_option(transform);
     }
 
     /// Builder: the number of entries this target's subtree put on the path just before
@@ -403,16 +494,31 @@ impl HitTestEntry {
     }
 
     /// Builder: attach an opaque payload for searchers to find.
+    ///
+    /// After dispatch the framework destroys each entry's payload on its own,
+    /// under containment, so a later entry's destructor cannot replace the
+    /// first failure. A payload destructor that panics while the thread is
+    /// already unwinding aborts, as in std (ADR-0281). Use
+    /// [`HitTestEntry::take_metadata`] to move the payload out of an owned entry.
     #[must_use]
     pub fn metadata(mut self, payload: HitMetadata) -> Self {
-        self.metadata = Some(payload);
+        self.extras_mut().metadata = Some(payload);
         self
+    }
+
+    /// Moves the opaque payload out of this entry, leaving `None`.
+    pub fn take_metadata(&mut self) -> Option<HitMetadata> {
+        self.extras.as_mut()?.metadata.take()
     }
 
     /// The payload downcast to `T`, or `None` if absent or a different type.
     #[must_use]
     pub fn metadata_as<T: std::any::Any>(&self) -> Option<&T> {
-        self.metadata.as_ref()?.downcast_ref::<T>()
+        self.extras.as_ref()?.metadata.as_ref()?.downcast_ref::<T>()
+    }
+
+    pub(crate) fn hit_metadata(&self) -> Option<&HitMetadata> {
+        self.extras.as_ref()?.metadata.as_ref()
     }
 
     /// Builder: show `cursor` over this target (an icon, an image or none).
@@ -432,8 +538,14 @@ impl HitTestEntry {
     /// Builder: set mouse-tracker annotation.
     #[must_use]
     pub fn mouse_annotation(mut self, annotation: MouseTrackerAnnotation) -> Self {
-        self.mouse_annotation = Some(annotation);
+        self.extras_mut().mouse_annotation = Some(annotation);
         self
+    }
+
+    /// Mouse-tracker annotation contributed by this target, if any.
+    #[must_use]
+    pub fn mouse_tracker_annotation(&self) -> Option<&MouseTrackerAnnotation> {
+        self.extras.as_ref()?.mouse_annotation.as_ref()
     }
 
     /// Builder: set the owner-local pointer target identity.
@@ -446,22 +558,92 @@ impl HitTestEntry {
     /// Builder: set the owner-local scroll target identity.
     #[must_use]
     pub fn scroll_target(mut self, target: ScrollTarget) -> Self {
-        self.scroll_target = Some(target);
+        self.extras_mut().scroll_target = Some(target);
         self
+    }
+
+    pub(crate) fn scroll_target_ref(&self) -> Option<&ScrollTarget> {
+        self.extras.as_ref()?.scroll_target.as_ref()
     }
 
     /// Builder: set the owner-local pan-zoom target identity.
     #[must_use]
     pub fn pan_zoom_target(mut self, target: PanZoomTarget) -> Self {
-        self.pan_zoom_target = Some(target);
+        self.extras_mut().pan_zoom_target = Some(target);
         self
+    }
+
+    pub(crate) fn pan_zoom_target_ref(&self) -> Option<&PanZoomTarget> {
+        self.extras.as_ref()?.pan_zoom_target.as_ref()
     }
 
     /// Builder: set the owner-local smart zoom target identity.
     #[must_use]
     pub fn smart_zoom_target(mut self, target: SmartZoomTarget) -> Self {
-        self.smart_zoom_target = Some(target);
+        self.extras_mut().smart_zoom_target = Some(target);
         self
+    }
+
+    pub(crate) fn smart_zoom_target_ref(&self) -> Option<&SmartZoomTarget> {
+        self.extras.as_ref()?.smart_zoom_target.as_ref()
+    }
+}
+
+#[derive(Debug, Default)]
+struct SpareMatrices {
+    pool: Vec<std::rc::Rc<Matrix4>>,
+    minted: usize,
+}
+
+impl Clone for SpareMatrices {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl SpareMatrices {
+    const fn new() -> Self {
+        Self {
+            pool: Vec::new(),
+            minted: 0,
+        }
+    }
+
+    fn take_or_alloc(&mut self, matrix: Matrix4) -> std::rc::Rc<Matrix4> {
+        if let Some(mut rc) = self.pool.pop()
+            && let Some(slot) = std::rc::Rc::get_mut(&mut rc)
+        {
+            *slot = matrix;
+            return rc;
+        }
+        self.minted += 1;
+        if self.pool.capacity() < self.minted {
+            self.pool.reserve(self.minted - self.pool.len());
+        }
+        std::rc::Rc::new(matrix)
+    }
+
+    fn classify(&mut self, matrix: Matrix4) -> EntryTransform {
+        match bit_exact_2d_translation(&matrix) {
+            Some(offset)
+                if offset.dx.to_bits() == ZERO_BITS && offset.dy.to_bits() == ZERO_BITS =>
+            {
+                EntryTransform::Identity
+            }
+            Some(offset) => EntryTransform::Offset(offset),
+            None => EntryTransform::Matrix(self.take_or_alloc(matrix)),
+        }
+    }
+
+    fn reclaim_from(&mut self, path: &mut [HitTestEntry]) {
+        for entry in path {
+            if let EntryTransform::Matrix(rc) = std::mem::take(&mut entry.transform)
+                && std::rc::Rc::strong_count(&rc) == 1
+                && self.pool.len() < self.pool.capacity()
+            {
+                self.pool.push(rc);
+            }
+        }
     }
 }
 
@@ -483,6 +665,15 @@ pub struct HitTestResult {
 
     /// Local transform parts (optimization - not globalized yet).
     local_transforms: Vec<TransformPart>,
+
+    /// Local matrices referenced by `TransformPart::Matrix(index)`.
+    local_matrices: Vec<Matrix4>,
+
+    /// Reusable `Rc<Matrix4>` pool for non-offset entries across warm walks.
+    spare_matrices: SpareMatrices,
+
+    /// See [`Self::await_frame`].
+    awaits_frame: bool,
 
     /// Where the storage goes when this result is dropped; `None` frees it.
     home: Option<HitPaths>,
@@ -507,6 +698,8 @@ struct HitPathStorage {
     path: Vec<HitTestEntry>,
     transforms: Vec<Matrix4>,
     local_transforms: Vec<TransformPart>,
+    local_matrices: Vec<Matrix4>,
+    spare_matrices: SpareMatrices,
 }
 
 impl HitPaths {
@@ -525,11 +718,16 @@ impl HitPaths {
             path,
             transforms,
             local_transforms,
+            local_matrices,
+            spare_matrices,
         } = self.spare.borrow_mut().pop().unwrap_or_default();
         HitTestResult {
             path,
             transforms,
             local_transforms,
+            local_matrices,
+            spare_matrices,
+            awaits_frame: false,
             home: Some(self.clone()),
         }
     }
@@ -538,7 +736,9 @@ impl HitPaths {
     fn keep(&self, storage: HitPathStorage) {
         let deepest = (storage.path.capacity())
             .max(storage.transforms.capacity())
-            .max(storage.local_transforms.capacity());
+            .max(storage.local_transforms.capacity())
+            .max(storage.local_matrices.capacity())
+            .max(storage.spare_matrices.pool.capacity());
         let mut spare = self.spare.borrow_mut();
         if spare.len() < Self::KEPT && (1..=Self::KEPT_ENTRIES).contains(&deepest) {
             spare.push(storage);
@@ -555,17 +755,19 @@ impl std::fmt::Debug for HitPaths {
 }
 
 /// Transform part for lazy globalization.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 enum TransformPart {
-    Matrix(Matrix4),
+    Matrix(usize),
     Offset(Offset<f64>),
 }
 
+const _: () = assert!(std::mem::size_of::<TransformPart>() == 24);
+
 impl TransformPart {
     /// Multiply this transform part with a matrix (left multiplication).
-    fn multiply(&self, rhs: Matrix4) -> Matrix4 {
+    fn multiply(self, matrices: &[Matrix4], rhs: Matrix4) -> Matrix4 {
         match self {
-            TransformPart::Matrix(m) => *m * rhs,
+            TransformPart::Matrix(index) => matrices[index] * rhs,
             TransformPart::Offset(o) => {
                 // Left multiply: Translation(o.dx, o.dy, 0) * rhs in-place across the 4
                 // column-major columns (8 FMA operations instead of constructing a 128-byte
@@ -599,6 +801,8 @@ impl Drop for HitTestResult {
                 path: std::mem::take(&mut self.path),
                 transforms: std::mem::take(&mut self.transforms),
                 local_transforms: std::mem::take(&mut self.local_transforms),
+                local_matrices: std::mem::take(&mut self.local_matrices),
+                spare_matrices: std::mem::take(&mut self.spare_matrices),
             });
         }
         first.resume();
@@ -609,7 +813,7 @@ impl Drop for HitTestResult {
 /// containment, keeping the first failure (ADR-0281 §3).
 pub(crate) fn retire_hit_entries(entries: &mut [HitTestEntry], first: &mut FirstPanic) {
     for entry in entries {
-        let Some(metadata) = entry.metadata.take() else {
+        let Some(metadata) = entry.take_metadata() else {
             continue;
         };
         let retired = caught(|| drop(metadata));
@@ -637,6 +841,9 @@ impl HitTestResult {
             path: Vec::new(),
             transforms: Vec::new(),
             local_transforms: Vec::new(),
+            local_matrices: Vec::new(),
+            spare_matrices: SpareMatrices::new(),
+            awaits_frame: false,
             home: None,
         }
     }
@@ -679,10 +886,11 @@ impl HitTestResult {
 
         let mut last = *self.transforms.last().unwrap_or(&Matrix4::identity());
         for part in &self.local_transforms {
-            last = part.multiply(last);
+            last = part.multiply(&self.local_matrices, last);
             self.transforms.push(last);
         }
         self.local_transforms.clear();
+        self.local_matrices.clear();
     }
 
     /// Returns the current (last) transform.
@@ -693,7 +901,12 @@ impl HitTestResult {
 
     /// Adds an entry to the path.
     pub fn add(&mut self, mut entry: HitTestEntry) {
-        entry.transform = Some(self.last_transform());
+        entry.transform = if self.transforms.is_empty() && self.local_transforms.is_empty() {
+            EntryTransform::Identity
+        } else {
+            let last = self.last_transform();
+            self.spare_matrices.classify(last)
+        };
         self.path.push(entry);
     }
 
@@ -710,7 +923,9 @@ impl HitTestResult {
     /// `with_paint_offset`/`with_paint_transform` exist to prevent -- see
     /// their docs.
     pub fn push_transform(&mut self, transform: Matrix4) {
-        self.local_transforms.push(TransformPart::Matrix(transform));
+        let index = self.local_matrices.len();
+        self.local_matrices.push(transform);
+        self.local_transforms.push(TransformPart::Matrix(index));
     }
 
     /// Pushes an offset translation onto the stack, VERBATIM -- no negation.
@@ -728,8 +943,15 @@ impl HitTestResult {
 
     /// Pops the last transform from the stack.
     pub fn pop_transform(&mut self) {
-        if self.local_transforms.pop().is_none() {
-            self.transforms.pop();
+        match self.local_transforms.pop() {
+            Some(TransformPart::Matrix(_)) => {
+                let popped = self.local_matrices.pop();
+                debug_assert!(popped.is_some());
+            }
+            Some(TransformPart::Offset(_)) => {}
+            None => {
+                self.transforms.pop();
+            }
         }
     }
 
@@ -855,21 +1077,38 @@ impl HitTestResult {
 
     /// Returns an iterator over entries with scroll targets.
     pub(crate) fn entries_with_scroll_targets(&self) -> impl Iterator<Item = &HitTestEntry> {
-        self.path.iter().filter(|e| e.scroll_target.is_some())
+        self.path.iter().filter(|e| e.scroll_target_ref().is_some())
     }
 
     /// Returns an iterator over entries with pan-zoom targets.
     pub(crate) fn entries_with_pan_zoom_targets(&self) -> impl Iterator<Item = &HitTestEntry> {
-        self.path.iter().filter(|e| e.pan_zoom_target.is_some())
+        self.path
+            .iter()
+            .filter(|e| e.pan_zoom_target_ref().is_some())
+    }
+
+    /// Says that what is under the position is told only by the next frame: a node kept the hit, since
+    /// the window shows its content elsewhere than it is laid out. Hover stays as it is until then.
+    pub const fn await_frame(&mut self) {
+        self.awaits_frame = true;
+    }
+
+    /// Whether the walk met a node that [awaits the next frame](Self::await_frame).
+    #[must_use]
+    pub const fn awaits_frame(&self) -> bool {
+        self.awaits_frame
     }
 
     /// Clears all entries and transforms.
     pub fn clear(&mut self) {
         self.transforms.clear();
         self.local_transforms.clear();
+        self.local_matrices.clear();
         let mut first = FirstPanic::new();
         self.retire_entries(&mut first);
+        self.spare_matrices.reclaim_from(&mut self.path);
         self.path.clear();
+        self.awaits_frame = false;
         first.resume();
     }
 
@@ -906,44 +1145,7 @@ impl HitTestResult {
                 return FirstPanic::new();
             }
         };
-        let resolution = match handle.resolve_pointer_route(&self.path) {
-            Ok(resolution) => resolution,
-            Err(error) => {
-                tracing::error!(
-                    ?error,
-                    "pointer route resolution failed; event not delivered"
-                );
-                return FirstPanic::new();
-            }
-        };
-        for miss in resolution.misses() {
-            tracing::debug!(
-                path_index = miss.path_index(),
-                "hit path target unregistered before resolution"
-            );
-        }
-        let token = resolution.token();
-        let delivery = handle.invoke_pointer_route(token.clone(), event);
-        // Mandatory cleanup precedes any resumed panic: the ephemeral route is
-        // released whether or not a target panicked.
-        let release = catch(|| handle.release_route(token));
-        let mut first_panic = match delivery {
-            Ok(panic) => panic,
-            Err(error) => {
-                tracing::error!(?error, "pointer route invocation failed");
-                FirstPanic::new()
-            }
-        };
-        match release {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                tracing::error!(?error, "failed to release ephemeral pointer route");
-            }
-            Err(panic) => {
-                keep_first(&mut first_panic, panic, "ephemeral route cleanup");
-            }
-        }
-        first_panic
+        handle.dispatch_ephemeral_pointer(&self.path, event)
     }
 
     /// Dispatch a pointer event to every ordinary pointer target AND every
@@ -976,8 +1178,7 @@ impl HitTestResult {
             .find_map(|e| e.pointer_target.as_ref().map(PointerTarget::lane_handle))
             .or_else(|| {
                 self.path.iter().find_map(|e| {
-                    e.mouse_annotation
-                        .as_ref()
+                    e.mouse_tracker_annotation()
                         .and_then(|a| a.target.lane_handle().ok().map(Ok))
                 })
             });
@@ -1009,10 +1210,12 @@ impl HitTestResult {
         mut claimed: impl FnMut(ScrollRoute),
     ) -> bool {
         for entry in &self.path {
-            if let Some(target) = entry.scroll_target.clone() {
+            if let Some(target) = entry.scroll_target_ref().cloned() {
                 let route = ScrollRoute {
                     target,
-                    transform: entry.transform,
+                    transform: super::interaction_lane::LocalEventTransform::capture_entry(
+                        &entry.transform,
+                    ),
                 };
                 if route.dispatch(event, || claimed(route.clone())) {
                     return true;
@@ -1029,7 +1232,7 @@ impl HitTestResult {
     /// Returns `true` when a target claimed the event.
     pub fn dispatch_smart_zoom(&self, event: &SmartZoomEvent) -> bool {
         for entry in &self.path {
-            let Some(target) = entry.smart_zoom_target.clone() else {
+            let Some(target) = entry.smart_zoom_target_ref().cloned() else {
                 continue;
             };
             let handle = match target.lane_handle() {
@@ -1042,7 +1245,7 @@ impl HitTestResult {
                     continue;
                 }
             };
-            let local = match entry.transform {
+            let local = match entry.transform() {
                 Some(transform) => {
                     if !transform.is_invertible() {
                         continue;
@@ -1076,10 +1279,12 @@ impl HitTestResult {
         terminal: Option<&dyn Fn(PanZoomRoute) -> bool>,
     ) -> bool {
         for entry in &self.path {
-            if let Some(target) = entry.pan_zoom_target.clone() {
+            if let Some(target) = entry.pan_zoom_target_ref().cloned() {
                 let route = PanZoomRoute {
                     target,
-                    transform: entry.transform,
+                    transform: super::interaction_lane::LocalEventTransform::capture_entry(
+                        &entry.transform,
+                    ),
                 };
                 let stage = |retirement| staged(route.clone(), retirement);
                 let claim = || claimed(route.clone());
@@ -1142,10 +1347,20 @@ impl Drop for TransformGuard<'_> {
         if self.result.transforms.len() > self.depth {
             self.result.transforms.truncate(self.depth);
             self.result.local_transforms.clear();
+            self.result.local_matrices.clear();
         } else {
-            self.result
-                .local_transforms
-                .truncate(self.depth - self.result.transforms.len());
+            let keep_local = self.depth - self.result.transforms.len();
+            if let Some(first_matrix) =
+                self.result.local_transforms[keep_local..]
+                    .iter()
+                    .find_map(|part| match *part {
+                        TransformPart::Matrix(index) => Some(index),
+                        TransformPart::Offset(_) => None,
+                    })
+            {
+                self.result.local_matrices.truncate(first_matrix);
+            }
+            self.result.local_transforms.truncate(keep_local);
         }
     }
 }
@@ -1221,15 +1436,41 @@ impl LocalEvent {
         event: &PointerEvent,
         transform: &Matrix4,
     ) -> Option<&PointerEvent> {
+        self.localize_with(
+            event,
+            |position| transform_position(position, transform),
+            |event| transform_pointer_event(event, transform),
+        )
+    }
+
+    /// Fast path of [`Self::localize`] for a pure finite 2D translation:
+    /// translates every sample by `offset` in two `f64` additions instead of
+    /// 4x4 projective unprojection.
+    pub(crate) fn localize_offset(
+        &mut self,
+        event: &PointerEvent,
+        offset: Offset<f64>,
+    ) -> Option<&PointerEvent> {
+        self.localize_with(
+            event,
+            |position| offset_position(position, offset),
+            |event| transform_pointer_event_offset(event, offset),
+        )
+    }
+
+    fn localize_with(
+        &mut self,
+        event: &PointerEvent,
+        map_position: impl Fn(PointerPosition) -> Option<PointerPosition>,
+        map_event: impl FnOnce(&PointerEvent) -> Option<PointerEvent>,
+    ) -> Option<&PointerEvent> {
         if let (PointerEvent::Move(source), Some(PointerEvent::Move(local))) = (event, &mut self.0)
         {
             source
-                .try_map_positions_into(local, |position| {
-                    transform_position(position, transform).ok_or(())
-                })
+                .try_map_positions_into(local, |position| map_position(position).ok_or(()))
                 .ok()?;
         } else {
-            let local = transform_pointer_event(event, transform);
+            let local = map_event(event);
             self.0 = Some(match (local, event) {
                 (Some(local), _) => local,
                 (None, PointerEvent::Up(up)) => PointerEvent::Cancel(PointerCancel::new(
@@ -1242,6 +1483,107 @@ impl LocalEvent {
         }
         self.0.as_ref()
     }
+}
+
+#[inline]
+fn offset_position(position: PointerPosition, offset: Offset<f64>) -> Option<PointerPosition> {
+    let point = position.get();
+    PointerPosition::try_new(Point::new(point.x + offset.dx, point.y + offset.dy)).ok()
+}
+
+fn transform_sample_offset(
+    mut sample: PointerSample,
+    offset: Offset<f64>,
+) -> Option<PointerSample> {
+    sample.position = offset_position(sample.position, offset)?;
+    Some(sample)
+}
+
+fn transform_pan_zoom_event_offset(
+    event: &PanZoomEvent,
+    offset: Offset<f64>,
+) -> Option<PanZoomEvent> {
+    let mut local = *event;
+    local.position = offset_position(event.position, offset)?;
+    Some(local)
+}
+
+fn transform_scroll_event_offset(event: &ScrollEvent, offset: Offset<f64>) -> Option<ScrollEvent> {
+    let mut local = *event;
+    local.position = offset_position(event.position, offset)?;
+    if event.delta.unit() == ScrollUnit::Pixels {
+        let focal = event.position.get();
+        let end_x = focal.x + event.delta.x();
+        let end_y = focal.y + event.delta.y();
+        if !end_x.is_finite()
+            || !end_y.is_finite()
+            || !(end_x + offset.dx).is_finite()
+            || !(end_y + offset.dy).is_finite()
+        {
+            return None;
+        }
+    }
+    Some(local)
+}
+
+fn transform_pointer_event_offset(
+    event: &PointerEvent,
+    offset: Offset<f64>,
+) -> Option<PointerEvent> {
+    if let PointerEvent::Move(movement) = event {
+        return movement
+            .try_map_positions(|position| offset_position(position, offset).ok_or(()))
+            .ok()
+            .map(PointerEvent::Move);
+    }
+    let mut local = event.clone();
+    match &mut local {
+        PointerEvent::Down(event) => event.sample = transform_sample_offset(event.sample, offset)?,
+        PointerEvent::Up(event) => event.sample = transform_sample_offset(event.sample, offset)?,
+        PointerEvent::ButtonChange(ButtonChange::Pressed(event)) => {
+            event.sample = transform_sample_offset(event.sample, offset)?;
+        }
+        PointerEvent::ButtonChange(ButtonChange::Released(event)) => {
+            event.sample = transform_sample_offset(event.sample, offset)?;
+        }
+        PointerEvent::Scroll(event) => *event = transform_scroll_event_offset(event, offset)?,
+        PointerEvent::PanZoom(event) => *event = transform_pan_zoom_event_offset(event, offset)?,
+        PointerEvent::SmartZoom(event) => {
+            event.position = offset_position(event.position, offset)?;
+        }
+        PointerEvent::TouchpadHold(event) => {
+            event.position = offset_position(event.position, offset)?;
+        }
+        PointerEvent::TouchpadSwipe(event) => {
+            let mut localized = *event;
+            localized.position = offset_position(event.position, offset)?;
+            if let TouchpadSwipePhase::Update(travel) = event.phase {
+                let focal = event.position.get();
+                let end_x = focal.x + travel.get().dx;
+                let end_y = focal.y + travel.get().dy;
+                if !end_x.is_finite()
+                    || !end_y.is_finite()
+                    || !(end_x + offset.dx).is_finite()
+                    || !(end_y + offset.dy).is_finite()
+                {
+                    return None;
+                }
+            }
+            *event = localized;
+        }
+        PointerEvent::Enter(event) | PointerEvent::Leave(event) => {
+            if let Some(position) = event.position {
+                event.position = Some(offset_position(position, offset)?);
+            }
+        }
+        PointerEvent::RawMotion(event) => {
+            if let Some(position) = event.position {
+                event.position = Some(offset_position(position, offset)?);
+            }
+        }
+        _ => {}
+    }
+    Some(local)
 }
 
 /// Refuse a local coordinate that cannot be represented by the checked vocabulary.
@@ -1391,7 +1733,7 @@ mod tests {
 
         let offset = Offset::new(-18.75, 63.5);
         for rhs in [affine, projective] {
-            let fast = TransformPart::Offset(offset).multiply(rhs);
+            let fast = TransformPart::Offset(offset).multiply(&[], rhs);
             let full = Matrix4::translation(offset.dx, offset.dy, 0.0) * rhs;
             for (a, b) in fast.m.iter().zip(full.m.iter()) {
                 assert!(

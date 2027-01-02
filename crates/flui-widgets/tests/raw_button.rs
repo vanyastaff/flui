@@ -231,7 +231,7 @@ pub(crate) fn raw_button_activates_from_the_keyboard() {
 
 /// The same button made two ways, so one test body compares them.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Made {
+enum ButtonKind {
     /// [`RawButton`].
     Raw,
     /// The public wrappers a button is composed from by hand.
@@ -324,17 +324,17 @@ impl StatelessView for WrapperButton {
     }
 }
 
-/// A button over `child`, made as `made` says; `on_pressed` absent disables it.
-fn button(made: Made, on_pressed: Option<OnPress>, child: impl IntoView) -> BoxedView {
-    match made {
-        Made::Raw => {
+/// A button over `child`, made as `kind` says; `on_pressed` absent disables it.
+fn button(kind: ButtonKind, on_pressed: Option<OnPress>, child: impl IntoView) -> BoxedView {
+    match kind {
+        ButtonKind::Raw => {
             let button = RawButton::new(child);
             match on_pressed {
                 Some(on_pressed) => button.on_pressed(move |ctx| on_pressed(ctx)).boxed(),
                 None => button.boxed(),
             }
         }
-        Made::Wrappers => WrapperButton {
+        ButtonKind::Wrappers => WrapperButton {
             on_pressed,
             child: child.into_view().boxed(),
         }
@@ -367,13 +367,13 @@ fn logging(log: &PressLog, name: &'static str) -> OnPress {
 pub(crate) fn raw_button_a11y_tree_matches_wrappers() {
     for enabled in [true, false] {
         for focused in [false, true] {
-            let tree = |made: Made| {
+            let tree = |kind: ButtonKind| {
                 let log = PressLog::default();
                 let on_pressed = enabled.then(|| logging(&log, "press"));
                 let mut app = loosely(
                     Column::new((
                         Text::new("Above"),
-                        button(made, on_pressed, Text::new("Press")),
+                        button(kind, on_pressed, Text::new("Press")),
                     )),
                     400.0,
                 );
@@ -390,13 +390,13 @@ pub(crate) fn raw_button_a11y_tree_matches_wrappers() {
                     .supports_action(Action::Click);
                 assert_eq!(
                     clicks, enabled,
-                    "{made:?}: only an enabled button offers a click"
+                    "{kind:?}: only an enabled button offers a click"
                 );
                 let outcome = format!("{:#?}", tree.raw());
                 app.finish();
                 outcome
             };
-            let (raw, wrappers) = (tree(Made::Raw), tree(Made::Wrappers));
+            let (raw, wrappers) = (tree(ButtonKind::Raw), tree(ButtonKind::Wrappers));
             assert!(
                 raw.contains("Button"),
                 "the tree describes a button:\n{raw}"
@@ -449,12 +449,12 @@ fn contact(app: &mut Tester, contact: Contact, x: f64, y: f64) {
 
 /// A button at the top of a vertical scrollable, over content taller than
 /// the viewport.
-fn scrollable_scene(made: Made, log: &PressLog) -> flui_widgets::SizedBox {
+fn scrollable_scene(kind: ButtonKind, log: &PressLog) -> flui_widgets::SizedBox {
     use flui_widgets::{SingleChildScrollView, SizedBox};
 
     SizedBox::new(300.0, 200.0).child(SingleChildScrollView::new().child(Column::new((
         button(
-            made,
+            kind,
             Some(logging(log, "press")),
             SizedBox::new(300.0, 60.0).child(Text::new("Press")),
         ),
@@ -482,9 +482,9 @@ fn outcome(app: &mut Tester, log: &PressLog) -> (Vec<&'static str>, String) {
 #[test]
 pub(crate) fn raw_button_in_scrollable_contests_like_gesture_detector() {
     for made_contact in CONTACTS {
-        let run = |made: Made| {
+        let run = |kind: ButtonKind| {
             let log = PressLog::default();
-            let mut app = loosely(scrollable_scene(made, &log), 400.0);
+            let mut app = loosely(scrollable_scene(kind, &log), 400.0);
             let before = outcome(&mut app, &log).1;
             contact(&mut app, made_contact, 150.0, 30.0);
             let (presses, after) = outcome(&mut app, &log);
@@ -492,7 +492,7 @@ pub(crate) fn raw_button_in_scrollable_contests_like_gesture_detector() {
             app.finish();
             outcome
         };
-        let (raw, wrappers) = (run(Made::Raw), run(Made::Wrappers));
+        let (raw, wrappers) = (run(ButtonKind::Raw), run(ButtonKind::Wrappers));
         assert_eq!(raw, wrappers, "{made_contact:?}");
         match made_contact {
             Contact::Tap => assert_eq!(raw, (vec!["press"], false)),
@@ -519,15 +519,15 @@ pub(crate) fn nested_raw_button_contests_like_gesture_detector() {
 
     for made_contact in CONTACTS {
         for (place, y) in [("inner", 60.0), ("outer", 20.0)] {
-            let run = |made: Made| {
+            let run = |kind: ButtonKind| {
                 let log = PressLog::default();
                 let inner = button(
-                    made,
+                    kind,
                     Some(logging(&log, "inner")),
                     SizedBox::new(200.0, 40.0),
                 );
                 let outer = button(
-                    made,
+                    kind,
                     Some(logging(&log, "outer")),
                     Column::new((SizedBox::new(200.0, 40.0), inner)),
                 );
@@ -538,7 +538,7 @@ pub(crate) fn nested_raw_button_contests_like_gesture_detector() {
                 app.finish();
                 outcome
             };
-            let (raw, wrappers) = (run(Made::Raw), run(Made::Wrappers));
+            let (raw, wrappers) = (run(ButtonKind::Raw), run(ButtonKind::Wrappers));
             assert_eq!(raw, wrappers, "{made_contact:?} over the {place} button");
             if matches!(made_contact, Contact::Tap) {
                 assert_eq!(raw, [place], "a tap presses the button under it");
@@ -552,7 +552,7 @@ pub(crate) fn nested_raw_button_contests_like_gesture_detector() {
 /// activation logs `"outer"`.
 #[derive(Clone, StatefulView)]
 struct Switched {
-    enabled: flui_testing::widgets::SharedSignal<bool>,
+    enabled: flui_testing::fixture::SharedSignal<bool>,
     log: PressLog,
 }
 
@@ -582,7 +582,7 @@ impl ViewState<Switched> for SwitchedState {
     fn build(&self, view: &Switched, ctx: &dyn BuildContext) -> impl IntoView {
         let on_pressed = self.enabled.get(ctx).then(|| logging(&view.log, "press"));
         Actions::new(button(
-            Made::Raw,
+            ButtonKind::Raw,
             on_pressed,
             flui_widgets::SizedBox::new(120.0, 60.0).child(Text::new("Press")),
         ))
@@ -616,7 +616,7 @@ impl ViewState<Switched> for SwitchedState {
 pub(crate) fn disabled_raw_button_is_disabled_in_every_part() {
     use flui_platform::input::keyboard::{Key, NamedKey};
 
-    let enabled = flui_testing::widgets::SharedSignal::new(true);
+    let enabled = flui_testing::fixture::SharedSignal::new(true);
     let log = PressLog::default();
     let mut app = loosely(
         Switched {
@@ -695,7 +695,7 @@ pub(crate) fn disabled_raw_button_is_disabled_in_every_part() {
 /// A button under a gesture scope whose settings the test switches.
 #[derive(Clone, StatefulView)]
 struct UnderPolicy {
-    slow: flui_testing::widgets::SharedSignal<bool>,
+    slow: flui_testing::fixture::SharedSignal<bool>,
     log: PressLog,
 }
 
@@ -720,7 +720,7 @@ impl ViewState<UnderPolicy> for UnderPolicyState {
         crate::gesture_settings::SettingsScope::new(
             settings,
             button(
-                Made::Raw,
+                ButtonKind::Raw,
                 Some(logging(&view.log, "press")),
                 flui_widgets::SizedBox::new(120.0, 60.0).child(Text::new("Press")),
             ),
@@ -744,7 +744,7 @@ impl ViewState<UnderPolicy> for UnderPolicyState {
 /// ```
 #[test]
 pub(crate) fn a_raw_button_presses_after_its_gesture_policy_changes() {
-    let slow = flui_testing::widgets::SharedSignal::new(false);
+    let slow = flui_testing::fixture::SharedSignal::new(false);
     let log = PressLog::default();
     let mut app = loosely(
         UnderPolicy {
@@ -798,7 +798,7 @@ impl IntentAction<Archive> for Archiving {
 /// switches, under a shortcut that sends `Archive` from the focus.
 #[derive(Clone, StatefulView)]
 struct UnderSwitchedBinding {
-    second: flui_testing::widgets::SharedSignal<bool>,
+    second: flui_testing::fixture::SharedSignal<bool>,
     log: PressLog,
 }
 
@@ -826,7 +826,7 @@ impl ViewState<UnderSwitchedBinding> for UnderSwitchedBindingState {
         };
         Shortcuts::new(
             Actions::new(button(
-                Made::Raw,
+                ButtonKind::Raw,
                 Some(logging(&view.log, "press")),
                 flui_widgets::SizedBox::new(120.0, 60.0).child(Text::new("Press")),
             ))
@@ -860,7 +860,7 @@ impl ViewState<UnderSwitchedBinding> for UnderSwitchedBindingState {
 pub(crate) fn a_focused_raw_button_follows_the_bindings_above_it() {
     use flui_platform::input::keyboard::Key;
 
-    let second = flui_testing::widgets::SharedSignal::new(false);
+    let second = flui_testing::fixture::SharedSignal::new(false);
     let log = PressLog::default();
     let mut app = loosely(
         UnderSwitchedBinding {
@@ -891,9 +891,9 @@ pub(crate) fn a_focused_raw_button_follows_the_bindings_above_it() {
 /// A button given a states controller, with the switches the test turns.
 #[derive(Clone, StatefulView)]
 struct Stated {
-    enabled: flui_testing::widgets::SharedSignal<bool>,
-    shown: flui_testing::widgets::SharedSignal<bool>,
-    first: flui_testing::widgets::SharedSignal<bool>,
+    enabled: flui_testing::fixture::SharedSignal<bool>,
+    shown: flui_testing::fixture::SharedSignal<bool>,
+    first: flui_testing::fixture::SharedSignal<bool>,
     controllers: [WidgetStatesController; 2],
 }
 
@@ -969,9 +969,9 @@ fn hover_raw(app: &mut Tester, id: u64, kind: PointerKind, x: f64, y: f64) {
 pub(crate) fn raw_button_writes_its_states_to_the_controller() {
     use std::time::Duration;
 
-    let enabled = flui_testing::widgets::SharedSignal::new(true);
-    let shown = flui_testing::widgets::SharedSignal::new(true);
-    let first = flui_testing::widgets::SharedSignal::new(true);
+    let enabled = flui_testing::fixture::SharedSignal::new(true);
+    let shown = flui_testing::fixture::SharedSignal::new(true);
+    let first = flui_testing::fixture::SharedSignal::new(true);
     // The second arrives holding states of some other control.
     let controllers = [
         WidgetStatesController::default(),
@@ -1299,7 +1299,7 @@ pub(crate) fn a_press_hold_and_a_contact_give_one_pressed_edge() {
             }
         }))
     };
-    let enabled = flui_testing::widgets::SharedSignal::new(true);
+    let enabled = flui_testing::fixture::SharedSignal::new(true);
     let mut app = loosely(
         Toggled {
             enabled: enabled.clone(),
@@ -1365,7 +1365,7 @@ pub(crate) fn a_press_hold_and_a_contact_give_one_pressed_edge() {
 /// A button that its test turns off and on, writing to `states`.
 #[derive(Clone, StatefulView)]
 struct Toggled {
-    enabled: flui_testing::widgets::SharedSignal<bool>,
+    enabled: flui_testing::fixture::SharedSignal<bool>,
     states: WidgetStatesController,
 }
 

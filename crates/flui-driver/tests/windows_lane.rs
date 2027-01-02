@@ -8,16 +8,16 @@ use flui_driver::coordinates::{DevicePoint, to_device};
 use flui_driver::lane::pacing;
 use flui_driver::lane::walk::{self, Properties, Provider, ProviderError};
 use flui_driver::lane::windows::activity::{
-    LANE_TAG, LaneDevices, LaneKeys, MouseMotion, Observed, Sender, lone_arrival,
+    GuardEvent, LANE_TAG, LaneDevices, LaneKeys, MouseMotion, Sender, lone_arrival,
 };
 use flui_driver::lane::windows::contacts::{Contacts, Frame, Phase, PointerKind};
 use flui_driver::lane::windows::held::{HeldButtons, HeldKeys, KeyInput, Keystroke, MASK};
 use flui_driver::lane::windows::keys::{self, KeyName, Modifier, TextStroke, VirtualKey};
 use flui_driver::lane::windows::roles::{self, ControlType, ROLES, RoleFlags};
-use flui_driver::lane::windows::safety::{self, Desk, Held, Landing, Refusal, check_event};
+use flui_driver::lane::windows::safety::{self, Desk, HeldInputs, Landing, Refusal, check_event};
 use flui_driver::lane::windows::screen;
 use flui_driver::lane::windows::send_input::KeyboardEvent;
-use flui_driver::lane::{ActingInput, Delivered, SendFailure, release_outcome, windows};
+use flui_driver::lane::{ActingInput, DeliveryCount, SendFailure, release_outcome, windows};
 use flui_driver::projection::{Projection, ProjectionDifference};
 use flui_driver::protocol::error::ErrorCode;
 use flui_driver::protocol::geometry::{LogicalPoint, LogicalSize};
@@ -251,18 +251,24 @@ fn on_target() -> Landing {
 
 #[test]
 fn each_safety_rule_refuses_with_its_code() {
-    let held_shift = Held {
+    let held_shift = HeldInputs {
         keys: vec![keys::SHIFT.code],
-        ..Held::default()
+        ..HeldInputs::default()
     };
     /// A row: its name, the desktop, where the event lands, what the lane holds, the refusal.
-    type Row = (&'static str, Desk, Option<Landing>, Held, Option<Refusal>);
+    type Row = (
+        &'static str,
+        Desk,
+        Option<Landing>,
+        HeldInputs,
+        Option<Refusal>,
+    );
     let rows: Vec<Row> = vec![
         (
             "a quiet desktop",
             desk(),
             Some(on_target()),
-            Held::default(),
+            HeldInputs::default(),
             None,
         ),
         (
@@ -272,7 +278,7 @@ fn each_safety_rule_refuses_with_its_code() {
                 ..desk()
             },
             Some(on_target()),
-            Held::default(),
+            HeldInputs::default(),
             Some(Refusal::OffInputDesktop),
         ),
         (
@@ -282,7 +288,7 @@ fn each_safety_rule_refuses_with_its_code() {
                 ..desk()
             },
             None,
-            Held::default(),
+            HeldInputs::default(),
             Some(Refusal::WindowGone),
         ),
         (
@@ -293,7 +299,7 @@ fn each_safety_rule_refuses_with_its_code() {
                 ..desk()
             },
             None,
-            Held::default(),
+            HeldInputs::default(),
             Some(Refusal::NotForeground {
                 foreground: Some("\"Notepad\"".into()),
             }),
@@ -306,7 +312,7 @@ fn each_safety_rule_refuses_with_its_code() {
                 false,
                 Some("\"Overlay\"".into()),
             )),
-            Held::default(),
+            HeldInputs::default(),
             Some(Refusal::Covered {
                 point: DevicePoint::new(10, 10),
                 covered_by: Some("\"Overlay\"".into()),
@@ -319,7 +325,7 @@ fn each_safety_rule_refuses_with_its_code() {
                 ..desk()
             },
             Some(on_target()),
-            Held::default(),
+            HeldInputs::default(),
             Some(Refusal::InputHeld {
                 what: "a mouse button the lane did not press is held (buttons 0b00010)".into(),
             }),
@@ -331,9 +337,9 @@ fn each_safety_rule_refuses_with_its_code() {
                 ..desk()
             },
             Some(on_target()),
-            Held {
+            HeldInputs {
                 buttons: 0b01,
-                ..Held::default()
+                ..HeldInputs::default()
             },
             None,
         ),
@@ -366,7 +372,7 @@ fn each_safety_rule_refuses_with_its_code() {
                 ..desk()
             },
             None,
-            Held::default(),
+            HeldInputs::default(),
             Some(Refusal::InputHeld {
                 what: "a key (virtual key 0x57) the lane did not press is held".into(),
             }),
@@ -748,7 +754,7 @@ fn a_key_windows_took_is_held_even_when_its_echo_never_comes() {
     assert!(
         keys.deliver(
             control,
-            &mut Delivered::default(),
+            &mut DeliveryCount::default(),
             || Ok(()),
             echo_never_comes
         )
@@ -775,7 +781,7 @@ fn a_key_windows_took_is_held_even_when_its_echo_never_comes() {
         }))
     };
     assert!(
-        keys.deliver(control, &mut Delivered::default(), refused, || Ok(()))
+        keys.deliver(control, &mut DeliveryCount::default(), refused, || Ok(()))
             .is_err()
     );
     assert_eq!(
@@ -790,7 +796,7 @@ fn a_key_windows_took_is_held_even_when_its_echo_never_comes() {
             .deliver(
                 0,
                 true,
-                &mut Delivered::default(),
+                &mut DeliveryCount::default(),
                 || Ok(()),
                 echo_never_comes
             )
@@ -815,23 +821,24 @@ fn every_input_windows_took_is_said_to_the_run() {
             message: "no echo".into(),
         })
     };
-    let said = |delivered: &Delivered| delivered.effect(1).is_some();
+    let said = |delivery_count: &DeliveryCount| delivery_count.effect(1).is_some();
     let control = Keystroke::Press(keys::CONTROL);
     // A keystroke taken whose echo never came.
-    let mut delivered = Delivered::default();
-    let _ = HeldKeys::new().deliver(control, &mut delivered, || Ok(()), echo_never_comes);
-    assert!(said(&delivered));
+    let mut delivery_count = DeliveryCount::default();
+    let _ = HeldKeys::new().deliver(control, &mut delivery_count, || Ok(()), echo_never_comes);
+    assert!(said(&delivery_count));
     // A keystroke refused.
-    let mut delivered = Delivered::default();
-    let _ = HeldKeys::new().deliver(control, &mut delivered, refused, || Ok(()));
-    assert!(!said(&delivered));
+    let mut delivery_count = DeliveryCount::default();
+    let _ = HeldKeys::new().deliver(control, &mut delivery_count, refused, || Ok(()));
+    assert!(!said(&delivery_count));
     // A button taken whose echo never came.
-    let mut delivered = Delivered::default();
-    let _ = HeldButtons::default().deliver(0, true, &mut delivered, || Ok(()), echo_never_comes);
-    assert!(said(&delivered));
+    let mut delivery_count = DeliveryCount::default();
+    let _ =
+        HeldButtons::default().deliver(0, true, &mut delivery_count, || Ok(()), echo_never_comes);
+    assert!(said(&delivery_count));
     // Text whose third keystroke is refused: the two before it were typed.
     let mut keys = HeldKeys::new();
-    let mut delivered = Delivered::default();
+    let mut delivery_count = DeliveryCount::default();
     let mut left = 2_u32;
     let typed = keys
         .plan(&KeyInput::Text("hello".to_owned()))
@@ -839,7 +846,7 @@ fn every_input_windows_took_is_said_to_the_run() {
         .try_for_each(|stroke| {
             keys.deliver(
                 stroke,
-                &mut delivered,
+                &mut delivery_count,
                 || {
                     if left == 0 {
                         return refused();
@@ -851,7 +858,7 @@ fn every_input_windows_took_is_said_to_the_run() {
             )
         });
     assert!(typed.is_err());
-    assert!(said(&delivered));
+    assert!(said(&delivery_count));
 }
 
 /// A `SendInput` call that inserted only some of its events (a character's press without its
@@ -862,28 +869,31 @@ fn every_input_windows_took_is_said_to_the_run() {
 #[test]
 fn a_send_windows_took_in_part_is_partly_sent() {
     assert!(windows::send_input::outcome(2, 2, "a character").is_ok());
-    let mut delivered = Delivered::default();
-    let failed = delivered.send(&ActingInput, || {
+    let mut delivery_count = DeliveryCount::default();
+    let failed = delivery_count.send(&ActingInput, || {
         windows::send_input::outcome(1, 2, "a turn of the wheel")
     });
     assert!(failed.is_err_and(|failure| failure.is_partly_sent()));
-    assert!(delivered.effect(1).is_some(), "the inserted part went out");
-    let mut delivered = Delivered::default();
-    let failed = delivered.send(&ActingInput, || {
+    assert!(
+        delivery_count.effect(1).is_some(),
+        "the inserted part went out"
+    );
+    let mut delivery_count = DeliveryCount::default();
+    let failed = delivery_count.send(&ActingInput, || {
         windows::send_input::outcome(0, 2, "a turn of the wheel")
     });
     assert!(failed.is_err_and(|failure| !failure.is_partly_sent()));
-    assert!(delivered.effect(1).is_none(), "nothing went out");
+    assert!(delivery_count.effect(1).is_none(), "nothing went out");
     let mut keys = HeldKeys::new();
-    let mut delivered = Delivered::default();
+    let mut delivery_count = DeliveryCount::default();
     let failed = keys.deliver(
         Keystroke::Unit(u16::from(b'a')),
-        &mut delivered,
+        &mut delivery_count,
         || windows::send_input::outcome(1, 2, "a character"),
         || Ok(()),
     );
     assert!(failed.is_err());
-    assert!(delivered.effect(1).is_some());
+    assert!(delivery_count.effect(1).is_some());
     let unit = u16::from(b'a');
     assert_eq!(keys.packets(), [unit], "the packet's press is down");
     // The release of everything sends that packet's own release: the unit, as a Unicode
@@ -903,13 +913,13 @@ fn a_send_windows_took_in_part_is_partly_sent() {
     let mut keys = HeldKeys::new();
     let _ = keys.deliver(
         Keystroke::Unit(unit),
-        &mut Delivered::default(),
+        &mut DeliveryCount::default(),
         || windows::send_input::outcome(1, 2, "a character"),
         || Ok(()),
     );
     keys.deliver(
         Keystroke::Unit(u16::from(b'b')),
-        &mut Delivered::default(),
+        &mut DeliveryCount::default(),
         || Ok(()),
         || Ok(()),
     )
@@ -920,7 +930,7 @@ fn a_send_windows_took_in_part_is_partly_sent() {
     let mut keys = HeldKeys::new();
     let refused = keys.deliver(
         Keystroke::Unit(u16::from(b'a')),
-        &mut Delivered::default(),
+        &mut DeliveryCount::default(),
         || windows::send_input::outcome(0, 2, "a character"),
         || Ok(()),
     );
@@ -1290,12 +1300,12 @@ fn a_pause_is_waited_out_whole_in_watched_slices() {
 
 #[test]
 fn only_input_with_both_of_the_lanes_marks_is_its_own() {
-    let mouse = |injected, extra| Observed::Mouse {
+    let mouse = |injected, extra| GuardEvent::Mouse {
         motion: MouseMotion::Move,
         injected,
         extra,
     };
-    let rows: &[(&str, Observed, Option<&str>)] = &[
+    let rows: &[(&str, GuardEvent, Option<&str>)] = &[
         ("the lane's move", mouse(true, LANE_TAG), None),
         ("a physical move", mouse(false, 0), Some("a mouse move")),
         (
@@ -1320,7 +1330,7 @@ fn only_input_with_both_of_the_lanes_marks_is_its_own() {
         ),
         (
             "a physical button",
-            Observed::Mouse {
+            GuardEvent::Mouse {
                 motion: MouseMotion::Button,
                 injected: false,
                 extra: 0,
@@ -1329,7 +1339,7 @@ fn only_input_with_both_of_the_lanes_marks_is_its_own() {
         ),
         (
             "a physical wheel",
-            Observed::Mouse {
+            GuardEvent::Mouse {
                 motion: MouseMotion::Wheel,
                 injected: false,
                 extra: 0,
@@ -1338,7 +1348,7 @@ fn only_input_with_both_of_the_lanes_marks_is_its_own() {
         ),
         (
             "the lane's key",
-            Observed::Key {
+            GuardEvent::Key {
                 key: 0x41,
                 injected: true,
                 extra: LANE_TAG,
@@ -1347,7 +1357,7 @@ fn only_input_with_both_of_the_lanes_marks_is_its_own() {
         ),
         (
             "a physical key",
-            Observed::Key {
+            GuardEvent::Key {
                 key: 0x41,
                 injected: false,
                 extra: 0,
@@ -1356,7 +1366,7 @@ fn only_input_with_both_of_the_lanes_marks_is_its_own() {
         ),
         (
             "another program's key",
-            Observed::Key {
+            GuardEvent::Key {
                 key: 0x41,
                 injected: true,
                 extra: 7,
@@ -1365,7 +1375,7 @@ fn only_input_with_both_of_the_lanes_marks_is_its_own() {
         ),
         (
             "a finger on the digitizer",
-            Observed::Digitizer {
+            GuardEvent::Digitizer {
                 pen: false,
                 sender: Sender::Device,
             },
@@ -1373,7 +1383,7 @@ fn only_input_with_both_of_the_lanes_marks_is_its_own() {
         ),
         (
             "a pen on the digitizer",
-            Observed::Digitizer {
+            GuardEvent::Digitizer {
                 pen: true,
                 sender: Sender::Device,
             },
@@ -1381,7 +1391,7 @@ fn only_input_with_both_of_the_lanes_marks_is_its_own() {
         ),
         (
             "raw input that names no device",
-            Observed::Digitizer {
+            GuardEvent::Digitizer {
                 pen: false,
                 sender: Sender::Unnamed,
             },
@@ -1389,7 +1399,7 @@ fn only_input_with_both_of_the_lanes_marks_is_its_own() {
         ),
         (
             "a pen of the lane's own",
-            Observed::Digitizer {
+            GuardEvent::Digitizer {
                 pen: true,
                 sender: Sender::Lane,
             },
@@ -1446,7 +1456,7 @@ fn a_key_a_screen_reader_sends_on_is_not_the_persons() {
     /// Keys at both ends of the set's two halves, but for 0xFF, which is NVDA's own.
     const SENT: [u8; 4] = [0x00, 0x7F, 0x80, 0xFE];
     const NOT_SENT: [u8; 4] = [0x01, 0x7E, 0x81, 0xFD];
-    let key = |key, injected, extra| Observed::Key {
+    let key = |key, injected, extra| GuardEvent::Key {
         key,
         injected,
         extra,
@@ -1480,7 +1490,7 @@ fn a_key_a_screen_reader_sends_on_is_not_the_persons() {
             "{other:#x}"
         );
     }
-    let click = Observed::Mouse {
+    let click = GuardEvent::Mouse {
         motion: MouseMotion::Button,
         injected: true,
         extra: 0,
@@ -1977,9 +1987,9 @@ fn fake_window() -> FakeTree {
 const UIA_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// An element gone while its properties are read is left out, its siblings read on, and its level
-/// marked read short with the tree truncated: the rule (`walk::Cut::ElementGone`) both reads of a
-/// tree hold, `walk::read` and the iOS Simulator's screen walk, since the gone element could have
-/// been the twin of one read. A search that meets it says an element went away.
+/// marked read short with the tree truncated: the rule (`walk::WalkCutoff::ElementGone`) both reads
+/// of a tree hold, `walk::read` and the iOS Simulator's screen walk, since the gone element could
+/// have been the twin of one read. A search that meets it says an element went away.
 #[test]
 fn the_walk_reads_the_window_and_leaves_a_gone_element_out() {
     let mut tree = fake_window();
@@ -2120,7 +2130,7 @@ fn a_pattern_request_and_an_invoke_tell_their_failures_apart() {
         matches!(
             walk::pattern::<()>(Err(ProviderError::Timeout), "like", "invoke", timeout),
             Err(flui_driver::Error::Timeout {
-                awaited: flui_driver::Awaited::Host,
+                awaited: flui_driver::AwaitedCondition::Host,
                 ..
             })
         ),
@@ -2137,7 +2147,7 @@ fn a_pattern_request_and_an_invoke_tell_their_failures_apart() {
     let hung = walk::invoked(Err(ProviderError::Timeout), "like", timeout).expect_err("hung");
     assert_eq!(hung.code(), Some(ErrorCode::Timeout));
     assert!(
-        matches!(&hung, flui_driver::Error::Timeout { awaited: flui_driver::Awaited::Host, effect: Some(effect), .. }
+        matches!(&hung, flui_driver::Error::Timeout { awaited: flui_driver::AwaitedCondition::Host, effect: Some(effect), .. }
             if effect.kind == flui_driver::protocol::act::EffectKind::MayHaveRun),
         "{hung:?}"
     );

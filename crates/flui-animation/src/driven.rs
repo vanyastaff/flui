@@ -1,13 +1,15 @@
 //! The owner of a controller's registration on a frame registry.
 
 use crate::animation::{Retirement, Terminal};
-use crate::{AnimationController, Vsync, VsyncRegistration, VsyncRegistrationError};
+use crate::{
+    AnimationController, AnimationRegistration, AnimationRegistrationError, AnimationRegistry,
+};
 use flui_foundation::panic::RecoveryScope;
 
 enum Seat {
     Bound {
-        vsync: Vsync,
-        registration: VsyncRegistration,
+        animation_registry: AnimationRegistry,
+        registration: AnimationRegistration,
     },
     Unbound,
     Retired,
@@ -27,7 +29,7 @@ pub struct DrivenController {
 pub(crate) struct DrivenRetirement {
     controller: Terminal<AnimationController>,
     publication: Option<crate::controller::ValuePublication>,
-    registry: Terminal<Option<Vsync>>,
+    registry: Terminal<Option<AnimationRegistry>>,
 }
 
 impl DrivenRetirement {
@@ -44,12 +46,15 @@ impl DrivenRetirement {
 }
 
 impl DrivenController {
-    pub(crate) fn new(controller: AnimationController, vsync: Option<&Vsync>) -> Self {
+    pub(crate) fn new(
+        controller: AnimationController,
+        animation_registry: Option<&AnimationRegistry>,
+    ) -> Self {
         let mut driven = Self {
             controller,
             seat: Seat::Unbound,
         };
-        if let Err(error) = driven.rebind(vsync) {
+        if let Err(error) = driven.rebind(animation_registry) {
             tracing::error!(%error, "animation controller has no clock");
         }
         driven
@@ -72,10 +77,13 @@ impl DrivenController {
     ///
     /// # Errors
     /// Returns permanent registration exhaustion after releasing the old seat. Returns
-    /// [`VsyncRegistrationError::Closed`] when `vsync`'s presentation has closed.
-    pub fn rebind(&mut self, vsync: Option<&Vsync>) -> Result<(), VsyncRegistrationError> {
+    /// [`AnimationRegistrationError::Closed`] when `animation_registry`'s presentation has closed.
+    pub fn rebind(
+        &mut self,
+        animation_registry: Option<&AnimationRegistry>,
+    ) -> Result<(), AnimationRegistrationError> {
         let mut recovery = Retirement::new();
-        let (publication, result) = self.prepare_rebind(vsync);
+        let (publication, result) = self.prepare_rebind(animation_registry);
         publication.publish(&mut recovery.scope());
         recovery.finish();
         result
@@ -83,8 +91,8 @@ impl DrivenController {
 
     pub(crate) fn prepare_rebind(
         &mut self,
-        vsync: Option<&Vsync>,
-    ) -> (DrivenRetirement, Result<(), VsyncRegistrationError>) {
+        animation_registry: Option<&AnimationRegistry>,
+    ) -> (DrivenRetirement, Result<(), AnimationRegistrationError>) {
         if self.controller.is_disposed() {
             return (self.prepare_dispose(), Ok(()));
         }
@@ -98,7 +106,13 @@ impl DrivenController {
                 Ok(()),
             );
         }
-        if let (Seat::Bound { vsync: old, .. }, Some(new)) = (&self.seat, vsync)
+        if let (
+            Seat::Bound {
+                animation_registry: old,
+                ..
+            },
+            Some(new),
+        ) = (&self.seat, animation_registry)
             && old.is_same(new)
         {
             return (
@@ -110,11 +124,11 @@ impl DrivenController {
                 Ok(()),
             );
         }
-        let admission = vsync.map(|vsync| {
-            vsync
+        let admission = animation_registry.map(|animation_registry| {
+            animation_registry
                 .try_register_resuming(&self.controller, self.controller.last_elapsed())
                 .map(|registration| Seat::Bound {
-                    vsync: vsync.clone(),
+                    animation_registry: animation_registry.clone(),
                     registration,
                 })
         });
@@ -126,11 +140,11 @@ impl DrivenController {
         let outgoing = std::mem::replace(&mut self.seat, next);
         let outgoing_registry = match outgoing {
             Seat::Bound {
-                vsync,
+                animation_registry,
                 registration,
             } => {
-                vsync.unregister(&registration);
-                Some(vsync)
+                animation_registry.unregister(&registration);
+                Some(animation_registry)
             }
             Seat::Unbound | Seat::Retired => None,
         };
@@ -167,13 +181,13 @@ impl DrivenController {
         let outgoing = std::mem::replace(&mut self.seat, Seat::Retired);
         let outgoing_registry = match outgoing {
             Seat::Bound {
-                vsync,
+                animation_registry,
                 registration,
             } => {
                 // The owning controller remains strong here. Removing its
                 // registry clone and weak route cannot retire user captures.
-                vsync.unregister(&registration);
-                Some(vsync)
+                animation_registry.unregister(&registration);
+                Some(animation_registry)
             }
             Seat::Unbound | Seat::Retired => None,
         };

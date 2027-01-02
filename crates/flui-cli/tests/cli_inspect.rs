@@ -12,6 +12,8 @@ use flui_driver::session::{Credentials, FILE_NAME};
 use flui_driver::time_line::TimeLine;
 use tempfile::TempDir;
 
+use crate::harness::{flui_process, write_file};
+
 /// The stand-in inspector: its arguments, its input and what of the agent is in its environment.
 const INSPECTOR: &str = r#"
 fn main() {
@@ -28,10 +30,9 @@ fn main() {
 
 /// Writes the package `name` into `dir`, with the rest of its manifest and its one source file.
 fn package(dir: &Path, name: &str, rest: &str, file: &str, source: &str) {
-    std::fs::create_dir_all(dir.join("src")).expect("a directory");
     let manifest = format!("[package]\nname = \"{name}\"\nedition = \"2024\"\n{rest}");
-    std::fs::write(dir.join("Cargo.toml"), manifest).expect("a manifest");
-    std::fs::write(dir.join("src").join(file), source).expect("a source file");
+    write_file(dir.join("Cargo.toml"), manifest);
+    write_file(dir.join("src").join(file), source);
 }
 
 /// A FLUI with an inspector beside it where `has_inspector`, and a project that depends on it.
@@ -64,7 +65,7 @@ fn project(has_inspector: bool) -> (TempDir, PathBuf) {
 
 /// `flui inspect` in `dir`, with no app in the environment.
 fn inspect(dir: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_flui"));
+    let mut command = flui_process();
     command
         .current_dir(dir)
         .env_remove("FLUI_AGENT_ENDPOINT")
@@ -83,7 +84,6 @@ fn run(command: &mut Command) -> (Output, String) {
 
 /// Writes the session of a running app where `flui run --agent` does.
 fn write_session(path: &Path) {
-    std::fs::create_dir_all(path.parent().expect("a file")).expect("a directory");
     let session = Credentials {
         endpoint: Endpoint::Local("the-app".to_owned()),
         token: "t".repeat(32),
@@ -91,7 +91,7 @@ fn write_session(path: &Path) {
         run: None,
     };
     let bytes = serde_json::to_vec(&session).expect("a session is JSON");
-    std::fs::write(path, bytes).expect("a session file");
+    write_file(path, bytes);
 }
 
 #[test]
@@ -168,13 +168,12 @@ fn a_flui_without_its_sources_has_no_inspector() {
 /// A trace with no rows but the first one, in the directory `name` beside the project.
 fn write_trace(app: &Path, name: &str) -> PathBuf {
     let dir = app.join(name);
-    std::fs::create_dir_all(&dir).expect("a directory");
     let first = serde_json::json!({
         "flui_trace": 2, "protocol": "0.1", "isolation": "in_process", "started_unix_ms": 0,
         "target": { "kind": "headless", "os": "any", "app": "shop" }, "privacy": "keep_text",
         "window": null, "fidelity": { "positions": "exact" },
     });
-    std::fs::write(dir.join("trace.jsonl"), format!("{first}\n")).expect("a trace");
+    write_file(dir.join("trace.jsonl"), format!("{first}\n"));
     dir
 }
 

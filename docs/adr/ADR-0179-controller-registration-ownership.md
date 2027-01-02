@@ -2,9 +2,9 @@
 
 - **Status:** Accepted (2026-10-09)
 - **Date:** 2026-10-08
-- **Revised:** 2027-01-01: Verification names `crates/flui-animation/tests/contracts/ownership.rs` directly.
+- **Revised:** 2027-01-01: Verification names `crates/flui-animation/tests/contracts/ownership.rs` directly; 2027-01-01: the tests are named by the module that holds them.
 - **Amended:** 2026-10-11 — independent token and topology authorities are linked by scope; driven ownership remains unchanged.
-- **Supersedes:** [ADR-0125](ADR-0125-vsync-registration-authority.md), public
+- **Supersedes:** [ADR-0125](ADR-0125-animation-registration-authority.md), public
   controller admission and explicit caller-managed controller removal only.
 - **Related:** [ADR-0175](ADR-0175-owner-local-scheduling-and-animation.md),
   [ADR-0178](ADR-0178-notification-first-failure-custody.md).
@@ -27,7 +27,7 @@ for coupling registration and cancellation, defeating the owning API.
 
 Child attachment remains an explicit public operation with a borrowed removal
 token. Token identity and permanent capacity refusal remain
-[ADR-0125](ADR-0125-vsync-registration-authority.md); single-parent topology,
+[ADR-0125](ADR-0125-animation-registration-authority.md); single-parent topology,
 clock-root transfer and child admission are
 [ADR-0191](ADR-0191-single-parent-animation-registries.md). These independent
 decisions do not restore caller-managed controller registration.
@@ -39,7 +39,7 @@ The facade compiler suite rejects
 using `build_on` and owning disposal. It also rejects
 `driven_controller_has_no_bare_dispose`. Animation's `crates/flui-animation/tests/contracts/ownership.rs` and the
 mounted widget/runtime matrices exercise the public ownership path.
-`registration_identity_and_retirement` retains the private foreign, stale,
+`animation_registry::retirement_tests` retains the private foreign, stale,
 expired and wrong-kind token cases, destruction reentry, competing retirement
-failures and subsequent clock ticks. `vsync_nesting_and_reentrancy` preserves
+failures and subsequent clock ticks. `animation_registry::tests` preserves
 the terminal capacity matrix and public owning-handle recovery after refusal.

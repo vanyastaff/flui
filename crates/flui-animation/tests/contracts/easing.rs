@@ -1,6 +1,6 @@
 //! Authored easing is immutable, canonical, finite and independent of query order.
 
-use flui_animation::__runtime::VsyncDriver;
+use flui_animation::__runtime::AnimationRegistryDriver;
 use flui_animation::{
     Curve, LinearStop, PiecewiseLinear, PiecewiseLinearError, SharedCurve, SimulationError,
     SimulationParameter, SpeedLimit, SpringCurve, SpringDescription, Tolerance,
@@ -322,8 +322,8 @@ fn equivalent_recreated_curves_keep_the_admitted_run() {
             duration: Duration::from_secs(1),
             curve: make(),
         };
-        let driver = VsyncDriver::new();
-        let registry = driver.vsync().clone();
+        let driver = AnimationRegistryDriver::new();
+        let registry = driver.registry().clone();
         let mut clock = MotionClock::new();
         let mut original = AnimatedValue::try_new(0.0, motion(), Some(&registry)).unwrap();
         let mut reference = AnimatedValue::try_new(0.0, motion(), Some(&registry)).unwrap();

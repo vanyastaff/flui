@@ -36,6 +36,7 @@ pub mod axis;
 pub mod axis_direction;
 pub mod bounds;
 pub mod circle;
+pub mod coordinate;
 pub mod corner;
 pub mod corners;
 pub mod edges;
@@ -55,7 +56,6 @@ pub mod rrect;
 pub mod rsuperellipse;
 pub mod size;
 pub mod snap;
-pub mod traits;
 pub mod transform;
 mod unit_quaternion;
 pub mod vector;
@@ -68,7 +68,7 @@ pub const PRECISION_ERROR_TOLERANCE: f64 = 1e-10;
 /// Common imports.
 pub mod prelude {
     pub use super::axis::Axis;
-    pub use super::traits::{
+    pub use super::coordinate::{
         Along, CoordinateSpace, DeviceCoord, FloatUnit, GeometryOps, Half, IsZero, NumericUnit,
         Sign,
     };
@@ -90,6 +90,10 @@ pub use axis::Axis;
 pub use axis_direction::AxisDirection;
 pub use bounds::{Bounds, bounds};
 pub use circle::Circle;
+pub use coordinate::{
+    Along, ApproxEq, CoordinateSpace, DeviceCoord, Double, FloatUnit, GeometryOps, Half, IsZero,
+    NumericUnit, Sign,
+};
 pub use corner::Corner;
 pub use corners::{Corners, corners};
 pub use edges::{Edges, edges};
@@ -125,10 +129,6 @@ pub use size::{Size, size};
 pub use snap::{
     DevicePixelRatio, StrokeWidth, cover, cover_device, device_extent, device_rect_covering,
     device_size, resolve_stroke_width, snap, snap_device, snap_edges, snap_point,
-};
-pub use traits::{
-    Along, ApproxEq, CoordinateSpace, DeviceCoord, Double, FloatUnit, GeometryOps, Half, IsZero,
-    NumericUnit, Sign,
 };
 pub use transform::Transform;
 pub use unit_quaternion::UnitQuaternion;

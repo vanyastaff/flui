@@ -301,7 +301,7 @@ accessor such as `current_frame()`.
 of them fails to compile there until it is classified, and probes every
 `RefCell` and `Mutex` a callback could observe. It runs from inside a
 post-frame callback and a frame-completion waker
-(`callbacks_run_with_no_scheduler_lock_held`). Lifecycle listeners are a
+(`scheduler::lock_discipline_tests`). Lifecycle listeners are a
 `Notifier`, held by the `Subscription` that `listen_lifecycle_state` returns:
 the notifier lends no borrow of its list to a listener it runs, and a detached
 listener drops after its borrow ends, since its captures may re-enter the
@@ -450,7 +450,7 @@ That predicate has two halves, and only the first belongs to the registry:
   - **A frames-enabled edge re-issues a demand the pump left for dead while
     frames were disabled**: the case the pump's own re-check cannot reach,
     since it reads `frames_enabled` false there and stays silent on purpose.
-    **The carrier is `handle_app_lifecycle_state_change`**, which requests a
+    **The carrier is `handle_app_lifecycle_state_changed`**, which requests a
     frame on exactly the disabled→enabled edge, pinned by
     `lifecycle_reenable_edge_schedules_exactly_one_frame`. That is the edge a
     real app crosses, and the sequence is reachable rather than theoretical:

@@ -11,27 +11,8 @@ use std::{
 use flui_foundation::{ManualClock, TextSize};
 use flui_interaction::gesture::GestureArenaMember;
 use flui_painting::{TextSizing, TextSizingAdmissionError};
-use flui_runtime::{
-    sink::{FrameSink, SubmitVerdict},
-    ui_runtime::{RuntimeHostServices, TextSizingSettlement, UiRuntime},
-};
+use flui_runtime::ui_runtime::{RuntimeHostServices, TextSizingSettlement, UiRuntime};
 use flui_view::ViewExt as _;
-
-struct Sink;
-
-impl FrameSink for Sink {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (400, 400)
-    }
-
-    fn submit(
-        &mut self,
-        _epoch: flui_foundation::FrameEpoch,
-        _: flui_layer::ScenePublication,
-    ) -> SubmitVerdict {
-        SubmitVerdict::Presented
-    }
-}
 
 struct FailingQuery(Rc<Cell<usize>>);
 
@@ -73,7 +54,7 @@ fn abandoned_numeric_answers_are_released(reject_sampling: bool) {
                 .boxed(),
         ]))
         .expect("mount text with two distinct numeric requirements");
-    let mut sink = Sink;
+    let mut sink = flui_runtime::testing::ScriptedSink::always_presents().with_size(400, 400);
     assert!(!runtime.pump(&mut clock, &mut sink).presented());
     let mut initial = runtime.take_text_sizing_frontiers();
     assert_eq!(initial.len(), 1, "one actual preparation frontier");

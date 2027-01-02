@@ -433,7 +433,7 @@ mod tests {
         use crate::owner::app_delivery::testing::{AppCall, AppLog, bound};
         use crate::platform::{AppHandler, ExitAnswer};
         use crate::{QuitAnswer, RefusedLinks};
-        use flui_platform::{Opened, SessionEndAnswer, SessionEndPhase, SystemNotice};
+        use flui_platform::{OpenedItems, SessionEndAnswer, SessionEndPhase, SystemNotice};
 
         /// The log, and on its first reopen AppKit reporting another.
         struct Reporting {
@@ -459,15 +459,15 @@ mod tests {
                     self.queued_inside.set(Some(queued));
                 }
             }
-            fn opened(&self, owner: &OwnerPlatform, opened: Opened) {
-                self.log.opened(owner, opened);
+            fn opened(&self, owner: &OwnerPlatform, opened_items: OpenedItems) {
+                self.log.opened(owner, opened_items);
             }
             fn refused_links(
                 &self,
                 owner: &OwnerPlatform,
-                opened: &Opened,
+                opened_items: &OpenedItems,
             ) -> Option<RefusedLinks> {
-                self.log.refused_links(owner, opened)
+                self.log.refused_links(owner, opened_items)
             }
             fn session_end(
                 &self,

@@ -409,14 +409,14 @@ fn every_published_attribute_reads_through_the_consumer() {
         Row::new(
             "a terminal place in set is dropped",
             R::ListItem,
-            |a| a.collection.position_in_set = Some(i32::MAX as usize),
+            |a| a.collection.set_position_in_set(Some(i32::MAX as usize)),
             // The adapters add one as an `i32`, which `i32::MAX` cannot take.
             |n| n.position_in_set().is_none(),
         ),
         Row::new(
             "place in set",
             R::ListItem,
-            |a| a.collection.position_in_set = Some(2),
+            |a| a.collection.set_position_in_set(Some(2)),
             // Zero-based, as AccessKit documents; the adapters add one. The
             // size is the container's: `a_member_reads_its_size_from_its_container`.
             |n| n.position_in_set() == Some(2) && n.size_of_set().is_none(),
@@ -424,13 +424,13 @@ fn every_published_attribute_reads_through_the_consumer() {
         Row::new(
             "size of the set a node contains",
             R::List,
-            |a| a.collection.set_size = Some(SetSize::Known(9)),
+            |a| a.collection.set_set_size(Some(SetSize::Known(9))),
             |n| n.size_of_set() == Some(9),
         ),
         Row::new(
             "an unknown size of set",
             R::List,
-            |a| a.collection.set_size = Some(SetSize::Unknown),
+            |a| a.collection.set_set_size(Some(SetSize::Unknown)),
             // AccessKit has no "unknown"; a number would claim the set ends
             // where the built members do.
             |n| n.size_of_set().is_none(),
@@ -438,7 +438,7 @@ fn every_published_attribute_reads_through_the_consumer() {
         Row::new(
             "level of a tree item",
             R::TreeItem,
-            |a| a.collection.level = NonZeroU32::new(3),
+            |a| a.collection.set_level(NonZeroU32::new(3)),
             // One-based for the author, zero-based in AccessKit.
             |n| n.level() == Some(2),
         ),
@@ -446,7 +446,8 @@ fn every_published_attribute_reads_through_the_consumer() {
             "rows and columns of a table",
             R::Table,
             |a| {
-                a.collection.table = Some(TableShape::new(SetSize::Known(40), SetSize::Known(5)));
+                a.collection
+                    .set_table(Some(TableShape::new(SetSize::Known(40), SetSize::Known(5))));
             },
             |n| n.data().row_count() == Some(40) && n.data().column_count() == Some(5),
         ),
@@ -454,14 +455,15 @@ fn every_published_attribute_reads_through_the_consumer() {
             "an unknown row count",
             R::Grid,
             |a| {
-                a.collection.table = Some(TableShape::new(SetSize::Unknown, SetSize::Known(5)));
+                a.collection
+                    .set_table(Some(TableShape::new(SetSize::Unknown, SetSize::Known(5))));
             },
             |n| n.data().row_count().is_none() && n.data().column_count() == Some(5),
         ),
         Row::new(
             "a cell's place in its table",
             R::Cell,
-            |a| a.collection.cell = Some(CellPosition::new(nz(5), nz(2))),
+            |a| a.collection.set_cell(Some(CellPosition::new(nz(5), nz(2)))),
             // One-based for the author, zero-based in AccessKit, one span of
             // each unless the cell says otherwise.
             |n| {
@@ -474,13 +476,13 @@ fn every_published_attribute_reads_through_the_consumer() {
         Row::new(
             "a row's own index",
             R::Row,
-            |a| a.collection.row = Some(nz(7)),
+            |a| a.collection.set_row(Some(nz(7))),
             |n| n.data().row_index() == Some(6) && n.data().column_index().is_none(),
         ),
         Row::new(
             "a level too deep for the adapters",
             R::TreeItem,
-            |a| a.collection.level = NonZeroU32::new(u32::MAX),
+            |a| a.collection.set_level(NonZeroU32::new(u32::MAX)),
             // The adapters add one and convert to `i32`: a level past it
             // would read as no level at all, so it is not published.
             |n| n.level().is_none(),
@@ -489,7 +491,8 @@ fn every_published_attribute_reads_through_the_consumer() {
             "a cell that spans",
             R::GridCell,
             |a| {
-                a.collection.cell = Some(CellPosition::new(nz(1), nz(1)).spanning(nz(2), nz(3)));
+                a.collection
+                    .set_cell(Some(CellPosition::new(nz(1), nz(1)).spanning(nz(2), nz(3))));
             },
             |n| n.data().row_span() == Some(2) && n.data().column_span() == Some(3),
         ),
@@ -498,7 +501,8 @@ fn every_published_attribute_reads_through_the_consumer() {
             R::GridCell,
             |a| {
                 let huge = NonZeroUsize::new(usize::MAX).expect("usize::MAX is non-zero");
-                a.collection.cell = Some(CellPosition::new(nz(2), nz(2)).spanning(huge, nz(1)));
+                a.collection
+                    .set_cell(Some(CellPosition::new(nz(2), nz(2)).spanning(huge, nz(1))));
             },
             // An omitted span reads as one, which would misplace the cell: it
             // is not published at all.
@@ -511,19 +515,19 @@ fn every_published_attribute_reads_through_the_consumer() {
         Row::new(
             "the sort of a column",
             R::ColumnHeader,
-            |a| a.collection.sort = Some(SortDirection::Descending),
+            |a| a.collection.set_sort(Some(SortDirection::Descending)),
             |n| n.sort_direction() == Some(accesskit::SortDirection::Descending),
         ),
         Row::new(
             "a container that selects many",
             R::ListBox,
-            |a| a.collection.multiselectable = Some(true),
+            |a| a.collection.set_multiselectable(Some(true)),
             |n| n.is_multiselectable(),
         ),
         Row::new(
             "a container that selects one",
             R::ListBox,
-            |a| a.collection.multiselectable = Some(false),
+            |a| a.collection.set_multiselectable(Some(false)),
             |n| !n.is_multiselectable(),
         ),
         Row::new(
@@ -839,8 +843,9 @@ fn an_inapplicable_attribute_is_not_published() {
             "a table shape on a set container with no role",
             R::None,
             |a| {
-                a.collection.set_size = Some(SetSize::Known(3));
-                a.collection.table = Some(TableShape::new(SetSize::Known(3), SetSize::Known(3)));
+                a.collection.set_set_size(Some(SetSize::Known(3)));
+                a.collection
+                    .set_table(Some(TableShape::new(SetSize::Known(3), SetSize::Known(3))));
             },
             // The node is published as the list it stands for, so it is held
             // to what ARIA gives a list: no table, however it was declared.
@@ -849,39 +854,40 @@ fn an_inapplicable_attribute_is_not_published() {
         Row::new(
             "a level on a button",
             R::Button,
-            |a| a.collection.level = NonZeroU32::new(2),
+            |a| a.collection.set_level(NonZeroU32::new(2)),
             |n| n.level().is_none(),
         ),
         Row::new(
             "a table shape on a list",
             R::List,
             |a| {
-                a.collection.table = Some(TableShape::new(SetSize::Known(3), SetSize::Known(3)));
+                a.collection
+                    .set_table(Some(TableShape::new(SetSize::Known(3), SetSize::Known(3))));
             },
             |n| n.data().row_count().is_none() && n.data().column_count().is_none(),
         ),
         Row::new(
             "a cell position on a list item",
             R::ListItem,
-            |a| a.collection.cell = Some(CellPosition::new(nz(1), nz(1))),
+            |a| a.collection.set_cell(Some(CellPosition::new(nz(1), nz(1)))),
             |n| n.data().row_index().is_none() && n.data().column_index().is_none(),
         ),
         Row::new(
             "a column and spans on a row",
             R::Row,
-            |a| a.collection.cell = Some(CellPosition::new(nz(1), nz(2))),
+            |a| a.collection.set_cell(Some(CellPosition::new(nz(1), nz(2)))),
             |n| n.data().row_index().is_none() && n.data().column_index().is_none(),
         ),
         Row::new(
             "a sort on a cell",
             R::Cell,
-            |a| a.collection.sort = Some(SortDirection::Ascending),
+            |a| a.collection.set_sort(Some(SortDirection::Ascending)),
             |n| n.sort_direction().is_none(),
         ),
         Row::new(
             "multiselectable on a button",
             R::Button,
-            |a| a.collection.multiselectable = Some(true),
+            |a| a.collection.set_multiselectable(Some(true)),
             |n| !n.is_multiselectable(),
         ),
         Row::new(
@@ -923,13 +929,14 @@ fn an_inapplicable_attribute_is_not_published() {
 /// publishes as a list.
 #[test]
 fn a_member_reads_its_size_from_its_container() {
-    let member = |position: usize| SemanticsAttributes {
-        role: SemanticsRole::ListItem,
-        collection: crate::collection::Collection {
-            position_in_set: Some(position),
-            ..Default::default()
-        },
-        ..SemanticsAttributes::default()
+    let member = |position: usize| {
+        let mut collection = crate::collection::Collection::default();
+        collection.set_position_in_set(Some(position));
+        SemanticsAttributes {
+            role: SemanticsRole::ListItem,
+            collection,
+            ..SemanticsAttributes::default()
+        }
     };
     let members = [member(0), member(1), member(2)];
     let members: Vec<&SemanticsAttributes> = members.iter().collect();
@@ -938,12 +945,11 @@ fn a_member_reads_its_size_from_its_container() {
         (SemanticsRole::ListBox, Role::ListBox),
         (SemanticsRole::None, Role::List),
     ] {
+        let mut collection = crate::collection::Collection::default();
+        collection.set_set_size(Some(SetSize::Known(9)));
         let container = SemanticsAttributes {
             role: container_role,
-            collection: crate::collection::Collection {
-                set_size: Some(SetSize::Known(9)),
-                ..Default::default()
-            },
+            collection,
             ..SemanticsAttributes::default()
         };
         let read = read_tree(&container, &members, 0, false, |node| {

@@ -48,9 +48,9 @@ use flui_protocol::session::{Isolation, Placement};
 use serde_json::{Value, json};
 
 use self::devices::{Command, Devices, Release};
-use self::devtools::{COMMAND_TIMEOUT, Failure, PageLines, Posted, Session, returned};
+use self::devtools::{COMMAND_TIMEOUT, Failure, PageLines, PendingCommand, Session, returned};
 use self::page::PageServer;
-use crate::browser::{self, Started};
+use crate::browser::{self, StartingBrowser};
 use crate::coordinates::WindowGeometry;
 
 use crate::error::{Error, Result};
@@ -196,20 +196,20 @@ impl ChromeLane {
     fn play(&self, commands: Vec<Command>) -> std::result::Result<(), (Failure, &'static str)> {
         let mut commands = commands.into_iter().peekable();
         while commands.peek().is_some() {
-            let mut posted = Vec::with_capacity(BATCH);
+            let mut pending_commands = Vec::with_capacity(BATCH);
             for (method, params) in commands.by_ref().take(BATCH) {
                 let command =
                     self.session
                         .post_input(method, params, COMMAND_TIMEOUT, self.documents_ended);
                 let is_posted = command.is_ok();
-                posted.push((method, command));
+                pending_commands.push((method, command));
                 if !is_posted {
                     break;
                 }
             }
-            for (method, posted) in posted {
+            for (method, posted) in pending_commands {
                 posted
-                    .and_then(Posted::answer)
+                    .and_then(PendingCommand::answer)
                     .map_err(|failure| (failure, method))?;
             }
         }
@@ -223,7 +223,7 @@ impl ChromeLane {
         let mut why = None;
         for batch in releases.chunks(BATCH) {
             let left = deadline.saturating_duration_since(Instant::now());
-            let posted: Vec<_> = batch
+            let pending_commands: Vec<_> = batch
                 .iter()
                 .map(|release| {
                     let (method, params) = release.command.clone();
@@ -231,8 +231,8 @@ impl ChromeLane {
                         .post_input(method, params, left, self.documents_ended)
                 })
                 .collect();
-            for (release, posted) in batch.iter().zip(posted) {
-                match posted.and_then(Posted::answer) {
+            for (release, posted) in batch.iter().zip(pending_commands) {
+                match posted.and_then(PendingCommand::answer) {
                     Ok(_) => self.devices.let_go(release),
                     Err(Failure::Refused(_)) if release.is_refused_when_idle() => {
                         self.devices.let_go(release);
@@ -277,7 +277,7 @@ fn lane_error(message: String) -> Error {
 fn acting(failure: Failure, method: &str) -> Error {
     match failure {
         Failure::Timeout => Error::Timeout {
-            awaited: crate::error::Awaited::Host,
+            awaited: crate::error::AwaitedCondition::Host,
             effect: Some(Effect::new(EffectKind::MayHaveRun).detail(format!(
                 "the browser did not answer `{method}` in time; it may have taken the input"
             ))),
@@ -446,7 +446,7 @@ pub(crate) fn launch(
     let chrome = browser::installed().ok_or_else(|| {
         unavailable("no Chrome on this host; set FLUI_CHROME to its executable".to_owned())
     })?;
-    let Started {
+    let StartingBrowser {
         browser,
         commands,
         messages,

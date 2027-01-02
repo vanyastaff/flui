@@ -48,7 +48,7 @@ pub(super) fn on_display(ui_runtime: &UiRuntime, period: Duration) {
 
 /// One frame that repaints the whole tree, so the window presents it.
 fn presented_frame(ui_runtime: &UiRuntime, sink: &mut ScriptedSink) {
-    ui_runtime.pipeline_for_test().with_mut(|pipeline| {
+    ui_runtime.probe().pipeline().with_mut(|pipeline| {
         if let Some(root) = pipeline.root_id() {
             pipeline.mark_needs_paint(root);
         }

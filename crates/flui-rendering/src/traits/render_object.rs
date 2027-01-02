@@ -198,7 +198,7 @@ pub enum LineOwner {
 /// All default to no-op / `None`. Override on `RenderBox` or `RenderSliver`
 /// (the blanket impls forward every call from `RenderObject<P>` to the
 /// protocol-specific trait). Direct `RenderObject<P>` impls (e.g.
-/// `RenderView`) get the defaults for free.
+/// `RenderRoot`) get the defaults for free.
 ///
 /// # Hot-reload note
 ///
@@ -623,6 +623,13 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         true
     }
 
+    /// Whether the node's whole picture is that of its children in order, each where the layout put it: it
+    /// draws nothing, and names no effect, cut or move. The pipeline then takes its children without a
+    /// call of [`paint_raw`](Self::paint_raw), where they show and where they are hidden. Default: `false`.
+    fn only_holds_children(&self) -> bool {
+        false
+    }
+
     /// How far this node's whole drawing, its children included, is shown from where the node
     /// lies, when it is shown there by a plain move: a translation at rest, which is worth no
     /// layer.
@@ -782,9 +789,10 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// [`hit_test_transform`](Self::hit_test_transform) and no
     /// [`hit_slop_area`](Self::hit_slop_area). Typed render objects answer
     /// through `RenderBox::HIT_TEST_STAYS_IN_SIZE`, so the answer is a property
-    /// of the type. A parent's layout records its children's answers, so an
-    /// implementor whose answer changes marks its parent for layout when it
-    /// does. Default: `false`.
+    /// of the type. The pipeline caches this answer in
+    /// `RenderFlags::HIT_TEST_STAYS_IN_SIZE` when the node is constructed, so
+    /// an implementor's answer must remain constant for its lifetime. Default:
+    /// `false`.
     fn hit_test_stays_in_size(&self) -> bool {
         false
     }
@@ -1034,6 +1042,15 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// doc.
     fn attach(&mut self, handle: crate::pipeline::LocalRenderInvalidationHandle) {
         let _ = handle;
+    }
+
+    /// Whether a hit inside this node at the time `at` is its own and reaches none of its children:
+    /// what the window shows there then is not where the children were laid out. A viewport whose
+    /// content went on by itself while the application was busy answers so (ADR-0639 §7). Asked of a
+    /// box, for a time other than [`TrackTime::REST`](flui_layer::TrackTime::REST). Default: `false`.
+    fn keeps_hits_at(&self, at: flui_layer::TrackTime) -> bool {
+        let _ = at;
+        false
     }
 
     /// The raster side drew the scene this node's paint effects stated a track in at `at`, by when

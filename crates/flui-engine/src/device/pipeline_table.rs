@@ -10,7 +10,7 @@ use std::{
 #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
 use crate::device::bytecode::hlsl::Group;
 use crate::device::{
-    built_once::{BuiltOnce, Found, Interned},
+    built_once::{BuiltOnce, InternTable, ObjectOrigin},
     pipeline_descriptor::{PipelineDescriptor, Stage},
     shader::{Shader, Shaders},
 };
@@ -26,9 +26,9 @@ use crate::device::{
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PipelineTable {
     shaders: Shaders,
-    group_layouts: Interned<Box<[wgpu::BindGroupLayoutEntry]>, GroupLayout>,
-    pipeline_layouts: Interned<Box<[Option<GroupLayout>]>, PipelineLayout>,
-    pipelines: Interned<PipelineState, wgpu::RenderPipeline>,
+    group_layouts: InternTable<Box<[wgpu::BindGroupLayoutEntry]>, GroupLayout>,
+    pipeline_layouts: InternTable<Box<[Option<GroupLayout>]>, PipelineLayout>,
+    pipelines: InternTable<PipelineState, wgpu::RenderPipeline>,
     #[cfg(all(test, feature = "testing"))]
     pub(crate) watch: watch::Watch,
 }
@@ -106,7 +106,7 @@ impl PipelineLayout {
             groups,
             made,
         } = &*self.0;
-        let (object, found) = made.get_or_build(|| {
+        let (object, object_origin) = made.get_or_build(|| {
             let groups: Vec<_> = groups.iter().map(|group| group.as_deref()).collect();
             #[expect(
                 clippy::disallowed_methods,
@@ -118,7 +118,10 @@ impl PipelineLayout {
                 immediate_size: 0,
             })
         });
-        (object, found == Found::Built && made.is_empty())
+        (
+            object,
+            object_origin == ObjectOrigin::Built && made.is_empty(),
+        )
     }
 }
 
@@ -192,7 +195,7 @@ impl PipelineTable {
         layout: &PipelineLayout,
         descriptor: &PipelineDescriptor<'_>,
         create: impl FnOnce() -> wgpu::RenderPipeline,
-    ) -> (wgpu::RenderPipeline, Found) {
+    ) -> (wgpu::RenderPipeline, ObjectOrigin) {
         self.pipelines
             .get_or_build(PipelineState::of(layout, descriptor), create)
     }
@@ -320,10 +323,10 @@ pub(crate) mod watch {
     use flui_foundation::sync::CrossThreadMutex;
 
     #[derive(Clone, Debug, Default)]
-    pub(crate) struct Watch(Arc<CrossThreadMutex<Watched>>);
+    pub(crate) struct Watch(Arc<CrossThreadMutex<WatchLog>>);
 
     #[derive(Debug, Default)]
-    struct Watched {
+    struct WatchLog {
         begun: Vec<String>,
         compiled: Vec<String>,
         /// The labels of the pipelines whose shaders were not written as HLSL.
@@ -396,7 +399,7 @@ pub(crate) mod watch {
             self.0.lock().without_hlsl.clone()
         }
 
-        pub(in crate::device) fn has_no_hlsl(&self, label: &str) {
+        pub(in crate::device) fn record_missing_hlsl(&self, label: &str) {
             self.0.lock().without_hlsl.push(label.to_owned());
         }
 
@@ -404,13 +407,13 @@ pub(crate) mod watch {
             self.0.lock().compiled.push(wgsl.to_owned());
         }
 
-        pub(in crate::device) fn begins(&self, device: &wgpu::Device, label: &str) {
+        pub(in crate::device) fn on_build_started(&self, device: &wgpu::Device, label: &str) {
             let (hold, refused) = {
-                let mut watched = self.0.lock();
-                watched.begun.push(label.to_owned());
+                let mut watch_log = self.0.lock();
+                watch_log.begun.push(label.to_owned());
                 (
-                    watched.hold.take_if(|hold| hold.label == label),
-                    watched.refused.take_if(|refused| *refused == label),
+                    watch_log.hold.take_if(|hold| hold.label == label),
+                    watch_log.refused.take_if(|refused| *refused == label),
                 )
             };
             if let Some(hold) = hold {
@@ -571,7 +574,7 @@ mod tests {
     /// src/device/pipeline_table.rs
     /// -        self.pipeline_layouts.forget();
     /// ```
-    /// Make a layout without asking `Interned` and two of equal groups differ.
+    /// Make a layout without asking `InternTable` and two of equal groups differ.
     /// ```diff
     /// src/device/pipeline_table.rs
     /// +        self.pipeline_layouts.forget();

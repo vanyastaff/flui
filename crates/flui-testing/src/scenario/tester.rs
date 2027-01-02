@@ -19,7 +19,7 @@ use flui_protocol::input::{
     ScrollUntilVisibleParams, SwipeParams, TapParams, TypeMode, TypeTextParams,
 };
 use flui_protocol::inspect::{InspectLevel, InspectParams, InspectReading};
-use flui_protocol::layout::{ExplainParams, LayoutReading, Placed, Spacing};
+use flui_protocol::layout::{ExplainParams, LayoutReading, RelativePlacement, Spacing};
 use flui_protocol::locator::{LocateParams, Locator, Match, STRICT_CANDIDATES, resolve_strict};
 use flui_protocol::method::{
     AuditScreen, ElementActionability, ElementDoubleTap, ElementDragTo, ElementFling,
@@ -28,17 +28,19 @@ use flui_protocol::method::{
     InputInject, InspectRenderTree, InspectWidgetTree, LayoutExplain, Method, WindowMethod,
     WindowSnapshot,
 };
-use flui_protocol::tree::{Node, ReadParams, TextLimit, Tree, WindowId, element_line, outline};
+use flui_protocol::tree::{
+    Node, ReadParams, TextLimit, Tree, TreeDiagnostic, WindowId, element_line, outline,
+};
 use flui_protocol::verdict::Verdict;
 use flui_protocol::wait::{SettleScope, UnsettledCause, UnsettledReason, WaitEnd};
-use flui_protocol::wire::ActionName;
+use flui_protocol::wire::{ActionName, Role};
 use flui_view::IntoView;
 
 use super::capture::{CaptureSite, OpenWindow, StepCapture};
-use super::emulated::Emulated;
+use super::emulated::EmulatedSettings;
 use super::error::{Diagnosis, TestError};
 use super::find::{Find, Many, One, Quantity};
-use super::headless::{Headless, Observed};
+use super::headless::{Headless, ObservedWindow};
 use super::matcher::Matcher;
 use super::report::{Exit, Report, Running, TestReport, write_report};
 use super::target::Target;
@@ -63,9 +65,9 @@ const JOURNAL_KEPT: usize = 32;
 /// [`TestError`]; the plain form panics at its caller. The tester keeps no copy of the
 /// application's state: what is settled is the host's, the input held between steps is the
 /// agent's (ADR-0400 §2), and the wait loop is the connection's. A tester over
-/// [`Headless<Unobserved>`](super::Unobserved), which has no agent, pumps, settles and freezes on
-/// its host's own list of causes, reads its frame, measures, and performs a gesture as it was
-/// built ([`Tester::perform`]) as host input, refusing one that ends holding input, since no
+/// [`Headless<UnobservedWindow>`](super::UnobservedWindow), which has no agent, pumps, settles and
+/// freezes on its host's own list of causes, reads its frame, measures, and performs a gesture as
+/// it was built ([`Tester::perform`]) as host input, refusing one that ends holding input, since no
 /// agent keeps it.
 ///
 /// ```
@@ -184,7 +186,7 @@ impl Journal {
     }
 }
 
-impl Tester<Headless<Observed>> {
+impl Tester<Headless<ObservedWindow>> {
     /// Mount `view` in an 800 by 600 window, as `run_app` mounts it: the window is handed to its
     /// agent and two frames are presented, so the first read finds a tree.
     ///
@@ -204,7 +206,8 @@ impl Tester<Headless<Observed>> {
     /// When a registration of `window` conflicts with another, or a first frame fails.
     #[track_caller]
     #[must_use]
-    pub fn mount_in(view: impl IntoView, window: TestWindow) -> Self {
+    pub fn mount_in(view: impl IntoView, window: impl Into<TestWindow>) -> Self {
+        let window = window.into();
         let connection = Headless::mount(view, &window);
         let id = connection.window_id();
         Self::over(connection, id)
@@ -362,6 +365,11 @@ impl<C: Target> Tester<C> {
         &mut self.connection
     }
 
+    /// Mark the tester as ended so `Drop` skips end checks (used by [`Tester::kill`]).
+    pub(crate) fn mark_ended(&mut self) {
+        self.ended = true;
+    }
+
     /// The connection, to a step that has begun: it has let go of any step a window held.
     pub(crate) fn connection_of_step(&mut self) -> &mut C {
         &mut self.connection
@@ -481,6 +489,42 @@ impl<C: Connection> Tester<C> {
         Ok(self.returned(&step, matches))
     }
 
+    /// Whether any element `find` matches is visible now: inside the window and every clipping
+    /// ancestor, read without waiting or advancing the clock.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_is_visible`] fails.
+    #[track_caller]
+    #[must_use]
+    pub fn is_visible<Q: Quantity>(&mut self, find: &Find<Q>) -> bool {
+        let result = self.try_is_visible(find);
+        self.raised(result)
+    }
+
+    /// Whether any element `find` matches is visible now, read without waiting or advancing the
+    /// clock.
+    ///
+    /// # Errors
+    ///
+    /// [`TestError::Agent`] when the window cannot answer.
+    #[track_caller]
+    pub fn try_is_visible<Q: Quantity>(&mut self, find: &Find<Q>) -> Result<bool, TestError> {
+        let step = self.step("is_visible", Location::caller());
+        let _running = self.report.guard(step.verb, step.caller);
+        let matches = self.locate(&step, find.locator(), None)?.matches;
+        for matched in &matches {
+            let facts = self
+                .connection
+                .call::<ElementActionability>(ActionabilityParams::new(matched.element))
+                .map_err(|error| self.call_error(&step, Some(find.locator()), error))?;
+            if facts.visible {
+                return Ok(self.returned(&step, true));
+            }
+        }
+        Ok(self.returned(&step, false))
+    }
+
     /// The bounds of the one element `find` names, in the window's logical pixels.
     ///
     /// # Panics
@@ -592,7 +636,10 @@ impl<C: Connection> Tester<C> {
     pub fn try_expect_centred(&mut self, find: &Find<One>) -> Result<(), TestError> {
         let expected = "is not in the centre of the box drawn around it";
         self.stands(find, expected, Location::caller(), |reading| {
-            reading.placed.as_ref().is_some_and(Placed::is_centred)
+            reading
+                .placed
+                .as_ref()
+                .is_some_and(RelativePlacement::is_centred)
         })
     }
 
@@ -1194,7 +1241,7 @@ impl<C: Connection> Tester<C> {
     ///
     /// The frame is the one the window last presented, whatever still moves in it: a screen
     /// with an animation running is audited at a frame that holds still, through
-    /// [`Settled::audit`] after [`settle`](Self::settle) or [`freeze_at`](Self::freeze_at).
+    /// [`StillFrame::audit`] after [`settle`](Self::settle) or [`freeze_at`](Self::freeze_at).
     ///
     /// The end of every test audits its last frame by [`EndChecks::RULES`]; this verb audits a
     /// frame in the middle of one, and by the rules the test names.
@@ -1302,10 +1349,10 @@ impl<C: Connection> Tester<C> {
         })
     }
 
-    /// Show the window as it is for a user with other preferences: `emulated` lies over what the
-    /// host reports and under the application's motion policy, in the place of the set before it,
-    /// until the test ends or [`Emulated::new`] is set (`emulation.set_preferences`, ADR-0605). The
-    /// next frame is built in it.
+    /// Show the window as it is for a user with other preferences: `emulated_settings` lies over
+    /// what the host reports and under the application's motion policy, in the place of the set
+    /// before it, until the test ends or [`EmulatedSettings::new`] is set
+    /// (`emulation.set_preferences`, ADR-0605). The next frame is built in it.
     ///
     /// It goes over the connection, so it works on a device too, whose system the test cannot set.
     /// [`TestPlatform::set_system_preferences`](super::TestPlatform::set_system_preferences) is the
@@ -1315,8 +1362,8 @@ impl<C: Connection> Tester<C> {
     ///
     /// As [`Self::try_emulate`] fails.
     #[track_caller]
-    pub fn emulate(&mut self, emulated: Emulated) {
-        let result = self.try_emulate(emulated);
+    pub fn emulate(&mut self, emulated_settings: EmulatedSettings) {
+        let result = self.try_emulate(emulated_settings);
         self.raised(result);
     }
 
@@ -1327,10 +1374,10 @@ impl<C: Connection> Tester<C> {
     /// [`TestError::Agent`] for a value the protocol refuses, while a recording of the application's
     /// input runs, and when the window cannot answer: nothing is set then.
     #[track_caller]
-    pub fn try_emulate(&mut self, emulated: Emulated) -> Result<(), TestError> {
+    pub fn try_emulate(&mut self, emulated_settings: EmulatedSettings) -> Result<(), TestError> {
         let step = self.step("emulate", Location::caller());
         let _running = self.report.guard(step.verb, step.caller);
-        (emulated.to_wire())
+        (emulated_settings.to_wire())
             .map_err(invalid_argument)
             .and_then(|set| {
                 let params = EmulationParams::new(self.window, set);
@@ -1586,7 +1633,9 @@ impl<C: Connection> Tester<C> {
     /// # Errors
     ///
     /// [`TestError::Unsatisfied`] when the condition did not hold within the limit, or the
-    /// application went idle with it false, naming what kept it busy.
+    /// application went idle with it false, naming what kept it busy;
+    /// [`TestError::UnpublishedIdentifier`] when nothing matched and `find` names a lifted
+    /// identifier.
     #[track_caller]
     pub fn try_expect<Q: Quantity>(
         &mut self,
@@ -1604,6 +1653,26 @@ impl<C: Connection> Tester<C> {
         if outcome.end == WaitEnd::Satisfied {
             self.returned(&step, ());
             return Ok(());
+        }
+        if outcome.observation.matched.is_empty() {
+            let tree = self
+                .connection
+                .call::<WindowSnapshot>(ReadParams::new(self.window))
+                .ok();
+            if let Some((identifier, control)) = tree
+                .as_ref()
+                .and_then(|tree| unpublished_identifier(tree, find.locator()))
+            {
+                let nearest = tree
+                    .as_ref()
+                    .map_or_else(Vec::new, |tree| nearest(find.locator(), tree));
+                return Err(TestError::UnpublishedIdentifier {
+                    find: Box::new(find.locator().clone()),
+                    identifier,
+                    control,
+                    diagnosis: Box::new(self.diagnosis(&step, nearest, outcome.unsettled)),
+                });
+            }
         }
         let seen = outcome
             .observation
@@ -1819,7 +1888,20 @@ impl<C: Connection> Tester<C> {
             .connection
             .call::<WindowSnapshot>(ReadParams::new(self.window))
             .ok();
-        let nearest = tree.map_or_else(Vec::new, |tree| nearest(find, &tree));
+        let nearest = tree
+            .as_ref()
+            .map_or_else(Vec::new, |tree| nearest(find, tree));
+        if let Some((identifier, control)) = tree
+            .as_ref()
+            .and_then(|tree| unpublished_identifier(tree, find))
+        {
+            return TestError::UnpublishedIdentifier {
+                find: Box::new(find.clone()),
+                identifier,
+                control,
+                diagnosis: Box::new(self.diagnosis(step, nearest, Vec::new())),
+            };
+        }
         TestError::NotFound {
             find: Box::new(find.clone()),
             diagnosis: Box::new(self.diagnosis(step, nearest, Vec::new())),
@@ -1922,7 +2004,9 @@ impl<C: Target + VirtualClock> Tester<C> {
     }
 
     /// Move the clock by `by`, in frames of [`FRAME`], the last one shorter when `by` is not a
-    /// whole number of frames.
+    /// whole number of frames. By zero, a window mounted in memory runs one frame at the time of the
+    /// last: what was asked since is shown, and an animation started since counts from there. An
+    /// application run whole has the turn of its loop, and its frame at the next refresh.
     ///
     /// # Panics
     ///
@@ -1953,10 +2037,10 @@ impl<C: Target + VirtualClock> Tester<C> {
     ///
     /// As [`Self::try_settle`] fails.
     #[track_caller]
-    pub fn settle(&mut self) -> Settled<'_, C> {
+    pub fn settle(&mut self) -> StillFrame<'_, C> {
         let at = self.settle_step(Location::caller());
         let at = self.raised(at);
-        Settled {
+        StillFrame {
             frame: at.frame,
             running: Vec::new(),
             tester: self,
@@ -1970,9 +2054,9 @@ impl<C: Target + VirtualClock> Tester<C> {
     /// [`TestError::NotSettled`] naming every cause still holding it, a repeating animation
     /// among them: [`Self::freeze_at`] holds such a frame instead.
     #[track_caller]
-    pub fn try_settle(&mut self) -> Result<Settled<'_, C>, TestError> {
+    pub fn try_settle(&mut self) -> Result<StillFrame<'_, C>, TestError> {
         let at = self.settle_step(Location::caller())?;
-        Ok(Settled {
+        Ok(StillFrame {
             frame: at.frame,
             running: Vec::new(),
             tester: self,
@@ -1989,15 +2073,17 @@ impl<C: Target + VirtualClock> Tester<C> {
 
     /// Run the application for `after`, then hold the frame at that instant with the causes
     /// still running named: a screen with a repeating animation has a still frame at a stated
-    /// instant, and no switch in the widget.
+    /// instant, and no switch in the widget. At zero, the frame held is the one shown now.
     ///
     /// # Panics
     ///
     /// With the first failure a frame raised.
     #[track_caller]
-    pub fn freeze_at(&mut self, after: Duration) -> Settled<'_, C> {
+    pub fn freeze_at(&mut self, after: Duration) -> StillFrame<'_, C> {
         let caller = Location::caller();
-        self.advance("freeze_at", caller, after);
+        if !after.is_zero() {
+            self.advance("freeze_at", caller, after);
+        }
         let step = self.step("freeze_at", caller);
         let _running = self.report.guard(step.verb, step.caller);
         let running = match self.connection.settle(Duration::ZERO) {
@@ -2008,7 +2094,7 @@ impl<C: Target + VirtualClock> Tester<C> {
             }
         };
         self.returned(&step, ());
-        Settled {
+        StillFrame {
             frame: self.connection.reading().frame,
             running,
             tester: self,
@@ -2066,22 +2152,22 @@ pub struct SettledAt {
 
 /// A frame that does not move: what [`Tester::settle`] and [`Tester::freeze_at`] give, and
 /// nothing acts or pumps while it lives (ADR-0400 §6).
-pub struct Settled<'t, C: Target> {
+pub struct StillFrame<'t, C: Target> {
     frame: Option<u64>,
     running: Vec<UnsettledCause>,
     tester: &'t mut Tester<C>,
 }
 
-impl<C: Target> std::fmt::Debug for Settled<'_, C> {
+impl<C: Target> std::fmt::Debug for StillFrame<'_, C> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Settled")
+        f.debug_struct("StillFrame")
             .field("frame", &self.frame)
             .field("running", &self.running)
             .finish_non_exhaustive()
     }
 }
 
-impl<C: Target> Settled<'_, C> {
+impl<C: Target> StillFrame<'_, C> {
     /// The frame held, when the connection knows its number.
     #[must_use]
     pub fn frame(&self) -> Option<u64> {
@@ -2120,7 +2206,7 @@ impl<C: Target> Settled<'_, C> {
     }
 }
 
-impl<C: Connection> Settled<'_, C> {
+impl<C: Connection> StillFrame<'_, C> {
     /// [`Tester::audit`] of the frame held: an audit of a frame that does not move, which a
     /// screen with a repeating animation gets from [`Tester::freeze_at`] (ADR-0400 §6).
     ///
@@ -2203,6 +2289,64 @@ fn nearest(find: &Locator, tree: &Tree) -> Vec<String> {
         }
     }
     found
+}
+
+/// Whether `locator`, which matched nothing in `tree`, names an identifier the window reports on
+/// a node it lifts away: its own identifier, or a scope's (`within`, `has`) that no published
+/// node carries. A scope a published node satisfies leaves the miss to the rest of the locator
+/// (ADR-0240 §4 lets one identifier stand in several places); the target's own identifier is
+/// blamed even then, since the lifted instance may be the one its scope holds.
+fn unpublished_identifier(tree: &Tree, locator: &Locator) -> Option<(String, Option<String>)> {
+    let mut scopes: Vec<&str> = Vec::new();
+    let mut pending: Vec<&Locator> = Vec::new();
+    pending.extend(locator.within.as_deref());
+    pending.extend(locator.has.as_deref());
+    while let Some(scope) = pending.pop() {
+        scopes.extend(scope.identifier.as_deref());
+        pending.extend(scope.within.as_deref());
+        pending.extend(scope.has.as_deref());
+    }
+    if locator.identifier.is_none() && scopes.is_empty() {
+        return None;
+    }
+    let is_published = |identifier: &str| {
+        tree.nodes
+            .iter()
+            .any(|node| node.identifier.as_deref() == Some(identifier))
+    };
+    scopes.retain(|identifier| !is_published(identifier));
+    let mut wanted = scopes;
+    wanted.extend(locator.identifier.as_deref());
+    // A node lifted inside a control is preferred, since that fix differs.
+    let mut lifted = tree
+        .diagnostics
+        .iter()
+        .filter_map(|diagnostic| match diagnostic {
+            TreeDiagnostic::UnpublishedIdentifier { identifier, parent }
+                if wanted.contains(&identifier.as_str()) =>
+            {
+                Some((identifier, *parent))
+            }
+            _ => None,
+        })
+        .peekable();
+    let first = lifted.peek().map(|(identifier, _)| (*identifier).clone())?;
+    let pair = lifted
+        .find_map(|(identifier, parent)| {
+            let control = tree.nodes.iter().find(|node| node.id == parent)?;
+            names_from_contents(control.role).then(|| (identifier.clone(), Some(line_of(&control))))
+        })
+        .unwrap_or((first, None));
+    Some(pair)
+}
+
+/// Whether AccessKit names a node of `role` from the labels beneath it, so a group between them
+/// would cut its name.
+fn names_from_contents(role: Role) -> bool {
+    matches!(
+        role,
+        Role::Button | Role::CheckBox | Role::RadioButton | Role::Link | Role::MenuItem
+    )
 }
 
 /// The failure of a call whose arguments were refused before it was made, for `why`.

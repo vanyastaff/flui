@@ -215,7 +215,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let same_page = same_page(name, &routes, &widgets);
     let back_stack_canonical = back_stack_canonical(name, &routes, &widgets);
     let result_type = result_type(name, &routes, &widgets);
-    let nest::Generated { nest_site, impls } = nest::generate(name, &routes, &widgets);
+    let nest::NestExpansion { nest_site, impls } = nest::generate(name, &routes, &widgets);
     Ok(quote! {
         const _: () = {
             #[automatically_derived]
@@ -2096,8 +2096,8 @@ mod tests {
         let routes = Refusals::collect(|refusals| routes(input, refusals))
             .expect("BUG: the route type reads");
         let widgets: Path = parse_quote!(flui_widgets);
-        let generated = nest::generate(&input.ident, &routes, &widgets);
-        let impls: syn::File = syn::parse2(generated.impls).expect("BUG: the impls parse");
+        let nest_expansion = nest::generate(&input.ident, &routes, &widgets);
+        let impls: syn::File = syn::parse2(nest_expansion.impls).expect("BUG: the impls parse");
         impls
             .items
             .iter()

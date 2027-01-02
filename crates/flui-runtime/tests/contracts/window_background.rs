@@ -9,10 +9,11 @@ use std::sync::atomic::AtomicBool;
 
 use flui_foundation::PresentationAddress;
 use flui_foundation::geometry::Size;
-use flui_layer::{DamageRegion, FullReason, SceneBackground, ScenePublication};
+use flui_layer::{DamageRegion, FullReason, SceneBackground};
 use flui_painting::styling::{Color, OpaqueColor};
 use flui_runtime::owner::WindowObservation;
-use flui_runtime::sink::{FrameSink, SubmitVerdict};
+use flui_runtime::sink::SubmitVerdict;
+use flui_runtime::testing::ScriptedSink;
 use flui_runtime::ui_runtime::{RuntimeHostServices, UiRuntime};
 
 /// A window whose snapshot reports the backdrop the test sets.
@@ -45,27 +46,6 @@ impl flui_platform::WindowControl for SharedBackdrop {
     }
 
     fn request_close(&self, _asker: flui_platform::CloseAsker) {}
-}
-
-/// Keeps what each frame published.
-#[derive(Default)]
-struct Published(Rc<RefCell<Vec<(SceneBackground, DamageRegion)>>>);
-
-impl FrameSink for Published {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (40, 40)
-    }
-
-    fn submit(
-        &mut self,
-        _epoch: flui_foundation::FrameEpoch,
-        publication: ScenePublication,
-    ) -> SubmitVerdict {
-        self.0
-            .borrow_mut()
-            .push((publication.scene.background(), publication.damage));
-        SubmitVerdict::Presented
-    }
 }
 
 /// An idle window whose backdrop turns on, then whose colour changes,
@@ -106,9 +86,14 @@ fn background_change_publishes_and_damages_whole_frame() {
         ui_runtime_id: runtime.id(),
         presentation_id: id,
     };
-    let published = Published::default();
-    let frames = Rc::clone(&published.0);
-    let mut sink = published;
+    let frames = Rc::new(RefCell::new(Vec::new()));
+    let published = Rc::clone(&frames);
+    let mut sink = ScriptedSink::new(move |_, publication| {
+        let frame = (publication.scene.background(), publication.damage);
+        published.borrow_mut().push(frame);
+        SubmitVerdict::Presented
+    })
+    .with_size(40, 40);
     let mut pump = |runtime: &mut UiRuntime| {
         let _ = runtime.pump(
             &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),

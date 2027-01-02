@@ -835,12 +835,13 @@ mod tests {
 
     /// A secondary window's appearance batch reschedules that window, not the
     /// primary.
+    #[test]
     fn a_window_state_batch_redraws_the_window_it_came_from() {
         let mut runtime = UiRuntime::for_test();
         let primary = runtime.presentation_id();
         let secondary = runtime.install_second_presentation_for_test();
         for id in [primary, secondary] {
-            let _ = runtime.take_redraw_pending_for_test(id);
+            let _ = runtime.probe().take_redraw_pending(id);
         }
 
         PendingWindowState::from_observation(WindowObservation::Brightness(Brightness::Dark))
@@ -854,8 +855,8 @@ mod tests {
                 &|_| {},
             );
 
-        assert_eq!(runtime.take_redraw_pending_for_test(secondary), Some(true));
-        assert_eq!(runtime.take_redraw_pending_for_test(primary), Some(false));
+        assert_eq!(runtime.probe().take_redraw_pending(secondary), Some(true));
+        assert_eq!(runtime.probe().take_redraw_pending(primary), Some(false));
     }
 
     #[test]
@@ -863,7 +864,7 @@ mod tests {
         use flui_foundation::DataTransferId;
         use flui_foundation::generation::Generation;
         use flui_foundation::geometry::Point;
-        use flui_platform::transfer::data::TransferActions;
+        use flui_platform::transfer::TransferActions;
         use flui_platform::{DragDropEvent, ImeEvent, PlatformInput};
 
         use super::super::{DispatchError, OwnerHost};
@@ -930,17 +931,6 @@ mod tests {
                 )
                 .is_ok(),
             "DragDropEvent::Dropped must still reach a closing presentation's runtime"
-        );
-    }
-
-    #[test]
-    fn window_state_batches() {
-        crate::table_test::run_table(
-            "window_state_batches",
-            &[(
-                "a_window_state_batch_redraws_the_window_it_came_from",
-                a_window_state_batch_redraws_the_window_it_came_from as fn(),
-            )],
         );
     }
 }

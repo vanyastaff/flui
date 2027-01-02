@@ -9,7 +9,7 @@ use flui_platform::ImeEvent;
 use flui_platform::input::keyboard::{Code, Key, KeyEvent, Location, NamedKey};
 use flui_protocol::native_recording::{Budget, Line};
 
-use super::capture::{CaptureGuard, CaptureSource, Captured, capture};
+use super::capture::{CaptureGuard, CaptureSource, CapturedCall, capture};
 use super::codec::{
     Backend, CodecError, CutReason, DisplayRead, Header, NativeRecording, PreferenceRead,
     ReadFailure, RecordedDisplay, RecordedWindowState, Row,
@@ -114,7 +114,7 @@ fn journal(
     backend: Backend,
     privacy: Privacy,
     source: CaptureSource,
-    call: Captured<'_>,
+    call: CapturedCall<'_>,
 ) {
     let index = source.0 as usize;
     if let Some(header) = opened(backend, call) {
@@ -185,14 +185,14 @@ fn admitted(budget: &mut Budget, line: usize, row: Row) -> Row {
 }
 
 /// The header a call that opens its source starts it with.
-pub(super) fn opened(backend: Backend, call: Captured<'_>) -> Option<Header> {
+pub(super) fn opened(backend: Backend, call: CapturedCall<'_>) -> Option<Header> {
     match call {
-        Captured::Started {
+        CapturedCall::Started {
             epoch,
             uptime,
             counter,
         } => Some(Header::new(backend, epoch, uptime, counter)),
-        Captured::Opened(stream) => Some(Header::for_stream(backend, stream)),
+        CapturedCall::Opened(stream) => Some(Header::for_stream(backend, stream)),
         _ => None,
     }
 }
@@ -204,28 +204,28 @@ pub(super) fn fold(
     setup: bool,
     pseudonyms: &mut Pseudonyms,
     privacy: Privacy,
-    call: Captured<'_>,
+    call: CapturedCall<'_>,
 ) -> Option<Row> {
     let row = match call {
-        Captured::ReservedContact(contact) => {
+        CapturedCall::ReservedContact(contact) => {
             header.reserved_contact = Some(contact);
             return None;
         }
-        Captured::FirstPointer(first) => {
+        CapturedCall::FirstPointer(first) => {
             header.first_pointer = Some(first);
             return None;
         }
-        Captured::FirstDevice(first) => {
+        CapturedCall::FirstDevice(first) => {
             header.first_device = Some(first);
             return None;
         }
-        Captured::ClickSettings(settings) if setup => {
+        CapturedCall::ClickSettings(settings) if setup => {
             header.click_settings = settings;
             return None;
         }
-        Captured::ClickSettings(settings) => Row::ClickSettings(settings),
-        Captured::Reading(reading) => Row::Reading(*reading),
-        Captured::Batch {
+        CapturedCall::ClickSettings(settings) => Row::ClickSettings(settings),
+        CapturedCall::Reading(reading) => Row::Reading(*reading),
+        CapturedCall::Batch {
             coalesced,
             predicted,
             current,
@@ -234,9 +234,9 @@ pub(super) fn fold(
             predicted: predicted.to_vec(),
             current: *current,
         },
-        Captured::AddDevice { device, kind, time } => Row::AddDevice { device, kind, time },
-        Captured::RemoveDevice { device, time } => Row::RemoveDevice { device, time },
-        Captured::CancelSurface {
+        CapturedCall::AddDevice { device, kind, time } => Row::AddDevice { device, kind, time },
+        CapturedCall::RemoveDevice { device, time } => Row::RemoveDevice { device, time },
+        CapturedCall::CancelSurface {
             surface,
             time,
             reason,
@@ -245,7 +245,7 @@ pub(super) fn fold(
             time,
             reason,
         },
-        Captured::CancelContact {
+        CapturedCall::CancelContact {
             surface,
             contact,
             time,
@@ -256,14 +256,14 @@ pub(super) fn fold(
             time,
             reason,
         },
-        Captured::Viewport { reading, frame } => Row::Viewport { reading, frame },
-        Captured::ViewportAbandoned { frame } => Row::ViewportAbandoned { frame },
-        Captured::Wheel(reading) => Row::Wheel(*reading),
-        Captured::Scroll(reading) => Row::Scroll(*reading),
-        Captured::Notice(notice) => Row::Notice(notice),
-        Captured::SessionEnd(phase) => Row::SessionEnd(phase),
-        Captured::Reopen => Row::Reopen,
-        Captured::Ime(event) => match privacy {
+        CapturedCall::Viewport { reading, frame } => Row::Viewport { reading, frame },
+        CapturedCall::ViewportAbandoned { frame } => Row::ViewportAbandoned { frame },
+        CapturedCall::Wheel(reading) => Row::Wheel(*reading),
+        CapturedCall::Scroll(reading) => Row::Scroll(*reading),
+        CapturedCall::Notice(notice) => Row::Notice(notice),
+        CapturedCall::SessionEnd(phase) => Row::SessionEnd(phase),
+        CapturedCall::Reopen => Row::Reopen,
+        CapturedCall::Ime(event) => match privacy {
             Privacy::KeepText => Row::Ime {
                 event: event.clone(),
                 redacted: false,
@@ -273,7 +273,7 @@ pub(super) fn fold(
                 Row::Ime { event, redacted }
             }
         },
-        Captured::Key(event) => match privacy {
+        CapturedCall::Key(event) => match privacy {
             Privacy::KeepText => Row::Key {
                 event: event.clone(),
                 redacted: false,
@@ -283,11 +283,11 @@ pub(super) fn fold(
                 Row::Key { event, redacted }
             }
         },
-        Captured::Preferences(read) => Row::Preferences(match read {
+        CapturedCall::Preferences(read) => Row::Preferences(match read {
             Ok(values) => PreferenceRead::Observed(Box::new(values.clone())),
             Err(error) => PreferenceRead::Failed(ReadFailure::of(error)),
         }),
-        Captured::Displays(read) => {
+        CapturedCall::Displays(read) => {
             let read = match read {
                 Ok(snapshot) => DisplayRead::Observed {
                     revision: snapshot.revision().get(),
@@ -317,7 +317,7 @@ pub(super) fn fold(
                 },
             }
         }
-        Captured::WindowState(state) => {
+        CapturedCall::WindowState(state) => {
             let state = RecordedWindowState::of(state.clone());
             match privacy {
                 Privacy::KeepText => Row::State {
@@ -333,8 +333,8 @@ pub(super) fn fold(
                 }
             }
         }
-        Captured::StoreFocus(focus) => Row::StoreFocus(focus),
-        Captured::StoreLock(lock) => match privacy {
+        CapturedCall::StoreFocus(focus) => Row::StoreFocus(focus),
+        CapturedCall::StoreLock(lock) => match privacy {
             Privacy::KeepText => Row::StoreLock {
                 lock: lock.clone(),
                 redacted: false,
@@ -344,10 +344,10 @@ pub(super) fn fold(
                 Row::StoreLock { lock, redacted }
             }
         },
-        Captured::CloseRequest { answer, queued } => Row::CloseRequest { answer, queued },
-        Captured::Closed(cause) => Row::Closed(cause),
-        Captured::Cut(reason) => Row::Cut(reason),
-        Captured::Started { .. } | Captured::Opened(_) => {
+        CapturedCall::CloseRequest { answer, queued } => Row::CloseRequest { answer, queued },
+        CapturedCall::Closed(cause) => Row::Closed(cause),
+        CapturedCall::Cut(reason) => Row::Cut(reason),
+        CapturedCall::Started { .. } | CapturedCall::Opened(_) => {
             unreachable!("BUG: a source opens once, before its other calls")
         }
     };

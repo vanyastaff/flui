@@ -108,10 +108,10 @@ const WHOLE_DETENT: f64 = 1.0 / 240.0;
 /// The part of a detent a high-resolution wheel has turned since the last
 /// step it made, and what it was turned on.
 #[derive(Default)]
-pub(super) struct CarriedDetents(Cell<Option<Carried>>);
+pub(super) struct CarriedDetents(Cell<Option<WheelRemainder>>);
 
 #[derive(Clone, Copy)]
-struct Carried {
+struct WheelRemainder {
     source: WheelSource,
     /// The target the parts were turned from.
     base: f64,
@@ -130,16 +130,18 @@ impl CarriedDetents {
     /// target `base`. What was carried counts unless the wheel reversed, or
     /// it was turned by another source or from another target.
     pub(super) fn add(&self, source: WheelSource, base: f64, detents: f64) -> i32 {
-        let carried = self.0.take().filter(|carried| {
-            carried.source == source && carried.base == base && carried.detents * detents > 0.0
+        let wheel_remainder = self.0.take().filter(|wheel_remainder| {
+            wheel_remainder.source == source
+                && wheel_remainder.base == base
+                && wheel_remainder.detents * detents > 0.0
         });
-        let sum = carried.map_or(0.0, |carried| carried.detents) + detents;
+        let sum = wheel_remainder.map_or(0.0, |wheel_remainder| wheel_remainder.detents) + detents;
         let whole = if (sum - sum.round()).abs() <= WHOLE_DETENT {
             sum.round()
         } else {
             sum.trunc()
         };
-        self.0.set(Some(Carried {
+        self.0.set(Some(WheelRemainder {
             source,
             base,
             detents: sum - whole,
@@ -155,7 +157,10 @@ impl CarriedDetents {
     /// The steps `add` counted went to the target `base`.
     pub(super) fn moved_to(&self, base: f64) {
         self.0
-            .set(self.0.get().map(|carried| Carried { base, ..carried }));
+            .set(self.0.get().map(|wheel_remainder| WheelRemainder {
+                base,
+                ..wheel_remainder
+            }));
     }
 
     /// Carry nothing.

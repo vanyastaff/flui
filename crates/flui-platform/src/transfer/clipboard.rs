@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use super::data::{Mime, TransferLimits, TransferPayload};
+use super::{Mime, TransferLimits, TransferPayload};
 
 /// The answer to one clipboard or primary-selection read: `Ok(None)` when it
 /// holds no text, the text when it does, or why the host could not read it.
@@ -173,12 +173,12 @@ pub enum ClipboardError {
 pub struct ClipboardWrite {
     text: String,
     extra: Vec<TransferPayload>,
-    kept: Kept,
+    kept: EntryPrivacy,
 }
 
 /// How the clipboard keeps a write's entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kept {
+enum EntryPrivacy {
     /// Like any other entry.
     Ordinary,
     /// Out of history and sync.
@@ -197,7 +197,7 @@ impl ClipboardWrite {
         Self {
             text: Into::<String>::into(text),
             extra: Vec::new(),
-            kept: Kept::Ordinary,
+            kept: EntryPrivacy::Ordinary,
         }
     }
 
@@ -229,8 +229,8 @@ impl ClipboardWrite {
     /// expiring.
     #[must_use]
     pub fn concealed(mut self) -> Self {
-        if self.kept == Kept::Ordinary {
-            self.kept = Kept::Concealed;
+        if self.kept == EntryPrivacy::Ordinary {
+            self.kept = EntryPrivacy::Concealed;
         }
         self
     }
@@ -251,7 +251,7 @@ impl ClipboardWrite {
     /// never reissued.
     #[must_use]
     pub fn expires_after(mut self, after: ClipboardExpiry) -> Self {
-        self.kept = Kept::Expiring {
+        self.kept = EntryPrivacy::Expiring {
             after,
             entry: ClipboardEntryId::mint(),
         };
@@ -268,15 +268,15 @@ impl ClipboardWrite {
     /// concealed write, or an expiring one.
     #[must_use]
     pub fn is_concealed(&self) -> bool {
-        self.kept != Kept::Ordinary
+        self.kept != EntryPrivacy::Ordinary
     }
 
     /// How long the entry lives, for an expiring write.
     #[must_use]
     pub fn expiry(&self) -> Option<ClipboardExpiry> {
         match self.kept {
-            Kept::Expiring { after, .. } => Some(after),
-            Kept::Ordinary | Kept::Concealed => None,
+            EntryPrivacy::Expiring { after, .. } => Some(after),
+            EntryPrivacy::Ordinary | EntryPrivacy::Concealed => None,
         }
     }
 
@@ -285,8 +285,8 @@ impl ClipboardWrite {
     #[must_use]
     pub fn entry(&self) -> Option<ClipboardEntryId> {
         match self.kept {
-            Kept::Expiring { entry, .. } => Some(entry),
-            Kept::Ordinary | Kept::Concealed => None,
+            EntryPrivacy::Expiring { entry, .. } => Some(entry),
+            EntryPrivacy::Ordinary | EntryPrivacy::Concealed => None,
         }
     }
 

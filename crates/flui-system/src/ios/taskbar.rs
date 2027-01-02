@@ -3,10 +3,10 @@
 //! (`Notifications::ask` asks for the badge too) and says nothing otherwise,
 //! so it is not confirmed.
 
-use crate::taskbar::Honoured;
+use crate::taskbar::TaskbarCapabilities;
 
 /// What the icon shows: the count alone, where the user allows it.
-const HONOURED: Honoured = Honoured::new(false, false, true, false);
+const HONOURED: TaskbarCapabilities = TaskbarCapabilities::new(false, false, true, false);
 
 /// The number the icon carries for `count`: zero takes it down, which is what
 /// no count is.
@@ -27,7 +27,7 @@ mod uikit {
 
     use super::{HONOURED, badge};
     use crate::apple::notifications::set_badge;
-    use crate::taskbar::{EntryState, Honoured, TaskbarBackend};
+    use crate::taskbar::{EntryState, TaskbarBackend, TaskbarCapabilities};
 
     /// [`TaskbarBackend`] over the application's icon.
     pub(crate) struct IconBadge {
@@ -58,7 +58,7 @@ mod uikit {
             application.setApplicationIconBadgeNumber(count);
         }
 
-        fn honours(&self) -> Honoured {
+        fn honours(&self) -> TaskbarCapabilities {
             HONOURED
         }
     }
@@ -67,13 +67,16 @@ mod uikit {
 #[cfg(test)]
 mod tests {
     use super::{HONOURED, badge};
-    use crate::taskbar::Honoured;
+    use crate::taskbar::TaskbarCapabilities;
 
     #[test]
     fn the_icon_carries_the_count_and_says_nothing_else_is_shown() {
         assert_eq!(badge(None), 0);
         assert_eq!(badge(Some(3)), 3);
         assert_eq!(badge(Some(u64::MAX)), isize::MAX);
-        assert_eq!(HONOURED, Honoured::new(false, false, true, false));
+        assert_eq!(
+            HONOURED,
+            TaskbarCapabilities::new(false, false, true, false)
+        );
     }
 }

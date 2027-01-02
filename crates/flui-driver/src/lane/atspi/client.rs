@@ -12,7 +12,7 @@ use atspi::{CoordType, Interface, ObjectRefOwned, State, StateSet, zbus};
 use flui_protocol::error::{ErrorCode, Retry};
 use flui_protocol::session::Placement;
 use flui_protocol::tree::{ElementId, Node, OUTLINE_TEXT_LIMIT, Rect, Tree};
-use flui_protocol::wire::Checked;
+use flui_protocol::wire::CheckedState;
 use futures_lite::future::block_on;
 
 use super::CALL_TIMEOUT;
@@ -354,7 +354,7 @@ impl A11yBus {
 fn provider_error(error: ProviderError, what: &str) -> Error {
     match error {
         ProviderError::Timeout => Error::Timeout {
-            awaited: crate::error::Awaited::Host,
+            awaited: crate::error::AwaitedCondition::Host,
             effect: None,
             message: format!(
                 "the accessibility bus did not answer for {what} within {} ms",
@@ -528,16 +528,16 @@ fn describe(
 
 /// The checked state of a node of `role` in `state`: a checkable node's, or a toggle button's,
 /// which AT-SPI reports as pressed.
-fn checked(role: AtspiRole, state: StateSet) -> Option<Checked> {
+fn checked(role: AtspiRole, state: StateSet) -> Option<CheckedState> {
     let toggle = role == AtspiRole::TOGGLE_BUTTON;
     if !toggle && !state.contains(State::Checkable) {
         return None;
     }
     Some(if state.contains(State::Indeterminate) {
-        Checked::Mixed
+        CheckedState::Mixed
     } else if state.contains(State::Checked) || (toggle && state.contains(State::Pressed)) {
-        Checked::True
+        CheckedState::True
     } else {
-        Checked::False
+        CheckedState::False
     })
 }

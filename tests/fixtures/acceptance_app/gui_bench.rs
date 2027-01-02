@@ -374,9 +374,9 @@ fn avatar_color(order: &Order) -> u32 {
 
 /// The statuses the orders show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Shown(u8);
+struct StatusFilter(u8);
 
-impl Shown {
+impl StatusFilter {
     const EVERY: Self = Self(0b1111);
 
     fn bit(status: Status) -> u8 {
@@ -402,11 +402,11 @@ enum Sort {
     AmountDescending,
 }
 
-fn visible_orders(rows: u32, shown: Shown, query: &str, sort: Sort) -> Vec<Order> {
+fn visible_orders(rows: u32, status_filter: StatusFilter, query: &str, sort: Sort) -> Vec<Order> {
     let query = query.to_lowercase();
     let mut orders = (0..rows)
         .map(order)
-        .filter(|order| shown.shows(order.status))
+        .filter(|order| status_filter.shows(order.status))
         .filter(|order| query.is_empty() || order.customer().to_lowercase().contains(&query))
         .collect::<Vec<Order>>();
     if sort == Sort::AmountDescending {
@@ -481,7 +481,7 @@ struct BenchPageState {
     nav_hover: Signal<Option<usize>>,
     compare: Signal<bool>,
     segment: Signal<usize>,
-    shown: Signal<Shown>,
+    status_filter: Signal<StatusFilter>,
     sort: Signal<Sort>,
     search: Signal<String>,
     menu_open: Signal<bool>,
@@ -510,7 +510,7 @@ impl StatefulView for BenchPage {
             nav_hover: ctx.signal(None),
             compare: ctx.signal(false),
             segment: ctx.signal(0),
-            shown: ctx.signal(Shown::EVERY),
+            status_filter: ctx.signal(StatusFilter::EVERY),
             sort: ctx.signal(Sort::Data),
             search: ctx.signal(String::new()),
             menu_open: ctx.signal(false),
@@ -770,13 +770,13 @@ impl BenchPageState {
                         Chart {
                             compare: self.compare,
                             segment: self.segment,
-                            shown: self.shown,
+                            status_filter: self.status_filter,
                             search: self.search,
                             search_field: self.search_field.clone(),
                         },
                         OrdersCard {
                             rows: self.rows,
-                            shown: self.shown,
+                            status_filter: self.status_filter,
                             sort: self.sort,
                             search: self.search,
                         },
@@ -1005,7 +1005,7 @@ impl StatelessView for MetricCards {
 struct Chart {
     compare: Signal<bool>,
     segment: Signal<usize>,
-    shown: Signal<Shown>,
+    status_filter: Signal<StatusFilter>,
     search: Signal<String>,
     search_field: TextEditingController,
 }
@@ -1091,7 +1091,7 @@ impl StatelessView for Chart {
             SizedBox::width(336.0).child(Filters {
                 compare: self.compare,
                 segment: self.segment,
-                shown: self.shown,
+                status_filter: self.status_filter,
                 search: self.search,
                 search_field: self.search_field.clone(),
             }),
@@ -1106,25 +1106,25 @@ impl StatelessView for Chart {
 struct Filters {
     compare: Signal<bool>,
     segment: Signal<usize>,
-    shown: Signal<Shown>,
+    status_filter: Signal<StatusFilter>,
     search: Signal<String>,
     search_field: TextEditingController,
 }
 
 impl StatelessView for Filters {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        let shown = self.shown.get(ctx);
+        let status_filter = self.status_filter.get(ctx);
         let compare = self.compare.get(ctx);
         let mut inside = vec![at(20.0, 20.0, bold("Filters", 16.0, TEXT))];
         for (row, status) in Status::ALL.into_iter().enumerate() {
             let top = 56.0 + 32.0 * row as f64;
-            let signal = self.shown;
+            let signal = self.status_filter;
             inside.push(placed(
                 20.0,
                 top + 7.0,
                 18.0,
                 18.0,
-                Checkbox::new(shown.shows(status))
+                Checkbox::new(status_filter.shows(status))
                     .on_changed(move |ctx, _on| signal.update(ctx, |s| *s = s.toggled(status))),
             ));
             inside.push(centered_text(
@@ -1148,7 +1148,8 @@ impl StatelessView for Filters {
             22.0,
             Switch::new(compare).on_changed(move |ctx, on| toggle.set(ctx, on)),
         ));
-        let (reset_shown, reset_compare, reset_segment) = (self.shown, self.compare, self.segment);
+        let (reset_shown, reset_compare, reset_segment) =
+            (self.status_filter, self.compare, self.segment);
         let (reset_search, reset_field) = (self.search, self.search_field.clone());
         inside.push(placed(
             104.0,
@@ -1158,7 +1159,7 @@ impl StatelessView for Filters {
             GestureDetector::new()
                 .on_tap(move |ctx| {
                     // Refused only once the page's runtime has gone.
-                    let _gone = reset_shown.set(ctx, Shown::EVERY);
+                    let _gone = reset_shown.set(ctx, StatusFilter::EVERY);
                     let _gone = reset_compare.set(ctx, false);
                     let _gone = reset_segment.set(ctx, 0);
                     let _gone = reset_search.set(ctx, String::new());
@@ -1177,19 +1178,19 @@ impl StatelessView for Filters {
 #[derive(Clone, PartialEq, StatelessView)]
 struct OrdersCard {
     rows: u32,
-    shown: Signal<Shown>,
+    status_filter: Signal<StatusFilter>,
     sort: Signal<Sort>,
     search: Signal<String>,
 }
 
 impl StatelessView for OrdersCard {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        let shown = self.shown.get(ctx);
+        let status_filter = self.status_filter.get(ctx);
         let sort = self.sort.get(ctx);
         let query = self.search.with(ctx, String::clone);
         let mut children = vec![table_header(self.sort, sort, true)];
         children.extend(
-            visible_orders(self.rows, shown, &query, sort)
+            visible_orders(self.rows, status_filter, &query, sort)
                 .into_iter()
                 .map(|order| {
                     OrderRow {

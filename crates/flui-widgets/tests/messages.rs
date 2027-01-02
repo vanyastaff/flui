@@ -14,11 +14,11 @@ use flui_platform::{Locale, NumberingSystem, RegionOverride, RegionalFormats};
 use flui_view::prelude::*;
 
 use flui_widgets::{
-    ActivityIndicator, BoundPack, Catalog, Localizations, Localized, Messages, Pack, SizedBox,
+    ActivityIndicator, BoundPack, Catalog, Localizations, LocalizedLabel, Messages, Pack, SizedBox,
     WidgetsMessages,
 };
 
-use crate::common::harness::mount;
+use flui_testing::scenario::Tester;
 
 mod scripts {
     flui_widgets::catalog!(pub Scripts, "messages/scripts", source = "en");
@@ -174,8 +174,10 @@ fn read_in<T: Clone + 'static>(
         ),
         None => MediaQuery::new(user.data(), reader),
     };
-    let _harness = mount(root);
-    captured.borrow_mut().take().expect("the reader built once")
+    let t = Tester::mount(root);
+    let read = captured.borrow_mut().take().expect("the reader built once");
+    t.finish();
+    read
 }
 
 fn read<T: Clone + 'static>(scope: &str, read: impl Fn(&dyn BuildContext) -> T + 'static) -> T {
@@ -429,12 +431,12 @@ fn a_root_rebuild_keeps_the_scopes_tables() {
         })
     };
     let (reader, captured) = counted();
-    let mut harness =
-        mount(Localizations::new(locale("en"), reader).message_packs([RUSSIAN.bound()]));
+    let mut t =
+        Tester::mount(Localizations::new(locale("en"), reader).message_packs([RUSSIAN.bound()]));
     assert_eq!(captured.borrow_mut().take(), Some(1), "the first read");
     let (reader, captured) = counted();
-    harness.swap_root(Localizations::new(locale("en"), reader).message_packs([RUSSIAN.bound()]));
-    harness.tick();
+    t.replace_root(Localizations::new(locale("en"), reader).message_packs([RUSSIAN.bound()]));
+    t.pump();
     assert_eq!(
         captured.borrow_mut().take(),
         Some(0),
@@ -445,7 +447,7 @@ fn a_root_rebuild_keeps_the_scopes_tables() {
 /// An indicator's default label is a message, which holds no heap.
 #[test]
 fn a_default_label_asks_nothing_of_the_heap() {
-    let (label, _) = HeapCounts::during(|| Localized::from(WidgetsMessages::LOADING));
+    let (label, _) = HeapCounts::during(|| LocalizedLabel::from(WidgetsMessages::LOADING));
     assert_eq!(label.allocations, 0);
     let (default, _) = HeapCounts::during(ActivityIndicator::new);
     let (labelled, _) = HeapCounts::during(|| ActivityIndicator::new().label("Loading"));
@@ -683,12 +685,13 @@ fn a_bound_pack_is_read_by_its_own_catalog_alone() {
 #[test]
 fn a_nested_localizations_keeps_the_packs_above_it() {
     let (reader, captured) = probe(|ctx| Bound::FIRST.resolve(ctx).to_string());
-    let _harness = mount(MediaQuery::new(
+    let t = Tester::mount(MediaQuery::new(
         User::preferring(&["ru-RU"]).data(),
         Localizations::new(locale("en"), Localizations::new(locale("ru"), reader))
             .message_packs([RUSSIAN.bound()]),
     ));
     assert_eq!(captured.borrow_mut().take().as_deref(), Some("Первый"));
+    t.finish();
 }
 
 /// `Messages::of` formats with the scope its build read, also later, from a
@@ -786,7 +789,7 @@ fn a_value_is_isolated_only_where_directions_can_mix() {
 fn a_reader_under_another_media_query_writes_its_own_formats() {
     let (indian, indian_read) = probe(|ctx| Numbers::number(MILLION).resolve(ctx).to_string());
     let (german, german_read) = probe(|ctx| Numbers::number(MILLION).resolve(ctx).to_string());
-    let _harness = mount(MediaQuery::new(
+    let t = Tester::mount(MediaQuery::new(
         User::preferring(&["en-IN"]).data(),
         Localizations::new(
             locale("en"),
@@ -804,6 +807,7 @@ fn a_reader_under_another_media_query_writes_its_own_formats() {
         german_read.borrow_mut().take().as_deref(),
         Some("1.234.567")
     );
+    t.finish();
 }
 
 /// What a delegate loads, named by the delegate that loaded it.
@@ -828,7 +832,7 @@ impl flui_widgets::LocalizationsDelegate for GreetingDelegate {
 /// A scope of one locale whose delegate list a signal picks.
 #[derive(Clone, StatefulView)]
 struct Delegated {
-    second: flui_testing::widgets::SharedSignal<bool>,
+    second: flui_testing::fixture::SharedSignal<bool>,
     delegates: [flui_widgets::BoxedLocalizationsDelegate; 2],
     seen: Rc<RefCell<Option<&'static str>>>,
 }
@@ -868,7 +872,7 @@ impl ViewState<Delegated> for DelegatedState {
 #[test]
 fn a_new_delegate_list_in_the_same_locale_loads_its_resources() {
     let view = Delegated {
-        second: flui_testing::widgets::SharedSignal::new(false),
+        second: flui_testing::fixture::SharedSignal::new(false),
         delegates: [
             flui_widgets::BoxedLocalizationsDelegate::new(GreetingDelegate("first")),
             flui_widgets::BoxedLocalizationsDelegate::new(GreetingDelegate("second")),

@@ -1,13 +1,13 @@
 //! A colour in motion for a painter's own drawing, moved by the raster side where it can be.
 
-use flui_animation::{MotionSpec, Vsync};
+use flui_animation::{AnimationRegistry, MotionSpec};
 use flui_foundation::{Listenable, ListenerCallback, Subscription};
 use flui_layer::TrackTime;
 use flui_painting::Canvas;
 use flui_painting::styling::Color;
 use flui_rendering::delegates::CustomPaintContext;
 use flui_scheduler::ClockSource;
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 use flui_view::prelude::LifecycleContext;
 
 use super::implicitly_animated::ImplicitMotion;
@@ -18,24 +18,25 @@ use super::tracked_motion::{TrackedMotion, clock_of};
 /// [`ColorMotion`] on it at any time after.
 #[derive(Debug, Clone, Default)]
 pub struct MotionScope {
-    vsync: Option<Vsync>,
+    animation_registry: Option<AnimationRegistry>,
     clock: Option<ClockSource>,
 }
 
 impl MotionScope {
-    /// The scope around `ctx`'s element, registering a dependency on its [`VsyncScope`].
+    /// The scope around `ctx`'s element, registering a dependency on its
+    /// [`AnimationRegistryScope`].
     #[must_use]
     pub fn of(ctx: &dyn LifecycleContext) -> Self {
         Self {
-            vsync: VsyncScope::maybe_of(ctx),
+            animation_registry: AnimationRegistryScope::maybe_of(ctx),
             clock: clock_of(ctx),
         }
     }
 
-    /// The registry of animations, `None` without a [`VsyncScope`].
+    /// The registry of animations, `None` without an [`AnimationRegistryScope`].
     #[must_use]
-    pub fn vsync(&self) -> Option<&Vsync> {
-        self.vsync.as_ref()
+    pub fn animation_registry(&self) -> Option<&AnimationRegistry> {
+        self.animation_registry.as_ref()
     }
 
     /// The time on the clock motion tracks are drawn by, for a run a painter states itself
@@ -50,8 +51,8 @@ impl MotionScope {
     /// [`TickerMode`](crate::TickerMode), or a tree bound to no UI runtime.
     #[must_use]
     pub fn track_start(&self) -> Option<TrackTime> {
-        (self.vsync.as_ref())
-            .is_some_and(Vsync::runs_in_real_time)
+        (self.animation_registry.as_ref())
+            .is_some_and(AnimationRegistry::runs_in_real_time)
             .then(|| self.now())
             .flatten()
     }
@@ -122,14 +123,14 @@ impl ColorMotion {
         let animation =
             ImplicitMotion::new(label, color, Color::TRANSPARENT, &MotionSpec::default());
         let mut motion = TrackedMotion::over(animation, scope.clock.clone());
-        motion.bind_to(scope.vsync.clone());
+        motion.bind_to(scope.animation_registry.clone());
         Self { motion }
     }
 
     /// Follow `scope` from now on.
     pub fn follow(&mut self, scope: &MotionScope) {
         self.motion.set_clock(scope.clock.clone());
-        self.motion.bind_to(scope.vsync.clone());
+        self.motion.bind_to(scope.animation_registry.clone());
     }
 
     /// Move toward `target` from the colour and the velocity shown now. The same target under the

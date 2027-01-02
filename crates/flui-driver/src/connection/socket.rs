@@ -62,9 +62,11 @@ use interprocess::local_socket::traits::StreamCommon as _;
 use serde_json::Value;
 
 use super::waiting::{self, LOOK, Wire};
-use super::{Call, EventSink, Events, Heard, MAX_REPLY, PendingReply, Reply, Requests, Transport};
+use super::{
+    AppFrame, Call, EventSink, Events, MAX_REPLY, PendingReply, Reply, Requests, Transport,
+};
 use crate::Interrupt;
-use crate::error::{Awaited, Error, Result};
+use crate::error::{AwaitedCondition, Error, Result};
 
 /// The longest one hello waits for its answer, before the endpoint is opened and greeted again.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -185,7 +187,7 @@ impl SocketConnection {
         loop {
             if interrupt.is_raised() {
                 return Err(Error::Timeout {
-                    awaited: Awaited::Agent,
+                    awaited: AwaitedCondition::Agent,
                     effect: None,
                     message: "nobody waits for the connection to the app any more".into(),
                     retry: Retry::Soon,
@@ -291,10 +293,10 @@ impl SocketConnection {
                 }));
             };
             match PendingReply::default().hear(line)? {
-                Heard::Hello(hello) => return Ok(*hello),
-                Heard::Answer(Err(refused)) => return Err(NotMet::Refused(refused)),
-                Heard::Event(event) => self.events.push(event),
-                Heard::Queued | Heard::Answer(Ok(_)) | Heard::Other => {}
+                AppFrame::Hello(hello) => return Ok(*hello),
+                AppFrame::Answer(Err(refused)) => return Err(NotMet::Refused(refused)),
+                AppFrame::Event(event) => self.events.push(event),
+                AppFrame::Queued | AppFrame::Answer(Ok(_)) | AppFrame::Other => {}
             }
         }
     }
@@ -387,7 +389,7 @@ impl SocketConnection {
     fn keep_events(&mut self) {
         while let Ok(Some(line)) = self.next_frame(None) {
             match PendingReply::default().hear(line) {
-                Ok(Heard::Event(event)) => self.events.push(event),
+                Ok(AppFrame::Event(event)) => self.events.push(event),
                 Ok(_) => {}
                 Err(_) => self.events.count_dropped(1),
             }
@@ -458,7 +460,7 @@ impl Drop for SocketConnection {
 }
 
 /// What one read found.
-enum Received {
+enum ReadOutcome {
     Bytes(usize),
     Nothing,
     End,
@@ -489,21 +491,21 @@ impl Io {
         }
     }
 
-    fn read(&self, buffer: &mut [u8]) -> io::Result<Received> {
+    fn read(&self, buffer: &mut [u8]) -> io::Result<ReadOutcome> {
         let read = match self {
             Self::Local(stream) => (&*stream).read(buffer),
             Self::Tcp(stream) => (&*stream).read(buffer),
         };
         match read {
-            Ok(0) => Ok(Received::End),
-            Ok(count) => Ok(Received::Bytes(count)),
+            Ok(0) => Ok(ReadOutcome::End),
+            Ok(count) => Ok(ReadOutcome::Bytes(count)),
             Err(error)
                 if matches!(
                     error.kind(),
                     io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
                 ) =>
             {
-                Ok(Received::Nothing)
+                Ok(ReadOutcome::Nothing)
             }
             Err(error) => Err(error),
         }
@@ -791,9 +793,9 @@ impl Conversation<'_> {
             return Ok(TakenIn::Nothing);
         }
         match self.stream.read(&mut self.chunk) {
-            Ok(Received::Bytes(count)) => self.reader.push(&self.chunk[..count]),
-            Ok(Received::Nothing) => return Ok(TakenIn::Nothing),
-            Ok(Received::End) => {
+            Ok(ReadOutcome::Bytes(count)) => self.reader.push(&self.chunk[..count]),
+            Ok(ReadOutcome::Nothing) => return Ok(TakenIn::Nothing),
+            Ok(ReadOutcome::End) => {
                 return Err(Stop::Broken("the app closed the connection".to_owned()));
             }
             Err(error) => {
@@ -888,19 +890,19 @@ impl Conversation<'_> {
                         // anything past it.
                         let room = residue.min(self.chunk.len()).max(1);
                         match self.stream.read(&mut self.chunk[..room]) {
-                            Ok(Received::Bytes(_)) if residue == 0 => {
+                            Ok(ReadOutcome::Bytes(_)) if residue == 0 => {
                                 break Some(format!(
                                     "the driver read {INCOMING_BYTES} bytes more, and what the \
                                      app sent after them is not handed over"
                                 ));
                             }
-                            Ok(Received::Bytes(count)) => {
+                            Ok(ReadOutcome::Bytes(count)) => {
                                 self.reader.push(&self.chunk[..count]);
                                 residue -= count;
                                 continue;
                             }
                             // Nothing ready, the end or a break: only an unfinished line is left.
-                            Ok(Received::Nothing | Received::End) | Err(_) => {
+                            Ok(ReadOutcome::Nothing | ReadOutcome::End) | Err(_) => {
                                 break match self.reader.buffered() {
                                     0 => None,
                                     left => Some(format!(

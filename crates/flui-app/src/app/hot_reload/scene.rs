@@ -9,7 +9,7 @@ use flui_foundation::panic::FirstPanic;
 use flui_view::dev_reload::DevSceneHook;
 
 #[cfg(not(target_arch = "wasm32"))]
-use super::{Lent, hook_slot::HookSlot};
+use super::{HookCallOutcome, hook_slot::HookSlot};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::app::{AppConfig, runner::raster_host::RasterSlot, ui_runtime::UiRuntime};
 
@@ -105,7 +105,7 @@ impl ScenePlugin {
                 hook.scene_frame(f64::from(width), f64::from(height), &mut render)
             }
         });
-        matches!(rendered, Lent::Returned(true)).then_some(PluginFrame(()))
+        matches!(rendered, HookCallOutcome::Returned(true)).then_some(PluginFrame(()))
     }
 }
 

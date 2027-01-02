@@ -167,7 +167,7 @@ const fn underscored(byte: u8) -> u8 {
 /// What ran.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum Ran {
+pub enum TrailStep {
     /// A callback given to a widget, or a closure the application opened a write with, was about to
     /// run.
     Handler {
@@ -198,7 +198,7 @@ pub enum Ran {
     },
 }
 
-impl Ran {
+impl TrailStep {
     /// Whether what ran at `place` is the framework's own code, not the application's.
     #[must_use]
     pub fn is_framework(&self, place: Option<&Place>) -> bool {
@@ -213,7 +213,7 @@ impl Ran {
 }
 
 /// As a line for a person: `handler marks::Counter::build::{{closure}}`, `write, 1 reader`.
-impl fmt::Display for Ran {
+impl fmt::Display for TrailStep {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Handler { function } => write!(f, "handler {function}"),
@@ -239,14 +239,14 @@ pub struct Entry {
     /// Where in the source.
     pub place: Option<Place>,
     /// What ran.
-    pub ran: Ran,
+    pub trail_step: TrailStep,
 }
 
 impl Entry {
     /// Whether what ran is the framework's own code, not the application's.
     #[must_use]
     pub fn is_framework(&self) -> bool {
-        self.ran.is_framework(self.place.as_ref())
+        self.trail_step.is_framework(self.place.as_ref())
     }
 }
 
@@ -347,8 +347,8 @@ impl Trail {
         self.0.takes_marks
     }
 
-    /// Add what `ran` at `place`, in `window` where one is known.
-    pub fn add(&self, window: Option<PresentationId>, place: Option<Place>, ran: Ran) {
+    /// Add what `trail_step` at `place`, in `window` where one is known.
+    pub fn add(&self, window: Option<PresentationId>, place: Option<Place>, trail_step: TrailStep) {
         let mut journal = self.0.journal.lock();
         journal.last = journal.last.saturating_add(1);
         let entry = Entry {
@@ -356,7 +356,7 @@ impl Trail {
             times: 1,
             window,
             place,
-            ran,
+            trail_step,
         };
         if journal.held.len() == ENTRIES_HELD {
             journal.held.pop_front();
@@ -381,7 +381,7 @@ impl Trail {
         let (mut framework, mut since_last): (u64, u64) = (0, 0);
         let mut omitted: u64 = 0;
         for entry in &asked {
-            let alike = (entry.window, &entry.place, &entry.ran);
+            let alike = (entry.window, &entry.place, &entry.trail_step);
             if omitted > 0 {
                 omitted =
                     omitted.saturating_add(u64::from(query.framework || !entry.is_framework()));
@@ -407,12 +407,12 @@ impl Trail {
         }
         let read = read.into_iter();
         let mut entries: Vec<Entry> = read
-            .map(|((window, place, ran), (seq, times))| Entry {
+            .map(|((window, place, trail_step), (seq, times))| Entry {
                 seq,
                 times,
                 window,
                 place: place.clone(),
-                ran: ran.clone(),
+                trail_step: trail_step.clone(),
             })
             .collect();
         // Each stands where it last ran, so the last entry's number is the last one read.
@@ -455,9 +455,10 @@ impl WindowTrail {
         Self { trail, window }
     }
 
-    /// Add what `ran` in the window at `site`.
-    pub fn add(&self, site: CreationSite, ran: Ran) {
-        self.trail.add(Some(self.window), Place::of(site), ran);
+    /// Add what `trail_step` in the window at `site`.
+    pub fn add(&self, site: CreationSite, trail_step: TrailStep) {
+        self.trail
+            .add(Some(self.window), Place::of(site), trail_step);
     }
 
     /// What ran of the application's own code in the window, and in none, after the entry numbered
@@ -521,7 +522,7 @@ macro_rules! mark {
 pub fn __mark(text: fmt::Arguments<'_>) {
     let place = Location::caller();
     // Written before the event: a subscriber takes text, and no value's `Debug` runs inside it.
-    let text = Bounded::write(|out| out.write_fmt(text));
+    let text = BoundedText::write(|out| out.write_fmt(text));
     tracing::info!(target: MARK_TARGET, at = %place, "{text}");
 }
 
@@ -530,7 +531,7 @@ pub fn __mark(text: fmt::Arguments<'_>) {
 #[track_caller]
 pub fn __mark_values(values: &[(&str, &dyn fmt::Debug)]) {
     let place = Location::caller();
-    let text = Bounded::write(|out| {
+    let text = BoundedText::write(|out| {
         for (at, (name, value)) in values.iter().enumerate() {
             let comma = if at == 0 { "" } else { ", " };
             write!(out, "{comma}{name} = {value:?}")?;
@@ -542,9 +543,9 @@ pub fn __mark_values(values: &[(&str, &dyn fmt::Debug)]) {
 
 /// Text cut at [`MARK_TEXT_BYTES`]: past it the writer refuses, so a value as large as a document
 /// is not written out to be thrown away.
-struct Bounded(String);
+struct BoundedText(String);
 
-impl Bounded {
+impl BoundedText {
     fn write(text: impl FnOnce(&mut Self) -> fmt::Result) -> String {
         let mut out = Self(String::new());
         // The one refusal is the bound's, said by the mark after the text; a value whose `Debug`
@@ -556,7 +557,7 @@ impl Bounded {
     }
 }
 
-impl fmt::Write for Bounded {
+impl fmt::Write for BoundedText {
     fn write_str(&mut self, text: &str) -> fmt::Result {
         let room = MARK_TEXT_BYTES.saturating_sub(self.0.len());
         if text.len() <= room {
@@ -571,7 +572,7 @@ impl fmt::Write for Bounded {
 /// `text` as a mark keeps it: whole, or cut at [`MARK_TEXT_BYTES`].
 #[must_use]
 pub fn mark_text(text: fmt::Arguments<'_>) -> String {
-    Bounded::write(|out| out.write_fmt(text))
+    BoundedText::write(|out| out.write_fmt(text))
 }
 
 #[cfg(test)]
@@ -580,8 +581,8 @@ mod tests {
 
     use super::*;
 
-    fn handler(function: &'static str) -> Ran {
-        Ran::Handler { function }
+    fn handler(function: &'static str) -> TrailStep {
+        TrailStep::Handler { function }
     }
 
     fn all(since: u64, max_entries: usize) -> Query {
@@ -594,18 +595,20 @@ mod tests {
         }
     }
 
-    fn seen(reading: &Reading) -> Vec<(u64, u64, &Ran)> {
+    fn seen(reading: &Reading) -> Vec<(u64, u64, &TrailStep)> {
         let entries = reading.entries.iter();
-        entries.map(|one| (one.seq, one.times, &one.ran)).collect()
+        entries
+            .map(|one| (one.seq, one.times, &one.trail_step))
+            .collect()
     }
 
     #[test]
     fn alike_entries_are_one_where_they_last_ran_and_the_last_number_is_the_next_since() {
         let trail = Trail::new();
         let (start, step, end) = (handler("start"), handler("step"), handler("end"));
-        let write = Ran::Write { readers: 1 };
-        for ran in [&start, &step, &write, &step, &write, &end] {
-            trail.add(None, None, ran.clone());
+        let write = TrailStep::Write { readers: 1 };
+        for trail_step in [&start, &step, &write, &step, &write, &end] {
+            trail.add(None, None, trail_step.clone());
         }
 
         let whole = trail.read(&all(0, 10));
@@ -640,7 +643,7 @@ mod tests {
     fn a_window_reads_its_own_entries_and_those_of_none() {
         let trail = Trail::new();
         let (first, second) = (PresentationId::new(1), PresentationId::new(2));
-        let mark = Ran::Mark {
+        let mark = TrailStep::Mark {
             text: "here".into(),
         };
         trail.add(Some(first), None, handler("first"));
@@ -656,7 +659,7 @@ mod tests {
     fn the_frameworks_entries_are_counted_apart_and_by_one_read() {
         let trail = Trail::new();
         let own = handler("flui_material::button::Button::build::{{closure}}");
-        for ran in [
+        for trail_step in [
             &own,
             &handler("a"),
             &own,
@@ -664,7 +667,7 @@ mod tests {
             &own,
             &handler("c"),
         ] {
-            trail.add(None, None, ran.clone());
+            trail.add(None, None, trail_step.clone());
         }
         let asked = Query {
             framework: false,

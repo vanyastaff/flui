@@ -7,9 +7,9 @@ use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
 use flui_layer::{
     BackdropFilterLayer, BoundaryContent, Chunk, ClipPathLayer, ClipRectLayer, ColorFilterLayer,
-    ContentBuilder, CrossingLayer, DamageRect, DamageRegion, Effect, FollowerLayer, FullReason,
-    ImageFilterLayer, LayerLink, LeaderLayer, OffsetLayer, OpacityLayer, PlanePart, SceneNodeId,
-    SceneOwner, SceneWriter, TransformLayer,
+    ContentBuilder, CrossingLayer, DamageRect, DamageRegion, EffectLayer, FollowerLayer,
+    FullReason, ImageFilterLayer, LayerLink, LeaderLayer, OffsetLayer, OpacityLayer, PlanePart,
+    SceneNodeId, SceneOwner, SceneWriter, TransformLayer,
 };
 use flui_painting::paint::{
     BlendMode, Clip, ColorFilter, FilterLength, ImageFilter, Path, TileMode,
@@ -57,8 +57,8 @@ fn seen(maps: &[Matrix4], rect: Rect<f64>) -> Rect<f64> {
         .union(&corner(rect.right(), rect.bottom()))
 }
 
-fn at_rest(map: Matrix4) -> Effect {
-    Effect::from(TransformLayer::at_rest(map))
+fn at_rest(map: Matrix4) -> EffectLayer {
+    EffectLayer::from(TransformLayer::at_rest(map))
 }
 
 /// A scene of one boundary: effects one inside the other, and a box in the innermost.
@@ -69,7 +69,7 @@ struct Card {
 }
 
 impl Card {
-    fn new(effects: &[Effect], ink: Rect<f64>) -> Self {
+    fn new(effects: &[EffectLayer], ink: Rect<f64>) -> Self {
         let mut owner = SceneOwner::new();
         let root = owner.writer().current().root();
         let mut card = Self {
@@ -82,7 +82,7 @@ impl Card {
     }
 
     /// Publishes the scene with `effects` and the box at `ink`, painted anew, and answers the damage.
-    fn repaint(&mut self, effects: &[Effect], ink: Rect<f64>) -> DamageRegion {
+    fn repaint(&mut self, effects: &[EffectLayer], ink: Rect<f64>) -> DamageRegion {
         let root = self.root;
         self.entries = effects.len();
         self.patch(|writer| {
@@ -145,7 +145,7 @@ fn a_change_under_a_camera_damages_where_it_is_shown() {
         ("out of the plane", vec![at_rest(wide)], vec![wide, card]),
         (
             "moving",
-            vec![Effect::from(TransformLayer::moving(moving))],
+            vec![EffectLayer::from(TransformLayer::moving(moving))],
             vec![moving, card],
         ),
         (
@@ -211,7 +211,7 @@ fn a_card_that_turns_damages_both_its_places() {
 #[test]
 fn a_clip_and_a_blur_under_a_camera_are_read_flat() {
     let (place, card) = (Matrix4::translation(300.0, 200.0, 0.0), turned(0.9, 500.0));
-    let clip = |rect| Effect::from(ClipRectLayer::new(rect, Clip::AntiAlias));
+    let clip = |rect| EffectLayer::from(ClipRectLayer::new(rect, Clip::AntiAlias));
     let sigma = 5.0;
     let blur = ImageFilter::Blur {
         sigma_x: FilterLength::new(sigma),
@@ -232,7 +232,7 @@ fn a_clip_and_a_blur_under_a_camera_are_read_flat() {
             vec![
                 at_rest(place),
                 at_rest(card),
-                Effect::from(ImageFilterLayer::new(blur)),
+                EffectLayer::from(ImageFilterLayer::new(blur)),
             ],
             seen(&[place, card], blurred),
             4.0 * LOOSE,
@@ -279,8 +279,8 @@ fn a_card_behind_the_camera_damages_nothing() {
     );
     let window = Rect::from_ltrb(10.0, 20.0, 90.0, 80.0);
     let clipped = [
-        Effect::from(OffsetLayer::new(Offset::new(300.0, 200.0))),
-        Effect::from(ClipRectLayer::new(window, Clip::HardEdge)),
+        EffectLayer::from(OffsetLayer::new(Offset::new(300.0, 200.0))),
+        EffectLayer::from(ClipRectLayer::new(window, Clip::HardEdge)),
         at_rest(near),
     ];
     scene.repaint(&clipped, crossing);
@@ -299,7 +299,7 @@ fn ink_just_past_a_clip_under_a_camera_is_damaged() {
     let effects = [
         at_rest(Matrix4::translation(300.0, 200.0, 0.0)),
         at_rest(turned(0.9, 500.0)),
-        Effect::from(ClipRectLayer::new(clip, Clip::HardEdge)),
+        EffectLayer::from(ClipRectLayer::new(clip, Clip::HardEdge)),
     ];
     // (the ink's left edge, whether a pixel of the picture can touch it and the clip)
     for (left, met) in [(10.1, true), (14.0, false)] {
@@ -354,14 +354,18 @@ fn a_follower_through_a_camera_damages_where_it_is_shown() {
         content.push_effect(at_rest(place), RenderId::new(1), 0);
         content.push_effect(at_rest(turned(angle, 500.0)), RenderId::new(2), 0);
         content.push_effect(
-            Effect::from(LeaderLayer::new(link, Size::new(10.0, 10.0))),
+            EffectLayer::from(LeaderLayer::new(link, Size::new(10.0, 10.0))),
             RenderId::new(3),
             0,
         );
         for _ in 0..3 {
             content.pop_effect();
         }
-        content.push_effect(Effect::from(FollowerLayer::new(link)), RenderId::new(4), 0);
+        content.push_effect(
+            EffectLayer::from(FollowerLayer::new(link)),
+            RenderId::new(4),
+            0,
+        );
         content.chunk(Arc::clone(&tip));
         content.finish()
     };
@@ -388,7 +392,7 @@ fn another_box_of_a_card_damages_all_of_it() {
     let map = Matrix4::translation(300.0, 200.0, 0.0) * turned(0.9, 500.0);
     let holding = |right: f64| {
         let own = Rect::from_ltrb(0.0, 0.0, right, 120.0);
-        [Effect::from(TransformLayer::at_rest(map).holding(own))]
+        [EffectLayer::from(TransformLayer::at_rest(map).holding(own))]
     };
     let small = Card::new(&holding(200.0), INK).repaint(&holding(200.0), INK);
     assert_fits("the same box, a part", small, seen(&[map], INK), LOOSE);
@@ -431,7 +435,10 @@ const BESIDE: Rect<f64> = Rect::from_ltrb(0.0, 0.0, 300.0, 20.0);
 
 impl CardPage {
     /// The page under `over`, with `more` last in what it holds.
-    fn new(over: &[Effect], more: impl FnOnce(&mut SceneWriter<'_>, &mut ContentBuilder)) -> Self {
+    fn new(
+        over: &[EffectLayer],
+        more: impl FnOnce(&mut SceneWriter<'_>, &mut ContentBuilder),
+    ) -> Self {
         let mut owner = SceneOwner::new();
         let mut writer = owner.writer();
         let root = writer.current().root();
@@ -442,7 +449,11 @@ impl CardPage {
         writer.push(publish(icon, content.finish()));
         let mut content = BoundaryContent::builder();
         content.chunk(chunk(2, version, BESIDE));
-        content.push_effect(Effect::from(OffsetLayer::new(ON_PAGE)), RenderId::new(3), 0);
+        content.push_effect(
+            EffectLayer::from(OffsetLayer::new(ON_PAGE)),
+            RenderId::new(3),
+            0,
+        );
         content.push_effect(at_rest(turned(0.9, 500.0)), RenderId::new(4), 0);
         content.chunk(chunk(5, version, CARD));
         content.slot(icon);
@@ -456,12 +467,12 @@ impl CardPage {
         Self { owner, root, page }
     }
 
-    fn plain(over: &[Effect]) -> Self {
+    fn plain(over: &[EffectLayer]) -> Self {
         Self::new(over, |_, _| {})
     }
 
     /// The content of the root: the page under `over`.
-    fn holding(page: SceneNodeId, over: &[Effect]) -> BoundaryContent {
+    fn holding(page: SceneNodeId, over: &[EffectLayer]) -> BoundaryContent {
         let mut content = BoundaryContent::builder();
         for (at, effect) in (10..).zip(over) {
             content.push_effect(effect.clone(), RenderId::new(at), 0);
@@ -471,7 +482,7 @@ impl CardPage {
     }
 
     /// Publishes the root with the page under `over`, and answers the damage.
-    fn show(&mut self, over: &[Effect]) -> DamageRegion {
+    fn show(&mut self, over: &[EffectLayer]) -> DamageRegion {
         let content = Self::holding(self.page, over);
         self.owner.writer().push(publish(self.root, content));
         self.damage()
@@ -489,8 +500,8 @@ impl CardPage {
     }
 }
 
-fn faded(alpha: f64) -> Effect {
-    Effect::from(OpacityLayer::new(alpha))
+fn faded(alpha: f64) -> EffectLayer {
+    EffectLayer::from(OpacityLayer::new(alpha))
 }
 
 /// A fade above a boundary that holds a card, a change of what maps it and the boundary's own move
@@ -548,7 +559,7 @@ fn the_clips_around_a_card_page_cut_its_damage() {
             Rect::from_ltrb(all.left(), all.top(), all.right(), 200.0),
         ),
     ] {
-        let clip = Effect::from(ClipRectLayer::new(window, Clip::HardEdge));
+        let clip = EffectLayer::from(ClipRectLayer::new(window, Clip::HardEdge));
         let over = |alpha| [clip.clone(), faded(alpha), at_rest(at)];
         let mut page = CardPage::plain(&over(1.0));
         assert_fits(name, page.show(&over(0.5)), exact, LOOSE);
@@ -571,7 +582,7 @@ fn a_card_page_with_no_bound_damages_the_window() {
             blend_mode: BlendMode::Src,
         };
         content.push_effect(
-            Effect::from(ColorFilterLayer::new(filled)),
+            EffectLayer::from(ColorFilterLayer::new(filled)),
             RenderId::new(6),
             0,
         );
@@ -582,7 +593,7 @@ fn a_card_page_with_no_bound_damages_the_window() {
         DamageRegion::Full(FullReason::Unbounded),
         "a filter that colours the whole window"
     );
-    let clip = Effect::from(ClipRectLayer::new(
+    let clip = EffectLayer::from(ClipRectLayer::new(
         Rect::from_ltrb(150.0, 100.0, 400.0, 300.0),
         Clip::HardEdge,
     ));
@@ -653,7 +664,7 @@ fn what_stands_beside_a_card_counts_with_the_page_alone() {
         content.pop_effect();
         content.push_effect(faded(alpha), RenderId::new(2), 0);
         content.push_effect(
-            Effect::from(OffsetLayer::new(place_at)),
+            EffectLayer::from(OffsetLayer::new(place_at)),
             RenderId::new(3),
             0,
         );
@@ -702,13 +713,13 @@ fn a_filter_on_a_card_takes_the_damage_it_reads() {
     for (name, filter) in [
         (
             "glass",
-            Effect::from(BackdropFilterLayer::new(
+            EffectLayer::from(BackdropFilterLayer::new(
                 blur.clone(),
                 BlendMode::SrcOver,
                 glass,
             )),
         ),
-        ("a blur", Effect::from(ImageFilterLayer::new(blur))),
+        ("a blur", EffectLayer::from(ImageFilterLayer::new(blur))),
     ] {
         let mut owner = SceneOwner::new();
         let mut writer = owner.writer();
@@ -780,12 +791,12 @@ fn glass_on_a_plane_drawn_in_parts_takes_them_all() {
     };
     let plane = CrossingLayer::plane(vec![part(0, 200.0, 400.0), part(1, 400.0, 600.0)]);
     let around = [
-        Effect::from(CrossingLayer::space()),
-        Effect::from(plane),
+        EffectLayer::from(CrossingLayer::space()),
+        EffectLayer::from(plane),
         at_rest(at),
         at_rest(card),
     ];
-    let glass = Effect::from(BackdropFilterLayer::new(blur, BlendMode::SrcOver, glass));
+    let glass = EffectLayer::from(BackdropFilterLayer::new(blur, BlendMode::SrcOver, glass));
     let under = Rect::from_ltrb(80.0, 40.0, 98.0, 60.0);
     let mut owner = SceneOwner::new();
     let root = owner.current().root();
@@ -826,8 +837,8 @@ fn a_plane_with_a_whole_part_is_drawn_anew_as_a_whole() {
     for clips in [vec![], vec![no_clip]] {
         let plane = CrossingLayer::plane(vec![cut.clone(), PlanePart::new(1, clips)]);
         let around = [
-            Effect::from(CrossingLayer::space()),
-            Effect::from(plane),
+            EffectLayer::from(CrossingLayer::space()),
+            EffectLayer::from(plane),
             at_rest(Matrix4::translation(300.0, 200.0, 0.0)),
             at_rest(turned(0.3, 500.0)),
         ];

@@ -101,7 +101,8 @@ fn scene_runtime_holding(hold: bool) -> (UiRuntime, PresentationId, Signal<u32>,
     let ui_runtime = UiRuntime::for_test();
     let id = ui_runtime.presentation_id();
     let shift = ui_runtime
-        .presentation_widgets_for_test(id)
+        .probe()
+        .widgets(id)
         .with_build_owner(|owner| owner.signal_graph().clone())
         .signal(0_u32);
     let log = Rc::new(SceneLog::default());
@@ -168,7 +169,8 @@ fn downs(log: &SceneLog) -> (usize, usize) {
 /// has at `p` in its root's coordinates, not what the window has at `p`. A
 /// rebound surface hits its new subtree, and a released or never bound one
 /// hits nothing.
-pub(crate) fn a_press_on_an_embedded_surface_hits_the_subtree_it_shows() {
+#[test]
+fn a_press_on_an_embedded_surface_hits_the_subtree_it_shows() {
     let (ui_runtime, id, _shift, log) = scene_runtime();
     let (window_root, subtree_root) = listener_roots(&ui_runtime, id);
     let at = Offset::new(10.0, 10.0);
@@ -229,7 +231,8 @@ pub(crate) fn a_press_on_an_embedded_surface_hits_the_subtree_it_shows() {
 /// A still mouse over a region on an embedded surface exits it once a frame
 /// moves the region from under it, with no motion in between, after a frame
 /// that moved nothing.
-pub(crate) fn a_still_mouse_on_an_embedded_surface_exits_a_region_a_frame_moves_away() {
+#[test]
+fn a_still_mouse_on_an_embedded_surface_exits_a_region_a_frame_moves_away() {
     let (ui_runtime, id, shift, log) = scene_runtime();
     let (_, subtree_root) = listener_roots(&ui_runtime, id);
     let surface = ui_runtime
@@ -311,7 +314,8 @@ fn frame(ui_runtime: &UiRuntime) {
 
 /// A surface binds only a box node of its presentation's live tree, checked
 /// when it is embedded and when it is rebound; a refusal changes nothing.
-pub(crate) fn a_surface_binds_only_a_live_box_of_its_presentations_tree() {
+#[test]
+fn a_surface_binds_only_a_live_box_of_its_presentations_tree() {
     let (ui_runtime, id, _shift, log) = scene_runtime();
     let (_, subtree_root) = listener_roots(&ui_runtime, id);
     let gone = RenderId::new(1_000_000);
@@ -374,7 +378,8 @@ pub(crate) fn a_surface_binds_only_a_live_box_of_its_presentations_tree() {
 /// mouse hovered exits, and no frame enters it again; a contact hears its
 /// Cancel; held input never replays; and a released surface's input is
 /// refused.
-pub(crate) fn rebinding_or_releasing_a_surface_ends_what_it_had_open() {
+#[test]
+fn rebinding_or_releasing_a_surface_ends_what_it_had_open() {
     for release in [false, true] {
         let (ui_runtime, id, _shift, log) = scene_runtime();
         let (_, subtree_root) = listener_roots(&ui_runtime, id);
@@ -483,7 +488,8 @@ pub(crate) fn rebinding_or_releasing_a_surface_ends_what_it_had_open() {
 
 /// Every surface call names a presentation this runtime hosts, and a surface
 /// is released once.
-pub(crate) fn a_surface_call_names_a_hosted_presentation_and_a_bound_surface() {
+#[test]
+fn a_surface_call_names_a_hosted_presentation_and_a_bound_surface() {
     let (ui_runtime, id, _shift, _log) = scene_runtime();
     let (_, subtree_root) = listener_roots(&ui_runtime, id);
     let surface = ui_runtime
@@ -551,7 +557,8 @@ fn failing_cancel_runtime() -> (UiRuntime, PresentationId, InputSurface, Embedde
 
 /// Ending a surface's input asks for a frame, also when a handler that the
 /// end ran panicked, and then raises that panic.
-pub(crate) fn ending_a_surfaces_input_asks_for_a_frame_and_raises_a_handler_panic() {
+#[test]
+fn ending_a_surfaces_input_asks_for_a_frame_and_raises_a_handler_panic() {
     for release in [false, true] {
         let (ui_runtime, id, surface, embedded) = failing_cancel_runtime();
         let root = ui_runtime
@@ -617,7 +624,8 @@ pub(crate) fn ending_a_surfaces_input_asks_for_a_frame_and_raises_a_handler_pani
 /// Pointer input on a released surface is refused before anything holds or
 /// routes it, hover included; the window's own input is refused when the
 /// presentation's lifecycle refuses it.
-pub(crate) fn input_that_names_nothing_is_refused_before_it_is_held_or_routed() {
+#[test]
+fn input_that_names_nothing_is_refused_before_it_is_held_or_routed() {
     let (ui_runtime, id, _shift, log) = scene_runtime_holding(true);
     let (_, subtree_root) = listener_roots(&ui_runtime, id);
     let surface = ui_runtime

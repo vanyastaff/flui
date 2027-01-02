@@ -245,6 +245,7 @@ mod tests {
     /// A lock is the system's answer to an ask: asking prefers it and holds
     /// nothing, the grant holds it for the window that asked, and the motion
     /// goes there alone.
+    #[test]
     fn a_lock_is_held_from_the_systems_grant() {
         let mut ledger = LockLedger::default();
         assert_eq!(ledger.ask(A, false).preference, Some(A));
@@ -260,6 +261,7 @@ mod tests {
 
     /// The system letting a lock go changes the hold, not the ask: the
     /// window still asks and UIKit is asked about it again.
+    #[test]
     fn a_lock_the_system_lets_go_is_asked_for_again() {
         let mut ledger = LockLedger::default();
         ledger.ask(A, false);
@@ -273,6 +275,7 @@ mod tests {
     /// An ask that overlaps an unlock in flight is kept: the grant read as
     /// the window asks again, then the system's late unlock, leave the window
     /// asking, and the next grant holds it.
+    #[test]
     fn an_ask_over_an_unlock_in_flight_is_kept() {
         let mut ledger = LockLedger::default();
         ledger.ask(A, false);
@@ -288,6 +291,7 @@ mod tests {
     /// Letting go ends the ask and the hold at once: the snapshot and the
     /// motion stop, and a grant for a window that no longer asks is not
     /// taken.
+    #[test]
     fn a_window_that_lets_go_holds_nothing() {
         let mut ledger = LockLedger::default();
         ledger.ask(A, false);
@@ -302,6 +306,7 @@ mod tests {
     /// Letting go and asking again before UIKit reads the preference in
     /// between leaves the system's lock in place with no notification: the
     /// scene's lock as the window asks holds it again at once.
+    #[test]
     fn asking_again_finds_a_lock_the_system_never_let_go() {
         let mut ledger = LockLedger::default();
         ledger.ask(A, false);
@@ -315,6 +320,7 @@ mod tests {
     /// Two scenes: the system locks one at a time, a grant to the second
     /// moves the motion and unpublishes the first, and the first's later
     /// unlock or release leaves the second's lock standing.
+    #[test]
     fn one_scenes_unlock_leaves_the_other_scenes_lock() {
         let mut ledger = LockLedger::default();
         ledger.ask(A, false);
@@ -329,6 +335,7 @@ mod tests {
 
     /// GameController's deltas become FLUI's motion: down positive, nothing
     /// for a motion of nothing, and nothing off the main thread.
+    #[test]
     fn the_locked_mouses_deltas_point_down_and_stay_on_the_main_thread() {
         assert_eq!(routable_delta(true, 3.0, 2.0), Some((3.0, -2.0)));
         assert_eq!(routable_delta(true, 0.0, -1.5), Some((0.0, 1.5)));
@@ -339,6 +346,7 @@ mod tests {
     /// FLUI puts back the handler it found on each mouse that still carries
     /// its own, leaves a handler set since alone, and destroys no copy of the
     /// application's handler itself: every one comes back to the owner.
+    #[test]
     fn the_handler_flui_replaced_is_put_back_and_no_copy_is_destroyed() {
         let app = Rc::new(());
         let mut swaps = HandlerSwaps::default();
@@ -363,6 +371,7 @@ mod tests {
 
     /// Only a scene that fills its screen is a scene UIKit locks: Split View,
     /// Slide Over and a Stage Manager frame are refused at the command.
+    #[test]
     fn only_a_full_screen_scene_is_locked() {
         let screen = (1180.0, 820.0);
         assert!(fills_its_screen((1180.0, 820.0), screen));
@@ -371,51 +380,6 @@ mod tests {
         assert!(
             !fills_its_screen((1180.0, 700.0), screen),
             "a Stage Manager frame"
-        );
-    }
-
-    #[test]
-    fn ios_pointer_lock_ledger() {
-        crate::table_test::run_table(
-            "ios_pointer_lock_ledger",
-            &[
-                (
-                    "a_lock_is_held_from_the_systems_grant",
-                    a_lock_is_held_from_the_systems_grant,
-                ),
-                (
-                    "a_lock_the_system_lets_go_is_asked_for_again",
-                    a_lock_the_system_lets_go_is_asked_for_again,
-                ),
-                (
-                    "an_ask_over_an_unlock_in_flight_is_kept",
-                    an_ask_over_an_unlock_in_flight_is_kept,
-                ),
-                (
-                    "a_window_that_lets_go_holds_nothing",
-                    a_window_that_lets_go_holds_nothing,
-                ),
-                (
-                    "asking_again_finds_a_lock_the_system_never_let_go",
-                    asking_again_finds_a_lock_the_system_never_let_go,
-                ),
-                (
-                    "one_scenes_unlock_leaves_the_other_scenes_lock",
-                    one_scenes_unlock_leaves_the_other_scenes_lock,
-                ),
-                (
-                    "the_locked_mouses_deltas_point_down_and_stay_on_the_main_thread",
-                    the_locked_mouses_deltas_point_down_and_stay_on_the_main_thread,
-                ),
-                (
-                    "the_handler_flui_replaced_is_put_back_and_no_copy_is_destroyed",
-                    the_handler_flui_replaced_is_put_back_and_no_copy_is_destroyed,
-                ),
-                (
-                    "only_a_full_screen_scene_is_locked",
-                    only_a_full_screen_scene_is_locked,
-                ),
-            ],
         );
     }
 }

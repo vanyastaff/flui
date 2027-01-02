@@ -7,7 +7,7 @@
 use crate::error::{Error, Result};
 use crate::lane::windows::keys::{self, Modifier, SHIFT, TextStroke, VirtualKey};
 use crate::lane::windows::safety::{KeyEdge, LANE, Refusal, ShellShortcuts};
-use crate::lane::{ActingInput, Delivered, OsInput, SendFailure};
+use crate::lane::{ActingInput, DeliveryCount, OsInput, SendFailure};
 
 /// `VK_PACKET`, the key a Unicode packet arrives as.
 pub const PACKET: VirtualKey = VirtualKey {
@@ -208,10 +208,10 @@ impl HeldKeys {
         completed
     }
 
-    /// Send `stroke` through `send` and record it, and say it in `delivered`, as soon as `send`
-    /// says Windows took it; only then `confirm` (that the guard saw it come back), whose failure
-    /// is reported with the stroke already recorded and said, so a release of everything releases
-    /// it and the run says it went out. A stroke Windows took in part (a character's press
+    /// Send `stroke` through `send` and record it, and say it in `delivery_count`, as soon as
+    /// `send` says Windows took it; only then `confirm` (that the guard saw it come back), whose
+    /// failure is reported with the stroke already recorded and said, so a release of everything
+    /// releases it and the run says it went out. A stroke Windows took in part (a character's press
     /// without its release) is said, and its unit recorded as a packet left down.
     ///
     /// # Errors
@@ -221,11 +221,11 @@ impl HeldKeys {
     pub fn deliver(
         &mut self,
         stroke: Keystroke,
-        delivered: &mut Delivered,
+        delivery_count: &mut DeliveryCount,
         send: impl FnOnce() -> std::result::Result<(), SendFailure>,
         confirm: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
-        if let Err(failure) = delivered.send(&stroke, send) {
+        if let Err(failure) = delivery_count.send(&stroke, send) {
             if failure.is_partly_sent() {
                 self.record_part(stroke);
             }
@@ -368,7 +368,7 @@ impl HeldButtons {
     }
 
     /// Send a press (`pressed`) or release of `button` through `send`, record it and say it in
-    /// `delivered` as soon as `send` says Windows took it, and only then `confirm`, as
+    /// `delivery_count` as soon as `send` says Windows took it, and only then `confirm`, as
     /// [`HeldKeys::deliver`] does.
     ///
     /// # Errors
@@ -378,11 +378,11 @@ impl HeldButtons {
         &mut self,
         button: u8,
         pressed: bool,
-        delivered: &mut Delivered,
+        delivery_count: &mut DeliveryCount,
         send: impl FnOnce() -> std::result::Result<(), SendFailure>,
         confirm: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
-        delivered.send(&ActingInput, send)?;
+        delivery_count.send(&ActingInput, send)?;
         self.apply(button, pressed);
         confirm()
     }

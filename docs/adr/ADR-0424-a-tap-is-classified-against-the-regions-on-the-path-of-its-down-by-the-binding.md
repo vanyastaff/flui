@@ -430,15 +430,15 @@ or ended with the terminal that is still owed.
   `Down`, and a member that had not heard the `Down` hears nothing of the contact.
 - **A removed route is reached through its end.** `PointerSequences` removes a route in
   `detach`, in `drain`, and in `admit` when the pointer already had one. Each answers what it
-  removed as a `Removed` *(private)*, and the route inside is reached only through
-  `Removed::end(self, end)`, which commits the end on the record before any callback and
+  removed as a `RemovedRoute` *(private)*, and the route inside is reached only through
+  `RemovedRoute::end(self, end)`, which commits the end on the record before any callback and
   answers the route with what the caller owes the regions: the terminal, or nothing when a
   delivery of the `Down` is in flight and owes it. The first end wins: the record is shared,
   and a second end finds it ended and owes nothing. `end` is the first thing a caller does
   with what it removed, so no callback runs between a removal and the commit of its end.
   - What the types hold: no caller acts on a removed route without naming how the contact
-    ended, because the route is private to `Removed`.
-  - What they do not hold: a `Removed`, or the terminal `end` answers, that a caller binds
+    ended, because the route is private to `RemovedRoute`.
+  - What they do not hold: a `RemovedRoute`, or the terminal `end` answers, that a caller binds
     and drops. `detach` answers an `Option` and `drain` a `Vec`, which `unused_must_use` does
     not look into, so the three removers are `#[must_use]` functions themselves, as is `end`;
     a value bound and dropped is found by the table test below, one row per caller, and by
@@ -674,11 +674,10 @@ name resolves to an action that is no activation and reaches no region.
 
 `flui_testing::a11y::invoke_semantics_action` stops resolving and invoking by hand. It decodes
 the request and hands it to the door of the presentation its caller holds, through
-`UiRuntime::dispatch_semantics_action_for_test` *(`flui-runtime`, behind
-`cfg(any(test, feature = "testing"))` as `presentation_closing_for_test` is)*, which answers
-the door's own `Result`. So a `Harness` or `LaidOut` case passes the door production passes,
-its two closing checks included. No case about a region's behaviour lands on `Harness` or
-`LaidOut`, which move with the migration of ADR-0400; the one new case there is the kit's own
+`RuntimeProbe::dispatch_semantics_action` *(`flui-runtime`, behind
+`cfg(any(test, feature = "testing"))`)*, which answers
+the door's own `Result`. So a `Tester` case passes the door production passes,
+its two closing checks included. The one case there is the kit's own
 test that its door is the runtime's, `the_kit_door_tells_regions_as_the_runtime_door_does`.
 
 Four test files of `flui-widgets` resolve with `PipelineOwner::resolve_semantics_action` and
@@ -727,7 +726,7 @@ site that cannot move in that change gets its entry in `docs/gaps.md` there.
 
 The compiler and clippy:
 
-- A removed route is private to `Removed` and reached only through `Removed::end`; the three
+- A removed route is private to `RemovedRoute` and reached only through `RemovedRoute::end`; the three
   removers and `end` are `#[must_use]`.
 - `SemanticsAction::is_activation` has one arm per variant under
   `#[deny(clippy::wildcard_enum_match_arm)]`.
@@ -754,7 +753,7 @@ Tests, by name. Each row is a failure a design of this behaviour allows:
 | A context menu that lets its closing press through, or stays open over content that scrolled away | `a_context_menu_swallows_the_press_that_closes_it`, `a_context_menu_closes_when_an_ancestor_scrolls` |
 | An opener or a field outside its own popup or overlay | `a_tap_inside_a_popup_is_inside_its_opener`, `a_press_on_the_opener_of_an_open_menu_is_inside_the_menu` (rows: a region above the opener, none), `pressing_a_selection_handle_is_inside_the_fields_region`, `tapping_the_selection_toolbar_is_inside_the_fields_region` |
 | Membership read from a pruned, an empty or a cut path | `a_first_click_inside_a_region_is_inside_it`, `a_click_that_only_activates_its_window_reaches_no_region`, `a_down_refused_for_identities_or_the_cap_reaches_no_region`, `a_down_the_tree_could_not_answer_reaches_no_region`, `a_down_whose_hit_test_panicked_is_outside_no_region`, `a_press_on_an_embedded_view_is_inside_the_region_around_it` (a pointer and an activation) |
-| A contact that ends unheard or twice | `Removed::end`; `a_contact_that_ends_without_an_up_reports_cancel_once` (one row per row of §3's table), `an_up_is_classified_against_the_path_of_its_down`, `a_claimed_hand_off_tells_no_region` |
+| A contact that ends unheard or twice | `RemovedRoute::end`; `a_contact_that_ends_without_an_up_reports_cancel_once` (one row per row of §3's table), `an_up_is_classified_against_the_path_of_its_down`, `a_claimed_hand_off_tells_no_region` |
 | A down's callback that ends its contact, with the arm going on for the next one | `a_contact_ended_from_a_down_callback_reports_its_terminal_once`, `a_second_down_from_a_region_callback_leaves_the_new_contact_whole`, `a_cancel_caused_by_a_down_callback_arrives_after_that_callback` |
 | A close that tells a region where it tells no arena member, or the reverse | `a_close_tells_regions_as_it_tells_arena_members` (rows: ordinary, preserving, asked for during a terminal, turned preserving by a held panic) |
 | A terminal a region cannot pair with its down | `two_contacts_outside_a_region_end_with_their_own_ids` (rows: two pointers, an activation during a contact) |

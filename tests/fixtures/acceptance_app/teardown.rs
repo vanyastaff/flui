@@ -6,7 +6,7 @@ use std::rc::Rc;
 use flui::platform::StorageError;
 use flui::testing::DropLedger;
 
-use crate::app::{AcceptanceApp, Fault, Faults, Kept, Planter};
+use crate::app::{AcceptanceApp, Fault, Faults, KeptValue, Planter};
 use crate::testing::AppRun;
 
 /// One drop ledger per kind of value the application keeps.
@@ -23,9 +23,9 @@ impl Ledgers {
         let ledgers = self.clone();
         Rc::new(move |kind| {
             let ledger = match kind {
-                Kept::State => &ledgers.states,
-                Kept::Page => &ledgers.pages,
-                Kept::Listener => &ledgers.listeners,
+                KeptValue::State => &ledgers.states,
+                KeptValue::Page => &ledgers.pages,
+                KeptValue::Listener => &ledgers.listeners,
             };
             Box::new(ledger.plant())
         })

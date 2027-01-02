@@ -6,13 +6,13 @@ use std::time::Duration;
 use flui_animation::__runtime::{Underway, underway};
 use flui_animation::Curve;
 use flui_animation::{
-    Animatable, AnimatedValue, AnimatedValueView, MotionSpec, MotionValue, SpringDescription,
-    Tween, Vsync,
+    Animatable, AnimatedValue, AnimatedValueView, AnimationRegistry, MotionSpec, MotionValue,
+    SpringDescription, Tween,
 };
 use flui_foundation::geometry::Matrix4;
 use flui_view::prelude::LifecycleContext;
 
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 
 /// How an implicit widget moves toward each new target.
 ///
@@ -68,7 +68,7 @@ pub trait MotionBuilder: Sized {
 }
 
 /// The owner of one implicitly animated value: created at rest, bound to the
-/// ambient [`VsyncScope`], retargeted on each rebuild and disposed with its
+/// ambient [`AnimationRegistryScope`], retargeted on each rebuild and disposed with its
 /// state. A refused command keeps the published run and is logged under the
 /// widget's `label`.
 #[derive(Debug)]
@@ -97,12 +97,12 @@ impl<T: MotionValue + 'static> ImplicitMotion<T> {
     /// Follow the ambient clock: call from `init_state` and
     /// `did_change_dependencies`.
     pub(crate) fn bind(&mut self, ctx: &dyn LifecycleContext) {
-        self.bind_to(VsyncScope::maybe_of(ctx).as_ref());
+        self.bind_to(AnimationRegistryScope::maybe_of(ctx).as_ref());
     }
 
-    /// Follow `vsync`, the ambient clock of the widget.
-    pub(crate) fn bind_to(&mut self, vsync: Option<&Vsync>) {
-        if let Err(error) = self.owner.rebind(vsync) {
+    /// Follow `animation_registry`, the ambient clock of the widget.
+    pub(crate) fn bind_to(&mut self, animation_registry: Option<&AnimationRegistry>) {
+        if let Err(error) = self.owner.rebind(animation_registry) {
             tracing::error!(%error, label = self.label, "implicit animation has no clock");
         }
     }

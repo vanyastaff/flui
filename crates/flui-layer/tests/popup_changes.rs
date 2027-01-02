@@ -7,9 +7,9 @@ use flui_foundation::geometry::{Corners, Edges, Matrix4, Rect, Size};
 use flui_foundation::{IdMint, PopupId, RenderId};
 use flui_layer::{
     BoundaryContent, Chunk, ClipMotion, ClipRRectLayer, ClipRectLayer, ClipTrack, ContentBuilder,
-    CubicBezier, CubicBezierTrack, DamageRegion, Effect, FollowerLayer, LayerLink, LeaderLayer,
-    MotionTrack, OverPopupsLayer, PopupLayer, SceneBackground, SceneNodeId, SceneOp, SceneOwner,
-    SceneWriter, TrackTime, TransformLayer, TransformTrack,
+    CubicBezier, CubicBezierTrack, DamageRegion, EffectLayer, FollowerLayer, LayerLink,
+    LeaderLayer, MotionTrack, OverPopupsLayer, PopupLayer, SceneBackground, SceneNodeId, SceneOp,
+    SceneOwner, SceneWriter, TrackTime, TransformLayer, TransformTrack,
 };
 use flui_painting::Canvas;
 use flui_painting::paint::{Clip, FilterQuality, TextureId};
@@ -23,7 +23,7 @@ fn recorded(writer: &mut SceneWriter<'_>) -> Arc<Chunk> {
     chunk(1, writer.next_content_version().expect("a version"), AREA)
 }
 
-fn popup_layer(popup: PopupId, width: f64) -> Effect {
+fn popup_layer(popup: PopupId, width: f64) -> EffectLayer {
     PopupLayer::new(popup, Rect::from_xywh(0.0, 0.0, width, 10.0)).into()
 }
 
@@ -35,7 +35,7 @@ fn two_popups() -> (PopupId, PopupId) {
 
 fn under(
     content: &mut ContentBuilder,
-    effect: impl Into<Effect>,
+    effect: impl Into<EffectLayer>,
     fill: impl FnOnce(&mut ContentBuilder),
 ) {
     content.push_effect(effect, RenderId::new(2), 0);
@@ -331,7 +331,7 @@ fn a_popup_shown_by_another_node_has_another_page() {
 /// Red-check: answer for every track of the scene.
 /// ```diff
 /// src/scene/popups.rs
-/// -            if shown.holds(Address { node, entry }) {
+/// -            if popup_contents.holds(Address { node, entry }) {
 /// +            if true {
 /// ```
 #[test]
@@ -345,7 +345,7 @@ fn a_page_follows_what_moves_it_from_the_window() {
             .expect("a curve track")
             .into()
     };
-    let slides = Effect::from(TransformLayer::tracked(
+    let slides = EffectLayer::from(TransformLayer::tracked(
         Matrix4::IDENTITY,
         TransformTrack::translation(slide(), slide()),
     ));
@@ -353,7 +353,7 @@ fn a_page_follows_what_moves_it_from_the_window() {
         AREA,
         ClipMotion::new(Edges::all(slide()), Corners::all(slide())),
     );
-    let rounds = Effect::from(ClipRRectLayer::new(corners, Clip::AntiAlias));
+    let rounds = EffectLayer::from(ClipRRectLayer::new(corners, Clip::AntiAlias));
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
     let root = writer.current().root();
@@ -364,7 +364,7 @@ fn a_page_follows_what_moves_it_from_the_window() {
     writer.push(publish(leader, leading.finish()));
     let recording = recorded(&mut writer);
     // Where the track is: in the window, on the menu's page, on the submenu's, or nowhere.
-    let content = |follows: bool, tracked: &Effect, track: [bool; 3]| {
+    let content = |follows: bool, tracked: &EffectLayer, track: [bool; 3]| {
         let mut content = BoundaryContent::builder();
         content.slot(leader);
         let [window, on_menu, on_submenu] = track;
@@ -556,15 +556,15 @@ fn a_page_changes_as_a_recording_leaves_its_effect() {
 /// Red-check: answer for every user of the texture.
 /// ```diff
 /// src/scene/popups.rs
-/// -        .any(|user| geometry.is_attached(user.node) && shown.holds(*user))
+/// -        .any(|user| geometry.is_attached(user.node) && popup_contents.holds(*user))
 /// +        .any(|user| geometry.is_attached(user.node))
 /// ```
 ///
 /// Red-check: answer for the detached users too.
 /// ```diff
 /// src/scene/popups.rs
-/// -        .any(|user| geometry.is_attached(user.node) && shown.holds(*user))
-/// +        .any(|user| shown.holds(*user))
+/// -        .any(|user| geometry.is_attached(user.node) && popup_contents.holds(*user))
+/// +        .any(|user| popup_contents.holds(*user))
 /// ```
 #[test]
 fn a_texture_draws_the_page_it_is_on() {
@@ -969,5 +969,50 @@ fn a_page_under_a_scale_is_whole_for_what_is_over_it() {
         owner.apply(SURFACE).expect("the window applies");
         let on_page = owner.current().over_popup(menu).next().is_some();
         assert_eq!(on_page, meets, "{x}");
+    }
+}
+
+/// A backdrop filter inside a popup belongs to that popup's page, not the
+/// window surface (ADR-0536 §5): damaging the window under the popup's
+/// coordinates must not expand window damage by the popup's blur radius.
+#[test]
+fn a_popup_backdrop_filter_does_not_expand_window_damage() {
+    let (menu, _) = two_popups();
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let moved = writer.mint_node();
+    let mut moved_content = BoundaryContent::builder();
+    let ink = recorded(&mut writer);
+    moved_content.chunk(ink);
+    writer.push(publish(moved, moved_content.finish()));
+
+    let mut content = BoundaryContent::builder();
+    content.slot(moved);
+    under(&mut content, popup_layer(menu, 100.0), |page| {
+        let sigma = flui_painting::paint::FilterLength::new(20.0);
+        let blur = flui_layer::BackdropFilterLayer::new(
+            flui_painting::paint::ImageFilter::blur(sigma),
+            flui_painting::paint::BlendMode::SrcOver,
+            Rect::from_xywh(0.0, 0.0, 100.0, 100.0),
+        );
+        under(page, blur, |_| {});
+    });
+    writer.push(publish(root, content.finish()));
+    owner.apply(SURFACE).expect("the initial scene applies");
+
+    owner.writer().push(place(moved, 5.0, 0.0));
+    owner.apply(SURFACE).expect("the window update applies");
+    // The 10x10 chunk moved from (0,0) to (5,0), so window damage stays
+    // inside [0..15, 0..10] and must NOT expand to the popup's 100x100 blur.
+    match owner.patch_damage() {
+        flui_layer::DamageRegion::Region(region) => {
+            let bounds = region.bounds();
+            assert!(
+                bounds.right() <= 20 && bounds.bottom() <= 20,
+                "popup backdrop filter expanded window damage: {bounds:?}"
+            );
+        }
+        other => panic!("expected small partial damage, got {other:?}"),
     }
 }

@@ -12,7 +12,7 @@
 
 use flui_foundation::RenderId;
 
-use crate::storage::Held;
+use crate::storage::ResolvedId;
 
 use super::PipelineOwner;
 use super::removed_nodes::RemovedNodes;
@@ -30,7 +30,7 @@ pub(super) struct Teardown {
     /// (ADR-0565 §2).
     ///
     /// [`RenderTree::set_in_teardown`]: crate::storage::RenderTree::set_in_teardown
-    members: Vec<Held>,
+    members: Vec<ResolvedId>,
 }
 
 impl Teardown {
@@ -65,8 +65,8 @@ impl PipelineOwner {
         self.forget_members();
         for &id in members {
             // An id the tree does not hold (another owner's, a removed node's) is no member.
-            if let Some(held) = self.render_tree.held(id) {
-                self.teardown.members.push(held);
+            if let Some(resolved_id) = self.render_tree.resolved_id(id) {
+                self.teardown.members.push(resolved_id);
                 self.render_tree.set_in_teardown(id, true);
             }
         }
@@ -89,8 +89,8 @@ impl PipelineOwner {
         self.teardown.open = false;
         let mut removed = self.start_removal();
         let mut members = std::mem::take(&mut self.teardown.members);
-        for held in members.drain(..) {
-            let id = held.id();
+        for resolved_id in members.drain(..) {
+            let id = resolved_id.id();
             if self.render_tree.contains(id) {
                 self.remove_into(id, &mut removed);
             }
@@ -110,8 +110,8 @@ impl PipelineOwner {
 
     /// Leaves no member, and no slot marked as one.
     fn forget_members(&mut self) {
-        for held in self.teardown.members.drain(..) {
-            self.render_tree.set_in_teardown(held.id(), false);
+        for resolved_id in self.teardown.members.drain(..) {
+            self.render_tree.set_in_teardown(resolved_id.id(), false);
         }
     }
 }

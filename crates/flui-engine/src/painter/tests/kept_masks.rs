@@ -142,7 +142,7 @@ fn a_clip_that_moves_by_whole_pixels_keeps_its_mask() {
 /// drew, a mask is kept after the first frame.
 /// ```diff
 /// src/replay/clip_mask/kept.rs
-/// -        self.give_back(|sheet| sheet.drawn != Drawn::Submitted);
+/// -        self.give_back(|sheet| sheet.mask_owner != MaskOwner::Submitted);
 /// ```
 #[test]
 fn a_mask_of_a_lost_frame_is_not_read() {
@@ -180,7 +180,7 @@ fn a_mask_of_a_lost_frame_is_not_read() {
 /// ```diff
 /// src/replay/clip_mask/kept.rs
 /// +        self.end_draw();
-///          self.give_back(|sheet| sheet.drawn != Drawn::Submitted);
+///          self.give_back(|sheet| sheet.mask_owner != MaskOwner::Submitted);
 /// ```
 /// With no call of it, the mask outlives any number of draws.
 /// ```diff
@@ -273,11 +273,11 @@ fn a_mask_is_found_by_its_contours_and_not_by_their_hash() {
 /// What one replay of a frame draws another of the same frame does not read:
 /// a caller may give each an encoder and submit them in an order of its own.
 ///
-/// Red-check: with `Drawn::Open` readable from any replay, the second finds it.
+/// Red-check: with `MaskOwner::Open` readable from any replay, the second finds it.
 /// ```diff
 /// src/replay/clip_mask/kept.rs
-/// -            Drawn::Open(replay) => replay == self.replay,
-/// +            Drawn::Open(_) => true,
+/// -            MaskOwner::Open(replay) => replay == self.replay,
+/// +            MaskOwner::Open(_) => true,
 /// ```
 #[test]
 fn a_replay_does_not_read_what_another_of_its_frame_drew() {

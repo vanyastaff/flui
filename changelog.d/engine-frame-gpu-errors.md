@@ -5,7 +5,7 @@
 - **`flui-engine`**: `Error::Gpu { fault, message }`, the outcome of a frame whose work the GPU
   refused; `Error::GpuFaultPersists { fault, rebuilds }`, held for the host once a run of refused
   frames outlasts two device rebuilds; `Error::GpuErrorHandlerReplaced`, the outcome of every frame
-  of a renderer whose device another renderer took the error handler of; `FrameOutcome::fault`;
+  of a renderer whose device another renderer took the error handler of; `RasterOutcome::fault`;
   `RasterBackend::take_unwound_fault`, which answers `None` unless an implementation keeps a
   record of its device's errors; `testing::measure_frame_error_window`,
   `ScriptedAnswer::PanicAfterFault`, `ScriptedSlots::panic_in_next_lose_device` and

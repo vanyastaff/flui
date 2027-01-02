@@ -20,7 +20,7 @@ const FRAME: Duration = Duration::from_millis(16);
 /// What one build of the reader read: the `MediaQuery`, and the frame of the
 /// keyboard floating over the window.
 #[derive(Clone)]
-struct Read {
+struct InsetsReading {
     media: MediaQueryData,
     floating_keyboard: Option<Rect>,
 }
@@ -28,7 +28,7 @@ struct Read {
 /// Records what each of its builds reads.
 #[derive(Clone, flui_view::prelude::StatelessView)]
 struct MediaQueryReader {
-    seen: Rc<RefCell<Vec<Read>>>,
+    seen: Rc<RefCell<Vec<InsetsReading>>>,
 }
 
 impl flui_view::prelude::StatelessView for MediaQueryReader {
@@ -36,7 +36,7 @@ impl flui_view::prelude::StatelessView for MediaQueryReader {
         &self,
         ctx: &dyn flui_view::prelude::BuildContext,
     ) -> impl flui_view::prelude::IntoView {
-        self.seen.borrow_mut().push(Read {
+        self.seen.borrow_mut().push(InsetsReading {
             media: MediaQuery::of(ctx),
             floating_keyboard: MediaQuery::floating_keyboard_of(ctx),
         });
@@ -45,7 +45,7 @@ impl flui_view::prelude::StatelessView for MediaQueryReader {
 }
 
 /// A 400 × 800 window showing a reader, after its first frame.
-fn reading_host() -> (HeadlessHost, Rc<RefCell<Vec<Read>>>) {
+fn reading_host() -> (HeadlessHost, Rc<RefCell<Vec<InsetsReading>>>) {
     let mut host = HeadlessHost::new(HeadlessWindow::new(400, 800));
     let seen = Rc::new(RefCell::new(Vec::new()));
     host.attach(&MediaQueryReader {
@@ -63,7 +63,7 @@ fn now(host: &HeadlessHost) -> EventTime {
     )
 }
 
-fn latest(seen: &Rc<RefCell<Vec<Read>>>) -> Read {
+fn latest(seen: &Rc<RefCell<Vec<InsetsReading>>>) -> InsetsReading {
     seen.borrow().last().cloned().expect("the reader built")
 }
 

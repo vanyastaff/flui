@@ -7,7 +7,7 @@ use parley::fontique::{
 
 #[expect(
     clippy::disallowed_types,
-    reason = "the feed's thread and the thread that registers a face write one list; off the text path (ADR-0416 §3)"
+    reason = "the feed's thread and the thread that registers a face write one list; on the text path only for characters no face was written for (ADR-0644 §3)"
 )]
 use flui_foundation::sync::CrossThreadMutex;
 
@@ -24,7 +24,7 @@ use super::fallback_chain::{HANI, extend_once, has_colour_tables, set_fallbacks}
 /// where an upgrade ends it.
 #[expect(
     clippy::disallowed_types,
-    reason = "off the text path (ADR-0416 §3): taken by a registration and by an install of the fallback order"
+    reason = "taken by a registration, by an install of the fallback order, and by a text that holds characters no face was written for (ADR-0644 §3)"
 )]
 #[derive(Debug, Default)]
 pub(crate) struct RegisteredFaces(CrossThreadMutex<Lists>);
@@ -40,6 +40,9 @@ struct Lists {
     /// The default Han list without the registered families, once one of the two is known.
     han: Option<Vec<FamilyId>>,
     emoji: Option<Emoji>,
+    /// The faces the host draws (ADR-0644), past all others: of text, and of emoji.
+    drawn_text: Vec<FamilyId>,
+    drawn_emoji: Vec<FamilyId>,
 }
 
 /// The emoji generic without the registered families.
@@ -72,14 +75,23 @@ impl RegisteredFaces {
             };
             extend_once(list, [family]);
         }
-        lists.han.get_or_insert_with(|| {
-            let key = FallbackKey::new(HANI, None);
-            collection.fallback_families(key).collect::<Vec<FamilyId>>()
-        });
-        lists.emoji.get_or_insert_with(|| Emoji {
-            colour: Vec::new(),
-            common: collection.generic_families(GenericFamily::Emoji).collect(),
-        });
+        lists.know_the_order(collection);
+        lists.write_han(collection);
+        lists.write_emoji(collection);
+    }
+
+    /// Makes `text` and `emoji` the faces the host draws, after all but the emoji in one colour of a text face.
+    pub(crate) fn set_drawn(
+        &self,
+        collection: &mut Collection,
+        text: Vec<FamilyId>,
+        emoji: Vec<FamilyId>,
+    ) {
+        let mut lists = self.0.lock();
+        let lists = &mut *lists;
+        lists.know_the_order(collection);
+        lists.drawn_text = text;
+        lists.drawn_emoji = emoji;
         lists.write_han(collection);
         lists.write_emoji(collection);
     }
@@ -114,11 +126,25 @@ impl RegisteredFaces {
 }
 
 impl Lists {
+    /// Takes the two lists as `collection` has them, where nothing has told what they are.
+    fn know_the_order(&mut self, collection: &mut Collection) {
+        self.han.get_or_insert_with(|| {
+            let key = FallbackKey::new(HANI, None);
+            collection.fallback_families(key).collect::<Vec<FamilyId>>()
+        });
+        self.emoji.get_or_insert_with(|| Emoji {
+            colour: Vec::new(),
+            common: collection.generic_families(GenericFamily::Emoji).collect(),
+        });
+    }
+
     /// A colour face comes after every other, since it may have the spaces and digits of a text;
     /// it draws the emoji that are text where no variation selector says otherwise.
     fn write_han(&self, collection: &mut Collection) -> bool {
         let mut families = self.han.clone().unwrap_or_default();
-        extend_once(&mut families, self.text.iter().chain(&self.colour));
+        let registered = self.text.iter().chain(&self.colour);
+        let drawn = self.drawn_text.iter().chain(&self.drawn_emoji);
+        extend_once(&mut families, registered.chain(drawn));
         set_fallbacks(collection, FallbackKey::new(HANI, None), &families)
     }
 
@@ -128,7 +154,8 @@ impl Lists {
             return false;
         };
         let mut families = colour.clone();
-        extend_once(&mut families, self.colour.iter().chain(common));
+        let drawn = self.drawn_emoji.iter();
+        extend_once(&mut families, self.colour.iter().chain(drawn).chain(common));
         let is_another = !collection
             .generic_families(generic)
             .eq(families.iter().copied());

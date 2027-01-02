@@ -7,8 +7,8 @@
 //! kept, which bounds the set by the nodes that are or would be expanded.
 //!
 //! A change runs the node's `Hash`, `Eq` and `Clone` before it changes anything, and a node it
-//! lets go of is [kept](Retired::keep) for release after the model's borrow, so a panic in any
-//! of the three leaves the set as it was and drops no node.
+//! lets go of is [kept](RetiredModelValues::keep) for release after the model's borrow, so a panic
+//! in any of the three leaves the set as it was and drops no node.
 //!
 //! [`TreeNodeSource::is_initially_expanded`]: super::TreeNodeSource::is_initially_expanded
 
@@ -17,7 +17,7 @@ use std::hash::{BuildHasher, Hash, RandomState};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use super::retired::Retired;
+use super::retired::RetiredModelValues;
 
 /// The nodes a decision is kept for, and the decision: `true` for expanded.
 pub(super) struct Expansion<N> {
@@ -59,7 +59,7 @@ impl<N: Clone + Eq + Hash + 'static> Expansion<N> {
         node: &N,
         expanded: bool,
         starts_expanded: bool,
-        retired: &Retired,
+        retired_model_values: &RetiredModelValues,
     ) {
         let hash = self.hasher.hash_one(node);
         let at = self
@@ -75,7 +75,7 @@ impl<N: Clone + Eq + Hash + 'static> Expansion<N> {
             }
             (Some(at), false) => {
                 if let Some(bucket) = self.decided.get_mut(&hash) {
-                    retired.keep(bucket.swap_remove(at));
+                    retired_model_values.keep(bucket.swap_remove(at));
                     if bucket.is_empty() {
                         self.decided.remove(&hash);
                     }
@@ -90,9 +90,10 @@ impl<N: Clone + Eq + Hash + 'static> Expansion<N> {
     }
 
     /// A copy of the decisions as they are, for the rows a build hands out. A node's `Clone`
-    /// that panics leaves the nodes copied so far kept by `retired`.
-    pub(super) fn snapshot(&self, retired: &Retired) -> Self {
-        let mut copy = retired.hold(FxHashMap::<u64, SmallVec<[(N, bool); 1]>>::default());
+    /// that panics leaves the nodes copied so far kept by `retired_model_values`.
+    pub(super) fn snapshot(&self, retired_model_values: &RetiredModelValues) -> Self {
+        let mut copy =
+            retired_model_values.hold(FxHashMap::<u64, SmallVec<[(N, bool); 1]>>::default());
         for (&hash, bucket) in &self.decided {
             for (node, expanded) in bucket {
                 let kept = node.clone();

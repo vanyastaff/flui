@@ -27,8 +27,8 @@ use crate::camera::MapCamera;
 use crate::cut::Shape;
 use crate::geo::World;
 use crate::grid::{self, Span, Tile, add_spans, by_level, cells_of, tiles_a_side};
-use crate::loader::{Services, Viewer, Wanted};
-use crate::picture::{Drawn, compose};
+use crate::loader::{Services, TileFormat, Viewer};
+use crate::picture::{DrawnPicture, compose};
 use crate::rules::{MapRules, Place};
 use crate::shapes::Over;
 use crate::source::{MapSource, TileSource};
@@ -121,11 +121,11 @@ struct Lists {
     around: Vec<grid::Cell>,
     wishes: Wishes,
     /// What is drawn, with where it is counted from.
-    drawn: Vec<Drawn>,
+    drawn_pictures: Vec<DrawnPicture>,
     base: Option<Base>,
     /// How many layers of the style are there ([`MapStyle::there_at`]).
     there: usize,
-    next: Vec<Drawn>,
+    next: Vec<DrawnPicture>,
 }
 
 /// The tiles that are wanted, each once, the most wanted first.
@@ -199,7 +199,7 @@ impl Sheet {
                 scene,
                 loader: services.depot.view(
                     source.tiles(),
-                    wanted(source, look.ratio),
+                    format(source, look.ratio),
                     services,
                     move || {
                         if let Some(own) = own.upgrade() {
@@ -224,7 +224,7 @@ impl Sheet {
     /// Whether these are the tiles for `source` on a display of `ratio`.
     pub(crate) fn serves(&self, source: &MapSource, ratio: f64) -> bool {
         self.loader.source().has_the_tiles_of(source.tiles())
-            && *self.loader.wanted() == wanted(source, ratio)
+            && *self.loader.format() == format(source, ratio)
     }
 
     /// Other colours or widths for the same shapes. A [`Self::look`] follows.
@@ -405,7 +405,12 @@ impl Sheet {
                     &mut lists.next,
                 );
             }
-            let shown = || lists.next.iter().map(|drawn| drawn.cell.tile());
+            let shown = || {
+                lists
+                    .next
+                    .iter()
+                    .map(|drawn_picture| drawn_picture.cell.tile())
+            };
             // What is wished for stays: a tile sent away for it to come in would be asked for
             // again, and send another away, for as long as the map is looked at.
             let stays = shown().chain(lists.wishes.tiles.iter().copied());
@@ -417,14 +422,18 @@ impl Sheet {
             lists.settled_at = has_all.then(|| tiles.state());
             coming
         };
-        let is_other = !is_as_before(&lists) || lists.next != lists.drawn;
+        let is_other = !is_as_before(&lists) || lists.next != lists.drawn_pictures;
         if is_other {
             self.unpainted.set(true);
             self.restyled.set(false);
             lists.base = base;
             lists.there = there;
-            let Lists { drawn, next, .. } = &mut lists;
-            std::mem::swap(drawn, next);
+            let Lists {
+                drawn_pictures,
+                next,
+                ..
+            } = &mut lists;
+            std::mem::swap(drawn_pictures, next);
         }
         self.lists.replace(lists);
         self.coming.set(coming);
@@ -438,12 +447,12 @@ impl Sheet {
 
     /// How many bytes a tile takes: a picture at most, and shapes as a rule.
     fn bytes_a_tile(&self) -> usize {
-        match self.loader.wanted() {
-            Wanted::Pictures { dense } => {
+        match self.loader.format() {
+            TileFormat::Pictures { dense } => {
                 let pixels = usize::from(self.loader.source().pixels(*dense));
                 pixels * pixels * 4
             }
-            Wanted::Shapes(_) => SHAPES_A_TILE.max(self.loader.tiles().borrow().usual()),
+            TileFormat::Shapes(_) => SHAPES_A_TILE.max(self.loader.tiles().borrow().usual()),
         }
     }
 
@@ -487,30 +496,42 @@ impl Sheet {
         let lists = self.lists.borrow();
         let Some(base) = lists.base else { return };
         match &*self.style.borrow() {
-            Some(style) => self.paint_shapes(canvas, base, &lists.drawn, style),
-            None => self.paint_pictures(canvas, base, &lists.drawn),
+            Some(style) => self.paint_shapes(canvas, base, &lists.drawn_pictures, style),
+            None => self.paint_pictures(canvas, base, &lists.drawn_pictures),
         }
     }
 
     /// Paints the tiles of one level after those of the one it lies over: the ground of each, and
     /// then layer by layer over all of them.
-    fn paint_shapes(&self, canvas: &mut Canvas, base: Base, drawn: &[Drawn], style: &MapStyle) {
+    fn paint_shapes(
+        &self,
+        canvas: &mut Canvas,
+        base: Base,
+        drawn_pictures: &[DrawnPicture],
+        style: &MapStyle,
+    ) {
         let source = self.loader.source();
         let ratio = self.look.get().ratio;
         let zoom = self.camera(self.scene.place()).zoom().get();
         let tiles = self.loader.tiles().borrow();
         let ground = Paint::fill(style.ground()).with_anti_alias(false);
-        for level in drawn.chunk_by(|a, b| a.cell.level == b.cell.level) {
+        for level in drawn_pictures.chunk_by(|a, b| a.cell.level == b.cell.level) {
             let deeper = i32::from(level[0].cell.level) - i32::from(base.level);
             // The size of a point of the tiles in points of the level that is shown.
             let unit = f64::from(-deeper).exp2();
             let shown = || {
-                level.iter().filter_map(|drawn| {
-                    let Some(Content::Shapes(shapes)) = tiles.content(drawn.cell.tile()) else {
+                level.iter().filter_map(|drawn_picture| {
+                    let Some(Content::Shapes(shapes)) = tiles.content(drawn_picture.cell.tile())
+                    else {
                         return None;
                     };
                     Some((
-                        corner_of(drawn.cell, base, source.side() * unit, source.side()),
+                        corner_of(
+                            drawn_picture.cell,
+                            base,
+                            source.side() * unit,
+                            source.side(),
+                        ),
                         shapes,
                     ))
                 })
@@ -560,13 +581,12 @@ impl Sheet {
         let style = self.style.borrow();
         let Some(style) = &*style else { return };
         let (lists, tiles) = (self.lists.borrow(), self.loader.tiles().borrow());
-        let shown = lists
-            .drawn
-            .iter()
-            .filter_map(|drawn| match tiles.content(drawn.cell.tile()) {
-                Some(Content::Shapes(shapes)) => Some((drawn.cell, shapes)),
+        let shown = lists.drawn_pictures.iter().filter_map(|drawn_picture| {
+            match tiles.content(drawn_picture.cell.tile()) {
+                Some(Content::Shapes(shapes)) => Some((drawn_picture.cell, shapes)),
                 _ => None,
-            });
+            }
+        });
         let moment = self.moment();
         let again = self.words.paint(ctx, style, shown, moment);
         drop((lists, tiles));
@@ -575,20 +595,20 @@ impl Sheet {
         }
     }
 
-    fn paint_pictures(&self, canvas: &mut Canvas, base: Base, drawn: &[Drawn]) {
+    fn paint_pictures(&self, canvas: &mut Canvas, base: Base, drawn_pictures: &[DrawnPicture]) {
         let source = self.loader.source();
         let reach = if source.is_see_through() { 0.0 } else { REACH };
         let tiles = self.loader.tiles().borrow();
-        for drawn in drawn {
-            let Some(Content::Picture(image)) = tiles.content(drawn.cell.tile()) else {
+        for drawn_picture in drawn_pictures {
+            let Some(Content::Picture(image)) = tiles.content(drawn_picture.cell.tile()) else {
                 continue;
             };
-            let part = drawn.part;
+            let part = drawn_picture.part;
             // The size of a unit of the part, in points of the level that is shown and in pixels.
-            let deeper = f64::from(drawn.cell.level + part.deeper) - f64::from(base.level);
+            let deeper = f64::from(drawn_picture.cell.level + part.deeper) - f64::from(base.level);
             let unit = source.side() * (-deeper).exp2();
             let parts = f64::from(part.deeper).exp2();
-            let corner = corner_of(drawn.cell, base, unit * parts, source.side());
+            let corner = corner_of(drawn_picture.cell, base, unit * parts, source.side());
             let across = |at: u32| f64::from(at).mul_add(unit, corner.dx);
             let down = |at: u32| f64::from(at).mul_add(unit, corner.dy);
             let to = Rect::from_ltrb(
@@ -608,7 +628,7 @@ impl Sheet {
                 f64::from(part.bottom) * high,
             );
             let paint = Paint::fill(Color::WHITE)
-                .with_opacity(f64::from(drawn.alpha))
+                .with_opacity(f64::from(drawn_picture.alpha))
                 .with_anti_alias(false)
                 .with_filter_quality(FilterQuality::Low);
             canvas.draw_image_region(image.clone(), from, to, Some(&paint));
@@ -638,10 +658,10 @@ pub(crate) fn line_width(width: &ByZoom, own_zoom: f64, ratio: f64) -> LineWidth
 }
 
 /// What the tiles of `source` are made into for a display of `ratio`.
-fn wanted(source: &MapSource, ratio: f64) -> Wanted {
+fn format(source: &MapSource, ratio: f64) -> TileFormat {
     match source.style() {
-        Some(style) => Wanted::Shapes(std::sync::Arc::clone(style.picks())),
-        None => Wanted::Pictures {
+        Some(style) => TileFormat::Shapes(std::sync::Arc::clone(style.picks())),
+        None => TileFormat::Pictures {
             dense: source.tiles().is_dense_at(ratio),
         },
     }
@@ -1007,7 +1027,7 @@ mod tests {
             }
         }
         pan();
-        assert!(sheet.lists.borrow().drawn.len() >= 15 * 9);
+        assert!(sheet.lists.borrow().drawn_pictures.len() >= 15 * 9);
         let (asked, ()) = HeapCounts::during(pan);
         assert_eq!((asked.allocations, asked.reallocations), (0, 0));
     }

@@ -40,7 +40,7 @@ use super::{
         RenderBehavior, StatefulBehavior, StatelessBehavior,
     },
     stateful_render::StatefulRenderBehavior,
-    unified::Element,
+    typed_element::Element,
 };
 use crate::view::{
     AnimatedView, ElementBase, InheritedView, ParentDataView, ProxyView, RenderView,

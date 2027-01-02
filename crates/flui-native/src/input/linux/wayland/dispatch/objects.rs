@@ -50,7 +50,7 @@ use super::super::wire::{
 };
 use super::cursors::show_cursor;
 use super::grab::let_go_on_leave;
-use super::popups::Pointed;
+use super::popups::PointedSurface;
 use super::{
     MAX_TABLETS, MAX_TOOLS, POINTER_FRAMES, PointerObjects, Shared, Wire, arrival, frame_event,
     gesture_objects, release_keyboard, release_pointer, shared_of, surface_key,
@@ -261,10 +261,10 @@ impl Dispatch<WlPointer, PointerData> for WaylandState {
                 surface_x,
                 surface_y,
             } => {
-                let Some(Pointed {
+                let Some(PointedSurface {
                     surface: key,
                     window: shown_by,
-                }) = shared.pointed(&surface)
+                }) = shared.pointed_surface(&surface)
                 else {
                     return;
                 };
@@ -593,7 +593,8 @@ impl Dispatch<WlTouch, TouchData> for WaylandState {
                 x,
                 y,
             } => {
-                let Some(Pointed { surface: key, .. }) = shared.pointed(&surface) else {
+                let Some(PointedSurface { surface: key, .. }) = shared.pointed_surface(&surface)
+                else {
                     return;
                 };
                 shared.record_input(data.seat, serial, surface);
@@ -643,7 +644,7 @@ impl Dispatch<ZwpPointerGesturePinchV1, GestureData> for WaylandState {
         };
         let (time, wire) = match event {
             zwp_pointer_gesture_pinch_v1::Event::Begin { time, surface, .. } => {
-                let Some(Pointed { surface, .. }) = shared.pointed(&surface) else {
+                let Some(PointedSurface { surface, .. }) = shared.pointed_surface(&surface) else {
                     return;
                 };
                 (arrival(Some(time)), PinchWire::Begin { surface })
@@ -703,7 +704,7 @@ impl Dispatch<ZwpPointerGestureSwipeV1, GestureData> for WaylandState {
                 fingers,
                 ..
             } => {
-                let Some(Pointed { surface, .. }) = shared.pointed(&surface) else {
+                let Some(PointedSurface { surface, .. }) = shared.pointed_surface(&surface) else {
                     return;
                 };
                 (arrival(Some(time)), SwipeWire::Begin { surface, fingers })
@@ -746,7 +747,7 @@ impl Dispatch<ZwpPointerGestureHoldV1, GestureData> for WaylandState {
         };
         let (time, wire) = match event {
             zwp_pointer_gesture_hold_v1::Event::Begin { time, surface, .. } => {
-                let Some(Pointed { surface, .. }) = shared.pointed(&surface) else {
+                let Some(PointedSurface { surface, .. }) = shared.pointed_surface(&surface) else {
                     return;
                 };
                 (arrival(Some(time)), HoldWire::Begin { surface })
@@ -902,7 +903,7 @@ impl Dispatch<ZwpTabletToolV2, ()> for WaylandState {
                 return;
             }
             zwp_tablet_tool_v2::Event::ProximityIn { surface, .. } => {
-                let Some(Pointed { surface, .. }) = shared.pointed(&surface) else {
+                let Some(PointedSurface { surface, .. }) = shared.pointed_surface(&surface) else {
                     return;
                 };
                 ToolWire::ProximityIn { surface }
@@ -912,6 +913,7 @@ impl Dispatch<ZwpTabletToolV2, ()> for WaylandState {
             zwp_tablet_tool_v2::Event::Up => ToolWire::Up,
             zwp_tablet_tool_v2::Event::Motion { x, y } => ToolWire::Motion { x, y },
             zwp_tablet_tool_v2::Event::Pressure { pressure } => ToolWire::Pressure(pressure),
+            zwp_tablet_tool_v2::Event::Distance { distance } => ToolWire::Distance(distance),
             zwp_tablet_tool_v2::Event::Tilt { tilt_x, tilt_y } => ToolWire::Tilt {
                 x: tilt_x,
                 y: tilt_y,

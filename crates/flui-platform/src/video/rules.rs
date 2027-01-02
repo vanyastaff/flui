@@ -32,7 +32,7 @@ impl VideoSource {
 /// What the sound of a video does to the sound of other applications.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[expect(clippy::exhaustive_enums, reason = "it stops it or it does not")]
-pub enum Heard {
+pub enum AudioMixing {
     /// It stops what they play, as a film does.
     #[default]
     Alone,
@@ -49,7 +49,7 @@ pub struct VideoRules {
     plays_at_once: bool,
     goes_round: bool,
     is_muted: bool,
-    heard: Heard,
+    mixing: AudioMixing,
     plays_unseen: bool,
 }
 
@@ -85,8 +85,8 @@ impl VideoRules {
 
     /// What its sound does to that of other applications.
     #[must_use]
-    pub const fn heard(mut self, heard: Heard) -> Self {
-        self.heard = heard;
+    pub const fn heard(mut self, mixing: AudioMixing) -> Self {
+        self.mixing = mixing;
         self
     }
 
@@ -113,8 +113,8 @@ impl VideoRules {
         self.plays_unseen
     }
 
-    pub(super) const fn sound(self) -> Heard {
-        self.heard
+    pub(super) const fn sound(self) -> AudioMixing {
+        self.mixing
     }
 }
 

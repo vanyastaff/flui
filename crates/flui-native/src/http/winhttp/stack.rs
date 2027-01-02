@@ -227,7 +227,7 @@ impl Stack for Sessions {
         let context = Arc::as_ptr(&exchange) as usize;
         let set_up = sends_as_asked(raw).and_then(|()| {
             if request.url.is_secure() {
-                has_no_client_certificate(raw)?;
+                decline_client_certificate(raw)?;
             }
             register(raw, context)
         });
@@ -268,7 +268,7 @@ fn sends_as_asked(request: *mut core::ffi::c_void) -> Result<(), u32> {
 /// ends such a request with `ERROR_WINHTTP_CLIENT_AUTH_CERT_NEEDED` instead
 /// of sending it; told, it goes on, and the server decides, as on every other
 /// host.
-fn has_no_client_certificate(request: *mut core::ffi::c_void) -> Result<(), u32> {
+fn decline_client_certificate(request: *mut core::ffi::c_void) -> Result<(), u32> {
     // `WINHTTP_NO_CLIENT_CERT_CONTEXT` is a null of no length.
     // SAFETY: `request` is the open request handle; the option takes a null
     // context for a client without a certificate.

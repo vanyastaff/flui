@@ -20,7 +20,7 @@ use flui_protocol::explore::{ExploreParams, ExploreReport, MAX_SECONDS};
 use flui_protocol::locator::Locator;
 use serde::Serialize;
 
-use super::serving::{Answer, Taken, busy, handed_on, refused};
+use super::serving::{Answer, CallDisposition, busy, handed_on, refused};
 use crate::interrupt;
 
 /// Builds and explores the run's application as the parameters say, for as long as the interrupt is not
@@ -68,8 +68,11 @@ impl Explorer {
     ///
     /// The refusal of parameters no exploration takes, `busy` while another search is made, and `platform`
     /// where no thread starts.
-    pub(super) fn explore(&mut self, params: ExploreParams) -> Result<Taken, ErrorObject> {
-        can_be_met(params.seconds, &params.avoid)?;
+    pub(super) fn explore(
+        &mut self,
+        params: ExploreParams,
+    ) -> Result<CallDisposition, ErrorObject> {
+        check_parameters(params.seconds, &params.avoid)?;
         let explores = Arc::clone(&self.searches.explores);
         self.begin(
             "exploration",
@@ -84,8 +87,8 @@ impl Explorer {
     /// # Errors
     ///
     /// Those of [`Self::explore`].
-    pub(super) fn check(&mut self, params: CheckParams) -> Result<Taken, ErrorObject> {
-        can_be_met(params.seconds, &params.avoid)?;
+    pub(super) fn check(&mut self, params: CheckParams) -> Result<CallDisposition, ErrorObject> {
+        check_parameters(params.seconds, &params.avoid)?;
         let checks = Arc::clone(&self.searches.checks);
         self.begin(
             "check",
@@ -103,7 +106,7 @@ impl Explorer {
         unanswered: &'static str,
         search: impl Fn(&Interrupt) -> Result<R, ErrorObject> + Send + 'static,
         has_found: fn(&R) -> bool,
-    ) -> Result<Taken, ErrorObject> {
+    ) -> Result<CallDisposition, ErrorObject> {
         if self
             .under_way
             .as_ref()
@@ -142,7 +145,7 @@ impl Explorer {
             interrupt,
             thread,
         });
-        Ok(Taken::HandedOn(awaited))
+        Ok(CallDisposition::HandedOn(awaited))
     }
 }
 
@@ -185,7 +188,7 @@ fn made<R: Serialize>(
 }
 
 /// Refuses what the schema of the parameters says and a reader of them does not hold.
-fn can_be_met(seconds: Option<u32>, avoid: &[Locator]) -> Result<(), ErrorObject> {
+fn check_parameters(seconds: Option<u32>, avoid: &[Locator]) -> Result<(), ErrorObject> {
     let why = if seconds.is_some_and(|seconds| !(1..=MAX_SECONDS).contains(&seconds)) {
         format!("`seconds` is from 1 to {MAX_SECONDS}")
     } else if avoid.iter().any(|locator| !locator.asks_of_one_element()) {

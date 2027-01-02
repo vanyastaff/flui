@@ -20,8 +20,6 @@ use flui_interaction::pointer::InteractionLane;
 use flui_painting::FontCollection;
 #[cfg(any(test, feature = "testing"))]
 use flui_platform::PlatformTextInput;
-#[cfg(test)]
-use flui_rendering::pipeline::PipelineCell;
 use flui_scheduler::AppLifecycleState;
 #[cfg(any(test, feature = "testing"))]
 use flui_scheduler::ClockSource;
@@ -40,7 +38,7 @@ impl UiRuntime {
     ///
     /// `device_pixel_ratio` is applied to the freshly built pipeline BEFORE
     /// this constructor returns — the window's constraints are set later,
-    /// but the scale must already agree so the first frame's `RenderView`
+    /// but the scale must already agree so the first frame's `RenderRoot`
     /// configuration and layout do not disagree on it.
     ///
     /// # Errors
@@ -151,6 +149,8 @@ impl UiRuntime {
         let pipeline_owner = render_owners
             .build(text.clone())
             .map_err(UiRuntimeError::RenderOwners)?;
+        let element_tree =
+            flui_view::__runtime::ElementTree::try_new().map_err(UiRuntimeError::RenderOwners)?;
 
         // The ui_runtime's scheduler fires the SAME platform wake its presentation
         // and command sender use. This is the edge an async completion travels:
@@ -193,6 +193,7 @@ impl UiRuntime {
         let presentation = PresentationState::new(
             presentation_id,
             pipeline_owner,
+            element_tree,
             device_pixel_ratio,
             window,
             RuntimeCapabilities {
@@ -350,7 +351,7 @@ impl UiRuntime {
         // in production the two are the same fact through AppRuntime's
         // `frame_wake_callback` (see `Self::needs_redraw`'s field doc); a
         // disconnected no-op here would silently break every test that
-        // calls `wake_frame()`/relies on the vsync/gesture continuation
+        // calls `wake_frame()`/relies on the registry/gesture continuation
         // setting `needs_redraw` (there is no window to poke in a test, so
         // only the flag half applies).
         let needs_redraw = Arc::new(AtomicBool::new(false));
@@ -372,22 +373,6 @@ impl UiRuntime {
         .expect("test UiRuntime should create an interaction lane")
     }
 
-    /// Test-only: a clone of this UI runtime's exact `PipelineCell` — the same
-    /// one its primary presentation's `renderer` and `widgets` share (one
-    /// fact, one place).
-    #[cfg(test)]
-    pub(crate) fn pipeline_for_test(&self) -> PipelineCell {
-        self.presentations.primary().pipeline().clone()
-    }
-
-    /// Test-only: this UI runtime's text context, so a test can check which font
-    /// collection it was built from and which pipelines lend it.
-    #[cfg(any(test, feature = "testing"))]
-    #[must_use]
-    pub fn text_context_for_test(&self) -> &flui_rendering::TextContextHandle {
-        &self.text
-    }
-
     /// This incarnation's generational UI runtime identity.
     #[must_use]
     pub fn id(&self) -> UiRuntimeId {
@@ -404,50 +389,6 @@ impl UiRuntime {
     /// Install the UI runtime-scoped frame-failure text-retention policy.
     pub fn set_frame_failure_detail(&self, detail: FrameFailureDetail) {
         self.frame_failure_detail.set(detail);
-    }
-
-    /// Fails every frame of `presentation` in its Scene segment while `fails`
-    /// is set, as a panic there does: the frame is dropped, the runtime marks
-    /// the presentation for a full repaint and arms its retry, so each attempt
-    /// drops again without a new mark until `fails` clears. The driver of a
-    /// test of the dropped frame's retry and backoff (ADR-0258 §6), since a
-    /// render object's paint panic drops no frame (ADR-0478). An unknown
-    /// presentation is left alone.
-    #[cfg(feature = "testing")]
-    pub fn fail_scene_for_test(
-        &self,
-        presentation: flui_foundation::PresentationId,
-        fails: std::rc::Rc<std::cell::Cell<bool>>,
-    ) {
-        if let Some(state) = self.presentations.get(presentation) {
-            state.set_segment_probe(
-                crate::frame_failure::SegmentPhase::Scene,
-                Some(Box::new(move |_| {
-                    assert!(
-                        !fails.get(),
-                        "the test fails this frame in its Scene segment"
-                    );
-                })),
-            );
-        }
-    }
-
-    /// Has the next patch of `presentation`'s scene lose what it publishes over nodes the scene
-    /// holds: the window then shows stale nodes under a tree that is not
-    /// (`SceneOwner::plant_stale_nodes`), which a comparison with the scene painted whole must
-    /// name (ADR-0406 §3). An unknown presentation is left alone.
-    #[cfg(feature = "testing")]
-    pub fn plant_stale_scene_for_test(&self, presentation: flui_foundation::PresentationId) {
-        if let Some(state) = self.presentations.get(presentation) {
-            state.scene.plant_stale_scene();
-        }
-    }
-
-    /// The UI runtime's frame-failure text-retention policy.
-    #[cfg(any(test, feature = "testing"))]
-    #[must_use]
-    pub fn frame_failure_detail_for_test(&self) -> FrameFailureDetail {
-        self.frame_failure_detail.get()
     }
 
     /// Report an application callback's panic that the host contained on

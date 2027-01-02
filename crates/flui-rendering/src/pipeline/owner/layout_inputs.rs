@@ -5,7 +5,7 @@ use flui_foundation::RenderId;
 use flui_foundation::generation::SlotName;
 
 use crate::constraints::BoxConstraints;
-use crate::storage::Held;
+use crate::storage::ResolvedId;
 
 use super::{LayoutPremise, PipelineOwner};
 
@@ -91,7 +91,7 @@ impl PipelineOwner {
 
     /// Returns the root render object ID.
     pub fn root_id(&self) -> Option<RenderId> {
-        self.root_id.map(Held::id)
+        self.root_id.map(ResolvedId::id)
     }
 
     /// Sets the root render object ID, and answers whether the root slot holds what was asked:
@@ -100,26 +100,26 @@ impl PipelineOwner {
     /// the hit records as they were (ADR-0565 §2). A node never laid out is queued, as
     /// [`insert`](Self::insert) queues one: it has no parent whose layout reaches it.
     pub fn set_root_id(&mut self, id: Option<RenderId>) -> bool {
-        let held = match id {
-            Some(id) => match self.render_tree.held(id) {
-                Some(held) => Some(held),
+        let resolved_id = match id {
+            Some(id) => match self.render_tree.resolved_id(id) {
+                Some(resolved_id) => Some(resolved_id),
                 None => return false,
             },
             None => None,
         };
-        if held != self.root_id {
+        if resolved_id != self.root_id {
             self.scheduler.invalidate_layout_premise();
         }
-        self.replace_root_id(held);
-        if let Some(held) = held {
-            self.queue_new_root(held.id());
+        self.replace_root_id(resolved_id);
+        if let Some(resolved_id) = resolved_id {
+            self.queue_new_root(resolved_id.id());
         }
         true
     }
 
     /// Points the root slot at `id`. A root that leaves the slot leaves no mark on the
     /// semantics nodes it built, so the next semantics pass is told to assemble afresh.
-    pub(super) fn replace_root_id(&mut self, id: Option<Held>) {
+    pub(super) fn replace_root_id(&mut self, id: Option<ResolvedId>) {
         if id != self.root_id {
             self.hit_records_revision += 1;
         }
@@ -242,7 +242,7 @@ impl PipelineOwner {
     ///
     /// Writes the presentation's one store of its ratio (ADR-0415 §3): the
     /// [`PipelineCell`](super::PipelineCell) holding this owner and the
-    /// presentation's vsync driver read the value written here. The runtime
+    /// presentation's animation registry driver read the value written here. The runtime
     /// calls it at assembly and on each metrics change. The ratio is a
     /// [`DevicePixelRatio`], so it is in the range a screen can have by its
     /// type, and the pipeline only ever holds a ratio that type admitted (or

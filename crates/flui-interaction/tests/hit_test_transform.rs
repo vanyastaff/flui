@@ -6,7 +6,7 @@ use flui_interaction::pointer::{HitTestEntry, HitTestResult};
 
 fn local_point(result: &HitTestResult, index: usize, global: (f64, f64)) -> (f64, f64) {
     result.path()[index]
-        .transform
+        .transform()
         .expect("entry carries its delivery transform")
         .transform_point(global.0, global.1)
 }

@@ -607,7 +607,7 @@ fn shifted(
 
 /// What a sequence of [`check`] came to.
 #[derive(Debug, Default)]
-struct Seen {
+struct EditCoverage {
     uncommitted: bool,
     edited: bool,
     moved: bool,
@@ -619,8 +619,8 @@ fn check(
     text: &str,
     composition: Option<(Range<usize>, &str)>,
     ops: &[Op],
-) -> Result<Seen, String> {
-    let mut seen = Seen::default();
+) -> Result<EditCoverage, String> {
+    let mut edit_coverage = EditCoverage::default();
     let composition = composition.map(|(range, origin)| (range, origin.to_owned()));
     let mut text = text.to_owned();
     let mut composing = composition.as_ref().map(|(range, _)| range.clone());
@@ -671,14 +671,14 @@ fn check(
                 reference.origin()
             ));
         }
-        seen.uncommitted |= want != text;
+        edit_coverage.uncommitted |= want != text;
         match op {
-            Op::Replace(..) => seen.edited |= gave && gives_back(&reference),
-            Op::Mark(range) => seen.moved |= gave && range.is_some() && *range != was,
+            Op::Replace(..) => edit_coverage.edited |= gave && gives_back(&reference),
+            Op::Mark(range) => edit_coverage.moved |= gave && range.is_some() && *range != was,
             Op::Reopen => {}
         }
     }
-    Ok(seen)
+    Ok(edit_coverage)
 }
 
 /// The cases a property run found against the range-based ledger, and the
@@ -1071,10 +1071,10 @@ fn the_ledger_follows_the_reference() {
                 Err(format!("panicked: {:?}", payload.payload().downcast_ref::<String>()))
             });
         prop_assert!(outcome.is_ok(), "{:?} on {:?} with {:?}: {:?}", ops, text, composition, outcome);
-        let seen = outcome.unwrap_or_default();
-        uncommitted.reach_if(seen.uncommitted);
-        edited.reach_if(seen.edited);
-        moved.reach_if(seen.moved);
+        let edit_coverage = outcome.unwrap_or_default();
+        uncommitted.reach_if(edit_coverage.uncommitted);
+        edited.reach_if(edit_coverage.edited);
+        moved.reach_if(edit_coverage.moved);
     });
 }
 

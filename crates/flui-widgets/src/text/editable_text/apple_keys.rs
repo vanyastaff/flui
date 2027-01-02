@@ -27,12 +27,12 @@ pub(super) struct AppleTextKeys {
     pub(super) obscure: Rc<Cell<bool>>,
     pub(super) rules: Rc<KeyRules>,
     pub(super) edits: EditObserver,
-    pub(super) killed: Rc<RefCell<Killed>>,
+    pub(super) killed_text: Rc<RefCell<KilledText>>,
 }
 
 /// What Ctrl+K took out last, for Ctrl+Y to put back.
 #[derive(Default)]
-pub(super) struct Killed {
+pub(super) struct KilledText {
     text: String,
     /// The controller's revision once the last Ctrl+K is done: one more with
     /// nothing in between adds to what was taken.
@@ -92,7 +92,7 @@ impl AppleTextKeys {
             }
             AppleTextKey::Kill => self.kill(controller),
             AppleTextKey::Yank => {
-                let killed = self.killed.borrow().text.clone();
+                let killed = self.killed_text.borrow().text.clone();
                 let text = admitted(&killed, self.rules.line_keys.lines.get());
                 if !text.is_empty() {
                     controller.insert_str(&text);
@@ -133,17 +133,17 @@ impl AppleTextKeys {
             // Before the edit, whose listeners are other code: they may fail, or
             // edit in reply, and an edit in between ends the run.
             let revision = controller.revision();
-            let mut killed = self.killed.borrow_mut();
-            if self.obscure.get() || killed.revision != Some(revision) {
-                killed.text.clear();
+            let mut killed_text = self.killed_text.borrow_mut();
+            if self.obscure.get() || killed_text.revision != Some(revision) {
+                killed_text.text.clear();
             }
             if !self.obscure.get() {
                 let kept = text
                     .text_without_placeholders(taken.clone())
                     .expect("BUG: what a kill takes out is on characters of the text");
-                killed.text.push_str(&kept);
+                killed_text.text.push_str(&kept);
             }
-            killed.revision = Some(revision.wrapping_add(1));
+            killed_text.revision = Some(revision.wrapping_add(1));
         }
         controller.replace(taken, "");
     }

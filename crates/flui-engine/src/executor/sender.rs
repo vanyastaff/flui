@@ -13,8 +13,8 @@ use web_time::Instant;
 use super::{
     SlotId, SurfaceEvent,
     command::{
-        ExecutorFailure, ExecutorHealth, FrameOutcome, GpuFrameTime, LateFrameFault, RasterCommand,
-        RasterSendError, SendOutcome, SlotChange, SlotConfig, SlotTarget,
+        ExecutorFailure, ExecutorHealth, GpuFrameTime, LateFrameFault, RasterCommand,
+        RasterOutcome, RasterSendError, SendOutcome, SlotChange, SlotConfig, SlotTarget,
     },
     inbox::{SlotFailure, SlotInbox, SlotPhase, SlotStatus},
     shared::{Lifecycle, SharedState},
@@ -325,7 +325,7 @@ impl RasterSender {
 
     /// Move `slot`'s undrained settlements, oldest first, into `into`, and
     /// answer how many moved.
-    pub fn drain_outcomes(&self, slot: SlotId, into: &mut Vec<FrameOutcome>) -> usize {
+    pub fn drain_outcomes(&self, slot: SlotId, into: &mut Vec<RasterOutcome>) -> usize {
         self.drain(slot, into, false).0
     }
 
@@ -393,7 +393,7 @@ impl RasterSender {
     pub fn drain_outcomes_and_failure(
         &self,
         slot: SlotId,
-        into: &mut Vec<FrameOutcome>,
+        into: &mut Vec<RasterOutcome>,
     ) -> Option<SlotFailure> {
         self.drain(slot, into, true).1
     }
@@ -403,7 +403,7 @@ impl RasterSender {
     fn drain(
         &self,
         slot: SlotId,
-        into: &mut Vec<FrameOutcome>,
+        into: &mut Vec<RasterOutcome>,
         take: bool,
     ) -> (usize, Option<SlotFailure>) {
         if self.shared.health() == ExecutorHealth::Died {

@@ -43,6 +43,7 @@
   [ADR-0081](ADR-0081-workspace-tiers-and-reach-facts.md) (what a crate's graph may reach),
   [ADR-0303](ADR-0303-a-rule-takes-the-first-rung-that-states-it-and-an-xtask-gate-is-the-last.md)
   (a rule is held by the compiler first)
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 - **Sources:** `unicode-org/message-format-wg@7f142fb4f1f5ea6ab1eb34ce2b87e918ca9fd331` (tag
   `LDML48.2`), `flutter/flutter@ae9b586f34` (tag `3.50.1`),
   `flutter/website@f8b51edf2d20a1b9601f1f47747a9dc9b7acc3cc`,
@@ -551,7 +552,7 @@ pub struct MessageText { /* a str of a pack, or the formatted String */ }   // D
 #[derive(Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Localized { Literal(Rc<str>), Message(Message) }
-impl Localized { pub fn resolve(&self, ctx: &dyn BuildContext) -> MessageText; }
+impl LocalizedLabel { pub fn resolve(&self, ctx: &dyn BuildContext) -> MessageText; }
 // From<&str>, From<String>, From<Rc<str>>, From<Message>
 ```
 
@@ -571,10 +572,10 @@ and `write` take no context and so cannot register a dependency when they meet a
 change of the user's digits, formats region or languages therefore rebuilds the readers of a
 message with an integer argument through `resolve`, and every reader that called
 `Messages::of`, and no others. A reader that only shows strings without numbers and wants none
-of those rebuilds resolves each message with `Message::resolve` or `Localized::resolve`, which
+of those rebuilds resolves each message with `Message::resolve` or `LocalizedLabel::resolve`, which
 register the two fields only where the argument list holds an `Integer`: `Arguments` has the
 associated `const HAS_INTEGER: bool`, which the implementation for each tuple of `Integer` and
-`&str` states, and a `Localized` holds a message without arguments. The two agree because §1
+`&str` states, and a `LocalizedLabel` holds a message without arguments. The two agree because §1
 refuses a literal operand of `:integer`: a message writes a number only through an `Integer`
 argument, so a message whose arguments hold none, `()` included, writes no digit a change of
 the formats could alter. `Messages::of` keeps what
@@ -649,11 +650,11 @@ and none panics.
 
 A value that outlives the build (an announcement made from a gesture callback) clones the
 `Messages` it read in the build and calls `text` later. A widget whose constructor has no context
-holds a `Localized` and resolves it where it builds:
+holds a `LocalizedLabel` and resolves it where it builds:
 
 ```rust
 pub fn new() -> Self { Self { value: None, label: WidgetsMessages::LOADING.into(), /* … */ } }
-pub fn label(mut self, label: impl Into<Localized>) -> Self;
+pub fn label(mut self, label: impl Into<LocalizedLabel>) -> Self;
 ```
 
 `resolve`, `text` and `write` go through one function that is not generic, which takes the
@@ -1046,7 +1047,7 @@ not the directory.
 | What a reader depends on, by how it resolves | `actions_for("Alice")` through `Message::resolve`: 1 `depend_on`, the scope; `Messages::of` in a reader that then shows `BACK` alone: 2, the scope and the one `depend_on_fields` call; `tab_position(2, 4)` through `resolve`: 2 | `messages::a_reader_depends_on_the_formats_only_where_it_can_write_a_number` |
 | A change of the user's numbering system (`nu`) under one scope | a reader of `tab_position` through `resolve` and a reader that called `Messages::of` build again; a reader of `actions_for` through `resolve` and one of `BACK` through `resolve` do not | `messages::a_numbering_change_rebuilds_the_readers_of_numbers_alone` |
 | Format the same message with no `Localizations` above the reader, under the same `MediaQuery` | 1 allocation, the output: the formatter and the rules are built from parts for the call | `messages::a_message_resolves_from_its_source_with_no_localizations_above` |
-| A number for the user's region, through `WidgetsApp` and a `MediaQuery` with empty formats | 1234567 is ١٬٢٣٤٬٥٦٧ with supported `ar` and preferred `ar-EG`; 12,34,567 with supported `en` and preferred `en-IN`, and with nothing supported or declared (the scope is `en-US`) and preferred `en-IN`; 1'234'567 with supported `de` and preferred `de-CH`; 1,234,567 with supported `es` and preferred `es-MX`. With preferred `en-US` and the override `IN` it is 12,34,567 again: the two forms a host reports give one answer. With nothing supported or declared (the scope is `en-US`) it is 1.234.567 with preferred `de-DE` and no override, and with preferred `de, en` and the override `DE`. Under a `de` scope an English fallback writes 1'234'567 with preferred `de-CH, en-US`, and with preferred `de, en-US` and the override `CH`. With the browser list `de, en-IN` and no override, a message of the `en` source under the `en-US` scope writes 12,34,567, where a rule without the last step writes 1,234,567. With the formats of `LANG=en_US.UTF-8 LC_TIME=en_DK.UTF-8` (the override `DK` and the numeric region `US`) and preferred `en-US`, a message of the `en` source writes 1,234,567, where the override alone gives `en-DK`, 1.234.567. A nested `Localizations` of `ar-EG` under preferred `en-US` writes 1,234,567 and one of `ar-EG-u-rg-egzzzz` ١٬٢٣٤٬٥٦٧; one of `de-CH` under preferred `de-DE` writes 1.234.567, and of `de-CH-u-rg-chzzzz` 1'234'567 | `messages::a_number_is_written_for_the_users_region_through_the_application`; `flui-platform` `preferences_contract`: `the_number_region_is_the_numeric_region_the_override_or_the_first_preferred_locales`; `flui-native` `the_number_region_is_the_hosts_in_every_language` (for each formats region, each first language and a second language, `region_override` and then `number_region` give the formats region back) and `the_numeric_region_is_lc_numeric_where_it_differs` (the POSIX environments of §6, `LC_TIME` and `LC_NUMERIC` apart, give `LC_NUMERIC`'s region back through `number_region` and keep `LC_TIME`'s as the override) |
+| A number for the user's region, through `WidgetsApp` and a `MediaQuery` with empty formats | 1234567 is ١٬٢٣٤٬٥٦٧ with supported `ar` and preferred `ar-EG`; 12,34,567 with supported `en` and preferred `en-IN`, and with nothing supported or declared (the scope is `en-US`) and preferred `en-IN`; 1'234'567 with supported `de` and preferred `de-CH`; 1,234,567 with supported `es` and preferred `es-MX`. With preferred `en-US` and the override `IN` it is 12,34,567 again: the two forms a host reports give one answer. With nothing supported or declared (the scope is `en-US`) it is 1.234.567 with preferred `de-DE` and no override, and with preferred `de, en` and the override `DE`. Under a `de` scope an English fallback writes 1'234'567 with preferred `de-CH, en-US`, and with preferred `de, en-US` and the override `CH`. With the browser list `de, en-IN` and no override, a message of the `en` source under the `en-US` scope writes 12,34,567, where a rule without the last step writes 1,234,567. With the formats of `LANG=en_US.UTF-8 LC_TIME=en_DK.UTF-8` (the override `DK` and the numeric region `US`) and preferred `en-US`, a message of the `en` source writes 1,234,567, where the override alone gives `en-DK`, 1.234.567. A nested `Localizations` of `ar-EG` under preferred `en-US` writes 1,234,567 and one of `ar-EG-u-rg-egzzzz` ١٬٢٣٤٬٥٦٧; one of `de-CH` under preferred `de-DE` writes 1.234.567, and of `de-CH-u-rg-chzzzz` 1'234'567 | `messages::a_number_is_written_for_the_users_region_through_the_application`; `flui-platform` `tests/preferences.rs`: `the_number_region_is_the_numeric_region_the_override_or_the_first_preferred_locales`; `flui-native` `the_number_region_is_the_hosts_in_every_language` (for each formats region, each first language and a second language, `region_override` and then `number_region` give the formats region back) and `the_numeric_region_is_lc_numeric_where_it_differs` (the POSIX environments of §6, `LC_TIME` and `LC_NUMERIC` apart, give `LC_NUMERIC`'s region back through `number_region` and keep `LC_TIME`'s as the override) |
 | A pack whose tag writes a script | `zh-Hans`, `zh-Hant`, `zh-Hant-HK` and `sr-Cyrl` packs: `zh-CN` and `zh-Hans` read the first, `zh-TW` the second, `zh-Hant-HK` the third and then the second, `sr-RS` the fourth, and `sr-Latn-RS` none of them | `messages::a_pack_is_read_at_its_place_in_the_cldr_chain` |
 | A chain that leaves its language | under `hi-Latn`, whose CLDR chain goes on to `en-IN`, a fixture catalog with the source `de` and an `en` pack reads the German text: the chain is cut before `en-IN` | `messages::a_chain_stops_at_another_language` |
 | A pending message | a fixture `de` file that lists `rows_selected` under `pending` resolves it from the source under `de` and under a `de-AT` that inherits from it, and `CatalogLocale::pending` is 1 for `de` and 0 for `de-AT` | `messages::a_pending_message_resolves_from_the_source_and_is_counted` |
@@ -1060,7 +1061,7 @@ not the directory.
 | A fallback across directions | under `ar-EG`, `page_position(2, 4)` from the English source is U+2066, "Page 2 of 4", U+2069; with `-u-nu-arab` each number is Arabic-Indic between U+2068 and U+2069 and the words keep their order inside the same isolate | `messages::a_message_that_falls_back_keeps_its_own_digits_and_direction` |
 | A fallback laid out | in a right-to-left paragraph, "3 rows selected" from the English source has the box of "3" left of the box of "rows", and the same text without its isolate has it right; "Actions for Alice" with the name bare and with the name between U+2068 and U+2069 place their letters in one order | `messages::a_fallback_is_one_left_to_right_run_in_a_right_to_left_paragraph`, over `TextPainter::boxes_for_selection` |
 | A linked pack | for every linked locale of FLUI's three catalogs, `CatalogLocale::linked` gives `bytes` of at most `text_bytes` + 8 × `CatalogDef::messages` + 4 × `program_words` + 128, and `text_bytes` of at most the length of its file | `messages::a_linked_pack_is_its_text_and_eight_bytes_a_message` in `flui-widgets`, `flui-material` and `flui-cupertino` |
-| The packs a build links | the source always; every pack with no declaration; with one, the packs whose language a declared tag names, `iw` naming `he`; a list in another spelling (`DE`, `de_AT`, `en, de`) is no declaration for the catalogs and for the runtime alike | `messages::a_catalog_links_the_packs_of_the_declared_languages`, over fixture catalogs that state `languages`; `flui-platform` `preferences_contract`: `a_declaration_is_read_by_one_parser`; `flui-runtime` `a_declaration_in_another_spelling_declares_nothing`; `flui-cli` `the_languages_flui_writes_are_a_list_the_build_reads` |
+| The packs a build links | the source always; every pack with no declaration; with one, the packs whose language a declared tag names, `iw` naming `he`; a list in another spelling (`DE`, `de_AT`, `en, de`) is no declaration for the catalogs and for the runtime alike | `messages::a_catalog_links_the_packs_of_the_declared_languages`, over fixture catalogs that state `languages`; `flui-platform` `tests/preferences.rs`: `a_declaration_is_read_by_one_parser`; `flui-runtime` `a_declaration_in_another_spelling_declares_nothing`; `flui-cli` `the_languages_flui_writes_are_a_list_the_build_reads` |
 | A catalog over a bound | refused by the macro with the catalog's name and the bound | `flui-macros` `catalog::bounds::a_catalog_over_a_bound_is_refused_by_name` |
 | Binary size with `en` alone | `counter_release_bytes` and `counter_wasm_bytes` each grow by at most 98 304 bytes (96 KiB): 0.40% of 24 546 728 and 0.62% of 15 830 656. The CLDR plural and decimal data of every locale is 66 638 bytes of source literals in `icu_plurals_data` and `icu_decimal_data` 2.4.0 | the two lines of `perf/size.toml`, which the change rewrites from the `size` job's log: the difference of each is the measured growth. The job itself fails only past 2%, so it holds the lines and not the bar |
 | An edited locale file under `flui run` | placed at Reassemble; the edited string shows and a `State` beside it keeps its value | `flui-cli`, in the unit tests a pull request runs: `a_locale_file_the_image_read_is_a_locale_change` over a project directory and `ImageSession::changes` (a file of `l10n/` beside `src/` and one of a directory under `src/`, each read by the build, and the file of a `pack!`, are `Changed::Locale`; a file of `l10n/` the build did not read is no change; a file of another directory beside `src/` is still a dependency change; a file under `src/` that another macro read is still a read change; a `Cargo.toml` and a `build.rs` in a directory a `catalog!` names at the package's root are dependency changes; a file an `include_str!` reads in a catalog's directory under `src/`, and a `.toml` file in a directory under it, are read changes), `the_run_watches_the_locale_files_its_sources_name` over `watch_paths`, and the row `Changed::Locale` of `an_edit_is_placed_by_its_shape` (Reassemble alone, and the higher tier beside a changed shape). On the nightly legs that run `an_edited_counter_keeps_its_count_across_two_images`: `an_edited_locale_file_is_reassembled_with_state_kept` |
@@ -1162,7 +1163,7 @@ not the directory.
 
 - The compiler: the items of a catalog type (a message that does not exist, a wrong argument
   count or kind, does not compile); `checked` over every pack a crate names (§4); `Pack<C>` (a
-  pack of another catalog does not bind); `#[non_exhaustive]` on `Localized`.
+  pack of another catalog does not bind); `#[non_exhaustive]` on `LocalizedLabel`.
 - trybuild, `crates/flui-widgets/tests/message_catalog_ui/`, a test binary of its own in the
   `trybuild` group as `routable_ui` is, each case with its locale files in a directory beside
   it (§2).
@@ -1271,7 +1272,7 @@ not the directory.
   compares the files of the catalog's directory with the tags `CatalogDef::locales` gives,
   linked or not, since the macro cannot see a file added beside the ones it read, and checks
   that their places (§5) are distinct.
-- `flui-platform`, `preferences_contract`: `two_tags_have_one_language_through_the_aliases`
+- `flui-platform`, `tests/preferences.rs`: `two_tags_have_one_language_through_the_aliases`
   compares `Locale::same_language` with the language `Locale` parses, for every pair of two- and
   three-letter subtags of which one is a deprecated code or its replacement, and for a sample of
   the rest; `a_preferred_tag_is_one_the_parser_gives_back` asks, for every two- and
@@ -1317,7 +1318,7 @@ text. The four formatted methods become six messages, since a message has no opt
 `actions_for(target)` and `more_actions`, `page_position(page, count)`, `select_row(row)`,
 `moved_item_to(item, position, count)` and `moved_to(position, count)`. `loading`,
 `tab_position`, `alert_dialog` and `percent` are new. The 20 read sites become `resolve` calls,
-the `label` those six constructors fill becomes `Localized`, and the three `German` test types
+the `label` those six constructors fill becomes `LocalizedLabel`, and the three `German` test types
 become bound packs.
 
 Below `flui-widgets` the change touches five crates:
@@ -1559,7 +1560,7 @@ formats a number; and ADR-0081's account of where `GlobalWidgetsLocalizationsDel
   | A generated plural message selects with the template language's rules | `flutter/flutter#53759` | §6, the translation's rules |
   | The untranslated list names messages a regional file inherits on purpose | `flutter/flutter#176020` | §3, `inherits` |
   | A missing message has no fallback to a base language (open proposals) | `flutter/flutter#142621`, `#184535` | §5, fallback by message |
-  | A string resolved once and kept does not follow a change of locale | `flutter/flutter#143729` (open) | §5, a `Localized` or a `Message` is kept and resolved where it is built |
+  | A string resolved once and kept does not follow a change of locale | `flutter/flutter#143729` (open) | §5, a `LocalizedLabel` or a `Message` is kept and resolved where it is built |
   | One file for all of an application's strings in a language | `flutter/flutter#107157` (open) | §2, a catalog for each area |
   | A missing bundled translation is not a compile error | `slint-ui/slint#9001` (open) | §3 |
   | Bundled translations do not reach strings in Rust code | `slint-ui/slint#7949` (open) | §2, the catalog is Rust |

@@ -63,7 +63,7 @@ use flui_foundation::{ElementId, ViewKey};
 
 use super::{
     GlobalKeyRegistry,
-    global_key_registry::{OwnedGlobalKey, Released},
+    global_key_registry::{OwnedGlobalKey, ReleaseOutcome},
 };
 
 /// Identifies one [`BuildOwner`](super::BuildOwner) for `GlobalKeyScope`
@@ -610,9 +610,9 @@ pub(crate) fn release_claim(
     local: &mut GlobalKeyRegistry,
 ) {
     let local_key = match local.release(key, element) {
-        Released::Kept => return,
-        Released::Withdrawn(local_key, identity) => Some((local_key, identity)),
-        Released::Absent => None,
+        ReleaseOutcome::Kept => return,
+        ReleaseOutcome::Withdrawn(local_key, identity) => Some((local_key, identity)),
+        ReleaseOutcome::Absent => None,
     };
     release_scope_claim(scope, owner, key, local_key);
 }

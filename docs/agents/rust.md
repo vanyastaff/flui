@@ -20,10 +20,11 @@ beside this one.
 | A new identity | `flui_foundation::sequence::IdMint`, `AtomicIdMint` where two threads mint from one domain, a generational key over `GenSlots` (ADR-0313), or, for a domain whose ids must resolve in one arena alone, a sealed key over `SealedGenSlots` (ADR-0565) | `wrapping_add`, a `pub` integer field, an ID taken from an OS handle or a pointer, `GenSlots` with an owner check beside the id |
 | Read or write a local pipe or socket without blocking | `flui_protocol::endpoint::PolledStream` | a write probe, chunking or `Ok(0)` mapping of your own; `set_recv_timeout` on a Windows pipe, which has none |
 
-**ID offset.** `ViewId`, `LayerId` and `SemanticsId` hold `slab_index + 1`. `ElementId` and
-`UiRuntimeId` are generational: minted with `new_gen(slab_index, generation)`, read with
-`.index()`. `RenderId` is sealed (ADR-0565): its owner's `SealedGenSlots` mints it, a test builds
-`RenderId::fixture(slot, count)`, and outside its owner it is named by `name()`, a `SlotName`.
+**ID offset.** `ViewId`, `LayerId` and `SemanticsId` hold `slab_index + 1`. `UiRuntimeId` and
+`DataTransferId` are plain generational keys: minted with `new_gen(slab_index, generation)`, read
+with `.index()`. `RenderId` (ADR-0565) and `ElementId` (ADR-0636) are sealed: each owner's
+`SealedGenSlots` mints them, a test builds `fixture(slot, count)`, and outside their owner they
+are named by `name()`, a `SlotName`.
 
 ## Rules a reader holds
 
@@ -36,7 +37,8 @@ beside this one.
 - **No process-global state.** A `static` or `thread_local!` outside tests is immutable data, a
   private ID counter, or granted by ADR-0097, for `OWNER_VALUES` by ADR-0419 §3, for the count of the
   global allocator (`flui_foundation::heap`) by ADR-0403 §6, for the seal table of a sealed id domain by
-  ADR-0565 §3, or for the mark of a kind of payload (`flui_foundation::reached`) by ADR-0594 §1. State
+  ADR-0565 §3, for the mark of a kind of payload (`flui_foundation::reached`) by ADR-0594 §1, or for the
+  canvas a browser draws glyphs in (`flui_native::fonts`) by ADR-0644 §2. State
   belongs to a UI runtime.
 - **Threads.** No new `unsafe impl Send` or `Sync` (ADR-0323 §3). A `Send` or `Sync` in the facade's
   API sits at one of the seven kinds of value ADR-0323 §2 lets cross.
@@ -46,6 +48,20 @@ beside this one.
 - **Names.** A constructor that can fail is `try_new`. A context is bound as `ctx`. A description
   type's builder method has the bare name, without `with_` (ADR-0325; what keeps `with_` is in
   [extending](../extending.md#a-widgets-constructor-and-names)).
+- **A method's name says whether it asks or acts.** `is_`, `has_`, `can_` and `was_` only answer. What
+  changes state is a command (`seek_to`, `mark_untold`), a value taken over is `set_…`, and a fact
+  another party reports is `on_…` (`on_late_frame`), not a story about the receiver (`goes_to`,
+  `is_told`). A method an Objective-C protocol calls takes its selector's name
+  (`did_commit_navigation`).
+- **A type's name is a noun** that reads without its module's path: `FrameRequestOutcome`, not a
+  participle alone (`Settled`, `Placed`). A wrapper over any `T` may keep one (`Pooled<T>`).
+  Nor does a vague noun repair one: `Facts`, `Findings`, `Look`, `Sighting` and a metaphor (`Debt`,
+  `Loan`) say no more than the participle did. The word is the one the field uses: `Metadata`,
+  `State`, `Summary`, `Pending…`, `Cached…`.
+- **A field is named for its type.** What holds a `PendingClear` is `pending_clear`, a list of them
+  `pending_clears`, and so are the parameter, the local and the method that returns it. Inside a
+  struct of the same word the word goes: `Abandons::pending`, not `Abandons::pending_abandons`. A
+  rename of a type takes these, the comments and the quoted `Red-check:` lines with it.
 - **Panics.** A production `expect` or `panic!` says `BUG: <invariant>` or names its `try_` twin, and a
   debug check of a caller's contract says what the caller did; libraries return `thiserror` types,
   applications use `anyhow` ([policy](../PANIC-POLICY.md)).

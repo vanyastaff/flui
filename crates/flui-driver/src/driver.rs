@@ -21,7 +21,7 @@ use flui_protocol::locator::{DerivedLocator, LocatorParams};
 use flui_protocol::method::{self, Authority, ElementLocator, Method, ServedBy};
 use flui_protocol::perf::{PerfExplainParams, PerfExplanation};
 use flui_protocol::session::{
-    AppDescription, Attached, Capabilities, ClientRole, Closed, Empty, HelloReply, Isolation,
+    AppDescription, AttachReply, Capabilities, ClientRole, CloseReply, Empty, HelloReply, Isolation,
 };
 use flui_protocol::tree::{ElementRef, WindowId};
 use flui_protocol::version::ProtocolVersion;
@@ -771,7 +771,7 @@ impl Driver {
 
     /// Withdraw every call from here on once `interrupt` is raised, as [`Self::interruptible`] does for a
     /// piece of work.
-    pub(crate) fn withdraws_at(&mut self, interrupt: Interrupt) {
+    pub(crate) fn cancel_on(&mut self, interrupt: Interrupt) {
         self.interrupts.push(interrupt);
     }
 
@@ -1587,12 +1587,12 @@ impl Driver {
     /// # Errors
     ///
     /// When the app cannot list its windows, or did not say what it is.
-    pub fn attached(&mut self) -> Result<Attached> {
+    pub fn attached(&mut self) -> Result<AttachReply> {
         let windows = self.windows_once_shown()?;
         let app = self.app().cloned().ok_or_else(|| Error::Protocol {
             message: "the app did not say what it is".to_owned(),
         })?;
-        Ok(Attached::new(
+        Ok(AttachReply::new(
             self.hello().protocol,
             app,
             windows,
@@ -1603,15 +1603,15 @@ impl Driver {
     /// End the session: the connection closes, a launched app exits on its driver's disconnect
     /// and is ended if it has not, and its exit code is answered. An attached app is never ended.
     #[must_use]
-    pub fn close(mut self) -> Closed {
-        let mut closed = Closed::default();
+    pub fn close(mut self) -> CloseReply {
+        let mut close_reply = CloseReply::default();
         let process = self.process.take();
         drop(self);
         if let Some(mut process) = process {
-            closed.exit = process.exit_code();
+            close_reply.exit = process.exit_code();
             process.end();
         }
-        closed
+        close_reply
     }
 
     /// Whether the session launched its app, which therefore ends with it.
@@ -1733,10 +1733,12 @@ where
 
 /// How long the app may hold a request for `method` with `params` past serving it: a wait's
 /// timeout, an input sequence's span, a gesture's act timeout, an exploration or a check. A window method's own parameters
-/// say it ([`Addressed::holds_for`](flui_protocol::method::Addressed::holds_for)); a frame or
-/// settle wait holds for its timeout.
+/// say it ([`TargetsWindow::holds_for`](flui_protocol::method::TargetsWindow::holds_for)); a frame
+/// or settle wait holds for its timeout.
 fn holds_for(method: &str, params: &Value) -> Duration {
-    fn held<P: DeserializeOwned + flui_protocol::method::Addressed>(params: &Value) -> Duration {
+    fn held<P: DeserializeOwned + flui_protocol::method::TargetsWindow>(
+        params: &Value,
+    ) -> Duration {
         serde_json::from_value::<P>(params.clone())
             .map_or(Duration::ZERO, |params| params.holds_for())
     }

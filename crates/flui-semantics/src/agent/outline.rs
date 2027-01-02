@@ -8,9 +8,9 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use accesskit_consumer::{FilterResult, NodeRef, TreeState};
-use flui_protocol::locator::{Described, Locator, Pick};
+use flui_protocol::locator::{Locator, LocatorSubject, Pick};
 use flui_protocol::tree::{ElementId, Node};
-use flui_protocol::wire::{Checked, Role};
+use flui_protocol::wire::{CheckedState, Role};
 
 use super::{
     AgentFilter, Placement, WireFields, element_id, logical_bounds, surface_rect, wire_node,
@@ -23,7 +23,7 @@ pub(super) struct Entry<'s> {
     pub(super) node: NodeRef<'s>,
     pub(super) id: ElementId,
     /// Itself or an ancestor the tree shows is disabled.
-    disabled: bool,
+    pub(super) disabled: bool,
     parent: Option<usize>,
     /// The last index of this node's subtree.
     end: usize,
@@ -185,7 +185,7 @@ impl<'s> Outline<'s> {
     /// Whether `entry` meets each of `locator`'s own criteria, not its scoping.
     fn describes(&self, locator: &Locator, entry: &Entry<'_>) -> bool {
         (!locator.root || entry.parent.is_none())
-            && locator.describes(&Shown {
+            && locator.describes(&OutlineEntry {
                 fields: self.fields(entry),
                 disabled: entry.disabled,
             })
@@ -214,13 +214,13 @@ impl<'s> Outline<'s> {
 }
 
 /// An entry as a locator asks of it: each field is read off the published node when it is compared.
-struct Shown<'e, 's> {
+struct OutlineEntry<'e, 's> {
     fields: WireFields<'e, 's>,
     /// Itself or an ancestor the tree shows.
     disabled: bool,
 }
 
-impl Described for Shown<'_, '_> {
+impl LocatorSubject for OutlineEntry<'_, '_> {
     fn role(&self) -> Role {
         wire_role(self.fields.node.role())
     }
@@ -241,7 +241,7 @@ impl Described for Shown<'_, '_> {
         self.fields.identifier()
     }
 
-    fn checked(&self) -> Option<Checked> {
+    fn checked(&self) -> Option<CheckedState> {
         self.fields.checked()
     }
 

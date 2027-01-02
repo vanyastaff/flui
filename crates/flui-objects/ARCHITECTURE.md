@@ -311,10 +311,20 @@ A row that the scroll moved is recorded at the place it was recorded at before, 
 edges cut and changes one layer. A sliver paints and is hit tested where layout put it in the window. What it
 keeps still there moves in the space, so it is painted with `paint_child_in_own_space`: the headers that pin or
 float, and the stuck row of a list (`PartsBuilder::show_in_own_space`). A new sliver that holds something at the edge
-does the same, or each frame of a scroll paints it whole. The offset is taken modulo
+does the same, or each frame of a scroll paints it whole and a late UI thread lets it ride off with the rows. The
+offset is taken modulo
 `MOVED_SPACE_EXTENT`, so that places keep their precision; across that step the rows are painted once more.
 `harness_viewport_holds_its_scroll_in_one_layer` covers the three types in four directions.
 `harness_a_header_at_the_edge_is_painted_once_while_the_content_scrolls` counts the paints of each header.
+
+### A viewport lays out the way ahead of a run
+
+While a run states a path, a viewport lays rows out as far as the path goes, a step farther in each pass
+(`src/sliver/viewport/way.rs`,
+[ADR-0639](../../docs/adr/ADR-0639-a-run-of-a-scroll-states-the-way-ahead-of-it-and-the-raster-side-drives-it.md)),
+and gives its layer a `ScrollTrack` held within those rows. What a sliver keeps in the window says over which stretch
+(`src/sliver/kept_place.rs`). The track belongs to an accepted pass: one that fails has the content stand. The
+semantics clip reads the cache the author set, not the way.
 
 ### A viewport is a repaint boundary
 
@@ -486,7 +496,7 @@ differs from Flutter's `_RenderOverflowBar`, on purpose:
   read the old one, since that read is a layout dependency
   ([ADR-0433](../../docs/adr/ADR-0433-a-live-baseline-read-is-a-layout-dependency-of-its-reader.md)).
 
-The `harness_overflow_bar_*` rows of `family_overflow_bar` pin each of these: the form, the
+The `harness_overflow_bar_*` tests of `tests/harness/overflow_bar.rs` pin each of these: the form, the
 tolerance, the clamp and a single child
 (`harness_overflow_bar_wraps_to_a_column_when_its_row_does_not_fit`,
 `harness_overflow_bar_mirrors_its_row_in_rtl`), the height of its content and the breaking child
@@ -754,7 +764,7 @@ child as they test a positioned one, since an alignment beyond -1..=1 carries it
 outside. The fitted box does not place its child by offset: it answers whether
 its fit crops the child, and its alignment, a paint property, can still carry
 the fitted child outside the box unclipped. An overflow box written as its configuration
-(ADR-0521) cuts by `Shown::overflows`, which is where its child lies: `RenderAnimatedSize` does so,
+(ADR-0521) cuts by `LaidOutNode::overflows`, which is where its child lies: `RenderAnimatedSize` does so,
 whatever size it is on its way to, and in a tight room it aligns the child it lays out there.
 
 At `Clip::None` an overflowing child is painted and published in full, but a
@@ -837,7 +847,7 @@ units (ADR-0439 §2): fractions of the node's size for a slide, its `dx` mirrore
 logical pixels for a translation, a factor or turns about the centre for the other two. The kind of
 movement (`Sliding`, `Shifting`, `Scaling`, `Turning`) names the shape of its track, so a pair for a
 scale does not compile. The node works the track of its matrices out over its size once
-(`Fitted`), at rest once no corner is an eighth of a logical pixel from where it stops
+(`FittedTrack`), at rest once no corner is an eighth of a logical pixel from where it stops
 (`MotionTrack::try_scaled`). The track takes the place of the value, whose animation the
 widget holds at the track's rest: the node owns a layer stated `Moving` whatever the value is,
 so a scale that rests at nothing is drawn on its way there; a track that is not finite over the size
@@ -1031,8 +1041,8 @@ clears the old slot only if it still names this node. Detach uses the same owner
 sibling swapping slots or taking over a slot cannot have its name erased by the previous one. An
 update that keeps the slot changes nothing, and a node outside the tree is named nowhere. The move
 does not invalidate geometry or replace the child, so reconciliation preserves child state when the
-anchor of an `AnchoredBox` changes. The `harness_subtree_anchor_*` rows of
-`family_layer_links` cover publication lifetime, and the widgets `anchored_box` regression rebuilds the
+anchor of an `AnchoredBox` changes. The `harness_subtree_anchor_*` tests of
+`tests/render_object_harness.rs` cover publication lifetime, and the widgets `anchored_box` regression rebuilds the
 real element tree and checks preserved render IDs and child state.
 
 ---
@@ -1079,10 +1089,10 @@ UI runtime's context through a mounted `Text`.
 An intrinsic quantum smaller than the representable spacing of a finite size
 cannot enlarge that size. `RenderIntrinsicWidth` keeps the finite intrinsic
 answer when dividing by its positive quantum overflows, while ordinary stepping
-still rounds upward. `family_intrinsics` checks a tiny quantum against the
+still rounds upward. `tests/render_object_harness.rs` checks a tiny quantum against the
 child's natural width and an ordinary step against the next multiple.
 
-`family_sizing` also checks a large finite constrained width against a distinct
+`tests/render_object_harness.rs` also checks a large finite constrained width against a distinct
 parent maximum, plus ordinary hundredth quantization. Rounding extra constraints
 must not turn that finite width into infinity and force the parent maximum.
 
@@ -1094,7 +1104,7 @@ permits it. Intermediate overflow is capped at the representable range; parent
 constraints take precedence when preserving the ratio is impossible. Invalid
 unchecked factors use the minimum size. Infinite minima cannot admit finite
 geometry and reach the pipeline's typed geometry rejection, without a clamp
-panic. The `family_sizing` rows
+panic. The `tests/render_object_harness.rs` rows
 `aspect_ratio_unbounded_minima_remain_finite` and
 `aspect_ratio_infinite_minima_reject_without_panicking` exercise the real
 constrained-parent producer and recovery after a finite parent update.
@@ -1156,7 +1166,7 @@ else about the walk differs between the sources.
   failed, is poisoned, or the slot is empty) leaves the item's previous extent or
   its estimate in place, so the first visible item neither jumps when a child
   above it fails nor jumps back when it recovers (ADR-0054). Pinned by the three
-  `harness_sliver_list_*` rows in `family_recovery` and
+  `harness_sliver_list_*` tests in `tests/render_object_harness.rs` and
   `harness_sliver_list_records_each_child_at_its_own_extent`.
 - **Authored** (`RenderSliverVariedExtentList` over its `ItemExtentDelegate`, and
   `RenderTreeSliver` over its roster, both as `ExtentAnswers`,
@@ -1238,7 +1248,7 @@ The list owns its `Virtualizer`, and each writer of it has one rule:
 A delegate the list holds already, handed on through the shared `Rc`, is no
 change and is not asked `should_relayout`.
 
-The rows of `tests/harness/varied_extent.rs` (`family_varied_extent`) pin both
+The tests of `tests/harness/varied_extent.rs` pin both
 tables. The fixed-extent list, the grid and the carousel record no extents, so
 they keep `layout_box_child`.
 
@@ -1312,7 +1322,7 @@ else of the tree.
 Rows hidden whole by a reveal clip are skipped during band cutting and
 absent-row requests, so a large revealing block does not build hidden rows or
 starve visible rows after it. The rows
-of `tests/harness/tree_sliver.rs` (`family_tree_sliver`)
+of `tests/harness/tree_sliver.rs`
 pin these rules, and the tree sliver is one of the shown family's lazy slivers
 (`tests/harness/shown.rs`).
 
@@ -1581,7 +1591,7 @@ overflows `f64` (a tiny scale) is bounded with its ratio preserved, both in
 layout and in placement. The placement is paint-only; layout never reads it.
 The GPU consumers are `render_image_scaled_cover` and
 `sliced_placement_keeps_logical_corners`, rows of the engine's
-`painter_images_and_offscreen_results_read_back_as_specified` family.
+`painter::tests`.
 `harness_image_extreme_scale_preserves_constrained_aspect_and_paint` pins the
 bounded layout and recorded paint for every fit at tiny scales, and
 `harness_image_placement_slices_and_repeats_in_logical_units` pins a mounted
@@ -1786,7 +1796,7 @@ scene node of its own, one chunk under a clip to its bounds, recorded again only
 readout changes
 ([ADR-0304](../../docs/adr/ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
 §9). Layout never places it, and it shows text, not a chart. `flui-runtime`'s
-`performance_overlay_matrix` holds it
+`ui_runtime::tests::performance_overlay` holds it
 (`the_overlay_is_one_chunk_under_a_clip_to_its_bounds`,
 `an_overlay_frame_changes_no_other_chunk`, `the_overlay_off_publishes_nothing`), with
 `the_overlay_records_its_readout_only_when_it_changes` and

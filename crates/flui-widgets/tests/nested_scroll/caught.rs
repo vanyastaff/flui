@@ -17,7 +17,8 @@ use flui_widgets::{
 use flui_testing::scenario::{HeldPointer, Tester};
 
 use super::{
-    DEVICES, Device, Probe, SAMPLE, Seen, at, framed, line, list, remainder_preset, seq, show,
+    DEVICES, Device, Probe, SAMPLE, ScrollEvent, at, framed, line, list, remainder_preset, seq,
+    show,
 };
 
 /// A 200-pixel list at the top of a bouncing outer list, `middle` between
@@ -103,9 +104,9 @@ const HANDOFFS: [RemainderHandoff; 2] = [
 /// How many remainders `probe` was offered.
 fn posts(probe: &Probe) -> usize {
     probe
-        .seen()
+        .scroll_events()
         .iter()
-        .filter(|seen| matches!(seen, Seen::Post(_)))
+        .filter(|scroll_event| matches!(scroll_event, ScrollEvent::Post(_)))
         .count()
 }
 
@@ -334,7 +335,7 @@ pub(crate) fn a_caught_ancestor_settles_at_release_with_the_latched_velocity() {
                 vec![(contact, ScrollEndReason::Released)],
                 "{device:?}/flung={flung}: the settle runs under the contact's sequence, \
                  which ends once: {:?}",
-                top.seen()
+                top.scroll_events()
             );
             t.finish();
         }
@@ -386,7 +387,7 @@ pub(crate) fn a_caught_ancestor_settles_at_release_with_the_latched_velocity() {
                 .iter()
                 .any(|step| step.cause == ScrollCause::SideEffect),
             "{device:?}: the list runs no fling of its own: {:?}",
-            middle.seen()
+            middle.scroll_events()
         );
 
         for handoff in HANDOFFS {
@@ -467,7 +468,7 @@ pub(crate) fn a_caught_ancestor_settles_when_the_sequence_ends_without_release()
             top.ended().iter().filter(|(id, _)| *id == contact).count(),
             1,
             "unmount={unmount}: the sequence ends once: {:?}",
-            top.seen()
+            top.scroll_events()
         );
         t.finish();
     }

@@ -58,7 +58,7 @@ fn chapter(number: u32) -> AppRoute {
 /// What the `Outlet` of the next shell build is given, and what its
 /// transitions were called with.
 #[derive(Default)]
-struct Seen {
+struct OutletLog {
     router: RefCell<Option<RouterHandle<AppRoute>>>,
     /// The transitions' generation, when the `Outlet` has any.
     generation: Cell<Option<u32>>,
@@ -68,7 +68,7 @@ struct Seen {
     calls: RefCell<Vec<(u32, RouteAnimation)>>,
 }
 
-impl Seen {
+impl OutletLog {
     fn router(&self) -> RouterHandle<AppRoute> {
         self.router.borrow().clone().expect("the shell was built")
     }
@@ -86,30 +86,31 @@ impl Seen {
 }
 
 /// The app under test, opened on the first chapter, and what rebuilds it.
-fn app(seen: &Rc<Seen>) -> (BoxedView, Rc<ValueNotifier<u32>>) {
+fn app(outlet_log: &Rc<OutletLog>) -> (BoxedView, Rc<ValueNotifier<u32>>) {
     let rebuild = Rc::new(ValueNotifier::new(0_u32));
-    let seen = Rc::clone(seen);
+    let outlet_log = Rc::clone(outlet_log);
     let view = ValueListenableBuilder::new(
         Rc::clone(&rebuild) as Rc<dyn ValueListenable<u32>>,
         move |_ctx, _, _child| {
-            let seen = Rc::clone(&seen);
+            let outlet_log = Rc::clone(&outlet_log);
             Router::new(
                 chapter(1),
                 move |_route: &AppRoute, ctx: &dyn BuildContext| {
-                    *seen.router.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+                    *outlet_log.router.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
                     let mut outlet = Outlet::new(|_chapter: &Chapter, _ctx: &dyn BuildContext| {
                         SizedBox::new(10.0, 10.0).boxed()
                     });
-                    if let Some(generation) = seen.generation.get() {
-                        let seen = Rc::clone(&seen);
+                    if let Some(generation) = outlet_log.generation.get() {
+                        let outlet_log = Rc::clone(&outlet_log);
                         outlet = outlet.transitions(move |_ctx, primary, _secondary, page| {
-                            seen.calls
+                            outlet_log
+                                .calls
                                 .borrow_mut()
                                 .push((generation, Rc::clone(primary)));
                             page
                         });
                     }
-                    if let Some(duration) = seen.duration.get() {
+                    if let Some(duration) = outlet_log.duration.get() {
                         outlet = outlet.transition_duration(duration);
                     }
                     outlet.boxed()
@@ -131,32 +132,37 @@ fn pass(t: &mut Tester, by: Duration) {
 
 #[test]
 fn a_page_enters_under_its_outlets_transitions_and_duration() {
-    let seen = Rc::new(Seen::default());
-    seen.generation.set(Some(1));
-    seen.duration.set(Some(Duration::from_secs(4)));
-    let (app, rebuild) = app(&seen);
+    let outlet_log = Rc::new(OutletLog::default());
+    outlet_log.generation.set(Some(1));
+    outlet_log.duration.set(Some(Duration::from_secs(4)));
+    let (app, rebuild) = app(&outlet_log);
     let mut t = Tester::mount(app);
     pass(&mut t, Duration::from_secs(1));
 
-    assert_eq!(seen.router().push(chapter(2)), Ok(()));
+    assert_eq!(outlet_log.router().push(chapter(2)), Ok(()));
     pass(&mut t, Duration::from_secs(2));
-    let half = seen.entrance();
+    let half = outlet_log.entrance();
     assert!((0.3..0.7).contains(&half), "half of four seconds: {half}");
     pass(&mut t, Duration::from_secs(3));
-    assert!((seen.entrance() - 1.0).abs() < f64::EPSILON);
+    assert!((outlet_log.entrance() - 1.0).abs() < f64::EPSILON);
 
     // The rebuilt `Outlet` gives both to what it shows from now on.
-    seen.calls.borrow_mut().clear();
-    seen.generation.set(Some(2));
-    seen.duration.set(Some(Duration::from_secs(8)));
+    outlet_log.calls.borrow_mut().clear();
+    outlet_log.generation.set(Some(2));
+    outlet_log.duration.set(Some(Duration::from_secs(8)));
     rebuild.notify();
     pass(&mut t, Duration::from_millis(100));
-    let generations: Vec<u32> = seen.calls.borrow().iter().map(|call| call.0).collect();
+    let generations: Vec<u32> = outlet_log
+        .calls
+        .borrow()
+        .iter()
+        .map(|call| call.0)
+        .collect();
     assert!(!generations.is_empty(), "the pages it holds build again");
     assert!(generations.iter().all(|&generation| generation == 2));
-    assert_eq!(seen.router().push(chapter(3)), Ok(()));
+    assert_eq!(outlet_log.router().push(chapter(3)), Ok(()));
     pass(&mut t, Duration::from_secs(4));
-    let half = seen.entrance();
+    let half = outlet_log.entrance();
     assert!((0.3..0.7).contains(&half), "half of eight seconds: {half}");
 }
 
@@ -182,14 +188,14 @@ impl PageTransitionBuilder for Counted {
 
 #[test]
 fn a_page_of_an_outlet_with_no_transitions_adopts_the_ambient_ones() {
-    let seen = Rc::new(Seen::default());
-    let (app, _rebuild) = app(&seen);
+    let outlet_log = Rc::new(OutletLog::default());
+    let (app, _rebuild) = app(&outlet_log);
     let wrapped = Rc::new(Cell::new(0));
     let mut t =
         Tester::mount(PageTransitions::new(app).page(Rc::new(Counted(Rc::clone(&wrapped)))));
     pass(&mut t, Duration::from_secs(1));
     wrapped.set(0);
-    assert_eq!(seen.router().push(chapter(2)), Ok(()));
+    assert_eq!(outlet_log.router().push(chapter(2)), Ok(()));
     pass(&mut t, Duration::from_secs(1));
     assert!(
         wrapped.get() > 0,
@@ -199,10 +205,10 @@ fn a_page_of_an_outlet_with_no_transitions_adopts_the_ambient_ones() {
 
 #[test]
 fn a_page_announces_the_label_of_its_child_value() {
-    let seen = Rc::new(Seen::default());
-    let (app, _rebuild) = app(&seen);
+    let outlet_log = Rc::new(OutletLog::default());
+    let (app, _rebuild) = app(&outlet_log);
     let mut t = Tester::mount(app);
-    assert_eq!(seen.router().push(chapter(2)), Ok(()));
+    assert_eq!(outlet_log.router().push(chapter(2)), Ok(()));
     pass(&mut t, Duration::from_secs(1));
     let label = Find::from_locator(Locator::named("Chapter 2"));
     assert_eq!(t.find_all(&label.all()).len(), 1);

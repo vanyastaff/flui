@@ -5,7 +5,7 @@
   `flui_protocol::version::PROTOCOL_VERSION`, and likewise for every module. The crate root
   holds only the method-table macros.
 - `flui_protocol` names say what each type is: `session::AppInfo` is `AppDescription`,
-  `session::SessionInfo` is `Attached` (what `session.launch` and `session.attach` answer),
+  `session::SessionInfo` is `AttachReply` (what `session.launch` and `session.attach` answer),
   `capture::CaptureMeta` is `Screenshot`, `method::MethodInfo` is `MethodRow`, and the input
   recording's `PointerInfo` is `PointerSource`, as in `flui_platform::input::pointer`. The JSON on the
   wire and the published schema are unchanged.

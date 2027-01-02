@@ -29,7 +29,7 @@ fn app(mode: ThemeMode) -> MaterialApp {
         .dark_theme(ThemeData::dark())
         .theme_mode(mode)
 }
-# use flui::testing::scenario::{Tester, find, matcher::exists};
+# use flui::testing::{Tester, find, matcher::exists};
 # Tester::mount(app(ThemeMode::Light)).expect(&find::text("Notes (light)"), exists());
 # Tester::mount(app(ThemeMode::Dark)).expect(&find::text("Notes (dark)"), exists());
 ```

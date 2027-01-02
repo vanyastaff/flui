@@ -10,7 +10,7 @@ starting with `#` are hidden setup (a controller, a `Result`-returning
 ## Concepts
 
 An `Animation<T>` produces values of type `T`. It does not know about time: a controller is
-sampled by a presentation's registry (`Vsync`) or, in a test or a standalone program, by
+sampled by a presentation's registry (`AnimationRegistry`) or, in a test or a standalone program, by
 `tick_at(Duration)`.
 
 ```text
@@ -39,14 +39,14 @@ assert_eq!(controller.value(), 0.5);
 ```
 
 `build()` creates a manually sampled controller. In a presentation, retain the owner returned
-by `build_on(Some(&vsync))`; its controller receives the presentation's `FrameTick` through that
+by `build_on(Some(&animation_registry))`; its controller receives the presentation's `FrameTick` through that
 registry. Observer clones of the controller share its state but never its registration:
 
 ```rust
-use flui_animation::{Animatable, Animation, AnimationController, Tween, Vsync};
+use flui_animation::{Animatable, Animation, AnimationController, Tween, AnimationRegistry};
 use std::time::Duration;
 
-let registry = Vsync::new();
+let registry = AnimationRegistry::new();
 let owner = AnimationController::builder(Duration::from_millis(200))
     .build_on(Some(&registry));
 let observed = std::rc::Rc::new(owner.controller().clone());
@@ -65,7 +65,7 @@ constructor for fixed values with an explicit directional phase.
 Controllers, animation wrappers and listeners belong to one UI owner and share state through
 `Rc`. Callbacks, curves, simulations and outgoing captures run after internal borrows end.
 
-Create the owner with `builder(duration).build_on(Some(&vsync))` and retain it for the widget's
+Create the owner with `builder(duration).build_on(Some(&animation_registry))` and retain it for the widget's
 lifetime. Its observer clones share the controller; dropping the owner unregisters and cancels
 the run, dropping an observer does not.
 
@@ -146,18 +146,18 @@ synchronous sample during configuration.
 use std::time::Duration;
 use flui_animation::{Animation, AnimationBehavior, AnimationController,
     MotionClock, MotionOverride};
-use flui_animation::__runtime::VsyncDriver;
+use flui_animation::__runtime::AnimationRegistryDriver;
 
 // The driver a presentation owns: it ticks the registry its tree registers on.
-let driver = VsyncDriver::new();
-let vsync = driver.vsync();
+let driver = AnimationRegistryDriver::new();
+let animation_registry = driver.registry();
 let mut clock = MotionClock::new();
 clock.set_override(MotionOverride::Reduce);
 let transition = AnimationController::builder(Duration::from_secs(1))
-    .build_on(Some(vsync));
+    .build_on(Some(animation_registry));
 let timer = AnimationController::builder(Duration::from_secs(3))
     .behavior(AnimationBehavior::Preserve)
-    .build_on(Some(vsync));
+    .build_on(Some(animation_registry));
 let _ = transition.controller().forward().expect("live transition");
 let _ = timer.controller().forward().expect("live timer");
 driver.tick_all(&clock.frame(Duration::ZERO));
@@ -172,8 +172,8 @@ leg's start and keeps its run future pending. A saturated selected timeline also
 work and parks infinite work; that timeline cannot resume until the owner is rebound to a
 registry with time available.
 
-In headless tests, the scenario tester's `t.platform().set_motion(…)` (as do
-`HeadlessHost::set_motion_override` and `LaidOut::set_motion_override`) uses the runtime's
+In headless tests, the scenario tester's `t.platform().set_motion(…)` (as does
+`HeadlessHost::set_motion_override`) uses the runtime's
 application override path; pump a frame after changing it.
 
 ## AnimationController
@@ -621,10 +621,10 @@ independent channel tweens.
 
 A spring component rests within a distance its converter states with its unit
 (`RestDistance`). Geometry (`Offset`, `Size`, `Rect`, `EdgeInsets`) is a length and rests within
-half a device pixel (`REST_DEVICE_PIXELS`) at the ratio its `Vsync` reads
-(`Vsync::device_pixel_ratio`), and a run in flight re-plans its rest when that ratio changes;
+half a device pixel (`REST_DEVICE_PIXELS`) at the ratio its `AnimationRegistry` reads
+(`AnimationRegistry::device_pixel_ratio`), and a run in flight re-plans its rest when that ratio changes;
 `f64`, `Alignment` and `Color` rest within `0.001` of their own units. Each presentation sets
-its ratio on its `VsyncDriver`, so a spring rests against the display it moves on. An `f64` field
+its ratio on its `AnimationRegistryDriver`, so a spring rests against the display it moves on. An `f64` field
 cannot tell a width from an opacity, so the derive asks: `#[motion(length)]` or
 `#[motion(fraction)]` on every field written `f64`.
 

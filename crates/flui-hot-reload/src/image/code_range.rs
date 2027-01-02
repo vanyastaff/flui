@@ -400,9 +400,9 @@ mod platform {
 
     /// A counted reference to a loaded module, so that it stays mapped while its headers are
     /// read; dropping it gives the reference back.
-    struct Held(HMODULE);
+    struct ModuleRef(HMODULE);
 
-    impl Drop for Held {
+    impl Drop for ModuleRef {
         fn drop(&mut self) {
             #[expect(unsafe_code, reason = "gives back the reference the loader counted")]
             // SAFETY: `self.0` is a module `GetModuleHandleExW` counted a reference to for this
@@ -422,7 +422,7 @@ mod platform {
             reason = "the loader's API names the module of an address"
         )]
         // SAFETY: with `FROM_ADDRESS` the name is read as an address, not a string; without
-        // `UNCHANGED_REFCOUNT` the loader counts a reference, which `Held` gives back.
+        // `UNCHANGED_REFCOUNT` the loader counts a reference, which `ModuleRef` gives back.
         unsafe {
             GetModuleHandleExW(
                 GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
@@ -431,7 +431,7 @@ mod platform {
             )
             .ok()?;
         }
-        let _held = Held(module);
+        let _held = ModuleRef(module);
         let base_ptr = module.0.cast_const().cast::<u8>();
         if base_ptr.is_null() {
             return None;

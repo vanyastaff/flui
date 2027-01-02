@@ -1,21 +1,14 @@
 //! Integration tests for `flui analyze`: its agent-skill lint, which needs no cargo.
 
-use assert_cmd::Command;
-use assert_cmd::cargo::cargo_bin_cmd;
 use predicates::prelude::*;
 use tempfile::TempDir;
 
-/// Get a command for the `flui` binary.
-fn flui() -> Command {
-    cargo_bin_cmd!("flui")
-}
+use crate::harness::{flui, ndjson_events, write_file};
 
 /// A skills directory holding one skill whose `SKILL.md` is `text`.
 fn skills(dir: &str, text: &str) -> TempDir {
     let root = TempDir::new().expect("temp dir");
-    let skill = root.path().join("skills").join(dir);
-    std::fs::create_dir_all(&skill).expect("a skill directory");
-    std::fs::write(skill.join("SKILL.md"), text).expect("a SKILL.md");
+    write_file(root.path().join("skills").join(dir).join("SKILL.md"), text);
     root
 }
 
@@ -73,17 +66,13 @@ fn a_path_that_holds_no_skill_fails() {
 /// given: `flui analyze` without `--skills` lints the skills, then runs clippy here.
 fn project_with(library: &str, skill: Option<(&str, &str)>) -> TempDir {
     let root = TempDir::new().expect("temp dir");
-    std::fs::write(
+    write_file(
         root.path().join("Cargo.toml"),
         "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
-    )
-    .expect("a manifest");
-    std::fs::create_dir_all(root.path().join("src")).expect("a source directory");
-    std::fs::write(root.path().join("src/lib.rs"), library).expect("a library");
+    );
+    write_file(root.path().join("src/lib.rs"), library);
     if let Some((dir, text)) = skill {
-        let skill_dir = root.path().join("skills").join(dir);
-        std::fs::create_dir_all(&skill_dir).expect("a skill directory");
-        std::fs::write(skill_dir.join("SKILL.md"), text).expect("a SKILL.md");
+        write_file(root.path().join("skills").join(dir).join("SKILL.md"), text);
     }
     root
 }
@@ -126,9 +115,8 @@ fn clippy_runs_beside_the_skill_lint_and_fails_the_run_alone() {
 
 /// The events a `--json` run wrote to stdout, as `event` names with their `ok`.
 fn done_events(stdout: &[u8]) -> Vec<Option<bool>> {
-    String::from_utf8_lossy(stdout)
-        .lines()
-        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("an NDJSON line"))
+    ndjson_events(stdout)
+        .into_iter()
         .filter(|event| event["event"] == "analyze.done")
         .map(|event| event["ok"].as_bool())
         .collect()

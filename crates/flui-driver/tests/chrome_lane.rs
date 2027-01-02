@@ -989,7 +989,7 @@ fn a_press_the_browser_does_not_answer_is_the_hosts_timeout_and_is_let_go_of() {
         matches!(
             timed_out,
             Error::Timeout {
-                awaited: flui_driver::Awaited::Host,
+                awaited: flui_driver::AwaitedCondition::Host,
                 ..
             }
         ),

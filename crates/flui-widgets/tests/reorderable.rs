@@ -21,12 +21,12 @@ use flui_protocol::input::ActionSequence;
 use flui_rendering::layout::Mounted;
 use flui_semantics::Urgency;
 use flui_testing::a11y::{A11yTree, Action, ActionData, ActionRequest, NodeId, TreeId};
+use flui_testing::fixture::SharedSignal;
 use flui_testing::gesture_alternatives::{
     AlternativesSubject, GestureAlternativesCheck, assert_gesture_alternatives,
 };
 use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec};
-use flui_testing::widgets::SharedSignal;
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
 use flui_widgets::__test_access::{Navigator, NavigatorHandle};
@@ -245,7 +245,7 @@ impl ViewState<ShelfList> for ShelfListState {
                 let name = rows[item.index()].clone();
                 // One is twice as high as the others.
                 let height = if name == "tall" { 2.0 * height } else { height };
-                let text = Kept(name, Rc::clone(&selecting));
+                let text = CountedText(name, Rc::clone(&selecting));
                 if !selecting.selectable.get() {
                     return SizedBox::new(width, height).child(text).into_view().boxed();
                 }
@@ -308,21 +308,21 @@ impl ViewState<ShelfList> for ShelfListState {
 
 /// A row's text, which counts the times its state is made.
 #[derive(Clone, StatefulView)]
-struct Kept(String, Rc<Log>);
+struct CountedText(String, Rc<Log>);
 
-struct KeptState;
+struct CountedTextState;
 
-impl StatefulView for Kept {
-    type State = KeptState;
+impl StatefulView for CountedText {
+    type State = CountedTextState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> KeptState {
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> CountedTextState {
         self.1.made.set(self.1.made.get() + 1);
-        KeptState
+        CountedTextState
     }
 }
 
-impl ViewState<Kept> for KeptState {
-    fn build(&self, view: &Kept, _ctx: &dyn BuildContext) -> impl IntoView {
+impl ViewState<CountedText> for CountedTextState {
+    fn build(&self, view: &CountedText, _ctx: &dyn BuildContext) -> impl IntoView {
         Text::new(view.0.clone())
     }
 }
@@ -935,8 +935,8 @@ fn lift_elevation(t: &mut Tester) -> f64 {
 /// The motions the transforms of a lifted row state halfway through the 150 ms lift and once
 /// it has settled (ADR-0425 §2), for `transform_motion`'s table.
 pub(crate) fn lift_motions() -> (
-    Vec<flui_rendering::traits::Motion>,
-    Vec<flui_rendering::traits::Motion>,
+    Vec<flui_rendering::traits::TransformMotion>,
+    Vec<flui_rendering::traits::TransformMotion>,
 ) {
     let shelf = Shelf::new(&["a", "b", "c", "d"]);
     shelf.log.with_feedback.set(true);

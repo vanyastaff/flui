@@ -5,7 +5,7 @@
 use std::ops::Range;
 
 use crate::{
-    record::gpu_pages::{self, Held, PageGpu, PageUploads, Shelf, Span},
+    record::gpu_pages::{self, PageGpu, PageUploads, Shelf, ShelfContents, Span},
     resources::memory::DroppedBytes,
 };
 
@@ -41,8 +41,8 @@ pub(super) struct MeshPages {
 impl Default for MeshPages {
     fn default() -> Self {
         Self {
-            positions: Shelf::new(Held::Positions),
-            indices: Shelf::new(Held::Indices),
+            positions: Shelf::new(ShelfContents::Positions),
+            indices: Shelf::new(ShelfContents::Indices),
             moved: Vec::new(),
         }
     }
@@ -100,11 +100,13 @@ impl MeshPages {
     /// The ledger refuses a new page that would pass its hard limit.
     pub(super) fn prepare(&mut self, uploads: &mut PageUploads<'_>) -> crate::error::Result<u64> {
         let mut uploaded = 0;
-        for (held, shelf) in [
-            (Held::Positions, &mut self.positions),
-            (Held::Indices, &mut self.indices),
+        for (shelf_contents, shelf) in [
+            (ShelfContents::Positions, &mut self.positions),
+            (ShelfContents::Indices, &mut self.indices),
         ] {
-            let make = |device: &wgpu::Device, capacity| gpu_pages::buffer(device, held, capacity);
+            let make = |device: &wgpu::Device, capacity| {
+                gpu_pages::buffer(device, shelf_contents, capacity)
+            };
             uploaded += shelf.prepare(uploads, "resident path mesh bytes", make)?;
         }
         Ok(uploaded)

@@ -15,9 +15,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_platform::capability::{
-    Abandoned, Capability, CapabilityRegistrar, Completion, CompletionSource, HostBridge, OwnerJob,
-    OwnerPoster, OwnerScope, PendingCompletions, Plugin as _, ProviderContext, RuntimeLocals,
-    WindowCloser, WindowRef,
+    AbandonedReason, Capability, CapabilityRegistrar, Completion, CompletionSource, HostBridge,
+    OwnerJob, OwnerPoster, OwnerScope, PendingCompletions, Plugin as _, ProviderContext,
+    RuntimeLocals, WindowCloser, WindowRef,
 };
 use flui_platform::launch::{
     ExternalUri, LaunchError, Launcher, LauncherBackend as _, LauncherCapability, Scheme,
@@ -54,14 +54,14 @@ use crate::dialog::{
 };
 use crate::grant::GrantCapability;
 use crate::notifications::NotificationCapability;
-use crate::offer::{Offer, Offered};
+use crate::offer::{Offer, OfferedCapability};
 use crate::os::OsCapability;
 use crate::quick_actions::QuickActionCapability;
 use crate::secrets::SecretCapability;
 use crate::share::{Share, ShareBackend as _, ShareCapability, ShareError, ShareRequest};
 use crate::shortcuts::GlobalShortcutCapability;
 use crate::status_icon::StatusIconCapability;
-use crate::taskbar::{EntryState, Honoured, Progress, TaskbarCapability, TaskbarEntry};
+use crate::taskbar::{EntryState, Progress, TaskbarCapabilities, TaskbarCapability, TaskbarEntry};
 use crate::user_dirs::UserDirCapability;
 
 wasm_bindgen_test_configure!(run_in_browser);
@@ -152,7 +152,7 @@ async fn browser_task() {
     let _ = JsFuture::from(promise).await;
 }
 
-type Slot<T> = Rc<RefCell<Option<Result<T, Abandoned>>>>;
+type Slot<T> = Rc<RefCell<Option<Result<T, AbandonedReason>>>>;
 
 /// A dialog's outcome, landed in a slot; `on_complete` keeps the dialog up
 /// until it answers.
@@ -895,7 +895,7 @@ async fn a_page_shows_one_picker_whichever_runtime_asks() {
 }
 
 /// The refusal of a dialog for `reason`, as it lands.
-fn refused_as(reason: UnsupportedReason) -> Option<Result<OpenResult, Abandoned>> {
+fn refused_as(reason: UnsupportedReason) -> Option<Result<OpenResult, AbandonedReason>> {
     Some(Ok(Err(DialogError::Unsupported(Unsupported::of::<
         FileDialogCapability,
     >(reason)))))
@@ -1764,7 +1764,10 @@ async fn the_entry_shows_its_count_as_the_icons_badge_and_honours_no_progress() 
         WebBadge::try_new(&window.page(true)).expect("the browser has the Badging API"),
         &owner.ctx(&window.window),
     );
-    assert_eq!(entry.honours(), Honoured::new(false, false, true, false));
+    assert_eq!(
+        entry.honours(),
+        TaskbarCapabilities::new(false, false, true, false)
+    );
     entry.set_count(Some(3));
     entry.set_count(Some(u64::MAX));
     entry.set_count(None);
@@ -2326,7 +2329,7 @@ fn acquisition<C: Capability>(
 }
 
 /// A page's acquisition of `C` answers what the table of `offer.rs` says of the web.
-fn answers_as_offered<C: Offered>(owner: &TestOwner, window: &WindowRef) {
+fn answers_as_offered<C: OfferedCapability>(owner: &TestOwner, window: &WindowRef) {
     let offered = match C::OFFERS.here() {
         Offer::Provided => Ok(()),
         Offer::Refused(reason) => Err(reason),

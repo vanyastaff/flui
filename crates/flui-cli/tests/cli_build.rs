@@ -1,38 +1,9 @@
 //! Integration tests for `flui build`.
 
-use assert_cmd::Command;
-use assert_cmd::cargo::cargo_bin_cmd;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use tempfile::TempDir;
 
-/// Get a command for the `flui` binary.
-fn flui() -> Command {
-    cargo_bin_cmd!("flui")
-}
-
-/// Workspace root — this crate lives at `<root>/crates/flui-cli`.
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("BUG: flui-cli must sit two levels below the workspace root")
-        .canonicalize()
-        .expect("canonical workspace root")
-}
-
-/// Parse a captured stdout stream as NDJSON: one `serde_json::Value` per
-/// non-empty line, panicking (with the offending line) on any line that
-/// is not valid JSON — a `--json` run must never interleave plain text.
-fn ndjson_events(stdout: &[u8]) -> Vec<serde_json::Value> {
-    let text = String::from_utf8(stdout.to_vec()).expect("stdout is UTF-8");
-    text.lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| {
-            serde_json::from_str(line)
-                .unwrap_or_else(|e| panic!("not one JSON object per line ({e}): {line:?}"))
-        })
-        .collect()
-}
+use crate::harness::{flui, ndjson_events, repo_root, write_file};
 
 #[test]
 fn desktop_build_outside_a_project_in_json_mode_emits_a_pure_error_event() {
@@ -75,7 +46,9 @@ fn live_desktop_build_produces_an_artifact_on_disk() {
         return;
     }
 
-    let repo_root = repo_root();
+    let repo_root = repo_root()
+        .canonicalize()
+        .expect("canonical workspace root");
     let workdir = TempDir::new().expect("scaffold workdir");
     let name = "flui-live-build-check";
     let project = workdir.path().join(name);
@@ -141,36 +114,32 @@ fn live_desktop_build_produces_an_artifact_on_disk() {
 fn web_selector_reaches_cargo(selector: &str, selected: &str, release: bool) {
     let fixture = TempDir::new().expect("web selector fixture");
     let root = fixture.path();
-    std::fs::create_dir_all(root.join("src")).expect("source directory");
-    std::fs::create_dir_all(root.join("examples")).expect("example directory");
-    std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = [\"members/selected\"]\nresolver = \"3\"\n[package]\nname = \"default-web-app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n").expect("manifest");
-    std::fs::write(root.join("src/main.rs"), "fn main() {}\n").expect("main");
-    std::fs::write(root.join("examples/selected-demo.rs"), "fn main() {}\n").expect("example");
+    write_file(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"members/selected\"]\nresolver = \"3\"\n[package]\nname = \"default-web-app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    write_file(root.join("src/main.rs"), "fn main() {}\n");
+    write_file(root.join("examples/selected-demo.rs"), "fn main() {}\n");
     let member = root.join("members/selected");
-    std::fs::create_dir_all(member.join("src")).expect("selected package directory");
-    std::fs::write(
+    write_file(
         member.join("Cargo.toml"),
         "[package]\nname = \"selected-web-app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nflui = { path = \"../../facade\" }\n",
-    )
-    .expect("selected package manifest");
-    std::fs::write(member.join("src/main.rs"), "fn main() {}\n").expect("selected package main");
+    );
+    write_file(member.join("src/main.rs"), "fn main() {}\n");
     // The selected package names the facade, under whose key a release
     // build turns the ceiling on (ADR-0398 §2).
     let facade = root.join("facade");
-    std::fs::create_dir_all(facade.join("src")).expect("facade directory");
-    std::fs::write(
+    write_file(
         facade.join("Cargo.toml"),
         "[package]\nname = \"flui\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\nrelease-max-level-info = []\n",
-    )
-    .expect("facade manifest");
-    std::fs::write(facade.join("src/lib.rs"), "").expect("facade library");
+    );
+    write_file(facade.join("src/lib.rs"), "");
     let tools = root.join("tools");
-    std::fs::create_dir(&tools).expect("tool directory");
     // Metadata and target selection remain real Cargo operations. Only native
     // SDK discovery and compilation are replaced: refusal exposes the exact
     // selected build command without requiring an installed wasm toolchain.
     let source = tools.join("tool.rs");
-    std::fs::write(
+    write_file(
         &source,
         r#"
 use std::{env, path::Path, process::{Command, exit}};
@@ -203,8 +172,7 @@ fn main() {
     }
 }
 "#,
-    )
-    .expect("tool source");
+    );
     let shim = tools.join(format!("fixture-tool{}", std::env::consts::EXE_SUFFIX));
     let output = std::process::Command::new("rustc")
         .args(["--edition", "2024"])
@@ -277,18 +245,22 @@ fn main() {
     );
 }
 
+#[test]
 fn web_example_selector_reaches_the_requested_example() {
     web_selector_reaches_cargo("--example", "selected-demo", false);
 }
 
+#[test]
 fn web_package_selector_reaches_the_requested_package() {
     web_selector_reaches_cargo("--package", "selected-web-app", false);
 }
 
+#[test]
 fn web_release_build_names_the_facade_ceiling() {
     web_selector_reaches_cargo("--package", "selected-web-app", true);
 }
 
+#[test]
 fn android_example_selection_is_rejected_before_sdk_discovery() {
     flui()
         .args(["build", "android", "--example", "demo", "--json"])
@@ -300,6 +272,7 @@ fn android_example_selection_is_rejected_before_sdk_discovery() {
         ));
 }
 
+#[test]
 fn android_package_selection_is_rejected_before_sdk_discovery() {
     flui()
         .args(["build", "android", "--package", "app", "--json"])
@@ -309,32 +282,6 @@ fn android_package_selection_is_rejected_before_sdk_discovery() {
         .stderr(predicates::str::contains(
             "--example and --package are unsupported",
         ));
-}
-
-#[test]
-fn platform_build_selectors_reach_the_selected_cargo_unit_or_refuse() {
-    crate::test_cases::run_cases(&[
-        (
-            "web_example_selector_reaches_the_requested_example",
-            web_example_selector_reaches_the_requested_example,
-        ),
-        (
-            "web_package_selector_reaches_the_requested_package",
-            web_package_selector_reaches_the_requested_package,
-        ),
-        (
-            "web_release_build_names_the_facade_ceiling",
-            web_release_build_names_the_facade_ceiling,
-        ),
-        (
-            "android_example_selection_is_rejected_before_sdk_discovery",
-            android_example_selection_is_rejected_before_sdk_discovery,
-        ),
-        (
-            "android_package_selection_is_rejected_before_sdk_discovery",
-            android_package_selection_is_rejected_before_sdk_discovery,
-        ),
-    ]);
 }
 
 /// `flui build` keeps the project's `.cargo/config.toml` naming the
@@ -351,13 +298,11 @@ fn build_brings_the_cargo_env_in_line_with_the_app_identifier() {
     .expect("write flui.toml");
     // Not a manifest cargo accepts, so the build stops at cargo.
     std::fs::write(root.join("Cargo.toml"), "[package]\n").expect("write Cargo.toml");
-    std::fs::create_dir(root.join(".cargo")).expect("create .cargo");
     let config = root.join(".cargo").join("config.toml");
-    std::fs::write(
+    write_file(
         &config,
         "# kept by hand\n[term]\nverbose = false\n\n[env]\nFLUI_APP_ID = \"com.old.app\" # stale\nOTHER = \"kept\"\n",
-    )
-    .expect("write .cargo/config.toml");
+    );
 
     let build = || {
         flui()
@@ -451,19 +396,16 @@ fn a_platform_min_flui_cannot_honour_is_refused_before_building() {
 fn a_build_turns_on_the_features_its_target_requires() {
     let project = TempDir::new().expect("project dir");
     let root = project.path();
-    std::fs::create_dir(root.join("src")).expect("the sources");
-    std::fs::write(
+    write_file(
         root.join("Cargo.toml"),
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n\
          [features]\nmaps = []\nsync = []\n\
          [[bin]]\nname = \"app\"\npath = \"src/main.rs\"\nrequired-features = [\"maps\", \"sync\"]\n",
-    )
-    .expect("the manifest");
-    std::fs::write(
+    );
+    write_file(
         root.join("src/main.rs"),
         "#[cfg(all(feature = \"maps\", feature = \"sync\"))]\nfn main() {}\n",
-    )
-    .expect("the binary");
+    );
     let output = flui()
         .current_dir(root)
         .env("CARGO_NET_OFFLINE", "true")
@@ -483,25 +425,20 @@ fn a_desktop_release_build_compiles_the_facade_with_its_ceiling() {
     let fixture = TempDir::new().expect("desktop release fixture");
     let root = fixture.path();
     let facade = root.join("facade");
-    std::fs::create_dir_all(facade.join("src")).expect("facade directory");
-    std::fs::write(
+    write_file(
         facade.join("Cargo.toml"),
         "[package]\nname = \"flui\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\nrelease-max-level-info = []\n",
-    )
-    .expect("facade manifest");
-    std::fs::write(
+    );
+    write_file(
         facade.join("src/lib.rs"),
         "#[cfg(not(feature = \"release-max-level-info\"))]\ncompile_error!(\"FLUI_BUILT_WITHOUT_THE_CEILING\");\n",
-    )
-    .expect("facade library");
+    );
     let app = root.join("app");
-    std::fs::create_dir_all(app.join("src")).expect("app directory");
-    std::fs::write(
+    write_file(
         app.join("Cargo.toml"),
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n[dependencies]\nflui = { path = \"../facade\" }\n",
-    )
-    .expect("app manifest");
-    std::fs::write(app.join("src/main.rs"), "use flui as _;\n\nfn main() {}\n").expect("app main");
+    );
+    write_file(app.join("src/main.rs"), "use flui as _;\n\nfn main() {}\n");
     let output = flui()
         .current_dir(&app)
         .env("CARGO_NET_OFFLINE", "true")
@@ -525,29 +462,24 @@ fn a_desktop_release_build_compiles_the_facade_with_its_ceiling() {
 fn signing_project(table: &str) -> TempDir {
     let project = TempDir::new().expect("project dir");
     let root = project.path();
-    std::fs::write(
+    write_file(
         root.join("Cargo.toml"),
         "[package]\nname = \"notes\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n\
          [package.metadata.flui.declares]\nschema = 3\n\
          associated-domains = [\"notes.example.com\"]\n",
-    )
-    .expect("write Cargo.toml");
-    std::fs::create_dir_all(root.join("src")).expect("src");
-    std::fs::write(root.join("src/main.rs"), "fn main() {}\n").expect("write main.rs");
-    std::fs::write(
+    );
+    write_file(root.join("src/main.rs"), "fn main() {}\n");
+    write_file(
         root.join("flui.toml"),
         format!(
             "[app]\nname = \"notes\"\nversion = \"0.1.0\"\nid = \"com.example.notes\"\n\n\
              [signing.apple]\n{table}"
         ),
-    )
-    .expect("write flui.toml");
-    std::fs::create_dir_all(root.join("signing")).expect("signing dir");
-    std::fs::write(
+    );
+    write_file(
         root.join("signing/notes.mobileprovision"),
         b"a CMS envelope",
-    )
-    .expect("write the profile");
+    );
     project
 }
 
@@ -840,12 +772,10 @@ fn msix_reads_the_project_of_the_build_directory() {
     )
     .expect("a flui.toml");
     let member = workspace.path().join("member");
-    std::fs::create_dir_all(&member).expect("the member");
-    std::fs::write(
+    write_file(
         member.join("Cargo.toml"),
         "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
-    )
-    .expect("a manifest");
+    );
     flui()
         .current_dir(&member)
         .args(["build", "windows", "--msix"])
@@ -885,9 +815,7 @@ fn an_msix_refusal_of_the_project_comes_before_the_compile() {
             "[package]\nname = \"notes\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n",
         )
         .expect("a manifest");
-        std::fs::create_dir_all(project.path().join("src")).expect("the sources");
-        std::fs::write(project.path().join("src").join("main.rs"), "fn main() {}\n")
-            .expect("a main");
+        write_file(project.path().join("src").join("main.rs"), "fn main() {}\n");
         let output = flui()
             .current_dir(project.path())
             .args(["--json", "build", "windows", "--msix"])
@@ -924,8 +852,7 @@ fn an_msix_test_package_is_announced_before_the_compile() {
         "[package]\nname = \"notes\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n",
     )
     .expect("a manifest");
-    std::fs::create_dir_all(project.path().join("src")).expect("the sources");
-    std::fs::write(project.path().join("src").join("main.rs"), "fn main() {}\n").expect("a main");
+    write_file(project.path().join("src").join("main.rs"), "fn main() {}\n");
     // A packager on PATH, so the plan is made; the compile that follows
     // is not this test's concern.
     let bin = TempDir::new().expect("empty temp dir");
@@ -1001,11 +928,7 @@ fn an_appimage_is_named_by_the_executable_before_the_compile() {
 
     let project = TempDir::new().expect("empty temp dir");
     let bin = TempDir::new().expect("empty temp dir");
-    let write = |path: &str, content: &str| {
-        let path = project.path().join(path);
-        std::fs::create_dir_all(path.parent().expect("a parent")).expect("a directory");
-        std::fs::write(path, content).expect("a file");
-    };
+    let write = |path: &str, content: &str| write_file(project.path().join(path), content);
     write(
         "flui.toml",
         "[app]\nname = \"notes\"\nversion = \"0.1.0\"\nid = \"com.example.notes\"\n\

@@ -104,13 +104,13 @@ mod tests {
     use crate::scene3d::{Mesh3d, MeshJoints, PbrMaterial, VertexJoints};
 
     /// Counts what a ray asks of a shape.
-    struct Asked<'a> {
+    struct CountedShape<'a> {
         shape: BentShape<'a>,
         boxes: Cell<usize>,
         vertices: Cell<usize>,
     }
 
-    impl Shape for Asked<'_> {
+    impl Shape for CountedShape<'_> {
         fn node_box(&self, node: u32, made: ([f32; 3], [f32; 3])) -> ([f32; 3], [f32; 3]) {
             self.boxes.set(self.boxes.get() + 1);
             self.shape.node_box(node, made)
@@ -158,7 +158,7 @@ mod tests {
         };
         let bent = MeshInstance3d::new(ball, PbrMaterial::default(), Matrix4::IDENTITY)
             .posed(SkinPose3d::new((0..42).map(sway)));
-        let asked = Asked {
+        let counted_shape = CountedShape {
             shape: BentShape::of(&bent).expect("a bent mesh"),
             boxes: Cell::new(0),
             vertices: Cell::new(0),
@@ -166,13 +166,13 @@ mod tests {
 
         let ray = Ray3d::try_new([0.0, 4.1, 4.0], [0.0, 0.0, -1.0]).expect("a ray");
         let (tree, indices) = (bent.mesh.bvh(), bent.mesh.indices());
-        let hit = tree.intersect_shape(&asked, indices, ray, Sides::Front, |_| true);
+        let hit = tree.intersect_shape(&counted_shape, indices, ray, Sides::Front, |_| true);
 
         assert!(
             hit.is_some_and(|hit| (2.9..3.1).contains(&hit.distance)),
             "{hit:?}"
         );
-        let (boxes, vertices) = (asked.boxes.get(), asked.vertices.get());
+        let (boxes, vertices) = (counted_shape.boxes.get(), counted_shape.vertices.get());
         assert!(
             boxes < 200 && vertices < 200,
             "{boxes} boxes, {vertices} vertices"

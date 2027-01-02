@@ -13,6 +13,7 @@
   before any user code, and preserving mode's skipped optional disposal, stand.
 - **Related:** [ADR-0127](ADR-0127-exceptional-path-retention.md) (the operation boundaries of an
   exceptional path)
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 
 ## Context
 
@@ -64,7 +65,7 @@ and the closing ladder still finish.
 ## Verification and limits
 
 `presentation_close_retirement_failures_preserve_focus_ime_and_siblings`, a row
-of `ui_runtime_and_presentation_isolation_matrix`, runs each case in a child
+of `ui_runtime::tests`, runs each case in a child
 process: competing failures, a close during an unwind, release of the window
 and bridge, callback reentry, saved routes, key reuse and a sibling's next
 frame.

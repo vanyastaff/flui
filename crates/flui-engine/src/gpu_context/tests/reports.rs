@@ -61,8 +61,8 @@ fn unread_counters_are_keyed_per_slot_rather_than_shared() {
 /// ```
 /// ```diff
 /// src/device/timestamps.rs
-/// -            self.publish(GpuFrameTime::new(stamped.epoch, gpu));
-/// +            self.publish(GpuFrameTime::new(stamped.epoch.next(), gpu));
+/// -            self.publish(GpuFrameTime::new(timestamped_frame.epoch, gpu));
+/// +            self.publish(GpuFrameTime::new(timestamped_frame.epoch.next(), gpu));
 /// ```
 #[test]
 fn a_slot_frame_is_timed_on_the_gpu_under_its_epoch() {
@@ -242,7 +242,7 @@ fn executor_frames_carry_queue_wait_raster_time_and_their_phases() {
     };
 
     use crate::executor::{
-        FrameOutcome, FrameStatus, RasterCommand, RasterExecutor, SlotConfig, SlotTarget,
+        FrameStatus, RasterCommand, RasterExecutor, RasterOutcome, SlotConfig, SlotTarget,
     };
 
     let Some(context) = context_or_skip() else {
@@ -309,7 +309,7 @@ fn executor_frames_carry_queue_wait_raster_time_and_their_phases() {
     std::thread::sleep(std::time::Duration::from_micros(50));
     let _ = executor.step();
 
-    let mut outcomes: Vec<FrameOutcome> = Vec::new();
+    let mut outcomes: Vec<RasterOutcome> = Vec::new();
     assert_eq!(sender.drain_outcomes(slot, &mut outcomes), 1);
     assert_eq!(outcomes[0].status, FrameStatus::Presented);
     let counters = outcomes[0].counters.expect("GPU context reports counters");

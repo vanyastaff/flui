@@ -73,13 +73,13 @@ use flui_rendering::{
 };
 
 use super::announced_set::AnnouncedSet;
-use super::answer_settlement::{AnswerSettlement, Settled};
+use super::answer_settlement::{AnswerSettlement, BandSettlement};
 use super::band_parts::{BandParts, add_correction};
 use super::item_effect::{ItemEffect, ItemEffects, ItemsLaidOut};
 use super::item_extent::{ItemAnswers, ItemExtentDelegate, ItemExtentDimensions};
 use super::key_slots::KeySlots;
 use super::pinned::{PinnedChildren, PinnedPlace};
-use super::placement::{Placed, Placement, PlacementTrack};
+use super::placement::{PlacedChild, Placement, PlacementTrack};
 use super::sticky_rows::{StickyRows, replace_sticky_rows, sticky_obstruction_before};
 use super::virtualized_band::{
     AuthoredExtents, BandExtents, WalkedBand, constraints_to_scroll_window, walk_virtualizer_band,
@@ -153,7 +153,7 @@ pub struct RenderSliverVariedExtentList {
     /// Animates the children of an animated list into their new positions.
     placement: PlacementTrack,
     /// The children the last pass positioned; a field to reuse the allocation.
-    placed: Vec<Placed>,
+    placed_children: Vec<PlacedChild>,
     /// The pinned residents outside the band (`set_pinned`).
     pinned: PinnedChildren<usize>,
     /// The items the last layout keeps built, and the absent ones it wants.
@@ -180,7 +180,7 @@ impl RenderSliverVariedExtentList {
             shown: SliverParts::new(),
             warned_unbounded: None,
             placement: PlacementTrack::default(),
-            placed: Vec::new(),
+            placed_children: Vec::new(),
             pinned: PinnedChildren::default(),
             demand: LazyDemand::new(),
             sticky: None,
@@ -369,7 +369,8 @@ impl RenderSliverVariedExtentList {
         self.settlement.begin(&self.virtualizer, window.offset);
         self.settlement
             .ask(&mut self.virtualizer, &answers, dimensions)?;
-        if let Settled::Alone(correction) = self.settlement.settle(&self.virtualizer, window.offset)
+        if let BandSettlement::Alone(correction) =
+            self.settlement.settle(&self.virtualizer, window.offset)
         {
             return Ok((SliverGeometry::scroll_offset_correction(correction), pass));
         }
@@ -402,7 +403,7 @@ impl RenderSliverVariedExtentList {
                 requested |= matches!(outcome, ChildLayout::Scheduled);
                 outcome
             },
-            &mut self.placed,
+            &mut self.placed_children,
         )?;
         // A list a layout has shown returns what the walk moved the point the settlement took,
         // which is the list's end when the viewport is scrolled past it: the walk measures
@@ -419,17 +420,21 @@ impl RenderSliverVariedExtentList {
         // The stuck header's offset is the sticky rule's: it takes no part in placement,
         // and `BandParts` takes the placed children without it.
         if let Some((_, header)) = sticky {
-            self.placed.retain(|child| child.logical != header);
+            self.placed_children.retain(|child| child.logical != header);
         }
         if self.placement.is_active() {
             let settled = !requested && geometry.scroll_offset_correction.is_none();
-            self.placement
-                .place(&self.placed, settled, &constraints, |child, main, cross| {
+            self.placement.place(
+                &self.placed_children,
+                settled,
+                &constraints,
+                |child, main, cross| {
                     ctx.position_child(
                         child.slot,
                         grid_child_paint_offset(&constraints, &geometry, main, child.extent, cross),
                     );
-                });
+                },
+            );
         }
         let outside_band = self
             .pinned
@@ -458,7 +463,8 @@ impl RenderSliverVariedExtentList {
             },
             effects: &self.effects,
             band: band.clone(),
-            placed: &self.placed,
+            placed_child: &self.placed_children,
+            rows: self.sticky.as_deref(),
             sticky,
         }
         .lay_out(

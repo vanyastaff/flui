@@ -58,13 +58,13 @@ mod measured {
     use flui_sdk::animation::{
         Animatable as _, AnimatedValue as _, AnimatedValueView as _, Animation as _,
         AnimationBehavior as _, AnimationController as _, AnimationError as _, AnimationInput as _,
-        AnimationRunFuture as _, AnimationStatus as _, AnimationVector as _,
-        ConstantAnimation as _, Cubic as _, Curve as _, CurvedAnimation as _,
-        DrivenController as _, Interval as _, JumpAt as _, Keyframes as _, MotionPolicy as _,
-        MotionSpec as _, MotionUpdate as _, MotionValue as _, PlaybackRate as _, RangeDefect as _,
-        RepeatMode as _, RunCanceled as _, SharedCurve as _, Stagger as _, StaggerOrigin as _,
-        Steps as _, Tween as _, ValueRange as _, Vsync as _, VsyncPublication as _,
-        VsyncRegistration as _, VsyncRegistrationError as _, VsyncUpdate as _, curves as _,
+        AnimationRegistration as _, AnimationRegistrationError as _, AnimationRegistry as _,
+        AnimationRegistryPublication as _, AnimationRegistryUpdate as _, AnimationRunFuture as _,
+        AnimationStatus as _, AnimationVector as _, ConstantAnimation as _, Cubic as _, Curve as _,
+        CurvedAnimation as _, DrivenController as _, Interval as _, JumpAt as _, Keyframes as _,
+        MotionPolicy as _, MotionSpec as _, MotionUpdate as _, MotionValue as _, PlaybackRate as _,
+        RangeDefect as _, RepeatMode as _, RunCanceled as _, SharedCurve as _, Stagger as _,
+        StaggerOrigin as _, Steps as _, Tween as _, ValueRange as _, curves as _,
     };
     // The spring a loading indicator's morph follows.
     use flui_sdk::animation::{
@@ -178,7 +178,7 @@ mod measured {
         PrimarySelectionCapability as _, PrimarySelectionHandle as _, SelectionText as _,
     };
     use flui_sdk::platform::capability::{
-        Abandoned as _, Capability as _, CapabilityProvider as _, CapabilityRegistrar as _,
+        AbandonedReason as _, Capability as _, CapabilityProvider as _, CapabilityRegistrar as _,
         Completion as _, CompletionSource as _, OwnerPoster as _, OwnerRetired as _, Plugin as _,
         ProviderContext as _, Resolver as _, WindowRef as _,
     };
@@ -208,7 +208,7 @@ mod measured {
         WheelPreferences as _, WheelStep as _, WindowMode as _, WindowState as _,
     };
     use flui_sdk::rendering::layout::{
-        Children as _, Hooks as _, Mounted as _, Render as _, RenderConfig as _, Shown as _,
+        Children as _, Hooks as _, LaidOutNode as _, Mounted as _, Render as _, RenderConfig as _,
         Through as _,
     };
     use flui_sdk::rendering::objects::{
@@ -245,7 +245,7 @@ mod measured {
     use flui_sdk::view::dev_reload::{DevReloadHook as _, ReloadEvent as _, ReloadWake as _};
     use flui_sdk::view::element::ElementKind as _;
     use flui_sdk::view::element::SliverPersistentHeaderDelegate as _;
-    use flui_sdk::view::environment::{GestureArenaScope as _, VsyncScope as _};
+    use flui_sdk::view::environment::{AnimationRegistryScope as _, GestureArenaScope as _};
     use flui_sdk::view::environment::{MediaQuery as _, MediaQueryData as _};
     use flui_sdk::view::prelude::{BuildContext as _, Observable as _, StatelessView as _};
     use flui_sdk::view::{
@@ -337,9 +337,9 @@ mod measured {
     };
     use flui_sdk::widgets::MatrixTransition as _;
     use flui_sdk::widgets::scene::{
-        DoubleTap as _, SceneController as _, SceneGestures as _, SceneInput as _,
-        SceneReading as _, SceneRoute as _, SceneRules as _, SceneStep as _, SceneStretch as _,
-        Taken as _,
+        AppliedStep as _, DoubleTap as _, SceneController as _, SceneGestures as _,
+        SceneInput as _, SceneReading as _, SceneRoute as _, SceneRules as _, SceneStep as _,
+        SceneStretch as _,
     };
     use flui_sdk::widgets::{
         CollapsingHeader as _, CollapsingHeaderState as _, HeaderExtents as _,
@@ -482,7 +482,9 @@ fn the_re_exports_are_the_facades_types() {
     let _: fn(flui::painting::DrawOp) -> flui_sdk::painting::DrawOp = |x| x;
     let _: fn(flui::painting::PaintValue<f64>) -> flui_sdk::painting::PaintValue<f64> = |x| x;
     let _: fn(flui::painting::LiveValue<f64>) -> flui_sdk::painting::LiveValue<f64> = |x| x;
-    let _: fn(flui::foundation::Hosted<()>) -> flui_sdk::foundation::Hosted<()> = |x| x;
+    let _: fn(
+        flui::foundation::SharedListenable<()>,
+    ) -> flui_sdk::foundation::SharedListenable<()> = |x| x;
     let _: fn(flui::painting::PaintRecord<(f64,)>) -> flui_sdk::painting::PaintRecord<(f64,)> =
         |x| x;
     let _: fn(flui::painting::RecordField<0>) -> flui_sdk::painting::RecordField<0> = |x| x;
@@ -844,7 +846,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_platform::WheelStep;",
         "pub use flui_platform::WindowMode;",
         "pub use flui_platform::WindowState;",
-        "pub use flui_platform::capability::Abandoned;",
+        "pub use flui_platform::capability::AbandonedReason;",
         "pub use flui_platform::capability::Activity;",
         "pub use flui_platform::capability::ActivityResult;",
         "pub use flui_platform::capability::Capability;",
@@ -907,7 +909,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_platform::text::store::NumberFormat;",
         "pub use flui_platform::text::store::TextInputOptions;",
         "pub use flui_platform::text::store::TextInputPurpose;",
-        "pub use flui_platform::transfer::data::TransferActions;",
+        "pub use flui_platform::transfer::TransferActions;",
         "pub use flui_rendering::constraints::BoxConstraints;",
         "pub use flui_rendering::delegates::CustomPaintContext;",
         "pub use flui_rendering::delegates::CustomPainter;",
@@ -926,7 +928,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_rendering::pipeline::TakenPaintPanics;",
         "pub use flui_rendering::pipeline::TextContextHandle;",
         "pub use flui_rendering::protocol::BoxProtocol;",
-        "pub use flui_rendering::traits::{Motion, PaintTransform};",
+        "pub use flui_rendering::traits::{PaintTransform, TransformMotion};",
         "pub use flui_rendering::view::ScrollDirection;",
         "pub use flui_rendering::{RenderError, RenderResult, RenderUpdateImpact};",
         "pub use flui_scheduler::AsyncDriver;",

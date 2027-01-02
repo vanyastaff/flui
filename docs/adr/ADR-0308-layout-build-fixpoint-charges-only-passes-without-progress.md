@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-11-03)
 - **Date:** 2026-11-03
-- **Revised:** 2026-12-31: widget confirmation tests run directly in `crates/flui-widgets/tests/{layout_builder,lazy_list}.rs`.
+- **Revised:** 2026-12-31: widget confirmation tests run directly in `crates/flui-widgets/tests/{layout_builder,lazy_list}.rs`; 2027-01-01: the tests are named by the module that holds them.
 - **Supersedes:** [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) §7 only (the
   convergence bound, its debug panic and the claim that nesting fits a pass count), and the §8
   sentence that a growing band "must not trip the fixpoint's `BUG:` bound"
@@ -117,7 +117,7 @@ The leftover work is not rescheduled by the fixpoint.
 
 ### Confirmation
 
-- Unit rows in `owner_layout_builder_matrix` (`crates/flui-view/src/owner/layout_builder.rs`):
+- Unit tests in `layout_builder::tests` (`crates/flui-view/src/owner/layout_builder.rs`):
   `layout_builder_fixpoint_is_bounded_and_never_spins` (charged forever ends `Repeating` after 10;
   progress three times past the bound settles; progress forever ends `PassCap` after 256; charged
   passes count through progress) and
@@ -134,7 +134,7 @@ The leftover work is not rescheduled by the fixpoint.
   them), `nested_constraint_dependent_layout_builders_settle_after_a_resize` (14 levels padding each
   side by an eighth of their width, each level's last constraints against the oracle),
   `a_layout_builder_feeding_its_own_constraints_paints_without_panicking`, and
-  `lazy_list_view_builder_pathological_extents_under_nested_layout_builders_defer_instead_of_panicking`
+  `extreme_extents_under_nested_layout_builders_do_not_panic`
   (nine builders around a list whose band cannot settle in its budget).
 
 ## Pros and cons of the options

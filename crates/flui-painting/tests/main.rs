@@ -86,6 +86,8 @@ mod damage_extent;
 mod decoration_unit;
 #[path = "dictionary_lines.rs"]
 mod dictionary_lines;
+#[path = "drawn_faces.rs"]
+mod drawn_faces;
 #[path = "flutter_text_corpus.rs"]
 mod flutter_text_corpus;
 
@@ -99,7 +101,7 @@ fn every_text_of_the_corpus_breaks_and_stands_as_in_flutter() {
 mod font_assets;
 #[path = "font_registration.rs"]
 mod font_registration;
-#[path = "support/foreign_image.rs"]
+#[path = "common/foreign_image.rs"]
 mod foreign_image;
 
 /// The image decode property bounds the largest block a decode asks for.
@@ -143,7 +145,7 @@ mod logical_anchors;
 mod long_text;
 #[path = "mesh_gradient.rs"]
 mod mesh_gradient;
-#[path = "support/painting_warnings.rs"]
+#[path = "common/painting_warnings.rs"]
 mod painting_warnings;
 #[path = "parley_metrics_oracle.rs"]
 mod parley_metrics_oracle;
@@ -157,7 +159,7 @@ mod path_svg;
 mod perspective_refusal;
 #[path = "placeholder_spans.rs"]
 mod placeholder_spans;
-#[path = "support/png_chunks.rs"]
+#[path = "common/png_chunks.rs"]
 mod png_chunks;
 #[path = "recording.rs"]
 mod recording;

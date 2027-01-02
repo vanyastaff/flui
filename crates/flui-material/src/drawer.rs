@@ -39,8 +39,8 @@ use flui_sdk::painting::styling::{BorderRadius, BorderRadiusExt, Color};
 use flui_sdk::rendering::objects::TranslationFraction;
 use flui_sdk::rendering::{BoxConstraints, HitTestBehavior};
 use flui_sdk::semantics::SemanticsRole;
+use flui_sdk::view::environment::AnimationRegistryScope;
 use flui_sdk::view::environment::MediaQuery;
-use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::handler::value_callback;
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{GlobalKey, impl_inherited_view};
@@ -868,7 +868,10 @@ impl ViewState<DrawerController> for DrawerControllerState {
     }
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        if let Err(error) = self.controller.rebind(VsyncScope::maybe_of(ctx).as_ref()) {
+        if let Err(error) = self
+            .controller
+            .rebind(AnimationRegistryScope::maybe_of(ctx).as_ref())
+        {
             tracing::error!(%error, "Drawer lost its frame registry");
         }
     }

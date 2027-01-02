@@ -17,6 +17,9 @@ mod lane_retirement;
 #[path = "client_token.rs"]
 mod client_token;
 
+#[path = "text_input_autofill.rs"]
+mod text_input_autofill;
+
 #[path = "text_input_retirement.rs"]
 mod text_input_retirement;
 
@@ -40,9 +43,9 @@ mod lock_gate;
 #[path = "text_store_host.rs"]
 mod text_store_host;
 
-mod arena_and_recognizer_regressions;
+mod arena_claims;
 mod arena_ownership;
-mod arena_velocity_invariants;
+mod arena_resolution;
 mod blocked_completion;
 mod button_delivery;
 #[path = "gesture_lifecycle.rs"]
@@ -57,26 +60,27 @@ mod pointer_identity;
 mod pointer_source;
 #[path = "recognizer_api.rs"]
 mod recognizer_api;
-mod recognizer_invariants;
+mod recognizer_containment;
 #[path = "recognizer_lifecycle.rs"]
 mod recognizer_lifecycle;
 #[path = "velocity_and_resampling.rs"]
 mod velocity_and_resampling;
 
-mod binding_and_mouse_regressions;
-mod binding_invariants;
 mod binding_services;
 mod drag_sessions;
-mod focus_invariants;
 mod focus_model;
+mod focus_tree;
 mod gesture_observer;
 mod haptics;
+mod hover_and_resampling;
 mod input_sequences;
-mod pointer_lane_invariants;
+mod pointer_capture;
+mod pointer_targets;
 mod replay_determinism;
 mod scroll_contact;
 mod surface_withdrawal;
 mod tap_regions;
-mod text_input_haptics_invariants;
+mod text_input_owner;
 mod touchpad_swipes;
+mod w3c_stateful_proptest;
 mod written_text;

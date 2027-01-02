@@ -252,18 +252,17 @@ fn blend_case(route: Route, mode: BlendMode, alpha: u8) {
     }
 }
 
-// Each concrete input is a plain fn row so the parent family's existing
-// panic-containing runner reports it and continues with the remaining rows.
-macro_rules! solid_rows {
+/// One test per input.
+macro_rules! solid_tests {
     ($( $name:ident => $body:expr; )*) => {
-        $(fn $name() { $body; })*
-        pub(super) const CASES: &[(&str, fn())] = &[
-            $((stringify!($name), $name)),*
-        ];
+        $(
+            #[test]
+            fn $name() { $body; }
+        )*
     };
 }
 
-solid_rows! {
+solid_tests! {
     solid_direct_rect_opaque => effective_color_case(Route::Direct, Shape::Rect, 255, 255);
     solid_direct_rect_half_alpha => effective_color_case(Route::Direct, Shape::Rect, 128, 255);
     solid_direct_rect_transparent => effective_color_case(Route::Direct, Shape::Rect, 0, 255);

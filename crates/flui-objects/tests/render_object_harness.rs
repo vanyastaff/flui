@@ -145,7 +145,7 @@
 //! [`catalog_covers_every_render_object_name`] guards the catalog: every type
 //! of `RENDER_OBJECT_TYPES` must appear, as a whole identifier in code (not in
 //! a comment), inside a row (a column-0 `fn harness_*` under any visibility,
-//! with no attribute over it and no block comment opened above it, up to its
+//! with no attribute over it but `#[test]` and no block comment opened above it, up to its
 //! closing column-0 `}`) of this file or of a family file under
 //! `tests/harness/` that `FAMILY_FILES` lists and this file mounts, so a type
 //! with no row fails CI; [`coverage_map_lists_every_render_object_type`] holds
@@ -155,21 +155,13 @@
 //! escapes, and no string holds a `/*` its line does not close (one is spelled
 //! through `BLOCK_COMMENT_OPENER`) or a `//` followed by a block comment.
 
-// Row functions are plain `fn`s run by the family tables below, so clippy no
-// longer treats them as `#[test]` bodies where `unwrap` is allowed.
-#![expect(
-    clippy::unwrap_used,
-    reason = "row functions are plain `fn`s, which clippy does not treat as `#[test]` bodies where `unwrap` is allowed"
-)]
-
 #[global_allocator]
 static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
     flui_foundation::testing::heap::CountingAllocator;
 
 // Single-binary consolidation (`autotests = false` in `Cargo.toml`): the
 // snapshot dogfood suite compiles as a module of this target instead of
-// linking the full dependency stack a second time. Its insta snapshots are
-// prefixed `render_object_harness__harness_snapshot__` accordingly.
+// linking the full dependency stack a second time.
 #[path = "harness_snapshot.rs"]
 mod harness_snapshot;
 
@@ -283,7 +275,7 @@ mod wrapper_impacts;
 
 use std::{any::Any, cell::Cell, rc::Rc, sync::Arc, time::Duration};
 
-use flui_animation::__runtime::VsyncDriver;
+use flui_animation::__runtime::AnimationRegistryDriver;
 use flui_animation::SharedCurve;
 use flui_animation::{
     Animation, AnimationController, MotionClock, MotionSpec, ProxyAnimation, curves,
@@ -729,6 +721,7 @@ fn listening_custom_paint(
     .run_frame()
 }
 
+#[test]
 fn harness_custom_paint_detach_finishes_both_subscriptions_after_failure() {
     for (background_fails, foreground_fails) in
         [(false, false), (true, false), (false, true), (true, true)]
@@ -769,6 +762,7 @@ fn harness_custom_paint_detach_finishes_both_subscriptions_after_failure() {
     }
 }
 
+#[test]
 fn harness_custom_paint_owner_release_removes_external_subscriptions() {
     let background = RemovalNotifier::new("background", false);
     let foreground = RemovalNotifier::new("foreground", false);
@@ -782,6 +776,7 @@ fn harness_custom_paint_owner_release_removes_external_subscriptions() {
     );
 }
 
+#[test]
 fn harness_custom_paint_failed_replacement_commits_new_painter_and_revokes_old_relay() {
     for foreground in [false, true] {
         for before in [false, true] {
@@ -848,6 +843,7 @@ fn harness_custom_paint_failed_replacement_commits_new_painter_and_revokes_old_r
 /// -            replaced.silence(&mut failure);
 /// +            let _ = replaced;
 /// ```
+#[test]
 fn harness_custom_paint_a_replaced_painter_leaves_their_listenable_first() {
     let shared = RemovalNotifier::new("shared", false);
     let idle = RemovalNotifier::new("idle", false);
@@ -886,6 +882,7 @@ impl FlowDelegate for ListeningFlowDelegate {
     }
 }
 
+#[test]
 fn harness_flow_subscription_migration_and_owner_release_finish_after_failure() {
     let old = RemovalNotifier::new("flow", true);
     let new = RemovalNotifier::new("replacement", false);
@@ -994,6 +991,7 @@ fn caught_failure<T>(outcome: Result<T, CaughtPanic>) -> String {
     caught.text().expect("string fixture payload").to_owned()
 }
 
+#[test]
 fn harness_custom_paint_comparison_failure_keeps_the_old_presentation() {
     for comparison in [ComparisonFailure::Paint, ComparisonFailure::Semantics] {
         let old = RemovalNotifier::new("old", false);
@@ -1050,6 +1048,7 @@ fn harness_custom_paint_comparison_failure_keeps_the_old_presentation() {
     }
 }
 
+#[test]
 fn harness_custom_paint_failed_subscription_is_inert_and_can_be_replaced() {
     for register_then_panic in [false, true] {
         for old_cancellation_fails in [false, true] {
@@ -1104,6 +1103,7 @@ fn harness_custom_paint_failed_subscription_is_inert_and_can_be_replaced() {
     }
 }
 
+#[test]
 fn harness_custom_paint_owner_release_preserves_first_retirement_failure() {
     for (background_fails, foreground_fails) in
         [(false, false), (true, false), (false, true), (true, true)]
@@ -1152,6 +1152,7 @@ fn harness_custom_paint_owner_release_preserves_first_retirement_failure() {
     }
 }
 
+#[test]
 fn harness_custom_paint_old_painter_retirement_cannot_erase_the_replacement() {
     let old = RemovalNotifier::new("old", false);
     let new = RemovalNotifier::new("new", false);
@@ -1402,6 +1403,7 @@ fn shrink_wrapping_viewport(sliver: TreeNode) -> TreeNode {
 // Leaf box objects
 // ============================================================================
 
+#[test]
 fn harness_sized_box_forces_dimensions() {
     let run = RenderTester::mount(box_node(RenderSizedBox::fixed(80.0, 60.0)))
         .with_constraints(loose(200.0))
@@ -1415,6 +1417,7 @@ fn harness_sized_box_forces_dimensions() {
     );
 }
 
+#[test]
 fn harness_colored_box_self_describes_and_paints() {
     let run = RenderTester::mount(box_node(RenderColoredBox::red(50.0, 50.0)))
         .with_size(Size::new(100.0, 100.0))
@@ -1433,6 +1436,7 @@ fn harness_colored_box_self_describes_and_paints() {
     assert_has_committed_size(colored_box);
 }
 
+#[test]
 fn harness_render_error_box_fills_bounded_constraints_and_paints() {
     let mut run = RenderTester::mount(box_node(RenderErrorBox::new("boom", None)))
         .with_size(Size::new(100.0, 60.0))
@@ -1493,6 +1497,7 @@ fn error_box_size(run: &flui_rendering::testing::FrameRun) -> (f64, f64) {
     (size.width, size.height)
 }
 
+#[test]
 fn harness_render_error_box_falls_back_to_a_finite_extent_on_an_unbounded_axis() {
     // A lazy list's main axis is unbounded: the box must take a finite row,
     // not the whole scroll extent.
@@ -1502,6 +1507,7 @@ fn harness_render_error_box_falls_back_to_a_finite_extent_on_an_unbounded_axis()
     assert_eq!(error_box_size(&run), (200.0, ERROR_BOX_FALLBACK_EXTENT));
 }
 
+#[test]
 fn harness_custom_paint_orders_background_child_foreground() {
     let run = RenderTester::mount(
         box_node(custom_paint(
@@ -1541,6 +1547,7 @@ fn harness_custom_paint_orders_background_child_foreground() {
 /// raises a Rust panic; the paint walk catches it in the node, fills the
 /// node's box and reports the panic with its text.
 // Debug-only: in release nothing panics and no report is made.
+#[test]
 #[cfg(debug_assertions)]
 fn harness_custom_paint_unbalanced_save_reports_a_paint_panic() {
     #[derive(Debug)]
@@ -1580,6 +1587,7 @@ fn harness_custom_paint_unbalanced_save_reports_a_paint_panic() {
     assert!(run.painted(), "the frame is presented");
 }
 
+#[test]
 fn harness_listener_passes_layout_through_and_attaches_handler() {
     // A lane-registered no-op target — the harness verifies its identity
     // reaches the hit entry (the pipeline wiring); that it FIRES end-to-end is
@@ -1635,6 +1643,7 @@ fn interactive() -> RenderInteractive {
 
 /// One hit entry of a `RenderInteractive` answers both dispatch paths: the
 /// pointer target for contacts and the mouse target for tracking.
+#[test]
 fn harness_interactive_carries_its_pointer_and_mouse_targets_on_one_entry() {
     let enters = Rc::new(Cell::new(0));
     let lane = flui_interaction::pointer::InteractionLane::try_new().expect("interaction lane");
@@ -1709,6 +1718,7 @@ fn harness_interactive_carries_its_pointer_and_mouse_targets_on_one_entry() {
 }
 
 /// The three behaviours differ only where no child is hit.
+#[test]
 fn harness_interactive_behavior_decides_the_hit_outside_its_child() {
     for (behavior, hit_on_empty, blocks_behind) in [
         (HitTestBehavior::Opaque, true, true),
@@ -1745,6 +1755,7 @@ fn harness_interactive_behavior_decides_the_hit_outside_its_child() {
 
 /// The configuration is described whole, and an object with no semantics
 /// adds no node.
+#[test]
 fn harness_interactive_describes_one_semantics_configuration() {
     let mut configuration = labelled("Submit");
     configuration.set_role(SemanticsRole::Button);
@@ -1811,6 +1822,7 @@ fn harness_interactive_describes_one_semantics_configuration() {
 }
 
 /// A semantics part set on a mounted object listens to its source, and one removed does not.
+#[test]
 fn harness_interactive_listens_for_the_part_it_has() {
     let changed = ChangeNotifier::new();
     let mut run = RenderTester::mount(
@@ -1844,6 +1856,7 @@ fn harness_interactive_listens_for_the_part_it_has() {
 }
 
 /// The ring is the last thing painted, inside the box, and only while shown.
+#[test]
 fn harness_interactive_paints_the_focus_ring_over_its_child() {
     let commands = |ring: Option<FocusRingStyle>| {
         let interactive = Mounted::new(
@@ -1885,6 +1898,7 @@ fn harness_interactive_paints_the_focus_ring_over_its_child() {
 /// +                let square = SurfaceOutline::RECTANGLE.resolve(shown.size);
 /// +                style.paint_inside(ctx.canvas(), square, ratio);
 /// ```
+#[test]
 fn harness_interactive_ring_follows_the_outline() {
     let ring = (FocusRingStyle::BUILT_IN, SurfaceOutline::Stadium);
     let run = RenderTester::mount(
@@ -1902,6 +1916,7 @@ fn harness_interactive_ring_follows_the_outline() {
 
 /// A control that takes presses is cut out of a window's move area while it is shown: not under a
 /// follower whose leader is not.
+#[test]
 fn harness_interactive_claims_presses_for_the_input_regions() {
     use flui_rendering::input_regions::{InputRegion, InputRegionKind};
     let regions = |claims: bool, shown: bool| {
@@ -1948,6 +1963,7 @@ fn harness_interactive_claims_presses_for_the_input_regions() {
     );
 }
 
+#[test]
 fn harness_interactive_preserves_child_baselines() {
     let run = RenderTester::mount(
         box_node(Mounted::new(
@@ -2019,6 +2035,7 @@ fn publishes_its_identity_while_mounted<
 }
 
 /// The control's owner measures it through its anchor.
+#[test]
 fn harness_interactive_publishes_its_identity_into_its_anchor() {
     publishes_its_identity_while_mounted(Mounted::new(interactive()), |shown, anchor| {
         let impact = shown.update(&mut interactive().with_anchor(anchor));
@@ -2028,6 +2045,7 @@ fn harness_interactive_publishes_its_identity_into_its_anchor() {
 
 /// A selection area and a text's links read the glyphs through the paragraph's
 /// anchor.
+#[test]
 fn harness_paragraph_publishes_its_identity_into_its_anchor() {
     publishes_its_identity_while_mounted(
         RenderParagraph::new(TextSpan::new("named"), TextDirection::Ltr),
@@ -2035,6 +2053,7 @@ fn harness_paragraph_publishes_its_identity_into_its_anchor() {
     );
 }
 
+#[test]
 fn harness_mouse_region_uses_one_tracker_target_for_hover_enter_and_exit() {
     let hovers = Rc::new(Cell::new(0));
     let enters = Rc::new(Cell::new(0));
@@ -2172,13 +2191,17 @@ fn harness_mouse_region_uses_one_tracker_target_for_hover_enter_and_exit() {
 /// A texture fills the largest box its constraints allow (the smallest on an
 /// unbounded axis), draws its id over that box, and repaints when it is given
 /// another texture only.
+#[test]
 fn harness_texture_fills_its_box_and_repaints_on_another_texture() {
     use flui_painting::paint::{FilterQuality, TextureId};
 
     let id = TextureId::new(7);
-    let run = RenderTester::mount(box_node(RenderTexture::new(id, FilterQuality::Low)))
-        .with_constraints(loose(120.0))
-        .run_frame();
+    let run = RenderTester::mount(box_node(Mounted::new(RenderTexture::new(
+        id,
+        FilterQuality::Low,
+    ))))
+    .with_constraints(loose(120.0))
+    .run_frame();
     assert_eq!(run.box_geometry(run.root()), Size::new(120.0, 120.0));
     assert!(
         run.draw_list()
@@ -2189,21 +2212,27 @@ fn harness_texture_fills_its_box_and_repaints_on_another_texture() {
     );
     assert!(run.hit(60.0, 60.0).contains(&run.root()));
 
-    let unbounded = RenderTester::mount(box_node(RenderTexture::new(id, FilterQuality::Low)))
-        .with_constraints(BoxConstraints::new(10.0, f64::INFINITY, 20.0, 30.0))
-        .run_layout();
+    let unbounded = RenderTester::mount(box_node(Mounted::new(RenderTexture::new(
+        id,
+        FilterQuality::Low,
+    ))))
+    .with_constraints(BoxConstraints::new(10.0, f64::INFINITY, 20.0, 30.0))
+    .run_layout();
     assert_eq!(
         unbounded.box_geometry(unbounded.root()),
         Size::new(10.0, 30.0)
     );
 
-    let mut texture = RenderTexture::new(id, FilterQuality::Low);
+    let mut texture = Mounted::new(RenderTexture::new(id, FilterQuality::Low));
     assert_eq!(
-        texture.set_texture(id),
+        texture.update(&mut RenderTexture::new(id, FilterQuality::Low)),
         flui_rendering::RenderUpdateImpact::NONE
     );
     assert_eq!(
-        texture.set_texture(TextureId::new(8)),
+        texture.update(&mut RenderTexture::new(
+            TextureId::new(8),
+            FilterQuality::Low
+        )),
         flui_rendering::RenderUpdateImpact::PAINT
     );
 }
@@ -2228,6 +2257,7 @@ fn cube_scene() -> flui_painting::scene3d::Scene3d {
 /// A scene view fills the largest box its constraints allow (the smallest on an unbounded axis),
 /// draws its scene over that box, is hit over the cube and not over the empty corner, and
 /// repaints only when it is given another scene.
+#[test]
 fn harness_scene3d_view_paints_its_scene_and_is_hit_only_on_a_mesh() {
     let run = RenderTester::mount(box_node(RenderScene3dView::new(cube_scene())))
         .with_constraints(loose(200.0))
@@ -2280,6 +2310,7 @@ fn harness_scene3d_view_paints_its_scene_and_is_hit_only_on_a_mesh() {
 /// -        finite((to_viewport * plane * tile).flattened())
 /// +        finite((to_viewport * plane).flattened())
 /// ```
+#[test]
 fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
     use flui_layer::Layer;
     use flui_painting::scene3d::{LayerSurface, MeshSurfaceId, SurfaceContent};
@@ -2571,6 +2602,7 @@ fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
 /// bindings that name one instance the later is shown and hit, a child that is not hit at a point
 /// lets it through, one of no area leaves the others shown, and a child without a binding
 /// is neither.
+#[test]
 fn harness_scene3d_view_enters_the_child_of_the_nearest_mesh() {
     use flui_layer::Layer;
     use flui_painting::scene3d::{Mesh3d, MeshInstance3d, PbrMaterial};
@@ -2698,6 +2730,7 @@ fn harness_scene3d_view_enters_the_child_of_the_nearest_mesh() {
     );
 }
 
+#[test]
 fn harness_image_paints_placeholder_frame() {
     let run = RenderTester::mount(box_node(RenderImage::new(
         Size::new(50.0, 50.0),
@@ -2709,6 +2742,7 @@ fn harness_image_paints_placeholder_frame() {
     assert!(run.painted());
 }
 
+#[test]
 fn harness_image_extreme_scale_preserves_constrained_aspect_and_paint() {
     for (scale, layout, scale_down, natural_crop) in [
         (
@@ -2788,6 +2822,7 @@ fn harness_image_extreme_scale_preserves_constrained_aspect_and_paint() {
 /// A mounted scaled image paints its placement in logical units: a 2x
 /// nine-slice keeps half-size corners, and repetition tiles at the logical
 /// size. Placement is paint-only.
+#[test]
 fn harness_image_placement_slices_and_repeats_in_logical_units() {
     use flui_painting::paint::ImageRepeat;
 
@@ -2833,6 +2868,7 @@ fn harness_image_placement_slices_and_repeats_in_logical_units() {
     );
 }
 
+#[test]
 fn harness_paragraph_paints_text_frame() {
     let run = RenderTester::mount(box_node(RenderParagraph::new(
         TextSpan::new("paint me"),
@@ -2846,6 +2882,7 @@ fn harness_paragraph_paints_text_frame() {
 
 /// A paragraph describes its text from the span, without building a string: one run is the
 /// `text` field and several are the `text_runs` sequence, which `paragraph_text` joins.
+#[test]
 fn harness_paragraph_describes_one_run_as_text_and_several_as_runs() {
     use flui_painting::typography::{PlaceholderAlignment, PlaceholderSpan};
     use flui_rendering::testing::inspect::paragraph_text;
@@ -2902,6 +2939,7 @@ fn harness_paragraph_describes_one_run_as_text_and_several_as_runs() {
 /// A selectable paragraph merges its descendants, declares its anchor and
 /// publishes its laid-out text as runs; the same paragraph not selectable
 /// publishes none (ADR-0214).
+#[test]
 fn harness_paragraph_publishes_runs_only_while_selectable() {
     use flui_semantics::SemanticsAnchor;
 
@@ -2950,6 +2988,7 @@ fn harness_paragraph_publishes_runs_only_while_selectable() {
 
 /// A selectable paragraph cuts its runs where a span read by another name starts, and one
 /// that starts a line needs no cut: every run holds text.
+#[test]
 fn harness_paragraph_cuts_its_runs_at_a_renamed_span() {
     for before in ["one ", "one\n"] {
         let text = TextSpan::new(before).with_child(TextSpan::new("two").with_semantics_label("2"));
@@ -2973,6 +3012,7 @@ fn harness_paragraph_cuts_its_runs_at_a_renamed_span() {
 /// A paragraph tells its shown-links listener which of its links have glyphs whenever the
 /// links change, where no glyph moves too: another target in the same place, or the same
 /// target on other words. An equal text tells nothing.
+#[test]
 fn harness_paragraph_tells_which_links_show_whenever_its_links_change() {
     use flui_objects::ShownLinksListener;
 
@@ -3029,6 +3069,7 @@ fn harness_paragraph_tells_which_links_show_whenever_its_links_change() {
 
 /// A link behind a box covers its own words, which start behind the box's one character: the
 /// one that is cut shows nothing, though the box before it is seen, and one that is seen shows.
+#[test]
 fn harness_paragraph_finds_a_link_behind_a_box() {
     use flui_objects::ShownLinksListener;
     use flui_painting::typography::{PlaceholderAlignment, PlaceholderSpan};
@@ -3059,6 +3100,7 @@ fn harness_paragraph_finds_a_link_behind_a_box() {
 
 /// A paragraph given the same words in another size says its semantics changed with its layout: the
 /// text it reads is the same, and the boxes of its links are not.
+#[test]
 fn harness_paragraph_in_another_size_changes_its_semantics_too() {
     use flui_painting::typography::TextStyle;
     use flui_rendering::RenderUpdateImpact;
@@ -3077,6 +3119,7 @@ fn harness_paragraph_in_another_size_changes_its_semantics_too() {
 
 /// A weight adjustment past what a text keeps is the largest it keeps, and the same one again
 /// changes nothing.
+#[test]
 fn harness_a_weight_adjustment_past_the_largest_is_set_once() {
     use flui_painting::typography::TextStyle;
     use flui_rendering::RenderUpdateImpact;
@@ -3129,6 +3172,7 @@ fn harness_a_weight_adjustment_past_the_largest_is_set_once() {
 ///  fn paint_text(&self, ctx: &mut PaintContext<'_, Variable>) {
 /// -        self.paint_selection(ctx);
 /// ```
+#[test]
 fn harness_paragraph_paints_its_selection_behind_the_glyphs() {
     for (selection, color, expected_boxes) in [
         (Some(0..7), Color::BLUE, 2_usize),
@@ -3166,6 +3210,7 @@ fn harness_paragraph_paints_its_selection_behind_the_glyphs() {
     }
 }
 
+#[test]
 fn harness_icon_resolves_square_and_optional_glyph_together() {
     use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest, TextSizingIntent};
     use flui_painting::TextSizing;
@@ -3227,6 +3272,7 @@ fn harness_icon_resolves_square_and_optional_glyph_together() {
     }
 }
 
+#[test]
 fn harness_icon_without_a_glyph_retains_its_committed_size_answer() {
     use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest};
     use flui_painting::{TextSizing, TextSizingAdmissionError};
@@ -3280,6 +3326,7 @@ fn harness_icon_without_a_glyph_retains_its_committed_size_answer() {
     assert_eq!(run.box_geometry(root), Size::new(30.5, 30.5));
 }
 
+#[test]
 fn harness_icon_equal_inputs_install_the_new_measurement_attempt() {
     use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest};
     use flui_painting::{TextSizing, TextSizingAdmissionError};
@@ -3352,6 +3399,7 @@ fn harness_icon_equal_inputs_install_the_new_measurement_attempt() {
     drop(second_attempt);
 }
 
+#[test]
 fn harness_icon_zero_side_without_a_glyph_remains_empty() {
     use flui_painting::TextSizing;
 
@@ -3390,6 +3438,7 @@ fn harness_icon_zero_side_without_a_glyph_remains_empty() {
 /// A mirrored icon paints its glyph under a transform that negates x and maps
 /// its box onto itself (`x -> side - x`); an unmirrored one paints it under the
 /// identity. `set_mirrored` reports paint only, since the box is symmetric.
+#[test]
 fn harness_icon_mirrored_paints_its_glyph_flipped_about_its_box() {
     for (mirrored, expected) in [
         (false, Matrix4::IDENTITY),
@@ -3432,6 +3481,7 @@ fn harness_icon_mirrored_paints_its_glyph_flipped_about_its_box() {
     );
 }
 
+#[test]
 fn harness_icon_pending_layout_withdraws_old_glyph_geometry() {
     let mut run = RenderTester::mount(box_node(RenderIcon::new(
         20.0,
@@ -3502,6 +3552,7 @@ fn harness_icon_pending_layout_withdraws_old_glyph_geometry() {
     assert_eq!(run.draw_list().texts().len(), 1, "the glyph is painted");
 }
 
+#[test]
 fn harness_editable_lays_out_and_paints_collapsed_caret() {
     let run = RenderTester::mount(box_node(
         RenderEditable::new("edit me", TextStyle::default(), TextDirection::Ltr)
@@ -3549,6 +3600,7 @@ fn harness_editable_lays_out_and_paints_collapsed_caret() {
 ///          self.text.paint(ctx.canvas(), -scroll, shown, &underlined);
 /// +        self.paint_selection(ctx);
 /// ```
+#[test]
 fn harness_editable_paints_the_selection_behind_the_glyphs() {
     let run = RenderTester::mount(box_node(
         RenderEditable::new("edit me", TextStyle::default(), TextDirection::Ltr)
@@ -3585,6 +3637,7 @@ fn harness_editable_paints_the_selection_behind_the_glyphs() {
 /// pure-ASCII range cannot (every ASCII char is one byte), and the large
 /// font makes the font's underline distinguishable from a one-pixel bar a
 /// pixel under the baseline.
+#[test]
 fn harness_editable_composing_underline_is_the_span_underline_of_its_bytes() {
     use flui_painting::typography::{TextDecoration, TextStyle};
     use flui_painting::{DrawOp, FontCollection, TextContext, TextPainter};
@@ -3674,6 +3727,7 @@ fn harness_editable_composing_underline_is_the_span_underline_of_its_bytes() {
 // Single-child box proxies
 // ============================================================================
 
+#[test]
 fn harness_padding_deflates_child_offset() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderPadding::all(12.0)))
@@ -3686,6 +3740,7 @@ fn harness_padding_deflates_child_offset() {
     assert_descendant_properties(&run.render_snapshot(), "RenderPadding", &["padding"]);
 }
 
+#[test]
 fn harness_custom_single_child_layout_positions_child_with_delegate() {
     let delegate = custom_single_child_delegate(
         Size::new(120.0, 80.0),
@@ -3723,6 +3778,7 @@ fn harness_custom_single_child_layout_positions_child_with_delegate() {
     );
 }
 
+#[test]
 fn harness_custom_multi_child_layout_positions_children_by_layout_id() {
     let delegate = custom_multi_child_delegate(Size::new(120.0, 90.0));
     let run = RenderTester::mount(
@@ -3771,6 +3827,7 @@ fn harness_custom_multi_child_layout_positions_children_by_layout_id() {
     );
 }
 
+#[test]
 fn harness_center_centers_child() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderAlign::new(Alignment::CENTER)))
@@ -3788,6 +3845,7 @@ fn harness_center_centers_child() {
     );
 }
 
+#[test]
 fn harness_baseline_positions_text_at_offset() {
     let mut run = RenderTester::mount(
         box_node(Mounted::new(RenderBaseline::new(
@@ -3835,6 +3893,7 @@ fn harness_baseline_positions_text_at_offset() {
 /// a stale-value regression (whether the dry-baseline query is memoized per
 /// call or always recomputed live, the observable contract — fresh state in,
 /// fresh answer out — must hold).
+#[test]
 fn harness_baseline_dry_baseline_recomputes_per_kind_offsets_after_relayout() {
     use flui_foundation::Leaf;
     use flui_rendering::context::{BoxDryBaselineContext, BoxDryLayoutContext, BoxLayoutContext};
@@ -4051,6 +4110,7 @@ impl RenderBox for SizedBaselineProbe {
 /// child neither aligns to nor grows a baseline-aligned row: the row falls
 /// back to the remaining children's ascent/descent stack, and the wrapped
 /// child sits flush at the cross start.
+#[test]
 fn harness_ignore_baseline_hides_its_child_from_a_baseline_row() {
     let run = RenderTester::mount(
         box_node(Mounted::new(
@@ -4099,6 +4159,7 @@ fn harness_ignore_baseline_hides_its_child_from_a_baseline_row() {
     );
 }
 
+#[test]
 fn harness_aspect_ratio_enforces_ratio() {
     // Loose constraints let `_apply_aspect_ratio` honour the ratio; tight
     // constraints return `constraints.smallest()` unchanged.
@@ -4123,7 +4184,9 @@ fn harness_aspect_ratio_enforces_ratio() {
     );
 }
 
-fn harness_aspect_ratio_unbounded_minima_remain_finite() {
+mod harness_aspect_ratio_unbounded_minima_remain_finite {
+    use super::*;
+
     fn check(ratio: AspectRatioFactor, constraints: BoxConstraints, expected: Size) {
         let mut run = RenderTester::mount(
             box_node(Mounted::new(RenderAspectRatio::new(ratio)))
@@ -4138,6 +4201,7 @@ fn harness_aspect_ratio_unbounded_minima_remain_finite() {
     fn ratio(value: f64) -> AspectRatioFactor {
         AspectRatioFactor::try_new(value).expect("valid ratio")
     }
+    #[test]
     fn height_minimum() {
         check(
             ratio(2.0),
@@ -4145,6 +4209,7 @@ fn harness_aspect_ratio_unbounded_minima_remain_finite() {
             Size::new(60.0, 30.0),
         );
     }
+    #[test]
     fn width_minimum() {
         check(
             ratio(2.0),
@@ -4152,9 +4217,11 @@ fn harness_aspect_ratio_unbounded_minima_remain_finite() {
             Size::new(80.0, 40.0),
         );
     }
+    #[test]
     fn zero_minima() {
         check(ratio(2.0), BoxConstraints::UNCONSTRAINED, Size::ZERO);
     }
+    #[test]
     fn tiny_ratio() {
         // MAX = (2 - 2^-52) * 2^1023: multiplying by 2^-1022
         // gives the representable predecessor of 4, without overflow.
@@ -4164,6 +4231,7 @@ fn harness_aspect_ratio_unbounded_minima_remain_finite() {
             Size::new(f64::from_bits(0x400f_ffff_ffff_ffff), f64::MAX),
         );
     }
+    #[test]
     fn huge_ratio() {
         check(
             ratio(f64::MAX),
@@ -4171,6 +4239,7 @@ fn harness_aspect_ratio_unbounded_minima_remain_finite() {
             Size::new(f64::MAX, 1.0),
         );
     }
+    #[test]
     fn unrepresentable_ratio_with_minimum() {
         check(
             ratio(f64::MIN_POSITIVE),
@@ -4178,6 +4247,7 @@ fn harness_aspect_ratio_unbounded_minima_remain_finite() {
             Size::new(100.0, f64::MAX),
         );
     }
+    #[test]
     fn tight_constraints() {
         check(
             ratio(2.0),
@@ -4185,6 +4255,7 @@ fn harness_aspect_ratio_unbounded_minima_remain_finite() {
             Size::new(40.0, 30.0),
         );
     }
+    #[test]
     fn unrepresentable_inverse() {
         // The reciprocal of the smallest positive value is not representable.
         check(
@@ -4193,25 +4264,11 @@ fn harness_aspect_ratio_unbounded_minima_remain_finite() {
             Size::new(40.0, 30.0),
         );
     }
-    run_family(
-        "aspect ratio finite geometry",
-        &[
-            ("height_minimum", height_minimum),
-            ("width_minimum", width_minimum),
-            ("zero_minima", zero_minima),
-            ("tiny_ratio", tiny_ratio),
-            ("huge_ratio", huge_ratio),
-            (
-                "unrepresentable_ratio_with_minimum",
-                unrepresentable_ratio_with_minimum,
-            ),
-            ("tight_constraints", tight_constraints),
-            ("unrepresentable_inverse", unrepresentable_inverse),
-        ],
-    );
 }
 
-fn harness_aspect_ratio_infinite_minima_reject_without_panicking() {
+mod harness_aspect_ratio_infinite_minima_reject_without_panicking {
+    use super::*;
+
     fn check(additional: BoxConstraints) {
         let mut run = RenderTester::mount(
             box_node(Mounted::new(RenderConstrainedBox::new(additional))).child(
@@ -4255,18 +4312,17 @@ fn harness_aspect_ratio_infinite_minima_reject_without_panicking() {
         run.relayout();
         assert_eq!(run.box_geometry(ratio), Size::new(40.0, 30.0));
     }
+    #[test]
     fn both_axes() {
         check(BoxConstraints::expand());
     }
+    #[test]
     fn width_only() {
         check(BoxConstraints::tight_for(Some(f64::INFINITY), None));
     }
-    run_family(
-        "aspect ratio infinite minimum rejection",
-        &[("both_axes", both_axes), ("width_only", width_only)],
-    );
 }
 
+#[test]
 fn harness_constrained_box_enforces_minimums() {
     let extra = BoxConstraints::new(100.0, f64::INFINITY, 100.0, f64::INFINITY);
     let run = RenderTester::mount(
@@ -4596,6 +4652,7 @@ fn assert_container_matches_stack(spec: ContainerStackCase) {
 /// outcome, so no single level can be dropped without a failure: an alignment
 /// that leaves slack, additional constraints that pin the size against a
 /// smaller child, a tight incoming constraint, and a minimum on one axis only.
+#[test]
 fn harness_container_matches_the_widget_stack_it_collapses() {
     let unbounded = f64::INFINITY;
 
@@ -4790,6 +4847,7 @@ fn harness_container_matches_the_widget_stack_it_collapses() {
 /// A childless container stands in for a placeholder subtree,
 /// `LimitedBox(0, 0, child: ConstrainedBox(expand))`: it fills the space it is
 /// given, and collapses where that space is unbounded.
+#[test]
 fn harness_container_childless_fills_bounded_and_collapses_unbounded() {
     let bounded = RenderTester::mount(box_node(Mounted::new(RenderContainer::new())))
         .with_constraints(loose(200.0))
@@ -4840,6 +4898,7 @@ fn device_pixel_ratio(ratio: f64) -> flui_foundation::geometry::DevicePixelRatio
 /// logical pixel at a ratio of 1 and by one device pixel at 1.5, 1.75 and 2.0's two, in
 /// layout, in a dry layout and in the intrinsics alike, so the child meets the inner edge of
 /// the band the container paints.
+#[test]
 fn harness_container_insets_its_child_by_its_resolved_border() {
     let mut run = RenderTester::mount(bordered_container())
         .with_constraints(loose(200.0))
@@ -4905,6 +4964,7 @@ fn harness_container_insets_its_child_by_its_resolved_border() {
 /// A change of ratio lays out again the nodes that read it in layout, and the dry layouts and
 /// intrinsics cached from the read go with it; a node that did not read it stays clean
 /// (ADR-0425 §5).
+#[test]
 fn harness_a_ratio_change_lays_out_the_nodes_that_read_it() {
     let mut run = RenderTester::mount(bordered_container())
         .with_constraints(loose(200.0))
@@ -4968,6 +5028,7 @@ fn harness_a_ratio_change_lays_out_the_nodes_that_read_it() {
 /// offset, a matrix that collapses or is not finite) repaints. A childless
 /// container owns the layer too, since it paints its chrome through it; a
 /// childless `RenderTransform` paints nothing and owns none.
+#[test]
 fn harness_container_transform_change_patches_only_a_kept_layer() {
     use flui_rendering::RenderUpdateImpact;
     let turn = Matrix4::rotation_z(0.1);
@@ -5032,6 +5093,7 @@ fn harness_container_transform_change_patches_only_a_kept_layer() {
 
 /// A singular matrix compresses the subtree below a pixel, so nothing is
 /// painted and nothing is hit.
+#[test]
 fn harness_container_singular_transform_paints_and_hits_nothing() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderContainer::new().with_transform(
@@ -5057,9 +5119,10 @@ fn harness_container_singular_transform_paints_and_hits_nothing() {
 /// Fails where the container hands its child the parent's point unmoved, so the far corner no
 /// longer hits; where the child's entry on the path is not moved by the inset, so the child reads
 /// the pointer in the container's frame; where a hit child leaves the container off the path; or
-/// where an aligned child that answers past its box is reached in the padding around its content
-/// box. The parity rows compare child ids with the stack the container collapses, so they see none
+/// where an aligned child that answers past its box is reached in the padding or the border around
+/// its content box. The parity rows compare child ids with the stack the container collapses, so they see none
 /// of these but the first.
+#[test]
 fn harness_container_hits_its_child_across_its_inset_box() {
     let run = RenderTester::mount(
         box_node(Mounted::new(
@@ -5136,6 +5199,49 @@ fn harness_container_hits_its_child_across_its_inset_box() {
             "in the padding at ({x}, {y})"
         );
     }
+
+    // A border bounds the content by the width it was laid out at, of one device pixel: at a ratio
+    // of 1.5 it ends at 2 + 2/3.
+    let mut bordered = RenderTester::mount(
+        box_node(Mounted::new(
+            RenderContainer::new()
+                .with_margin(EdgeInsets::all(2.0))
+                .with_decoration(BoxDecoration::new().set_border(Some(
+                    flui_painting::styling::Border::all(BorderSide::new(
+                        Color::BLUE,
+                        1.0,
+                        BorderStyle::Solid,
+                    )),
+                )))
+                .with_alignment(Alignment::CENTER),
+        ))
+        .child(
+            box_node(Mounted::new(RenderHitSlop::new(EdgeInsets::all(60.0), 0.0)))
+                .label("slop")
+                .child(box_node(RenderColoredBox::blue(20.0, 20.0))),
+        ),
+    )
+    .with_size(Size::new(100.0, 100.0))
+    .run_frame();
+    let slop = bordered.id("slop");
+    for (ratio, first) in [(1.0, 3.1), (1.5, 2.8)] {
+        bordered
+            .owner_mut()
+            .set_device_pixel_ratio(device_pixel_ratio(ratio));
+        bordered.pump();
+        for at in [first, 100.0 - first] {
+            assert!(
+                bordered.hit(at, 50.0).contains(&slop),
+                "inside the border at {at}, ratio {ratio}"
+            );
+        }
+        for at in [first - 0.2, 100.2 - first] {
+            assert!(
+                !bordered.hit(at, 50.0).contains(&slop),
+                "in the border at {at}, ratio {ratio}"
+            );
+        }
+    }
 }
 
 /// Paints its children through one matrix.
@@ -5171,6 +5277,7 @@ impl FlowDelegate for MatrixFlowDelegate {
 ///
 /// Fails where one side judges the matrix by its determinant in space: a child that is not
 /// painted takes hits, or one that shows takes none.
+#[test]
 fn harness_a_transform_of_no_depth_shows_and_hits_its_child() {
     let huge = {
         let mut matrix = Matrix4::scaling(2e100, 2e100, 1e100);
@@ -5220,6 +5327,7 @@ fn harness_a_transform_of_no_depth_shows_and_hits_its_child() {
     }
 }
 
+#[test]
 fn harness_limited_box_caps_unbounded_width_in_row() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderFlex::row())).child(
@@ -5233,6 +5341,7 @@ fn harness_limited_box_caps_unbounded_width_in_row() {
     assert_eq!(run.box_geometry(run.id("child")).width, 60.0);
 }
 
+#[test]
 fn harness_offstage_hidden_collapses_and_misses_hits() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderOffstage::hidden()))
@@ -5260,6 +5369,7 @@ fn harness_offstage_hidden_collapses_and_misses_hits() {
 /// -                || T::HOOKS
 /// +                T::HOOKS
 /// ```
+#[test]
 fn harness_offstage_hidden_drops_its_semantics_subtree() {
     let annotated = || {
         annotated(
@@ -5301,6 +5411,7 @@ fn harness_offstage_hidden_drops_its_semantics_subtree() {
     );
 }
 
+#[test]
 fn harness_opacity_paints_with_alpha_layer() {
     for alpha in [1e-17, 0.0025, 0.005, 0.5, 1.0 - f64::EPSILON] {
         let run = RenderTester::mount(
@@ -5386,6 +5497,7 @@ fn settled_at<T: Render<Children = Through>>(
     flui_rendering::RenderObject::<flui_rendering::protocol::BoxProtocol>::track_settled(node, at)
 }
 
+#[test]
 fn harness_animated_opacity_owner_release_releases_its_animation_parent() {
     for sliver in [false, true] {
         let parent = Rc::new(flui_animation::ConstantAnimation::new(0.5));
@@ -5411,6 +5523,7 @@ fn harness_animated_opacity_owner_release_releases_its_animation_parent() {
     }
 }
 
+#[test]
 fn harness_animated_opacity_paint_alpha_tracks_controller_value_at_0_partial_255() {
     for value in [0.0, 1e-17, 0.0025, 0.005, 0.5, 1.0 - f64::EPSILON, 1.0] {
         let expect_layer = value > 0.0 && value < 1.0;
@@ -5448,6 +5561,7 @@ fn harness_animated_opacity_paint_alpha_tracks_controller_value_at_0_partial_255
 /// A stated fade takes the place of the sample until it rests on it: the layer carries the track
 /// over a sample of nothing, a fade turned back patches the layer, a rest away from the sample
 /// stays drawn, and the same fade stated again after its rest draws nothing new.
+#[test]
 fn harness_animated_opacity_states_its_fade() {
     use flui_layer::{CubicBezier, CubicBezierTrack, MotionTrack, TrackTime};
     use flui_rendering::RenderUpdateImpact as Impact;
@@ -5550,6 +5664,7 @@ fn harness_animated_opacity_states_its_fade() {
 /// rests on it; a rest away from the sample stays drawn, and the same track stated again after its
 /// rest, or taken back, changes nothing. The boundary is painted as a motion starts and as it rests
 /// where the strongest blur of the motion is on another step of its reach, else never.
+#[test]
 fn harness_animated_blur_states_its_sample_and_its_track() {
     use flui_layer::{CubicBezier, CubicBezierTrack, MotionTrack, TrackTime};
     use flui_painting::paint::{FilterLength, ImageFilter};
@@ -5688,9 +5803,9 @@ fn harness_animated_blur_states_its_sample_and_its_track() {
 
 /// The value `of` makes of a number.
 #[derive(Clone, Debug)]
-struct Made<V>(fn(f64) -> V);
+struct MappedNumber<V>(fn(f64) -> V);
 
-impl<V: Clone + 'static> flui_animation::Animatable for Made<V> {
+impl<V: Clone + 'static> flui_animation::Animatable for MappedNumber<V> {
     type Value = V;
 
     fn transform(&self, t: f64) -> V {
@@ -5701,6 +5816,7 @@ impl<V: Clone + 'static> flui_animation::Animatable for Made<V> {
 /// A clip follows its animation, or a track in its place until it rests, by updates of the layer
 /// and of what semantics is hidden; a value that is not finite is not taken, and what is cut off is
 /// not hit unless the clip cuts nothing.
+#[test]
 fn harness_animated_clip_states_its_sample_and_its_track() {
     use flui_animation::Animatable as _;
     use flui_foundation::geometry::{Corners, EdgeInsets, Edges, RRect};
@@ -5748,7 +5864,7 @@ fn harness_animated_clip_states_its_sample_and_its_track() {
             .bounds(flui_animation::ValueRange::try_new(-100.0, 100.0).expect("a range"))
             .build();
         controller.set_value(10.0).expect("no build is running");
-        let value = Made(|by| InsetClip {
+        let value = MappedNumber(|by| InsetClip {
             insets: EdgeInsets::new(0.0, 0.0, by, 0.0),
             radii: Corners::all(by),
         });
@@ -5898,6 +6014,7 @@ fn harness_animated_clip_states_its_sample_and_its_track() {
 /// -        fades.chain(clip).chain(moves)
 /// +        clip.into_iter().chain(fades).chain(moves)
 /// ```
+#[test]
 fn harness_custom_paint_moves_ink_by_the_tracks_of_a_motion() {
     use flui_layer::testing::inspect::structure;
     use flui_layer::{CubicBezier, CubicBezierTrack, SceneVersion, TrackTime, TransformTrack};
@@ -6053,6 +6170,7 @@ fn harness_custom_paint_moves_ink_by_the_tracks_of_a_motion() {
 /// -        if sampling.failure.is_held() {
 /// +        if false {
 /// ```
+#[test]
 fn harness_custom_paint_states_the_track_of_a_painters_colour() {
     use flui_layer::testing::inspect::tints_at;
     use flui_layer::{ColorTrack, CubicBezier, CubicBezierTrack, TrackTime};
@@ -6174,6 +6292,7 @@ fn harness_custom_paint_states_the_track_of_a_painters_colour() {
 
 /// The colour of a container follows a track in its place until it rests, through two paints, one
 /// that states it and one that takes it off; without a colour there is nothing to draw it on.
+#[test]
 fn harness_container_states_the_track_of_its_colour() {
     use flui_layer::{ColorTrack, CubicBezier, CubicBezierTrack, Layer, TrackTime};
     use flui_rendering::RenderUpdateImpact as Impact;
@@ -6254,6 +6373,7 @@ fn harness_container_states_the_track_of_its_colour() {
 
 /// Glass follows its animation, or a track in its place until it rests, through paints of its
 /// boundary; at zero no backdrop is read but in a group, and the group is the one stated last.
+#[test]
 fn harness_animated_backdrop_blur_states_its_sample_and_its_track() {
     use flui_layer::{
         BackdropGroupKey, CubicBezier, CubicBezierTrack, Layer, MotionTrack, TrackTime,
@@ -6390,6 +6510,7 @@ fn harness_animated_backdrop_blur_states_its_sample_and_its_track() {
     assert_eq!(filters(&run, start), [blur(5.0)]);
 }
 
+#[test]
 fn harness_animated_opacity_semantics_follow_accepted_visibility() {
     for sliver in [false, true] {
         for always_include in [false, true] {
@@ -6449,6 +6570,7 @@ fn opacity_change(from: (f64, bool), to: (f64, bool)) -> flui_rendering::RenderU
 /// Each static opacity change reports what it needs: the flag
 /// republishes semantics only when it changes what is visited, and an alpha
 /// asks for a paint only when it adds or removes the layer or the subtree.
+#[test]
 fn harness_static_opacity_changes_report_their_exact_impact() {
     use flui_rendering::RenderUpdateImpact as Impact;
     // (alpha, flag before, flag after, impact of the flag change)
@@ -6499,6 +6621,7 @@ fn harness_static_opacity_changes_report_their_exact_impact() {
 /// the flag's change judged at the alpha held after.
 ///
 /// Fails if one of the 64 changes asks for more or for less.
+#[test]
 fn harness_static_opacity_impact_holds_for_every_pair_of_configurations() {
     use flui_rendering::RenderUpdateImpact as Impact;
     const NONE: Impact = Impact::NONE;
@@ -6556,6 +6679,7 @@ fn configure<T: Render>(run: &mut FrameRun, id: flui_foundation::RenderId, mut n
     update_render_object::<Mounted<T>>(run.owner_mut(), id, |held| held.update(&mut next));
 }
 
+#[test]
 fn harness_static_opacity_visibility_controls_semantics_and_actions() {
     use flui_semantics::{
         AccessibilityNodeId, ActionCall, SemanticsAction, SemanticsActionRequest,
@@ -6619,6 +6743,7 @@ fn harness_static_opacity_visibility_controls_semantics_and_actions() {
     );
 }
 
+#[test]
 fn harness_sliver_offstage_removes_hidden_semantics_and_stale_actions() {
     use flui_semantics::{
         AccessibilityNodeId, ActionCall, SemanticsAction, SemanticsActionRequest,
@@ -6666,18 +6791,22 @@ fn harness_sliver_offstage_removes_hidden_semantics_and_stale_actions() {
     );
 }
 
+#[test]
 fn harness_animated_opacity_completion_survives_dirty_backpressure() {
     exercise_opacity_completion(false, false);
 }
 
+#[test]
 fn harness_animated_opacity_completion_survives_wake_failure() {
     exercise_opacity_completion(true, false);
 }
 
+#[test]
 fn harness_sliver_animated_opacity_completion_survives_dirty_backpressure() {
     exercise_opacity_completion(false, true);
 }
 
+#[test]
 fn harness_sliver_animated_opacity_completion_survives_wake_failure() {
     exercise_opacity_completion(true, true);
 }
@@ -6822,6 +6951,7 @@ fn tick_to(
 /// same in this shape.
 const PATCH_REPAINTS: u64 = 1;
 
+#[test]
 fn harness_animated_transform_tick_dirty_marking() {
     let controller = ticking_controller(100, 1.0);
     let mut run = animated_scale(&controller);
@@ -6897,7 +7027,7 @@ fn harness_animated_transform_tick_dirty_marking() {
 /// completes a rest transition (`1/ω`) later on a ratio-3 presentation too.
 #[test]
 fn a_translation_fraction_rests_within_a_thousandth() {
-    let driver = VsyncDriver::new();
+    let driver = AnimationRegistryDriver::new();
     driver.set_device_pixel_ratio(
         flui_foundation::geometry::DevicePixelRatio::try_new(3.0).expect("a ratio in range"),
     );
@@ -6907,7 +7037,7 @@ fn a_translation_fraction_rests_within_a_thousandth() {
     let mut value = flui_animation::AnimatedValue::try_new(
         TranslationFraction::ZERO,
         MotionSpec::Spring(spring),
-        Some(driver.vsync()),
+        Some(driver.registry()),
     )
     .expect("finite value");
     let run = value
@@ -6928,6 +7058,7 @@ fn a_translation_fraction_rests_within_a_thousandth() {
 /// A pixel translation moves the child by its offset in logical pixels,
 /// whatever the child's size, and hit-testing follows it; a moving one
 /// patches its layer like any other.
+#[test]
 fn harness_animated_transform_translates_by_logical_pixels() {
     let controller = ticking_controller(100, 0.0);
     let offset = ProxyAnimation::new(std::rc::Rc::new(flui_animation::Animatable::animate(
@@ -6969,6 +7100,7 @@ fn harness_animated_transform_translates_by_logical_pixels() {
     );
 }
 
+#[test]
 fn harness_animated_transform_singular_paints_and_hits_nothing() {
     let controller = ticking_controller(100, 0.0);
     let run = animated_scale(&controller);
@@ -7008,6 +7140,7 @@ fn harness_animated_transform_singular_paints_and_hits_nothing() {
     );
 }
 
+#[test]
 fn harness_animated_transform_completion_keeps_semantics_after_wake_failure() {
     fn mount(controller: &AnimationController) -> FrameRun {
         RenderTester::mount(
@@ -7141,6 +7274,7 @@ impl Animation<f64> for ScriptedAnimation {
     }
 }
 
+#[test]
 fn harness_animated_transform_non_finite_sample_keeps_the_last_matrix() {
     let controller = ScriptedAnimation::new(0.5);
     let mut run = RenderTester::mount(
@@ -7248,6 +7382,7 @@ impl Animation<f64> for CountingAnimation {
     }
 }
 
+#[test]
 fn harness_animated_transform_reads_only_its_cached_sample() {
     let controller = ticking_controller(100, 0.5);
     let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -7293,6 +7428,7 @@ fn harness_animated_transform_reads_only_its_cached_sample() {
     );
 }
 
+#[test]
 fn harness_animated_transform_releases_proxy_after_tree_drop() {
     let controller = ticking_controller(100, 0.5);
     let parent: std::rc::Rc<dyn Animation<f64>> = std::rc::Rc::new(controller);
@@ -7377,6 +7513,7 @@ fn tick_counts(run: &mut FrameRun, controller: &AnimationController, value: f64)
     )
 }
 
+#[test]
 fn harness_animated_align_tick_moves_the_child() {
     let controller = ticking_controller(100, 0.0);
     let mut run = RenderTester::mount(
@@ -7406,6 +7543,7 @@ fn harness_animated_align_tick_moves_the_child() {
     );
 }
 
+#[test]
 fn harness_animated_size_factor_sizes_the_box_and_answers_queries() {
     let controller = ticking_controller(100, 0.0);
     // 1.0 → -1.0 overshoots below zero past the midpoint; NaN is refused.
@@ -7444,6 +7582,7 @@ fn harness_animated_size_factor_sizes_the_box_and_answers_queries() {
     );
 }
 
+#[test]
 fn harness_animated_align_refuses_a_non_finite_sample() {
     let controller = ticking_controller(100, 0.0);
     let mut run = RenderTester::mount(
@@ -7465,6 +7604,7 @@ fn harness_animated_align_refuses_a_non_finite_sample() {
     );
 }
 
+#[test]
 fn harness_animated_inset_tick_places_the_child_at_the_rect() {
     let controller = ticking_controller(100, 0.0);
     let mut run = RenderTester::mount(
@@ -7509,6 +7649,7 @@ fn records_a_clip(run: &FrameRun) -> bool {
 /// The node fills its stack slot exactly, so a stack never sees an inset child
 /// overflow: the node clips the child to its own bounds itself, unless told
 /// not to.
+#[test]
 fn harness_animated_inset_clips_a_child_outside_its_box() {
     let controller = ticking_controller(100, 0.0);
     let mut run = RenderTester::mount(
@@ -7541,6 +7682,7 @@ fn harness_animated_inset_clips_a_child_outside_its_box() {
 
 /// The live baseline is the child's, moved down by the animated top inset,
 /// and agrees with the dry baseline.
+#[test]
 fn harness_animated_inset_live_baseline_matches_dry() {
     let controller = ticking_controller(100, 0.5);
     let mut run = RenderTester::mount(
@@ -7577,6 +7719,7 @@ fn harness_animated_inset_live_baseline_matches_dry() {
 
 /// Finite insets whose totals overflow are refused; an admitted rectangle
 /// whose sum with the child saturates still lays out finite.
+#[test]
 fn harness_animated_inset_overflowing_insets_keep_finite_geometry() {
     let unbounded_width = BoxConstraints::new(0.0, f64::INFINITY, 0.0, 100.0);
     let controller = ticking_controller(100, 0.0);
@@ -7617,6 +7760,7 @@ fn harness_animated_inset_overflowing_insets_keep_finite_geometry() {
 
 /// A finite factor over a finite extent can overflow the product; the box
 /// saturates instead of publishing an infinite size.
+#[test]
 fn harness_animated_size_factor_overflowing_factor_keeps_finite_geometry() {
     let controller = ticking_controller(100, 1.0);
     let run = RenderTester::mount(
@@ -7635,6 +7779,7 @@ fn harness_animated_size_factor_overflowing_factor_keeps_finite_geometry() {
 
 /// A finite alignment far outside `-1..=1` over a large free space overflows
 /// the offset product; the child offset saturates instead.
+#[test]
 fn harness_animated_align_extreme_alignment_keeps_a_finite_offset() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderAnimatedAlign::new(std::rc::Rc::new(
@@ -7675,6 +7820,7 @@ fn skeleton_phase(run: &FrameRun) -> f64 {
 
 /// A tick whose wake unwinds stays owed: the next
 /// notification, even of the same phase, asks for a frame again.
+#[test]
 fn harness_skeleton_retries_a_delivery_whose_wake_failed() {
     let controller = ticking_controller(100, 0.0);
     let parent: std::rc::Rc<dyn Animation<f64>> = std::rc::Rc::new(controller.clone());
@@ -7711,6 +7857,7 @@ fn harness_skeleton_retries_a_delivery_whose_wake_failed() {
 /// Extreme finite alignments in nested boxes: the offsets compose along the
 /// paint and semantics walks, so each stays far enough below `f64::MAX` that
 /// their sum is finite, and the descendant stays painted and accessible.
+#[test]
 fn harness_nested_extreme_alignments_keep_paint_and_semantics_finite() {
     let extreme = Alignment::new(0.0, f64::MAX);
     let run = RenderTester::mount(
@@ -7756,6 +7903,7 @@ fn placed_finitely(run: &FrameRun) -> bool {
 /// A child as wide as `f64::MAX` leaves no room for an offset in the same
 /// direction: its far edge (`offset + width`) must stay finite, so paint and
 /// semantics keep finite geometry.
+#[test]
 fn harness_oversized_child_keeps_paint_and_semantics_finite() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderConstraintsTransformBox::new(
@@ -7794,6 +7942,7 @@ fn harness_oversized_child_keeps_paint_and_semantics_finite() {
 /// A child as wide as `f64::MAX` still aligns toward the near edge: the
 /// negative offsets of centre and right alignment keep their direction, only
 /// bounded, since they move the far edge inward.
+#[test]
 fn harness_oversized_child_keeps_centre_and_right_alignment() {
     for (name, alignment) in [
         ("centre", Alignment::CENTER),
@@ -7825,6 +7974,7 @@ fn harness_oversized_child_keeps_centre_and_right_alignment() {
 
 /// A wake that ticks the animation again asks for no second frame, and a frame that reads the phase it
 /// shows already paints nothing.
+#[test]
 fn harness_skeleton_repaints_nothing_for_a_tick_of_the_same_phase() {
     thread_local! {
         #[cfg_attr(target_os = "android", allow(clippy::missing_const_for_thread_local, reason = "Const initializer; Android std macro false positive: https://github.com/rust-lang/rust-clippy/issues/13422"))]
@@ -7869,6 +8019,7 @@ fn harness_skeleton_repaints_nothing_for_a_tick_of_the_same_phase() {
 /// A wake that notifies the animation again with the same sample while the
 /// retry of an owed delivery is running must not retry it again: the retry
 /// would recurse through the wake without bound.
+#[test]
 fn harness_skeleton_does_not_retry_a_delivery_already_running() {
     thread_local! {
         #[cfg_attr(target_os = "android", allow(clippy::missing_const_for_thread_local, reason = "Const initializer; Android std macro false positive: https://github.com/rust-lang/rust-clippy/issues/13422"))]
@@ -7919,6 +8070,7 @@ fn harness_skeleton_does_not_retry_a_delivery_already_running() {
 /// A wake that changes the animation to a different sample on every call
 /// publishes each sample without requesting again while its own request runs:
 /// the running request's frame reads the newest one, and nothing recurses.
+#[test]
 fn harness_skeleton_nested_publication_rides_the_running_request() {
     thread_local! {
         #[cfg_attr(target_os = "android", allow(clippy::missing_const_for_thread_local, reason = "Const initializer; Android std macro false positive: https://github.com/rust-lang/rust-clippy/issues/13422"))]
@@ -7962,6 +8114,7 @@ fn harness_skeleton_nested_publication_rides_the_running_request() {
 
 /// Where the node clips its child's paint it clips the child's accessible
 /// bounds too, and a clip change reaches the assembled semantics.
+#[test]
 fn harness_animated_inset_clips_its_child_semantics() {
     fn moving_rect(run: &FrameRun) -> Rect {
         let owner = run.owner().semantics_owner().expect("semantics enabled");
@@ -8016,6 +8169,7 @@ fn harness_animated_inset_clips_its_child_semantics() {
 
 /// A finite top inset and a finite child baseline can overflow their sum; the
 /// live and dry baselines saturate alike.
+#[test]
 fn harness_animated_inset_extreme_baseline_stays_finite() {
     let controller = ticking_controller(100, 1.0);
     let mut run = RenderTester::mount(
@@ -8051,6 +8205,7 @@ fn harness_animated_inset_extreme_baseline_stays_finite() {
 /// A baseline box's other baseline kind saturates, live and dry, when the
 /// child's value overflows once shifted by the box's own extreme offset, so a
 /// box aligning to it keeps a finite placement.
+#[test]
 fn harness_baseline_saturates_an_overflowing_alternate_baseline() {
     let mut run = RenderTester::mount(
         box_node(Mounted::new(RenderBaseline::new(
@@ -8087,6 +8242,7 @@ fn harness_baseline_saturates_an_overflowing_alternate_baseline() {
 
 /// Every aligning box saturates its dry baseline as its live one does: a
 /// finite child baseline plus a finite, saturated offset overflows the sum.
+#[test]
 fn harness_aligning_boxes_saturate_an_overflowing_dry_baseline() {
     // Offsets the child by `f64::MAX` along y over any free space.
     let extreme = Alignment::new(0.0, f64::MAX);
@@ -8171,6 +8327,7 @@ fn harness_aligning_boxes_saturate_an_overflowing_dry_baseline() {
     );
 }
 
+#[test]
 fn harness_animated_decorated_box_tick_repaints_without_layout() {
     let controller = ticking_controller(100, 0.0);
     let mut run = RenderTester::mount(box_node(Mounted::new(RenderAnimatedDecoratedBox::new(
@@ -8210,6 +8367,7 @@ fn harness_animated_decorated_box_tick_repaints_without_layout() {
     );
 }
 
+#[test]
 fn harness_animated_decorated_box_states_its_track_until_it_settles() {
     use flui_layer::{CubicBezier, CubicBezierTrack, DecorationTrack, Layer, TrackTime};
     use flui_objects::RenderRepaintBoundary;
@@ -8273,6 +8431,7 @@ fn harness_animated_decorated_box_states_its_track_until_it_settles() {
     assert_eq!(again, RenderUpdateImpact::NONE, "drawn to its end once");
 }
 
+#[test]
 fn harness_animated_decorated_box_releases_proxy_after_tree_drop() {
     let controller = ticking_controller(100, 0.5);
     let parent: std::rc::Rc<dyn Animation<f64>> = std::rc::Rc::new(controller);
@@ -8347,6 +8506,7 @@ fn rrect_fills(run: &FrameRun) -> Vec<(Color, Option<(Offset, Offset)>)> {
     fills
 }
 
+#[test]
 fn harness_paint_anchor_passes_layout_hits_and_splits_a_layer() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderPaintAnchor))
@@ -8367,6 +8527,7 @@ fn harness_paint_anchor_passes_layout_hits_and_splits_a_layer() {
 /// Two skeletons 80 px apart, the second behind a repaint boundary, cut
 /// their windows out of one band laid across the 200 px anchor: their
 /// gradients differ by exactly their offset.
+#[test]
 fn harness_skeleton_band_spans_its_paint_anchor() {
     let band = ShimmerBand::new(HIGHLIGHT);
     let bone = || box_node(skeleton(BONE, Some(band), held(0.5)));
@@ -8400,6 +8561,7 @@ fn harness_skeleton_band_spans_its_paint_anchor() {
 /// A translucent skeleton's band carries the base's alpha in its colours and
 /// draws under an opaque paint, whose alpha would scale the band a second
 /// time: the band reads at the base's alpha, not its square.
+#[test]
 fn harness_skeleton_band_draws_at_the_base_alpha_once() {
     use flui_painting::DrawOp;
     let translucent = Color::rgba(200, 200, 200, 128);
@@ -8433,6 +8595,7 @@ fn harness_skeleton_band_draws_at_the_base_alpha_once() {
 }
 
 /// Without an anchor above it, or without a band, a skeleton is flat.
+#[test]
 fn harness_skeleton_paints_flat_without_anchor_or_band() {
     let alone = RenderTester::mount(box_node(skeleton(
         BONE,
@@ -8453,6 +8616,7 @@ fn harness_skeleton_paints_flat_without_anchor_or_band() {
 
 /// The width factor takes its share of a bounded width; an unbounded width
 /// collapses to the minimum. Corners clamp to half the shorter side.
+#[test]
 fn harness_skeleton_sizes_by_width_factor_and_clamps_corners() {
     let bone = RenderSkeleton::new(BONE, None, Rc::new(held(0.0)))
         .with_width_factor(0.5)
@@ -8492,6 +8656,7 @@ fn harness_skeleton_sizes_by_width_factor_and_clamps_corners() {
 }
 
 /// A phase tick repaints the skeleton without relayout and moves its band.
+#[test]
 fn harness_skeleton_tick_repaints_without_layout() {
     let controller = ticking_controller(100, 0.25);
     let mut run = RenderTester::mount(box_node(Mounted::new(RenderPaintAnchor)).child(box_node(
@@ -8539,6 +8704,7 @@ fn harness_skeleton_tick_repaints_without_layout() {
 /// -        match self.direction {
 /// +        match AxisDirection::LeftToRight {
 /// ```
+#[test]
 fn harness_skeleton_sweep_shows_what_the_phase_paints() {
     use flui_layer::{RepeatTrack, SceneVersion, TrackTime};
     use flui_painting::DrawOp;
@@ -8611,6 +8777,7 @@ fn harness_skeleton_sweep_shows_what_the_phase_paints() {
 
 /// Mid-sweep the mask wraps the child in a shader-mask layer; at rest the
 /// child paints without one. Hits pass through to the child either way.
+#[test]
 fn harness_shimmer_mask_masks_only_mid_sweep() {
     let sweep = |progress: f64| {
         held(Some(ShimmerSweep {
@@ -8643,6 +8810,7 @@ fn harness_shimmer_mask_masks_only_mid_sweep() {
     }
 }
 
+#[test]
 fn harness_sliver_constrained_cross_axis_limits_actual_layout_and_refuses_invalid_updates() {
     for horizontal in [false, true] {
         let child = if horizontal {
@@ -8698,6 +8866,7 @@ fn harness_sliver_constrained_cross_axis_limits_actual_layout_and_refuses_invali
     }
 }
 
+#[test]
 fn harness_sliver_semantics_annotations_preserves_geometry_paint_and_hits() {
     let mut configuration = labelled("sliver region");
     configuration.set_semantics_boundary(true);
@@ -8733,6 +8902,7 @@ fn harness_sliver_semantics_annotations_preserves_geometry_paint_and_hits() {
     );
 }
 
+#[test]
 fn harness_semantics_annotations_builds_semantics_node_and_passes_layout() {
     let mut configuration = labelled("Submit");
     configuration.set_role(SemanticsRole::Button);
@@ -8868,6 +9038,7 @@ impl CustomPainter for RepaintingRegions {
     }
 }
 
+#[test]
 fn harness_custom_paint_repaint_refreshes_region_geometry_identity_and_actions() {
     use flui_semantics::{ActionCall, SemanticsAction, SemanticsActionRequest};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -8941,6 +9112,7 @@ fn harness_custom_paint_repaint_refreshes_region_geometry_identity_and_actions()
     }
 }
 
+#[test]
 fn harness_custom_paint_region_barriers_follow_painter_placement_and_updates() {
     let annotation = |label| {
         annotated(
@@ -9139,6 +9311,7 @@ impl RenderBox for CapturingSemanticsMerge {
     }
 }
 
+#[test]
 fn harness_rejected_semantics_drafts_preserve_the_error_and_destroy_the_callbacks() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     #[derive(Clone, Copy, Debug)]
@@ -9225,6 +9398,7 @@ fn harness_rejected_semantics_drafts_preserve_the_error_and_destroy_the_callback
     }
 }
 
+#[test]
 fn harness_a_moved_region_painter_retires_the_handlers_it_replaces_after_the_phase() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let invalid = Rc::new(Cell::new(false));
@@ -9299,6 +9473,7 @@ fn harness_a_moved_region_painter_retires_the_handlers_it_replaces_after_the_pha
     let _ = flui_foundation::panic::catch(move || drop(run));
 }
 
+#[test]
 fn harness_accepted_semantics_drafts_retire_filtered_callbacks() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     // Both regions register Click under one forced merge and neither declares
@@ -9349,6 +9524,7 @@ fn harness_accepted_semantics_drafts_retire_filtered_callbacks() {
     }
 }
 
+#[test]
 fn harness_custom_paint_semantic_regions_keep_order_geometry_identity_and_actions() {
     use flui_semantics::{ActionCall, SemanticsAction, SemanticsActionRequest};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -9480,6 +9656,7 @@ fn harness_custom_paint_semantic_regions_keep_order_geometry_identity_and_action
     );
 }
 
+#[test]
 fn harness_custom_paint_regions_obey_merge_exclude_and_action_blocking() {
     use flui_semantics::{ActionCall, SemanticsAction, SemanticsActionRequest};
     for policy in ["merge", "exclude", "blocked"] {
@@ -9521,6 +9698,7 @@ fn harness_custom_paint_regions_obey_merge_exclude_and_action_blocking() {
     }
 }
 
+#[test]
 fn harness_custom_paint_region_failure_keeps_all_anchors_and_retries() {
     let lists: Vec<_> = ["left", "right"]
         .into_iter()
@@ -9602,6 +9780,7 @@ fn harness_custom_paint_region_failure_keeps_all_anchors_and_retries() {
     assert_eq!(semantics_content(&run)[1].0, "updated right");
 }
 
+#[test]
 fn harness_custom_paint_regions_project_clip_and_rebind_owner() {
     use flui_semantics::{SemanticsIdentitySource, SemanticsNode, SemanticsOwner};
     let mut region = semantic_region(1, "projected", 2.0);
@@ -9692,6 +9871,7 @@ fn harness_custom_paint_regions_project_clip_and_rebind_owner() {
     );
 }
 
+#[test]
 fn harness_indexed_semantics_reports_its_index_and_only_republishes_on_change() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderIndexedSemantics::new(11)))
@@ -9728,6 +9908,7 @@ fn harness_indexed_semantics_reports_its_index_and_only_republishes_on_change() 
     );
 }
 
+#[test]
 fn harness_merge_semantics_collapses_descendant_boundaries() {
     let alpha = labelled("Alpha");
     let mut beta = labelled("Beta");
@@ -9765,6 +9946,7 @@ fn harness_merge_semantics_collapses_descendant_boundaries() {
     assert!(label.contains("Alpha") && label.contains("Beta"));
 }
 
+#[test]
 fn harness_exclude_semantics_drops_descendant_content_but_keeps_layout() {
     let hidden = labelled("Hidden");
 
@@ -9798,6 +9980,7 @@ fn harness_exclude_semantics_drops_descendant_content_but_keeps_layout() {
     );
 }
 
+#[test]
 fn harness_transform_paints_with_transform_layer() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderTransform::uniform_scale(2.0)))
@@ -9810,6 +9993,7 @@ fn harness_transform_paints_with_transform_layer() {
     assert!(run.structure().contains(&"Transform"));
 }
 
+#[test]
 fn harness_fitted_box_preserves_aspect_ratio_when_sizing_box() {
     // child 100×50 (aspect 2.0); under maxW=60 with loose height, Contain sizes
     // the BOX preserving aspect → (60, 30), not a plain clamp (60, 50). Before
@@ -9828,6 +10012,7 @@ fn harness_fitted_box_preserves_aspect_ratio_when_sizing_box() {
     assert_eq!(run.box_geometry(run.root()), Size::new(60.0, 30.0));
 }
 
+#[test]
 fn harness_fractionally_sized_box_applies_width_factor() {
     let run = RenderTester::mount(
         box_node(Mounted::new(
@@ -9847,6 +10032,7 @@ fn harness_fractionally_sized_box_applies_width_factor() {
 ///
 /// Fails where the box answers for its whole size, answers for nothing, tests no child or the
 /// wrong one, or hands the child a point its offset did not move.
+#[test]
 fn harness_fractionally_sized_box_hits_its_child_where_layout_put_it() {
     let run = RenderTester::mount(
         box_node(Mounted::new(
@@ -9888,6 +10074,7 @@ fn harness_fractionally_sized_box_hits_its_child_where_layout_put_it() {
     );
 }
 
+#[test]
 fn harness_fractional_translation_hits_shifted_child_outside_own_bounds() {
     // translation (1.0, 0.0) shifts the 40×40 child to visual x ∈ [40, 80). A
     // pointer at (50, 20) is OUTSIDE the box's own [0,40) bounds but inside the
@@ -9905,6 +10092,7 @@ fn harness_fractional_translation_hits_shifted_child_outside_own_bounds() {
     assert_eq!(run.hit_first(50.0, 20.0), Some(run.id("child")));
 }
 
+#[test]
 fn harness_decorated_box_circle_shape_hit_test_misses_the_corner() {
     // BoxShape::Circle inscribes the circle in the shorter side (here: the
     // full 100x100 square, r=50, centered at (50,50)). (4,4) is inside the
@@ -9938,6 +10126,7 @@ fn harness_decorated_box_circle_shape_hit_test_misses_the_corner() {
 /// engine draws (radii fitted 100 → 10 on a 200x20 box, the readback row
 /// `a_drawn_rrect_matches_hit_testing_with_oversized_radii`): the straight run
 /// takes hits right up to its edges, and only the rounded ends cut.
+#[test]
 fn harness_decorated_box_pill_hits_the_painted_radius() {
     use flui_painting::styling::{BorderRadius, BorderRadiusExt as _};
 
@@ -9963,6 +10152,7 @@ fn harness_decorated_box_pill_hits_the_painted_radius() {
     }
 }
 
+#[test]
 fn harness_decorated_box_paints_background_before_child() {
     // With the default `DecorationPosition::Background`, the decoration's fill must
     // land on the canvas BEFORE the child's. `run.painted()` (a layer tree
@@ -10000,6 +10190,7 @@ fn harness_decorated_box_paints_background_before_child() {
 }
 
 /// A container fills its box with its decoration, its colour over that, and its child in front.
+#[test]
 fn harness_container_paints_its_colours_behind_its_child() {
     let container = RenderContainer::new()
         .with_decoration(BoxDecoration::with_color(Color::RED))
@@ -10023,6 +10214,7 @@ fn harness_container_paints_its_colours_behind_its_child() {
     assert_eq!(filled.collect::<Vec<_>>(), [own, own, child]);
 }
 
+#[test]
 fn harness_clip_rect_self_describes() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge)))
@@ -10035,6 +10227,7 @@ fn harness_clip_rect_self_describes() {
     assert_eq!(run.box_geometry(run.root()), Size::new(40.0, 40.0));
 }
 
+#[test]
 fn harness_clip_rrect_wraps_child() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderClipRRect::new(Clip::AntiAlias)))
@@ -10058,6 +10251,7 @@ fn harness_clip_rrect_wraps_child() {
 ///
 /// At `Clip::None` the clip neither paints nor clips semantics, so it does not
 /// clip hits either: the corner a clip would cut reaches the child.
+#[test]
 fn harness_clip_rrect_pill_hit_tests_the_painted_radius() {
     use flui_painting::styling::{BorderRadius, BorderRadiusExt as _};
 
@@ -10099,6 +10293,7 @@ fn harness_clip_rrect_pill_hit_tests_the_painted_radius() {
 /// A superellipse clip paints its own layer and hit-tests the drawn curve,
 /// which is fuller than a circular corner of the same radius: (4.5, 4.5) is
 /// kept, though a rounded rectangle would cut it, and (1, 1) is cut.
+#[test]
 fn harness_clip_rsuperellipse_hit_tests_the_drawn_curve() {
     use flui_foundation::geometry::{RSuperellipse, Radius};
     use flui_painting::styling::BorderRadius;
@@ -10149,6 +10344,7 @@ fn harness_clip_rsuperellipse_hit_tests_the_drawn_curve() {
     );
 }
 
+#[test]
 fn harness_clip_oval_wraps_child() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderClipOval::new(Clip::AntiAlias)))
@@ -10161,6 +10357,7 @@ fn harness_clip_oval_wraps_child() {
     assert_eq!(run.box_geometry(run.root()), Size::new(40.0, 40.0));
 }
 
+#[test]
 fn harness_clip_path_wraps_child() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderClipPath::new(Clip::AntiAlias)))
@@ -10183,6 +10380,7 @@ fn solid_white_shader() -> Shader {
     Shader::solid(Color::WHITE)
 }
 
+#[test]
 fn harness_shader_mask_paints_with_shader_mask_layer() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderShaderMask::new(solid_white_shader())))
@@ -10198,6 +10396,7 @@ fn harness_shader_mask_paints_with_shader_mask_layer() {
 /// An annotated region covers its laid-out box at its painted position, and
 /// the composited scene finds its value there and nowhere else; replacing
 /// the value is paint-only, and the same `Arc` is no change.
+#[test]
 fn harness_annotated_region_is_found_in_the_scene_over_its_box() {
     use std::sync::Arc;
 
@@ -10231,6 +10430,7 @@ fn harness_annotated_region_is_found_in_the_scene_over_its_box() {
         flui_rendering::RenderUpdateImpact::PAINT
     );
 }
+#[test]
 fn harness_backdrop_filter_paints_with_backdrop_filter_layer() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderBackdropFilter::new(ImageFilter::blur(
@@ -10247,6 +10447,7 @@ fn harness_backdrop_filter_paints_with_backdrop_filter_layer() {
 
 /// A grouped backdrop filter carries its group onto the layer it paints;
 /// joining or leaving the group is paint-only.
+#[test]
 fn harness_backdrop_filter_carries_its_group_to_the_layer() {
     use flui_layer::BackdropGroupKey;
 
@@ -10288,6 +10489,7 @@ fn harness_backdrop_filter_carries_its_group_to_the_layer() {
 /// A magnifying backdrop filter keeps its focal point where its node put
 /// it: the layer's transform, a node's padding away from the layer's origin,
 /// still holds the node's own point still, under a composed filter too.
+#[test]
 fn harness_backdrop_filter_transform_follows_its_node() {
     let focal = Point::new(20.0, 15.0);
     let magnify = ImageFilter::try_magnify(focal, 2.0).expect("a valid scale");
@@ -10337,6 +10539,7 @@ fn harness_backdrop_filter_transform_follows_its_node() {
 // RenderLeaderLayer / RenderFollowerLayer
 // ============================================================================
 
+#[test]
 fn harness_leader_layer_always_pushes_layer_even_with_zero_children() {
     // Regression test for the highest-risk trap in the design research
     // plan: unlike ShaderMask/BackdropFilter's OWN no-child
@@ -10360,6 +10563,7 @@ fn harness_leader_layer_always_pushes_layer_even_with_zero_children() {
 /// A child is painted where it is laid out with a leader around it, and a follower's child at the
 /// leader, however far from the origin of its own content the follower stands. A follower in what
 /// another one shows is on its own leader.
+#[test]
 fn harness_leader_and_follower_children_are_painted_in_their_places() {
     let (link, inner) = (LayerLink::new(), LayerLink::new());
     let run = RenderTester::mount(
@@ -10444,6 +10648,7 @@ fn harness_leader_and_follower_children_are_painted_in_their_places() {
 /// `resolve_follower_transform` must walk BOTH ancestor chains to their common
 /// ancestor (summing `branch_a`'s (50,60) and subtracting `branch_b`'s
 /// (0,0)) rather than assuming a shared parent or a same-numbered offset.
+#[test]
 fn harness_follower_layer_hit_tests_at_resolved_position_across_repaint_boundaries() {
     let link = LayerLink::new();
 
@@ -10527,6 +10732,7 @@ fn follower_overlay(follower: RenderFollowerLayer) -> TreeNode {
 /// scales it: the leader sits at (25, 30) under the scale, (50, 60) on
 /// screen, so the 30x30 child covers (50, 60)-(110, 120). A translation-only
 /// resolution puts the child at (25, 30)-(55, 60) instead.
+#[test]
 fn harness_follower_layer_hit_tests_under_a_scaled_leader() {
     let link = LayerLink::new();
     let scaled = box_node(Mounted::new(RenderTransform::new(Matrix4::scaling(
@@ -10569,6 +10775,7 @@ fn harness_follower_layer_hit_tests_under_a_scaled_leader() {
 /// A follower laid out 10 px into its repaint boundary goes to its leader
 /// whole, so under a scale of 2 its 10x10 child covers x = 0-20, and is hit
 /// there: the 10 px are no part of the way to the leader.
+#[test]
 fn harness_follower_layer_hit_tests_where_its_offset_content_paints() {
     let link = LayerLink::new();
     let scaled = box_node(Mounted::new(RenderTransform::new(Matrix4::scaling(
@@ -10619,6 +10826,7 @@ fn harness_follower_layer_hit_tests_where_its_offset_content_paints() {
 ///
 /// Fails where the claims do not mark the follower, an older claim does not come back, or a follower
 /// given another name listens to the one before.
+#[test]
 fn harness_follower_layer_follows_the_newest_claim() {
     let claims = LinkClaims::new();
     let follower = Mounted::new(RenderFollowerLayer::of_claims(claims.clone()));
@@ -10664,6 +10872,7 @@ fn harness_follower_layer_follows_the_newest_claim() {
 ///
 /// Fails where the refused claim stands, or tells the listener again while the panic unwinds, which
 /// aborts.
+#[test]
 fn harness_follower_layer_a_claim_a_listener_refuses_does_not_stand() {
     let claims = LinkClaims::new();
     let older = claims.claim();
@@ -10688,6 +10897,7 @@ fn harness_follower_layer_a_claim_a_listener_refuses_does_not_stand() {
 /// Under `LeaderClip::Hide` a follower whose leader is scrolled out of the
 /// clip around it takes no hit, and takes hits again once the leader is
 /// back inside; `Escape` keeps it wherever the leader is.
+#[test]
 fn harness_follower_layer_hides_with_a_clipped_leader() {
     for (leader_clip, scroll, visible) in [
         (LeaderClip::Hide, 150.0, false),
@@ -10737,6 +10947,7 @@ fn harness_follower_layer_hides_with_a_clipped_leader() {
 /// -                Some(clip) if clip.is_empty() && self.laid().is_some() => {}
 /// +                Some(clip) if clip.is_empty() => {}
 /// ```
+#[test]
 fn harness_a_leader_in_a_mask_of_no_size_still_leads() {
     let link = LayerLink::new();
     let anchor = box_node(Mounted::new(RenderMask))
@@ -10786,6 +10997,7 @@ fn rounded_surface() -> RenderPhysicalModel {
         .with_outline(SurfaceOutline::Rounded(BorderRadius::circular(4.0)))
 }
 
+#[test]
 fn harness_physical_model_elevation_casts_shadow_before_fill_and_child() {
     let run = RenderTester::mount(
         box_node(Mounted::new(rounded_surface().with_elevation(4.0)))
@@ -10822,6 +11034,7 @@ fn harness_physical_model_elevation_casts_shadow_before_fill_and_child() {
 /// A physical model or shape with no child is a surface of the size its
 /// constraints give it: it casts its shadow and paints its fill there, and at
 /// zero size it draws nothing.
+#[test]
 fn harness_physical_model_without_child_paints_its_surface() {
     let surfaces = |clip: Clip| -> [(&'static str, TreeNode); 3] {
         [
@@ -10930,6 +11143,7 @@ fn harness_physical_model_without_child_paints_its_surface() {
 /// A surface with sharp corners fills and clips by a rectangle, which the engine draws for less
 /// than a rounded one, and one with corners by a rounded rectangle: no surface that is data
 /// builds a path to fill or to clip.
+#[test]
 fn harness_physical_model_draws_each_outline_as_the_simplest_shape() {
     use flui_layer::Layer;
     use flui_painting::styling::{BorderRadius, BorderRadiusExt as _};
@@ -11002,6 +11216,7 @@ fn shapes_painted(run: &FrameRun) -> Vec<(Color, RRect)> {
 /// src/proxy/surface_paint.rs
 /// -            self.side.listenable(),
 /// ```
+#[test]
 fn harness_physical_model_paints_its_side_along_its_outline() {
     let line = |color| BorderSide::new(color, 2.0, BorderStyle::Solid);
     let side = one_value(line(Color::RED));
@@ -11051,6 +11266,7 @@ fn harness_physical_model_paints_its_side_along_its_outline() {
 /// -        has_child && node.clip_behavior == Clip::AntiAliasWithSaveLayer && !reaches_out;
 /// +        has_child && node.clip_behavior == Clip::AntiAliasWithSaveLayer;
 /// ```
+#[test]
 fn harness_physical_model_clip_leaves_a_side_outside_whole() {
     for (align, clip, outside) in [
         (0.0, Clip::AntiAliasWithSaveLayer, false),
@@ -11088,6 +11304,7 @@ fn harness_physical_model_clip_leaves_a_side_outside_whole() {
 
 /// A raised surface whose shadow is transparent records no shadow, however its color channels are
 /// set, and still paints its fill; a shadow barely there is recorded.
+#[test]
 fn harness_physical_model_transparent_shadow_records_nothing() {
     for (shadow, recorded) in [
         (Color::TRANSPARENT, 0),
@@ -11118,6 +11335,7 @@ fn harness_physical_model_transparent_shadow_records_nothing() {
 /// A negative, NaN or infinite elevation, whether built in or set on a live
 /// model, is stored as `0.0`: the model casts no shadow and still paints its
 /// fill and child.
+#[test]
 fn harness_physical_model_unusable_elevation_casts_no_shadow() {
     for requested in [-4.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         let built = RenderPhysicalModel::new(Color::WHITE).with_elevation(requested);
@@ -11226,6 +11444,7 @@ fn live_shape(
 
 /// A live fill color, shadow color or elevation that changes repaints the
 /// shape with the new value and lays nothing out (ADR-0423 §3).
+#[test]
 fn harness_physical_shape_live_values_repaint_without_layout() {
     let color = one_value(Color::WHITE);
     let shadow = one_value(Color::BLACK);
@@ -11282,6 +11501,7 @@ fn harness_physical_shape_live_values_repaint_without_layout() {
 /// -                    .any(|earlier| Rc::ptr_eq(earlier, source))
 /// +                    .any(|earlier| Rc::ptr_eq(earlier, source) && false)
 /// ```
+#[test]
 fn harness_physical_shape_values_of_one_source_subscribe_once() {
     let blue = Color::rgb(0, 0, 255);
     let green = Color::rgb(0, 255, 0);
@@ -11406,6 +11626,7 @@ fn harness_physical_shape_values_of_one_source_subscribe_once() {
 /// -        if let Some(node) = self.node.take()
 /// +        if let Some(node) = self.node.clone()
 /// ```
+#[test]
 fn harness_physical_shape_detached_live_values_mark_nothing() {
     let color = one_value(Color::WHITE);
     let shadow = one_value(Color::BLACK);
@@ -11491,6 +11712,7 @@ fn harness_physical_shape_detached_live_values_mark_nothing() {
 /// +            source.listen(Rc::new(|| {})).forget();
 /// +            source.listen(Rc::new(move || {
 /// ```
+#[test]
 fn harness_physical_shape_swapped_live_value_resubscribes_once() {
     let first = one_value(Color::WHITE);
     let second = one_value(Color::BLACK);
@@ -11553,6 +11775,7 @@ fn harness_physical_shape_swapped_live_value_resubscribes_once() {
 // or "always fill inside" (either would double-paint or bleed an edge).
 //
 
+#[test]
 fn harness_physical_shape_hit_test_triangular_clipper() {
     let lane = InteractionLane::try_new().expect("interaction lane");
     let handle = lane.dispatch_handle();
@@ -11599,6 +11822,7 @@ type Outlined = (&'static str, fn(PathClipTarget) -> TreeNode);
 /// paint, which may follow a change of what the function reads.
 ///
 /// Fails if a hit runs the function again, or if a paint draws the outline a hit kept.
+#[test]
 fn harness_clip_path_function_runs_once_for_the_hits_of_a_size() {
     let outlined: [Outlined; 2] = [
         ("RenderClipPath", |target| {
@@ -11666,6 +11890,7 @@ fn harness_clip_path_function_runs_once_for_the_hits_of_a_size() {
     }
 }
 
+#[test]
 fn harness_physical_shape_clips_accessible_bounds_and_updates_without_layout() {
     let lane = InteractionLane::try_new().expect("interaction lane");
     let handle = lane.dispatch_handle();
@@ -11729,6 +11954,7 @@ fn harness_physical_shape_clips_accessible_bounds_and_updates_without_layout() {
     });
 }
 
+#[test]
 fn harness_repaint_boundary_splits_layer_tree() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderRepaintBoundary))
@@ -11740,6 +11966,7 @@ fn harness_repaint_boundary_splits_layer_tree() {
     assert_eq!(run.structure(), vec!["Offset", "Picture"]);
 }
 
+#[test]
 fn harness_metadata_with_payload() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderMetadata::new(
@@ -11763,6 +11990,7 @@ fn harness_metadata_with_payload() {
 // Multi-child box objects
 // ============================================================================
 
+#[test]
 fn harness_flex_vertical_direction_positions_and_reports_baselines() {
     for (direction, text_direction, vertical_direction, first, second, baseline) in [
         (
@@ -11888,6 +12116,7 @@ fn harness_flex_vertical_direction_positions_and_reports_baselines() {
 
 /// A child baseline that overflows once offset to the child's finite position is the
 /// largest finite one, live and dry, so a baseline-aligned sibling keeps a finite placement.
+#[test]
 fn harness_flex_holds_an_overflowing_child_baseline_finite() {
     let tall = BoxConstraints::tight(Size::new(100.0, f64::MAX));
     let mut run = RenderTester::mount(
@@ -11932,6 +12161,7 @@ fn harness_flex_holds_an_overflowing_child_baseline_finite() {
     );
 }
 
+#[test]
 fn harness_flex_row_positions_children_on_main_axis() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderFlex::row()))
@@ -11952,6 +12182,7 @@ fn harness_flex_row_positions_children_on_main_axis() {
     );
 }
 
+#[test]
 fn harness_stack_intrinsic_sizing_ignores_positioned_overlays() {
     for (parent_data, expected) in [
         (StackParentData::new(), Size::new(200.0, 300.0)),
@@ -12000,6 +12231,7 @@ fn harness_stack_intrinsic_sizing_ignores_positioned_overlays() {
     }
 }
 
+#[test]
 fn harness_stack_positioned_child_layout_and_hit_test() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderStack::new()))
@@ -12022,6 +12254,7 @@ fn harness_stack_positioned_child_layout_and_hit_test() {
 /// `start` is the left inset in left-to-right text and the right one in
 /// right-to-left text, `end` the opposite, and both together stretch the child.
 /// Physical insets ignore the direction.
+#[test]
 fn harness_stack_resolves_directional_insets_against_its_text_direction() {
     let directional = |start, end| HorizontalInsets::Directional { start, end };
     let physical = |left, right| HorizontalInsets::Physical { left, right };
@@ -12117,6 +12350,7 @@ fn harness_stack_resolves_directional_insets_against_its_text_direction() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
+#[test]
 fn harness_stack_baselines_include_positioned_and_aligned_children() {
     let mut failures = Vec::new();
     for (name, parent_data, size, baseline, expected) in [
@@ -12209,6 +12443,7 @@ fn harness_stack_baselines_include_positioned_and_aligned_children() {
     );
 }
 
+#[test]
 fn harness_indexed_stack_sizes_like_stack_but_only_paints_and_hits_selected_child() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderIndexedStack::new().with_index(Some(1))))
@@ -12247,6 +12482,7 @@ fn harness_indexed_stack_sizes_like_stack_but_only_paints_and_hits_selected_chil
 /// expanded, the button and the third stand in a column; in 200 every item
 /// shows and the button does not. Live and dry layout agree, and the
 /// intrinsics follow the split the layout makes.
+#[test]
 fn harness_toolbar_items_hide_what_does_not_fit_behind_the_button() {
     const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
     const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
@@ -12361,6 +12597,7 @@ fn harness_toolbar_items_hide_what_does_not_fit_behind_the_button() {
 
 /// The row's height caps its children, whatever they ask for; the column gives them all of it,
 /// and an expanded toolbar whose items all fit is still a row.
+#[test]
 fn harness_toolbar_items_a_row_is_capped_and_a_column_is_not() {
     let asks = |label: &'static str, width: f64| {
         box_node(Mounted::new(RenderConstrainedBox::new(
@@ -12420,6 +12657,7 @@ fn harness_toolbar_items_a_row_is_capped_and_a_column_is_not() {
 /// another column beside it, or in runs across the room when the columns
 /// are wider than it too; and a back button narrower than "more" moves
 /// no item into a row that does not show.
+#[test]
 fn harness_toolbar_items_keep_every_command_reachable() {
     let sized =
         |label: &'static str, width: f64| box_node(RenderSizedBox::fixed(width, 20.0)).label(label);
@@ -12538,6 +12776,7 @@ fn harness_toolbar_items_keep_every_command_reachable() {
 /// A hidden `RenderVisibility` keeps its child's geometry — that is the whole
 /// contract `Visibility::maintain_size` rests on, so it is asserted as
 /// geometry rather than inferred from the flag.
+#[test]
 fn harness_visibility_keeps_child_geometry_while_hidden() {
     for visible in [true, false] {
         let run = RenderTester::mount(
@@ -12564,6 +12803,7 @@ fn harness_visibility_keeps_child_geometry_while_hidden() {
 /// repaint when `visible` changes, and new semantics where the child leaves the
 /// accessibility tree or comes back to it. Hiding a gate and keeping its semantics in one
 /// change asks for new semantics too, though the child stays announced.
+#[test]
 fn harness_visibility_reports_effective_semantics_changes() {
     use flui_rendering::RenderUpdateImpact as Impact;
     const NONE: Impact = Impact::NONE;
@@ -12594,6 +12834,7 @@ fn harness_visibility_reports_effective_semantics_changes() {
     }
 }
 
+#[test]
 fn harness_absorb_pointer_blocks_child_hits() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderStack::new()))
@@ -12612,6 +12853,7 @@ fn harness_absorb_pointer_blocks_child_hits() {
     assert!(!path.contains(&run.id("inner")));
 }
 
+#[test]
 fn harness_ignore_pointer_lets_hits_pass_to_sibling_below() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderStack::new()))
@@ -12630,6 +12872,7 @@ fn harness_ignore_pointer_lets_hits_pass_to_sibling_below() {
 
 /// A subtree the pointer cannot reach is announced and offers no action to an assistive
 /// technology either; it offers them again once the pointer reaches it.
+#[test]
 fn harness_pointer_blockers_withhold_the_actions_of_their_subtree() {
     use flui_semantics::{SemanticsAction, SemanticsActionHandler};
     let button = || {
@@ -12696,6 +12939,7 @@ fn harness_pointer_blockers_withhold_the_actions_of_their_subtree() {
 
 /// A circle's bounding-box corners are not part of it: a hit there falls
 /// through to what is painted below, while the centre reaches the child.
+#[test]
 fn harness_content_shape_oval_rejects_the_corners_of_its_box() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderStack::new()))
@@ -12721,6 +12965,7 @@ fn harness_content_shape_oval_rejects_the_corners_of_its_box() {
 
 /// The far edge of a content shape belongs to what lies beyond it, as with every box, whatever the
 /// shape itself counts as inside.
+#[test]
 fn harness_content_shape_leaves_its_far_edge_to_the_next_box() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT))).child(
@@ -12740,6 +12985,7 @@ fn harness_content_shape_leaves_its_far_edge_to_the_next_box() {
 /// A rounded rectangle rejects only its rounded-off corners, and the shape,
 /// not the child's content, is the hit area: a child that never takes a hit
 /// still leaves the shape itself on the path, blocking what is below.
+#[test]
 fn harness_content_shape_rounded_rect_is_the_hit_area() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderStack::new()))
@@ -12765,6 +13011,7 @@ fn harness_content_shape_rounded_rect_is_the_hit_area() {
 
 /// The slop area takes a hit outside the child's bounds and routes it to the
 /// child; beyond the area the hit falls to what is below.
+#[test]
 fn harness_hit_slop_extends_the_child_hit_area() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderStack::new()))
@@ -12792,6 +13039,7 @@ fn harness_hit_slop_extends_the_child_hit_area() {
 
 /// `min_target` grows a small target to that side, centred on it, without
 /// changing its layout size.
+#[test]
 fn harness_hit_slop_min_target_centres_on_the_child() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderStack::new()))
@@ -12816,6 +13064,7 @@ fn harness_hit_slop_min_target_centres_on_the_child() {
 
 /// An enabled region reports its own box in window coordinates; a disabled one
 /// reports nothing. Layout and hit-testing are the child's.
+#[test]
 fn harness_input_regions() {
     use flui_rendering::input_regions::{InputRegion, InputRegionKind};
     let exclusion = InputRegionKind::SystemGestureExclusion;
@@ -12854,6 +13103,7 @@ fn harness_input_regions() {
 
 /// A child kept offstage reports no input region, in either tree: a hidden caption button must not
 /// take the press of what is shown in its place.
+#[test]
 fn harness_offstage_reports_no_input_region() {
     use flui_rendering::input_regions::{CaptionButton, InputRegion, InputRegionKind};
     let close = InputRegionKind::CaptionButton(CaptionButton::Close);
@@ -12892,6 +13142,7 @@ fn harness_offstage_reports_no_input_region() {
 /// A viewport whose first sliver is on top paints its slivers last to first, and its
 /// regions come out in that order, so a region painted over another follows it; when the
 /// viewport turns to painting first to last, the regions turn with it.
+#[test]
 fn harness_input_regions_follow_the_order_a_parent_paints_in() {
     use flui_rendering::input_regions::{CaptionButton, InputRegion, InputRegionKind};
     let close = InputRegionKind::CaptionButton(CaptionButton::Close);
@@ -12927,6 +13178,7 @@ fn harness_input_regions_follow_the_order_a_parent_paints_in() {
 /// a pass-through wraps, until a move area below the pass-through starts again, nor one a
 /// caption button draws. A listener
 /// outside any move area reports nothing.
+#[test]
 fn harness_input_regions_cut_press_takers_out_of_a_move_area() {
     use flui_rendering::input_regions::{CaptionButton, InputRegion, InputRegionKind};
     let at = |left: f64, top: f64| StackParentData::new().with_top(top).with_left(left);
@@ -13002,6 +13254,7 @@ fn harness_input_regions_cut_press_takers_out_of_a_move_area() {
 }
 
 /// A disabled pass-through lets the walk cut its press-taking listener out again.
+#[test]
 fn harness_press_pass_through_disabled_cuts_out_again() {
     use flui_rendering::input_regions::{InputRegion, InputRegionKind};
     let listener = RenderListener::new(HitTestBehavior::DeferToChild).with_claims_presses(true);
@@ -13050,6 +13303,7 @@ fn harness_press_pass_through_disabled_cuts_out_again() {
 /// A press that reaches no press taker moves the window again: a pass-through inside a
 /// press-taking listener marks its own box a move area over the listener's cut-out, and a
 /// listener under an ignoring `IgnorePointer` is not cut out, until it stops ignoring.
+#[test]
 fn harness_input_regions_give_back_presses_no_press_taker_receives() {
     use flui_rendering::input_regions::{InputRegion, InputRegionKind};
     let at = |left: f64, top: f64| StackParentData::new().with_top(top).with_left(left);
@@ -13124,6 +13378,7 @@ fn harness_input_regions_give_back_presses_no_press_taker_receives() {
 
 /// A routed link in a move area is cut out over its glyphs, as hit testing routes presses
 /// there to it; the rest of the paragraph moves the window, and an unrouted link does too.
+#[test]
 fn harness_input_regions_cut_routed_links_out_of_a_move_area() {
     use flui_objects::{SemanticsActionRoute, TextLinkKey, TextLinkRoute};
     use flui_rendering::input_regions::{InputRegion, InputRegionKind};
@@ -13201,6 +13456,7 @@ fn harness_input_regions_cut_routed_links_out_of_a_move_area() {
 /// A region under a follower is reported at the follower's composite-resolved
 /// position (its leader's anchor), where it is painted and hit-tested, not at
 /// its tree-relative position.
+#[test]
 fn harness_input_regions_follow_a_follower_to_its_resolved_position() {
     use flui_rendering::input_regions::{InputRegion, InputRegionKind};
     let exclusion = InputRegionKind::SystemGestureExclusion;
@@ -13246,6 +13502,7 @@ fn harness_input_regions_follow_a_follower_to_its_resolved_position() {
 // Sliver objects (via viewport host)
 // ============================================================================
 
+#[test]
 fn harness_sliver_fixed_extent_list_geometry() {
     let run = RenderTester::mount(viewport(
         fixed_extent_list(
@@ -13292,6 +13549,7 @@ fn harness_sliver_fixed_extent_list_geometry() {
 /// Five 100 px uncontained items over a 300 px horizontal viewport: the strip
 /// scrolls 200 px, the shown items are laid out tight at the item extent and
 /// published to the frames.
+#[test]
 fn harness_sliver_carousel_geometry_and_frames() {
     let frames = CarouselItemFrames::new();
     let layout = CarouselLayout::uncontained(100.0).unwrap();
@@ -13341,6 +13599,7 @@ fn harness_sliver_carousel_geometry_and_frames() {
 
 /// The record's listeners hear a layout that changed it, after the record is
 /// written, and not a layout that wrote the same frames again.
+#[test]
 fn harness_sliver_carousel_frames_listeners_hear_each_changed_layout() {
     let frames = CarouselItemFrames::new();
     let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -13411,6 +13670,7 @@ fn harness_sliver_carousel_frames_listeners_hear_each_changed_layout() {
 // element tree evicts a child, and this harness mounts none. The keys and the
 // region are read in `harness/lazy_demand.rs`, the eviction in flui-view's tests.
 
+#[test]
 fn harness_sliver_padding_insets_geometry() {
     let run = RenderTester::mount(viewport(
         sliver_node(RenderSliverPadding::symmetric(10.0, 0.0))
@@ -13433,6 +13693,7 @@ fn harness_sliver_padding_insets_geometry() {
     );
 }
 
+#[test]
 fn harness_sliver_to_box_adapter_scroll_extent_matches_child() {
     let run = RenderTester::mount(viewport(
         sliver_node(RenderSliverToBoxAdapter::new())
@@ -13451,6 +13712,7 @@ fn harness_sliver_to_box_adapter_scroll_extent_matches_child() {
     );
 }
 
+#[test]
 fn harness_sliver_fill_viewport_fraction() {
     let run = RenderTester::mount(viewport(
         sliver_node(RenderSliverFillViewport::new(0.5))
@@ -13469,6 +13731,7 @@ fn harness_sliver_fill_viewport_fraction() {
     );
 }
 
+#[test]
 fn harness_sliver_fill_remaining_uses_viewport_remainder() {
     let run = RenderTester::mount(viewport(
         sliver_node(RenderSliverFillRemaining::new())
@@ -13487,6 +13750,7 @@ fn harness_sliver_fill_remaining_uses_viewport_remainder() {
     assert_has_committed_geometry(node);
 }
 
+#[test]
 fn harness_sliver_fill_remaining_and_overscroll_fills_viewport() {
     let run = RenderTester::mount(viewport(
         sliver_node(RenderSliverFillRemainingAndOverscroll::new())
@@ -13506,6 +13770,7 @@ fn harness_sliver_fill_remaining_and_overscroll_fills_viewport() {
     assert_has_committed_geometry(node);
 }
 
+#[test]
 fn harness_sliver_fill_remaining_with_scrollable_reports_full_scroll_extent() {
     let run = RenderTester::mount(viewport(
         sliver_node(RenderSliverFillRemainingWithScrollable::new())
@@ -13525,6 +13790,7 @@ fn harness_sliver_fill_remaining_with_scrollable_reports_full_scroll_extent() {
     assert_has_committed_geometry(node);
 }
 
+#[test]
 fn harness_sliver_ignore_pointer_blocks_hits_when_active() {
     let run = RenderTester::mount(viewport(
         sliver_node(Mounted::new(RenderIgnorePointer::new(true)))
@@ -13543,6 +13809,7 @@ fn harness_sliver_ignore_pointer_blocks_hits_when_active() {
 
 /// The sliver anchor publishes its own id while mounted and is transparent:
 /// it commits its child's geometry whole and passes hits through to it.
+#[test]
 fn harness_sliver_subtree_anchor_publishes_its_id_and_the_child_geometry() {
     let anchor = SubtreeAnchor::new();
     let run = RenderTester::mount(viewport(
@@ -13569,6 +13836,7 @@ fn harness_sliver_subtree_anchor_publishes_its_id_and_the_child_geometry() {
 
 // ─── RenderSliverList (request seam — INERT without a child manager) ─────────
 
+#[test]
 fn harness_sliver_list_seeded_residents_laid_out_at_expected_offsets() {
     // Pre-seed 2 arena-resident children at logical indices 0 and 1 (48 px
     // each).  With no scrolling and a 3-item list, items 0 and 1 are present
@@ -13783,6 +14051,7 @@ fn announced_labels(run: &FrameRun) -> Vec<String> {
 /// geometry; unpinned, it drops out of the tree without a scroll. The same
 /// on every lazy multi-box sliver and under either viewport clip, since a
 /// clip is no reason a child is not painted.
+#[test]
 fn harness_lazy_slivers_keep_a_pinned_child_out_of_band() {
     // Rows of 50 px; the band at a 1000 px scroll offset starts well past
     // row 0 (the cache extent reaches back 250 px).
@@ -13862,6 +14131,7 @@ fn harness_lazy_slivers_keep_a_pinned_child_out_of_band() {
 /// A pinned child stays laid out and announced when the whole sliver is behind the cache band,
 /// with another sliver filling the viewport. The same on every lazy multi-box sliver but the wheel, which
 /// stands alone in its viewport and always fills it.
+#[test]
 fn harness_lazy_slivers_keep_a_pinned_child_once_scrolled_fully_past() {
     // 2 000 px of rows; the band starts 250 px before the offset, past the last of them.
     const SCROLLED: f64 = 2500.0;
@@ -13908,6 +14178,7 @@ fn harness_lazy_slivers_keep_a_pinned_child_once_scrolled_fully_past() {
     }
 }
 
+#[test]
 fn harness_sliver_list_anchor_correction_emits_in_both_scroll_directions() {
     // Two-pass test for the anchor-correction state machine.
     //
@@ -14001,6 +14272,7 @@ fn harness_sliver_list_anchor_correction_emits_in_both_scroll_directions() {
 /// The caller's estimate starts the list and nothing more: once the band has measured, the list
 /// estimates from its own rows, so a changed configuration neither moves a row nor asks for a
 /// layout, also when it names the very extent the list has adapted to.
+#[test]
 fn harness_sliver_list_keeps_its_own_estimate_once_it_has_measured() {
     for estimate in [60.0, 200.0] {
         let row = |label, index| {
@@ -14067,6 +14339,7 @@ fn seeded(node: TreeNode, label: &'static str, index: usize) -> TreeNode {
 ///
 /// Fails without the placement pass: both children would sit at their
 /// laid-out offsets on every frame.
+#[test]
 fn harness_sliver_list_placement_slides_moved_children_into_place() {
     let (clock, driver, motion) = placement_clock();
     let slots = placement_slots(2);
@@ -14135,6 +14408,7 @@ fn harness_sliver_list_placement_slides_moved_children_into_place() {
 }
 
 /// The grid slides a tile across both axes between cells.
+#[test]
 fn harness_sliver_grid_placement_slides_tiles_between_cells() {
     let (clock, driver, motion) = placement_clock();
     let slots = placement_slots(2);
@@ -14184,6 +14458,7 @@ fn harness_sliver_grid_placement_slides_tiles_between_cells() {
 /// armed pass carries lands at once.
 ///
 /// Fails without the push: the item would sit at its laid-out offset.
+#[test]
 fn harness_sliver_list_placement_displace_slides_an_item_home() {
     let (clock, driver, motion) = placement_clock();
     let slots: Rc<[Rc<PlacementSlot>]> = placement_slots(2).into();
@@ -14246,6 +14521,7 @@ fn harness_sliver_list_placement_displace_slides_an_item_home() {
 }
 
 /// What the band says of a child is in the sliver's own space where the list runs against it too.
+#[test]
 fn harness_sliver_list_placement_band_reads_right_in_a_reversed_list() {
     let (clock, driver, motion) = placement_clock();
     let slots: Rc<[Rc<PlacementSlot>]> = placement_slots(2).into();
@@ -14280,6 +14556,7 @@ fn harness_sliver_list_placement_band_reads_right_in_a_reversed_list() {
     assert_eq!(band.get(1), Some((1, Offset::new(15.0, 10.0))));
 }
 
+#[test]
 fn harness_sliver_offstage_hidden_reports_zero_geometry() {
     let run = RenderTester::mount(viewport(
         sliver_node(Mounted::new(RenderOffstage::hidden()))
@@ -14300,6 +14577,7 @@ fn harness_sliver_offstage_hidden_reports_zero_geometry() {
 // painted. The defect this pins: reporting `Some(0)` through `paint_effects().opacity`
 // makes the owner wrap the child in a 0-alpha OpacityLayer (present in
 // structure); the correct answer at alpha=0 is `None`, no layer emitted.
+#[test]
 fn harness_sliver_opacity_alpha_zero_emits_no_opacity_layer() {
     for alpha in [0.0, 1e-17, 0.0025, 0.005, 0.5, 1.0 - f64::EPSILON, 1.0] {
         let run = RenderTester::mount(viewport(
@@ -14323,6 +14601,7 @@ fn harness_sliver_opacity_alpha_zero_emits_no_opacity_layer() {
 
 // ── RenderAnimatedOpacity in a sliver tree ─────────────────────────────────────────────────────────────────────────
 
+#[test]
 fn harness_sliver_animated_opacity_paint_alpha_tracks_controller_value_at_0_partial_255() {
     for value in [0.0, 1e-17, 0.0025, 0.005, 0.5, 1.0 - f64::EPSILON, 1.0] {
         let expect_layer = value > 0.0 && value < 1.0;
@@ -14361,6 +14640,7 @@ fn harness_sliver_animated_opacity_paint_alpha_tracks_controller_value_at_0_part
 }
 
 /// The slivers before one are those between it and the center, whichever way it grows.
+#[test]
 fn harness_viewport_names_the_slivers_laid_out_before_one() {
     let sliver = || {
         sliver_node(RenderSliverToBoxAdapter::new())
@@ -14392,6 +14672,7 @@ fn harness_viewport_names_the_slivers_laid_out_before_one() {
     });
 }
 
+#[test]
 fn harness_viewport_stacks_two_slivers() {
     let run = RenderTester::mount(viewport_multi([
         fixed_extent_list(20.0, vec![box_node(RenderColoredBox::red(300.0, 1000.0))])
@@ -14411,6 +14692,7 @@ fn harness_viewport_stacks_two_slivers() {
 /// same nodes whatever the viewport holds, since its content records apart and
 /// the repaint above only places its slot. Every viewport type, over 4 rows and
 /// over 400.
+#[test]
 fn harness_viewport_is_a_repaint_boundary() {
     let rows = |count: usize| -> Vec<TreeNode> {
         (0..count)
@@ -14469,6 +14751,7 @@ fn harness_viewport_is_a_repaint_boundary() {
 
 /// A viewport's dry layout is the size its layout takes, all its constraints allow, under a
 /// loose window and a tight one, so a parent that sizes it dry lays it out where it lands.
+#[test]
 fn harness_viewport_predicts_the_size_it_takes() {
     for constraints in [
         BoxConstraints::loose(Size::new(300.0, 100.0)),
@@ -14503,6 +14786,7 @@ fn harness_viewport_predicts_the_size_it_takes() {
     );
 }
 
+#[test]
 fn harness_shrink_wrapping_viewport_sizes_to_sliver_extent_under_unbounded_main_axis() {
     let run = RenderTester::mount(shrink_wrapping_viewport(
         fixed_extent_list(
@@ -14629,6 +14913,7 @@ impl RenderBox for PanicAfterNBoxLayouts {
 
 inspect_nothing!(PanicAfterNBoxLayouts);
 
+#[test]
 fn harness_viewport_degraded_pass_does_not_move_the_scroll_position() {
     use flui_rendering::view::{ScrollPosition, ViewportOffset};
 
@@ -14738,6 +15023,7 @@ impl flui_rendering::traits::RenderSliver for CorrectsThenPanics {
 /// sliver returns 10 and panics when laid out again at the corrected offset; the frames after
 /// it serve the failed sliver the geometry the walk kept for it, the one with the correction,
 /// as its stand-in, and the offset stays at 10 in either viewport.
+#[test]
 fn harness_viewport_applies_a_correction_once_when_the_layout_after_it_fails() {
     use flui_rendering::view::{ScrollPosition, ViewportOffset};
 
@@ -14815,6 +15101,7 @@ impl flui_rendering::traits::RenderSliver for CountedExtent {
 
 /// A viewport lays out again the slivers a change reaches: the one that asked, and those its new
 /// geometry moves. The others in the window keep their settled geometry, in either viewport.
+#[test]
 fn harness_viewport_lays_out_only_the_slivers_a_change_reaches() {
     for shrink_wrapping in [false, true] {
         let layouts: [Rc<Cell<usize>>; 3] = std::array::from_fn(|_| Rc::default());
@@ -14902,6 +15189,7 @@ fn lazy_list_over_a_fragile_item(
 /// and the correction scrolls to 350. Classifying by "a descendant degraded
 /// since the pass began" fails too: `item3`, laid out after the failure, would
 /// not be recorded and `item4` would stay at 150.
+#[test]
 fn harness_sliver_list_failed_child_keeps_its_extent_through_recovery() {
     use flui_rendering::view::{ScrollPosition, ViewportOffset};
     use std::sync::atomic::Ordering::SeqCst;
@@ -14973,6 +15261,7 @@ fn harness_sliver_list_failed_child_keeps_its_extent_through_recovery() {
 /// Fails without the fix: the first pass records `item1` at 0 px and the
 /// anchor sits at -150. Classifying only a failed call as a stand-in fails the
 /// second pass: the poisoned item's served stand-in is recorded at 0 px.
+#[test]
 fn harness_sliver_list_poisoned_child_that_never_laid_out_keeps_its_estimate() {
     use flui_rendering::view::{ScrollPosition, ViewportOffset};
 
@@ -15015,6 +15304,7 @@ fn harness_sliver_list_poisoned_child_that_never_laid_out_keeps_its_estimate() {
 /// degradation during the child's call as a stand-in fails it: the padded row
 /// would keep its 100 px estimate and the rows after it would sit at 100 and
 /// 200 instead of 40 and 140.
+#[test]
 fn harness_sliver_list_measures_a_resident_laid_out_over_a_failed_descendant() {
     let layouts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let row = seeded(
@@ -15072,6 +15362,7 @@ fn harness_sliver_list_measures_a_resident_laid_out_over_a_failed_descendant() {
 /// is an adapter over a box that panics after its first layout. The window
 /// plus its 250 px cache reaches 650 px, so that adapter — at 800..1200 — is
 /// beyond it and is exactly the child the cache path serves.
+#[test]
 fn harness_viewport_does_not_serve_a_cache_built_by_a_degraded_pass() {
     use flui_rendering::view::ScrollPosition;
 
@@ -15157,6 +15448,7 @@ fn harness_viewport_does_not_serve_a_cache_built_by_a_degraded_pass() {
 // ============================================================================
 
 // BOTTOM_RIGHT alignment: free space = 60×60 → offset = (60,60).
+#[test]
 fn harness_align_bottom_right_places_child_at_free_space() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderAlign::new(Alignment::BOTTOM_RIGHT)))
@@ -15172,6 +15464,7 @@ fn harness_align_bottom_right_places_child_at_free_space() {
 // Wrap
 // ============================================================================
 
+#[test]
 fn harness_single_child_layouts_preserve_live_and_dry_baselines() {
     type Wrapper = fn(TreeNode) -> TreeNode;
     let cases: &[(&str, Wrapper, f64)] = &[
@@ -15326,6 +15619,7 @@ fn harness_single_child_layouts_preserve_live_and_dry_baselines() {
 
 /// A wrap's description names both directions that flip its axes, and marks
 /// only `VerticalDirection::Down` as the unremarkable vertical direction.
+#[test]
 fn harness_wrap_describes_its_reading_and_vertical_directions() {
     for (vertical, text, vertical_name, text_name) in [
         (VerticalDirection::Up, TextDirection::Rtl, "Up", "Rtl"),
@@ -15363,6 +15657,7 @@ fn harness_wrap_describes_its_reading_and_vertical_directions() {
     }
 }
 
+#[test]
 fn harness_wrap_reports_its_highest_positioned_baseline() {
     for (name, wrap, sizes, baselines, expected) in [
         (
@@ -15429,6 +15724,7 @@ fn harness_wrap_reports_its_highest_positioned_baseline() {
 
 /// A line whose distance from the top is past what an `f64` holds is at the largest distance there is, and
 /// no box answers an infinite one.
+#[test]
 fn harness_positioned_baselines_answer_no_infinite_sum() {
     let constraints = BoxConstraints::tight(Size::new(100.0, f64::MAX));
     let stack = || RenderStack::new().with_alignment(Alignment::BOTTOM_LEFT);
@@ -15458,6 +15754,7 @@ fn harness_positioned_baselines_answer_no_infinite_sum() {
     }
 }
 
+#[test]
 fn harness_theater_baselines_follow_only_onstage_children() {
     let mut run = RenderTester::mount(
         box_node(Mounted::new(RenderBaseline::new(
@@ -15507,6 +15804,7 @@ fn harness_theater_baselines_follow_only_onstage_children() {
     }
 }
 
+#[test]
 fn harness_offstage_and_layout_builder_forward_live_baselines() {
     for candidate in [
         box_node(Mounted::new(RenderOffstage::visible())),
@@ -15532,6 +15830,7 @@ fn harness_offstage_and_layout_builder_forward_live_baselines() {
     }
 }
 
+#[test]
 fn harness_deep_proxy_nesting_preserves_live_baselines() {
     let mut child = box_node(SizedBaselineProbe {
         box_size: Size::new(40.0, 50.0),
@@ -15560,6 +15859,7 @@ fn harness_deep_proxy_nesting_preserves_live_baselines() {
     assert_eq!(run.offset(run.id("reference")).dy, 30.0);
 }
 
+#[test]
 fn harness_mouse_region_preserves_child_baselines() {
     let constraints = loose(200.0);
     let mut run = RenderTester::mount(
@@ -15595,6 +15895,7 @@ fn harness_mouse_region_preserves_child_baselines() {
     );
 }
 
+#[test]
 fn harness_baseline_dry_layout_matches_its_positioned_child() {
     for constraints in [loose(200.0), BoxConstraints::tight(Size::new(80.0, 70.0))] {
         let mut run = RenderTester::mount(
@@ -15618,6 +15919,7 @@ fn harness_baseline_dry_layout_matches_its_positioned_child() {
     }
 }
 
+#[test]
 fn harness_skeleton_dry_layout_matches_its_width_factor() {
     for constraints in [
         loose(100.0),
@@ -15633,6 +15935,7 @@ fn harness_skeleton_dry_layout_matches_its_width_factor() {
     }
 }
 
+#[test]
 fn harness_wrap_intrinsics_include_required_spacing() {
     for direction in [Axis::Horizontal, Axis::Vertical] {
         let (first, second, expected) = match direction {
@@ -15672,6 +15975,7 @@ fn harness_wrap_intrinsics_include_required_spacing() {
     }
 }
 
+#[test]
 fn harness_custom_paint_preserves_child_baselines() {
     let constraints = loose(200.0);
     let mut run = RenderTester::mount(
@@ -15711,6 +16015,7 @@ fn harness_custom_paint_preserves_child_baselines() {
     );
 }
 
+#[test]
 fn harness_render_wrap_wraps_to_second_run() {
     // Three 40×40 boxes in a max-100-wide loose constraint.
     // Run 1: a(40) + b(40) = 80 ≤ 100. Run 2: c(40) wraps.
@@ -15747,6 +16052,7 @@ fn harness_render_wrap_wraps_to_second_run() {
 // ---- RenderIntrinsicWidth shrink-wrapping -----------------------------------
 
 /// Shrink-wrapping width.
+#[test]
 fn harness_intrinsic_width_shrink_wrapping_width_oracle() {
     let mut run = RenderTester::mount(
         box_node(Mounted::new(RenderIntrinsicWidth::unconstrained()))
@@ -15785,6 +16091,7 @@ fn harness_intrinsic_width_shrink_wrapping_width_oracle() {
 /// intrinsic it receives so the harness can assert equality.  It is
 /// GREEN once the dry-intrinsics channel is wired and would be RED
 /// before it (the accessor did not exist).
+#[test]
 fn harness_dry_layout_child_intrinsic_channel_matches_standalone_query() {
     use flui_foundation::Single;
     use flui_rendering::{
@@ -15895,6 +16202,7 @@ fn harness_dry_layout_child_intrinsic_channel_matches_standalone_query() {
 // ---- RenderIntrinsicHeight shrink-wrapping ----------------------------------
 
 /// Shrink-wrapping height.
+#[test]
 fn harness_intrinsic_height_shrink_wrapping_height_oracle() {
     let mut run = RenderTester::mount(
         box_node(Mounted::new(RenderIntrinsicHeight::new()))
@@ -15926,6 +16234,7 @@ fn harness_intrinsic_height_shrink_wrapping_height_oracle() {
 // RenderConstrainedOverflowBox
 // ============================================================================
 
+#[test]
 fn harness_constrained_overflow_box_max_fit_claims_full_parent() {
     // Max fit (default): OverflowBox claims all of its loose parent space.
     let run = RenderTester::mount(
@@ -15947,6 +16256,7 @@ fn harness_constrained_overflow_box_max_fit_claims_full_parent() {
 // RenderSizedOverflowBox
 // ============================================================================
 
+#[test]
 fn harness_sized_overflow_box_child_lays_out_under_incoming_constraints() {
     // Key contract: child sees the PARENT constraints, not the requested size.
     // Under loose(200) the child (fixed 40×40 ColoredBox) stays at 40×40,
@@ -15969,6 +16279,7 @@ fn harness_sized_overflow_box_child_lays_out_under_incoming_constraints() {
 // RenderConstraintsTransformBox
 // ============================================================================
 
+#[test]
 fn harness_constraints_transform_box_reports_overflow_when_child_exceeds_own_size() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderConstraintsTransformBox::new(
@@ -15997,6 +16308,7 @@ fn harness_constraints_transform_box_reports_overflow_when_child_exceeds_own_siz
 // RenderRotatedBox
 // ============================================================================
 
+#[test]
 fn harness_rotated_box_odd_turns_swaps_axes() {
     // 1 quarter turn: child is constrained under flipped constraints (200h×200w),
     // then size is swapped: child 60×40 → parent reports 40×60.
@@ -16119,6 +16431,7 @@ fn semantic_flow(delegate: SemanticFlowDelegate) -> FrameRun {
     .run_frame()
 }
 
+#[test]
 fn harness_flow_accessible_bounds_follow_clip_without_layout() {
     let delegate = SemanticFlowDelegate {
         selected: Rc::new(Cell::new(0)),
@@ -16151,6 +16464,7 @@ fn harness_flow_accessible_bounds_follow_clip_without_layout() {
 /// A flow is hit where it painted its children, not where its delegate would
 /// paint them now: a delegate that changed and notified hits at the old
 /// transform until the repaint lands, then at the new one.
+#[test]
 fn harness_flow_hits_where_it_painted_until_it_repaints() {
     let delegate = SemanticFlowDelegate {
         selected: Rc::new(Cell::new(0)),
@@ -16183,6 +16497,7 @@ fn harness_flow_hits_where_it_painted_until_it_repaints() {
 /// A repaint whose pass unwinds as it opens keeps the last presentation: the pass is
 /// discarded, so its pixels stay on screen, hits keep reaching the children
 /// where they show, the queue keeps the repaint, and the retry moves them.
+#[test]
 fn harness_flow_keeps_hitting_its_last_presentation_after_a_pass_that_unwound() {
     let delegate = SemanticFlowDelegate {
         selected: Rc::new(Cell::new(0)),
@@ -16261,6 +16576,7 @@ impl FlowDelegate for FailingFlowDelegate {
 /// none of its children is drawn or hit, the one the delegate placed before it panicked
 /// included; once the delegate paints again the flow presents and hits its children where the
 /// delegate puts them, as a repaint that never failed does.
+#[test]
 fn harness_flow_whose_delegate_panics_is_a_hole_until_it_paints() {
     let fail = Rc::new(Cell::new(false));
     let mut run = RenderTester::mount(
@@ -16328,6 +16644,7 @@ fn harness_flow_whose_delegate_panics_is_a_hole_until_it_paints() {
     );
 }
 
+#[test]
 fn harness_flow_only_announces_presented_children_after_repaint_and_replacement() {
     use flui_semantics::{ActionCall, SemanticsActionRequest};
     let delegate = SemanticFlowDelegate {
@@ -16432,6 +16749,7 @@ impl FlowDelegate for DegenerateFlowDelegate {
     }
 }
 
+#[test]
 fn harness_flow_child_opacity_reaches_compositing_and_input() {
     for alpha in [0.0, 0.234_567_89, 1.0] {
         for repaint_boundary in [false, true] {
@@ -16468,6 +16786,7 @@ fn harness_flow_child_opacity_reaches_compositing_and_input() {
     }
 }
 
+#[test]
 fn harness_flow_paints_children_in_delegate_order_under_per_child_transform_layers() {
     let run = RenderTester::mount(
         box_node(RenderFlow::new(Rc::new(StepFlowDelegate {
@@ -16505,6 +16824,7 @@ fn harness_flow_paints_children_in_delegate_order_under_per_child_transform_laye
     );
 }
 
+#[test]
 fn harness_flow_degenerate_transform_is_never_hit_but_siblings_still_are() {
     let run = RenderTester::mount(
         box_node(RenderFlow::new(Rc::new(DegenerateFlowDelegate)))
@@ -16535,6 +16855,7 @@ fn table_tight_width_loose_height(width: f64, max_height: f64) -> BoxConstraints
     BoxConstraints::new(width, width, 0.0, max_height)
 }
 
+#[test]
 fn harness_table_grid_lays_out_each_cell_at_its_exact_offset_and_size() {
     // 2 columns: Fixed(50) + Flex(1.0, the default) under a tight 200px
     // width -> column widths resolve to [50, 150] (pass 2 grows the flex
@@ -16578,6 +16899,7 @@ fn harness_table_grid_lays_out_each_cell_at_its_exact_offset_and_size() {
     );
 }
 
+#[test]
 fn harness_table_paints_row_decoration_then_children_then_border_in_order() {
     // 1 row x 2 columns, uniform border (so the outer edge is one DrawDRRect)
     // plus a solid `vertical_inside` (so there's exactly one interior line —
@@ -16624,6 +16946,7 @@ fn harness_table_paints_row_decoration_then_children_then_border_in_order() {
 }
 
 /// A border and a row decoration take no room: changing them repaints and lays nothing out.
+#[test]
 fn harness_table_paints_a_new_border_and_decoration_without_a_layout() {
     let table = || RenderTable::new([TrackSize::Flex(1.0)]);
     let border = TableBorder::all(BorderSide::new(Color::BLUE, 2.0, BorderStyle::Solid));
@@ -16640,6 +16963,7 @@ fn harness_table_paints_a_new_border_and_decoration_without_a_layout() {
 }
 
 /// A row of a larger table is a node of its own under any parent, and so is each of its cells.
+#[test]
 fn harness_table_with_a_row_index_is_a_row_of_nodes() {
     let row = |index| RenderTable::new([TrackSize::Flex(1.0)]).with_row_index(index);
     let third = std::num::NonZeroUsize::new(3);
@@ -16668,6 +16992,7 @@ fn harness_table_with_a_row_index_is_a_row_of_nodes() {
 
 /// Until something else is declared, the set that a lazy sliver announces is all its items, under
 /// the label it was given.
+#[test]
 fn harness_sliver_lists_announce_all_their_items() {
     macro_rules! announces {
         ($sliver:expr) => {{
@@ -16732,6 +17057,7 @@ fn harness_sliver_lists_announce_all_their_items() {
 }
 
 /// A table whose rows go on in another one draws the line between two rows on that edge.
+#[test]
 fn harness_table_draws_the_line_it_shares_with_another() {
     let side = |color| BorderSide::new(color, 2.0, BorderStyle::Solid);
     let border = TableBorder::symmetric(side(Color::BLUE), side(Color::RED));
@@ -16763,6 +17089,7 @@ fn harness_table_draws_the_line_it_shares_with_another() {
 }
 
 /// `max_lines` of zero is no limit, so setting it again changes nothing.
+#[test]
 fn harness_paragraph_max_lines_of_zero_changes_nothing() {
     let mut paragraph = RenderParagraph::new(TextSpan::new("text"), TextDirection::Ltr);
     assert_eq!(
@@ -16781,6 +17108,7 @@ fn harness_paragraph_max_lines_of_zero_changes_nothing() {
 
 /// A quarter turn keeps rectangles upright to the last bit, which the engine asks for before it
 /// snaps a clip to the pixel grid.
+#[test]
 fn harness_rotated_box_paints_through_an_exact_quarter_turn() {
     for turns in 1..4 {
         let run = RenderTester::mount(
@@ -16803,6 +17131,7 @@ fn harness_rotated_box_paints_through_an_exact_quarter_turn() {
 
 /// A fraction of zero gives the child nothing whatever the box is, so it asks for no room on its
 /// axis: the intrinsic width is 0, not the infinity a division by the factor answers.
+#[test]
 fn harness_fractionally_sized_box_with_a_zero_factor_asks_for_no_room() {
     for with_child in [true, false] {
         let mut fraction = box_node(Mounted::new(
@@ -16833,6 +17162,7 @@ fn harness_fractionally_sized_box_with_a_zero_factor_asks_for_no_room() {
     }
 }
 
+#[test]
 fn harness_table_baseline_alignment_lines_up_cells_on_their_shared_baseline() {
     // Both cells opt into `Baseline` alignment; the table-wide baseline
     // (`before_baseline`) is the max reported baseline in the row (30, from
@@ -16884,17 +17214,17 @@ fn harness_table_baseline_alignment_lines_up_cells_on_their_shared_baseline() {
 // ============================================================================
 //
 // Every test below owns the `SizeMotion` (as the `AnimatedSize` view would),
-// registered with its own `Vsync`, and drives it across frames with
-// `VsyncDriver::tick_all` at deterministic virtual times, with no `thread::sleep`.
+// registered with its own `AnimationRegistry`, and drives it across frames with
+// `AnimationRegistryDriver::tick_all` at deterministic virtual times, with no `thread::sleep`.
 // The first tick of a run anchors its epoch. `run.pump()` only re-runs the
 // render pipeline; it does not itself advance the run, so a
 // value-listener-driven `mark_needs_layout` (buffered by `attach`) is drained
 // on the very next `pump()`/`run_frame()` after a tick.
 
 /// A size owner and the driver and clock that drive it.
-fn animated_size_motion() -> (SizeMotion, VsyncDriver, MotionClock) {
-    let driver = VsyncDriver::new();
-    let size = SizeMotion::new(Some(driver.vsync()));
+fn animated_size_motion() -> (SizeMotion, AnimationRegistryDriver, MotionClock) {
+    let driver = AnimationRegistryDriver::new();
+    let size = SizeMotion::new(Some(driver.registry()));
     (size, driver, MotionClock::new())
 }
 
@@ -16906,7 +17236,7 @@ fn linear_run() -> MotionSpec {
     }
 }
 
-fn tick_size(driver: &VsyncDriver, clock: &mut MotionClock, millis: u64) {
+fn tick_size(driver: &AnimationRegistryDriver, clock: &mut MotionClock, millis: u64) {
     driver.tick_all(&clock.frame(Duration::from_millis(millis)));
 }
 
@@ -16918,6 +17248,7 @@ fn assert_size_approx(actual: Size, expected: Size, eps: f64, what: &str) {
     );
 }
 
+#[test]
 fn harness_render_animated_size_interpolates_over_several_frames_not_snap() {
     let (size, driver, mut clock) = animated_size_motion();
     let ro = Mounted::new(RenderAnimatedSize::new(size.handle(), linear_run()));
@@ -16986,6 +17317,7 @@ fn harness_render_animated_size_interpolates_over_several_frames_not_snap() {
     );
 }
 
+#[test]
 fn harness_render_animated_size_retarget_mid_flight_has_no_discontinuous_jump() {
     let (size, driver, mut clock) = animated_size_motion();
     let ro = Mounted::new(RenderAnimatedSize::new(size.handle(), linear_run()));
@@ -17041,6 +17373,7 @@ fn harness_render_animated_size_retarget_mid_flight_has_no_discontinuous_jump() 
 /// A completion hook that releases the size's owner leaves the render object
 /// showing the last size, with the registration withdrawn; a later resize
 /// finds no owner and neither panics nor moves.
+#[test]
 fn harness_render_animated_size_survives_its_owner_released_on_completion() {
     let (size, driver, mut clock) = animated_size_motion();
     let handle = size.handle();
@@ -17074,7 +17407,7 @@ fn harness_render_animated_size_survives_its_owner_released_on_completion() {
     assert_eq!(completions.get(), 1, "the run completed once");
     assert!(owner.borrow().is_none(), "the hook released the owner");
     assert!(
-        driver.vsync().is_empty(),
+        driver.registry().is_empty(),
         "releasing the owner withdrew its seat"
     );
     run.pump();
@@ -17094,6 +17427,7 @@ fn harness_render_animated_size_survives_its_owner_released_on_completion() {
 
 /// Releasing the owner mid-resize freezes the shown size; dry layout reports
 /// that frozen size, as real layout does, not the child's.
+#[test]
 fn harness_render_animated_size_dry_layout_after_mid_flight_release() {
     let (size, driver, mut clock) = animated_size_motion();
     let mut run = RenderTester::mount(
@@ -17126,6 +17460,7 @@ fn harness_render_animated_size_dry_layout_after_mid_flight_release() {
 
 /// A childless box at rest does not keep itself busy: settled frames are
 /// idle instead of re-snapping, re-marking layout and requesting frames.
+#[test]
 fn harness_render_animated_size_rests_without_a_frame_loop() {
     let (size, _driver, _clock) = animated_size_motion();
     let mut run = RenderTester::mount(
@@ -17163,7 +17498,7 @@ fn armed_motion() -> (MotionSpec, Arc<std::sync::atomic::AtomicBool>) {
 }
 
 /// Mounts a box whose 10 -> 50 resize is a quarter through its linear run.
-fn animated_size_mid_flight() -> (SizeMotion, VsyncDriver, MotionClock, FrameRun) {
+fn animated_size_mid_flight() -> (SizeMotion, AnimationRegistryDriver, MotionClock, FrameRun) {
     let (size, driver, mut clock) = animated_size_motion();
     let mut run = RenderTester::mount(
         box_node(Mounted::new(RenderAnimatedSize::new(
@@ -17204,6 +17539,7 @@ fn give_motion(run: &mut FrameRun, size: &SizeMotion, motion: MotionSpec) {
 
 /// A box whose motion takes no time follows its child in the frame of the change, answers a question
 /// about its size alike, and animates again once it is given a motion that takes some.
+#[test]
 fn harness_render_animated_size_follows_at_once_until_its_motion_takes_time() {
     let (size, driver, mut clock) = animated_size_motion();
     let at_once = MotionSpec::Curve {
@@ -17234,7 +17570,7 @@ fn harness_render_animated_size_follows_at_once_until_its_motion_takes_time() {
     // The size lands after the layout, and its tick is the last.
     run.pump();
     run.pump_idle_frames(2);
-    assert!(!driver.vsync().has_running(), "nothing runs");
+    assert!(!driver.registry().has_running(), "nothing runs");
 
     give_motion(&mut run, &size, linear_run());
     run.pump();
@@ -17258,6 +17594,7 @@ fn harness_render_animated_size_follows_at_once_until_its_motion_takes_time() {
 /// A child that changes in one layout after another is animated by somebody else: the box has its size
 /// at once, without a motion of its own, for as long as that lasts, and once the child has rested it
 /// animates the next change again.
+#[test]
 fn harness_render_animated_size_follows_a_child_that_animates_itself() {
     // At the ninth frame running a node that asks for its own layouts is heard no more; these are not
     // asked for by the box.
@@ -17282,7 +17619,10 @@ fn harness_render_animated_size_follows_a_child_that_animates_itself() {
         };
 
         assert_eq!(grow(&mut run, 11.0), Size::new(10.0, 10.0));
-        assert!(driver.vsync().has_running(), "the first change is animated");
+        assert!(
+            driver.registry().has_running(),
+            "the first change is animated"
+        );
         for frame in 1..frames {
             let extent = 11.0 + f64::from(frame);
             assert_eq!(
@@ -17290,7 +17630,10 @@ fn harness_render_animated_size_follows_a_child_that_animates_itself() {
                 Size::new(extent, extent),
                 "frame {frame} of {frames}"
             );
-            assert!(!driver.vsync().has_running(), "frame {frame} of {frames}");
+            assert!(
+                !driver.registry().has_running(),
+                "frame {frame} of {frames}"
+            );
         }
 
         // The child rests.
@@ -17319,6 +17662,7 @@ fn harness_render_animated_size_follows_a_child_that_animates_itself() {
 }
 
 /// A box whose motion changes its registry goes by the new one at its next resize, updated or not.
+#[test]
 fn harness_render_animated_size_goes_by_the_registry_its_motion_has() {
     let (mut size, driver, _) = animated_size_motion();
     let mut run = RenderTester::mount(
@@ -17342,13 +17686,15 @@ fn harness_render_animated_size_goes_by_the_registry_its_motion_has() {
     };
     size.rebind(None).expect("nothing is registered");
     assert_eq!(resized(30.0), 30.0, "without a registry it lands at once");
-    size.rebind(Some(driver.vsync())).expect("a seat is free");
+    size.rebind(Some(driver.registry()))
+        .expect("a seat is free");
     assert_eq!(resized(60.0), 30.0, "with one it is on its way");
-    assert!(driver.vsync().has_running());
+    assert!(driver.registry().has_running());
 }
 
 /// A curve that panics while the owner is taken out for a motion change
 /// leaves the owner in place: the next resize still animates.
+#[test]
 fn harness_render_animated_size_keeps_its_owner_through_a_curve_panic() {
     let (size, driver, mut clock, mut run) = animated_size_mid_flight();
     let (motion, armed) = armed_motion();
@@ -17378,6 +17724,7 @@ fn harness_render_animated_size_keeps_its_owner_through_a_curve_panic() {
 
 /// A motion change refused by a panicking curve is not recorded as applied:
 /// the box asks for it again in the next frame.
+#[test]
 fn harness_render_animated_size_retries_a_refused_motion() {
     let (size, driver, mut clock, mut run) = animated_size_mid_flight();
     let (motion, armed) = armed_motion();
@@ -17387,18 +17734,19 @@ fn harness_render_animated_size_retries_a_refused_motion() {
     run.pump();
     tick_size(&driver, &mut clock, 200);
     assert!(
-        driver.vsync().has_running(),
+        driver.registry().has_running(),
         "the one-second motion replaced the 100 ms run"
     );
 }
 
 /// A curve that panics while a resize is admitted leaves the box ready to
 /// ask for that resize again instead of believing it already did.
+#[test]
 fn harness_render_animated_size_retries_a_resize_whose_curve_panicked() {
     let (motion, armed) = armed_motion();
-    let driver = VsyncDriver::new();
+    let driver = AnimationRegistryDriver::new();
     let mut clock = MotionClock::new();
-    let size = SizeMotion::new(Some(driver.vsync()));
+    let size = SizeMotion::new(Some(driver.registry()));
     let mut run = RenderTester::mount(
         box_node(Mounted::new(RenderAnimatedSize::new(size.handle(), motion)))
             .label("root")
@@ -17596,6 +17944,7 @@ impl ViewportKind {
     }
 }
 
+#[test]
 fn harness_viewport_owner_release_cancels_offset_callbacks() {
     for kind in ViewportKind::ALL {
         let source = Rc::new(ViewportCallbacks::default());
@@ -17615,6 +17964,7 @@ fn harness_viewport_owner_release_cancels_offset_callbacks() {
 /// A viewport holds one callback on its offset from the time it is bound to the time it is
 /// unbound. One that leaves its tree without being released, as a node moved to another owner
 /// does, keeps none, and takes none on an offset it is given meanwhile.
+#[test]
 fn harness_viewport_subscribes_while_it_is_bound() {
     for kind in ViewportKind::ALL {
         let source = Rc::new(ViewportCallbacks::default());
@@ -17651,6 +18001,7 @@ fn harness_viewport_subscribes_while_it_is_bound() {
 /// -    let along = scroll_offset % MOVED_SPACE_EXTENT;
 /// +    let along = scroll_offset;
 /// ```
+#[test]
 fn harness_viewport_holds_its_scroll_in_one_layer() {
     use flui_layer::testing::inspect::transform_matrices;
     use flui_rendering::view::OffsetWriteCause;
@@ -17740,6 +18091,7 @@ fn harness_viewport_holds_its_scroll_in_one_layer() {
 /// device pixels at every ratio while the offset keeps its exact position. The end of the
 /// content is the one exception, where the last row meets the viewport's end: content that
 /// grew there is on the grid in the same layout (ADR-0425 §6).
+#[test]
 fn harness_viewport_lays_out_at_a_whole_device_pixel_of_its_offset() {
     use flui_rendering::view::OffsetWriteCause;
 
@@ -17832,6 +18184,7 @@ fn harness_viewport_lays_out_at_a_whole_device_pixel_of_its_offset() {
 
 /// What the offset's own code raises while a viewport subscribes, unsubscribes or lets the offset
 /// go reaches the caller, and leaves neither a layout lost nor a callback that wakes the viewport.
+#[test]
 fn harness_viewport_reports_what_its_offset_raises() {
     fn raised(act: impl FnOnce()) -> String {
         caught_failure(flui_foundation::panic::catch(act))
@@ -17904,6 +18257,7 @@ fn harness_viewport_reports_what_its_offset_raises() {
     }
 }
 
+#[test]
 fn harness_viewport_replacement_finishes_subscription_migration_after_failure() {
     for kind in ViewportKind::ALL {
         for (old_fails, new_fails) in [(false, false), (true, false), (false, true), (true, true)] {
@@ -17980,6 +18334,7 @@ fn filler_sliver() -> TreeNode {
         .child(box_node(RenderColoredBox::red(300.0, 2000.0)).label("filler_child"))
 }
 
+#[test]
 fn harness_sliver_persistent_header_scrolling_shrinks_then_scrolls_off() {
     let header = RenderSliverScrollingPersistentHeader::new(40.0, 120.0);
     let mut run = RenderTester::mount(viewport_multi_with_scroll(
@@ -18045,6 +18400,7 @@ fn harness_sliver_persistent_header_scrolling_shrinks_then_scrolls_off() {
 /// it, and the next layout past it is not a second crossing (Flutter compares
 /// the previous stretch with `<=` and runs it again there); falling below
 /// the offset re-arms it.
+#[test]
 fn harness_sliver_persistent_header_scrolling_stretch_trigger_runs_once_per_crossing() {
     const TRIGGER_OFFSET: f64 = 40.0;
     let calls = Rc::new(Cell::new(0_u32));
@@ -18112,8 +18468,8 @@ fn harness_sliver_persistent_header_scrolling_stretch_trigger_runs_once_per_cros
     }
 }
 
-fn harness_sliver_persistent_header_pinned_stays_at_zero_and_reports_max_scroll_obstruction_extent()
-{
+#[test]
+fn harness_sliver_persistent_header_pinned_stays_and_obstructs() {
     let header = RenderSliverPinnedPersistentHeader::new(40.0, 120.0);
     let mut run = RenderTester::mount(viewport_multi_with_scroll(
         0.0,
@@ -18162,6 +18518,7 @@ fn harness_sliver_persistent_header_pinned_stays_at_zero_and_reports_max_scroll_
     assert_eq!(before_filler, Some(0..1));
 }
 
+#[test]
 fn harness_swapping_the_snap_controller_moves_the_layout_listener() {
     macro_rules! check {
         ($header:ty, $initially_bound:expr) => {{
@@ -18228,6 +18585,7 @@ fn harness_swapping_the_snap_controller_moves_the_layout_listener() {
 /// A floating persistent header shown whole, or hidden at its maximum
 /// extent, starts no snap when a settle points at the edge it is at; one
 /// partly shown snaps.
+#[test]
 fn harness_floating_persistent_header_settled_at_its_edge_starts_no_snap() {
     use ScrollDirection::{Forward, Reverse};
     type Scrolls = &'static [(f64, ScrollDirection)];
@@ -18249,9 +18607,9 @@ fn harness_floating_persistent_header_settled_at_its_edge_starts_no_snap() {
                 ),
             ];
             for (case, scrolls, direction, snaps) in cases {
-                let driver = VsyncDriver::new();
+                let driver = AnimationRegistryDriver::new();
                 let controller = AnimationController::builder(Duration::from_millis(100))
-                    .build_on(Some(driver.vsync()));
+                    .build_on(Some(driver.registry()));
                 let header = <$header>::new(40.0, 120.0, Some(controller.controller().clone()))
                     .with_snap_configuration(FloatingHeaderSnapConfiguration::new(
                         SharedCurve::new(curves::LINEAR),
@@ -18295,8 +18653,8 @@ fn harness_floating_persistent_header_settled_at_its_edge_starts_no_snap() {
     check!(RenderSliverFloatingPinnedPersistentHeader);
 }
 
-fn harness_sliver_persistent_header_floating_reveals_on_reverse_scroll_and_pointer_scroll_start_direction_permits_reveal()
- {
+#[test]
+fn harness_floating_header_reveals_on_reverse_and_pointer_started_scroll() {
     let header: RenderSliverFloatingPersistentHeader =
         RenderSliverFloatingPersistentHeader::new(40.0, 120.0, None);
     let mut run = RenderTester::mount(viewport_multi_with_scroll(
@@ -18420,6 +18778,7 @@ impl flui_rendering::traits::RenderBox for RefusingLeaf {
 
 /// A layout refused below a floating header and run again reveals the header by the scroll once:
 /// 100 px back shows 100 px of it.
+#[test]
 fn harness_sliver_persistent_header_floating_reveals_once_when_its_layout_is_retried() {
     let refuses = Rc::new(Cell::new(false));
     let header: RenderSliverFloatingPersistentHeader =
@@ -18462,6 +18821,7 @@ fn harness_sliver_persistent_header_floating_reveals_once_when_its_layout_is_ret
 
 /// A pinned sliver before a stretching header is no over-scroll: scrolled under it, the header
 /// is offered its own extent and runs no stretch trigger.
+#[test]
 fn harness_sliver_persistent_header_scrolling_stretches_by_over_scroll_alone() {
     let calls = Rc::new(Cell::new(0_u32));
     let counted = Rc::clone(&calls);
@@ -18490,8 +18850,8 @@ fn harness_sliver_persistent_header_scrolling_stretches_by_over_scroll_alone() {
     assert_eq!(calls.get(), 0, "nothing is over-scrolled");
 }
 
-fn harness_sliver_persistent_header_floating_pinned_shares_reveal_sequence_but_clamps_paint_extent_and_stays_pinned()
- {
+#[test]
+fn harness_sliver_persistent_header_floating_pinned_reveals_and_stays() {
     // Same re-reveal state machine as plain Floating (shared, not
     // duplicated — see the module docs) — reusing steps 1+2 of the Floating
     // reveal test, but asserting FloatingPinned's DISTINCT contract: paint
@@ -18564,6 +18924,7 @@ static_assertions::assert_not_impl_any!(flui_objects::SliverConstraintsCell: Syn
 /// placeholder, and not a default. This is the regression that catches a
 /// reprise of the pre-rewrite `LayoutBuilder`, whose builder was handed
 /// `BoxConstraints::UNCONSTRAINED` (commit `bb58a8fa`).
+#[test]
 fn harness_layout_builder_publishes_the_real_incoming_constraints() {
     let cell = Rc::new(LayoutConstraintsCell::new());
     let incoming = BoxConstraints::new(10.0, 120.0, 20.0, 90.0);
@@ -18591,6 +18952,7 @@ fn harness_layout_builder_publishes_the_real_incoming_constraints() {
 /// builder freshly mounted in a list or a column gets an unbounded main axis,
 /// and the biggest size there is infinite, which failed the layout of every
 /// ancestor up to the list for that frame.
+#[test]
 fn harness_layout_builder_without_a_child_takes_its_smallest_size() {
     let cases = [
         (
@@ -18817,7 +19179,8 @@ fn first_block_comment(lines: &[&str]) -> Option<usize> {
 /// - the nearest code above it (`code_of` each line, blank ones skipped) is an
 ///   attribute (starts with `#[`) or does not end an item (with `;` or `}`): a
 ///   `#[cfg(..)]` or any other attribute over the item, on one line or over
-///   several, refuses it, and so does a one-line `#[attr] item;` right above
+///   several, refuses it (`#[test]` alone does not: what stands above it is
+///   read instead), and so does a one-line `#[attr] item;` right above
 ///   it; an item right below an inner attribute is refused too;
 /// - it stands below the first line that opens a block comment which does not
 ///   close on that line (`first_block_comment`). An item on the opener's own
@@ -18847,7 +19210,8 @@ fn compiled_at_top_level(lines: &[&str]) -> Vec<bool> {
         let below_a_block_comment = block_comment.is_some_and(|opener| opener < at);
         compiled.push(!below_a_block_comment && below_an_item_end);
         let code = code_of(line);
-        if !code.is_empty() {
+        // `#[test]` builds the row below it, so what stands above it decides.
+        if !code.is_empty() && code != "#[test]" {
             below_an_item_end = !code.starts_with("#[") && code.ends_with([';', '}']);
         }
     }
@@ -18870,7 +19234,7 @@ fn is_mounted(root: &str, name: &str) -> bool {
 /// The code of each row the guard counts, one string per row with its lines
 /// joined by `\n`. The rows are those of the root and of the mounted family
 /// files. A row starts at a column-0 `fn harness_` under any visibility that
-/// the compiler builds (`compiled_at_top_level`: no attribute over it, no
+/// the compiler builds (`compiled_at_top_level`: no attribute over it but `#[test]`, no
 /// block comment opened above it). A row whose opening line's code (`code_of`)
 /// ends with `}` (a one-line row such as `fn harness_x() {} // to come`) is
 /// that line alone; any other row is its opening line and the lines after it
@@ -19146,6 +19510,7 @@ fn the_guard_skips_a_row_the_compiler_does_not_build() {
     let row = "pub(super) fn harness_a() {\n    RenderShown::new();\n}\n";
     let skipped = [
         ("cfg-gated", format!("#[cfg(any())]\n{row}")),
+        ("a cfg-gated test", format!("#[cfg(any())]\n#[test]\n{row}")),
         (
             "cfg-gated over several lines",
             format!("#[cfg(\n    any()\n)]\n{row}"),
@@ -19178,6 +19543,11 @@ fn the_guard_skips_a_row_the_compiler_does_not_build() {
     }
     let counted = [
         ("at the top", row.to_owned()),
+        ("a test", format!("#[test]\n{row}")),
+        (
+            "a test below a closed item",
+            format!("fn f() {{}}\n\n/// Row.\n#[test]\n{row}"),
+        ),
         (
             "below an item and a doc comment",
             format!("const A: u8 = 0;\n\n/// Row.\n{row}"),
@@ -19482,6 +19852,7 @@ fn render_object_types_match_exports() {
 /// The leading `skip_count` children are offstage: not laid out, not painted,
 /// not hit-tested. Paint and hit-test order both start at the first onstage
 /// child, and layout only walks paint order.
+#[test]
 fn harness_theater_skips_leading_children_in_layout_paint_and_hit_test() {
     let run = RenderTester::mount(
         box_node(RenderTheater::new().with_skip_count(1))
@@ -19533,6 +19904,7 @@ fn harness_theater_skips_leading_children_in_layout_paint_and_hit_test() {
 
 /// Nesting the two override cases inside a transforming ancestor: the walk must
 /// compose every level, outermost first.
+#[test]
 fn harness_transform_to_composes_a_whole_chain() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderTransform::uniform_scale(2.0)))
@@ -19577,6 +19949,7 @@ fn assert_transform_point(x: f64, y: f64, expected_x: f64, expected_y: f64, what
 
 /// `attach` publishes the render object's **real** id — the one the pipeline
 /// knows it by, not a fabricated or zeroed placeholder.
+#[test]
 fn harness_subtree_anchor_attach_publishes_the_real_render_id() {
     let anchor = SubtreeAnchor::new();
     assert_eq!(anchor.get(), None, "an anchor names nothing before mount");
@@ -19598,6 +19971,7 @@ fn harness_subtree_anchor_attach_publishes_the_real_render_id() {
     assert!(anchor.is_anchored());
 }
 
+#[test]
 fn harness_sliver_cross_axis_group_allocates_tracks_in_both_physical_axes() {
     use flui_rendering::parent_data::{SliverCrossAxisAllocation, SliverCrossAxisParentData};
 
@@ -19757,6 +20131,7 @@ impl flui_rendering::traits::RenderSliver for OriginTrack {
 
 /// Tracks with different paint origins each paint at their own origin: the
 /// group starts at the earliest one and spans to the furthest track end.
+#[test]
 fn harness_sliver_cross_axis_group_places_tracks_at_their_own_origins() {
     for axis in [AxisDirection::TopToBottom, AxisDirection::BottomToTop] {
         let group = sliver_node(RenderSliverCrossAxisGroup::new())
@@ -19800,6 +20175,7 @@ fn harness_sliver_cross_axis_group_places_tracks_at_their_own_origins() {
     }
 }
 
+#[test]
 fn harness_sliver_cross_axis_group_composes_pinned_obstruction_and_scroll_corrections() {
     for (offset, paint, header_offset) in
         [(0.0, 100.0, 0.0), (250.0, 50.0, 0.0), (290.0, 10.0, -10.0)]
@@ -19866,6 +20242,7 @@ fn harness_sliver_cross_axis_group_composes_pinned_obstruction_and_scroll_correc
     );
 }
 
+#[test]
 fn harness_sliver_cross_axis_group_refuses_unrepresentable_tracks_and_missing_content_extent() {
     use flui_rendering::parent_data::{SliverCrossAxisAllocation, SliverCrossAxisParentData};
     use flui_rendering::view::{ScrollPosition, ViewportOffset};
@@ -19924,6 +20301,7 @@ fn harness_sliver_cross_axis_group_refuses_unrepresentable_tracks_and_missing_co
     assert_eq!(position.pixels(), 0.0);
 }
 
+#[test]
 fn harness_sliver_main_axis_group_composes_scroll_extents_and_places_children() {
     let run = RenderTester::mount(viewport(
         sliver_node(RenderSliverMainAxisGroup::new())
@@ -19969,6 +20347,7 @@ fn harness_sliver_main_axis_group_composes_scroll_extents_and_places_children() 
 ///
 /// `IntrinsicHeight` is grouped with `Top`/`Middle`/`Bottom` in the measure
 /// pass and with `Fill` in the position pass.
+#[test]
 fn harness_table_intrinsic_height_measures_the_row_then_stretches_every_cell_to_it() {
     let run = RenderTester::mount(
         box_node(Mounted::new(
@@ -20037,6 +20416,7 @@ impl RenderBox for LaysOutFirstN {
 /// held. Two frames: a child never laid out has size zero and is missed
 /// whatever the gate does, so only one that was laid out and then dropped —
 /// keeping its old offset and size — tells the gate apart.
+#[test]
 fn harness_placed_generation_gate_excludes_a_dropped_child_from_hits() {
     let mut run = RenderTester::mount(
         box_node(LaysOutFirstN { laid_out: 2 })
@@ -20074,6 +20454,7 @@ fn harness_placed_generation_gate_excludes_a_dropped_child_from_hits() {
 /// (`placed_by == 0`) rather than as skipped. The gate therefore excludes only
 /// children a parent once laid out and then dropped — this case — and leaves
 /// alone the ones it never touched, which is what that harness fixture has.
+#[test]
 fn harness_placed_generation_gate_excludes_a_dropped_child_from_semantics() {
     let labelled = |label: &str| {
         annotated(
@@ -20146,6 +20527,7 @@ fn harness_placed_generation_gate_excludes_a_dropped_child_from_semantics() {
 ///
 /// Red without `RenderTheater::visits_child_for_semantics`: the covered entry
 /// is announced.
+#[test]
 fn harness_theater_offstage_from_the_first_pass_publishes_no_semantics() {
     let labelled = |label: &str| {
         annotated(
@@ -20189,6 +20571,7 @@ fn harness_theater_offstage_from_the_first_pass_publishes_no_semantics() {
 /// semantics, so a screen reader reaches only the
 /// dialog. Red without `semantics_blocked_count` in
 /// `visits_child_for_semantics`: the page under the dialog is announced.
+#[test]
 fn harness_theater_semantics_blocked_entries_stay_laid_out_but_unannounced() {
     let labelled = |label: &str| {
         annotated(
@@ -20230,6 +20613,7 @@ fn harness_theater_semantics_blocked_entries_stay_laid_out_but_unannounced() {
 /// suite passes with the flip hard-coded to `false`, so the behaviour lived
 /// entirely on widget-level coverage one layer up. This pins it where it is
 /// implemented.
+#[test]
 fn harness_flex_row_rtl_lays_children_out_from_the_right() {
     let row = |direction| {
         RenderTester::mount(
@@ -20287,6 +20671,7 @@ fn harness_flex_row_rtl_lays_children_out_from_the_right() {
 ///   children make that invisible;
 /// * with no free space, `Start` lands on the same coordinate whether or not
 ///   the alignment itself is flipped, so the test cannot see that half at all.
+#[test]
 fn harness_wrap_horizontal_rtl_packs_its_run_against_the_right_edge() {
     let wrap = |direction| {
         RenderTester::mount(
@@ -20336,6 +20721,7 @@ fn harness_wrap_horizontal_rtl_packs_its_run_against_the_right_edge() {
     );
 }
 
+#[test]
 fn harness_subtree_anchor_detach_preserves_replacement_publication() {
     use flui_rendering::pipeline::PipelineOwner;
     use flui_rendering::protocol::BoxProtocol;
@@ -20354,3182 +20740,7 @@ fn harness_subtree_anchor_detach_preserves_replacement_publication() {
     assert_eq!(anchor.get(), None);
 }
 
-// ============================================================================
-// Family tables: one `#[test]` per family, one row per render object
-// ============================================================================
-
-type Case = (&'static str, fn());
-
-/// Runs every row of a family and names each failing row, so one broken
-/// render object cannot hide the rest of its family.
-fn run_family(family: &str, cases: &[Case]) {
-    let mut failed = Vec::new();
-    for &(name, case) in cases {
-        if flui_foundation::panic::catch(case).is_err() {
-            failed.push(name);
-        }
-    }
-    assert!(failed.is_empty(), "{family}: failing rows: {failed:?}");
-}
-
 #[test]
-fn family_sizing() {
-    run_family(
-        "sizing",
-        &[
-            (
-                "baseline_dry_layout_matches_its_positioned_child",
-                harness_baseline_dry_layout_matches_its_positioned_child,
-            ),
-            (
-                "skeleton_dry_layout_matches_its_width_factor",
-                harness_skeleton_dry_layout_matches_its_width_factor,
-            ),
-            (
-                "sized_box_forces_dimensions",
-                harness_sized_box_forces_dimensions,
-            ),
-            (
-                "aspect_ratio_enforces_ratio",
-                harness_aspect_ratio_enforces_ratio,
-            ),
-            (
-                "aspect_ratio_unbounded_minima_remain_finite",
-                harness_aspect_ratio_unbounded_minima_remain_finite,
-            ),
-            (
-                "aspect_ratio_infinite_minima_reject_without_panicking",
-                harness_aspect_ratio_infinite_minima_reject_without_panicking,
-            ),
-            (
-                "constrained_box_enforces_minimums",
-                harness_constrained_box_enforces_minimums,
-            ),
-            (
-                "constrained_box_preserves_large_finite_bound",
-                harness_constrained_box_preserves_large_finite_bound,
-            ),
-            (
-                "constrained_box_keeps_hundredth_quantization",
-                harness_constrained_box_keeps_hundredth_quantization,
-            ),
-            (
-                "limited_box_caps_unbounded_width_in_row",
-                harness_limited_box_caps_unbounded_width_in_row,
-            ),
-            (
-                "fitted_box_preserves_aspect_ratio_when_sizing_box",
-                harness_fitted_box_preserves_aspect_ratio_when_sizing_box,
-            ),
-            (
-                "fractionally_sized_box_applies_width_factor",
-                harness_fractionally_sized_box_applies_width_factor,
-            ),
-            (
-                "fractionally_sized_box_hits_its_child_where_layout_put_it",
-                harness_fractionally_sized_box_hits_its_child_where_layout_put_it,
-            ),
-            (
-                "constrained_overflow_box_max_fit_claims_full_parent",
-                harness_constrained_overflow_box_max_fit_claims_full_parent,
-            ),
-            (
-                "sized_overflow_box_child_lays_out_under_incoming_constraints",
-                harness_sized_overflow_box_child_lays_out_under_incoming_constraints,
-            ),
-            (
-                "constraints_transform_box_reports_overflow_when_child_exceeds_own_size",
-                harness_constraints_transform_box_reports_overflow_when_child_exceeds_own_size,
-            ),
-            (
-                "rotated_box_odd_turns_swaps_axes",
-                harness_rotated_box_odd_turns_swaps_axes,
-            ),
-            (
-                "layout_builder_publishes_the_real_incoming_constraints",
-                harness_layout_builder_publishes_the_real_incoming_constraints,
-            ),
-            (
-                "layout_builder_without_a_child_takes_its_smallest_size",
-                harness_layout_builder_without_a_child_takes_its_smallest_size,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_intrinsics() {
-    run_family(
-        "intrinsics",
-        &[
-            (
-                "intrinsic_width_shrink_wrapping_width_oracle",
-                harness_intrinsic_width_shrink_wrapping_width_oracle,
-            ),
-            (
-                "intrinsic_width_preserves_size_with_tiny_step",
-                harness_intrinsic_width_preserves_size_with_tiny_step,
-            ),
-            (
-                "intrinsic_width_rounds_up_to_ordinary_step",
-                harness_intrinsic_width_rounds_up_to_ordinary_step,
-            ),
-            (
-                "dry_layout_child_intrinsic_channel_matches_standalone_query",
-                harness_dry_layout_child_intrinsic_channel_matches_standalone_query,
-            ),
-            (
-                "intrinsic_height_shrink_wrapping_height_oracle",
-                harness_intrinsic_height_shrink_wrapping_height_oracle,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_alignment() {
-    run_family(
-        "alignment",
-        &[
-            (
-                "positioned_baselines_answer_no_infinite_sum",
-                harness_positioned_baselines_answer_no_infinite_sum,
-            ),
-            (
-                "wrap_reports_its_highest_positioned_baseline",
-                harness_wrap_reports_its_highest_positioned_baseline,
-            ),
-            (
-                "theater_baselines_follow_only_onstage_children",
-                harness_theater_baselines_follow_only_onstage_children,
-            ),
-            (
-                "offstage_and_layout_builder_forward_live_baselines",
-                harness_offstage_and_layout_builder_forward_live_baselines,
-            ),
-            (
-                "single_child_layouts_preserve_live_and_dry_baselines",
-                harness_single_child_layouts_preserve_live_and_dry_baselines,
-            ),
-            (
-                "deep_proxy_nesting_preserves_live_baselines",
-                harness_deep_proxy_nesting_preserves_live_baselines,
-            ),
-            (
-                "padding_deflates_child_offset",
-                harness_padding_deflates_child_offset,
-            ),
-            ("center_centers_child", harness_center_centers_child),
-            (
-                "align_bottom_right_places_child_at_free_space",
-                harness_align_bottom_right_places_child_at_free_space,
-            ),
-            (
-                "baseline_positions_text_at_offset",
-                harness_baseline_positions_text_at_offset,
-            ),
-            (
-                "baseline_dry_baseline_recomputes_per_kind_offsets_after_relayout",
-                harness_baseline_dry_baseline_recomputes_per_kind_offsets_after_relayout,
-            ),
-            (
-                "ignore_baseline_hides_its_child_from_a_baseline_row",
-                harness_ignore_baseline_hides_its_child_from_a_baseline_row,
-            ),
-            (
-                "fractional_translation_hits_shifted_child_outside_own_bounds",
-                harness_fractional_translation_hits_shifted_child_outside_own_bounds,
-            ),
-            (
-                "custom_single_child_layout_positions_child_with_delegate",
-                harness_custom_single_child_layout_positions_child_with_delegate,
-            ),
-            (
-                "custom_multi_child_layout_positions_children_by_layout_id",
-                harness_custom_multi_child_layout_positions_children_by_layout_id,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_content_paint() {
-    run_family(
-        "content_paint",
-        &[
-            (
-                "custom_paint_preserves_child_baselines",
-                harness_custom_paint_preserves_child_baselines,
-            ),
-            (
-                "colored_box_self_describes_and_paints",
-                harness_colored_box_self_describes_and_paints,
-            ),
-            (
-                "render_error_box_fills_bounded_constraints_and_paints",
-                harness_render_error_box_fills_bounded_constraints_and_paints,
-            ),
-            (
-                "render_error_box_falls_back_to_a_finite_extent_on_an_unbounded_axis",
-                harness_render_error_box_falls_back_to_a_finite_extent_on_an_unbounded_axis,
-            ),
-            (
-                "custom_paint_orders_background_child_foreground",
-                harness_custom_paint_orders_background_child_foreground,
-            ),
-            ("metadata_with_payload", harness_metadata_with_payload),
-            (
-                "decorated_box_circle_shape_hit_test_misses_the_corner",
-                harness_decorated_box_circle_shape_hit_test_misses_the_corner,
-            ),
-            (
-                "decorated_box_pill_hits_the_painted_radius",
-                harness_decorated_box_pill_hits_the_painted_radius,
-            ),
-            (
-                "decorated_box_paints_background_before_child",
-                harness_decorated_box_paints_background_before_child,
-            ),
-            (
-                "container_paints_its_colours_behind_its_child",
-                harness_container_paints_its_colours_behind_its_child,
-            ),
-            (
-                "container_matches_the_widget_stack_it_collapses",
-                harness_container_matches_the_widget_stack_it_collapses,
-            ),
-            (
-                "container_childless_fills_bounded_and_collapses_unbounded",
-                harness_container_childless_fills_bounded_and_collapses_unbounded,
-            ),
-            (
-                "container_insets_its_child_by_its_resolved_border",
-                harness_container_insets_its_child_by_its_resolved_border,
-            ),
-            (
-                "a_ratio_change_lays_out_the_nodes_that_read_it",
-                harness_a_ratio_change_lays_out_the_nodes_that_read_it,
-            ),
-            (
-                "container_singular_transform_paints_and_hits_nothing",
-                harness_container_singular_transform_paints_and_hits_nothing,
-            ),
-            (
-                "container_hits_its_child_across_its_inset_box",
-                harness_container_hits_its_child_across_its_inset_box,
-            ),
-            (
-                "a_transform_of_no_depth_shows_and_hits_its_child",
-                harness_a_transform_of_no_depth_shows_and_hits_its_child,
-            ),
-            (
-                "container_transform_change_patches_only_a_kept_layer",
-                harness_container_transform_change_patches_only_a_kept_layer,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_text_and_image() {
-    run_family(
-        "text_and_image",
-        &[
-            (
-                "image_extreme_scale_preserves_constrained_aspect_and_paint",
-                harness_image_extreme_scale_preserves_constrained_aspect_and_paint,
-            ),
-            (
-                "image_paints_placeholder_frame",
-                harness_image_paints_placeholder_frame,
-            ),
-            (
-                "texture_fills_its_box_and_repaints_on_another_texture",
-                harness_texture_fills_its_box_and_repaints_on_another_texture,
-            ),
-            (
-                "scene3d_view_paints_its_scene_and_is_hit_only_on_a_mesh",
-                harness_scene3d_view_paints_its_scene_and_is_hit_only_on_a_mesh,
-            ),
-            (
-                "scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface",
-                harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface,
-            ),
-            (
-                "scene3d_view_enters_the_child_of_the_nearest_mesh",
-                harness_scene3d_view_enters_the_child_of_the_nearest_mesh,
-            ),
-            (
-                "image_placement_slices_and_repeats_in_logical_units",
-                harness_image_placement_slices_and_repeats_in_logical_units,
-            ),
-            (
-                "paragraph_paints_text_frame",
-                harness_paragraph_paints_text_frame,
-            ),
-            (
-                "paragraph_describes_one_run_as_text_and_several_as_runs",
-                harness_paragraph_describes_one_run_as_text_and_several_as_runs,
-            ),
-            (
-                "paragraph_publishes_runs_only_while_selectable",
-                harness_paragraph_publishes_runs_only_while_selectable,
-            ),
-            (
-                "paragraph_cuts_its_runs_at_a_renamed_span",
-                harness_paragraph_cuts_its_runs_at_a_renamed_span,
-            ),
-            (
-                "paragraph_tells_which_links_show_whenever_its_links_change",
-                harness_paragraph_tells_which_links_show_whenever_its_links_change,
-            ),
-            (
-                "paragraph_finds_a_link_behind_a_box",
-                harness_paragraph_finds_a_link_behind_a_box,
-            ),
-            (
-                "paragraph_in_another_size_changes_its_semantics_too",
-                harness_paragraph_in_another_size_changes_its_semantics_too,
-            ),
-            (
-                "a_weight_adjustment_past_the_largest_is_set_once",
-                harness_a_weight_adjustment_past_the_largest_is_set_once,
-            ),
-            (
-                "paragraph_paints_its_selection_behind_the_glyphs",
-                harness_paragraph_paints_its_selection_behind_the_glyphs,
-            ),
-            (
-                "icon_resolves_square_and_optional_glyph_together",
-                harness_icon_resolves_square_and_optional_glyph_together,
-            ),
-            (
-                "paragraph_follows_its_live_color",
-                live_paint::harness_paragraph_follows_its_live_color,
-            ),
-            (
-                "icon_follows_its_live_color",
-                live_paint::harness_icon_follows_its_live_color,
-            ),
-            (
-                "icon_without_a_glyph_retains_its_committed_size_answer",
-                harness_icon_without_a_glyph_retains_its_committed_size_answer,
-            ),
-            (
-                "icon_equal_inputs_install_the_new_measurement_attempt",
-                harness_icon_equal_inputs_install_the_new_measurement_attempt,
-            ),
-            (
-                "icon_zero_side_without_a_glyph_remains_empty",
-                harness_icon_zero_side_without_a_glyph_remains_empty,
-            ),
-            (
-                "icon_mirrored_paints_its_glyph_flipped_about_its_box",
-                harness_icon_mirrored_paints_its_glyph_flipped_about_its_box,
-            ),
-            (
-                "icon_pending_layout_withdraws_old_glyph_geometry",
-                harness_icon_pending_layout_withdraws_old_glyph_geometry,
-            ),
-            (
-                "icon_takes_a_colour_over_the_glyph_it_has",
-                icon::harness_icon_takes_a_colour_over_the_glyph_it_has,
-            ),
-            (
-                "icon_of_a_listed_family_stands_as_one_of_its_own",
-                icon::harness_icon_of_a_listed_family_stands_as_one_of_its_own,
-            ),
-            (
-                "editable_lays_out_and_paints_collapsed_caret",
-                harness_editable_lays_out_and_paints_collapsed_caret,
-            ),
-            (
-                "editable_paints_the_selection_behind_the_glyphs",
-                harness_editable_paints_the_selection_behind_the_glyphs,
-            ),
-            (
-                "editable_direction_relays_out_and_describes_again",
-                harness_editable_direction_relays_out_and_describes_again,
-            ),
-            (
-                "editable_composing_underline_is_the_span_underline_of_its_bytes",
-                harness_editable_composing_underline_is_the_span_underline_of_its_bytes,
-            ),
-            (
-                "editable_lines_bound_its_height",
-                editable_lines::harness_editable_lines_bound_its_height,
-            ),
-            (
-                "editable_lines_count_in_the_height_of_its_text",
-                editable_lines::harness_editable_lines_count_in_the_height_of_its_text,
-            ),
-            (
-                "editable_lines_underline_the_misspelled_words_in_view",
-                editable_lines::harness_editable_lines_underline_the_misspelled_words_in_view,
-            ),
-            (
-                "editable_lines_wrap_at_its_width",
-                editable_lines::harness_editable_lines_wrap_at_its_width,
-            ),
-            (
-                "editable_lines_place_a_caret_as_one_line_does",
-                editable_lines::harness_editable_lines_place_a_caret_as_one_line_does,
-            ),
-            (
-                "editable_lines_show_a_caret_in_the_frame_that_moves_it",
-                editable_lines::harness_editable_lines_show_a_caret_in_the_frame_that_moves_it,
-            ),
-            (
-                "editable_lines_stay_put_until_they_take_input",
-                editable_lines::harness_editable_lines_stay_put_until_they_take_input,
-            ),
-            (
-                "editable_lines_follow_a_position_written_elsewhere",
-                editable_lines::harness_editable_lines_follow_a_position_written_elsewhere,
-            ),
-            (
-                "editable_lines_keep_a_place_a_line_past_the_caret",
-                editable_lines::harness_editable_lines_keep_a_place_a_line_past_the_caret,
-            ),
-            (
-                "editable_lines_change_while_mounted",
-                editable_lines::harness_editable_lines_change_while_mounted,
-            ),
-            (
-                "editable_lines_listen_while_attached",
-                editable_lines::harness_editable_lines_listen_while_attached,
-            ),
-            (
-                "editable_lines_step_keeps_its_x",
-                editable_lines::harness_editable_lines_step_keeps_its_x,
-            ),
-            (
-                "editable_lines_highlight_what_is_in_view",
-                editable_lines::harness_editable_lines_highlight_what_is_in_view,
-            ),
-            (
-                "editable_lines_mark_a_break_past_the_end_of_its_line",
-                editable_lines::harness_editable_lines_mark_a_break_past_the_end_of_its_line,
-            ),
-            (
-                "editable_lines_scroll_no_text_that_fits",
-                editable_lines::harness_editable_lines_scroll_no_text_that_fits,
-            ),
-            (
-                "editable_lines_wrap_at_the_same_width_in_every_measurement",
-                editable_lines::harness_editable_lines_wrap_at_the_same_width_in_every_measurement,
-            ),
-            (
-                "editable_lines_show_a_caret_whose_offset_stands",
-                editable_lines::harness_editable_lines_show_a_caret_whose_offset_stands,
-            ),
-            (
-                "editable_lines_publish_each_line_where_it_is_painted",
-                editable_lines::harness_editable_lines_publish_each_line_where_it_is_painted,
-            ),
-            (
-                "editable_lines_cut_a_long_line_into_runs",
-                editable_lines::harness_editable_lines_cut_a_long_line_into_runs,
-            ),
-            (
-                "editable_lines_keep_the_selection_inside_a_shorter_text",
-                editable_lines::harness_editable_lines_keep_the_selection_inside_a_shorter_text,
-            ),
-            (
-                "editable_lines_publish_what_a_new_field_would",
-                editable_lines::harness_editable_lines_publish_what_a_new_field_would,
-            ),
-            (
-                "editable_lines_paint_what_is_in_view",
-                editable_lines::harness_editable_lines_paint_what_is_in_view,
-            ),
-            (
-                "editable_lines_take_the_settings_of_one_line",
-                editable_lines::harness_editable_lines_take_the_settings_of_one_line,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_clips_and_effects() {
-    run_family(
-        "clips_and_effects",
-        &[
-            ("clip_rect_self_describes", harness_clip_rect_self_describes),
-            ("clip_rrect_wraps_child", harness_clip_rrect_wraps_child),
-            (
-                "clip_rrect_pill_hit_tests_the_painted_radius",
-                harness_clip_rrect_pill_hit_tests_the_painted_radius,
-            ),
-            (
-                "clip_rsuperellipse_hit_tests_the_drawn_curve",
-                harness_clip_rsuperellipse_hit_tests_the_drawn_curve,
-            ),
-            ("clip_oval_wraps_child", harness_clip_oval_wraps_child),
-            ("clip_path_wraps_child", harness_clip_path_wraps_child),
-            (
-                "shader_mask_paints_with_shader_mask_layer",
-                harness_shader_mask_paints_with_shader_mask_layer,
-            ),
-            (
-                "backdrop_filter_paints_with_backdrop_filter_layer",
-                harness_backdrop_filter_paints_with_backdrop_filter_layer,
-            ),
-            (
-                "annotated_region_is_found_in_the_scene_over_its_box",
-                harness_annotated_region_is_found_in_the_scene_over_its_box,
-            ),
-            (
-                "backdrop_filter_carries_its_group_to_the_layer",
-                harness_backdrop_filter_carries_its_group_to_the_layer,
-            ),
-            (
-                "backdrop_filter_transform_follows_its_node",
-                harness_backdrop_filter_transform_follows_its_node,
-            ),
-            (
-                "opacity_paints_with_alpha_layer",
-                harness_opacity_paints_with_alpha_layer,
-            ),
-            (
-                "animated_opacity_paint_alpha_tracks_controller_value_at_0_partial_255",
-                harness_animated_opacity_paint_alpha_tracks_controller_value_at_0_partial_255,
-            ),
-            (
-                "animated_opacity_owner_release_releases_its_animation_parent",
-                harness_animated_opacity_owner_release_releases_its_animation_parent,
-            ),
-            (
-                "animated_opacity_completion_survives_dirty_backpressure",
-                harness_animated_opacity_completion_survives_dirty_backpressure,
-            ),
-            (
-                "animated_opacity_completion_survives_wake_failure",
-                harness_animated_opacity_completion_survives_wake_failure,
-            ),
-            (
-                "animated_transform_tick_dirty_marking",
-                harness_animated_transform_tick_dirty_marking,
-            ),
-            (
-                "animated_transform_states_its_motion",
-                transform_motion::harness_animated_transform_states_its_motion,
-            ),
-            (
-                "animated_matrix_is_shown_as_the_animation_goes",
-                transform_motion::harness_animated_matrix_is_shown_as_the_animation_goes,
-            ),
-            (
-                "animated_matrix_pivots_about_its_alignment",
-                transform_motion::harness_animated_matrix_pivots_about_its_alignment,
-            ),
-            (
-                "an_animated_transforms_track_follows_its_node",
-                transform_motion::harness_an_animated_transforms_track_follows_its_node,
-            ),
-            (
-                "an_animated_transform_that_loses_its_layer_is_repainted",
-                transform_motion::harness_an_animated_transform_that_loses_its_layer_is_repainted,
-            ),
-            (
-                "a_drawn_track_rests_where_its_picture_does",
-                transform_motion::harness_a_drawn_track_rests_where_its_picture_does,
-            ),
-            (
-                "a_track_that_cannot_be_drawn_leaves_the_value",
-                transform_motion::harness_a_track_that_cannot_be_drawn_leaves_the_value,
-            ),
-            (
-                "a_turn_past_counting_shows_its_child",
-                transform_motion::harness_a_turn_past_counting_shows_its_child,
-            ),
-            (
-                "a_transform_pivots_about_its_alignment_and_its_origin",
-                transform_motion::harness_a_transform_pivots_about_its_alignment_and_its_origin,
-            ),
-            (
-                "a_moving_translation_owns_a_layer",
-                transform_motion::harness_a_moving_translation_owns_a_layer,
-            ),
-            (
-                "a_tracked_transform_is_hit_where_its_track_puts_it",
-                transform_motion::harness_a_tracked_transform_is_hit_where_its_track_puts_it,
-            ),
-            (
-                "animated_transform_translates_by_logical_pixels",
-                harness_animated_transform_translates_by_logical_pixels,
-            ),
-            (
-                "animated_transform_singular_paints_and_hits_nothing",
-                harness_animated_transform_singular_paints_and_hits_nothing,
-            ),
-            (
-                "animated transform completion keeps semantics after wake failure",
-                harness_animated_transform_completion_keeps_semantics_after_wake_failure,
-            ),
-            (
-                "animated_transform_non_finite_sample_keeps_the_last_matrix",
-                harness_animated_transform_non_finite_sample_keeps_the_last_matrix,
-            ),
-            (
-                "animated_transform_reads_only_its_cached_sample",
-                harness_animated_transform_reads_only_its_cached_sample,
-            ),
-            (
-                "animated_transform_releases_proxy_after_tree_drop",
-                harness_animated_transform_releases_proxy_after_tree_drop,
-            ),
-            (
-                "animated_align_tick_moves_the_child",
-                harness_animated_align_tick_moves_the_child,
-            ),
-            (
-                "animated_size_factor_sizes_the_box_and_answers_queries",
-                harness_animated_size_factor_sizes_the_box_and_answers_queries,
-            ),
-            (
-                "animated_align_refuses_a_non_finite_sample",
-                harness_animated_align_refuses_a_non_finite_sample,
-            ),
-            (
-                "animated_inset_tick_places_the_child_at_the_rect",
-                harness_animated_inset_tick_places_the_child_at_the_rect,
-            ),
-            (
-                "animated_decorated_box_tick_repaints_without_layout",
-                harness_animated_decorated_box_tick_repaints_without_layout,
-            ),
-            (
-                "animated_decorated_box_releases_proxy_after_tree_drop",
-                harness_animated_decorated_box_releases_proxy_after_tree_drop,
-            ),
-            (
-                "animated_decorated_box_states_its_track_until_it_settles",
-                harness_animated_decorated_box_states_its_track_until_it_settles,
-            ),
-            (
-                "animated_inset_clips_a_child_outside_its_box",
-                harness_animated_inset_clips_a_child_outside_its_box,
-            ),
-            (
-                "animated_inset_live_baseline_matches_dry",
-                harness_animated_inset_live_baseline_matches_dry,
-            ),
-            (
-                "animated_inset_overflowing_insets_keep_finite_geometry",
-                harness_animated_inset_overflowing_insets_keep_finite_geometry,
-            ),
-            (
-                "animated_size_factor_overflowing_factor_keeps_finite_geometry",
-                harness_animated_size_factor_overflowing_factor_keeps_finite_geometry,
-            ),
-            (
-                "animated_align_extreme_alignment_keeps_a_finite_offset",
-                harness_animated_align_extreme_alignment_keeps_a_finite_offset,
-            ),
-            (
-                "skeleton_retries_a_delivery_whose_wake_failed",
-                harness_skeleton_retries_a_delivery_whose_wake_failed,
-            ),
-            (
-                "skeleton_repaints_nothing_for_a_tick_of_the_same_phase",
-                harness_skeleton_repaints_nothing_for_a_tick_of_the_same_phase,
-            ),
-            (
-                "skeleton_does_not_retry_a_delivery_already_running",
-                harness_skeleton_does_not_retry_a_delivery_already_running,
-            ),
-            (
-                "oversized_child_keeps_centre_and_right_alignment",
-                harness_oversized_child_keeps_centre_and_right_alignment,
-            ),
-            (
-                "oversized_child_keeps_paint_and_semantics_finite",
-                harness_oversized_child_keeps_paint_and_semantics_finite,
-            ),
-            (
-                "nested_extreme_alignments_keep_paint_and_semantics_finite",
-                harness_nested_extreme_alignments_keep_paint_and_semantics_finite,
-            ),
-            (
-                "skeleton_nested_publication_rides_the_running_request",
-                harness_skeleton_nested_publication_rides_the_running_request,
-            ),
-            (
-                "animated_inset_clips_its_child_semantics",
-                harness_animated_inset_clips_its_child_semantics,
-            ),
-            (
-                "animated_inset_extreme_baseline_stays_finite",
-                harness_animated_inset_extreme_baseline_stays_finite,
-            ),
-            (
-                "aligning_boxes_saturate_an_overflowing_dry_baseline",
-                harness_aligning_boxes_saturate_an_overflowing_dry_baseline,
-            ),
-            (
-                "baseline_saturates_an_overflowing_alternate_baseline",
-                harness_baseline_saturates_an_overflowing_alternate_baseline,
-            ),
-            (
-                "transform_paints_with_transform_layer",
-                harness_transform_paints_with_transform_layer,
-            ),
-            (
-                "transform_to_composes_a_whole_chain",
-                harness_transform_to_composes_a_whole_chain,
-            ),
-            (
-                "repaint_boundary_splits_layer_tree",
-                harness_repaint_boundary_splits_layer_tree,
-            ),
-            (
-                "physical_model_elevation_casts_shadow_before_fill_and_child",
-                harness_physical_model_elevation_casts_shadow_before_fill_and_child,
-            ),
-            (
-                "physical_model_without_child_paints_its_surface",
-                harness_physical_model_without_child_paints_its_surface,
-            ),
-            (
-                "physical_model_draws_each_outline_as_the_simplest_shape",
-                harness_physical_model_draws_each_outline_as_the_simplest_shape,
-            ),
-            (
-                "physical_model_unusable_elevation_casts_no_shadow",
-                harness_physical_model_unusable_elevation_casts_no_shadow,
-            ),
-            (
-                "physical_model_paints_its_side_along_its_outline",
-                harness_physical_model_paints_its_side_along_its_outline,
-            ),
-            (
-                "physical_model_clip_leaves_a_side_outside_whole",
-                harness_physical_model_clip_leaves_a_side_outside_whole,
-            ),
-            (
-                "physical_model_transparent_shadow_records_nothing",
-                harness_physical_model_transparent_shadow_records_nothing,
-            ),
-            (
-                "physical_shape_live_values_repaint_without_layout",
-                harness_physical_shape_live_values_repaint_without_layout,
-            ),
-            (
-                "physical_shape_detached_live_values_mark_nothing",
-                harness_physical_shape_detached_live_values_mark_nothing,
-            ),
-            (
-                "physical_shape_swapped_live_value_resubscribes_once",
-                harness_physical_shape_swapped_live_value_resubscribes_once,
-            ),
-            (
-                "decorated_box_live_fill_and_border_repaint_without_layout",
-                live_paint::harness_decorated_box_live_fill_and_border_repaint_without_layout,
-            ),
-            (
-                "decorated_box_swapped_live_value_follows_the_new_source",
-                live_paint::harness_decorated_box_swapped_live_value_follows_the_new_source,
-            ),
-            (
-                "physical_shape_values_of_one_source_subscribe_once",
-                harness_physical_shape_values_of_one_source_subscribe_once,
-            ),
-            (
-                "physical_shape_hit_test_triangular_clipper",
-                harness_physical_shape_hit_test_triangular_clipper,
-            ),
-            (
-                "clip_path_function_runs_once_for_the_hits_of_a_size",
-                harness_clip_path_function_runs_once_for_the_hits_of_a_size,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_layer_links() {
-    run_family(
-        "layer_links",
-        &[
-            (
-                "leader_layer_always_pushes_layer_even_with_zero_children",
-                harness_leader_layer_always_pushes_layer_even_with_zero_children,
-            ),
-            (
-                "leader_and_follower_children_are_painted_in_their_places",
-                harness_leader_and_follower_children_are_painted_in_their_places,
-            ),
-            (
-                "follower_layer_hit_tests_at_resolved_position_across_repaint_boundaries",
-                harness_follower_layer_hit_tests_at_resolved_position_across_repaint_boundaries,
-            ),
-            (
-                "follower_layer_hit_tests_under_a_scaled_leader",
-                harness_follower_layer_hit_tests_under_a_scaled_leader,
-            ),
-            (
-                "follower_layer_follows_the_newest_claim",
-                harness_follower_layer_follows_the_newest_claim,
-            ),
-            (
-                "follower_layer_a_claim_a_listener_refuses_does_not_stand",
-                harness_follower_layer_a_claim_a_listener_refuses_does_not_stand,
-            ),
-            (
-                "follower_layer_hides_with_a_clipped_leader",
-                harness_follower_layer_hides_with_a_clipped_leader,
-            ),
-            (
-                "a_leader_in_a_mask_of_no_size_still_leads",
-                harness_a_leader_in_a_mask_of_no_size_still_leads,
-            ),
-            (
-                "follower_layer_hit_tests_where_its_offset_content_paints",
-                harness_follower_layer_hit_tests_where_its_offset_content_paints,
-            ),
-            (
-                "subtree_anchor_attach_publishes_the_real_render_id",
-                harness_subtree_anchor_attach_publishes_the_real_render_id,
-            ),
-            (
-                "subtree_anchor_detach_preserves_replacement_publication",
-                harness_subtree_anchor_detach_preserves_replacement_publication,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_visibility() {
-    run_family(
-        "visibility",
-        &[
-            (
-                "offstage_hidden_collapses_and_misses_hits",
-                harness_offstage_hidden_collapses_and_misses_hits,
-            ),
-            (
-                "offstage_reports_no_input_region",
-                harness_offstage_reports_no_input_region,
-            ),
-            (
-                "visibility_keeps_child_geometry_while_hidden",
-                harness_visibility_keeps_child_geometry_while_hidden,
-            ),
-            (
-                "visibility_reports_effective_semantics_changes",
-                harness_visibility_reports_effective_semantics_changes,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_semantics() {
-    run_family(
-        "semantics",
-        &[
-            (
-                "rejected_semantics_drafts_preserve_the_error_and_destroy_the_callbacks",
-                harness_rejected_semantics_drafts_preserve_the_error_and_destroy_the_callbacks,
-            ),
-            (
-                "accepted_semantics_drafts_retire_filtered_callbacks",
-                harness_accepted_semantics_drafts_retire_filtered_callbacks,
-            ),
-            (
-                "a_moved_region_painter_retires_the_handlers_it_replaces_after_the_phase",
-                harness_a_moved_region_painter_retires_the_handlers_it_replaces_after_the_phase,
-            ),
-            (
-                "custom_paint_repaint_refreshes_region_geometry_identity_and_actions",
-                harness_custom_paint_repaint_refreshes_region_geometry_identity_and_actions,
-            ),
-            (
-                "flow_accessible_bounds_follow_clip_without_layout",
-                harness_flow_accessible_bounds_follow_clip_without_layout,
-            ),
-            (
-                "flow_only_announces_presented_children_after_repaint_and_replacement",
-                harness_flow_only_announces_presented_children_after_repaint_and_replacement,
-            ),
-            (
-                "physical_shape_clips_accessible_bounds_and_updates_without_layout",
-                harness_physical_shape_clips_accessible_bounds_and_updates_without_layout,
-            ),
-            (
-                "static_opacity_visibility_controls_semantics_and_actions",
-                harness_static_opacity_visibility_controls_semantics_and_actions,
-            ),
-            (
-                "static_opacity_changes_report_their_exact_impact",
-                harness_static_opacity_changes_report_their_exact_impact,
-            ),
-            (
-                "static_opacity_impact_holds_for_every_pair_of_configurations",
-                harness_static_opacity_impact_holds_for_every_pair_of_configurations,
-            ),
-            (
-                "sliver_offstage_removes_hidden_semantics_and_stale_actions",
-                harness_sliver_offstage_removes_hidden_semantics_and_stale_actions,
-            ),
-            (
-                "custom_paint_semantic_regions_keep_order_geometry_identity_and_actions",
-                harness_custom_paint_semantic_regions_keep_order_geometry_identity_and_actions,
-            ),
-            (
-                "custom_paint_regions_obey_merge_exclude_and_action_blocking",
-                harness_custom_paint_regions_obey_merge_exclude_and_action_blocking,
-            ),
-            (
-                "custom_paint_region_failure_keeps_all_anchors_and_retries",
-                harness_custom_paint_region_failure_keeps_all_anchors_and_retries,
-            ),
-            (
-                "custom_paint_regions_project_clip_and_rebind_owner",
-                harness_custom_paint_regions_project_clip_and_rebind_owner,
-            ),
-            (
-                "custom_paint_region_barriers_follow_painter_placement_and_updates",
-                harness_custom_paint_region_barriers_follow_painter_placement_and_updates,
-            ),
-            (
-                "animated_blur_states_its_sample_and_its_track",
-                harness_animated_blur_states_its_sample_and_its_track,
-            ),
-            (
-                "animated_backdrop_blur_states_its_sample_and_its_track",
-                harness_animated_backdrop_blur_states_its_sample_and_its_track,
-            ),
-            (
-                "custom_paint_moves_ink_by_the_tracks_of_a_motion",
-                harness_custom_paint_moves_ink_by_the_tracks_of_a_motion,
-            ),
-            (
-                "custom_paint_states_the_track_of_a_painters_colour",
-                harness_custom_paint_states_the_track_of_a_painters_colour,
-            ),
-            (
-                "container_states_the_track_of_its_colour",
-                harness_container_states_the_track_of_its_colour,
-            ),
-            (
-                "animated_clip_states_its_sample_and_its_track",
-                harness_animated_clip_states_its_sample_and_its_track,
-            ),
-            (
-                "animated_opacity_states_its_fade",
-                harness_animated_opacity_states_its_fade,
-            ),
-            (
-                "animated_opacity_semantics_follow_accepted_visibility",
-                harness_animated_opacity_semantics_follow_accepted_visibility,
-            ),
-            (
-                "offstage_hidden_drops_its_semantics_subtree",
-                harness_offstage_hidden_drops_its_semantics_subtree,
-            ),
-            (
-                "semantics_annotations_builds_semantics_node_and_passes_layout",
-                harness_semantics_annotations_builds_semantics_node_and_passes_layout,
-            ),
-            (
-                "sliver_semantics_annotations_preserves_geometry_paint_and_hits",
-                harness_sliver_semantics_annotations_preserves_geometry_paint_and_hits,
-            ),
-            (
-                "indexed_semantics_reports_its_index_and_only_republishes_on_change",
-                harness_indexed_semantics_reports_its_index_and_only_republishes_on_change,
-            ),
-            (
-                "merge_semantics_collapses_descendant_boundaries",
-                harness_merge_semantics_collapses_descendant_boundaries,
-            ),
-            (
-                "exclude_semantics_drops_descendant_content_but_keeps_layout",
-                harness_exclude_semantics_drops_descendant_content_but_keeps_layout,
-            ),
-            (
-                "placed_generation_gate_excludes_a_dropped_child_from_semantics",
-                harness_placed_generation_gate_excludes_a_dropped_child_from_semantics,
-            ),
-            (
-                "placed_generation_gate_excludes_a_dropped_child_from_hits",
-                harness_placed_generation_gate_excludes_a_dropped_child_from_hits,
-            ),
-            (
-                "theater_offstage_from_the_first_pass_publishes_no_semantics",
-                harness_theater_offstage_from_the_first_pass_publishes_no_semantics,
-            ),
-            (
-                "theater_semantics_blocked_entries_stay_laid_out_but_unannounced",
-                harness_theater_semantics_blocked_entries_stay_laid_out_but_unannounced,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_pointer() {
-    run_family(
-        "pointer",
-        &[
-            (
-                "mouse_region_preserves_child_baselines",
-                harness_mouse_region_preserves_child_baselines,
-            ),
-            (
-                "interactive_draws_a_track_until_it_rests",
-                interactive_drawing::harness_interactive_draws_a_track_until_it_rests,
-            ),
-            (
-                "interactive_keeps_a_drawing_through_a_panic_of_its_painter",
-                interactive_drawing::harness_interactive_keeps_a_drawing_through_a_panic_of_its_painter,
-            ),
-            (
-                "interactive_listens_to_the_painter_it_shows",
-                interactive_drawing::harness_interactive_listens_to_the_painter_it_shows,
-            ),
-            (
-                "interactive_draws_under_its_child_or_over_it",
-                interactive_drawing::harness_interactive_draws_under_its_child_or_over_it,
-            ),
-            (
-                "interactive_carries_its_pointer_and_mouse_targets_on_one_entry",
-                harness_interactive_carries_its_pointer_and_mouse_targets_on_one_entry,
-            ),
-            (
-                "interactive_behavior_decides_the_hit_outside_its_child",
-                harness_interactive_behavior_decides_the_hit_outside_its_child,
-            ),
-            (
-                "interactive_describes_one_semantics_configuration",
-                harness_interactive_describes_one_semantics_configuration,
-            ),
-            (
-                "interactive_listens_for_the_part_it_has",
-                harness_interactive_listens_for_the_part_it_has,
-            ),
-            (
-                "interactive_ring_follows_the_outline",
-                harness_interactive_ring_follows_the_outline,
-            ),
-            (
-                "interactive_paints_the_focus_ring_over_its_child",
-                harness_interactive_paints_the_focus_ring_over_its_child,
-            ),
-            (
-                "interactive_claims_presses_for_the_input_regions",
-                harness_interactive_claims_presses_for_the_input_regions,
-            ),
-            (
-                "interactive_preserves_child_baselines",
-                harness_interactive_preserves_child_baselines,
-            ),
-            (
-                "interactive_publishes_its_identity_into_its_anchor",
-                harness_interactive_publishes_its_identity_into_its_anchor,
-            ),
-            (
-                "paragraph_publishes_its_identity_into_its_anchor",
-                harness_paragraph_publishes_its_identity_into_its_anchor,
-            ),
-            (
-                "listener_passes_layout_through_and_attaches_handler",
-                harness_listener_passes_layout_through_and_attaches_handler,
-            ),
-            (
-                "mouse_region_uses_one_tracker_target_for_hover_enter_and_exit",
-                harness_mouse_region_uses_one_tracker_target_for_hover_enter_and_exit,
-            ),
-            (
-                "absorb_pointer_blocks_child_hits",
-                harness_absorb_pointer_blocks_child_hits,
-            ),
-            (
-                "pointer_blockers_withhold_the_actions_of_their_subtree",
-                harness_pointer_blockers_withhold_the_actions_of_their_subtree,
-            ),
-            (
-                "ignore_pointer_lets_hits_pass_to_sibling_below",
-                harness_ignore_pointer_lets_hits_pass_to_sibling_below,
-            ),
-            (
-                "content_shape_oval_rejects_the_corners_of_its_box",
-                harness_content_shape_oval_rejects_the_corners_of_its_box,
-            ),
-            (
-                "content_shape_leaves_its_far_edge_to_the_next_box",
-                harness_content_shape_leaves_its_far_edge_to_the_next_box,
-            ),
-            (
-                "content_shape_rounded_rect_is_the_hit_area",
-                harness_content_shape_rounded_rect_is_the_hit_area,
-            ),
-            (
-                "hit_slop_extends_the_child_hit_area",
-                harness_hit_slop_extends_the_child_hit_area,
-            ),
-            (
-                "hit_slop_min_target_centres_on_the_child",
-                harness_hit_slop_min_target_centres_on_the_child,
-            ),
-            ("input_regions", harness_input_regions),
-            (
-                "input_regions_follow_a_follower_to_its_resolved_position",
-                harness_input_regions_follow_a_follower_to_its_resolved_position,
-            ),
-            (
-                "input_regions_follow_the_order_a_parent_paints_in",
-                harness_input_regions_follow_the_order_a_parent_paints_in,
-            ),
-            (
-                "input_regions_cut_press_takers_out_of_a_move_area",
-                harness_input_regions_cut_press_takers_out_of_a_move_area,
-            ),
-            (
-                "press_pass_through_disabled_cuts_out_again",
-                harness_press_pass_through_disabled_cuts_out_again,
-            ),
-            (
-                "input_regions_give_back_presses_no_press_taker_receives",
-                harness_input_regions_give_back_presses_no_press_taker_receives,
-            ),
-            (
-                "input_regions_cut_routed_links_out_of_a_move_area",
-                harness_input_regions_cut_routed_links_out_of_a_move_area,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_multi_child() {
-    run_family(
-        "multi_child",
-        &[
-            (
-                "stack_baselines_include_positioned_and_aligned_children",
-                harness_stack_baselines_include_positioned_and_aligned_children,
-            ),
-            (
-                "flex_row_positions_children_on_main_axis",
-                harness_flex_row_positions_children_on_main_axis,
-            ),
-            (
-                "flex_vertical_direction_positions_and_reports_baselines",
-                harness_flex_vertical_direction_positions_and_reports_baselines,
-            ),
-            (
-                "flex_holds_an_overflowing_child_baseline_finite",
-                harness_flex_holds_an_overflowing_child_baseline_finite,
-            ),
-            (
-                "flex_row_rtl_lays_children_out_from_the_right",
-                harness_flex_row_rtl_lays_children_out_from_the_right,
-            ),
-            (
-                "stack_positioned_child_layout_and_hit_test",
-                harness_stack_positioned_child_layout_and_hit_test,
-            ),
-            (
-                "stack_intrinsic_sizing_ignores_positioned_overlays",
-                harness_stack_intrinsic_sizing_ignores_positioned_overlays,
-            ),
-            (
-                "stack_resolves_directional_insets_against_its_text_direction",
-                harness_stack_resolves_directional_insets_against_its_text_direction,
-            ),
-            (
-                "indexed_stack_sizes_like_stack_but_only_paints_and_hits_selected_child",
-                harness_indexed_stack_sizes_like_stack_but_only_paints_and_hits_selected_child,
-            ),
-            (
-                "theater_skips_leading_children_in_layout_paint_and_hit_test",
-                harness_theater_skips_leading_children_in_layout_paint_and_hit_test,
-            ),
-            (
-                "toolbar_items_hide_what_does_not_fit_behind_the_button",
-                harness_toolbar_items_hide_what_does_not_fit_behind_the_button,
-            ),
-            (
-                "toolbar_items_keep_every_command_reachable",
-                harness_toolbar_items_keep_every_command_reachable,
-            ),
-            (
-                "toolbar_items_a_row_is_capped_and_a_column_is_not",
-                harness_toolbar_items_a_row_is_capped_and_a_column_is_not,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_sliver_geometry() {
-    run_family(
-        "sliver_geometry",
-        &[
-            (
-                "sliver_fixed_extent_list_geometry_by_scroll_offset",
-                sliver_geometry::harness_sliver_fixed_extent_list_geometry_by_scroll_offset,
-            ),
-            (
-                "sliver_list_geometry_by_scroll_offset",
-                sliver_geometry::harness_sliver_list_geometry_by_scroll_offset,
-            ),
-            (
-                "sliver_grid_geometry_by_scroll_offset",
-                sliver_geometry::harness_sliver_grid_geometry_by_scroll_offset,
-            ),
-            (
-                "sliver_padding_geometry_by_scroll_offset",
-                sliver_geometry::harness_sliver_padding_geometry_by_scroll_offset,
-            ),
-            (
-                "sliver_fill_remaining_geometry_by_scroll_offset",
-                sliver_geometry::harness_sliver_fill_remaining_geometry_by_scroll_offset,
-            ),
-            (
-                "sliver_fill_remaining_with_scrollable_geometry_by_scroll_offset",
-                sliver_geometry::harness_sliver_fill_remaining_with_scrollable_geometry_by_scroll_offset,
-            ),
-            (
-                "sliver_fill_remaining_and_overscroll_geometry_by_scroll_offset",
-                sliver_geometry::harness_sliver_fill_remaining_and_overscroll_geometry_by_scroll_offset,
-            ),
-            (
-                "sliver_fill_viewport_geometry_by_scroll_offset",
-                sliver_geometry::harness_sliver_fill_viewport_geometry_by_scroll_offset,
-            ),
-            (
-                "sliver_main_axis_group_geometry_by_scroll_offset",
-                sliver_geometry::harness_sliver_main_axis_group_geometry_by_scroll_offset,
-            ),
-            (
-                "sliver_cross_axis_group_geometry_by_scroll_offset",
-                sliver_geometry::harness_sliver_cross_axis_group_geometry_by_scroll_offset,
-            ),
-            (
-                "sliver_persistent_header_scrolling_geometry_by_scroll_offset",
-                sliver_geometry::harness_sliver_persistent_header_scrolling_geometry_by_scroll_offset,
-            ),
-            (
-                "sliver_persistent_header_pinned_geometry_by_scroll_offset",
-                sliver_geometry::harness_sliver_persistent_header_pinned_geometry_by_scroll_offset,
-            ),
-            (
-                "sliver_persistent_header_floating_and_floating_pinned_geometry_by_scroll_offset",
-                sliver_geometry::harness_sliver_persistent_header_floating_and_floating_pinned_geometry_by_scroll_offset,
-            ),
-            (
-                "sliver_padding_cache_offset_stops_at_cache_window_end",
-                sliver_geometry::harness_sliver_padding_cache_offset_stops_at_cache_window_end,
-            ),
-            (
-                "sliver_main_axis_group_propagates_cache_correction_obstruction_and_zero_allocs",
-                sliver_geometry::harness_sliver_main_axis_group_propagates_cache_correction_obstruction_and_zero_allocs,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_layout_geometry() {
-    run_family(
-        "layout_geometry",
-        &[
-            ("align_places_its_child_at_each_of_nine_alignments", layout_geometry::harness_align_places_its_child_at_each_of_nine_alignments),
-            ("align_factors_size_the_box_from_its_child", layout_geometry::harness_align_factors_size_the_box_from_its_child),
-            ("flex_main_axis_alignment_distributes_free_space", layout_geometry::harness_flex_main_axis_alignment_distributes_free_space),
-            ("flex_main_axis_alignment_mirrors_a_lone_child", layout_geometry::harness_flex_main_axis_alignment_mirrors_a_lone_child),
-            ("flex_cross_axis_alignment_places_children_across", layout_geometry::harness_flex_cross_axis_alignment_places_children_across),
-            ("flex_main_axis_size_decides_the_main_extent", layout_geometry::harness_flex_main_axis_size_decides_the_main_extent),
-            ("flex_factors_split_the_remaining_space", layout_geometry::harness_flex_factors_split_the_remaining_space),
-            ("flex_cross_intrinsics_allocate_remaining_main_extent_by_flex", layout_geometry::harness_flex_cross_intrinsics_allocate_remaining_main_extent_by_flex),
-            ("flex_non_positive_flex_factor_lays_out_as_inflexible", layout_geometry::harness_flex_non_positive_flex_factor_lays_out_as_inflexible),
-            ("flex_perform_layout_allocates_nothing_up_to_eight_children", layout_geometry::harness_flex_perform_layout_allocates_nothing_up_to_eight_children),
-            ("stack_aligns_its_non_positioned_children", layout_geometry::harness_stack_aligns_its_non_positioned_children),
-            ("stack_fit_decides_its_non_positioned_constraints", layout_geometry::harness_stack_fit_decides_its_non_positioned_constraints),
-            ("stack_positioned_insets_place_and_size_children", layout_geometry::harness_stack_positioned_insets_place_and_size_children),
-            ("wrap_alignment_distributes_each_run", layout_geometry::harness_wrap_alignment_distributes_each_run),
-            ("wrap_run_alignment_distributes_the_runs", layout_geometry::harness_wrap_run_alignment_distributes_the_runs),
-            ("wrap_cross_alignment_places_children_in_their_run", layout_geometry::harness_wrap_cross_alignment_places_children_in_their_run),
-            ("wrap_spacing_and_directions_place_children", layout_geometry::harness_wrap_spacing_and_directions_place_children),
-            ("wrap_intrinsic_cross_extent_bounds_a_child_by_the_wrap", layout_geometry::harness_wrap_intrinsic_cross_extent_bounds_a_child_by_the_wrap),
-            ("fitted_box_maps_its_child_for_each_fit", layout_geometry::harness_fitted_box_maps_its_child_for_each_fit),
-            ("fitted_box_alignment_places_the_fitted_child", layout_geometry::harness_fitted_box_alignment_places_the_fitted_child),
-            ("fractionally_sized_box_sizes_and_aligns_its_child", layout_geometry::harness_fractionally_sized_box_sizes_and_aligns_its_child),
-            ("rotated_box_turns_swap_size_and_rotate_its_child", layout_geometry::harness_rotated_box_turns_swap_size_and_rotate_its_child),
-            ("constraints_transform_box_drops_the_free_axes", layout_geometry::harness_constraints_transform_box_drops_the_free_axes),
-            ("constrained_box_enforces_its_constraints_within_the_parents", layout_geometry::harness_constrained_box_enforces_its_constraints_within_the_parents),
-            ("limited_box_caps_only_its_unbounded_axes", layout_geometry::harness_limited_box_caps_only_its_unbounded_axes),
-            ("limited_box_predicts_the_baseline_it_lays_out", layout_geometry::harness_limited_box_predicts_the_baseline_it_lays_out),
-            ("aspect_ratio_solves_its_size_from_the_constraints", layout_geometry::harness_aspect_ratio_solves_its_size_from_the_constraints),
-            ("padding_insets_its_child_per_edge", layout_geometry::harness_padding_insets_its_child_per_edge),
-            ("transform_and_fractional_translation_move_only_paint", layout_geometry::harness_transform_and_fractional_translation_move_only_paint),
-            ("flex_as_a_list_stacks_its_children_along_each_direction", layout_geometry::harness_flex_as_a_list_stacks_its_children_along_each_direction),
-            ("flow_sizes_constrains_and_paints_by_its_delegate", layout_geometry::harness_flow_sizes_constrains_and_paints_by_its_delegate),
-            ("table_resolves_each_column_width_kind", layout_geometry::harness_table_resolves_each_column_width_kind),
-            ("table_shrinks_columns_to_their_minimums_and_stacks_rows", layout_geometry::harness_table_shrinks_columns_to_their_minimums_and_stacks_rows),
-            ("table_aligns_cells_vertically_in_their_row", layout_geometry::harness_table_aligns_cells_vertically_in_their_row),
-            ("table_lines_baseline_cells_up_and_grows_the_row_below", layout_geometry::harness_table_lines_baseline_cells_up_and_grows_the_row_below),
-            ("overflow_bar_places_its_column_for_each_alignment_and_direction", layout_geometry::harness_overflow_bar_places_its_column_for_each_alignment_and_direction),
-            ("intrinsic_width_steps_its_child_to_whole_steps", layout_geometry::harness_intrinsic_width_steps_its_child_to_whole_steps),
-            ("intrinsic_height_forces_its_child_to_its_intrinsic_height", layout_geometry::harness_intrinsic_height_forces_its_child_to_its_intrinsic_height),
-            ("sized_overflow_box_claims_its_size_and_aligns_an_overflowing_child", layout_geometry::harness_sized_overflow_box_claims_its_size_and_aligns_an_overflowing_child),
-            ("constrained_overflow_box_fits_and_aligns_for_each_fit", layout_geometry::harness_constrained_overflow_box_fits_and_aligns_for_each_fit),
-            ("baseline_moves_its_child_baseline_to_the_offset", layout_geometry::harness_baseline_moves_its_child_baseline_to_the_offset),
-            ("custom_single_child_layout_feeds_its_delegate_what_it_measured", layout_geometry::harness_custom_single_child_layout_feeds_its_delegate_what_it_measured),
-            ("custom_multi_child_layout_reaches_children_by_id_in_any_order", layout_geometry::harness_custom_multi_child_layout_reaches_children_by_id_in_any_order),
-            ("custom_multi_child_layout_keeps_its_ids_between_layouts", layout_geometry::harness_custom_multi_child_layout_keeps_its_ids_between_layouts),
-            ("custom_multi_child_layout_refuses_a_repeated_and_a_forgotten_id", layout_geometry::harness_custom_multi_child_layout_refuses_a_repeated_and_a_forgotten_id),
-        ],
-    );
-}
-
-#[test]
-fn family_item_effect() {
-    run_family(
-        "item_effect",
-        &[
-            (
-                "a_sliver_without_an_effect_shows_its_items_as_laid_out",
-                item_effect::harness_a_sliver_without_an_effect_shows_its_items_as_laid_out,
-            ),
-            (
-                "item_effect_fades_an_item_and_keeps_it_for_a_hit_and_a_reader",
-                item_effect::harness_item_effect_fades_an_item_and_keeps_it_for_a_hit_and_a_reader,
-            ),
-            (
-                "item_effect_is_hit_through_its_transform",
-                item_effect::harness_item_effect_is_hit_through_its_transform,
-            ),
-            (
-                "item_effect_leaves_a_stuck_header_in_place_over_its_rows",
-                item_effect::harness_item_effect_leaves_a_stuck_header_in_place_over_its_rows,
-            ),
-            (
-                "item_effect_states_the_box_of_a_tilted_item",
-                item_effect::harness_item_effect_states_the_box_of_a_tilted_item,
-            ),
-            (
-                "item_effect_leaves_the_scroll_extent_unchanged",
-                item_effect::harness_item_effect_leaves_the_scroll_extent_unchanged,
-            ),
-            (
-                "item_effect_past_the_edge_of_short_content_is_clipped",
-                item_effect::harness_item_effect_past_the_edge_of_short_content_is_clipped,
-            ),
-            (
-                "item_effect_reads_the_place_of_an_item_in_the_viewport",
-                item_effect::harness_item_effect_reads_the_place_of_an_item_in_the_viewport,
-            ),
-            (
-                "item_effect_scales_an_item_at_the_viewport_edge",
-                item_effect::harness_item_effect_scales_an_item_at_the_viewport_edge,
-            ),
-            (
-                "item_effect_shows_a_sliding_item_where_the_slide_has_it",
-                item_effect::harness_item_effect_shows_a_sliding_item_where_the_slide_has_it,
-            ),
-            (
-                "item_effect_that_shows_the_same_lays_nothing_out",
-                item_effect::harness_item_effect_that_shows_the_same_lays_nothing_out,
-            ),
-            (
-                "item_effect_with_a_non_finite_transform_hides_the_item",
-                item_effect::harness_item_effect_with_a_non_finite_transform_hides_the_item,
-            ),
-        ],
-    );
-}
-#[test]
-fn family_image_paint() {
-    run_family(
-        "image_paint",
-        &[
-            (
-                "image_intrinsics_are_finite_before_the_image_resolves",
-                image_paint::harness_image_intrinsics_are_finite_before_the_image_resolves,
-            ),
-            (
-                "image_paint_properties_mark_paint_only_on_a_change",
-                image_paint::harness_image_paint_properties_mark_paint_only_on_a_change,
-            ),
-            (
-                "image_lays_out_by_its_source_and_draws_its_pixels_over_it",
-                image_paint::harness_image_lays_out_by_its_source_and_draws_its_pixels_over_it,
-            ),
-            (
-                "image_slices_a_reduced_decode_at_its_scaled_centre",
-                image_paint::harness_image_slices_a_reduced_decode_at_its_scaled_centre,
-            ),
-            (
-                "image_box_size_is_the_box_its_layout_takes",
-                image_paint::harness_image_box_size_is_the_box_its_layout_takes,
-            ),
-            (
-                "image_writes_its_folded_constraints_to_its_display_demand",
-                image_paint::harness_image_writes_its_folded_constraints_to_its_display_demand,
-            ),
-            (
-                "image_marks_its_display_demand_painted_at_its_first_paint",
-                image_paint::harness_image_marks_its_display_demand_painted_at_its_first_paint,
-            ),
-            (
-                "image_source_size_and_display_demand_mark_layout_only_on_a_change",
-                image_paint::harness_image_source_size_and_display_demand_mark_layout_only_on_a_change,
-            ),
-            (
-                "image_scales_a_slice_centre_only_for_a_reduced_finite_source",
-                image_paint::harness_image_scales_a_slice_centre_only_for_a_reduced_finite_source,
-            ),
-            (
-                "image_filter_quality_marks_needs_paint_and_reaches_display_list",
-                image_paint::harness_image_filter_quality_marks_needs_paint_and_reaches_display_list,
-            ),
-            (
-                "image_draws_its_tint_then_its_inversion_as_one_filter",
-                image_paint::harness_image_draws_its_tint_then_its_inversion_as_one_filter,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_shown() {
-    run_family(
-        "shown",
-        &[
-            (
-                "stack_hits_and_publishes_a_child_only_where_it_paints",
-                shown::harness_stack_hits_and_publishes_a_child_only_where_it_paints,
-            ),
-            (
-                "indexed_stack_hits_and_publishes_a_child_only_where_it_paints",
-                shown::harness_indexed_stack_hits_and_publishes_a_child_only_where_it_paints,
-            ),
-            (
-                "wrap_hits_and_publishes_a_child_only_where_it_paints",
-                shown::harness_wrap_hits_and_publishes_a_child_only_where_it_paints,
-            ),
-            (
-                "grid_hits_and_publishes_a_child_only_where_it_paints",
-                shown::harness_grid_hits_and_publishes_a_child_only_where_it_paints,
-            ),
-            (
-                "wrap_that_stops_hits_and_publishes_a_child_only_where_it_paints",
-                shown::harness_wrap_that_stops_hits_and_publishes_a_child_only_where_it_paints,
-            ),
-            (
-                "fitted_box_hits_and_publishes_a_child_only_where_it_paints",
-                shown::harness_fitted_box_hits_and_publishes_a_child_only_where_it_paints,
-            ),
-            (
-                "animated_size_hits_and_publishes_a_child_only_where_it_paints",
-                shown::harness_animated_size_hits_and_publishes_a_child_only_where_it_paints,
-            ),
-            (
-                "constraints_transform_box_hits_and_publishes_a_child_only_where_it_paints",
-                shown::harness_constraints_transform_box_hits_and_publishes_a_child_only_where_it_paints,
-            ),
-            (
-                "animated_inset_hits_and_publishes_a_child_only_where_it_paints",
-                shown::harness_animated_inset_hits_and_publishes_a_child_only_where_it_paints,
-            ),
-            (
-                "single_child_viewport_hits_and_publishes_a_child_only_where_it_paints",
-                shown::harness_single_child_viewport_hits_and_publishes_a_child_only_where_it_paints,
-            ),
-            (
-                "paragraph_hits_and_publishes_a_child_only_where_it_paints",
-                shown::harness_paragraph_hits_and_publishes_a_child_only_where_it_paints,
-            ),
-            (
-                "editable_hits_and_publishes_a_child_only_where_it_paints",
-                shown::harness_editable_hits_and_publishes_a_child_only_where_it_paints,
-            ),
-            (
-                "first_that_fits_hits_and_publishes_a_child_only_where_it_paints",
-                shown::harness_first_that_fits_hits_and_publishes_a_child_only_where_it_paints,
-            ),
-            (
-                "toolbar_items_hits_and_publishes_a_child_only_where_it_paints",
-                shown::harness_toolbar_items_hits_and_publishes_a_child_only_where_it_paints,
-            ),
-            (
-                "toolbar_pages_hits_and_publishes_a_child_only_where_it_paints",
-                shown::harness_toolbar_pages_hits_and_publishes_a_child_only_where_it_paints,
-            ),
-            (
-                "sliver_list_hits_and_publishes_a_child_only_where_it_paints",
-                shown::harness_sliver_list_hits_and_publishes_a_child_only_where_it_paints,
-            ),
-            (
-                "varied_extent_list_hits_and_publishes_a_child_only_where_it_paints",
-                shown::harness_varied_extent_list_hits_and_publishes_a_child_only_where_it_paints,
-            ),
-            (
-                "tree_sliver_hits_and_publishes_a_child_only_where_it_paints",
-                shown::harness_tree_sliver_hits_and_publishes_a_child_only_where_it_paints,
-            ),
-            (
-                "sliver_fixed_extent_list_hits_and_publishes_a_child_only_where_it_paints",
-                shown::harness_sliver_fixed_extent_list_hits_and_publishes_a_child_only_where_it_paints,
-            ),
-            (
-                "sliver_grid_hits_and_publishes_a_child_only_where_it_paints",
-                shown::harness_sliver_grid_hits_and_publishes_a_child_only_where_it_paints,
-            ),
-            (
-                "sliver_wheel_hits_and_publishes_a_child_only_where_it_paints",
-                shown::harness_sliver_wheel_hits_and_publishes_a_child_only_where_it_paints,
-            ),
-            (
-                "sliver_carousel_hits_and_publishes_a_child_only_where_it_paints",
-                shown::harness_sliver_carousel_hits_and_publishes_a_child_only_where_it_paints,
-            ),
-            (
-                "resizing_header_hits_and_publishes_a_child_only_where_it_paints",
-                shown::harness_resizing_header_hits_and_publishes_a_child_only_where_it_paints,
-            ),
-            (
-                "sliver_clip_hits_and_publishes_a_child_only_where_it_paints",
-                shown::harness_sliver_clip_hits_and_publishes_a_child_only_where_it_paints,
-            ),
-            (
-                "a_sliver_part_is_hit_where_it_is_painted",
-                shown::harness_a_sliver_part_is_hit_where_it_is_painted,
-            ),
-            (
-                "a_carousel_paints_its_largest_mask_last",
-                shown::harness_a_carousel_paints_its_largest_mask_last,
-            ),
-            (
-                "a_lazy_sliver_shows_nothing_after_a_layout_that_fails",
-                shown::harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails,
-            ),
-            (
-                "a_lazy_sliver_keeps_showing_past_a_poisoned_child",
-                shown::harness_a_lazy_sliver_keeps_showing_past_a_poisoned_child,
-            ),
-            (
-                "first_that_fits_hides_an_unsettled_probe_until_it_settles",
-                shown::harness_first_that_fits_hides_an_unsettled_probe_until_it_settles,
-            ),
-            (
-                "a_carousel_item_with_an_empty_mask_is_not_shown",
-                shown::harness_a_carousel_item_with_an_empty_mask_is_not_shown,
-            ),
-            (
-                "overlapping_parts_are_hit_in_reverse_paint_order",
-                shown::harness_overlapping_parts_are_hit_in_reverse_paint_order,
-            ),
-            (
-                "a_pinned_child_under_the_point_is_not_hit",
-                shown::harness_a_pinned_child_under_the_point_is_not_hit,
-            ),
-            ("sliver_wheel_publishes_its_pinned_child_without_painting_it", shown::harness_sliver_wheel_publishes_its_pinned_child_without_painting_it),
-            (
-                "sliver_list_publishes_its_pinned_child_without_painting_it",
-                shown::harness_sliver_list_publishes_its_pinned_child_without_painting_it,
-            ),
-            (
-                "varied_extent_list_publishes_its_pinned_child_without_painting_it",
-                shown::harness_varied_extent_list_publishes_its_pinned_child_without_painting_it,
-            ),
-            (
-                "tree_sliver_publishes_its_pinned_child_without_painting_it",
-                shown::harness_tree_sliver_publishes_its_pinned_child_without_painting_it,
-            ),
-            (
-                "sliver_fixed_extent_list_publishes_its_pinned_child_without_painting_it",
-                shown::harness_sliver_fixed_extent_list_publishes_its_pinned_child_without_painting_it,
-            ),
-            (
-                "sliver_grid_publishes_its_pinned_child_without_painting_it",
-                shown::harness_sliver_grid_publishes_its_pinned_child_without_painting_it,
-            ),
-            (
-                "sliver_carousel_publishes_its_pinned_child_without_painting_it",
-                shown::harness_sliver_carousel_publishes_its_pinned_child_without_painting_it,
-            ),
-            (
-                "stack_cuts_semantics_and_regions_at_its_overflow_clip",
-                shown::harness_stack_cuts_semantics_and_regions_at_its_overflow_clip,
-            ),
-            (
-                "indexed_stack_cuts_semantics_and_regions_at_its_overflow_clip",
-                shown::harness_indexed_stack_cuts_semantics_and_regions_at_its_overflow_clip,
-            ),
-            (
-                "wrap_cuts_semantics_and_regions_at_its_overflow_clip",
-                shown::harness_wrap_cuts_semantics_and_regions_at_its_overflow_clip,
-            ),
-            (
-                "fitted_box_cuts_semantics_and_regions_at_its_overflow_clip",
-                shown::harness_fitted_box_cuts_semantics_and_regions_at_its_overflow_clip,
-            ),
-            (
-                "animated_size_cuts_semantics_and_regions_at_its_overflow_clip",
-                shown::harness_animated_size_cuts_semantics_and_regions_at_its_overflow_clip,
-            ),
-            (
-                "constraints_transform_box_cuts_semantics_and_regions_at_its_overflow_clip",
-                shown::harness_constraints_transform_box_cuts_semantics_and_regions_at_its_overflow_clip,
-            ),
-            (
-                "animated_inset_cuts_semantics_and_regions_at_its_overflow_clip",
-                shown::harness_animated_inset_cuts_semantics_and_regions_at_its_overflow_clip,
-            ),
-            (
-                "overflow_clip_publishes_what_a_clip_rect_publishes",
-                shown::harness_overflow_clip_publishes_what_a_clip_rect_publishes,
-            ),
-            (
-                "an_overflow_box_clips_after_a_layout_that_fails",
-                shown::harness_an_overflow_box_clips_after_a_layout_that_fails,
-            ),
-            (
-                "an_indexed_stack_answers_through_a_hidden_child_that_fails",
-                shown::harness_an_indexed_stack_answers_through_a_hidden_child_that_fails,
-            ),
-            (
-                "an_overflow_answer_is_cleared_by_a_layout_that_returns_early",
-                shown::harness_an_overflow_answer_is_cleared_by_a_layout_that_returns_early,
-            ),
-            (
-                "no_overflow_reports_no_clip",
-                shown::harness_no_overflow_reports_no_clip,
-            ),
-            (
-                "an_overflow_box_clips_before_its_first_layout",
-                shown::harness_an_overflow_box_clips_before_its_first_layout,
-            ),
-            (
-                "an_overflow_by_one_operand_alone_clips",
-                shown::harness_an_overflow_by_one_operand_alone_clips,
-            ),
-            (
-                "a_child_that_fits_exactly_does_not_clip",
-                shown::harness_a_child_that_fits_exactly_does_not_clip,
-            ),
-            (
-                "an_animated_size_answers_from_where_its_child_lies",
-                shown::harness_an_animated_size_answers_from_where_its_child_lies,
-            ),
-            (
-                "an_animated_size_serves_the_baseline_of_the_child_it_laid_out",
-                shown::harness_an_animated_size_serves_the_baseline_of_the_child_it_laid_out,
-            ),
-            (
-                "an_overflow_box_clips_after_a_size_the_walk_refuses",
-                shown::harness_an_overflow_box_clips_after_a_size_the_walk_refuses,
-            ),
-            (
-                "an_unclipped_overflow_is_painted_and_published_but_hit_only_inside_the_box",
-                shown::harness_an_unclipped_overflow_is_painted_and_published_but_hit_only_inside_the_box,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_child_sized_header() {
-    run_family(
-        "child_sized_header",
-        &[
-            (
-                "a_header_at_the_edge_is_painted_once_while_the_content_scrolls",
-                child_sized_header::harness_a_header_at_the_edge_is_painted_once_while_the_content_scrolls,
-            ),
-            (
-                "pinned_header_takes_its_extent_from_its_child",
-                child_sized_header::harness_pinned_header_takes_its_extent_from_its_child,
-            ),
-            (
-                "pinned_header_taller_than_the_viewport_stays_finite",
-                child_sized_header::harness_pinned_header_taller_than_the_viewport_stays_finite,
-            ),
-            (
-                "resizing_header_never_paints_hits_or_publishes_its_prototypes",
-                child_sized_header::harness_resizing_header_never_paints_hits_or_publishes_its_prototypes,
-            ),
-            (
-                "resizing_header_reports_its_minimum_as_obstruction",
-                child_sized_header::harness_resizing_header_reports_its_minimum_as_obstruction,
-            ),
-            (
-                "resizing_header_without_a_maximum_prototype_takes_its_child_intrinsic_extent",
-                child_sized_header::harness_resizing_header_without_a_maximum_prototype_takes_its_child_intrinsic_extent,
-            ),
-            (
-                "child_sized_header_keeps_its_measured_extents_over_a_stand_in",
-                child_sized_header::harness_child_sized_header_keeps_its_measured_extents_over_a_stand_in,
-            ),
-            (
-                "child_sized_header_reports_whether_its_last_layout_measured",
-                child_sized_header::harness_child_sized_header_reports_whether_its_last_layout_measured,
-            ),
-            (
-                "child_sized_header_publishes_its_extents_and_overlap",
-                child_sized_header::harness_child_sized_header_publishes_its_extents_and_overlap,
-            ),
-            (
-                "a_header_frame_is_delivered_until_a_wake_returns",
-                child_sized_header::harness_a_header_frame_is_delivered_until_a_wake_returns,
-            ),
-            (
-                "resizing_header_refuses_children_that_differ_from_its_prototype_flags",
-                child_sized_header::harness_resizing_header_refuses_children_that_differ_from_its_prototype_flags,
-            ),
-            (
-                "a_pinned_header_in_a_group_leaves_with_its_group",
-                child_sized_header::harness_a_pinned_header_in_a_group_leaves_with_its_group,
-            ),
-            (
-                "two_pinned_headers_in_one_group_stack",
-                child_sized_header::harness_two_pinned_headers_in_one_group_stack,
-            ),
-            (
-                "a_pinned_header_in_a_cross_axis_group_sits_below_a_preceding_pinned_sliver",
-                child_sized_header::harness_a_pinned_header_in_a_cross_axis_group_sits_below_a_preceding_pinned_sliver,
-            ),
-            (
-                "floating_header_returns_by_the_distance_scrolled_back",
-                child_sized_header::harness_floating_header_returns_by_the_distance_scrolled_back,
-            ),
-            (
-                "floating_header_returns_under_a_preceding_pinned_sliver",
-                child_sized_header::harness_floating_header_returns_under_a_preceding_pinned_sliver,
-            ),
-            (
-                "persistent_floating_headers_return_under_a_preceding_pinned_sliver",
-                child_sized_header::harness_persistent_floating_headers_return_under_a_preceding_pinned_sliver,
-            ),
-            (
-                "pinned_persistent_header_paints_the_room_it_takes_over_a_short_child",
-                child_sized_header::harness_pinned_persistent_header_paints_the_room_it_takes_over_a_short_child,
-            ),
-            (
-                "floating_header_snaps_open_when_released_past_half",
-                child_sized_header::harness_floating_header_snaps_open_when_released_past_half,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_sliver_layout_builder() {
-    run_family(
-        "sliver_layout_builder",
-        &[
-            (
-                "sliver_layout_builder_passes_its_dimensions_to_its_cell",
-                sliver_layout_builder::harness_sliver_layout_builder_passes_its_dimensions_to_its_cell,
-            ),
-            (
-                "sliver_layout_builder_unbuilt_holds_the_range_over_every_pass",
-                sliver_layout_builder::harness_sliver_layout_builder_unbuilt_holds_the_range_over_every_pass,
-            ),
-            (
-                "layout_builder_unbuilt_holds_the_range_over_every_pass",
-                sliver_layout_builder::harness_layout_builder_unbuilt_holds_the_range_over_every_pass,
-            ),
-            (
-                "layout_builder_unbuilt_in_a_box_of_a_fixed_size_holds_no_range",
-                sliver_layout_builder::harness_layout_builder_unbuilt_in_a_box_of_a_fixed_size_holds_no_range,
-            ),
-            (
-                "sliver_constraints_report_the_logical_scroll_direction",
-                sliver_layout_builder::harness_sliver_constraints_report_the_logical_scroll_direction,
-            ),
-            (
-                "sliver_fractional_padding_pads_by_the_viewport_fraction",
-                sliver_layout_builder::harness_sliver_fractional_padding_pads_by_the_viewport_fraction,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_sliver_pass_through() {
-    run_family(
-        "sliver_pass_through",
-        &[
-            (
-                "a_sliver_proxy_reports_its_child_geometry_and_passes_hits_to_it",
-                sliver_pass_through::harness_a_sliver_proxy_reports_its_child_geometry_and_passes_hits_to_it,
-            ),
-            (
-                "a_sliver_proxy_forwards_its_child_correction_unless_hidden",
-                sliver_pass_through::harness_a_sliver_proxy_forwards_its_child_correction_unless_hidden,
-            ),
-            (
-                "a_childless_sliver_proxy_has_zero_geometry",
-                sliver_pass_through::harness_a_childless_sliver_proxy_has_zero_geometry,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_wrapper_impacts() {
-    run_family(
-        "wrapper_impacts",
-        &[
-            (
-                "wrapper_updates_ask_for_the_marks_their_change_needs",
-                wrapper_impacts::harness_wrapper_updates_ask_for_the_marks_their_change_needs,
-            ),
-            (
-                "image_filtered_impact_holds_for_every_pair_of_configurations",
-                wrapper_impacts::harness_image_filtered_impact_holds_for_every_pair_of_configurations,
-            ),
-            (
-                "an_equal_filter_is_held_once_with_the_shown_one",
-                wrapper_impacts::harness_an_equal_filter_is_held_once_with_the_shown_one,
-            ),
-            (
-                "over_popups_are_painted_past_the_window",
-                popup::harness_over_popups_are_painted_past_the_window,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_sliver_clip() {
-    run_family(
-        "sliver_clip",
-        &[
-            (
-                "sliver_clip_rect_follows_the_pinned_edge",
-                sliver_clip::harness_sliver_clip_rect_follows_the_pinned_edge,
-            ),
-            (
-                "sliver_clip_rrect_preserves_its_shape_under_an_overlap",
-                sliver_clip::harness_sliver_clip_rrect_preserves_its_shape_under_an_overlap,
-            ),
-            (
-                "sliver_clip_rejects_a_hit_outside_the_clip",
-                sliver_clip::harness_sliver_clip_rejects_a_hit_outside_the_clip,
-            ),
-            (
-                "sliver_clip_follows_the_constraints_over_a_degraded_child",
-                sliver_clip::harness_sliver_clip_follows_the_constraints_over_a_degraded_child,
-            ),
-            (
-                "sliver_clip_of_an_unbounded_child_is_finite",
-                sliver_clip::harness_sliver_clip_of_an_unbounded_child_is_finite,
-            ),
-            (
-                "sliver_clip_under_a_narrowed_cross_axis_takes_the_narrow_extent",
-                sliver_clip::harness_sliver_clip_under_a_narrowed_cross_axis_takes_the_narrow_extent,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_sliver_decorated() {
-    run_family(
-        "sliver_decorated",
-        &[
-            (
-                "decorated_sliver_covers_its_whole_scroll_extent",
-                sliver_decorated::harness_decorated_sliver_covers_its_whole_scroll_extent,
-            ),
-            (
-                "decorated_sliver_over_an_unbounded_list_is_finite",
-                sliver_decorated::harness_decorated_sliver_over_an_unbounded_list_is_finite,
-            ),
-            (
-                "decorated_sliver_paints_nothing_when_its_child_is_invisible",
-                sliver_decorated::harness_decorated_sliver_paints_nothing_when_its_child_is_invisible,
-            ),
-            (
-                "decorated_sliver_rounds_its_real_ends_not_the_visible_slice",
-                sliver_decorated::harness_decorated_sliver_rounds_its_real_ends_not_the_visible_slice,
-            ),
-            (
-                "decorated_sliver_around_a_pinned_child_follows_it",
-                sliver_decorated::harness_decorated_sliver_around_a_pinned_child_follows_it,
-            ),
-            (
-                "decorated_sliver_paints_where_its_position_says",
-                sliver_decorated::harness_decorated_sliver_paints_where_its_position_says,
-            ),
-            (
-                "decorated_sliver_covers_what_a_failing_child_paints",
-                sliver_decorated::harness_decorated_sliver_covers_what_a_failing_child_paints,
-            ),
-            (
-                "decorated_sliver_follows_the_constraints_over_a_degraded_child",
-                sliver_decorated::harness_decorated_sliver_follows_the_constraints_over_a_degraded_child,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_native_view() {
-    run_family(
-        "native_view",
-        &[
-            (
-                "native_view_is_a_hole_over_what_stands_in_for_it",
-                native_view::harness_native_view_is_a_hole_over_what_stands_in_for_it,
-            ),
-            (
-                "native_view_takes_the_pointer_and_the_screen_reader_from_its_stand_in",
-                native_view::harness_native_view_takes_the_pointer_and_the_screen_reader_from_its_stand_in,
-            ),
-            (
-                "native_view_has_the_presses_nothing_over_it_takes",
-                native_view::harness_native_view_has_the_presses_nothing_over_it_takes,
-            ),
-            (
-                "native_view_has_a_bounded_number_of_parts",
-                native_view::harness_native_view_has_a_bounded_number_of_parts,
-            ),
-            (
-                "native_view_has_no_press_its_ancestors_keep",
-                native_view::harness_native_view_has_no_press_its_ancestors_keep,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_video() {
-    run_family(
-        "video",
-        &[
-            (
-                "video_has_the_proportion_of_its_picture",
-                video::harness_video_has_the_proportion_of_its_picture,
-            ),
-            (
-                "video_puts_its_picture_where_the_fit_says",
-                video::harness_video_puts_its_picture_where_the_fit_says,
-            ),
-            (
-                "video_hides_its_stand_in_as_it_is_seen",
-                video::harness_video_hides_its_stand_in_as_it_is_seen,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_overflow_bar() {
-    run_family(
-        "overflow_bar",
-        &[
-            (
-                "overflow_bar_wraps_to_a_column_when_its_row_does_not_fit",
-                overflow_bar::harness_overflow_bar_wraps_to_a_column_when_its_row_does_not_fit,
-            ),
-            (
-                "overflow_bar_is_as_high_in_its_content_as_in_a_layout",
-                overflow_bar::harness_overflow_bar_is_as_high_in_its_content_as_in_a_layout,
-            ),
-            (
-                "overflow_bar_orders_its_column_by_direction",
-                overflow_bar::harness_overflow_bar_orders_its_column_by_direction,
-            ),
-            (
-                "overflow_bar_mirrors_its_row_in_rtl",
-                overflow_bar::harness_overflow_bar_mirrors_its_row_in_rtl,
-            ),
-            (
-                "overflow_bar_reports_its_highest_baseline",
-                overflow_bar::harness_overflow_bar_reports_its_highest_baseline,
-            ),
-            (
-                "overflow_bar_describes_its_configuration",
-                overflow_bar::harness_overflow_bar_describes_its_configuration,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_flex_hit() {
-    run_family(
-        "flex_hit",
-        &[
-            (
-                "flex_hit_search_matches_the_linear_scan",
-                flex_hit::harness_flex_hit_search_matches_the_linear_scan,
-            ),
-            (
-                "flex_hit_with_negative_spacing_tests_every_child",
-                flex_hit::harness_flex_hit_with_negative_spacing_tests_every_child,
-            ),
-            (
-                "flex_hit_reaches_a_child_moved_out_of_its_slot",
-                flex_hit::harness_flex_hit_reaches_a_child_moved_out_of_its_slot,
-            ),
-            (
-                "flex_hit_after_a_reorder_tests_every_child",
-                flex_hit::harness_flex_hit_after_a_reorder_tests_every_child,
-            ),
-            (
-                "flex_hit_stops_searching_once_a_child_stops_declaring",
-                flex_hit::harness_flex_hit_stops_searching_once_a_child_stops_declaring,
-            ),
-            (
-                "flex_hit_search_out_of_sequence_is_a_debug_assertion",
-                flex_hit::harness_flex_hit_search_out_of_sequence_is_a_debug_assertion,
-            ),
-            (
-                "flex_hit_raw_tests_each_child_from_the_last",
-                flex_hit::harness_flex_hit_raw_tests_each_child_from_the_last,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_first_that_fits() {
-    run_family(
-        "first_that_fits",
-        &[
-            (
-                "first_that_fits_shows_the_first_alternative_that_fits",
-                first_that_fits::harness_first_that_fits_shows_the_first_alternative_that_fits,
-            ),
-            (
-                "first_that_fits_lays_each_alternative_out_once_per_pass",
-                first_that_fits::harness_first_that_fits_lays_each_alternative_out_once_per_pass,
-            ),
-            (
-                "first_that_fits_falls_back_to_its_last_alternative",
-                first_that_fits::harness_first_that_fits_falls_back_to_its_last_alternative,
-            ),
-            (
-                "first_that_fits_hides_the_others_from_hits_and_semantics",
-                first_that_fits::harness_first_that_fits_hides_the_others_from_hits_and_semantics,
-            ),
-            (
-                "first_that_fits_on_one_axis_ignores_the_other",
-                first_that_fits::harness_first_that_fits_on_one_axis_ignores_the_other,
-            ),
-            (
-                "first_that_fits_dry_layout_makes_the_same_choice",
-                first_that_fits::harness_first_that_fits_dry_layout_makes_the_same_choice,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_grid() {
-    run_family(
-        "grid",
-        &[
-            (
-                "grid_places_a_child_at_the_cell_its_parent_data_names",
-                grid::harness_grid_places_a_child_at_the_cell_its_parent_data_names,
-            ),
-            (
-                "grid_shares_free_space_among_fraction_tracks",
-                grid::harness_grid_shares_free_space_among_fraction_tracks,
-            ),
-            (
-                "grid_sizes_a_content_track_to_its_widest_child",
-                grid::harness_grid_sizes_a_content_track_to_its_widest_child,
-            ),
-            (
-                "grid_shares_the_width_of_a_spanning_child_among_its_tracks",
-                grid::harness_grid_shares_the_width_of_a_spanning_child_among_its_tracks,
-            ),
-            (
-                "grid_shares_the_height_of_a_spanning_child_among_its_rows",
-                grid::harness_grid_shares_the_height_of_a_spanning_child_among_its_rows,
-            ),
-            (
-                "grid_sizes_rows_after_columns",
-                grid::harness_grid_sizes_rows_after_columns,
-            ),
-            (
-                "grid_places_unplaced_children_in_row_order",
-                grid::harness_grid_places_unplaced_children_in_row_order,
-            ),
-            (
-                "grid_refuses_overlapping_explicit_cells",
-                grid::harness_grid_refuses_overlapping_explicit_cells,
-            ),
-            (
-                "grid_refuses_a_cell_past_its_track_limit",
-                grid::harness_grid_refuses_a_cell_past_its_track_limit,
-            ),
-            (
-                "grid_refuses_tracks_and_gaps_past_the_largest_finite_length",
-                grid::harness_grid_refuses_tracks_and_gaps_past_the_largest_finite_length,
-            ),
-            (
-                "grid_intrinsics_match_its_layout",
-                grid::harness_grid_intrinsics_match_its_layout,
-            ),
-            (
-                "grid_mirrors_its_columns_in_rtl",
-                grid::harness_grid_mirrors_its_columns_in_rtl,
-            ),
-            (
-                "grid_of_flex_tracks_under_an_unbounded_axis_is_a_layout_error",
-                grid::harness_grid_of_flex_tracks_under_an_unbounded_axis_is_a_layout_error,
-            ),
-            (
-                "grid_marks_what_a_change_of_its_configuration_needs",
-                grid::harness_grid_marks_what_a_change_of_its_configuration_needs,
-            ),
-            (
-                "grid_describes_its_tracks_alignment_and_direction",
-                grid::harness_grid_describes_its_tracks_alignment_and_direction,
-            ),
-            (
-                "grid_perform_layout_and_dry_queries_allocate_nothing_within_inline_budget",
-                grid::harness_grid_perform_layout_and_dry_queries_allocate_nothing_within_inline_budget,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_varied_extent() {
-    run_family(
-        "varied_extent",
-        &[
-            (
-                "varied_extent_list_places_items_at_the_sum_of_their_extents",
-                varied_extent::harness_varied_extent_list_places_items_at_the_sum_of_their_extents,
-            ),
-            (
-                "varied_extent_list_gives_a_child_its_extent_whatever_the_child_wants",
-                varied_extent::harness_varied_extent_list_gives_a_child_its_extent_whatever_the_child_wants,
-            ),
-            (
-                "varied_extent_list_asks_the_delegate_once_per_item_between_invalidations",
-                varied_extent::harness_varied_extent_list_asks_the_delegate_once_per_item_between_invalidations,
-            ),
-            (
-                "varied_extent_list_asks_at_most_its_budget_in_one_layout",
-                varied_extent::harness_varied_extent_list_asks_at_most_its_budget_in_one_layout,
-            ),
-            (
-                "varied_extent_list_with_fixed_answers_asks_nothing_again_on_a_resize",
-                varied_extent::harness_varied_extent_list_with_fixed_answers_asks_nothing_again_on_a_resize,
-            ),
-            (
-                "varied_extent_list_never_asks_for_an_index_at_or_past_its_count",
-                varied_extent::harness_varied_extent_list_never_asks_for_an_index_at_or_past_its_count,
-            ),
-            (
-                "varied_extent_list_lays_an_item_out_at_exactly_its_extent",
-                varied_extent::harness_varied_extent_list_lays_an_item_out_at_exactly_its_extent,
-            ),
-            (
-                "varied_extent_list_refuses_a_non_finite_extent",
-                varied_extent::harness_varied_extent_list_refuses_a_non_finite_extent,
-            ),
-            (
-                "varied_extent_list_of_zero_extents_builds_a_bounded_window",
-                varied_extent::harness_varied_extent_list_of_zero_extents_builds_a_bounded_window,
-            ),
-            (
-                "varied_extent_list_with_an_endless_source_asks_only_its_window",
-                varied_extent::harness_varied_extent_list_with_an_endless_source_asks_only_its_window,
-            ),
-            (
-                "varied_extent_list_restores_a_deep_offset_without_walking_from_zero",
-                varied_extent::harness_varied_extent_list_restores_a_deep_offset_without_walking_from_zero,
-            ),
-            (
-                "varied_extent_list_keeps_the_visible_items_in_place_when_items_above_are_first_asked",
-                varied_extent::harness_varied_extent_list_keeps_the_visible_items_in_place_when_items_above_are_first_asked,
-            ),
-            (
-                "varied_extent_list_estimates_unasked_items_at_the_mean_of_its_answers",
-                varied_extent::harness_varied_extent_list_estimates_unasked_items_at_the_mean_of_its_answers,
-            ),
-            (
-                "varied_extent_list_placement_slides_moved_children_into_place",
-                varied_extent::harness_varied_extent_list_placement_slides_moved_children_into_place,
-            ),
-            (
-                "varied_extent_list_lands_a_jump_made_in_the_frame_of_an_invalidation",
-                varied_extent::harness_varied_extent_list_lands_a_jump_made_in_the_frame_of_an_invalidation,
-            ),
-            (
-                "varied_extent_list_recovers_from_a_delegate_that_panics",
-                varied_extent::harness_varied_extent_list_recovers_from_a_delegate_that_panics,
-            ),
-            (
-                "varied_extent_list_asks_only_the_items_a_count_change_adds",
-                varied_extent::harness_varied_extent_list_asks_only_the_items_a_count_change_adds,
-            ),
-            (
-                "varied_extent_list_keeps_the_point_it_shows_across_an_interrupted_change",
-                varied_extent::harness_varied_extent_list_keeps_the_point_it_shows_across_an_interrupted_change,
-            ),
-            (
-                "sliver_list_records_each_child_at_its_own_extent",
-                varied_extent::harness_sliver_list_records_each_child_at_its_own_extent,
-            ),
-            (
-                "sliver_list_keeps_its_estimate_over_rows_it_has_measured",
-                varied_extent::harness_sliver_list_keeps_its_estimate_over_rows_it_has_measured,
-            ),
-            (
-                "sliver_list_counts_a_row_the_widened_band_measured",
-                varied_extent::harness_sliver_list_counts_a_row_the_widened_band_measured,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_sticky_rows() {
-    run_family(
-        "sticky_rows",
-        &[
-            (
-                "sticky_row_is_painted_once_while_the_rows_scroll",
-                sticky_rows::harness_sticky_row_is_painted_once_while_the_rows_scroll,
-            ),
-            (
-                "sticky_row_stays_at_the_leading_edge_within_its_section",
-                sticky_rows::harness_sticky_row_stays_at_the_leading_edge_within_its_section,
-            ),
-            (
-                "sticky_row_is_pushed_off_by_the_next_header",
-                sticky_rows::harness_sticky_row_is_pushed_off_by_the_next_header,
-            ),
-            (
-                "sticky_row_is_hit_before_the_row_it_covers",
-                sticky_rows::harness_sticky_row_is_hit_before_the_row_it_covers,
-            ),
-            (
-                "sticky_row_reports_its_extent_as_obstruction",
-                sticky_rows::harness_sticky_row_reports_its_extent_as_obstruction,
-            ),
-            (
-                "sticky_row_works_in_all_four_axis_directions",
-                sticky_rows::harness_sticky_row_works_in_all_four_axis_directions,
-            ),
-            (
-                "sticky_row_sticks_below_a_pinned_sliver_before_the_list",
-                sticky_rows::harness_sticky_row_sticks_below_a_pinned_sliver_before_the_list,
-            ),
-            (
-                "sticky_row_sticks_nothing_in_a_list_the_viewport_has_not_reached",
-                sticky_rows::harness_sticky_row_sticks_nothing_in_a_list_the_viewport_has_not_reached,
-            ),
-            (
-                "sticky_row_ignores_a_header_past_the_item_count",
-                sticky_rows::harness_sticky_row_ignores_a_header_past_the_item_count,
-            ),
-            (
-                "the_list_without_sticky_rows_paints_and_hits_as_before",
-                sticky_rows::harness_the_list_without_sticky_rows_paints_and_hits_as_before,
-            ),
-            (
-                "a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset",
-                sticky_rows::harness_a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset,
-            ),
-            (
-                "a_stuck_header_that_grows_as_a_row_shrinks_leaves_the_rows_in_place",
-                sticky_rows::harness_a_stuck_header_that_grows_as_a_row_shrinks_leaves_the_rows_in_place,
-            ),
-        ],
-    );
-}
-#[test]
-fn family_wheel() {
-    run_family(
-        "wheel",
-        &[
-            ("wheel_hits_an_item_through_its_cylinder_transform_before_the_first_paint", wheel::harness_wheel_hits_an_item_through_its_cylinder_transform_before_the_first_paint),
-            ("wheel_hits_the_magnified_item_through_the_magnifier_transform", wheel::harness_wheel_hits_the_magnified_item_through_the_magnifier_transform),
-            ("wheel_magnification_is_continuous_across_the_band_edge", wheel::harness_wheel_magnification_is_continuous_across_the_band_edge),
-            ("wheel_skips_items_beyond_a_quarter_turn", wheel::harness_wheel_skips_items_beyond_a_quarter_turn),
-            ("wheel_semantics_rect_follows_its_transform", wheel::harness_wheel_semantics_rect_follows_its_transform),
-            ("wheel_item_across_the_band_edge_reports_its_regions_once", wheel::harness_wheel_item_across_the_band_edge_reports_its_regions_once),
-            ("wheel_under_unbounded_constraints_is_a_layout_error", wheel::harness_wheel_under_unbounded_constraints_is_a_layout_error),
-            ("wheel_relays_out_when_its_item_count_changes", wheel::harness_wheel_relays_out_when_its_item_count_changes),
-            ("wheel_lays_out_along_the_horizontal_axis", wheel::harness_wheel_lays_out_along_the_horizontal_axis),
-            ("wheel_lays_out_its_window_whatever_the_item_count", wheel::harness_wheel_lays_out_its_window_whatever_the_item_count),
-            ("wheel_paints_at_most_three_opacity_groups", wheel::harness_wheel_paints_at_most_three_opacity_groups),
-            ("wheel_pulled_past_its_first_item_keeps_its_window", wheel::harness_wheel_pulled_past_its_first_item_keeps_its_window),
-            ("wheel_without_items_has_no_extent_and_shows_nothing", wheel::harness_wheel_without_items_has_no_extent_and_shows_nothing),
-            ("wheel_under_a_box_paints_in_what_is_left_of_the_window", wheel::harness_wheel_under_a_box_paints_in_what_is_left_of_the_window),
-            ("wheel_in_a_viewport_of_no_extent_keeps_its_place", wheel::harness_wheel_in_a_viewport_of_no_extent_keeps_its_place),
-            ("wheel_window_is_every_item_in_sight", wheel::harness_wheel_window_is_every_item_in_sight),
-            ("wheel_at_rest_draws_its_centre_item_under_no_scale", wheel::harness_wheel_at_rest_draws_its_centre_item_under_no_scale),
-            ("wheel_magnifies_its_centre_item_evenly_on_both_axes", wheel::harness_wheel_magnifies_its_centre_item_evenly_on_both_axes),
-            ("wheel_projects_an_items_edges_as_a_perspective_matrix_does", wheel::harness_wheel_projects_an_items_edges_as_a_perspective_matrix_does),
-            ("wheel_poses_are_finite_and_ordered_for_every_admitted_geometry", wheel::harness_wheel_poses_are_finite_and_ordered_for_every_admitted_geometry),
-            ("wheel_keeps_a_pinned_item_out_of_sight", wheel::harness_wheel_keeps_a_pinned_item_out_of_sight),
-        ],
-    );
-}
-#[test]
-fn family_tree_sliver() {
-    run_family(
-        "tree_sliver",
-        &[
-            (
-                "tree_sliver_indents_a_row_by_its_depth",
-                tree_sliver::harness_tree_sliver_indents_a_row_by_its_depth,
-            ),
-            (
-                "tree_sliver_indents_from_the_right_in_rtl",
-                tree_sliver::harness_tree_sliver_indents_from_the_right_in_rtl,
-            ),
-            (
-                "tree_sliver_paints_a_row_at_its_offset_minus_the_scroll_offset",
-                tree_sliver::harness_tree_sliver_paints_a_row_at_its_offset_minus_the_scroll_offset,
-            ),
-            (
-                "tree_sliver_reveal_clip_starts_at_the_parent_rows_trailing_edge",
-                tree_sliver::harness_tree_sliver_reveal_clip_starts_at_the_parent_rows_trailing_edge,
-            ),
-            (
-                "tree_sliver_reveal_clip_holds_under_a_scroll_offset",
-                tree_sliver::harness_tree_sliver_reveal_clip_holds_under_a_scroll_offset,
-            ),
-            (
-                "tree_sliver_a_row_under_the_reveal_clip_takes_no_hit",
-                tree_sliver::harness_tree_sliver_a_row_under_the_reveal_clip_takes_no_hit,
-            ),
-            (
-                "tree_sliver_a_nested_reveal_is_clipped_by_both_blocks",
-                tree_sliver::harness_tree_sliver_a_nested_reveal_is_clipped_by_both_blocks,
-            ),
-            (
-                "tree_sliver_a_toggle_asks_only_for_the_rows_it_adds",
-                tree_sliver::harness_tree_sliver_a_toggle_asks_only_for_the_rows_it_adds,
-            ),
-            (
-                "tree_sliver_two_toggles_in_one_update_apply_in_order",
-                tree_sliver::harness_tree_sliver_two_toggles_in_one_update_apply_in_order,
-            ),
-            (
-                "tree_sliver_an_outrun_edit_log_resets_the_index",
-                tree_sliver::harness_tree_sliver_an_outrun_edit_log_resets_the_index,
-            ),
-            (
-                "tree_sliver_a_toggle_above_the_viewport_keeps_the_top_row_in_place",
-                tree_sliver::harness_tree_sliver_a_toggle_above_the_viewport_keeps_the_top_row_in_place,
-            ),
-            (
-                "tree_sliver_the_revision_and_reveals_it_holds_are_no_change",
-                tree_sliver::harness_tree_sliver_the_revision_and_reveals_it_holds_are_no_change,
-            ),
-            (
-                "tree_sliver_a_replaced_roster_with_the_same_edit_number_resets_the_index",
-                tree_sliver::harness_tree_sliver_a_replaced_roster_with_the_same_edit_number_resets_the_index,
-            ),
-            (
-                "tree_sliver_ignores_an_item_count_that_differs_from_its_revision",
-                tree_sliver::harness_tree_sliver_ignores_an_item_count_that_differs_from_its_revision,
-            ),
-            (
-                "tree_sliver_keeps_the_top_row_in_place_when_rows_above_are_first_asked",
-                tree_sliver::harness_tree_sliver_keeps_the_top_row_in_place_when_rows_above_are_first_asked,
-            ),
-            (
-                "tree_sliver_builds_the_rows_a_hidden_block_brings_into_view",
-                tree_sliver::harness_tree_sliver_builds_the_rows_a_hidden_block_brings_into_view,
-            ),
-            (
-                "tree_sliver_asks_every_row_again_when_the_dimensions_its_rows_read_change",
-                tree_sliver::harness_tree_sliver_asks_every_row_again_when_the_dimensions_its_rows_read_change,
-            ),
-            (
-                "tree_sliver_refuses_a_non_finite_extent",
-                tree_sliver::harness_tree_sliver_refuses_a_non_finite_extent,
-            ),
-            (
-                "tree_sliver_lays_a_pinned_row_out_at_its_own_extent",
-                tree_sliver::harness_tree_sliver_lays_a_pinned_row_out_at_its_own_extent,
-            ),
-            (
-                "tree_sliver_a_walk_that_fails_owes_what_its_answers_moved",
-                tree_sliver::harness_tree_sliver_a_walk_that_fails_owes_what_its_answers_moved,
-            ),
-            (
-                "tree_sliver_a_correction_outlives_the_pass_that_asked_for_it",
-                tree_sliver::harness_tree_sliver_a_correction_outlives_the_pass_that_asked_for_it,
-            ),
-            (
-                "tree_sliver_a_change_in_a_frame_that_moves_the_offset_keeps_the_top_row",
-                tree_sliver::harness_tree_sliver_a_change_in_a_frame_that_moves_the_offset_keeps_the_top_row,
-            ),
-            (
-                "tree_sliver_a_replaced_roster_keeps_the_top_row_it_still_holds",
-                tree_sliver::harness_tree_sliver_a_replaced_roster_keeps_the_top_row_it_still_holds,
-            ),
-            (
-                "tree_sliver_a_replaced_roster_owes_nothing_of_the_rows_it_replaced",
-                tree_sliver::harness_tree_sliver_a_replaced_roster_owes_nothing_of_the_rows_it_replaced,
-            ),
-            (
-                "tree_sliver_a_failed_layout_keeps_its_row_while_the_offset_names_it",
-                tree_sliver::harness_tree_sliver_a_failed_layout_keeps_its_row_while_the_offset_names_it,
-            ),
-            (
-                "tree_sliver_a_removal_of_the_tail_with_the_top_row_lands_on_the_new_end",
-                tree_sliver::harness_tree_sliver_a_removal_of_the_tail_with_the_top_row_lands_on_the_new_end,
-            ),
-            (
-                "tree_sliver_forgets_a_pinned_rows_answer_with_the_rows_or_dimensions_it_was_for",
-                tree_sliver::harness_tree_sliver_forgets_a_pinned_rows_answer_with_the_rows_or_dimensions_it_was_for,
-            ),
-            (
-                "tree_sliver_animates_at_most_its_limit_of_blocks",
-                tree_sliver::harness_tree_sliver_animates_at_most_its_limit_of_blocks,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_editable_inline_children() {
-    run_family(
-        "editable_inline_children",
-        &[
-            (
-                "editable_steps_the_caret_over_an_inline_child",
-                editable_inline_children::harness_editable_steps_the_caret_over_an_inline_child,
-            ),
-            (
-                "editable_caret_beside_an_inline_child_has_the_line_height",
-                editable_inline_children::harness_editable_caret_beside_an_inline_child_has_the_line_height,
-            ),
-            (
-                "editable_caret_reaches_the_end_after_a_trailing_inline_child",
-                editable_inline_children::harness_editable_caret_reaches_the_end_after_a_trailing_inline_child,
-            ),
-            (
-                "editable_steps_over_two_leading_inline_children",
-                editable_inline_children::harness_editable_steps_over_two_leading_inline_children,
-            ),
-            (
-                "editable_selection_shows_over_an_inline_child_with_a_background",
-                editable_inline_children::harness_editable_selection_shows_over_an_inline_child_with_a_background,
-            ),
-            (
-                "editable_backspace_removes_an_inline_child_whole",
-                editable_inline_children::harness_editable_backspace_removes_an_inline_child_whole,
-            ),
-            (
-                "editable_offsets_agree_beside_a_multi_unit_character",
-                editable_inline_children::harness_editable_offsets_agree_beside_a_multi_unit_character,
-            ),
-            (
-                "editable_child_scrolled_out_takes_no_press_it_reaches_for",
-                editable_inline_children::harness_editable_child_scrolled_out_takes_no_press_it_reaches_for,
-            ),
-            (
-                "editable_moves_and_clips_an_inline_child_with_its_scroll",
-                editable_inline_children::harness_editable_moves_and_clips_an_inline_child_with_its_scroll,
-            ),
-            (
-                "editable_of_one_line_scrolls_through_a_position_it_shares",
-                editable_inline_children::harness_editable_of_one_line_scrolls_through_a_position_it_shares,
-            ),
-            (
-                "editable_places_an_inline_child_in_a_field_of_many_lines",
-                editable_inline_children::harness_editable_places_an_inline_child_in_a_field_of_many_lines,
-            ),
-            (
-                "editable_bounds_an_expanding_child_by_the_fields_width",
-                editable_inline_children::harness_editable_bounds_an_expanding_child_by_the_fields_width,
-            ),
-            (
-                "editable_measures_itself_with_its_inline_children",
-                editable_inline_children::harness_editable_measures_itself_with_its_inline_children,
-            ),
-            (
-                "editable_refuses_children_that_differ_from_its_placeholders",
-                editable_inline_children::harness_editable_refuses_children_that_differ_from_its_placeholders,
-            ),
-            (
-                "editable_shows_no_child_whose_layout_failed",
-                editable_inline_children::harness_editable_shows_no_child_whose_layout_failed,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_inline_children() {
-    run_family(
-        "inline_children",
-        &[
-            (
-                "paragraph_places_an_inline_child_on_its_line",
-                inline_children::harness_paragraph_places_an_inline_child_on_its_line,
-            ),
-            (
-                "paragraph_aligns_an_inline_child_to_the_baseline",
-                inline_children::harness_paragraph_aligns_an_inline_child_to_the_baseline,
-            ),
-            (
-                "paragraph_lays_each_inline_child_out_once",
-                inline_children::harness_paragraph_lays_each_inline_child_out_once,
-            ),
-            (
-                "paragraph_drops_a_truncated_inline_child_from_paint_hits_and_semantics",
-                inline_children::harness_paragraph_drops_a_truncated_inline_child_from_paint_hits_and_semantics,
-            ),
-            (
-                "paragraph_places_a_child_after_a_truncated_one",
-                inline_children::harness_paragraph_places_a_child_after_a_truncated_one,
-            ),
-            (
-                "paragraph_places_a_child_after_a_fixed_placeholder",
-                inline_children::harness_paragraph_places_a_child_after_a_fixed_placeholder,
-            ),
-            (
-                "paragraph_orders_inline_children_right_to_left_in_rtl",
-                inline_children::harness_paragraph_orders_inline_children_right_to_left_in_rtl,
-            ),
-            (
-                "paragraph_places_inline_children_in_mixed_direction_text",
-                inline_children::harness_paragraph_places_inline_children_in_mixed_direction_text,
-            ),
-            (
-                "paragraph_moves_an_inline_child_with_justified_text",
-                inline_children::harness_paragraph_moves_an_inline_child_with_justified_text,
-            ),
-            (
-                "paragraph_intrinsics_include_inline_children",
-                inline_children::harness_paragraph_intrinsics_include_inline_children,
-            ),
-            (
-                "paragraph_dry_layout_includes_inline_children",
-                inline_children::harness_paragraph_dry_layout_includes_inline_children,
-            ),
-            (
-                "paragraph_bounds_a_child_by_its_own_width_when_it_does_not_wrap",
-                inline_children::harness_paragraph_bounds_a_child_by_its_own_width_when_it_does_not_wrap,
-            ),
-            (
-                "paragraph_refuses_children_that_differ_from_its_placeholders",
-                inline_children::harness_paragraph_refuses_children_that_differ_from_its_placeholders,
-            ),
-            (
-                "paragraph_shows_no_child_after_a_failed_layout",
-                inline_children::harness_paragraph_shows_no_child_after_a_failed_layout,
-            ),
-            (
-                "paragraph_without_inline_children_lays_out_as_before",
-                inline_children::harness_paragraph_without_inline_children_lays_out_as_before,
-            ),
-            (
-                "paragraph_highlights_a_selected_inline_child_over_it",
-                inline_children::harness_paragraph_highlights_a_selected_inline_child_over_it,
-            ),
-("paragraph_reads_a_link_by_its_words", inline_children::harness_paragraph_reads_a_link_by_its_words),
-("paragraph_reads_the_widget_of_a_link_whose_words_are_cut", inline_children::harness_paragraph_reads_the_widget_of_a_link_whose_words_are_cut),
-("paragraph_reads_its_children_by_the_box_that_clips_them", inline_children::harness_paragraph_reads_its_children_by_the_box_that_clips_them),
-("paragraph_reads_the_children_of_a_silenced_text", inline_children::harness_paragraph_reads_the_children_of_a_silenced_text),
-("paragraph_reads_a_routed_link_that_says_nothing", inline_children::harness_paragraph_reads_a_routed_link_that_says_nothing),
-        ],
-    );
-}
-
-#[test]
-fn family_paragraph_overflow() {
-    run_family(
-        "paragraph_overflow",
-        &[
-            (
-                "paragraph_clips_only_what_leaves_its_box",
-                paragraph_overflow::harness_paragraph_clips_only_what_leaves_its_box,
-            ),
-            (
-                "paragraph_clips_the_blanks_that_show",
-                paragraph_overflow::harness_paragraph_clips_the_blanks_that_show,
-            ),
-            (
-                "paragraph_places_a_cut_link_by_what_is_shown",
-                paragraph_overflow::harness_paragraph_places_a_cut_link_by_what_is_shown,
-            ),
-            (
-                "paragraph_opens_a_link_by_its_glyphs_alone",
-                paragraph_overflow::harness_paragraph_opens_a_link_by_its_glyphs_alone,
-            ),
-            (
-                "paragraph_reads_a_hidden_link_in_its_place",
-                paragraph_overflow::harness_paragraph_reads_a_hidden_link_in_its_place,
-            ),
-            (
-                "paragraph_reads_its_links_again_for_another_overflow",
-                paragraph_overflow::harness_paragraph_reads_its_links_again_for_another_overflow,
-            ),
-            (
-                "paragraph_tells_the_links_its_box_shows",
-                paragraph_overflow::harness_paragraph_tells_the_links_its_box_shows,
-            ),
-            (
-                "paragraph_is_cut_by_what_leaves_some_of_it_out",
-                paragraph_overflow::harness_paragraph_is_cut_by_what_leaves_some_of_it_out,
-            ),
-            (
-                "paragraph_tells_whether_it_is_cut",
-                paragraph_overflow::harness_paragraph_tells_whether_it_is_cut,
-            ),
-            (
-                "paragraph_shows_its_carets_in_its_box",
-                paragraph_overflow::harness_paragraph_shows_its_carets_in_its_box,
-            ),
-            (
-                "paragraph_shows_a_caret_at_the_side_that_cuts_its_character",
-                paragraph_overflow::harness_paragraph_shows_a_caret_at_the_side_that_cuts_its_character,
-            ),
-            (
-                "paragraph_predicts_its_layout_in_a_low_box",
-                paragraph_overflow::harness_paragraph_predicts_its_layout_in_a_low_box,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_text_leaders() {
-    run_family(
-        "text_leaders",
-        &[
-            (
-                "paragraph_publishes_a_range_with_its_parts",
-                text_leaders::harness_paragraph_publishes_a_range_with_its_parts,
-            ),
-            (
-                "paragraph_ends_a_range_by_the_direction_of_its_runs",
-                text_leaders::harness_paragraph_ends_a_range_by_the_direction_of_its_runs,
-            ),
-            (
-                "paragraph_places_a_range_on_its_graphemes",
-                text_leaders::harness_paragraph_places_a_range_on_its_graphemes,
-            ),
-            (
-                "paragraph_publishes_what_its_box_shows_of_a_range",
-                text_leaders::harness_paragraph_publishes_what_its_box_shows_of_a_range,
-            ),
-            (
-                "paragraph_places_a_range_whatever_stands_beside_it",
-                text_leaders::harness_paragraph_places_a_range_whatever_stands_beside_it,
-            ),
-            (
-                "paragraph_keeps_the_parts_a_layout_leaves_equal",
-                text_leaders::harness_paragraph_keeps_the_parts_a_layout_leaves_equal,
-            ),
-            (
-                "editable_moves_its_places_with_its_scroll",
-                text_leaders::harness_editable_moves_its_places_with_its_scroll,
-            ),
-            (
-                "text_measures_its_places_once_per_layout",
-                text_leaders::harness_text_measures_its_places_once_per_layout,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_wrap_overflow() {
-    run_family(
-        "wrap_overflow",
-        &[
-            (
-                "wrap_stops_after_its_maximum_runs",
-                wrap_overflow::harness_wrap_stops_after_its_maximum_runs,
-            ),
-            (
-                "wrap_places_its_indicator_at_the_end_of_the_last_run",
-                wrap_overflow::harness_wrap_places_its_indicator_at_the_end_of_the_last_run,
-            ),
-            (
-                "wrap_hides_its_indicator_when_everything_fits",
-                wrap_overflow::harness_wrap_hides_its_indicator_when_everything_fits,
-            ),
-            (
-                "wrap_reports_the_number_of_hidden_children",
-                wrap_overflow::harness_wrap_reports_the_number_of_hidden_children,
-            ),
-            (
-                "wrap_split_is_stable_when_the_indicator_changes_width",
-                wrap_overflow::harness_wrap_split_is_stable_when_the_indicator_changes_width,
-            ),
-            (
-                "wrap_hidden_children_are_not_hit_or_published",
-                wrap_overflow::harness_wrap_hidden_children_are_not_hit_or_published,
-            ),
-            (
-                "wrap_without_a_maximum_lays_out_as_before",
-                wrap_overflow::harness_wrap_without_a_maximum_lays_out_as_before,
-            ),
-            (
-                "wrap_keeps_its_reserve_when_the_indicator_shrinks",
-                wrap_overflow::harness_wrap_keeps_its_reserve_when_the_indicator_shrinks,
-            ),
-            (
-                "wrap_drops_its_reserve_when_a_child_changes_size",
-                wrap_overflow::harness_wrap_drops_its_reserve_when_a_child_changes_size,
-            ),
-            (
-                "wrap_keeps_its_split_over_a_stand_in",
-                wrap_overflow::harness_wrap_keeps_its_split_over_a_stand_in,
-            ),
-            (
-                "wrap_keeps_what_it_showed_after_a_layout_that_fails",
-                wrap_overflow::harness_wrap_keeps_what_it_showed_after_a_layout_that_fails,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_wrap_flow_table() {
-    run_family(
-        "wrap_flow_table",
-        &[
-            (
-                "wrap_intrinsics_include_required_spacing",
-                harness_wrap_intrinsics_include_required_spacing,
-            ),
-            (
-                "render_wrap_wraps_to_second_run",
-                harness_render_wrap_wraps_to_second_run,
-            ),
-            (
-                "wrap_horizontal_rtl_packs_its_run_against_the_right_edge",
-                harness_wrap_horizontal_rtl_packs_its_run_against_the_right_edge,
-            ),
-            (
-                "wrap_describes_its_reading_and_vertical_directions",
-                harness_wrap_describes_its_reading_and_vertical_directions,
-            ),
-            (
-                "flow_paints_children_in_delegate_order_under_per_child_transform_layers",
-                harness_flow_paints_children_in_delegate_order_under_per_child_transform_layers,
-            ),
-            (
-                "flow_child_opacity_reaches_compositing_and_input",
-                harness_flow_child_opacity_reaches_compositing_and_input,
-            ),
-            (
-                "flow_degenerate_transform_is_never_hit_but_siblings_still_are",
-                harness_flow_degenerate_transform_is_never_hit_but_siblings_still_are,
-            ),
-            (
-                "flow_hits_where_it_painted_until_it_repaints",
-                harness_flow_hits_where_it_painted_until_it_repaints,
-            ),
-            (
-                "flow_keeps_hitting_its_last_presentation_after_a_pass_that_unwound",
-                harness_flow_keeps_hitting_its_last_presentation_after_a_pass_that_unwound,
-            ),
-            (
-                "flow_whose_delegate_panics_is_a_hole_until_it_paints",
-                harness_flow_whose_delegate_panics_is_a_hole_until_it_paints,
-            ),
-            (
-                "table_grid_lays_out_each_cell_at_its_exact_offset_and_size",
-                harness_table_grid_lays_out_each_cell_at_its_exact_offset_and_size,
-            ),
-            (
-                "table_paints_row_decoration_then_children_then_border_in_order",
-                harness_table_paints_row_decoration_then_children_then_border_in_order,
-            ),
-            (
-                "table_paints_a_new_border_and_decoration_without_a_layout",
-                harness_table_paints_a_new_border_and_decoration_without_a_layout,
-            ),
-            (
-                "table_draws_the_line_it_shares_with_another",
-                harness_table_draws_the_line_it_shares_with_another,
-            ),
-            (
-                "table_with_a_row_index_is_a_row_of_nodes",
-                harness_table_with_a_row_index_is_a_row_of_nodes,
-            ),
-            (
-                "sliver_lists_announce_all_their_items",
-                harness_sliver_lists_announce_all_their_items,
-            ),
-            (
-                "paragraph_max_lines_of_zero_changes_nothing",
-                harness_paragraph_max_lines_of_zero_changes_nothing,
-            ),
-            (
-                "rotated_box_paints_through_an_exact_quarter_turn",
-                harness_rotated_box_paints_through_an_exact_quarter_turn,
-            ),
-            (
-                "fractionally_sized_box_with_a_zero_factor_asks_for_no_room",
-                harness_fractionally_sized_box_with_a_zero_factor_asks_for_no_room,
-            ),
-            (
-                "table_baseline_alignment_lines_up_cells_on_their_shared_baseline",
-                harness_table_baseline_alignment_lines_up_cells_on_their_shared_baseline,
-            ),
-            (
-                "table_intrinsic_height_measures_the_row_then_stretches_every_cell_to_it",
-                harness_table_intrinsic_height_measures_the_row_then_stretches_every_cell_to_it,
-            ),
-            (
-                "a_cell_that_failed_is_hit_where_it_lies",
-                cells::harness_a_cell_that_failed_is_hit_where_it_lies,
-            ),
-            (
-                "a_table_asked_for_its_width_asks_for_no_height",
-                cells::harness_a_table_asked_for_its_width_asks_for_no_height,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_animation() {
-    run_family(
-        "animation",
-        &[
-            (
-                "render_animated_size_interpolates_over_several_frames_not_snap",
-                harness_render_animated_size_interpolates_over_several_frames_not_snap,
-            ),
-            (
-                "render_animated_size_retarget_mid_flight_has_no_discontinuous_jump",
-                harness_render_animated_size_retarget_mid_flight_has_no_discontinuous_jump,
-            ),
-            (
-                "render_animated_size_survives_its_owner_released_on_completion",
-                harness_render_animated_size_survives_its_owner_released_on_completion,
-            ),
-            (
-                "render_animated_size_dry_layout_after_mid_flight_release",
-                harness_render_animated_size_dry_layout_after_mid_flight_release,
-            ),
-            (
-                "render_animated_size_rests_without_a_frame_loop",
-                harness_render_animated_size_rests_without_a_frame_loop,
-            ),
-            (
-                "render_animated_size_follows_at_once_until_its_motion_takes_time",
-                harness_render_animated_size_follows_at_once_until_its_motion_takes_time,
-            ),
-            (
-                "render_animated_size_follows_a_child_that_animates_itself",
-                harness_render_animated_size_follows_a_child_that_animates_itself,
-            ),
-            (
-                "render_animated_size_goes_by_the_registry_its_motion_has",
-                harness_render_animated_size_goes_by_the_registry_its_motion_has,
-            ),
-            (
-                "render_animated_size_keeps_its_owner_through_a_curve_panic",
-                harness_render_animated_size_keeps_its_owner_through_a_curve_panic,
-            ),
-            (
-                "render_animated_size_retries_a_refused_motion",
-                harness_render_animated_size_retries_a_refused_motion,
-            ),
-            (
-                "render_animated_size_retries_a_resize_whose_curve_panicked",
-                harness_render_animated_size_retries_a_resize_whose_curve_panicked,
-            ),
-            (
-                "paint_anchor_passes_layout_hits_and_splits_a_layer",
-                harness_paint_anchor_passes_layout_hits_and_splits_a_layer,
-            ),
-            (
-                "skeleton_band_spans_its_paint_anchor",
-                harness_skeleton_band_spans_its_paint_anchor,
-            ),
-            (
-                "skeleton_band_draws_at_the_base_alpha_once",
-                harness_skeleton_band_draws_at_the_base_alpha_once,
-            ),
-            (
-                "skeleton_paints_flat_without_anchor_or_band",
-                harness_skeleton_paints_flat_without_anchor_or_band,
-            ),
-            (
-                "skeleton_sizes_by_width_factor_and_clamps_corners",
-                harness_skeleton_sizes_by_width_factor_and_clamps_corners,
-            ),
-            (
-                "skeleton_tick_repaints_without_layout",
-                harness_skeleton_tick_repaints_without_layout,
-            ),
-            (
-                "harness_skeleton_sweep_shows_what_the_phase_paints",
-                harness_skeleton_sweep_shows_what_the_phase_paints,
-            ),
-            (
-                "shimmer_mask_masks_only_mid_sweep",
-                harness_shimmer_mask_masks_only_mid_sweep,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_sliver_lists() {
-    run_family("sliver_lists", &[
-        ("sliver_carousel_geometry_and_frames", harness_sliver_carousel_geometry_and_frames),
-        (
-            "sliver_carousel_frames_listeners_hear_each_changed_layout",
-            harness_sliver_carousel_frames_listeners_hear_each_changed_layout,
-        ),
-        ("sliver_fixed_extent_list_geometry", harness_sliver_fixed_extent_list_geometry),
-        ("sliver_list_seeded_residents_laid_out_at_expected_offsets", harness_sliver_list_seeded_residents_laid_out_at_expected_offsets),
-        ("lazy_slivers_keep_a_pinned_child_out_of_band", harness_lazy_slivers_keep_a_pinned_child_out_of_band),
-        ("lazy_slivers_keep_a_pinned_child_once_scrolled_fully_past", harness_lazy_slivers_keep_a_pinned_child_once_scrolled_fully_past),
-        ("sliver_list_anchor_correction_emits_in_both_scroll_directions", harness_sliver_list_anchor_correction_emits_in_both_scroll_directions),
-        ("sliver_list_keeps_its_own_estimate_once_it_has_measured", harness_sliver_list_keeps_its_own_estimate_once_it_has_measured),
-        ("sliver_list_placement_slides_moved_children_into_place", harness_sliver_list_placement_slides_moved_children_into_place),
-        ("sliver_grid_placement_slides_tiles_between_cells", harness_sliver_grid_placement_slides_tiles_between_cells),
-        ("sliver_list_placement_displace_slides_an_item_home", harness_sliver_list_placement_displace_slides_an_item_home),
-        ("sliver_list_placement_band_reads_right_in_a_reversed_list", harness_sliver_list_placement_band_reads_right_in_a_reversed_list),
-        ("sliver_main_axis_group_composes_scroll_extents_and_places_children", harness_sliver_main_axis_group_composes_scroll_extents_and_places_children),
-        ("sliver_cross_axis_group_allocates_tracks_in_both_physical_axes", harness_sliver_cross_axis_group_allocates_tracks_in_both_physical_axes),
-        ("sliver_cross_axis_group_refuses_unrepresentable_tracks_and_missing_content_extent", harness_sliver_cross_axis_group_refuses_unrepresentable_tracks_and_missing_content_extent),
-        ("sliver_cross_axis_group_composes_pinned_obstruction_and_scroll_corrections", harness_sliver_cross_axis_group_composes_pinned_obstruction_and_scroll_corrections),
-        ("sliver_cross_axis_group_places_tracks_at_their_own_origins", harness_sliver_cross_axis_group_places_tracks_at_their_own_origins),
-        ("scrolling_lazy_request_band", harness_snapshot::scrolling_lazy_sliver_request_band_tracks_scroll_position_and_stays_bounded),
-    ]);
-}
-
-#[test]
-fn family_sliver_wrappers() {
-    run_family("sliver_wrappers", &[
-        ("sliver_padding_insets_geometry", harness_sliver_padding_insets_geometry),
-        ("sliver_constrained_cross_axis_limits_actual_layout_and_refuses_invalid_updates", harness_sliver_constrained_cross_axis_limits_actual_layout_and_refuses_invalid_updates),
-        ("sliver_to_box_adapter_scroll_extent_matches_child", harness_sliver_to_box_adapter_scroll_extent_matches_child),
-        ("sliver_fill_viewport_fraction", harness_sliver_fill_viewport_fraction),
-        ("sliver_fill_remaining_uses_viewport_remainder", harness_sliver_fill_remaining_uses_viewport_remainder),
-        ("sliver_fill_remaining_and_overscroll_fills_viewport", harness_sliver_fill_remaining_and_overscroll_fills_viewport),
-        ("sliver_fill_remaining_with_scrollable_reports_full_scroll_extent", harness_sliver_fill_remaining_with_scrollable_reports_full_scroll_extent),
-        ("sliver_ignore_pointer_blocks_hits_when_active", harness_sliver_ignore_pointer_blocks_hits_when_active),
-        ("sliver_subtree_anchor_publishes_its_id_and_the_child_geometry", harness_sliver_subtree_anchor_publishes_its_id_and_the_child_geometry),
-        ("sliver_offstage_hidden_reports_zero_geometry", harness_sliver_offstage_hidden_reports_zero_geometry),
-        ("sliver_opacity_alpha_zero_emits_no_opacity_layer", harness_sliver_opacity_alpha_zero_emits_no_opacity_layer),
-        ("sliver_animated_opacity_paint_alpha_tracks_controller_value_at_0_partial_255", harness_sliver_animated_opacity_paint_alpha_tracks_controller_value_at_0_partial_255),
-        ("sliver opacity completion survives dirty backpressure", harness_sliver_animated_opacity_completion_survives_dirty_backpressure),
-        ("sliver opacity completion survives wake failure", harness_sliver_animated_opacity_completion_survives_wake_failure),
-    ]);
-}
-
-#[test]
-fn family_viewport() {
-    run_family(
-        "viewport",
-        &[
-            (
-                "viewport_owner_release_cancels_offset_callbacks",
-                harness_viewport_owner_release_cancels_offset_callbacks,
-            ),
-            (
-                "viewport_lays_out_at_a_whole_device_pixel_of_its_offset",
-                harness_viewport_lays_out_at_a_whole_device_pixel_of_its_offset,
-            ),
-            (
-                "viewport_holds_its_scroll_in_one_layer",
-                harness_viewport_holds_its_scroll_in_one_layer,
-            ),
-            (
-                "viewport_subscribes_while_it_is_bound",
-                harness_viewport_subscribes_while_it_is_bound,
-            ),
-            (
-                "viewport_reports_what_its_offset_raises",
-                harness_viewport_reports_what_its_offset_raises,
-            ),
-            (
-                "viewport_replacement_finishes_subscription_migration_after_failure",
-                harness_viewport_replacement_finishes_subscription_migration_after_failure,
-            ),
-            (
-                "viewport_stacks_two_slivers",
-                harness_viewport_stacks_two_slivers,
-            ),
-            (
-                "viewport_names_the_slivers_laid_out_before_one",
-                harness_viewport_names_the_slivers_laid_out_before_one,
-            ),
-            (
-                "viewport_predicts_the_size_it_takes",
-                harness_viewport_predicts_the_size_it_takes,
-            ),
-            (
-                "viewport_is_a_repaint_boundary",
-                harness_viewport_is_a_repaint_boundary,
-            ),
-            (
-                "shrink_wrapping_viewport_sizes_to_sliver_extent_under_unbounded_main_axis",
-                harness_shrink_wrapping_viewport_sizes_to_sliver_extent_under_unbounded_main_axis,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_single_child_viewport() {
-    run_family(
-        "single_child_viewport",
-        &[
-            (
-                "single_child_viewport_takes_the_size_of_its_child",
-                single_child_viewport::harness_single_child_viewport_takes_the_size_of_its_child,
-            ),
-            (
-                "single_child_viewport_scrolls_its_child",
-                single_child_viewport::harness_single_child_viewport_scrolls_its_child,
-            ),
-            (
-                "single_child_viewport_turns_with_its_direction",
-                single_child_viewport::harness_single_child_viewport_turns_with_its_direction,
-            ),
-            (
-                "single_child_viewport_follows_the_size_of_its_content",
-                single_child_viewport::harness_single_child_viewport_follows_the_size_of_its_content,
-            ),
-            (
-                "single_child_viewport_keeps_its_offset_over_a_stand_in",
-                single_child_viewport::harness_single_child_viewport_keeps_its_offset_over_a_stand_in,
-            ),
-            (
-                "single_child_viewport_clips_over_a_stand_in",
-                single_child_viewport::harness_single_child_viewport_clips_over_a_stand_in,
-            ),
-            (
-                "single_child_viewport_takes_a_given_extent_over_a_stand_in",
-                single_child_viewport::harness_single_child_viewport_takes_a_given_extent_over_a_stand_in,
-            ),
-            (
-                "single_child_viewport_asks_its_child_as_it_lays_it_out",
-                single_child_viewport::harness_single_child_viewport_asks_its_child_as_it_lays_it_out,
-            ),
-            (
-                "single_child_viewport_publishes_what_its_cache_reaches",
-                single_child_viewport::harness_single_child_viewport_publishes_what_its_cache_reaches,
-            ),
-            (
-                "single_child_viewport_wraps_its_child_before_it_scrolls",
-                single_child_viewport::harness_single_child_viewport_wraps_its_child_before_it_scrolls,
-            ),
-            (
-                "single_child_viewport_describes_its_configuration",
-                single_child_viewport::harness_single_child_viewport_describes_its_configuration,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_persistent_header() {
-    run_family("persistent_header", &[
-        ("swapping_the_snap_controller_moves_the_layout_listener", harness_swapping_the_snap_controller_moves_the_layout_listener),
-        ("floating_persistent_header_settled_at_its_edge_starts_no_snap", harness_floating_persistent_header_settled_at_its_edge_starts_no_snap),
-        ("sliver_persistent_header_scrolling_shrinks_then_scrolls_off", harness_sliver_persistent_header_scrolling_shrinks_then_scrolls_off),
-        ("sliver_persistent_header_scrolling_stretch_trigger_runs_once_per_crossing", harness_sliver_persistent_header_scrolling_stretch_trigger_runs_once_per_crossing),
-        ("sliver_persistent_header_pinned_stays_at_zero_and_reports_max_scroll_obstruction_extent", harness_sliver_persistent_header_pinned_stays_at_zero_and_reports_max_scroll_obstruction_extent),
-        ("sliver_persistent_header_floating_reveals_on_reverse_scroll_and_pointer_scroll_start_direction_permits_reveal", harness_sliver_persistent_header_floating_reveals_on_reverse_scroll_and_pointer_scroll_start_direction_permits_reveal),
-        ("sliver_persistent_header_floating_reveals_once_when_its_layout_is_retried", harness_sliver_persistent_header_floating_reveals_once_when_its_layout_is_retried),
-        ("sliver_persistent_header_scrolling_stretches_by_over_scroll_alone", harness_sliver_persistent_header_scrolling_stretches_by_over_scroll_alone),
-        ("sliver_persistent_header_floating_pinned_shares_reveal_sequence_but_clamps_paint_extent_and_stays_pinned", harness_sliver_persistent_header_floating_pinned_shares_reveal_sequence_but_clamps_paint_extent_and_stays_pinned),
-        ("floating_persistent_header_settle_waits_for_the_last_scroll_steps_layout", child_sized_header::harness_floating_persistent_header_settle_waits_for_the_last_scroll_steps_layout),
-    ]);
-}
-
-#[test]
-fn family_recovery() {
-    run_family(
-        "recovery",
-        &[
-            (
-                "custom_paint_old_painter_retirement_cannot_erase_the_replacement",
-                harness_custom_paint_old_painter_retirement_cannot_erase_the_replacement,
-            ),
-            (
-                "custom_paint_comparison_failure_keeps_the_old_presentation",
-                harness_custom_paint_comparison_failure_keeps_the_old_presentation,
-            ),
-            (
-                "custom_paint_failed_subscription_is_inert_and_can_be_replaced",
-                harness_custom_paint_failed_subscription_is_inert_and_can_be_replaced,
-            ),
-            (
-                "custom_paint_owner_release_preserves_first_retirement_failure",
-                harness_custom_paint_owner_release_preserves_first_retirement_failure,
-            ),
-            (
-                "custom_paint_a_replaced_painter_leaves_their_listenable_first",
-                harness_custom_paint_a_replaced_painter_leaves_their_listenable_first,
-            ),
-            (
-                "custom_paint_failed_replacement_commits_new_painter_and_revokes_old_relay",
-                harness_custom_paint_failed_replacement_commits_new_painter_and_revokes_old_relay,
-            ),
-            (
-                "flow_subscription_migration_and_owner_release_finish_after_failure",
-                harness_flow_subscription_migration_and_owner_release_finish_after_failure,
-            ),
-            (
-                "custom_paint_detach_finishes_both_subscriptions_after_failure",
-                harness_custom_paint_detach_finishes_both_subscriptions_after_failure,
-            ),
-            (
-                "custom_paint_owner_release_removes_external_subscriptions",
-                harness_custom_paint_owner_release_removes_external_subscriptions,
-            ),
-            #[cfg(debug_assertions)]
-            (
-                "custom_paint_unbalanced_save_reports_a_paint_panic",
-                harness_custom_paint_unbalanced_save_reports_a_paint_panic,
-            ),
-            (
-                "viewport_degraded_pass_does_not_move_the_scroll_position",
-                harness_viewport_degraded_pass_does_not_move_the_scroll_position,
-            ),
-            (
-                "viewport_applies_a_correction_once_when_the_layout_after_it_fails",
-                harness_viewport_applies_a_correction_once_when_the_layout_after_it_fails,
-            ),
-            (
-                "viewport_lays_out_only_the_slivers_a_change_reaches",
-                harness_viewport_lays_out_only_the_slivers_a_change_reaches,
-            ),
-            (
-                "viewport_does_not_serve_a_cache_built_by_a_degraded_pass",
-                harness_viewport_does_not_serve_a_cache_built_by_a_degraded_pass,
-            ),
-            (
-                "sliver_list_failed_child_keeps_its_extent_through_recovery",
-                harness_sliver_list_failed_child_keeps_its_extent_through_recovery,
-            ),
-            (
-                "sliver_list_poisoned_child_that_never_laid_out_keeps_its_estimate",
-                harness_sliver_list_poisoned_child_that_never_laid_out_keeps_its_estimate,
-            ),
-            (
-                "sliver_list_measures_a_resident_laid_out_over_a_failed_descendant",
-                harness_sliver_list_measures_a_resident_laid_out_over_a_failed_descendant,
-            ),
-        ],
-    );
-}
-
 fn harness_constrained_box_preserves_large_finite_bound() {
     let width = f64::MAX / 8.0;
     let run = RenderTester::mount(
@@ -23544,6 +20755,7 @@ fn harness_constrained_box_preserves_large_finite_bound() {
     assert_eq!(run.box_geometry(run.id("child")), Size::new(width, 10.0));
 }
 
+#[test]
 fn harness_constrained_box_keeps_hundredth_quantization() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderConstrainedBox::new(
@@ -23557,6 +20769,7 @@ fn harness_constrained_box_keeps_hundredth_quantization() {
     assert_eq!(run.box_geometry(run.id("child")), Size::new(10.0, 20.01));
 }
 
+#[test]
 fn harness_intrinsic_width_preserves_size_with_tiny_step() {
     let mut run = RenderTester::mount(
         box_node(Mounted::new(RenderIntrinsicWidth::new(
@@ -23573,6 +20786,7 @@ fn harness_intrinsic_width_preserves_size_with_tiny_step() {
     assert_eq!(run.max_intrinsic_width(root, 100.0), 40.0);
 }
 
+#[test]
 fn harness_intrinsic_width_rounds_up_to_ordinary_step() {
     let mut run = RenderTester::mount(
         box_node(Mounted::new(RenderIntrinsicWidth::new(Some(30.0), None)))
@@ -23692,8 +20906,8 @@ fn a_custom_paint_is_hit_by_its_painters_around_its_child() {
 #[test]
 fn a_painter_is_asked_for_its_listenable_once() {
     #[derive(Debug)]
-    struct Asked(Rc<Cell<usize>>);
-    impl CustomPainter for Asked {
+    struct CallCounter(Rc<Cell<usize>>);
+    impl CustomPainter for CallCounter {
         fn paint(&self, _: &mut CustomPaintContext<'_>) {}
         fn should_repaint(&self, _: &dyn CustomPainter) -> bool {
             false
@@ -23704,7 +20918,7 @@ fn a_painter_is_asked_for_its_listenable_once() {
         }
     }
     let asked = Rc::new(Cell::new(0));
-    let painter: Rc<dyn CustomPainter> = Rc::new(Asked(Rc::clone(&asked)));
+    let painter: Rc<dyn CustomPainter> = Rc::new(CallCounter(Rc::clone(&asked)));
     let node = custom_paint(Some(Rc::clone(&painter)), None, Size::new(20.0, 20.0));
     let mut run = RenderTester::mount(box_node(node)).run_frame();
     let root = run.root();
@@ -23714,7 +20928,7 @@ fn a_painter_is_asked_for_its_listenable_once() {
     show_painters(
         &mut run,
         root,
-        Some(Rc::new(Asked(Rc::clone(&asked)))),
+        Some(Rc::new(CallCounter(Rc::clone(&asked)))),
         None,
     );
     assert_eq!(asked.get(), 2, "another");
@@ -23782,6 +20996,7 @@ fn a_sized_box_describes_an_infinite_dimension_as_infinite() {
 /// +            _ => flui_rendering::RenderUpdateImpact::LAYOUT,
 /// +        }
 /// ```
+#[test]
 fn harness_editable_direction_relays_out_and_describes_again() {
     let mut editable = RenderEditable::new("edit me", TextStyle::default(), TextDirection::Ltr);
     assert_eq!(
@@ -24181,223 +21396,5 @@ fn sliver_band_steady_scroll_allocates_zero_heap() {
     assert_eq!(
         counts.allocations, 0,
         "steady-state RenderSliverList scroll pass within warm residents must allocate 0 heap blocks, got {counts:?}"
-    );
-}
-
-#[test]
-fn family_blend_group() {
-    run_family(
-        "blend_group",
-        &[
-            (
-                "blend_group_changes_its_composite_without_a_paint_of_the_child",
-                blend_group::harness_blend_group_changes_its_composite_without_a_paint_of_the_child,
-            ),
-            (
-                "blend_group_at_alpha_zero_is_hidden_unless_its_mode_reads_it",
-                blend_group::harness_blend_group_at_alpha_zero_is_hidden_unless_its_mode_reads_it,
-            ),
-            (
-                "blend_group_with_no_child_pushes_no_layer",
-                blend_group::harness_blend_group_with_no_child_pushes_no_layer,
-            ),
-            (
-                "mask_with_no_child_pushes_no_layer",
-                blend_group::harness_mask_with_no_child_pushes_no_layer,
-            ),
-            (
-                "mask_opens_a_clip_and_two_groups",
-                blend_group::harness_mask_opens_a_clip_and_two_groups,
-            ),
-            (
-                "mask_shows_its_first_child_inside_its_box",
-                blend_group::harness_mask_shows_its_first_child_inside_its_box,
-            ),
-            (
-                "a_flow_child_at_alpha_zero_is_drawn_under_a_mode_that_reads_it",
-                blend_group::harness_a_flow_child_at_alpha_zero_is_drawn_under_a_mode_that_reads_it,
-            ),
-            (
-                "mask_lays_its_mask_out_at_the_size_of_its_content",
-                blend_group::harness_mask_lays_its_mask_out_at_the_size_of_its_content,
-            ),
-            (
-                "a_masked_subtree_is_hit_where_its_content_is",
-                blend_group::harness_a_masked_subtree_is_hit_where_its_content_is,
-            ),
-            (
-                "a_mask_child_is_not_hit_or_published",
-                blend_group::harness_a_mask_child_is_not_hit_or_published,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_filters() {
-    run_family(
-        "filters",
-        &[
-            (
-                "color_filtered_changes_its_filter_without_a_paint_of_the_child",
-                filters::harness_color_filtered_changes_its_filter_without_a_paint_of_the_child,
-            ),
-            (
-                "image_filtered_changes_its_filter_without_a_paint_of_the_child",
-                filters::harness_image_filtered_changes_its_filter_without_a_paint_of_the_child,
-            ),
-            (
-                "image_filtered_pushes_no_layer_while_disabled",
-                filters::harness_image_filtered_pushes_no_layer_while_disabled,
-            ),
-            (
-                "a_filter_with_no_child_pushes_no_layer",
-                filters::harness_a_filter_with_no_child_pushes_no_layer,
-            ),
-            (
-                "a_filtered_subtree_is_hit_where_it_is_laid_out",
-                filters::harness_a_filtered_subtree_is_hit_where_it_is_laid_out,
-            ),
-            (
-                "image_filtered_keeps_its_pivot_in_the_box",
-                filters::harness_image_filtered_keeps_its_pivot_in_the_box,
-            ),
-            (
-                "an_animated_filter_keeps_its_filter_at_a_step_that_is_not_finite",
-                filters::harness_an_animated_filter_keeps_its_filter_at_a_step_that_is_not_finite,
-            ),
-            (
-                "a_filtered_nodes_effects_read_allocates_nothing",
-                filters::harness_a_filtered_nodes_effects_read_allocates_nothing,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_space_3d() {
-    run_family(
-        "space_3d",
-        &[
-            (
-                "space_3d_draws_its_planes_from_the_farthest_and_hits_the_nearest",
-                space_3d::harness_space_3d_draws_its_planes_from_the_farthest_and_hits_the_nearest,
-            ),
-            (
-                "space_3d_has_the_highest_baseline_of_its_planes",
-                space_3d::harness_space_3d_has_the_highest_baseline_of_its_planes,
-            ),
-            (
-                "space_3d_states_the_box_of_each_plane",
-                space_3d::harness_space_3d_states_the_box_of_each_plane,
-            ),
-            (
-                "space_3d_draws_a_wide_plane_behind_a_narrow_one_first",
-                space_3d::harness_space_3d_draws_a_wide_plane_behind_a_narrow_one_first,
-            ),
-            (
-                "space_3d_neither_draws_nor_hits_a_hidden_back",
-                space_3d::harness_space_3d_neither_draws_nor_hits_a_hidden_back,
-            ),
-            (
-                "space_3d_answers_where_a_plane_is_drawn",
-                space_3d::harness_space_3d_answers_where_a_plane_is_drawn,
-            ),
-            (
-                "space_3d_is_hit_on_a_plane_past_its_box",
-                space_3d::harness_space_3d_is_hit_on_a_plane_past_its_box,
-            ),
-            (
-                "space_3d_stands_a_plane_with_no_place_in_the_middle",
-                space_3d::harness_space_3d_stands_a_plane_with_no_place_in_the_middle,
-            ),
-            (
-                "space_3d_shows_each_of_two_that_cross_where_it_is_nearer",
-                space_3d::harness_space_3d_shows_each_of_two_that_cross_where_it_is_nearer,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_mesh_gradient() {
-    run_family(
-        "mesh_gradient",
-        &[
-            (
-                "mesh_gradient_fills_its_box_behind_its_child",
-                mesh_gradient::harness_mesh_gradient_fills_its_box_behind_its_child,
-            ),
-            (
-                "mesh_gradient_is_cut_at_its_box",
-                mesh_gradient::harness_mesh_gradient_is_cut_at_its_box,
-            ),
-            (
-                "mesh_gradient_paints_again_for_another_mesh",
-                mesh_gradient::harness_mesh_gradient_paints_again_for_another_mesh,
-            ),
-            (
-                "animated_mesh_gradient_states_its_mesh_and_its_track",
-                mesh_gradient::harness_animated_mesh_gradient_states_its_mesh_and_its_track,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_tap_region() {
-    run_family(
-        "tap_region",
-        &[
-            (
-                "tap_region_marks_its_hit_entry_and_joins_the_hits_below",
-                tap_region::harness_tap_region_marks_its_hit_entry_and_joins_the_hits_below,
-            ),
-            (
-                "tap_region_scope_marks_its_hit_entry",
-                tap_region::harness_tap_region_scope_marks_its_hit_entry,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn family_toolbar_pages() {
-    run_family(
-        "toolbar_pages",
-        &[
-            (
-                "toolbar_pages_fill_each_page_and_step_between_them",
-                toolbar_pages::harness_toolbar_pages_fill_each_page_and_step_between_them,
-            ),
-            (
-                "toolbar_pages_show_no_button_when_one_page_holds_every_item",
-                toolbar_pages::harness_toolbar_pages_show_no_button_when_one_page_holds_every_item,
-            ),
-            (
-                "toolbar_pages_fit_an_item_wider_than_its_page",
-                toolbar_pages::harness_toolbar_pages_fit_an_item_wider_than_its_page,
-            ),
-            (
-                "toolbar_pages_mirror_a_right_to_left_page",
-                toolbar_pages::harness_toolbar_pages_mirror_a_right_to_left_page,
-            ),
-            (
-                "toolbar_pages_report_their_intrinsics",
-                toolbar_pages::harness_toolbar_pages_report_their_intrinsics,
-            ),
-            (
-                "toolbar_pages_keep_no_room_for_a_button_the_rest_does_not_need",
-                toolbar_pages::harness_toolbar_pages_keep_no_room_for_a_button_the_rest_does_not_need,
-            ),
-            (
-                "toolbar_pages_clip_a_page_wider_than_its_room",
-                toolbar_pages::harness_toolbar_pages_clip_a_page_wider_than_its_room,
-            ),
-            (
-                "toolbar_pages_fill_their_height_and_hold_their_divider",
-                toolbar_pages::harness_toolbar_pages_fill_their_height_and_hold_their_divider,
-            ),
-        ],
     );
 }

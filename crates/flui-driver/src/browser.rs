@@ -80,7 +80,7 @@ pub fn on_pipes(executable: &std::path::Path) -> std::process::Command {
 }
 
 #[cfg(feature = "chrome")]
-pub(crate) use self::start::{Started, installed, start};
+pub(crate) use self::start::{StartingBrowser, installed, start};
 
 #[cfg(feature = "chrome")]
 mod start {
@@ -166,7 +166,7 @@ mod start {
     }
 
     /// A browser as it starts.
-    pub(crate) struct Started {
+    pub(crate) struct StartingBrowser {
         pub(crate) browser: Browser,
         /// What it reads its commands from.
         pub(crate) commands: PipeWriter,
@@ -234,7 +234,7 @@ mod start {
     /// # Errors
     ///
     /// When it cannot be started.
-    pub(crate) fn start(executable: &Path, (width, height): (u32, u32)) -> Result<Started> {
+    pub(crate) fn start(executable: &Path, (width, height): (u32, u32)) -> Result<StartingBrowser> {
         // The shell a browser starts through on Unix would name a missing one on its stderr alone.
         std::fs::metadata(executable).map_err(|error| {
             io::Error::new(
@@ -259,7 +259,7 @@ mod start {
             command.command.arg("--no-sandbox");
         }
         command.command.arg("about:blank");
-        Ok(Started {
+        Ok(StartingBrowser {
             browser: Browser {
                 process: command.spawn()?,
                 profile,
@@ -282,24 +282,24 @@ mod start {
 
     /// A command that starts a browser on its pipes, with this process's copies of the browser's ends, which
     /// close once it runs: its end is then the end of what it writes.
-    struct Piped {
+    struct PipedCommand {
         command: Command,
         #[cfg(windows)]
         ends: (PipeReader, PipeWriter),
     }
 
     #[cfg(not(windows))]
-    fn piped(executable: &Path, reads: PipeReader, writes: PipeWriter) -> Piped {
+    fn piped(executable: &Path, reads: PipeReader, writes: PipeWriter) -> PipedCommand {
         let mut command = super::on_pipes(executable);
         command
             .stdin(reads)
             .stdout(writes)
             .arg("--remote-debugging-pipe");
-        Piped { command }
+        PipedCommand { command }
     }
 
     #[cfg(windows)]
-    fn piped(executable: &Path, reads: PipeReader, writes: PipeWriter) -> Piped {
+    fn piped(executable: &Path, reads: PipeReader, writes: PipeWriter) -> PipedCommand {
         use std::os::windows::io::AsRawHandle as _;
         use std::process::Stdio;
 
@@ -314,13 +314,13 @@ mod start {
                 named(reads.as_raw_handle()),
                 named(writes.as_raw_handle())
             ));
-        Piped {
+        PipedCommand {
             command,
             ends: (reads, writes),
         }
     }
 
-    impl Piped {
+    impl PipedCommand {
         /// Starts it. On Windows a child inherits every handle that may be inherited, so the two ends may
         /// for the time of this call alone; a process another thread starts meanwhile takes them too, which
         /// the session outlasts (ADR-0531 §2).

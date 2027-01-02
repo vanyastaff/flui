@@ -15,44 +15,11 @@ use flui_native::testing::{
     HeadlessExitReevaluation, HeadlessOpenWindows, HeadlessOwnerTurns, HeadlessPlatform,
 };
 use flui_native::{
-    OpenWindowError, OwnerPlatform, PendingWindow, Platform as _, ProxySendError, WindowRequest,
+    MainWindowReceipt, OpenWindowError, OwnerPlatform, PendingWindow, Platform as _, ProxySendError,
 };
 use flui_platform::{WindowHandler, WindowOptions};
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_handler::RecordingWindowHandler;
-
-#[test]
-fn proxy_open_window_contract() {
-    crate::run_table(
-        "proxy_open_window_contract",
-        &[
-            (
-                "a_window_asked_for_on_another_thread_opens_in_the_owners_next_turn",
-                a_window_asked_for_on_another_thread_opens_in_the_owners_next_turn,
-            ),
-            (
-                "requests_open_in_order_and_a_full_queue_hands_the_request_back",
-                requests_open_in_order_and_a_full_queue_hands_the_request_back,
-            ),
-            (
-                "a_factory_that_panics_fails_its_open_and_the_next_one_opens",
-                a_factory_that_panics_fails_its_open_and_the_next_one_opens,
-            ),
-            (
-                "a_request_its_requester_let_go_of_opens_nothing",
-                a_request_its_requester_let_go_of_opens_nothing,
-            ),
-            (
-                "a_quit_refuses_the_opens_still_queued",
-                a_quit_refuses_the_opens_still_queued,
-            ),
-            (
-                "opened_window_resolves_only_on_its_own_owner_while_open",
-                opened_window_resolves_only_on_its_own_owner_while_open,
-            ),
-        ],
-    );
-}
 
 struct Session {
     owner: OwnerPlatform,
@@ -90,14 +57,15 @@ fn session_of(platform: HeadlessPlatform) -> Session {
 type Built = Arc<CrossThreadMutex<Vec<(usize, ThreadId)>>>;
 
 /// A request whose factory records `label` and the thread it runs on.
-fn request(label: usize, built: &Built) -> WindowRequest {
+fn request(label: usize, built: &Built) -> MainWindowReceipt {
     let built = Arc::clone(built);
-    WindowRequest::new(WindowOptions::default(), move || {
+    MainWindowReceipt::new(WindowOptions::default(), move || {
         built.lock().push((label, thread::current().id()));
         RecordingWindowHandler::new() as Rc<dyn WindowHandler>
     })
 }
 
+#[test]
 fn a_window_asked_for_on_another_thread_opens_in_the_owners_next_turn() {
     let session = session();
     let built = Built::default();
@@ -133,6 +101,7 @@ fn a_window_asked_for_on_another_thread_opens_in_the_owners_next_turn() {
     );
 }
 
+#[test]
 fn requests_open_in_order_and_a_full_queue_hands_the_request_back() {
     let session = session();
     let built = Built::default();
@@ -146,7 +115,7 @@ fn requests_open_in_order_and_a_full_queue_hands_the_request_back() {
         .collect();
 
     let refused = proxy
-        .open_window(WindowRequest::new(
+        .open_window(MainWindowReceipt::new(
             WindowOptions::default().title("one too many"),
             || RecordingWindowHandler::new() as Rc<dyn WindowHandler>,
         ))
@@ -190,12 +159,13 @@ fn requests_open_in_order_and_a_full_queue_hands_the_request_back() {
         .expect("the drained queue has room again");
 }
 
+#[test]
 fn a_factory_that_panics_fails_its_open_and_the_next_one_opens() {
     let session = session();
     let built = Built::default();
     let proxy = session.owner.proxy();
     let mut panicking = proxy
-        .open_window(WindowRequest::new(WindowOptions::default(), || {
+        .open_window(MainWindowReceipt::new(WindowOptions::default(), || {
             panic!("the factory gave up")
         }))
         .expect("the owner takes the open");
@@ -216,6 +186,7 @@ fn a_factory_that_panics_fails_its_open_and_the_next_one_opens() {
     assert!(session.windows.get(id).is_some());
 }
 
+#[test]
 fn a_request_its_requester_let_go_of_opens_nothing() {
     let session = session();
     let built = Built::default();
@@ -231,6 +202,7 @@ fn a_request_its_requester_let_go_of_opens_nothing() {
     assert!(session.windows.all().is_empty(), "no window opened");
 }
 
+#[test]
 fn a_quit_refuses_the_opens_still_queued() {
     let session = session();
     let built = Built::default();
@@ -259,6 +231,7 @@ fn a_quit_refuses_the_opens_still_queued() {
     );
 }
 
+#[test]
 fn opened_window_resolves_only_on_its_own_owner_while_open() {
     let first = session();
     let other = session();
@@ -303,31 +276,6 @@ fn opened_window_resolves_only_on_its_own_owner_while_open() {
     );
 }
 
-#[test]
-fn proxy_exit_policy_request_contract() {
-    crate::run_table(
-        "proxy_exit_policy_request_contract",
-        &[
-            (
-                "an_exit_policy_request_from_another_thread_is_asked_in_the_owners_next_turn",
-                an_exit_policy_request_from_another_thread_is_asked_in_the_owners_next_turn,
-            ),
-            (
-                "an_owner_that_opens_no_windows_for_other_threads_still_takes_the_request",
-                an_owner_that_opens_no_windows_for_other_threads_still_takes_the_request,
-            ),
-            (
-                "an_exit_policy_request_on_the_owner_asks_the_platform_at_once",
-                an_exit_policy_request_on_the_owner_asks_the_platform_at_once,
-            ),
-            (
-                "an_exit_policy_request_after_the_quit_hears_the_owner_is_gone",
-                an_exit_policy_request_after_the_quit_hears_the_owner_is_gone,
-            ),
-        ],
-    );
-}
-
 /// Ask from a worker thread, which reaches the platform only through the
 /// owner: nothing of the platform runs there.
 fn ask_from_another_thread(session: &Session) {
@@ -340,6 +288,7 @@ fn ask_from_another_thread(session: &Session) {
 
 /// A worker's request reaches the platform in the owner's next turn, on the
 /// owner; a burst of them is one request.
+#[test]
 fn an_exit_policy_request_from_another_thread_is_asked_in_the_owners_next_turn() {
     let session = session();
     ask_from_another_thread(&session);
@@ -357,6 +306,7 @@ fn an_exit_policy_request_from_another_thread_is_asked_in_the_owners_next_turn()
 
 /// The headless owner that defers its own opens serves no window open for
 /// other threads, and still asks its exit policy for them.
+#[test]
 fn an_owner_that_opens_no_windows_for_other_threads_still_takes_the_request() {
     let platform = HeadlessPlatform::new();
     let _deferred = platform.enable_deferred_window_open();
@@ -378,6 +328,7 @@ fn an_owner_that_opens_no_windows_for_other_threads_still_takes_the_request() {
 }
 
 /// Once the owner quit, a request is refused and the platform is not asked.
+#[test]
 fn an_exit_policy_request_after_the_quit_hears_the_owner_is_gone() {
     let session = session();
     let proxy = session.owner.proxy();
@@ -394,6 +345,7 @@ fn an_exit_policy_request_after_the_quit_hears_the_owner_is_gone() {
 }
 
 /// On the owner the platform is asked at once: no turn is spent on it.
+#[test]
 fn an_exit_policy_request_on_the_owner_asks_the_platform_at_once() {
     let session = session();
     session

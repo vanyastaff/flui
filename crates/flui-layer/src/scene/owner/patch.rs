@@ -63,7 +63,7 @@ impl Scratch {
 }
 
 /// A validated patch, built on a copy of the version.
-pub(super) struct Built {
+pub(super) struct BuiltPatch {
     pub(super) next: VersionInner,
     pub(super) cost: TableCost,
     pub(super) depth_updates: u64,
@@ -95,7 +95,7 @@ impl<'a> Patch<'a> {
         surface: (u32, u32),
         planted: Option<usize>,
         share: bool,
-    ) -> Result<Built, SceneError> {
+    ) -> Result<BuiltPatch, SceneError> {
         scratch.reset();
         let base = current.inner();
         // A refused patch drops `next` with the spares it wrote into: they are
@@ -152,7 +152,7 @@ impl<'a> Patch<'a> {
             (footprint, replaced)
         });
         let ((damage, footprint_cost), replaced) = footprint?;
-        Ok(Built {
+        Ok(BuiltPatch {
             next: patch.next,
             cost: patch.scratch.spares.take_cost(),
             depth_updates: patch.depth_updates,

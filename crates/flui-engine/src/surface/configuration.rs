@@ -12,7 +12,7 @@ use crate::{
 };
 
 /// The configuration a surface was given.
-pub(super) struct Configured {
+pub(super) struct SurfaceSettings {
     /// The swap chain it made.
     pub(super) chain: HeldChain,
     /// The size of the window's frames, at the top left corner of a swap chain
@@ -72,7 +72,7 @@ pub(super) struct ModeOffer {
     pub(super) offered: Vec<wgpu::PresentMode>,
 }
 
-impl Configured {
+impl SurfaceSettings {
     /// The working format and size the painter renders a frame of this
     /// configuration in.
     pub(super) fn target(&self) -> (wgpu::TextureFormat, (u32, u32)) {

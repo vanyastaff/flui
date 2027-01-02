@@ -41,7 +41,7 @@ pub struct RenderAnimatedOpacity {
 
 /// How a reading of the opacity is painted.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Painted {
+enum OpacityPaint {
     Nothing,
     /// The child as it is.
     Opaque,
@@ -49,7 +49,7 @@ enum Painted {
     Layered,
 }
 
-impl Painted {
+impl OpacityPaint {
     fn of(reading: Reading<'_, f64, Arc<MotionTrack>>) -> Self {
         let composite = PaintOpacity::new(*reading.value).composite();
         // A track that rests at nothing still shows the child on its way there.
@@ -69,10 +69,10 @@ fn change(
     shown: Reading<'_, f64, Arc<MotionTrack>>,
     next: Reading<'_, f64, Arc<MotionTrack>>,
 ) -> RenderUpdateImpact {
-    let painted = Painted::of(shown);
-    let mut impact = if painted != Painted::of(next) {
+    let opacity_paint = OpacityPaint::of(shown);
+    let mut impact = if opacity_paint != OpacityPaint::of(next) {
         RenderUpdateImpact::PAINT
-    } else if painted == Painted::Layered {
+    } else if opacity_paint == OpacityPaint::Layered {
         RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
     } else {
         RenderUpdateImpact::NONE
@@ -154,14 +154,14 @@ impl Render for RenderAnimatedOpacity {
                 effects.fade = Some(Arc::clone(track));
                 return effects;
             }
-            match Painted::of(opacity) {
-                Painted::Layered => {
+            match OpacityPaint::of(opacity) {
+                OpacityPaint::Layered => {
                     PaintEffects::NONE.with_opacity(PaintOpacity::new(*opacity.value))
                 }
-                Painted::Nothing | Painted::Opaque => PaintEffects::NONE,
+                OpacityPaint::Nothing | OpacityPaint::Opaque => PaintEffects::NONE,
             }
         })
-        .skip_paint(|node| Painted::of(node.opacity.reading()) == Painted::Nothing)
+        .skip_paint(|node| OpacityPaint::of(node.opacity.reading()) == OpacityPaint::Nothing)
         .visits(|shown, _slot| {
             shown.node.always_include_semantics || *shown.node.opacity.value() > 0.0
         });

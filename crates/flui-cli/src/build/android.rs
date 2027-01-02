@@ -4,9 +4,10 @@ use tokio::process::Command;
 
 use crate::app_id::AppId;
 use crate::build::android_signing::SigningKey;
+use crate::build::app_icon::AppIcon;
 use crate::build::error::{BuildError, BuildResult};
 use crate::build::platform::{BuildArtifacts, BuilderContext, FinalArtifacts, Profile};
-use crate::build::util::{check_command_exists, environment, process};
+use crate::build::toolchain::{check_command_exists, environment, process};
 
 /// The ABIs Android names that FLUI builds for.
 pub(crate) const ABIS: [&str; 4] = ["arm64-v8a", "armeabi-v7a", "x86_64", "x86"];
@@ -34,23 +35,23 @@ pub(crate) struct AndroidBuilder {
     java_home: Option<PathBuf>,
 }
 
-/// What a package states besides its code: its version and the key it is
-/// signed with, both from `flui.toml`.
+/// What a package states besides its code: its version, its icon and the key it is
+/// signed with, all from `flui.toml`.
 struct PackageFacts {
     config: crate::config::FluiConfig,
     version_code: u32,
     version_name: String,
     signing: SigningKey,
+    /// The launcher's icon, where `flui.toml` names one (`[app] icon`).
+    icon: Option<AppIcon>,
 }
 
 /// What the build puts into a package beside its libraries.
 struct PackageContents<'a> {
     declarations: &'a crate::declarations::Declarations,
     assets: &'a [crate::build::assets::PackagedAsset],
-    /// The resource naming the application's languages, where it declares any.
-    locales: Option<&'a Path>,
-    /// The files of the theme the manifest names.
-    theme: &'a [PathBuf],
+    /// The resource files the manifest names: the theme, the icon and the list of languages.
+    resources: &'a [PathBuf],
 }
 
 impl AndroidBuilder {
@@ -112,11 +113,16 @@ impl AndroidBuilder {
             &|name| std::env::var_os(name),
             &crate::build::android_signing::path_kind,
         )?;
+        let icon = config.app.icon.as_deref();
+        let icon = icon
+            .map(|named| AppIcon::read(&self.workspace_root, named))
+            .transpose()?;
         Ok(PackageFacts {
             config,
             version_code,
             version_name,
             signing,
+            icon,
         })
     }
 }
@@ -142,8 +148,8 @@ impl AndroidBuilder {
         release: bool,
     ) -> BuildResult<PathBuf> {
         crate::ui::debug(format!("Building scene plugin '{scene_crate}' for {abi}"));
-        let out_dir =
-            crate::build::util::cargo::target_directory(&self.workspace_root)?.join("flui-scene");
+        let out_dir = crate::build::toolchain::cargo::target_directory(&self.workspace_root)?
+            .join("flui-scene");
         if out_dir.exists() {
             std::fs::remove_dir_all(&out_dir)?;
         }
@@ -546,11 +552,18 @@ impl AndroidBuilder {
         let by_gradle = gradle_wrapper_path.exists();
         let declarations = self.declarations(ctx)?;
         self.write_manifest(&facts.config, &declarations, by_gradle)?;
-        let theme = super::android_theme::sync(&self.workspace_root)?;
-        let locales = super::android_locales::sync(
+        let mut resources = super::android_theme::sync(
+            &self.workspace_root,
+            facts.config.app.launch_color.as_ref(),
+        )?;
+        resources.extend(super::android_icon::sync(
+            &self.workspace_root,
+            facts.icon.as_ref(),
+        )?);
+        resources.extend(super::android_locales::sync(
             &self.workspace_root,
             facts.config.app.languages.as_ref(),
-        )?;
+        )?);
         // Both packagers write the same files, so a Gradle wrapper added later
         // replaces a package rather than leaving a second one beside it.
         let output = |extension: &str| {
@@ -573,8 +586,7 @@ impl AndroidBuilder {
                 &PackageContents {
                     declarations: &declarations,
                     assets: &assets,
-                    locales: locales.as_deref(),
-                    theme: &theme,
+                    resources: &resources,
                 },
                 &outputs,
             )
@@ -784,7 +796,7 @@ impl AndroidBuilder {
     /// shares the application's name makes that name ambiguous to cargo,
     /// which then refuses the build and names both.
     fn application_package(&self) -> BuildResult<ApplicationLibrary> {
-        let project = super::util::cargo::cargo_project(&self.workspace_root)?;
+        let project = super::toolchain::cargo::cargo_project(&self.workspace_root)?;
         let (Some(package), Some(_)) = (project.package, project.library) else {
             return Err(no_library());
         };
@@ -827,7 +839,7 @@ impl AndroidBuilder {
         declarations: &crate::declarations::Declarations,
         by_gradle: bool,
     ) -> BuildResult<()> {
-        let lib_name = super::util::cargo::cargo_project(&self.workspace_root)?
+        let lib_name = super::toolchain::cargo::cargo_project(&self.workspace_root)?
             .library
             .ok_or_else(no_library)?;
         super::android_manifest::write(
@@ -841,6 +853,7 @@ impl AndroidBuilder {
                     super::android_manifest::ApplicationId::Written(config.app.id.android_package())
                 },
                 names_languages: config.app.languages.is_some(),
+                has_icon: config.app.icon.is_some(),
                 orientation: config.app.orientation,
             },
             declarations,
@@ -886,8 +899,7 @@ impl AndroidBuilder {
             version_name: &facts.version_name,
             signing: &facts.signing,
             assets: contents.assets,
-            locales: contents.locales,
-            theme: contents.theme,
+            resources: contents.resources,
         };
         tools
             .package(&spec, &ctx.output_dir.join("apk-work"), &outputs.apk)

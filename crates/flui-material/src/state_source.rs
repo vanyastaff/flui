@@ -46,7 +46,7 @@ pub(crate) trait StateStyle: 'static {
 
 /// What one call of the controller's listener did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Followed {
+pub(crate) enum ListenerOutcome {
     /// It resolved the controller's states, and committed the resolution or
     /// asked for a rebuild.
     Resolved,
@@ -73,7 +73,7 @@ pub(crate) struct StyleOwner<S: StateStyle> {
     /// Whether a resolve and its commit are running, held by a
     /// [`Resolving`]: the listener a resolver or a reader of the painted
     /// record runs by writing the controller finds it set and returns
-    /// [`Followed::Busy`].
+    /// [`ListenerOutcome::Busy`].
     resolving: Cell<bool>,
 }
 
@@ -115,7 +115,7 @@ impl Drop for Resolving<'_> {
 }
 
 /// A style resolved against one set of states.
-struct Resolved<S: StateStyle> {
+struct ResolvedStyle<S: StateStyle> {
     /// The states it was resolved for.
     states: WidgetStates,
     painted: S::Painted,
@@ -134,7 +134,7 @@ pub(crate) trait FollowStates<S: StateStyle> {
         &self,
         controller: &WidgetStatesController,
         rebuild: impl FnOnce(),
-    ) -> Followed;
+    ) -> ListenerOutcome;
     /// The build's resolve.
     fn compose(&self, controller: &WidgetStatesController) -> S::Build;
 }
@@ -146,7 +146,7 @@ trait ResolveSteps<S: StateStyle> {
     /// Stores `painted`, then notifies its readers once when a field changed.
     fn commit(&self, painted: S::Painted, failure: &mut FirstPanic);
     /// Resolves against the controller's states until they hold still.
-    fn resolve_current(&self, controller: &WidgetStatesController) -> (Resolved<S>, bool);
+    fn resolve_current(&self, controller: &WidgetStatesController) -> (ResolvedStyle<S>, bool);
 }
 
 impl<S: StateStyle> ResolveSteps<S> for StateSource<S> {
@@ -171,24 +171,24 @@ impl<S: StateStyle> ResolveSteps<S> for StateSource<S> {
     ///
     /// The caller holds the source's [`Resolving`] mark: a
     /// resolver that writes the controller runs its listener, which finds
-    /// the resolve running and returns [`Followed::Busy`], so the states
+    /// the resolve running and returns [`ListenerOutcome::Busy`], so the states
     /// move under this loop and it reads them again.
-    fn resolve_current(&self, controller: &WidgetStatesController) -> (Resolved<S>, bool) {
+    fn resolve_current(&self, controller: &WidgetStatesController) -> (ResolvedStyle<S>, bool) {
         let mut states = controller.value();
         let mut round = 1;
         loop {
             let (painted, build) = self.style.resolve(&states);
-            let resolved = Resolved {
+            let resolved_style = ResolvedStyle {
                 states,
                 painted,
                 build,
             };
             let now = controller.value();
             if now == states {
-                return (resolved, true);
+                return (resolved_style, true);
             }
             if round == RESOLVE_ROUNDS {
-                return (resolved, false);
+                return (resolved_style, false);
             }
             states = now;
             round += 1;
@@ -210,7 +210,7 @@ impl<S: StateStyle> FollowStates<S> for StateSource<S> {
     ///
     /// It holds the source's [`Resolving`] mark over the resolve
     /// and the commit, so a resolver or a reader of the painted record that
-    /// writes the controller re-enters it as [`Followed::Busy`]: nothing
+    /// writes the controller re-enters it as [`ListenerOutcome::Busy`]: nothing
     /// nests deeper than that one call, and the only readers that run are
     /// this call's own, outside the containment of the resolvers. Resolvers
     /// that keep moving the states past [`RESOLVE_ROUNDS`] commit nothing and
@@ -229,37 +229,38 @@ impl<S: StateStyle> FollowStates<S> for StateSource<S> {
         &self,
         controller: &WidgetStatesController,
         rebuild: impl FnOnce(),
-    ) -> Followed {
+    ) -> ListenerOutcome {
         let Some(_resolving) = self.begin() else {
-            return Followed::Busy;
+            return ListenerOutcome::Busy;
         };
         if controller.is_disposing() {
             rebuild();
-            return Followed::Deferred;
+            return ListenerOutcome::Deferred;
         }
         let mut failure = FirstPanic::new();
-        let Some((resolved, settled)) = failure.contain(|| self.resolve_current(controller)) else {
+        let Some((resolved_style, settled)) = failure.contain(|| self.resolve_current(controller))
+        else {
             if let Some(payload) = failure.into_payload() {
                 discard_payload(payload);
             }
             rebuild();
-            return Followed::Resolved;
+            return ListenerOutcome::Resolved;
         };
         if !settled {
             rebuild();
-            return Followed::Resolved;
+            return ListenerOutcome::Resolved;
         }
         let differs = self
             .built
             .borrow()
             .as_ref()
-            .is_none_or(|built| S::needs_build(built, &resolved.build));
-        self.commit(resolved.painted, &mut failure);
-        if differs || controller.value() != resolved.states {
+            .is_none_or(|built| S::needs_build(built, &resolved_style.build));
+        self.commit(resolved_style.painted, &mut failure);
+        if differs || controller.value() != resolved_style.states {
             rebuild();
         }
         failure.resume();
-        Followed::Resolved
+        ListenerOutcome::Resolved
     }
 
     /// The build's resolve: resolves the style against the controller's
@@ -268,7 +269,7 @@ impl<S: StateStyle> FollowStates<S> for StateSource<S> {
     /// error view.
     ///
     /// A reader of the record that writes the controller during the commit
-    /// finds the listener [`Followed::Busy`], so the build reads the states
+    /// finds the listener [`ListenerOutcome::Busy`], so the build reads the states
     /// again after its commit and resolves and commits again when they
     /// moved, within [`RESOLVE_ROUNDS`] commits; the record then holds the
     /// colours of the states the controller holds. The build fields are
@@ -287,20 +288,21 @@ impl<S: StateStyle> FollowStates<S> for StateSource<S> {
         let previous = self.built.borrow_mut().take();
         let mut failure = FirstPanic::new();
         let mut commits = 1;
-        let resolved = loop {
-            let (resolved, settled) = self.resolve_current(controller);
-            self.commit(resolved.painted, &mut failure);
-            let moved = controller.value() != resolved.states;
+        let resolved_style = loop {
+            let (resolved_style, settled) = self.resolve_current(controller);
+            self.commit(resolved_style.painted, &mut failure);
+            let moved = controller.value() != resolved_style.states;
             if !settled || !moved || failure.is_held() || commits == RESOLVE_ROUNDS {
-                break resolved;
+                break resolved_style;
             }
             commits += 1;
         };
         if !failure.is_held() {
-            *self.built.borrow_mut() = Some(self.style.record_build(previous, &resolved.build));
+            *self.built.borrow_mut() =
+                Some(self.style.record_build(previous, &resolved_style.build));
         }
         failure.resume();
-        resolved.build
+        resolved_style.build
     }
 }
 
@@ -321,6 +323,6 @@ pub(crate) fn follow_listener<S: StateStyle>(
     Rc::new(move || {
         // `Busy` and `Deferred` need nothing here: the running resolve reads
         // the controller again, and a deferred change asked for the rebuild.
-        let _: Followed = source.follow_states(&states, &rebuild);
+        let _: ListenerOutcome = source.follow_states(&states, &rebuild);
     })
 }

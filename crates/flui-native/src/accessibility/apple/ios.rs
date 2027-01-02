@@ -233,7 +233,7 @@ impl PlatformAccessibility for IosAccessibility {
         }
         // One published from inside the activation is its answer and goes no
         // further (`BridgeShared::publish`).
-        let Some(handed) = self.shared.publish(update) else {
+        let Some(offered_update) = self.shared.publish(update) else {
             return;
         };
         let Some(marker) = marker else {
@@ -244,7 +244,7 @@ impl PlatformAccessibility for IosAccessibility {
         let events = self
             .adapter
             .get(marker)
-            .with(|adapter| adapter.update_if_active(move || handed.take()))
+            .with(|adapter| adapter.update_if_active(move || offered_update.take()))
             .flatten();
         if let Some(events) = events {
             events.raise();

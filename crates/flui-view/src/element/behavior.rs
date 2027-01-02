@@ -14,7 +14,7 @@ use super::{
     arity::ElementArity,
     component_build::{BuildHooks, StateHooks, build_stateful, build_stateless},
     generic::{Building, CoreState, ElementCore},
-    provided::{Provided, Publication},
+    provided::{ProvidedSlot, Publication},
 };
 use crate::{
     context::{BuildContext, LifecycleContext, LiveBuildContext},
@@ -220,9 +220,9 @@ pub(super) fn publish_provided(
     publication: &mut Publication,
     element: Building<'_>,
     owner: &mut crate::ElementOwner<'_>,
-    provide: &mut dyn FnMut(&mut Provided<'_>),
+    provide: &mut dyn FnMut(&mut ProvidedSlot<'_>),
 ) {
-    super::behavior_commons::begin_reactive_build(element.core, owner);
+    super::build_recovery::begin_reactive_build(element.core, owner);
     let mut caught = FirstPanic::new();
     caught.contain(|| publication.publish(element.core.self_id, owner, provide));
     if caught.is_held() {
@@ -284,11 +284,9 @@ pub(super) fn make_build_ctx<'a>(
         Some(node) => node.depth(),
         None => usize::try_from(core.depth).expect("BUG: a 32-bit depth fits in usize"),
     };
-    // The rebuild capability is minted from the element's own core,
-    // which already holds the `ExternalBuildScheduler` installed at mount — the
-    // same channel `AnimatedView` rides. `build` must not call `schedule()`;
-    // it receives a `BuildContext`, which has no capability methods, so a
-    // handle cannot even be acquired there.
+    // The rebuild capability is minted on demand from the owner's borrowed
+    // `ExternalBuildScheduler` when `LifecycleContext::rebuild_handle` is
+    // called; `build` sees only `BuildContext` and never clones the scheduler.
     // The pipeline owner comes off the core, not off the tree node: `build_scope`
     // has the element *extracted* from its node for the duration of the build
     // (`ElementNode::element` panics in that window), so a `BuildContext` cannot
@@ -298,7 +296,7 @@ pub(super) fn make_build_ctx<'a>(
         element_id,
         tree_depth,
         handle.tree,
-        core.rebuild_handle(),
+        owner.external_scheduler,
         crate::context::BuildCapabilities {
             focus_manager: owner.focus_manager,
             tap_regions: owner.tap_regions,
@@ -310,8 +308,8 @@ pub(super) fn make_build_ctx<'a>(
             flush_registry: owner.flush_registry,
             hit_test_handle: owner.hit_test_handle,
             pipeline_owner: core.pipeline_owner.clone(),
-            keep_alive: owner.keep_alive.clone(),
-            unmount_hooks: owner.unmount_hooks.clone(),
+            keep_alive: owner.keep_alive,
+            unmount_hooks: owner.unmount_hooks,
             reads: crate::reactive::ElementReads::new(owner.reactive, element_id),
         },
     ))
@@ -759,7 +757,7 @@ where
 struct StatelessHooks<'a, V>(&'a V);
 
 impl<V: StatelessView> BuildHooks for StatelessHooks<'_, V> {
-    fn provide(&self, ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(&self, ctx: &dyn BuildContext, values: &mut ProvidedSlot<'_>) {
         self.0.provide(ctx, values);
     }
 
@@ -805,7 +803,7 @@ where
         core: &mut ElementCore<V, A>,
         _owner: &mut crate::ElementOwner<'_>,
     ) -> crate::view::ChildViews {
-        super::behavior_commons::proxy_style_views(core, "ProxyBehavior", V::child)
+        super::build_recovery::proxy_style_views(core, "ProxyBehavior", V::child)
     }
 }
 
@@ -838,7 +836,7 @@ where
         core: &mut ElementCore<V, A>,
         _owner: &mut crate::ElementOwner<'_>,
     ) -> crate::view::ChildViews {
-        super::behavior_commons::proxy_style_views(core, "ParentDataBehavior", V::child)
+        super::build_recovery::proxy_style_views(core, "ParentDataBehavior", V::child)
     }
 
     fn parent_data_config(
@@ -1016,7 +1014,7 @@ where
     /// # Containment
     ///
     /// Only `state.dispose()` runs inside the catch — nothing else about
-    /// unmount moves. `Element::unmount` (`unified.rs`) always calls
+    /// unmount moves. `Element::unmount` (`typed_element.rs`) always calls
     /// `core.unmount(owner)` right after this returns, so a contained
     /// panic here still ends with the tree-side teardown running and the
     /// caller (`ElementTree::remove_finalized_inner`) still freeing the
@@ -1094,7 +1092,7 @@ where
     /// `crates/flui-view/tests/lifecycle_panic_containment.rs`.
     ///
     /// The catch sits in the behavior, not around `ElementBase::deactivate`
-    /// at the tree level: `unified.rs`'s `deactivate` still runs
+    /// at the tree level: `typed_element.rs`'s `deactivate` still runs
     /// `self.core.deactivate()` (the lifecycle flip to `Inactive`) right
     /// after this call returns. A tree-level catch around the whole call
     /// would skip that flip on a panic and hand a same-frame `GlobalKey`
@@ -1183,7 +1181,7 @@ impl<V: StatefulView> StatefulHooks<'_, V> {
 }
 
 impl<V: StatefulView> BuildHooks for StatefulHooks<'_, V> {
-    fn provide(&self, ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(&self, ctx: &dyn BuildContext, values: &mut ProvidedSlot<'_>) {
         let state = self.state.as_ref().expect(Self::STARTED);
         state.provide(self.view, ctx, values);
     }
@@ -1519,7 +1517,7 @@ where
         _owner: &mut crate::ElementOwner<'_>,
     ) -> crate::view::ChildViews {
         // Like ProxyView, InheritedView just returns the child directly.
-        super::behavior_commons::proxy_style_views(core, "InheritedBehavior", V::child)
+        super::build_recovery::proxy_style_views(core, "InheritedBehavior", V::child)
     }
 
     fn on_view_updated(
@@ -1681,7 +1679,8 @@ where
         // owned subscription — `on_unmount` detaches through this cache and
         // never calls `listenable()` again (see the field doc on `subscribed`).
         let listenable = core.view().listenable();
-        let mark_dirty = core.create_mark_dirty_callback(crate::RebuildReason::AnimationTick);
+        let mark_dirty =
+            core.create_mark_dirty_callback(owner, crate::RebuildReason::AnimationTick);
         let subscription = listenable.listen(mark_dirty);
         self.subscribed = Some((listenable, subscription));
 
@@ -1709,7 +1708,7 @@ where
 
     fn on_update(&mut self, core: &ElementCore<V, A>, owner: &mut crate::ElementOwner<'_>) {
         // Listener resubscription happens in `on_view_updated` below, not
-        // here: `Element::update` (unified.rs) already swapped `core`'s
+        // here: `Element::update` (typed_element.rs) already swapped `core`'s
         // view by the time `on_update` fires, so `core.view()` at this
         // point IS the new view — there is no way to reach the old
         // listenable to unsubscribe from it. `on_view_updated` is handed
@@ -1758,7 +1757,8 @@ where
             // already-disposed listenable.
             drop(self.subscribed.take().map(|(_, subscription)| subscription));
 
-            let mark_dirty = core.create_mark_dirty_callback(crate::RebuildReason::AnimationTick);
+            let mark_dirty =
+                core.create_mark_dirty_callback(owner, crate::RebuildReason::AnimationTick);
             let subscription = new_listenable.listen(mark_dirty);
             self.subscribed = Some((new_listenable, subscription));
 

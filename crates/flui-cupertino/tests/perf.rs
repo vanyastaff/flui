@@ -22,7 +22,7 @@ use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{Icon, IconData, Text};
 use flui_testing::control_cost::{ControlCost, control_alone_under, control_over_text};
 use flui_testing::heap::CountingAllocator;
-use flui_testing::perf::{Baselines, Held};
+use flui_testing::perf::{BaselineHold, Baselines};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
@@ -42,9 +42,9 @@ fn baselines() -> Baselines {
 
 /// `cost` held to this catalog's baseline file as `scenario`; the hold is
 /// kept to the end of the test, so a bless waits for its assertions.
-fn held_to_baseline(scenario: &str, cost: ControlCost) -> (ControlCost, Held) {
-    let held = baselines().hold(scenario, &cost.counts());
-    (cost, held)
+fn held_to_baseline(scenario: &str, cost: ControlCost) -> (ControlCost, BaselineHold) {
+    let baseline_hold = baselines().hold(scenario, &cost.counts());
+    (cost, baseline_hold)
 }
 
 /// The baseline directory holds a file for each scenario and no other.

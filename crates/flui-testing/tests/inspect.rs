@@ -8,7 +8,7 @@ use flui_foundation::inspect::{
     Change, DiffOptions, Inspect, Link, OwnedValue, SceneLayer, SnapshotError, SnapshotNode,
     SnapshotQuery, Variant, diff,
 };
-use flui_testing::widgets::{LaidOut, lay_out, tight};
+use flui_testing::scenario::{SnapshotTree, TestWindow, Tester, WindowSpec};
 use flui_view::prelude::*;
 use flui_widgets::{Center, Column, RawButton, SizedBox, Text};
 
@@ -55,11 +55,8 @@ impl StatelessView for Labelled {
     }
 }
 
-fn counter() -> LaidOut {
-    let mut app = lay_out(CounterView, tight(400.0, 300.0));
-    app.enable_semantics();
-    app.tick();
-    app
+fn counter() -> Tester {
+    Tester::mount_in(CounterView, TestWindow::new(WindowSpec::new(400, 300)))
 }
 
 fn everything() -> SnapshotQuery {
@@ -71,6 +68,15 @@ fn from(link: Link) -> SnapshotQuery {
         root: Some(link.into()),
         ..SnapshotQuery::default()
     }
+}
+
+/// The `tree` of the window under test that `query` asks for.
+fn read(
+    app: &mut Tester,
+    tree: SnapshotTree,
+    query: SnapshotQuery,
+) -> Result<SnapshotNode, SnapshotError> {
+    app.platform().snapshot(tree, query)
 }
 
 /// The node itself, then its descendants in pre-order.
@@ -91,13 +97,10 @@ fn subtree(node: &SnapshotNode) -> Vec<&SnapshotNode> {
 /// semantics links, or when either names a node the other tree does not hold.
 #[test]
 fn a_counters_elements_link_to_render_objects_that_link_to_semantics() {
-    let app = counter();
-    let elements = app
-        .inspect_elements(everything())
-        .expect("the app is mounted");
-    let render = app
-        .inspect_render(everything())
-        .expect("the app is laid out");
+    let mut app = counter();
+    let elements =
+        read(&mut app, SnapshotTree::Elements, everything()).expect("the app is mounted");
+    let render = read(&mut app, SnapshotTree::Render, everything()).expect("the app is laid out");
 
     let view = elements
         .find_by_kind("CounterView")
@@ -140,7 +143,7 @@ fn a_counters_elements_link_to_render_objects_that_link_to_semantics() {
     .into_iter()
     .find_map(|node| node.links.semantics)
     .expect("the button's render objects contribute a semantics node");
-    let label = app.pipeline_owner().with(|owner| {
+    let label = app.platform().pipeline_owner().with(|owner| {
         owner
             .semantics_owner()
             .expect("semantics is enabled")
@@ -148,14 +151,15 @@ fn a_counters_elements_link_to_render_objects_that_link_to_semantics() {
             .and_then(|node| node.label().map(str::to_owned))
     });
     assert_eq!(label.as_deref(), Some("Increment"));
+    app.finish();
 }
 
 /// Render facts are typed: protocol, size and offset read back as values, and the rect is the
 /// laid-out box in the parent's coordinates.
 #[test]
 fn render_facts_read_back_typed() {
-    let app = counter();
-    let render = app.inspect_render(everything()).expect("laid out");
+    let mut app = counter();
+    let render = read(&mut app, SnapshotTree::Render, everything()).expect("laid out");
     let paragraph = render
         .iter()
         .find(|node| node.kind == "RenderParagraph")
@@ -170,14 +174,15 @@ fn render_facts_read_back_typed() {
         paragraph.get::<&str>("text").is_ok(),
         "the render object's own fields are typed, apart from the facts"
     );
+    app.finish();
 }
 
 /// A view's own `View::inspect` fields follow the element's facts, and its kind is the view's
 /// type name without its path.
 #[test]
 fn a_views_inspect_fields_follow_the_element_facts() {
-    let app = lay_out(Labelled { label: "hello" }, tight(100.0, 100.0));
-    let elements = app.inspect_elements(everything()).expect("mounted");
+    let mut app = Tester::mount(Labelled { label: "hello" });
+    let elements = read(&mut app, SnapshotTree::Elements, everything()).expect("mounted");
     let labelled = elements
         .find_by_kind("Labelled")
         .unique()
@@ -199,6 +204,7 @@ fn a_views_inspect_fields_follow_the_element_facts() {
             && line.ends_with("label=\"hello\""),
         "facts, then the view's fields: {line}"
     );
+    app.finish();
 }
 
 /// A view whose configuration names its fields as the element tree's facts.
@@ -223,14 +229,11 @@ impl StatelessView for Draft {
 /// the diff compares the view's `lifecycle` with the element's.
 #[test]
 fn a_views_field_named_as_an_element_fact_reads_and_diffs_as_its_own() {
-    let mut app = lay_out(
-        Draft {
-            lifecycle: "draft",
-            dirty: true,
-        },
-        tight(100.0, 100.0),
-    );
-    let before = app.inspect_elements(everything()).expect("mounted");
+    let mut app = Tester::mount(Draft {
+        lifecycle: "draft",
+        dirty: true,
+    });
+    let before = read(&mut app, SnapshotTree::Elements, everything()).expect("mounted");
     let draft = before.find_by_kind("Draft").unique().expect("one view");
     assert_eq!(draft.get::<&str>("lifecycle"), Ok("draft"));
     assert_eq!(draft.get::<bool>("dirty"), Ok(true));
@@ -240,19 +243,19 @@ fn a_views_field_named_as_an_element_fact_reads_and_diffs_as_its_own() {
     );
     assert_eq!(draft.fact_as::<bool>("dirty"), Ok(false));
 
-    let again = app.inspect_elements(everything()).expect("mounted");
+    let again = read(&mut app, SnapshotTree::Elements, everything()).expect("mounted");
     assert_eq!(
         diff(&before, &again, DiffOptions::exact()),
         vec![],
         "the same tree read twice has no changes"
     );
 
-    app.pump_widget(Draft {
+    app.replace_root(Draft {
         lifecycle: "published",
         dirty: true,
     });
-    app.tick();
-    let after = app.inspect_elements(everything()).expect("mounted");
+    app.pump();
+    let after = read(&mut app, SnapshotTree::Elements, everything()).expect("mounted");
     let named: Vec<_> = diff(&before, &after, DiffOptions::exact())
         .into_iter()
         .filter(|change| {
@@ -280,6 +283,7 @@ fn a_views_field_named_as_an_element_fact_reads_and_diffs_as_its_own() {
         ),
         "the view's lifecycle changed, the element's did not: {named:#?}"
     );
+    app.finish();
 }
 
 /// Depth and node budgets cut every tree, and each cut node counts the children it left out.
@@ -287,15 +291,15 @@ fn a_views_field_named_as_an_element_fact_reads_and_diffs_as_its_own() {
 /// Fails when a tree ignores the budget or drops the count.
 #[test]
 fn budgets_truncate_every_tree_with_omitted_children_counts() {
-    let app = counter();
-    type Read = fn(&LaidOut, SnapshotQuery) -> Result<SnapshotNode, SnapshotError>;
-    let trees: [(&str, Read); 3] = [
-        ("elements", LaidOut::inspect_elements),
-        ("render", LaidOut::inspect_render),
-        ("layers", LaidOut::inspect_layers),
+    let mut app = counter();
+    let trees = [
+        ("elements", SnapshotTree::Elements),
+        ("render", SnapshotTree::Render),
+        ("layers", SnapshotTree::Layers),
     ];
-    for (name, read) in trees {
-        let whole = read(&app, everything()).unwrap_or_else(|error| panic!("{name}: {error}"));
+    for (name, tree) in trees {
+        let whole =
+            read(&mut app, tree, everything()).unwrap_or_else(|error| panic!("{name}: {error}"));
         let total = whole.iter().count();
         assert!(total > 1, "{name}: the app draws more than one node");
         assert!(
@@ -304,7 +308,8 @@ fn budgets_truncate_every_tree_with_omitted_children_counts() {
         );
 
         let one = read(
-            &app,
+            &mut app,
+            tree,
             SnapshotQuery {
                 max_nodes: Some(NonZeroU32::MIN),
                 ..everything()
@@ -322,7 +327,8 @@ fn budgets_truncate_every_tree_with_omitted_children_counts() {
         );
 
         let shallow = read(
-            &app,
+            &mut app,
+            tree,
             SnapshotQuery {
                 max_depth: Some(0),
                 ..everything()
@@ -336,6 +342,7 @@ fn budgets_truncate_every_tree_with_omitted_children_counts() {
         );
         assert_eq!(shallow.omitted_children as usize, whole.children.len());
     }
+    app.finish();
 }
 
 /// A read that starts at an element or render object removed since answers `gone`, even
@@ -345,7 +352,7 @@ fn budgets_truncate_every_tree_with_omitted_children_counts() {
 #[test]
 fn an_id_from_before_a_removal_is_gone() {
     let mut app = counter();
-    let elements = app.inspect_elements(everything()).expect("mounted");
+    let elements = read(&mut app, SnapshotTree::Elements, everything()).expect("mounted");
     let view = elements
         .find_by_kind("CounterView")
         .unique()
@@ -356,32 +363,33 @@ fn an_id_from_before_a_removal_is_gone() {
         .find_map(|node| node.links.render)
         .map(Link::Render)
         .expect("the counter owns render objects");
-    assert!(app.inspect_elements(from(element)).is_ok());
-    assert!(app.inspect_render(from(render)).is_ok());
+    assert!(read(&mut app, SnapshotTree::Elements, from(element)).is_ok());
+    assert!(read(&mut app, SnapshotTree::Render, from(render)).is_ok());
 
-    app.pump_widget(Labelled { label: "replaced" });
-    app.tick();
+    app.replace_root(Labelled { label: "replaced" });
+    app.pump();
 
     let Link::Element(old) = element else {
         unreachable!("an element tree names elements")
     };
-    let after = app.inspect_elements(everything()).expect("mounted");
+    let after = read(&mut app, SnapshotTree::Elements, everything()).expect("mounted");
     assert!(
         after.iter().any(|node| matches!(
             node.id.link(),
-            Link::Element(id) if id.index() == old.index() && id != old
+            Link::Element(id) if id.slot() == old.slot() && id != old
         )),
-        "the replacement reuses the counter's slot, so only the generation tells them apart"
+        "the replacement reuses the counter's slot, so only the count tells them apart"
     );
 
     assert_eq!(
-        app.inspect_elements(from(element)),
+        read(&mut app, SnapshotTree::Elements, from(element)),
         Err(SnapshotError::Gone(element.into()))
     );
     assert_eq!(
-        app.inspect_render(from(render)),
+        read(&mut app, SnapshotTree::Render, from(render)),
         Err(SnapshotError::Gone(render.into()))
     );
+    app.finish();
 }
 
 /// A layer id names its boundary for as long as the boundary stays in the scene: a frame that
@@ -393,24 +401,24 @@ fn an_id_from_before_a_removal_is_gone() {
 #[test]
 fn a_layer_id_names_its_boundary_while_it_stays() {
     let mut app = counter();
-    let layers = app.inspect_layers(everything()).expect("painted");
+    let layers = read(&mut app, SnapshotTree::Layers, everything()).expect("painted");
     let ids: Vec<Link> = layers.iter().map(|node| node.id.link()).collect();
     assert!(ids.len() > 1, "a counter paints more than its root");
 
-    app.tick();
-    let idle = app.inspect_layers(everything()).expect("painted");
+    app.pump();
+    let idle = read(&mut app, SnapshotTree::Layers, everything()).expect("painted");
     assert_eq!(
         idle.iter().map(|node| node.id.link()).collect::<Vec<_>>(),
         ids,
         "a frame that changes nothing keeps every id"
     );
 
-    app.pump_widget(Labelled { label: "replaced" });
-    app.tick();
+    app.replace_root(Labelled { label: "replaced" });
+    app.pump();
     let root = layers.id.link();
-    let after = app.inspect_layers(everything()).expect("painted");
+    let after = read(&mut app, SnapshotTree::Layers, everything()).expect("painted");
     assert_eq!(after.id.link(), root, "the scene's root boundary stays");
-    assert!(app.inspect_layers(from(root)).is_ok());
+    assert!(read(&mut app, SnapshotTree::Layers, from(root)).is_ok());
 
     let Link::Layer(node) = root else {
         unreachable!("a scene names layers")
@@ -436,9 +444,52 @@ fn a_layer_id_names_its_boundary_while_it_stays() {
     ] {
         let stale = Link::Layer(stale);
         assert_eq!(
-            app.inspect_layers(from(stale)),
+            read(&mut app, SnapshotTree::Layers, from(stale)),
             Err(SnapshotError::Gone(stale.into())),
             "{stale}"
         );
     }
+    app.finish();
+}
+
+/// The rows of a lazy list are read in the order of their keys, whatever order they were mounted
+/// in: rows 2, 0 and 1 come back as 0, 1 and 2.
+///
+/// Fails under an order by tree slot, which every row of a lazy host shares, or by element id.
+#[test]
+fn rows_of_a_lazy_list_are_read_in_key_order() {
+    use flui_view::testing::lazy_window::{LazyWindow, lazy_window};
+    use flui_widgets::CustomScrollView;
+
+    let page = |window: LazyWindow| {
+        let row = std::rc::Rc::new(|_| Some(SizedBox::new(10.0, 1.0).into_view().boxed()));
+        CustomScrollView::new(vec![lazy_window(window, 3, row).boxed()])
+    };
+    let rows = |app: &mut Tester| -> Vec<Link> {
+        let tree = read(app, SnapshotTree::Elements, everything()).expect("mounted");
+        let list = tree
+            .iter()
+            .find(|node| node.kind.starts_with("SliverMultiBoxAdaptor"))
+            .expect("one lazy list");
+        list.children.iter().map(|row| row.id.link()).collect()
+    };
+    let mut app = Tester::mount(page(LazyWindow::new(2..3)));
+    let [last] = rows(&mut app)[..] else {
+        panic!("one row is mounted")
+    };
+    app.replace_root(page(LazyWindow::new(0..1).keeping(2)));
+    app.pump();
+    let [first, kept] = rows(&mut app)[..] else {
+        panic!("two rows are mounted")
+    };
+    assert_eq!(kept, last);
+
+    app.replace_root(page(LazyWindow::new(0..3)));
+    app.pump();
+    let [zeroth, middle, second] = rows(&mut app)[..] else {
+        panic!("three rows are mounted")
+    };
+    assert_eq!([zeroth, second], [first, last]);
+    assert!(![first, last].contains(&middle), "the row mounted last");
+    app.finish();
 }

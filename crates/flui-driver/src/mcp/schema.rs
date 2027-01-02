@@ -48,9 +48,9 @@ pub(super) fn taken(row: &Row) -> Value {
 
 /// The definitions the tools described so far wrote whole, each with the tool's name.
 #[derive(Debug, Default)]
-pub(super) struct Written(Vec<(String, String)>);
+pub(super) struct WrittenDefinitions(Vec<(String, String)>);
 
-impl Written {
+impl WrittenDefinitions {
     /// The schema of the method's parameters as a model writes them: a window may be left out,
     /// since the server names the app's only one, but not of a point, which is a place in one run
     /// of it; and the `os` input path is not offered, since the server has no lane to take it.

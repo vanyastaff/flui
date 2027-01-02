@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use fastrand::Rng;
 
-use super::screen::{Attempt, Deed, Move, Offer, Place, Screen, Shown, State, Who};
+use super::screen::{Attempt, ElementAction, Move, Offer, Place, Screen, State, Who, WindowView};
 use super::step::{Act, Gesture, Step};
 
 /// One choice in this many follows the mix alone.
@@ -88,7 +88,7 @@ pub(super) struct Outcome<'s> {
 
 /// What trying a move on a screen came to.
 #[derive(Debug, Clone, Default)]
-struct Tried {
+struct MoveOutcome {
     /// Whether it is a key, which is offered only while its element holds the focus. No way promises that.
     is_key: bool,
     /// How often it is chosen, against the screen's other offers.
@@ -101,7 +101,7 @@ struct Tried {
     /// Whether any of the app's code ever ran for it here.
     ran: bool,
     /// Where it led from each element.
-    to: BTreeMap<Who, Led>,
+    to: BTreeMap<Who, MoveDestination>,
     /// How often it was tried since it was last done, and could not be.
     missed: u32,
     /// The elements from which it leaves the app, or what the exploration stays within.
@@ -110,14 +110,14 @@ struct Tried {
 
 /// Where a move led when it was last done.
 #[derive(Debug, Clone)]
-struct Led {
+struct MoveDestination {
     to: Screen,
     step: Step,
     /// How often it led elsewhere than the time before, or nowhere, for it could not be done.
     misled: u32,
 }
 
-impl Tried {
+impl MoveOutcome {
     /// What it promises in a state, or on an element, it was not tried in.
     fn promise_anew(&self) -> f64 {
         let runs = if self.ran { 1.0 } else { IDLE };
@@ -127,7 +127,7 @@ impl Tried {
 
 /// What was done in a state.
 #[derive(Debug)]
-struct Stood {
+struct StateActions {
     /// The screen it is a state of.
     screen: Screen,
     /// The moves it offers on an element they were not tried on in it, the keys aside.
@@ -139,7 +139,7 @@ struct Stood {
 
 /// What one deed has brought on every element it was tried on.
 #[derive(Debug, Clone, Copy, Default)]
-struct Brought {
+struct ActionEffects {
     times: u32,
     /// How often it opened a screen never seen or ran code that never ran.
     new: u32,
@@ -148,14 +148,14 @@ struct Brought {
 /// See the [module docs](self).
 #[derive(Debug, Default)]
 pub(super) struct Map {
-    screens: BTreeMap<Screen, BTreeMap<Move, Tried>>,
-    states: BTreeMap<State, Stood>,
+    screens: BTreeMap<Screen, BTreeMap<Move, MoveOutcome>>,
+    states: BTreeMap<State, StateActions>,
     /// Moves tried on any screen.
     tried: BTreeSet<Move>,
-    brought: BTreeMap<Deed, Brought>,
+    brought: BTreeMap<ElementAction, ActionEffects>,
     /// What the app opens on.
     first: Option<First>,
-    /// How often in a row the app was started and nothing new came of it ([`Self::is_worth_a_start`]).
+    /// How often in a row the app was started and nothing new came of it ([`Self::reset_vain_starts`]).
     vain: u32,
 }
 
@@ -287,112 +287,117 @@ impl Map {
         self.screens.len()
     }
 
-    /// The app opened on `shown`.
-    pub(super) fn opened(&mut self, shown: &Shown) {
+    /// The app opened on `window_view`.
+    pub(super) fn opened(&mut self, window_view: &WindowView) {
         self.first = Some(First {
-            at: (shown.screen, shown.state),
-            offered: offered(shown),
+            at: (window_view.screen, window_view.state),
+            offered: offered(window_view),
         });
         self.vain = self.vain.saturating_add(1);
-        self.see(shown);
+        self.see(window_view);
     }
 
-    /// `shown` is what is on now. Whether that screen was never seen before.
+    /// `window_view` is what is on now. Whether that screen was never seen before.
     ///
     /// What was offered on that screen before, was never tried and is offered no more is forgotten: no
     /// way leads back for it.
-    pub(super) fn see(&mut self, shown: &Shown) -> bool {
-        let is_new = !self.screens.contains_key(&shown.screen);
+    pub(super) fn see(&mut self, window_view: &WindowView) -> bool {
+        let is_new = !self.screens.contains_key(&window_view.screen);
         if is_new {
-            self.is_worth_a_start();
+            self.reset_vain_starts();
         }
-        let moves = self.screens.entry(shown.screen).or_default();
-        let offered: BTreeSet<Move> = shown.offers.iter().map(|offer| offer.of).collect();
-        moves.retain(|of, tried| tried.times > 0 || offered.contains(of));
-        for offer in &shown.offers {
-            let tried = moves.entry(offer.of).or_default();
-            tried.weight = offer.weight;
-            tried.is_key = offer.is_key();
+        let moves = self.screens.entry(window_view.screen).or_default();
+        let offered: BTreeSet<Move> = window_view.offers.iter().map(|offer| offer.of).collect();
+        moves.retain(|of, move_outcome| move_outcome.times > 0 || offered.contains(of));
+        for offer in &window_view.offers {
+            let move_outcome = moves.entry(offer.of).or_default();
+            move_outcome.weight = offer.weight;
+            move_outcome.is_key = offer.is_key();
         }
-        let left = shown
+        let left = window_view
             .offers
             .iter()
-            .filter(|offer| !offer.is_key() && self.is_left(shown, offer));
+            .filter(|offer| !offer.is_key() && self.is_left(window_view, offer));
         let left = left.map(|offer| offer.of).collect();
-        self.stood(shown).left = left;
+        self.stood(window_view).left = left;
         is_new
     }
 
-    fn stood(&mut self, shown: &Shown) -> &mut Stood {
-        self.states.entry(shown.state).or_insert_with(|| Stood {
-            screen: shown.screen,
-            left: BTreeSet::new(),
-            tried: BTreeSet::new(),
-            to: BTreeMap::new(),
-        })
+    fn stood(&mut self, window_view: &WindowView) -> &mut StateActions {
+        self.states
+            .entry(window_view.state)
+            .or_insert_with(|| StateActions {
+                screen: window_view.screen,
+                left: BTreeSet::new(),
+                tried: BTreeSet::new(),
+                to: BTreeMap::new(),
+            })
     }
 
     /// Something new came of this start of the app: a screen, a place of its code, an act on an element it had not
     /// been tried on there. That a state is new is none, for a clock makes each one so.
-    pub(super) fn is_worth_a_start(&mut self) {
+    pub(super) fn reset_vain_starts(&mut self) {
         self.vain = 0;
     }
 
     /// `what` was chosen on `from` and could not be done there.
-    pub(super) fn missed(&mut self, from: &Shown, what: Attempt) {
+    pub(super) fn missed(&mut self, from: &WindowView, what: Attempt) {
         self.stood(from).to.remove(&what);
-        let tried = self.tried_on(from.screen, what.of);
-        tried.missed = tried.missed.saturating_add(1);
-        if let Some(led) = tried.to.get_mut(&what.on) {
-            led.misled += 1;
+        let move_outcome = self.tried_on(from.screen, what.of);
+        move_outcome.missed = move_outcome.missed.saturating_add(1);
+        if let Some(move_destination) = move_outcome.to.get_mut(&what.on) {
+            move_destination.misled += 1;
         }
     }
 
     /// `what`, tried on `from`, made the app fail.
-    pub(super) fn failed(&mut self, from: &Shown, what: Attempt) {
+    pub(super) fn failed(&mut self, from: &WindowView, what: Attempt) {
         self.count(from, what, false);
     }
 
     /// `what`, tried on `from`, leaves the app: it is not taken there again.
-    pub(super) fn leaves(&mut self, from: &Shown, what: Attempt) {
+    pub(super) fn record_exit(&mut self, from: &WindowView, what: Attempt) {
         self.stood(from).to.remove(&what);
-        let tried = self.count(from, what, false);
-        tried.leaves.insert(what.on);
-        tried.to.remove(&what.on);
+        let move_outcome = self.count(from, what, false);
+        move_outcome.leaves.insert(what.on);
+        move_outcome.to.remove(&what.on);
     }
 
     /// `what`, done on `from`, came to `outcome` and `there` is what is on now. Whether that was worth
     /// the step: it was never tried there, ran code that never ran or opened a screen never seen.
     pub(super) fn done(
         &mut self,
-        from: &Shown,
+        from: &WindowView,
         what: Attempt,
         outcome: &Outcome<'_>,
-        there: &Shown,
+        there: &WindowView,
     ) -> bool {
         let is_new = outcome.new_places > 0 || !self.screens.contains_key(&there.screen);
-        let tried = self.count(from, what, is_new);
-        tried.ran |= outcome.ran;
-        let is_first = tried.times == 1;
-        let led = tried.to.entry(what.on).or_insert_with(|| Led {
-            to: there.screen,
-            step: outcome.step.clone(),
-            misled: 0,
-        });
-        if led.to != there.screen {
-            led.to = there.screen;
-            led.misled += 1;
+        let move_outcome = self.count(from, what, is_new);
+        move_outcome.ran |= outcome.ran;
+        let is_first = move_outcome.times == 1;
+        let move_destination = move_outcome
+            .to
+            .entry(what.on)
+            .or_insert_with(|| MoveDestination {
+                to: there.screen,
+                step: outcome.step.clone(),
+                misled: 0,
+            });
+        if move_destination.to != there.screen {
+            move_destination.to = there.screen;
+            move_destination.misled += 1;
         }
-        led.step = outcome.step.clone();
+        move_destination.step = outcome.step.clone();
         let led = (there.state, outcome.step.clone());
         self.stood(from).to.insert(what, led);
         self.see(there);
         is_new || is_first
     }
 
-    fn count(&mut self, from: &Shown, what: Attempt, is_new: bool) -> &mut Tried {
+    fn count(&mut self, from: &WindowView, what: Attempt, is_new: bool) -> &mut MoveOutcome {
         if self.tried_on(from.screen, what.of).on.insert(what.on) {
-            self.is_worth_a_start();
+            self.reset_vain_starts();
         }
         self.tried.insert(what.of);
         let is_anew = self.stood(from).tried.insert(what);
@@ -400,35 +405,36 @@ impl Map {
         if !offer.is_some_and(|offer| self.is_left(from, offer)) {
             self.stood(from).left.remove(&what.of);
         }
-        let brought = self.brought.entry(what.of.deed).or_default();
-        brought.times = brought.times.saturating_add(1);
-        brought.new = brought.new.saturating_add(u32::from(is_new));
-        let tried = self.tried_on(from.screen, what.of);
-        tried.times = tried.times.saturating_add(1);
-        tried.anew = tried.anew.saturating_add(u32::from(is_anew));
-        tried.missed = 0;
-        tried
+        let action_effects = self.brought.entry(what.of.action).or_default();
+        action_effects.times = action_effects.times.saturating_add(1);
+        action_effects.new = action_effects.new.saturating_add(u32::from(is_new));
+        let move_outcome = self.tried_on(from.screen, what.of);
+        move_outcome.times = move_outcome.times.saturating_add(1);
+        move_outcome.anew = move_outcome.anew.saturating_add(u32::from(is_anew));
+        move_outcome.missed = 0;
+        move_outcome
     }
 
-    fn tried_on(&mut self, screen: Screen, of: Move) -> &mut Tried {
+    fn tried_on(&mut self, screen: Screen, of: Move) -> &mut MoveOutcome {
         let moves = self.screens.entry(screen).or_default();
         moves.entry(of).or_default()
     }
 
     /// Whether `offer` stands on `here` for an element it was not tried on in this state, and does not
     /// leave from.
-    fn is_left(&self, here: &Shown, offer: &Offer) -> bool {
+    fn is_left(&self, here: &WindowView, offer: &Offer) -> bool {
         offer.attempts().any(|what| self.is_untried(here, what))
     }
 
-    fn is_untried(&self, here: &Shown, what: Attempt) -> bool {
-        let stood = self.states.get(&here.state);
-        !stood.is_some_and(|stood| stood.tried.contains(&what)) && !self.is_leaving(here, what)
+    fn is_untried(&self, here: &WindowView, what: Attempt) -> bool {
+        let state_actions = self.states.get(&here.state);
+        !state_actions.is_some_and(|state_actions| state_actions.tried.contains(&what))
+            && !self.is_leaving(here, what)
     }
 
-    fn is_leaving(&self, here: &Shown, what: Attempt) -> bool {
+    fn is_leaving(&self, here: &WindowView, what: Attempt) -> bool {
         self.known(here.screen, what.of)
-            .is_some_and(|tried| tried.leaves.contains(&what.on))
+            .is_some_and(|move_outcome| move_outcome.leaves.contains(&what.on))
     }
 
     /// What to do on `here`; nothing when it offers nothing. `can_start_again` is whether the app did
@@ -436,7 +442,7 @@ impl Map {
     pub(super) fn choose(
         &self,
         rng: &mut Rng,
-        here: &Shown,
+        here: &WindowView,
         can_start_again: bool,
     ) -> Option<Next> {
         if rng.u32(..WANDER) == 0 {
@@ -483,7 +489,7 @@ impl Map {
 
     /// The offer at `offer` on one of its elements: one it was not tried on in this state, or else one it
     /// does not leave from.
-    fn on_one(&self, rng: &mut Rng, here: &Shown, offer: usize) -> Next {
+    fn on_one(&self, rng: &mut Rng, here: &WindowView, offer: usize) -> Next {
         let on = |fits: &dyn Fn(Attempt) -> bool| -> Vec<usize> {
             let attempts = here.offers[offer].attempts().enumerate();
             attempts
@@ -499,32 +505,34 @@ impl Map {
         Next::Offer { offer, element }
     }
 
-    fn known(&self, screen: Screen, of: Move) -> Option<&Tried> {
+    fn known(&self, screen: Screen, of: Move) -> Option<&MoveOutcome> {
         self.screens.get(&screen)?.get(&of)
     }
 
     /// What `offer` promises on `here`.
-    fn promise(&self, here: &Shown, offer: &Offer) -> f64 {
-        let Some(tried) = self.known(here.screen, offer.of) else {
+    fn promise(&self, here: &WindowView, offer: &Offer) -> f64 {
+        let Some(move_outcome) = self.known(here.screen, offer.of) else {
             return self.promise_untried(offer.of, offer.weight);
         };
         if offer.attempts().all(|what| self.is_leaving(here, what)) {
             return 0.0;
         }
-        if tried.times == 0 {
-            return self.promise_untried(offer.of, offer.weight) * after_misses(tried.missed);
+        if move_outcome.times == 0 {
+            return self.promise_untried(offer.of, offer.weight)
+                * after_misses(move_outcome.missed);
         }
         if self.is_left(here, offer) {
-            return tried.promise_anew();
+            return move_outcome.promise_anew();
         }
-        let runs = if tried.ran { 1.0 } else { IDLE };
-        offer.weight * runs * KNOWN / f64::from(tried.times) * after_misses(tried.missed)
+        let runs = if move_outcome.ran { 1.0 } else { IDLE };
+        offer.weight * runs * KNOWN / f64::from(move_outcome.times)
+            * after_misses(move_outcome.missed)
     }
 
     /// What a move of `weight` promises on a screen it was never tried on.
     fn promise_untried(&self, of: Move, weight: f64) -> f64 {
-        let brought = self.brought.get(&of.deed).copied().unwrap_or_default();
-        let hope = (1.0 + f64::from(brought.new)) / (1.0 + f64::from(brought.times));
+        let action_effects = self.brought.get(&of.action).copied().unwrap_or_default();
+        let hope = (1.0 + f64::from(action_effects.new)) / (1.0 + f64::from(action_effects.times));
         let new_kind = if self.tried.contains(&of) {
             1.0
         } else {
@@ -538,9 +546,10 @@ impl Map {
         self.screens.get(&screen).map_or(0.0, |moves| {
             moves
                 .iter()
-                .filter(|(_, tried)| tried.times == 0 && !tried.is_key)
-                .map(|(of, tried)| {
-                    self.promise_untried(*of, tried.weight) * after_misses(tried.missed)
+                .filter(|(_, move_outcome)| move_outcome.times == 0 && !move_outcome.is_key)
+                .map(|(of, move_outcome)| {
+                    self.promise_untried(*of, move_outcome.weight)
+                        * after_misses(move_outcome.missed)
                 })
                 .fold(0.0, f64::max)
         })
@@ -549,13 +558,13 @@ impl Map {
     /// The most a move promises that was tried on the screen of `state`, and in it not on every element, the
     /// keys aside.
     fn left(&self, state: State) -> f64 {
-        let Some(stood) = self.states.get(&state) else {
+        let Some(state_actions) = self.states.get(&state) else {
             return 0.0;
         };
-        let left = stood.left.iter();
-        left.filter_map(|of| self.known(stood.screen, *of))
-            .filter(|tried| tried.times > 0)
-            .map(Tried::promise_anew)
+        let left = state_actions.left.iter();
+        left.filter_map(|of| self.known(state_actions.screen, *of))
+            .filter(|move_outcome| move_outcome.times > 0)
+            .map(MoveOutcome::promise_anew)
             .fold(0.0, f64::max)
     }
 
@@ -650,14 +659,16 @@ impl Map {
     }
 
     fn screen_of(&self, state: State) -> Option<Screen> {
-        self.states.get(&state).map(|stood| stood.screen)
+        self.states
+            .get(&state)
+            .map(|state_actions| state_actions.screen)
     }
 
     /// Whether any of the app's code ever ran for `what` on the screen of `state`.
     fn runs_code(&self, state: State, what: Attempt) -> bool {
         self.screen_of(state)
             .and_then(|screen| self.known(screen, what.of))
-            .is_some_and(|tried| tried.ran)
+            .is_some_and(|move_outcome| move_outcome.ran)
     }
 
     /// As [`Self::leads_on`], the least effort first, and but for the keys: what one comes to is up to what
@@ -675,16 +686,27 @@ impl Map {
     fn leads(&self, screen: Screen) -> impl Iterator<Item = (Attempt, Screen, &Step)> {
         let moves = self.screens.get(&screen).into_iter().flatten();
         moves
-            .flat_map(|(of, tried)| tried.to.iter().map(|(on, led)| (*of, *on, led)))
-            .filter(|(.., led)| led.misled < MISLED)
-            .map(|(of, on, led)| (Attempt { of, on }, led.to, &led.step))
+            .flat_map(|(of, move_outcome)| {
+                move_outcome
+                    .to
+                    .iter()
+                    .map(|(on, move_destination)| (*of, *on, move_destination))
+            })
+            .filter(|(.., move_destination)| move_destination.misled < MISLED)
+            .map(|(of, on, move_destination)| {
+                (
+                    Attempt { of, on },
+                    move_destination.to,
+                    &move_destination.step,
+                )
+            })
     }
 
     /// The states that what was done in `state` leads to.
     fn leads_on(&self, state: State) -> impl Iterator<Item = (Attempt, State, &Step)> {
-        let stood = self.states.get(&state).into_iter();
-        stood
-            .flat_map(|stood| &stood.to)
+        let state_actions = self.states.get(&state).into_iter();
+        state_actions
+            .flat_map(|state_actions| &state_actions.to)
             .map(|(what, (to, step))| (*what, *to, step))
     }
 }
@@ -704,8 +726,12 @@ fn after_starts(vain: u32) -> f64 {
     IN_VAIN.powi(i32::try_from(vain).unwrap_or(i32::MAX))
 }
 
-fn offered(shown: &Shown) -> BTreeSet<Attempt> {
-    shown.offers.iter().flat_map(Offer::attempts).collect()
+fn offered(window_view: &WindowView) -> BTreeSet<Attempt> {
+    window_view
+        .offers
+        .iter()
+        .flat_map(Offer::attempts)
+        .collect()
 }
 
 /// What a promise is multiplied by once the act could not be done `missed` times.
@@ -747,12 +773,12 @@ mod tests {
     use flui_protocol::tree::{ElementId, Node, Preorder, Rect, Tree};
     use flui_protocol::wire::{ActionName, Role};
 
-    use super::super::screen::{self, Attempt, Mix, Offered, Shown};
+    use super::super::screen::{self, Attempt, Mix, OfferedAction, WindowView};
     use super::super::step::{Gesture, Step};
     use super::{Map, Next, Outcome};
 
     /// A window with a button for each of `names`, which offers taps alone.
-    fn window(names: &[&str]) -> Shown {
+    fn window(names: &[&str]) -> WindowView {
         let at = |y| Rect {
             x: 0,
             y,
@@ -786,7 +812,7 @@ mod tests {
     }
 
     /// A window with a list of `rows`, which offers taps alone.
-    fn menu(rows: &[&str]) -> Shown {
+    fn menu(rows: &[&str]) -> WindowView {
         let node = |slot: usize, role, name: &str| {
             let id: ElementId = format!("e{slot}").parse().expect("a handle");
             let mut node = Node::new(id, role, "");
@@ -819,9 +845,9 @@ mod tests {
         screen::read(&Tree::new(tree, false), &mix, None)
     }
 
-    fn tap(shown: &Shown, at: usize) -> Attempt {
-        let offer = &shown.offers[at];
-        assert_eq!(offer.act, Offered::Gesture(Gesture::Tap));
+    fn tap(window_view: &WindowView, at: usize) -> Attempt {
+        let offer = &window_view.offers[at];
+        assert_eq!(offer.act, OfferedAction::Gesture(Gesture::Tap));
         offer.attempts().next().expect("it is on something")
     }
 
@@ -830,7 +856,7 @@ mod tests {
     }
 
     /// How often each offer of `here` is chosen in a thousand choices.
-    fn chosen(map: &Map, here: &Shown) -> Vec<u32> {
+    fn chosen(map: &Map, here: &WindowView) -> Vec<u32> {
         let mut times = vec![0; here.offers.len()];
         for seed in 0..1000 {
             if let Some(Next::Offer { offer, .. }) =
@@ -843,7 +869,7 @@ mod tests {
     }
 
     /// The door of `hall` led to `room`, where nothing was tried yet, and all of the hall was.
-    fn a_way(hall: &Shown, room: &Shown) -> Map {
+    fn a_way(hall: &WindowView, room: &WindowView) -> Map {
         let mut map = Map::default();
         let step = door();
         let outcome = |ran| Outcome {
@@ -912,7 +938,7 @@ mod tests {
         map.done(&hall, tap(&hall, 1), &outcome, &hall);
         let after = chosen(&map, &hall);
         assert!(after[0] > 900, "{after:?}");
-        map.leaves(&hall, tap(&hall, 0));
+        map.record_exit(&hall, tap(&hall, 0));
         assert_eq!(chosen(&map, &hall), [0, 1000]);
     }
 
@@ -968,7 +994,7 @@ mod tests {
         let rows: Vec<Attempt> = offer.attempts().collect();
         let mut map = Map::default();
         map.opened(&here);
-        map.leaves(&here, rows[0]);
+        map.record_exit(&here, rows[0]);
         let step = door();
         let outcome = Outcome {
             new_places: 0,
@@ -989,7 +1015,7 @@ mod tests {
         let ways = (0..100).filter(|seed| row(&map, *seed) == 2).count();
         assert!(ways > 90, "the way to the search: {ways}");
         // It is a way no more once it has left the app.
-        map.leaves(&here, rows[2]);
+        map.record_exit(&here, rows[2]);
         assert!(map.way_to(window(&["look"]).place()).is_none());
         assert!((0..100).all(|seed| row(&map, seed) == 1));
     }
@@ -1055,7 +1081,7 @@ mod tests {
         map.done(&hall, tap(&hall, 0), &outcome, &later);
         map.done(&later, tap(&later, 0), &outcome, &later);
         map.done(&later, second, &outcome, &room);
-        let starts = |map: &Map, here: &Shown| {
+        let starts = |map: &Map, here: &WindowView| {
             let again = |seed: &u64| {
                 map.choose(&mut Rng::with_seed(*seed), here, true) == Some(Next::StartAgain)
             };
@@ -1124,7 +1150,8 @@ mod tests {
         assert_eq!(on_a.state, on_b.state);
         let mut map = Map::default();
         map.opened(&on_a);
-        let key = |shown: &Shown| shown.offers[0].attempts().next().expect("a key");
+        let key =
+            |window_view: &WindowView| window_view.offers[0].attempts().next().expect("a key");
         let pressed = Step::press("Tab");
         let outcome = Outcome {
             new_places: 1,

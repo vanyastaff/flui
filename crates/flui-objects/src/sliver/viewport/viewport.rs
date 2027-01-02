@@ -12,6 +12,7 @@ use flui_foundation::Variable;
 use flui_foundation::geometry::Axis;
 use flui_foundation::geometry::{Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
+use flui_layer::{ScrollRange, TrackTime};
 use flui_painting::paint::Clip;
 use flui_rendering::{
     RenderError, RenderResult, RenderUpdateImpact,
@@ -27,9 +28,10 @@ use flui_rendering::{
 };
 
 use super::core::{
-    LayoutChildSequenceParams, MAX_LAYOUT_CYCLES_PER_CHILD, PassRecord, ScrollRange,
-    StagedPosition, ViewportCore, default_cross_axis_direction,
+    LayoutChildSequenceParams, MAX_LAYOUT_CYCLES_PER_CHILD, PassRecord, StagedPosition,
+    ViewportCore, default_cross_axis_direction,
 };
+use super::way::CacheExtents;
 
 /// A Box-protocol viewport that lays out Sliver-protocol children.
 #[derive(Debug)]
@@ -398,7 +400,9 @@ impl<O: ViewportOffset + 'static> RenderViewport<O> {
         main_axis_extent: f64,
         cross_axis_extent: f64,
         corrected_offset: f64,
+        cache: CacheExtents,
     ) -> RenderResult<f64> {
+        self.core.way.start_over();
         let layout = &mut self.core.layout;
         layout.staged_positions.clear();
         layout.min_scroll_extent = 0.0;
@@ -413,14 +417,13 @@ impl<O: ViewportOffset + 'static> RenderViewport<O> {
         // `center_offset` is the distance from the
         // viewport's leading edge to the zero-scroll line — the anchor
         // point, shifted by the current scroll position.
-        let cache_extent = self.core.calculated_cache_extent(main_axis_extent);
         let center_offset = main_axis_extent * self.anchor - corrected_offset;
         let reverse_remaining_paint_extent = center_offset.clamp(0.0, main_axis_extent);
         let forward_remaining_paint_extent =
             (main_axis_extent - center_offset).clamp(0.0, main_axis_extent);
 
-        let full_cache_extent = main_axis_extent + 2.0 * cache_extent;
-        let center_cache_offset = center_offset + cache_extent;
+        let full_cache_extent = cache.before + main_axis_extent + cache.after;
+        let center_cache_offset = center_offset + cache.before;
         let reverse_remaining_cache_extent = center_cache_offset.clamp(0.0, full_cache_extent);
         let forward_remaining_cache_extent =
             (full_cache_extent - center_cache_offset).clamp(0.0, full_cache_extent);
@@ -439,13 +442,19 @@ impl<O: ViewportOffset + 'static> RenderViewport<O> {
                 LayoutChildSequenceParams {
                     scroll_offset: center_offset.max(main_axis_extent) - main_axis_extent,
                     overlap: 0.0,
-                    layout_offset: forward_remaining_paint_extent,
+                    starts_viewport: false,
+                    // Past the edge these are where the content is, not at the edge.
+                    layout_offset: if center_offset <= 0.0 {
+                        main_axis_extent - center_offset
+                    } else {
+                        forward_remaining_paint_extent
+                    },
                     remaining_paint_extent: reverse_remaining_paint_extent,
                     main_axis_extent,
                     cross_axis_extent,
                     growth_direction: GrowthDirection::Reverse,
                     remaining_cache_extent: reverse_remaining_cache_extent,
-                    cache_origin: (main_axis_extent - center_offset).clamp(-cache_extent, 0.0),
+                    cache_origin: (main_axis_extent - center_offset).clamp(-cache.after, 0.0),
                     child_start: 0,
                     child_end: center,
                     reversed: true,
@@ -468,6 +477,7 @@ impl<O: ViewportOffset + 'static> RenderViewport<O> {
                 } else {
                     (-center_offset).min(0.0)
                 },
+                starts_viewport: !has_reverse_group,
                 layout_offset: if center_offset >= main_axis_extent {
                     center_offset
                 } else {
@@ -478,7 +488,7 @@ impl<O: ViewportOffset + 'static> RenderViewport<O> {
                 cross_axis_extent,
                 growth_direction: GrowthDirection::Forward,
                 remaining_cache_extent: forward_remaining_cache_extent,
-                cache_origin: center_offset.clamp(-cache_extent, 0.0),
+                cache_origin: center_offset.clamp(-cache.before, 0.0),
                 child_start: center,
                 child_end: child_count,
                 reversed: false,
@@ -515,6 +525,7 @@ impl<O: ViewportOffset + 'static> RenderViewport<O> {
             layout.has_visual_overflow = false;
             let _ = layout_offset.apply_content_dimensions(0.0, 0.0);
             self.core.scroll.offset.accept_layout(layout_offset)?;
+            self.core.follow_no_path();
             return Ok(size);
         }
 
@@ -527,17 +538,25 @@ impl<O: ViewportOffset + 'static> RenderViewport<O> {
         // later and kept on every exit below.
         let mut corrected = 0.0;
         let ratio = ctx.device_pixel_ratio();
+        let cache_extent = self.core.calculated_cache_extent(main_axis_extent);
+        let path = self.core.scroll.offset.path_ahead();
+        let cache = (self.core.way).begin(path.as_ref(), layout_offset.pixels(), cache_extent);
         for _ in 0..max_layout_cycles {
             let laid_out_at = self.core.range.layout_pixels(layout_offset.pixels(), ratio);
             self.core.layout.scroll_offset = laid_out_at;
-            let correction =
-                match self.attempt_layout(ctx, main_axis_extent, cross_axis_extent, laid_out_at) {
-                    Ok(correction) => correction,
-                    Err(error) => {
-                        self.core.keep_corrections(corrected);
-                        return Err(error);
-                    }
-                };
+            let correction = match self.attempt_layout(
+                ctx,
+                main_axis_extent,
+                cross_axis_extent,
+                laid_out_at,
+                cache,
+            ) {
+                Ok(correction) => correction,
+                Err(error) => {
+                    self.core.keep_corrections(corrected);
+                    return Err(error);
+                }
+            };
             // A correction is a sliver's own measurement and is applied in a degraded pass too: the
             // one a stand-in replays is dropped where the child is laid out.
             if correction != 0.0 {
@@ -624,7 +643,11 @@ impl<O: ViewportOffset + 'static> RenderViewport<O> {
             self.core.keep_corrections(corrected);
             return Err(error);
         }
-        let cache_extent = self.core.calculated_cache_extent(main_axis_extent);
+        if accepted && !degraded && !provisional {
+            self.core.follow_path(path, cache, ratio);
+        } else {
+            self.core.follow_no_path();
+        }
         self.core.commit_positions(ctx, size, cache_extent);
         Ok(size)
     }
@@ -700,6 +723,7 @@ impl<O: ViewportOffset + 'static> RenderBox for RenderViewport<O> {
         let result = self.layout_pass(ctx);
         if result.is_err() {
             self.core.discard_pass();
+            self.core.follow_no_path();
         }
         result
     }
@@ -733,6 +757,10 @@ impl<O: ViewportOffset + 'static> RenderBox for RenderViewport<O> {
 
     fn describe_semantics_clip(&self, _child_slot: usize, size: Size) -> Option<SemanticsClip> {
         Some(self.core.semantics_clip(size))
+    }
+
+    fn keeps_hits_at(&self, at: TrackTime) -> bool {
+        self.core.keeps_hits_at(at)
     }
 
     fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Variable, Self::ParentData>) -> bool {

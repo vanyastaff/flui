@@ -6,8 +6,8 @@
 //!   the accessibility vocabulary. flui-semantics builds its tree
 //!   from them and re-exports them.
 //! - [`wire`]: the agent-protocol names of ADR-0080 — [`Role`](wire::Role),
-//!   [`ActionName`](wire::ActionName) and [`Checked`](wire::Checked) — which an agent reads in every reply and
-//!   which the `serde` and `schemars` features serialize and describe.
+//!   [`ActionName`](wire::ActionName) and [`CheckedState`](wire::CheckedState), which an agent
+//!   reads in every reply and which the `serde` and `schemars` features serialize and describe.
 //!
 //! On the wire vocabulary sits the driver protocol of ADR-0238, in ADR-0080's shapes:
 //!

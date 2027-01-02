@@ -107,6 +107,7 @@ pub(crate) fn sensors(
         twist_degrees: rotation_degrees
             .is_finite()
             .then(|| f64::from(rotation_degrees)),
+        hover_distance: None,
         contact_size: None,
     }
     .normalize_driver_readings()

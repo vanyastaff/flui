@@ -63,14 +63,14 @@ mod lane {
     use super::guard::X11Guard;
     use super::held::{self, HeldButtons, HeldInput, KeyInput, Keymap, Keystroke};
     use super::keys::{self, NO_SYMBOL};
-    use super::safety::{self, Desk, Held, Landing, Refusal};
+    use super::safety::{self, Desk, HeldInputs, Landing, Refusal};
     use super::server::{Fake, Server, lane_error};
     use crate::coordinates::{DevicePoint, WindowGeometry};
     use crate::error::{Error, Result};
     use crate::lane::aim::{self, Desktop, WindowFrame};
     use crate::lane::atspi::client::{A11yBus, WindowTarget};
     use crate::lane::{
-        AccessibilityApi, ActivityGuard, Delivered, Lane, LaneCapabilities, PositionFidelity,
+        AccessibilityApi, ActivityGuard, DeliveryCount, Lane, LaneCapabilities, PositionFidelity,
         uninterrupted,
     };
     use crate::lane::{pacing, screen};
@@ -220,7 +220,7 @@ mod lane {
         /// The safety rules over the server as it is now, for an event landing at `landing`.
         fn checked(&mut self, landing: Option<DevicePoint>) -> Result<()> {
             let (window, _) = self.target()?;
-            let held = Held {
+            let held = HeldInputs {
                 buttons: self.buttons.bits(),
                 keys: self.keys.keys(),
             };
@@ -269,9 +269,13 @@ mod lane {
         }
 
         /// Send the keystrokes of `input` one by one, the server read again before each press,
-        /// each recorded and said in `delivered` as soon as the server took it, and then
+        /// each recorded and said in `delivery_count` as soon as the server took it, and then
         /// confirmed through the guard.
-        fn type_keys(&mut self, input: &KeyInput, delivered: &mut Delivered) -> Result<()> {
+        fn type_keys(
+            &mut self,
+            input: &KeyInput,
+            delivery_count: &mut DeliveryCount,
+        ) -> Result<()> {
             let keymap = self.keymap()?;
             let strokes = self
                 .keys
@@ -283,7 +287,7 @@ mod lane {
                     Keystroke::Repeat(_) => self.await_repeat(&keymap)?,
                     _ => {}
                 }
-                self.stroke(stroke, &keymap, delivered)?;
+                self.stroke(stroke, &keymap, delivery_count)?;
             }
             Ok(())
         }
@@ -319,7 +323,7 @@ mod lane {
             &mut self,
             stroke: Keystroke,
             keymap: &Keymap,
-            delivered: &mut Delivered,
+            delivery_count: &mut DeliveryCount,
         ) -> Result<()> {
             if matches!(stroke, Keystroke::Press(_) | Keystroke::Release(_)) {
                 self.guard.will_send();
@@ -333,18 +337,18 @@ mod lane {
             self.keys.deliver(
                 stroke,
                 keymap,
-                delivered,
+                delivery_count,
                 || send_stroke(server, stroke, per_keycode),
                 || guard.await_echo(),
             )
         }
 
-        /// Press or release `button`, said in `delivered` as soon as the server took it.
+        /// Press or release `button`, said in `delivery_count` as soon as the server took it.
         fn mouse_button(
             &mut self,
             button: PointerButton,
             pressed: bool,
-            delivered: &mut Delivered,
+            delivery_count: &mut DeliveryCount,
         ) -> Result<()> {
             let core = match button {
                 PointerButton::Primary => 1,
@@ -359,12 +363,17 @@ mod lane {
                     .into_error());
                 }
             };
-            self.button(core, pressed, delivered)
+            self.button(core, pressed, delivery_count)
         }
 
-        /// Press or release the core button `core`, a wheel's click among them, said in `delivered`
-        /// as soon as the server took it.
-        fn button(&mut self, core: u8, pressed: bool, delivered: &mut Delivered) -> Result<()> {
+        /// Press or release the core button `core`, a wheel's click among them, said in
+        /// `delivery_count` as soon as the server took it.
+        fn button(
+            &mut self,
+            core: u8,
+            pressed: bool,
+            delivery_count: &mut DeliveryCount,
+        ) -> Result<()> {
             self.guard.will_send();
             let server = self
                 .server
@@ -374,7 +383,7 @@ mod lane {
             self.buttons.deliver(
                 core,
                 pressed,
-                delivered,
+                delivery_count,
                 || {
                     server.fake(if pressed {
                         Fake::ButtonPress(core)
@@ -388,21 +397,21 @@ mod lane {
 
         /// Turn the wheel at `at`, each click a press and a release of its button, aimed as a press
         /// is and held by [`HeldButtons`]: a window that opens over the point takes no click, and
-        /// one left down is released with the rest. Each the server took is said in `delivered`, so
-        /// a turn cut part way is partly sent.
+        /// one left down is released with the rest. Each the server took is said in
+        /// `delivery_count`, so a turn cut part way is partly sent.
         fn scroll(
             &mut self,
             at: DevicePoint,
             delta_x: i32,
             delta_y: i32,
-            delivered: &mut Delivered,
+            delivery_count: &mut DeliveryCount,
         ) -> Result<()> {
             // A turn of no click moves the pointer all the same.
             aim::aim_press(self, at)?;
             for button in held::turn_clicks(delta_x, delta_y) {
                 aim::aim_press(self, at)?;
-                self.button(button, true, delivered)?;
-                self.button(button, false, delivered)?;
+                self.button(button, true, delivery_count)?;
+                self.button(button, false, delivery_count)?;
             }
             Ok(())
         }
@@ -518,13 +527,17 @@ mod lane {
         }
 
         fn send(&mut self, event: &OsEvent) -> Result<()> {
-            self.send_counted(event, &mut Delivered::default())
+            self.send_counted(event, &mut DeliveryCount::default())
         }
 
         /// A key event or text is a keystroke or several, a button one input and a turn of the
         /// wheel a click or several, each said once the server took it, so an event cut part way
         /// is partly sent.
-        fn send_counted(&mut self, event: &OsEvent, delivered: &mut Delivered) -> Result<()> {
+        fn send_counted(
+            &mut self,
+            event: &OsEvent,
+            delivery_count: &mut DeliveryCount,
+        ) -> Result<()> {
             // `send_guarded` refuses it first; a caller that sends directly hears the same.
             if matches!(event, OsEvent::Composition(_)) {
                 return Err(crate::lane::no_composition(self.name()));
@@ -534,7 +547,7 @@ mod lane {
                 return Ok(());
             }
             if let Some(input) = Self::key_input(event)? {
-                return self.type_keys(&input, delivered);
+                return self.type_keys(&input, delivery_count);
             }
             match event {
                 OsEvent::PointerMove { to, .. } => {
@@ -543,16 +556,16 @@ mod lane {
                 }
                 OsEvent::PointerDown { button, at, .. } => {
                     aim::aim_press(self, *at)?;
-                    self.mouse_button(*button, true, delivered)
+                    self.mouse_button(*button, true, delivery_count)
                 }
                 OsEvent::PointerUp { button, at, .. } => aim::aim_release(self, *at, |lane| {
-                    lane.mouse_button(*button, false, delivered)
+                    lane.mouse_button(*button, false, delivery_count)
                 }),
                 OsEvent::Scroll {
                     at,
                     delta_x,
                     delta_y,
-                } => self.scroll(*at, *delta_x, *delta_y, delivered),
+                } => self.scroll(*at, *delta_x, *delta_y, delivery_count),
                 _ => Ok(()),
             }
         }

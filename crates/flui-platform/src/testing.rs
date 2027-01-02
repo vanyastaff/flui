@@ -15,7 +15,9 @@
 //! `MemoryAssets`, the [`AssetSource`](crate::assets::AssetSource) a test hands its host
 //! its assets through, and
 //! `ScriptedActivity`, the [`ActivityBridge`](crate::capability::ActivityBridge) of an Android
-//! Activity a test plays.
+//! Activity a test plays, and
+//! `RecordingTextStoreHost`, the recording [`TextStoreHost`](crate::text::store::TextStoreHost)
+//! a pull-model text test asserts against.
 //!
 //! A double whose service answers later is built on the scenario primitive,
 //! [`capability::scripted`](crate::capability::scripted), so its answers are
@@ -74,6 +76,10 @@ pub use mock_window::{MockWindow, WindowCall};
 mod storage;
 
 pub use storage::{CommitBarrier, CopyHold, MemoryStorage, ReadHold, RunId, WriteHold};
+
+mod text_store_host;
+
+pub use text_store_host::{RecordingAutofill, RecordingTextStoreHost, StoreHostCall};
 
 #[cfg(target_os = "linux")]
 pub mod xvfb;

@@ -201,7 +201,8 @@ fn window(axis: AxisDirection) -> Rect {
 /// so does a rounded clip that keeps its shape around it. An obstruction longer than the scroll
 /// extent, or a negative overlap, leaves the clip's leading edge at the sliver's own, and a
 /// moved edge never passes the opposite one.
-pub(super) fn harness_sliver_clip_rect_follows_the_pinned_edge() {
+#[test]
+fn harness_sliver_clip_rect_follows_the_pinned_edge() {
     const CONTENT: f64 = 200.0;
     for axis in AXES {
         for behavior in [
@@ -434,7 +435,8 @@ pub(super) fn harness_sliver_clip_rect_follows_the_pinned_edge() {
 /// -        RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS
 /// +        RenderUpdateImpact::LAYOUT
 /// ```
-pub(super) fn harness_sliver_clip_rrect_preserves_its_shape_under_an_overlap() {
+#[test]
+fn harness_sliver_clip_rrect_preserves_its_shape_under_an_overlap() {
     const CONTENT: f64 = 60.0;
     for axis in AXES {
         // 10 along the main axis as drawn: a circular 10, and 15 by 60 elliptical, which fits
@@ -646,7 +648,8 @@ pub(super) fn harness_sliver_clip_rrect_preserves_its_shape_under_an_overlap() {
 /// is widened to, at the scroll offset the viewport is scrolled to and in the direction it is
 /// flipped to, in the clip it reports to the walks. The clip keeps its whole rectangle
 /// (`ClipOverlapBehavior::None`), so the shape is the maximum paint rectangle.
-pub(super) fn harness_sliver_clip_follows_the_constraints_over_a_degraded_child() {
+#[test]
+fn harness_sliver_clip_follows_the_constraints_over_a_degraded_child() {
     for axis in AXES {
         for degraded in Degraded::ALL {
             let (run, expected) = degraded_child_run(
@@ -702,7 +705,8 @@ pub(super) fn harness_sliver_clip_follows_the_constraints_over_a_degraded_child(
 /// -                constraints: ctx.served_child_constraints(0).unwrap_or(constraints),
 /// +                constraints,
 /// ```
-pub(super) fn harness_sliver_clip_rejects_a_hit_outside_the_clip() {
+#[test]
+fn harness_sliver_clip_rejects_a_hit_outside_the_clip() {
     const CONTENT: f64 = 60.0;
     assert_eq!(RenderSliverClipRect::new().clip_behavior(), Clip::HardEdge);
     assert_eq!(
@@ -930,9 +934,8 @@ pub(super) fn harness_sliver_clip_rejects_a_hit_outside_the_clip() {
 
         // A layout that fails: an error the walk hands back ends the frame and leaves the record
         // empty, so nothing is hit or published; an error the walk turns into a stand-in, and a
-        // panic, hand the clip a zero stand-in geometry, over which the shape is empty, and a
-        // later pass serves the poisoned child's last committed geometry, which the clip shows
-        // as the pipeline serves it, at every clip behaviour.
+        // panic, serve the last committed geometry of the box that failed, in that frame and in the
+        // later ones, which the clip shows as the pipeline serves it, at every clip behaviour.
         for (failure, clip) in [
             (Failure::Recoverable, Clip::HardEdge),
             (Failure::Unrecoverable, Clip::HardEdge),
@@ -984,13 +987,11 @@ pub(super) fn harness_sliver_clip_rejects_a_hit_outside_the_clip() {
                 continue;
             }
             assert!(run.try_pump().is_ok(), "{case}: the walk hands a stand-in");
-            assert!(!hits(&run, "failing", middle), "{case}: not hit");
-            // The empty shape cuts the child from the semantics walk. At `Clip::None` nothing
-            // cuts the zero-area container above the poisoned box, so semantics publishes it.
+            assert!(hits(&run, "failing", middle), "{case}: hit as served");
             assert_eq!(
-                published(&run, "failing").is_some(),
-                clip == Clip::None,
-                "{case}: published"
+                published(&run, "failing"),
+                Some((bounds, false)),
+                "{case}: published as served"
             );
             // Any relayout of the clip: the poisoned child is skipped and serves its last size.
             run.update::<Mounted<RenderSliverClipRect>>(clip_id, |_| {});
@@ -1032,7 +1033,8 @@ pub(super) fn harness_sliver_clip_rejects_a_hit_outside_the_clip() {
 /// without a shape, and so does a cross axis that is not finite under a parent that hands one
 /// on, for either shape: no clip is reported or pushed, and the child is not painted, hit or
 /// published unless the behaviour is `Clip::None`, which reads no shape and shows it whole.
-pub(super) fn harness_sliver_clip_of_an_unbounded_child_is_finite() {
+#[test]
+fn harness_sliver_clip_of_an_unbounded_child_is_finite() {
     for axis in AXES {
         // Under `None` the clip is the maximum paint rectangle, from minus the scroll offset;
         // under `FollowEdge` with no overlap its leading edge is the viewport's.
@@ -1127,7 +1129,8 @@ pub(super) fn harness_sliver_clip_of_an_unbounded_child_is_finite() {
 /// A child that claims a narrower cross axis than the viewport gives (a cross-axis limit)
 /// is clipped to the narrow extent, so its content painted across the rest of the viewport is
 /// cut there, in paint and in the input region it reports.
-pub(super) fn harness_sliver_clip_under_a_narrowed_cross_axis_takes_the_narrow_extent() {
+#[test]
+fn harness_sliver_clip_under_a_narrowed_cross_axis_takes_the_narrow_extent() {
     const NARROW: f64 = 40.0;
     const CONTENT: f64 = 60.0;
     for axis in AXES {

@@ -1,11 +1,12 @@
 //! Integration tests for `flui add`.
 
 use assert_cmd::Command;
-use assert_cmd::cargo::cargo_bin_cmd;
+
+use crate::harness::{ndjson_events, write_file};
 
 /// The `flui` binary, offline: every fixture crate is a path dependency.
 fn flui() -> Command {
-    let mut command = cargo_bin_cmd!("flui");
+    let mut command = crate::harness::flui();
     command.env("CARGO_NET_OFFLINE", "true");
     command
 }
@@ -113,19 +114,15 @@ fn fixture() -> tempfile::TempDir {
     for (path, contents) in files {
         let path = dir.path().join(path);
         let crate_dir = path.parent().expect("a crate directory");
-        std::fs::create_dir_all(crate_dir.join("src")).expect("the directories");
-        std::fs::write(crate_dir.join("src/lib.rs"), "").expect("the source");
-        std::fs::write(&path, contents).expect("the manifest");
+        write_file(crate_dir.join("src/lib.rs"), "");
+        write_file(&path, contents);
     }
     dir
 }
 
 /// The one `add.done` event of a `--json` run.
 fn added(stdout: &[u8]) -> serde_json::Value {
-    let events: Vec<serde_json::Value> = String::from_utf8_lossy(stdout)
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("an NDJSON line"))
-        .collect();
+    let events = ndjson_events(stdout);
     let [event] = events.as_slice() else {
         panic!("one event: {events:#?}");
     };
@@ -261,12 +258,7 @@ fn add_links_a_capability_and_shows_its_registration() {
 #[test]
 fn add_reads_each_platforms_version_of_the_crate() {
     let dir = tempfile::tempdir().expect("a temporary directory");
-    let write = |path: &str, contents: &str| {
-        let path = dir.path().join(path);
-        std::fs::create_dir_all(path.parent().expect("a parent directory"))
-            .expect("the directories");
-        std::fs::write(path, contents).expect("a fixture file");
-    };
+    let write = |path: &str, contents: &str| write_file(dir.path().join(path), contents);
     for (version, declares) in [
         (
             "0.2.0",

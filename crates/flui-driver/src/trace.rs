@@ -5,8 +5,8 @@
 //!
 //! - `trace.jsonl`: a [`Header`], then one [`Row`] per line: every driver command as the caller
 //!   wrote it (locators included, never only the handle they resolved to), its result and the
-//!   evidence it left, what the window [showed](Shown) as it was sent and after it, the app's events,
-//!   `gap` rows where something could not be kept, and `end`;
+//!   evidence it left, what the window [showed](WindowEvidence) as it was sent and after it, the
+//!   app's events, `gap` rows where something could not be kept, and `end`;
 //! - `input.jsonl`: the app's input recording (ADR-0215), verbatim, where the app serves one;
 //! - `native/<n>.jsonl`: one native recording per stream the app's backend journals, in the
 //!   protocol's native recording format ([`native`]), with `native/index.json` naming each;
@@ -39,7 +39,7 @@ pub(crate) use codegen::{TestLine, test_of_lines};
 pub use difference::{Difference, DifferenceLine, Sign};
 pub use format::{
     CommandRow, EndRow, EventRow, FORMAT_VERSION, Fidelity, GapReason, GapRow, Header, Positions,
-    Privacy, ResultRow, Row, Shown, TraceError, TraceTarget, TraceWindow,
+    Privacy, ResultRow, Row, TraceError, TraceTarget, TraceWindow, WindowEvidence,
 };
 pub(crate) use handles::{HANDLES, WireSchema, kind_of};
 pub(crate) use look::acts;
@@ -48,7 +48,7 @@ pub use reader::{
     MAX_TRACE_LINE, MAX_TRACE_ROWS, Trace,
 };
 pub use redact::{ARGUMENT_FIELDS, KEY_FIELDS, NAMED_KEYS, TEXT_FIELDS};
-pub use replay::{Divergence, ReplayReport, Skipped, replay};
+pub use replay::{Divergence, ReplayReport, SkippedCommand, replay};
 pub use step::Step;
 pub(crate) use writer::TraceWriter;
 pub use writer::{DEFAULT_EVIDENCE_BUDGET, TraceMode, TraceOptions, TraceSummary};

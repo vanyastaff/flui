@@ -11,7 +11,7 @@ use parley::{Layout, Line, SpanMetrics, VerticalAlign};
 use smallvec::SmallVec;
 
 use super::shifted::shift_of;
-use super::{ParagraphSpec, ShapedSpan, SpanEnds, Unpainted, set_one_line_box};
+use super::{NoBrush, ParagraphSpec, ShapedSpan, SpanEnds, set_one_line_box};
 use crate::parley_text::cut::Unit;
 use crate::typography::TextStyle;
 
@@ -38,6 +38,17 @@ pub(super) struct LineBox {
 }
 
 impl LineBox {
+    /// That of every line of `layout`, the layout of `paragraph`, which has one span; `None` where there is
+    /// no text.
+    pub(super) fn of_one_span(
+        paragraph: &ParagraphSpec<'_>,
+        layout: &Layout<NoBrush>,
+    ) -> Option<Self> {
+        let (_, style) = paragraph.spans.first()?;
+        let height = line_height(paragraph, style.as_ref());
+        Some(Self::of(layout.root_span_metrics()?.into(), height))
+    }
+
     /// The box of a span whose text reaches so far, in lines `height` tall, as Parley makes it.
     fn of(TextReach { ascent, descent }: TextReach, height: f32) -> Self {
         let leading = height - (ascent + descent);
@@ -85,7 +96,7 @@ impl LineBoxes {
     /// cut line shows holds no break.
     pub(super) fn of(
         paragraph: &ParagraphSpec<'_>,
-        layout: &Layout<Unpainted>,
+        layout: &Layout<NoBrush>,
         spans: &[ShapedSpan],
     ) -> Option<Self> {
         let in_text = in_text(layout);
@@ -99,7 +110,7 @@ impl LineBoxes {
         // The root takes the box of the first text (`shape_spans`).
         let first = spans.iter().position(|span| span.len > 0);
         let root = LineBox::of(layout.root_span_metrics()?.into(), height(first));
-        // Text off the baseline is set in no height (`Shifted::properties`).
+        // Text off the baseline is set in no height (`SpanShift::properties`).
         let is_off = |span: Option<usize>| {
             let style = span.and_then(|span| paragraph.spans.get(span)?.1.as_ref());
             shift_of(style, paragraph.default_style).is_some()
@@ -186,7 +197,7 @@ impl LineBoxes {
     /// ends it: the line's reach without what the boxes in it add.
     pub(super) fn under_text(
         &self,
-        line: &Line<'_, Unpainted>,
+        line: &Line<'_, NoBrush>,
         hidden: Option<&Range<usize>>,
     ) -> f32 {
         let of_text = line
@@ -207,14 +218,14 @@ impl LineBoxes {
 }
 
 /// Whether `line` holds a box.
-pub(super) fn has_box(line: &Line<'_, Unpainted>) -> bool {
+pub(super) fn has_box(line: &Line<'_, NoBrush>) -> bool {
     let is_box = |item| matches!(item, PositionedLayoutItem::InlineBox(_));
     line.items().any(is_box)
 }
 
 /// The boxes in the text of `layout`, each with the byte it stands at, in text order; `None` where
 /// there are none. How far each reaches from the baseline of its line is the same on any line.
-fn in_text(layout: &Layout<Unpainted>) -> Option<Vec<(usize, LineBox)>> {
+fn in_text(layout: &Layout<NoBrush>) -> Option<Vec<(usize, LineBox)>> {
     let offsets: SmallVec<[usize; 8]> = layout.inline_boxes().map(|set| set.index).collect();
     if offsets.is_empty() {
         return None;
@@ -229,7 +240,7 @@ fn in_text(layout: &Layout<Unpainted>) -> Option<Vec<(usize, LineBox)>> {
 /// The boxes in the text of `layout` as its lines have them, as fine as `f32` is at the baseline of
 /// each line, which a box of a million pixels puts as far down: each by its index among
 /// [`Layout::inline_boxes`].
-fn placed_boxes(layout: &Layout<Unpainted>) -> impl Iterator<Item = (usize, LineBox)> {
+fn placed_boxes(layout: &Layout<NoBrush>) -> impl Iterator<Item = (usize, LineBox)> {
     layout.lines().flat_map(|line| {
         let baseline = line.metrics().baseline;
         line.items().filter_map(move |item| match item {
@@ -252,7 +263,7 @@ fn placed_boxes(layout: &Layout<Unpainted>) -> impl Iterator<Item = (usize, Line
 /// Parley answers them for a run of glyphs alone. An edge of a box aligned with the top or the
 /// bottom of its span's text stands where they say, and an edit places it at once.
 fn metrics_around(
-    layout: &Layout<Unpainted>,
+    layout: &Layout<NoBrush>,
     around: &[(usize, u16)],
 ) -> SmallVec<[(u16, TextReach); 4]> {
     if around.is_empty() {

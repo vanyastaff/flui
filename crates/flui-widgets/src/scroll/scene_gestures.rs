@@ -37,7 +37,7 @@ mod zoom;
 
 pub use controller::{SceneController, SceneRoute};
 pub use input::{PanAxis, PanIntent, WheelScaleGate, ZoomIntent};
-pub use rules::{DoubleTap, SceneReading, SceneRules, SceneStep, Taken};
+pub use rules::{AppliedStep, DoubleTap, SceneReading, SceneRules, SceneStep};
 #[cfg(test)]
 pub(crate) use state::zoom_keys;
 pub use stretch::SceneStretch;

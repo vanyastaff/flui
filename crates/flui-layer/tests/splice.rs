@@ -6,8 +6,8 @@ use std::sync::Arc;
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Rect};
 use flui_layer::{
-    BoundaryContent, Chunk, ContentBuilder, ContentVersion, Effect, Entry, SceneNodeId, SceneOwner,
-    TransformLayer,
+    BoundaryContent, Chunk, ContentBuilder, ContentVersion, EffectLayer, Entry, SceneNodeId,
+    SceneOwner, TransformLayer,
 };
 use flui_painting::Canvas;
 use flui_painting::paint::Paint;
@@ -69,7 +69,7 @@ fn chunk(owner: usize, version: ContentVersion) -> Arc<Chunk> {
 /// Opens an effect that moves by `dx`, of an owner of its own.
 fn push(content: &mut ContentBuilder, dx: f64) {
     let layer = TransformLayer::at_rest(Matrix4::translation(dx, 0.0, 0.0));
-    content.push_effect(Effect::from(layer), RenderId::new(dx as usize), 0);
+    content.push_effect(EffectLayer::from(layer), RenderId::new(dx as usize), 0);
 }
 
 /// Every entry with the layer it holds, and the whole content for what is derived of them.

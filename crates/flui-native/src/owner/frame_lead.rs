@@ -62,7 +62,7 @@ pub(crate) enum ChainState {
 
 /// What a host knows as it asks whether a window's next frame starts.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Asked {
+pub(crate) struct StartQuery {
     pub(crate) chain: ChainState,
     /// When a refresh of the window's display began, the newest told of. It may lie a
     /// little ahead.
@@ -296,12 +296,12 @@ impl Unseen {
 
     /// A frame was late whose own time fitted its lead: the steps are chosen again, those not
     /// tried yet as if no frame were late with them.
-    fn was_late(&mut self) {
+    fn on_late_frame(&mut self) {
         let tally = &mut self.tallies[self.steps];
         tally.late += 1;
         // The more frames are late, the more there is to win where what is known is wrong.
         let costs = u32::from(Needs::WORTH) * tally.late / (tally.frames + 1);
-        self.counts(1 + costs);
+        self.count_frame(1 + costs);
         let next = self.next();
         let cost = |(steps, tally): (usize, Tally)| {
             steps as f32 / STEPS as f32 + f32::from(Needs::WORTH) * tally.share()
@@ -324,24 +324,24 @@ impl Unseen {
                 half => half,
             };
         }
-        self.moves(steps);
+        self.set_steps(steps);
     }
 
-    fn was_in_time(&mut self) {
-        self.counts(1);
+    fn on_timely_frame(&mut self) {
+        self.count_frame(1);
         if self.since >= self.wait && self.steps > 0 {
             let fewer = self.fewer.min(self.steps);
             self.fewer = fewer * 2;
-            self.moves(self.steps - fewer);
+            self.set_steps(self.steps - fewer);
         }
     }
 
-    fn moves(&mut self, steps: usize) {
+    fn set_steps(&mut self, steps: usize) {
         (self.steps, self.since) = (steps, 0);
     }
 
     /// One frame more, which is worth so many of those that [`Self::KNOWN`] counts.
-    fn counts(&mut self, worth: u32) {
+    fn count_frame(&mut self, worth: u32) {
         let mut tally = self.tallies[self.steps].aged();
         tally.frames += 1;
         self.known = self.known.saturating_sub(worth);
@@ -367,7 +367,7 @@ struct GivenLead {
 
 /// A frame that started, until so many more did.
 #[derive(Clone, Copy, Debug)]
-struct Started {
+struct StartedFrame {
     ticket: Ticket,
     /// The refresh it is to be seen at, moved on where it missed it.
     due: Instant,
@@ -405,9 +405,9 @@ struct Wait {
 struct Plan {
     due: Option<Instant>,
     planned: Option<Instant>,
-    /// [`Started::given`].
+    /// [`StartedFrame::given`].
     given: Option<GivenLead>,
-    /// [`Started::after_late`].
+    /// [`StartedFrame::after_late`].
     after_late: bool,
     after_rest: bool,
 }
@@ -415,7 +415,7 @@ struct Plan {
 /// Since when a frame could start.
 #[derive(Clone, Copy, Debug)]
 struct Ready {
-    /// [`Asked::wanted`].
+    /// [`StartQuery::wanted`].
     wanted: Instant,
     /// [`Wait::freed`].
     freed: Option<Instant>,
@@ -443,7 +443,7 @@ const NO_REFRESH: Plan = Plan {
 pub(crate) struct FrameLead {
     needs: Needs,
     unseen: Unseen,
-    /// [`Asked::taken_before`], in steps, as the last frame asked.
+    /// [`StartQuery::taken_before`], in steps, as the last frame asked.
     taken_before: usize,
     /// What the first two come to, in steps; `None` until the time of a frame is told.
     lead: Option<usize>,
@@ -457,7 +457,7 @@ pub(crate) struct FrameLead {
     /// When the chain last let go of a present, which is a refresh too, where that is known.
     let_go: Option<Instant>,
     /// The last frames, the oldest first: those whose time may not have been told yet.
-    started: SmallVec<[Started; UNTOLD]>,
+    started_frames: SmallVec<[StartedFrame; UNTOLD]>,
     /// The refresh the last frame was to be seen at.
     last_due: Option<Instant>,
     /// How many refreshes before its own a frame starts, at most since the last rest
@@ -572,16 +572,16 @@ impl FrameLead {
     /// The chain says how many refreshes from now the last frame is seen, and the next one
     /// is for the refresh after that. A frame that is still in the chain a refresh after it
     /// was due was late.
-    pub(crate) fn asked(&mut self, asked: Asked, now: Instant) -> Option<Instant> {
+    pub(crate) fn asked(&mut self, start_query: StartQuery, now: Instant) -> Option<Instant> {
         self.plan = None;
-        let (mut presents, room, shown) = match asked.chain {
+        let (mut presents, room, shown) = match start_query.chain {
             ChainState::Holds { presents, room } => (presents, room, None),
             #[cfg(any(wayland_host, test))]
             ChainState::Shows { seen } => (u32::from(seen > now), true, Some(seen)),
             #[cfg(any(room_host, test))]
             ChainState::Unawaited => {
                 self.wait = None;
-                self.started.clear();
+                self.started_frames.clear();
                 return Some(now);
             }
         };
@@ -605,23 +605,23 @@ impl FrameLead {
             });
             return room.then_some(now);
         };
-        if asked.drawn_between {
-            self.started.clear();
+        if start_query.drawn_between {
+            self.started_frames.clear();
         }
         let period = pace.refresh();
-        let taken_before = steps_of(asked.taken_before, pace.interval());
+        let taken_before = steps_of(start_query.taken_before, pace.interval());
         if self.taken_before.abs_diff(taken_before) > steps_of(period / 2, pace.interval()) {
             // The last frames were late for another refresh than the next one is made for: no
             // step more of the lead helps those.
-            self.started.clear();
+            self.started_frames.clear();
         }
         self.taken_before = taken_before;
         let counts = |at: &Instant| {
             now.saturating_duration_since(*at) <= COUNTED
                 && at.saturating_duration_since(now) <= period
         };
-        let told = asked.refreshed.filter(counts);
-        let left = asked.left.filter(|_| presents < wait.presents);
+        let told = start_query.refreshed.filter(counts);
+        let left = start_query.left.filter(|_| presents < wait.presents);
         self.let_go = left.or(self.let_go);
         let (starts, plan) = match told.or(self.let_go.filter(counts)) {
             Some(known) => {
@@ -639,18 +639,18 @@ impl FrameLead {
                     presents = refreshes.count_heard(shown);
                     seen = Some(shown.min(refreshes.after(presents)));
                 }
-                if let Some(seen) = seen.filter(|_| !asked.drawn_between) {
+                if let Some(seen) = seen.filter(|_| !start_query.drawn_between) {
                     self.last_seen_at(seen, period);
                 }
                 // The next frame of a window that rests was not asked for in time for the
                 // refresh after the last.
                 let last_seen = (self.last_due)
                     .is_none_or(|due| due + pace.interval() < refreshes.last + period / 2);
-                if last_seen && (presents == 0 || asked.drawn_between) {
+                if last_seen && (presents == 0 || start_query.drawn_between) {
                     self.plans_after_rest(refreshes, pace, presents, wait.rested_until, now)
                 } else {
                     let ready = Ready {
-                        wanted: asked.wanted.unwrap_or(now),
+                        wanted: start_query.wanted.unwrap_or(now),
                         freed: wait.freed,
                     };
                     self.plans(refreshes, pace, presents, ready, now)
@@ -681,7 +681,7 @@ impl FrameLead {
             return;
         }
         self.last_due = Some(at);
-        if let Some(last) = self.started.last_mut() {
+        if let Some(last) = self.started_frames.last_mut() {
             last.due = at;
             last.missed += 1;
         }
@@ -743,7 +743,7 @@ impl FrameLead {
         now: Instant,
     ) -> (Instant, Plan) {
         let mut seen = presents;
-        if let Some(last) = self.started.last() {
+        if let Some(last) = self.started_frames.last() {
             let due = refreshes.count_near(last.due);
             seen = match refreshes.near {
                 _ if presents == due => due,
@@ -796,8 +796,8 @@ impl FrameLead {
         // chain start as soon as there is room, so that no more is lost than without a lead;
         // not those shown for several refreshes, which would be seen too soon.
         let each = shown_for == 1;
-        let mut last = self.started.iter().rev().take(CHAIN.get() as usize);
-        let after_late = each && last.any(|started| started.missed > 0);
+        let mut last = self.started_frames.iter().rev().take(CHAIN.get() as usize);
+        let after_late = each && last.any(|started_frame| started_frame.missed > 0);
         let plan = Plan {
             due: Some(due),
             planned: Some(planned),
@@ -834,7 +834,7 @@ impl FrameLead {
     }
 
     /// Weighs the lead anew, by what is known of the frames, at the pace they have.
-    fn weighs(&mut self) {
+    fn recompute_lead(&mut self) {
         let shown_for = (self.pace).map_or(1, |pace| pace.shown_for().get() as usize);
         let refresh = (shown_for > 1).then(|| STEPS / shown_for);
         self.lead = Some((self.needs.least(refresh) + self.unseen.steps).min(FULL));
@@ -849,7 +849,7 @@ impl FrameLead {
     /// The frame starts, in a window of that `pace`; as an `overrun`
     /// where the system said nothing for a whole grace. Answers what it starts with, where
     /// its time is to be measured.
-    pub(crate) fn starts(&mut self, overrun: bool, pace: Option<FramePace>) -> Option<Start> {
+    pub(crate) fn start_frame(&mut self, overrun: bool, pace: Option<FramePace>) -> Option<Start> {
         self.wait = None;
         let plan = self.plan.take();
         let differ = |old: Duration, new: Duration| old.abs_diff(new) > old / 16;
@@ -860,13 +860,13 @@ impl FrameLead {
             (self.needs, self.unseen) = Default::default();
             (self.lead, self.rested) = (None, None);
             self.ahead = 0;
-            self.started.clear();
+            self.started_frames.clear();
         }
         self.counted_in = pace.or(self.counted_in);
         self.pace = pace;
         let Some(plan) = plan.filter(|_| !overrun) else {
             // The chain holds a present now that is due at no refresh known.
-            self.started.clear();
+            self.started_frames.clear();
             self.last_due = None;
             return None;
         };
@@ -883,14 +883,14 @@ impl FrameLead {
             after_rest,
         };
         self.last_due = due;
-        if let Some(last) = self.started.last().copied() {
-            self.settles(last);
+        if let Some(last) = self.started_frames.last().copied() {
+            self.settle_frame(last);
         }
         if let Some(due) = due {
-            if self.started.len() == UNTOLD {
-                self.started.remove(0);
+            if self.started_frames.len() == UNTOLD {
+                self.started_frames.remove(0);
             }
-            self.started.push(Started {
+            self.started_frames.push(StartedFrame {
                 ticket,
                 due,
                 given,
@@ -899,7 +899,7 @@ impl FrameLead {
                 took: None,
             });
         } else {
-            self.started.clear();
+            self.started_frames.clear();
         }
         if after_rest || due.is_none() {
             self.ahead = 0;
@@ -936,41 +936,42 @@ impl FrameLead {
             self.rested = Some(steps.max(before));
             return;
         }
-        let started = (self.started.iter()).position(|started| started.ticket == ticket);
+        let started =
+            (self.started_frames.iter()).position(|started_frame| started_frame.ticket == ticket);
         // One that started at once waited for the late one on the GPU: a time of that one's.
-        if !started.is_some_and(|at| self.started[at].after_late) {
+        if !started.is_some_and(|at| self.started_frames[at].after_late) {
             self.needs.took(steps);
         }
-        self.weighs();
+        self.recompute_lead();
         let newest = self.tickets;
         if let Some(started) = started {
-            let started = &mut self.started[started];
-            started.took = Some(steps);
-            let started = *started;
+            let started_frame = &mut self.started_frames[started];
+            started_frame.took = Some(steps);
+            let started_frame = *started_frame;
             if ticket.number != newest {
-                self.settles(started);
+                self.settle_frame(started_frame);
             }
         }
     }
 
-    /// How long the frame `started` took is told, and whether it was late: that is known once
+    /// How long the frame `started_frame` took is told, and whether it was late: that is known once
     /// the next one starts.
-    fn settles(&mut self, started: Started) {
-        let Some(steps) = started.took else {
+    fn settle_frame(&mut self, started_frame: StartedFrame) {
+        let Some(steps) = started_frame.took else {
             return;
         };
-        if started.missed == 0 {
+        if started_frame.missed == 0 {
             // One that started at once says nothing of its lead.
-            if !started.after_late {
-                self.unseen.was_in_time();
+            if !started_frame.after_late {
+                self.unseen.on_timely_frame();
             }
-        } else if let Some(given) = (started.given).filter(|given| steps < given.steps)
+        } else if let Some(given) = (started_frame.given).filter(|given| steps < given.steps)
             && (given.longest || Some(given.steps) >= self.lead)
         {
             // One that started before the last steps were added tells nothing of those.
-            self.unseen.was_late();
+            self.unseen.on_late_frame();
         }
-        self.weighs();
+        self.recompute_lead();
     }
 }
 
@@ -1200,7 +1201,7 @@ mod tests {
                 } else {
                     (told(self.counted), slept.then_some(at(now)))
                 };
-                let asked = Asked {
+                let start_query = StartQuery {
                     chain: match (called, taken.or(self.counted)) {
                         (Some(called), Some(_)) if room => ChainState::Shows {
                             seen: at(if presents == 0 {
@@ -1224,7 +1225,7 @@ mod tests {
                     })),
                     drawn_between: false,
                 };
-                self.lead.asked(asked, at(now))
+                self.lead.asked(start_query, at(now))
             } else {
                 room.then_some(at(now))
             };
@@ -1254,12 +1255,12 @@ mod tests {
                 return Err(self.sleeps_for.or(timer).expect("the wait ends"));
             }
             let (epoch, work) = (self.seen.len(), works(self.seen.len()));
-            let start = (self.lead).starts(false, Some(setting.pace()));
-            self.times.starts(start);
+            let start = (self.lead).start_frame(false, Some(setting.pace()));
+            self.times.on_frame_started(start);
             self.began = now;
             self.counted = taken;
             let presented = now + work.built;
-            self.times.presents(frame(epoch), at(presented));
+            self.times.on_present(frame(epoch), at(presented));
             self.gpu_free = presented.max(self.gpu_free) + work.drawn;
             let before = self.seen.last().copied().unwrap_or(0);
             let taken = self.gpu_free + setting.compositor.unwrap_or(0) + setting.takes;
@@ -1506,7 +1507,7 @@ mod tests {
                 let now = refreshed + refresh / 16;
                 let starts = asks(&mut lead, 0, Some(refreshed), Some(now), now);
                 let due = lead.due().map(|due| due - refreshed);
-                if starts_it && let Some(start) = lead.starts(false, Some(pace)) {
+                if starts_it && let Some(start) = lead.start_frame(false, Some(pace)) {
                     lead.took(start.ticket, refresh / 4);
                 }
                 (due, starts.unwrap().saturating_duration_since(now))
@@ -1608,7 +1609,7 @@ mod tests {
 
         let start = |lead: &mut FrameLead, told, now| {
             asks(lead, 0, Some(told), Some(now), now);
-            (lead.starts(false, every(REFRESH))).expect("the chain is known")
+            (lead.start_frame(false, every(REFRESH))).expect("the chain is known")
         };
         let distance = |start: Start| Some(start.due? - start.follows?);
         // A rest so long that no refresh is known at its end is one too.
@@ -1666,7 +1667,7 @@ mod tests {
     /// the frames of a device without a clock miss their refreshes for good.
     /// ```diff
     /// src/owner/frame_lead.rs
-    /// -            self.unseen.was_late();
+    /// -            self.unseen.on_late_frame();
     /// ```
     /// Or count the wait for room as the frame's time, which no lead shortens.
     /// ```diff
@@ -1931,10 +1932,10 @@ mod tests {
                 let mut late = 0;
                 for frame in 0..calm + 1_000 {
                     if frame >= calm && unseen.steps < needed {
-                        unseen.was_late();
+                        unseen.on_late_frame();
                         late += 1;
                     } else {
-                        unseen.was_in_time();
+                        unseen.on_timely_frame();
                     }
                 }
                 assert!(late <= 15, "{needed} steps after {calm} frames: {late}");
@@ -1954,8 +1955,8 @@ mod tests {
     /// them.
     /// ```diff
     /// src/owner/frame_lead.rs
-    /// -        self.counts(1 + costs);
-    /// +        self.counts(1);
+    /// -        self.count_frame(1 + costs);
+    /// +        self.count_frame(1);
     /// ```
     #[test]
     fn what_no_lead_helped_is_tried_again() {
@@ -1967,10 +1968,10 @@ mod tests {
             for frame in 0..100_000 {
                 let helped = frame >= helpless && unseen.steps >= 10;
                 if frame % every != 0 || helped {
-                    unseen.was_in_time();
+                    unseen.on_timely_frame();
                     continue;
                 }
-                unseen.was_late();
+                unseen.on_late_frame();
                 late += usize::from(frame >= helpless);
             }
             assert!(late_ones.contains(&late), "one in {every}: {late}");
@@ -1994,9 +1995,9 @@ mod tests {
             for frame in 0..100_000 {
                 kept += u32::from(frame >= frames && unseen.steps > 0);
                 if frame < frames && unseen.steps < needed {
-                    unseen.was_late();
+                    unseen.on_late_frame();
                 } else {
-                    unseen.was_in_time();
+                    unseen.on_timely_frame();
                 }
             }
             assert!(
@@ -2057,7 +2058,7 @@ mod tests {
     /// one in 300.
     /// ```diff
     /// src/owner/frame_lead.rs
-    /// -        if !started.is_some_and(|at| self.started[at].after_late) {
+    /// -        if !started.is_some_and(|at| self.started_frames[at].after_late) {
     /// +        if true {
     /// ```
     #[test]
@@ -2100,7 +2101,7 @@ mod tests {
             let starts = asks(&mut lead, 0, Some(refresh), None, refresh).expect("room");
             let now = starts.max(refresh);
             asks(&mut lead, 0, Some(refresh), None, now);
-            if let Some(start) = lead.starts(false, Some(pace)) {
+            if let Some(start) = lead.start_frame(false, Some(pace)) {
                 lead.took(start.ticket, work);
             }
             refresh += pace.interval();
@@ -2117,7 +2118,7 @@ mod tests {
         wanted: Option<Instant>,
         now: Instant,
     ) -> Option<Instant> {
-        let asked = Asked {
+        let start_query = StartQuery {
             chain: ChainState::Holds {
                 presents,
                 room: presents < 2,
@@ -2128,7 +2129,7 @@ mod tests {
             wanted,
             drawn_between: false,
         };
-        lead.asked(asked, now)
+        lead.asked(start_query, now)
     }
 
     /// A frame is measured from when it was to start, so one that a busy thread kept waiting
@@ -2164,7 +2165,7 @@ mod tests {
         ] {
             let mut lead = lead.clone();
             assert!(asks(&mut lead, 0, Some(refresh), wanted, now) <= Some(now));
-            let start = lead.starts(false, every(REFRESH)).expect("measured");
+            let start = lead.start_frame(false, every(REFRESH)).expect("measured");
             assert_eq!(start.planned, Some(planned), "{wanted:?}");
             assert_eq!(start.due, Some(refresh + REFRESH));
         }
@@ -2192,7 +2193,7 @@ mod tests {
     fn what_the_system_takes_is_no_part_of_a_frames_time() {
         let ms = Duration::from_millis;
         let (mut lead, refresh) = learned(ms(3));
-        let asked = |room| Asked {
+        let asked = |room| StartQuery {
             chain: ChainState::Holds { presents: 1, room },
             refreshed: Some(refresh),
             left: None,
@@ -2235,7 +2236,7 @@ mod tests {
         let told = Some(refresh + REFRESH * 5);
         assert_eq!(asks(&mut lead, 0, told, Some(now), now), Some(now));
         let start = lead
-            .starts(false, every(REFRESH))
+            .start_frame(false, every(REFRESH))
             .expect("a refresh is known");
         assert_eq!(
             (start.planned, start.due),
@@ -2249,7 +2250,7 @@ mod tests {
         let told = Some(refresh + REFRESH * 10);
         assert_eq!(asks(&mut lead, 0, told, Some(now), now), Some(now));
         let start = lead
-            .starts(false, every(REFRESH))
+            .start_frame(false, every(REFRESH))
             .expect("a refresh is known");
         assert_eq!(
             start.due,
@@ -2273,7 +2274,7 @@ mod tests {
             let (mut lead, refresh) = learned(Duration::from_millis(3));
             let rested = refresh + REFRESH * 5;
             let now = rested + Duration::from_millis(1);
-            let asked = Asked {
+            let start_query = StartQuery {
                 chain: ChainState::Shows { seen: refresh },
                 refreshed: Some(rested),
                 left: None,
@@ -2282,12 +2283,12 @@ mod tests {
                 drawn_between: false,
             };
             assert_eq!(
-                lead.asked(asked, now),
+                lead.asked(start_query, now),
                 Some(now),
                 "{taken_before} ms before"
             );
             let start = lead
-                .starts(false, every(REFRESH))
+                .start_frame(false, every(REFRESH))
                 .expect("a refresh is known");
             assert_eq!(
                 start.due,
@@ -2304,7 +2305,7 @@ mod tests {
     /// starts one before it is due.
     /// ```diff
     /// src/owner/frame_lead.rs
-    /// -                if last_seen && (presents == 0 || asked.drawn_between) {
+    /// -                if last_seen && (presents == 0 || start_query.drawn_between) {
     /// +                if last_seen && presents == 0 {
     /// ```
     /// Or keep the last time alone, and one long frame in two is late.
@@ -2316,7 +2317,7 @@ mod tests {
     #[test]
     fn a_frame_after_a_rest_waits_for_what_the_renderer_drew() {
         let rests = |lead: &mut FrameLead, presents, told, now| {
-            let asked = Asked {
+            let start_query = StartQuery {
                 chain: ChainState::Holds {
                     presents,
                     room: true,
@@ -2327,7 +2328,7 @@ mod tests {
                 wanted: Some(now),
                 drawn_between: true,
             };
-            lead.asked(asked, now).expect("room")
+            lead.asked(start_query, now).expect("room")
         };
         let (mut lead, refresh) = learned(Duration::from_millis(3));
         let (told, now) = (refresh + REFRESH * 5, refresh + REFRESH * 11 / 2);
@@ -2346,7 +2347,7 @@ mod tests {
 
         // One that took long.
         assert_eq!(rests(&mut lead, 0, told, now), now);
-        let start = lead.starts(false, every(REFRESH)).expect("measured");
+        let start = lead.start_frame(false, every(REFRESH)).expect("measured");
         lead.took(start.ticket, REFRESH * 5 / 4);
         let (told, now) = (told + REFRESH * 5, now + REFRESH * 5);
         let due = told + REFRESH * 2;
@@ -2359,7 +2360,7 @@ mod tests {
         // Its host wakes a little late, and it is seen at that refresh all the same.
         let late = starts + REFRESH / 32;
         assert!(rests(&mut lead, 1, told, late) <= late);
-        let start = lead.starts(false, every(REFRESH)).expect("measured");
+        let start = lead.start_frame(false, every(REFRESH)).expect("measured");
         assert_eq!(start.due, Some(due));
 
         // A short one says little of the next: it may take as long as the one before.
@@ -2387,7 +2388,7 @@ mod tests {
             lead.rested = Some(10);
             let mut lead = lead.clone();
             assert_eq!(asks(&mut lead, 0, Some(told), Some(now), now), Some(now));
-            let start = lead.starts(false, every(REFRESH)).expect("measured");
+            let start = lead.start_frame(false, every(REFRESH)).expect("measured");
             assert_eq!(start.due, Some(told + REFRESH * refreshes), "{unseen}");
         }
     }
@@ -2414,13 +2415,13 @@ mod tests {
             let told = Instant::now();
             assert_eq!(asks(&mut lead, 0, None, None, told), Some(told));
             assert!(
-                lead.starts(false, every(REFRESH))
+                lead.start_frame(false, every(REFRESH))
                     .is_none_or(|start| start.due.is_none())
             );
 
             let told = told + REFRESH * 5;
             assert_eq!(asks(&mut lead, 0, Some(told), None, told), Some(told));
-            let start = lead.starts(false, every(REFRESH)).expect("measured");
+            let start = lead.start_frame(false, every(REFRESH)).expect("measured");
             lead.took(start.ticket, took);
             let now = told + REFRESH / 8;
             let starts = asks(&mut lead, 1, Some(told), Some(now), now).expect("room");
@@ -2510,29 +2511,29 @@ mod tests {
         let (mut lead, _) = learned(Duration::from_millis(3));
         let known = lead.lead;
         assert!(known.is_some());
-        lead.starts(false, every(REFRESH + REFRESH / 20));
+        lead.start_frame(false, every(REFRESH + REFRESH / 20));
         assert_eq!(lead.lead, known, "a period measured anew");
-        lead.starts(false, None);
-        lead.starts(false, every(REFRESH));
+        lead.start_frame(false, None);
+        lead.start_frame(false, every(REFRESH));
         assert_eq!(lead.lead, known, "the same one, unknown for a frame");
-        lead.starts(false, None);
+        lead.start_frame(false, None);
         lead.ahead = 2;
-        lead.starts(false, every(REFRESH * 5 / 12));
+        lead.start_frame(false, every(REFRESH * 5 / 12));
         assert_eq!((lead.lead, lead.ahead), (None, 0));
 
         // The machine starts to save energy: its frames are measured in longer intervals.
         let refresh = REFRESH / 2;
         let (mut lead, _) = learned(Duration::from_millis(3));
-        lead.starts(false, every(refresh));
+        lead.start_frame(false, every(refresh));
         lead.lead = known;
-        lead.starts(false, Some(FramePace::of(refresh, true)));
+        lead.start_frame(false, Some(FramePace::of(refresh, true)));
         assert_eq!(lead.lead, None);
 
         // Its window moves to a display that shows each of them for one refresh as long.
         let refresh = Duration::from_micros(8333);
         for refresh in [refresh, refresh * 2] {
             (lead.lead, lead.ahead) = (known, 2);
-            lead.starts(false, Some(FramePace::of(refresh, true)));
+            lead.start_frame(false, Some(FramePace::of(refresh, true)));
             assert_eq!((lead.lead, lead.ahead), (None, 0), "{refresh:?}");
         }
     }
@@ -2550,10 +2551,10 @@ mod tests {
         let mut late = 0;
         for _ in 0..100_000 {
             if unseen.steps == 0 {
-                unseen.was_late();
+                unseen.on_late_frame();
                 late += 1;
             } else {
-                unseen.was_in_time();
+                unseen.on_timely_frame();
             }
         }
         assert!(late <= 30, "{late}");
@@ -2565,7 +2566,7 @@ mod tests {
     /// at, and stalls a second or two apart make every frame early.
     /// ```diff
     /// src/owner/frame_lead.rs
-    /// -        let left = asked.left.filter(|_| presents < wait.presents);
+    /// -        let left = start_query.left.filter(|_| presents < wait.presents);
     /// +        let left = (presents < wait.presents).then_some(now);
     /// ```
     #[test]
@@ -2592,16 +2593,16 @@ mod tests {
     /// late.
     /// ```diff
     /// src/owner/frame_lead.rs
-    /// -            self.started.clear();
+    /// -            self.started_frames.clear();
     /// -            self.last_due = None;
     /// ```
     /// Or count one that was late for want of its lead as late with all of it.
     /// ```diff
     /// src/owner/frame_lead.rs
-    /// -        } else if let Some(given) = (started.given).filter(|given| steps < given.steps)
+    /// -        } else if let Some(given) = (started_frame.given).filter(|given| steps < given.steps)
     /// -            && (given.longest || Some(given.steps) >= self.lead)
     /// -        {
-    /// +        } else if started.given.is_none_or(|given| steps < given.steps) {
+    /// +        } else if started_frame.given.is_none_or(|given| steps < given.steps) {
     /// ```
     #[test]
     fn a_frame_that_is_not_measured_teaches_nothing() {
@@ -2609,9 +2610,9 @@ mod tests {
         let (mut lead, refresh) = learned(frame);
         let known = lead.lead;
         lead.asked(at_once(0, false, refresh), refresh);
-        let start = lead.starts(false, None).expect("measured");
+        let start = lead.start_frame(false, None).expect("measured");
         lead.asked(at_once(1, false, refresh), refresh);
-        assert_eq!(lead.starts(false, every(REFRESH)), None);
+        assert_eq!(lead.start_frame(false, every(REFRESH)), None);
         let seen = refresh + REFRESH;
         let next = lead.asked(at_once(1, false, seen), seen + REFRESH / 10);
         assert!(next > Some(seen + REFRESH), "for the refresh after its own");
@@ -2627,10 +2628,10 @@ mod tests {
         for _ in 0..4 * Unseen::TRIES {
             // Asked for when its lead is over, and in the chain a refresh after it was due.
             let now = refresh + REFRESH * 9 / 10;
-            let mut asked = at_once(0, false, refresh);
-            asked.wanted = Some(now);
-            assert!(lead.asked(asked, now) <= Some(now));
-            let start = lead.starts(false, every(REFRESH)).expect("measured");
+            let mut start_query = at_once(0, false, refresh);
+            start_query.wanted = Some(now);
+            assert!(lead.asked(start_query, now) <= Some(now));
+            let start = lead.start_frame(false, every(REFRESH)).expect("measured");
             refresh += REFRESH;
             lead.asked(at_once(1, false, refresh), refresh + REFRESH / 2);
             lead.took(start.ticket, frame);
@@ -2645,8 +2646,8 @@ mod tests {
     /// nothing of the time that the compositor needs.
     /// ```diff
     /// src/owner/frame_lead.rs
-    /// -        if let Some(last) = self.started.last().copied() {
-    /// -            self.settles(last);
+    /// -        if let Some(last) = self.started_frames.last().copied() {
+    /// -            self.settle_frame(last);
     /// -        }
     /// @@
     /// -            if ticket.number != newest {
@@ -2659,13 +2660,13 @@ mod tests {
             let (mut lead, refresh) = learned(frame);
             let now = asks(&mut lead, 0, Some(refresh), None, refresh).expect("room");
             asks(&mut lead, 0, Some(refresh), None, now);
-            let start = lead.starts(false, every(REFRESH)).expect("measured");
+            let start = lead.start_frame(false, every(REFRESH)).expect("measured");
             if told_first {
                 lead.took(start.ticket, frame);
             }
             let missed = refresh + REFRESH;
             lead.asked(at_once(1, false, missed), missed + REFRESH / 2);
-            assert!(lead.starts(false, every(REFRESH)).is_some());
+            assert!(lead.start_frame(false, every(REFRESH)).is_some());
             if !told_first {
                 lead.took(start.ticket, frame);
             }
@@ -2678,8 +2679,8 @@ mod tests {
     /// Red-check: judge it as any other.
     /// ```diff
     /// src/owner/frame_lead.rs
-    ///  // step more of the lead helps those.
-    /// -            self.started.clear();
+    ///              // step more of the lead helps those.
+    /// -            self.started_frames.clear();
     /// ```
     /// Or measure what changed by the frames' interval, and the machine that saves energy does.
     /// ```diff
@@ -2696,14 +2697,14 @@ mod tests {
                 let (mut lead, refresh) = learned_at(frame, pace);
                 let now = asks(&mut lead, 0, Some(refresh), None, refresh).expect("room");
                 asks(&mut lead, 0, Some(refresh), None, now);
-                let start = lead.starts(false, Some(pace)).expect("measured");
+                let start = lead.start_frame(false, Some(pace)).expect("measured");
                 let missed = refresh + pace.interval();
-                let asked = Asked {
+                let start_query = StartQuery {
                     taken_before: pace.refresh() * u32::from(sooner),
                     ..at_once(1, false, missed)
                 };
-                lead.asked(asked, missed + pace.refresh() / 2);
-                assert!(lead.starts(false, Some(pace)).is_some());
+                lead.asked(start_query, missed + pace.refresh() / 2);
+                assert!(lead.start_frame(false, Some(pace)).is_some());
                 lead.took(start.ticket, frame);
                 let steps = lead.unseen.steps;
                 assert_eq!(steps, usize::from(!sooner), "{pace:?}, sooner: {sooner}");
@@ -2716,8 +2717,8 @@ mod tests {
     /// Red-check: take the presents that are left for the frame's own, and it was late.
     /// ```diff
     /// src/owner/frame_lead.rs
-    /// -        if asked.drawn_between {
-    /// -            self.started.clear();
+    /// -        if start_query.drawn_between {
+    /// -            self.started_frames.clear();
     /// -        }
     /// ```
     #[test]
@@ -2727,7 +2728,10 @@ mod tests {
         for _ in 0..8 {
             let start = lead.asked(at_once(1, true, refresh), refresh);
             assert!(start.is_some());
-            let ticket = lead.starts(false, every(REFRESH)).expect("measured").ticket;
+            let ticket = lead
+                .start_frame(false, every(REFRESH))
+                .expect("measured")
+                .ticket;
             refresh += REFRESH;
             // Its own present was seen, and the renderer's is next.
             let later = refresh + REFRESH / 2;
@@ -2770,8 +2774,8 @@ mod tests {
     }
 
     /// What a window that wants its frame right away asks with.
-    fn at_once(presents: u32, drawn_between: bool, refreshed: Instant) -> Asked {
-        Asked {
+    fn at_once(presents: u32, drawn_between: bool, refreshed: Instant) -> StartQuery {
+        StartQuery {
             chain: ChainState::Holds {
                 presents,
                 room: presents < 2,
@@ -2839,7 +2843,7 @@ mod tests {
         assert!(!lead.awaits_chain(), "time alone ends the wait");
         assert!(asks(&mut lead, 1, None, None, refresh) > Some(refresh));
         assert!(lead.awaits_chain(), "a present that leaves it is a refresh");
-        let asked = Asked {
+        let start_query = StartQuery {
             chain: ChainState::Unawaited,
             refreshed: Some(refresh),
             left: None,
@@ -2847,6 +2851,6 @@ mod tests {
             wanted: None,
             drawn_between: false,
         };
-        assert_eq!(lead.asked(asked, refresh), Some(refresh));
+        assert_eq!(lead.asked(start_query, refresh), Some(refresh));
     }
 }

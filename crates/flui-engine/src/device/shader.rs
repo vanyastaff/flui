@@ -8,9 +8,9 @@ use std::{
 };
 
 #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
-use crate::device::bytecode::hlsl::{NotWritten, Parsed};
+use crate::device::bytecode::hlsl::{NotWritten, ParsedShader};
 use crate::{
-    device::built_once::{BuiltOnce, Found, Interned},
+    device::built_once::{BuiltOnce, InternTable, ObjectOrigin},
     shaders::ShaderText,
 };
 
@@ -20,7 +20,7 @@ use crate::{
 /// A clone names the same shader, and a shader is equal to itself alone, so a pipeline is found
 /// by its shader without a comparison of texts.
 #[derive(Clone, Debug)]
-pub(crate) struct Shader(Arc<Compiled>);
+pub(crate) struct Shader(Arc<CompiledShader>);
 
 /// Where the WGSL of a shader is.
 #[derive(Debug)]
@@ -32,13 +32,13 @@ enum Text {
 }
 
 #[derive(Debug)]
-struct Compiled {
+struct CompiledShader {
     label: Box<str>,
     text: Text,
     module: BuiltOnce<wgpu::ShaderModule>,
     /// What naga read of the text, where a stage of it was asked for as bytecode.
     #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
-    parsed: BuiltOnce<Result<Arc<Parsed>, NotWritten>>,
+    parsed_shader: BuiltOnce<Result<Arc<ParsedShader>, NotWritten>>,
 }
 
 impl PartialEq for Shader {
@@ -64,12 +64,12 @@ impl Shader {
 
     /// The shader of `text`, which is not compiled yet.
     fn new(label: &str, text: Text) -> Self {
-        Self(Arc::new(Compiled {
+        Self(Arc::new(CompiledShader {
             label: label.into(),
             text,
             module: BuiltOnce::default(),
             #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
-            parsed: BuiltOnce::default(),
+            parsed_shader: BuiltOnce::default(),
         }))
     }
 
@@ -90,30 +90,30 @@ impl Shader {
 
     /// What naga reads of the text, once for every stage and pipeline.
     #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
-    pub(super) fn parsed(&self) -> Result<Arc<Parsed>, NotWritten> {
-        let (parsed, _) = self
+    pub(super) fn parsed_shader(&self) -> Result<Arc<ParsedShader>, NotWritten> {
+        let (parsed_shader, _) = self
             .0
-            .parsed
-            .get_or_build(|| Parsed::read(&self.wgsl()).map(Arc::new));
-        parsed
+            .parsed_shader
+            .get_or_build(|| ParsedShader::read(&self.wgsl()).map(Arc::new));
+        parsed_shader
     }
 
     /// Lets go of what naga read, some 0.3 MiB: a stage asked for after that reads it again.
     #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
     pub(crate) fn forget_parsed(&self) {
-        self.0.parsed.forget();
+        self.0.parsed_shader.forget();
     }
 
     /// Whether what naga read is there.
     #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
     pub(crate) fn is_parsed(&self) -> bool {
-        self.0.parsed.get().is_some()
+        self.0.parsed_shader.get().is_some()
     }
 
     /// The module of the shader on `device`, the one it is a shader of, and how it was found:
     /// compiled the first time any thread asks. One the device refused is compiled again by the
     /// next that asks.
-    pub(crate) fn module(&self, device: &wgpu::Device) -> (wgpu::ShaderModule, Found) {
+    pub(crate) fn module(&self, device: &wgpu::Device) -> (wgpu::ShaderModule, ObjectOrigin) {
         self.0.module.get_or_build(|| {
             #[expect(
                 clippy::disallowed_methods,
@@ -131,7 +131,7 @@ impl Shader {
 /// format and thread compiles it once. A clone names the same table.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Shaders {
-    by_text: Interned<ShaderText, Shader>,
+    by_text: InternTable<ShaderText, Shader>,
 }
 
 impl Shaders {

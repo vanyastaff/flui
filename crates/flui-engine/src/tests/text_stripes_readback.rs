@@ -12,7 +12,7 @@ use flui_foundation::{
     geometry::{Offset, Point, RRect, Rect},
 };
 use flui_layer::{
-    BackdropFilterLayer, BoundaryContent, Chunk, ClipRectLayer, ContentBuilder, Effect,
+    BackdropFilterLayer, BoundaryContent, Chunk, ClipRectLayer, ContentBuilder, EffectLayer,
     ImageFilterLayer, Scene, SceneBackground, SceneOp, SceneOwner, SurfaceKey,
 };
 use flui_painting::{
@@ -245,7 +245,7 @@ impl Page<'_> {
     }
 
     /// Opens `effect`, which holds what is painted until [`Self::close`].
-    fn open(&mut self, effect: impl Into<Effect>) {
+    fn open(&mut self, effect: impl Into<EffectLayer>) {
         self.content
             .push_effect(effect, RenderId::new(3), self.ordinal);
         self.ordinal += 1;
@@ -427,7 +427,7 @@ fn shifted_hues() -> ImageFilter {
 }
 
 /// What a page shows of its text on a display with stripes.
-enum Shown {
+enum Antialiasing {
     /// The oracle's blend by channel.
     Stripes,
     /// That of an opaque place of [`PAPER`] in a group of this opacity.
@@ -447,16 +447,21 @@ struct Case {
     background: SceneBackground,
     text: Text,
     paint: Paints,
-    shown: Shown,
+    antialiasing: Antialiasing,
 }
 
-fn case(name: &'static str, background: SceneBackground, shown: Shown, paint: Paints) -> Case {
+fn case(
+    name: &'static str,
+    background: SceneBackground,
+    antialiasing: Antialiasing,
+    paint: Paints,
+) -> Case {
     Case {
         name,
         background,
         text: Text::new("R", INK),
         paint,
-        shown,
+        antialiasing,
     }
 }
 
@@ -518,7 +523,7 @@ fn punched(page: &mut Page<'_>, punch: impl FnOnce(&mut Canvas)) {
 
 /// Where a glyph's place is opaque and shown pixel for pixel.
 fn opaque_places() -> Vec<Case> {
-    use Shown::{Mixed, Spread, Stripes, StripesIn, StripesUnder};
+    use Antialiasing::{Mixed, Spread, Stripes, StripesIn, StripesUnder};
     let mut cases = vec![
         case("an opaque window", opaque(), Stripes, |page| {
             page.picture(|canvas, text| text(canvas));
@@ -733,7 +738,7 @@ fn opaque_places() -> Vec<Case> {
 
 /// Where a glyph's place is translucent, or not shown as it is.
 fn other_places() -> Vec<Case> {
-    use Shown::Grays;
+    use Antialiasing::Grays;
     vec![
         case("a transparent window", transparent(), Grays, |page| {
             page.picture(|canvas, text| text(canvas));
@@ -1004,30 +1009,30 @@ fn text_takes_stripes_where_its_place_is_opaque() {
             background,
             text,
             paint,
-            shown,
+            antialiasing,
         } in opaque_places().into_iter().chain(other_places())
         {
             let grays = window.frame(background, Some(&text), paint, None);
             let drawn = window.frame(background, Some(&text), paint, Some(order));
             let under = window.frame(background, None, paint, Some(order));
             assert_ne!(grays, under, "{name}: the text is seen");
-            let expected = match shown {
-                Shown::Stripes => text.over(&under, None, &unveiled, order, &[true]),
-                Shown::StripesIn(opacity) => {
+            let expected = match antialiasing {
+                Antialiasing::Stripes => text.over(&under, None, &unveiled, order, &[true]),
+                Antialiasing::StripesIn(opacity) => {
                     let [red, green, blue, _] = PAPER.to_rgba8();
                     let ground = Some([red, green, blue]);
                     text.over(&under, ground, &|_| opacity, order, &[true])
                 }
-                Shown::StripesUnder(clip) => {
+                Antialiasing::StripesUnder(clip) => {
                     let veil = window.cut_by(clip);
                     text.over(&under, None, &|pixel| veil[pixel], order, &[true])
                 }
-                Shown::Mixed(glyphs) => text.over(&under, None, &unveiled, order, glyphs),
-                Shown::Spread => {
+                Antialiasing::Mixed(glyphs) => text.over(&under, None, &unveiled, order, glyphs),
+                Antialiasing::Spread => {
                     assert_ne!(drawn, grays, "{name}: the text is in stripes");
                     continue;
                 }
-                Shown::Grays => grays.into(),
+                Antialiasing::Grays => grays.into(),
             };
             assert_alike(name, &drawn, expected, STEPS);
         }

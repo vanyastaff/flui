@@ -148,7 +148,8 @@ fn follows_its_live_color<T: RenderBox<ParentData = BoxParentData> + Inspect>(
 /// -            subscription.detach();
 /// +            subscription.forget();
 /// ```
-pub(crate) fn harness_paragraph_follows_its_live_color() {
+#[test]
+fn harness_paragraph_follows_its_live_color() {
     let text = RenderParagraph::new(TextSpan::new("named"), TextDirection::Ltr);
     follows_its_live_color(text, RenderParagraph::set_live_color);
 }
@@ -160,7 +161,8 @@ pub(crate) fn harness_paragraph_follows_its_live_color() {
 ///          let mut failure = FirstPanic::new();
 /// -        self.follow(&mut failure);
 /// ```
-pub(crate) fn harness_icon_follows_its_live_color() {
+#[test]
+fn harness_icon_follows_its_live_color() {
     let icon = RenderIcon::new(24.0, Some('A'), TextStyle::new());
     follows_its_live_color(icon, |icon, color| icon.set_live_color(color, 1.0));
 }
@@ -201,7 +203,8 @@ fn drawn(run: &FrameRun, fill: Color, side: Color) -> (usize, usize) {
 /// -                .map(|live| live.source().get());
 /// +                .and_then(|_| None);
 /// ```
-pub(super) fn harness_decorated_box_live_fill_and_border_repaint_without_layout() {
+#[test]
+fn harness_decorated_box_live_fill_and_border_repaint_without_layout() {
     let (white, grey) = (Color::WHITE, Color::rgb(90, 90, 90));
     let (blue, green) = (Color::rgb(0, 0, 255), Color::rgb(0, 255, 0));
     let source = one_value(bordered(white, grey));
@@ -241,7 +244,8 @@ pub(super) fn harness_decorated_box_live_fill_and_border_repaint_without_layout(
 /// -        Rc::ptr_eq(&self.source, &other.source) && std::ptr::fn_addr_eq(self.read, other.read)
 /// +        std::ptr::fn_addr_eq(self.read, other.read)
 /// ```
-pub(super) fn harness_decorated_box_swapped_live_value_follows_the_new_source() {
+#[test]
+fn harness_decorated_box_swapped_live_value_follows_the_new_source() {
     let first = one_value(bordered(Color::WHITE, Color::BLACK));
     let blue = Color::rgb(0, 0, 255);
     let second = one_value(bordered(blue, Color::BLACK));

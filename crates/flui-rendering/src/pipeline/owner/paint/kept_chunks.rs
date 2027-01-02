@@ -148,8 +148,8 @@ impl ChunkIndex {
                 self.0.get(&(previous.serial, owner, ordinal)).copied()
             }
         } else if let Some(offset) = entries
-            .get(cursor..)
-            .and_then(|rest| rest.iter().position(matches))
+            .range(cursor.min(entries.len())..entries.len())
+            .position(matches)
         {
             Some(cursor + offset)
         } else {

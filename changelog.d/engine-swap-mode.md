@@ -2,7 +2,7 @@
 
 - `SwapMode` (`Paced`, `Adaptive`, `Newest`, `Tearing`), `PresentedMode` and `PresentGrant` at the root of `flui-foundation`, re-exported by `flui-engine`, `flui-app` and `flui::app`, and `AppConfig::swap_mode`, which asks every window how its frames reach the screen (ADR-0462).
 - `WindowHandle::present_grant` in `flui-view`: what the window's last presented frame was presented with, the swap mode asked, the present mode granted and whether it may tear.
-- `SlotConfig::swap_mode`, `SlotChange::SwapMode`, `RasterBackend::set_swap_mode` and `RasterBackend::present_grant` in `flui-engine`; `FrameOutcome::grant` carries the grant of a presented window frame.
+- `SlotConfig::swap_mode`, `SlotChange::SwapMode`, `RasterBackend::set_swap_mode` and `RasterBackend::present_grant` in `flui-engine`; `RasterOutcome::grant` carries the grant of a presented window frame.
 - `FrameRequest::present_grant` in `flui-platform`: a native window's frame request carries its last presented frame's grant to the UI runtime, which hands it to the window's handle.
 - `WindowCall::RevealAfterFirstFrame` in `flui-platform`'s testing kit: a `MockWindow`'s observer is told of its first-frame reveal.
 

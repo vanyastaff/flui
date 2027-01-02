@@ -13,7 +13,9 @@ use crate::window::CaptureSource;
 
 mod run;
 
-pub use run::{Epoch, EpochUnavailable, ParseEpochError, Qualified, ReadQualifiedError, RunMark};
+pub use run::{
+    Epoch, EpochUnavailable, ParseEpochError, QualifiedHandle, ReadQualifiedError, RunMark,
+};
 
 /// Parameters of a method that takes none: `{}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -467,7 +469,7 @@ pub struct AttachParams {
     schemars(rename = "SessionInfo")
 )]
 #[non_exhaustive]
-pub struct Attached {
+pub struct AttachReply {
     /// The schema the app speaks.
     pub protocol: ProtocolVersion,
     /// The app.
@@ -478,7 +480,7 @@ pub struct Attached {
     pub capabilities: Capabilities,
 }
 
-impl Attached {
+impl AttachReply {
     /// A session with `app`, which speaks `protocol`, shows `windows` and can do what
     /// `capabilities` say.
     #[must_use]
@@ -520,7 +522,9 @@ pub struct CloseParams {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
-pub struct Closed {
+// The name in the published schema, which a client may have read already.
+#[cfg_attr(feature = "schemars", schemars(rename = "Closed"))]
+pub struct CloseReply {
     /// The app's exit code, when the session ended it and the OS reported one.
     #[cfg_attr(
         feature = "serde",

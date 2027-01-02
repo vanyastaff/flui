@@ -5,11 +5,11 @@
 //! A provider that does not answer in time fails the walk at once with a typed timeout: a hung app
 //! never reads as a tree of empty defaults. A list read short of an element's children is marked
 //! unread on that element and the read cut short, never a shorter list read as whole, whatever
-//! cut it ([`Cut`]: a bound, the list gone, or one of its elements gone while read, which is left
-//! out); and a property its provider does not offer reads as the field's default, which is the
-//! provider's own answer. [`Cut`] is the rule of the two reads of a tree, this one ([`read`])
-//! and the iOS Simulator's screen walk (`ios_simulator::accessibility::walk_screen`); the
-//! searches ([`find_by`] here, the Simulator's screen search) keep their own record of a cut,
+//! cut it ([`WalkCutoff`]: a bound, the list gone, or one of its elements gone while read, which is
+//! left out); and a property its provider does not offer reads as the field's default, which is the
+//! provider's own answer. [`WalkCutoff`] is the rule of the two reads of a tree, this one
+//! ([`read`]) and the iOS Simulator's screen walk (`ios_simulator::accessibility::walk_screen`);
+//! the searches ([`find_by`] here, the Simulator's screen search) keep their own record of a cut,
 //! which their failures name.
 
 use std::time::Duration;
@@ -27,12 +27,12 @@ pub const MAX_NODES: usize = 4096;
 pub const MAX_DEPTH: usize = 64;
 
 /// Why a walk read a list short of an element's children, the cause each reader of the cut acts
-/// on: a read again cuts a [`Cut::Bound`] the same way and may heal the others, and only an
-/// [`Cut::ElementGone`] leaves the list read to its end. Ordered from the least lasting to the
-/// most, so the larger of two is the one that speaks for both.
+/// on: a read again cuts a [`WalkCutoff::Bound`] the same way and may heal the others, and only an
+/// [`WalkCutoff::ElementGone`] leaves the list read to its end. Ordered from the least lasting to
+/// the most, so the larger of two is the one that speaks for both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
-pub enum Cut {
+pub enum WalkCutoff {
     /// One element of the list went away while it was read: it is left out, and the list was read
     /// on to its end, so it could have been the twin of one read.
     ElementGone,
@@ -43,7 +43,7 @@ pub enum Cut {
     Bound,
 }
 
-impl Cut {
+impl WalkCutoff {
     /// Whether a read again cuts the list the same way, so no read again serves it.
     #[must_use]
     pub const fn repeats(self) -> bool {
@@ -57,10 +57,10 @@ impl Cut {
         !self.repeats()
     }
 
-    /// `cut` and `other` as one: the more lasting of the two.
+    /// `cutoff` and `other` as one: the more lasting of the two.
     #[must_use]
-    pub fn with(cut: Option<Self>, other: Self) -> Option<Self> {
-        Some(cut.map_or(other, |cut| cut.max(other)))
+    pub fn with(cutoff: Option<Self>, other: Self) -> Option<Self> {
+        Some(cutoff.map_or(other, |cutoff| cutoff.max(other)))
     }
 }
 
@@ -155,7 +155,7 @@ impl Properties {
 
 fn timed_out(timeout: Duration) -> Error {
     Error::Timeout {
-        awaited: crate::error::Awaited::Host,
+        awaited: crate::error::AwaitedCondition::Host,
         effect: None,
         message: format!(
             "the app's accessibility provider did not answer within {} ms: the app may be hung",
@@ -226,7 +226,7 @@ pub fn invoked(
     match answer {
         Ok(()) => Ok(()),
         Err(ProviderError::Timeout) => Err(Error::Timeout {
-            awaited: crate::error::Awaited::Host,
+            awaited: crate::error::AwaitedCondition::Host,
             effect: Some(Effect::new(EffectKind::MayHaveRun)),
             message: format!(
                 "the app's accessibility provider did not answer the invoke of {automation_id:?} \
@@ -278,13 +278,13 @@ pub fn read<P: Provider>(provider: &mut P, root: &P::Element, timeout: Duration)
     let mut walk = Walk {
         tree: PreorderWriter::new(),
         next_id: 1,
-        cut: None,
+        cutoff: None,
         timeout,
     };
     if !walk.visit(provider, root, 0)? {
         return Err(failed("the window's element went away"));
     }
-    Ok(Tree::new(walk.tree.finish(), walk.cut.is_some()))
+    Ok(Tree::new(walk.tree.finish(), walk.cutoff.is_some()))
 }
 
 struct Walk {
@@ -292,18 +292,18 @@ struct Walk {
     tree: PreorderWriter<Node>,
     next_id: u32,
     /// The most lasting cut the walk met, which `Tree::truncated` reads.
-    cut: Option<Cut>,
+    cutoff: Option<WalkCutoff>,
     timeout: Duration,
 }
 
 impl Walk {
     /// Record that the list of the element the walk is inside was read short by `cause`: the one
     /// write that marks the level and the walk together.
-    fn cut(&mut self, cause: Cut) {
+    fn cut(&mut self, cause: WalkCutoff) {
         if let Some(parent) = self.tree.innermost() {
             parent.children_unread = true;
         }
-        self.cut = Cut::with(self.cut, cause);
+        self.cutoff = WalkCutoff::with(self.cutoff, cause);
     }
 
     /// Read `element` and what is below it, and answer whether it was still there.
@@ -336,20 +336,20 @@ impl Walk {
         let first = self.step(provider.first_child(element))?;
         if depth >= MAX_DEPTH {
             if first.is_some() {
-                self.cut(Cut::Bound);
+                self.cut(WalkCutoff::Bound);
             }
             return Ok(());
         }
         let mut child = first;
         while let Some(current) = child {
             if usize::try_from(self.next_id).unwrap_or(usize::MAX) > MAX_NODES {
-                self.cut(Cut::Bound);
+                self.cut(WalkCutoff::Bound);
                 break;
             }
             if !self.visit(provider, &current, depth + 1)? {
                 // Gone while its properties were read: left out, and its level read short, since
                 // it could have been the twin of one read.
-                self.cut(Cut::ElementGone);
+                self.cut(WalkCutoff::ElementGone);
             }
             child = self.step(provider.next_sibling(&current))?;
         }
@@ -357,13 +357,13 @@ impl Walk {
     }
 
     /// A step to the next child of the element the walk is inside: an element gone (that one, or the
-    /// sibling the step was asked from) ends the level cut ([`Cut::ListGone`]), since no provider
-    /// can say what followed; a timeout or a failure ends the walk.
+    /// sibling the step was asked from) ends the level cut ([`WalkCutoff::ListGone`]), since no
+    /// provider can say what followed; a timeout or a failure ends the walk.
     fn step<E>(&mut self, step: Result<Option<E>, ProviderError>) -> Result<Option<E>> {
         match step {
             Ok(next) => Ok(next),
             Err(ProviderError::Gone) => {
-                self.cut(Cut::ListGone);
+                self.cut(WalkCutoff::ListGone);
                 Ok(None)
             }
             Err(error) => Err(provider_error(error, self.timeout)),
@@ -433,7 +433,7 @@ pub fn find_by<P: Provider>(
         let node = match provider.node(&element, id) {
             Ok(node) => Some(node),
             // Gone while its properties were read: as a read leaves it out and reads its level
-            // short (`Cut::ElementGone`), the search says an element went away.
+            // short (`WalkCutoff::ElementGone`), the search says an element went away.
             Err(ProviderError::Gone) => {
                 met_gone = true;
                 None

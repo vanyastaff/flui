@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use flui_platform::transfer::data::TransferPayload;
+use flui_platform::transfer::TransferPayload;
 
 use super::offers::{PathStyle, TransferUri};
 

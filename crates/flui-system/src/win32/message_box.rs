@@ -238,7 +238,7 @@ mod tests {
     use std::rc::Rc;
     use std::sync::Arc;
 
-    use flui_platform::capability::{Abandoned, WindowRef};
+    use flui_platform::capability::{AbandonedReason, WindowRef};
     use flui_platform::{SystemFailure, Unsupported, UnsupportedReason};
     use windows::Win32::UI::WindowsAndMessaging::{
         IDABORT, IDCANCEL, IDNO, IDOK, IDYES, MB_DEFBUTTON1, MB_DEFBUTTON2, MB_DEFBUTTON3,
@@ -351,7 +351,7 @@ mod tests {
 
     /// What a box was shown with.
     #[derive(Clone, Debug, PartialEq, Eq)]
-    struct Shown {
+    struct BoxArguments {
         owner: Owner,
         text: String,
         caption: String,
@@ -362,19 +362,19 @@ mod tests {
     /// recording what it was shown with.
     struct AnsweringBox {
         button: MESSAGEBOX_RESULT,
-        shown: CrossThreadMutex<Vec<Shown>>,
+        box_arguments: CrossThreadMutex<Vec<BoxArguments>>,
     }
 
     impl AnsweringBox {
         fn answering(button: MESSAGEBOX_RESULT) -> Arc<Self> {
             Arc::new(Self {
                 button,
-                shown: CrossThreadMutex::new(Vec::new()),
+                box_arguments: CrossThreadMutex::new(Vec::new()),
             })
         }
 
-        fn shown(&self) -> Vec<Shown> {
-            self.shown.lock().clone()
+        fn box_arguments(&self) -> Vec<BoxArguments> {
+            self.box_arguments.lock().clone()
         }
     }
 
@@ -387,7 +387,7 @@ mod tests {
             style: MESSAGEBOX_STYLE,
             _: &Dismisser,
         ) -> Result<MESSAGEBOX_RESULT, i32> {
-            self.shown.lock().push(Shown {
+            self.box_arguments.lock().push(BoxArguments {
                 owner,
                 text: text.to_owned(),
                 caption: caption.to_owned(),
@@ -415,7 +415,7 @@ mod tests {
             &owner.ctx(Some(window)),
         )
         .expect("a window");
-        let landed: Rc<RefCell<Option<Result<MessageBoxResult, Abandoned>>>> = Rc::default();
+        let landed: Rc<RefCell<Option<Result<MessageBoxResult, AbandonedReason>>>> = Rc::default();
         let into = Rc::clone(&landed);
         boxes
             .show(request)
@@ -472,16 +472,16 @@ mod tests {
 
         let owned_by = Owner(std::num::NonZeroIsize::new(OWNER).expect("not zero"));
         assert_eq!(
-            system.shown(),
+            system.box_arguments(),
             [
-                Shown {
+                BoxArguments {
                     owner: owned_by,
                     text: "Delete the note?\n\nIt cannot be brought back.".to_owned(),
                     // Not a null caption, which the system shows as "Error".
                     caption: String::new(),
                     style: MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND,
                 },
-                Shown {
+                BoxArguments {
                     owner: owned_by,
                     text: "Saved".to_owned(),
                     caption: "Notes".to_owned(),
@@ -505,7 +505,11 @@ mod tests {
             ))),
             "a box is modal to a window"
         );
-        assert_eq!(system.shown(), [], "no box was shown without an owner");
+        assert_eq!(
+            system.box_arguments(),
+            [],
+            "no box was shown without an owner"
+        );
     }
 
     #[test]
@@ -525,6 +529,10 @@ mod tests {
             ))),
             "MessageBoxW cannot show the label the request gives"
         );
-        assert_eq!(system.shown(), [], "no box was shown with other words");
+        assert_eq!(
+            system.box_arguments(),
+            [],
+            "no box was shown with other words"
+        );
     }
 }

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use flui_protocol::overlay::{BuildState, Diagnostics};
-use flui_protocol::reload::{ReloadTier, Reloaded};
+use flui_protocol::reload::{ReloadReply, ReloadTier};
 
 use super::launch::{self, BuiltExecutable};
 use super::staged::{StagedExecutable, Staging};
@@ -52,14 +52,14 @@ pub(super) struct ProcessRestart {
 }
 
 /// A build that succeeded, with its executable staged.
-pub(super) struct Built {
+pub(super) struct StagedBuild {
     executable: BuiltExecutable,
     staged: StagedExecutable,
     /// The project's platform floors the build compiled against, which the app starts with.
     floors: Vec<(&'static str, String)>,
 }
 
-impl Built {
+impl StagedBuild {
     /// The copy a process runs.
     pub(super) fn program(&self) -> &Path {
         &self.staged.path
@@ -84,11 +84,13 @@ impl ReloadStrategy for ProcessRestart {
 
     fn build_and_spawn(&mut self, child: &mut Option<AppChild>) -> CliResult<Reload> {
         match self.build() {
-            Ok(built) => {
-                self.spawn(&built, child)?;
-                Ok(Reload::from(Reloaded::applied(ReloadTier::ProcessRestart)))
+            Ok(staged_build) => {
+                self.spawn(&staged_build, child)?;
+                Ok(Reload::from(ReloadReply::applied(
+                    ReloadTier::ProcessRestart,
+                )))
             }
-            Err(errors) => Ok(Reload::from(Reloaded::Failed(errors))),
+            Err(errors) => Ok(Reload::from(ReloadReply::Failed(errors))),
         }
     }
 
@@ -124,19 +126,21 @@ impl ProcessRestart {
     /// such build when `always`, otherwise only with one of other content than the app runs.
     fn replace(&mut self, child: &mut Option<AppChild>, always: bool) -> CliResult<Reload> {
         self.show(BuildState::Building);
-        let built = self.build();
-        self.show(build_report::finished(&built));
+        let staged_build = self.build();
+        self.show(build_report::finished(&staged_build));
         // The app was not polled while the build ran.
         reap_exited(child);
-        let errors = match built {
-            Ok(built) => {
-                if !always && self.runs(&built, child.as_ref()) {
+        let errors = match staged_build {
+            Ok(staged_build) => {
+                if !always && self.runs(&staged_build, child.as_ref()) {
                     ui::info("The application already runs this build")?;
-                    return Ok(Reload::from(Reloaded::Unchanged));
+                    return Ok(Reload::from(ReloadReply::Unchanged));
                 }
                 stop_and_report(child);
-                self.spawn(&built, child)?;
-                return Ok(Reload::from(Reloaded::applied(ReloadTier::ProcessRestart)));
+                self.spawn(&staged_build, child)?;
+                return Ok(Reload::from(ReloadReply::applied(
+                    ReloadTier::ProcessRestart,
+                )));
             }
             Err(errors) => errors,
         };
@@ -148,12 +152,13 @@ impl ProcessRestart {
         } else {
             ui::warning("Build failed. Watching for changes... (fix errors and save to retry)")?;
         }
-        Ok(Reload::from(Reloaded::Failed(errors)))
+        Ok(Reload::from(ReloadReply::Failed(errors)))
     }
 
-    /// Whether `child` runs the content `built` staged: the same bytes, whichever build wrote them.
-    fn runs(&self, built: &Built, child: Option<&AppChild>) -> bool {
-        child.is_some() && self.started.as_ref() == Some(&built.staged)
+    /// Whether `child` runs the content `staged_build` staged: the same bytes, whichever build
+    /// wrote them.
+    fn runs(&self, staged_build: &StagedBuild, child: Option<&AppChild>) -> bool {
+        child.is_some() && self.started.as_ref() == Some(&staged_build.staged)
     }
 
     /// `cargo build` of the application, reported as `run.build.*` once its executable is staged;
@@ -161,7 +166,7 @@ impl ProcessRestart {
     /// staged, or whose `flui.toml` names a floor FLUI cannot honour, answers none, having said
     /// why. The floors are read before each build, so an edit of `flui.toml` the run cannot honour
     /// leaves the running app in place.
-    fn build(&mut self) -> Result<Built, Diagnostics> {
+    fn build(&mut self) -> Result<StagedBuild, Diagnostics> {
         let root = here()?;
         let staging = &mut self.staging;
         build_staged(
@@ -181,14 +186,14 @@ impl ProcessRestart {
         }
     }
 
-    /// Start the copy `built` staged into `child`.
-    fn spawn(&mut self, built: &Built, child: &mut Option<AppChild>) -> CliResult<()> {
+    /// Start the copy `staged_build` staged into `child`.
+    fn spawn(&mut self, staged_build: &StagedBuild, child: &mut Option<AppChild>) -> CliResult<()> {
         let root = std::env::current_dir().context("failed to resolve application directory")?;
         let toolchain = self
             .toolchain_libraries
             .get_or_init(launch::toolchain_libraries)
             .as_deref();
-        let mut cmd = built.command(toolchain);
+        let mut cmd = staged_build.command(toolchain);
         if let Some(session) = &self.agent {
             session.next_run().apply(&mut cmd);
         }
@@ -201,9 +206,9 @@ impl ProcessRestart {
         *child = Some(spawned);
         // The app the copies before this one ran has stopped.
         if let Some(staging) = &self.staging {
-            staging.remove_others(&[&built.staged]);
+            staging.remove_others(&[&staged_build.staged]);
         }
-        self.started = Some(built.staged.clone());
+        self.started = Some(staged_build.staged.clone());
         Ok(())
     }
 }
@@ -241,7 +246,7 @@ pub(super) fn build_staged(
     verbose: bool,
     staging: &mut Option<Staging>,
     of: &BuildOf,
-) -> Result<Built, Diagnostics> {
+) -> Result<StagedBuild, Diagnostics> {
     let mut outcome = Err(Diagnostics::new());
     timed_build_of(of, || {
         outcome = read_project(root).and_then(|floors| {
@@ -301,7 +306,7 @@ fn stage(
     staging: &mut Option<Staging>,
     built: BuiltExecutable,
     floors: Vec<(&'static str, String)>,
-) -> Result<Built, Diagnostics> {
+) -> Result<StagedBuild, Diagnostics> {
     let refused = |what: &str, error: std::io::Error| {
         let _ = ui::error(format!(
             "failed to stage {what} for the app to run: {error}"
@@ -316,7 +321,7 @@ fn stage(
         .as_ref()
         .expect("BUG: the staging directory is opened above");
     match staging.stage(&built.path) {
-        Ok(staged) => Ok(Built {
+        Ok(staged) => Ok(StagedBuild {
             executable: built,
             staged,
             floors,

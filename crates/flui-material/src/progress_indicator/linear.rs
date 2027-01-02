@@ -23,7 +23,7 @@ use flui_sdk::painting::{
 use flui_sdk::view::RebuildHandle;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    CustomPaint, Directionality, Localized, MotionScope, RepeatingMotion, RepeatingPhase,
+    CustomPaint, Directionality, LocalizedLabel, MotionScope, RepeatingMotion, RepeatingPhase,
     WidgetsMessages,
 };
 
@@ -49,7 +49,7 @@ pub(super) const STILL_SPAN: (f64, f64) = (0.375, 0.625);
 /// the active bar, a 4 dp gap, the rest of the track, and a stop dot at the
 /// track's end. Without one it is indeterminate and moves, drawn by the raster side: it goes on while the UI
 /// thread is busy, and the tree makes no frame for it. It needs an ambient
-/// [`VsyncScope`]. Without a bound scope, under a disabled
+/// [`AnimationRegistryScope`]. Without a bound scope, under a disabled
 /// `TickerMode`, or with reduced motion, a static centered segment denotes
 /// unknown-total work; it never denotes a percentage. Reduced motion parks the
 /// repeating run without continuation frames. Needs a [`Theme`] ancestor for
@@ -71,7 +71,7 @@ pub(super) const STILL_SPAN: (f64, f64) = (0.375, 0.625);
 #[derive(Debug, Clone, StatefulView)]
 pub struct LinearProgressIndicator {
     value: Option<f64>,
-    label: Localized,
+    label: LocalizedLabel,
     #[view(site)]
     site: CreationSite,
 }
@@ -106,7 +106,7 @@ impl LinearProgressIndicator {
 
     /// What assistive technology announces for the indicator.
     #[must_use]
-    pub fn label(mut self, label: impl Into<Localized>) -> Self {
+    pub fn label(mut self, label: impl Into<LocalizedLabel>) -> Self {
         self.label = label.into();
         self
     }

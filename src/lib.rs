@@ -214,7 +214,8 @@ fn main() -> Result<(), flui::LaunchError> {
 /// What `flui check` counts what the application holds with.
 #[cfg(feature = "heap-count")]
 #[global_allocator]
-static HEAP: flui_foundation::heap::Counted = flui_foundation::heap::Counted;
+static HEAP: flui_foundation::heap::CountingSystemAllocator =
+    flui_foundation::heap::CountingSystemAllocator;
 
 pub mod app;
 mod book;
@@ -230,7 +231,7 @@ pub mod testing;
 ///
 /// A glob module rather than a whole-crate alias, so that it can shadow
 /// `flui_animation::__runtime`, the frame driver's seam (ADR-0382), which is
-/// not application surface: an application receives a `Vsync` handle from its
+/// not application surface: an application receives an `AnimationRegistry` handle from its
 /// tree and never ticks or closes a registry.
 ///
 /// `tests/ui/thread_boundary/facade_animation_runtime_is_private.rs` pins the diagnostic (`tests/thread_boundary_ui.rs`).
@@ -272,12 +273,12 @@ pub use flui_map as map;
 pub mod foundation {
     pub use flui_foundation::{
         AsViewKey, BuildPhase, BuildPhaseGuard, ChangeNotifier, CreationSite, DataTransferId,
-        DragSessionId, ElementId, FrameCallbackId, FrameEpoch, FrameStamp, GenId, Hosted, Id,
-        IdExhausted, Identifier, InputSequenceId, LayerId, Listenable, ListenerCallback,
-        ListenerId, ListenerObserver, ManualClock, Marker, MintedId, MonotonicClock,
-        MutatedDuringBuild, NotificationCallback, Notifier, NotifierCallback, PathEntry,
-        PresentationAddress, PresentationId, PressId, RawId, RebuildReason, RebuildReasons,
-        RecoveryCallback, RenderId, SemanticsId, Subscription, SurfaceGeneration, TextDirection,
+        DragSessionId, ElementId, FrameCallbackId, FrameEpoch, FrameStamp, GenId, Id, IdExhausted,
+        Identifier, InputSequenceId, LayerId, Listenable, ListenerCallback, ListenerId,
+        ListenerObserver, ManualClock, Marker, MintedId, MonotonicClock, MutatedDuringBuild,
+        NotificationCallback, Notifier, NotifierCallback, PathEntry, PresentationAddress,
+        PresentationId, PressId, RawId, RebuildReason, RebuildReasons, RecoveryCallback, RenderId,
+        SemanticsId, SharedListenable, Subscription, SurfaceGeneration, TextDirection,
         TextScaleProfile, TextSize, TextSizeError, TextSizeRequest, TextSizingIntent, TreeContext,
         TreeError, TreeId, UiRuntimeId, UniqueKey, ValueKey, ValueListenable, ValueNotifier,
         ViewId, ViewKey, inspect, markers, observe,
@@ -405,36 +406,37 @@ pub mod platform {
         Availability, Brightness, BrowserException, CapabilityAbsence, CapabilityParts,
         ClipboardAsk, ClipboardEntryId, ClipboardError, ClipboardExpiry, ClipboardExpiryError,
         ClipboardFormat, ClipboardPayloadRead, ClipboardRead, ClipboardWrite, ClipboardWritten,
-        ColorGamut, CommandRefusal, Concealment, ControlsOffset, CopiedAside, Cursor, CursorError,
-        CursorGrab, CursorImage, CursorImageError, DesktopOrigin, DisplayBounds, DisplayColor,
-        DisplayDescription, DisplayId, DisplayParts, DisplayRevision, DisplayRevisionExhausted,
-        DisplaySnapshot, Distance, DragDropEvent, DurationScale, DxgiFrameStatistics, DxgiShown,
-        DxgiStatistics, DynamicRange, EmptyPointerFrame, Environment, ExpiryClearing, FlingSpeeds,
-        FramePacing, FramePresented, FrameRateHint, FrameRequest, GestureGeometry, GestureParts,
-        GesturePreferences, HapticFeedback, Headroom, HostNotice, HourCycle, IconImage,
-        IconImageError, ImeEvent, InputLatency, InsetCurve, InsetMotion, InvalidAppDataDir,
-        InvalidControlsOffset, InvalidDisplayBounds, InvalidGeometry, InvalidHeadroom,
-        InvalidInsets, InvalidLocale, InvalidPreference, InvalidRefreshPeriod,
-        InvalidRegionalFormat, InvalidWindowOption, KeyboardPlacement, Launch, LayerSurface,
-        Locale, MAX_OPENED_URL_LEN, MAX_SURFACE_EXTENT, MeasurementSystem, MotionPreference,
-        NativeMouseGeometry, NativeTouchGeometry, NewSwapChain, NormalGeometry, NumberingSystem,
-        OpenTarget, Opened, OpenedFile, OpenedOverflow, OpeningGeometry, OsRelease, PlacementError,
-        PlacementOffset, PlatformFailure, PlatformInput, PlatformSystemChrome, PlatformTextInput,
-        PlatformWindow, PointerFrame, PortalParent, PortalParentAnswer, PreferenceParts,
-        PreferenceQueryError, PublicationMint, RedrawRequester, RefreshPeriod, RegionOverride,
-        RegionalFormats, RegionalParts, ResolvedPlacement, RoomSignal, ScrollBarParts,
-        ScrollBarPreferences, ScrollBarVisibility, ScrollTrackClick, SessionEndAnswer,
-        SessionEndBlock, SessionEndBlockError, SessionEndRequest, SizeConstraints, SoftKeyboard,
-        SrgbColor, Storage, StorageError, StorageFuture, StorageName, Stored, StoredVersion,
-        StoredVersionBuilder, SubmitError, SurfaceColorSpace, SurfaceLayers, SurfaceTarget,
-        SwapChainStatistics, SystemControls, SystemFailure, SystemNotice, SystemPreferences,
-        SystemUiOverlayStyle, TargetPlatform, TextWeightPreference, Told, Unsupported,
-        UnsupportedReason, Weekday, WheelParts, WheelPreferences, WheelStep, WindowAt,
-        WindowCapabilities, WindowCapability, WindowCommand, WindowDisplay, WindowExecutionState,
-        WindowExtent, WindowFocus, WindowFrame, WindowGeometry, WindowIcon, WindowIconError,
-        WindowId, WindowInsets, WindowInteraction, WindowLevel, WindowMaterial, WindowMode,
-        WindowOption, WindowOptions, WindowPlacement, WindowPosition, WindowReveal, WindowRevision,
-        WindowRevisionExhausted, WindowState, WindowStateParts, WriteMode,
+        ColorGamut, CommandRefusal, CompositionSurface, Concealment, ControlsOffset, CopiedAside,
+        Cursor, CursorError, CursorGrab, CursorImage, CursorImageError, DesktopOrigin,
+        DisplayBounds, DisplayColor, DisplayDescription, DisplayId, DisplayParts, DisplayRevision,
+        DisplayRevisionExhausted, DisplaySnapshot, Distance, DragDropEvent, DurationScale,
+        DxgiFrameStatistics, DxgiShown, DxgiStatistics, DynamicRange, EmptyPointerFrame,
+        EngineValue, Environment, ExpiryClearing, FlingSpeeds, FramePacing, FramePresented,
+        FrameRateHint, FrameRequest, GestureGeometry, GestureParts, GesturePreferences,
+        HapticFeedback, Headroom, HostNotice, HourCycle, IconImage, IconImageError, ImeEvent,
+        InputLatency, InsetCurve, InsetMotion, InvalidAppDataDir, InvalidControlsOffset,
+        InvalidDisplayBounds, InvalidGeometry, InvalidHeadroom, InvalidInsets, InvalidLocale,
+        InvalidPreference, InvalidRefreshPeriod, InvalidRegionalFormat, InvalidWindowOption,
+        KeyboardPlacement, Launch, Locale, MAX_OPENED_URL_LEN, MAX_SURFACE_EXTENT,
+        MeasurementSystem, MotionPreference, NativeMouseGeometry, NativeTouchGeometry,
+        NewSwapChain, NormalGeometry, NumberingSystem, OpenTarget, OpenedFile, OpenedItems,
+        OpenedOverflow, OpeningGeometry, OsRelease, PlacementError, PlacementOffset,
+        PlatformFailure, PlatformInput, PlatformSystemChrome, PlatformTextInput, PlatformWindow,
+        PointerFrame, PortalParent, PortalParentAnswer, PreferenceParts, PreferenceQueryError,
+        PublicationMint, RedrawRequester, RefreshPeriod, RegionOverride, RegionalFormats,
+        RegionalParts, ResolvedPlacement, RoomSignal, ScrollBarParts, ScrollBarPreferences,
+        ScrollBarVisibility, ScrollTrackClick, SessionEndAnswer, SessionEndBlock,
+        SessionEndBlockError, SessionEndRequest, SizeConstraints, SoftKeyboard, SrgbColor, Storage,
+        StorageError, StorageFuture, StorageName, StoredValue, StoredVersion, StoredVersionBuilder,
+        SubmitError, SurfaceColorSpace, SurfaceLayers, SurfaceTarget, SwapChainStatistics,
+        SystemControls, SystemFailure, SystemNotice, SystemPreferences, SystemUiOverlayStyle,
+        TargetPlatform, TextWeightPreference, Unsupported, UnsupportedReason, Weekday, WheelParts,
+        WheelPreferences, WheelStep, WindowAt, WindowCapabilities, WindowCapability, WindowCommand,
+        WindowDisplay, WindowExecutionState, WindowExtent, WindowFocus, WindowFrame,
+        WindowGeometry, WindowIcon, WindowIconError, WindowId, WindowInsets, WindowInteraction,
+        WindowLevel, WindowMaterial, WindowMode, WindowOption, WindowOptions, WindowPlacement,
+        WindowPosition, WindowReveal, WindowRevision, WindowRevisionExhausted, WindowState,
+        WindowStateParts, WriteMode,
     };
     /// What makes a view of the system for
     /// [`NativeView`](crate::widgets::NativeView): a web page, a map.
@@ -448,17 +450,17 @@ pub mod platform {
     /// what is told of it.
     pub mod web_page {
         pub use flui_platform::web_page::{
-            EngineEnd, EnginePage, GoingBy, GoingTo, HeldPage, Loading, MayGo, NavigationEnd,
-            NavigationId, PageChannel, PageEngine, PageFacts, PageMessage, PageShowing, PageState,
-            PageStep, PageTarget, Refusals, Shown, TextTooLong, WebPageCapability, WebPageEngine,
-            WebPageRules, WebPages,
+            EngineEnd, EnginePage, GoingBy, GoingTo, HeldPage, Loading, NavigationDecision,
+            NavigationEnd, NavigationId, PageChannel, PageEngine, PageFacts, PageMessage,
+            PageShowing, PageState, PageStep, PageTarget, Refusals, TextTooLong, WebContent,
+            WebPageCapability, WebPageEngine, WebPageRules, WebPages,
         };
     }
     /// A video the application holds ([`Video`](crate::widgets::Video)): what it is asked for, what
     /// is told of it, and what a player of the system implements.
     pub mod video {
         pub use flui_platform::video::{
-            EngineClock, EngineVideo, Heard, HeldVideo, Hold, Length, OrderId, PicturePlace,
+            AudioMixing, EngineClock, EngineVideo, HeldVideo, Hold, Length, OrderId, PicturePlace,
             Playing, Position, SeekId, SeekTo, Sight, Speed, Stop, VideoCapability, VideoEnd,
             VideoEngine, VideoEngineState, VideoFacts, VideoFailure, VideoFailureKind, VideoOrder,
             VideoRules, VideoShowing, VideoSource, VideoState, Videos, Volume,
@@ -467,7 +469,7 @@ pub mod platform {
     /// Capabilities: what an application registers, and the contracts a provider and a host meet.
     pub mod capability {
         pub use flui_platform::capability::{
-            Abandoned, Activity, ActivityBridge, ActivityResult, Capability, CapabilityId,
+            AbandonedReason, Activity, ActivityBridge, ActivityResult, Capability, CapabilityId,
             CapabilityProvider, CapabilityRegistrar, Completion, CompletionSource, DataRefused,
             HostBridge, IntentFrame, InvalidResultKey, JniFrame, MAX_POSTED_WORK,
             MainThreadRefused, OwnerJob, OwnerPoster, OwnerRetired, OwnerScope, PendingCompletions,
@@ -488,7 +490,7 @@ pub mod platform {
     }
     /// Data a drag or a paste carries, in the formats its source offers.
     pub mod data_transfer {
-        pub use flui_platform::transfer::data::{
+        pub use flui_platform::transfer::{
             DataTransferOffer, DragTransport, DropConclusion, DropFeedback, Mime,
             RepresentationDescriptor, RepresentationIndex, TransferCompleter, TransferError,
             TransferFormat, TransferLimits, TransferPayload, TransferRequest,

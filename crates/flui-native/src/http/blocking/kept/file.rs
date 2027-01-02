@@ -20,7 +20,7 @@ use std::time::SystemTime;
 use flui_platform::http::{AnswerTimes, HeaderName, HeaderValue, Headers, KeptHead};
 use sha2::{Digest as _, Sha256};
 
-use super::{BodyDigest, Found, LONGEST, UNFINISHED};
+use super::{BodyDigest, CachedResponse, LONGEST, UNFINISHED};
 
 const MARK: [u8; 8] = *b"FLUIANS1";
 
@@ -32,14 +32,14 @@ const DIGEST: usize = 32;
 /// Where the body starts.
 const BODY: usize = MARK.len() + 8 + DIGEST;
 
-pub(super) struct Opened {
-    pub(super) found: Found,
+pub(super) struct OpenedResponse {
+    pub(super) found: CachedResponse,
     /// When it was used, or renewed.
     pub(super) used: SystemTime,
 }
 
 /// The answer in the file at `path`; `None` where the file holds none that is whole.
-pub(super) fn read(path: &Path) -> io::Result<Option<Opened>> {
+pub(super) fn read(path: &Path) -> io::Result<Option<OpenedResponse>> {
     let mut file = File::open(path)?;
     let about = file.metadata()?;
     let longest = BODY + LONGEST + HEADS;
@@ -62,8 +62,8 @@ pub(super) fn read(path: &Path) -> io::Result<Option<Opened>> {
     } = contents;
     bytes.truncate(body_ends);
     bytes.drain(..BODY);
-    Ok(Some(Opened {
-        found: Found {
+    Ok(Some(OpenedResponse {
+        found: CachedResponse {
             head,
             digest,
             body: bytes,
@@ -126,7 +126,7 @@ fn make_folder(folder: &Path) -> io::Result<()> {
 
 /// What became of a head that was to go behind the others of a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Appended {
+pub(super) enum AppendOutcome {
     /// It is there, and took these bytes.
     Behind(u64),
     /// The file holds another body by now.
@@ -140,33 +140,33 @@ pub(super) fn append_head(
     path: &Path,
     head: &KeptHead,
     digest: BodyDigest,
-) -> io::Result<Appended> {
+) -> io::Result<AppendOutcome> {
     let record = record(head);
     let mut file = OpenOptions::new().read(true).append(true).open(path)?;
     let length = file.metadata()?.len();
     let mut start = [0; BODY];
     file.read_exact(&mut start)?;
     let Some((body_ends, own)) = start_of(&start) else {
-        return Ok(Appended::Full);
+        return Ok(AppendOutcome::Full);
     };
     if own != digest {
-        return Ok(Appended::ToAnother);
+        return Ok(AppendOutcome::ToAnother);
     }
     let Some(heads) = (length.checked_sub(body_ends as u64))
         .and_then(|heads| usize::try_from(heads).ok())
         .filter(|heads| heads + record.len() <= HEADS)
     else {
-        return Ok(Appended::Full);
+        return Ok(AppendOutcome::Full);
     };
     file.seek(SeekFrom::Start(body_ends as u64))?;
     let mut old = vec![0; heads];
     file.read_exact(&mut old)?;
     if last_head(&old).is_none_or(|(_, end)| end < heads) {
-        return Ok(Appended::Full);
+        return Ok(AppendOutcome::Full);
     }
     // One write: another process's lands before it or behind.
     file.write_all(&record)?;
-    Ok(Appended::Behind(record.len() as u64))
+    Ok(AppendOutcome::Behind(record.len() as u64))
 }
 
 struct Contents {

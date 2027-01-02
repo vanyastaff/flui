@@ -61,35 +61,34 @@ No id-based registration or withdrawal is a `Listenable` method
 `NotificationCallback` over by value),
 reached through concrete types, not through the trait.
 
-## Slot generations and sealed counts (ADR-0313, ADR-0320, ADR-0565)
+## Slot generations and sealed counts (ADR-0313, ADR-0320, ADR-0565, ADR-0636)
 
 A generational domain's marker names the form of its key (`GenDomain::Key`), and there are two.
-A plain key (`ElementId`, `UiRuntimeId`, `PresentationId`, the engine's, the scene's and the
+A plain key (`UiRuntimeId`, `PresentationId`, `DataTransferId`, the engine's, the scene's and the
 synthetic semantics slots) names one slot with a `generation::Generation`: 1-based, checked,
 never wrapped, at most `Generation::LAST` (`0x7FFF_FFFF`), minted by the slot arena's
-`generation::GenSlots` ledger. A sealed key (`RenderId`) is a 12-bit `ArenaSeal`, a 25-bit
-`Count` and a 26-bit slot: its arena keeps a `generation::SealedGenSlots`, which leases its seal
-from the domain's `SealPool`, mints a fresh slot one above the floor its seal returned with last,
-and resolves an id with one compare of the stored count against the id's word with the seal
+`generation::GenSlots` ledger. A sealed key (`RenderId`, `ElementId`) is a 12-bit `ArenaSeal`, a
+25-bit `Count` and a 26-bit slot: its arena keeps a `generation::SealedGenSlots`, which leases its
+seal from the domain's `SealPool`, mints a fresh slot one above the floor its seal returned with
+last, and resolves an id with one compare of the stored count against the id's word with the seal
 XORed away, so an id of another arena of the process names no slot of this one. A sealed key
 gives no integer that holds its seal; outside its owner it is named by its `SlotName` (slot and
 count), which the owner resolves back.
 
 The packed key's top bit, `generation::DOMAIN_BIT`, is reserved for a domain tag: no key of
 either form carries it, a raw generation enters only through `Generation::try_from`, which
-answers `ReservedGenerationBit` for it, and every raw decoder (`from_u64`, `SlotName::from_u64`,
-`ElementId`'s `Deserialize`) refuses the bit. Both ledgers share one per-slot counter: a release
-preflights its step with `peek` before user code runs and commits it with `commit` after; a
-caught panic between the two steps nothing. A sealed step is a `SealedRelease` of its own,
-neither `Copy` nor `Clone`, whose commit checks the seal and the count in every build. A slot
-whose generation or count space is exhausted closes at its release and never mints again; the
-signal graph re-lists nothing there, the render slab retires the slot, and the element tree
-refuses the removal with the occupant kept.
+answers `ReservedGenerationBit` for it, and every raw decoder (`from_u64`, `SlotName::from_u64`)
+refuses the bit. Both ledgers share one per-slot counter: a release preflights its step with
+`peek` before user code runs and commits it with `commit` after; a caught panic between the two
+steps nothing. A sealed step is a `SealedRelease` of its own, neither `Copy` nor `Clone`, whose
+commit checks the seal and the count in every build. A slot whose generation or count space is
+exhausted closes at its release and never mints again; the signal graph re-lists nothing there,
+and both the render slab and the element slab retire the slot.
 
-The seal table of the render id domain, `RENDER_SEALS`, is permanent process state that
-ADR-0097 §2 lists: 4 095 seals, a floor and a leased bit each. A seal returned at or above
-`SPENT_FLOOR` is never leased again, so every lease gives each of its slots at least 4 194 304
-ids, and a table whose every seal is spent refuses every later arena.
+The seal tables of the sealed id domains (`RENDER_SEALS`, `ELEMENT_SEALS`) are permanent process
+state that ADR-0097 §2 lists: 4 095 seals each, a floor and a leased bit per seal. A seal returned
+at or above `SPENT_FLOOR` is never leased again, so every lease gives each of its slots at least
+4 194 304 ids, and a table whose every seal is spent refuses every later arena.
 
 ## The frame arena (`arena`)
 
@@ -378,7 +377,7 @@ which the workspace has left. Invariants:
   numbering for everything written into a record, which borrows it all for its lifetime so
   that no address is taken twice (`a_shared_object_prints_its_number_in_the_record`). A
   node has no id, a `Value::Link` field prints its name alone, and an identity the process
-  minted is a shared object (`Shared::minted`: a layer link, a texture), numbered as the
+  minted is a shared object (`SharedObject::minted`: a layer link, a texture), numbered as the
   others are, so two mounts of one tree print one text and two nodes that hold one identity
   still read as holding one (`an_identity_prints_as_where_it_was_met`). A line break inside a
   value is escaped, so a line is always a node.
@@ -474,15 +473,15 @@ Items below are concrete cleanups visible from `flui-foundation` outward. Each i
 
 ## Mapping decisions
 
-### A value shared through one `Rc` holds its listeners in a `Hosted`
+### A value shared through one `Rc` holds its listeners in a `SharedListenable`
 
 `Hosted<T>` is a value and a `ChangeNotifier`'s listener list held inline in the one `Rc`
-allocation the value is shared through. `Hosted::new` builds it with `Rc::new_cyclic` and keeps a
+allocation the value is shared through. `SharedListenable::new` builds it with `Rc::new_cyclic` and keeps a
 weak reference to that allocation in it; a `Subscription` holds that weak reference as its
 channel and detaches from the list of the allocation it holds, so the list needs no allocation of
 its own, where a `ChangeNotifier` allocates its list apart the first time it is listened to. The
 layout is this crate's: no code of the value runs to find the list, so the `SubscribedChannel`
-implementations stay this crate's storages. A `Hosted` moved out of its `Rc` (`Rc::into_inner`)
+implementations stay this crate's storages. A `SharedListenable` moved out of its `Rc` (`Rc::into_inner`)
 is orphaned, since the subscriptions made while it was shared can no longer reach it: it admits
 no listener (the subscription is inert), and its next `notify` delivers nothing and drops the
 listeners it still holds. Either use is its caller's defect, so a debug build panics after that

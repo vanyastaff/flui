@@ -10,7 +10,7 @@ use super::{
     GlbError, MAX_GLB_BYTES,
     files::Files,
     json::{JsonObject, JsonValue, whole_number},
-    meshopt::Packed,
+    meshopt::PackedElements,
 };
 
 pub(super) const BYTE: u32 = 5120;
@@ -72,7 +72,7 @@ struct Sparse {
 
 /// Elements an extension packed, side by side as they were before.
 #[cfg(feature = "draco")]
-pub(super) struct Unpacked {
+pub(super) struct UnpackedElements {
     pub(super) bytes: Vec<u8>,
     pub(super) component_type: u32,
     pub(super) components: usize,
@@ -166,7 +166,11 @@ impl<'a> Buffers<'a> {
 
     /// Holds `elements`, and answers the accessor that reads them.
     #[cfg(feature = "draco")]
-    pub(super) fn add(&mut self, elements: Unpacked, normalized: bool) -> Result<usize, GlbError> {
+    pub(super) fn add(
+        &mut self,
+        elements: UnpackedElements,
+        normalized: bool,
+    ) -> Result<usize, GlbError> {
         self.take_room(Some(elements.bytes.len()))?;
         self.views.push(View {
             bytes: Some(ViewBytes::Unpacked(elements.bytes)),
@@ -460,14 +464,17 @@ impl View {
         let stride = number("byteStride")?;
         let held = |buffer: usize| buffers.get(buffer)?.as_deref();
         // The view may state its elements as they are as well.
-        let packed = Packed::read(view)?.filter(Packed::is_readable);
-        let packed = packed.and_then(|packed| Some((held(packed.buffer())?, packed)));
-        let bytes = if let Some((stream, packed)) = packed {
-            let left = packed.unpacked_bytes().filter(|&bytes| bytes == length);
+        let packed_elements = PackedElements::read(view)?.filter(PackedElements::is_readable);
+        let packed_elements = packed_elements
+            .and_then(|packed_elements| Some((held(packed_elements.buffer())?, packed_elements)));
+        let bytes = if let Some((stream, packed_elements)) = packed_elements {
+            let left = packed_elements
+                .unpacked_bytes()
+                .filter(|&bytes| bytes == length);
             let left = left.and_then(|bytes| unpacked.checked_sub(bytes));
             left.and_then(|left| {
                 *unpacked = left;
-                packed.unpack(stream).map(ViewBytes::Unpacked)
+                packed_elements.unpack(stream).map(ViewBytes::Unpacked)
             })
         } else {
             let buffer = number("buffer")?.unwrap_or(0);

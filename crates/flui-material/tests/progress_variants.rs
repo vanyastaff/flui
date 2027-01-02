@@ -23,7 +23,7 @@ use flui_sdk::foundation::TextDirection;
 use flui_sdk::geometry::{Point, Size};
 use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::Color;
-use flui_sdk::view::environment::VsyncScope;
+use flui_sdk::view::environment::AnimationRegistryScope;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
     Alternative, Column, ControlSpec, Directionality, GestureAlternatives, RefreshController,
@@ -927,7 +927,7 @@ fn loading_indicator_stands_still() {
     t.finish();
 
     let mut unticked = mount(
-        VsyncScope::detached(LoadingIndicator::new()),
+        AnimationRegistryScope::detached(LoadingIndicator::new()),
         48.0,
         48.0,
         TextDirection::Ltr,
@@ -1085,4 +1085,17 @@ fn expressive_material_app_refresh_shows_the_loading_indicator() {
     }
     assert_ne!(outlines(&drawn(&mut t), primary), first, "it morphs");
     t.finish_unchecked(REFRESHING);
+}
+
+#[test]
+fn wavy_indicator_stops_ticking_under_disabled_ticker_mode() {
+    let mut t = mount(
+        flui_sdk::widgets::TickerMode::new(LinearWavyProgressIndicator::new()).enabled(false),
+        200.0,
+        40.0,
+        TextDirection::Ltr,
+    );
+    t.pump();
+    // `t.finish()` asserts no running tickers remain in the settled presentation.
+    t.finish();
 }

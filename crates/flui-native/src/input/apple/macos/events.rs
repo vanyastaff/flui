@@ -35,7 +35,7 @@ use crate::input::assembly::{
     ClockChoice, ContactRegistry, ContactScroll, DecodeError, GestureComponent, GestureDelta,
     GesturePhase, GestureReading, NativeCancel, NativeClock, NativeContact, NativeReading,
     NativeSurface, NativeTime, RawPoint, RawSensors, ReadingAction, ReadingTime, ScrollPhases,
-    ScrollReading, decode,
+    ScrollReading, SwipeReading, decode,
 };
 use flui_platform::PlatformInput;
 
@@ -381,6 +381,42 @@ impl MacInputState {
             return vec![PlatformInput::Pointer(PointerEvent::SmartZoom(
                 SmartZoomEvent::new(pointer, time, position).with_modifiers(modifiers),
             ))];
+        } else if event_type == NSEventType::Swipe {
+            // AppKit reports discrete 3-finger swipes with deltaX > 0 for left
+            // and deltaY > 0 for up; FLUI swipe travel is positive right/down.
+            let dx = -event.deltaX();
+            let dy = -event.deltaY();
+            if (!dx.is_finite() || !dy.is_finite()) || (dx == 0.0 && dy == 0.0) {
+                return Vec::new();
+            }
+            let fingers = NonZeroU8::new(3).expect("nonzero finger count");
+            let mut out = Vec::new();
+            for (phase, sx, sy) in [
+                (GesturePhase::Began, 0.0, 0.0),
+                (GesturePhase::Changed, dx, dy),
+                (GesturePhase::Ended, 0.0, 0.0),
+            ] {
+                let swipe_reading = NativeReading::new(
+                    GESTURE,
+                    PointerKind::Trackpad,
+                    ReadingAction::Swipe(SwipeReading {
+                        fingers,
+                        phase,
+                        dx: sx,
+                        dy: sy,
+                    }),
+                    reading_time,
+                )
+                .on(surface)
+                .with_primary(true)
+                .at_logical(x, y)
+                .with_modifiers(modifiers);
+                out.extend(
+                    decode(&mut self.contacts, &swipe_reading)
+                        .unwrap_or_else(DecodeError::into_inputs),
+                );
+            }
+            return out;
         } else if event_type == NSEventType::ScrollWheel {
             return self.scroll(event, (time, reading_time), (surface, x, y), modifiers);
         } else if let Some((component, delta)) = gesture_component(event, event_type) {

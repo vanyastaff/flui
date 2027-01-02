@@ -51,7 +51,7 @@ pub(crate) struct LazyChildren<K: LazyKey> {
     /// The keys taken from the demand, ascending.
     wanted: Vec<K>,
     /// The keys the builder answered `None` for in this service.
-    declined: Declined<K>,
+    declined_keys: DeclinedKeys<K>,
     /// How many children this service built.
     built: usize,
     /// The keys this service took and did not build, ascending: given back to the demand.
@@ -67,6 +67,10 @@ pub(crate) struct LazyChildren<K: LazyKey> {
     old: Vec<OldResident<K>>,
     /// The keys a reconcile builds.
     keys: Vec<K>,
+    /// Reusable staging buffer of built views during a stale-delegate reconcile.
+    new_scratch: Vec<NewChild<K>>,
+    /// Reusable key-hash bucket index during a stale-delegate reconcile (`None` until first use).
+    key_index_scratch: Option<KeyHashIndex>,
 }
 
 /// The key an item's view key names now, as [`FindKey`](super::FindKey) answers it.
@@ -122,6 +126,7 @@ struct OldResident<K> {
 }
 
 /// A view a reconcile built.
+#[derive(Debug)]
 struct NewChild<K> {
     key: K,
     view: BoxedView,
@@ -139,7 +144,7 @@ impl<K: LazyKey> LazyChildren<K> {
             spare: Vec::new(),
             stale: false,
             wanted: Vec::new(),
-            declined: Declined::NONE,
+            declined_keys: DeclinedKeys::NONE,
             built: 0,
             unbuilt: Vec::new(),
             held: Vec::new(),
@@ -147,6 +152,8 @@ impl<K: LazyKey> LazyChildren<K> {
             pinned_keys: Vec::new(),
             old: Vec::new(),
             keys: Vec::new(),
+            new_scratch: Vec::new(),
+            key_index_scratch: None,
         }
     }
 
@@ -203,7 +210,7 @@ impl<K: LazyKey> LazyChildren<K> {
     /// Begins a service, and lends the buffer the demand's keys go to.
     pub(crate) fn begin(&mut self) -> &mut Vec<K> {
         self.wanted.clear();
-        self.declined.clear();
+        self.declined_keys.clear();
         self.built = 0;
         self.unbuilt.clear();
         &mut self.wanted
@@ -266,10 +273,10 @@ impl<K: LazyKey> LazyChildren<K> {
     /// What a service, one that unwound included, has to tell the render object. It calls no
     /// builder.
     pub(crate) fn outcome(&mut self) -> ServiceOutcome<'_, K> {
-        self.declined.sort();
+        self.declined_keys.sort();
         self.collect_unbuilt();
         ServiceOutcome {
-            declined: &self.declined.keys,
+            declined: &self.declined_keys.keys,
             pinned: &self.pinned_keys,
             unbuilt: &mut self.unbuilt,
         }
@@ -355,14 +362,14 @@ impl<K: LazyKey> LazyChildren<K> {
         let mut merge = Merge::of(&mut self.residents, &mut self.spare);
         let mut mounted = false;
         for &key in self.wanted.iter().filter(|&&key| admits(key)) {
-            if self.built == MAX_BUILT_PER_SERVICE || self.declined.ends_before(key) {
+            if self.built == MAX_BUILT_PER_SERVICE || self.declined_keys.ends_before(key) {
                 break;
             }
             if merge.resident_at(key).is_some() {
                 continue;
             }
             let Some(view) = build_item_or_report(key, source, scope) else {
-                self.declined.note(key, source.ends_at_decline);
+                self.declined_keys.note(key, source.ends_at_decline);
                 continue;
             };
             let child = mount_lazy_child(key, (source.slot_of)(key), &view, scope);
@@ -383,7 +390,7 @@ impl<K: LazyKey> LazyChildren<K> {
             .peekable();
         for &key in &self.wanted {
             while residents.next_if(|&held| held < key).is_some() {}
-            if residents.peek() != Some(&key) && !self.declined.covers(key) {
+            if residents.peek() != Some(&key) && !self.declined_keys.covers(key) {
                 self.unbuilt.push(key);
             }
         }
@@ -467,6 +474,11 @@ impl<K: LazyKey> LazyChildren<K> {
                 .retain(|resident| tree.get(resident.child).is_some());
             caught.resume();
         }
+        new.clear();
+        if new.capacity() > 512 {
+            new.shrink_to(512);
+        }
+        self.new_scratch = new;
         worked
     }
 
@@ -546,9 +558,11 @@ impl<K: LazyKey> LazyChildren<K> {
         source: &ChildSource<'_, K>,
         scope: &mut ServiceScope<'_, '_>,
     ) -> Vec<NewChild<K>> {
-        let mut new = Vec::with_capacity(self.keys.len());
+        let mut new = std::mem::take(&mut self.new_scratch);
+        new.clear();
+        new.reserve(self.keys.len());
         for &key in &self.keys {
-            if !(source.holds)(key) || self.declined.ends_before(key) {
+            if !(source.holds)(key) || self.declined_keys.ends_before(key) {
                 continue;
             }
             match build_item_or_report(key, source, scope) {
@@ -558,20 +572,21 @@ impl<K: LazyKey> LazyChildren<K> {
                     resident: None,
                     slot: None,
                 }),
-                None => self.declined.note(key, source.ends_at_decline),
+                None => self.declined_keys.note(key, source.ends_at_decline),
             }
         }
         // The keys are ascending, and so is what was declined among them. A wanted key among
         // those was asked for in this service already.
-        let declined = &self.declined;
-        self.wanted.retain(|&key| !declined.covers(key));
+        let declined_keys = &self.declined_keys;
+        self.wanted.retain(|&key| !declined_keys.covers(key));
         new
     }
 
     /// Has each new view claim the resident it updates.
     fn match_residents(&mut self, new: &mut [NewChild<K>], tree: &ElementTree) {
         let old = &mut self.old;
-        let mut by_hash = KeyHashIndex::over(old.len());
+        let mut by_hash = self.key_index_scratch.take().unwrap_or_default();
+        by_hash.reset_for(old.len());
         for (at, resident) in old.iter().enumerate() {
             if let Some(key_hash) = resident.key_hash {
                 by_hash.insert(key_hash, at);
@@ -580,7 +595,7 @@ impl<K: LazyKey> LazyChildren<K> {
         for child in new {
             let view: &dyn View = &child.view;
             let candidate = if let Some(key) = view.key() {
-                by_hash.candidates(key.key_hash()).find(|&at| {
+                by_hash.claim(key.key_hash(), |at| {
                     !old[at].claimed
                         && resident_key(tree, old[at].child).is_some_and(|held| held.key_eq(key))
                 })
@@ -596,6 +611,8 @@ impl<K: LazyKey> LazyChildren<K> {
                 child.resident = Some(at);
             }
         }
+        by_hash.recycle();
+        self.key_index_scratch = Some(by_hash);
     }
 
     /// Evicts the residents no view claimed, but for those the eviction judges.
@@ -708,14 +725,14 @@ impl<K: LazyKey> LazyChildren<K> {
 
 /// The keys a builder has no child for.
 #[derive(Debug)]
-struct Declined<K> {
+struct DeclinedKeys<K> {
     /// In the order the builder was asked, until [`LazyChildren::outcome`] sorts them.
     keys: Vec<K>,
     /// The least of them, when the source ends there: no key from it on has a child.
     end: Option<K>,
 }
 
-impl<K: LazyKey> Declined<K> {
+impl<K: LazyKey> DeclinedKeys<K> {
     const NONE: Self = Self {
         keys: Vec::new(),
         end: None,

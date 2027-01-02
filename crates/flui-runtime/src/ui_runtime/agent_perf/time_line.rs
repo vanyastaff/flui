@@ -81,14 +81,14 @@ pub(crate) enum FrameFact {
 
 /// A fact as the journal keeps it.
 #[derive(Debug)]
-enum Kept {
+enum JournalFact {
     Submitted { segment: u64, epoch: FrameEpoch },
     Settled { epoch: FrameEpoch, frame: u64 },
     Steps(RasterSteps),
     Passes(GpuPassTimes),
 }
 
-impl Kept {
+impl JournalFact {
     /// How many steps or passes the fact holds, and the bytes of their names.
     fn spans(&self) -> (usize, usize) {
         match self {
@@ -142,9 +142,9 @@ struct Facts {
     last_seq: u64,
     /// What became of the frames, and the first set of each lane. A submit comes before what else is
     /// known of its frame.
-    frames: VecDeque<(u64, Kept)>,
+    frames: VecDeque<(u64, JournalFact)>,
     /// The later sets, none of them empty.
-    redraws: VecDeque<(u64, Kept)>,
+    redraws: VecDeque<(u64, JournalFact)>,
     /// The steps and passes of both.
     spans: usize,
     /// How many of the oldest of `frames` have none left to give.
@@ -155,7 +155,7 @@ struct Facts {
 
 impl Facts {
     /// Adds `fact`, and lets some of those go that are of segments before `oldest_segment`.
-    fn push(&mut self, fact: Kept, oldest_segment: u64) {
+    fn push(&mut self, fact: JournalFact, oldest_segment: u64) {
         self.leave(oldest_segment);
         let added = fact.spans().0;
         let is_redraw = self.is_redraw(&fact);
@@ -192,14 +192,16 @@ impl Facts {
     fn leave(&mut self, oldest_segment: u64) {
         for _ in 0..LEAVING {
             match self.frames.front() {
-                Some((_, Kept::Submitted { segment, .. })) if *segment >= oldest_segment => break,
+                Some((_, JournalFact::Submitted { segment, .. })) if *segment >= oldest_segment => {
+                    break;
+                }
                 None => break,
                 // The first fact is of a segment that is gone, as is a frame whose submit is not
                 // before it.
                 Some(_) => self.pop_frame(),
             }
         }
-        let Some((_, Kept::Submitted { epoch, .. })) = self.frames.front() else {
+        let Some((_, JournalFact::Submitted { epoch, .. })) = self.frames.front() else {
             return;
         };
         let oldest = *epoch;
@@ -213,11 +215,11 @@ impl Facts {
     }
 
     /// Whether `fact` is a set of a frame that has one of its lane.
-    fn is_redraw(&mut self, fact: &Kept) -> bool {
+    fn is_redraw(&mut self, fact: &JournalFact) -> bool {
         let drawn = match fact {
-            Kept::Submitted { .. } | Kept::Settled { .. } => return false,
-            Kept::Steps(_) => &mut self.drawn[0],
-            Kept::Passes(_) => &mut self.drawn[1],
+            JournalFact::Submitted { .. } | JournalFact::Settled { .. } => return false,
+            JournalFact::Steps(_) => &mut self.drawn[0],
+            JournalFact::Passes(_) => &mut self.drawn[1],
         };
         let epoch = Some(fact.epoch());
         let is_redraw = *drawn >= epoch;
@@ -242,8 +244,9 @@ impl Facts {
     }
 
     /// The facts after `since`, in the order of their numbers.
-    fn after(&self, since: u64) -> impl Iterator<Item = &(u64, Kept)> {
-        let after = |list: &VecDeque<(u64, Kept)>| list.partition_point(|(seq, _)| *seq <= since);
+    fn after(&self, since: u64) -> impl Iterator<Item = &(u64, JournalFact)> {
+        let after =
+            |list: &VecDeque<(u64, JournalFact)>| list.partition_point(|(seq, _)| *seq <= since);
         let mut frames = self.frames.range(after(&self.frames)..).peekable();
         let mut redraws = self.redraws.range(after(&self.redraws)..).peekable();
         std::iter::from_fn(move || match (frames.peek(), redraws.peek()) {
@@ -359,18 +362,18 @@ impl WindowTimeLine {
                 if self.first_epoch.get().is_none() {
                     self.first_epoch.set(Some(epoch));
                 }
-                Kept::Submitted { segment, epoch }
+                JournalFact::Submitted { segment, epoch }
             }
             // A frame handed over before this time line was made has no segment here, and is counted
             // or timed while it is kept: that is no fact of this one.
             FrameFact::Settled(epoch, _) if !self.holds(epoch) => return,
-            FrameFact::Settled(epoch, frame) => Kept::Settled { epoch, frame },
+            FrameFact::Settled(epoch, frame) => JournalFact::Settled { epoch, frame },
             // A sink keeps what nobody took, so the first sets it hands over can be of frames
             // from before this time line, an earlier one's among them: those have no place on
             // its axis.
             FrameFact::Timed(timing) if !self.holds(timing.epoch()) => return,
-            FrameFact::Timed(FrameTiming::Steps(steps)) => Kept::Steps(steps),
-            FrameFact::Timed(FrameTiming::Passes(passes)) => Kept::Passes(passes),
+            FrameFact::Timed(FrameTiming::Steps(steps)) => JournalFact::Steps(steps),
+            FrameFact::Timed(FrameTiming::Passes(passes)) => JournalFact::Passes(passes),
             FrameFact::Timed(_) => return,
         };
         let oldest = self.track.oldest_segment();
@@ -481,20 +484,20 @@ fn work_entry(entry: &work_track::WorkEntry) -> WorkEntry {
     told
 }
 
-fn frame_fact(seq: u64, fact: &Kept, origin: Instant) -> ToldFact {
+fn frame_fact(seq: u64, fact: &JournalFact, origin: Instant) -> ToldFact {
     let since_origin = |at: Instant| us(at.saturating_duration_since(origin));
     match fact {
-        Kept::Submitted { segment, epoch } => {
+        JournalFact::Submitted { segment, epoch } => {
             let mut told = ToldFact::new(seq, FrameFactKind::Submitted, epoch.get());
             told.segment = Some(*segment);
             told
         }
-        Kept::Settled { epoch, frame } => {
+        JournalFact::Settled { epoch, frame } => {
             let mut told = ToldFact::new(seq, FrameFactKind::Settled, epoch.get());
             told.frame = Some(*frame);
             told
         }
-        Kept::Steps(steps) => {
+        JournalFact::Steps(steps) => {
             let mut told = ToldFact::new(seq, FrameFactKind::Steps, steps.epoch.get());
             told.spans = steps
                 .spans
@@ -505,7 +508,7 @@ fn frame_fact(seq: u64, fact: &Kept, origin: Instant) -> ToldFact {
                 .collect();
             told
         }
-        Kept::Passes(passes) => {
+        JournalFact::Passes(passes) => {
             // A pass is placed from the hand-over of its frame: the GPU's clock has no instant
             // of the app's, and its first pass begins no earlier than that.
             let handed = passes.submitted_at.saturating_duration_since(origin);

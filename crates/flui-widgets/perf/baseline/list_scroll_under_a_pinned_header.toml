@@ -3,11 +3,11 @@
 # counts, not timings.
 
 [list_scroll_under_a_pinned_header]
-allocated_bytes = 28748
-allocations = 23
+allocated_bytes = 30252
+allocations = 21
 builds_run = 3
 damage_full = 0
-damage_rects = 4
+damage_rects = 1
 elements_mounted = 3
 elements_rebuilt = 3
 elements_unmounted = 0

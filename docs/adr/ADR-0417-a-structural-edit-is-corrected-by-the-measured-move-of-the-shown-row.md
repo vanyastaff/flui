@@ -9,6 +9,7 @@
   [ADR-0054](ADR-0054-the-viewport-commits-one-result.md) (a degraded pass publishes no
   dimensions and keeps the corrections it applied),
   [ADR-0265](ADR-0265-pinned-lazy-children-and-the-focusable-list.md) (a pinned row moves no offset)
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 - **Sources:** `flutter/flutter@ae9b586f34a8443573f82ef57c3bf914a908cbf7`, cited inline
 
 The owner delegated the decisions of UI behaviour and of following a standard to the agent that
@@ -273,7 +274,7 @@ either scroll direction (decision 2) and its oracle case stays replaced (decisio
 ### Confirmation
 
 Rows of `crates/flui-objects/tests/render_object_harness.rs`, in
-`tests/harness/tree_sliver.rs` (`family_tree_sliver`):
+`tests/harness/tree_sliver.rs`:
 
 - §1: `harness_tree_sliver_a_toggle_above_the_viewport_keeps_the_top_row_in_place` (four rows
   inserted above the top row move the offset by their 200; a block inserted at `t = 0` moves
@@ -306,7 +307,7 @@ Rows of `crates/flui-objects/tests/render_object_harness.rs`, in
   `harness_tree_sliver_a_replaced_roster_owes_nothing_of_the_rows_it_replaced` (also for a point
   on the rows' end, for which the new roster is asked for no row).
 
-The same owner through the list (`tests/harness/varied_extent.rs`, `family_varied_extent`):
+The same owner through the list (`tests/harness/varied_extent.rs`):
 `harness_varied_extent_list_keeps_the_point_it_shows_across_an_interrupted_change` holds §1 to
 §3 for answers asked again, with the correction the offset cannot hold and a walk's answer for
 the last row under a viewport scrolled past the list, and

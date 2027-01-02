@@ -16,8 +16,8 @@ use flui_painting::typography::TextBaseline;
 use flui_rendering::parent_data::TableCellVerticalAlignment;
 use flui_semantics::{SemanticsConfiguration, SemanticsRole, SetSize, TableShape};
 use flui_view::element::{
-    LazyMultiBoxRender, SemanticSetMapping, SliverFixedExtentList, SliverList,
-    SliverMultiBoxAdaptor, SliverVariedExtentList,
+    LazyFixedExtentList, LazyMultiBoxRender, LazyVariedExtentList, SemanticSetMapping, SliverList,
+    SliverMultiBoxAdaptor,
 };
 use flui_view::prelude::*;
 
@@ -305,7 +305,7 @@ impl SliverTable {
         });
         match self.row_extent.0 {
             Extent::Fixed(extent) if is_row_extent(extent) => {
-                self.as_rows(SliverFixedExtentList::new(extent, rows, build))
+                self.as_rows(LazyFixedExtentList::new(extent, rows, build))
             }
             Extent::Content { estimate } if is_row_extent(estimate) => {
                 self.as_rows(SliverList::new(rows, estimate, build))
@@ -313,7 +313,7 @@ impl SliverTable {
             // The sliver that asks for each extent answers one that is none with an error of its
             // layout.
             Extent::Fixed(_) | Extent::Content { .. } => {
-                self.as_rows(SliverVariedExtentList::new(rows, Rc::new(NoExtent), build))
+                self.as_rows(LazyVariedExtentList::new(rows, Rc::new(NoExtent), build))
             }
         }
     }

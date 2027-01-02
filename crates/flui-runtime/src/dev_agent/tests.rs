@@ -115,6 +115,7 @@ fn no_application() -> ReloadOutcome<'static> {
 
 /// Each outcome reaches every hook in order; a hook that panics on one is dropped alone, never
 /// told another, and the next hook is still told this one and the ones after.
+#[test]
 fn a_hook_panicking_in_code_reloaded_is_dropped_alone() {
     let (failing, failed) = hook(PanicIn::CodeReloaded, false);
     let (serving, served) = hook(PanicIn::Nowhere, false);
@@ -173,7 +174,7 @@ fn host(panic_in: PanicIn, panic_on_drop: bool) -> (DevAgentHost, Arc<Record>) {
 fn ui_runtime() -> (UiRuntime, ScriptedSink) {
     let ui_runtime = UiRuntime::for_test();
     ui_runtime
-        .attach_root_widget_to_for_test(
+        .attach_root_widget_to(
             ui_runtime.presentation_id(),
             &flui_widgets::Text::new("root"),
         )
@@ -193,10 +194,12 @@ fn collects_semantics(ui_runtime: &UiRuntime, sink: &mut ScriptedSink) -> bool {
     ui_runtime.request_redraw();
     frame(ui_runtime, sink);
     ui_runtime
-        .pipeline_for_test()
+        .probe()
+        .pipeline()
         .with(|pipeline| pipeline.semantics_owner().is_some())
 }
 
+#[test]
 fn a_hook_panicking_in_attach_is_dropped_and_nothing_is_vended() {
     let (ui_runtime, mut sink) = ui_runtime();
     let (mut host, record) = host(PanicIn::Attach, false);
@@ -215,6 +218,7 @@ fn a_hook_panicking_in_attach_is_dropped_and_nothing_is_vended() {
     assert_eq!(record.counts(), (1, 0, 0, 1), "and never detached");
 }
 
+#[test]
 fn a_hook_that_does_not_serve_is_dropped_and_costs_nothing() {
     let (ui_runtime, mut sink) = ui_runtime();
     let (mut host, record) = host(PanicIn::Inert, false);
@@ -237,6 +241,7 @@ fn a_hook_that_does_not_serve_is_dropped_and_costs_nothing() {
     assert_eq!(record.counts(), (1, 0, 0, 1));
 }
 
+#[test]
 fn a_hook_panicking_in_window_opened_is_dropped_with_the_window() {
     let (ui_runtime, mut sink) = ui_runtime();
     let (mut host, record) = host(PanicIn::WindowOpened, false);
@@ -257,6 +262,7 @@ fn a_hook_panicking_in_window_opened_is_dropped_with_the_window() {
     );
 }
 
+#[test]
 fn a_hook_panicking_in_detach_is_contained() {
     let (ui_runtime, mut sink) = ui_runtime();
     let (mut host, record) = host(PanicIn::Detach, false);
@@ -266,6 +272,7 @@ fn a_hook_panicking_in_detach_is_contained() {
     frame(&ui_runtime, &mut sink);
 }
 
+#[test]
 fn a_hook_whose_drop_panics_too_is_contained() {
     let (ui_runtime, mut sink) = ui_runtime();
     let (mut host, record) = host(PanicIn::WindowOpened, true);
@@ -276,6 +283,7 @@ fn a_hook_whose_drop_panics_too_is_contained() {
     frame(&ui_runtime, &mut sink);
 }
 
+#[test]
 fn a_detach_panicking_with_a_panicking_payload_is_contained() {
     let (ui_runtime, mut sink) = ui_runtime();
     let (mut host, record) = host(PanicIn::DetachWithPanickingPayload, false);
@@ -292,6 +300,7 @@ fn a_detach_panicking_with_a_panicking_payload_is_contained() {
     );
 }
 
+#[test]
 fn a_hook_whose_drop_panics_is_contained_when_the_host_goes() {
     let (host, record) = host(PanicIn::Nowhere, true);
     drop(host);
@@ -310,6 +319,7 @@ fn a_hook_whose_drop_panics_is_contained_when_the_host_goes() {
     );
 }
 
+#[test]
 fn one_hooks_panic_leaves_the_others_served_in_order() {
     let (ui_runtime, mut sink) = ui_runtime();
     let (failing, failed) = hook(PanicIn::WindowOpened, false);
@@ -344,6 +354,7 @@ fn one_hooks_panic_leaves_the_others_served_in_order() {
     );
 }
 
+#[test]
 fn a_published_window_is_read_until_the_host_detaches() {
     let (ui_runtime, mut sink) = ui_runtime();
     let (mut host, record) = host(PanicIn::Nowhere, false);
@@ -374,6 +385,7 @@ fn a_published_window_is_read_until_the_host_detaches() {
     );
 }
 
+#[test]
 fn nothing_is_vended_while_no_hook_serves() {
     let (ui_runtime, mut sink) = ui_runtime();
     let mut host = DevAgentHost::attach(
@@ -390,58 +402,5 @@ fn nothing_is_vended_while_no_hook_serves() {
     assert!(
         !collects_semantics(&ui_runtime, &mut sink),
         "no semantics work"
-    );
-}
-
-#[test]
-fn dev_agent_host_contains_its_hook() {
-    crate::table_test::run_table(
-        "dev_agent_host_contains_its_hook",
-        &[
-            (
-                "a_hook_panicking_in_attach_is_dropped_and_nothing_is_vended",
-                a_hook_panicking_in_attach_is_dropped_and_nothing_is_vended,
-            ),
-            (
-                "a_hook_that_does_not_serve_is_dropped_and_costs_nothing",
-                a_hook_that_does_not_serve_is_dropped_and_costs_nothing,
-            ),
-            (
-                "a_hook_panicking_in_window_opened_is_dropped_with_the_window",
-                a_hook_panicking_in_window_opened_is_dropped_with_the_window,
-            ),
-            (
-                "a_hook_panicking_in_detach_is_contained",
-                a_hook_panicking_in_detach_is_contained,
-            ),
-            (
-                "a_hook_whose_drop_panics_too_is_contained",
-                a_hook_whose_drop_panics_too_is_contained,
-            ),
-            (
-                "a_detach_panicking_with_a_panicking_payload_is_contained",
-                a_detach_panicking_with_a_panicking_payload_is_contained,
-            ),
-            (
-                "a_hook_whose_drop_panics_is_contained_when_the_host_goes",
-                a_hook_whose_drop_panics_is_contained_when_the_host_goes,
-            ),
-            (
-                "one_hooks_panic_leaves_the_others_served_in_order",
-                one_hooks_panic_leaves_the_others_served_in_order,
-            ),
-            (
-                "a_published_window_is_read_until_the_host_detaches",
-                a_published_window_is_read_until_the_host_detaches,
-            ),
-            (
-                "nothing_is_vended_while_no_hook_serves",
-                nothing_is_vended_while_no_hook_serves,
-            ),
-            (
-                "a_hook_panicking_in_code_reloaded_is_dropped_alone",
-                a_hook_panicking_in_code_reloaded_is_dropped_alone,
-            ),
-        ],
     );
 }

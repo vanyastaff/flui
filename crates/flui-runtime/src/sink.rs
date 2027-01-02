@@ -179,7 +179,7 @@ impl FrameSettlement {
     reason = "a settlement either names a pending frame or does not; there is no third answer"
 )]
 #[must_use = "a stale settlement is a host that drained another frame's answer"]
-pub enum Settled {
+pub enum SettleOutcome {
     /// The settlement named a pending frame, which committed what its verdict owes.
     Applied,
     /// No pending frame has the settlement's address and epoch (another runtime's, an earlier
@@ -247,7 +247,7 @@ pub enum TracksRedraw {
 /// the next publication covers this frame's changes too. A sink that keeps an
 /// image applies the damage only to an image of the publication's `base` or a
 /// later version of the same lineage on a surface of the same size, and draws
-/// in full otherwise: `flui_layer::RasterBase` holds that rule.
+/// in full otherwise: `flui_layer::DamageBaseline` holds that rule.
 pub trait FrameSink {
     /// Physical surface size in pixels, as layout's root constraints input.
     fn surface_size(&mut self) -> (u32, u32);

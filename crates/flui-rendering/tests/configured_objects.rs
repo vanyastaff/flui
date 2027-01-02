@@ -27,8 +27,8 @@ use flui_rendering::constraints::{AxisDirection, BoxConstraints, SliverGeometry}
 use flui_rendering::context::PaintContext;
 use flui_rendering::input_regions::{InputRegion, InputRegionKind};
 use flui_rendering::layout::{
-    Boundary, BoxLayout, Cx, Hit, Hooks, Line, Mounted, Render, RenderConfig, Room, Shown, Source,
-    SubtreeAnchor, Targets, Through, Watched,
+    Boundary, BoxLayout, Hit, Hooks, LaidOutNode, LayoutContext, Line, Mounted, Render,
+    RenderConfig, Room, Source, SubtreeAnchor, Targets, Through, Watched,
 };
 use flui_rendering::parent_data::{BoxParentData, SliverPhysicalParentData};
 use flui_rendering::pipeline::{LocalRenderInvalidationHandle, PipelineOwner};
@@ -209,11 +209,11 @@ impl Render for Veil {
     type Children = Through;
 
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
-        .effects(|shown| {
-            PaintEffects::NONE.with_opacity(PaintOpacity::new(shown.size.width / 100.0))
+        .effects(|laid_out_node| {
+            PaintEffects::NONE.with_opacity(PaintOpacity::new(laid_out_node.size.width / 100.0))
         })
         .skip_paint(|veil| veil.down)
-        .visits(|shown, slot| !shown.node.down && slot == 0);
+        .visits(|laid_out_node, slot| !laid_out_node.node.down && slot == 0);
 }
 
 /// Passes its child through and adds nothing.
@@ -390,16 +390,16 @@ impl Render for Stall {
     type Children = Through;
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
         .offstage(|stall| stall.away)
-        .adds_regions(|shown, regions| {
-            let own = Rect::from_origin_size(Point::ZERO, shown.size);
+        .adds_regions(|laid_out_node, regions| {
+            let own = Rect::from_origin_size(Point::ZERO, laid_out_node.size);
             regions.add(InputRegionKind::SystemGestureExclusion, own);
         })
         .claims_presses(|_| true)
         .effects(|_| PaintEffects::NONE.with_opacity(PaintOpacity::new(0.5)))
         .fills_without_child()
         .hit(|_| Hit::ABSORB)
-        .hit_area(|shown, _| {
-            Some(Rect::from_origin_size(Point::ZERO, shown.size).inflate(9.0, 9.0))
+        .hit_area(|laid_out_node, _| {
+            Some(Rect::from_origin_size(Point::ZERO, laid_out_node.size).inflate(9.0, 9.0))
         });
 }
 
@@ -496,8 +496,8 @@ impl Render for Framed {
         .hit_under_child(|_, at| {
             (at.dy < 10.0).then_some(CursorRequest::Show(CursorIcon::NsResize.into()))
         })
-        .semantics_regions(|shown| {
-            let own = Rect::from_origin_size(Point::ZERO, shown.size);
+        .semantics_regions(|laid_out_node| {
+            let own = Rect::from_origin_size(Point::ZERO, laid_out_node.size);
             SemanticsRegions {
                 after_children: vec![SemanticsRegion::new(
                     SemanticsRegionKey(1),
@@ -563,7 +563,7 @@ impl<const HIT: u8> Render for Lone<HIT> {
     type Children = ();
     const HOOKS: Hooks<Self> = {
         let hooks = Hooks::<Self>::NONE;
-        let left = |_: &Shown<'_, Self>, at: Offset| {
+        let left = |_: &LaidOutNode<'_, Self>, at: Offset| {
             (at.dx < 10.0).then_some(CursorRequest::Show(CursorIcon::EwResize.into()))
         };
         match HIT {
@@ -576,7 +576,7 @@ impl<const HIT: u8> Render for Lone<HIT> {
 }
 
 impl<const HIT: u8> BoxLayout for Lone<HIT> {
-    fn layout(&self, room: Room, (): (), _: &mut Cx<'_, Self>) -> RenderResult<Size> {
+    fn layout(&self, room: Room, (): (), _: &mut LayoutContext<'_, Self>) -> RenderResult<Size> {
         Ok(room.clamp(Size::new(30.0, 20.0)))
     }
 }
@@ -701,11 +701,11 @@ impl Render for Ward {
             }
         })
         .targets(|ward| Targets::NONE.with_metadata(ward.up.then(|| HitMetadata::new("ward"))))
-        .adds_regions(|shown, regions| {
-            if shown.node.up {
+        .adds_regions(|laid_out_node, regions| {
+            if laid_out_node.node.up {
                 regions.add(
                     InputRegionKind::WindowMove,
-                    Rect::from_origin_size(Point::ZERO, shown.size),
+                    Rect::from_origin_size(Point::ZERO, laid_out_node.size),
                 );
             }
         })
@@ -949,7 +949,7 @@ struct LeftHalf {}
 impl Render for LeftHalf {
     type Children = Through;
     const HOOKS: Hooks<Self> =
-        Hooks::<Self>::NONE.hit_shape(|shown, at| at.dx < shown.size.width / 2.0);
+        Hooks::<Self>::NONE.hit_shape(|laid_out_node, at| at.dx < laid_out_node.size.width / 2.0);
 }
 
 /// Is reached from a margin around it, by touch.
@@ -958,9 +958,9 @@ struct Margin {}
 
 impl Render for Margin {
     type Children = Through;
-    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.hit_area(|shown, kind| {
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.hit_area(|laid_out_node, kind| {
         (kind == PointerKind::Touch)
-            .then(|| Rect::from_origin_size(Point::ZERO, shown.size).inflate(8.0, 8.0))
+            .then(|| Rect::from_origin_size(Point::ZERO, laid_out_node.size).inflate(8.0, 8.0))
     });
 }
 
@@ -999,9 +999,13 @@ struct Plate {}
 
 impl Render for Plate {
     type Children = Through;
-    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.paint(|shown, ctx| {
-        assert_eq!(shown.size, ctx.size(), "both say the committed size");
-        let plate = Rect::from_origin_size(Point::ZERO, shown.size);
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.paint(|laid_out_node, ctx| {
+        assert_eq!(
+            laid_out_node.size,
+            ctx.size(),
+            "both say the committed size"
+        );
+        let plate = Rect::from_origin_size(Point::ZERO, laid_out_node.size);
         ctx.canvas().draw_rect(plate, &Paint::fill(Color::GREEN));
         ctx.paint_child();
     });
@@ -1054,10 +1058,13 @@ struct DyedPlate {}
 
 impl Render for DyedPlate {
     type Children = Through;
-    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.effects(|_| dye()).paint(|shown, ctx| {
-        let plate = Rect::from_origin_size(Point::ZERO, shown.size);
-        ctx.canvas().draw_rect(plate, &Paint::fill(Color::GREEN));
-    });
+    const HOOKS: Hooks<Self> =
+        Hooks::<Self>::NONE
+            .effects(|_| dye())
+            .paint(|laid_out_node, ctx| {
+                let plate = Rect::from_origin_size(Point::ZERO, laid_out_node.size);
+                ctx.canvas().draw_rect(plate, &Paint::fill(Color::GREEN));
+            });
 }
 
 /// Fades out as a motion track, over whatever it holds.
@@ -1109,8 +1116,10 @@ fn an_effect_with_nothing_under_it_is_no_layer() {
 #[derive(Debug, RenderConfig, Inspect)]
 struct CutTwice<const LAYER_LAST: bool> {}
 
-fn whole_box<const LAYER_LAST: bool>(shown: &Shown<'_, CutTwice<LAYER_LAST>>) -> PaintClip {
-    let rect = Rect::from_origin_size(Point::ZERO, shown.size);
+fn whole_box<const LAYER_LAST: bool>(
+    laid_out_node: &LaidOutNode<'_, CutTwice<LAYER_LAST>>,
+) -> PaintClip {
+    let rect = Rect::from_origin_size(Point::ZERO, laid_out_node.size);
     PaintClip::Rect {
         rect,
         behavior: Clip::HardEdge,
@@ -1121,12 +1130,12 @@ impl<const LAYER_LAST: bool> Render for CutTwice<LAYER_LAST> {
     type Children = Through;
     const HOOKS: Hooks<Self> = if LAYER_LAST {
         Hooks::<Self>::NONE
-            .clip_in_paint(|shown| Some(whole_box(shown)))
-            .clip(|shown| Some(whole_box(shown)))
+            .clip_in_paint(|laid_out_node| Some(whole_box(laid_out_node)))
+            .clip(|laid_out_node| Some(whole_box(laid_out_node)))
     } else {
         Hooks::<Self>::NONE
-            .clip(|shown| Some(whole_box(shown)))
-            .clip_in_paint(|shown| Some(whole_box(shown)))
+            .clip(|laid_out_node| Some(whole_box(laid_out_node)))
+            .clip_in_paint(|laid_out_node| Some(whole_box(laid_out_node)))
     };
 }
 
@@ -1168,16 +1177,16 @@ impl Drawer {
 impl Render for Drawer {
     type Children = Through;
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
-        .paint(|shown, ctx| {
-            let plate = Rect::from_origin_size(Point::ZERO, shown.size);
+        .paint(|laid_out_node, ctx| {
+            let plate = Rect::from_origin_size(Point::ZERO, laid_out_node.size);
             ctx.canvas().draw_rect(plate, &Paint::fill(Color::BLUE));
             ctx.with_clip(
-                shown.node.opening(shown.size),
+                laid_out_node.node.opening(laid_out_node.size),
                 PaintContext::<Single>::paint_child,
             );
         })
         .hit(|_| Hit::behind_child(HitTestBehavior::Opaque))
-        .clip_child(|shown| Some(shown.node.opening(shown.size)));
+        .clip_child(|laid_out_node| Some(laid_out_node.node.opening(laid_out_node.size)));
 }
 
 /// The clip of the child alone leaves the node to be hit outside it, and is what assistive
@@ -1243,9 +1252,9 @@ struct Shut {}
 
 impl Render for Shut {
     type Children = Through;
-    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.clip_in_paint(|shown| {
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.clip_in_paint(|laid_out_node| {
         Some(PaintClip::Rect {
-            rect: Rect::from_xywh(0.0, 0.0, 0.0, shown.size.height),
+            rect: Rect::from_xywh(0.0, 0.0, 0.0, laid_out_node.size.height),
             behavior: Clip::HardEdge,
         })
     });
@@ -1277,7 +1286,7 @@ impl Render for LeftSide {
     type Children = Through;
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
         .hit(|_| Hit::behind_child(HitTestBehavior::Opaque))
-        .hit_self(|shown, at| at.dx < shown.size.width / 2.0);
+        .hit_self(|laid_out_node, at| at.dx < laid_out_node.size.width / 2.0);
 }
 
 /// The child is asked first and everywhere in the box; where it is not hit the node is, inside
@@ -1719,16 +1728,16 @@ fn a_source_that_refused_its_listener_is_heard_after_the_next_update() {
 }
 
 /// A source that refuses to be listened to, where it is made so.
-struct Told {
+struct PickySource {
     refuses: bool,
     changed: ChangeNotifier,
 }
 #[derive(Clone)]
-struct Maybe(Rc<Told>);
+struct Maybe(Rc<PickySource>);
 impl Maybe {
     fn new(refuses: bool) -> Self {
         let changed = ChangeNotifier::new();
-        Self(Rc::new(Told { refuses, changed }))
+        Self(Rc::new(PickySource { refuses, changed }))
     }
 }
 impl Source for Maybe {

@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::time::Duration;
 
 use crate::origin::ControllerOrigin;
-use crate::{AnimationController, DrivenController, RangeDefect, Vsync};
+use crate::{AnimationController, AnimationRegistry, DrivenController, RangeDefect};
 use flui_foundation::CreationSite;
 
 /// Finite controller bounds with a finite, positive span.
@@ -60,7 +60,7 @@ impl Default for ValueRange {
     }
 }
 
-/// Configure a manually sampled controller or an owning controller on a Vsync.
+/// Configure a manually sampled controller or an owning controller on an AnimationRegistry.
 ///
 /// ```
 /// use flui_animation::{AnimationController, Animation, ValueRange};
@@ -172,8 +172,8 @@ impl AnimationControllerBuilder {
     /// An exhausted registry leaves the controller unbound and reports the
     /// refusal through diagnostics. Records its caller like [`build`](Self::build).
     #[track_caller]
-    pub fn build_on(self, vsync: Option<&Vsync>) -> DrivenController {
-        DrivenController::new(self.build(), vsync)
+    pub fn build_on(self, animation_registry: Option<&AnimationRegistry>) -> DrivenController {
+        DrivenController::new(self.build(), animation_registry)
     }
 }
 

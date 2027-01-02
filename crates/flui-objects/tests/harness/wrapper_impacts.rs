@@ -63,7 +63,8 @@ fn change<T: Render>(shown: T, mut next: T) -> Impact {
 /// Every field of every wrapper: the marks of going from one value to another and back, and
 /// none for going to the same value. The pointer's next hit test finds a changed hit area,
 /// shape or payload with no pass over the tree, so those ask for nothing at all.
-pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
+#[test]
+fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
     const NONE: Impact = Impact::NONE;
     const PAINT: Impact = Impact::PAINT;
     const SEM: Impact = Impact::SEMANTICS;
@@ -815,7 +816,8 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
 
 /// Another filter or another pivot of an image filter reaches the layer only while the shown
 /// filter applies, and turning the filter on or off is a paint whatever else changes.
-pub(crate) fn harness_image_filtered_impact_holds_for_every_pair_of_configurations() {
+#[test]
+fn harness_image_filtered_impact_holds_for_every_pair_of_configurations() {
     const NONE: Impact = Impact::NONE;
     const PAINT: Impact = Impact::PAINT;
     const LAYER: Impact = Impact::COMPOSITED_LAYER_UPDATE;
@@ -853,7 +855,8 @@ pub(crate) fn harness_image_filtered_impact_holds_for_every_pair_of_configuratio
 
 /// A filter equal to the shown one is held through the shown allocation, which the layer of the
 /// scene shares; another is one of its own.
-pub(crate) fn harness_an_equal_filter_is_held_once_with_the_shown_one() {
+#[test]
+fn harness_an_equal_filter_is_held_once_with_the_shown_one() {
     let blurred = |sigma| ImageFilter::blur(FilterLength::new(sigma));
     let shown = RenderImageFiltered::new(blurred(4.0)).with_enabled(false);
     let next = RenderImageFiltered::updating(Some(&shown), &blurred(4.0));

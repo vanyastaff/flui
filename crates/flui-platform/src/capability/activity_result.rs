@@ -345,7 +345,7 @@ impl fmt::Debug for MintIdentity {
 
 /// The provider's side of something the host keeps for it under a token:
 /// dropping it records the release and wakes the host, which reads
-/// [`Released`] at its next owner turn. Owner thread; the drop runs no
+/// [`ReleasableHolder`] at its next owner turn. Owner thread; the drop runs no
 /// user code and no JNI.
 struct Holder {
     token: ResultToken,
@@ -356,10 +356,10 @@ struct Holder {
 
 /// The host's side of a [`Holder`].
 #[derive(Debug)]
-struct Released(Rc<Cell<bool>>);
+struct ReleasableHolder(Rc<Cell<bool>>);
 
 impl Holder {
-    fn new(token: ResultToken, mint: MintIdentity, wake: Rc<dyn Fn()>) -> (Self, Released) {
+    fn new(token: ResultToken, mint: MintIdentity, wake: Rc<dyn Fn()>) -> (Self, ReleasableHolder) {
         let held = Rc::new(Cell::new(true));
         (
             Self {
@@ -368,7 +368,7 @@ impl Holder {
                 held: Rc::clone(&held),
                 wake,
             },
-            Released(held),
+            ReleasableHolder(held),
         )
     }
 }
@@ -388,7 +388,7 @@ impl fmt::Debug for Holder {
     }
 }
 
-impl Released {
+impl ReleasableHolder {
     fn get(&self) -> bool {
         !self.0.get()
     }
@@ -403,7 +403,7 @@ pub struct ResultIntent(Holder);
 
 /// The host's side of a [`ResultIntent`]: whether the provider still holds it.
 #[derive(Debug)]
-pub struct ResultIntentHold(Released);
+pub struct ResultIntentHold(ReleasableHolder);
 
 impl ResultIntent {
     /// The request whose answer carried it.
@@ -436,7 +436,7 @@ pub struct ResultTicket(Holder);
 /// The host's side of a [`ResultTicket`]: whether the provider still holds
 /// it.
 #[derive(Debug)]
-pub struct ResultTicketHold(Released);
+pub struct ResultTicketHold(ReleasableHolder);
 
 impl ResultTicket {
     /// The request it claims.
@@ -479,16 +479,16 @@ impl ResultMint {
         token: ResultToken,
         wake: Rc<dyn Fn()>,
     ) -> (ResultTicket, ResultTicketHold) {
-        let (holder, released) = Holder::new(token, self.identity.clone(), wake);
-        (ResultTicket(holder), ResultTicketHold(released))
+        let (holder, releasable_holder) = Holder::new(token, self.identity.clone(), wake);
+        (ResultTicket(holder), ResultTicketHold(releasable_holder))
     }
 
     /// The `Intent` held for the request `token`, whose drop calls `wake`,
     /// and the side the host keeps to learn when the provider lets it go.
     #[must_use]
     pub fn data(&self, token: ResultToken, wake: Rc<dyn Fn()>) -> (ResultIntent, ResultIntentHold) {
-        let (holder, released) = Holder::new(token, self.identity.clone(), wake);
-        (ResultIntent(holder), ResultIntentHold(released))
+        let (holder, releasable_holder) = Holder::new(token, self.identity.clone(), wake);
+        (ResultIntent(holder), ResultIntentHold(releasable_holder))
     }
 
     /// The answer `code`, with the `Intent` it carried as `data`.
@@ -893,7 +893,7 @@ impl Activity {
     /// none: the Activity has ended, [`MAX_POSTED_WORK`](super::MAX_POSTED_WORK)
     /// pieces wait, or the main thread did not take it within the host's
     /// limit (the work then never runs). Work that panics there ends the
-    /// completion as [`ProviderDropped`](super::Abandoned::ProviderDropped).
+    /// completion as [`ProviderDropped`](super::AbandonedReason::ProviderDropped).
     /// Work that does not run is dropped on whichever thread refused it.
     pub fn on_main_thread<T: Send + 'static>(
         &self,

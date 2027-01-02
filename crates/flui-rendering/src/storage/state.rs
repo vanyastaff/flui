@@ -284,6 +284,11 @@ impl<P: Protocol> RenderState<P> {
     pub fn clear_dry_layout_cache(&mut self) -> bool {
         self.layout_cache.clear_dry()
     }
+
+    /// Drops the layout cache's backing allocation when it holds no answers.
+    pub(crate) fn release_empty_layout_cache(&mut self) {
+        self.layout_cache.release_empty_room();
+    }
 }
 
 impl<P: Protocol> Default for RenderState<P> {

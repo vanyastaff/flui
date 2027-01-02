@@ -13,7 +13,7 @@
   (2026-11-30): это не изменение конвейера, пока release-сборка и сборка без `testing` не
   меняются ни на байт и perf-гейты зелёные; тело PR называет это решение. Два изменения вне
   этой рамки названы в своих задачах: исправление `PipelineOwner::reassemble` (LV2, дефект) и
-  перенос damage текстур в `RasterBase` (LV5, шаг 1, сделан).
+  перенос damage текстур в `DamageBaseline` (LV5, шаг 1, сделан).
 - Опыт снимается в задаче, которая его ставит; его число записывается в
   [design.md](design.md), а число, меняющее решение, в ADR-0406.
 - `crates/flui-testing/src/frame.rs`, `scenario/tester.rs` и модуль `golden` правит и тред
@@ -27,7 +27,7 @@
 | LV2. `recompute` | сделана: исправление `reassemble` сделано (кэш layout и layout-poison); глагол сделан со строками `Build`, `Configuration`, `Layout`, `Paint`, `Semantics` и `Scene` и пишет оба слепка, когда разошёлся; удержанная тестом фоновая работа остаётся удержанной (`held_background_work_stays_held_through_a_recomputation`) | LV1 |
 | LV3. Пересчёт в конце теста | сделана: опыты X2, X3 повторены 2026-12-29 (design.md), W5 не выполнено, `recompute` остаётся глаголом; с `FLUI_TEST_RECOMPUTE` его делает конец каждого теста (`a_stale_result_fails_the_end_of_its_test`), и `weekly.yml` так гоняет три набора виджетов | LV2; опыты X2, X3 |
 | LV4. Перекрёстные проверки | сделана: проверка 1 стоит в конце теста, сильнее задуманной (весь опубликованный узел, а не один прямоугольник); проверка 2 не принята (X4) | LV1; опыт X4 |
-| LV5. Движок под тестом: `Raster` и `Pixels` | шаг 1 сделан: `RasterBase::damage_for` отдаёт весь damage кадра окну и `flui-embed` (`a_frame_s_damage_is_composed_in_one_place`); окно кита с рендерером и шов `Pixels` сделаны (`TestWindow::drawn_by`, `Present`; `a_window_s_kept_image_is_its_scene_drawn_whole`); `Present` движком сделан (`flui_engine::testing::WindowRenderers`, `flui::testing::golden::window_renderer`; `a_window_s_renderer_draws_what_a_cold_one_draws`); шов `Raster` сделан (`Present::present_recorded`; `a_raster_record_survives_what_was_drawn_before`, `what_the_renderer_recorded_is_told_from_what_it_drew`) | TP20; LV2 |
+| LV5. Движок под тестом: `Raster` и `Pixels` | шаг 1 сделан: `DamageBaseline::damage_for` отдаёт весь damage кадра окну и `flui-embed` (`a_frame_s_damage_is_composed_in_one_place`); окно кита с рендерером и шов `Pixels` сделаны (`TestWindow::drawn_by`, `Present`; `a_window_s_kept_image_is_its_scene_drawn_whole`); `Present` движком сделан (`flui_engine::testing::WindowRenderers`, `flui::testing::golden::window_renderer`; `a_window_s_renderer_draws_what_a_cold_one_draws`); шов `Raster` сделан (`Present::present_recorded`; `a_raster_record_survives_what_was_drawn_before`, `what_the_renderer_recorded_is_told_from_what_it_drew`) | TP20; LV2 |
 | LV6. Золотой набор примитивов движка | сделана: 13 листов `matrix_*` в `crates/flui-engine/tests/golden/matrix.rs`; ошибка, подложенная в `arc_instanced.wgsl`, сдвигает лист дуги один, а в общий шейдер (прямоугольник, тень, заливка пути, глиф) листы тех примитивов, что им рисуются | TP20 |
 | LV7. Контракт предсказаний бокса в ките | сделана: функция кита, её `Coverage` и строки каталога; бокс без сухого layout пока не может об этом сказать (`NO_DRY_LAYOUT` в `crates/flui-objects/tests/harness/predictions.rs`) | нет |
 | LV8. Корпус чисел Flutter | готово: 113 деревьев боксов и 38 страниц со слайверами сверены с Flutter 3.50.4; десять и семь из них расходятся намеренно (`departs`) | `every_corpus_case_lays_out_as_flutter_does`, `every_viewport_of_the_corpus_lays_out_as_flutter_does` |
@@ -103,7 +103,7 @@ more of its row» в `a_planted_change_moves_its_seam_and_its_readers`.
 
 ### LV5. Движок под тестом: `Raster` и `Pixels`
 
-- **Что:** по шагам, каждый своим PR. (1) сделан: весь damage кадра отдаёт `RasterBase::damage_for`.
+- **Что:** по шагам, каждый своим PR. (1) сделан: весь damage кадра отдаёт `DamageBaseline::damage_for`.
   (2) `Present`, `WindowFrame` и `RasterImage` в `flui_layer::testing` сделаны. (3) `Present` движком
   сделан (`flui_engine::testing::WindowRenderers`, слот `Standing`): холодный рендерер и рендерер окна
   делят только устройство; `Present::present_recorded` печатает Command IR нарисованного кадра без

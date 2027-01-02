@@ -3,8 +3,9 @@
 //! One [`FontCollection`] serves the app: every UI runtime builds its own
 //! [`TextContext`](super::TextContext) from it, and a face registered on the collection reaches
 //! every context built from it, including ones built earlier. The collection
-//! is add-only: there is no way to remove a face, so a glyph key that names a
-//! face never outlives it (ADR-0416 §2).
+//! offers no way to remove a face, so a glyph key that names a
+//! face never outlives it (ADR-0416 §2); a face it writes itself (ADR-0644) gives way to a larger one that
+//! has all its glyphs under the same numbers.
 //!
 //! No FLUI lock guards a read of it. The collection is fontique's shared mode:
 //! a registration writes under fontique's own mutex and bumps a version, and
@@ -54,12 +55,14 @@ use self::embedded::bind_unbound_generics;
 ))]
 use self::embedded::register_embedded_faces;
 use self::host_faces::{Registration, feed_host_faces};
+use super::drawn_faces::{DrawnFaces, SeenClusters};
 use super::fallback_chain::{Han, HostHan};
 use super::host::{HostFaces, HostFonts};
 use super::registered_faces::RegisteredFaces;
 use crate::error::RegisterFontError;
+use crate::glyphs::HostGlyphs;
 
-/// The app's font collection: shared, add-only, passed explicitly.
+/// The app's font collection: shared, passed explicitly, its faces never taken away.
 ///
 /// A clone is the same collection ([`FontCollection::ptr_eq`]). Built once by
 /// the composition root and handed to every UI runtime, which shapes through a
@@ -78,6 +81,8 @@ struct FontCollectionInner {
     host_han: HostHan,
     /// The families `register_font` added, which end the fallback lists.
     registered: RegisteredFaces,
+    /// The faces written for the host to draw, where it draws any (ADR-0644).
+    drawn: DrawnFaces,
     /// One source cache shared by every context built from the collection.
     source_cache: parley::fontique::SourceCache,
     /// One bit per icon face of [`embedded`]'s table whose absence from this
@@ -135,6 +140,33 @@ impl FontCollection {
         )))
     }
 
+    /// Has `host` draw the characters no face of the page has: a character is looked for in every face of
+    /// this collection first, and one that none has is measured and drawn by `host` (ADR-0644).
+    ///
+    /// For a platform that draws text but hands out no font files, as a browser. Called once, before a
+    /// text is laid out; a second host is not taken.
+    pub fn set_host_glyphs(&self, host: Arc<dyn HostGlyphs>) {
+        self.0.drawn.set_host(host);
+    }
+
+    /// Writes the drawn faces `text`, bold or not, needs, where `seen` does not say they are there.
+    pub(super) fn cover(
+        &self,
+        text: &str,
+        is_bold: bool,
+        seen: &mut SeenClusters,
+        collection: &mut parley::fontique::Collection,
+    ) {
+        (self.0.drawn).cover(
+            text,
+            is_bold,
+            seen,
+            self.generation(),
+            collection,
+            &self.0.registered,
+        );
+    }
+
     /// Whether `a` and `b` are the same collection.
     #[must_use]
     pub fn ptr_eq(a: &Self, b: &Self) -> bool {
@@ -179,6 +211,7 @@ impl FontCollection {
             generation: AtomicU64::new(0),
             collection,
             registered: RegisteredFaces::default(),
+            drawn: DrawnFaces::default(),
             source_cache: parley::fontique::SourceCache::new_shared(),
             reported_icon_faces: AtomicU8::new(0),
             host_han,
@@ -227,7 +260,7 @@ impl FontCollection {
     ///
     /// Registration goes through a local clone of fontique's collection,
     /// whose shared mode propagates the change. FLUI's one lock is taken as the fallback lists are
-    /// written, never as text is shaped. Faces are
+    /// written: as text is shaped only where it holds characters a host draws and none was drawn of. Faces are
     /// never removed.
     ///
     /// A generic family bound to nothing is bound to the first family the
@@ -258,7 +291,7 @@ impl FontCollection {
         let font_bytes: Cow<'static, [u8]> = font_bytes.into();
         let blob = parley::fontique::Blob::new(Arc::new(font_bytes));
         let font_bytes = blob.data();
-        if ::skrifa::FontRef::from_index(font_bytes, 0).is_err() || !measures_a_family(&blob) {
+        if !is_registrable(&blob) {
             return Err(RegisterFontError);
         }
         let mut collection = self.0.collection.clone();
@@ -293,9 +326,8 @@ impl FontCollection {
     ///
     /// [`RegisterFontError`] if the collection finds no face in the bytes.
     pub fn check_font(font_bytes: &[u8]) -> Result<(), RegisterFontError> {
-        if ::skrifa::FontRef::from_index(font_bytes, 0).is_err()
-            || !measures_a_family(&parley::fontique::Blob::new(Arc::new(font_bytes.to_vec())))
-        {
+        let blob = parley::fontique::Blob::new(Arc::new(font_bytes.to_vec()));
+        if !is_registrable(&blob) {
             return Err(RegisterFontError);
         }
         Ok(())
@@ -318,6 +350,21 @@ fn sets_latin_text(font_bytes: &[u8], index: u32) -> bool {
         };
         maps(' ') && ('A'..='Z').chain('a'..='z').any(maps)
     })
+}
+
+/// Whether `blob` is a font file an application may register: one with a family, and none that says it is a face
+/// FLUI wrote, which would be drawn by the host in place of that face (ADR-0644 §1).
+fn is_registrable(blob: &parley::fontique::Blob<u8>) -> bool {
+    let of_flui = ::skrifa::Tag::new(&crate::drawn_face::table::TAG);
+    let Ok(file) = ::skrifa::raw::FileRef::new(blob.data()) else {
+        return false;
+    };
+    let is_of_flui = |font: ::skrifa::FontRef<'_>| {
+        use ::skrifa::raw::TableProvider;
+
+        font.data_for_tag(of_flui).is_some()
+    };
+    !file.fonts().flatten().any(is_of_flui) && measures_a_family(blob)
 }
 
 /// Whether fontique finds a family in `blob`, asked of a scratch collection
@@ -387,6 +434,7 @@ impl FontCollectionInner {
             generation: AtomicU64::new(0),
             collection,
             registered,
+            drawn: DrawnFaces::default(),
             source_cache: SourceCache::new_shared(),
             reported_icon_faces: AtomicU8::new(0),
             host_han,
@@ -407,5 +455,20 @@ impl fmt::Debug for FontCollection {
         f.debug_struct("FontCollection")
             .field("id", &Arc::as_ptr(&self.0))
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod drawn_face_tests {
+    use super::*;
+    use crate::drawn_face::DrawnFace;
+    use crate::glyphs::HostGlyphStyle;
+
+    #[test]
+    fn an_application_registers_no_face_of_the_host() {
+        let bytes = DrawnFace::new(HostGlyphStyle::Text, &[]).file();
+        let fonts = FontCollection::new();
+        assert!(FontCollection::check_font(&bytes).is_err());
+        assert!(fonts.register_font(bytes).is_err());
     }
 }

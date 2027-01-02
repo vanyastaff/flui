@@ -6,9 +6,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex, WaitEnd};
-use flui_platform::transfer::data::{
-    TransferError, TransferFormat, TransferLimits, TransferPayload,
-};
+use flui_platform::transfer::{TransferError, TransferFormat, TransferLimits, TransferPayload};
 
 use crate::clipboard::apple::markup::{unmarked, unmarked_text};
 use crate::clipboard::apple::media_type_of;
@@ -23,15 +21,15 @@ pub(super) type Part = (usize, String);
 
 /// A representation the items of a drag offer.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Offered {
+pub(super) struct OfferedRepresentation {
     pub(super) format: TransferFormat,
     /// One, or for a list of links one for each item that has a link.
     pub(super) parts: Vec<Part>,
 }
 
 /// What the items that name `types` offer, in the source's order, each format once.
-pub(super) fn offered(items: &[Vec<String>]) -> Vec<Offered> {
-    let mut offered: Vec<Offered> = Vec::new();
+pub(super) fn offered_representations(items: &[Vec<String>]) -> Vec<OfferedRepresentation> {
+    let mut offered_representations: Vec<OfferedRepresentation> = Vec::new();
     for (item, types) in items.iter().enumerate() {
         for name in offered_types(types.iter().map(String::as_str)) {
             if name == FILE_URL {
@@ -41,28 +39,33 @@ pub(super) fn offered(items: &[Vec<String>]) -> Vec<Offered> {
                 continue;
             };
             let part = (item, name.to_owned());
-            match offered.iter().position(|one| one.format == format) {
+            match offered_representations
+                .iter()
+                .position(|one| one.format == format)
+            {
                 Some(at) if format == TransferFormat::UriList => {
-                    let links = &mut offered[at];
+                    let links = &mut offered_representations[at];
                     if links.parts.last().is_some_and(|(last, _)| *last != item) {
                         links.parts.push(part);
                     }
                 }
-                None if offered.len() < MAX_OFFERED_TYPES => offered.push(Offered {
-                    format,
-                    parts: vec![part],
-                }),
+                None if offered_representations.len() < MAX_OFFERED_TYPES => {
+                    offered_representations.push(OfferedRepresentation {
+                        format,
+                        parts: vec![part],
+                    });
+                }
                 Some(_) | None => {}
             }
         }
     }
-    offered
+    offered_representations
 }
 
 /// The parts of each of `formats`, the offer's, as `items` hold them at the drop: a finger may have
 /// added items to the drag since the offer was made. A format gone from the items has no part.
 pub(super) fn parts_of(formats: &[TransferFormat], items: &[Vec<String>]) -> Vec<Vec<Part>> {
-    let mut now = offered(items);
+    let mut now = offered_representations(items);
     formats
         .iter()
         .map(|format| {
@@ -339,7 +342,7 @@ pub(super) fn payload(
             }
             limits.enforce(list.len() as u64)?;
             TransferPayload::Custom {
-                mime: flui_platform::transfer::data::Mime::new("text/uri-list"),
+                mime: flui_platform::transfer::Mime::new("text/uri-list"),
                 bytes: Arc::from(list.into_bytes()),
             }
         }

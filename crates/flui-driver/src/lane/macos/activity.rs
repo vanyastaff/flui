@@ -45,7 +45,7 @@ pub enum Motion {
 /// One event the tap saw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub struct Observed {
+pub struct ObservedTapEvent {
     /// What it did.
     pub motion: Motion,
     /// `kCGEventSourceStateID`.
@@ -56,7 +56,7 @@ pub struct Observed {
     pub source_pid: i64,
 }
 
-impl Observed {
+impl ObservedTapEvent {
     /// An event that did `motion`, from a source of `source_state` with `user_data`, posted by
     /// `source_pid`.
     #[must_use]
@@ -83,7 +83,7 @@ pub enum TapEvent {
     /// tap off, and it sees nothing more.
     Disabled,
     /// An event of a kind the guard judges.
-    Event(Observed),
+    Event(ObservedTapEvent),
     /// An event of a kind the guard does not judge.
     Other,
 }
@@ -96,7 +96,7 @@ pub enum TapEvent {
 pub fn tap_report(read: impl FnOnce() -> TapEvent, own_pid: u32) -> Option<&'static str> {
     super::callback::contained_or(Some(STOPPED_WATCHING), || match read() {
         TapEvent::Disabled => Some(STOPPED_WATCHING),
-        TapEvent::Event(observed) => foreign(observed, own_pid),
+        TapEvent::Event(observed_tap_event) => foreign(observed_tap_event, own_pid),
         TapEvent::Other => None,
     })
 }
@@ -124,14 +124,14 @@ pub fn guard_report(watcher: Watcher) -> Option<&'static str> {
     }
 }
 
-/// What `observed` was, for people, when it is not the lane's own, the driver's process being
-/// `own_pid`; `None` for the lane's own.
+/// What `observed_tap_event` was, for people, when it is not the lane's own, the driver's process
+/// being `own_pid`; `None` for the lane's own.
 #[must_use]
-pub fn foreign(observed: Observed, own_pid: u32) -> Option<&'static str> {
-    let ours = !SHARED_STATES.contains(&observed.source_state)
-        && observed.user_data == LANE_TAG
-        && observed.source_pid == i64::from(own_pid);
-    (!ours).then_some(match observed.motion {
+pub fn foreign(observed_tap_event: ObservedTapEvent, own_pid: u32) -> Option<&'static str> {
+    let ours = !SHARED_STATES.contains(&observed_tap_event.source_state)
+        && observed_tap_event.user_data == LANE_TAG
+        && observed_tap_event.source_pid == i64::from(own_pid);
+    (!ours).then_some(match observed_tap_event.motion {
         Motion::Move => "a mouse move",
         Motion::Button => "a mouse button",
         Motion::Scroll => "a scroll",

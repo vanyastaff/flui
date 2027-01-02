@@ -5,7 +5,7 @@
 #[cfg(any(apple_host, test))]
 use std::borrow::Cow;
 
-use flui_platform::{ClipboardFormat, transfer::data::Mime};
+use flui_platform::{ClipboardFormat, transfer::Mime};
 
 /// The media types the system has an identifier of its own for, each with it. Any other media
 /// type is its own identifier. The first identifier of a type is the one it is written under.

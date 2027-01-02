@@ -67,7 +67,8 @@ type Step = (BlendMode, f64);
 
 /// The group is stated at the identity too, so a step between two values that show it, under modes that
 /// keep to its content, is one layer and no paint of the child.
-pub(super) fn harness_blend_group_changes_its_composite_without_a_paint_of_the_child() {
+#[test]
+fn harness_blend_group_changes_its_composite_without_a_paint_of_the_child() {
     let group = box_node(Mounted::new(RenderBlendGroup::new(BlendMode::SrcOver))).label("group");
     let mut run = mounted(group.child(child()));
     assert_eq!(effects(&run).1, [isolated(1.0, BlendMode::SrcOver)]);
@@ -121,7 +122,8 @@ fn updated(run: &mut FrameRun, (blend_mode, opacity): Step) -> (RenderUpdateImpa
 
 /// At alpha 0 the group is not painted or published and is still hit, unless its mode changes the page
 /// where it is transparent: then it is composited like any other.
-pub(super) fn harness_blend_group_at_alpha_zero_is_hidden_unless_its_mode_reads_it() {
+#[test]
+fn harness_blend_group_at_alpha_zero_is_hidden_unless_its_mode_reads_it() {
     let group = box_node(Mounted::new(RenderBlendGroup::new(BlendMode::Multiply))).label("group");
     let mut run = mounted(group.child(named("inside", child())));
     assert_eq!(published(&run), ["inside"]);
@@ -151,7 +153,8 @@ pub(super) fn harness_blend_group_at_alpha_zero_is_hidden_unless_its_mode_reads_
 }
 
 /// With no child there is nothing to composite: a mode that erases would take the window.
-pub(super) fn harness_blend_group_with_no_child_pushes_no_layer() {
+#[test]
+fn harness_blend_group_with_no_child_pushes_no_layer() {
     let run = mounted(box_node(Mounted::new(RenderBlendGroup::new(
         BlendMode::Clear,
     ))));
@@ -163,7 +166,8 @@ fn mask() -> TreeNode {
 }
 
 /// Over nothing there is no group and no clip either.
-pub(super) fn harness_mask_with_no_child_pushes_no_layer() {
+#[test]
+fn harness_mask_with_no_child_pushes_no_layer() {
     let run = mounted(mask());
     if run.layer_tree().is_some() {
         assert_eq!(effects(&run), (vec![], vec![]));
@@ -171,7 +175,8 @@ pub(super) fn harness_mask_with_no_child_pushes_no_layer() {
 }
 
 /// The clip, the isolated group and the mask's group stand in that order, the clip at the box.
-pub(super) fn harness_mask_opens_a_clip_and_two_groups() {
+#[test]
+fn harness_mask_opens_a_clip_and_two_groups() {
     let shape = box_node(RenderColoredBox::blue(10.0, 10.0)).label("shape");
     let run = mounted(
         box_node(Mounted::new(RenderMask))
@@ -192,7 +197,8 @@ pub(super) fn harness_mask_opens_a_clip_and_two_groups() {
 
 /// The first child is the one shown and the second the one that shows it. What the first paints past the
 /// box is cut, and reported so.
-pub(super) fn harness_mask_shows_its_first_child_inside_its_box() {
+#[test]
+fn harness_mask_shows_its_first_child_inside_its_box() {
     let moved = box_node(Mounted::new(RenderTransform::new(Matrix4::translation(
         30.0, 0.0, 0.0,
     ))))
@@ -224,7 +230,8 @@ pub(super) fn harness_mask_shows_its_first_child_inside_its_box() {
 
 /// The mask takes the content's size whatever it asks for, and the object is the content's: its size
 /// and its place.
-pub(super) fn harness_mask_lays_its_mask_out_at_the_size_of_its_content() {
+#[test]
+fn harness_mask_lays_its_mask_out_at_the_size_of_its_content() {
     for shape in [
         RenderColoredBox::blue(10.0, 10.0),
         RenderColoredBox::blue(90.0, 90.0),
@@ -240,7 +247,8 @@ pub(super) fn harness_mask_lays_its_mask_out_at_the_size_of_its_content() {
 
 /// A mask hides pixels and not hits: the content is hit where it lies, outside the shape too, and
 /// nothing past the box.
-pub(super) fn harness_a_masked_subtree_is_hit_where_its_content_is() {
+#[test]
+fn harness_a_masked_subtree_is_hit_where_its_content_is() {
     let run = mounted(
         mask()
             .child(child())
@@ -258,7 +266,8 @@ pub(super) fn harness_a_masked_subtree_is_hit_where_its_content_is() {
 }
 
 /// The mask is painted alone: it takes no hit and assistive technology does not read it.
-pub(super) fn harness_a_mask_child_is_not_hit_or_published() {
+#[test]
+fn harness_a_mask_child_is_not_hit_or_published() {
     let shape = named(
         "the shape",
         box_node(RenderColoredBox::blue(40.0, 30.0)).label("shape"),
@@ -271,7 +280,8 @@ pub(super) fn harness_a_mask_child_is_not_hit_or_published() {
 }
 
 /// A flow leaves out a child whose group changes nothing at alpha 0, and draws one that erases there.
-pub(super) fn harness_a_flow_child_at_alpha_zero_is_drawn_under_a_mode_that_reads_it() {
+#[test]
+fn harness_a_flow_child_at_alpha_zero_is_drawn_under_a_mode_that_reads_it() {
     for (mode, groups) in [
         (BlendMode::Multiply, vec![]),
         (

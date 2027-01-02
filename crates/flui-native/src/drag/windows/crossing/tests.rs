@@ -14,10 +14,10 @@ use super::{
     encode_text, identity_descriptor, native_format, offer_representations, os_loop_buttons,
     transfer_format,
 };
-use flui_platform::transfer::data::{
+use flui_platform::transfer::drag::IDENTITY_ESSENCE;
+use flui_platform::transfer::{
     Mime, TransferActions, TransferError, TransferFormat, TransferPayload,
 };
-use flui_platform::transfer::drag::IDENTITY_ESSENCE;
 
 use crate::drag::file_drop::encode_paths;
 use crate::drag::offers::{PathStyle, TransferUri};
@@ -27,6 +27,7 @@ const MOVE: TransferActions = TransferActions::MOVE;
 const LINK: TransferActions = TransferActions::LINK;
 
 /// Actions and `DROPEFFECT` bits map both ways.
+#[test]
 fn effects_map_both_ways() {
     for actions in [COPY, MOVE, LINK, COPY | MOVE, COPY | MOVE | LINK] {
         assert_eq!(actions_of(effect_bits(actions)), actions);
@@ -38,6 +39,7 @@ fn effects_map_both_ways() {
 /// Each transfer format has one clipboard format; a foreign clipboard format
 /// reads back as the transfer format it carries, and names that are not media
 /// types are not announced.
+#[test]
 fn formats_map_to_clipboard_formats_and_back() {
     let rows = [
         (TransferFormat::Text, NativeFormat::UnicodeText),
@@ -95,6 +97,7 @@ fn formats_map_to_clipboard_formats_and_back() {
 
 /// A foreign data object's formats are announced in its order, once per
 /// transfer format, with the identity last when it carries a well-formed one.
+#[test]
 fn an_offer_lists_each_format_once_then_the_identity() {
     let full = format!("{IDENTITY_ESSENCE};process=9;runtime=1.1;session=3");
     let identity = identity_descriptor(format!("{full}\0").as_bytes()).expect("an identity");
@@ -131,6 +134,7 @@ fn an_offer_lists_each_format_once_then_the_identity() {
 }
 
 /// What a source serves in each format reads back as the same payload.
+#[test]
 fn payloads_round_trip_through_their_clipboard_formats() {
     let path = PathBuf::from(r"C:\Users\flui\board – ✓.txt");
     let rows = [
@@ -181,6 +185,7 @@ fn payloads_round_trip_through_their_clipboard_formats() {
 /// Foreign allocations: text with no terminator ends at the allocation,
 /// CF_HTML whose offsets name no bytes there are fails to decode, ANSI
 /// file lists are read, and malformed bytes fail to decode.
+#[test]
 fn foreign_allocations_decode_within_their_bounds() {
     let text: Vec<u8> = "abc".encode_utf16().flat_map(u16::to_le_bytes).collect();
     let decoded = decode(&NativeFormat::UnicodeText, &TransferFormat::Text, &text);
@@ -233,6 +238,7 @@ fn foreign_allocations_decode_within_their_bounds() {
 /// The drop source ends the loop with a drop when the buttons that began the
 /// drag are released, and cancels on Escape, on another button, or when no
 /// button began it.
+#[test]
 fn the_drop_source_drops_on_release_and_cancels_otherwise() {
     const LEFT: u32 = 0x01;
     const RIGHT: u32 = 0x02;
@@ -259,6 +265,7 @@ fn the_drop_source_drops_on_release_and_cancels_otherwise() {
 /// OLE's loop carries a drag only on the mouse buttons held as it starts:
 /// none held leaves the drag in its window for now, and a pen or touch
 /// contact on every Windows device.
+#[test]
 fn the_os_loop_carries_only_a_drag_a_mouse_button_holds() {
     use flui_platform::UnsupportedReason::{NotOnThisPlatform, Unavailable};
     use flui_platform::input::pointer::{PenTool, PointerKind};
@@ -276,40 +283,6 @@ fn the_os_loop_carries_only_a_drag_a_mouse_button_holds() {
     for (kind, held, expected) in rows {
         assert_eq!(os_loop_buttons(kind, held), expected, "{kind:?} {held:#x}");
     }
-}
-
-#[test]
-fn ole_drag_drop_contracts() {
-    crate::table_test::run_table(
-        "ole_drag_drop",
-        &[
-            ("effects_map_both_ways", effects_map_both_ways),
-            (
-                "formats_map_to_clipboard_formats_and_back",
-                formats_map_to_clipboard_formats_and_back,
-            ),
-            (
-                "an_offer_lists_each_format_once_then_the_identity",
-                an_offer_lists_each_format_once_then_the_identity,
-            ),
-            (
-                "payloads_round_trip_through_their_clipboard_formats",
-                payloads_round_trip_through_their_clipboard_formats,
-            ),
-            (
-                "foreign_allocations_decode_within_their_bounds",
-                foreign_allocations_decode_within_their_bounds,
-            ),
-            (
-                "the_drop_source_drops_on_release_and_cancels_otherwise",
-                the_drop_source_drops_on_release_and_cancels_otherwise,
-            ),
-            (
-                "the_os_loop_carries_only_a_drag_a_mouse_button_holds",
-                the_os_loop_carries_only_a_drag_a_mouse_button_holds,
-            ),
-        ],
-    );
 }
 
 /// Bytes another process put in a clipboard format: anything, or for

@@ -16,7 +16,7 @@ use flui_semantics::SemanticsRole;
 use flui_view::prelude::*;
 
 use crate::{
-    CustomPaint, Localized, MotionScope, RepaintBoundary, RepeatingMotion, RepeatingPhase,
+    CustomPaint, LocalizedLabel, MotionScope, RepaintBoundary, RepeatingMotion, RepeatingPhase,
     Semantics, WidgetsMessages,
 };
 
@@ -50,7 +50,7 @@ const DEFAULT_COLOR: Color = Color::rgb(38, 102, 192);
 /// UI thread is busy and the tree makes no frame for it. Under a clock slowed or paused, or with no UI
 /// runtime, the arc is painted anew each frame. Its repaint boundary keeps that to its own region.
 ///
-/// Without an ambient [`VsyncScope`], under a disabled
+/// Without an ambient [`AnimationRegistryScope`], under a disabled
 /// [`TickerMode`](crate::TickerMode) or with reduced motion the indicator paints a visible static arc. It is
 /// exposed to assistive technology as a
 /// [`SemanticsRole::ProgressBar`] with its [`label`](Self::label).
@@ -65,7 +65,7 @@ const DEFAULT_COLOR: Color = Color::rgb(38, 102, 192);
 #[derive(Debug, Clone, StatefulView)]
 pub struct ActivityIndicator {
     color: Color,
-    label: Localized,
+    label: LocalizedLabel,
     #[view(site)]
     site: CreationSite,
 }
@@ -98,7 +98,7 @@ impl ActivityIndicator {
 
     /// What assistive technology announces for the indicator.
     #[must_use]
-    pub fn label(mut self, label: impl Into<Localized>) -> Self {
+    pub fn label(mut self, label: impl Into<LocalizedLabel>) -> Self {
         self.label = label.into();
         self
     }

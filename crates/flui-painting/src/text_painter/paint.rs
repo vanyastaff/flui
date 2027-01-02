@@ -11,7 +11,7 @@ use crate::typography::{
 };
 use flui_foundation::geometry::{Offset, Rect};
 
-use super::decoration::{self, Fills, Pass, Ruled};
+use super::decoration::{self, Fills, Pass, RuledStretch};
 use super::footprint::Footprint;
 use super::{TextLayoutCache, TextPainter, built_once};
 use crate::canvas::{Canvas, Outline};
@@ -320,11 +320,11 @@ fn paint_laid_out(
     }
     if !measured && !ranges.is_empty() {
         let ranged = read_places(cache, only_measures, || {
-            Ruled::along_ranges(&cache.layout, 0, ranges, &cache.fills, fill.color())
+            RuledStretch::along_ranges(&cache.layout, 0, ranges, &cache.fills, fill.color())
         });
         stretches.to_mut().extend(ranged);
     }
-    let spans = if stretches.iter().any(Ruled::takes_a_spans_gradient) {
+    let spans = if stretches.iter().any(RuledStretch::takes_a_spans_gradient) {
         read_places(cache, only_measures, || cache.fills.placed(&cache.layout))
     } else {
         PlacedFills::default()

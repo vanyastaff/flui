@@ -79,8 +79,8 @@ fn draw_board(painter: &mut FramePainter, area: Rect<f64>, board: &SpatialPlacem
 ///
 /// ```diff
 /// src/record/command_ir/external.rs
-/// -let over = Mixed::by(BlendMode::SrcOver, self.clip.as_ref());
-/// +let over = Mixed::by(BlendMode::SrcOver, None);
+/// -let over = ContentBlend::by(BlendMode::SrcOver, self.clip.as_ref());
+/// +let over = ContentBlend::by(BlendMode::SrcOver, None);
 /// ```
 ///
 /// ```diff

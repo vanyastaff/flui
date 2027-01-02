@@ -50,7 +50,7 @@ impl ViewState<Panel> for PanelState {
 }
 # use flui::rendering::layout::Mounted;
 # use flui::rendering::objects::RenderContainer;
-# use flui::testing::scenario::{Tester, find};
+# use flui::testing::{Tester, find};
 # let mut t = Tester::mount(Panel);
 # let width = |t: &mut Tester<_>| {
 #     t.frame().only::<Mounted<RenderContainer>>().expect("one panel").size.expect("laid out").width

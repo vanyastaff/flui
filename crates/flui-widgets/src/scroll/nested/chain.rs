@@ -161,6 +161,12 @@ impl ChainNode {
     pub(crate) fn is_user_connection(&self) -> bool {
         matches!(self.participant, Participant::Connection(_))
     }
+
+    /// Whether a user connection is somewhere above this node: it may take any part of a step.
+    pub(crate) fn is_under_user_connection(&self) -> bool {
+        std::iter::successors(self.parent(), |node| node.parent())
+            .any(|node| node.is_user_connection())
+    }
 }
 
 /// Publishes the nearest chain node to a subtree.
@@ -259,7 +265,7 @@ pub(crate) enum Acceptance {
 }
 
 /// The answer of one user callout.
-enum Called<R> {
+enum CalloutOutcome<R> {
     Answered(R),
     /// The link is closed or its connection is gone.
     Absent,
@@ -620,6 +626,11 @@ impl ScrollSequence {
         self.id
     }
 
+    /// Whether nothing encloses the scrollable it began on.
+    pub(crate) fn is_alone(&self) -> bool {
+        self.links.is_empty()
+    }
+
     pub(crate) fn is_ended(&self) -> bool {
         self.phase.get() == Phase::Ended
     }
@@ -904,12 +915,12 @@ impl ScrollSequence {
             };
             let step = self.step(cause, offer, &plane, focal, device_pixel_ratio);
             let taken = match self.call(index, failure, |connection| connection.pre_scroll(&step)) {
-                Called::Answered(taken) => {
+                CalloutOutcome::Answered(taken) => {
                     let taken = clamp_consumed(taken, offer, "pre_scroll");
                     root_taken(&plane, taken, offer, remaining, focal)
                 }
-                Called::Panicked => remaining,
-                Called::Absent => Vec2::ZERO,
+                CalloutOutcome::Panicked => remaining,
+                CalloutOutcome::Absent => Vec2::ZERO,
             };
             remaining = rest_of(remaining - taken, total);
         }
@@ -960,9 +971,11 @@ impl ScrollSequence {
                     match self.call(index, failure, |connection| {
                         connection.post_scroll(&step, below)
                     }) {
-                        Called::Answered(taken) => clamp_consumed(taken, local, "post_scroll"),
-                        Called::Panicked => local,
-                        Called::Absent => Vec2::ZERO,
+                        CalloutOutcome::Answered(taken) => {
+                            clamp_consumed(taken, local, "post_scroll")
+                        }
+                        CalloutOutcome::Panicked => local,
+                        CalloutOutcome::Absent => Vec2::ZERO,
                     }
                 }
                 Participant::Scrollable(_) => {
@@ -1040,7 +1053,7 @@ impl ScrollSequence {
                 match &self.links[index].participant {
                     Participant::Connection(_) => {
                         let step = self.fling_step(local, &plane, focal, dpr);
-                        if let Called::Answered(FlingHandoff::Accepted) =
+                        if let CalloutOutcome::Answered(FlingHandoff::Accepted) =
                             self.call(index, failure, |connection| connection.post_fling(&step))
                         {
                             break;
@@ -1191,20 +1204,20 @@ impl ScrollSequence {
         index: usize,
         failure: &mut FirstPanic,
         callout: impl FnOnce(&dyn NestedScrollConnection) -> R,
-    ) -> Called<R> {
+    ) -> CalloutOutcome<R> {
         let link = &self.links[index];
         if link.closed.get() {
-            return Called::Absent;
+            return CalloutOutcome::Absent;
         }
         let Participant::Connection(connection) = &link.participant else {
-            return Called::Absent;
+            return CalloutOutcome::Absent;
         };
         let Some(connection) = connection.upgrade() else {
-            return Called::Absent;
+            return CalloutOutcome::Absent;
         };
         let answer = failure.contain(|| callout(&*connection));
         let called = if let Some(answer) = answer {
-            Called::Answered(answer)
+            CalloutOutcome::Answered(answer)
         } else {
             link.closed.set(true);
             tracing::error!(
@@ -1217,7 +1230,7 @@ impl ScrollSequence {
                     connection.sequence_ended(self.id, ScrollEndReason::Cancelled);
                 });
             }
-            Called::Panicked
+            CalloutOutcome::Panicked
         };
         failure.retire(connection);
         called

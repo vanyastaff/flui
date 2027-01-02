@@ -43,19 +43,19 @@ use flui_protocol::method::{
     AppLaunch, Change, Method as _, PerfExplain, ServedBy, SessionAttach, SessionClose,
     SessionHolds, WindowLayoutShifts,
 };
-use flui_protocol::session::{ClientRole, Qualified, RunMark};
+use flui_protocol::session::{ClientRole, QualifiedHandle, RunMark};
 use flui_protocol::window::{Pixels, Screenshot};
 use serde::Deserialize as _;
 use serde_json::{Value, json};
 
-use crate::agent::drive_session::{self, Ended, Session, Traced};
+use crate::agent::drive_session::{self, EndReason, Session, SessionTrace};
 use crate::agent::{Credentials, find, run};
 use crate::error::{CliError, CliResult, ResultExt as _};
 use crate::{interrupt, ui};
 use command::{Call, Task};
 use flui_driver::references;
 use flui_driver::rows::{Arguments, Row, qualify_refusal};
-use trace::{Kept, printable};
+use trace::{TraceRequest, printable};
 
 /// How long a command waits for the app to accept it: it may still be starting.
 const CONNECT_WAIT: Duration = Duration::from_secs(10);
@@ -74,7 +74,7 @@ pub(crate) fn execute(args: DriveArgs) -> CliResult<()> {
     let session = args.session.as_deref();
     match args.task {
         Task::Call(call) => make(call, session),
-        Task::StartSession(kept) => keep_session(session, &kept),
+        Task::StartSession(trace_request) => keep_session(session, &trace_request),
         Task::Trace(task) => trace::execute(task, session),
         Task::Explore(asked) => explore::execute(*asked, session),
     }
@@ -213,28 +213,28 @@ fn goes_through_a_session(row: &Row) -> bool {
 }
 
 /// Runs a drive session until it is closed or interrupted, or its app goes, and keeps a trace of it
-/// as `kept` asks.
-fn keep_session(session: Option<&Path>, kept: &Kept) -> CliResult<()> {
+/// as `trace_request` asks.
+fn keep_session(session: Option<&Path>, trace_request: &TraceRequest) -> CliResult<()> {
     let stop = interrupt::listen();
-    let held = Session::start(session, kept.options(), connect_to_drive)?;
+    let held = Session::start(session, trace_request.options(), connect_to_drive)?;
     let app = held.app().unwrap_or("the app").to_owned();
     ui::emit("drive.session", &json!({ "state": "started", "app": app }));
     ui::info(format!(
         "Driving {app}. What each `flui drive` command leaves stays until `flui drive session \
          close` or Ctrl-C"
     ))?;
-    if kept.leaves_text_out() {
+    if trace_request.leaves_text_out() {
         trace::say_text_is_left_out()?;
     }
-    let (ended, traced) = held.run(stop);
-    let (why, outcome) = match ended {
-        Ended::Closed => ("closed", Ok(())),
-        Ended::Interrupted => ("interrupted", Ok(())),
-        Ended::AppWent(why) => (
+    let (end_reason, session_trace) = held.run(stop);
+    let (why, outcome) = match end_reason {
+        EndReason::Closed => ("closed", Ok(())),
+        EndReason::Interrupted => ("interrupted", Ok(())),
+        EndReason::AppWent(why) => (
             "gone",
             Err(CliError::Refused(format!("the drive session ended: {why}"))),
         ),
-        Ended::Failed => (
+        EndReason::Failed => (
             "failed",
             Err(CliError::Refused(
                 "the drive session ended: its own endpoint failed".into(),
@@ -242,8 +242,8 @@ fn keep_session(session: Option<&Path>, kept: &Kept) -> CliResult<()> {
         ),
     };
     let mut event = json!({ "state": "ended", "why": why });
-    match &traced {
-        Some(Traced::Whole(summary)) => {
+    match &session_trace {
+        Some(SessionTrace::Whole(summary)) => {
             event["trace"] = json!({
                 "dir": summary.dir.as_deref().map(ui::path),
                 "commands": summary.commands,
@@ -254,13 +254,15 @@ fn keep_session(session: Option<&Path>, kept: &Kept) -> CliResult<()> {
                 event["trace"]["recording"] = json!(recording);
             }
         }
-        Some(Traced::CutShort(why)) => event["trace"] = json!({ "complete": false, "why": why }),
+        Some(SessionTrace::CutShort(why)) => {
+            event["trace"] = json!({ "complete": false, "why": why });
+        }
         None => {}
     }
     ui::emit("drive.session", &event);
-    match traced {
-        Some(Traced::Whole(summary)) => trace::say_kept(&summary)?,
-        Some(Traced::CutShort(why)) => {
+    match session_trace {
+        Some(SessionTrace::Whole(summary)) => trace::say_kept(&summary)?,
+        Some(SessionTrace::CutShort(why)) => {
             // Why the session ended says more, when that is what cut the trace short.
             return outcome.and(Err(CliError::Refused(format!(
                 "the trace ends before the session did: {why}"
@@ -420,9 +422,9 @@ fn only_window(driver: &mut Driver, row: &Row) -> CliResult<String> {
         }
         many => {
             let run = driver.hello().epoch.mark();
-            let named = many.iter().map(|window| Qualified::new(window, run));
+            let named = many.iter().map(|window| QualifiedHandle::new(window, run));
             let named: Vec<String> = named.map(|window| window.to_string()).collect();
-            let element = Qualified::new(format!("{}/e12", many[0]), run);
+            let element = QualifiedHandle::new(format!("{}/e12", many[0]), run);
             let which = format!(
                 "the app has {} windows ({}): name one with --window, or in the element \
                  (`{element}`)",

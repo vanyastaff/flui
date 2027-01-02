@@ -30,9 +30,11 @@ use flui_platform::text::store::{
     Composition, Selection, TextChange, TextStore, TextStoreEdit, TextStoreError,
     TextStoreObserver, TextStoreRead,
 };
-use flui_testing::widgets::harness::{Harness, mount_with_ime};
+use flui_testing::scenario::Tester;
 use flui_widgets::{EditableText, FieldLines, TextEditingController};
 use proptest::{collection::vec, prelude::*, sample::select};
+
+use crate::common::{named_field, served};
 
 /// An edit of a session. A place is a share of the text of 255.
 #[derive(Clone, Copy, Debug)]
@@ -197,17 +199,17 @@ impl Doc {
     }
 
     /// What a session of the store reads.
-    fn seen(session: &dyn TextStoreRead) -> Seen {
+    fn field_snapshot(session: &dyn TextStoreRead) -> FieldSnapshot {
         let whole = Utf16Range::try_new(Utf16Offset::new(0), session.document_len());
-        Seen {
+        FieldSnapshot {
             text: session.text(whole.expect("ordered")),
             selection: session.selection(),
             composed: session.composition().map(|it| it.range),
         }
     }
 
-    fn shown(&self) -> Seen {
-        Seen {
+    fn shown(&self) -> FieldSnapshot {
+        FieldSnapshot {
             text: Ok(self.string()),
             selection: Selection {
                 anchor: self.units(self.anchor),
@@ -219,7 +221,7 @@ impl Doc {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Seen {
+struct FieldSnapshot {
     text: Result<String, TextStoreError>,
     selection: Selection,
     composed: Option<Utf16Range>,
@@ -228,15 +230,15 @@ struct Seen {
 /// The input method's own copy of the document.
 struct InputMethod {
     store: Weak<dyn TextStore>,
-    copy: RefCell<Seen>,
+    copy: RefCell<FieldSnapshot>,
     told: Cell<usize>,
 }
 
 impl InputMethod {
-    fn read(&self) -> Seen {
+    fn read(&self) -> FieldSnapshot {
         let store = self.store.upgrade().expect("the store tells its observer");
         store
-            .read_now(Doc::seen)
+            .read_now(Doc::field_snapshot)
             .expect("the store is read when it tells of a change")
     }
 }
@@ -283,7 +285,7 @@ struct Reached {
 }
 
 struct Run<'a> {
-    harness: Harness,
+    t: Tester,
     controller: TextEditingController,
     focus: Rc<FocusNode>,
     lines: FieldLines,
@@ -303,19 +305,19 @@ impl<'a> Run<'a> {
         let focus = FocusNode::with_debug_label("field");
         let owner: Rc<(RefCell<String>, Cell<usize>)> = Rc::default();
         let heard = Rc::clone(&owner);
-        let mut harness = mount_with_ime(
+        let mut t = served(named_field(
             EditableText::new(controller.clone(), Rc::clone(&focus))
                 .lines(lines)
                 .on_changed(move |_ctx, text| {
                     text.clone_into(&mut heard.0.borrow_mut());
                     heard.1.set(heard.1.get() + 1);
                 }),
-        );
+        ));
         let _ = focus.request_focus();
-        harness.tick();
-        let (store, method) = Self::attach(&harness);
+        t.pump();
+        let (store, method) = Self::attach(&mut t);
         Self {
-            harness,
+            t,
             controller,
             focus,
             lines,
@@ -328,13 +330,15 @@ impl<'a> Run<'a> {
         }
     }
 
-    fn attach(harness: &Harness) -> (Rc<dyn TextStore>, Rc<InputMethod>) {
-        let store = harness
-            .active_text_store()
+    fn attach(t: &mut Tester) -> (Rc<dyn TextStore>, Rc<InputMethod>) {
+        let store = t
+            .platform()
+            .text_services()
+            .focused_store()
             .expect("the focused field takes text");
         let method = Rc::new(InputMethod {
             store: Rc::downgrade(&store),
-            copy: RefCell::new(store.read_now(Doc::seen).expect("a lock")),
+            copy: RefCell::new(store.read_now(Doc::field_snapshot).expect("a lock")),
             told: Cell::new(0),
         });
         store.set_observer(Some(Rc::clone(&method) as Rc<dyn TextStoreObserver>));
@@ -351,7 +355,11 @@ impl<'a> Run<'a> {
         let end = self.store.edit_now(move |session| {
             for edit in edits {
                 Self::edit(&mut doc, session, edit, &over, &cut);
-                assert_eq!(Doc::seen(&*session), doc.shown(), "in {step} at {edit:?}");
+                assert_eq!(
+                    Doc::field_snapshot(&*session),
+                    doc.shown(),
+                    "in {step} at {edit:?}"
+                );
             }
             // The store tells of what it took otherwise as the lock is let go.
             *method.copy.borrow_mut() = doc.shown();
@@ -442,7 +450,7 @@ impl<'a> Run<'a> {
                 over.reach_if(with.contains("\r\n") && doc.text[range.clone()].contains(&'\n'));
                 written.splice(range.clone(), with.chars().map(|_| true));
                 doc.replace(range, with);
-                assert_eq!(Doc::seen(&*session), doc.shown(), "in {step}");
+                assert_eq!(Doc::field_snapshot(&*session), doc.shown(), "in {step}");
             }
             // It holds what it wrote until it is told of what the field took.
             *method.copy.borrow_mut() = doc.shown();
@@ -460,10 +468,7 @@ impl<'a> Run<'a> {
             Code::KeyA,
             EventTime::from_nanos(0),
         );
-        self.harness
-            .focus_manager()
-            .dispatch_key_event(&event)
-            .is_handled()
+        self.t.platform().key(event)
     }
 
     fn follow(&mut self, step: &Step) {
@@ -541,25 +546,25 @@ impl<'a> Run<'a> {
                     .left_composing
                     .reach_if(self.doc.composed.is_some());
                 self.focus.unfocus();
-                self.harness.tick();
+                self.t.pump();
                 self.doc.composed = None;
                 assert!(
                     !self.controller.is_composing(),
                     "no input method composes any more"
                 );
                 let _ = self.focus.request_focus();
-                self.harness.tick();
-                (self.store, self.method) = Self::attach(&self.harness);
+                self.t.pump();
+                (self.store, self.method) = Self::attach(&mut self.t);
             }
         }
-        self.harness.tick();
+        self.t.pump();
 
         assert_eq!(self.controller.text(), self.doc.string(), "the text");
-        let seen = self.store.read_now(Doc::seen).expect("a lock");
-        assert_eq!(seen, self.doc.shown(), "the document");
+        let field_snapshot = self.store.read_now(Doc::field_snapshot).expect("a lock");
+        assert_eq!(field_snapshot, self.doc.shown(), "the document");
         assert_eq!(
             *self.method.copy.borrow(),
-            seen,
+            field_snapshot,
             "the copy of the input method"
         );
         let caret = self.doc.range(&(self.doc.caret..self.doc.caret));
@@ -644,6 +649,7 @@ impl<'a> Run<'a> {
         assert_eq!(self.controller.text(), end, "made again to the end");
         // A step that was taken back before the end is still there to make again.
         assert_eq!(self.controller.redo(), taken_back);
+        self.t.finish();
     }
 }
 
@@ -673,15 +679,20 @@ fn a_mounted_field_tells_each_side_what_the_model_holds() {
 }
 
 /// A focused field of `lines` that holds `text`, and the store an input method edits it through.
-fn field(lines: FieldLines, text: &str) -> (Harness, TextEditingController, Rc<dyn TextStore>) {
+fn field(lines: FieldLines, text: &str) -> (Tester, TextEditingController, Rc<dyn TextStore>) {
     let controller = TextEditingController::with_text(text);
     let focus = FocusNode::with_debug_label("field");
-    let mut harness =
-        mount_with_ime(EditableText::new(controller.clone(), Rc::clone(&focus)).lines(lines));
+    let mut t = served(named_field(
+        EditableText::new(controller.clone(), Rc::clone(&focus)).lines(lines),
+    ));
     let _ = focus.request_focus();
-    harness.tick();
-    let store = harness.active_text_store().expect("the field takes text");
-    (harness, controller, store)
+    t.pump();
+    let store = t
+        .platform()
+        .text_services()
+        .focused_store()
+        .expect("the field takes text");
+    (t, controller, store)
 }
 
 fn units(start: usize, end: usize) -> Utf16Range {
@@ -711,7 +722,7 @@ fn a_field_takes_the_breaks_of_what_was_written_alone() {
         (one, "a\nb", &[(0, 0, "\n"), (4, 4, "\n")], "a\nb", 3),
     ];
     for (lines, before, writes, text, caret) in rows {
-        let (_harness, controller, store) = field(lines, before);
+        let (t, controller, store) = field(lines, before);
         let written = store.edit_now(move |session| {
             for &(start, end, with) in writes {
                 session
@@ -726,6 +737,7 @@ fn a_field_takes_the_breaks_of_what_was_written_alone() {
         // A write that leaves the text as it was is no step.
         assert_eq!(controller.undo(), text != before, "{row}");
         assert_eq!(controller.text(), before, "{row} undone");
+        t.finish();
     }
 }
 
@@ -733,7 +745,7 @@ fn a_field_takes_the_breaks_of_what_was_written_alone() {
 /// the history, a deletion.
 #[test]
 fn a_deletion_that_leaves_the_caret_before_it_is_undone() {
-    let (_harness, controller, store) = field(FieldLines::ONE, "one two");
+    let (t, controller, store) = field(FieldLines::ONE, "one two");
     controller.set_selection(4, 7);
     let edited = store.edit_now(|session| {
         session.insert_at_selection("")?;
@@ -748,4 +760,5 @@ fn a_deletion_that_leaves_the_caret_before_it_is_undone() {
     assert!(controller.undo());
     assert_eq!(controller.text(), "one two");
     assert_eq!(controller.selection(), 4..7);
+    t.finish();
 }

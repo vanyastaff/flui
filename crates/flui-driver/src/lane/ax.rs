@@ -79,7 +79,7 @@ pub(crate) fn pressed(
         Err(_) if !trusted() => return Err(untrusted()),
         Err(ProviderError::Timeout) => {
             return Err(Error::Timeout {
-                awaited: crate::error::Awaited::Host,
+                awaited: crate::error::AwaitedCondition::Host,
                 effect: None,
                 message: format!(
                     "the accessibility API did not answer whether {label:?} offers a press {}",
@@ -115,7 +115,7 @@ pub(crate) fn pressed(
     let may_have_run = || Some(Effect::new(EffectKind::MayHaveRun));
     match failure {
         ProviderError::Timeout => Err(Error::Timeout {
-            awaited: crate::error::Awaited::Host,
+            awaited: crate::error::AwaitedCondition::Host,
             effect: may_have_run(),
             message: format!(
                 "the accessibility API did not answer the press of {label:?} {}: read the tree \

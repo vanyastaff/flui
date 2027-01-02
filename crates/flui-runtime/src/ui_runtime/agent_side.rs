@@ -35,7 +35,7 @@ use super::agent_perf::{FrameFact, WindowTimeLine};
 use super::{DrainReport, UiRuntime};
 use crate::frame_failure::{FrameFailureDetail, FrameFailureReport};
 use crate::presentation::PresentationState;
-use crate::settledness::Unsettled;
+use crate::settledness::UnsettledCauses;
 
 /// What the UI runtime asks of the development agent at each point its own paths reach it.
 ///
@@ -154,7 +154,12 @@ pub(crate) trait AgentSide {
 
     /// The host's list after its turn, counting `scope`'s halves: the waits agents parked whose
     /// answer reads settledness are answered from it (ADR-0400 §3).
-    fn answer_settled(&self, ui_runtime: &UiRuntime, unsettled: &Unsettled, scope: SettleScope);
+    fn answer_settled(
+        &self,
+        ui_runtime: &UiRuntime,
+        unsettled_causes: &UnsettledCauses,
+        scope: SettleScope,
+    );
 
     /// Whether a wait an agent parked is still unanswered, on any window.
     fn awaits_settled_answer(&self, ui_runtime: &UiRuntime) -> bool;
@@ -349,8 +354,13 @@ impl AgentSide for AgentOwnerSide {
         ui_runtime.next_agent_wait_deadline()
     }
 
-    fn answer_settled(&self, ui_runtime: &UiRuntime, unsettled: &Unsettled, scope: SettleScope) {
-        ui_runtime.answer_settled_agent_waits(unsettled, scope);
+    fn answer_settled(
+        &self,
+        ui_runtime: &UiRuntime,
+        unsettled_causes: &UnsettledCauses,
+        scope: SettleScope,
+    ) {
+        ui_runtime.answer_settled_agent_waits(unsettled_causes, scope);
     }
 
     fn awaits_settled_answer(&self, ui_runtime: &UiRuntime) -> bool {

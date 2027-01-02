@@ -1,15 +1,15 @@
-//! [`Settled::golden`] and [`Settled::screenshot`]: the held frame drawn by the product renderer
-//! (ADR-0400 §6).
+//! [`StillFrame::golden`] and [`StillFrame::screenshot`]: the held frame drawn by the product
+//! renderer (ADR-0400 §6).
 
 use std::panic::Location;
 
 use flui_layer::{LayerTree, TrackTime};
 use flui_painting::pixels::GoldenFrame;
 
-use super::{Headless, Settled, Target, TestError};
-use crate::golden::{Goldens, Held, Rasterize, Screenshot};
+use super::{Headless, StillFrame, Target, TestError};
+use crate::golden::{GoldenMatch, Goldens, Rasterize, Screenshot};
 
-impl<S> Settled<'_, Headless<S>>
+impl<S> StillFrame<'_, Headless<S>>
 where
     Headless<S>: Target,
 {
@@ -25,17 +25,17 @@ where
     /// As [`Self::try_golden`] fails, with the actual, expected and diff images written and the
     /// step's capture named, as every verb of the tester raises.
     #[track_caller]
-    pub fn golden(&mut self, goldens: &Goldens, name: &str) -> Held {
+    pub fn golden(&mut self, goldens: &Goldens, name: &str) -> GoldenMatch {
         let result = self.hold(goldens, name, Location::caller());
-        let held = self.held_mut().raised(result);
+        let golden_match = self.held_mut().raised(result);
         // A frame the run did not verify, or wrote, is said where the test's output is read.
-        match &held {
-            Held::Skipped(report) => eprintln!("golden not verified: {report}"),
-            Held::Alike(report) => eprintln!("{report}"),
-            Held::Blessed(path) => eprintln!("{name}: blessed {}", path.display()),
+        match &golden_match {
+            GoldenMatch::Skipped(report) => eprintln!("golden not verified: {report}"),
+            GoldenMatch::Alike(report) => eprintln!("{report}"),
+            GoldenMatch::Blessed(path) => eprintln!("{name}: blessed {}", path.display()),
             _ => {}
         }
-        held
+        golden_match
     }
 
     /// [`Self::golden`], returning its failure.
@@ -48,7 +48,7 @@ where
     /// cannot verify it and requires goldens or blesses. The name and the frame are checked
     /// before the renderer is, so a host without a GPU refuses what one with a GPU refuses.
     #[track_caller]
-    pub fn try_golden(&mut self, goldens: &Goldens, name: &str) -> Result<Held, TestError> {
+    pub fn try_golden(&mut self, goldens: &Goldens, name: &str) -> Result<GoldenMatch, TestError> {
         self.hold(goldens, name, Location::caller())
     }
 
@@ -57,14 +57,14 @@ where
         goldens: &Goldens,
         name: &str,
         caller: &'static Location<'static>,
-    ) -> Result<Held, TestError> {
+    ) -> Result<GoldenMatch, TestError> {
         // The step begins before the frame is drawn, so a renderer that panics poisons the
         // tester as any verb's does.
         let (step, _running) = self.held_mut().begin("golden", caller);
         let outcome = self.drawn_and_held(goldens, name);
         let tester = self.held_mut();
         match outcome {
-            Ok(held) => Ok(tester.returned(&step, held)),
+            Ok(golden_match) => Ok(tester.returned(&step, golden_match)),
             Err(reason) => Err(TestError::Golden {
                 reason,
                 diagnosis: Box::new(tester.diagnosis(&step, Vec::new(), Vec::new())),
@@ -72,14 +72,14 @@ where
         }
     }
 
-    fn drawn_and_held(&self, goldens: &Goldens, name: &str) -> Result<Held, String> {
+    fn drawn_and_held(&self, goldens: &Goldens, name: &str) -> Result<GoldenMatch, String> {
         GoldenFrame::check_name(name).map_err(|error| error.to_string())?;
         let (tree, size, at) = self
             .held_frame()
             .map_err(|reason| format!("{name}: {reason}"))?;
         let renderer = match goldens.renderer_for(name) {
             Ok(renderer) => renderer,
-            Err(held) => return held.map_err(|failure| failure.to_string()),
+            Err(golden_match) => return golden_match.map_err(|failure| failure.to_string()),
         };
         let rgba = renderer
             .rasterize(tree, size, at)

@@ -26,7 +26,7 @@ pub use spring::SpringCurve;
 /// - Monotonicity belongs to the individual curve and is stated in its
 ///   documentation.
 ///
-/// Combinators keep the policy: [`Flipped`] preserves both the
+/// Combinators keep the policy: [`FlippedCurve`] preserves both the
 /// endpoints and NaN.
 ///
 /// # Examples
@@ -62,11 +62,11 @@ pub trait Curve {
     /// `1.0 - transform(1.0 - t)`, turning an ease-in into an ease-out. A curve
     /// symmetric about the centre (like [`Linear`]) is its own flip.
     #[must_use]
-    fn flipped(self) -> Flipped<Self>
+    fn flipped(self) -> FlippedCurve<Self>
     where
         Self: Sized,
     {
-        Flipped { curve: self }
+        FlippedCurve { curve: self }
     }
 
     /// The derivative `d transform / dt` at progress `t`: how fast the
@@ -82,7 +82,7 @@ pub trait Curve {
     /// `h = 1e-4`: central inside, one-sided
     /// `(−3f(t) + 4f(t ± h) − f(t ± 2h)) / 2h` within a step of either end.
     /// Its error is about `h²·|f'''|`; a non-finite difference reports 0.
-    /// [`Linear`], [`Cubic`], [`Interval`], [`Flipped`] and
+    /// [`Linear`], [`Cubic`], [`Interval`], [`FlippedCurve`] and
     /// [`SharedCurve`] override it exactly.
     ///
     /// Keyframe tracks read it to match a cubic segment's velocity to a
@@ -98,6 +98,21 @@ pub trait Curve {
     /// ```
     fn slope(&self, t: f64) -> f64 {
         difference_slope(|t| self.transform(t), t)
+    }
+
+    /// Evaluates `(transform(t), slope(t))` together.
+    ///
+    /// Curves whose evaluation and derivative share work (such as [`Cubic`]
+    /// and [`ThreePointCubic`]) override this to solve the curve parameter once.
+    fn transform_and_slope(&self, t: f64) -> (f64, f64) {
+        (self.transform(t), self.slope(t))
+    }
+
+    /// Whether this curve is composed solely of this crate's built-in curves
+    /// (pure functions that cannot invoke user code or reenter a controller).
+    #[doc(hidden)]
+    fn is_builtin(&self) -> bool {
+        false
     }
 
     /// The value of a curve this crate defines, which lets [`SharedCurve`]
@@ -222,21 +237,46 @@ mod builtin {
                 Builtin::Split { .. } => super::difference_slope(|t| self.transform(t), t),
             }
         }
+
+        pub(super) fn transform_and_slope(&self, t: f64) -> (f64, f64) {
+            match &*self.0 {
+                Builtin::Linear => super::Linear.transform_and_slope(t),
+                Builtin::Decelerate => Decelerate.transform_and_slope(t),
+                Builtin::Bounce(curve) => curve.transform_and_slope(t),
+                Builtin::Cubic(curve) => curve.transform_and_slope(t),
+                Builtin::ThreePointCubic(curve) => curve.transform_and_slope(t),
+                Builtin::Elastic(curve) => curve.transform_and_slope(t),
+                Builtin::Steps(curve) => curve.transform_and_slope(t),
+                Builtin::PiecewiseLinear(curve) => curve.transform_and_slope(t),
+                Builtin::Spring(curve) => curve.transform_and_slope(t),
+                Builtin::Interval { begin, end, curve } => (
+                    interval_transform(*begin, *end, t, |local| curve.transform(local)),
+                    interval_slope(
+                        *begin,
+                        *end,
+                        t,
+                        |local| curve.slope(local),
+                        |local| curve.transform(local),
+                    ),
+                ),
+                Builtin::Flipped(curve) => {
+                    let (v, s) = curve.transform_and_slope(1.0 - t);
+                    (1.0 - v, s)
+                }
+                Builtin::Split { .. } => (self.transform(t), self.slope(t)),
+            }
+        }
     }
 
     /// Every curve type the crate defines that has value equality; a
     /// combinator is listed when its inner curve is.
     #[derive(Debug, PartialEq)]
-    #[expect(
-        clippy::large_enum_variant,
-        reason = "only ever allocated once, behind the Rc in BuiltinCurve"
-    )]
     pub(super) enum Builtin {
         Linear,
         Decelerate,
         Bounce(Bounce),
         Cubic(Cubic),
-        ThreePointCubic(ThreePointCubic),
+        ThreePointCubic(Box<ThreePointCubic>),
         Elastic(Elastic),
         Steps(Steps),
         PiecewiseLinear(super::PiecewiseLinear),
@@ -261,6 +301,10 @@ use builtin::{Builtin, BuiltinCurve};
 /// `Copy` value.
 macro_rules! builtin_value {
     ($variant:ident) => {
+        fn is_builtin(&self) -> bool {
+            true
+        }
+
         fn builtin(&self) -> Option<$crate::curve::BuiltinCurve> {
             Some($crate::curve::BuiltinCurve::new(
                 $crate::curve::Builtin::$variant,
@@ -268,6 +312,10 @@ macro_rules! builtin_value {
         }
     };
     ($variant:ident(self)) => {
+        fn is_builtin(&self) -> bool {
+            true
+        }
+
         fn builtin(&self) -> Option<$crate::curve::BuiltinCurve> {
             Some($crate::curve::BuiltinCurve::new(
                 $crate::curve::Builtin::$variant(*self),
@@ -484,6 +532,11 @@ impl Curve for Linear {
     fn slope(&self, t: f64) -> f64 {
         settled_slope(t).unwrap_or(1.0)
     }
+
+    #[inline]
+    fn transform_and_slope(&self, t: f64) -> (f64, f64) {
+        (t.clamp(0.0, 1.0), settled_slope(t).unwrap_or(1.0))
+    }
 }
 
 // Each family lives in its own module; declared after the shared helper
@@ -496,7 +549,7 @@ mod split;
 mod steps;
 
 pub use cubic::{Cubic, ThreePointCubic};
-pub use erased::{Flipped, SharedCurve};
+pub use erased::{FlippedCurve, SharedCurve};
 pub use interval::Interval;
 pub use penner::{Bounce, Decelerate, Ease, Elastic};
 pub use split::Split;

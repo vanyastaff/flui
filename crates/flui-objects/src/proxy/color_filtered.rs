@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use flui_foundation::inspect::{Fields, Inspect, Untyped, Value};
+use flui_foundation::inspect::{DebugField, Fields, Inspect, Value};
 use flui_painting::paint::ColorFilter;
 use flui_rendering::{
     layout::{Hooks, Render, RenderConfig, Through},
@@ -74,7 +74,7 @@ impl Inspect for RenderColorFiltered {
             deprecated,
             reason = "ColorFilter is a choice of a mode, a matrix and two transfer curves with no typed value"
         )]
-        out.value("filter", Value::Debug(Untyped::new(&self.filter)));
+        out.value("filter", Value::Debug(DebugField::new(&self.filter)));
     }
 }
 

@@ -29,14 +29,14 @@ use std::time::{Duration, Instant};
 use flui_foundation::geometry::{DevicePixelRatio, Point, Rect, Size};
 use flui_foundation::testing::capability::Capability;
 use flui_foundation::{DragSessionId, PopupId, UiRuntimeId};
-use flui_platform::transfer::data::{
-    DataTransferOffer, DragTransport, DropConclusion, DropFeedback, Mime, RepresentationDescriptor,
-    RepresentationIndex, TransferActions, TransferError, TransferFormat, TransferLimits,
-    TransferPayload, TransferRequest,
-};
 use flui_platform::transfer::drag::{
     DragError, DragSessionKey, OsDragEnd, OsDragParts, OsDragProvider, OsDragRequest, OsDragTerms,
     ProcessNonce,
+};
+use flui_platform::transfer::{
+    DataTransferOffer, DragTransport, DropConclusion, DropFeedback, Mime, RepresentationDescriptor,
+    RepresentationIndex, TransferActions, TransferError, TransferFormat, TransferLimits,
+    TransferPayload, TransferRequest,
 };
 use flui_platform::{
     DispatchEventResult, DragDropEvent, PlatformInput, Unsupported, UnsupportedReason,

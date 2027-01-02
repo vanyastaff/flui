@@ -27,7 +27,7 @@ use crate::input::assembly::{
     NativeSurface, NativeTime, PenAngles, RawPoint, RawSensors, ReadingAction, ReadingTime, decode,
 };
 use crate::input::control_click::ControlClick;
-use crate::input::keys::{Followed, LostUnderCommand};
+use crate::input::keys::{KeyEffect, LostUnderCommand};
 use crate::owner::web::event::{answer, client_position, holds_pointer_lock, pointer_position};
 use flui_platform::DispatchEventResult;
 use icu_normalizer::{ComposingNormalizerBorrowed, properties::CanonicalCombiningClassMapBorrowed};
@@ -229,11 +229,11 @@ impl CanvasKeys for KeyRoute {
         if !self.accepting.get() {
             return;
         }
-        let followed = match (&self.lost_under_command, &input) {
+        let key_effect = match (&self.lost_under_command, &input) {
             (Some(lost), PlatformInput::Keyboard(key)) => lost.borrow_mut().follow(key),
-            _ => Followed::After(Vec::new()),
+            _ => KeyEffect::After(Vec::new()),
         };
-        let Followed::After(owed) = followed else {
+        let KeyEffect::After(owed) = key_effect else {
             return;
         };
         for release in owed {
@@ -934,7 +934,7 @@ fn register_wheel_events(
                     // is not a key the user holds.
                     let modifiers = observed_modifiers(
                         [we.shift_key(), false, we.alt_key(), we.meta_key()],
-                        |name| name != "Control" && we.get_modifier_state(name),
+                        |name| we.get_modifier_state(name),
                     );
                     let inputs = pinch.assemble(reading, step.time, Some(focal.get()), modifiers);
                     let first = reading.phase == GesturePhase::Began;
@@ -1580,10 +1580,6 @@ fn observed_modifiers(convenience: [bool; 4], state: impl Fn(&str) -> bool) -> M
         }
     }
     for (name, flag) in [
-        ("Shift", Modifiers::SHIFT),
-        ("Control", Modifiers::CONTROL),
-        ("Alt", Modifiers::ALT),
-        ("Meta", Modifiers::META),
         ("AltGraph", Modifiers::ALT_GRAPH),
         ("CapsLock", Modifiers::CAPS_LOCK),
         ("NumLock", Modifiers::NUM_LOCK),

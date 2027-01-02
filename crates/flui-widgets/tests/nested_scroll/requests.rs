@@ -16,7 +16,7 @@ use flui_widgets::{
 
 use flui_testing::scenario::Tester;
 
-use super::{DEVICES, Keys, Probe, Seen, at, framed, list, panic_content, seq, show};
+use super::{DEVICES, Keys, Probe, ScrollEvent, at, framed, list, panic_content, seq, show};
 
 /// A list under `probe`.
 pub(super) fn list_under(probe: &Rc<Probe>, controller: &ScrollController) -> BoxedView {
@@ -53,14 +53,14 @@ enum Callout {
 }
 
 impl Callout {
-    fn heard(self, seen: &Seen) -> bool {
-        match (self, seen) {
-            (Self::Pre, Seen::Pre(step)) | (Self::Post, Seen::Post(step)) => {
+    fn heard(self, scroll_event: &ScrollEvent) -> bool {
+        match (self, scroll_event) {
+            (Self::Pre, ScrollEvent::Pre(step)) | (Self::Post, ScrollEvent::Post(step)) => {
                 step.cause == ScrollCause::UserInput
             }
-            (Self::Released, Seen::Released(_))
-            | (Self::PostFling, Seen::Fling(_))
-            | (Self::Ended, Seen::Ended(..)) => true,
+            (Self::Released, ScrollEvent::Released(_))
+            | (Self::PostFling, ScrollEvent::Fling(_))
+            | (Self::Ended, ScrollEvent::Ended(..)) => true,
             _ => false,
         }
     }
@@ -96,8 +96,8 @@ pub(crate) fn a_jump_from_a_participant_lands_when_the_pass_returns() {
             probe.take();
             let armed = Rc::new(Cell::new(true));
             let (trigger, reentrant) = (Rc::clone(&armed), controller.clone());
-            near.set_observe(move |seen| {
-                if callout.heard(seen) && trigger.replace(false) {
+            near.set_observe(move |scroll_event| {
+                if callout.heard(scroll_event) && trigger.replace(false) {
                     reentrant.jump_to(target).expect("no build is running");
                 }
             });
@@ -123,24 +123,24 @@ pub(crate) fn a_jump_from_a_participant_lands_when_the_pass_returns() {
                     "{device:?}/{callout:?}: clamped to the extents where it lands"
                 ),
             }
-            let seen = probe.seen();
-            let asked = seen
+            let scroll_events = probe.scroll_events();
+            let asked = scroll_events
                 .iter()
-                .position(|seen| callout.heard(seen))
+                .position(|scroll_event| callout.heard(scroll_event))
                 .expect("the participant above heard the same callout");
             let jumps = programmatic(&probe);
             assert_eq!(
                 jumps.len(),
                 1,
-                "{device:?}/{callout:?}: one programmatic sequence: {seen:?}"
+                "{device:?}/{callout:?}: one programmatic sequence: {scroll_events:?}"
             );
-            let started = seen
+            let started = scroll_events
                 .iter()
-                .position(|seen| *seen == Seen::Started(jumps[0]))
+                .position(|scroll_event| *scroll_event == ScrollEvent::Started(jumps[0]))
                 .expect("the jump's sequence started");
             assert!(
                 started > asked,
-                "{device:?}/{callout:?}: it starts after the callout that asked: {seen:?}"
+                "{device:?}/{callout:?}: it starts after the callout that asked: {scroll_events:?}"
             );
             assert!(
                 probe
@@ -227,8 +227,8 @@ pub(crate) fn requests_made_in_one_pass_keep_the_latest() {
             let (trigger, reentrant) = (Rc::clone(&armed), controller.clone());
             // The nearer participant hears the release first and asks; the
             // farther one hears it after.
-            near.set_observe(move |seen| {
-                if !matches!(seen, Seen::Released(_)) || !trigger.replace(false) {
+            near.set_observe(move |scroll_event| {
+                if !matches!(scroll_event, ScrollEvent::Released(_)) || !trigger.replace(false) {
                     return;
                 }
                 let animate = || {
@@ -266,20 +266,20 @@ pub(crate) fn requests_made_in_one_pass_keep_the_latest() {
                 jumps.len(),
                 1,
                 "{device:?}/{requests:?}: one programmatic sequence: {:?}",
-                probe.seen()
+                probe.scroll_events()
             );
-            let seen = probe.seen();
-            let released = seen
+            let scroll_events = probe.scroll_events();
+            let released = scroll_events
                 .iter()
-                .position(|seen| matches!(seen, Seen::Released(_)))
+                .position(|scroll_event| matches!(scroll_event, ScrollEvent::Released(_)))
                 .expect("the farther participant heard the release");
-            let started = seen
+            let started = scroll_events
                 .iter()
-                .position(|seen| *seen == Seen::Started(jumps[0]))
+                .position(|scroll_event| *scroll_event == ScrollEvent::Started(jumps[0]))
                 .expect("the request's sequence started");
             assert!(
                 released < started,
-                "{device:?}/{requests:?}: the request waits for the release pass: {seen:?}"
+                "{device:?}/{requests:?}: the request waits for the release pass: {scroll_events:?}"
             );
             let (pixels, steps) = (controller.pixels(), programmatic_steps(&probe));
             match requests {
@@ -313,8 +313,8 @@ pub(crate) fn a_landing_jump_preempts_the_run_and_keeps_live_input() {
         t.pump();
         let armed = Rc::new(Cell::new(true));
         let (trigger, reentrant) = (Rc::clone(&armed), controller.clone());
-        probe.set_observe(move |seen| {
-            if let Seen::Pre(step) = seen
+        probe.set_observe(move |scroll_event| {
+            if let ScrollEvent::Pre(step) = scroll_event
                 && step.cause == ScrollCause::SideEffect
                 && trigger.replace(false)
             {
@@ -332,18 +332,20 @@ pub(crate) fn a_landing_jump_preempts_the_run_and_keeps_live_input() {
         let flung = probe.started()[0];
         let jumps = programmatic(&probe);
         assert_eq!(jumps.len(), 1, "{device:?}: one jump");
-        let seen = probe.seen();
-        let preempted = seen
+        let scroll_events = probe.scroll_events();
+        let preempted = scroll_events
             .iter()
-            .position(|seen| *seen == Seen::Ended(flung, ScrollEndReason::Preempted))
-            .unwrap_or_else(|| panic!("{device:?}: the fling ends preempted: {seen:?}"));
-        let started = seen
+            .position(|scroll_event| {
+                *scroll_event == ScrollEvent::Ended(flung, ScrollEndReason::Preempted)
+            })
+            .unwrap_or_else(|| panic!("{device:?}: the fling ends preempted: {scroll_events:?}"));
+        let started = scroll_events
             .iter()
-            .position(|seen| *seen == Seen::Started(jumps[0]))
+            .position(|scroll_event| *scroll_event == ScrollEvent::Started(jumps[0]))
             .expect("the jump's sequence started");
         assert!(
             preempted < started,
-            "{device:?}: before the jump starts: {seen:?}"
+            "{device:?}: before the jump starts: {scroll_events:?}"
         );
         assert_eq!(probe.flings(), 0, "{device:?}: no residual is offered");
 
@@ -354,8 +356,8 @@ pub(crate) fn a_landing_jump_preempts_the_run_and_keeps_live_input() {
         t.pump();
         let armed = Rc::new(Cell::new(true));
         let (trigger, reentrant) = (Rc::clone(&armed), controller.clone());
-        probe.set_observe(move |seen| {
-            if let Seen::Pre(step) = seen
+        probe.set_observe(move |scroll_event| {
+            if let ScrollEvent::Pre(step) = scroll_event
                 && step.cause == ScrollCause::UserInput
                 && trigger.replace(false)
             {
@@ -391,8 +393,8 @@ pub(crate) fn a_landing_jump_preempts_the_run_and_keeps_live_input() {
     let keys = Keys::of(&mut t);
     let armed = Rc::new(Cell::new(true));
     let (trigger, reentrant) = (Rc::clone(&armed), controller.clone());
-    probe.set_observe(move |seen| {
-        if let Seen::Pre(step) = seen
+    probe.set_observe(move |scroll_event| {
+        if let ScrollEvent::Pre(step) = scroll_event
             && step.device == ScrollDevice::Keyboard
             && trigger.replace(false)
         {
@@ -408,7 +410,7 @@ pub(crate) fn a_landing_jump_preempts_the_run_and_keeps_live_input() {
     assert!(
         !probe.ended().iter().any(|(id, _)| *id == held),
         "the held key's sequence stays open: {:?}",
-        probe.seen()
+        probe.scroll_events()
     );
     keys.up(Code::ArrowDown, down);
     t.settle();

@@ -2,7 +2,7 @@ use std::path::Path;
 
 use crate::build::error::{BuildError, BuildResult};
 use crate::build::platform::{BuildArtifacts, BuildUnit, BuilderContext, FinalArtifacts};
-use crate::build::util::{check_command_exists, environment};
+use crate::build::toolchain::{check_command_exists, environment};
 
 /// Builder for iOS: an application `.app` or a library XCFramework, each
 /// packaged with Xcode's command-line tools and no Xcode project.
@@ -66,9 +66,9 @@ impl IosBuilder {
             ));
         }
         let selected = if application {
-            crate::build::util::cargo::select_target(&ctx.workspace_root, &ctx.target).await?
+            crate::build::toolchain::cargo::select_target(&ctx.workspace_root, &ctx.target).await?
         } else {
-            crate::build::util::cargo::select_static_library(&ctx.workspace_root, &ctx.target)
+            crate::build::toolchain::cargo::select_static_library(&ctx.workspace_root, &ctx.target)
                 .await?
         };
         let mut outputs = Vec::new();
@@ -81,7 +81,7 @@ impl IosBuilder {
             let mut env = ctx.floors.cargo_env(target);
             env.extend(rustflags.env);
             outputs.push(
-                crate::build::util::cargo::build_artifact(
+                crate::build::toolchain::cargo::build_artifact(
                     &ctx.workspace_root,
                     &args,
                     &selected,

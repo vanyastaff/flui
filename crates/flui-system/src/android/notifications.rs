@@ -9,7 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_platform::capability::{
-    Abandoned, Activity, CompletionSource, IntentFrame, ProviderContext,
+    AbandonedReason, Activity, CompletionSource, IntentFrame, ProviderContext,
     REQUEST_PERMISSIONS_NOT_ASKED, Resolver, ResultCode, ResultKey, ResultRefused, ResultRequest,
 };
 use flui_platform::{Unsupported, UnsupportedReason};
@@ -117,7 +117,7 @@ impl<Q> AndroidNotifications<Q> {
 /// then.
 fn heard(
     request: ResultRequest,
-    then: impl FnOnce(Result<Result<ResultCode, ResultRefused>, Abandoned>) + 'static,
+    then: impl FnOnce(Result<Result<ResultCode, ResultRefused>, AbandonedReason>) + 'static,
 ) {
     let (ticket, answered) = request.into_parts();
     let mut waiting = Some((ticket, then));

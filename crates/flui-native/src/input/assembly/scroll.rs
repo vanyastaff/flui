@@ -169,7 +169,7 @@ impl ContactRegistry {
             position,
             ..*reading
         };
-        journal!(self.journal, super::capture::Captured::Scroll(reading));
+        journal!(self.journal, super::capture::CapturedCall::Scroll(reading));
         self.scroll_derived(reading)
     }
 

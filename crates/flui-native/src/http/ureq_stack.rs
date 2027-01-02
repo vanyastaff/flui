@@ -161,12 +161,12 @@ impl Stack for Agents {
 struct Names<R = DefaultResolver> {
     system: R,
     /// The one server an agent serves at a time, or its proxy.
-    last: CrossThreadMutex<Option<Known>>,
+    last: CrossThreadMutex<Option<LookupResult>>,
 }
 
 /// What a lookup answered.
 #[derive(Debug)]
-struct Known {
+struct LookupResult {
     /// The server, as `host:port`.
     server: String,
     addresses: ResolvedSocketAddrs,
@@ -185,24 +185,25 @@ impl<R: Resolver> Resolver for Names<R> {
             .zip(uri.authority())
             .and_then(|(scheme, authority)| DefaultResolver::host_and_port(scheme, authority));
         let now = Instant::now();
-        if let Some(known) = self.last.lock().as_ref()
-            && Some(&known.server) == server.as_ref()
-            && now.duration_since(known.since) < NAME_KEPT
+        if let Some(lookup_result) = self.last.lock().as_ref()
+            && Some(&lookup_result.server) == server.as_ref()
+            && now.duration_since(lookup_result.since) < NAME_KEPT
         {
-            return Ok(known.addresses.clone());
+            return Ok(lookup_result.addresses.clone());
         }
         // With a limit, which a proxy's name is looked up under, `ureq` would
         // start a thread for the lookup and leave it behind.
         let asked = self.system.resolve(uri, config, NextTimeout::default());
         let mut last = self.last.lock();
-        let known = last.take_if(|known| Some(&known.server) == server.as_ref());
-        let addresses = match (asked, known) {
+        let lookup_result =
+            last.take_if(|lookup_result| Some(&lookup_result.server) == server.as_ref());
+        let addresses = match (asked, lookup_result) {
             (Ok(addresses), _) => addresses,
             // A name server that is gone ends no connection that is kept.
-            (Err(_), Some(known)) => known.addresses,
+            (Err(_), Some(lookup_result)) => lookup_result.addresses,
             (Err(error), None) => return Err(error),
         };
-        *last = server.map(|server| Known {
+        *last = server.map(|server| LookupResult {
             server,
             addresses: addresses.clone(),
             since: now,

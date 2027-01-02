@@ -20,6 +20,8 @@ use flui_rendering::{
     traits::RenderSliver,
 };
 
+use super::kept_place;
+
 /// A Sliver-protocol adapter that sizes one non-scrollable Box child to fill
 /// the remaining viewport space, but expands to the child's intrinsic extent
 /// when the child is larger.
@@ -146,6 +148,13 @@ impl RenderSliver for RenderSliverFillRemainingAndOverscroll {
             ctx.layout_box_child(0, constraints.as_box_constraints(extent, max_extent, None))?;
         }
 
+        // Past either end of the content it takes what the content leaves.
+        let end = constraints.edge_distance + extent - constraints.viewport_main_axis_extent;
+        let grows = kept_place::moves_from_the_start(&constraints).and(kept_place::moves_outside(
+            &constraints,
+            end,
+            f64::INFINITY,
+        ));
         let painted_child_size = max_extent.min(constraints.remaining_paint_extent);
         let cache_extent = self.calculate_cache_offset(&constraints, 0.0, extent);
         let geometry = SliverGeometry::new(extent, painted_child_size, 0.0)
@@ -153,7 +162,8 @@ impl RenderSliver for RenderSliverFillRemainingAndOverscroll {
             .with_cache_extent(cache_extent)
             .with_visual_overflow(
                 extent > constraints.remaining_paint_extent || constraints.scroll_offset > 0.0,
-            );
+            )
+            .with_moves_along(grows);
         if ctx.child_count() > 0 {
             // Position via geometry.scroll_extent, NOT the measured child extent.
             // The reverse axis uses paint extent + scroll offset - scroll
@@ -231,6 +241,14 @@ impl RenderSliver for RenderSliverFillRemainingWithScrollable {
             None
         };
 
+        // It is as long as what is left of the viewport, until it takes the whole of it.
+        let fills = constraints.edge_distance;
+        let comes_in = fills - constraints.viewport_main_axis_extent;
+        let grows = kept_place::moves_from_the_start(&constraints).and(kept_place::moves_outside(
+            &constraints,
+            comes_in,
+            fills,
+        ));
         let painted_child_size = self.calculate_paint_offset(&constraints, 0.0, extent);
         let geometry = SliverGeometry::new(
             constraints.viewport_main_axis_extent,
@@ -241,7 +259,8 @@ impl RenderSliver for RenderSliverFillRemainingWithScrollable {
         .with_cache_extent(cache_extent)
         .with_visual_overflow(
             extent > constraints.remaining_paint_extent || constraints.scroll_offset > 0.0,
-        );
+        )
+        .with_moves_along(grows);
         // The child is the remaining extent long, not the viewport-long scroll
         // extent, so a reversed axis anchors it by its own extent: the mirror of
         // the forward axis's `-scroll_offset`. Flutter 3.50.1's

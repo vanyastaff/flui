@@ -19,6 +19,7 @@ mod subscribed_offset;
     reason = "the module is the viewport family; `viewport` is its RenderViewport beside `shrink_wrapping`"
 )]
 mod viewport;
+mod way;
 
 pub use shrink_wrapping::RenderShrinkWrappingViewport;
 pub use single_child::RenderSingleChildViewport;

@@ -20,7 +20,7 @@ pub use preorder::{Place, Places, Preorder, PreorderWriter, Siblings};
 
 use crate::arguments::ActionForm;
 use crate::version::{PROTOCOL_VERSION, ProtocolVersion};
-use crate::wire::{ActionName, Checked, Role};
+use crate::wire::{ActionName, CheckedState, Role};
 
 /// Why a string is not a handle of the kind asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -414,7 +414,7 @@ pub struct Node {
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
     )]
-    pub checked: Option<Checked>,
+    pub checked: Option<CheckedState>,
     /// Whether an expandable element is expanded.
     #[cfg_attr(
         feature = "serde",

@@ -114,12 +114,12 @@ pub struct TileSource {
     last: u8,
     side: u16,
     see_through: bool,
-    shown: Shown,
+    visible_levels: VisibleLevels,
 }
 
 /// Which tiles are shown at a zoom between two levels, and how near the last level is looked at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Shown {
+enum VisibleLevels {
     /// Pictures: those nearest to their own size, and the last ones up to four times as large.
     Pictures,
     /// Shapes, which are as sharp at any size: those of the level above, which are the fewest, and
@@ -148,7 +148,7 @@ impl TileSource {
             last: 19,
             side: 256,
             see_through: false,
-            shown: Shown::Pictures,
+            visible_levels: VisibleLevels::Pictures,
         };
         for (piece, name) in [(Piece::Level, 'z'), (Piece::Column, 'x'), (Piece::Row, 'y')] {
             if !source.address.contains(&piece) {
@@ -236,7 +236,15 @@ impl TileSource {
 
     /// Whether the tiles are those of `other`, whatever words either asks for.
     pub(crate) fn has_the_tiles_of(&self, other: &Self) -> bool {
-        let tiles = |of: &Self| (of.first, of.last, of.side, of.see_through, of.shown);
+        let tiles = |of: &Self| {
+            (
+                of.first,
+                of.last,
+                of.side,
+                of.see_through,
+                of.visible_levels,
+            )
+        };
         self.address == other.address && tiles(self) == tiles(other)
     }
 
@@ -252,10 +260,10 @@ impl TileSource {
             clippy::cast_sign_loss,
             reason = "held to the levels of the source"
         )]
-        let level = match self.shown {
-            Shown::Pictures => (zoom.get() - self.ahead()).round(),
+        let level = match self.visible_levels {
+            VisibleLevels::Pictures => (zoom.get() - self.ahead()).round(),
             // A zoom that a rounding left under its level is that level's.
-            Shown::Shapes => (zoom.get() - self.ahead() + 1e-6).floor(),
+            VisibleLevels::Shapes => (zoom.get() - self.ahead() + 1e-6).floor(),
         }
         .clamp(f64::from(self.first), f64::from(self.last)) as u8;
         level
@@ -287,12 +295,14 @@ impl TileSource {
     pub(crate) fn zooms(&self) -> ZoomRange {
         ZoomRange {
             least: Zoom::new(f64::from(self.first) + self.ahead()),
-            greatest: Zoom::new(f64::from(self.last) + self.ahead() + self.shown.past_the_last()),
+            greatest: Zoom::new(
+                f64::from(self.last) + self.ahead() + self.visible_levels.past_the_last(),
+            ),
         }
     }
 }
 
-impl Shown {
+impl VisibleLevels {
     /// How far a map goes nearer than the last level its source has.
     const fn past_the_last(self) -> f64 {
         match self {
@@ -342,7 +352,7 @@ impl VectorSource {
         style: MapStyle,
     ) -> Result<Self, TileSourceError> {
         let mut tiles = TileSource::try_new(address, attribution)?.try_side(512)?;
-        tiles.shown = Shown::Shapes;
+        tiles.visible_levels = VisibleLevels::Shapes;
         Ok(Self {
             tiles: tiles.try_levels(0..=14)?,
             style,

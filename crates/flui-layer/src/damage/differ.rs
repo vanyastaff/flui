@@ -443,7 +443,7 @@ impl Frame {
                 self.records.push(record);
                 Some(order)
             }
-            Some(occupant) if occupant == id => None,
+            Some(order) if self.records[order].render_id == id => None,
             Some(_) => {
                 if self.collisions.iter().any(|&(cid, _)| cid == id) {
                     return None;

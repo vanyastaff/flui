@@ -38,7 +38,7 @@ fn set(
         .expect("an observer's lease");
     let id = ui_runtime.presentation_id();
     // What an earlier call left asked for is not this one's.
-    let _ = ui_runtime.take_redraw_pending_for_test(id);
+    let _ = ui_runtime.probe().take_redraw_pending(id);
     let (damage, recorded, layer_bounds) = flags;
     let mut answer = lease
         .call::<method::OverlaySetDebugOverlays>(DebugOverlaysParams::new(
@@ -54,7 +54,8 @@ fn set(
         .expect("the call is answered at the drain")
         .map(|_| ());
     let asked = ui_runtime
-        .take_redraw_pending_for_test(id)
+        .probe()
+        .take_redraw_pending(id)
         .expect("the runtime hosts its primary presentation");
     (served, asked)
 }
@@ -95,50 +96,21 @@ fn a_call_sets_the_windows_overlays_and_asks_for_a_frame() {
 /// recovery republishes cleanly (ADR-0459 §4).
 #[test]
 fn debug_overlay_debt_survives_lent_scene_and_reverts_on_unshown_settlement() {
-    use std::collections::VecDeque;
-
     use crate::frame_failure::DeviceRecovery;
-    use crate::sink::{FrameSink, SubmitVerdict};
+    use crate::sink::SubmitVerdict;
+    use crate::testing::ScriptedSink;
     use flui_foundation::{FrameEpoch, ManualClock};
-    use flui_layer::ScenePublication;
-
-    struct ScriptedOverlaySink {
-        verdicts: VecDeque<SubmitVerdict>,
-        overlays: Vec<DebugOverlays>,
-        submissions: usize,
-    }
-
-    impl FrameSink for ScriptedOverlaySink {
-        fn surface_size(&mut self) -> (u32, u32) {
-            (40, 40)
-        }
-
-        fn set_debug_overlays(&mut self, overlays: DebugOverlays) {
-            self.overlays.push(overlays);
-        }
-
-        fn submit(&mut self, _epoch: FrameEpoch, _publication: ScenePublication) -> SubmitVerdict {
-            self.submissions += 1;
-            self.verdicts
-                .pop_front()
-                .unwrap_or(SubmitVerdict::Presented)
-        }
-    }
 
     let mut ui_runtime = UiRuntime::for_test();
     ui_runtime
         .attach_root_widget(&SizedBox::new(40.0, 40.0))
         .expect("root attaches");
     let mut clock = ManualClock::new();
-    let mut sink = ScriptedOverlaySink {
-        verdicts: VecDeque::new(),
-        overlays: Vec::new(),
-        submissions: 0,
-    };
+    let mut sink = ScriptedSink::always_presents().with_size(40, 40);
 
     // Frame 1 applies and shows the initial scene.
     assert!(ui_runtime.pump(&mut clock, &mut sink).presented());
-    assert_eq!(sink.submissions, 1);
+    assert_eq!(sink.submit_calls, 1);
 
     // 1. Lend the applied scene and toggle overlays while lent: `has_applied()`
     // must remain true so `owes_debug_overlays()` becomes true.
@@ -158,10 +130,10 @@ fn debug_overlay_debt_survives_lent_scene_and_reverts_on_unshown_settlement() {
 
     // 2. Submit under `SubmitVerdict::Refused`: `Submitted` must revert back to
     // `Owed` so the window still owes the overlay republication on its next wake.
-    sink.verdicts.push_back(SubmitVerdict::Refused);
+    sink.answer_next([SubmitVerdict::Refused]);
     ui_runtime.request_redraw();
     assert!(!ui_runtime.pump(&mut clock, &mut sink).presented());
-    assert_eq!(sink.submissions, 2);
+    assert_eq!(sink.submit_calls, 2);
     assert!(
         ui_runtime.presentations.primary().owes_debug_overlays(),
         "Refused settlement must revert DebugOverlayDebt::Submitted back to Owed"
@@ -171,7 +143,7 @@ fn debug_overlay_debt_survives_lent_scene_and_reverts_on_unshown_settlement() {
     // once shown.
     ui_runtime.request_redraw();
     assert!(ui_runtime.pump(&mut clock, &mut sink).presented());
-    assert_eq!(sink.submissions, 3);
+    assert_eq!(sink.submit_calls, 3);
     assert_eq!(sink.overlays.last(), Some(&DebugOverlays::DAMAGE));
     assert!(!ui_runtime.presentations.primary().owes_debug_overlays());
 

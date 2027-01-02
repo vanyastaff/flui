@@ -24,7 +24,7 @@
 //! A target of its own, not a module of `tests/main.rs`: it installs the
 //! kit's counting global allocator and reads the environment.
 
-// A scenario's `perf::Held` writes a bless when it drops; `let _ =` would
+// A scenario's `perf::BaselineHold` writes a bless when it drops; `let _ =` would
 // drop it before the scenario's assertions run.
 #![deny(let_underscore_drop)]
 
@@ -41,7 +41,7 @@ use flui_rendering::traits::RenderBox;
 use flui_rendering::{RenderResult, RenderUpdateImpact};
 use flui_semantics::SemanticsConfiguration;
 use flui_testing::heap::CountingAllocator;
-use flui_testing::perf::{Baselines, Cost, Held, measure};
+use flui_testing::perf::{BaselineHold, Baselines, Cost, measure};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
@@ -356,11 +356,11 @@ fn hold_on_both_sizes(
     change: Change,
     small_name: &str,
     large_name: &str,
-) -> ([Held; 2], PipelineCounters) {
+) -> ([BaselineHold; 2], PipelineCounters) {
     let [small_rows, large_rows] = SCALING_ROWS;
     let (small_work, small) = change_cost(small_rows, change);
     let (large_work, large) = change_cost(large_rows, change);
-    let held = baselines().hold_scaling(
+    let baseline_holds = baselines().hold_scaling(
         (small_name, &work(small_work), &small),
         (large_name, &work(large_work), &large),
     );
@@ -370,7 +370,7 @@ fn hold_on_both_sizes(
         small_work, large_work,
         "a change of one bar does the same work over {small_rows} rows as over {large_rows}"
     );
-    (held, small_work)
+    (baseline_holds, small_work)
 }
 
 /// A bar's width changes: its row, a relayout boundary, lays it out again

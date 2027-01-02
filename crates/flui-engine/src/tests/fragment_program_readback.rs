@@ -292,8 +292,7 @@ fn asymmetric_2x2_image() -> Image {
 /// `tile_mode_x: Repeat`, `tile_mode_y: Decal` reads the expected texels; an
 /// unbound slot reads transparent.
 #[test]
-fn fragment_program_samples_asymmetric_image_at_slot_2_repeat_x_decal_y_and_unbound_slot_is_transparent()
- {
+fn fragment_program_samples_by_its_tile_modes_and_an_empty_slot_is_transparent() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };

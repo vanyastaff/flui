@@ -17,7 +17,7 @@ use std::rc::{Rc, Weak};
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{EdgeInsets, Offset, Point, Rect, Size};
 use flui_platform::WindowExtent;
-use flui_platform::popup::{Placed, PlacementSide, PopupPage, PopupPlacement};
+use flui_platform::popup::{PlacedPopup, PlacementSide, PopupPage, PopupPlacement};
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::delegates::SingleChildLayoutDelegate;
 use flui_view::environment::{MediaQuery, MediaQueryData};
@@ -269,16 +269,20 @@ impl AnchoredLayout {
     /// Places a child of `child_size` in a delegate of `size`, from the side
     /// its memory holds, remembers the side it went on and tells the popup
     /// it is shown on, if it is on one.
-    pub(crate) fn place_child(&self, size: Size, child_size: Size) -> Placed {
-        let placed = self.place_child_dry(size, child_size);
-        self.memory.0.set(Some(placed.side));
-        self.tell_popup(child_size, Point::ZERO + placed.offset, self.placement);
-        placed
+    pub(crate) fn place_child(&self, size: Size, child_size: Size) -> PlacedPopup {
+        let placed_popup = self.place_child_dry(size, child_size);
+        self.memory.0.set(Some(placed_popup.side));
+        self.tell_popup(
+            child_size,
+            Point::ZERO + placed_popup.offset,
+            self.placement,
+        );
+        placed_popup
     }
 
     /// Places a child of `child_size` in a delegate of `size` from the side
     /// its memory holds without updating that memory.
-    pub(crate) fn place_child_dry(&self, size: Size, child_size: Size) -> Placed {
+    pub(crate) fn place_child_dry(&self, size: Size, child_size: Size) -> PlacedPopup {
         self.placement.place(
             self.anchor,
             child_size,

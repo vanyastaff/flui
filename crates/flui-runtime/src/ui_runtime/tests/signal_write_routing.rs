@@ -43,17 +43,20 @@ impl StatelessView for Reader {
 
 fn graph_of(ui_runtime: &UiRuntime, id: PresentationId) -> Reactive {
     ui_runtime
-        .presentation_widgets_for_test(id)
+        .probe()
+        .widgets(id)
         .with_build_owner(|owner| owner.signal_graph().clone())
 }
 
 fn writer_of(ui_runtime: &UiRuntime, id: PresentationId) -> flui_view::WriterSource {
     ui_runtime
-        .presentation_widgets_for_test(id)
+        .probe()
+        .widgets(id)
         .with_build_owner(flui_view::__runtime::BuildOwner::writer_source)
 }
 
-pub(crate) fn a_write_to_a_secondary_presentations_signal_rebuilds_its_reader() {
+#[test]
+fn a_write_to_a_secondary_presentations_signal_rebuilds_its_reader() {
     let mut ui_runtime = UiRuntime::for_test();
     let a = ui_runtime.presentation_id();
     let b = ui_runtime.install_second_presentation_for_test();
@@ -63,7 +66,7 @@ pub(crate) fn a_write_to_a_secondary_presentations_signal_rebuilds_its_reader() 
     let sig_b = graph_b.signal(1u32);
     let (builds_a, builds_b) = (builds(), builds());
     ui_runtime
-        .attach_root_widget_to_for_test(
+        .attach_root_widget_to(
             a,
             &Reader {
                 sig: sig_a,
@@ -72,7 +75,7 @@ pub(crate) fn a_write_to_a_secondary_presentations_signal_rebuilds_its_reader() 
         )
         .expect("primary root attaches");
     ui_runtime
-        .attach_root_widget_to_for_test(
+        .attach_root_widget_to(
             b,
             &Reader {
                 sig: sig_b,
@@ -118,7 +121,8 @@ pub(crate) fn a_write_to_a_secondary_presentations_signal_rebuilds_its_reader() 
 /// The command's `EventContext` is opened by the minting presentation's writer
 /// source: it writes that graph, and it refuses a sibling presentation's
 /// handle as foreign rather than writing it in passing.
-pub(crate) fn cross_thread_signal_write_opens_the_owner_writer_source() {
+#[test]
+fn cross_thread_signal_write_opens_the_owner_writer_source() {
     let mut ui_runtime = UiRuntime::for_test();
     let a = ui_runtime.presentation_id();
     let b = ui_runtime.install_second_presentation_for_test();
@@ -162,7 +166,8 @@ pub(crate) fn cross_thread_signal_write_opens_the_owner_writer_source() {
 /// write before the panic stays applied, the command's panic is the one
 /// resumed, and the next command writes normally and disposes its own
 /// envelope.
-pub(crate) fn a_panicking_signal_write_destroys_its_envelope() {
+#[test]
+fn a_panicking_signal_write_destroys_its_envelope() {
     struct Counted(Arc<AtomicUsize>);
     impl Drop for Counted {
         fn drop(&mut self) {
@@ -221,7 +226,8 @@ pub(crate) fn a_panicking_signal_write_destroys_its_envelope() {
     );
 }
 
-pub(crate) fn stale_signal_command_disposal_panic_rearms_its_fifo_tail() {
+#[test]
+fn stale_signal_command_disposal_panic_rearms_its_fifo_tail() {
     struct DropBomb;
 
     impl Drop for DropBomb {
@@ -280,7 +286,8 @@ pub(crate) fn stale_signal_command_disposal_panic_rearms_its_fifo_tail() {
     assert_eq!(tail.peek(&live_graph, |value| *value), Ok(9));
 }
 
-pub(crate) fn stale_signal_command_disposal_panic_rearms_a_queued_owner_job() {
+#[test]
+fn stale_signal_command_disposal_panic_rearms_a_queued_owner_job() {
     struct DropBomb;
 
     impl Drop for DropBomb {
@@ -322,7 +329,8 @@ pub(crate) fn stale_signal_command_disposal_panic_rearms_a_queued_owner_job() {
     assert_eq!(settled.get(), Some(Ok(5)));
 }
 
-pub(crate) fn a_failed_signal_write_rearm_retries_at_the_next_owner_boundary() {
+#[test]
+fn a_failed_signal_write_rearm_retries_at_the_next_owner_boundary() {
     let panic_on_wake = Arc::new(AtomicBool::new(false));
     let panic_on_wake_in_callback = Arc::clone(&panic_on_wake);
     let wake_count = Arc::new(AtomicUsize::new(0));
@@ -399,7 +407,8 @@ pub(crate) fn a_failed_signal_write_rearm_retries_at_the_next_owner_boundary() {
     );
 }
 
-pub(crate) fn an_older_overlapping_wake_cannot_clear_newer_failed_delivery_debt() {
+#[test]
+fn an_older_overlapping_wake_cannot_clear_newer_failed_delivery_debt() {
     let first_started = Arc::new(std::sync::Barrier::new(2));
     let release_first = Arc::new(std::sync::Barrier::new(2));
     let wake_count = Arc::new(AtomicUsize::new(0));
@@ -478,7 +487,8 @@ impl StatelessView for CrossWindowWriter {
     }
 }
 
-pub(crate) fn a_signal_of_one_window_is_not_writable_while_another_window_builds() {
+#[test]
+fn a_signal_of_one_window_is_not_writable_while_another_window_builds() {
     let mut ui_runtime = UiRuntime::for_test();
     let a = ui_runtime.presentation_id();
     let b = ui_runtime.install_second_presentation_for_test();
@@ -486,7 +496,7 @@ pub(crate) fn a_signal_of_one_window_is_not_writable_while_another_window_builds
     let sig_a = graph_a.signal(1u32);
     let outcome = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     ui_runtime
-        .attach_root_widget_to_for_test(
+        .attach_root_widget_to(
             b,
             &CrossWindowWriter {
                 target: sig_a,
@@ -552,7 +562,8 @@ impl StatelessView for FieldReader {
 
 /// A write a worker sends to one field of a model runs on the owner thread and builds the
 /// reader of that field, and not the reader of the other field of the same model (ADR-0549 §2).
-pub(crate) fn a_field_written_from_a_worker_marks_that_field_alone() {
+#[test]
+fn a_field_written_from_a_worker_marks_that_field_alone() {
     let ui_runtime = UiRuntime::for_test();
     let id = ui_runtime.presentation_id();
     let graph = graph_of(&ui_runtime, id);
@@ -572,7 +583,7 @@ pub(crate) fn a_field_written_from_a_worker_marks_that_field_alone() {
         },
     ));
     ui_runtime
-        .attach_root_widget_to_for_test(id, &readers)
+        .attach_root_widget_to(id, &readers)
         .expect("the root attaches");
     let mut backend = ScriptedSink::always_presents();
     ui_runtime.render_frame(&mut backend);

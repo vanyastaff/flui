@@ -15,8 +15,9 @@
 //! in any other, so a record cannot be blamed for a part it does not keep. An object nodes
 //! share ([`Value::Shared`](crate::inspect::Value::Shared)) prints as its type and its number
 //! among the objects of that type the record met (`group=BackdropGroup#2`), whether the object
-//! is held by address or is an identity the process minted ([`Shared::minted`]), so two mounts
-//! print one text and two nodes that hold one link still read as holding one (`link=LayerLink#1`).
+//! is held by address or is an identity the process minted ([`SharedObject::minted`]), so two
+//! mounts print one text and two nodes that hold one link still read as holding one
+//! (`link=LayerLink#1`).
 //!
 //! Nothing a process mints is printed, since two runs mint apart. A node has no id: its line is
 //! its place in the walk. A field whose value is a [`Value::Link`](crate::inspect::Value::Link)
@@ -24,7 +25,7 @@
 //!
 //! ```
 //! use flui_foundation::inspect::{Fields, Inspect};
-//! use flui_foundation::testing::seam::{Kept, Names, Record};
+//! use flui_foundation::testing::seam::{NodeDetails, Names, Record};
 //!
 //! struct Gap(f64);
 //! impl Inspect for Gap {
@@ -39,7 +40,7 @@
 //! let gap = Gap(0.1 + 0.2);
 //! let mut record = Record::new();
 //! record.line(0, format_args!("row"));
-//! record.node(1, &gap, Kept::kind().fields(Names::All));
+//! record.node(1, &gap, NodeDetails::kind().fields(Names::All));
 //! assert_eq!(record.finish(), "row\n  Gap  extent=0.30000000000000004\n");
 //! ```
 
@@ -50,7 +51,8 @@ use core::num::NonZeroU32;
 
 use crate::inspect::snapshot::{Numbering, describe, snapshot_numbered};
 use crate::inspect::{
-    INSPECT_FAILED, Inspect, InspectTree, Level, OwnedField, OwnedValue, Shared, SnapshotQuery,
+    INSPECT_FAILED, Inspect, InspectTree, Level, OwnedField, OwnedValue, SharedObject,
+    SnapshotQuery,
 };
 
 /// Which of a node's facts, or of its fields, a record keeps, by name.
@@ -80,12 +82,12 @@ impl Names<'_> {
 
 /// What a record prints of a node after its kind.
 #[derive(Clone, Copy, Debug)]
-pub struct Kept<'a> {
+pub struct NodeDetails<'a> {
     facts: Names<'a>,
     fields: Names<'a>,
 }
 
-impl<'a> Kept<'a> {
+impl<'a> NodeDetails<'a> {
     /// The kind alone.
     #[must_use]
     pub const fn kind() -> Self {
@@ -155,7 +157,12 @@ impl<'a> Record<'a> {
     ///
     /// A node the tree names and does not hold, its root included, is left out with what is
     /// under it, as the snapshot leaves it out.
-    pub fn tree<T: InspectTree + ?Sized>(&mut self, depth: usize, tree: &'a T, kept: Kept<'_>) {
+    pub fn tree<T: InspectTree + ?Sized>(
+        &mut self,
+        depth: usize,
+        tree: &'a T,
+        kept: NodeDetails<'_>,
+    ) {
         let Ok(snapshot) = snapshot_numbered(tree, SnapshotQuery::default(), &mut self.shared)
         else {
             return;
@@ -181,7 +188,12 @@ impl<'a> Record<'a> {
     }
 
     /// Writes `object` as one line at `depth`. An object outside a tree has no facts.
-    pub fn node<N: Inspect + ?Sized>(&mut self, depth: usize, object: &'a N, kept: Kept<'_>) {
+    pub fn node<N: Inspect + ?Sized>(
+        &mut self,
+        depth: usize,
+        object: &'a N,
+        kept: NodeDetails<'_>,
+    ) {
         let described = describe(object, Level::Debug, &mut self.shared, |_| {});
         self.described(
             depth,
@@ -198,7 +210,7 @@ impl<'a> Record<'a> {
         kind: &str,
         arguments: &[&'static str],
         [facts, fields]: [&[OwnedField]; 2],
-        kept: Kept<'_>,
+        kept: NodeDetails<'_>,
     ) {
         self.indent(depth);
         self.text.push_str(kind);
@@ -279,7 +291,7 @@ impl<'a> Record<'a> {
     /// The numbering is this record's: an object met first on a line the caller writes takes
     /// the next number, and another record that meets the same objects in another order
     /// numbers them otherwise.
-    pub fn number(&mut self, shared: Shared<'a>) -> NonZeroU32 {
+    pub fn number(&mut self, shared: SharedObject<'a>) -> NonZeroU32 {
         self.shared.number(shared)
     }
 

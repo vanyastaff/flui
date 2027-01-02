@@ -22,7 +22,7 @@ use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
 
 use crate::display_list::ShapedParagraph;
-use crate::parley_text::{GlyphFills, Moved, ParagraphLayout};
+use crate::parley_text::{GlyphFills, ParagraphLayout, ReflowOutcome};
 
 mod constraints;
 mod decor;
@@ -202,13 +202,13 @@ impl TextLayoutCache {
         let moved = self
             .layout
             .move_to_box(shaped.min_width, shaped.max_width, shaped.max_height);
-        if moved == Moved::Unknown {
+        if moved == ReflowOutcome::Unknown {
             return false;
         }
         let metrics = TextPainter::metrics_from(&self.layout.metrics(), constraints.min_width);
         self.constraints = constraints;
         self.size = metrics.size;
-        if moved == Moved::Lines {
+        if moved == ReflowOutcome::Lines {
             self.paragraph = OnceLock::new();
             self.placeholders = PlaceholderRects::default();
             if let Some(decor) = &mut self.decor {

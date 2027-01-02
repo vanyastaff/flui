@@ -251,7 +251,7 @@ fn a_waiting_fallback_wins_once_its_preferred_member_is_gone() {
 /// Red-check: leave the votes of a resolved contest unread, and `one` gets the contact each time.
 /// ```diff
 /// src/gesture/arena/mod.rs
-/// -        let index = carried.iter().position(named)?;
+/// -        let index = admitted_successors.iter().position(named)?;
 /// +        let _ = named;
 /// +        let index: usize = None?;
 /// ```
@@ -302,10 +302,10 @@ fn a_successor_votes_until_its_contact_is_handed_off() {
 ///          // A contact whose hold won has no contest left, only the successors it carries.
 /// -        pointers.extend(
 /// -            self.shared
-/// -                .carried
+/// -                .admitted_successors
 /// -                .borrow()
 /// -                .iter()
-/// -                .map(|carried| carried.contest.pointer()),
+/// -                .map(|admitted_successor| admitted_successor.contest.pointer()),
 /// -        );
 /// ```
 #[test]

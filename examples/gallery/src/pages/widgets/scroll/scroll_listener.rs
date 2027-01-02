@@ -29,23 +29,23 @@ struct TwoListeners {
     absorb: bool,
 }
 
-struct Heard {
+struct ListenerState {
     inner: Signal<String>,
     outer: Signal<String>,
 }
 
 impl StatefulView for TwoListeners {
-    type State = Heard;
+    type State = ListenerState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        Heard {
+        ListenerState {
             inner: ctx.signal("nothing yet".to_owned()),
             outer: ctx.signal("nothing yet".to_owned()),
         }
     }
 }
 
-impl ViewState<TwoListeners> for Heard {
+impl ViewState<TwoListeners> for ListenerState {
     fn build(&self, view: &TwoListeners, ctx: &dyn BuildContext) -> impl IntoView {
         let (inner, outer) = (self.inner, self.outer);
         let list = ListView::builder(20, 32.0, |index| {

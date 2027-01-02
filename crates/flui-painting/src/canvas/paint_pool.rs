@@ -53,9 +53,17 @@ impl PaintPool {
     /// The allocation that holds `paint`, made where the canvas has not met it.
     pub(super) fn intern(&mut self, paint: &Paint) -> Arc<Paint> {
         let at = self.met_last(paint).unwrap_or_else(|| {
-            let hash = quick_hash(paint);
-            self.find(paint, hash)
-                .unwrap_or_else(|| self.add(paint, hash))
+            if let Some(index) = &self.index {
+                let key = index.key_for(paint);
+                let found = index.at(key).find(|&at| self.holds(at, paint));
+                found.unwrap_or_else(|| self.add_indexed(paint, key))
+            } else {
+                let hash = quick_hash(paint);
+                self.paints
+                    .iter()
+                    .position(|met| met.hash == hash && *met.paint == *paint)
+                    .unwrap_or_else(|| self.add_unindexed(paint, hash))
+            }
         });
         self.meet(at);
         Arc::clone(&self.paints[at].paint)
@@ -102,19 +110,23 @@ impl PaintPool {
         recent.find(|&at| self.holds(at, paint))
     }
 
-    /// Where `paint`, whose [`quick_hash`] is `hash`, stands among them all.
-    fn find(&self, paint: &Paint, hash: u32) -> Option<usize> {
-        match &self.index {
-            Some(index) => {
-                let mut same_key = index.at(index.key_for(paint));
-                same_key.find(|&at| self.holds(at, paint))
-            }
-            None => (self.paints.iter()).position(|met| met.hash == hash && *met.paint == *paint),
+    /// Holds `paint` when `self.index` is already built, reusing its computed `key`.
+    fn add_indexed(&mut self, paint: &Paint, key: u64) -> usize {
+        let at = self.paints.len();
+        self.shaded |= paint.shader.is_some();
+        self.paints.push(InternedPaint {
+            paint: Arc::new(paint.clone()),
+            hash: 0,
+            finite: paint_finite(paint),
+        });
+        if let Some(index) = &mut self.index {
+            index.insert(key, at);
         }
+        at
     }
 
     /// Holds `paint`, which is none of these and whose [`quick_hash`] is `hash`.
-    fn add(&mut self, paint: &Paint, hash: u32) -> usize {
+    fn add_unindexed(&mut self, paint: &Paint, hash: u32) -> usize {
         let at = self.paints.len();
         self.shaded |= paint.shader.is_some();
         self.paints.push(InternedPaint {
@@ -122,9 +134,7 @@ impl PaintPool {
             hash,
             finite: paint_finite(paint),
         });
-        if let Some(index) = &mut self.index {
-            index.insert(index.key_for(paint), at);
-        } else if self.paints.len() > KEPT {
+        if self.paints.len() > KEPT {
             let mut index = PaintIndex::default();
             for (at, met) in self.paints.iter().enumerate() {
                 index.insert(index.key_for(&met.paint), at);
@@ -132,6 +142,29 @@ impl PaintPool {
             self.index = Some(index);
         }
         at
+    }
+
+    #[cfg(test)]
+    fn find(&self, paint: &Paint, hash: u32) -> Option<usize> {
+        match &self.index {
+            Some(index) => index
+                .at(index.key_for(paint))
+                .find(|&at| self.holds(at, paint)),
+            None => self
+                .paints
+                .iter()
+                .position(|met| met.hash == hash && *met.paint == *paint),
+        }
+    }
+
+    #[cfg(test)]
+    fn add(&mut self, paint: &Paint, hash: u32) -> usize {
+        if let Some(index) = &self.index {
+            let key = index.key_for(paint);
+            self.add_indexed(paint, key)
+        } else {
+            self.add_unindexed(paint, hash)
+        }
     }
 
     /// Puts the paint at `at` first among the ones met last.
@@ -268,7 +301,8 @@ fn hash_shader_bucket<H: Hasher>(hasher: &mut H, shader: &Shader) {
         Shader::Image(img) => hash_image_shader_bucket(hasher, img),
         Shader::Fragment(fragment) => {
             hasher.write_usize(fragment.program().uniform_bytes());
-            fragment.program().wgsl_source().hash(hasher);
+            hasher.write_usize(fragment.program().wgsl_source().len());
+            hasher.write_u64(fragment.program().source_hash());
             fragment.uniform_bytes().hash(hasher);
             for slot in fragment.images() {
                 if let Some(img) = slot {

@@ -20,12 +20,12 @@ mod words;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use flui_platform::Told;
+use flui_platform::EngineValue;
 use flui_platform::http::HttpUrl;
 use flui_platform::native_view::{FocusSide, NativeViewEvents, NativeViewMounting};
 use flui_platform::web_page::{
-    EngineEnd, EnginePage, GoingBy, GoingTo, MayGo, NavigationEnd, NavigationId, PageFacts,
-    PageStep, PageTarget, Shown, WebPageEngine,
+    EngineEnd, EnginePage, GoingBy, GoingTo, NavigationDecision, NavigationEnd, NavigationId,
+    PageFacts, PageStep, PageTarget, WebContent, WebPageEngine,
 };
 use objc2::rc::Retained;
 use objc2::runtime::NSObjectProtocol as _;
@@ -195,19 +195,19 @@ impl Page {
             Of::Another => self.asks(GoingTo::Address(&uri), by),
             Of::SentOn(from) => self.goes_on(navigation.flatten(), from, &uri),
             Of::Unknown => {
-                self.going.borrow_mut().waits(Question { uri, by });
+                self.going.borrow_mut().keep_question(Question { uri, by });
                 true
             }
         }
     }
 
     fn ordered(&self, uri: &str) -> Option<GoingBy> {
-        self.orders.borrow_mut().begins(uri, uri == TEXT)
+        self.orders.borrow_mut().take(uri, uri == TEXT)
     }
 
     /// Whether another navigation than the one on its way may go `to`.
     fn asks(&self, to: GoingTo<'_>, by: GoingBy) -> bool {
-        let MayGo::Go(number, _) = self.end.may_go(to, by) else {
+        let NavigationDecision::Go(number, _) = self.end.may_go(to, by) else {
             return false;
         };
         let uri = match to {
@@ -223,30 +223,30 @@ impl Page {
         let asked = self
             .end
             .may_go(GoingTo::Address(uri), GoingBy::Redirect(from));
-        if let MayGo::Go(number, _) = asked {
-            (self.going.borrow_mut()).goes_on(this, number, uri.to_owned());
+        if let NavigationDecision::Go(number, _) = asked {
+            (self.going.borrow_mut()).record_navigation(this, number, uri.to_owned());
             self.end.began(number);
             true
         } else {
-            self.going.borrow_mut().ends(&this);
+            self.going.borrow_mut().finish(&this);
             self.end.ended(from, NavigationEnd::GivenUp);
             false
         }
     }
 
-    fn begins(&self, navigation: Option<&WKNavigation>) {
+    fn on_navigation_started(&self, navigation: Option<&WKNavigation>) {
         let this = named(navigation);
         let (began, before) = self.going.borrow_mut().began(&this);
         let (number, uri) = match began {
             Began::Asked { number, uri } => (Some(number), uri),
-            Began::Unasked(Question { uri, by }) => (self.asks_late(&uri, by), uri),
+            Began::Unasked(Question { uri, by }) => (self.ask_late(&uri, by), uri),
             Began::Unheard => {
                 let uri = self.web.uri();
-                (self.asks_late(&uri, GoingBy::Other), uri)
+                (self.ask_late(&uri, GoingBy::Other), uri)
             }
         };
         if let Some(number) = number {
-            self.going.borrow_mut().goes_on(this, number, uri);
+            self.going.borrow_mut().record_navigation(this, number, uri);
             self.end.began(number);
         } else {
             self.web.stopLoading();
@@ -257,16 +257,16 @@ impl Page {
     }
 
     /// The number of a navigation that began before it was asked about, if it may go on.
-    fn asks_late(&self, uri: &str, by: GoingBy) -> Option<NavigationId> {
+    fn ask_late(&self, uri: &str, by: GoingBy) -> Option<NavigationId> {
         match self.end.may_go(GoingTo::Address(uri), by) {
-            MayGo::Go(number, _) => Some(number),
-            MayGo::Stay => None,
+            NavigationDecision::Go(number, _) => Some(number),
+            NavigationDecision::Stay => None,
         }
     }
 
-    fn is_sent_on(&self, navigation: Option<&WKNavigation>) {
+    fn on_navigation_redirected(&self, navigation: Option<&WKNavigation>) {
         let this = named(navigation);
-        let sent = self.going.borrow_mut().was_sent_on(&this);
+        let sent = self.going.borrow_mut().record_redirect(&this);
         if let Some((from, Question { uri, .. })) = sent
             && !self.goes_on(this, from, &uri)
         {
@@ -274,8 +274,8 @@ impl Page {
         }
     }
 
-    fn comes(&self, navigation: Option<&WKNavigation>) {
-        let page = self.going.borrow_mut().comes(&named(navigation));
+    fn on_navigation_committed(&self, navigation: Option<&WKNavigation>) {
+        let page = self.going.borrow_mut().commit(&named(navigation));
         // By `WebKit` the page is already where the application asked it to go since.
         let (page, uri) =
             page.map_or_else(|| (None, self.web.uri()), |(page, uri)| (Some(page), uri));
@@ -287,17 +287,17 @@ impl Page {
         let this = Weak::clone(self.delegate.page());
         self.web.once_read(move || {
             if let Some(page) = this.upgrade() {
-                page.paints();
+                page.on_painted();
             }
         });
     }
 
-    fn is_there(&self, navigation: Option<&WKNavigation>) {
-        self.paints();
-        self.is_over(navigation, NavigationEnd::Finished);
+    fn on_navigation_finished(&self, navigation: Option<&WKNavigation>) {
+        self.on_painted();
+        self.finish_navigation(navigation, NavigationEnd::Finished);
     }
 
-    fn fails(&self, navigation: Option<&WKNavigation>, error: &NSError) {
+    fn on_navigation_failed(&self, navigation: Option<&WKNavigation>, error: &NSError) {
         // SAFETY: a constant of the framework's.
         let is_a_loaders = *error.domain() == *unsafe { NSURLErrorDomain };
         let code = error.code();
@@ -309,11 +309,11 @@ impl Page {
         } else {
             NavigationEnd::Failed(&words)
         };
-        self.is_over(navigation, end);
+        self.finish_navigation(navigation, end);
     }
 
-    fn is_over(&self, navigation: Option<&WKNavigation>, end: NavigationEnd<'_>) {
-        let page = self.going.borrow_mut().ends(&named(navigation));
+    fn finish_navigation(&self, navigation: Option<&WKNavigation>, end: NavigationEnd<'_>) {
+        let page = self.going.borrow_mut().finish(&named(navigation));
         if let Some(page) = page {
             self.end.ended(page, end);
         }
@@ -330,7 +330,7 @@ impl Page {
             by => by,
         };
         let may_go = self.end.may_go(GoingTo::Address(&uri), by);
-        let (MayGo::Go(..), Ok(address)) = (may_go, HttpUrl::try_new(&uri)) else {
+        let (NavigationDecision::Go(..), Ok(address)) = (may_go, HttpUrl::try_new(&uri)) else {
             return;
         };
         // What was typed into a form is not told.
@@ -342,7 +342,7 @@ impl Page {
         }
     }
 
-    fn hears(&self, said: &WKScriptMessage) {
+    fn on_script_message(&self, said: &WKScriptMessage) {
         // SAFETY: getters of objects of the main thread.
         let (frame, body) = unsafe { (said.frameInfo(), said.body()) };
         // SAFETY: as above.
@@ -364,11 +364,11 @@ impl Page {
         self.end.heard(&origin, &text.to_string());
     }
 
-    fn has_ended(&self) {
+    fn on_process_ended(&self) {
         self.end.lost("the page's process ended");
     }
 
-    fn paints(&self) {
+    fn on_painted(&self) {
         self.is_painted.set(true);
         let events = self.events.borrow().clone();
         if let Some(events) = events {
@@ -377,24 +377,24 @@ impl Page {
     }
 
     fn tell_facts(&self) {
-        self.sees_the_address();
+        self.refresh_address();
         let mut facts = PageFacts::new();
         if let Some(shown) = &*self.shown.borrow() {
             let address = HttpUrl::try_new(shown);
-            facts.shown = Told::Is(address.map_or(Shown::Text, Shown::Address));
-            facts.title = Told::Is(self.web.name().into());
+            facts.shown = EngineValue::Is(address.map_or(WebContent::Text, WebContent::Address));
+            facts.title = EngineValue::Is(self.web.name().into());
         }
-        facts.can_go_back = Told::Is(if self.shows_a_text() {
+        facts.can_go_back = EngineValue::Is(if self.shows_a_text() {
             self.web.behind_a_text().is_some()
         } else {
             self.web.canGoBack()
         });
-        facts.can_go_forward = Told::Is(self.web.canGoForward());
+        facts.can_go_forward = EngineValue::Is(self.web.canGoForward());
         self.end.facts(facts);
     }
 
     /// The page may have changed the address of what is shown by itself.
-    fn sees_the_address(&self) {
+    fn refresh_address(&self) {
         let mut shown = self.shown.borrow_mut();
         let Some(shown) = &mut *shown else { return };
         let uri = self.web.uri();
@@ -425,7 +425,7 @@ impl Page {
             return;
         }
         self.orders.borrow_mut().take_back();
-        if let MayGo::Go(page, _) = self.end.may_go(asked, GoingBy::Other) {
+        if let NavigationDecision::Go(page, _) = self.end.may_go(asked, GoingBy::Other) {
             self.end.began(page);
             let why = NavigationEnd::Failed("WebKit takes no such address");
             self.end.ended(page, why);
@@ -493,7 +493,7 @@ impl EnginePage for WebKitPage {
         page.web.rest_media(false);
         page.events.replace(Some(mounting.events));
         if page.is_painted.get() {
-            page.paints();
+            page.on_painted();
         }
     }
 

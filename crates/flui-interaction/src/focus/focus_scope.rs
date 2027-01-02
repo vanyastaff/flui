@@ -316,7 +316,7 @@ enum ManagerBinding {
 /// flipped, and the first-focus requests the move may fulfil. Both run user
 /// code, so they run last, in one recovery round.
 #[must_use = "a move owes its listeners and its first-focus requests"]
-struct Adopted {
+struct PendingAdoption {
     node: Rc<FocusNode>,
     parent: Rc<FocusNode>,
     /// Whether the old ancestors let descendant focus reach the node; `None`
@@ -326,7 +326,7 @@ struct Adopted {
     focused: bool,
 }
 
-impl Adopted {
+impl PendingAdoption {
     fn settle(self) {
         let Self {
             node,
@@ -778,11 +778,11 @@ impl std::fmt::Debug for FocusNodeRegistration {
 /// a checkbox) registers none of them; a node with a key handler (a
 /// scrollable, a text field, `Shortcuts`) pays this box.
 struct RareRegistrations {
-    on_key_event: Registered<KeyEventHandler>,
-    on_key_cancel: Registered<KeyCancelHandler>,
-    traversal_entry: Registered<TraversalEntry>,
-    ordered_children: Registered<OrderedChildren>,
-    traversal_group: Registered<GroupConfig>,
+    on_key_event: RegisteredValue<KeyEventHandler>,
+    on_key_cancel: RegisteredValue<KeyCancelHandler>,
+    traversal_entry: RegisteredValue<TraversalEntry>,
+    ordered_children: RegisteredValue<OrderedChildren>,
+    traversal_group: RegisteredValue<GroupConfig>,
     traversal_overrides: RefCell<FocusTraversalOverrides>,
     traversal_overrides_generation: Cell<u64>,
     /// The stored fallback geometry of [`FocusNode::set_rect`]. A node a
@@ -793,11 +793,11 @@ struct RareRegistrations {
 impl RareRegistrations {
     fn new() -> Self {
         Self {
-            on_key_event: Registered::new(),
-            on_key_cancel: Registered::new(),
-            traversal_entry: Registered::new(),
-            ordered_children: Registered::new(),
-            traversal_group: Registered::new(),
+            on_key_event: RegisteredValue::new(),
+            on_key_cancel: RegisteredValue::new(),
+            traversal_entry: RegisteredValue::new(),
+            ordered_children: RegisteredValue::new(),
+            traversal_group: RegisteredValue::new(),
             traversal_overrides: RefCell::new(FocusTraversalOverrides::default()),
             traversal_overrides_generation: Cell::new(0),
             rect: Cell::new(Rect::ZERO),
@@ -816,8 +816,8 @@ pub struct FocusNode {
     descendants_are_focusable: Cell<bool>,
     scope_owner: RefCell<Option<Weak<FocusScopeNode>>>,
     listeners: ChangeNotifier,
-    position: Registered<Rc<dyn FocusPosition>>,
-    context: Registered<NodeContext>,
+    position: RegisteredValue<Rc<dyn FocusPosition>>,
+    context: RegisteredValue<NodeContext>,
     manager_binding: RefCell<ManagerBinding>,
     attached: Cell<bool>,
     /// The cause of a request made while unbound, fulfilled on attachment.
@@ -833,12 +833,12 @@ pub struct FocusNode {
 /// A node property that registrations install: the value, and the generation
 /// of the write that installed it, so a registration dropped after a later
 /// write leaves that write's value alone.
-struct Registered<T> {
+struct RegisteredValue<T> {
     value: RefCell<Option<T>>,
     generation: Cell<u64>,
 }
 
-impl<T> Registered<T> {
+impl<T> RegisteredValue<T> {
     const fn new() -> Self {
         Self {
             value: RefCell::new(None),
@@ -856,7 +856,7 @@ impl<T> Registered<T> {
     }
 }
 
-impl<T: Clone> Registered<T> {
+impl<T: Clone> RegisteredValue<T> {
     /// The installed value, cloned out of the borrow so the code it runs may
     /// replace it.
     fn get(&self) -> Option<T> {
@@ -864,7 +864,7 @@ impl<T: Clone> Registered<T> {
     }
 }
 
-impl<T> Registered<T> {
+impl<T> RegisteredValue<T> {
     /// Write `value` (`None` clears) and return the write's generation. The
     /// value it replaces is retired with no borrow held; on a closed `node`,
     /// `value` itself is.
@@ -1004,8 +1004,8 @@ impl FocusNode {
             descendants_are_focusable: Cell::new(true),
             scope_owner: RefCell::new(scope_owner),
             listeners: ChangeNotifier::new(),
-            position: Registered::new(),
-            context: Registered::new(),
+            position: RegisteredValue::new(),
+            context: RegisteredValue::new(),
             manager_binding: RefCell::new(ManagerBinding::Unbound),
             attached: Cell::new(false),
             pending_focus_request: Cell::new(None),
@@ -2054,12 +2054,12 @@ impl FocusNode {
 
     /// Move `node` below this node, or attach it when it has no parent. Returns
     /// the pre-callback [`FocusAttachment`] alongside what a move still owes
-    /// (see [`Adopted`]), so callers never re-read the node's generation after
+    /// (see [`PendingAdoption`]), so callers never re-read the node's generation after
     /// user focus listeners run.
     fn adopt_node_internal(
         self: &Rc<Self>,
         node: &Rc<FocusNode>,
-    ) -> Result<(FocusAttachment, Option<Adopted>), FocusTreeError> {
+    ) -> Result<(FocusAttachment, Option<PendingAdoption>), FocusTreeError> {
         self.validate_edge(node)?;
         if let Some(parent) = node.parent() {
             if Rc::ptr_eq(&parent, self) {
@@ -2067,7 +2067,7 @@ impl FocusNode {
                 let attachment = FocusAttachment::current(node);
                 return Ok((
                     attachment,
-                    Some(Adopted {
+                    Some(PendingAdoption {
                         node: Rc::clone(node),
                         parent: Rc::clone(self),
                         reached: None,
@@ -2107,7 +2107,7 @@ impl FocusNode {
 
             return Ok((
                 attachment,
-                Some(Adopted {
+                Some(PendingAdoption {
                     node: Rc::clone(node),
                     parent: Rc::clone(self),
                     reached: Some(reached),
@@ -2455,8 +2455,9 @@ fn following_candidates(root: &Rc<FocusNode>, removed: &Rc<FocusNode>) -> Vec<We
     following
 }
 
+#[test]
 #[cfg(test)]
-pub(crate) fn focus_node_identity_exhaustion_preserves_notifications() {
+fn focus_node_identity_exhaustion_preserves_notifications() {
     let manager = FocusManager::new();
     let root = manager.root_scope().id().get();
     let first = FocusNode::create_with_mint(None, None, &AtomicIdMint::starting_after(root));

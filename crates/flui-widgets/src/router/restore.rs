@@ -8,7 +8,7 @@ use super::opening::Opening;
 use super::parked::{PlacedLevel, branch_of, in_one_run};
 use super::routable::Routable;
 use super::router::{clone_routes, paths};
-use crate::support::retirement::RetiredValues;
+use crate::retirement::RetiredValues;
 
 /// A saved stack for [`Router::restore`](super::Router::restore) to open on:
 /// what [`RouterHandle::save`](super::RouterHandle::save) reads.

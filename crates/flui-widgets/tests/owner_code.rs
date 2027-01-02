@@ -17,7 +17,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
-use flui_foundation::geometry::Bounds;
+use flui_foundation::geometry::{Bounds, Size};
 use flui_foundation::testing::child;
 use flui_interaction::focus::FocusNode;
 use flui_interaction::testing::InMemoryTextStore;
@@ -30,7 +30,13 @@ use flui_platform::text::store::{
 use flui_platform::{ImeEvent, PlatformTextInput};
 use flui_widgets::{EditableText, TextEditingController};
 
-use crate::common::harness::{Harness, mount_with_ime, mount_with_push_ime};
+use flui_protocol::inspect::InspectLevel;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::Tester;
+use flui_widgets::Semantics;
+
+use crate::common::owned_window::OwnedWindow;
+use crate::common::served;
 
 /// A captured value whose destruction panics.
 struct PanicsOnDrop(&'static str);
@@ -198,16 +204,16 @@ fn in_memory_listener_replaced_then_panicking() {
 // EditableText: on_changed, the controller's listeners and the observer
 // ----------------------------------------------------------------------------
 
-fn focused(view: impl flui_view::View, node: &Rc<FocusNode>) -> Harness {
-    let mut harness = mount_with_ime(view);
+fn focused(view: impl flui_view::View, node: &Rc<FocusNode>) -> OwnedWindow {
+    let mut window = OwnedWindow::pulled(view);
     let _ = node.request_focus();
-    harness.tick();
-    harness
+    window.pump();
+    window
 }
 
-fn field(harness: &Harness) -> Rc<dyn TextStore> {
-    harness
-        .active_text_store()
+fn field(window: &OwnedWindow) -> Rc<dyn TextStore> {
+    window
+        .store()
         .expect("the focused field is the active IME client")
 }
 
@@ -227,14 +233,15 @@ impl TextStoreObserver for Logged {
 /// them back to back, and check the platform heard what the owner code
 /// edited before the second grant ran, though that code panicked.
 fn the_owner_edit_reaches_the_platform_first(
-    harness: &mut Harness,
+    window: &mut OwnedWindow,
     field: &Rc<dyn TextStore>,
     failure: &str,
 ) {
     let log = Rc::new(RefCell::new(Vec::new()));
     field.set_observer(Some(Rc::new(Logged(Rc::clone(&log)))));
     let (queued, second) = (Rc::clone(field), Rc::clone(&log));
-    harness
+    window
+        .host
         .post_frame_handle()
         .schedule(move |_| {
             for grant in [
@@ -249,11 +256,12 @@ fn the_owner_edit_reaches_the_platform_first(
         })
         .expect("post-frame handle installed");
     // A post-frame callback asks for no frame; the frame it runs in is asked for.
-    harness
+    window
+        .host
         .post_frame_handle()
         .schedule_frame()
         .expect("post-frame handle installed");
-    assert_eq!(raised(|| harness.tick()).as_deref(), Some(failure));
+    assert_eq!(raised(|| window.pump()).as_deref(), Some(failure));
     field.set_observer(None);
     assert_eq!(
         *log.borrow(),
@@ -262,8 +270,8 @@ fn the_owner_edit_reaches_the_platform_first(
     );
 }
 
-fn the_field_keeps_working(harness: &mut Harness, field: &Rc<dyn TextStore>) {
-    assert_eq!(raised(|| harness.tick()), None, "nothing is reported twice");
+fn the_field_keeps_working(window: &mut OwnedWindow, field: &Rc<dyn TextStore>) {
+    assert_eq!(raised(|| window.pump()), None, "nothing is reported twice");
     assert_eq!(
         edit(&**field, "z"),
         Ok(LockOutcome::Granted),
@@ -275,7 +283,7 @@ fn on_changed_editing_then_panicking() {
     let controller = TextEditingController::new();
     let node = FocusNode::with_debug_label("on_changed panics");
     let app = controller.clone();
-    let mut harness = focused(
+    let mut window = focused(
         EditableText::new(controller.clone(), Rc::clone(&node)).on_changed(move |_ctx, text| {
             if text == "a" {
                 app.set_text("app");
@@ -284,45 +292,42 @@ fn on_changed_editing_then_panicking() {
         }),
         &node,
     );
-    let field = field(&harness);
-    the_owner_edit_reaches_the_platform_first(&mut harness, &field, "on_changed failure");
-    the_field_keeps_working(&mut harness, &field);
+    let field = field(&window);
+    the_owner_edit_reaches_the_platform_first(&mut window, &field, "on_changed failure");
+    the_field_keeps_working(&mut window, &field);
     assert_eq!(controller.text(), "appz");
 }
 
 fn on_changed_rebuilt_away_then_panicking() {
     let controller = TextEditingController::new();
     let node = FocusNode::with_debug_label("on_changed rebuilt away");
-    let harness: Rc<RefCell<Option<Harness>>> = Rc::new(RefCell::new(None));
-    let (nested, rebuilt, rebuilt_node) = (
-        Rc::downgrade(&harness),
-        controller.clone(),
-        Rc::clone(&node),
-    );
+    let window: Rc<RefCell<Option<OwnedWindow>>> = Rc::new(RefCell::new(None));
+    let (nested, rebuilt, rebuilt_node) =
+        (Rc::downgrade(&window), controller.clone(), Rc::clone(&node));
     let capture = PanicsOnDrop("on_changed capture destroyed");
     let view =
         EditableText::new(controller.clone(), Rc::clone(&node)).on_changed(move |_ctx, _| {
             let _keep_alive = &capture;
-            if let Some(harness) = nested.upgrade() {
+            if let Some(window) = nested.upgrade() {
                 // The rebuild drops the field's own `on_changed`.
-                harness
+                window
                     .borrow_mut()
                     .as_mut()
                     .expect("mounted")
-                    .swap_root(EditableText::new(rebuilt.clone(), Rc::clone(&rebuilt_node)));
+                    .replace(EditableText::new(rebuilt.clone(), Rc::clone(&rebuilt_node)));
                 panic!("on_changed failure");
             }
         });
-    *harness.borrow_mut() = Some(focused(view, &node));
-    let field = field(harness.borrow().as_ref().expect("mounted"));
+    *window.borrow_mut() = Some(focused(view, &node));
+    let field = field(window.borrow().as_ref().expect("mounted"));
     assert_eq!(edit(&*field, "a"), Ok(LockOutcome::Granted));
-    let mut harness = harness.borrow_mut().take().expect("mounted");
+    let mut window = window.borrow_mut().take().expect("mounted");
     assert_eq!(
-        raised(|| harness.tick()).as_deref(),
+        raised(|| window.pump()).as_deref(),
         Some("on_changed failure"),
         "the callback's failure, not its capture's"
     );
-    the_field_keeps_working(&mut harness, &field);
+    the_field_keeps_working(&mut window, &field);
     assert_eq!(controller.text(), "az");
 }
 
@@ -362,11 +367,11 @@ impl TextStoreObserver for Hostile {
 fn observer_panicking(clears_itself: bool) {
     let controller = TextEditingController::new();
     let node = FocusNode::with_debug_label("hostile observer");
-    let mut harness = focused(
+    let mut window = focused(
         EditableText::new(controller.clone(), Rc::clone(&node)),
         &node,
     );
-    let field = field(&harness);
+    let field = field(&window);
     let selections = Rc::new(Cell::new(0));
     field.set_observer(Some(Rc::new(Hostile {
         store: RefCell::new(Rc::downgrade(&field)),
@@ -392,7 +397,7 @@ fn observer_panicking(clears_itself: bool) {
         );
         field.set_observer(None);
     }
-    the_field_keeps_working(&mut harness, &field);
+    the_field_keeps_working(&mut window, &field);
 }
 
 fn observer_panicking_still_hears_the_rest() {
@@ -432,7 +437,7 @@ fn observer_panicking_after_a_parked_failure() {
     let controller = TextEditingController::new();
     let node = FocusNode::with_debug_label("observer after a parked failure");
     let app = controller.clone();
-    let mut harness = focused(
+    let mut window = focused(
         EditableText::new(controller.clone(), Rc::clone(&node)).on_changed(move |_ctx, text| {
             if text == "a" {
                 app.set_text("on_changed edit");
@@ -441,7 +446,7 @@ fn observer_panicking_after_a_parked_failure() {
         }),
         &node,
     );
-    let field = field(&harness);
+    let field = field(&window);
     field.set_observer(Some(Rc::new(EditsThenPanics {
         controller: controller.clone(),
         heard: Cell::new(0),
@@ -455,7 +460,7 @@ fn observer_panicking_after_a_parked_failure() {
         "the failure parked by the grant's settle came first"
     );
     field.set_observer(None);
-    the_field_keeps_working(&mut harness, &field);
+    the_field_keeps_working(&mut window, &field);
     assert_eq!(controller.text(), "observer editz");
 }
 
@@ -1127,11 +1132,11 @@ fn host_close_completion_whose_unwind_parks_a_failure() {
 fn host_close_before_the_anchor_commits_a_queued_completion() {
     let controller = TextEditingController::new();
     let node = FocusNode::with_debug_label("closed before the anchor");
-    let harness = focused(
+    let window = focused(
         EditableText::new(controller.clone(), Rc::clone(&node)),
         &node,
     );
-    let field = field(&harness);
+    let field = field(&window);
     assert_eq!(
         project_ime_event(
             &*field,
@@ -1162,7 +1167,7 @@ fn host_close_before_the_anchor_commits_a_queued_completion() {
         "the close committed the abandoned composition before retiring the store"
     );
     assert_eq!(controller.text(), "ã‹ãª", "the composed text stays");
-    drop(harness);
+    drop(window);
 }
 
 /// A field composing "ã‹ãª", moved to a push presentation whose completion
@@ -1171,7 +1176,7 @@ fn host_close_before_the_anchor_commits_a_queued_completion() {
 fn push_completion_queued_in_a_frame(
     earlier_grant: impl Fn(&Log) + 'static,
 ) -> (
-    Harness,
+    OwnedWindow,
     TextEditingController,
     Rc<dyn TextStore>,
     Rc<TextInputOwner>,
@@ -1179,11 +1184,11 @@ fn push_completion_queued_in_a_frame(
 ) {
     let controller = TextEditingController::new();
     let node = FocusNode::with_debug_label("push, closed before the anchor");
-    let harness = focused(
+    let window = focused(
         EditableText::new(controller.clone(), Rc::clone(&node)),
         &node,
     );
-    let field = field(&harness);
+    let field = field(&window);
     assert_eq!(
         project_ime_event(
             &*field,
@@ -1217,14 +1222,14 @@ fn push_completion_queued_in_a_frame(
         controller.composing_range().is_some(),
         "the commit waits behind the shut gate"
     );
-    (harness, controller, field, owner, log)
+    (window, controller, field, owner, log)
 }
 
 /// A push presentation that closes before the anchor runs the commit it
 /// accepted, behind the grant queued ahead of it in the same store, before
 /// it retires the store.
 fn push_close_before_the_anchor_commits_a_queued_completion() {
-    let (harness, controller, _field, owner, log) =
+    let (window, controller, _field, owner, log) =
         push_completion_queued_in_a_frame(|log| log.borrow_mut().push("earlier grant"));
     assert_eq!(raised(|| owner.close()), None, "the close fails nothing");
     assert_eq!(
@@ -1234,14 +1239,14 @@ fn push_close_before_the_anchor_commits_a_queued_completion() {
     );
     assert_eq!(controller.text(), "ã‹ãª", "the composed text stays");
     assert_eq!(*log.borrow(), ["earlier grant"], "in the order accepted");
-    drop(harness);
+    drop(window);
 }
 
 /// The same, when the grant ahead of the commit panics: the close runs it
 /// inside its containment and raises its failure once the close is done;
 /// the owner is closed, and the field keeps working.
 fn push_close_whose_earlier_grant_panics() {
-    let (harness, _controller, field, owner, _log) =
+    let (window, _controller, field, owner, _log) =
         push_completion_queued_in_a_frame(|_| panic!("queued grant failure"));
     assert_eq!(
         raised(|| owner.close()).as_deref(),
@@ -1254,7 +1259,7 @@ fn push_close_whose_earlier_grant_panics() {
         Ok(LockOutcome::Granted),
         "the field's next edit"
     );
-    drop(harness);
+    drop(window);
 }
 
 /// A grant on a composing store asks its presentation for the completion,
@@ -1344,10 +1349,10 @@ fn owner_dropped_with_two_completing_stores_whose_drops_panic() {
 /// A field whose preedit "ã‹ãª" follows "ab", focused through `mount`, and
 /// whose `on_changed` panics the first time it hears the committed text.
 fn composing_field(
-    mount: fn(EditableText) -> Harness,
-    preedit: fn(&Harness),
+    mount: fn(EditableText) -> OwnedWindow,
+    preedit: fn(&OwnedWindow),
 ) -> (
-    Harness,
+    OwnedWindow,
     TextEditingController,
     Rc<FocusNode>,
     Rc<RefCell<Vec<String>>>,
@@ -1356,18 +1361,18 @@ fn composing_field(
     let node = FocusNode::with_debug_label("blurred mid-preedit");
     let heard = Rc::new(RefCell::new(Vec::new()));
     let hear = Rc::clone(&heard);
-    let mut harness = mount(
+    let mut window = mount(
         EditableText::new(controller.clone(), Rc::clone(&node)).on_changed(move |_ctx, text| {
             hear.borrow_mut().push(text.to_owned());
             assert!(hear.borrow().len() != 1, "on_changed failure");
         }),
     );
     let _ = node.request_focus();
-    harness.tick();
-    preedit(&harness);
+    window.pump();
+    preedit(&window);
     assert!(controller.is_composing(), "the preedit is composing");
     assert_eq!(controller.text(), "abã‹ãª");
-    (harness, controller, node, heard)
+    (window, controller, node, heard)
 }
 
 const PREEDIT: &str = "ã‹ãª";
@@ -1377,15 +1382,15 @@ const PREEDIT: &str = "ã‹ãª";
 /// the detach still runs; the failure is raised once, after it. Then the
 /// field takes input again.
 fn editable_blur_during_preedit(
-    mount: fn(EditableText) -> Harness,
-    preedit: fn(&Harness),
-    detached: fn(&Harness) -> bool,
+    mount: fn(EditableText) -> OwnedWindow,
+    preedit: fn(&OwnedWindow),
+    detached: fn(&OwnedWindow) -> bool,
 ) {
-    let (mut harness, controller, node, heard) = composing_field(mount, preedit);
+    let (mut window, controller, node, heard) = composing_field(mount, preedit);
     assert_eq!(
         raised(|| {
             node.unfocus();
-            harness.tick();
+            window.pump();
         })
         .as_deref(),
         Some("on_changed failure"),
@@ -1394,14 +1399,14 @@ fn editable_blur_during_preedit(
     assert!(!controller.is_composing(), "the composition is committed");
     assert_eq!(controller.text(), "abã‹ãª", "keeping its text");
     assert_eq!(*heard.borrow(), ["abã‹ãª"], "the owner heard the commit");
-    assert!(detached(&harness), "the client detached after the failure");
-    assert_eq!(raised(|| harness.tick()), None, "nothing is reported twice");
+    assert!(detached(&window), "the client detached after the failure");
+    assert_eq!(raised(|| window.pump()), None, "nothing is reported twice");
 
     let _ = node.request_focus();
-    harness.tick();
-    preedit(&harness);
+    window.pump();
+    preedit(&window);
     node.unfocus();
-    assert_eq!(raised(|| harness.tick()), None, "the next blur");
+    assert_eq!(raised(|| window.pump()), None, "the next blur");
     assert_eq!(controller.text(), "abã‹ãªã‹ãª");
     assert!(!controller.is_composing(), "the next blur commits too");
     assert_eq!(*heard.borrow(), ["abã‹ãª", "abã‹ãªã‹ãª"]);
@@ -1409,10 +1414,10 @@ fn editable_blur_during_preedit(
 
 fn editable_blur_during_preedit_pull() {
     editable_blur_during_preedit(
-        mount_with_ime,
-        |harness| {
+        OwnedWindow::pulled,
+        |window| {
             let applied = project_ime_event(
-                &*field(harness),
+                &*field(window),
                 &ImeEvent::Preedit {
                     text: PREEDIT.to_owned(),
                     cursor: Some((0, 0)),
@@ -1421,11 +1426,11 @@ fn editable_blur_during_preedit_pull() {
             );
             assert_eq!(applied, Ok(LockOutcome::Granted), "preedit applies");
         },
-        |harness| {
-            harness.active_text_store().is_none()
-                && harness.store_host_calls().ends_with(&[
-                    flui_testing::text_store_host::StoreHostCall::CompleteComposition,
-                    flui_testing::text_store_host::StoreHostCall::Unfocus,
+        |window| {
+            window.store().is_none()
+                && window.text_services().calls().ends_with(&[
+                    flui_platform::testing::StoreHostCall::CompleteComposition,
+                    flui_platform::testing::StoreHostCall::Unfocus,
                 ])
         },
     );
@@ -1437,34 +1442,37 @@ fn editable_press_raises_its_listeners_failure() {
     use flui_foundation::Listenable;
 
     let controller = TextEditingController::with_text("ab");
-    let harness = mount_with_ime(EditableText::new(
+    let window = OwnedWindow::pulled(EditableText::new(
         controller.clone(),
         FocusNode::with_debug_label("pressed"),
     ));
     let listener = controller.listen(Rc::new(|| panic!("listener failure")));
     assert_eq!(
-        raised(|| harness.dispatch_pointer_down(1.0, 5.0)).as_deref(),
+        raised(|| window.press(1.0, 5.0)).as_deref(),
         Some("listener failure")
     );
     assert_eq!(controller.caret_byte_offset(), 0, "the caret is placed");
     listener.detach();
-    harness.dispatch_pointer_up(1.0, 5.0);
+    window.release(1.0, 5.0);
 
     controller.set_caret_byte_offset(2);
-    harness.dispatch_pointer_down(1.0, 5.0);
+    window.press(1.0, 5.0);
     assert_eq!(controller.caret_byte_offset(), 0, "the next press");
 }
 
 fn editable_blur_during_preedit_push() {
     editable_blur_during_preedit(
-        mount_with_push_ime,
-        |harness| {
-            harness.dispatch_ime(&ImeEvent::Preedit {
+        OwnedWindow::pushed,
+        |window| {
+            window.ime(ImeEvent::Preedit {
                 text: PREEDIT.to_owned(),
                 cursor: Some((0, 0)),
             });
         },
-        |harness| harness.ime_allowed_calls().last() == Some(&false),
+        |window| {
+            let calls = window.host.window().ime_allowed_calls();
+            calls.expect("the window pushes").last() == Some(&false)
+        },
     );
 }
 
@@ -2063,9 +2071,9 @@ fn in_memory_settle_retiring_after_the_listener_failed() {
 fn editable_refusing_a_grant_once_unmounted() {
     let controller = TextEditingController::new();
     let node = FocusNode::with_debug_label("unmounted field");
-    let mut harness = focused(EditableText::new(controller, Rc::clone(&node)), &node);
-    let field = field(&harness);
-    harness.swap_root(flui_widgets::SizedBox::new(1.0, 1.0));
+    let mut window = focused(EditableText::new(controller, Rc::clone(&node)), &node);
+    let field = field(&window);
+    window.replace(flui_widgets::SizedBox::new(1.0, 1.0));
     let drops = Rc::new(Cell::new(0));
     let counted = Rc::clone(&drops);
     assert_eq!(
@@ -2082,26 +2090,26 @@ fn editable_refusing_a_grant_once_unmounted() {
         1,
         "the refused grant is destroyed during the unwind (ADR-0281)"
     );
-    assert_eq!(raised(|| harness.tick()), None, "the next frame");
+    assert_eq!(raised(|| window.pump()), None, "the next frame");
 }
 
 fn editable_grant_unmounting_its_field() {
     let controller = TextEditingController::new();
     let node = FocusNode::with_debug_label("unmounting grant");
-    let harness = Rc::new(RefCell::new(focused(
+    let window = Rc::new(RefCell::new(focused(
         EditableText::new(controller.clone(), Rc::clone(&node)),
         &node,
     )));
-    let field = field(&harness.borrow());
-    let nested = Rc::downgrade(&harness);
+    let field = field(&window.borrow());
+    let nested = Rc::downgrade(&window);
     assert_eq!(
         field.request_lock(
             LockGrant::read_write(move |session| {
                 session.insert_at_selection("ime").expect("in range");
-                if let Some(harness) = nested.upgrade() {
-                    harness
+                if let Some(window) = nested.upgrade() {
+                    window
                         .borrow_mut()
-                        .swap_root(flui_widgets::SizedBox::new(1.0, 1.0));
+                        .replace(flui_widgets::SizedBox::new(1.0, 1.0));
                 }
             }),
             LockTiming::Sync,
@@ -2119,7 +2127,7 @@ fn editable_grant_unmounting_its_field() {
         "the store stays detached"
     );
     assert_eq!(
-        raised(|| harness.borrow_mut().tick()),
+        raised(|| window.borrow_mut().pump()),
         None,
         "the next frame"
     );
@@ -2137,13 +2145,13 @@ fn editable_on_changed_failure_ahead_of_a_nested_one() {
 
     let controller = TextEditingController::new();
     let node = FocusNode::with_debug_label("nested failures");
-    let mut harness = focused(
+    let mut window = focused(
         EditableText::new(controller.clone(), Rc::clone(&node)).on_changed(|_ctx, text| {
             assert!(!matches!(text, "a" | "ab"), "on_changed failure on {text}");
         }),
         &node,
     );
-    let field = field(&harness);
+    let field = field(&window);
     NESTING_FIELD.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&field)));
     let once = Arc::new(AtomicBool::new(false));
     let listener = controller.listen(std::rc::Rc::new(move || {
@@ -2160,11 +2168,11 @@ fn editable_on_changed_failure_ahead_of_a_nested_one() {
     NESTING_FIELD.with(|slot| slot.borrow_mut().take());
     assert_eq!(controller.text(), "ab", "both sessions stand");
     assert_eq!(
-        raised(|| harness.tick()).as_deref(),
+        raised(|| window.pump()).as_deref(),
         Some("on_changed failure on a"),
         "the outer session's failure came first"
     );
-    the_field_keeps_working(&mut harness, &field);
+    the_field_keeps_working(&mut window, &field);
 }
 
 fn editable_key_edit_whose_listener_retirement_fails() {
@@ -2173,7 +2181,7 @@ fn editable_key_edit_whose_listener_retirement_fails() {
     let node = FocusNode::with_debug_label("key edit");
     let heard = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&heard);
-    let mut harness = focused(
+    let mut window = focused(
         EditableText::new(controller.clone(), Rc::clone(&node))
             .on_changed(move |_ctx, text| sink.borrow_mut().push(text.to_owned())),
         &node,
@@ -2202,10 +2210,7 @@ fn editable_key_edit_whose_listener_retirement_fails() {
     ))
     .build();
     let _ = raised(|| {
-        let _ = harness
-            .focus_manager()
-            .dispatch_key_event(&key)
-            .is_handled();
+        let _ = window.focus_manager().dispatch_key_event(&key).is_handled();
     });
     assert_eq!(controller.text(), "a");
     assert_eq!(
@@ -2213,9 +2218,9 @@ fn editable_key_edit_whose_listener_retirement_fails() {
         ["a"],
         "the owner hears of the edit though a listener's retirement failed"
     );
-    let _ = raised(|| harness.tick());
+    let _ = raised(|| window.pump());
     assert_eq!(
-        edit(&*field(&harness), "b"),
+        edit(&*field(&window), "b"),
         Ok(LockOutcome::Granted),
         "the next edit"
     );
@@ -2233,18 +2238,18 @@ impl Drop for PanicsOnDropSend {
 fn editable_unmount_with_a_parked_failure() {
     let controller = TextEditingController::new();
     let node = FocusNode::with_debug_label("dispose");
-    let mut harness = focused(
+    let mut window = focused(
         EditableText::new(controller.clone(), Rc::clone(&node)).on_changed(|_ctx, text| {
             assert!(text.is_empty(), "on_changed failure on {text}");
         }),
         &node,
     );
-    let field = field(&harness);
+    let field = field(&window);
     assert_eq!(edit(&*field, "a"), Ok(LockOutcome::Granted));
     // The failure waits in the presentation's gate for its next turn;
     // detaching the client on unmount leaves it there, and the frame reports it.
     assert_eq!(
-        raised(|| harness.swap_root(flui_widgets::SizedBox::new(1.0, 1.0))).as_deref(),
+        raised(|| window.replace(flui_widgets::SizedBox::new(1.0, 1.0))).as_deref(),
         Some("on_changed failure on a")
     );
     assert_eq!(
@@ -2257,7 +2262,7 @@ fn editable_unmount_with_a_parked_failure() {
         "a",
         "the disposed field's controller is untouched"
     );
-    assert_eq!(raised(|| harness.tick()), None, "the next frame");
+    assert_eq!(raised(|| window.pump()), None, "the next frame");
 }
 
 // ----------------------------------------------------------------------------
@@ -2611,7 +2616,7 @@ fn editable_settle_retiring_after_on_changed_failed() {
     let controller = TextEditingController::new();
     let node = FocusNode::with_debug_label("settle retirement");
     let app = controller.clone();
-    let mut harness = focused(
+    let mut window = focused(
         EditableText::new(controller, Rc::clone(&node)).on_changed(move |_ctx, text| {
             if text == "a" {
                 app.set_text("app");
@@ -2620,7 +2625,7 @@ fn editable_settle_retiring_after_on_changed_failed() {
         }),
         &node,
     );
-    let field = field(&harness);
+    let field = field(&window);
     let drops = Rc::new(Cell::new(0));
     field.set_observer(Some(Rc::new(ClearsOnText {
         store: RefCell::new(Rc::downgrade(&field)),
@@ -2633,10 +2638,10 @@ fn editable_settle_retiring_after_on_changed_failed() {
         "the withdrawn observer is destroyed after the caught failure (ADR-0281)"
     );
     assert_eq!(
-        raised(|| harness.tick()).as_deref(),
+        raised(|| window.pump()).as_deref(),
         Some("on_changed failure")
     );
-    the_field_keeps_working(&mut harness, &field);
+    the_field_keeps_working(&mut window, &field);
 }
 
 /// An observer that clears itself on a text change, holding a capture.
@@ -2688,13 +2693,13 @@ fn hearing(field: &Rc<dyn TextStore>, fails: bool) -> Rc<Cell<usize>> {
 fn editable_key_edit_whose_on_changed_panics() {
     let controller = TextEditingController::new();
     let node = FocusNode::with_debug_label("key edit, failing owner");
-    let mut harness = focused(
+    let mut window = focused(
         EditableText::new(controller.clone(), Rc::clone(&node)).on_changed(|_ctx, text| {
             assert!(text != "a", "on_changed failure");
         }),
         &node,
     );
-    let field = field(&harness);
+    let field = field(&window);
     let heard = hearing(&field, false);
     let key = flui_interaction::testing::input::KeyEventBuilder::new(
         flui_interaction::events::Code::KeyA,
@@ -2705,10 +2710,7 @@ fn editable_key_edit_whose_on_changed_panics() {
     ))
     .build();
     let _ = raised(|| {
-        let _ = harness
-            .focus_manager()
-            .dispatch_key_event(&key)
-            .is_handled();
+        let _ = window.focus_manager().dispatch_key_event(&key).is_handled();
     });
     assert_eq!(controller.text(), "a");
     assert_eq!(
@@ -2717,7 +2719,7 @@ fn editable_key_edit_whose_on_changed_panics() {
         "the platform heard of the key's edit though on_changed panicked"
     );
     field.set_observer(None);
-    the_field_keeps_working(&mut harness, &field);
+    the_field_keeps_working(&mut window, &field);
 }
 
 fn editable_semantic_set_text_whose_on_changed_panics() {
@@ -2726,29 +2728,35 @@ fn editable_semantic_set_text_whose_on_changed_panics() {
 
     let controller = TextEditingController::new();
     let node = FocusNode::with_debug_label("semantic edit, failing owner");
-    let mut harness = focused(
+    let mut window = focused(
         EditableText::new(controller.clone(), Rc::clone(&node)).on_changed(|_ctx, text| {
             assert!(text != "said", "on_changed failure");
         }),
         &node,
     );
-    harness.enable_semantics();
-    harness.tick();
-    let field = field(&harness);
+    window.host.enable_semantics();
+    window.pump();
+    let field = field(&window);
     let heard = hearing(&field, false);
-    let id = harness
-        .a11y_tree()
+    let assistive = window
+        .host
+        .accessibility_action_listener()
+        .expect("the window listens for assistive technology");
+    let id = window
+        .host
+        .published_a11y_tree(window.host.primary_window())
         .expect("semantics enabled")
         .find(Role::TextInput)
         .expect("the field")
         .id();
     let _ = raised(|| {
-        let _ = harness.invoke_semantics_action(ActionRequest {
+        assistive(ActionRequest {
             action: Action::SetValue,
             target_tree: TreeId::ROOT,
             target_node: id,
             data: Some(ActionData::Value("said".into())),
         });
+        window.pump();
     });
     assert_eq!(controller.text(), "said");
     assert_eq!(
@@ -2757,12 +2765,12 @@ fn editable_semantic_set_text_whose_on_changed_panics() {
         "the platform heard of the semantic edit though on_changed panicked"
     );
     field.set_observer(None);
-    the_field_keeps_working(&mut harness, &field);
+    the_field_keeps_working(&mut window, &field);
 }
 
 thread_local! {
     /// What a controller listener runs on the next change: a listener is
-    /// `Send + Sync`, and the harness it rebuilds is not.
+    /// `Send + Sync`, and the window it rebuilds is not.
     static ON_NEXT_CHANGE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
 }
 
@@ -2783,19 +2791,19 @@ fn field_rebuilt_by_its_listener(
     node: &Rc<FocusNode>,
     log: &Rc<RefCell<Vec<String>>>,
     rebuilt: EditableText,
-) -> (Rc<RefCell<Harness>>, flui_foundation::Subscription) {
+) -> (Rc<RefCell<OwnedWindow>>, flui_foundation::Subscription) {
     use flui_foundation::Listenable as _;
 
-    let harness = Rc::new(RefCell::new(focused(
+    let window = Rc::new(RefCell::new(focused(
         EditableText::new(controller.clone(), Rc::clone(node))
             .on_changed(logs_as("installed", log)),
         node,
     )));
-    let reach = Rc::downgrade(&harness);
+    let reach = Rc::downgrade(&window);
     ON_NEXT_CHANGE.with(|slot| {
         *slot.borrow_mut() = Some(Box::new(move || {
-            if let Some(harness) = reach.upgrade() {
-                harness.borrow_mut().swap_root(rebuilt);
+            if let Some(window) = reach.upgrade() {
+                window.borrow_mut().replace(rebuilt);
             }
         }));
     });
@@ -2805,7 +2813,7 @@ fn field_rebuilt_by_its_listener(
             rebuild();
         }
     }));
-    (harness, listening)
+    (window, listening)
 }
 
 /// Types "a" into a field whose controller listener rebuilds it as
@@ -2825,7 +2833,7 @@ fn key_edit_whose_listener_rebuilds_the_field(
     let rebuilt = rebuilt(&controller, &node, &log);
     // The rebuild listener's subscription is held across the whole exercise:
     // dropping it detaches the listener, and with it the swap that never runs.
-    let (harness, _listening) = field_rebuilt_by_its_listener(&controller, &node, &log, rebuilt);
+    let (window, _listening) = field_rebuilt_by_its_listener(&controller, &node, &log, rebuilt);
     let key = flui_interaction::testing::input::KeyEventBuilder::new(
         flui_interaction::events::Code::KeyA,
     )
@@ -2834,7 +2842,7 @@ fn key_edit_whose_listener_rebuilds_the_field(
         flui_interaction::events::KeyPress::First,
     ))
     .build();
-    let manager = harness.borrow().focus_manager();
+    let manager = window.borrow().focus_manager();
     assert_eq!(
         raised(|| {
             let _ = manager.dispatch_key_event(&key).is_handled();
@@ -2847,8 +2855,8 @@ fn key_edit_whose_listener_rebuilds_the_field(
         ["installed: a"],
         "the callback installed when the edit was accepted hears of it"
     );
-    let field = field(&harness.borrow());
-    the_field_keeps_working(&mut harness.borrow_mut(), &field);
+    let field = field(&window.borrow());
+    the_field_keeps_working(&mut window.borrow_mut(), &field);
     log.take()
 }
 
@@ -2893,7 +2901,7 @@ fn moved_to_a_replacement_controller(
 /// controller: the edit's `on_changed` hears the text of the controller the
 /// edit changed, and the rebuild does not trip over a borrow the key handler
 /// holds. A semantic edit reports through the same `EditObserver::around`,
-/// but no harness path rebuilds the field inside one: the action runs in the
+/// but no window path rebuilds the field inside one: the action runs in the
 /// UI runtime's owner scope, under a shared borrow of the UI runtime that a frame,
 /// which needs it exclusively, cannot nest in.
 fn editable_key_edit_whose_listener_replaces_the_controller() {
@@ -3558,20 +3566,20 @@ fn editable_store_outliving_its_field() {
     }));
     let node = FocusNode::with_debug_label("outlived field");
     let capture = PanicsOnDrop("on_changed capture destroyed");
-    let mut harness = focused(
+    let mut window = focused(
         EditableText::new(controller, Rc::clone(&node)).on_changed(move |_ctx, _| {
             let _keep_alive = &capture;
         }),
         &node,
     );
-    let field = field(&harness);
-    harness.swap_root(flui_widgets::SizedBox::new(1.0, 1.0));
+    let field = field(&window);
+    window.replace(flui_widgets::SizedBox::new(1.0, 1.0));
     assert_eq!(
         raised(move || drop(field)).as_deref(),
         Some("on_changed capture destroyed"),
         "the store retires its last handles in order; the controller is destroyed under containment after the failure"
     );
-    assert_eq!(raised(|| harness.tick()), None, "the next frame");
+    assert_eq!(raised(|| window.pump()), None, "the next frame");
 }
 
 /// A grant's body reads the in-memory store and edits it as the
@@ -3763,7 +3771,7 @@ fn editable_behind_a_queued_gate_move(through_anchor: bool) {
     let controller = TextEditingController::new();
     let node = FocusNode::with_debug_label("queued gate move");
     let app = controller.clone();
-    let mut harness = focused(
+    let mut window = focused(
         EditableText::new(controller.clone(), Rc::clone(&node)).on_changed(move |_ctx, text| {
             if text == "a" {
                 app.set_text("on_changed edit");
@@ -3772,7 +3780,7 @@ fn editable_behind_a_queued_gate_move(through_anchor: bool) {
         }),
         &node,
     );
-    let field = field(&harness);
+    let field = field(&window);
     field.set_observer(Some(Rc::new(EditsThenPanics {
         controller: controller.clone(),
         heard: Cell::new(0),
@@ -3785,7 +3793,7 @@ fn editable_behind_a_queued_gate_move(through_anchor: bool) {
     );
     field.set_observer(None);
     assert_eq!(parked(&moved_to), None, "raised, not left parked");
-    the_field_keeps_working(&mut harness, &field);
+    the_field_keeps_working(&mut window, &field);
     assert_eq!(controller.text(), "observer editz");
 }
 
@@ -3813,6 +3821,16 @@ impl TextStoreObserver for FailsOnStatus {
     }
 }
 
+/// The identities of the mounted fields.
+fn fields_mounted(t: &mut Tester) -> Vec<String> {
+    let tree = t.inspect_widget_tree(InspectLevel::Summary);
+    let fields = tree.nodes.into_iter();
+    fields
+        .filter(|node| node.kind == "EditableText")
+        .map(|node| node.id.as_str().to_owned())
+        .collect()
+}
+
 /// One rebuild obscures the field, whose observer panics on the status
 /// change, and replaces its focused node, whose listener panics on the
 /// focus loss. The update still
@@ -3830,8 +3848,15 @@ fn editable_update_whose_observer_and_focus_listener_panic() {
         FocusNode::with_debug_label("replaced node"),
         FocusNode::with_debug_label("replacement node"),
     );
-    let mut harness = focused(EditableText::new(controller.clone(), Rc::clone(&old)), &old);
-    let field = field(&harness);
+    let page = |field: EditableText| {
+        Constrain::loose(Size::new(800.0, 600.0))
+            .child(Semantics::new().label("Field").child(field))
+    };
+    let mut t = served(page(EditableText::new(controller.clone(), Rc::clone(&old))));
+    let _ = old.request_focus();
+    t.pump();
+    let served = |t: &mut Tester| t.platform().text_services().focused_store();
+    let field = served(&mut t).expect("the focused field's store is served");
     // Behind a gate of its own, open during the frame, the store tells its
     // observer of the update's status change at once.
     field.set_commit_gate(CommitGate::new());
@@ -3841,26 +3866,30 @@ fn editable_update_whose_observer_and_focus_listener_panic() {
     let _listening = old.subscribe(move || {
         assert!(listener.replace(true), "focus listener failure");
     });
-    let previous_elements = harness.elements_of_type(std::any::TypeId::of::<EditableText>());
+    let previous_elements = fields_mounted(&mut t);
     assert_eq!(previous_elements.len(), 1);
     // Recovery must report the observer's earlier failure rather than the
     // competing focus listener.
-    harness.with_build_owner_mut(|owner| {
+    t.platform().with_build_owner(|owner| {
         owner.capabilities_mut().error_view_builder = Some(|error| {
             assert_eq!(error.message, "observer failure on status");
             OBSERVER_FAILURE_RECOVERED.store(true, std::sync::atomic::Ordering::Relaxed);
             flui_view::BoxedView::new(flui_view::ErrorView::from_error(error))
         });
     });
-    harness.swap_root(EditableText::new(controller.clone(), Rc::clone(&new)).obscure_text(true));
+    t.replace_root(page(
+        EditableText::new(controller.clone(), Rc::clone(&new)).obscure_text(true),
+    ));
     assert!(
         OBSERVER_FAILURE_RECOVERED.load(std::sync::atomic::Ordering::Relaxed),
         "the observer's first failure reached frame recovery"
     );
     // The substitute stays until a parent builds the field again; a parent
     // that rebuilt and handed back the view it already held does not.
-    harness.swap_root(EditableText::new(controller.clone(), Rc::clone(&new)).obscure_text(true));
-    let current_elements = harness.elements_of_type(std::any::TypeId::of::<EditableText>());
+    t.replace_root(page(
+        EditableText::new(controller.clone(), Rc::clone(&new)).obscure_text(true),
+    ));
+    let current_elements = fields_mounted(&mut t);
     assert_eq!(current_elements.len(), 1);
     assert_ne!(
         previous_elements[0], current_elements[0],
@@ -3875,16 +3904,14 @@ fn editable_update_whose_observer_and_focus_listener_panic() {
     assert!(heard.get(), "the old node heard its focus loss");
     assert!(!old.is_attached(), "the old node was replaced");
     assert!(
-        harness.active_text_store().is_none(),
+        served(&mut t).is_none(),
         "the old node's IME session ended with its focus"
     );
     assert_eq!(
         new.request_focus(),
         flui_interaction::focus::FocusRequestOutcome::Focused
     );
-    let current_store = harness
-        .active_text_store()
-        .expect("the remounted field starts its own IME session");
+    let current_store = served(&mut t).expect("the remounted field starts its own IME session");
     assert!(
         !Rc::ptr_eq(&field, &current_store),
         "the remounted field has a new text store owner"
@@ -3894,13 +3921,19 @@ fn editable_update_whose_observer_and_focus_listener_panic() {
         Ok(LockOutcome::Granted),
         "the remounted field grants text transactions"
     );
-    assert_eq!(raised(|| harness.tick()), None, "the next frame");
+    t.pump();
     let next = FocusNode::with_debug_label("next field");
-    harness.swap_root(EditableText::new(controller, Rc::clone(&next)));
+    t.replace_root(page(EditableText::new(controller, Rc::clone(&next))));
     let _ = next.request_focus();
-    harness.tick();
-    let field = self::field(&harness);
-    the_field_keeps_working(&mut harness, &field);
+    t.pump();
+    let field = served(&mut t).expect("the next field's store is served");
+    t.pump();
+    assert_eq!(
+        edit(&*field, "z"),
+        Ok(LockOutcome::Granted),
+        "the next edit"
+    );
+    t.finish();
 }
 
 /// Two fields side by side, the first on `first`, the second on `second`.
@@ -3926,12 +3959,12 @@ fn editable_update_to_a_node_attached_elsewhere() {
         FocusNode::with_debug_label("first field"),
         FocusNode::with_debug_label("second field"),
     );
-    let mut harness = focused(two_fields(&controllers, &first, &second), &first);
+    let mut window = focused(two_fields(&controllers, &first, &second), &first);
     let parent = second
         .parent()
         .expect("the second field's node is attached");
     // The first field asks for the second field's node.
-    harness.swap_root(two_fields(&controllers, &second, &second));
+    window.replace(two_fields(&controllers, &second, &second));
     assert!(
         !first.is_attached(),
         "the rejection was the update's failure: the first field was retired"
@@ -3946,8 +3979,8 @@ fn editable_update_to_a_node_attached_elsewhere() {
             .is_some_and(|held| Rc::ptr_eq(&held, &parent)),
         "under its own parent"
     );
-    assert_eq!(raised(|| harness.tick()), None, "the next frame");
-    harness.swap_root(flui_widgets::SizedBox::new(1.0, 1.0));
+    assert_eq!(raised(|| window.pump()), None, "the next frame");
+    window.replace(flui_widgets::SizedBox::new(1.0, 1.0));
     assert!(
         !second.is_attached(),
         "the second field's handle still owned its node, so its dispose detached it"
@@ -3996,8 +4029,8 @@ fn editable_update_obscuring_and_to_a_node_attached_elsewhere() {
         FocusNode::with_debug_label("first field"),
         FocusNode::with_debug_label("second field"),
     );
-    let mut harness = focused(two_fields(&controllers, &first, &second), &first);
-    let field = field(&harness);
+    let mut window = focused(two_fields(&controllers, &first, &second), &first);
+    let field = field(&window);
     field.set_commit_gate(CommitGate::new());
     field.set_observer(Some(Rc::new(FailsOnStatus)));
     let parent = second
@@ -4005,7 +4038,7 @@ fn editable_update_obscuring_and_to_a_node_attached_elsewhere() {
         .expect("the second field's node is attached");
     let contained = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
     tracing::subscriber::with_default(ContainedPanics(Arc::clone(&contained)), || {
-        harness.swap_root(flui_widgets::Column::new((
+        window.replace(flui_widgets::Column::new((
             EditableText::new(controllers.0.clone(), Rc::clone(&second)).obscure_text(true),
             EditableText::new(controllers.1.clone(), Rc::clone(&second)),
         )));
@@ -4026,8 +4059,8 @@ fn editable_update_obscuring_and_to_a_node_attached_elsewhere() {
             .is_some_and(|held| Rc::ptr_eq(&held, &parent)),
         "the second field's node stays attached under its own parent"
     );
-    assert_eq!(raised(|| harness.tick()), None, "the next frame");
-    harness.swap_root(flui_widgets::SizedBox::new(1.0, 1.0));
+    assert_eq!(raised(|| window.pump()), None, "the next frame");
+    window.replace(flui_widgets::SizedBox::new(1.0, 1.0));
     assert!(
         !second.is_attached(),
         "the second field's handle still owned its node, so its dispose detached it"
@@ -4062,40 +4095,40 @@ fn a_node_hosted_twice_is_a_usage_error() {
 
     let controllers = (TextEditingController::new(), TextEditingController::new());
     let node = FocusNode::with_debug_label("shared");
-    let mut harness = None;
+    let mut window = None;
     let raised = contained_while(&mut || {
-        harness = Some(mount_with_ime(two_fields(&controllers, &node, &node)));
+        window = Some(OwnedWindow::pulled(two_fields(&controllers, &node, &node)));
     });
     usage_error("EditableText", raised);
-    drop(harness.take());
+    drop(window.take());
 
     let node = FocusNode::with_debug_label("shared");
     let raised = contained_while(&mut || {
-        harness = Some(mount_with_ime(Column::new((
+        window = Some(OwnedWindow::pulled(Column::new((
             Focus::new(SizedBox::new(1.0, 1.0)).focus_node(Rc::clone(&node)),
             Focus::new(SizedBox::new(1.0, 1.0)).focus_node(Rc::clone(&node)),
         ))));
     });
     usage_error("Focus", raised);
-    drop(harness.take());
+    drop(window.take());
 
     let scope = FocusScopeNode::with_debug_label("shared");
     let raised = contained_while(&mut || {
-        harness = Some(mount_with_ime(Column::new((
+        window = Some(OwnedWindow::pulled(Column::new((
             FocusScope::with_external_node(Rc::clone(&scope), SizedBox::new(1.0, 1.0)),
             FocusScope::with_external_node(Rc::clone(&scope), SizedBox::new(1.0, 1.0)),
         ))));
     });
     usage_error("FocusScope", raised);
-    drop(harness.take());
+    drop(window.take());
 
     let (first, second) = (
         FocusNode::with_debug_label("first field"),
         FocusNode::with_debug_label("second field"),
     );
-    let mut harness = focused(two_fields(&controllers, &first, &second), &first);
+    let mut window = focused(two_fields(&controllers, &first, &second), &first);
     let raised = contained_while(&mut || {
-        harness.swap_root(two_fields(&controllers, &second, &second));
+        window.replace(two_fields(&controllers, &second, &second));
     });
     usage_error("EditableText", raised);
 }

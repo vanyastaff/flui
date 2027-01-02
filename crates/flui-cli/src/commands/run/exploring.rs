@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use flui_driver::explore::{Defect, Exploration, Found, Mix, Step};
+use flui_driver::explore::{Defect, Exploration, FoundDefect, Mix, Step};
 use flui_driver::trace::CodegenOptions;
 use flui_driver::{Driver, Error, Explore, Interrupt, TextScale};
 use flui_protocol::audit::NotChecked;
@@ -110,7 +110,7 @@ fn told(explored: &Exploration, binary: &str) -> ExploreReport {
     report.found = explored
         .found
         .first()
-        .map(|found| failure_told(found, binary));
+        .map(|found_defect| failure_told(found_defect, binary));
     report
 }
 
@@ -146,19 +146,26 @@ pub(in crate::commands) fn brief(text: &impl ToString) -> String {
     text
 }
 
-/// `found` as a client of the run reads it, in an application whose binary is `binary`.
-pub(in crate::commands) fn failure_told(found: &Found, binary: &str) -> FoundFailure {
+/// `found_defect` as a client of the run reads it, in an application whose binary is `binary`.
+pub(in crate::commands) fn failure_told(found_defect: &FoundDefect, binary: &str) -> FoundFailure {
     let launch = format!("Launch::executable(env!(\"CARGO_BIN_EXE_{binary}\"))");
     let mut failure = FoundFailure::default();
-    failure.what = brief(&found.violation);
-    failure.steps = found.steps.iter().take(STEPS_TOLD).map(brief).collect();
-    let more = found.steps.len().saturating_sub(STEPS_TOLD);
+    failure.what = brief(&found_defect.violation);
+    failure.steps = found_defect
+        .steps
+        .iter()
+        .take(STEPS_TOLD)
+        .map(brief)
+        .collect();
+    let more = found_defect.steps.len().saturating_sub(STEPS_TOLD);
     failure.more_steps = u32::try_from(more).unwrap_or(u32::MAX);
-    failure.is_minimal = found.is_minimal;
-    failure.failed = found.again.failed;
-    failure.runs = found.again.runs;
+    failure.is_minimal = found_defect.is_minimal;
+    failure.failed = found_defect.again.failed;
+    failure.runs = found_defect.again.runs;
     // A test that cannot be written, or is too long for an answer, is no reason to keep the failure back.
-    let test = found.to_test(&CodegenOptions::new(TEST, &launch)).ok();
+    let test = found_defect
+        .to_test(&CodegenOptions::new(TEST, &launch))
+        .ok();
     failure.test = test.filter(|test| test.len() <= LONGEST_TEST);
     failure
 }

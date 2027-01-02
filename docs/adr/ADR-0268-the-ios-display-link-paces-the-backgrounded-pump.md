@@ -25,7 +25,7 @@ The facts on iOS (`flui-native`'s `window::apple::ios`, `flui-app`'s `runner::io
 | Fact | Where |
 |------|-------|
 | The driver runs only on a frame request, which comes from a `CADisplayLink` tick | `runner/ios.rs` `route_frame_requested`; `FluiView::on_display_link` |
-| The link is held paused on `Background` and `Detached`, the same edges that disable frames (`Hidden`, `Paused`, `Detached`) | `IOSWindow::set_frame_tick_paused`; `Scheduler::handle_app_lifecycle_state_change` |
+| The link is held paused on `Background` and `Detached`, the same edges that disable frames (`Hidden`, `Paused`, `Detached`) | `IOSWindow::set_frame_tick_paused`; `Scheduler::handle_app_lifecycle_state_changed` |
 | The link runs while a frame is owed (`FrameDemand`) and pauses on the first tick that finds none (ADR-0426); a request made while the link is held waits in the demand and is served on release | `FluiView::set_display_link_paused`, `IOSRedraw` |
 | The owner's wake deadline wakes the owner signal, not the frame driver | `owner/apple/ios.rs` `arm_deadline` |
 

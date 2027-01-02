@@ -67,8 +67,8 @@ use crate::stored_name;
 
 mod feed;
 
+pub(crate) use feed::ChoiceReport;
 pub use feed::StatusFeed;
-pub(crate) use feed::Told;
 
 /// The status icon capability: `ctx.capability::<StatusIconCapability>()` hands
 /// out [`StatusIcons`].
@@ -418,14 +418,14 @@ pub struct StatusItem<C> {
     table: MenuTable<C>,
     /// The choices heard and not yet asked for, resolved by the menu they were
     /// made in.
-    ready: VecDeque<Heard<C>>,
+    ready: VecDeque<PendingChoice<C>>,
     icon: StatusIcon<C>,
     way_back: WayBack,
     _name: ShownName,
 }
 
 /// A choice that waits to be asked for.
-enum Heard<C> {
+enum PendingChoice<C> {
     Chosen(C, Option<(ForwardToken, Instant)>),
     Missed(u32),
 }
@@ -480,13 +480,13 @@ impl<C: Clone + Eq> StatusItem<C> {
             return Poll::Ready(StatusEvent::Presence(presence));
         }
         match self.ready.pop_front() {
-            Some(Heard::Chosen(command, right)) => {
+            Some(PendingChoice::Chosen(command, right)) => {
                 if let Some((token, until)) = right {
                     self.way_back.may_come_forward(token, until);
                 }
                 Poll::Ready(StatusEvent::Chosen(command))
             }
-            Some(Heard::Missed(missed)) => Poll::Ready(StatusEvent::Missed(missed)),
+            Some(PendingChoice::Missed(missed)) => Poll::Ready(StatusEvent::Missed(missed)),
             None => self.feed.ended().map_or(Poll::Pending, |error| {
                 Poll::Ready(StatusEvent::Ended(error))
             }),
@@ -495,10 +495,10 @@ impl<C: Clone + Eq> StatusItem<C> {
 
     /// Turn what the system told so far into the application's commands.
     fn hear(&mut self) {
-        let (told, open) = self.feed.take();
-        for told in told {
-            let heard = match told {
-                Told::Chosen {
+        let (choice_reports, open) = self.feed.take();
+        for choice_report in choice_reports {
+            let heard = match choice_report {
+                ChoiceReport::Chosen {
                     id,
                     token,
                     at,
@@ -506,30 +506,30 @@ impl<C: Clone + Eq> StatusItem<C> {
                 } => {
                     self.set_open(open.as_ref());
                     match self.table.choice(id) {
-                        MenuChoice::Command(command) => Heard::Chosen(
+                        MenuChoice::Command(command) => PendingChoice::Chosen(
                             command,
                             token.map(|token| (token, at + Self::FORWARD_FOR)),
                         ),
-                        MenuChoice::Forgotten => Heard::Missed(1),
+                        MenuChoice::Forgotten => PendingChoice::Missed(1),
                         MenuChoice::Nothing => continue,
                     }
                 }
-                Told::Missed(missed) => Heard::Missed(missed),
+                ChoiceReport::Missed(missed) => PendingChoice::Missed(missed),
             };
             // An application that changes its icon again and again and never asks
             // hears how many it missed.
             let more = match heard {
-                Heard::Missed(more) => more,
-                Heard::Chosen(..) if self.ready.len() < StatusFeed::MAX_WAITING => {
+                PendingChoice::Missed(more) => more,
+                PendingChoice::Chosen(..) if self.ready.len() < StatusFeed::MAX_WAITING => {
                     self.ready.push_back(heard);
                     continue;
                 }
-                Heard::Chosen(..) => 1,
+                PendingChoice::Chosen(..) => 1,
             };
-            if let Some(Heard::Missed(missed)) = self.ready.back_mut() {
+            if let Some(PendingChoice::Missed(missed)) = self.ready.back_mut() {
                 *missed = missed.saturating_add(more);
             } else {
-                self.ready.push_back(Heard::Missed(more));
+                self.ready.push_back(PendingChoice::Missed(more));
             }
         }
         // After the choices: what a menu that closed since showed is known until

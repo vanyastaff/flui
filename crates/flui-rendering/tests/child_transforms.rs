@@ -15,8 +15,8 @@ use flui_foundation::{Leaf, RenderId, Variable};
 use flui_interaction::events::PointerKind;
 use flui_interaction::pointer::HitTestResult;
 use flui_layer::{
-    BoundaryContent, ContentVersion, Entry, Layer, Motion, MotionTrack, Spring, SpringTrack,
-    TrackTime, TransformTrack,
+    BoundaryContent, ContentVersion, Entry, Layer, MotionTrack, Spring, SpringTrack, TrackTime,
+    TransformMotion, TransformTrack,
 };
 use flui_objects::{
     RenderPaintAnchor, RenderRepaintBoundary, RenderSliverToBoxAdapter, RenderViewport,
@@ -344,7 +344,7 @@ impl Rig {
             .path()
             .iter()
             .map(|entry| {
-                let to_local = entry.transform.expect("an entry carries its transform");
+                let to_local = entry.transform().expect("an entry carries its transform");
                 let (x, y) = to_local
                     .unproject_to_plane(x, y)
                     .expect("the point meets the node's plane");
@@ -390,7 +390,7 @@ impl Rig {
             .flat_map(|content| content.effect_layers())
             .filter_map(|(_, layer)| match layer {
                 Layer::Transform(layer) => {
-                    Some((layer.transform(), layer.motion() == Motion::AtRest))
+                    Some((layer.transform(), layer.motion() == TransformMotion::AtRest))
                 }
                 _ => None,
             })
@@ -1233,7 +1233,7 @@ fn a_block_learned_where_nothing_shows_holds_no_child_under_a_transform() {
 /// ```
 /// ```diff
 /// src/pipeline/owner/paint.rs
-/// -                .or_else(|| frame.map(|anchor| anchor.moved(placed.space)));
+/// -                .or_else(|| frame.map(|anchor| anchor.moved(slot_placement.space)));
 /// +                .or(frame);
 /// ```
 #[test]

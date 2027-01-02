@@ -25,6 +25,8 @@
 mod bitmap;
 mod color_glyph;
 mod colr;
+mod drawn;
+mod host_glyphs;
 mod key;
 mod msdf;
 mod outline_span;
@@ -34,6 +36,7 @@ mod svg;
 
 pub use crate::error::RegisterFaceError;
 pub use color_glyph::ColorImage;
+pub use host_glyphs::{HostGlyph, HostGlyphMetrics, HostGlyphStyle, HostGlyphs};
 pub use key::{FaceKey, GlyphKey, SubpixelBin, Synthesis, VariationId};
 pub(crate) use outline_span::OutlineSpans;
 pub use rasterizer::FontRasterizer;
@@ -52,6 +55,8 @@ pub struct PlacedGlyph {
     /// subtracted from it.
     pub y: i32,
 }
+
+const _: () = assert!(std::mem::size_of::<PlacedGlyph>() == 48);
 
 /// How a [`GlyphImage`]'s texels are to be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

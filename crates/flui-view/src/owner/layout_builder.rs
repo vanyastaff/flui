@@ -398,7 +398,7 @@ impl BuildOwner {
                     if !element_alive || !render_alive {
                         tracing::debug!(
                             ?render_id,
-                            element = entry.element.as_u64(),
+                            element = entry.element.name().as_u64(),
                             element_alive,
                             render_alive,
                             "service_layout_builders: pruning stale layout-builder entry"
@@ -981,6 +981,7 @@ mod tests {
     /// The anti-hang guarantees: a builder that keeps rebuilding stops at the
     /// charged bound, nesting that keeps growing stops at the pass cap, and
     /// progress alone is never charged.
+    #[test]
     fn layout_builder_fixpoint_is_bounded_and_never_spins() {
         use PassOutcome::{Advanced, Charged, Settled};
         assert_eq!(
@@ -1011,6 +1012,7 @@ mod tests {
     /// gone, or under an ancestor the previous pass rebuilt; anything else is
     /// charged, an oscillating scope included when a fresh scope rebuilt
     /// beside it.
+    #[test]
     fn layout_builder_pass_progress_is_explained_by_a_fresh_or_ancestor_build() {
         use PassOutcome::{Advanced, Charged, Settled};
         let id = ElementId::new;
@@ -1100,6 +1102,7 @@ mod tests {
 
     /// The core of the seam: a live, dirty builder is scheduled, built, its cell
     /// committed, its render node re-dirtied, and another pass requested.
+    #[test]
     fn layout_builder_service_schedules_build_commits_cell_and_marks_layout() {
         let mut owner = BuildOwner::new();
         let mut tree = ElementTree::new();
@@ -1142,28 +1145,6 @@ mod tests {
             !owner.service_layout_builders(&mut tree, &pipeline),
             "an unchanged builder must not re-dirty itself — this is what makes \
              the fixpoint converge"
-        );
-    }
-
-    #[test]
-    fn owner_layout_builder_matrix() {
-        crate::table_test::run_table(
-            "owner_layout_builder_matrix",
-            &[
-                (
-                    "layout_builder_fixpoint_is_bounded_and_never_spins",
-                    layout_builder_fixpoint_is_bounded_and_never_spins as fn(),
-                ),
-                (
-                    "layout_builder_pass_progress_is_explained_by_a_fresh_or_ancestor_build",
-                    layout_builder_pass_progress_is_explained_by_a_fresh_or_ancestor_build
-                        as fn(),
-                ),
-                (
-                    "layout_builder_service_schedules_build_commits_cell_and_marks_layout",
-                    layout_builder_service_schedules_build_commits_cell_and_marks_layout as fn(),
-                ),
-            ],
         );
     }
 }

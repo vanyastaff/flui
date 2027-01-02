@@ -2,8 +2,9 @@
 
 - **Status:** Implemented (2026-11-03)
 - **Date:** 2026-11-03
-- **Revised:** 2026-12-30 (§4: a request its window did not queue by `reply_timeout` answers `timeout` then, a wait too, [ADR-0421](ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md) §7)
-- **Revised:** 2026-12-30 (§11: when a start is `busy` for an emulated window, [ADR-0605](ADR-0605-a-client-emulates-the-users-preferences-as-a-hold-of-its-window.md))
+- **Revised:** 2026-12-30 (§4: a request its window did not queue by `reply_timeout` answers `timeout` then, a wait too, [ADR-0421](ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md) §7).
+- **Revised:** 2026-12-30 (§11: when a start is `busy` for an emulated window, [ADR-0605](ADR-0605-a-client-emulates-the-users-preferences-as-a-hold-of-its-window.md)).
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 - **Supersedes in part:** [ADR-0239](ADR-0239-every-debug-app-hosts-the-driver-agent.md) §1,
   where the server lives: the conversation is `flui-runtime`'s, and `flui-app` keeps the desktop
   transport and the launch; and §6's endpoint thread that "waits a bounded time": nothing waits,
@@ -364,10 +365,10 @@ with `input` (`native` alone is `invalid_argument`):
 - `flui-app`'s `agent_unlaunched::an_app_launched_without_an_endpoint_starts_no_agent` runs an
   app without an endpoint and finds no `flui-agent-*` thread; it fails when an agent is
   installed regardless.
-- `flui-app`'s socket suite (`the_driver_agent_contains_every_failure`) drives the desktop
+- `flui-app`'s socket suite (`served::tests`) drives the desktop
   transport end to end.
 - A hook cannot reach its host: `DevAgentHost` is `!Send` and `!Sync`, and every call that runs a
-  hook takes it by `&mut` (compiler). `flui-runtime`'s `dev_agent_host_contains_its_hook` drops a
+  hook takes it by `&mut` (compiler). `flui-runtime`'s `dev_agent::tests` drops a
   hook that panics in any call, alone, keeps the others served in order, and contains a detach or
   a drop that panics while the host goes.
 - `flui-app`'s `a_loop_takes_every_installed_hook_once_and_one_that_panics_is_dropped_alone`

@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use flui_animation::{Animation, AnimationController, DrivenController};
 use flui_rendering::layout::Mounted;
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView, StatelessView};
 use flui_view::{BoxedView, IntoView, ViewExt, ViewState};
 use flui_widgets::{SizedBox, Visibility};
@@ -61,7 +61,7 @@ impl std::fmt::Debug for AnimationProbeState {
 impl ViewState<AnimationProbe> for AnimationProbeState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
         self.init_count.fetch_add(1, Ordering::Relaxed);
-        let ambient = VsyncScope::maybe_of(ctx);
+        let ambient = AnimationRegistryScope::maybe_of(ctx);
         *self.found_ambient.borrow_mut() = Some(ambient.is_some());
         let owner = AnimationController::builder(Duration::from_secs(1)).build_on(ambient.as_ref());
         *self.observer.borrow_mut() = Some(owner.controller().clone());
@@ -134,8 +134,8 @@ pub(crate) fn maintained_child_mutes_and_resumes_without_remounting_as_visibilit
         mounted: Arc::clone(&mounted),
         probe,
     };
-    // A new root view is how the host builds again; the window's own `VsyncScope` above every
-    // root is the ambient one the probe finds.
+    // A new root view is how the host builds again; the window's own `AnimationRegistryScope` above
+    // every root is the ambient one the probe finds.
     let root = || Constrain::loose(Size::new(100.0, 100.0)).child(host.clone());
     let mut t = Tester::mount(root());
 
@@ -185,7 +185,7 @@ pub(crate) fn maintained_child_mutes_and_resumes_without_remounting_as_visibilit
     assert_eq!(
         controller.value(),
         unmounted_value,
-        "disposing the probe should unregister it from ambient Vsync"
+        "disposing the probe should unregister it from ambient AnimationRegistry"
     );
     t.finish();
 }

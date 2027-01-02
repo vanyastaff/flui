@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flui_animation::{
-    Animation, AnimationController, AnimationStatus, ConstantAnimation, Curve, CurvedAnimation,
-    DrivenController, ProxyAnimation, StatusObserver, Vsync,
+    Animation, AnimationController, AnimationRegistry, AnimationStatus, ConstantAnimation, Curve,
+    CurvedAnimation, DrivenController, ProxyAnimation, StatusObserver,
 };
 use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
 use flui_foundation::{
@@ -36,7 +36,7 @@ use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::testing::{
     FrameRun, Probe, RenderReads, RenderTester, box_node, update_render_object,
 };
-use flui_rendering::traits::{Motion, PaintTransform};
+use flui_rendering::traits::{PaintTransform, TransformMotion};
 use flui_rendering::{RenderObject, RenderUpdateImpact};
 
 /// Nodes a composited-layer update repaints in these shapes: the root row,
@@ -49,8 +49,8 @@ const CHILD: Size = Size::new(40.0, 40.0);
 
 /// A controller on a clock of its own, driven by `tick_at`, and its owner.
 fn controller(value: f64) -> (DrivenController, AnimationController) {
-    let owner =
-        AnimationController::builder(Duration::from_millis(100)).build_on(Some(&Vsync::new()));
+    let owner = AnimationController::builder(Duration::from_millis(100))
+        .build_on(Some(&AnimationRegistry::new()));
     let handle = owner.controller().clone();
     handle.set_value(value).expect("no build is running");
     (owner, handle)
@@ -68,25 +68,27 @@ fn mounted(node: flui_rendering::testing::TreeNode) -> FrameRun {
 }
 
 /// The motion of each `TransformLayer` the last frame built, in pre-order.
-fn layer_motions(run: &FrameRun) -> Vec<Motion> {
+fn layer_motions(run: &FrameRun) -> Vec<TransformMotion> {
     run.layer_tree().map_or_default(|tree| {
         tree.iter()
             .filter_map(|(_, node)| match node.layer() {
                 Layer::Transform(layer) => Some(layer.motion()),
                 _ => None,
             })
-            .collect::<Vec<Motion>>()
+            .collect::<Vec<TransformMotion>>()
     })
 }
 
 /// The motion `paint_effects` reports for the one `RenderAnimatedTransform`, `None` when it
 /// reports no transform.
-fn animated_effect(run: &FrameRun) -> Option<Motion> {
-    let reads = run.read_all::<Mounted<RenderAnimatedTransform<Scaling>>, Option<Motion>>(|node| {
-        RenderObject::<BoxProtocol>::paint_effects(node, CHILD)
-            .and_then(|effects| effects.transform)
-            .map(|transform| transform.motion())
-    });
+fn animated_effect(run: &FrameRun) -> Option<TransformMotion> {
+    let reads = run.read_all::<Mounted<RenderAnimatedTransform<Scaling>>, Option<TransformMotion>>(
+        |node| {
+            RenderObject::<BoxProtocol>::paint_effects(node, CHILD)
+                .and_then(|effects| effects.transform)
+                .map(|transform| transform.motion())
+        },
+    );
     assert_eq!(reads.len(), 1, "one animated transform in the tree");
     reads[0].1
 }
@@ -114,7 +116,8 @@ impl Curve for NonFiniteAtTheEnd {
 /// a value that is not finite. A flip of the motion alone patches the layer;
 /// an end on the identity removes it. A disposal mid-run leaves the sample
 /// and marks nothing, and the next attach reads the source at rest.
-pub(super) fn harness_animated_transform_states_its_motion() {
+#[test]
+fn harness_animated_transform_states_its_motion() {
     let (_owner, c) = controller(0.5);
     let proxy = ProxyAnimation::new(Rc::new(c.clone()) as Rc<dyn Animation<f64>>);
     let mut run = mounted(
@@ -125,7 +128,7 @@ pub(super) fn harness_animated_transform_states_its_motion() {
     );
     assert_eq!(
         layer_motions(&run),
-        [Motion::AtRest],
+        [TransformMotion::AtRest],
         "a held scale is at rest"
     );
 
@@ -134,10 +137,10 @@ pub(super) fn harness_animated_transform_states_its_motion() {
     let flipped = pump(&mut run);
     assert_eq!(
         layer_motions(&run),
-        [Motion::Moving],
+        [TransformMotion::Moving],
         "a running scale is moving"
     );
-    assert_eq!(animated_effect(&run), Some(Motion::Moving));
+    assert_eq!(animated_effect(&run), Some(TransformMotion::Moving));
     assert!(
         flipped <= PATCH_REPAINTS,
         "a flip of the motion alone patches the layer: {flipped} painted"
@@ -147,7 +150,7 @@ pub(super) fn harness_animated_transform_states_its_motion() {
     pump(&mut run);
     assert_eq!(
         layer_motions(&run),
-        [Motion::Moving],
+        [TransformMotion::Moving],
         "a tick inside the run"
     );
 
@@ -166,24 +169,24 @@ pub(super) fn harness_animated_transform_states_its_motion() {
     c.animate_to(0.75, None).expect("no build is running");
     c.tick_at(Duration::from_millis(16));
     pump(&mut run);
-    assert_eq!(layer_motions(&run), [Motion::Moving]);
+    assert_eq!(layer_motions(&run), [TransformMotion::Moving]);
     c.tick_at(Duration::from_millis(200));
     pump(&mut run);
     assert_eq!(
         layer_motions(&run),
-        [Motion::AtRest],
+        [TransformMotion::AtRest],
         "a completed run is at rest"
     );
 
     // `stop()` ends the run where it stands: the motion alone flips back.
     c.forward().expect("no build is running");
     pump(&mut run);
-    assert_eq!(layer_motions(&run), [Motion::Moving]);
+    assert_eq!(layer_motions(&run), [TransformMotion::Moving]);
     c.stop().expect("no build is running");
     let stopped = pump(&mut run);
     assert_eq!(
         layer_motions(&run),
-        [Motion::AtRest],
+        [TransformMotion::AtRest],
         "a stopped run is at rest"
     );
     assert!(
@@ -197,17 +200,21 @@ pub(super) fn harness_animated_transform_states_its_motion() {
     pump(&mut run);
     assert_eq!(
         layer_motions(&run),
-        [Motion::AtRest],
+        [TransformMotion::AtRest],
         "set_value ends the run"
     );
 
     // A swap to a parent at rest is read anew.
     c.forward().expect("no build is running");
     pump(&mut run);
-    assert_eq!(animated_effect(&run), Some(Motion::Moving));
+    assert_eq!(animated_effect(&run), Some(TransformMotion::Moving));
     proxy.set_parent(Rc::new(ConstantAnimation::new(0.5)));
     pump(&mut run);
-    assert_eq!(layer_motions(&run), [Motion::AtRest], "a parent at rest");
+    assert_eq!(
+        layer_motions(&run),
+        [TransformMotion::AtRest],
+        "a parent at rest"
+    );
 
     // A run that ends on a value that is not finite keeps the last finite
     // value and still comes to rest.
@@ -220,14 +227,14 @@ pub(super) fn harness_animated_transform_states_its_motion() {
     c.forward().expect("no build is running");
     c.tick_at(Duration::from_millis(16));
     pump(&mut run);
-    assert_eq!(layer_motions(&run), [Motion::Moving]);
+    assert_eq!(layer_motions(&run), [TransformMotion::Moving]);
     c.tick_at(Duration::from_millis(200));
     pump(&mut run);
     assert!(!c.is_animating());
     assert!(c.value() >= 1.0, "the run ended on the curve's NaN");
     assert_eq!(
         animated_effect(&run),
-        Some(Motion::AtRest),
+        Some(TransformMotion::AtRest),
         "a non-finite end comes to rest"
     );
 
@@ -250,14 +257,14 @@ fn disposal_keeps_the_sample_until_reattach() {
     );
     c.forward().expect("no build is running");
     pump(&mut run);
-    assert_eq!(layer_motions(&run), [Motion::Moving]);
+    assert_eq!(layer_motions(&run), [TransformMotion::Moving]);
 
     owner.dispose();
     assert!(!c.is_animating(), "a disposed source answers at rest");
     assert!(!run.pump().painted, "a disposal marks nothing");
     assert_eq!(
         animated_effect(&run),
-        Some(Motion::Moving),
+        Some(TransformMotion::Moving),
         "a disposal leaves the sample"
     );
 
@@ -280,7 +287,7 @@ fn disposal_keeps_the_sample_until_reattach() {
     pump(&mut run);
     assert_eq!(
         animated_effect(&run),
-        Some(Motion::AtRest),
+        Some(TransformMotion::AtRest),
         "the attach reads the disposed source at rest"
     );
 }
@@ -291,7 +298,7 @@ struct Reported {
     /// Where the red child stands in the window.
     child: Vec<Rect>,
     /// The motion of each transform layer the frame built.
-    layers: Vec<Motion>,
+    layers: Vec<TransformMotion>,
 }
 
 fn reported(run: &FrameRun) -> Reported {
@@ -305,18 +312,19 @@ fn reported(run: &FrameRun) -> Reported {
 /// agree on a translation at rest (a child offset, no layer) and moving (a layer): the child stands
 /// at the same place either way, the motion alone marks a paint at the crossing, a new matrix while
 /// moving patches the layer, and a scale owns its layer on both sides.
-pub(super) fn harness_a_moving_translation_owns_a_layer() {
-    type Show = fn(&mut FrameRun, Matrix4, Motion) -> RenderUpdateImpact;
-    type Effect = fn(&FrameRun) -> Option<Motion>;
+#[test]
+fn harness_a_moving_translation_owns_a_layer() {
+    type Show = fn(&mut FrameRun, Matrix4, TransformMotion) -> RenderUpdateImpact;
+    type Effect = fn(&FrameRun) -> Option<TransformMotion>;
 
-    fn transform(matrix: Matrix4, motion: Motion) -> RenderTransform {
+    fn transform(matrix: Matrix4, motion: TransformMotion) -> RenderTransform {
         RenderTransform::new(matrix).with_motion(motion)
     }
-    fn container(matrix: Matrix4, motion: Motion) -> RenderContainer {
+    fn container(matrix: Matrix4, motion: TransformMotion) -> RenderContainer {
         RenderContainer::new().with_transform(PaintTransform::new(matrix, motion))
     }
-    fn effect<R: RenderObject<BoxProtocol>>(run: &FrameRun) -> Option<Motion> {
-        run.read_all::<R, Option<Motion>>(|node| {
+    fn effect<R: RenderObject<BoxProtocol>>(run: &FrameRun) -> Option<TransformMotion> {
+        run.read_all::<R, Option<TransformMotion>>(|node| {
             RenderObject::<BoxProtocol>::paint_effects(node, CHILD)
                 .and_then(|effects| effects.transform)
                 .map(|transform| transform.motion())
@@ -329,13 +337,21 @@ pub(super) fn harness_a_moving_translation_owns_a_layer() {
     let cases: [(&str, flui_rendering::testing::TreeNode, Show, Effect); 2] = [
         (
             "RenderTransform",
-            box_node(Mounted::new(transform(translation, Motion::AtRest))).child(child()),
+            box_node(Mounted::new(transform(
+                translation,
+                TransformMotion::AtRest,
+            )))
+            .child(child()),
             |run, matrix, motion| updated(run, transform(matrix, motion)),
             effect::<Mounted<RenderTransform>>,
         ),
         (
             "RenderContainer",
-            box_node(Mounted::new(container(translation, Motion::AtRest))).child(child()),
+            box_node(Mounted::new(container(
+                translation,
+                TransformMotion::AtRest,
+            )))
+            .child(child()),
             |run, matrix, motion| updated(run, container(matrix, motion)),
             effect::<Mounted<RenderContainer>>,
         ),
@@ -362,7 +378,7 @@ pub(super) fn harness_a_moving_translation_owns_a_layer() {
         assert_eq!(own_box(&run), at_rest.child[0], "{name}: at rest");
 
         assert_eq!(
-            show(&mut run, translation, Motion::Moving),
+            show(&mut run, translation, TransformMotion::Moving),
             RenderUpdateImpact::PAINT,
             "{name}: the motion alone crosses into a layer"
         );
@@ -370,10 +386,10 @@ pub(super) fn harness_a_moving_translation_owns_a_layer() {
         let moving = reported(&run);
         assert_eq!(
             moving.layers,
-            [Motion::Moving],
+            [TransformMotion::Moving],
             "{name}: a moving translation is a layer"
         );
-        assert_eq!(effect(&run), Some(Motion::Moving), "{name}");
+        assert_eq!(effect(&run), Some(TransformMotion::Moving), "{name}");
         assert_eq!(
             moving.child, at_rest.child,
             "{name}: the statement moves no pixel"
@@ -383,7 +399,7 @@ pub(super) fn harness_a_moving_translation_owns_a_layer() {
 
         let farther = Matrix4::translation(20.0, 0.0, 0.0);
         assert_eq!(
-            show(&mut run, farther, Motion::Moving),
+            show(&mut run, farther, TransformMotion::Moving),
             RenderUpdateImpact::COMPOSITED_LAYER_UPDATE | RenderUpdateImpact::SEMANTICS,
             "{name}: a moving translation patches its layer"
         );
@@ -396,7 +412,7 @@ pub(super) fn harness_a_moving_translation_owns_a_layer() {
         );
 
         assert_eq!(
-            show(&mut run, farther, Motion::AtRest),
+            show(&mut run, farther, TransformMotion::AtRest),
             RenderUpdateImpact::PAINT,
             "{name}: coming to rest crosses back to an offset"
         );
@@ -411,24 +427,24 @@ pub(super) fn harness_a_moving_translation_owns_a_layer() {
 
         // A scale owns its layer at rest and moving: the flip is a patch.
         let half = Matrix4::scaling(0.5, 0.5, 1.0);
-        let _ = show(&mut run, half, Motion::AtRest);
+        let _ = show(&mut run, half, TransformMotion::AtRest);
         pump(&mut run);
-        assert_eq!(reported(&run).layers, [Motion::AtRest], "{name}");
+        assert_eq!(reported(&run).layers, [TransformMotion::AtRest], "{name}");
         assert_eq!(
-            show(&mut run, half, Motion::Moving),
+            show(&mut run, half, TransformMotion::Moving),
             RenderUpdateImpact::COMPOSITED_LAYER_UPDATE,
             "{name}: a scale keeps its layer"
         );
         let flipped = pump(&mut run);
-        assert_eq!(reported(&run).layers, [Motion::Moving], "{name}");
+        assert_eq!(reported(&run).layers, [TransformMotion::Moving], "{name}");
         assert!(flipped <= PATCH_REPAINTS, "{name}: {flipped} painted");
 
         // The identity while moving is no layer, and a flip on it marks nothing.
-        let _ = show(&mut run, Matrix4::IDENTITY, Motion::Moving);
+        let _ = show(&mut run, Matrix4::IDENTITY, TransformMotion::Moving);
         pump(&mut run);
         assert!(reported(&run).layers.is_empty(), "{name}");
         assert_eq!(
-            show(&mut run, Matrix4::IDENTITY, Motion::AtRest),
+            show(&mut run, Matrix4::IDENTITY, TransformMotion::AtRest),
             RenderUpdateImpact::NONE,
             "{name}: the identity has no layer to state"
         );
@@ -465,7 +481,7 @@ fn drawn(run: &FrameRun) -> TransformTrack {
     let [layer] = layers.as_slice() else {
         panic!("one transform layer expected, found {}", layers.len());
     };
-    *layer.track().expect("the layer carries a track")
+    layer.track().expect("the layer carries a track").clone()
 }
 
 fn layers(run: &FrameRun) -> Vec<TransformLayer> {
@@ -513,7 +529,8 @@ where
 /// replaces a moving one patches the layer and keeps the place the child is hit at. While the
 /// track moves at the time asked about, the tree names no hit revision. Where hits do not follow,
 /// the child is hit where it was laid out the whole way.
-pub(super) fn harness_a_tracked_transform_is_hit_where_its_track_puts_it() {
+#[test]
+fn harness_a_tracked_transform_is_hit_where_its_track_puts_it() {
     // One animation through every update: another would be another value to read.
     let still: Rc<dyn Animation<Offset>> = Rc::new(ConstantAnimation::new(Offset::ZERO));
     let drawn_by = |track: Option<(MotionTrack, MotionTrack)>| {
@@ -537,7 +554,7 @@ pub(super) fn harness_a_tracked_transform_is_hit_where_its_track_puts_it() {
     let [tracked] = layers.as_slice() else {
         panic!("one transform layer expected, found {}", layers.len());
     };
-    assert_eq!(tracked.motion(), Motion::Moving);
+    assert_eq!(tracked.motion(), TransformMotion::Moving);
     let settled = drawn(&run).settles_at();
     // A hit revision promises nothing while the track moves at the time asked about: the same
     // revision answers differently a tick later (issue #3589).
@@ -638,7 +655,8 @@ pub(super) fn harness_a_tracked_transform_is_hit_where_its_track_puts_it() {
 /// -    if shown == next {
 /// +    if true {
 /// ```
-pub(super) fn harness_an_animated_transforms_track_follows_its_node() {
+#[test]
+fn harness_an_animated_transforms_track_follows_its_node() {
     /// The track drawn over a child of `size`.
     fn track_of<M: Movement>(size: Size, node: RenderAnimatedTransform<M>) -> TransformTrack {
         // A box of no size paints nothing itself: the child draws outside it.
@@ -705,9 +723,10 @@ pub(super) fn harness_an_animated_transforms_track_follows_its_node() {
 /// -                return None;
 /// +                continue;
 /// ```
-pub(super) fn harness_an_animated_transform_that_loses_its_layer_is_repainted() {
+#[test]
+fn harness_an_animated_transform_that_loses_its_layer_is_repainted() {
     let place = Rc::new(Cell::new(0.25));
-    let source = Placed {
+    let source = ManualSlide {
         changed: ChangeNotifier::new(),
         across: Rc::clone(&place),
     };
@@ -751,12 +770,12 @@ pub(super) fn harness_an_animated_transform_that_loses_its_layer_is_repainted() 
 
 /// A slide that is under way all the time, at the fraction the test sets.
 #[derive(Debug, Clone)]
-struct Placed {
+struct ManualSlide {
     changed: ChangeNotifier,
     across: Rc<Cell<f64>>,
 }
 
-impl Listenable for Placed {
+impl Listenable for ManualSlide {
     fn listen(&self, listener: ListenerCallback) -> Subscription {
         self.changed.listen(listener)
     }
@@ -765,7 +784,7 @@ impl Listenable for Placed {
     }
 }
 
-impl Animation<TranslationFraction> for Placed {
+impl Animation<TranslationFraction> for ManualSlide {
     fn value(&self) -> TranslationFraction {
         TranslationFraction::new(self.across.get(), 0.0)
     }
@@ -790,7 +809,8 @@ impl Animation<TranslationFraction> for Placed {
 /// +        self.view.alignment = alignment.into();
 /// +        self.view.origin = None;
 /// ```
-pub(super) fn harness_a_transform_pivots_about_its_alignment_and_its_origin() {
+#[test]
+fn harness_a_transform_pivots_about_its_alignment_and_its_origin() {
     let double = || RenderTransform::new(Matrix4::scaling(2.0, 2.0, 1.0));
     let right = Offset::new(10.0, 0.0);
     for (name, config, corner) in [
@@ -847,7 +867,8 @@ pub(super) fn harness_a_transform_pivots_about_its_alignment_and_its_origin() {
 /// -            .is_some_and(|drawn| drawn.is_settled(at));
 /// +            .is_some_and(|drawn| drawn.is_settled(at) && drawn.settles_at() > at);
 /// ```
-pub(super) fn harness_a_drawn_track_rests_where_its_picture_does() {
+#[test]
+fn harness_a_drawn_track_rests_where_its_picture_does() {
     let node = RenderAnimatedTransform::<Sliding>::new(Rc::new(ConstantAnimation::new(
         TranslationFraction::new(1.0, 0.0),
     )))
@@ -883,9 +904,10 @@ pub(super) fn harness_a_drawn_track_rests_where_its_picture_does() {
 /// -        (self.fit.borrow().as_ref()).is_none_or(|fit| fit.drawn.is_some())
 /// +        (self.fit.borrow().as_ref()).is_none_or(|fit| fit.drawn.is_some() || true)
 /// ```
-pub(super) fn harness_a_track_that_cannot_be_drawn_leaves_the_value() {
+#[test]
+fn harness_a_track_that_cannot_be_drawn_leaves_the_value() {
     let place = Rc::new(Cell::new(0.25));
-    let source = Placed {
+    let source = ManualSlide {
         changed: ChangeNotifier::new(),
         across: Rc::clone(&place),
     };
@@ -925,7 +947,8 @@ pub(super) fn harness_a_track_that_cannot_be_drawn_leaves_the_value() {
 /// -        about_centre(Matrix4::rotation_z(turns.rem_euclid(1.0) * TAU), size)
 /// +        about_centre(Matrix4::rotation_z(turns * TAU), size)
 /// ```
-pub(super) fn harness_a_turn_past_counting_shows_its_child() {
+#[test]
+fn harness_a_turn_past_counting_shows_its_child() {
     let turns = Rc::new(ConstantAnimation::new(f64::MAX));
     let run = button_in(RenderAnimatedTransform::<Turning>::new(turns));
     assert_eq!(run.draw_list().rects_of(Color::RED).len(), 1);
@@ -984,7 +1007,8 @@ impl Animation<Matrix4> for Panned {
 /// -            .all(|value| value.is_finite())
 /// +            .all(|_| true)
 /// ```
-pub(super) fn harness_animated_matrix_is_shown_as_the_animation_goes() {
+#[test]
+fn harness_animated_matrix_is_shown_as_the_animation_goes() {
     let source = Panned {
         changed: ChangeNotifier::new(),
         matrix: Rc::new(Cell::new(Matrix4::translation(60.0, 0.0, 0.0))),
@@ -1005,9 +1029,9 @@ pub(super) fn harness_animated_matrix_is_shown_as_the_animation_goes() {
 
     assert_eq!(layer_motions(&run), [], "at rest it is an offset");
     let (_, x, motions) = step(&mut run, pan(60.0), true);
-    assert_eq!((x, &motions[..]), (60.0, &[Motion::Moving][..]));
+    assert_eq!((x, &motions[..]), (60.0, &[TransformMotion::Moving][..]));
     let (patched, x, motions) = step(&mut run, pan(75.0), true);
-    assert_eq!((x, &motions[..]), (75.0, &[Motion::Moving][..]));
+    assert_eq!((x, &motions[..]), (75.0, &[TransformMotion::Moving][..]));
     assert!(patched <= PATCH_REPAINTS, "a step paints {patched}");
     assert!(run.hit(80.0, 20.0).contains(&run.id("button")));
     assert!(!run.hit(70.0, 20.0).contains(&run.id("button")));
@@ -1036,7 +1060,8 @@ pub(super) fn harness_animated_matrix_is_shown_as_the_animation_goes() {
 /// -        RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS
 /// +        RenderUpdateImpact::NONE
 /// ```
-pub(super) fn harness_animated_matrix_pivots_about_its_alignment() {
+#[test]
+fn harness_animated_matrix_pivots_about_its_alignment() {
     let twice: Rc<dyn Animation<Matrix4>> =
         Rc::new(ConstantAnimation::new(Matrix4::scaling(2.0, 2.0, 1.0)));
     let about = |alignment: Alignment| {

@@ -41,7 +41,7 @@ const _: () = assert!(
 /// 64-bit target.
 #[derive(Debug)]
 enum AttachmentState {
-    Unattached(Unattached),
+    Unattached(UnattachedNode),
     Attached {
         invalidation: crate::pipeline::LocalRenderInvalidationHandle,
     },
@@ -49,7 +49,7 @@ enum AttachmentState {
 
 /// A node outside an attached interval.
 #[derive(Debug, Clone, Copy)]
-enum Unattached {
+enum UnattachedNode {
     /// Never attached, or detached after the interval it names.
     Detached(Option<AttachmentEpoch>),
     /// Leaving the interval it names: admission withdrawn, cleanup running.
@@ -57,13 +57,13 @@ enum Unattached {
 }
 
 impl AttachmentState {
-    const NEW: Self = Self::Unattached(Unattached::Detached(None));
+    const NEW: Self = Self::Unattached(UnattachedNode::Detached(None));
 
     fn next_epoch(&self) -> Option<AttachmentEpoch> {
         match *self {
-            Self::Unattached(Unattached::Detached(None)) => Some(AttachmentEpoch::FIRST),
-            Self::Unattached(Unattached::Detached(Some(previous))) => Some(previous.next()),
-            Self::Attached { .. } | Self::Unattached(Unattached::Detaching(_)) => None,
+            Self::Unattached(UnattachedNode::Detached(None)) => Some(AttachmentEpoch::FIRST),
+            Self::Unattached(UnattachedNode::Detached(Some(previous))) => Some(previous.next()),
+            Self::Attached { .. } | Self::Unattached(UnattachedNode::Detaching(_)) => None,
         }
     }
 
@@ -77,7 +77,7 @@ impl AttachmentState {
     fn is_detached_after(&self, epoch: AttachmentEpoch) -> bool {
         matches!(
             *self,
-            Self::Unattached(Unattached::Detached(Some(previous))) if previous == epoch
+            Self::Unattached(UnattachedNode::Detached(Some(previous))) if previous == epoch
         )
     }
 
@@ -88,7 +88,7 @@ impl AttachmentState {
         let Some(epoch) = self.epoch() else {
             return false;
         };
-        let detaching = Self::Unattached(Unattached::Detaching(epoch));
+        let detaching = Self::Unattached(UnattachedNode::Detaching(epoch));
         if let Self::Attached { invalidation, .. } = std::mem::replace(self, detaching) {
             invalidation.withdraw();
         }
@@ -98,10 +98,10 @@ impl AttachmentState {
     /// Moves a detaching node to detached. Returns `false`, unchanged, when
     /// the node was not detaching.
     fn end_detachment(&mut self) -> bool {
-        let Self::Unattached(Unattached::Detaching(epoch)) = *self else {
+        let Self::Unattached(UnattachedNode::Detaching(epoch)) = *self else {
             return false;
         };
-        *self = Self::Unattached(Unattached::Detached(Some(epoch)));
+        *self = Self::Unattached(UnattachedNode::Detached(Some(epoch)));
         true
     }
 
@@ -195,9 +195,15 @@ impl<P: Protocol> RenderEntry<P> {
     /// - Depth 0
     #[must_use]
     pub fn new(render_object: Box<dyn RenderObject<P>>) -> Self {
+        let state = RenderState::new();
+        if render_object.hit_test_stays_in_size() {
+            state
+                .flags()
+                .set(crate::storage::flags::RenderFlags::HIT_TEST_STAYS_IN_SIZE);
+        }
         Self {
             render_object: Some(render_object),
-            state: RenderState::new(),
+            state,
             links: NodeLinks::new(),
             attachment: AttachmentState::NEW,
             site: flui_foundation::CreationSite::unknown(),

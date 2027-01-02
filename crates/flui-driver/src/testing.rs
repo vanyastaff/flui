@@ -75,8 +75,8 @@ use serde_json::Value;
 use crate::coordinates::WindowGeometry;
 use crate::error::{Error, Result};
 use crate::lane::{
-    AccessibilityApi, ActingInput, ActivityGuard, Delivered, ForeignInput, Lane, LaneCapabilities,
-    PositionFidelity,
+    AccessibilityApi, ActingInput, ActivityGuard, DeliveryCount, ForeignInput, Lane,
+    LaneCapabilities, PositionFidelity,
 };
 use crate::pixels::Image;
 use crate::steps::OsEvent;
@@ -340,7 +340,7 @@ impl ScriptedLane {
         }
         if self.hanging_sends {
             return Err(Error::Timeout {
-                awaited: crate::error::Awaited::Host,
+                awaited: crate::error::AwaitedCondition::Host,
                 effect: Some(Effect::new(EffectKind::MayHaveRun)),
                 message: "the scripted OS did not answer the send".into(),
                 retry: Retry::Never,
@@ -442,7 +442,7 @@ impl Lane for ScriptedLane {
         Ok(())
     }
 
-    fn send_counted(&mut self, event: &OsEvent, delivered: &mut Delivered) -> Result<()> {
+    fn send_counted(&mut self, event: &OsEvent, delivery_count: &mut DeliveryCount) -> Result<()> {
         // Typed one keystroke per character: the OS answers before any keystroke, and one budget
         // across the lane's events is spent where it is held.
         if matches!(event, OsEvent::Text(_)) && self.keystrokes_before_focus_lost.is_some() {
@@ -452,7 +452,7 @@ impl Lane for ScriptedLane {
             (event, self.keystrokes_before_focus_lost.as_mut())
         {
             for _ in text.chars() {
-                let typed = delivered.send(&ActingInput, || {
+                let typed = delivery_count.send(&ActingInput, || {
                     if *left == 0 {
                         return Err(Error::NotForeground {
                             message: "the scripted window lost the focus: the input is not sent \
@@ -475,7 +475,7 @@ impl Lane for ScriptedLane {
             self.log_sent(event);
             return Ok(());
         }
-        delivered
+        delivery_count
             .send(event, || self.send(event))
             .map_err(Error::from)
     }
@@ -823,7 +823,7 @@ fn serve(
     let mut lines = LineReader::new(crate::connection::MAX_REPLY);
     let mut chunk = vec![0_u8; 8192];
     let mut admitted: Option<ClientRole> = None;
-    let mut held = Held::default();
+    let mut withheld_reply = WithheldReply::default();
     let greeted = match hello {
         ServerLine::Hello { hello } => Some(hello.epoch),
         _ => None,
@@ -864,7 +864,7 @@ fn serve(
             let request = match serde_json::from_slice::<ClientLine<Value>>(&line) {
                 Ok(ClientLine::Request(request)) => request,
                 Ok(ClientLine::Cancel(withdrawn)) => {
-                    if let Some(answer) = held.withdrawn(&withdrawn.cancel) {
+                    if let Some(answer) = withheld_reply.withdrawn(&withdrawn.cancel) {
                         write_line(writing, &answer, written)?;
                     }
                     continue;
@@ -917,7 +917,7 @@ fn serve(
                     ServerLine::answer(request.id, Ok(result))
                 }
                 Reply::ErrorOnceWithdrawn(error) => {
-                    held.hold(request.id, error);
+                    withheld_reply.hold(request.id, error);
                     continue;
                 }
                 Reply::Close => return Ok(()),
@@ -966,9 +966,9 @@ fn queued(id: &RequestId) -> ServerLine<Value> {
 
 /// The request a stand-in holds until its client withdraws it, and the error it then answers.
 #[derive(Default)]
-struct Held(Option<(RequestId, ErrorObject)>);
+struct WithheldReply(Option<(RequestId, ErrorObject)>);
 
-impl Held {
+impl WithheldReply {
     fn hold(&mut self, id: RequestId, error: ErrorObject) {
         self.0 = Some((id, error));
     }

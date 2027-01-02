@@ -34,7 +34,9 @@ use objc2_core_graphics::{
 };
 
 use crate::error::Result;
-use crate::lane::macos::activity::{self, Motion, Observed, STOPPED_WATCHING, TapEvent, Watcher};
+use crate::lane::macos::activity::{
+    self, Motion, ObservedTapEvent, STOPPED_WATCHING, TapEvent, Watcher,
+};
 use crate::lane::macos::quartz::{granted, lane_error};
 use crate::lane::macos::safety::{self, Permission, Refusal};
 use crate::lane::{ActivityGuard, ForeignInput};
@@ -227,7 +229,7 @@ unsafe extern "C-unwind" fn tap_callback(
         // SAFETY: the event the tap passes is valid for the call.
         let event_ref = unsafe { event.as_ref() };
         let field = |which| CGEvent::integer_value_field(Some(event_ref), which);
-        TapEvent::Event(Observed::new(
+        TapEvent::Event(ObservedTapEvent::new(
             motion,
             field(CGEventField::EventSourceStateID),
             field(CGEventField::EventSourceUserData),
@@ -273,8 +275,8 @@ fn watch(ready: &Sender<Start>, report: Sender<&'static str>, stop: &AtomicBool)
         ));
         return;
     };
-    let installed = Installed::new(&tap);
-    let Some(installed) = installed else {
+    let installed_tap = InstalledTap::new(&tap);
+    let Some(installed_tap) = installed_tap else {
         let _ = ready.send(Start::Failed(
             "the event tap's run-loop source could not be added".to_owned(),
         ));
@@ -284,7 +286,7 @@ fn watch(ready: &Sender<Start>, report: Sender<&'static str>, stop: &AtomicBool)
     CGEvent::tap_enable(&tap, true);
     if ready.send(Start::Watching).is_err() {
         // `arm` gave up waiting: remove the tap, and end.
-        drop(installed);
+        drop(installed_tap);
         return;
     }
     let turn = TURN.as_secs_f64();
@@ -297,18 +299,18 @@ fn watch(ready: &Sender<Start>, report: Sender<&'static str>, stop: &AtomicBool)
             break;
         }
     }
-    drop(installed);
+    drop(installed_tap);
 }
 
 /// The tap's run-loop source on the watching thread's run loop, and the tap: removed and
 /// invalidated when the thread ends, before the state the callback reads goes.
-struct Installed<'a> {
+struct InstalledTap<'a> {
     tap: &'a CFMachPort,
     source: CFRetained<CFRunLoopSource>,
     run_loop: CFRetained<CFRunLoop>,
 }
 
-impl<'a> Installed<'a> {
+impl<'a> InstalledTap<'a> {
     fn new(tap: &'a CFMachPort) -> Option<Self> {
         let source = CFMachPort::new_run_loop_source(None, Some(tap), 0)?;
         let run_loop = CFRunLoop::current()?;
@@ -323,7 +325,7 @@ impl<'a> Installed<'a> {
     }
 }
 
-impl Drop for Installed<'_> {
+impl Drop for InstalledTap<'_> {
     fn drop(&mut self) {
         CGEvent::tap_enable(self.tap, false);
         // SAFETY: the default mode, a constant Core Foundation exports.

@@ -19,7 +19,7 @@ fn main() {
 }
 
 #[cfg(target_os = "linux")]
-#[path = "support/sway_x11.rs"]
+#[path = "common/sway_x11.rs"]
 #[expect(
     dead_code,
     reason = "the session's screen is the readback harnesses', which this one does not read"
@@ -27,7 +27,7 @@ fn main() {
 mod sway_x11;
 
 #[cfg(target_os = "linux")]
-#[path = "support/wayland_clients.rs"]
+#[path = "common/wayland_clients.rs"]
 #[expect(
     dead_code,
     reason = "a clipboard read is the selection harnesses', which this one does not make"
@@ -98,7 +98,7 @@ mod cases {
 
     /// What the input method was last told, as of its last `done`.
     #[derive(Debug, Default, Clone, PartialEq, Eq)]
-    struct Told {
+    struct InputMethodState {
         active: bool,
         surrounding: Option<(String, u32, u32)>,
         purpose: Option<u32>,
@@ -109,9 +109,9 @@ mod cases {
         manager: Option<ZwpInputMethodManagerV2>,
         seat: Option<WlSeat>,
         /// Pending since the last `done`.
-        pending: Told,
+        pending: InputMethodState,
         /// As of the last `done`.
-        told: Told,
+        input_method_state: InputMethodState,
         /// How many `done`s came: the serial each commit names.
         dones: u32,
     }
@@ -174,9 +174,9 @@ mod cases {
             match event {
                 zwp_input_method_v2::Event::Activate => {
                     // The protocol resets the state an activation brings.
-                    state.pending = Told {
+                    state.pending = InputMethodState {
                         active: true,
-                        ..Told::default()
+                        ..InputMethodState::default()
                     };
                 }
                 zwp_input_method_v2::Event::Deactivate => {
@@ -195,7 +195,7 @@ mod cases {
                 }
                 zwp_input_method_v2::Event::Done => {
                     state.dones = state.dones.wrapping_add(1);
-                    state.told = state.pending.clone();
+                    state.input_method_state = state.pending.clone();
                 }
                 zwp_input_method_v2::Event::Unavailable => {
                     panic!("another input method holds sway's seat");
@@ -261,12 +261,17 @@ mod cases {
     }
 
     /// Turn both sides until `done` holds, bounded at [`STEP`].
-    fn until(client: &Client, ime: &mut InputMethod, what: &str, done: impl Fn(&Told) -> bool) {
+    fn until(
+        client: &Client,
+        ime: &mut InputMethod,
+        what: &str,
+        done: impl Fn(&InputMethodState) -> bool,
+    ) {
         let deadline = Instant::now() + STEP;
         loop {
             client.turn();
             ime.roundtrip();
-            if done(&ime.state.told) {
+            if done(&ime.state.input_method_state) {
                 return;
             }
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
@@ -294,9 +299,12 @@ mod cases {
         let host = flui_native::testing::wayland::text_store_host(client.window.as_ref())
             .expect("sway offers zwp_text_input_v3");
         host.focus_store(Some(Rc::clone(store) as Rc<dyn TextStore>));
-        until(&client, &mut ime, "the input method to activate", |told| {
-            told.active
-        });
+        until(
+            &client,
+            &mut ime,
+            "the input method to activate",
+            |input_method_state| input_method_state.active,
+        );
         (client, ime)
     }
 
@@ -308,7 +316,7 @@ mod cases {
         let store = InMemoryTextStore::new("ab");
         let (client, mut ime) = field("compose", &store);
         assert_eq!(
-            ime.state.told.surrounding,
+            ime.state.input_method_state.surrounding,
             Some(("ab".to_owned(), 2, 2)),
             "the input method reads the field as it activates"
         );
@@ -338,7 +346,9 @@ mod cases {
             &client,
             &mut ime,
             "the field's text after the commit",
-            |told| told.surrounding == Some(("ab日本".to_owned(), 8, 8)),
+            |input_method_state| {
+                input_method_state.surrounding == Some(("ab日本".to_owned(), 8, 8))
+            },
         );
     }
 
@@ -346,7 +356,10 @@ mod cases {
         let store = InMemoryTextStore::new("aéb");
         store.app_select(Selection::collapsed(Utf16Offset::new(2)));
         let (client, mut ime) = field("delete", &store);
-        assert_eq!(ime.state.told.surrounding, Some(("aéb".to_owned(), 3, 3)));
+        assert_eq!(
+            ime.state.input_method_state.surrounding,
+            Some(("aéb".to_owned(), 3, 3))
+        );
 
         // `é` is two bytes before the caret, `b` one after.
         ime.method.delete_surrounding_text(2, 1);
@@ -359,8 +372,11 @@ mod cases {
         let store = InMemoryTextStore::new("");
         let (client, mut ime) = field("typed", &store);
         store.app_replace(span(0, 0), "héllo");
-        until(&client, &mut ime, "the application's text", |told| {
-            told.surrounding == Some(("héllo".to_owned(), 6, 6))
-        });
+        until(
+            &client,
+            &mut ime,
+            "the application's text",
+            |input_method_state| input_method_state.surrounding == Some(("héllo".to_owned(), 6, 6)),
+        );
     }
 }

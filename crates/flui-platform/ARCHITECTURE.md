@@ -15,7 +15,7 @@ this one path (ADR-0151 §9).
 - **No logging.** A condition the contract meets is the caller's outcome, never a
   log line the contract decides on (ADR-0151 §7): a refusal is an error the
   function returns, a bound applied to untrusted input returns its count
-  beside the value for the host that bounds to report (`Opened::bounded`), and
+  beside the value for the host that bounds to report (`OpenedItems::bounded`), and
   an edit refused in a text-store grant that runs after its request returned
   goes to the reporter the caller handed in (`commit_composition_in_place`,
   `project_ime_event`). `tracing` is in this crate's `reach-forbid`; the one path to
@@ -61,7 +61,7 @@ this one path (ADR-0151 §9).
   `window::os_options`), `input` (`PlatformInput`, `input::pointer`,
   `input::keyboard`, `input::capabilities`, `input::regions`,
   `EventTime`), `text` (`PlatformTextInput`, `ImeEvent`, `text::store`),
-  `transfer` (the clipboard's vocabulary, `transfer::data`,
+  `transfer` (the clipboard's vocabulary, what a drag and a clipboard carry,
   `transfer::drag`), `preferences` (with the locale and the regional
   formats), `haptics` (with the tier-1 `HapticFeedback`), `display`,
   `capability` and `notice`, beside the modules that are not an area. The
@@ -496,7 +496,7 @@ reduced motion from duration scaling. Vertical wheel lines/pages and horizontal
 character counts have separate representations. The accent colour is an
 `SrgbColor`: finite sRGB components and alpha in `0..=1`, refused rather than
 clamped outside it; scroll-bar visibility and what a click in the track does
-are separate observations (ADR-0359). The `preferences_contract` table
+are separate observations (ADR-0359). The `tests/preferences.rs`
 pins numeric admission, including adjacent rejected boundary values, subnormal
 text factors and both signs of zero. The widget contract
 `media_text_scaling_changes_the_laid_out_text` checks real paragraph layout at
@@ -514,7 +514,7 @@ fling limits with their validated sampling `DevicePixelRatio`. Host observations
 are comparison and invalidation evidence. `PlatformWindow::gesture_geometry`
 queries the consuming presentation's actual coordinate context: `Ok(None)` means
 unsupported, while a failed or invalid query is an error and must preserve the
-consumer's accepted projection. `preferences_contract` covers independent timing,
+consumer's accepted projection. `tests/preferences.rs` covers independent timing,
 per-context projection, zero axes and overflowing division.
 
 ### Platform services are capability traits in a contract crate
@@ -655,8 +655,8 @@ it a double makes a `Script<R, A>` per request type, a `Track<T>` per value the 
 - **One driver holds the clock.** The scenario shows only `now()`; the `ManualClock` is the
   `ScenarioDriver`'s, which `Scenario::drive` hands out once (a second is `AlreadyDriven`, so
   two hosts never move each other's time). `ScenarioDriver::advance` moves the clock and applies
-  what fell due in one call, and nothing else can move it: `HeadlessHost::clock()` and
-  the deprecated `flui_testing::tester::Tester::clock()` hand out a `HostClock` that reads the time and advances only through the
+  what fell due in one call, and nothing else can move it: `HeadlessHost::clock()`
+  hands out a `HostClock` that reads the time and advances only through the
   driver, and every path of the host that moves time (`pump`, `advance`, a replayed recording or
   pointer script) goes through it. `Scenario::next_due` is a deadline of the host's loop like a
   gesture's: `time_to_next_frame` and `pump_until_settled` wait for it.

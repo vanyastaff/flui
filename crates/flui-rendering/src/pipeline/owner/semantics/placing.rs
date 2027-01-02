@@ -1,18 +1,17 @@
 //! Where each node's coordinate space lies, and the arena made over around the nodes a pass kept
 //! (ADR-0483 §4).
 
-use flui_foundation::SemanticsId;
 use flui_foundation::arena::FrameVec;
 use flui_foundation::geometry::{Offset, Rect};
+use flui_foundation::{SemanticsId, ensure_stack};
 use flui_semantics::{AccessibilityNodeId, SemanticsNode, SemanticsOwner, SemanticsTree};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use super::super::subtree_arena::ensure_stack;
 use super::clips::NEGLIGIBLE;
 use super::marks::InPlace;
 use super::regions::{RegionIdentities, RegionSource, ReplacedNodes, SemanticsSource};
-use super::{Assembled, AssembledTree, BuiltSemanticsNode, SemanticsChild};
+use super::{AssembledSemantics, AssembledTree, BuiltSemanticsNode, SemanticsChild};
 
 /// Where an assembled node goes in the tree.
 #[derive(Debug, Clone, Copy, Default)]
@@ -27,27 +26,28 @@ pub(super) struct Placement {
 
 /// What placing found of the last tree in the new one.
 #[derive(Default)]
-pub(super) struct Placed {
+pub(super) struct PlacementDiff {
     /// The subtrees kept in each node in place, in the same order.
     kept_in_place: SmallVec<[Vec<SemanticsId>; 1]>,
     /// The subtrees kept in a new tree.
     kept: Vec<SemanticsId>,
 }
 
-/// Decides where the space of every node of `assembled` lies, and finds the subtrees that stay.
+/// Decides where the space of every node of `assembled_semantics` lies, and finds the subtrees that
+/// stay.
 ///
 /// `last` is the tree of the last pass, which still holds every node it had.
 pub(super) fn place(
-    assembled: &mut Assembled<'_>,
+    assembled_semantics: &mut AssembledSemantics<'_>,
     last: &SemanticsTree,
     regions: &RegionIdentities,
-) -> Placed {
-    let mut placed = Placed::default();
+) -> PlacementDiff {
+    let mut placed = PlacementDiff::default();
     // Where the space of each node in place lies in the window, for those placed after it: one
     // below another comes before it.
     let mut windows = FxHashMap::default();
     let mut before = None;
-    for InPlace { id, node, .. } in &mut assembled.in_place {
+    for InPlace { id, node, .. } in &mut assembled_semantics.in_place {
         windows.extend(before.take());
         let above = last.parent(*id).map(|parent| last.window_origin(parent));
         let mut kept = Vec::new();
@@ -55,7 +55,7 @@ pub(super) fn place(
         before = Some((*id, node.placement.window));
         placed.kept_in_place.push(kept);
     }
-    if let AssembledTree::New(Some(root)) = &mut assembled.tree {
+    if let AssembledTree::New(Some(root)) = &mut assembled_semantics.tree {
         windows.extend(before);
         place_under(root, None, last, regions, &windows, &mut placed.kept);
     }
@@ -198,24 +198,27 @@ fn identity_of(source: SemanticsSource, regions: &RegionIdentities) -> Accessibi
     }
 }
 
-/// Makes `assembled` the owner's tree, around the subtrees of the last one that [`place`] found in
-/// it. Returns the nodes that left, whose handlers are the caller's to drop.
+/// Makes `assembled_semantics` the owner's tree, around the subtrees of the last one that [`place`]
+/// found in it. Returns the nodes that left, whose handlers are the caller's to drop.
 pub(super) fn replace_tree(
     owner: &mut SemanticsOwner,
-    assembled: Assembled<'_>,
-    placed: Placed,
+    assembled_semantics: AssembledSemantics<'_>,
+    placed: PlacementDiff,
     regions: &RegionIdentities,
     hit_rects: &mut FxHashMap<RegionSource, Vec<Rect<f64>>>,
 ) -> ReplacedNodes {
     let tree = owner.tree_mut();
     let mut left = ReplacedNodes::new();
-    for (InPlace { id, node, .. }, kept) in assembled.in_place.into_iter().zip(placed.kept_in_place)
+    for (InPlace { id, node, .. }, kept) in assembled_semantics
+        .in_place
+        .into_iter()
+        .zip(placed.kept_in_place)
     {
         left.extend(tree.take_below(id, &kept));
         let (node, children) = insert_below(tree, *node, regions, hit_rects);
         left.extend(tree.replace_over(id, node, &children));
     }
-    if let AssembledTree::New(root) = assembled.tree {
+    if let AssembledTree::New(root) = assembled_semantics.tree {
         let others = tree.take_all_but(&placed.kept);
         if left.is_empty() {
             left = others.into();

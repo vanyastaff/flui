@@ -45,7 +45,7 @@ use super::EditorState;
 use super::bridge_slot::BridgeSlot;
 use super::main_thread;
 use super::native_call::{ClearsPending, EnvSlot, jni_native};
-use super::view_install::{Installed, Released, ViewHost, ViewInstall};
+use super::view_install::{InstallOutcome, ReleaseOutcome, ViewHost, ViewInstall};
 use crate::owner::signal::OwnerSignal;
 use crate::version::gate::android::AndroidApi;
 
@@ -61,10 +61,8 @@ const VIEW_CLASS: &str = "dev.flui.platform.FluiView";
 /// answered at once, from what the owner published earlier (ADR-0211,
 /// ADR-0348). The transport is the host's one [`DragTransport`].
 ///
-/// [`DragTransport`]: flui_platform::transfer::data::DragTransport
-pub(crate) trait ViewTransfer:
-    flui_platform::transfer::data::DragTransport + Send + Sync
-{
+/// [`DragTransport`]: flui_platform::transfer::DragTransport
+pub(crate) trait ViewTransfer: flui_platform::transfer::DragTransport + Send + Sync {
     /// The media types `nativeDrag` received, another application's, read
     /// within the bounds every host's drag holds a source to; a `null` array
     /// is empty.
@@ -103,15 +101,15 @@ pub(crate) trait ViewTransfer:
 
     /// FLUI's own drag, which the view runs, advertises `allowed` to a target
     /// of this activity, or has ended (`None`).
-    fn set_own(&self, allowed: Option<flui_platform::transfer::data::TransferActions>);
+    fn set_own(&self, allowed: Option<flui_platform::transfer::TransferActions>);
 
     /// The action FLUI's target took when FLUI's own drag dropped on it and what
     /// became of the drop, once.
     fn take_own_drop(
         &self,
     ) -> Option<(
-        flui_platform::transfer::data::TransferActions,
-        flui_platform::transfer::data::DropConclusion,
+        flui_platform::transfer::TransferActions,
+        flui_platform::transfer::DropConclusion,
     )>;
 
     /// The system drag source of a window over `view`, at `api`: the drags
@@ -420,17 +418,17 @@ impl JavaView {
     /// overtook tells nobody. Java main thread only.
     fn install(self: &Arc<Self>) {
         match self.installation.install(self) {
-            Installed::Ready => {
+            InstallOutcome::Ready => {
                 self.push_event(ViewEvent::Installed(Ok(())));
                 tracing::info!(target: "flui_native::android", "FluiView is installed");
             }
-            Installed::Refused { error, handle_kept } => {
+            InstallOutcome::Refused { error, handle_kept } => {
                 self.push_event(ViewEvent::Installed(Err(ViewMissing::Refused {
                     error,
                     handle_kept,
                 })));
             }
-            Installed::Detached => {}
+            InstallOutcome::Detached => {}
         }
     }
 
@@ -439,12 +437,12 @@ impl JavaView {
     /// is missing. An installation that had finished, or never began, leaves
     /// nothing to report.
     fn installation_stopped(self: &Arc<Self>, failure: &main_thread::PostFailure) {
-        let Some(released) = self.installation.stopped_short(self) else {
+        let Some(release_outcome) = self.installation.stopped_short(self) else {
             return;
         };
         self.push_event(ViewEvent::Installed(Err(ViewMissing::StoppedShort {
             failure: format!("{failure:?}"),
-            handle_kept: released == Released::Kept,
+            handle_kept: release_outcome == ReleaseOutcome::Kept,
         })));
     }
 
@@ -698,7 +696,7 @@ impl JavaView {
     pub(super) fn detach(self: &Arc<Self>) {
         let this = Arc::clone(self);
         main_thread::run(&self.app, "FluiView.detach", move || {
-            if this.installation.detach(&this) == Some(Released::Kept) {
+            if this.installation.detach(&this) == Some(ReleaseOutcome::Kept) {
                 tracing::warn!(
                     target: "flui_native::android",
                     "FluiView did not detach; its handle is kept"

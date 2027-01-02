@@ -520,7 +520,7 @@ a test that drives `flui-native` directly. Its obligations are exactly what `Pla
 registers today, as required methods with no default body: `ready(OwnerPlatform)` (the bootstrap
 that `PlatformReadyCallback` carried), `quit_requested`, `reopen`, `opened`, `session_end` (answering with
 `SessionEndAnswer`), `host_notice`, and the two queries the loop asks, `exit_policy` and
-`wake_deadline`. Nothing else is on it. `opened(&OwnerPlatform, Opened)` delivers the URLs and
+`wake_deadline`. Nothing else is on it. `opened(&OwnerPlatform, OpenedItems)` delivers the URLs and
 files the operating system activated the application with (ADR-0254 §4); its producers are the
 hosts' activation entries, and its consumer the runner, which opens each URL through the
 presentation's URL owner (ADR-0330 §5). System preferences keep the delivery ADR-0172 decided; no

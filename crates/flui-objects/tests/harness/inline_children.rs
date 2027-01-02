@@ -37,7 +37,7 @@ pub(super) const CHILDREN: [&str; 3] = ["c0", "c1", "c2"];
 
 /// What a frame asked of a [`Chip`].
 #[derive(Debug, Default)]
-pub(super) struct Asked {
+pub(super) struct ChipCalls {
     pub(super) layouts: Cell<usize>,
     pub(super) baselines: Cell<usize>,
     pub(super) paints: Cell<usize>,
@@ -57,7 +57,7 @@ pub(super) struct Chip {
     pub(super) refuses_dry: bool,
     /// Its layout panics.
     pub(super) panics: Rc<Cell<bool>>,
-    pub(super) asked: Rc<Asked>,
+    pub(super) calls: Rc<ChipCalls>,
     pub(super) color: Color,
     pub(super) label: &'static str,
 }
@@ -70,7 +70,7 @@ impl Chip {
             baseline: None,
             refuses_dry: false,
             panics: Rc::default(),
-            asked: Rc::default(),
+            calls: Rc::default(),
             color: Color::RED,
             label: "chip",
         }
@@ -81,8 +81,8 @@ impl Chip {
         self
     }
 
-    pub(super) fn asked(&self) -> Rc<Asked> {
-        Rc::clone(&self.asked)
+    pub(super) fn chip_calls(&self) -> Rc<ChipCalls> {
+        Rc::clone(&self.calls)
     }
 }
 
@@ -103,8 +103,8 @@ impl RenderBox for Chip {
         ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
     ) -> RenderResult<Size> {
         assert!(!self.panics.get(), "Chip: armed");
-        self.asked.layouts.set(self.asked.layouts.get() + 1);
-        self.asked.under.set(Some(*ctx.constraints()));
+        self.calls.layouts.set(self.calls.layouts.get() + 1);
+        self.calls.under.set(Some(*ctx.constraints()));
         Ok(ctx.constraints().constrain(self.size))
     }
 
@@ -132,7 +132,7 @@ impl RenderBox for Chip {
         &self,
         _baseline: TextBaseline,
     ) -> RenderResult<Option<f64>> {
-        self.asked.baselines.set(self.asked.baselines.get() + 1);
+        self.calls.baselines.set(self.calls.baselines.get() + 1);
         Ok(self.baseline)
     }
 
@@ -153,7 +153,7 @@ impl RenderBox for Chip {
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Leaf>) {
-        self.asked.paints.set(self.asked.paints.get() + 1);
+        self.calls.paints.set(self.calls.paints.get() + 1);
         let own = Rect::from_origin_size(Point::ZERO, ctx.size());
         ctx.canvas().draw_rect(own, &Paint::fill(self.color));
     }
@@ -293,7 +293,8 @@ const ABSENT: (bool, bool, bool) = (false, false, false);
 
 /// A child stands in its line between the words around it, and where the line has no room for it
 /// it goes to the next one.
-pub(super) fn harness_paragraph_places_an_inline_child_on_its_line() {
+#[test]
+fn harness_paragraph_places_an_inline_child_on_its_line() {
     let text = || paragraph(vec![words("Hello, "), widget(), words(" look")]);
     let run = shown(text(), vec![Chip::new(40.0, 10.0)], 1000.0);
     let chip = rect_of(&run, "c0");
@@ -311,7 +312,8 @@ pub(super) fn harness_paragraph_places_an_inline_child_on_its_line() {
 
 /// A child on the baseline stands there with its own, one without a baseline with its bottom
 /// edge, and only a child so aligned is asked for one.
-pub(super) fn harness_paragraph_aligns_an_inline_child_to_the_baseline() {
+#[test]
+fn harness_paragraph_aligns_an_inline_child_to_the_baseline() {
     let cases = [
         (
             PlaceholderAlignment::Baseline,
@@ -330,7 +332,7 @@ pub(super) fn harness_paragraph_aligns_an_inline_child_to_the_baseline() {
         ),
     ];
     for (alignment, chip, on_the_baseline) in cases {
-        let asked = chip.asked();
+        let chip_calls = chip.chip_calls();
         let text = paragraph(vec![words("x"), child(alignment), words("y")]);
         let run = shown(text, vec![chip], 1000.0);
         let line = of_paragraph(&run, |paragraph| {
@@ -340,19 +342,25 @@ pub(super) fn harness_paragraph_aligns_an_inline_child_to_the_baseline() {
         match on_the_baseline {
             Some(distance) => {
                 assert!(near(top + distance, line), "{alignment:?}: {top} on {line}");
-                assert!(asked.baselines.get() > 0, "{alignment:?}: read");
+                assert!(chip_calls.baselines.get() > 0, "{alignment:?}: read");
             }
-            None => assert_eq!(asked.baselines.get(), 0, "{alignment:?}: not read"),
+            None => assert_eq!(chip_calls.baselines.get(), 0, "{alignment:?}: not read"),
         }
     }
 }
 
 /// One layout of the paragraph is one layout of each child, and a child that changes its size
 /// moves the others and lays none of them out again.
-pub(super) fn harness_paragraph_lays_each_inline_child_out_once() {
+#[test]
+fn harness_paragraph_lays_each_inline_child_out_once() {
     let chips = vec![Chip::new(20.0, 10.0), Chip::new(30.0, 10.0)];
-    let asked: Vec<Rc<Asked>> = chips.iter().map(Chip::asked).collect();
-    let layouts = || -> Vec<usize> { asked.iter().map(|asked| asked.layouts.get()).collect() };
+    let chip_calls: Vec<Rc<ChipCalls>> = chips.iter().map(Chip::chip_calls).collect();
+    let layouts = || -> Vec<usize> {
+        chip_calls
+            .iter()
+            .map(|chip_calls| chip_calls.layouts.get())
+            .collect()
+    };
     let text = paragraph(vec![words("a "), widget(), words(" b "), widget()]);
     let mut run = shown(text, chips, 1000.0);
     assert_eq!(layouts(), [1, 1]);
@@ -374,19 +382,20 @@ pub(super) fn harness_paragraph_lays_each_inline_child_out_once() {
     ];
     for (alignment, is_asked) in alignments {
         let chip = Chip::new(20.0, 10.0).with_baseline(8.0);
-        let asked = chip.asked();
+        let chip_calls = chip.chip_calls();
         shown(
             paragraph(vec![words("a "), child(alignment)]),
             vec![chip],
             1000.0,
         );
-        assert_eq!(asked.baselines.get() > 0, is_asked, "{alignment:?}");
+        assert_eq!(chip_calls.baselines.get() > 0, is_asked, "{alignment:?}");
     }
 }
 
 /// A child behind the ellipsis has no place: it is laid out, since its size decided what fits,
 /// and neither painted, hit nor read; the one before it is.
-pub(super) fn harness_paragraph_drops_a_truncated_inline_child_from_paint_hits_and_semantics() {
+#[test]
+fn harness_paragraph_drops_a_truncated_inline_child_from_paint_hits_and_semantics() {
     let colors = [Color::RED, Color::BLUE];
     let chips = || {
         colors.map(|color| Chip {
@@ -408,15 +417,16 @@ pub(super) fn harness_paragraph_drops_a_truncated_inline_child_from_paint_hits_a
     assert_eq!(seen(&run, &colors), [SHOWN, SHOWN], "premise: both fit");
 
     let chips = chips().to_vec();
-    let asked = chips[1].asked();
+    let chip_calls = chips[1].chip_calls();
     let run = shown(text(), chips, 120.0);
     assert_eq!(seen(&run, &colors), [SHOWN, ABSENT]);
-    assert_eq!(asked.layouts.get(), 1, "the hidden child is laid out");
+    assert_eq!(chip_calls.layouts.get(), 1, "the hidden child is laid out");
 }
 
 /// The first child hidden, by an ellipsis at the start of the line, takes nothing from the one
 /// after it.
-pub(super) fn harness_paragraph_places_a_child_after_a_truncated_one() {
+#[test]
+fn harness_paragraph_places_a_child_after_a_truncated_one() {
     let colors = [Color::RED, Color::BLUE];
     let chips = colors.map(|color| Chip {
         color,
@@ -438,7 +448,8 @@ pub(super) fn harness_paragraph_places_a_child_after_a_truncated_one() {
 }
 
 /// A box the span sizes takes no child: the child of the measured one after it stands beside it.
-pub(super) fn harness_paragraph_places_a_child_after_a_fixed_placeholder() {
+#[test]
+fn harness_paragraph_places_a_child_after_a_fixed_placeholder() {
     let fixed = PlaceholderSpan::fixed(25.0, 10.0, PlaceholderAlignment::Baseline);
     let text = paragraph(vec![fixed.into(), widget()]);
     let run = shown(text, vec![Chip::new(40.0, 10.0)], 1000.0);
@@ -456,7 +467,8 @@ fn lefts(run: &FrameRun, count: usize) -> Vec<f64> {
 }
 
 /// In text read from right to left the first child is the rightmost.
-pub(super) fn harness_paragraph_orders_inline_children_right_to_left_in_rtl() {
+#[test]
+fn harness_paragraph_orders_inline_children_right_to_left_in_rtl() {
     let text = RenderParagraph::new(
         TextSpan::with_children(vec![words("שלום "), widget(), words(" עולם "), widget()]),
         TextDirection::Rtl,
@@ -472,7 +484,8 @@ pub(super) fn harness_paragraph_orders_inline_children_right_to_left_in_rtl() {
 
 /// Children among Hebrew words of an English line stand in the order those words are read, each
 /// at its own character.
-pub(super) fn harness_paragraph_places_inline_children_in_mixed_direction_text() {
+#[test]
+fn harness_paragraph_places_inline_children_in_mixed_direction_text() {
     let text = paragraph(vec![
         words("one "),
         widget(),
@@ -495,7 +508,8 @@ pub(super) fn harness_paragraph_places_inline_children_in_mixed_direction_text()
 }
 
 /// A justified line spreads its words, and a child moves with the words around it.
-pub(super) fn harness_paragraph_moves_an_inline_child_with_justified_text() {
+#[test]
+fn harness_paragraph_moves_an_inline_child_with_justified_text() {
     let laid_out = |align| {
         let text = paragraph(vec![
             words("one two "),
@@ -519,7 +533,8 @@ pub(super) fn harness_paragraph_moves_an_inline_child_with_justified_text() {
 
 /// The least and the most a paragraph takes hold its children's own, and its height at a width is
 /// that of its lines around them, all of them.
-pub(super) fn harness_paragraph_intrinsics_include_inline_children() {
+#[test]
+fn harness_paragraph_intrinsics_include_inline_children() {
     let chip = || Chip {
         least: 60.0,
         ..Chip::new(90.0, 40.0)
@@ -549,7 +564,8 @@ pub(super) fn harness_paragraph_intrinsics_include_inline_children() {
 
 /// The size and the baseline a paragraph predicts are those of its layout around its children,
 /// and a child that cannot be measured dry leaves the paragraph with no prediction.
-pub(super) fn harness_paragraph_dry_layout_includes_inline_children() {
+#[test]
+fn harness_paragraph_dry_layout_includes_inline_children() {
     let text = || paragraph(vec![words("ab cd "), widget(), words(" ef")]);
     let chip = || Chip::new(50.0, 40.0).with_baseline(9.0);
     for width in [1000.0, 60.0] {
@@ -587,15 +603,16 @@ pub(super) fn harness_paragraph_dry_layout_includes_inline_children() {
 }
 
 /// A child may take the width the paragraph may, whether its lines break or not, and any height.
-pub(super) fn harness_paragraph_bounds_a_child_by_its_own_width_when_it_does_not_wrap() {
+#[test]
+fn harness_paragraph_bounds_a_child_by_its_own_width_when_it_does_not_wrap() {
     for wrap in [TextWrap::Wrap, TextWrap::NoWrap] {
         for (width, taken) in [(80.0, 80.0), (f64::INFINITY, 200.0)] {
             let chip = Chip::new(200.0, 10.0);
-            let asked = chip.asked();
+            let chip_calls = chip.chip_calls();
             let text = paragraph(vec![words("ab "), widget()]).with_wrap(wrap);
             let run = shown(text, vec![chip], width);
             assert_eq!(
-                asked.under.get(),
+                chip_calls.under.get(),
                 Some(BoxConstraints::new(0.0, width, 0.0, f64::INFINITY)),
                 "{wrap:?} in {width}"
             );
@@ -606,7 +623,8 @@ pub(super) fn harness_paragraph_bounds_a_child_by_its_own_width_when_it_does_not
 
 /// The error of a paragraph with one more placeholder than children or one more child than
 /// placeholders, which says both numbers.
-pub(super) fn harness_paragraph_refuses_children_that_differ_from_its_placeholders() {
+#[test]
+fn harness_paragraph_refuses_children_that_differ_from_its_placeholders() {
     for (placeholders, children) in [(2, 1), (1, 2), (0, 1), (1, 0)] {
         let parts = std::iter::once(words("a "))
             .chain((0..placeholders).map(|_| widget()))
@@ -632,7 +650,8 @@ pub(super) fn harness_paragraph_refuses_children_that_differ_from_its_placeholde
 
 /// A layout that fails, by its own error or a child's panic, leaves no child to hit or read, not
 /// those of the layout before it, and the next one that succeeds shows them again.
-pub(super) fn harness_paragraph_shows_no_child_after_a_failed_layout() {
+#[test]
+fn harness_paragraph_shows_no_child_after_a_failed_layout() {
     let colors = [Color::RED];
     let one = || TextSpan::with_children(vec![words("a "), widget()]);
     let set = |run: &mut FrameRun, text: TextSpan| {
@@ -685,7 +704,8 @@ pub(super) fn harness_paragraph_shows_no_child_after_a_failed_layout() {
 
 /// A paragraph that embeds no child is the painter's own layout, one label and no clip of its
 /// children, with a box of a stated size in it too.
-pub(super) fn harness_paragraph_without_inline_children_lays_out_as_before() {
+#[test]
+fn harness_paragraph_without_inline_children_lays_out_as_before() {
     let fixed = PlaceholderSpan::fixed(25.0, 40.0, PlaceholderAlignment::Baseline);
     for (parts, label) in [
         (
@@ -713,7 +733,8 @@ pub(super) fn harness_paragraph_without_inline_children_lays_out_as_before() {
 
 /// A selected child is highlighted once, over what it paints, and the text around it behind its
 /// glyphs. One an ellipsis hides is highlighted as the ellipsis is, behind.
-pub(super) fn harness_paragraph_highlights_a_selected_inline_child_over_it() {
+#[test]
+fn harness_paragraph_highlights_a_selected_inline_child_over_it() {
     const HIGHLIGHT: Color = Color::rgba(0, 0, 255, 64);
     let mut text = paragraph(vec![words("ab "), widget(), words(" cd")]);
     let _ = text.set_selection_color(HIGHLIGHT);
@@ -771,7 +792,8 @@ pub(super) fn harness_paragraph_highlights_a_selected_inline_child_over_it() {
 
 /// The widgets in a link cut it, and it is one link to read where it has words in one part: the
 /// parts with none are no links beside it. A link with no words at all is a link in each part.
-pub(super) fn harness_paragraph_reads_a_link_by_its_words() {
+#[test]
+fn harness_paragraph_reads_a_link_by_its_words() {
     let lane = InteractionLane::try_new().expect("interaction lane");
     /// Its name, what the link holds, and the name of each link node read.
     type Case = (&'static str, Vec<InlineSpan>, Vec<Option<&'static str>>);
@@ -819,7 +841,8 @@ pub(super) fn harness_paragraph_reads_a_link_by_its_words() {
 
 /// Words of a link that are cut off name nothing, so the widget left of the link is the link; words
 /// that show name it, and the widget beside them is none.
-pub(super) fn harness_paragraph_reads_the_widget_of_a_link_whose_words_are_cut() {
+#[test]
+fn harness_paragraph_reads_the_widget_of_a_link_whose_words_are_cut() {
     let lane = InteractionLane::try_new().expect("interaction lane");
     let text = |max_lines, overflow| {
         paragraph(vec![
@@ -870,7 +893,8 @@ pub(super) fn harness_paragraph_reads_the_widget_of_a_link_whose_words_are_cut()
 
 /// A box that starts or stops clipping its text shows assistive technology other children, with
 /// nothing laid out again.
-pub(super) fn harness_paragraph_reads_its_children_by_the_box_that_clips_them() {
+#[test]
+fn harness_paragraph_reads_its_children_by_the_box_that_clips_them() {
     let text = |overflow| paragraph(vec![words("some words "), widget()]).with_overflow(overflow);
     let mount = |overflow| {
         RenderTester::mount(node(text(overflow), vec![Chip::new(30.0, 10.0)]))
@@ -903,7 +927,8 @@ pub(super) fn harness_paragraph_reads_its_children_by_the_box_that_clips_them() 
 
 /// A selectable text whose words are all silenced publishes none of them, and its children are
 /// read. One that is children alone silences nothing, and is published as the text it is.
-pub(super) fn harness_paragraph_reads_the_children_of_a_silenced_text() {
+#[test]
+fn harness_paragraph_reads_the_children_of_a_silenced_text() {
     let silent = |text: &str| TextSpan::new(text).with_semantics_label("").into();
     let rows: [(&str, Vec<InlineSpan>, bool); 3] = [
         (
@@ -942,7 +967,8 @@ pub(super) fn harness_paragraph_reads_the_children_of_a_silenced_text() {
 /// A routed link that says nothing is a link all the same, and the paragraph that publishes it is a
 /// text with parts read by themselves, as one with words or a child is: also around a box of a
 /// stated size, and where its words are silenced. Without a route there is nothing to read.
-pub(super) fn harness_paragraph_reads_a_routed_link_that_says_nothing() {
+#[test]
+fn harness_paragraph_reads_a_routed_link_that_says_nothing() {
     let lane = InteractionLane::try_new().expect("interaction lane");
     let link = |span: TextSpan| paragraph(vec![span.with_link("app://ada").into()]);
     let fixed = || -> InlineSpan {

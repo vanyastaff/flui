@@ -12,8 +12,6 @@ use flui_native::storage::{DataDirs, FileStore, data_dirs};
 use flui_native::testing::HeadlessPlatform;
 use flui_platform::{AppDataDir, StorageError, StorageName, StoredVersion, WriteMode};
 
-use crate::run_table;
-
 const NOTES: StorageName = StorageName::from_static("notes");
 const SESSION: StorageName = StorageName::machine_local("notes");
 
@@ -41,6 +39,7 @@ fn staged_files(dir: &Path) -> Vec<String> {
     })
 }
 
+#[test]
 fn first_write_creates_the_directory() {
     let dir = tempfile::tempdir().expect("temp dir");
     let dirs = separate_roots(dir.path());
@@ -61,6 +60,7 @@ fn first_write_creates_the_directory() {
     assert_eq!(staged_files(&dirs.roaming), Vec::<String>::new());
 }
 
+#[test]
 fn directory_in_place_of_the_file_is_inaccessible() {
     let dir = tempfile::tempdir().expect("temp dir");
     let dirs = separate_roots(dir.path());
@@ -82,6 +82,7 @@ fn directory_in_place_of_the_file_is_inaccessible() {
     );
 }
 
+#[test]
 fn a_stale_base_is_refused_with_conflict() {
     let dir = tempfile::tempdir().expect("temp dir");
     let store = FileStore::new(separate_roots(dir.path()));
@@ -114,6 +115,7 @@ fn a_stale_base_is_refused_with_conflict() {
     assert_eq!(stored.bytes.as_deref(), Some(&b"last"[..]));
 }
 
+#[test]
 fn a_locked_directory_refuses_based_writes_as_busy() {
     let dir = tempfile::tempdir().expect("temp dir");
     let dirs = separate_roots(dir.path());
@@ -137,6 +139,7 @@ fn a_locked_directory_refuses_based_writes_as_busy() {
         .expect("the write goes through once the lock is released");
 }
 
+#[test]
 fn a_value_over_the_limit_is_too_large() {
     let dir = tempfile::tempdir().expect("temp dir");
     let store = FileStore::new(separate_roots(dir.path()));
@@ -152,6 +155,7 @@ fn a_value_over_the_limit_is_too_large() {
     assert_eq!(stored.bytes.as_deref(), Some(&b"0123456789"[..]));
 }
 
+#[test]
 fn the_two_scopes_keep_equal_names_apart() {
     type Layout = fn(&Path) -> DataDirs;
     let layouts: [(&str, Layout); 3] = [
@@ -200,6 +204,7 @@ fn the_two_scopes_keep_equal_names_apart() {
 /// at once instead of reading a terabyte. Sparse files make that size free
 /// on Unix; NTFS would allocate it, so the row runs there only.
 #[cfg(unix)]
+#[test]
 fn a_stale_base_is_refused_without_reading_a_long_value() {
     let dir = tempfile::tempdir().expect("temp dir");
     let dirs = separate_roots(dir.path());
@@ -221,6 +226,7 @@ fn a_stale_base_is_refused_without_reading_a_long_value() {
 /// A pipe in the value's place is refused by every call at once: nothing
 /// waits for a writer that may never come.
 #[cfg(unix)]
+#[test]
 fn a_pipe_in_place_of_the_file_is_refused_without_waiting() {
     type Call = fn(&FileStore) -> Result<(), StorageError>;
     let calls: [(&str, Call); 3] = [
@@ -260,6 +266,7 @@ fn a_pipe_in_place_of_the_file_is_refused_without_waiting() {
     }
 }
 
+#[test]
 fn long_non_ascii_path_round_trips() {
     let dir = tempfile::tempdir().expect("temp dir");
     let mut root = dir.path().to_path_buf();
@@ -281,6 +288,7 @@ fn long_non_ascii_path_round_trips() {
     assert_eq!(stored.bytes.as_deref(), Some("текст 文本".as_bytes()));
 }
 
+#[test]
 fn data_dirs_place_each_scope_under_the_application_name() {
     let app = AppDataDir::try_new("dev.flui.notes").expect("an identifier is a directory name");
     if let Some(dirs) = data_dirs(&app) {
@@ -294,6 +302,7 @@ fn data_dirs_place_each_scope_under_the_application_name() {
 }
 
 #[cfg(windows)]
+#[test]
 fn read_only_target_is_inaccessible_not_busy() {
     let dir = tempfile::tempdir().expect("temp dir");
     let dirs = separate_roots(dir.path());
@@ -329,6 +338,7 @@ fn read_only_target_is_inaccessible_not_busy() {
 /// code an ACL gives; the state passes once the last handle closes, so the
 /// write must be retryable, never `Inaccessible`.
 #[cfg(windows)]
+#[test]
 fn a_target_pending_delete_is_busy_not_inaccessible() {
     use std::os::windows::fs::OpenOptionsExt;
 
@@ -375,6 +385,7 @@ fn a_target_pending_delete_is_busy_not_inaccessible() {
 }
 
 #[cfg(windows)]
+#[test]
 fn a_target_held_without_delete_sharing_is_busy() {
     use std::os::windows::fs::OpenOptionsExt;
 
@@ -405,6 +416,7 @@ fn a_target_held_without_delete_sharing_is_busy() {
     assert_eq!(staged_files(&dirs.roaming), Vec::<String>::new());
 }
 
+#[test]
 fn copy_aside_keeps_the_value_under_the_first_free_name() {
     let dir = tempfile::tempdir().expect("temp dir");
     let dirs = separate_roots(dir.path());
@@ -462,6 +474,7 @@ fn copy_aside_keeps_the_value_under_the_first_free_name() {
 /// own memory: every store it hands out for that application sees them,
 /// another application or another platform does not, and nothing reaches the
 /// user's data directories.
+#[test]
 fn a_headless_platform_keeps_values_in_memory_without_a_root() {
     let app = AppDataDir::try_new("dev.flui.headless-memory").expect("a directory name");
     let platform = HeadlessPlatform::new();
@@ -503,6 +516,7 @@ fn a_headless_platform_keeps_values_in_memory_without_a_root() {
 
 /// A headless platform given a root keeps the values on disk under it, one
 /// directory per scope and application.
+#[test]
 fn a_headless_data_root_keeps_values_on_disk_under_it() {
     let dir = tempfile::tempdir().expect("temp dir");
     let app = AppDataDir::try_new("app").expect("a directory name");
@@ -529,6 +543,7 @@ fn a_headless_data_root_keeps_values_on_disk_under_it() {
 /// The memory store answers as the file store does: a stale base is a
 /// conflict, the two scopes keep equal names apart, a copy aside takes the
 /// first free number in its scope, and a value over the limit is too large.
+#[test]
 fn the_memory_store_compares_and_copies_as_the_file_store_does() {
     let app = AppDataDir::try_new("dev.flui.headless-semantics").expect("a directory name");
     let store = HeadlessPlatform::new().data_store(&app);
@@ -580,66 +595,12 @@ fn the_memory_store_compares_and_copies_as_the_file_store_does() {
         Err(StorageError::TooLarge { len: 3, limit: 2 })
     ));
 }
-#[test]
-fn file_store_contract() {
-    let mut cases: Vec<(&str, fn())> = vec![
-        (
-            "first_write_creates_the_directory",
-            first_write_creates_the_directory,
-        ),
-        (
-            "directory_in_place_of_the_file_is_inaccessible",
-            directory_in_place_of_the_file_is_inaccessible,
-        ),
-        (
-            "a_stale_base_is_refused_with_conflict",
-            a_stale_base_is_refused_with_conflict,
-        ),
-        (
-            "a_locked_directory_refuses_based_writes_as_busy",
-            a_locked_directory_refuses_based_writes_as_busy,
-        ),
-        (
-            "a_value_over_the_limit_is_too_large",
-            a_value_over_the_limit_is_too_large,
-        ),
-        (
-            "the_two_scopes_keep_equal_names_apart",
-            the_two_scopes_keep_equal_names_apart,
-        ),
-        (
-            "long_non_ascii_path_round_trips",
-            long_non_ascii_path_round_trips,
-        ),
-        (
-            "data_dirs_place_each_scope_under_the_application_name",
-            data_dirs_place_each_scope_under_the_application_name,
-        ),
-        (
-            "copy_aside_keeps_the_value_under_the_first_free_name",
-            copy_aside_keeps_the_value_under_the_first_free_name,
-        ),
-        (
-            "a_headless_platform_keeps_values_in_memory_without_a_root",
-            a_headless_platform_keeps_values_in_memory_without_a_root,
-        ),
-        (
-            "a_headless_data_root_keeps_values_on_disk_under_it",
-            a_headless_data_root_keeps_values_on_disk_under_it,
-        ),
-        (
-            "the_memory_store_compares_and_copies_as_the_file_store_does",
-            the_memory_store_compares_and_copies_as_the_file_store_does,
-        ),
-    ];
-    cases.extend(platform_cases());
-    run_table("file_store_contract", &cases);
-}
 
 /// A stored value, a copy of it and the directories the store creates for
 /// them are reachable by their owner only, whatever the umask leaves to
 /// others.
 #[cfg(unix)]
+#[test]
 fn stored_values_and_their_copies_are_owner_only() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -673,42 +634,4 @@ fn stored_values_and_their_copies_are_owner_only() {
     ] {
         assert_eq!(mode_of(&created), 0o700, "{}", created.display());
     }
-}
-
-/// The rows only this platform can run.
-#[cfg(windows)]
-fn platform_cases() -> Vec<(&'static str, fn())> {
-    vec![
-        (
-            "read_only_target_is_inaccessible_not_busy",
-            read_only_target_is_inaccessible_not_busy,
-        ),
-        (
-            "a_target_held_without_delete_sharing_is_busy",
-            a_target_held_without_delete_sharing_is_busy,
-        ),
-        (
-            "a_target_pending_delete_is_busy_not_inaccessible",
-            a_target_pending_delete_is_busy_not_inaccessible,
-        ),
-    ]
-}
-
-/// The rows only this platform can run.
-#[cfg(unix)]
-fn platform_cases() -> Vec<(&'static str, fn())> {
-    vec![
-        (
-            "a_pipe_in_place_of_the_file_is_refused_without_waiting",
-            a_pipe_in_place_of_the_file_is_refused_without_waiting,
-        ),
-        (
-            "a_stale_base_is_refused_without_reading_a_long_value",
-            a_stale_base_is_refused_without_reading_a_long_value,
-        ),
-        (
-            "stored_values_and_their_copies_are_owner_only",
-            stored_values_and_their_copies_are_owner_only,
-        ),
-    ]
 }

@@ -14,16 +14,16 @@ struct in `crates/`.
 | `Router` | `Router<R: Routable>` + `RouterHandle<R>`, with `#[derive(Routable)]` on a route enum | `crates/flui-widgets/src/router/` |
 | `WidgetsApp` | `WidgetsApp` (`WidgetsApp::new(home)` or `WidgetsApp::router(router)`) | `crates/flui-widgets/src/app/widgets_app.rs` |
 | `MaterialApp` / `CupertinoApp` | `MaterialApp` / `CupertinoApp` | `crates/flui-material/src/app.rs`, `crates/flui-cupertino/src/app.rs` |
-| `WidgetTester` (`testWidgets`, `pumpWidget`, `pump`, `pumpAndSettle`, `tap`, `enterText`, `sendKeyEvent`) | `scenario::Tester` (`Tester::mount`, `replace_root`, `pump`, `pump_for`, `settle`, `tap`, `type_text`, `press_keys`), synchronous | `crates/flui-testing/src/scenario/tester.rs`, `crates/flui-testing/src/scenario/in_process.rs` |
+| `WidgetTester` (`testWidgets`, `pumpWidget`, `pump`, `pumpAndSettle`, `tap`, `enterText`, `sendKeyEvent`) | `Tester` (`Tester::mount`, `replace_root`, `pump`, `pump_for`, `settle`, `tap`, `type_text`, `press_keys`), synchronous | `crates/flui-testing/src/scenario/tester.rs`, `crates/flui-testing/src/scenario/in_process.rs` |
 | `tester.platformDispatcher` (`textScaleFactorTestValue`, `accessibilityFeaturesTestValue`, …), `tester.view` | `Tester::platform` on a headless tester (`set_system_preferences`, `set_motion`, `set_window_focused`, `set_window_visible`): each is heard at once, and the next `pump` builds what it changed | `crates/flui-testing/src/scenario/platform.rs` |
 | `find.text`, `find.byKey`, `find.bySemanticsLabel` | `find::text`, `find::id`, `find::button`, `find::role`: each a `Find` over the semantics tree, naming one element (`.all()`, `.first()`, `.nth(n)` widen it) | `crates/flui-testing/src/scenario/find.rs`, `crates/flui-protocol/src/locator.rs` |
 | `expect(finder, findsOneWidget)` | `t.expect(&find, exists())` (`gone()`, `count(n)`, `name`, `checked()`, `enabled()`, …) | `crates/flui-testing/src/scenario/matcher.rs` |
 
 ## Notes
 
-- **A test finds what a user perceives.** `flui::testing::scenario::find` builds the same `Find` the
+- **A test finds what a user perceives.** `flui::testing::find` builds the same `Find` the
   driver and an agent use, resolved over the window's semantics tree, so a test written against a
-  headless `scenario::Tester` runs unchanged on a device. `find.byType` and `find.byWidget` have no
+  headless `Tester` runs unchanged on a device. `find.byType` and `find.byWidget` have no
   counterpart: the semantics tree carries no widget types, and a type finder ties a test to how a
   screen is composed rather than to what it shows. A widget that publishes no semantics is found
   by the identifier its author gives a group around it

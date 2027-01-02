@@ -1,4 +1,4 @@
-//! [`Hosted`]: a value and the listener list that tells its readers, in the
+//! [`SharedListenable`]: a value and the listener list that tells its readers, in the
 //! one `Rc` allocation the value is shared through (ADR-0423 §1).
 
 use std::fmt;
@@ -11,7 +11,7 @@ use crate::panic::PanicRecovery;
 use crate::sequence::ListenerId;
 
 /// A value shared through one `Rc` that holds its own listener list, made by
-/// [`Hosted::new`].
+/// [`SharedListenable::new`].
 ///
 /// A [`ChangeNotifier`](super::ChangeNotifier) allocates its list apart from
 /// its owner the first time it is listened to, so that a [`Subscription`]
@@ -26,7 +26,7 @@ use crate::sequence::ListenerId;
 /// mid-round skipped, and the first panic resumed after the round
 /// (ADR-0287). The allocation is kept alive for the round.
 ///
-/// A `Hosted` moved out of its `Rc` (`Rc::into_inner`, `Rc::try_unwrap`) is
+/// A `SharedListenable` moved out of its `Rc` (`Rc::into_inner`, `Rc::try_unwrap`) is
 /// orphaned: the subscriptions made while it was shared can no longer reach
 /// it. That is the only way out of the allocation: the weak reference the
 /// value keeps to it makes `Rc::get_mut` refuse, so no `&mut` reaches a
@@ -39,9 +39,9 @@ use crate::sequence::ListenerId;
 /// ```
 /// use std::{cell::Cell, rc::Rc};
 ///
-/// use flui_foundation::{Hosted, Listenable};
+/// use flui_foundation::{SharedListenable, Listenable};
 ///
-/// let level = Hosted::new(Cell::new(0_u32));
+/// let level = SharedListenable::new(Cell::new(0_u32));
 /// let seen = Rc::new(Cell::new(0));
 /// let _listening = level.listen({
 ///     let (level, seen) = (Rc::downgrade(&level), Rc::clone(&seen));
@@ -55,15 +55,15 @@ use crate::sequence::ListenerId;
 /// level.notify();
 /// assert_eq!(seen.get(), 3);
 /// ```
-pub struct Hosted<T> {
+pub struct SharedListenable<T> {
     listeners: ListenerStorage<()>,
     /// The allocation this value lives in: what a subscription detaches
     /// through. Dead once the value left it.
-    this: Weak<Hosted<T>>,
+    this: Weak<SharedListenable<T>>,
     value: T,
 }
 
-impl<T: 'static> Hosted<T> {
+impl<T: 'static> SharedListenable<T> {
     /// `value` with an empty listener list, in one `Rc` allocation.
     pub fn new(value: T) -> Rc<Self> {
         Rc::new_cyclic(|this| Self {
@@ -99,7 +99,7 @@ impl<T: 'static> Hosted<T> {
         let mut recovery = PanicRecovery::new();
         {
             let mut scope = recovery.scope();
-            Notifier::<()>::deliver(&self.listeners, &(), None, &mut scope, || {}, None);
+            Notifier::<()>::deliver(&self.listeners, &(), None, &mut scope, None::<fn()>, None);
             scope.retire(held);
         }
         recovery.finish();
@@ -127,7 +127,7 @@ impl<T: 'static> Hosted<T> {
     }
 }
 
-/// Reports a `listen` or `notify` on a [`Hosted`] moved out of its `Rc`,
+/// Reports a `listen` or `notify` on a [`SharedListenable`] moved out of its `Rc`,
 /// once the value has done what it does in a release build: no listener of
 /// it would ever be told again, so the misuse must not pass quietly.
 #[cold]
@@ -135,7 +135,7 @@ impl<T: 'static> Hosted<T> {
 fn orphan_used(operation: &'static str) {
     #[cfg(debug_assertions)]
     panic!(
-        "BUG: Hosted::{operation} on a value moved out of the Rc that Hosted::new made: \
+        "BUG: SharedListenable::{operation} on a value moved out of the Rc that SharedListenable::new made: \
          its subscriptions cannot reach it, so it tells no listener"
     );
     #[cfg_attr(
@@ -149,12 +149,12 @@ fn orphan_used(operation: &'static str) {
         tracing::warn!(
             target: "flui.notifier",
             operation,
-            "Hosted used after it was moved out of its Rc: it tells no listener"
+            "SharedListenable used after it was moved out of its Rc: it tells no listener"
         );
     }
 }
 
-impl<T> Deref for Hosted<T> {
+impl<T> Deref for SharedListenable<T> {
     type Target = T;
 
     fn deref(&self) -> &T {
@@ -162,13 +162,13 @@ impl<T> Deref for Hosted<T> {
     }
 }
 
-impl<T: 'static> SubscribedChannel for Hosted<T> {
+impl<T: 'static> SubscribedChannel for SharedListenable<T> {
     fn detach_listener(&self, id: ListenerId) {
         self.listeners.detach_listener(id);
     }
 }
 
-impl<T: 'static> Listenable for Hosted<T> {
+impl<T: 'static> Listenable for SharedListenable<T> {
     fn listen_with_recovery(&self, relay: ListenerObserver) -> Subscription {
         self.admit(NotificationCallback::relay(Rc::new(
             move |(): &(), recovery: &mut crate::panic::RecoveryScope<'_>| relay(recovery),
@@ -180,9 +180,9 @@ impl<T: 'static> Listenable for Hosted<T> {
     }
 }
 
-impl<T: fmt::Debug> fmt::Debug for Hosted<T> {
+impl<T: fmt::Debug> fmt::Debug for SharedListenable<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Hosted")
+        f.debug_struct("SharedListenable")
             .field("value", &self.value)
             .field("listeners", &self.listeners.len())
             .field("shared", &(self.this.strong_count() > 0))

@@ -23,7 +23,7 @@
 use flui_foundation::arena::{FrameArena, FrameBox, FrameVec};
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
 use flui_foundation::work_track::WorkKind;
-use flui_foundation::{RenderId, TextDirection};
+use flui_foundation::{RenderId, TextDirection, ensure_stack};
 use flui_semantics::{SemanticsConfiguration, SemanticsRegions, SemanticsTree};
 use rustc_hash::FxHashMap;
 use std::rc::Rc;
@@ -36,10 +36,7 @@ use crate::{
     traits::SemanticsClip,
 };
 
-use super::{
-    PipelineOwner, paint_poison::PaintPoison, placement::popup_placement,
-    subtree_arena::ensure_stack,
-};
+use super::{PipelineOwner, paint_poison::PaintPoison, placement::popup_placement};
 
 #[cfg(any(test, feature = "testing"))]
 mod assembly_record;
@@ -67,7 +64,7 @@ use clips::{
 use collections::reconcile_collections;
 #[cfg(any(test, feature = "testing"))]
 use full_walk_check::walk_the_whole_tree;
-use kept::{ChildPlace, KeptNode, KeptSubtrees, Shared, SubtreeRecord};
+use kept::{ChildPlace, KeptNode, KeptSubtrees, SiblingSurroundings, SubtreeRecord};
 use laid_out::Arrangement;
 use marks::{InPlace, MarkedChildren, MarkedPaths, walk_marked_children};
 use placing::{Placement, place, replace_tree};
@@ -198,18 +195,18 @@ impl PipelineOwner {
                     marks: &marks,
                 });
                 let mut memberships = FxHashMap::default();
-                let assembled = assemble_and_reconcile(
+                let assembled_semantics = assemble_and_reconcile(
                     Walk {
                         tree: render_tree,
                         last,
                     },
-                    self.root_id.map(crate::storage::Held::id),
+                    self.root_id.map(crate::storage::ResolvedId::id),
                     &mut regions,
                     &mut memberships,
                 );
                 self.semantics_regions.marks = marks;
-                let mut assembled = match assembled {
-                    Ok(assembled) => assembled,
+                let mut assembled_semantics = match assembled_semantics {
+                    Ok(assembled_semantics) => assembled_semantics,
                     Err(error) => {
                         regions.callbacks.rejected = true;
                         let _ = self.scheduler.exit_phase(PhaseKind::Semantics);
@@ -221,23 +218,28 @@ impl PipelineOwner {
                 if let Err(error) = self.semantics_regions.prepare(&regions, render_tree) {
                     regions.callbacks.rejected = true;
                     let _ = self.scheduler.exit_phase(PhaseKind::Semantics);
-                    retire_rejected_tree(assembled);
+                    retire_rejected_tree(assembled_semantics);
                     return Err(crate::error::RenderError::Semantics(error));
                 }
                 self.semantics_regions.assign_text_runs(
-                    assembled.roots_mut(),
+                    assembled_semantics.roots_mut(),
                     render_tree,
                     &self.frame_arena,
                 );
                 #[cfg(any(test, feature = "testing"))]
-                let assembly = assembly_record::SemanticsAssembly::of(&assembled, &regions);
-                let placed = place(&mut assembled, owner.tree(), &self.semantics_regions);
+                let assembly =
+                    assembly_record::SemanticsAssembly::of(&assembled_semantics, &regions);
+                let placed = place(
+                    &mut assembled_semantics,
+                    owner.tree(),
+                    &self.semantics_regions,
+                );
                 // Nothing authored runs while the arena changes: the nodes that leave it
                 // are handed on to be dropped with the pass's own handlers.
                 let mut kept = std::mem::take(&mut self.semantics_regions.kept);
                 regions.callbacks.replaced = replace_tree(
                     owner,
-                    assembled,
+                    assembled_semantics,
                     placed,
                     &self.semantics_regions,
                     &mut regions.hit_rects,
@@ -264,7 +266,7 @@ impl PipelineOwner {
                 if assembly.passed_over && self.semantics_regions.checks_full_walk() {
                     let walk = walk_the_whole_tree(
                         render_tree,
-                        self.root_id.map(crate::storage::Held::id),
+                        self.root_id.map(crate::storage::ResolvedId::id),
                         owner,
                         &mut self.semantics_regions,
                         &self.paint_poison,
@@ -441,12 +443,17 @@ impl SemanticsChild<'_> {
 
 /// Release draft metadata while the validation error retains first-failure
 /// authority. Configuration callbacks are opaque ownership (ADR-0127).
-fn retire_rejected_tree(assembled: Assembled<'_>) {
-    let mut nodes: Vec<BuiltSemanticsNode<'_>> = match assembled.tree {
+fn retire_rejected_tree(assembled_semantics: AssembledSemantics<'_>) {
+    let mut nodes: Vec<BuiltSemanticsNode<'_>> = match assembled_semantics.tree {
         AssembledTree::New(root) => root.into_iter().map(|root| *root).collect(),
         AssembledTree::Stands => Vec::new(),
     };
-    nodes.extend(assembled.in_place.into_iter().map(|placed| *placed.node));
+    nodes.extend(
+        assembled_semantics
+            .in_place
+            .into_iter()
+            .map(|placed| *placed.node),
+    );
     let mut recovery = flui_foundation::panic::PanicRecovery::new();
     recovery.inherit_failure();
     while let Some(node) = nodes.pop() {
@@ -570,12 +577,12 @@ enum SemanticsFragment<'f> {
 
 impl SemanticsFragment<'_> {
     /// Says that a clip in between narrows the node besides those the nodes above it are under.
-    fn lies_under_a_clip_of_its_own(&mut self) {
+    fn mark_separately_clipped(&mut self) {
         match self {
             Self::Pending(pending) => pending.follows_clips = false,
             Self::Formed(SemanticsChild::Built(built)) => built.follows_clips = false,
             Self::Formed(SemanticsChild::Kept(kept)) => kept.facts.follows_clips = false,
-            Self::Formed(SemanticsChild::Run(run)) => run.lies_under_a_clip_of_its_own(),
+            Self::Formed(SemanticsChild::Run(run)) => run.mark_separately_clipped(),
         }
     }
 }
@@ -638,7 +645,7 @@ struct SemanticsAssemblyContext {
 
 /// What a node takes from the walk above it.
 #[derive(Clone, Copy)]
-struct Inherited {
+struct InheritedSemantics {
     /// To the window.
     transform: Matrix4,
     clips: SemanticsClips,
@@ -646,7 +653,7 @@ struct Inherited {
     blocks_user_actions: bool,
 }
 
-impl Inherited {
+impl InheritedSemantics {
     /// What `child` takes, where its parent hands these down.
     fn for_child(&self, child: &PresentedChild<'_>) -> Self {
         Self {
@@ -674,7 +681,7 @@ struct LastPass<'a> {
 }
 
 /// What a walk formed.
-struct Assembled<'f> {
+struct AssembledSemantics<'f> {
     tree: AssembledTree<'f>,
     /// The nodes that take the places of others in a part of the tree that stands.
     in_place: FrameVec<'f, InPlace<'f>>,
@@ -687,7 +694,7 @@ enum AssembledTree<'f> {
     New(Option<FrameBox<'f, BuiltSemanticsNode<'f>>>),
 }
 
-impl<'f> Assembled<'f> {
+impl<'f> AssembledSemantics<'f> {
     /// The nodes assembled under no other.
     #[cfg(any(test, feature = "testing"))]
     fn roots(&self) -> impl Iterator<Item = &BuiltSemanticsNode<'f>> {
@@ -721,30 +728,32 @@ fn assemble_and_reconcile<'f>(
     root: Option<RenderId>,
     regions: &mut AssemblyRegions<'f>,
     memberships: &mut FxHashMap<flui_semantics::AccessibilityNodeId, collections::Membership>,
-) -> Result<Assembled<'f>, SemanticsError> {
-    let mut assembled = assemble_semantics_tree(walk, root, regions)?;
-    if regions.kept_too_much || reconcile_collections(&mut assembled, memberships).is_err() {
+) -> Result<AssembledSemantics<'f>, SemanticsError> {
+    let mut assembled_semantics = assemble_semantics_tree(walk, root, regions)?;
+    if regions.kept_too_much
+        || reconcile_collections(&mut assembled_semantics, memberships).is_err()
+    {
         memberships.clear();
         regions.start_over();
-        assembled = assemble_semantics_tree(Walk { last: None, ..walk }, root, regions)?;
-        reconcile_collections(&mut assembled, memberships)
+        assembled_semantics = assemble_semantics_tree(Walk { last: None, ..walk }, root, regions)?;
+        reconcile_collections(&mut assembled_semantics, memberships)
             .expect("BUG: a walk that kept nothing has no collections to compare");
     }
-    Ok(assembled)
+    Ok(assembled_semantics)
 }
 
 fn assemble_semantics_tree<'f>(
     walk: Walk<'_>,
     root: Option<RenderId>,
     regions: &mut AssemblyRegions<'f>,
-) -> Result<Assembled<'f>, SemanticsError> {
+) -> Result<AssembledSemantics<'f>, SemanticsError> {
     let tree = match root {
         None => AssembledTree::New(None),
         Some(root) => {
             let contribution = build_semantics_fragments(
                 walk,
                 root,
-                &Inherited {
+                &InheritedSemantics {
                     transform: Matrix4::IDENTITY,
                     clips: SemanticsClips::default(),
                     context: SemanticsAssemblyContext {
@@ -770,7 +779,7 @@ fn assemble_semantics_tree<'f>(
             }
         }
     };
-    Ok(Assembled {
+    Ok(AssembledSemantics {
         tree,
         in_place: std::mem::replace(&mut regions.standing.in_place, Vec::new_in(regions.built)),
     })
@@ -800,7 +809,7 @@ fn extract_formed_root<'f>(
 fn build_semantics_fragments<'f>(
     walk: Walk<'_>,
     id: RenderId,
-    above: &Inherited,
+    above: &InheritedSemantics,
     is_where_it_was: bool,
     regions: &mut AssemblyRegions<'f>,
 ) -> Option<Contribution<'f>> {
@@ -969,11 +978,11 @@ fn present_child<'a>(
 fn build_semantics_fragments_impl<'f>(
     walk: Walk<'_>,
     id: RenderId,
-    above: &Inherited,
+    above: &InheritedSemantics,
     is_where_it_was: bool,
     regions: &mut AssemblyRegions<'f>,
 ) -> Option<Contribution<'f>> {
-    let Inherited {
+    let InheritedSemantics {
         transform,
         clips,
         context,
@@ -1051,7 +1060,7 @@ fn build_semantics_fragments_impl<'f>(
     let rect = clipped.rect;
     let decisions = assembly_decisions(&config, &clipped, stamped_semantic_index(node), context);
 
-    let handed_down = Inherited {
+    let handed_down = InheritedSemantics {
         transform,
         clips,
         context: decisions.child_context,
@@ -1131,7 +1140,7 @@ fn build_semantics_fragments_impl<'f>(
         let branches = node.children().len() > 1;
         let keeps_each =
             branches || is_laid_out || walk.last.is_some_and(|last| last.marks.is_marked(id));
-        let mut shared: Option<Shared> = None;
+        let mut shared: Option<SiblingSurroundings> = None;
         let mut runs = (may_keep && among.peek().is_none())
             .then(|| RunsWalk::over(walk, id, node))
             .flatten();
@@ -1196,7 +1205,9 @@ fn build_semantics_fragments_impl<'f>(
                     || record.is_some()
                     || walk.last.is_some_and(|last| last.marks.is_marked(child_id)));
             shared = keeps_this
-                .then(|| Shared::with(shared.take(), &above, child.is_only_offset, record))
+                .then(|| {
+                    SiblingSurroundings::with(shared.take(), &above, child.is_only_offset, record)
+                })
                 .flatten();
             let place = keeps_this.then_some(ChildPlace {
                 id: child_id,
@@ -1244,7 +1255,7 @@ fn build_semantics_fragments_impl<'f>(
                         if shared.is_none() {
                             shared = record.as_ref().map(|record| {
                                 let surroundings = Rc::clone(record.surroundings());
-                                Shared::new(surroundings, &above, child.is_only_offset)
+                                SiblingSurroundings::new(surroundings, &above, child.is_only_offset)
                             });
                         }
                         regions
@@ -1257,7 +1268,7 @@ fn build_semantics_fragments_impl<'f>(
             };
             if child.slot_paint.is_some() || child.slot_semantics.is_some() {
                 for fragment in &mut fragments.nodes {
-                    fragment.lies_under_a_clip_of_its_own();
+                    fragment.mark_separately_clipped();
                 }
             }
             reach.add_child(
@@ -1392,7 +1403,7 @@ fn build_semantics_fragments_impl<'f>(
             SemanticsFragment::Pending(_) => None,
         }));
     }
-    let Merged {
+    let MergedFragments {
         mut children,
         absorbed_inside,
         follows_clips,
@@ -1626,7 +1637,7 @@ fn append_region_fragments<'f>(
 }
 
 /// What a node took of its fragments.
-struct Merged<'f> {
+struct MergedFragments<'f> {
     children: FrameVec<'f, SemanticsChild<'f>>,
     /// See [`PendingSemanticsNode::absorbed_inside`].
     absorbed_inside: bool,
@@ -1643,7 +1654,7 @@ fn merge_child_fragments<'f>(
     built: &'f FrameArena,
     suppress_conflicts: bool,
     names_a_control: bool,
-) -> Merged<'f> {
+) -> MergedFragments<'f> {
     let conflicts = (!suppress_conflicts).then(|| {
         mark_configuration_conflicts(config, &fragments, names_a_control, fragments.allocator())
     });
@@ -1708,7 +1719,7 @@ fn merge_child_fragments<'f>(
     fold.finish();
     drop(conflicts);
     drop(drained);
-    Merged {
+    MergedFragments {
         children,
         absorbed_inside,
         follows_clips,
@@ -2088,6 +2099,14 @@ fn child_transform(
 fn transformed_rect(transform: Matrix4, rect: Rect<f64>) -> Option<Rect<f64>> {
     /// How near the eye a box is cut, of the depth of its farthest corner.
     const CUT: f64 = 1e-6;
+    // Most nodes are only moved, which two corners answer as the four below do.
+    if let Some((dx, dy)) = transform.as_translation() {
+        let [x0, x1] = [rect.min.x, rect.max.x].map(|x| x + dx);
+        let [y0, y1] = [rect.min.y, rect.max.y].map(|y| y + dy);
+        let seen = Rect::from_ltrb(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1));
+        let parts = [x0, x1, y0, y1, seen.width(), seen.height()];
+        return (parts.iter().all(|part| part.is_finite())).then_some(seen);
+    }
     let m = &transform.m;
     let corners = [
         rect.min,

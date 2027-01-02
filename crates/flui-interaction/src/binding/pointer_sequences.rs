@@ -49,7 +49,7 @@ pub(super) struct CachedPointerRoute {
     /// wherever the platform reports it (capture, ADR-0207 §5).
     pub(super) surface: InputSurface,
     pub(super) capture: Rc<ContactCapture>,
-    pub(super) resampler: PointerEventResampler,
+    pub(super) resampler: Option<PointerEventResampler>,
     /// Latest admitted source metadata, so lifecycle cancellation preserves
     /// the tool and role most recently observed on this contact.
     pub(super) pointer: PointerSource,
@@ -66,12 +66,12 @@ pub(super) struct CachedPointerRoute {
 /// [`drain`](PointerSequences::drain) or an [`admit`](PointerSequences::admit) that replaced
 /// it. The route is reached only through [`end`](Self::end), which commits how the contact
 /// ended on its tap record before any callback runs (ADR-0424 §3).
-#[must_use = "a removed route is reached only through `Removed::end`"]
-pub(super) struct Removed {
+#[must_use = "a removed route is reached only through `RemovedRoute::end`"]
+pub(super) struct RemovedRoute {
     route: CachedPointerRoute,
 }
 
-impl Removed {
+impl RemovedRoute {
     /// Commits `end` on the contact's tap record and answers the route with what the
     /// caller owes the regions: the terminal, or nothing when no region heard the contact,
     /// the record had already ended, or a delivery of its `Down` on the stack owes it.
@@ -390,14 +390,23 @@ impl PointerSequences {
         self.routes
             .borrow()
             .values()
-            .filter(|cached| cached.resampler.is_tracked())
+            .filter(|cached| {
+                cached
+                    .resampler
+                    .as_ref()
+                    .is_some_and(PointerEventResampler::is_tracked)
+            })
             .count()
     }
 
     /// Whether accepted contact samples or a capture release still need a frame.
     pub(super) fn has_pending_samples(&self) -> bool {
         self.routes.borrow().values().any(|cached| {
-            cached.capture.release_requested() || cached.resampler.has_pending_events()
+            cached.capture.release_requested()
+                || cached
+                    .resampler
+                    .as_ref()
+                    .is_some_and(PointerEventResampler::has_pending_events)
         })
     }
 
@@ -405,7 +414,12 @@ impl PointerSequences {
         self.routes
             .borrow()
             .values()
-            .map(|route| route.resampler.pending_event_count())
+            .map(|route| {
+                route
+                    .resampler
+                    .as_ref()
+                    .map_or(0, PointerEventResampler::pending_event_count)
+            })
             .sum()
     }
 
@@ -416,14 +430,19 @@ impl PointerSequences {
             .routes
             .borrow()
             .iter()
-            .filter(|(_, cached)| cached.resampler.is_tracked())
-            .map(|(&pointer_id, cached)| ResamplerSnapshot {
-                pointer_id,
-                sequence: cached.sequence,
-                surface: cached.surface,
-                token: cached.token.clone(),
-                resampler: cached.resampler.clone(),
-                capture: Rc::clone(&cached.capture),
+            .filter_map(|(&pointer_id, cached)| {
+                let resampler = cached
+                    .resampler
+                    .as_ref()
+                    .filter(|resampler| resampler.is_tracked())?;
+                Some(ResamplerSnapshot {
+                    pointer_id,
+                    sequence: cached.sequence,
+                    surface: cached.surface,
+                    token: cached.token.clone(),
+                    resampler: resampler.clone(),
+                    capture: Rc::clone(&cached.capture),
+                })
             })
             .collect();
         snapshots.sort_short_by_key(|snapshot| snapshot.pointer_id);
@@ -454,7 +473,7 @@ impl PointerSequences {
         &self,
         pointer: PointerId,
         time: EventTime,
-    ) -> Option<(PointerSequence, InputSurface, PointerEventResampler)> {
+    ) -> Option<(PointerSequence, InputSurface, Option<PointerEventResampler>)> {
         self.routes.borrow_mut().get_mut(&pointer).map(|cached| {
             cached.time = time;
             (cached.sequence, cached.surface, cached.resampler.clone())
@@ -468,7 +487,7 @@ impl PointerSequences {
         PointerSequence,
         InputSurface,
         Option<ResolvedRouteToken>,
-        PointerEventResampler,
+        Option<PointerEventResampler>,
     )> {
         self.routes.borrow().get(&pointer).map(|cached| {
             (
@@ -483,31 +502,35 @@ impl PointerSequences {
     /// Admit `route` for `pointer`, answering the route the pointer already had: a contact a
     /// callback earlier in this down's arm admitted for the same pointer.
     #[must_use]
-    pub(super) fn admit(&self, pointer: PointerId, route: CachedPointerRoute) -> Option<Removed> {
+    pub(super) fn admit(
+        &self,
+        pointer: PointerId,
+        route: CachedPointerRoute,
+    ) -> Option<RemovedRoute> {
         let replaced = self.routes.borrow_mut().insert(pointer, route);
-        replaced.map(|route| Removed { route })
+        replaced.map(|route| RemovedRoute { route })
     }
 
     /// Remove a contact, ending its capture before any callback can observe it.
     #[must_use]
-    pub(super) fn detach(&self, pointer: PointerId) -> Option<Removed> {
+    pub(super) fn detach(&self, pointer: PointerId) -> Option<RemovedRoute> {
         let cached = self.routes.borrow_mut().remove(&pointer);
         if let Some(cached) = cached.as_ref() {
             cached.capture.end();
         }
-        cached.map(|route| Removed { route })
+        cached.map(|route| RemovedRoute { route })
     }
 
     /// Yield every admitted contact, in pointer order, and forget refusals.
     /// The maps are empty before the caller runs any callback or destructor.
     #[must_use]
-    pub(super) fn drain(&self) -> Vec<(PointerId, Removed)> {
+    pub(super) fn drain(&self) -> Vec<(PointerId, RemovedRoute)> {
         self.refused.take();
         let mut routes: Vec<_> = self
             .routes
             .take()
             .into_iter()
-            .map(|(pointer, route)| (pointer, Removed { route }))
+            .map(|(pointer, route)| (pointer, RemovedRoute { route }))
             .collect();
         routes.sort_short_by_key(|(pointer, _)| *pointer);
         routes

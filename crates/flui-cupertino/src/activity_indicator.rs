@@ -56,7 +56,7 @@ const TICK_COLOR: CupertinoDynamicColor = CupertinoDynamicColor::with_brightness
 /// default. Its ticks take [`color`](Self::color), by default the iOS tick
 /// gray resolved against the ambient brightness.
 ///
-/// It turns by the ambient [`flui_sdk::view::environment::VsyncScope`]; without one,
+/// It turns by the ambient [`flui_sdk::view::environment::AnimationRegistryScope`]; without one,
 /// under a disabled `TickerMode`, with reduced motion, or while
 /// [`animating`](Self::animating) is `false`, it paints the eight ticks at
 /// rest, as at the start of a cycle, and requests no frames.

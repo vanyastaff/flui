@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use cargo_metadata::PackageId;
 
-use crate::build::util::cargo_messages::BuiltLibrary;
+use crate::build::toolchain::cargo_messages::BuiltLibrary;
 
 /// A crate the application's build and the dylib's would each link a copy of.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

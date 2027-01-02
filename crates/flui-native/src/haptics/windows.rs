@@ -277,7 +277,7 @@ struct Slot<P> {
 }
 
 /// What the worker found in its mailbox.
-enum Taken<P> {
+enum MailboxContents<P> {
     /// The newest playback.
     Newer(P),
     /// The wait ran out with nothing new.
@@ -317,19 +317,22 @@ impl<P: Send> Mailbox<P> {
     }
 
     /// The newest playback, waiting for one until `until` (or for ever).
-    fn take(&self, until: Option<Instant>) -> Taken<P> {
+    fn take(&self, until: Option<Instant>) -> MailboxContents<P> {
         let mut slot = self.slot.lock();
         loop {
             if let Some(playback) = slot.pending.take() {
-                return Taken::Newer(playback);
+                return MailboxContents::Newer(playback);
             }
             if slot.closed {
-                return Taken::Closed;
+                return MailboxContents::Closed;
             }
             match until {
                 Some(until) => {
                     if self.ready.wait_until(&mut slot, until) == WaitEnd::TimedOut {
-                        return slot.pending.take().map_or(Taken::Timeout, Taken::Newer);
+                        return slot
+                            .pending
+                            .take()
+                            .map_or(MailboxContents::Timeout, MailboxContents::Newer);
                     }
                 }
                 None => self.ready.wait(&mut slot),
@@ -374,13 +377,13 @@ fn play<S: PenSink>(mailbox: &Mailbox<Playback<S>>) {
     let mut current: Option<Playback<S>> = None;
     loop {
         match mailbox.take(current.as_ref().and_then(Playback::due)) {
-            Taken::Newer(newer) => {
+            MailboxContents::Newer(newer) => {
                 if let Some(older) = current.replace(newer) {
                     older.stop();
                 }
             }
-            Taken::Timeout => {}
-            Taken::Closed => break,
+            MailboxContents::Timeout => {}
+            MailboxContents::Closed => break,
         }
         if let Some(playback) = current.as_mut() {
             playback.run_due(Instant::now());

@@ -15,7 +15,7 @@ categories = ["gui", "rendering"]
 exclude = ["/ARCHITECTURE.md", "/benches/", "/docs/"]
 repository.workspace = true
 # Benches are declared explicitly below; disable auto-discovery so the shared
-# `benches/helpers.rs` module is not itself compiled as a standalone bench target.
+# `benches/trees.rs` module is not itself compiled as a standalone bench target.
 autobenches = false
 # Integration tests are consolidated into one binary (tests/main.rs declares
 # each root file as a module) so the dependency stack links once, not 36x.
@@ -101,14 +101,6 @@ bitflags = { workspace = true }
 smallvec = { workspace = true }
 crossbeam-channel = { workspace = true } # Private bounded render-invalidation channel
 rustc-hash = { workspace = true }        # FxHashSet for layout cycle guard
-
-# Segmented-stack growth for the recursive pipeline walks (layout /
-# paint / hit-test / intrinsics). A ~1000-level chain overflows the
-# 1 MiB Windows main-thread stack without it; same discipline as
-# rustc's ensure_sufficient_stack. Not needed on wasm32 (no stack
-# switching there; the code falls back to plain recursion).
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-stacker = "0.1"
 
 [[bench]]
 name = "layout"

@@ -37,7 +37,7 @@ impl<Offer, Reader: Send> Default for Reads<Offer, Reader> {
 }
 
 /// What becomes of a read.
-pub(super) enum Admitted<Reader: Send> {
+pub(super) enum ReadStart<Reader: Send> {
     /// It waits on the read of its offer already under way.
     Joined,
     /// It is the first of its offer: the caller starts the read, which this
@@ -71,7 +71,7 @@ impl<Reader: Send> Drop for Answer<Reader> {
 
 impl<Offer: PartialEq, Reader: Send> Reads<Offer, Reader> {
     /// Admit `reader`'s read of `offer`.
-    pub(super) fn admit(&mut self, offer: Offer, reader: Reader) -> Admitted<Reader> {
+    pub(super) fn admit(&mut self, offer: Offer, reader: Reader) -> ReadStart<Reader> {
         self.under_way
             .retain(|(_, waiting)| waiting.lock().is_some());
         let waiting: usize = self
@@ -80,19 +80,19 @@ impl<Offer: PartialEq, Reader: Send> Reads<Offer, Reader> {
             .map(|(_, waiting)| waiting.lock().as_ref().map_or(0, Vec::len))
             .sum();
         if waiting >= MAX_READERS {
-            return Admitted::Refused(reader);
+            return ReadStart::Refused(reader);
         }
         if let Some(index) = self.under_way.iter().position(|(held, _)| *held == offer) {
             if let Some(readers) = self.under_way[index].1.lock().as_mut() {
                 readers.push(reader);
-                return Admitted::Joined;
+                return ReadStart::Joined;
             }
             // Answered since the look above: this read starts another.
             self.under_way.swap_remove(index);
         }
         let waiting = Arc::new(CrossThreadMutex::new(Some(vec![reader])));
         self.under_way.push((offer, Arc::clone(&waiting)));
-        Admitted::Started(Answer(waiting))
+        ReadStart::Started(Answer(waiting))
     }
 }
 
@@ -154,11 +154,11 @@ mod tests {
     use super::*;
 
     /// The answer of a started read; a test's reads start nothing else.
-    fn started(admitted: Admitted<u32>) -> Answer<u32> {
-        match admitted {
-            Admitted::Started(end) => end,
-            Admitted::Joined => panic!("joined a read"),
-            Admitted::Refused(reader) => panic!("reader {reader} was refused"),
+    fn started(read_start: ReadStart<u32>) -> Answer<u32> {
+        match read_start {
+            ReadStart::Started(end) => end,
+            ReadStart::Joined => panic!("joined a read"),
+            ReadStart::Refused(reader) => panic!("reader {reader} was refused"),
         }
     }
 
@@ -173,9 +173,9 @@ mod tests {
         let mut refused = Vec::new();
         for reader in 1..10_000 {
             match reads.admit("offer", reader) {
-                Admitted::Joined => {}
-                Admitted::Refused(reader) => refused.push(reader),
-                Admitted::Started(_) => panic!("reader {reader} started a second read"),
+                ReadStart::Joined => {}
+                ReadStart::Refused(reader) => refused.push(reader),
+                ReadStart::Started(_) => panic!("reader {reader} started a second read"),
             }
         }
         assert_eq!(refused, (4..10_000).collect::<Vec<u32>>());
@@ -192,10 +192,10 @@ mod tests {
     fn a_read_of_another_offer_starts_its_own() {
         let mut reads = Reads::<&str, u32>::default();
         let first = started(reads.admit("first", 0));
-        assert!(matches!(reads.admit("first", 1), Admitted::Joined));
+        assert!(matches!(reads.admit("first", 1), ReadStart::Joined));
         let second = started(reads.admit("second", 2));
-        assert!(matches!(reads.admit("second", 3), Admitted::Joined));
-        assert!(matches!(reads.admit("third", 4), Admitted::Refused(4)));
+        assert!(matches!(reads.admit("second", 3), ReadStart::Joined));
+        assert!(matches!(reads.admit("third", 4), ReadStart::Refused(4)));
 
         drop(first);
         let third = started(reads.admit("third", 4));

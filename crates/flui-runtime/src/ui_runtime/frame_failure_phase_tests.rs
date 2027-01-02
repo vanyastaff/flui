@@ -34,7 +34,8 @@ fn mount() -> UiRuntime {
 
 /// Every segment publishes its identity before either its probe or work
 /// begins. The value survives unwind, and a clean retry reaches Scene.
-pub(crate) fn every_segment_phase_survives_unwind_and_retries_to_scene() {
+#[test]
+fn every_segment_phase_survives_unwind_and_retries_to_scene() {
     let phases = [
         SegmentPhase::Build,
         SegmentPhase::Finalize,
@@ -90,7 +91,7 @@ pub(crate) fn every_segment_phase_survives_unwind_and_retries_to_scene() {
         );
 
         assert!(
-            ui_runtime.wait_out_failure_retry_for_test(),
+            ui_runtime.probe().wait_out_failure_retry(),
             "{phase:?} failure must arm its retry"
         );
         assert!(
@@ -138,7 +139,8 @@ impl tracing::Subscriber for PanicsAsPaintOpens {
 /// the paint span opens, is a Pipeline segment panic. The presentation keeps its render tree
 /// and the work the frame had not finished, so the automatic retry, at unchanged constraints,
 /// reaches Scene and presents.
-pub(crate) fn a_pipeline_frame_that_unwinds_keeps_its_tree_for_the_retry() {
+#[test]
+fn a_pipeline_frame_that_unwinds_keeps_its_tree_for_the_retry() {
     let ui_runtime = mount();
     let reported_phases = Rc::new(RefCell::new(Vec::new()));
     let reported_phases_for_handler = Rc::clone(&reported_phases);
@@ -172,7 +174,7 @@ pub(crate) fn a_pipeline_frame_that_unwinds_keeps_its_tree_for_the_retry() {
     );
 
     assert!(
-        ui_runtime.wait_out_failure_retry_for_test(),
+        ui_runtime.probe().wait_out_failure_retry(),
         "the pipeline failure must arm its retry"
     );
     assert!(

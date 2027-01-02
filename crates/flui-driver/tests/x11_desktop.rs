@@ -10,7 +10,7 @@ use std::time::Duration;
 use flui_driver::coordinates::DevicePoint;
 use flui_driver::lane::x11::held::WHEEL_STEP;
 use flui_driver::lane::x11::{STOPPED_WATCHING, X11Guard};
-use flui_driver::lane::{ActivityGuard, Delivered, Lane};
+use flui_driver::lane::{ActivityGuard, DeliveryCount, Lane};
 use flui_driver::os_input::OsDevice;
 use flui_driver::protocol::input::{
     ActionSequence, DeviceClass, InputKind, InputSource, KeyAction, PointerAction, PointerButton,
@@ -928,13 +928,16 @@ fn a_repeat_awaited_while_another_window_takes_the_keyboard_is_refused() {
         cover.answered();
         cover
     });
-    let mut delivered = Delivered::default();
-    let refused = pad.lane.send_counted(&down, &mut delivered);
+    let mut delivery_count = DeliveryCount::default();
+    let refused = pad.lane.send_counted(&down, &mut delivery_count);
     let _cover = taker.join().expect("the other window took the keyboard");
     assert!(
         matches!(refused, Err(Error::NotForeground { .. })),
         "{refused:?}"
     );
-    assert!(delivered.effect(1).is_none(), "nothing reached the app");
+    assert!(
+        delivery_count.effect(1).is_none(),
+        "nothing reached the app"
+    );
     pad.lane.release_all().expect("the key is released");
 }

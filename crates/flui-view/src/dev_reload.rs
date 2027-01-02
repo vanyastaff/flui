@@ -166,7 +166,7 @@ pub enum ReloadOutcome<'a> {
         version: CodeVersion,
         /// What the later application configured that the restart left as
         /// the process started it: a process restart applies it.
-        unapplied: Unapplied,
+        unapplied_configuration: UnappliedConfiguration,
         /// Why a reassemble raised to this restart (ADR-0394 §2); `None` when no reassemble raised
         /// before it ran. A version of another layout loaded after a raise keeps the raise.
         raised: Option<RaiseReason>,
@@ -190,18 +190,18 @@ impl<'a> ReloadOutcome<'a> {
         Self::Reassembled { version, behind }
     }
 
-    /// The application was composed again from `version`; `unapplied` is what
+    /// The application was composed again from `version`; `unapplied_configuration` is what
     /// the later application configured that the restart did not apply, and `raised` why a
     /// reassemble raised to it.
     #[must_use]
     pub const fn restarted(
         version: CodeVersion,
-        unapplied: Unapplied,
+        unapplied_configuration: UnappliedConfiguration,
         raised: Option<RaiseReason>,
     ) -> Self {
         Self::Restarted {
             version,
-            unapplied,
+            unapplied_configuration,
             raised,
         }
     }
@@ -239,13 +239,13 @@ impl RaiseReason {
 /// application code ran. A process restart applies each.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct Unapplied {
+pub struct UnappliedConfiguration {
     /// The application configures its executors: the loop keeps the pools it
     /// started with, on which the host runs its own work.
     pub executors: bool,
 }
 
-impl Unapplied {
+impl UnappliedConfiguration {
     /// `self`, with the executors left unapplied when `executors` holds.
     #[must_use]
     pub const fn executors(mut self, executors: bool) -> Self {

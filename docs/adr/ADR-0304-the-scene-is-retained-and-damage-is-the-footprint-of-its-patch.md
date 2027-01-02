@@ -34,6 +34,8 @@
   §1 (resolution reads the retained scene and finds the common ancestor by stored depth; the rule
   is unchanged)
 - **Related:**
+  [ADR-0642](ADR-0642-a-render-object-that-changed-is-painted-alone-and-its-chunks-are-replaced-in-place.md)
+  (the repaint of §2 that walks only what changed);
   [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md) (the
   executor that holds each presentation's rastered version and contains a raster panic);
   [ADR-0306](ADR-0306-display-list-commands-hold-local-geometry-under-interned-transforms.md) (the
@@ -74,6 +76,7 @@
   node of the boundary in view. It asks a place within a rounding, and clips by what they show (ADR-0622).
   §4 reads a footprint with no bound in its space by its parts; it took all the clips around it showed.
   2026-12-31: §3 has a boundary painted twice in one content keep its last place; the patch was refused.
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 
 ## Context and problem statement
 
@@ -211,7 +214,7 @@ the render object that pushed it, which is the follower correlation a capture la
 (`paint.rs:1603-1609`), so a boundary holding a link layer is retained like any other. A slot names
 its child node, so attaching, detaching or moving a boundary between parents is a new publication
 of the parents' content, which their paint already produces. Bounds that are not finite are
-`Bounds::Unbounded`.
+`ContentExtent::Unbounded`.
 
 A chunk of a repainted boundary keeps its `ContentVersion` when the paint that seals it records
 what the boundary's previous paint recorded there; otherwise it gets the next one. The paint walk
@@ -272,6 +275,11 @@ once for all of them. The records no lookup answers with, as those inside a chil
 go at the start of a pass once there may be as many of them as of the rest, so a page scrolled through
 keeps those of about what shows.
 
+A boundary in which a few render objects changed and nothing moved is not walked at all: the stretch
+over each is painted again into a content of its own and its chunks take the place of the ones before
+them, over the same stream
+([ADR-0642](ADR-0642-a-render-object-that-changed-is-painted-alone-and-its-chunks-are-replaced-in-place.md)).
+
 A place is the same within 2⁻²⁰ of a pixel of the one the stretch was recorded at. Clips are the same within that
 distance, or when they show all the child reached both when it was painted and now: a viewport's clip
 moves over the rows it scrolls ([ADR-0622](ADR-0622-a-viewport-paints-what-it-scrolls-in-a-space-that-moves-so-a-scroll-changes-one-layer.md) §4).
@@ -297,7 +305,7 @@ pub enum SceneError {
 }
 impl SceneOwner {
     pub fn writer(&mut self) -> SceneWriter<'_>;           // clears the reused operation buffer
-    pub fn apply(&mut self, surface: SurfaceKey) -> Result<Applied, SceneError>;
+    pub fn apply(&mut self, surface: SurfaceKey) -> Result<AppliedPatch, SceneError>;
 }
 pub struct Applied { pub id: SceneVersionId, pub released: ReleasedContents }
 impl SceneWriter<'_> {
@@ -317,6 +325,10 @@ impl SceneWriter<'_> {
     // apply or completion releases, or when the next patch opens
     pub fn with_effects(&mut self, content: &BoundaryContent,
         replaced: impl IntoIterator<Item = (EntryIndex, Layer)>)
+        -> Result<Arc<BoundaryContent>, EntryIndex>;
+    // a repaint of a few render objects: `content`'s stream shared, the chunks there replaced (ADR-0642)
+    pub fn with_chunks(&mut self, content: &BoundaryContent,
+        replaced: impl IntoIterator<Item = (EntryIndex, Arc<Chunk>)>)
         -> Result<Arc<BoundaryContent>, EntryIndex>;
 }
 ```
@@ -548,15 +560,15 @@ impl SceneOwner {
     pub fn publication(&self) -> ScenePublication;
     pub fn completed(&mut self, rastered: Option<SceneVersionId>) -> ReleasedContents;
     pub fn renew(&mut self, reason: ResyncReason) -> ReleasedContents;
-    pub fn restock(&mut self, reclaimed: Reclaimed);   // what `reclaim` kept, emptied
+    pub fn restock(&mut self, reclaimed: SpareStorage);   // what `reclaim` kept, emptied
 }
 impl ReleasedContents {
-    pub fn reclaim(self) -> Reclaimed;                 // runs the destructors, keeps the buffers
+    pub fn reclaim(self) -> SpareStorage;                 // runs the destructors, keeps the buffers
 }
 // flui-runtime; `surface_size` is unchanged, and `epoch` is the frame's stamp (ADR-0305 §4)
 pub trait FrameSink { fn submit(&mut self, epoch: FrameEpoch, publication: ScenePublication) -> SubmitVerdict; }
 // flui-engine
-pub struct FrameOutcome { pub address: PresentationAddress, pub epoch: FrameEpoch, pub status: FrameStatus,
+pub struct RasterOutcome { pub address: PresentationAddress, pub epoch: FrameEpoch, pub status: FrameStatus,
                             pub rastered: Option<SceneVersionId> }   // `rastered` is the addition
 ```
 
@@ -566,7 +578,7 @@ publication's base is `acked` and its damage is the union of the log: `Full(Firs
 base, `Full(SurfaceChanged)` when the log spans two surface keys, since a version applied for another
 key than the one before carries that damage itself. A seventeenth entry folds the two
 oldest into one (the union of their damage, the newer id, the newer contents; the older contents
-go back with the apply's `Applied::released`), counted as `pending_log_folds`: the
+go back with the apply's `AppliedPatch::released`), counted as `pending_log_folds`: the
 damage stays relative to the same base and only over-reports, so a long raster stall costs a larger
 region, never a lost one, and never more than sixteen entries of buffers. `renew` takes a new
 lineage and empties the version, the slots and the
@@ -579,10 +591,10 @@ carries the lineage, so no separate lineage pair is kept.
 moves by value; what it shares with the owner is immutable, and its doc's "ownership transfer, not
 reference counting" (`scene_snapshot.rs:155-159`) now means that the snapshot is moved and its
 nodes are shared. A slot's inbox stays latest-wins; a superseded frame's damage folds into the
-survivor (`executor/sender.rs`). The executor reads no `base`: the owner planned the damage against `RasterBase` before the send, so the fold unions the damage and the texture updates and keeps the survivor's other fields.
+survivor (`executor/sender.rs`). The executor reads no `base`: the owner planned the damage against `DamageBaseline` before the send, so the fold unions the damage and the texture updates and keeps the survivor's other fields.
 
 The raster side holds, per presentation, the version whose image it last committed and the
-`SurfaceKey` that image is on (`RasterBase`). A publication for another key, a surface recreated at
+`SurfaceKey` that image is on (`DamageBaseline`). A publication for another key, a surface recreated at
 the same size included, is `Full(SurfaceChanged)`, and a lost device or lost GPU resources forget
 both, since the image went with them. It accepts a
 publication's damage when that version and the base share a lineage and `base.seq <= held.seq`,
@@ -590,7 +602,7 @@ because damage from an older base covers every change since a newer one; otherwi
 `Full(Resync(BaseMismatch))`, or `Full(Resync(RasterReset))` when it holds nothing. After a
 successful submission (ADR-0100) it holds the new version; a failed or unshown frame leaves the held
 version as it was, so its damage stays owed through the base, not through an accumulator a reset can
-clear. The slot's settlement is where the held version is reported: `FrameOutcome` gains
+clear. The slot's settlement is where the held version is reported: `RasterOutcome` gains
 `rastered` when the owner acknowledges versions, and no settlement names one today.
 
 `completed` moves `acked` forward only, ignores an id of another lineage, drops the log entries at
@@ -710,7 +722,9 @@ everything under it by what they draw together, each through the chain above it.
 entries of one parent (the boundary itself or one effect), are stepped over a block at a time, by
 the union of what each block draws. An effect that holds a child boundary or a follower is entered,
 since what they draw is its version's to know and not its content's, and slots are asked about one
-by one for the same reason. What an effect draws is kept in the space around it, whatever maps that
+by one for the same reason. Where all a child boundary draws lands in the damage and no clip around
+it cuts that (`SubtreeCull::holds`), so does each of its chunks and child boundaries outside an
+effect, and the walk asks about none of them. What an effect draws is kept in the space around it, whatever maps that
 space, so a clip that cuts any of its content counts there whole. A partial
 frame redraws its `Region` in one pass per rect, at most `Region::MAX`, or in one pass under the
 region's bounding box, counted as `region_passes`: each pass clears its rect under that rect's
@@ -827,7 +841,7 @@ footprints of that texture's users in the version it draws, closed under §6
 (`SceneVersion::texture_damage`, which reads the texture-user index and works in a
 `RedrawScratch` the host keeps between frames); a texture no entry draws damages nothing.
 Damage already `Full` takes no union, and the union is held to the threshold the publication's
-damage was: `RasterBase::damage_for` answers both together, so every host composes a frame's damage
+damage was: `DamageBaseline::damage_for` answers both together, so every host composes a frame's damage
 the same way. A frame that carries a
 texture frame and is not shown loses neither: a frame superseded in the slot's inbox folds its
 damage and its texture updates into the survivor (`executor/sender.rs`), and one the
@@ -929,7 +943,7 @@ consecutive versions. The patch damage must cover the diff damage.
 - Texture damage: `flui-layer`'s `a_texture_frame_damages_the_footprint_of_its_users`
   (`tests/scene_damage.rs`: a texture draw and a texture layer under a backdrop, closed over
   what the backdrop reads, a sibling and an unattached user left out), and `flui-app`'s
-  `a_texture_frame_damages_only_its_users` (the `raster_host_damage_matrix` table: a texture
+  `a_texture_frame_damages_only_its_users` (the `raster_host::tests`: a texture
   frame drained with an empty patch reaches the backend as its user's rect alone), with
   `a_texture_frame_over_most_of_the_surface_draws_in_full` (the union is held to the threshold),
   `a_full_frame_reads_no_texture_users` (full damage reads no user) and
@@ -942,7 +956,7 @@ consecutive versions. The patch damage must cover the diff damage.
   nothing, applies no patch, and the sink takes the frame with the held version),
   `texture_frames_between_two_frames_go_out_in_one_publication` and
   `a_texture_frame_rides_the_frame_of_a_tree_change` (the change paints what it alone paints);
-  `flui-runtime`'s `external_textures` rows of `frame_pacing_and_pump_matrix`
+  `flui-runtime`'s `external_textures` tests of `ui_runtime::tests`
   (`a_fed_frame_republishes_the_held_version`: no scene damage;
   `a_texture_frame_not_taken_is_published_again`; `a_hidden_texture_repaints_nothing`: no submit,
   no owed work; `a_frame_fed_during_a_submit_is_still_owed`: the gate sees a frame fed after the

@@ -519,10 +519,19 @@ pub(crate) mod motion {
         pub const TOUCH_MINOR: u32 = 5;
         /// `AXIS_ORIENTATION`.
         pub const ORIENTATION: u32 = 8;
+        /// `AXIS_DISTANCE`.
+        pub const DISTANCE: u32 = 24;
         /// `AXIS_TILT`.
         pub const TILT: u32 = 25;
         /// Every axis the decoder asks a device's motion ranges about.
-        pub const SENSORS: [u32; 5] = [PRESSURE, TOUCH_MAJOR, TOUCH_MINOR, TILT, ORIENTATION];
+        pub const SENSORS: [u32; 6] = [
+            PRESSURE,
+            TOUCH_MAJOR,
+            TOUCH_MINOR,
+            DISTANCE,
+            TILT,
+            ORIENTATION,
+        ];
     }
 
     /// One pointer's axis values at one instant, as the event reports them.
@@ -540,6 +549,8 @@ pub(crate) mod motion {
         pub touch_minor: f32,
         /// `AXIS_TILT`, radians from the screen normal.
         pub tilt: f32,
+        /// `AXIS_DISTANCE`, hover distance above the screen.
+        pub distance: f32,
         /// `AXIS_ORIENTATION`, radians clockwise from up.
         pub orientation: f32,
         /// `AXIS_HSCROLL`.
@@ -603,6 +614,9 @@ pub(crate) mod motion {
         pub source: u32,
         /// One bit per axis id.
         pub axes: u64,
+        /// `(min, max)` motion range bits of `AXIS_DISTANCE` when reported by
+        /// the device. Stored as IEEE-754 bits so `DeviceCapabilities` keeps `Eq`.
+        distance_range_bits: Option<(u32, u32)>,
     }
 
     impl DeviceCapabilities {
@@ -615,6 +629,24 @@ pub(crate) mod motion {
                     .into_iter()
                     .filter(|axis| *axis < 64)
                     .fold(0, |bits, axis| bits | (1_u64 << axis)),
+                distance_range_bits: None,
+            }
+        }
+
+        /// Record the `(min, max)` motion range of `AXIS_DISTANCE` so raw
+        /// hover distances normalize to `[0, 1]`.
+        #[must_use]
+        pub const fn with_distance_range(mut self, min: f32, max: f32) -> Self {
+            self.distance_range_bits = Some((min.to_bits(), max.to_bits()));
+            self
+        }
+
+        /// The `(min, max)` motion range of `AXIS_DISTANCE`, if recorded.
+        #[must_use]
+        pub const fn distance_range(self) -> Option<(f32, f32)> {
+            match self.distance_range_bits {
+                Some((min, max)) => Some((f32::from_bits(min), f32::from_bits(max))),
+                None => None,
             }
         }
 
@@ -1612,6 +1644,13 @@ pub(crate) mod motion {
                     .has(axis::ORIENTATION)
                     .then(|| f64::from(axes.orientation)),
             );
+            if capabilities.has(axis::DISTANCE) {
+                let (min, max) = capabilities.distance_range().unwrap_or((0.0, 1.0));
+                let span = max - min;
+                sensors.hover_distance =
+                    (span.is_finite() && span > 0.0 && axes.distance.is_finite())
+                        .then(|| ((axes.distance - min) / span).clamp(0.0, 1.0));
+            }
         }
         sensors
     }
@@ -1703,9 +1742,10 @@ pub(crate) mod scroll {
     }
 
     impl AxisPolicy {
-        /// The step `AXIS_HSCROLL` and `AXIS_VSCROLL` make, by the one wheel
-        /// rule: Android's scroll axes move the content. `None` for an axis
-        /// value that is not finite; the event is dropped.
+        /// The step `AXIS_HSCROLL` and `AXIS_VSCROLL` make: Android's
+        /// `AXIS_HSCROLL` is positive right (increasing scroll offset), while
+        /// `AXIS_VSCROLL` is positive up (moving content down). `None` for an
+        /// axis value that is not finite; the event is dropped.
         pub(crate) fn delta(self, horizontal: f32, vertical: f32) -> Option<ScrollDelta> {
             let (unit, horizontal, vertical) = match self {
                 Self::Pixels(factors) => (
@@ -1722,7 +1762,7 @@ pub(crate) mod scroll {
             wheel_step(
                 None,
                 unit,
-                WheelAmount::content(horizontal),
+                WheelAmount::offset(horizontal),
                 WheelAmount::content(vertical),
             )
         }
@@ -1753,7 +1793,7 @@ pub(crate) mod scroll {
             let fallback = cache.policy().delta(0.25, -0.5).expect("authored fallback");
             assert_eq!(
                 (fallback.unit(), fallback.x(), fallback.y()),
-                (ScrollUnit::Lines, -0.25, 0.5)
+                (ScrollUnit::Lines, 0.25, 0.5)
             );
             cache.observe(PixelFactors::from_physical(
                 48.0,
@@ -1768,7 +1808,7 @@ pub(crate) mod scroll {
                     .expect("accepted native factors");
                 assert_eq!(
                     (accepted.unit(), accepted.x(), accepted.y()),
-                    (ScrollUnit::Pixels, -6.0, 16.0)
+                    (ScrollUnit::Pixels, 6.0, 16.0)
                 );
             }
             cache.observe(PixelFactors::from_physical(
@@ -1777,7 +1817,7 @@ pub(crate) mod scroll {
                 DevicePixelRatio::try_new(3.0).expect("new density"),
             ));
             let recovered = cache.policy().delta(0.25, -0.5).expect("new context");
-            assert_eq!((recovered.x(), recovered.y()), (-1.0, 4.0));
+            assert_eq!((recovered.x(), recovered.y()), (1.0, 4.0));
             for value in [-1.0, f64::NAN, f64::INFINITY] {
                 assert!(PixelFactors::from_physical(value, 1.0, DevicePixelRatio::ONE).is_none());
             }
@@ -1918,6 +1958,7 @@ fn motion_device(
                 });
             }
             let mut reported = Vec::with_capacity(axis::SENSORS.len());
+            let mut distance_range = None;
             for axis in axis::SENSORS {
                 let range = device.get_motion_range(
                     env,
@@ -1926,11 +1967,20 @@ fn motion_device(
                 )?;
                 if !range.is_null() {
                     reported.push(axis);
+                    if axis == axis::DISTANCE {
+                        let min = range.get_min(env)?;
+                        let max = range.get_max(env)?;
+                        distance_range = Some((min, max));
+                    }
                 }
+            }
+            let mut capabilities = DeviceCapabilities::new(source, reported);
+            if let Some((min, max)) = distance_range {
+                capabilities = capabilities.with_distance_range(min, max);
             }
             Ok(DeviceReading::Present {
                 cached: CachedDevice {
-                    capabilities: DeviceCapabilities::new(source, reported),
+                    capabilities,
                     object: Arc::new(
                         env.new_global_ref(AsRef::<jni::objects::JObject<'_>>::as_ref(&device))?,
                     ),
@@ -2224,6 +2274,7 @@ fn axes(value: &dyn Fn(Axis) -> f32) -> Axes {
         touch_major: value(Axis::TouchMajor),
         touch_minor: value(Axis::TouchMinor),
         tilt: value(Axis::Tilt),
+        distance: value(Axis::from(axis::DISTANCE)),
         orientation: value(Axis::Orientation),
         hscroll: value(Axis::Hscroll),
         vscroll: value(Axis::Vscroll),

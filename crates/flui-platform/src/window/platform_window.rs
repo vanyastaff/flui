@@ -567,6 +567,20 @@ pub trait PlatformWindow {
     /// operating system build lacks it ([`NotOnThisDevice`](crate::UnsupportedReason::NotOnThisDevice)).
     fn set_frame_rate_hint(&self, hint: crate::FrameRateHint) -> Result<(), Unsupported>;
 
+    /// Say whether the window holds work that closing it would lose, as its
+    /// system shows that: macOS puts a dot in the close button, and a browser
+    /// asks the user before the page goes. `false` is what a new window says.
+    ///
+    /// A verb, not a [`WindowCommand`](crate::WindowCommand): no application
+    /// asks it. A runner tells it from the holds of the window's close guard
+    /// (ADR-0645), on the owner thread.
+    ///
+    /// The default does nothing: Windows, Linux, iOS and Android show no such
+    /// thing, and an embedded window is told nothing (`docs/gaps.md`).
+    fn mark_unsaved_work(&self, held: bool) {
+        let _ = held;
+    }
+
     /// Name this window to a desktop portal for one request: answer `answer`
     /// with the [`PortalParent`](crate::PortalParent) the request
     /// passes as `parent_window` and holds until it ends (ADR-0365).

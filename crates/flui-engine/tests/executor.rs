@@ -14,8 +14,8 @@ use flui_engine::{
     DeviceRequestRefusal, Error, RasterExecutor, RasterSender,
     device::DeviceHealth,
     executor::{
-        ExecutorHealth, FrameOutcome, FrameStatus, LIFECYCLE_CAPACITY, PresentOutcome,
-        RasterCommand, RasterSendError, SendOutcome, SlotChange, SlotConfig, SlotFailure, SlotId,
+        ExecutorHealth, FrameStatus, LIFECYCLE_CAPACITY, PresentOutcome, RasterCommand,
+        RasterOutcome, RasterSendError, SendOutcome, SlotChange, SlotConfig, SlotFailure, SlotId,
         SlotPhase, SlotTarget, SlotVisibility,
     },
     surface::SurfaceState,
@@ -147,7 +147,7 @@ fn frame(at: Attached, epoch: u64) -> RasterCommand {
     }
 }
 
-fn drain(sender: &RasterSender, slot: SlotId) -> Vec<FrameOutcome> {
+fn drain(sender: &RasterSender, slot: SlotId) -> Vec<RasterOutcome> {
     let mut settled = Vec::new();
     sender.drain_outcomes(slot, &mut settled);
     settled
@@ -1246,7 +1246,7 @@ fn settle_one(
     at: Attached,
     epoch: u64,
     answer: Option<ScriptedAnswer>,
-) -> FrameOutcome {
+) -> RasterOutcome {
     if let Some(answer) = answer {
         rig.backend.script_render(answer);
     }
@@ -1742,21 +1742,21 @@ fn a_late_fault_for_an_undrained_settlement_corrects_it_in_place() {
 /// settles `Retry`.
 /// ```diff
 /// src/executor/draw.rs
-/// - Drawn::Shown {
+/// - DrawResult::Shown {
 /// -     outcome: PresentOutcome::Presented,
 /// -     ..
 /// - } => {
-/// + Drawn::Shown { .. } => {
+/// + DrawResult::Shown { .. } => {
 /// ```
 /// Red-check: count a not-shown frame into the run and the second fault settles `DeviceLost`.
 /// ```diff
 /// src/executor/draw.rs
-/// - Drawn::Shown { .. } | Drawn::NotShown => None,
-/// + Drawn::NotShown => {
+/// - DrawResult::Shown { .. } | DrawResult::NotShown => None,
+/// + DrawResult::NotShown => {
 /// +     let _counted = escalate(slot, rebuilds, GpuFault::OutOfMemory);
 /// +     None
 /// + }
-/// + Drawn::Shown { .. } => None,
+/// + DrawResult::Shown { .. } => None,
 /// ```
 #[test]
 fn an_unshown_frame_neither_breaks_nor_extends_a_fault_run() {
@@ -1930,12 +1930,12 @@ fn held_panic(rig: &Rig, at: Attached) -> String {
 /// Red-check: hold it in place of the draw's and the two-panic rows hold the later text.
 /// ```diff
 /// src/executor/turn.rs
-/// - let ending = self.end_draw(drawn, frame.stamp);
+/// -        let ending = self.end_draw(draw_result, frame.stamp);
 /// + if let Some(payload) = after {
 /// +     self.failures.join(SlotFailure::Panicked(payload));
 /// + }
 /// + let after: Option<flui_foundation::panic::CaughtPanic> = None;
-/// + let ending = self.end_draw(drawn, frame.stamp);
+/// + let ending = self.end_draw(draw_result, frame.stamp);
 /// ```
 #[test]
 fn a_panic_in_a_backend_call_after_the_draw_is_held_after_the_draws_own() {
@@ -2003,7 +2003,7 @@ fn a_panic_in_a_backend_call_after_the_draw_is_held_after_the_draws_own() {
 /// ```diff
 /// src/executor.rs
 /// + held.faults.reset();
-///   if drawn.painted() {
+///          if draw_result.painted() {
 /// ```
 #[test]
 fn a_lent_scene_the_device_refused_counts_in_the_slots_run() {

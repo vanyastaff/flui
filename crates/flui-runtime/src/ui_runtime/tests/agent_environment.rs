@@ -101,7 +101,8 @@ fn an_unobserved_preference_is_absent_from_a_windows_environment() {
     assert_eq!(without_a_snapshot.high_contrast, None);
 
     ui_runtime
-        .apply_system_preferences_for_test(SystemPreferences::default().with_high_contrast(false));
+        .probe()
+        .apply_system_preferences(SystemPreferences::default().with_high_contrast(false));
     let with_one = environment(&ui_runtime);
     assert!(unobserved(&with_one), "{with_one:?}");
     assert_eq!(
@@ -122,7 +123,7 @@ fn a_windows_environment_answers_the_roots_motion_and_sizing() {
         (MotionPolicy::Full, TextSizing::Linear { factor: 1.0 })
     );
 
-    ui_runtime.apply_system_preferences_for_test(
+    ui_runtime.probe().apply_system_preferences(
         SystemPreferences::default()
             .with_motion(MotionPreference::Reduce)
             .with_text_scale(1.5)
@@ -179,7 +180,7 @@ fn a_windows_environment_answers_every_preference_until_it_is_withdrawn() {
                 .with_visibility(flui_platform::ScrollBarVisibility::Always)
                 .with_track_click(flui_platform::ScrollTrackClick::JumpToSpot),
         );
-    ui_runtime.apply_system_preferences_for_test(
+    ui_runtime.probe().apply_system_preferences(
         still_observed
             .clone()
             .with_motion(MotionPreference::Reduce)
@@ -211,7 +212,7 @@ fn a_windows_environment_answers_every_preference_until_it_is_withdrawn() {
     expected.system_gesture_insets = LogicalInsets::new(5.0, 6.0, 7.0, 8.0);
     assert_eq!(environment(&ui_runtime), expected);
 
-    ui_runtime.apply_system_preferences_for_test(still_observed);
+    ui_runtime.probe().apply_system_preferences(still_observed);
     expected.motion_preference = None;
     expected.text_scale = None;
     expected.text_weight = None;

@@ -194,9 +194,9 @@ fn a_slow_provider_holds_no_owner_turn() {
     provider.open_gate();
     let ready = turns_until(&mut documents, started, 2, Duration::from_secs(10));
     assert_eq!(ready.len(), 2, "both intents, once");
-    assert_eq!(ready[0].opened.files, [file(100)]);
+    assert_eq!(ready[0].opened_items.files, [file(100)]);
     assert_eq!(ready[0].refused, Vec::new());
-    assert_eq!(ready[1].opened.urls, ["notes:///note/2"]);
+    assert_eq!(ready[1].opened_items.urls, ["notes:///note/2"]);
     assert_eq!(documents.next_deadline(), None);
 }
 
@@ -232,7 +232,7 @@ fn a_stalled_provider_holds_no_later_document() {
     assert!(stalled.is_cancelled(), "the stalled open is cancelled");
     assert_eq!(ready.len(), 2, "both intents, in order");
     assert_eq!(ready[0].refused, [OpenRefusal::TimedOut]);
-    assert_eq!(ready[1].opened.files, [file(101)]);
+    assert_eq!(ready[1].opened_items.files, [file(101)]);
     assert!(
         !provider.gate.load(Ordering::SeqCst),
         "the stalled open is still inside"
@@ -270,11 +270,11 @@ fn a_late_answer_reaches_no_other_intents_document() {
     let ready = openings.take_ready();
     assert_eq!(ready.len(), 1);
     assert_eq!(ready[0].refused, [OpenRefusal::TimedOut]);
-    assert_eq!(ready[0].opened.files, Vec::new());
+    assert_eq!(ready[0].opened_items.files, Vec::new());
     assert!(openings.take_ready().is_empty(), "the second still waits");
     assert_eq!(openings.next_deadline(), Some(later + OPEN_DEADLINE));
     assert!(openings.finish(second[0].ticket, Ok(file(2))).is_none());
-    assert_eq!(openings.take_ready()[0].opened.files, [file(2)]);
+    assert_eq!(openings.take_ready()[0].opened_items.files, [file(2)]);
 }
 
 /// A file held by an open descriptor, as a provider's document is, where the
@@ -328,9 +328,9 @@ fn every_accepted_document_ends_with_one_outcome() {
     assert_eq!(openings.expire(now + OPEN_DEADLINE), [jobs[2].ticket]);
     let ready = openings.take_ready();
     assert_eq!(ready.len(), 1);
-    assert_eq!(ready[0].opened.urls, ["notes:///note/1"]);
+    assert_eq!(ready[0].opened_items.urls, ["notes:///note/1"]);
     assert_eq!(
-        ready[0].opened.files,
+        ready[0].opened_items.files,
         [file(41), OpenedFile::new("/sdcard/a.note")]
     );
     assert_eq!(

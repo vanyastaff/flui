@@ -29,16 +29,16 @@ mod x11_backend_conformance;
 mod x11_presented;
 // A window carried from one run to the next.
 #[cfg(target_os = "linux")]
-#[path = "support/desktop_session.rs"]
+#[path = "common/desktop_session.rs"]
 mod desktop_session;
 #[cfg(target_os = "linux")]
 #[path = "../src/hold.rs"]
 mod hold;
 #[cfg(target_os = "linux")]
-#[path = "support/placement.rs"]
+#[path = "common/placement.rs"]
 mod placement;
 #[cfg(target_os = "linux")]
-#[path = "support/private_bus.rs"]
+#[path = "common/private_bus.rs"]
 mod private_bus;
 // The native recordings an input session captured are held against.
 #[cfg(all(target_os = "linux", debug_assertions, feature = "native-capture"))]
@@ -64,8 +64,8 @@ mod cases {
     use flui_native::testing::portal::PortalParentRequest;
     use flui_native::testing::x11::run_for;
     use flui_native::{
-        AppHandler, CurrentHost, HostStart, HostWindow, NativeExecutor, Platform as _, WhenRunning,
-        WindowRequest, X11Platform,
+        AppHandler, CurrentHost, HostStart, HostWindow, MainWindowReceipt, NativeExecutor,
+        Platform as _, WhenRunning, X11Platform,
     };
     use flui_platform::capability::{Bell, ForwardToken, WayBack};
     use flui_platform::{
@@ -1656,14 +1656,14 @@ mod cases {
         let _shown = frames();
 
         window.request_redraw();
-        let mut asked = Vec::new();
+        let mut frame_requests = Vec::new();
         settle("the frame asked for", &mut || {
-            asked.extend(frames());
-            !asked.is_empty()
+            frame_requests.extend(frames());
+            !frame_requests.is_empty()
         });
         assert!(
-            asked.iter().all(|request| !request.content_lost),
-            "a frame asked for with nothing uncovered says nothing was lost: {asked:?}"
+            frame_requests.iter().all(|request| !request.content_lost),
+            "a frame asked for with nothing uncovered says nothing was lost: {frame_requests:?}"
         );
 
         // Over the window's left half: a window covered whole reads occluded.
@@ -1773,7 +1773,7 @@ mod cases {
             let proxy = owner.proxy();
             quit_after(proxy.clone(), Duration::from_secs(10));
             std::thread::spawn(move || {
-                let request = WindowRequest::new(WindowOptions::default(), || {
+                let request = MainWindowReceipt::new(WindowOptions::default(), || {
                     let handler = RecordingWindowHandler::new();
                     OPENED.with(|opened| *opened.borrow_mut() = Some(Rc::clone(&handler)));
                     handler as Rc<dyn WindowHandler>
@@ -1849,7 +1849,7 @@ mod cases {
             // window for a reopen.
             let proxy = owner.proxy();
             std::thread::spawn(move || {
-                let request = WindowRequest::new(WindowOptions::default(), || {
+                let request = MainWindowReceipt::new(WindowOptions::default(), || {
                     RecordingWindowHandler::new() as Rc<dyn WindowHandler>
                 });
                 let _ = proxy

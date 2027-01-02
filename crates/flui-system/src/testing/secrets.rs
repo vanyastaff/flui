@@ -17,10 +17,10 @@ use crate::secrets::{
 /// Cheap to clone; clones share the vault. A test that drops its host and
 /// registers a new [`ScriptedSecrets`] over the same vault is a restart.
 #[derive(Clone, Debug, Default)]
-pub struct SecretVault(Rc<RefCell<BTreeMap<String, Kept>>>);
+pub struct SecretVault(Rc<RefCell<BTreeMap<String, StoredSecret>>>);
 
 #[derive(Clone, Debug)]
-enum Kept {
+enum StoredSecret {
     Secret(SecretBytes),
     /// The system can no longer open it.
     Damaged,
@@ -35,14 +35,14 @@ impl SecretVault {
 
     /// Keep `secret` under `name`, as an earlier run of the application did.
     pub fn put(&self, name: &SecretName, secret: impl Into<SecretBytes>) {
-        self.keep(name, Kept::Secret(secret.into()));
+        self.keep(name, StoredSecret::Secret(secret.into()));
     }
 
     /// Lose the key of what is kept under `name`, as a device restored from a
     /// backup does: it reads as [`SecretError::Unreadable`] until it is
     /// written anew or removed.
     pub fn damage(&self, name: &SecretName) {
-        self.keep(name, Kept::Damaged);
+        self.keep(name, StoredSecret::Damaged);
     }
 
     /// What is kept under `name`, `None` for nothing and for what the system
@@ -50,8 +50,8 @@ impl SecretVault {
     #[must_use]
     pub fn get(&self, name: &SecretName) -> Option<SecretBytes> {
         match self.0.borrow().get(name.as_str()) {
-            Some(Kept::Secret(secret)) => Some(secret.clone()),
-            Some(Kept::Damaged) | None => None,
+            Some(StoredSecret::Secret(secret)) => Some(secret.clone()),
+            Some(StoredSecret::Damaged) | None => None,
         }
     }
 
@@ -61,14 +61,14 @@ impl SecretVault {
         self.0.borrow().keys().cloned().collect()
     }
 
-    fn keep(&self, name: &SecretName, kept: Kept) {
+    fn keep(&self, name: &SecretName, kept: StoredSecret) {
         self.0.borrow_mut().insert(name.as_str().to_owned(), kept);
     }
 
     fn read(&self, name: &SecretName) -> SecretRead {
         match self.0.borrow().get(name.as_str()) {
-            Some(Kept::Secret(secret)) => Ok(Some(secret.clone())),
-            Some(Kept::Damaged) => Err(SecretError::Unreadable),
+            Some(StoredSecret::Secret(secret)) => Ok(Some(secret.clone())),
+            Some(StoredSecret::Damaged) => Err(SecretError::Unreadable),
             None => Ok(None),
         }
     }

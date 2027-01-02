@@ -33,7 +33,7 @@ fn main() {
 
 // A window carried from one run to the next.
 #[cfg(target_os = "macos")]
-#[path = "support/placement.rs"]
+#[path = "common/placement.rs"]
 mod placement;
 
 #[cfg(target_os = "macos")]

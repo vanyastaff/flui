@@ -181,6 +181,7 @@ fn verbs(events: &[PlatformInput]) -> Vec<String> {
 /// Android ends a hover with an exit at the instant the pen touches and
 /// starts it again when it lifts: the pen keeps one identity from hover
 /// through contact and back, with no leave and no second enter.
+#[test]
 fn a_pen_keeps_its_identity_from_hover_through_contact() {
     let mut feed = Feed::new();
     let mut events = feed.pen(MotionAction::HoverEnter, 1, at(10.0, 10.0));
@@ -198,6 +199,7 @@ fn a_pen_keeps_its_identity_from_hover_through_contact() {
 /// A stroke Samsung renames because the pen's side button is held is a
 /// stroke with that button, whether the button was down before the pen or is
 /// pressed and let go in the middle; its cancel is a cancel.
+#[test]
 fn a_samsung_pen_draws_with_its_side_button_held() {
     let held = |feed: &mut Feed, code, ms| {
         feed.event(
@@ -257,6 +259,7 @@ fn a_samsung_pen_draws_with_its_side_button_held() {
 
 /// An exit no press continues is a leave: delivered by the next event, or
 /// at the end of an owner turn once [`EXIT_GRACE`] has passed, never before.
+#[test]
 fn an_exit_no_press_continues_is_a_leave() {
     let mut feed = Feed::new();
     feed.pen(MotionAction::HoverEnter, 1, at(10.0, 10.0));
@@ -300,6 +303,7 @@ fn an_exit_no_press_continues_is_a_leave() {
 
 /// A touchpad's hovering finger is its cursor, delivered as the mouse; its
 /// pinch is `PanZoom` scale about that cursor, its fake fingers no touches.
+#[test]
 fn a_touchpad_pinch_is_pan_zoom_about_its_cursor() {
     let mut feed = Feed::new();
     let mut events = feed.touchpad(MotionAction::HoverEnter, 1, &[at(200.0, 100.0)]);
@@ -359,6 +363,7 @@ fn a_touchpad_pinch_is_pan_zoom_about_its_cursor() {
 /// A two-finger scroll is phased `Scroll` from the cursor by the gesture's
 /// scroll distance, in logical pixels and the owned sign: fingers moving
 /// down scroll up.
+#[test]
 fn a_touchpad_scroll_is_phased_from_its_cursor() {
     let mut feed = Feed::new();
     let mut events = feed.touchpad(MotionAction::HoverMove, 1, &[at(200.0, 100.0)]);
@@ -384,6 +389,7 @@ fn a_touchpad_scroll_is_phased_from_its_cursor() {
 
 /// An amount that is not finite moves nothing, and the step keeps its phase:
 /// the gesture it is of still goes on.
+#[test]
 fn a_touchpad_scroll_that_is_not_finite_keeps_its_phase() {
     for (x, y) in [(f32::NAN, 0.0), (0.0, f32::INFINITY)] {
         let mut feed = Feed::new();
@@ -402,6 +408,7 @@ fn a_touchpad_scroll_that_is_not_finite_keeps_its_phase() {
 /// A touchpad click presses the cursor's button; a three-finger swipe,
 /// which the system navigates with, delivers nothing; a touchscreen finger
 /// with a pinch axis is still a touch.
+#[test]
 fn touchpad_clicks_swipes_and_touches_stay_what_they_are() {
     let mut feed = Feed::new();
     feed.touchpad(MotionAction::HoverMove, 1, &[at(200.0, 100.0)]);
@@ -449,6 +456,7 @@ fn touchpad_clicks_swipes_and_touches_stay_what_they_are() {
 /// A device Android names before it says what it is counts from its first
 /// reading, a tablet's one digitizer as both the finger and the pen it reads,
 /// and no more once its removal is discovered.
+#[test]
 fn the_devices_present_are_what_the_events_came_from() {
     let mut feed = Feed::new();
     assert_eq!(feed.motion.devices_present(), PointerKindSet::empty());
@@ -502,6 +510,7 @@ fn the_devices_present_are_what_the_events_came_from() {
 
 /// Tools, buttons, pen angles and sensor presence by the device's motion
 /// ranges, not by whether an axis reads zero.
+#[test]
 fn readings_follow_the_device_and_its_ranges() {
     assert_eq!(
         pointer_kind(Tool::Eraser),
@@ -551,12 +560,39 @@ fn readings_follow_the_device_and_its_ranges() {
         .pressure,
         Some(1.0)
     );
+    // `AXIS_DISTANCE` normalizes against the device's MotionRange (e.g. 0..10).
+    let hovering = Axes {
+        distance: 4.0,
+        ..zero
+    };
+    assert_eq!(
+        native_sensors(
+            pen,
+            Some(DeviceCapabilities::new(0, [axis::DISTANCE]).with_distance_range(0.0, 10.0),),
+            &hovering
+        )
+        .hover_distance,
+        Some(0.4_f32)
+    );
+    assert_eq!(
+        native_sensors(
+            pen,
+            Some(DeviceCapabilities::new(0, [axis::DISTANCE]).with_distance_range(0.0, 10.0),),
+            &Axes {
+                distance: 15.0,
+                ..zero
+            }
+        )
+        .hover_distance,
+        Some(1.0_f32)
+    );
     assert_ne!(native_device(1), native_device(-1));
 }
 
 /// A pointer the system takes back (`ACTION_POINTER_UP` with
 /// `FLAG_CANCELED`, a rejected palm) is cancelled, not lifted: a tap under
 /// the palm must not accept, and the finger that stays is untouched.
+#[test]
 fn a_cancelled_pointer_up_is_a_cancel_not_a_lift() {
     let mut motion = decoder();
     let now = Instant::now();
@@ -610,6 +646,7 @@ fn a_cancelled_pointer_up_is_a_cancel_not_a_lift() {
 /// The Java device query runs for every event but a move, so a device the
 /// OS reset or removed is seen where a sequence starts and where it ends (a
 /// reset cancels it), and wherever the cache does not answer.
+#[test]
 fn the_device_is_queried_for_every_event_but_a_move() {
     let cached = Some(DeviceCapabilities::new(SOURCE_TOUCHSCREEN, axis::SENSORS));
     for (action, cache, source, queries) in [
@@ -634,6 +671,7 @@ fn the_device_is_queried_for_every_event_but_a_move() {
 }
 
 /// Pausing ends every admitted contact with the lifecycle's reason, once.
+#[test]
 fn lifecycle_cancellation_retires_contacts() {
     let mut feed = Feed::new();
     assert!(
@@ -705,6 +743,7 @@ fn wheel(hscroll: f32, vscroll: f32) -> ScrollEvent {
 
 /// A wheel reports through the projection the backend hands in, from where
 /// the cursor hovers, with no phase.
+#[test]
 fn a_wheel_scrolls_unphased_from_the_cursor() {
     let scroll = wheel(0.0, 1.0);
     assert_eq!(
@@ -716,6 +755,7 @@ fn a_wheel_scrolls_unphased_from_the_cursor() {
 
 /// A whole detent on the larger axis is a click of the wheel, several at once too; a part of one, as
 /// a high-resolution wheel sends, is not.
+#[test]
 fn an_android_wheel_packet_of_a_whole_detent_is_notched() {
     for (hscroll, vscroll, precision) in [
         (0.0, 1.0, ScrollPrecision::Notched),
@@ -734,6 +774,7 @@ fn an_android_wheel_packet_of_a_whole_detent_is_notched() {
 /// Two fingers' moves with batched samples are one frame, each move with its
 /// own finger's samples, and the list that carries what an event delivers is
 /// not on the heap: only the frame and the samples are.
+#[test]
 fn a_batched_move_of_two_fingers_is_one_frame_delivered_inline() {
     let mut feed = Feed::new();
     let finger = |id, x| pointer(id, Tool::Finger, at(x, 10.0));
@@ -780,6 +821,7 @@ fn a_batched_move_of_two_fingers_is_one_frame_delivered_inline() {
 /// The OS stamps an event in nanoseconds since the device started; the window
 /// hears it on the timeline its frames are on, whatever the device's uptime
 /// was when the process started.
+#[test]
 fn an_uptime_stamp_lands_on_the_event_timeline() {
     const SECOND: i64 = 1_000_000_000;
     let clock = NativeClock::new(
@@ -806,6 +848,7 @@ fn an_uptime_stamp_lands_on_the_event_timeline() {
 
 /// A clock anchored as a host starts puts the uptime it was given at the
 /// moment it was made, on the timeline of `EventTime::now`.
+#[test]
 fn an_anchored_clock_reads_its_uptime_as_now() {
     let uptime = Duration::from_secs(400_000);
     let before = EventTime::now();
@@ -827,6 +870,7 @@ fn an_anchored_clock_reads_its_uptime_as_now() {
 /// position: each move and each of its batched samples is one raw motion by
 /// the mouse's counts, of the pointer that hovered, at the place it rests,
 /// and never a move; a click acts at that place.
+#[test]
 fn a_captured_mouse_moves_by_raw_motion_and_clicks_where_it_rests() {
     let mut feed = Feed::new();
     let hovering = feed.event(
@@ -900,6 +944,7 @@ fn a_captured_mouse_moves_by_raw_motion_and_clicks_where_it_rests() {
 
 /// An `ACTION_MOVE` carries every finger: the contacts it reports are one
 /// frame, and a move of a lone finger stays a plain event.
+#[test]
 fn the_fingers_of_one_move_are_one_frame() {
     let mut feed = Feed::new();
     let first = pointer(0, Tool::Finger, at(10.0, 10.0));
@@ -953,6 +998,7 @@ fn the_fingers_of_one_move_are_one_frame() {
 /// A finger hovering over the touchscreen is TalkBack exploring by touch and
 /// goes to the accessibility adapter with its action code; a pen's or a
 /// mouse's hover, and a finger's touch, stay input.
+#[test]
 fn only_a_finger_hovering_the_touchscreen_explores_by_touch() {
     let cases = [
         (
@@ -993,95 +1039,6 @@ fn only_a_finger_hovering_the_touchscreen_explores_by_touch() {
             "{action:?} by {tool:?} from {source:#x}"
         );
     }
-}
-
-#[test]
-fn android_motion_translation() {
-    crate::table_test::run_table(
-        "android_motion_translation",
-        &[
-            (
-                "a_pen_keeps_its_identity_from_hover_through_contact",
-                a_pen_keeps_its_identity_from_hover_through_contact,
-            ),
-            (
-                "an_exit_no_press_continues_is_a_leave",
-                an_exit_no_press_continues_is_a_leave,
-            ),
-            (
-                "a_samsung_pen_draws_with_its_side_button_held",
-                a_samsung_pen_draws_with_its_side_button_held,
-            ),
-            (
-                "a_touchpad_pinch_is_pan_zoom_about_its_cursor",
-                a_touchpad_pinch_is_pan_zoom_about_its_cursor,
-            ),
-            (
-                "a_touchpad_scroll_is_phased_from_its_cursor",
-                a_touchpad_scroll_is_phased_from_its_cursor,
-            ),
-            (
-                "a_touchpad_scroll_that_is_not_finite_keeps_its_phase",
-                a_touchpad_scroll_that_is_not_finite_keeps_its_phase,
-            ),
-            (
-                "touchpad_clicks_swipes_and_touches_stay_what_they_are",
-                touchpad_clicks_swipes_and_touches_stay_what_they_are,
-            ),
-            (
-                "the_devices_present_are_what_the_events_came_from",
-                the_devices_present_are_what_the_events_came_from,
-            ),
-            (
-                "readings_follow_the_device_and_its_ranges",
-                readings_follow_the_device_and_its_ranges,
-            ),
-            (
-                "a_cancelled_pointer_up_is_a_cancel_not_a_lift",
-                a_cancelled_pointer_up_is_a_cancel_not_a_lift,
-            ),
-            (
-                "the_device_is_queried_for_every_event_but_a_move",
-                the_device_is_queried_for_every_event_but_a_move,
-            ),
-            (
-                "lifecycle_cancellation_retires_contacts",
-                lifecycle_cancellation_retires_contacts,
-            ),
-            (
-                "an_uptime_stamp_lands_on_the_event_timeline",
-                an_uptime_stamp_lands_on_the_event_timeline,
-            ),
-            (
-                "an_anchored_clock_reads_its_uptime_as_now",
-                an_anchored_clock_reads_its_uptime_as_now,
-            ),
-            (
-                "a_batched_move_of_two_fingers_is_one_frame_delivered_inline",
-                a_batched_move_of_two_fingers_is_one_frame_delivered_inline,
-            ),
-            (
-                "a_wheel_scrolls_unphased_from_the_cursor",
-                a_wheel_scrolls_unphased_from_the_cursor,
-            ),
-            (
-                "an_android_wheel_packet_of_a_whole_detent_is_notched",
-                an_android_wheel_packet_of_a_whole_detent_is_notched,
-            ),
-            (
-                "a_captured_mouse_moves_by_raw_motion_and_clicks_where_it_rests",
-                a_captured_mouse_moves_by_raw_motion_and_clicks_where_it_rests,
-            ),
-            (
-                "the_fingers_of_one_move_are_one_frame",
-                the_fingers_of_one_move_are_one_frame,
-            ),
-            (
-                "only_a_finger_hovering_the_touchscreen_explores_by_touch",
-                only_a_finger_hovering_the_touchscreen_explores_by_touch,
-            ),
-        ],
-    );
 }
 
 /// `events` as the raw motions among them (each its movement and the place it

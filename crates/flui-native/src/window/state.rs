@@ -434,7 +434,7 @@ pub(crate) fn device_limits(
 
 /// What a read of the cell answered.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Published {
+pub(crate) struct PublishedState {
     /// The snapshot now published.
     pub(crate) state: WindowState,
     /// Whether this call published a higher revision. A backend raises
@@ -443,7 +443,7 @@ pub(crate) struct Published {
     pub(crate) changed: bool,
 }
 
-impl Published {
+impl PublishedState {
     /// What a state publisher answers for this read.
     pub(crate) const fn outcome(&self) -> Publication {
         if self.changed {
@@ -676,7 +676,7 @@ impl WindowStateCell {
             let journal = crate::journal::capture::Journal::open_stream(
                 flui_protocol::native_recording::Stream::WindowState,
             );
-            journal.record(crate::journal::capture::Captured::WindowState(&initial));
+            journal.record(crate::journal::capture::CapturedCall::WindowState(&initial));
             journal
         };
         Self {
@@ -875,11 +875,11 @@ impl WindowStateCell {
         delivery: &WindowDelivery,
         sample: impl FnOnce() -> Sample,
     ) -> WindowState {
-        let published = self.noted_read(delivery, sample);
-        if published.changed {
+        let published_state = self.noted_read(delivery, sample);
+        if published_state.changed {
             delivery.state_changed_after_read();
         }
-        published.state
+        published_state.state
     }
 
     /// The window system reported a change: read the window again with
@@ -891,8 +891,8 @@ impl WindowStateCell {
         sample: impl FnOnce() -> Sample,
     ) -> Publication {
         self.invalidate();
-        let published = self.noted_read(delivery, sample);
-        published.outcome()
+        let published_state = self.noted_read(delivery, sample);
+        published_state.outcome()
     }
 
     /// The published snapshot, read again with `sample` when something
@@ -906,7 +906,7 @@ impl WindowStateCell {
         &self,
         delivery: &WindowDelivery,
         sample: impl FnOnce() -> Sample,
-    ) -> Published {
+    ) -> PublishedState {
         self.noted_read(delivery, sample)
     }
 
@@ -920,18 +920,22 @@ impl WindowStateCell {
         sample: impl FnOnce() -> Sample,
     ) -> WindowState {
         self.invalidate();
-        let published = self.noted_read(delivery, sample);
-        if published.changed {
+        let published_state = self.noted_read(delivery, sample);
+        if published_state.changed {
             delivery.dispatch_state_changed();
         }
-        published.state
+        published_state.state
     }
 
     /// A read through [`Self::state_with`] whose note, and whatever the cell
     /// has to say, go to `delivery`, which says them in the window's turn.
-    fn noted_read(&self, delivery: &WindowDelivery, sample: impl FnOnce() -> Sample) -> Published {
+    fn noted_read(
+        &self,
+        delivery: &WindowDelivery,
+        sample: impl FnOnce() -> Sample,
+    ) -> PublishedState {
         let mut note = None;
-        let published = self.state_with(|| {
+        let published_state = self.state_with(|| {
             let mut read = sample();
             note = read.note.take();
             read
@@ -957,13 +961,13 @@ impl WindowStateCell {
         for Note(note) in opening_note.into_iter().chain(note) {
             delivery.diagnose(note);
         }
-        published
+        published_state
     }
 
     /// A read that announces and says nothing, for a test that only needs the
     /// cell current.
     #[cfg(test)]
-    pub(crate) fn read_quietly(&self, sample: impl FnOnce() -> Sample) -> Published {
+    pub(crate) fn read_quietly(&self, sample: impl FnOnce() -> Sample) -> PublishedState {
         self.state_with(sample)
     }
 
@@ -973,12 +977,12 @@ impl WindowStateCell {
     /// [`Self::refresh`] or [`Self::publish_report`].
     ///
     /// `sample` runs with no lock held, so it may call the OS.
-    fn state_with(&self, sample: impl FnOnce() -> Sample) -> Published {
+    fn state_with(&self, sample: impl FnOnce() -> Sample) -> PublishedState {
         let invalidations = self.invalidations.load(Ordering::Acquire);
         {
             let slot = self.last.lock();
             if slot.read_after == invalidations {
-                return Published {
+                return PublishedState {
                     state: slot.state.clone(),
                     changed: false,
                 };
@@ -994,7 +998,7 @@ impl WindowStateCell {
     /// revision is the cell's final one: its capabilities are withdrawn, it is
     /// announced as any change is, one diagnostic is said, and nothing is
     /// published again.
-    fn commit(&self, sample: Sample, invalidations: u64) -> Published {
+    fn commit(&self, sample: Sample, invalidations: u64) -> PublishedState {
         let mut slot = self.last.lock();
         // A change the window system did not carry out in time stops holding
         // the mode, whether or not this read publishes.
@@ -1005,14 +1009,14 @@ impl WindowStateCell {
             slot.mode_change = None;
         }
         if slot.read_after > invalidations {
-            return Published {
+            return PublishedState {
                 state: slot.state.clone(),
                 changed: false,
             };
         }
         slot.read_after = invalidations;
         if slot.frozen {
-            return Published {
+            return PublishedState {
                 state: slot.state.clone(),
                 changed: false,
             };
@@ -1066,9 +1070,9 @@ impl WindowStateCell {
                 #[cfg(all(debug_assertions, feature = "native-capture"))]
                 if changed {
                     self.journal
-                        .record(crate::journal::capture::Captured::WindowState(&next));
+                        .record(crate::journal::capture::CapturedCall::WindowState(&next));
                 }
-                Published {
+                PublishedState {
                     state: next,
                     changed,
                 }
@@ -1078,7 +1082,7 @@ impl WindowStateCell {
             Err(error) => {
                 slot.frozen = true;
                 slot.unreported_freeze = Some(error);
-                Published {
+                PublishedState {
                     state: slot.state.clone(),
                     changed: false,
                 }
@@ -1715,9 +1719,9 @@ mod tests {
         assert!(opened.state.capabilities.is_withdrawn());
         for attempt in 0..3 {
             cell.invalidate();
-            let published = cell.state_with(|| state(2.0 + f64::from(attempt)));
-            assert!(!published.changed, "attempt {attempt}");
-            assert_eq!(published.state, opened.state, "attempt {attempt}");
+            let published_state = cell.state_with(|| state(2.0 + f64::from(attempt)));
+            assert!(!published_state.changed, "attempt {attempt}");
+            assert_eq!(published_state.state, opened.state, "attempt {attempt}");
         }
         assert!(
             !cell.is_stale(),

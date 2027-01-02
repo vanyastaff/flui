@@ -43,7 +43,7 @@ pub(crate) mod requests;
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Seen {
+pub(crate) enum ScrollEvent {
     Started(InputSequenceId),
     Pre(ScrollStep),
     Post(ScrollStep),
@@ -55,13 +55,13 @@ pub(crate) enum Seen {
 type PreHook = Box<dyn Fn(&ScrollStep) -> Vec2>;
 type PostHook = Box<dyn Fn(&ScrollStep) -> Vec2>;
 type EndHook = Box<dyn Fn()>;
-type Observer = Box<dyn Fn(&Seen)>;
+type Observer = Box<dyn Fn(&ScrollEvent)>;
 
 /// Records every call; takes what its hooks say. Its state is `Rc` and
 /// `Cell`, so it also proves a connection may capture both.
 #[derive(Default)]
 pub(crate) struct Probe {
-    seen: RefCell<Vec<Seen>>,
+    scroll_events: RefCell<Vec<ScrollEvent>>,
     pre: RefCell<Option<PreHook>>,
     /// Answers `post_scroll` in place of `takes_remainder`.
     post: RefCell<Option<PostHook>>,
@@ -86,15 +86,15 @@ impl Probe {
         probe
     }
 
-    fn record(&self, seen: Seen) {
-        self.seen.borrow_mut().push(seen.clone());
+    fn record(&self, scroll_event: ScrollEvent) {
+        self.scroll_events.borrow_mut().push(scroll_event.clone());
         let observer = self.observe.borrow();
         if let Some(observer) = observer.as_ref() {
-            observer(&seen);
+            observer(&scroll_event);
         }
     }
 
-    pub(crate) fn set_observe(&self, observer: impl Fn(&Seen) + 'static) {
+    pub(crate) fn set_observe(&self, observer: impl Fn(&ScrollEvent) + 'static) {
         *self.observe.borrow_mut() = Some(Box::new(observer));
     }
 
@@ -112,57 +112,57 @@ impl Probe {
 
     /// The remainders offered to `post_scroll`.
     fn posts(&self) -> Vec<ScrollStep> {
-        self.seen()
+        self.scroll_events()
             .into_iter()
-            .filter_map(|seen| match seen {
-                Seen::Post(step) => Some(step),
+            .filter_map(|scroll_event| match scroll_event {
+                ScrollEvent::Post(step) => Some(step),
                 _ => None,
             })
             .collect()
     }
 
-    pub(crate) fn take(&self) -> Vec<Seen> {
-        self.seen.take()
+    pub(crate) fn take(&self) -> Vec<ScrollEvent> {
+        self.scroll_events.take()
     }
 
-    pub(crate) fn seen(&self) -> Vec<Seen> {
-        self.seen.borrow().clone()
+    pub(crate) fn scroll_events(&self) -> Vec<ScrollEvent> {
+        self.scroll_events.borrow().clone()
     }
 
     pub(crate) fn started(&self) -> Vec<InputSequenceId> {
-        self.seen()
+        self.scroll_events()
             .into_iter()
-            .filter_map(|seen| match seen {
-                Seen::Started(id) => Some(id),
+            .filter_map(|scroll_event| match scroll_event {
+                ScrollEvent::Started(id) => Some(id),
                 _ => None,
             })
             .collect()
     }
 
     pub(crate) fn ended(&self) -> Vec<(InputSequenceId, ScrollEndReason)> {
-        self.seen()
+        self.scroll_events()
             .into_iter()
-            .filter_map(|seen| match seen {
-                Seen::Ended(id, reason) => Some((id, reason)),
+            .filter_map(|scroll_event| match scroll_event {
+                ScrollEvent::Ended(id, reason) => Some((id, reason)),
                 _ => None,
             })
             .collect()
     }
 
     pub(crate) fn steps(&self) -> Vec<ScrollStep> {
-        self.seen()
+        self.scroll_events()
             .into_iter()
-            .filter_map(|seen| match seen {
-                Seen::Pre(step) => Some(step),
+            .filter_map(|scroll_event| match scroll_event {
+                ScrollEvent::Pre(step) => Some(step),
                 _ => None,
             })
             .collect()
     }
 
     fn flings(&self) -> usize {
-        self.seen()
+        self.scroll_events()
             .iter()
-            .filter(|seen| matches!(seen, Seen::Fling(_)))
+            .filter(|scroll_event| matches!(scroll_event, ScrollEvent::Fling(_)))
             .count()
     }
 }
@@ -173,17 +173,17 @@ impl NestedScrollConnection for Probe {
     }
 
     fn sequence_started(&self, sequence: InputSequenceId) {
-        self.record(Seen::Started(sequence));
+        self.record(ScrollEvent::Started(sequence));
     }
 
     fn pre_scroll(&self, step: &ScrollStep) -> Vec2 {
-        self.record(Seen::Pre(*step));
+        self.record(ScrollEvent::Pre(*step));
         let hook = self.pre.borrow();
         hook.as_ref().map_or(Vec2::ZERO, |hook| hook(step))
     }
 
     fn post_scroll(&self, step: &ScrollStep, _consumed_by_child: Vec2) -> Vec2 {
-        self.record(Seen::Post(*step));
+        self.record(ScrollEvent::Post(*step));
         if let Some(hook) = self.post.borrow().as_ref() {
             return hook(step);
         }
@@ -195,16 +195,16 @@ impl NestedScrollConnection for Probe {
     }
 
     fn released(&self, step: &FlingStep) {
-        self.record(Seen::Released(*step));
+        self.record(ScrollEvent::Released(*step));
     }
 
     fn post_fling(&self, step: &FlingStep) -> FlingHandoff {
-        self.record(Seen::Fling(*step));
+        self.record(ScrollEvent::Fling(*step));
         FlingHandoff::Declined
     }
 
     fn sequence_ended(&self, sequence: InputSequenceId, reason: ScrollEndReason) {
-        self.record(Seen::Ended(sequence, reason));
+        self.record(ScrollEvent::Ended(sequence, reason));
         let hook = self.on_end.borrow();
         if let Some(hook) = hook.as_ref() {
             hook();
@@ -625,10 +625,10 @@ pub(crate) fn steps_carry_the_focal_point_and_the_device_pixel_ratio() {
         "the fling keeps the release's point and ratio: {run:?}"
     );
     let released = probe
-        .seen()
+        .scroll_events()
         .into_iter()
-        .find_map(|seen| match seen {
-            Seen::Released(step) => Some(step),
+        .find_map(|scroll_event| match scroll_event {
+            ScrollEvent::Released(step) => Some(step),
             _ => None,
         })
         .expect("the contact was released");
@@ -736,10 +736,10 @@ pub(crate) fn each_participant_is_offered_the_step_in_its_own_plane() {
     };
     let released = |probe: &Probe| {
         probe
-            .seen()
+            .scroll_events()
             .into_iter()
-            .find_map(|seen| match seen {
-                Seen::Released(step) => Some(step.available.pixels_per_second),
+            .find_map(|scroll_event| match scroll_event {
+                ScrollEvent::Released(step) => Some(step.available.pixels_per_second),
                 _ => None,
             })
             .expect("the contact was released")
@@ -837,8 +837,8 @@ pub(crate) fn each_participant_is_offered_the_step_in_its_own_plane() {
     assert!(
         outer.steps().is_empty() && inner.steps().is_empty(),
         "no participant is offered a step it cannot see: {:?} {:?}",
-        outer.seen(),
-        inner.seen()
+        outer.scroll_events(),
+        inner.scroll_events()
     );
     assert_eq!(outer.ended().len(), 1, "the jump is still a sequence");
     t.finish();
@@ -1108,17 +1108,17 @@ pub(crate) fn channel_latch_ends_exactly_when_binding_mints_a_new_sequence() {
         started.len(),
         2,
         "three notches within the idle time are one sequence, the fourth another: {:#?}",
-        probe.seen()
+        probe.scroll_events()
     );
     assert_ne!(started[0], started[1]);
-    let seen = probe.seen();
-    let second = seen
+    let scroll_events = probe.scroll_events();
+    let second = scroll_events
         .iter()
-        .position(|seen| *seen == Seen::Started(started[1]))
+        .position(|scroll_event| *scroll_event == ScrollEvent::Started(started[1]))
         .expect("the second sequence started");
     assert_eq!(
-        seen[second - 1],
-        Seen::Ended(started[0], ScrollEndReason::Released),
+        scroll_events[second - 1],
+        ScrollEvent::Ended(started[0], ScrollEndReason::Released),
         "the first sequence ends exactly where the binding began the next"
     );
 
@@ -1323,14 +1323,16 @@ pub(crate) fn an_idle_wheel_sequence_ends_at_its_latch_deadline() {
             vec![(contact[0], ScrollEndReason::Released)],
             "{device:?}: it ends once"
         );
-        let seen = probe.seen();
-        let lifted = seen
+        let scroll_events = probe.scroll_events();
+        let lifted = scroll_events
             .iter()
-            .position(|seen| matches!(seen, Seen::Released(_)));
-        let ended = seen.iter().position(|seen| matches!(seen, Seen::Ended(..)));
+            .position(|scroll_event| matches!(scroll_event, ScrollEvent::Released(_)));
+        let ended = scroll_events
+            .iter()
+            .position(|scroll_event| matches!(scroll_event, ScrollEvent::Ended(..)));
         assert!(
             lifted.is_some() && lifted < ended,
-            "{device:?}: at its lift, not at an idle time while held: {seen:?}"
+            "{device:?}: at its lift, not at an idle time while held: {scroll_events:?}"
         );
     }
     t.finish();
@@ -1409,13 +1411,15 @@ pub(crate) fn fling_handoff_inherits_sequence_across_three_levels() {
             rest,
             "{device:?}: the end comes after the last run moved the outer list"
         );
-        let seen = top.seen();
-        let end = seen
+        let scroll_events = top.scroll_events();
+        let end = scroll_events
             .iter()
-            .position(|seen| matches!(seen, Seen::Ended(..)))
+            .position(|scroll_event| matches!(scroll_event, ScrollEvent::Ended(..)))
             .expect("the sequence ended");
         assert!(
-            seen[end..].iter().all(|seen| !matches!(seen, Seen::Pre(_))),
+            scroll_events[end..]
+                .iter()
+                .all(|scroll_event| !matches!(scroll_event, ScrollEvent::Pre(_))),
             "{device:?}: no step follows the end"
         );
         for probe in [&top, &between] {
@@ -1424,7 +1428,7 @@ pub(crate) fn fling_handoff_inherits_sequence_across_three_levels() {
                 started.len(),
                 1,
                 "{device:?}: one sequence: {:?}",
-                probe.seen()
+                probe.scroll_events()
             );
             assert_eq!(
                 probe.ended(),
@@ -1510,8 +1514,8 @@ pub(crate) fn momentum_never_offers_post_fling() {
         let offered = Rc::new(Cell::new((0.0, 0_u32)));
         {
             let (offered, inner) = (Rc::clone(&offered), inner.clone());
-            middle.set_observe(move |seen| {
-                if let Seen::Pre(step) = seen
+            middle.set_observe(move |scroll_event| {
+                if let ScrollEvent::Pre(step) = scroll_event
                     && step.cause == ScrollCause::Momentum
                 {
                     let (moving, at_end) = offered.get();
@@ -1560,7 +1564,7 @@ pub(crate) fn momentum_never_offers_post_fling() {
                 .chain(middle.steps().iter())
                 .any(|step| step.cause == ScrollCause::Momentum),
             "the momentum phases reach participants as Momentum: {:?}",
-            middle.seen()
+            middle.scroll_events()
         );
         t.finish();
     }
@@ -1693,16 +1697,16 @@ pub(crate) fn new_wheel_or_assistive_scroll_preempts_handed_off_fling() {
             stopped,
             "{input:?}: the new input stopped the handed-off run"
         );
-        let seen = top.seen();
-        let ended = seen
-            .iter()
-            .position(|seen| *seen == Seen::Ended(released, ScrollEndReason::Preempted));
-        let next = seen
-            .iter()
-            .position(|seen| matches!(seen, Seen::Started(id) if *id != released));
+        let scroll_events = top.scroll_events();
+        let ended = scroll_events.iter().position(|scroll_event| {
+            *scroll_event == ScrollEvent::Ended(released, ScrollEndReason::Preempted)
+        });
+        let next = scroll_events.iter().position(
+            |scroll_event| matches!(scroll_event, ScrollEvent::Started(id) if *id != released),
+        );
         assert!(
             ended.is_some() && ended < next,
-            "{input:?}: the fling's sequence ends preempted before the next starts: {seen:?}"
+            "{input:?}: the fling's sequence ends preempted before the next starts: {scroll_events:?}"
         );
         t.finish();
     }
@@ -1841,7 +1845,7 @@ pub(crate) fn user_input_preempts_programmatic_scroll() {
                     .all(|step| step.cause == ScrollCause::Programmatic
                         && step.device == ScrollDevice::Programmatic),
             "{device:?}: its steps are programmatic: {steps:?} {:?}",
-            probe.seen()
+            probe.scroll_events()
         );
         assert!(controller.pixels() > 0.0 && controller.pixels() < 700.0);
 
@@ -1922,7 +1926,7 @@ pub(crate) fn a_participant_declining_programmatic_scrolls_hears_none_of_them() 
             started.len(),
             2,
             "{device:?}: the accepting one hears the jump and the animation: {:?}",
-            accepting.seen()
+            accepting.scroll_events()
         );
         assert_eq!(
             accepting.ended(),
@@ -2019,7 +2023,7 @@ pub(crate) fn a_new_chain_above_keeps_the_leaf_run() {
                 .count(),
             1,
             "{device:?}: the sequence ends once for its own chain: {:?}",
-            first.seen()
+            first.scroll_events()
         );
 
         t.perform(&seq::slow(device, at(150.0, 100.0), at(150.0, 200.0)));
@@ -2188,7 +2192,7 @@ pub(crate) fn participant_result_is_clamped() {
                     .iter()
                     .all(|step| step.available.x.is_finite() && step.available.y.is_finite()),
                 "{device:?}: nothing above sees a value that is not finite: {:?}",
-                far.seen()
+                far.scroll_events()
             );
             let remainder = far.posts().iter().map(|step| step.available.y).sum::<f64>();
             t.finish();
@@ -2258,7 +2262,7 @@ pub(crate) fn a_step_that_is_not_finite_reaches_no_participant() {
             .iter()
             .all(|step| step.available.y.is_finite()),
         "no participant sees a step that is not finite: {:?}",
-        probe.seen()
+        probe.scroll_events()
     );
     *probe.pre.borrow_mut() = None;
     controller.jump_to(120.0).expect("no build is running");
@@ -2281,7 +2285,7 @@ pub(crate) fn a_step_that_is_not_finite_reaches_no_participant() {
             .iter()
             .all(|step| step.available.x.is_finite() && step.available.y.is_finite()),
         "no participant sees the overflowed step: {:?}",
-        probe.seen()
+        probe.scroll_events()
     );
     assert_eq!(
         controller.pixels(),
@@ -2334,7 +2338,7 @@ pub(crate) fn a_participant_cannot_dispatch_input_into_its_own_chain() {
                 .iter()
                 .all(|step| step.device != ScrollDevice::Keyboard),
             "{device:?}: no key step entered the chain: {:?}",
-            probe.seen()
+            probe.scroll_events()
         );
         *probe.pre.borrow_mut() = None;
         let before = controller.pixels();
@@ -2414,7 +2418,7 @@ fn a_participant_cannot_dispatch_an_assistive_scroll_into_its_own_chain() {
             probe.started().len(),
             1,
             "no sequence of its own entered the chain: {:?}",
-            probe.seen()
+            probe.scroll_events()
         );
         *probe.pre.borrow_mut() = None;
         let request = scroll_down(&mut t);
@@ -2547,11 +2551,11 @@ pub(crate) fn a_contact_that_ends_without_release_names_why() {
     );
     assert!(
         !probe
-            .seen()
+            .scroll_events()
             .iter()
-            .any(|seen| matches!(seen, Seen::Released(_))),
+            .any(|scroll_event| matches!(scroll_event, ScrollEvent::Released(_))),
         "and is never released: {:?}",
-        probe.seen()
+        probe.scroll_events()
     );
     t.finish();
 
@@ -2607,7 +2611,7 @@ pub(crate) fn a_contact_that_ends_without_release_names_why() {
             held.len(),
             1,
             "{device:?}: the press began a sequence on the moving list: {:?}",
-            inner.seen()
+            inner.scroll_events()
         );
         let (held_ends, fling_ends): (Vec<_>, Vec<_>) = inner
             .ended()
@@ -2626,11 +2630,11 @@ pub(crate) fn a_contact_that_ends_without_release_names_why() {
         );
         assert!(
             !inner
-                .seen()
+                .scroll_events()
                 .iter()
-                .any(|seen| matches!(seen, Seen::Released(_))),
+                .any(|scroll_event| matches!(scroll_event, ScrollEvent::Released(_))),
             "{device:?}: and is never released: {:?}",
-            inner.seen()
+            inner.scroll_events()
         );
 
         inner.take();
@@ -2700,7 +2704,7 @@ pub(crate) fn a_release_taken_over_by_reentrant_code_still_ends_its_sequence() {
             started.len(),
             2,
             "{device:?}: the press and the jump: {:?}",
-            probe.seen()
+            probe.scroll_events()
         );
         let ended: Vec<_> = probe
             .ended()
@@ -2714,7 +2718,7 @@ pub(crate) fn a_release_taken_over_by_reentrant_code_still_ends_its_sequence() {
                 (started[0], ScrollEndReason::Released),
             ],
             "{device:?}: the jump ends, then the press it took over: {:?}",
-            probe.seen()
+            probe.scroll_events()
         );
         t.finish();
     }
@@ -2797,7 +2801,7 @@ pub(crate) fn a_release_taken_over_by_reentrant_code_still_ends_its_sequence() {
             started.len(),
             2,
             "{taker:?}: the press and the jump: {:?}",
-            probe.seen()
+            probe.scroll_events()
         );
         let ended: Vec<_> = probe
             .ended()
@@ -2811,7 +2815,7 @@ pub(crate) fn a_release_taken_over_by_reentrant_code_still_ends_its_sequence() {
                 (started[0], ScrollEndReason::Released),
             ],
             "{taker:?}: the jump ends, then the press it took over: {:?}",
-            probe.seen()
+            probe.scroll_events()
         );
         assert!(!position.is_scrolling(), "{taker:?}: the scroll ends");
         t.finish_unchecked("an input step unwound with the panic the test raises");
@@ -2994,7 +2998,7 @@ fn a_panic_in_post_scroll_consumes_the_remainder(device: Device) {
         far.posts(),
         Vec::new(),
         "{device:?}: the failed participant consumed the remainder: {:?}",
-        far.seen()
+        far.scroll_events()
     );
 
     near.take();
@@ -3431,11 +3435,12 @@ pub(crate) fn contained_scrollable_keeps_its_remainder() {
         );
         assert_eq!(outer.pixels(), 600.0, "{device:?}: nothing goes past it");
         assert!(
-            !top.seen()
-                .iter()
-                .any(|seen| matches!(seen, Seen::Post(_) | Seen::Fling(_))),
+            !top.scroll_events().iter().any(|scroll_event| matches!(
+                scroll_event,
+                ScrollEvent::Post(_) | ScrollEvent::Fling(_)
+            )),
             "{device:?}: the participant above is never offered a remainder: {:?}",
-            top.seen()
+            top.scroll_events()
         );
         assert!(
             !top.steps().is_empty(),
@@ -3623,10 +3628,10 @@ pub(crate) fn a_fling_handed_across_the_boundary_keeps_its_speed() {
         let frame = SAMPLE.as_secs_f64();
         let inner_speed = (track[crossing - 1].0 - track[crossing - 2].0) / frame;
         let residual = middle
-            .seen()
+            .scroll_events()
             .iter()
-            .find_map(|seen| match seen {
-                Seen::Fling(step) => Some(step.available.pixels_per_second.dy.abs()),
+            .find_map(|scroll_event| match scroll_event {
+                ScrollEvent::Fling(step) => Some(step.available.pixels_per_second.dy.abs()),
                 _ => None,
             })
             .expect("the residual is offered");
@@ -3806,9 +3811,9 @@ pub(crate) fn a_nested_reveal_moves_each_ancestor_in_a_sequence_of_its_own() {
         between.len(),
         1,
         "the connection between hears the inner move alone: {:?}",
-        middle.seen()
+        middle.scroll_events()
     );
-    assert!(programmatic(&middle), "{:?}", middle.seen());
+    assert!(programmatic(&middle), "{:?}", middle.scroll_events());
     assert_eq!(
         middle
             .steps()
@@ -3823,10 +3828,10 @@ pub(crate) fn a_nested_reveal_moves_each_ancestor_in_a_sequence_of_its_own() {
         above.len(),
         2,
         "the connection above hears each move as its own sequence: {:?}",
-        top.seen()
+        top.scroll_events()
     );
     assert_eq!(above[0], between[0], "the nearest scrollable moves first");
-    assert!(programmatic(&top), "{:?}", top.seen());
+    assert!(programmatic(&top), "{:?}", top.scroll_events());
     assert_eq!(
         top.ended(),
         vec![
@@ -3836,10 +3841,10 @@ pub(crate) fn a_nested_reveal_moves_each_ancestor_in_a_sequence_of_its_own() {
         "each ends once"
     );
     assert!(
-        top.seen()
+        top.scroll_events()
             .iter()
-            .chain(middle.seen().iter())
-            .all(|seen| !matches!(seen, Seen::Post(_))),
+            .chain(middle.scroll_events().iter())
+            .all(|scroll_event| !matches!(scroll_event, ScrollEvent::Post(_))),
         "a reveal hands no remainder up"
     );
     t.finish();
@@ -3941,7 +3946,7 @@ pub(crate) fn fling_residual_survives_a_participant_taking_part_of_it() {
         assert!(
             middle.flings() > 0,
             "{device:?}: the residual is still offered: {:?}",
-            middle.seen()
+            middle.scroll_events()
         );
         assert!(
             outer.pixels() > 600.0,
@@ -4089,7 +4094,7 @@ pub(crate) fn keyboard_scrolls_through_the_channel_as_its_own_sequence() {
         probe.ended(),
         vec![],
         "and a held key keeps it open: {:?}",
-        probe.seen()
+        probe.scroll_events()
     );
     assert!(keys.repeat(Code::ArrowDown, down.clone()));
     assert!(keys.repeat(Code::ArrowDown, down.clone()));
@@ -4219,7 +4224,7 @@ pub(crate) fn a_held_scroll_key_ends_its_sequence_when_its_release_goes_elsewher
     assert!(
         probe.ended().contains(&(held, ScrollEndReason::Released)),
         "so does the window losing activation: {:?}",
-        probe.seen()
+        probe.scroll_events()
     );
     keys.up(Code::ArrowDown, down);
     assert_eq!(
@@ -4348,7 +4353,7 @@ struct HoveringDrag {
 impl HoveringDrag {
     /// The drag enters at height `y`.
     fn enter(t: &mut Tester, y: f64) -> Self {
-        use flui_platform::transfer::data::{
+        use flui_platform::transfer::{
             DataTransferOffer, RepresentationDescriptor, TransferActions, TransferFormat,
         };
 
@@ -4376,7 +4381,7 @@ impl HoveringDrag {
         t.platform()
             .dispatch_drag_drop(flui_platform::DragDropEvent::Moved {
                 id: self.id,
-                allowed: flui_platform::transfer::data::TransferActions::COPY,
+                allowed: flui_platform::transfer::TransferActions::COPY,
                 position: Point::new(150.0, y),
             });
     }

@@ -173,7 +173,7 @@ mod timeline;
 #[cfg(feature = "profiling")]
 pub use capture::{
     Capture, CaptureLayer, CaptureLimits, CaptureSubscription, CapturedFrame, CapturedSpan,
-    FrameOutcome, FrameSpanFilter, Partition, ProducedFrame,
+    FrameSpanFilter, Partition, PresentationOutcome, ProducedFrame,
 };
 #[cfg(feature = "inspector")]
 pub use gesture_inspector::{

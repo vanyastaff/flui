@@ -197,6 +197,7 @@ pub(super) const AT: Offset<f64> = Offset::new(100.0, 50.0);
 
 /// A boundary that changed reaches the executor as the rectangle it covers;
 /// only the window's first frame is full.
+#[test]
 fn a_changed_boundary_reaches_the_backend_as_a_dirty_rect() {
     let (mut host, slots) = host();
     let mut scene = TestScene::new(AT);
@@ -217,6 +218,7 @@ fn a_changed_boundary_reaches_the_backend_as_a_dirty_rect() {
 
 /// A version with nothing changed since the one shown reaches the executor
 /// as unchanged, for the backend to skip.
+#[test]
 fn an_unchanged_scene_reaches_the_backend_unchanged() {
     let (mut host, slots) = host();
     let mut scene = TestScene::new(AT);
@@ -232,6 +234,7 @@ fn an_unchanged_scene_reaches_the_backend_unchanged() {
 
 /// `FLUI_DAMAGE` turns damage off with `off`, in any case and with spaces
 /// around it, and nothing else does, a typo included.
+#[test]
 fn the_damage_variable_selects_the_mode() {
     for off in ["off", "OFF", " Off "] {
         assert_eq!(damage_mode_from(Some(off)), DamageMode::Off, "{off:?}");
@@ -249,6 +252,7 @@ fn the_damage_variable_selects_the_mode() {
 }
 
 /// With damage off every frame reaches the executor full.
+#[test]
 fn damage_off_sends_every_frame_full_and_retains_nothing() {
     let (mut host, slots) = host();
     host.placed
@@ -276,6 +280,7 @@ fn damage_off_sends_every_frame_full_and_retains_nothing() {
 
 /// A publication whose base the window never showed cannot apply its
 /// damage: it draws full.
+#[test]
 fn a_base_mismatch_renders_full() {
     let (mut host, slots) = host();
     // The window shows a version of another lineage.
@@ -472,7 +477,7 @@ const TEN: flui_foundation::geometry::Size<f64> = flui_foundation::geometry::Siz
 /// alone, with a patch elsewhere it redraws both, a retirement damages the
 /// user as a frame does, and a texture no chunk draws damages nothing.
 ///
-/// Red-check: hand `RasterBase::damage_for` no texture in `RasterHost::submit` and the
+/// Red-check: hand `DamageBaseline::damage_for` no texture in `RasterHost::submit` and the
 /// empty patch reaches the backend `Unchanged`, so the new image is never
 /// drawn.
 /// ```diff
@@ -480,6 +485,7 @@ const TEN: flui_foundation::geometry::Size<f64> = flui_foundation::geometry::Siz
 /// -            updates.changed(),
 /// +            std::iter::empty(),
 /// ```
+#[test]
 fn a_texture_frame_damages_only_its_users() {
     let registry = flui_layer::TextureRegistry::new(Arc::new(|| {}));
     let shown = registry.register().expect("a texture id");
@@ -536,13 +542,14 @@ fn a_texture_frame_damages_only_its_users() {
 /// would.
 ///
 /// Red-check: union the texture damage without asking
-/// `DamageMode::thresholded` again in `RasterBase::damage_for` and the frame reaches the backend as a
-/// region over more than half the surface.
+/// `DamageMode::thresholded` again in `DamageBaseline::damage_for` and the frame reaches the
+/// backend as a region over more than half the surface.
 /// ```diff
-/// /crates/flui-layer/src/damage/base.rs
+/// /crates/flui-layer/src/damage/baseline.rs
 /// -            users => self.mode.thresholded(own.union(users), surface.size),
 /// +            users => own.union(users),
 /// ```
+#[test]
 fn a_texture_frame_over_most_of_the_surface_draws_in_full() {
     let registry = flui_layer::TextureRegistry::new(Arc::new(|| {}));
     let texture = registry.register().expect("a texture id");
@@ -582,13 +589,14 @@ fn a_texture_frame_over_most_of_the_surface_draws_in_full() {
 /// stays the frame's own and the host's scratch stays untouched.
 ///
 /// Red-check: drop the `Full` test before the texture union in
-/// `RasterBase::damage_for` and the scratch holds the user's footprint.
+/// `DamageBaseline::damage_for` and the scratch holds the user's footprint.
 /// ```diff
-/// /crates/flui-layer/src/damage/base.rs
+/// /crates/flui-layer/src/damage/baseline.rs
 /// -        if let DamageRegion::Full(_) = own {
 /// -            return own;
 /// -        }
 /// ```
+#[test]
 fn a_full_frame_reads_no_texture_users() {
     let registry = flui_layer::TextureRegistry::new(Arc::new(|| {}));
     let texture = registry.register().expect("a texture id");
@@ -621,6 +629,7 @@ fn a_full_frame_reads_no_texture_users() {
 /// /crates/flui-engine/src/executor/sender.rs
 /// -                snapshot.damage = snapshot.damage.union(pending.damage);
 /// ```
+#[test]
 fn a_replaced_texture_frame_still_damages_its_users() {
     let registry = flui_layer::TextureRegistry::new(Arc::new(|| {}));
     let texture = registry.register().expect("a texture id");
@@ -662,51 +671,6 @@ fn a_replaced_texture_frame_still_damages_its_users() {
             covering_on_surface(300.0, 200.0, 10.0, 10.0)
         ],
         "the plain box the patches damaged and the replaced frame's texture user"
-    );
-}
-
-#[test]
-fn raster_host_damage_matrix() {
-    crate::table_test::run_table(
-        "raster_host_damage_matrix",
-        &[
-            (
-                "a_changed_boundary_reaches_the_backend_as_a_dirty_rect",
-                a_changed_boundary_reaches_the_backend_as_a_dirty_rect as fn(),
-            ),
-            (
-                "an_unchanged_scene_reaches_the_backend_unchanged",
-                an_unchanged_scene_reaches_the_backend_unchanged as fn(),
-            ),
-            (
-                "the_damage_variable_selects_the_mode",
-                the_damage_variable_selects_the_mode as fn(),
-            ),
-            (
-                "damage_off_sends_every_frame_full_and_retains_nothing",
-                damage_off_sends_every_frame_full_and_retains_nothing as fn(),
-            ),
-            (
-                "a_base_mismatch_renders_full",
-                a_base_mismatch_renders_full as fn(),
-            ),
-            (
-                "a_texture_frame_damages_only_its_users",
-                a_texture_frame_damages_only_its_users as fn(),
-            ),
-            (
-                "a_texture_frame_over_most_of_the_surface_draws_in_full",
-                a_texture_frame_over_most_of_the_surface_draws_in_full as fn(),
-            ),
-            (
-                "a_full_frame_reads_no_texture_users",
-                a_full_frame_reads_no_texture_users as fn(),
-            ),
-            (
-                "a_replaced_texture_frame_still_damages_its_users",
-                a_replaced_texture_frame_still_damages_its_users as fn(),
-            ),
-        ],
     );
 }
 
@@ -873,7 +837,8 @@ fn a_refused_surface_is_asked_again_at_its_pace() {
 /// The scene version `ui_runtime`'s window holds.
 fn held_version(ui_runtime: &crate::app::ui_runtime::UiRuntime) -> flui_layer::SceneVersionId {
     ui_runtime
-        .presentation_scene_totals_for_test(ui_runtime.active_presentation_for_test())
+        .probe()
+        .scene_totals(ui_runtime.presentation_id())
         .expect("no frame holds the scene")
         .version
 }
@@ -1000,7 +965,7 @@ fn a_withheld_frame_retried_over_a_reset_painter_paints_a_new_version() {
 /// /crates/flui-engine/src/executor/draw.rs
 /// -        let extra = slot.inbox.lock().left_out.hold(caught);
 /// -        drop(extra);
-/// +        return (Drawn::Panicked { payload: caught, verdict: FrameStatus::Retry, fault: None }, after.into_caught());
+/// +        return (DrawResult::Panicked { payload: caught, verdict: FrameStatus::Retry, fault: None }, after.into_caught());
 /// ```
 #[test]
 fn a_retry_beside_a_contained_panic_is_retried() {
@@ -1116,7 +1081,7 @@ pub(super) fn slot_of(
 ) -> RasterSlot {
     let at = PresentationAddress {
         ui_runtime_id: ui_runtime.id(),
-        presentation_id: ui_runtime.active_presentation_for_test(),
+        presentation_id: ui_runtime.presentation_id(),
     };
     attach_window(&shared, at);
     RasterSlot {
@@ -1157,7 +1122,7 @@ fn window_with_a_texture() -> (
     use flui_widgets::{Align, ColoredBox, Padding, SizedBox, Texture};
 
     let mut ui_runtime = crate::app::ui_runtime::UiRuntime::for_test();
-    let presentation = ui_runtime.active_presentation_for_test();
+    let presentation = ui_runtime.presentation_id();
     let registry = ui_runtime
         .texture_registry(presentation)
         .expect("the window's registry");
@@ -1325,7 +1290,7 @@ fn a_refused_window_costs_no_texture_frame() {
         assert_ne!(held_version(&ui_runtime), refused, "{refusal:?}");
         assert!(
             ui_runtime
-                .texture_registry(ui_runtime.active_presentation_for_test())
+                .texture_registry(ui_runtime.presentation_id())
                 .expect("the window's registry")
                 .take_updates()
                 .is_empty(),
@@ -1801,8 +1766,8 @@ fn every_settled_verdict_maps_to_its_submit_verdict() {
         (FrameStatus::Failed, SubmitVerdict::Failed, Some(earlier)),
     ];
     for (settled, submitted, kept) in rows {
-        let mut base = flui_layer::RasterBase::new(DamageMode::Off);
-        base.shown(earlier, PRODUCER_SURFACE);
+        let mut base = flui_layer::DamageBaseline::new(DamageMode::Off);
+        base.set_shown(earlier, PRODUCER_SURFACE);
         assert_eq!(
             RasterHost::verdict(&mut base, settled, version, PRODUCER_SURFACE),
             submitted,
@@ -2570,7 +2535,7 @@ fn a_window_wake_settles_what_the_raster_thread_finished() {
         .expect("the root attaches");
     let at = PresentationAddress {
         ui_runtime_id: ui_runtime.id(),
-        presentation_id: ui_runtime.active_presentation_for_test(),
+        presentation_id: ui_runtime.presentation_id(),
     };
     let (shared, slots, _wakes) = threaded_host_at(at, None);
     // The first frame's render is held, so the second queues behind it
@@ -2629,7 +2594,7 @@ fn a_window_wake_settles_what_the_raster_thread_finished() {
     );
     assert_eq!(
         ui_runtime.settle_frame(foreign),
-        flui_runtime::sink::Settled::Stale
+        flui_runtime::sink::SettleOutcome::Stale
     );
 }
 
@@ -2679,7 +2644,7 @@ fn a_window_the_raster_thread_settled_owes_no_floor_beside_one_it_renders() {
             .expect("the root attaches");
         let at = PresentationAddress {
             ui_runtime_id: ui_runtime.id(),
-            presentation_id: ui_runtime.active_presentation_for_test(),
+            presentation_id: ui_runtime.presentation_id(),
         };
         (ui_runtime, at)
     };
@@ -2770,7 +2735,7 @@ fn a_threaded_frame_that_did_not_present_counts_toward_the_first_reveal() {
         .expect("the root attaches");
     let at = PresentationAddress {
         ui_runtime_id: ui_runtime.id(),
-        presentation_id: ui_runtime.active_presentation_for_test(),
+        presentation_id: ui_runtime.presentation_id(),
     };
     let (shared, slots, _wakes) = threaded_host_at(at, None);
     slots.script_render(ScriptedAnswer::Fail(EngineError::DeviceLost));
@@ -2855,7 +2820,7 @@ fn a_compositor_paced_window_holds_one_frame_on_a_raster_thread() {
         .expect("the root attaches");
     let at = PresentationAddress {
         ui_runtime_id: ui_runtime.id(),
-        presentation_id: ui_runtime.active_presentation_for_test(),
+        presentation_id: ui_runtime.presentation_id(),
     };
     let (shared, slots, _wakes) =
         threaded_host_over(Arc::new(CompositorPaced(FakeWindow::new(1))), at, None);
@@ -2942,7 +2907,7 @@ fn a_surface_whose_resize_panics_gets_one_retry() {
         tainted,
     };
     let stale = Some(flui_engine::executor::FrameStatus::SurfaceStale);
-    let settle = |placed: &mut super::Placed,
+    let settle = |placed: &mut super::PlacedExecutor,
                   epoch: u64,
                   settled: Option<flui_engine::executor::FrameStatus>,
                   tainted: bool,
@@ -3138,7 +3103,7 @@ fn quarantine_one_window(wedged_here: bool, busy: bool) {
         .expect("the root attaches");
     let at = PresentationAddress {
         ui_runtime_id: ui_runtime.id(),
-        presentation_id: ui_runtime.active_presentation_for_test(),
+        presentation_id: ui_runtime.presentation_id(),
     };
     let (shared, slots, wakes) = threaded_host_at(at, None);
     let closed = Arc::new(FakeWindow::new(2));
@@ -3314,7 +3279,7 @@ fn quarantine_one_window(wedged_here: bool, busy: bool) {
     assert_eq!(downs.get(), 2, "a later down reaches the window at once");
     ui_runtime.update_window_visibility(id, false);
     assert!(
-        ui_runtime.presentation_hidden_for_test(id) == Some(true),
+        ui_runtime.probe().is_hidden(id) == Some(true),
         "the lifecycle change reached the window"
     );
     render.release();
@@ -4119,7 +4084,7 @@ fn test_fragment_program(label: &str) -> flui_painting::paint::FragmentProgram {
 /// ```
 #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 #[test]
-fn fragment_programs_configured_and_registered_via_app_handle_reach_the_backend_ahead_of_frames() {
+fn registered_fragment_programs_reach_the_backend_before_frames() {
     use crate::app::runner::terminal::RunRaising as _;
 
     use crate::{

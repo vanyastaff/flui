@@ -23,7 +23,8 @@ fn counting_platform_window(id: u64) -> Rc<dyn PlatformWindow> {
 ///
 /// The wake handed to a UI runtime is `Send + Sync` precisely so this is
 /// legal; this pins that the scheduler seam preserves it.
-pub(crate) fn a_cross_thread_frame_request_reaches_the_ui_runtimes_platform_wake() {
+#[test]
+fn a_cross_thread_frame_request_reaches_the_ui_runtimes_platform_wake() {
     let wakes = Arc::new(AtomicU32::new(0));
     let wake_counter = Arc::clone(&wakes);
     let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
@@ -83,7 +84,8 @@ fn counting_ui_runtime(id: u64) -> (UiRuntime, Arc<AtomicU32>) {
 /// The cross-thread half of a UI runtime's scheduler: a `FrameWaker` sent to a
 /// worker wakes its own UI runtime once per frame demand, never a sibling, and
 /// does nothing once its UI runtime is gone.
-pub(crate) fn frame_waker_wakes_the_ui_runtime_from_a_worker() {
+#[test]
+fn frame_waker_wakes_the_ui_runtime_from_a_worker() {
     let (mut ui_runtime, wakes) = counting_ui_runtime(1);
     let (sibling, sibling_wakes) = counting_ui_runtime(2);
     let sibling_before = sibling_wakes.load(AtomicOrdering::Relaxed);
@@ -148,7 +150,8 @@ fn settled_runtime() -> (UiRuntime, ScriptedSink) {
 /// A redraw requested after a presentation's segment took its redraw bit
 /// (the orphaned-focus and semantics-subscriber repairs) is the next frame's
 /// demand: the frame that raised it must not settle it as rendered.
-pub(crate) fn a_redraw_requested_after_its_segment_survives_the_frame() {
+#[test]
+fn a_redraw_requested_after_its_segment_survives_the_frame() {
     let (mut ui_runtime, mut sink) = settled_runtime();
     let armed = Rc::new(Cell::new(true));
     let probe = Rc::clone(&armed);
@@ -177,7 +180,8 @@ pub(crate) fn a_redraw_requested_after_its_segment_survives_the_frame() {
 /// A visual update declined because the frame was still in its pipeline slot
 /// (a hover callback's state change, a paint-time mark) leaves the tree dirty;
 /// the frame asks for the next one instead of waiting for unrelated input.
-pub(crate) fn a_mark_after_the_pipeline_requests_the_next_frame() {
+#[test]
+fn a_mark_after_the_pipeline_requests_the_next_frame() {
     let (mut ui_runtime, mut sink) = settled_runtime();
     let armed = Rc::new(Cell::new(true));
     let probe = Rc::clone(&armed);
@@ -208,7 +212,8 @@ pub(crate) fn a_mark_after_the_pipeline_requests_the_next_frame() {
 
 /// Demand from many state changes before a frame pokes the window once; the
 /// pump that samples the presentation lets the next demand poke again.
-pub(crate) fn many_frame_requests_before_a_frame_poke_the_window_once() {
+#[test]
+fn many_frame_requests_before_a_frame_poke_the_window_once() {
     use flui_animation::AnimationController;
     use std::time::Duration;
 
@@ -218,7 +223,8 @@ pub(crate) fn many_frame_requests_before_a_frame_poke_the_window_once() {
     let before = window.redraw_requests();
     let owners: Vec<_> = (0..100)
         .map(|_| {
-            AnimationController::builder(Duration::from_secs(1)).build_on(Some(&ui_runtime.vsync()))
+            AnimationController::builder(Duration::from_secs(1))
+                .build_on(Some(&ui_runtime.animation_registry()))
         })
         .collect();
     for owner in &owners {
@@ -232,8 +238,8 @@ pub(crate) fn many_frame_requests_before_a_frame_poke_the_window_once() {
 
     let mut sink = ScriptedSink::always_presents();
     let _ = ui_runtime.render_frame(&mut sink);
-    let late =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&ui_runtime.vsync()));
+    let late = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&ui_runtime.animation_registry()));
     late.controller().forward().expect("run admission");
     assert_eq!(
         window.redraw_requests() - before,
@@ -244,7 +250,8 @@ pub(crate) fn many_frame_requests_before_a_frame_poke_the_window_once() {
 
 /// Each presentation is laid out at its own window's logical size, not the
 /// primary surface's.
-pub(crate) fn a_secondary_presentation_is_laid_out_at_its_own_size() {
+#[test]
+fn a_secondary_presentation_is_laid_out_at_its_own_size() {
     use flui_foundation::geometry::Size;
 
     let mut ui_runtime = UiRuntime::for_test();
@@ -266,7 +273,7 @@ pub(crate) fn a_secondary_presentation_is_laid_out_at_its_own_size() {
         .expect("the presentation is assembled");
     let secondary = ui_runtime.install_presentation(assembled);
     ui_runtime
-        .attach_root_widget_to_for_test(secondary, &SizedBox::expand())
+        .attach_root_widget_to(secondary, &SizedBox::expand())
         .expect("secondary root");
 
     let mut sink = ScriptedSink::always_presents().with_size(800, 600);
@@ -292,7 +299,8 @@ pub(crate) fn a_secondary_presentation_is_laid_out_at_its_own_size() {
 /// (ADR-0334), so the frame is tried again at the deadline rather than at once or never.
 ///
 /// Fails when the repaint's wake runs before the failure is counted, reported and armed.
-pub(crate) fn a_tail_panic_whose_wake_panics_keeps_its_report_and_backoff() {
+#[test]
+fn a_tail_panic_whose_wake_panics_keeps_its_report_and_backoff() {
     let panics = Arc::new(AtomicBool::new(false));
     let armed = Arc::clone(&panics);
     let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {

@@ -36,7 +36,7 @@ use windows::core::PCWSTR;
 
 /// What ended a [`DeadlineWait::wait`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Woken {
+pub(crate) enum WakeReason {
     /// The owner's wake event was set.
     Owner,
     /// The signal of this place among the ones waited on came, and the wait
@@ -82,7 +82,7 @@ impl DeadlineWait {
     /// Wait until `wake` is set, one of `signals` comes, a message waits in the
     /// thread's queue or `deadline` comes; without a deadline, only for the
     /// others. Only the first [`MAX_SIGNALS`] are waited on. It never returns
-    /// [`Woken::Deadline`] before the timer's due time, but the due time is
+    /// [`WakeReason::Deadline`] before the timer's due time, but the due time is
     /// counted on another clock than `Instant`, so the caller asks again whether
     /// the deadline came.
     pub(crate) fn wait(
@@ -90,7 +90,7 @@ impl DeadlineWait {
         wake: HANDLE,
         signals: &[HANDLE],
         deadline: Option<web_time::Instant>,
-    ) -> windows::core::Result<Woken> {
+    ) -> windows::core::Result<WakeReason> {
         let remaining = deadline
             .map(|deadline| deadline.saturating_duration_since(web_time::Instant::now()))
             // Past already: what waits is looked at without a timer.
@@ -107,7 +107,7 @@ impl DeadlineWait {
             }
             Some((remaining, None)) => timeout_milliseconds(remaining),
         };
-        woken(
+        wake_reason(
             wait_for(&handles, timeout, QS_ALLINPUT),
             handles.len(),
             signals,
@@ -173,10 +173,10 @@ pub(crate) fn wait_running_messages(signal: HANDLE, timeout: Duration) -> bool {
         timeout_milliseconds(timeout),
         QUEUE_STATUS_FLAGS(QS_ALLINPUT.0 & !QS_INPUT.0),
     );
-    match woken(outcome, 1, 0) {
-        Ok(Woken::Owner | Woken::Signal(_)) => return true,
-        Ok(Woken::Message) => {}
-        Ok(Woken::Deadline) => return false,
+    match wake_reason(outcome, 1, 0) {
+        Ok(WakeReason::Owner | WakeReason::Signal(_)) => return true,
+        Ok(WakeReason::Message) => {}
+        Ok(WakeReason::Deadline) => return false,
         Err(error) => {
             tracing::warn!(%error, "a wait inside a call of the owner thread ended early");
             return false;
@@ -237,18 +237,22 @@ pub(crate) fn serve_sent_messages() {
 /// What `outcome` says of a wait on `handles` handles, of which `signals` follow
 /// the wake and any other is the timer: the index of the one that ended it,
 /// their number for a message, or the timeout.
-fn woken(outcome: WAIT_EVENT, handles: usize, signals: usize) -> windows::core::Result<Woken> {
+fn wake_reason(
+    outcome: WAIT_EVENT,
+    handles: usize,
+    signals: usize,
+) -> windows::core::Result<WakeReason> {
     if outcome == WAIT_FAILED {
         return Err(windows::core::Error::from_thread());
     }
     if outcome == WAIT_TIMEOUT {
-        return Ok(Woken::Deadline);
+        return Ok(WakeReason::Deadline);
     }
     match outcome.0.wrapping_sub(WAIT_OBJECT_0.0) as usize {
-        0 => Ok(Woken::Owner),
-        index if index <= signals => Ok(Woken::Signal(index - 1)),
-        index if index == handles => Ok(Woken::Message),
-        index if index < handles => Ok(Woken::Deadline),
+        0 => Ok(WakeReason::Owner),
+        index if index <= signals => Ok(WakeReason::Signal(index - 1)),
+        index if index == handles => Ok(WakeReason::Message),
+        index if index < handles => Ok(WakeReason::Deadline),
         // An abandoned mutex, which no handle is.
         _ => Err(windows::core::Error::new(
             windows::Win32::Foundation::E_UNEXPECTED,
@@ -283,7 +287,7 @@ mod tests {
     use super::super::com_apartment::ComApartment;
     use super::super::control::wake::OwnerWake;
     use super::super::modal_loop::dispatch_posted_messages;
-    use super::{DeadlineWait, Woken, timeout_milliseconds, wait_running_messages};
+    use super::{DeadlineWait, WakeReason, timeout_milliseconds, wait_running_messages};
 
     /// The waits a host may have: with its timer, and with the timeout alone.
     fn waits() -> [(&'static str, DeadlineWait); 2] {
@@ -314,10 +318,10 @@ mod tests {
         let mut late: Vec<Duration> = (0..101)
             .map(|_| {
                 let deadline = web_time::Instant::now() + Duration::from_micros(3_200);
-                let woken = wait
+                let wake_reason = wait
                     .wait(wake.handle(), &[], Some(deadline))
                     .expect("a wait");
-                assert_eq!(woken, Woken::Deadline);
+                assert_eq!(wake_reason, WakeReason::Deadline);
                 web_time::Instant::now().saturating_duration_since(deadline)
             })
             .collect();
@@ -349,7 +353,7 @@ mod tests {
                 unsafe { SetEvent(wake.handle()) }.expect("the event is set");
                 assert_eq!(
                     wait.wait(wake.handle(), &[], deadline).expect("a wait"),
-                    Woken::Owner,
+                    WakeReason::Owner,
                     "{kind}, deadline {case}: the wake"
                 );
 
@@ -359,7 +363,7 @@ mod tests {
                     .expect("a message is posted");
                 assert_eq!(
                     wait.wait(wake.handle(), &[], deadline).expect("a wait"),
-                    Woken::Message,
+                    WakeReason::Message,
                     "{kind}, deadline {case}: the message"
                 );
                 // A message seen but not taken still ends the wait.
@@ -368,7 +372,7 @@ mod tests {
                 let _ = unsafe { PeekMessageW(&raw mut msg, None, 0, 0, PM_NOREMOVE) };
                 assert_eq!(
                     wait.wait(wake.handle(), &[], deadline).expect("a wait"),
-                    Woken::Message,
+                    WakeReason::Message,
                     "{kind}, deadline {case}: the message seen before"
                 );
                 assert!(peek(), "the wait took no message");
@@ -388,14 +392,14 @@ mod tests {
         let soon = web_time::Instant::now() + Duration::from_millis(2);
         assert_eq!(
             wait.wait(wake.handle(), &[], Some(soon)).expect("a wait"),
-            Woken::Owner
+            WakeReason::Owner
         );
         // The timer fires with nobody waiting on it.
         hold_for(Duration::from_millis(20));
         let later = web_time::Instant::now() + Duration::from_millis(60);
         assert_eq!(
             wait.wait(wake.handle(), &[], Some(later)).expect("a wait"),
-            Woken::Deadline
+            WakeReason::Deadline
         );
         assert!(
             web_time::Instant::now() + Duration::from_millis(5) >= later,

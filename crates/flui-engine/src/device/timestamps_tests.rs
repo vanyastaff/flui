@@ -10,7 +10,7 @@ use std::sync::{
 use flui_foundation::{FrameEpoch, GpuPassTime};
 
 #[cfg(feature = "testing")]
-use super::{ENTRY_BYTES, PASS_PAIRS, Stamped};
+use super::{ENTRY_BYTES, PASS_PAIRS, TimestampedFrame};
 use super::{
     MAP_DONE, MAP_DROPPED, MAP_FAILED, MAP_PENDING, MapCallbackGuard, RING, Use, duration_of,
     kept_pair,
@@ -94,8 +94,8 @@ fn resolved(passes: &[(u64, u64)]) -> [u8; ENTRY_BYTES as usize] {
 }
 
 #[cfg(feature = "testing")]
-fn stamped(epoch: u64, generation: u64, passes: u32) -> Stamped {
-    Stamped {
+fn stamped(epoch: u64, generation: u64, passes: u32) -> TimestampedFrame {
+    TimestampedFrame {
         epoch: FrameEpoch::from_raw(epoch),
         generation,
         passes,
@@ -114,8 +114,8 @@ fn stamped(epoch: u64, generation: u64, passes: u32) -> Stamped {
 #[test]
 fn a_pass_without_a_time_leaves_the_list_incomplete() {
     let submitted_at = web_time::Instant::now();
-    let list = |stamped: Stamped, passes: &[(&'static str, u64, u64)]| {
-        super::pass_times(stamped, submitted_at, passes.iter().copied(), 1.0)
+    let list = |timestamped_frame: TimestampedFrame, passes: &[(&'static str, u64, u64)]| {
+        super::pass_times(timestamped_frame, submitted_at, passes.iter().copied(), 1.0)
     };
     let labels = |times: &flui_foundation::GpuPassTimes| -> Vec<&'static str> {
         times.passes.iter().map(|pass| pass.label).collect()
@@ -132,7 +132,7 @@ fn a_pass_without_a_time_leaves_the_list_incomplete() {
     assert!(!unstamped.is_complete);
     assert_eq!(labels(&unstamped), ["first"]);
 
-    let crowded = Stamped {
+    let crowded = TimestampedFrame {
         overflowed: true,
         ..stamped(3, 0, 1)
     };
@@ -186,9 +186,9 @@ fn read_frame(
     passes: &[(u64, u64)],
     undrawn: &[usize],
 ) -> Option<u128> {
-    ring.entries[0].drawn.clear();
+    ring.entries[0].drawn_passes.clear();
     for pair in (0..passes.len()).filter(|pair| !undrawn.contains(pair)) {
-        ring.entries[0].drawn.mark(pair);
+        ring.entries[0].drawn_passes.mark(pair);
     }
     let count = u32::try_from(passes.len()).expect("a few passes");
     ring.read(0, stamped(1, 0, count), &resolved(passes));
@@ -213,7 +213,7 @@ fn read_frame(
 /// ```
 /// ```diff
 /// src/device/timestamps.rs
-/// -                None if !self.entries[index].drawn.has(pair) => {}
+/// -                None if !self.entries[index].drawn_passes.has(pair) => {}
 /// +                None => {}
 /// ```
 #[cfg(feature = "testing")]
@@ -318,7 +318,7 @@ fn a_stamp_left_by_an_earlier_frame_is_not_this_frames() {
 
     // A faulted frame publishes nothing, and its stamps are still the ones
     // the next frame is told from.
-    let faulted = Stamped {
+    let faulted = TimestampedFrame {
         faulted: true,
         ..stamped(1, 0, 1)
     };
@@ -349,7 +349,8 @@ fn a_stamp_left_by_an_earlier_frame_is_not_this_frames() {
 /// knows every query.
 /// ```diff
 /// src/device/timestamps.rs
-///                  if matches!(entry.in_use, Use::Encoded(stamped) if stamped.offered) {
+///                  if matches!(entry.in_use, Use::Encoded(timestamped_frame) if timestamped_frame.offered)
+///                  {
 /// -                    entry.last.forget();
 /// ```
 /// ```diff
@@ -380,7 +381,7 @@ fn an_entry_forgets_stamps_that_nobody_read() {
     }
     for (offered, known) in [(true, 0), (false, every)] {
         ring.entries[0].last = super::LastStamps::unwritten();
-        ring.entries[0].in_use = Use::Encoded(Stamped {
+        ring.entries[0].in_use = Use::Encoded(TimestampedFrame {
             offered,
             ..stamped(1, 0, 1)
         });
@@ -508,7 +509,7 @@ fn a_pass_that_draws_owes_its_end() {
         pass.draw(0..3, 0..1);
     }
     let timed = ring.close_frame(&mut encoder, timed).expect("four passes");
-    let drawn = &ring.entries[timed.0].drawn;
+    let drawn = &ring.entries[timed.0].drawn_passes;
     assert_eq!(
         [0, 1, 2, 3].map(|pair| drawn.has(pair)),
         [false, true, true, true],
@@ -545,7 +546,7 @@ fn clear_pass(encoder: &mut crate::device::encoder::FrameEncoder, view: &wgpu::T
 /// last pass.
 /// ```diff
 /// src/device/timestamps.rs
-/// -        if stamped.overflowed {
+/// -        if timestamped_frame.overflowed {
 /// +        if false {
 /// ```
 #[cfg(feature = "testing")]
@@ -571,16 +572,16 @@ fn a_frame_with_more_passes_than_pairs_has_no_time() {
         }
         assert_eq!(encoder.work().render_passes, passes as u64);
         let timed = ring.close_frame(&mut encoder, timed).expect("a pass began");
-        let Use::Encoded(stamped) = ring.entries[timed.0].in_use else {
+        let Use::Encoded(timestamped_frame) = ring.entries[timed.0].in_use else {
             panic!("a closed frame is encoded");
         };
-        assert_eq!(stamped.passes as usize, PASS_PAIRS);
-        assert_eq!(stamped.overflowed, overflowed, "{passes} passes");
+        assert_eq!(timestamped_frame.passes as usize, PASS_PAIRS);
+        assert_eq!(timestamped_frame.overflowed, overflowed, "{passes} passes");
         let stamps: Vec<(u64, u64)> = (0..PASS_PAIRS as u64)
             .map(|pass| (1_000 + pass, 2_000 + pass))
             .collect();
         ring.entries[timed.0].last = super::LastStamps::unwritten();
-        ring.read(timed.0, stamped, &resolved(&stamps));
+        ring.read(timed.0, timestamped_frame, &resolved(&stamps));
         assert_eq!(ring.take().is_none(), overflowed, "{passes} passes");
         ring.abandon(timed);
     }
@@ -661,7 +662,7 @@ fn every_pass_of_a_timed_frame_carries_a_pair() {
 /// arm's pass reaches the reader.
 /// ```diff
 /// src/device/timestamps.rs
-/// -        if !self.armed || stamped.generation != self.generation {
+/// -        if !self.armed || timestamped_frame.generation != self.generation {
 /// +        if !self.armed {
 /// ```
 #[cfg(feature = "testing")]
@@ -1010,9 +1011,9 @@ pub(super) mod frame_tests {
 
         for (index, entry) in ring.entries.iter_mut().enumerate() {
             entry.mapped.store(MAP_PENDING, Ordering::Release);
-            let mut stamped = super::stamped(index as u64 + 1, 0, 0);
-            stamped.sequence = index as u64;
-            entry.in_use = Use::Submitted(stamped);
+            let mut timestamped_frame = super::stamped(index as u64 + 1, 0, 0);
+            timestamped_frame.sequence = index as u64;
+            entry.in_use = Use::Submitted(timestamped_frame);
             drop(MapCallbackGuard::new(
                 Arc::clone(&entry.mapped),
                 MAP_DROPPED,

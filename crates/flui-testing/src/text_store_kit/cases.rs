@@ -208,7 +208,7 @@ fn right(bounds: Bounds<f64>) -> f64 {
 
 /// What an observer heard, and whether the store was lockable each time.
 #[derive(Default)]
-struct Heard {
+struct StoreObservation {
     changes: RefCell<Vec<TextChange>>,
     selections: Cell<usize>,
     /// Each notification requests a sync read lock: TSF sinks do, and a
@@ -217,7 +217,7 @@ struct Heard {
     store: RefCell<Option<Weak<dyn TextStore>>>,
 }
 
-struct Observer(Rc<Heard>);
+struct Observer(Rc<StoreObservation>);
 
 impl Observer {
     fn probe(&self) {
@@ -253,11 +253,11 @@ impl TextStoreObserver for Observer {
     }
 }
 
-fn observe(store: &Rc<dyn TextStore>) -> Rc<Heard> {
-    let heard = Rc::new(Heard::default());
-    *heard.store.borrow_mut() = Some(Rc::downgrade(store));
-    store.set_observer(Some(Rc::new(Observer(Rc::clone(&heard)))));
-    heard
+fn observe(store: &Rc<dyn TextStore>) -> Rc<StoreObservation> {
+    let store_observation = Rc::new(StoreObservation::default());
+    *store_observation.store.borrow_mut() = Some(Rc::downgrade(store));
+    store.set_observer(Some(Rc::new(Observer(Rc::clone(&store_observation)))));
+    store_observation
 }
 
 // ============================================================================
@@ -679,7 +679,7 @@ fn a_panicking_grant_releases_the_lock(fixture: &mut dyn TextStoreFixture) -> Ou
 
 fn platform_edits_are_not_echoed_to_the_observer(fixture: &mut dyn TextStoreFixture) -> Outcome {
     let store = fresh(fixture, CORPUS);
-    let heard = observe(&store);
+    let store_observation = observe(&store);
     edit(&store, |session| {
         let _ = session.replace(range(0, 1), "b");
         let _ = session.set_selection(Selection::collapsed(at(1)));
@@ -691,12 +691,12 @@ fn platform_edits_are_not_echoed_to_the_observer(fixture: &mut dyn TextStoreFixt
     fixture.pump();
     store.set_observer(None);
     ensure_eq(
-        heard.changes.borrow().clone(),
+        store_observation.changes.borrow().clone(),
         Vec::new(),
         "text changes echoed back for the platform's own edits",
     )?;
     ensure_eq(
-        heard.selections.get(),
+        store_observation.selections.get(),
         0,
         "selection changes echoed back for the platform's own edits",
     )
@@ -1414,11 +1414,11 @@ fn queued_work_app_edit(fixture: &mut dyn TextStoreFixture, in_settle: bool) -> 
 
 fn app_edits_reach_the_observer_with_utf16_ranges(fixture: &mut dyn TextStoreFixture) -> Outcome {
     let store = fresh(fixture, CORPUS);
-    let heard = observe(&store);
+    let store_observation = observe(&store);
     fixture.app_replace_all("x😀");
     store.set_observer(None);
     ensure_eq(
-        heard.changes.borrow().clone(),
+        store_observation.changes.borrow().clone(),
         vec![TextChange {
             start: at(0),
             old_end: at(CORPUS_LEN),
@@ -1427,7 +1427,7 @@ fn app_edits_reach_the_observer_with_utf16_ranges(fixture: &mut dyn TextStoreFix
         "the observer's text changes for an app edit",
     )?;
     ensure_eq(
-        heard.refused_inside_notification.get(),
+        store_observation.refused_inside_notification.get(),
         0,
         "notifications made while the store was locked",
     )
@@ -1437,11 +1437,12 @@ fn app_edits_inside_a_transaction_reach_the_observer_after_it(
     fixture: &mut dyn TextStoreFixture,
 ) -> Outcome {
     let store = fresh(fixture, CORPUS);
-    let heard = observe(&store);
+    let store_observation = observe(&store);
     let mut heard_inside = None;
     within_transaction(&store, || {
         fixture.app_replace_all("x😀");
-        heard_inside = Some(heard.changes.borrow().len() + heard.selections.get());
+        heard_inside =
+            Some(store_observation.changes.borrow().len() + store_observation.selections.get());
     });
     fixture.pump();
     store.set_observer(None);
@@ -1451,7 +1452,7 @@ fn app_edits_inside_a_transaction_reach_the_observer_after_it(
         "notifications sent while the frame transaction was open",
     )?;
     ensure_eq(
-        heard.changes.borrow().clone(),
+        store_observation.changes.borrow().clone(),
         vec![TextChange {
             start: at(0),
             old_end: at(CORPUS_LEN),
@@ -1460,7 +1461,7 @@ fn app_edits_inside_a_transaction_reach_the_observer_after_it(
         "the observer's text changes once the transaction closed",
     )?;
     ensure_eq(
-        heard.refused_inside_notification.get(),
+        store_observation.refused_inside_notification.get(),
         0,
         "notifications during which the store refused a sync lock",
     )

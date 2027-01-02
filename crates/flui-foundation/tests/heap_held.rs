@@ -5,10 +5,10 @@
 
 use std::hint::black_box;
 
-use flui_foundation::heap::{Counted, held};
+use flui_foundation::heap::{CountingSystemAllocator, held};
 
 #[global_allocator]
-static HEAP: Counted = Counted;
+static HEAP: CountingSystemAllocator = CountingSystemAllocator;
 
 /// Room for what the test's harness allocates on its own thread meanwhile.
 const SLACK: u64 = 64 * 1024;

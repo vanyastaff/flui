@@ -20,8 +20,7 @@ the dispatch layer moves there too.
   host as an owner wake, never as application code on a foreign thread. The desktop
   pacing fallback keeps no period: each arm reads the presentation's current refresh
   interval, so it follows a mode switch or a move without a resize.
-  `display_delivery_contract`, `window_display_observation_contract` and
-  `display_pacing_contract` (in `runner/owner_dispatch/display_tests.rs`, in-source
+  `owner_dispatch::display_tests` (in `runner/owner_dispatch/display_tests.rs`, in-source
   because the host is private to the runner) cover these contracts.
 
 - **Browser owner wakes refresh the installed host.** ADR-0196 uses the same
@@ -37,8 +36,8 @@ the dispatch layer moves there too.
   The desktop owner installs one deadline hook, folding every open presentation's
   metadata even while a native driver is leased. Service factories and executor
   calls run outside app storage; registration validates the original owner
-  before invoking an executor. `host_delivery_contract` and
-  `installed_frame_driver_contract` cover these contracts (ADR-0185).
+  before invoking an executor. `runner::host_delivery_tests` and
+  `frame_driver::tests` cover these contracts (ADR-0185).
 
 - **Native numeric text preparation is an addressed owner service.** Android
   and UIKit installation retain one native capsule and the sole numeric admission
@@ -54,7 +53,7 @@ the dispatch layer moves there too.
   paced observation preserves eventual retry and matching late completion.
   An actual completion wake may observe a pending receipt before its deadline;
   an unchanged observation cannot create another wake. The private sampler in
-  `installed_native_text_sizing_delivery` is necessary to inject native acquisition
+  `runner::native_text_sizing_tests` is necessary to inject native acquisition
   failures and due deadlines on this host. Its rows exercise installed records,
   actual owner turns, the Runtime frame driver and document grants. They do not
   establish Android/UIKit SDK conversion or OS-generated change ordering.
@@ -107,14 +106,14 @@ the dispatch layer moves there too.
   through the runtime owner before reporting success. The window request
   waits for that receipt; secondary completion retains its loop-liveness
   reservation through initialization. `main_window_waits_for_deferred_runtime_publication`
-  and `secondary_installation_contract` cover delayed publication, early native
+  and `secondary_window::tests` cover delayed publication, early native
   closure and initialization failure. Refused or failed secondary installation
   releases its reservation and leaves no registered presentation.
   Dropping a pending installation receipt cancels publication independently of
   native close delivery. Session installation retains its native acknowledgement
   until the receipt succeeds; a reconnect replaces that acknowledgement without
   rebuilding the logical runtime. Only ready sessions receive background work.
-  `session_installation_contract` exercises these rules through the headless host,
+  `session_controller::tests` exercises these rules through the headless host,
   including abandonment without a native close callback. It does not establish
   UIKit attachment or simulator behavior.
   Unpublished native drivers and close handlers retire independently on
@@ -169,7 +168,7 @@ the dispatch layer moves there too.
   `EXIT_ON_DISCONNECT` the connection admitted as the driver (ADR-0288 §8) is the one: when
   it closes, the loop quits past every close guard and the process exits with
   `EXIT_DISCONNECTED` after the teardown; the agent detaching asks no exit.
-  `the_driver_agent_contains_every_failure` covers the refusals, timeouts,
+  `served::tests` covers the refusals, timeouts,
   closed windows, events, a client that stops reading, a bind failure and the
   exit; `reads_the_counter_and_taps_it_by_element_and_by_locator` the
   conversation over a real socket or pipe.
@@ -369,7 +368,7 @@ the dispatch layer moves there too.
   closing its originating presentation retires them even if another presentation
   becomes the logical primary. Close admission also refuses later async renderer
   publication, while an earlier accepted frame can still finish.
-  `installed_frame_driver_contract` exercises product scene submission, stale
+  `frame_driver::tests` exercises product scene submission, stale
   binding refusal, reentrant teardown, competing failures and close-time
   publication through a private driver seam without requiring a native GPU.
   Android and web register native close and platform quit through
@@ -396,7 +395,7 @@ the dispatch layer moves there too.
   `TestCallback` exists only under `cfg(test)` for private failure injection.
   The installed driver executes its backend frame protocol; extracting the owner
   host remains ADR-0083's migration work.
-  `owner_dispatch_matrix` pins font registration fan-out/reentry and
+  `owner_dispatch::tests` pins font registration fan-out/reentry and
   `recovered_surface_notification_resubmits_the_scene` pins a real scene
   submission after an idle frame, rather than a dirty-flag change.
   `font_notification_survives_the_primary_window_closing_before_delivery`
@@ -467,7 +466,7 @@ the dispatch layer moves there too.
   `Cell` or `RefCell`: each is reached only from the loop's routes, its frame
   drivers and its wake-deadline query, none of which another thread calls.
   No call checks its thread at run time: the router and a handler are
-  neither `Send` nor `Sync` (`flui-runtime`'s `close_request_matrix`, where
+  neither `Send` nor `Sync` (`flui-runtime`'s `close::tests`, where
   the router lives with the other owner-turn steps, asserts it), and a thread
   that runs no loop finds no runtime of its own, so a close it asks for is
   answered `PresentationCloseError::NoHostedRuntime`
@@ -576,11 +575,11 @@ ordering remain explicit and tested.
 
 ### A frame route answers what became of its request
 
-A window's handler answers `frame_requested` with a `FrameOutcome`
+A window's handler answers `frame_requested` with a `FrameRequestOutcome`
 (ADR-0254 §4), and a loop that waits on a wake deadline asks again for the
 same due instant only after a frame that ran. Once a window's frame route is
 set the route gives the answer (`WindowRoutes::route_frame_requested` takes
-`FnMut(FrameRequest) -> FrameOutcome`), and every runner's route is
+`FnMut(FrameRequest) -> FrameRequestOutcome`), and every runner's route is
 `dispatch_platform_frame`:
 
 - a frame the owner accepted is `Produced`, whether it ran in the call or
@@ -604,7 +603,7 @@ set the route gives the answer (`WindowRoutes::route_frame_requested` takes
 
 `a_frame_request_is_answered_by_what_became_of_it` holds the mapping, the
 queued frame that runs once and the one a shut host drops, and
-`window_routes_contract` that the window passes the route's answer on.
+`window_routes::tests` that the window passes the route's answer on.
 
 ### The host keeps window placements in the application's storage
 
@@ -652,7 +651,7 @@ run with nothing borrowed.
   (`PlacementShared::announce_turn_deadline`), after which every host reads the
   deadline again.
 - **The read never blocks the owner.** `PlacementRecall` starts the read
-  before the window opens and settles with a typed outcome (`Recalled`). The
+  before the window opens and settles with a typed outcome (`RestoredPlacement`). The
   window waits at most `RECALL_BOUND`, measured on the run's clock
   (the system's, or the `ManualClock` a headless run starts on), and then opens from its
   configuration. The main window waits in `MainController::recalling`; a
@@ -821,7 +820,7 @@ here is where the code keeps it.
   is abandoned.
 - Every refusal is one `tracing` warning with the count and `Refusal::reason`, never the URL.
 
-Pinned by `runner_open`'s rows and the failed-bootstrap rows of `app_handler_routes`.
+Pinned by `runner_open`'s rows and the failed-bootstrap tests of `runner::app_handler_tests`.
 
 ### A window opened through `Windows` is a content window the loop's table answers for
 
@@ -949,7 +948,7 @@ the inbox again. Host spawning and every user destructor run outside the mutex.
 Discarded lifecycle panic payloads are destroyed under containment, as is a future
 whose poll panicked (ADR-0281 §2, §3); healthy completion and cancellation drop the future
 normally. A compute panic is reported as complete before its diagnostics run.
-Pinned by `service_lifecycle_matrix`.
+Pinned by `lifecycle::tests`.
 
 ### A service watches the application's lifecycle, not a window's
 

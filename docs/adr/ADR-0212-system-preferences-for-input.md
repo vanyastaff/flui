@@ -12,6 +12,7 @@
   [ADR-0208](ADR-0208-gesture-ownership-table-and-composition.md) (the resolution-delay
   ceiling), [ADR-0195](ADR-0195-presentation-motion-policy.md); the
   [interaction completeness spec](../plans/specs/flui-interaction/completeness/design.md) §8, §12.
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 
 ## Context
 
@@ -94,7 +95,7 @@ numbers differ from the platforms' own: Flutter's Android touch slop is 18 again
   snapshot); `haptics_preference_suppresses_both_tiers`.
 - CI executes all of these on the headless backend with synthetic observations. Reading the
   haptics setting and per-display geometry from a real OS runs on a native host only, as
-  `preferences_contract` rows on Windows and through [`cargo xtask device <os>-input`](https://github.com/vanyastaff/flui/blob/e8a42673ad23a2e88614940a266cd01224dcb25f/tools/xtask/src/device.rs) elsewhere;
+  `tests/preferences.rs` on Windows and through [`cargo xtask device <os>-input`](https://github.com/vanyastaff/flui/blob/e8a42673ad23a2e88614940a266cd01224dcb25f/tools/xtask/src/device.rs) elsewhere;
   a backend that cannot read the haptics setting reports `None`.
 - A changed preset number is a behavior change and needs its cited source in the same PR.
 

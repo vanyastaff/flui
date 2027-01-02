@@ -114,6 +114,8 @@ pub struct GpuContext {
     // pointer rather than the full batch/cache state; `None` while checked out
     // or torn down during a device rebuild.
     painter: Option<Box<FramePainter>>,
+    /// Who draws the glyphs of the faces the host has and the application does not ([`Self::set_host_glyphs`]).
+    host_glyphs: Option<Arc<dyn flui_painting::glyphs::HostGlyphs>>,
     /// What the next draw records, printed ([`Self::print_next_draw`]).
     #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
     printed: Option<crate::record::command_ir::printed::PrintedIr>,
@@ -321,6 +323,15 @@ impl GpuContext {
         Self::on_domain(instance, adapter, domain, recipe)
     }
 
+    /// Has `host` draw the glyphs of the faces that hold no outlines but say what the host is to draw
+    /// (ADR-0644): the same `host` the font collection was given.
+    pub fn set_host_glyphs(&mut self, host: Arc<dyn flui_painting::glyphs::HostGlyphs>) {
+        if let Some(painter) = &mut self.painter {
+            painter.set_host_glyphs(Arc::clone(&host));
+        }
+        self.host_glyphs = Some(host);
+    }
+
     fn on_domain(
         instance: wgpu::Instance,
         adapter: wgpu::Adapter,
@@ -342,6 +353,7 @@ impl GpuContext {
             requested: None,
             refusals: RebuildRefusals::default(),
             painter: None,
+            host_glyphs: None,
             #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
             printed: None,
             warmup: None,
@@ -1579,6 +1591,8 @@ mod scene_image_tests;
 mod sequence_tests;
 #[cfg(all(test, feature = "testing"))]
 mod shared_glyph_atlas_tests;
+#[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
+mod shipped_bytecode_tests;
 #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
 mod standing_tests;
 #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]

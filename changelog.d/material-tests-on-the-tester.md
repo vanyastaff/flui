@@ -1,6 +1,6 @@
 ### Added
 
-- `flui::testing::scenario`: `TestPlatform::accessibility_tree` is the accessibility tree the window
+- `flui::testing`: `TestPlatform::accessibility_tree` is the accessibility tree the window
   published, and `accessibility_action` asks one of its nodes for an action and answers what came of
   it. `back_gesture` plays a report of a predictive Back, and `text_field_status` is what the platform
   was told of the field that takes input.

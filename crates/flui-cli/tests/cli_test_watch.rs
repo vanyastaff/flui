@@ -5,14 +5,16 @@ use super::hold::hold_for;
 use flui_foundation::testing::eventually;
 use std::io::{BufRead as _, BufReader};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+#[cfg(unix)]
+use std::process::Command;
+use std::process::{Child, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use assert_cmd::cargo::cargo_bin_cmd;
 use serde_json::Value;
 
 use crate::cli_test_processes::{package, run, text};
+use crate::harness::{flui, flui_process};
 
 /// How long an event of a watch may take: a run builds a program of a few lines.
 const EVENT_WAIT: Duration = Duration::from_secs(60);
@@ -40,7 +42,7 @@ impl Watch {
 
     /// Starts one with the variables `envs`.
     fn start_with(package: &Path, args: &[&str], envs: &[(&str, &str)]) -> Self {
-        let mut flui = Command::new(assert_cmd::cargo::cargo_bin!("flui"))
+        let mut flui = flui_process()
             .current_dir(package)
             .args(["--json", "test", "--watch"])
             .args(args)
@@ -461,7 +463,7 @@ fn a_file_each_run_writes_starts_no_run() {
     let package = some_programs();
     let package = package.path();
     let log = std::fs::File::create(package.join("watch.log")).expect("a log");
-    let mut flui = Command::new(assert_cmd::cargo::cargo_bin!("flui"))
+    let mut flui = flui_process()
         .current_dir(package)
         .args(["--json", "test", "--watch"])
         .stdin(Stdio::null())
@@ -846,7 +848,7 @@ fn a_watch_takes_no_other_choice() {
         ["--junit", "report.xml"],
     ] {
         let args = args.iter().filter(|arg| !arg.is_empty());
-        cargo_bin_cmd!("flui")
+        flui()
             .current_dir(package.path())
             .args(["test", "--watch"])
             .args(args)

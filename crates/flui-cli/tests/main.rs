@@ -66,10 +66,9 @@ mod cli_test_goldens;
 mod cli_test_processes;
 #[path = "cli_test_watch.rs"]
 mod cli_test_watch;
+mod harness;
 #[path = "../src/hold.rs"]
 mod hold;
+mod lib_test_guard;
 mod peer;
 mod platform_floor;
-
-#[path = "../src/test_cases.rs"]
-mod test_cases;

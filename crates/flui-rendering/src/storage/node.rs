@@ -397,6 +397,74 @@ impl RenderNode {
         with_entry!(self, entry => entry.state().mark_needs_layout());
     }
 
+    /// Whether the last layout of this node committed and holds no stand-in, no failure to try again
+    /// and no builder still to be built: one a later layout may leave as it is.
+    pub(crate) fn holds_healthy_layout(&self) -> bool {
+        use crate::storage::flags::RenderFlags;
+        const IN_DOUBT: RenderFlags = RenderFlags::GEOMETRY_DEGRADED
+            .union(RenderFlags::LAYOUT_UNSETTLED)
+            .union(RenderFlags::LAYOUT_UNCOMMITTED)
+            .union(RenderFlags::LAYOUT_PROVISIONAL)
+            .union(RenderFlags::HOLDS_UNBUILT);
+        with_entry!(self, entry => {
+            let state = entry.state();
+            state.geometry().is_some()
+                && state.constraints().is_some()
+                && !state.flags().load().intersects(IN_DOUBT)
+        })
+    }
+
+    /// Whether a layout above may rest on more of this node than the size it holds
+    /// (`RenderFlags::LINE_READ`, `RenderFlags::ANSWER_TAKEN`, `RenderFlags::SIZED_AGAIN`).
+    pub(crate) fn tells_parent_more_than_size(&self) -> bool {
+        use crate::storage::flags::RenderFlags;
+        with_entry!(self, entry => entry.state().flags().load().intersects(
+            RenderFlags::LINE_READ | RenderFlags::ANSWER_TAKEN | RenderFlags::SIZED_AGAIN
+        ))
+    }
+
+    /// Whether the last layout of the parent laid this node out more than once
+    /// (`RenderFlags::SIZED_AGAIN`).
+    pub(crate) fn is_sized_again(&self) -> bool {
+        use crate::storage::flags::RenderFlags;
+        with_entry!(self, entry => entry.state().flags().load().intersects(RenderFlags::SIZED_AGAIN))
+    }
+
+    /// Whether a layout above rests on what this node answered or was under other constraints than
+    /// its last, which a relayout boundary does not keep from it: a fixed room fixes one size.
+    pub(crate) fn tells_past_a_boundary(&self) -> bool {
+        use crate::storage::flags::RenderFlags;
+        with_entry!(self, entry => entry.state().flags().load().intersects(
+            RenderFlags::ANSWER_TAKEN | RenderFlags::SIZED_AGAIN
+        ))
+    }
+
+    /// Records that an answer of this node was taken (`RenderFlags::ANSWER_TAKEN`).
+    #[inline]
+    pub(crate) fn note_answer_taken(&self) {
+        use crate::storage::flags::RenderFlags;
+        with_entry!(self, entry => entry.state().flags().set(RenderFlags::ANSWER_TAKEN));
+    }
+
+    /// Records that a layout read a line through this node (`RenderFlags::LINE_READ`).
+    #[inline]
+    pub(crate) fn note_line_read(&self) {
+        use crate::storage::flags::RenderFlags;
+        with_entry!(self, entry => entry.state().flags().set(RenderFlags::LINE_READ));
+    }
+
+    /// Records whether the layout that commits laid this node out more than once
+    /// (`RenderFlags::SIZED_AGAIN`).
+    #[inline]
+    pub(crate) fn record_sized_again(&self, again: bool) {
+        use crate::storage::flags::RenderFlags;
+        with_entry!(self, entry => if again {
+            entry.state().flags().set(RenderFlags::SIZED_AGAIN);
+        } else {
+            entry.state().flags().remove(RenderFlags::SIZED_AGAIN);
+        });
+    }
+
     /// Clears this node's layout calculation cache (memoized intrinsics /
     /// dry layout / dry baselines), returning whether anything WAS cached.
     ///
@@ -415,6 +483,12 @@ impl RenderNode {
     #[inline]
     pub(crate) fn clear_dry_layout_cache(&mut self) -> bool {
         with_entry!(self, entry => entry.state_mut().clear_dry_layout_cache())
+    }
+
+    /// Drops this node's layout cache allocation when no cached answers remain.
+    #[inline]
+    pub(crate) fn release_empty_layout_cache(&mut self) {
+        with_entry!(self, entry => entry.state_mut().release_empty_layout_cache());
     }
 
     /// Sets the `NEEDS_PAINT` flag on this node's state — flag-only,
@@ -471,10 +545,10 @@ impl RenderNode {
     }
 
     /// Sets the `PAINT_CHANGED` flag: the node itself, not a descendant, was
-    /// marked for paint.
+    /// marked for paint. Answers whether it was set.
     #[inline]
-    pub(crate) fn mark_paint_changed(&self) {
-        with_entry!(self, entry => entry.state().flags().mark_paint_changed());
+    pub(crate) fn mark_paint_changed(&self) -> bool {
+        with_entry!(self, entry => entry.state().flags().mark_paint_changed())
     }
 
     /// Clears the `PAINT_CHANGED` flag and answers whether it was set:
@@ -483,6 +557,16 @@ impl RenderNode {
     #[inline]
     pub(crate) fn take_paint_changed(&self) -> bool {
         with_entry!(self, entry => entry.state().flags().take_paint_changed())
+    }
+
+    /// Whether the node itself changed since the paint walk last reached it: a layout of it, a paint
+    /// mark of it, a composited-layer update of it. A mark of a node below it alone is none.
+    pub(crate) fn owes_change_of_its_own(&self) -> bool {
+        use crate::storage::RenderFlags;
+        let own = RenderFlags::LAID_OUT_SINCE_PAINT
+            | RenderFlags::PAINT_CHANGED
+            | RenderFlags::NEEDS_COMPOSITED_LAYER_UPDATE;
+        with_entry!(self, entry => entry.state().flags().load().intersects(own))
     }
 
     /// Returns true if this is a repaint boundary.
@@ -679,6 +763,11 @@ impl RenderNode {
         with_entry!(self, entry => entry.render_object().own_move(size)).filter(|by| by.is_finite())
     }
 
+    /// Whether the picture of the node is that of its children ([`RenderObject::only_holds_children`]).
+    pub(crate) fn only_holds_children(&self) -> bool {
+        with_entry!(self, entry => entry.render_object().only_holds_children())
+    }
+
     fn draws_itself(&self) -> bool {
         with_entry!(self, entry => entry.render_object().draws_itself())
     }
@@ -866,12 +955,33 @@ impl RenderNode {
         with_entry!(self, entry => entry.state().was_placed_by(parent, parent_generation))
     }
 
+    /// Reads the cached `HIT_TEST_STAYS_IN_SIZE` storage flag without calling
+    /// into the render object (safe to invoke outside panic containment).
+    #[inline]
+    pub(crate) fn hit_test_stays_in_size_flag(&self) -> bool {
+        with_entry!(self, entry => entry
+            .state()
+            .flags()
+            .contains(crate::storage::flags::RenderFlags::HIT_TEST_STAYS_IN_SIZE))
+    }
+
     /// Whether this node's render object is hit only inside its own laid-out
     /// size (`RenderObject::hit_test_stays_in_size`), which the hit-test walk
     /// holds it to (ADR-0440).
     #[inline]
     pub(crate) fn hit_test_stays_in_size(&self) -> bool {
-        with_entry!(self, entry => entry.render_object().hit_test_stays_in_size())
+        with_entry!(self, entry => {
+            let flag = entry
+                .state()
+                .flags()
+                .contains(crate::storage::flags::RenderFlags::HIT_TEST_STAYS_IN_SIZE);
+            debug_assert_eq!(
+                flag,
+                entry.render_object().hit_test_stays_in_size(),
+                "BUG: HIT_TEST_STAYS_IN_SIZE flag disagreed with RenderObject::hit_test_stays_in_size()"
+            );
+            flag
+        })
     }
 
     /// Records whether every child of this node that the layout did not leave out was laid out by the layout

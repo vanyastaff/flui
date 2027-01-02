@@ -14,9 +14,12 @@ use zeno::{
     Vector, Verb,
 };
 
+use std::sync::Arc;
+
 use rustc_hash::FxHashMap;
 
 use super::color_glyph::ColorImage;
+use super::host_glyphs::HostGlyphs;
 use super::key::{GlyphKey, Synthesis};
 use super::registry::FontRegistry;
 use super::{FieldFineness, GlyphContent, GlyphImage, GlyphRasterizer};
@@ -317,6 +320,12 @@ pub struct FontRasterizer {
     coords: Vec<NormalizedCoord>,
     scratch: Scratch,
     mask_buf: Vec<u8>,
+    /// Scratch buffers reused across the three LCD subpixel stripes.
+    subpixel_stripes: [Vec<u8>; 3],
+    /// Who draws the glyphs of a drawn face (ADR-0644).
+    host: Option<Arc<dyn HostGlyphs>>,
+    /// The last image the host drew: a colour glyph is asked for its box and then for its image.
+    last_drawn: Option<(GlyphKey, GlyphImage)>,
     /// [`Self::color_image`]'s answers, emptied when it reaches
     /// [`MAX_CACHED_COLOR_IMAGES`] keys.
     color_images: FxHashMap<GlyphKey, Option<ColorImage>>,
@@ -353,7 +362,7 @@ fn coverage_mask(
 
 /// What a key asks the rasterizer for, read once by [`FontRasterizer::admit`]
 /// for a raster and for the box of its colour image alike.
-struct Admitted {
+struct AdmittedKey {
     size: f32,
     skew: Option<Transform>,
     offset: Vector,
@@ -382,6 +391,33 @@ impl FontRasterizer {
             fonts,
             ..Self::default()
         }
+    }
+
+    /// Asks `host` from now on for the glyphs of the faces it draws (ADR-0644). Without one such a glyph
+    /// is not drawn.
+    pub fn set_host_glyphs(&mut self, host: Option<Arc<dyn HostGlyphs>>) {
+        self.host = host;
+        self.last_drawn = None;
+        // What the host had nothing for may be there now.
+        self.color_images.clear();
+    }
+
+    /// Whether `key` is in a face the host draws.
+    fn is_of_the_host(&self, key: GlyphKey) -> bool {
+        (self.fonts.face(key.face())).is_some_and(|face| face.drawn_glyphs().is_some())
+    }
+
+    /// The host's image of `key`, in a face it draws; `None` where it has nothing for it.
+    fn drawn_by_host(&mut self, key: GlyphKey, finest: FieldFineness) -> Option<GlyphImage> {
+        if let Some((last, image)) = &self.last_drawn
+            && *last == key
+        {
+            return Some(image.clone());
+        }
+        let mut room = [0; 4];
+        let glyph = self.fonts.face(key.face())?.drawn_glyphs()?;
+        let glyph = glyph.glyph(key.glyph_id(), &mut room)?;
+        super::drawn::image(self.host.as_deref()?, &glyph, key, finest)
     }
 
     /// The faces and variation instances this rasterizer can draw.
@@ -413,7 +449,7 @@ impl FontRasterizer {
             // A picture is seen on any ground.
             return None;
         }
-        let Admitted {
+        let AdmittedKey {
             size,
             skew,
             offset,
@@ -421,6 +457,18 @@ impl FontRasterizer {
             has_svg,
             has_bitmaps,
         } = self.admit(key)?;
+        if self.is_of_the_host(key) {
+            let image = self.drawn_by_host(key, FieldFineness::Once);
+            let image = image.filter(|image| image.content() == GlyphContent::Color)?;
+            let found = ColorImage::Image {
+                left: image.left(),
+                top: image.top(),
+                width: image.width(),
+                height: image.height(),
+            };
+            self.last_drawn = Some((key, image));
+            return Some(found);
+        }
         let glyph_id = GlyphId::from(key.glyph_id());
         // The order `rasterize` tries: the `COLR` paint, an `SVG ` glyph,
         // then a bitmap.
@@ -491,7 +539,7 @@ impl FontRasterizer {
     /// not positive, synthesis past its limits, a face it does not hold, or a
     /// variation id its registry did not mint, which is not drawn as the
     /// default instance since that would cache a wrong bitmap under the key.
-    fn admit(&mut self, key: GlyphKey) -> Option<Admitted> {
+    fn admit(&mut self, key: GlyphKey) -> Option<AdmittedKey> {
         let size = key.size();
         if !size.is_finite() || size <= 0.0 {
             return None;
@@ -519,7 +567,7 @@ impl FontRasterizer {
                 Angle::from_degrees(0.0),
             )
         });
-        Some(Admitted {
+        Some(AdmittedKey {
             size,
             skew,
             offset: Vector::new(key.x_bin().offset(), 0.0),
@@ -538,8 +586,14 @@ impl FontRasterizer {
     /// the mask of a key without stripes to the bit.
     fn subpixel_mask(&mut self, offset: Vector) -> Option<GlyphImage> {
         const THIRD: f32 = 1.0 / 3.0;
-        let mut stripes = [THIRD, 0.0, -THIRD].map(|shift| (shift, Vec::new(), None));
-        for (shift, data, placement) in &mut stripes {
+        const SHIFTS: [f32; 3] = [THIRD, 0.0, -THIRD];
+        let mut placements: [Option<Placement>; 3] = [None; 3];
+        for ((shift, data), placement) in SHIFTS
+            .iter()
+            .zip(&mut self.subpixel_stripes)
+            .zip(&mut placements)
+        {
+            data.clear();
             let offset = Vector::new(offset.x + *shift, offset.y);
             *placement = Some(coverage_mask(
                 &self.outline,
@@ -550,9 +604,9 @@ impl FontRasterizer {
         }
         let inked = |placement: &Placement| placement.width > 0 && placement.height > 0;
         let boxes = || {
-            stripes
+            placements
                 .iter()
-                .filter_map(|(_, _, placement)| placement.as_ref())
+                .filter_map(|placement| placement.as_ref())
                 .filter(|placement| inked(placement))
         };
         // Up is positive: a mask's rows lie from `top` down.
@@ -567,7 +621,9 @@ impl FontRasterizer {
         let width = side(right.map(|right| right - i64::from(left)))?;
         let height = side(bottom.map(|bottom| i64::from(top) - bottom))?;
         let mut texels = vec![[0; 4]; width as usize * height as usize];
-        for (channel, (_, data, placement)) in stripes.iter().enumerate() {
+        for (channel, (data, placement)) in
+            self.subpixel_stripes.iter().zip(&placements).enumerate()
+        {
             let Some(held) = placement.as_ref().filter(|placement| inked(placement)) else {
                 continue;
             };
@@ -628,7 +684,7 @@ impl FontRasterizer {
         if synthesis.halo != 0 && self.color_image(key.with_synthesis(plain)).is_some() {
             return GlyphImage::try_new(0, 0, 0, 0, GlyphContent::Mask, Vec::new()).ok();
         }
-        let Admitted {
+        let AdmittedKey {
             size,
             skew,
             offset,
@@ -636,6 +692,9 @@ impl FontRasterizer {
             has_svg,
             has_bitmaps,
         } = self.admit(key)?;
+        if self.is_of_the_host(key) {
+            return self.drawn_by_host(key, finest);
+        }
         let glyph_id = GlyphId::from(key.glyph_id());
         let skrifa_size = Size::new(size);
         let embolden = synthesis.embolden_width(size) / 2.0;

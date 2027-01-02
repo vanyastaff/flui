@@ -334,25 +334,6 @@ pub(super) fn scissor_texels(
     }
 }
 
-/// Sets `render_pass`'s scissor for one draw region and reports whether the
-/// caller issues its draw: `false` when the region has no texel in the
-/// attachment.
-///
-/// Texture and tessellation replay call this; ordered quad replay keeps the
-/// same rect across the draws of its render pass.
-pub(super) fn set_clamped_scissor(
-    render_pass: &mut crate::device::encoder::CountedPass<'_>,
-    scissor: ScissorRect,
-    size: (u32, u32),
-    origin: AttachmentOrigin,
-) -> bool {
-    let Some(rect) = scissor_texels(scissor, size, origin) else {
-        return false;
-    };
-    render_pass.set_scissor(rect);
-    true
-}
-
 impl GpuReplay {
     // =========================================================================
     // Segment-cached images

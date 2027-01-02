@@ -49,7 +49,7 @@ use flui_view::dev_reload::ReloadWake;
     not(target_os = "ios"),
     not(target_arch = "wasm32")
 ))]
-use flui_view::dev_reload::Unapplied;
+use flui_view::dev_reload::UnappliedConfiguration;
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
 use flui_view::dev_reload::{CodeVersion, ReloadOutcome, RestartFailure};
 
@@ -126,7 +126,7 @@ pub(crate) struct DueRestart {
 
 /// What lending the hook for one call produced.
 #[cfg(not(target_arch = "wasm32"))]
-enum Lent<R> {
+enum HookCallOutcome<R> {
     /// No hook: none was installed, a call already has it, or it panicked
     /// earlier.
     Absent,
@@ -194,10 +194,10 @@ impl CodeReload {
         let reload = self.reload.as_ref()?;
         let wake = ReloadWake::new(move || wake());
         match reload.lend("attach", |hook| hook.attach(wake)) {
-            Lent::Returned(()) => Some(HookAttachment {
+            HookCallOutcome::Returned(()) => Some(HookAttachment {
                 reload: Rc::clone(reload),
             }),
-            Lent::Absent | Lent::Panicked => None,
+            HookCallOutcome::Absent | HookCallOutcome::Panicked => None,
         }
     }
 
@@ -247,7 +247,7 @@ impl CodeReload {
             return;
         }
         let polled = reload.lend("poll", DevReloadHook::poll);
-        if let Lent::Returned(event) = polled {
+        if let HookCallOutcome::Returned(event) = polled {
             let mut slot = reload.state.borrow_mut();
             if let Some(version) = slot.record.report(event) {
                 slot.restart_to(version);
@@ -289,14 +289,20 @@ impl CodeReload {
         match reload.lend("run_entry", |hook| {
             hand_over::run_entry(|| hook.run_entry())
         }) {
-            Lent::Returned(handed) => handed,
-            Lent::Absent | Lent::Panicked => Err(hand_over::EntryFailure::NoApplication),
+            HookCallOutcome::Returned(handed) => handed,
+            HookCallOutcome::Absent | HookCallOutcome::Panicked => {
+                Err(hand_over::EntryFailure::NoApplication)
+            }
         }
     }
 
     /// The restart `due` composed the application (§4 step 4): later versions
-    /// of its layout reassemble, and `unapplied` and its raise are reported.
-    pub(crate) fn restarted(&self, due: DueRestart, unapplied: Unapplied) {
+    /// of its layout reassemble, and `unapplied_configuration` and its raise are reported.
+    pub(crate) fn restarted(
+        &self,
+        due: DueRestart,
+        unapplied_configuration: UnappliedConfiguration,
+    ) {
         let Some(reload) = &self.reload else {
             return;
         };
@@ -310,7 +316,7 @@ impl CodeReload {
         reload.report_settled();
         reload.report(&ReloadOutcome::restarted(
             due.version,
-            unapplied,
+            unapplied_configuration,
             due.raised,
         ));
     }
@@ -378,8 +384,8 @@ impl RuntimeReload {
         let (restart, due, wake) = {
             let mut slot = reload.state.borrow_mut();
             let restart = match polled {
-                Lent::Returned(event) => slot.record.report(event),
-                Lent::Absent | Lent::Panicked => None,
+                HookCallOutcome::Returned(event) => slot.record.report(event),
+                HookCallOutcome::Absent | HookCallOutcome::Panicked => None,
             };
             let restart_owed = RESTARTS_IN_PROCESS && restart.is_some();
             let restart = restart.and_then(|version| {
@@ -422,10 +428,12 @@ impl RuntimeReload {
             // own, so no user code runs while the hook is lent (ADR-0394 §2); a version the hook
             // lends no image for keeps none.
             let image = match reload.lend("image_code", |hook| hook.image_code(version)) {
-                Lent::Returned(Some(image)) => flui_view::dev_reload::ReassembleImage::Lent(image),
-                Lent::Returned(None) | Lent::Absent | Lent::Panicked => {
-                    flui_view::dev_reload::ReassembleImage::Without
+                HookCallOutcome::Returned(Some(image)) => {
+                    flui_view::dev_reload::ReassembleImage::Lent(image)
                 }
+                HookCallOutcome::Returned(None)
+                | HookCallOutcome::Absent
+                | HookCallOutcome::Panicked => flui_view::dev_reload::ReassembleImage::Without,
             };
             // A presentation whose reassemble panicked leaves the others reassembled: the
             // reassemble is recorded below as any other, the raise and the report (user code)

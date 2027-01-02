@@ -9,7 +9,7 @@ use std::any::Any;
 use std::rc::{Rc, Weak};
 
 use super::entry::ArenaEntryData;
-use super::{Carried, GestureArena, GestureArenaMember, GestureContest, Resolution};
+use super::{AdmittedSuccessor, GestureArena, GestureArenaMember, GestureContest, Resolution};
 use crate::gesture::arena::composition::CompositionNode;
 use crate::ids::PointerId;
 
@@ -152,17 +152,19 @@ impl GestureArena {
                 held_by: None,
             });
         }
-        let carried = self.shared.carried.borrow();
-        let mine = |carried: &&Carried| carried.contest.pointer() == pointer;
-        let hold = carried
+        let admitted_successors = self.shared.admitted_successors.borrow();
+        let mine = |admitted_successor: &&AdmittedSuccessor| {
+            admitted_successor.contest.pointer() == pointer
+        };
+        let hold = admitted_successors
             .iter()
             .filter(mine)
-            .find_map(|carried| carried.node.upgrade())?;
-        let of_hold = carried
+            .find_map(|admitted_successor| admitted_successor.node.upgrade())?;
+        let of_hold = admitted_successors
             .iter()
             .filter(mine)
-            .filter(|carried| carried.is_successor_of(&hold));
-        let chosen = Carried::chosen(of_hold)?;
+            .filter(|admitted_successor| admitted_successor.is_successor_of(&hold));
+        let chosen = AdmittedSuccessor::chosen(of_hold)?;
         Some(Lift {
             candidate: LiftCandidate {
                 member: Weak::clone(&chosen.member),

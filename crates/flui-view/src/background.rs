@@ -29,7 +29,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Waker};
 
 use flui_foundation::sync::CrossThreadMutex;
-use flui_platform::capability::{Abandoned, Capability, Completion, CompletionSource, Resolver};
+use flui_platform::capability::{
+    AbandonedReason, Capability, Completion, CompletionSource, Resolver,
+};
 use flui_platform::executor::{ComputeJob, Executor, IoFuture, SpawnError};
 
 /// The background-work capability: `ctx.capability::<BackgroundCapability>()`
@@ -260,11 +262,11 @@ impl<T: 'static> fmt::Debug for BackgroundTask<T> {
 
 /// The answer a settled completion carries.
 fn answer_of<T>(
-    outcome: Result<Result<T, BackgroundError>, Abandoned>,
+    outcome: Result<Result<T, BackgroundError>, AbandonedReason>,
 ) -> Result<T, BackgroundError> {
     match outcome {
         Ok(answer) => answer,
-        Err(Abandoned::OwnerRetired) => Err(BackgroundError::OwnerRetired),
+        Err(AbandonedReason::OwnerRetired) => Err(BackgroundError::OwnerRetired),
         // The worker's side dropped unanswered: the host discarded the work
         // unrun at shutdown.
         Err(_) => Err(BackgroundError::Cancelled),

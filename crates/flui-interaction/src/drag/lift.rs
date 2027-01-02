@@ -7,7 +7,9 @@ use flui_foundation::panic::FirstPanic;
 use flui_foundation::{PresentationId, PressId};
 use flui_platform::transfer::drag::{DragError, DragMoment, OsDragRequest};
 
-use super::escalation::{Decided, Offered, decide, leave_window, os_plan, os_request};
+use super::escalation::{
+    EscalationRequest, SessionOffer, decide, leave_window, os_plan, os_request,
+};
 use super::owner::{DragHandle, DragOwner, DragSession, DragStart, Siblings, admit_start};
 use super::sessions::{DragPhase, Entry, LiftAnswer, OsStart, SessionRef, Shared, WeakShared};
 use crate::binding::GestureBinding;
@@ -19,7 +21,7 @@ use crate::close::ClosePanic;
 pub struct PreparedDrag {
     shared: WeakShared,
     entry: Entry,
-    offered: Offered,
+    session_offer: SessionOffer,
 }
 
 impl std::fmt::Debug for PreparedDrag {
@@ -42,7 +44,7 @@ impl PreparedDrag {
         let Self {
             shared,
             mut entry,
-            offered,
+            session_offer,
         } = self;
         let shared = shared.upgrade().ok_or(DragError::SessionClosed)?;
         let id = entry.id;
@@ -61,7 +63,7 @@ impl PreparedDrag {
             slot,
             id,
         };
-        let request = os_request(offered, data, press, bounds, session.clone());
+        let request = os_request(session_offer, data, press, bounds, session.clone());
         state.lift = LiftAnswer::Ready(with_begin_hook(request, session));
         drop(state);
         Ok(DragSession::of(&shared, slot, id))
@@ -86,11 +88,11 @@ impl DragHandle {
         let Some(plan) = plan else {
             return Ok(None);
         };
-        let offered = Offered::try_new(&plan, key, &entry.data)?;
+        let session_offer = SessionOffer::try_new(&plan, key, &entry.data)?;
         Ok(Some(PreparedDrag {
             shared: Rc::downgrade(&shared),
             entry,
-            offered,
+            session_offer,
         }))
     }
 }
@@ -152,18 +154,18 @@ fn lift_running(
     slot: usize,
     id: flui_foundation::DragSessionId,
 ) -> Option<OsDragRequest> {
-    let decided = match decide(shared, slot, id, DragMoment::Lift, Siblings::ByOs) {
-        Ok(decided) => decided?,
+    let escalation_request = match decide(shared, slot, id, DragMoment::Lift, Siblings::ByOs) {
+        Ok(escalation_request) => escalation_request?,
         Err(error) => {
             tracing::debug!(%error, "a lifted drag stays in its window");
             return None;
         }
     };
-    let Decided {
+    let EscalationRequest {
         pending,
         tracker,
         parts,
-    } = decided;
+    } = escalation_request;
     let (cursor, capture, observer) = {
         let mut state = shared.borrow_mut();
         let entry = state.entry_mut(slot, id)?;

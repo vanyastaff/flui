@@ -43,7 +43,7 @@
 //!   the host-injection seam — which only the host constructs;
 //! - [`pump`]: what a UI runtime's frame transaction reads and reports — the
 //!   [`FrameClockSource`](pump::FrameClockSource) it samples once per frame
-//!   and the [`FrameOutcome`](pump::FrameOutcome) the host paces from;
+//!   and the [`PumpOutcome`](pump::PumpOutcome) the host paces from;
 //! - [`settledness`]: what keeps an application from being idle at one instant, the one list a
 //!   host's loop wakes for, a settle reads and the agent's settled waits are answered from
 //!   (ADR-0400 §3);
@@ -95,8 +95,6 @@ pub mod testing;
 pub mod ui_runtime;
 pub mod window_system;
 
-#[cfg(test)]
-mod table_test;
 pub use host_input::{HostInput, ShownFrame};
 pub use input_record::{
     DeadlineRow, DecisionRow, InputRecord, InputRow, PreferencesRow, RecordedMember,

@@ -13,8 +13,8 @@ use flui_foundation::geometry::{Matrix4, Point, Size};
 use flui_foundation::panic::catch;
 use flui_objects::CrossAxisAlignment;
 use flui_painting::Alignment;
+use flui_testing::fixture::SharedSignal;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
-use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, GlobalKey, ViewExt};
 use flui_widgets::{
@@ -256,27 +256,27 @@ fn a_rebuilt_observer_calls_its_new_callback() {
 /// Builds `Square` under an observer whose callback writes `heard` when it is
 /// given one: the write rebuilds the view that reads it.
 #[derive(Clone, StatefulView)]
-struct Heard {
+struct ObservedSquare {
     side: SharedSignal<f64>,
     heard: Option<SharedSignal<u32>>,
 }
 
-struct HeardState {
+struct ObservedSquareState {
     heard: Option<Signal<u32>>,
 }
 
-impl StatefulView for Heard {
-    type State = HeardState;
+impl StatefulView for ObservedSquare {
+    type State = ObservedSquareState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        HeardState {
+        ObservedSquareState {
             heard: self.heard.as_ref().map(|heard| heard.bind(ctx)),
         }
     }
 }
 
-impl ViewState<Heard> for HeardState {
-    fn build(&self, view: &Heard, ctx: &dyn BuildContext) -> impl IntoView {
+impl ViewState<ObservedSquare> for ObservedSquareState {
+    fn build(&self, view: &ObservedSquare, ctx: &dyn BuildContext) -> impl IntoView {
         let count = self.heard.map_or(0, |heard| heard.get(ctx));
         let heard = self.heard;
         at_ten(Column::new((
@@ -301,7 +301,7 @@ impl ViewState<Heard> for HeardState {
 /// callback writes a signal its parent reads when `writes` is set.
 fn frames_after_a_resize(writes: bool) -> u64 {
     let side = SharedSignal::new(20.0);
-    let mut t = Tester::mount(Heard {
+    let mut t = Tester::mount(ObservedSquare {
         side: side.clone(),
         heard: writes.then(|| SharedSignal::new(0)),
     });
@@ -592,26 +592,26 @@ fn a_disposed_observer_runs_no_callback() {
 /// Holds an observer under a global key, so the observer moves with it when
 /// the holder changes parents, and counts the states it creates in `created`.
 #[derive(Clone, StatefulView)]
-struct Held {
+struct KeyedObserver {
     #[view(key)]
-    key: GlobalKey<HeldState>,
+    key: GlobalKey<KeyedObserverState>,
     observer: GeometryObserver,
     created: Rc<Cell<u32>>,
 }
 
-struct HeldState;
+struct KeyedObserverState;
 
-impl StatefulView for Held {
-    type State = HeldState;
+impl StatefulView for KeyedObserver {
+    type State = KeyedObserverState;
 
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
         self.created.set(self.created.get() + 1);
-        HeldState
+        KeyedObserverState
     }
 }
 
-impl ViewState<Held> for HeldState {
-    fn build(&self, view: &Held, _ctx: &dyn BuildContext) -> impl IntoView {
+impl ViewState<KeyedObserver> for KeyedObserverState {
+    fn build(&self, view: &KeyedObserver, _ctx: &dyn BuildContext) -> impl IntoView {
         view.observer.clone()
     }
 }
@@ -622,15 +622,17 @@ impl ViewState<Held> for HeldState {
 #[test]
 fn a_geometry_observer_reports_where_its_moved_or_shown_subtree_lands() {
     let reports = Reports::default();
-    let key = GlobalKey::<HeldState>::new();
+    let key = GlobalKey::<KeyedObserverState>::new();
     let created = Rc::new(Cell::new(0));
-    let held = Held {
+    let keyed_observer = KeyedObserver {
         key,
         observer: GeometryObserver::new(recording(&reports), SizedBox::new(20.0, 20.0)),
         created: Rc::clone(&created),
     };
     let view = |right: bool, offstage: bool| {
-        let held = Offstage::new().offstage(offstage).child(held.clone());
+        let held = Offstage::new()
+            .offstage(offstage)
+            .child(keyed_observer.clone());
         let (left, right) = if right {
             (SizedBox::shrink().boxed(), held.boxed())
         } else {

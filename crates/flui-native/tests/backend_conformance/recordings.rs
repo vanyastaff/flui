@@ -17,11 +17,11 @@ use flui_native::journal::recorder::{Privacy, Recorder};
 use flui_native::testing::HeadlessPlatform;
 use flui_native::testing::app::{AppCall, AppLog, run_keeping_owner};
 use flui_platform::{DisplayKey, DisplayRegistry, PlatformInput};
-use flui_testing::backend_conformance::{Recorded, RecordingReplay};
+use flui_testing::backend_conformance::{RecordedJournalEntry, RecordingReplay};
 
 use super::Fault;
 use crate::native_recording::families::{
-    HostEventsTarget, Labels, PlatformTarget, Read, Sources, WindowStateTarget, WindowTarget,
+    HostEventsTarget, Labels, PlatformTarget, Sources, SystemRead, WindowStateTarget, WindowTarget,
     headless_window, ime_events, read_displays, read_preferences,
 };
 
@@ -31,7 +31,7 @@ use crate::native_recording::families::{
 pub(super) fn journal_and_replay(
     backend: Backend,
     fault: Option<Fault>,
-    session: &[Recorded],
+    session: &[RecordedJournalEntry],
 ) -> RecordingReplay {
     let privacy = if fault == Some(Fault::RedactingJournal) {
         Privacy::Redact
@@ -55,23 +55,23 @@ pub(super) fn journal_and_replay(
     let mut states = Vec::new();
     for entry in session {
         match entry {
-            Recorded::Ime(event) => {
+            RecordedJournalEntry::Ime(event) => {
                 let _delivered = window.inject_event(PlatformInput::Ime(event.clone()));
             }
-            Recorded::Notice(notice) => events.notice(*notice),
-            Recorded::SessionEnd(phase) => {
+            RecordedJournalEntry::Notice(notice) => events.notice(*notice),
+            RecordedJournalEntry::SessionEnd(phase) => {
                 let _answer = events.session_end(*phase);
             }
-            Recorded::Reopen if fault == Some(Fault::ReopenUntranslated) => {}
-            Recorded::Reopen => events.reopen(),
-            Recorded::WindowState(parts) => {
+            RecordedJournalEntry::Reopen if fault == Some(Fault::ReopenUntranslated) => {}
+            RecordedJournalEntry::Reopen => events.reopen(),
+            RecordedJournalEntry::WindowState(parts) => {
                 states.push(window.simulate_state((**parts).clone().into_state()));
             }
-            Recorded::Preferences(values) => {
+            RecordedJournalEntry::Preferences(values) => {
                 sources.preferences.set((**values).clone());
-                reads.push(Read::Preferences(read_preferences(&owner)));
+                reads.push(SystemRead::Preferences(read_preferences(&owner)));
             }
-            Recorded::Displays(parts) => {
+            RecordedJournalEntry::Displays(parts) => {
                 // The OS's identity of each display, which the session numbers.
                 let described = parts
                     .iter()
@@ -86,7 +86,7 @@ pub(super) fn journal_and_replay(
                     .displays
                     .replace(described)
                     .expect("the headless snapshot advances");
-                reads.push(Read::Displays(read_displays(
+                reads.push(SystemRead::Displays(read_displays(
                     &owner,
                     flui_platform::DisplayId::get,
                 )));
@@ -105,18 +105,23 @@ pub(super) fn journal_and_replay(
 }
 
 /// The input method events `handler` heard, as entries.
-fn ime_entries(handler: &flui_testing::window_handler::RecordingWindowHandler) -> Vec<Recorded> {
-    ime_events(handler).into_iter().map(Recorded::Ime).collect()
+fn ime_entries(
+    handler: &flui_testing::window_handler::RecordingWindowHandler,
+) -> Vec<RecordedJournalEntry> {
+    ime_events(handler)
+        .into_iter()
+        .map(RecordedJournalEntry::Ime)
+        .collect()
 }
 
 /// The notices, session end phases and reopens among an application's `calls`, as entries.
-fn app_entries(calls: &[AppCall]) -> Vec<Recorded> {
+fn app_entries(calls: &[AppCall]) -> Vec<RecordedJournalEntry> {
     calls
         .iter()
         .filter_map(|call| match call {
-            AppCall::Notice(notice) => Some(Recorded::Notice(*notice)),
-            AppCall::SessionEnd(phase) => Some(Recorded::SessionEnd(*phase)),
-            AppCall::Reopen => Some(Recorded::Reopen),
+            AppCall::Notice(notice) => Some(RecordedJournalEntry::Notice(*notice)),
+            AppCall::SessionEnd(phase) => Some(RecordedJournalEntry::SessionEnd(*phase)),
+            AppCall::Reopen => Some(RecordedJournalEntry::Reopen),
             _ => None,
         })
         .collect()
@@ -125,17 +130,17 @@ fn app_entries(calls: &[AppCall]) -> Vec<Recorded> {
 /// What the application heard, in the order of the streams `session` reaches: its calls, the
 /// window's input method events, the snapshots it published and its reads.
 fn heard(
-    session: &[Recorded],
-    mut app: Vec<Recorded>,
-    mut ime: Vec<Recorded>,
+    session: &[RecordedJournalEntry],
+    mut app: Vec<RecordedJournalEntry>,
+    mut ime: Vec<RecordedJournalEntry>,
     states: Vec<flui_platform::WindowState>,
-    reads: Vec<Read>,
-) -> Vec<Recorded> {
-    let mut states: Vec<Recorded> = states
+    system_reads: Vec<SystemRead>,
+) -> Vec<RecordedJournalEntry> {
+    let mut states: Vec<RecordedJournalEntry> = states
         .into_iter()
-        .map(|state| Recorded::WindowState(Box::new(state.into_parts())))
+        .map(|state| RecordedJournalEntry::WindowState(Box::new(state.into_parts())))
         .collect();
-    let mut reads = entries_of(reads);
+    let mut reads = entries_of(system_reads);
     let mut heard = Vec::new();
     for stream in streams_of(session) {
         heard.append(match stream {
@@ -149,13 +154,15 @@ fn heard(
 }
 
 /// The streams `session` reaches, each once, in the order it first reaches them.
-fn streams_of(session: &[Recorded]) -> Vec<Stream> {
+fn streams_of(session: &[RecordedJournalEntry]) -> Vec<Stream> {
     let mut streams = Vec::new();
     for entry in session {
         let stream = match entry {
-            Recorded::Ime(_) => Stream::Window,
-            Recorded::WindowState(_) => Stream::WindowState,
-            Recorded::Preferences(_) | Recorded::Displays(_) => Stream::Platform,
+            RecordedJournalEntry::Ime(_) => Stream::Window,
+            RecordedJournalEntry::WindowState(_) => Stream::WindowState,
+            RecordedJournalEntry::Preferences(_) | RecordedJournalEntry::Displays(_) => {
+                Stream::Platform
+            }
             _ => Stream::App,
         };
         if !streams.contains(&stream) {
@@ -165,16 +172,16 @@ fn streams_of(session: &[Recorded]) -> Vec<Stream> {
     streams
 }
 
-/// `reads` as entries, each display numbered by the order in which these reads first saw its
+/// `system_reads` as entries, each display numbered by the order in which these reads first saw its
 /// id (the reading platform's id, as the label each read names it by); a failed read is not one
 /// the table makes.
-fn entries_of(reads: Vec<Read>) -> Vec<Recorded> {
+fn entries_of(system_reads: Vec<SystemRead>) -> Vec<RecordedJournalEntry> {
     let mut seen: Vec<u64> = Vec::new();
-    reads
+    system_reads
         .into_iter()
-        .map(|read| match read {
-            Read::Preferences(Ok(values)) => Recorded::Preferences(values),
-            Read::Displays(Ok(displays)) => Recorded::Displays(
+        .map(|system_read| match system_read {
+            SystemRead::Preferences(Ok(values)) => RecordedJournalEntry::Preferences(values),
+            SystemRead::Displays(Ok(displays)) => RecordedJournalEntry::Displays(
                 displays
                     .into_iter()
                     .map(|(label, parts)| {
@@ -187,7 +194,7 @@ fn entries_of(reads: Vec<Read>) -> Vec<Recorded> {
                     })
                     .collect(),
             ),
-            failed @ (Read::Preferences(Err(_)) | Read::Displays(Err(_))) => {
+            failed @ (SystemRead::Preferences(Err(_)) | SystemRead::Displays(Err(_))) => {
                 panic!("a read the session made failed: {failed:?}")
             }
         })
@@ -198,8 +205,8 @@ fn entries_of(reads: Vec<Read>) -> Vec<Recorded> {
 /// fresh headless host: what the application heard there, beside `live`.
 fn replay(
     recordings: Vec<NativeRecording>,
-    session: &[Recorded],
-    live: Vec<Recorded>,
+    session: &[RecordedJournalEntry],
+    live: Vec<RecordedJournalEntry>,
 ) -> RecordingReplay {
     let platform = HeadlessPlatform::new();
     let mut events = Some(platform.host_events());
@@ -267,12 +274,13 @@ fn replay_stream(
     labels: &Labels,
     events: &mut Option<flui_native::testing::HeadlessHostEvents>,
     sources: &mut Option<Sources>,
-) -> Result<Vec<Recorded>, String> {
-    let whole = |replayed: Result<flui_native::journal::codec::Replayed, _>| match replayed {
-        Ok(flui_native::journal::codec::Replayed::Whole) => Ok(()),
-        Ok(cut) => Err(format!("the recording was cut: {cut:?}")),
-        Err(error) => Err(format!("the recording does not replay: {error}")),
-    };
+) -> Result<Vec<RecordedJournalEntry>, String> {
+    let whole =
+        |replay_extent: Result<flui_native::journal::codec::ReplayExtent, _>| match replay_extent {
+            Ok(flui_native::journal::codec::ReplayExtent::Whole) => Ok(()),
+            Ok(cut) => Err(format!("the recording was cut: {cut:?}")),
+            Err(error) => Err(format!("the recording does not replay: {error}")),
+        };
     match stream {
         Stream::App => {
             let events = events.take().expect("BUG: a session opens one app stream");
@@ -290,7 +298,7 @@ fn replay_stream(
                 .expect("BUG: a session opens one platform stream");
             let mut target = PlatformTarget::new(sources, owner, labels);
             whole(recording.replay_into(&mut target))?;
-            Ok(entries_of(target.reads))
+            Ok(entries_of(target.system_reads))
         }
         Stream::WindowState => {
             let (window, _handler) = headless_window(owner);
@@ -302,7 +310,7 @@ fn replay_stream(
                 .published
                 .into_iter()
                 .skip(1)
-                .map(|state| Recorded::WindowState(Box::new(state.into_parts())))
+                .map(|state| RecordedJournalEntry::WindowState(Box::new(state.into_parts())))
                 .collect())
         }
         other => Err(format!("no recorded kind journals into a {other:?} stream")),

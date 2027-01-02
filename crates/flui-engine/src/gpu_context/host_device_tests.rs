@@ -39,14 +39,14 @@ fn filled(color: Color) -> Scene {
 /// A device of the application's own, on no hardware: wgpu checks and
 /// refuses calls on it as on any other.
 #[derive(Clone)]
-struct Made {
+struct NoopDevice {
     instance: wgpu::Instance,
     adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
 }
 
-impl Made {
+impl NoopDevice {
     fn new() -> Self {
         Self::with_limits(wgpu::Limits::default())
     }
@@ -177,17 +177,17 @@ fn fault_of(drawn: &Result<()>) -> Option<GpuFault> {
 /// ```
 #[test]
 fn an_error_of_the_application_is_not_a_frames_fault() {
-    let made = Made::new();
+    let noop_device = NoopDevice::new();
     let application = Application::default();
-    let watch = application.installs(&made.device);
+    let watch = application.installs(&noop_device.device);
 
-    refused_allocation(&made.device);
+    refused_allocation(&noop_device.device);
     assert_eq!(application.errors(), 1, "before the engine is there");
 
-    let (mut context, slot) = drawn_on(made.lent(&watch));
-    refused_allocation(&made.device);
+    let (mut context, slot) = drawn_on(noop_device.lent(&watch));
+    refused_allocation(&noop_device.device);
     draw(&mut context, slot).expect("the frame is not at fault");
-    refused_allocation(&made.device);
+    refused_allocation(&noop_device.device);
     assert_eq!(application.errors(), 3);
     draw(&mut context, slot).expect("nor is the next");
 }
@@ -196,19 +196,19 @@ fn an_error_of_the_application_is_not_a_frames_fault() {
 /// recorded is not the frame's either: no thread of the engine carries it.
 #[test]
 fn an_error_raised_on_the_applications_thread_during_a_frame_is_its_own() {
-    let made = Made::new();
+    let noop_device = NoopDevice::new();
     let application = Application::default();
-    let watch = application.installs(&made.device);
-    let (context, _slot) = drawn_on(made.lent(&watch));
+    let watch = application.installs(&noop_device.device);
+    let (context, _slot) = drawn_on(noop_device.lent(&watch));
 
     let _engine = context.domain().enter();
-    let device = made.device.clone();
+    let device = noop_device.device.clone();
     std::thread::spawn(move || refused_allocation(&device))
         .join()
         .expect("the application's thread ran");
     assert_eq!(application.errors(), 1);
 
-    refused_allocation(&made.device);
+    refused_allocation(&noop_device.device);
     assert_eq!(application.errors(), 1, "this one is the engine's");
 }
 
@@ -224,10 +224,10 @@ fn an_error_raised_on_the_applications_thread_during_a_frame_is_its_own() {
 /// ```
 #[test]
 fn an_error_of_a_frame_is_its_fault_and_not_the_applications() {
-    let made = Made::new();
+    let noop_device = NoopDevice::new();
     let application = Application::default();
-    let watch = application.installs(&made.device);
-    let (mut context, slot) = drawn_on(made.lent(&watch));
+    let watch = application.installs(&noop_device.device);
+    let (mut context, slot) = drawn_on(noop_device.lent(&watch));
 
     context.refuse_in_next_setup();
     let drawn = draw(&mut context, slot);
@@ -249,10 +249,10 @@ fn an_error_of_a_frame_is_its_fault_and_not_the_applications() {
 #[test]
 fn a_pipeline_refused_once_is_built_again() {
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-    let made = Made::new();
+    let noop_device = NoopDevice::new();
     let application = Application::default();
-    let watch = application.installs(&made.device);
-    let (mut context, slot) = drawn_on(made.lent(&watch));
+    let watch = application.installs(&noop_device.device);
+    let (mut context, slot) = drawn_on(noop_device.lent(&watch));
     draw(&mut context, slot).expect("the frame that builds what it draws with");
     let table = context.domain().pipeline_table().clone();
     let label = table
@@ -289,10 +289,10 @@ fn a_pipeline_refused_once_is_built_again() {
 /// ```
 #[test]
 fn a_refusal_on_a_warm_up_thread_is_the_engines() {
-    let made = Made::new();
+    let noop_device = NoopDevice::new();
     let application = Application::default();
-    let watch = application.installs(&made.device);
-    let (mut context, _slot) = drawn_on(made.lent(&watch));
+    let watch = application.installs(&noop_device.device);
+    let (mut context, _slot) = drawn_on(noop_device.lent(&watch));
     let table = context.domain().pipeline_table().clone();
     table.watch.refuse("Intermediate Blit Pipeline");
     context.order([super::pipeline_warmup::Order::Presentation(
@@ -313,10 +313,10 @@ fn a_refusal_on_a_warm_up_thread_is_the_engines() {
 /// An application that plans its own loading time starts no warm-up.
 #[test]
 fn a_host_device_that_turns_the_warm_up_off_starts_none() {
-    let made = Made::new();
-    let watch = Application::default().installs(&made.device);
+    let noop_device = NoopDevice::new();
+    let watch = Application::default().installs(&noop_device.device);
     for warms in [true, false] {
-        let (mut context, _slot) = drawn_on(made.lent(&watch).warm_pipelines(warms));
+        let (mut context, _slot) = drawn_on(noop_device.lent(&watch).warm_pipelines(warms));
         context.order([super::pipeline_warmup::Order::Presentation(
             wgpu::TextureFormat::Rgba8Unorm,
         )]);
@@ -349,16 +349,16 @@ fn a_host_device_that_turns_the_warm_up_off_starts_none() {
 #[test]
 fn a_loss_no_callback_passed_on_is_answered_by_the_next_draw() {
     for has_drawn in [true, false] {
-        let made = Made::new();
-        Application::default().keeps_to_itself(&made.device);
+        let noop_device = NoopDevice::new();
+        Application::default().keeps_to_itself(&noop_device.device);
         let watch = DeviceWatch::forwarded();
-        let (mut asks, slot) = drawn_on(made.lent(&watch));
-        let (rests, _) = drawn_on(made.lent(&watch));
+        let (mut asks, slot) = drawn_on(noop_device.lent(&watch));
+        let (rests, _) = drawn_on(noop_device.lent(&watch));
         if has_drawn {
             draw(&mut asks, slot).expect("a frame before the loss");
         }
 
-        made.lose();
+        noop_device.lose();
         assert!(!asks.is_device_lost(), "nobody told the engine");
         let drawn = draw(&mut asks, slot);
         assert!(matches!(drawn, Err(Error::DeviceLost)), "{drawn:?}");
@@ -371,11 +371,13 @@ fn a_loss_no_callback_passed_on_is_answered_by_the_next_draw() {
 /// wakes each once, and reaches the application's own callback as well.
 #[test]
 fn a_loss_reaches_every_context_and_the_application() {
-    let made = Made::new();
+    let noop_device = NoopDevice::new();
     let application = Application::default();
-    let watch = application.installs(&made.device);
+    let watch = application.installs(&noop_device.device);
     let woken = Arc::new(AtomicUsize::new(0));
-    let mut contexts: Vec<_> = (0..2).map(|_| drawn_on(made.lent(&watch)).0).collect();
+    let mut contexts: Vec<_> = (0..2)
+        .map(|_| drawn_on(noop_device.lent(&watch)).0)
+        .collect();
     let domains: Vec<_> = contexts
         .iter()
         .map(|context| Arc::downgrade(context.domain()))
@@ -390,14 +392,14 @@ fn a_loss_reaches_every_context_and_the_application() {
         }));
     }
 
-    made.lose();
+    noop_device.lose();
     assert!(contexts.iter().all(RasterBackend::is_device_lost));
     assert_eq!(woken.load(Ordering::SeqCst), 2);
     assert_eq!(application.losses(), 1);
     watch.lost();
     assert_eq!(woken.load(Ordering::SeqCst), 2, "told once");
 
-    let refused = GpuContext::try_on_host_device(made.lent(&watch));
+    let refused = GpuContext::try_on_host_device(noop_device.lent(&watch));
     assert!(matches!(refused, Err(Error::DeviceLost)), "{refused:?}");
 }
 
@@ -420,13 +422,13 @@ fn a_loss_reaches_every_context_and_the_application() {
 /// ```
 #[test]
 fn an_invalid_submission_is_a_fault_and_not_a_loss() {
-    let made = Made::new();
+    let noop_device = NoopDevice::new();
     let application = Application::default();
-    application.keeps_to_itself(&made.device);
-    let (mut context, slot) = drawn_on(made.lent(&DeviceWatch::forwarded()));
+    application.keeps_to_itself(&noop_device.device);
+    let (mut context, slot) = drawn_on(noop_device.lent(&DeviceWatch::forwarded()));
     let domain = Arc::clone(context.domain());
     let buffer = |usage| {
-        made.device.create_buffer(&wgpu::BufferDescriptor {
+        noop_device.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("destroyed before its submission"),
             size: 16,
             usage,
@@ -439,7 +441,7 @@ fn an_invalid_submission_is_a_fault_and_not_a_loss() {
     );
 
     let mut frame = domain.begin_frame_scope().expect("a frame opens");
-    let mut encoder = made
+    let mut encoder = noop_device
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     encoder.copy_buffer_to_buffer(&from, 0, &to, 0, 16);
@@ -476,10 +478,13 @@ fn an_invalid_submission_is_a_fault_and_not_a_loss() {
 /// ```
 #[test]
 fn two_painters_share_one_device_and_its_watch() {
-    let made = Made::new();
+    let noop_device = NoopDevice::new();
     let application = Application::default();
-    let watch = application.installs(&made.device);
-    let (healthy, faulted) = (drawn_on(made.lent(&watch)), drawn_on(made.lent(&watch)));
+    let watch = application.installs(&noop_device.device);
+    let (healthy, faulted) = (
+        drawn_on(noop_device.lent(&watch)),
+        drawn_on(noop_device.lent(&watch)),
+    );
     let together = std::sync::Barrier::new(2);
     // Each thread keeps what its frames answered until both are done: one that panicked at
     // once would leave the other at the barrier for ever.
@@ -530,23 +535,23 @@ fn two_painters_share_one_device_and_its_watch() {
 /// ```
 #[test]
 fn a_displaced_watch_draws_no_frame() {
-    let made = Made::new();
-    let first = Application::default().installs(&made.device);
-    let (mut context, slot) = drawn_on(made.lent(&first));
+    let noop_device = NoopDevice::new();
+    let first = Application::default().installs(&noop_device.device);
+    let (mut context, slot) = drawn_on(noop_device.lent(&first));
     draw(&mut context, slot).expect("a frame");
 
-    let second = Application::default().installs(&made.device);
+    let second = Application::default().installs(&noop_device.device);
     let drawn = draw(&mut context, slot);
     assert!(
         matches!(drawn, Err(Error::GpuErrorHandlerReplaced)),
         "{drawn:?}"
     );
-    let refused = GpuContext::try_on_host_device(made.lent(&first));
+    let refused = GpuContext::try_on_host_device(noop_device.lent(&first));
     assert!(
         matches!(refused, Err(Error::GpuErrorHandlerReplaced)),
         "{refused:?}"
     );
-    let (mut context, slot) = drawn_on(made.lent(&second));
+    let (mut context, slot) = drawn_on(noop_device.lent(&second));
     draw(&mut context, slot).expect("the watch that hears");
 }
 
@@ -554,12 +559,12 @@ fn a_displaced_watch_draws_no_frame() {
 /// request for another starts, and the next one it lends draws.
 #[test]
 fn a_lost_host_device_is_replaced_by_the_application_alone() {
-    let made = Made::new();
+    let noop_device = NoopDevice::new();
     let application = Application::default();
-    let watch = application.installs(&made.device);
-    let (mut context, slot) = drawn_on(made.lent(&watch));
+    let watch = application.installs(&noop_device.device);
+    let (mut context, slot) = drawn_on(noop_device.lent(&watch));
     draw(&mut context, slot).expect("a frame");
-    made.lose();
+    noop_device.lose();
 
     assert_eq!(
         context.device_request_refusal(),
@@ -578,10 +583,10 @@ fn a_lost_host_device_is_replaced_by_the_application_alone() {
         ),
         "{refused:?}"
     );
-    let same = context.replace_host_device(made.lent(&watch));
+    let same = context.replace_host_device(noop_device.lent(&watch));
     assert!(matches!(same, Err(Error::DeviceLost)), "{same:?}");
 
-    let next = Made::new();
+    let next = NoopDevice::new();
     let watch = application.installs(&next.device);
     let refused = context
         .replace_host_device(next.lent(&watch).memory_budget(1 << 24))
@@ -612,9 +617,9 @@ fn a_standing_slot_past_the_next_devices_limit_is_named() {
 
     use crate::executor::{SlotConfig, SlotTarget};
 
-    let made = Made::new();
-    let watch = Application::default().installs(&made.device);
-    let mut context = GpuContext::try_on_host_device(made.lent(&watch)).expect("a context");
+    let noop_device = NoopDevice::new();
+    let watch = Application::default().installs(&noop_device.device);
+    let mut context = GpuContext::try_on_host_device(noop_device.lent(&watch)).expect("a context");
     let slot = SlotMint::default().mint().expect("a slot");
     context
         .attach(
@@ -626,9 +631,9 @@ fn a_standing_slot_past_the_next_devices_limit_is_named() {
             SlotConfig::default(),
         )
         .expect("attached");
-    made.lose();
+    noop_device.lose();
 
-    let next = Made::with_limits(wgpu::Limits {
+    let next = NoopDevice::with_limits(wgpu::Limits {
         max_texture_dimension_2d: 2048,
         ..wgpu::Limits::default()
     });
@@ -656,11 +661,11 @@ fn a_standing_slot_past_the_next_devices_limit_is_named() {
 /// A device that lacks what the engine draws with is refused by name.
 #[test]
 fn a_device_below_the_engines_limits_is_refused_by_name() {
-    let made = Made::with_limits(wgpu::Limits {
+    let noop_device = NoopDevice::with_limits(wgpu::Limits {
         max_bind_groups: 1,
         ..wgpu::Limits::default()
     });
-    let refused = GpuContext::try_on_host_device(made.lent(&DeviceWatch::forwarded()));
+    let refused = GpuContext::try_on_host_device(noop_device.lent(&DeviceWatch::forwarded()));
     let Err(Error::HostDeviceLimits { missing }) = refused else {
         panic!("a device of one bind group is refused: {refused:?}");
     };
@@ -673,21 +678,21 @@ fn a_device_below_the_engines_limits_is_refused_by_name() {
 /// every thread, as before a device could be lent.
 #[test]
 fn the_engines_own_device_hears_every_thread_with_no_mark() {
-    let made = Made::new();
+    let noop_device = NoopDevice::new();
     let context = GpuContext::from_device(
-        made.instance.clone(),
-        made.adapter.clone(),
-        made.device.clone(),
-        made.queue.clone(),
+        noop_device.instance.clone(),
+        noop_device.adapter.clone(),
+        noop_device.device.clone(),
+        noop_device.queue.clone(),
         crate::device::recipe::DeviceRecipe::offscreen(wgpu::Features::empty()),
     );
     let _engine = context.domain().enter();
     assert!(crate::device::watch::EngineCaller::current().is_none());
-    let device = made.device.clone();
+    let device = noop_device.device.clone();
     std::thread::spawn(move || refused_allocation(&device))
         .join()
         .expect("the other thread ran");
-    refused_allocation(&made.device);
+    refused_allocation(&noop_device.device);
     assert_eq!(context.domain().frame_errors().take_log().len(), 2);
 }
 
@@ -711,14 +716,14 @@ impl SideRecording for AsksTooMuch {
 /// ```
 #[test]
 fn a_refusal_on_the_encode_worker_is_the_engines() {
-    let made = Made::new();
+    let noop_device = NoopDevice::new();
     let application = Application::default();
-    let watch = application.installs(&made.device);
-    let (context, _slot) = drawn_on(made.lent(&watch));
+    let watch = application.installs(&noop_device.device);
+    let (context, _slot) = drawn_on(noop_device.lent(&watch));
 
     let _engine = context.domain().enter();
     let mut worker = EncodeWorker::default();
-    let Ok(ticket) = worker.dispatch(&made.device, AsksTooMuch) else {
+    let Ok(ticket) = worker.dispatch(&noop_device.device, AsksTooMuch) else {
         panic!("a machine of one core runs no worker, and this test needs one");
     };
     assert!(worker.join(ticket).is_ok());
@@ -739,16 +744,16 @@ fn a_refusal_on_the_encode_worker_is_the_engines() {
 /// ```
 #[test]
 fn a_panic_inside_a_submission_is_not_a_loss() {
-    let made = Made::new();
+    let noop_device = NoopDevice::new();
     let application = Application::default();
-    let watch = application.installs(&made.device);
-    let (context, _slot) = drawn_on(made.lent(&watch));
+    let watch = application.installs(&noop_device.device);
+    let (context, _slot) = drawn_on(noop_device.lent(&watch));
     let domain = Arc::clone(context.domain());
 
     let frame = domain.begin_frame_scope().expect("a frame opens");
     let prepared = domain
         .prepare(
-            crate::device::domain::SubmissionBuffers::from_iter([made
+            crate::device::domain::SubmissionBuffers::from_iter([noop_device
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor::default())
                 .finish()]),
@@ -757,8 +762,8 @@ fn a_panic_inside_a_submission_is_not_a_loss() {
         .expect("prepared");
     // The poll before the submission runs the outer one; the inner one waits
     // for the submission itself.
-    let queue = made.queue.clone();
-    made.queue.on_submitted_work_done(move || {
+    let queue = noop_device.queue.clone();
+    noop_device.queue.on_submitted_work_done(move || {
         queue.on_submitted_work_done(|| panic!("the application's callback"));
     });
     let mut caught = FirstPanic::new();
@@ -792,17 +797,17 @@ fn a_wake_that_panics_as_it_drops_loses_no_other_contexts_loss() {
             panic!("a capture of the owner's");
         }
     }
-    let made = Made::new();
+    let noop_device = NoopDevice::new();
     let application = Application::default();
-    let watch = application.installs(&made.device);
+    let watch = application.installs(&noop_device.device);
     let waking = |context: &mut GpuContext, held: PanicsOnDrop| {
         context.on_device_lost(Arc::new(move || {
             let _held = &held;
         }));
     };
-    let (mut gone, _) = drawn_on(made.lent(&watch));
-    let (mut first, _) = drawn_on(made.lent(&watch));
-    let (mut last, _) = drawn_on(made.lent(&watch));
+    let (mut gone, _) = drawn_on(noop_device.lent(&watch));
+    let (mut first, _) = drawn_on(noop_device.lent(&watch));
+    let (mut last, _) = drawn_on(noop_device.lent(&watch));
     waking(&mut gone, PanicsOnDrop);
     waking(&mut first, PanicsOnDrop);
     let woken = Arc::new(AtomicUsize::new(0));
@@ -815,7 +820,7 @@ fn a_wake_that_panics_as_it_drops_loses_no_other_contexts_loss() {
     first.loss_wake = None;
     drop(gone);
 
-    made.lose();
+    noop_device.lose();
     assert!(first.is_device_lost());
     assert!(last.is_device_lost());
     assert_eq!(woken.load(Ordering::SeqCst), 1);
@@ -842,17 +847,17 @@ fn the_wakes_of_contexts_gone_panic_past_the_one_that_asks() {
             panic!("a capture of the owner's");
         }
     }
-    let made = Made::new();
-    let watch = Application::default().installs(&made.device);
+    let noop_device = NoopDevice::new();
+    let watch = Application::default().installs(&noop_device.device);
     let leaves_a_wake = || {
-        let (mut gone, _) = drawn_on(made.lent(&watch));
+        let (mut gone, _) = drawn_on(noop_device.lent(&watch));
         let held = PanicsOnDrop;
         gone.on_device_lost(Arc::new(move || {
             let _held = &held;
         }));
         gone.loss_wake = None;
     };
-    let (mut context, _slot) = drawn_on(made.lent(&watch));
+    let (mut context, _slot) = drawn_on(noop_device.lent(&watch));
     leaves_a_wake();
     leaves_a_wake();
     let woken = Arc::new(AtomicUsize::new(0));
@@ -860,7 +865,7 @@ fn the_wakes_of_contexts_gone_panic_past_the_one_that_asks() {
     context.on_device_lost(Arc::new(move || {
         wakes.fetch_add(1, Ordering::SeqCst);
     }));
-    made.lose();
+    noop_device.lose();
     assert!(context.is_device_lost());
     assert_eq!(woken.load(Ordering::SeqCst), 1);
 }
@@ -869,10 +874,10 @@ fn the_wakes_of_contexts_gone_panic_past_the_one_that_asks() {
 /// asks: no later loss would.
 #[test]
 fn a_loss_before_the_wake_was_asked_for_wakes_at_once() {
-    let made = Made::new();
-    let watch = Application::default().installs(&made.device);
-    let (mut context, _slot) = drawn_on(made.lent(&watch));
-    made.lose();
+    let noop_device = NoopDevice::new();
+    let watch = Application::default().installs(&noop_device.device);
+    let (mut context, _slot) = drawn_on(noop_device.lent(&watch));
+    noop_device.lose();
     let woken = Arc::new(AtomicUsize::new(0));
     let wakes = Arc::clone(&woken);
     context.on_device_lost(Arc::new(move || {

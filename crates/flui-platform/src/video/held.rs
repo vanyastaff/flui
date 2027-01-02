@@ -18,7 +18,7 @@ use super::rules::{SeekTo, Speed, VideoRules, VideoSource, Volume};
 use super::state::{VideoEngineState, VideoFailure, VideoState};
 use crate::Unsupported;
 use crate::capability::{Capability, CompletionSource};
-use crate::held_engine::{Made, OwedTurn};
+use crate::held_engine::{EngineObject, OwedTurn};
 use crate::native_view::{
     MountedNativeView, NativeViewError, NativeViewEvents, NativeViewMounting, NativeViewSource,
 };
@@ -164,7 +164,7 @@ impl HeldVideo {
     /// waits for a press ([`Hold::NeedsPress`](super::Hold::NeedsPress)).
     pub fn play(&self) {
         self.command(|state, now| {
-            state.forgets_its_losses();
+            state.clear_losses();
             state.course.play(now);
         });
     }
@@ -203,9 +203,9 @@ impl HeldVideo {
     pub fn load(&self, source: VideoSource) {
         self.command(|state, now| {
             state.source = source;
-            state.forgets_its_losses();
+            state.clear_losses();
             let events = state.gives_its_engine_up(VideoEngineState::None, now);
-            state.course.starts_over(now);
+            state.course.replace_film(now);
             events
         });
     }
@@ -399,7 +399,7 @@ struct Showing {
 }
 
 /// The player an engine made.
-type MadeVideo = Made<dyn EngineVideo>;
+type MadeVideo = EngineObject<dyn EngineVideo>;
 
 /// The players a video lost in a row.
 #[derive(Clone, Copy, Debug, Default)]
@@ -488,12 +488,12 @@ impl State {
         let is_seen = seen.is_some();
         if shows != self.shows {
             self.shows = shows;
-            self.goes_to_another_view();
+            self.move_to_another_view();
         }
-        self.course.is_seen(is_seen);
+        self.course.set_seen(is_seen);
     }
 
-    fn goes_to_another_view(&mut self) {
+    fn move_to_another_view(&mut self) {
         self.view += 1;
         self.places += 1;
     }
@@ -519,11 +519,11 @@ impl State {
             && self.able().all(|showing| showing.sight == Sight::Away)
     }
 
-    fn forgets_its_losses(&mut self) {
+    fn clear_losses(&mut self) {
         self.losses = Losses::default();
         if matches!(self.engine, VideoEngineState::Lost(_)) {
             self.engine = VideoEngineState::None;
-            self.goes_to_another_view();
+            self.move_to_another_view();
         }
     }
 
@@ -540,7 +540,7 @@ impl State {
         self.engine = then;
         self.has_picture = false;
         self.course.engine_goes(now);
-        self.goes_to_another_view();
+        self.move_to_another_view();
         self.placing.take().map(|placing| placing.events)
     }
 
@@ -604,7 +604,7 @@ impl Core {
     }
 
     fn turn(self: &Rc<Self>) {
-        self.owed_turn.begins();
+        self.owed_turn.begin_turn();
         self.settle();
         let has_changed = std::mem::take(&mut self.state.borrow_mut().has_changed);
         if has_changed {
@@ -680,7 +680,7 @@ impl Core {
         let end = VideoEnd::new(self, serial);
         match catch(|| self.shelf.engine.open(end, &source, &order, from)) {
             Ok(Ok(video)) => {
-                let video = Made::new(video, serial);
+                let video = EngineObject::new(video, serial);
                 let place = {
                     let mut state = self.state.borrow_mut();
                     // It may have been lost before it came.
@@ -748,7 +748,7 @@ impl Core {
                 mounting.events.ready();
             }
         }
-        Ok(Box::new(Placed {
+        Ok(Box::new(PlacedPicture {
             core: Rc::clone(self),
             number,
         }))
@@ -793,7 +793,7 @@ impl Core {
                 return;
             }
             state.has_picture = true;
-            state.course.has_opened();
+            state.course.on_opened();
             state.placing.as_ref().map(|placing| placing.events.clone())
         };
         if let Some(events) = events {
@@ -806,7 +806,7 @@ impl Core {
     pub(super) fn failed(self: &Rc<Self>, serial: u64, failure: VideoFailure) {
         let words = NativeViewError::Platform(failure.to_string());
         self.ends(serial, &words, |state, now| {
-            state.course.has_failed(failure);
+            state.course.on_failed(failure);
             state.gives_its_engine_up(VideoEngineState::None, now)
         });
     }
@@ -840,12 +840,12 @@ impl Core {
 }
 
 /// The picture in one view of a window's.
-struct Placed {
+struct PlacedPicture {
     core: Rc<Core>,
     number: u64,
 }
 
-impl MountedNativeView for Placed {
+impl MountedNativeView for PlacedPicture {
     fn resized(&mut self, size: Size<f64>, scale: f64) {
         let video = {
             let mut state = self.core.state.borrow_mut();
@@ -860,7 +860,7 @@ impl MountedNativeView for Placed {
     }
 }
 
-impl Drop for Placed {
+impl Drop for PlacedPicture {
     fn drop(&mut self) {
         self.core.vacate(self.number);
     }

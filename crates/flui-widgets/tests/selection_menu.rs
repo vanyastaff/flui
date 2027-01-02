@@ -5,25 +5,6 @@
 //! is a `WidgetsApp`, whose `PlainSelectionMenu` draws both, so every
 //! button and item below is found and pressed as assistive technology reads
 //! it.
-//!
-//! The tests run on the scenario tester, except nine that stay on the widget
-//! harness (`HarnessScene`), each for a read or a verb the tester does not
-//! give; what is missing is listed under ADR-0400 in `docs/gaps.md`:
-//!
-//! - `a_long_press_shows_the_toolbar_whose_copy_writes_the_clipboard`,
-//!   `a_secondary_click_opens_the_popup_on_the_selection` and
-//!   `the_toolbar_follows_a_scroll` read the clipboard a Copy wrote, which
-//!   `TestPlatform` does not give;
-//! - `assistive_technology_cuts_and_pastes_in_an_unfocused_field`,
-//!   `a_toolbar_cut_at_a_field_without_the_focus_is_refused` and
-//!   `an_assistive_click_on_the_toolbar_takes_it_away` read the clipboard and
-//!   send a node the action `Click` or `ShowContextMenu`, which `Tester` has no
-//!   verb for;
-//! - `the_menu_key_and_assistive_technology_open_the_popup` sends the
-//!   `ShowContextMenu` action to a node;
-//! - `a_field_rebuilt_with_other_commands_closes_the_popup` and
-//!   `a_field_rebuilt_without_its_menu_takes_its_toolbar_away` rebuild one
-//!   field under a page that stays, by a `SignalProbe`.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -31,15 +12,12 @@ use std::time::Duration;
 
 use flui_foundation::Listenable;
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::{EdgeInsets, Offset, Rect};
+use flui_foundation::geometry::{EdgeInsets, Rect};
 use flui_interaction::focus::FocusNode;
 use flui_objects::{RenderEditable, RenderFollowerLayer};
 use flui_painting::paint::Paint;
 use flui_painting::styling::Color;
 use flui_painting::typography::TextStyle;
-use flui_platform::EventTime;
-use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
-use flui_platform::input::pointer::PointerButton;
 use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_protocol::input::PointerButton as WireButton;
 use flui_protocol::locator::Locator;
@@ -47,7 +25,6 @@ use flui_protocol::wire::Role as WireRole;
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 use flui_rendering::layout::Mounted;
 use flui_testing::a11y::{A11yTree, Action, ActionRequest, Role, TreeId};
-use flui_testing::replay::{MouseScript, PointerScript};
 use flui_testing::scenario::find::One;
 use flui_testing::scenario::gesture::{Gesture, Pointer, tap_at};
 use flui_testing::scenario::tree::nodes_below_window;
@@ -64,8 +41,8 @@ use flui_widgets::{
     ToolbarPlacementWatch, ToolbarSide, WidgetsApp,
 };
 
+use crate::common::SignalProbe;
 use crate::common::paragraphs::paragraphs;
-use crate::common::{LaidOut, SignalProbe, lay_out, tight};
 use flui_testing::scenario::HeldPointer;
 
 const WORDS: &str = "alpha beta gamma";
@@ -114,12 +91,10 @@ struct Parts {
     /// Whether the field draws [`Square`] handles, a new look each build,
     /// rather than the app's, one look across rebuilds.
     square: bool,
-    /// Whether the field is heard as "Field", as an application's field is.
-    named: bool,
 }
 
 impl Parts {
-    fn new(square: bool, named: bool) -> Self {
+    fn new(square: bool) -> Self {
         Self {
             controller: TextEditingController::with_text(WORDS),
             field_focus: FocusNode::with_debug_label("field"),
@@ -127,7 +102,6 @@ impl Parts {
             log: Rc::default(),
             line_height: Rc::default(),
             square,
-            named,
         }
     }
 
@@ -148,11 +122,7 @@ impl Parts {
         } else {
             editable
         });
-        let editable = if self.named {
-            Semantics::new().label("Field").child(editable).boxed()
-        } else {
-            editable.boxed()
-        };
+        let editable = crate::common::named_field(editable);
         let content = Column::new((SizedBox::new(400.0, 40.0).child(editable),)).boxed();
         let content = match controls {
             Some(controls) => controls(DefaultSelectionControls::new(content)).boxed(),
@@ -218,7 +188,7 @@ impl Scene {
         frame: impl FnOnce(BoxedView) -> BoxedView,
         window: TestWindow,
     ) -> Self {
-        let parts = Parts::new(true, true);
+        let parts = Parts::new(true);
         let app = parts.app(field, controls, frame);
         Self {
             t: Tester::mount_in(app, window),
@@ -229,7 +199,7 @@ impl Scene {
     /// The field with every toolbar trigger on and the app's handles, whose
     /// look stays the same when the field rebuilds.
     fn app_handles() -> Self {
-        let parts = Parts::new(false, true);
+        let parts = Parts::new(false);
         let app = parts.app(
             |field| field.menu_policy(SelectionMenuPolicy::ALWAYS),
             None,
@@ -363,6 +333,20 @@ impl Scene {
     /// The middle of the node with `role` and `label`.
     fn center_of(&mut self, role: WireRole, label: &str) -> LogicalPoint {
         self.t.rect(&Self::labelled(role, label)).center()
+    }
+
+    /// The tree the window published, where a test reads a role or an action of AccessKit's.
+    fn tree(&mut self) -> A11yTree {
+        self.t.platform().accessibility_tree()
+    }
+
+    /// A primary mouse click at `at`.
+    fn click(&mut self, at: LogicalPoint) {
+        let mouse = HeldPointer::mouse();
+        mouse.press(&mut self.t, at);
+        self.t.pump_for(Duration::from_millis(16));
+        mouse.release(&mut self.t);
+        self.settle();
     }
 }
 
@@ -840,14 +824,14 @@ pub(crate) fn a_field_s_secondary_click_wins_over_an_enclosing_menu() {
 /// (none over the caret).
 /// ```diff
 /// src/text/editable_text/handles.rs
-/// -                Some(Shown::Caret | Shown::CaretToolbar) => caret,
-/// +                Some(Shown::Caret | Shown::CaretToolbar) => false,
+/// -                Some(ShownHandles::Caret | ShownHandles::CaretToolbar) => caret,
+/// +                Some(ShownHandles::Caret | ShownHandles::CaretToolbar) => false,
 /// ```
 /// Red-check: show it with a handle under the caret (one follower too many).
 /// ```diff
 /// src/text/editable_text/handles.rs
-/// -                Shown::CaretToolbar
-/// +                Shown::Caret
+/// -                ShownHandles::CaretToolbar
+/// +                ShownHandles::Caret
 /// ```
 #[test]
 pub(crate) fn a_caret_long_press_shows_the_toolbar_over_the_caret() {
@@ -1248,157 +1232,6 @@ pub(crate) fn the_toolbar_goes_back_over_the_selection_once_it_has_room_to_spare
     }
 }
 
-// ============================================================================
-// Tests that stay on the widget harness
-// ============================================================================
-
-struct HarnessScene {
-    laid: LaidOut,
-    controller: TextEditingController,
-    field_focus: Rc<FocusNode>,
-    /// A node outside the field, holding the focus somewhere else.
-    elsewhere: Rc<FocusNode>,
-    log: Rc<RefCell<Vec<&'static str>>>,
-}
-impl HarnessScene {
-    /// A field over [`WORDS`] in a `WidgetsApp`, configured by `field`,
-    /// under `controls` (the app's own when `None`), with `Actions` above
-    /// answering [`Shout`] and [`Whisper`] into the log. Semantics on.
-    fn with(
-        field: impl FnOnce(EditableText) -> EditableText,
-        controls: Option<fn(DefaultSelectionControls) -> DefaultSelectionControls>,
-    ) -> Self {
-        Self::framed(field, controls, |page| page)
-    }
-
-    /// [`Self::with`], the page put in `frame` before the app takes it.
-    fn framed(
-        field: impl FnOnce(EditableText) -> EditableText,
-        controls: Option<fn(DefaultSelectionControls) -> DefaultSelectionControls>,
-        frame: impl FnOnce(BoxedView) -> BoxedView,
-    ) -> Self {
-        let parts = Parts::new(true, false);
-        let mut laid = lay_out(parts.app(field, controls, frame), tight(400.0, 300.0));
-        laid.enable_semantics();
-        laid.pump();
-        Self {
-            laid,
-            controller: parts.controller,
-            field_focus: parts.field_focus,
-            elsewhere: parts.elsewhere,
-            log: parts.log,
-        }
-    }
-
-    /// The field with every toolbar trigger on, whatever the host.
-    fn plain() -> Self {
-        Self::with(|field| field.menu_policy(SelectionMenuPolicy::ALWAYS), None)
-    }
-
-    fn tree(&self) -> A11yTree {
-        self.laid.a11y_tree().expect("semantics enabled")
-    }
-
-    fn settle(&mut self) {
-        for _ in 0..4 {
-            self.laid.pump_for(Duration::from_millis(16));
-        }
-    }
-
-    fn editable(&self) -> flui_foundation::RenderId {
-        self.laid.find_all_by_render_type("RenderEditable")[0]
-    }
-
-    /// The point `width` along the field's text, at the line's middle.
-    fn along(&self, width: f64) -> Offset<f64> {
-        let editable = self.editable();
-        let height = self.laid.size(editable).height;
-        self.laid.absolute_offset(editable) + Offset::new(width, height / 2.0)
-    }
-
-    fn long_press(&mut self, at: Offset<f64>) {
-        self.laid
-            .replay(&PointerScript::long_press(at, Duration::from_millis(800)));
-        self.settle();
-    }
-
-    fn tap(&mut self, at: Offset<f64>) {
-        self.laid.replay(&PointerScript::tap(at));
-        self.settle();
-    }
-
-    fn secondary_click(&mut self, at: Offset<f64>) {
-        let click = MouseScript::new("secondary click")
-            .press_button(at, PointerButton::SECONDARY)
-            .wait(Duration::from_millis(16))
-            .release()
-            .build()
-            .expect("the click releases its button");
-        self.laid.replay(&click);
-        self.settle();
-    }
-
-    fn click(&mut self, at: Offset<f64>) {
-        let click = MouseScript::new("click")
-            .press(at)
-            .wait(Duration::from_millis(16))
-            .release()
-            .build()
-            .expect("the click releases its button");
-        self.laid.replay(&click);
-        self.settle();
-    }
-
-    fn key(&mut self, key: NamedKey) {
-        let manager = self.laid.focus_manager();
-        for state in [KeyState::Down(KeyPress::First), KeyState::Up] {
-            let event = KeyEvent::new(
-                state,
-                Key::Named(key),
-                Code::Unidentified,
-                EventTime::from_nanos(0),
-            );
-            let _ = manager.dispatch_key_event(&event);
-        }
-        self.settle();
-    }
-
-    /// The labels of the nodes with `role`, in tree order.
-    fn labels(&self, role: Role) -> Vec<String> {
-        self.tree()
-            .nodes()
-            .filter(|node| node.role() == role)
-            .filter_map(|node| node.label().map(str::to_owned))
-            .collect::<Vec<String>>()
-    }
-
-    /// The toolbar's buttons; empty while no toolbar shows.
-    fn toolbar(&self) -> Vec<String> {
-        if self.tree().find(Role::Toolbar).is_err() {
-            return Vec::new();
-        }
-        self.labels(Role::Button)
-    }
-
-    /// The open popup's items; empty while none is open.
-    fn popup(&self) -> Vec<String> {
-        self.labels(Role::MenuItem)
-    }
-
-    /// The middle of the node with `role` and `label`.
-    fn center_of(&self, role: Role, label: &str) -> Offset<f64> {
-        let tree = self.tree();
-        let node = tree
-            .find_by_role_and_label(role, label)
-            .unwrap_or_else(|error| panic!("{label} is shown: {error}"));
-        let bounds = tree.window_bounds(&node).expect("the node has bounds");
-        Offset::new(
-            f64::midpoint(bounds.x0, bounds.x1),
-            f64::midpoint(bounds.y0, bounds.y1),
-        )
-    }
-}
-
 /// A long press selects a word and shows the toolbar over it with the
 /// editing commands; Copy writes the selection to the clipboard and takes
 /// the toolbar away, leaving the selection.
@@ -1421,35 +1254,39 @@ impl HarnessScene {
 /// ```
 #[test]
 pub(crate) fn a_long_press_shows_the_toolbar_whose_copy_writes_the_clipboard() {
-    let mut scene = HarnessScene::plain();
-    scene.long_press(scene.along(width_of("alpha be")));
-    assert_eq!(scene.controller.selection(), 6..10);
+    let mut scene = Scene::plain();
+    let at = scene.along(width_of("alpha be"));
+    scene.long_press(at);
+    assert_eq!(scene.parts.controller.selection(), 6..10);
     assert_eq!(scene.toolbar(), strings(&EDITING));
-    let tree = scene.tree();
-    let bar = tree.find(Role::Toolbar).expect("a toolbar shows");
-    let bar = tree.window_bounds(&bar).expect("the toolbar has bounds");
-    let line_top = scene.laid.absolute_offset(scene.editable()).dy;
+    let bar = scene.t.rect(&find::role(WireRole::Toolbar));
+    let line_top = scene.editable().y;
     assert!(
-        (bar.y1 - (line_top - TOOLBAR_GAP)).abs() < 0.5,
+        (bar.y + bar.height - (line_top - TOOLBAR_GAP)).abs() < 0.5,
         "the toolbar stands over the line: {bar:?}"
     );
     // Centred over the word, it would hang off the window's left edge.
     assert!(
-        (bar.x0 - TOOLBAR_GAP).abs() < 0.5,
+        (bar.x - TOOLBAR_GAP).abs() < 0.5,
         "the toolbar is kept inside the window: {bar:?}"
     );
 
-    scene.tap(scene.center_of(Role::Button, "Copy"));
-    assert_eq!(scene.laid.clipboard().text().as_deref(), Some("beta"));
+    let at = scene.center_of(WireRole::Button, "Copy");
+    scene.tap(at);
+    assert_eq!(
+        scene.t.platform().clipboard().text().as_deref(),
+        Some("beta")
+    );
     assert!(
         scene.toolbar().is_empty(),
         "a chosen item takes the toolbar"
     );
     assert_eq!(
-        scene.controller.selection(),
+        scene.parts.controller.selection(),
         6..10,
         "copy keeps the selection"
     );
+    scene.t.finish();
 }
 
 /// A secondary click on the selection keeps it and opens the popup with the
@@ -1466,29 +1303,44 @@ pub(crate) fn a_long_press_shows_the_toolbar_whose_copy_writes_the_clipboard() {
 /// ```
 #[test]
 pub(crate) fn a_secondary_click_opens_the_popup_on_the_selection() {
-    let mut scene = HarnessScene::plain();
-    let _ = scene.field_focus.request_focus();
-    scene.controller.set_selection(6, 10);
+    let mut scene = Scene::plain();
+    let _ = scene.parts.field_focus.request_focus();
+    scene.parts.controller.set_selection(6, 10);
     scene.settle();
 
-    scene.secondary_click(scene.along(width_of("alpha be")));
-    assert_eq!(scene.controller.selection(), 6..10);
+    let at = scene.along(width_of("alpha be"));
+    scene.secondary_click(at);
+    assert_eq!(scene.parts.controller.selection(), 6..10);
     assert_eq!(scene.popup(), strings(&EDITING));
-    scene.click(scene.center_of(Role::MenuItem, "Copy"));
-    assert_eq!(scene.laid.clipboard().text().as_deref(), Some("beta"));
+    let at = scene.center_of(WireRole::MenuItem, "Copy");
+    scene.click(at);
+    assert_eq!(
+        scene.t.platform().clipboard().text().as_deref(),
+        Some("beta")
+    );
     assert!(scene.popup().is_empty(), "a chosen item closes the popup");
 
-    scene.controller.set_selection(6, 10);
+    scene.parts.controller.set_selection(6, 10);
     scene.settle();
-    scene.secondary_click(scene.along(width_of("alpha beta")));
-    assert_eq!(scene.controller.selection(), 6..10, "a click on its end");
-    scene.key(NamedKey::Escape);
+    let at = scene.along(width_of("alpha beta"));
+    scene.secondary_click(at);
+    assert_eq!(
+        scene.parts.controller.selection(),
+        6..10,
+        "a click on its end"
+    );
+    scene.key("Escape");
 
-    scene.secondary_click(scene.along(width_of("alpha beta ga")));
-    assert!(!scene.controller.has_selection(), "the caret moved there");
+    let at = scene.along(width_of("alpha beta ga"));
+    scene.secondary_click(at);
+    assert!(
+        !scene.parts.controller.has_selection(),
+        "the caret moved there"
+    );
     assert_eq!(scene.popup(), strings(&["Paste", "Select all"]));
-    scene.key(NamedKey::Escape);
+    scene.key("Escape");
     assert!(scene.popup().is_empty(), "Escape closes the popup");
+    scene.t.finish();
 }
 
 /// The menu key in a focused field and assistive technology's
@@ -1505,22 +1357,25 @@ pub(crate) fn a_secondary_click_opens_the_popup_on_the_selection() {
 /// ```
 #[test]
 pub(crate) fn the_menu_key_and_assistive_technology_open_the_popup() {
-    let mut scene = HarnessScene::plain();
-    let _ = scene.field_focus.request_focus();
-    scene.controller.set_selection(0, 5);
+    let mut scene = Scene::plain();
+    let _ = scene.parts.field_focus.request_focus();
+    scene.parts.controller.set_selection(0, 5);
     scene.settle();
 
-    scene.key(NamedKey::ContextMenu);
+    scene.key("ContextMenu");
     assert_eq!(scene.popup(), strings(&EDITING));
-    assert!(scene.log.borrow().is_empty(), "the field answers the key");
-    scene.key(NamedKey::Escape);
+    assert!(
+        scene.parts.log.borrow().is_empty(),
+        "the field answers the key"
+    );
+    scene.key("Escape");
     assert_eq!(scene.popup(), Vec::<String>::new());
 
     // Assistive technology may open the menu of a field without the focus;
     // the field takes it, so paste and the edits act on it.
-    let _ = scene.elsewhere.request_focus();
+    let _ = scene.parts.elsewhere.request_focus();
     scene.settle();
-    assert!(!scene.field_focus.has_focus());
+    assert!(!scene.parts.field_focus.has_focus());
     let field = scene
         .tree()
         .nodes()
@@ -1535,8 +1390,9 @@ pub(crate) fn the_menu_key_and_assistive_technology_open_the_popup() {
         "the field offers ShowContextMenu"
     );
     scene
-        .laid
-        .invoke_semantics_action(ActionRequest {
+        .t
+        .platform()
+        .accessibility_action(ActionRequest {
             action: Action::ShowContextMenu,
             target_tree: TreeId::ROOT,
             target_node: field,
@@ -1546,8 +1402,12 @@ pub(crate) fn the_menu_key_and_assistive_technology_open_the_popup() {
     scene.settle();
     assert_eq!(scene.popup(), strings(&EDITING));
     // The popup holds the focus while open and gives it back on closing.
-    scene.key(NamedKey::Escape);
-    assert!(scene.field_focus.has_focus(), "the menu focused the field");
+    scene.key("Escape");
+    assert!(
+        scene.parts.field_focus.has_focus(),
+        "the menu focused the field"
+    );
+    scene.t.finish();
 }
 
 /// The key each platform opens a context menu with opens the popup of the focused field: a Mac's
@@ -1580,12 +1440,13 @@ pub(crate) fn each_platforms_key_opens_the_popup() {
 
         // A touch shows the toolbar, whose items take no focus: it names the same key, that of
         // the text's platform, though it stands in the overlay above that convention.
-        let mut scene = HarnessScene::framed(
+        let mut scene = Scene::framed(
             |field| field.menu_policy(SelectionMenuPolicy::ALWAYS),
             None,
             |page| PlatformConvention::new(platform, page).boxed(),
         );
-        scene.long_press(scene.along(width_of("alpha be")));
+        let at = scene.along(width_of("alpha be"));
+        scene.long_press(at);
         assert!(!scene.toolbar().is_empty(), "{platform:?}: a toolbar");
         let named = scene
             .tree()
@@ -1597,6 +1458,7 @@ pub(crate) fn each_platforms_key_opens_the_popup() {
             named.split(' ').any(|named| named == key),
             "{platform:?}: the toolbar names {named:?}, and {key} opens the menu"
         );
+        scene.t.finish();
     }
 }
 
@@ -1613,13 +1475,13 @@ pub(crate) fn each_platforms_key_opens_the_popup() {
 /// ```
 #[test]
 pub(crate) fn assistive_technology_cuts_and_pastes_in_an_unfocused_field() {
-    let mut scene = HarnessScene::plain();
-    scene.controller.set_selection(0, 5);
-    let _ = scene.elsewhere.request_focus();
+    let mut scene = Scene::plain();
+    scene.parts.controller.set_selection(0, 5);
+    let _ = scene.parts.elsewhere.request_focus();
     scene.settle();
-    assert!(!scene.field_focus.has_focus());
+    assert!(!scene.parts.field_focus.has_focus());
 
-    let assistive_click = |scene: &mut HarnessScene, action: Action, role: Option<(Role, &str)>| {
+    let assistive_click = |scene: &mut Scene, action: Action, role: Option<(Role, &str)>| {
         let tree = scene.tree();
         let target = match role {
             Some((role, label)) => tree
@@ -1633,8 +1495,9 @@ pub(crate) fn assistive_technology_cuts_and_pastes_in_an_unfocused_field() {
         }
         .expect("the node assistive technology acts on");
         scene
-            .laid
-            .invoke_semantics_action(ActionRequest {
+            .t
+            .platform()
+            .accessibility_action(ActionRequest {
                 action,
                 target_tree: TreeId::ROOT,
                 target_node: target,
@@ -1646,16 +1509,24 @@ pub(crate) fn assistive_technology_cuts_and_pastes_in_an_unfocused_field() {
 
     assistive_click(&mut scene, Action::ShowContextMenu, None);
     assistive_click(&mut scene, Action::Click, Some((Role::MenuItem, "Cut")));
-    assert_eq!(scene.laid.clipboard().text().as_deref(), Some("alpha"));
+    assert_eq!(
+        scene.t.platform().clipboard().text().as_deref(),
+        Some("alpha")
+    );
     assert!(
-        !scene.controller.text().starts_with("alpha"),
+        !scene.parts.controller.text().starts_with("alpha"),
         "the cut deleted what the clipboard took"
     );
 
-    scene.controller.set_caret_byte_offset(0);
+    scene.parts.controller.set_caret_byte_offset(0);
     assistive_click(&mut scene, Action::ShowContextMenu, None);
     assistive_click(&mut scene, Action::Click, Some((Role::MenuItem, "Paste")));
-    assert_eq!(scene.controller.text(), WORDS, "the paste put it back");
+    assert_eq!(
+        scene.parts.controller.text(),
+        WORDS,
+        "the paste put it back"
+    );
+    scene.t.finish();
 }
 
 /// A toolbar's Cut clicked after the field lost the focus is refused, as a
@@ -1670,19 +1541,21 @@ pub(crate) fn assistive_technology_cuts_and_pastes_in_an_unfocused_field() {
 /// ```
 #[test]
 pub(crate) fn a_toolbar_cut_at_a_field_without_the_focus_is_refused() {
-    let mut scene = HarnessScene::plain();
-    scene.long_press(scene.along(width_of("alpha be")));
+    let mut scene = Scene::plain();
+    let at = scene.along(width_of("alpha be"));
+    scene.long_press(at);
     assert_eq!(scene.toolbar(), strings(&EDITING));
     let cut = scene
         .tree()
         .find_by_role_and_label(Role::Button, "Cut")
         .expect("the toolbar offers Cut")
         .id();
-    let _ = scene.elsewhere.request_focus();
-    assert!(!scene.field_focus.has_focus());
+    let _ = scene.parts.elsewhere.request_focus();
+    assert!(!scene.parts.field_focus.has_focus());
     scene
-        .laid
-        .invoke_semantics_action(ActionRequest {
+        .t
+        .platform()
+        .accessibility_action(ActionRequest {
             action: Action::Click,
             target_tree: TreeId::ROOT,
             target_node: cut,
@@ -1690,8 +1563,13 @@ pub(crate) fn a_toolbar_cut_at_a_field_without_the_focus_is_refused() {
         })
         .expect("the button takes Click");
     scene.settle();
-    assert_eq!(scene.laid.clipboard().text(), None, "nothing was written");
-    assert_eq!(scene.controller.text(), WORDS, "nothing was deleted");
+    assert_eq!(
+        scene.t.platform().clipboard().text(),
+        None,
+        "nothing was written"
+    );
+    assert_eq!(scene.parts.controller.text(), WORDS, "nothing was deleted");
+    scene.t.finish();
 }
 
 /// Assistive technology's click on a toolbar button performs it and takes
@@ -1705,8 +1583,9 @@ pub(crate) fn a_toolbar_cut_at_a_field_without_the_focus_is_refused() {
 /// ```
 #[test]
 pub(crate) fn an_assistive_click_on_the_toolbar_takes_it_away() {
-    let mut scene = HarnessScene::plain();
-    scene.long_press(scene.along(width_of("alpha be")));
+    let mut scene = Scene::plain();
+    let at = scene.along(width_of("alpha be"));
+    scene.long_press(at);
     assert_eq!(scene.toolbar(), strings(&EDITING));
 
     let tree = scene.tree();
@@ -1715,8 +1594,9 @@ pub(crate) fn an_assistive_click_on_the_toolbar_takes_it_away() {
         .expect("the toolbar offers Copy")
         .id();
     scene
-        .laid
-        .invoke_semantics_action(ActionRequest {
+        .t
+        .platform()
+        .accessibility_action(ActionRequest {
             action: Action::Click,
             target_tree: TreeId::ROOT,
             target_node: copy,
@@ -1724,8 +1604,12 @@ pub(crate) fn an_assistive_click_on_the_toolbar_takes_it_away() {
         })
         .expect("the button takes Click");
     scene.settle();
-    assert_eq!(scene.laid.clipboard().text().as_deref(), Some("beta"));
+    assert_eq!(
+        scene.t.platform().clipboard().text().as_deref(),
+        Some("beta")
+    );
     assert_eq!(scene.toolbar(), Vec::<String>::new());
+    scene.t.finish();
 }
 
 /// The toolbar moves with the selection when the page scrolls under it: a
@@ -1743,7 +1627,7 @@ pub(crate) fn an_assistive_click_on_the_toolbar_takes_it_away() {
 pub(crate) fn the_toolbar_follows_a_scroll() {
     let scroll = ScrollController::new();
     let page = scroll.clone();
-    let mut scene = HarnessScene::framed(
+    let mut scene = Scene::framed(
         |field| field.menu_policy(SelectionMenuPolicy::ALWAYS),
         None,
         move |content| {
@@ -1756,28 +1640,33 @@ pub(crate) fn the_toolbar_follows_a_scroll() {
                 .boxed()
         },
     );
-    scene.long_press(scene.along(width_of("alpha be")));
+    let at = scene.along(width_of("alpha be"));
+    scene.long_press(at);
     assert_eq!(scene.toolbar(), strings(&EDITING));
-    let copy = scene.center_of(Role::Button, "Copy");
+    let copy = scene.center_of(WireRole::Button, "Copy");
 
     let rise = 60.0;
     scroll.jump_to(rise).expect("no build is running");
     scene.settle();
-    scene.tap(copy - Offset::new(0.0, rise));
-    assert_eq!(scene.laid.clipboard().text().as_deref(), Some("beta"));
+    scene.tap(LogicalPoint::new(copy.x, copy.y - rise));
+    assert_eq!(
+        scene.t.platform().clipboard().text().as_deref(),
+        Some("beta")
+    );
 
     // Scrolled up to the window's top, the line leaves no room over it:
     // the toolbar is placed again, under the selection.
-    scene.long_press(scene.along(width_of("alpha be")));
+    let at = scene.along(width_of("alpha be"));
+    scene.long_press(at);
     scroll.jump_to(150.0).expect("no build is running");
     scene.settle();
-    let tree = scene.tree();
-    let bar = tree.find(Role::Toolbar).expect("a toolbar shows");
-    let bar = tree.window_bounds(&bar).expect("the toolbar has bounds");
-    let line = scene.laid.absolute_offset(scene.editable()).dy;
-    assert!(bar.y0 > line, "the toolbar went under the line: {bar:?}");
-    scene.tap(scene.center_of(Role::Button, "Select all"));
-    assert_eq!(scene.controller.selection(), 0..WORDS.len());
+    let bar = scene.t.rect(&find::role(WireRole::Toolbar));
+    let line = scene.editable().y;
+    assert!(bar.y > line, "the toolbar went under the line: {bar:?}");
+    let at = scene.center_of(WireRole::Button, "Select all");
+    scene.tap(at);
+    assert_eq!(scene.parts.controller.selection(), 0..WORDS.len());
+    scene.t.finish();
 }
 
 /// A field rebuilt with other commands while its popup is open closes the
@@ -1809,27 +1698,25 @@ pub(crate) fn a_field_rebuilt_with_other_commands_closes_the_popup() {
             } else {
                 field
             };
-            SizedBox::new(400.0, 40.0).child(field)
+            SizedBox::new(400.0, 40.0).child(Semantics::new().label("Field").child(field))
         })
     };
-    let log: Rc<RefCell<Vec<&'static str>>> = Rc::default();
     let home = Actions::new(Column::new((probe.view(),)))
         .action(CallbackAction::new(|_ctx, _: &Whisper| {}));
     let page = Column::new((SizedBox::new(400.0, 80.0), home));
-    let mut laid = lay_out(WidgetsApp::new(page), tight(400.0, 300.0));
-    laid.enable_semantics();
-    laid.pump();
-    let mut scene = HarnessScene {
-        laid,
-        controller,
-        field_focus,
-        elsewhere: FocusNode::with_debug_label("elsewhere"),
-        log,
+    let mut scene = Scene {
+        t: Tester::mount_in(WidgetsApp::new(page), window()),
+        parts: Parts {
+            controller,
+            field_focus,
+            ..Parts::new(false)
+        },
     };
-    let _ = scene.field_focus.request_focus();
-    scene.controller.set_selection(6, 10);
+    let _ = scene.parts.field_focus.request_focus();
+    scene.parts.controller.set_selection(6, 10);
     scene.settle();
-    scene.secondary_click(scene.along(width_of("alpha be")));
+    let at = scene.along(width_of("alpha be"));
+    scene.secondary_click(at);
     assert_eq!(scene.popup(), strings(&EDITING));
 
     whisper.set(true);
@@ -1839,11 +1726,13 @@ pub(crate) fn a_field_rebuilt_with_other_commands_closes_the_popup() {
         .expect("the probe's signal takes it");
     scene.settle();
     assert_eq!(scene.popup(), Vec::<String>::new());
-    scene.secondary_click(scene.along(width_of("alpha be")));
+    let at = scene.along(width_of("alpha be"));
+    scene.secondary_click(at);
     assert_eq!(
         scene.popup(),
         strings(&["Cut", "Copy", "Paste", "Select all", "Whisper"])
     );
+    scene.t.finish();
 }
 
 /// A field rebuilt with no menu while its toolbar shows takes the toolbar
@@ -1871,21 +1760,20 @@ pub(crate) fn a_field_rebuilt_without_its_menu_takes_its_toolbar_away() {
                 .text_style(style())
                 .menu_policy(SelectionMenuPolicy::ALWAYS);
             let field = if off.get() { field.no_menu() } else { field };
-            SizedBox::new(400.0, 40.0).child(field)
+            SizedBox::new(400.0, 40.0).child(Semantics::new().label("Field").child(field))
         })
     };
     let page = Column::new((SizedBox::new(400.0, 80.0), probe.view()));
-    let mut laid = lay_out(WidgetsApp::new(page), tight(400.0, 300.0));
-    laid.enable_semantics();
-    laid.pump();
-    let mut scene = HarnessScene {
-        laid,
-        controller,
-        field_focus,
-        elsewhere: FocusNode::with_debug_label("elsewhere"),
-        log: Rc::default(),
+    let mut scene = Scene {
+        t: Tester::mount_in(WidgetsApp::new(page), window()),
+        parts: Parts {
+            controller,
+            field_focus,
+            ..Parts::new(false)
+        },
     };
-    scene.long_press(scene.along(width_of("alpha be")));
+    let at = scene.along(width_of("alpha be"));
+    scene.long_press(at);
     assert_eq!(scene.toolbar(), strings(&EDITING));
 
     off.set(true);
@@ -1895,5 +1783,10 @@ pub(crate) fn a_field_rebuilt_without_its_menu_takes_its_toolbar_away() {
         .expect("the probe's signal takes it");
     scene.settle();
     assert_eq!(scene.toolbar(), Vec::<String>::new());
-    assert_eq!(scene.controller.selection(), 6..10, "the selection stays");
+    assert_eq!(
+        scene.parts.controller.selection(),
+        6..10,
+        "the selection stays"
+    );
+    scene.t.finish();
 }

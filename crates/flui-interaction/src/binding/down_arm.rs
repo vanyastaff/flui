@@ -254,10 +254,11 @@ impl GestureBinding {
             sequence.0.get(),
             self.capture_wake.borrow().clone(),
         );
-        let resampler = PointerEventResampler::new(pointer_id);
-        if self.is_resampling_enabled() {
+        let resampler = self.is_resampling_enabled().then(|| {
+            let resampler = PointerEventResampler::new(pointer_id);
             resampler.start_tracking();
-        }
+            resampler
+        });
         // Clear any stale motion latch on this pointer before admitting the fresh contact.
         self.arena.arena().release_motion_latch(pointer_id);
         // 1. `admit`. A route a callback earlier in this arm admitted for the pointer

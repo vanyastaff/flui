@@ -21,7 +21,7 @@ use flui::rendering::layout::Mounted;
 use flui::rendering::objects::{RenderContainer, RenderEditable, RenderParagraph};
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::FrameReport;
-use flui_testing::perf::Held;
+use flui_testing::perf::BaselineHold;
 use flui_testing::scenario::gesture::{Gesture, Keys, Pointer, tap_at};
 
 use super::UnobservedTester;
@@ -296,7 +296,7 @@ fn page_overview(scenario: &str, rows: u32) {
 /// settled page at the smaller size: each frame lays the section out at the
 /// next width.
 #[must_use = "bind the hold to the end of the scenario: dropped, it blesses before the assertions run"]
-fn resized(t: &mut UnobservedTester, scenario: &str) -> (FrameReport, Held) {
+fn resized(t: &mut UnobservedTester, scenario: &str) -> (FrameReport, BaselineHold) {
     t.resize(RESIZED_FROM.0, RESIZED_FROM.1, NonZeroU32::MIN);
     t.settle();
     hold_window(t, scenario, |t| {

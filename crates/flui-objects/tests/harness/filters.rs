@@ -79,7 +79,8 @@ fn updated<T: Render>(run: &mut FrameRun, mut next: T) -> (RenderUpdateImpact, u
 }
 
 /// Another colour filter is another layer around the same pictures.
-pub(super) fn harness_color_filtered_changes_its_filter_without_a_paint_of_the_child() {
+#[test]
+fn harness_color_filtered_changes_its_filter_without_a_paint_of_the_child() {
     let (gray, tint) = (
         ColorFilter::grayscale(),
         ColorFilter::mode(Color::BLUE, BlendMode::SrcIn),
@@ -109,7 +110,8 @@ pub(super) fn harness_color_filtered_changes_its_filter_without_a_paint_of_the_c
 
 /// A blur that stays on one step of its reach is another layer around the same pictures, and one that
 /// leaves the step is a paint of its boundary.
-pub(super) fn harness_image_filtered_changes_its_filter_without_a_paint_of_the_child() {
+#[test]
+fn harness_image_filtered_changes_its_filter_without_a_paint_of_the_child() {
     let mut run = mounted(box_node(Mounted::new(RenderImageFiltered::new(blur(4.0)))));
     assert_eq!(image_filters(&run), [blur(4.0)]);
 
@@ -130,7 +132,8 @@ pub(super) fn harness_image_filtered_changes_its_filter_without_a_paint_of_the_c
 }
 
 /// A filter that is off is no layer, and its value changes nothing until it is on again.
-pub(super) fn harness_image_filtered_pushes_no_layer_while_disabled() {
+#[test]
+fn harness_image_filtered_pushes_no_layer_while_disabled() {
     let mut run = mounted(box_node(Mounted::new(
         RenderImageFiltered::new(blur(4.0)).with_enabled(false),
     )));
@@ -156,7 +159,8 @@ pub(super) fn harness_image_filtered_pushes_no_layer_while_disabled() {
 
 /// With no child there is nothing to filter: a filter that colours transparent pixels would fill
 /// the window. Another filter changes nothing of that.
-pub(super) fn harness_a_filter_with_no_child_pushes_no_layer() {
+#[test]
+fn harness_a_filter_with_no_child_pushes_no_layer() {
     fn unfiltered<T: Render<Children = Through>>(shown: T, next: T) {
         let node = box_node(Mounted::new(shown)).label("filtered");
         let mut run =
@@ -184,7 +188,8 @@ pub(super) fn harness_a_filter_with_no_child_pushes_no_layer() {
 }
 
 /// A filter moves pixels and nothing else: the child is hit where it was laid out.
-pub(super) fn harness_a_filtered_subtree_is_hit_where_it_is_laid_out() {
+#[test]
+fn harness_a_filtered_subtree_is_hit_where_it_is_laid_out() {
     let filtered = |node: TreeNode| {
         RenderTester::mount(
             box_node(Mounted::new(RenderPadding::new(EdgeInsets::new(
@@ -227,7 +232,8 @@ pub(super) fn harness_a_filtered_subtree_is_hit_where_it_is_laid_out() {
 
 /// A transform stage about the centre of the box holds that point still, wherever the box is
 /// painted and whatever its size becomes.
-pub(super) fn harness_image_filtered_keeps_its_pivot_in_the_box() {
+#[test]
+fn harness_image_filtered_keeps_its_pivot_in_the_box() {
     let node = || {
         box_node(Mounted::new(
             RenderImageFiltered::new(magnifier(2.0)).with_alignment(Alignment::CENTER),
@@ -266,7 +272,8 @@ pub(super) fn harness_image_filtered_keeps_its_pivot_in_the_box() {
 /// A producer builds each step of an animated filter through `try_new`: a step that is not finite
 /// is an error it drops, so the frame changes nothing and the node keeps the filter of the step
 /// before.
-pub(super) fn harness_an_animated_filter_keeps_its_filter_at_a_step_that_is_not_finite() {
+#[test]
+fn harness_an_animated_filter_keeps_its_filter_at_a_step_that_is_not_finite() {
     let mut run = mounted(box_node(Mounted::new(RenderImageFiltered::new(blur(4.0)))));
     let mut kept = blur(4.0);
     let mut step = |run: &mut FrameRun, sample: f64| {
@@ -296,7 +303,8 @@ pub(super) fn harness_an_animated_filter_keeps_its_filter_at_a_step_that_is_not_
 
 /// The walk, a patch and every coordinate query read a node's effects: the read of a filter clones
 /// a reference count and allocates nothing.
-pub(super) fn harness_a_filtered_nodes_effects_read_allocates_nothing() {
+#[test]
+fn harness_a_filtered_nodes_effects_read_allocates_nothing() {
     fn requests<R: RenderObject<BoxProtocol>>(node: &R) -> u64 {
         let before = HeapCounts::now();
         let effects =

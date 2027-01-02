@@ -549,7 +549,7 @@ impl AndroidLoop {
                     }
                     None => {
                         if let flui_platform::DragDropEvent::Dropped { id, .. } = event {
-                            let failed = flui_platform::transfer::data::DropConclusion::Failed;
+                            let failed = flui_platform::transfer::DropConclusion::Failed;
                             self.java_view.transfer().conclude_drop(id, failed);
                         }
                     }
@@ -653,11 +653,11 @@ impl AndroidLoop {
         }
         for ready in turn.ready {
             log_refusals(&ready.refused);
-            if !ready.opened.is_empty() {
+            if !ready.opened_items.is_empty() {
                 // Before `ready` the delivery holds it, and a cold one joins
                 // the launch.
                 self.app_delivery
-                    .opened(ready.opened)
+                    .opened(ready.opened_items)
                     .or_contain((), "what an intent opened");
             }
         }
@@ -1463,20 +1463,20 @@ impl host::Clipboard<AndroidLoop> for AndroidLoop {
 
 struct SharedDragTransport(Arc<dyn java_view::ViewTransfer>);
 
-impl flui_platform::transfer::data::DragTransport for SharedDragTransport {
+impl flui_platform::transfer::DragTransport for SharedDragTransport {
     fn request(
         &self,
         id: flui_foundation::DataTransferId,
-        representation: flui_platform::transfer::data::RepresentationIndex,
-        limits: flui_platform::transfer::data::TransferLimits,
-    ) -> flui_platform::transfer::data::TransferRequest {
+        representation: flui_platform::transfer::RepresentationIndex,
+        limits: flui_platform::transfer::TransferLimits,
+    ) -> flui_platform::transfer::TransferRequest {
         self.0.request(id, representation, limits)
     }
 
     fn update_drop_feedback(
         &self,
         id: flui_foundation::DataTransferId,
-        feedback: flui_platform::transfer::data::DropFeedback,
+        feedback: flui_platform::transfer::DropFeedback,
     ) {
         self.0.update_drop_feedback(id, feedback);
     }
@@ -1484,7 +1484,7 @@ impl flui_platform::transfer::data::DragTransport for SharedDragTransport {
     fn conclude_drop(
         &self,
         id: flui_foundation::DataTransferId,
-        conclusion: flui_platform::transfer::data::DropConclusion,
+        conclusion: flui_platform::transfer::DropConclusion,
     ) {
         self.0.conclude_drop(id, conclusion);
     }
@@ -1495,7 +1495,7 @@ impl flui_platform::transfer::data::DragTransport for SharedDragTransport {
 impl host::Drag<AndroidLoop> for AndroidLoop {
     fn data_transfer(
         owner: &AndroidLoop,
-    ) -> std::rc::Rc<dyn flui_platform::transfer::data::DragTransport> {
+    ) -> std::rc::Rc<dyn flui_platform::transfer::DragTransport> {
         std::rc::Rc::new(SharedDragTransport(Arc::clone(owner.java_view.transfer())))
     }
 }

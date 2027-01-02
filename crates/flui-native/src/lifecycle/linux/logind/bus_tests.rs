@@ -65,7 +65,7 @@ impl Drop for PrivateBus {
 
 /// What the stand-in manager hands out and keeps.
 #[derive(Default)]
-struct Held {
+struct InhibitorLocks {
     /// How many inhibitors were asked for.
     taken: AtomicUsize,
     /// The stand-in's end of each inhibitor's socket.
@@ -78,7 +78,7 @@ struct Held {
     hint_reads: AtomicUsize,
 }
 
-impl Held {
+impl InhibitorLocks {
     /// Whether the adapter closed its end of the `index`th inhibitor.
     fn released(&self, index: usize) -> bool {
         let ends = self.ends.lock();
@@ -91,7 +91,7 @@ impl Held {
     }
 }
 
-struct Manager(Arc<Held>, &'static str);
+struct Manager(Arc<InhibitorLocks>, &'static str);
 
 #[interface(name = "org.freedesktop.login1.Manager")]
 impl Manager {
@@ -121,7 +121,7 @@ impl Manager {
     async fn prepare_for_shutdown(emitter: &SignalEmitter<'_>, start: bool) -> zbus::Result<()>;
 }
 
-struct Session(Arc<Held>, bool);
+struct Session(Arc<InhibitorLocks>, bool);
 
 #[interface(name = "org.freedesktop.login1.Session")]
 impl Session {
@@ -166,7 +166,7 @@ async fn next_delivery(inbox: &Inbox) -> Delivery {
 }
 
 struct Harness {
-    held: Arc<Held>,
+    inhibitor_locks: Arc<InhibitorLocks>,
     server: zbus::Connection,
     inbox: Arc<Inbox>,
     adapter: tokio::task::JoinHandle<zbus::Result<()>>,
@@ -184,12 +184,12 @@ impl Harness {
         session_delay: Duration,
     ) -> Option<Self> {
         let bus = Capability::DbusDaemon.offered(PrivateBus::start())?;
-        let held = Arc::new(Held::default());
-        *held.session_delay.lock() = session_delay;
+        let inhibitor_locks = Arc::new(InhibitorLocks::default());
+        *inhibitor_locks.session_delay.lock() = session_delay;
         let server = zbus::connection::Builder::address(bus.address.as_str())
             .name(DESTINATION)
-            .serve_at(MANAGER, Manager(Arc::clone(&held), SESSION))
-            .serve_at(SESSION, Session(Arc::clone(&held), locked))
+            .serve_at(MANAGER, Manager(Arc::clone(&inhibitor_locks), SESSION))
+            .serve_at(SESSION, Session(Arc::clone(&inhibitor_locks), locked))
             .build()
             .await
             .expect("the stand-in owns the name");
@@ -203,7 +203,7 @@ impl Harness {
             async move { serve(&inbox, &client, delivery_budget).await }
         });
         until("the first inhibitor", || {
-            held.taken.load(Ordering::SeqCst) == 1
+            inhibitor_locks.taken.load(Ordering::SeqCst) == 1
         })
         .await;
         // A `Lock` sent before the adapter subscribed to the session is lost,
@@ -211,12 +211,12 @@ impl Harness {
         // slow lookup is the exception: its test signals the manager only.
         if session_delay.is_zero() {
             until("the session subscription", || {
-                held.hint_reads.load(Ordering::SeqCst) >= 1
+                inhibitor_locks.hint_reads.load(Ordering::SeqCst) >= 1
             })
             .await;
         }
         Some(Self {
-            held,
+            inhibitor_locks,
             server,
             inbox,
             adapter,
@@ -238,7 +238,7 @@ async fn logind_inhibitor_is_held_until_the_owner_has_delivered_the_sleep() {
     let Some(harness) = Harness::start(Duration::from_secs(5), false).await else {
         return;
     };
-    assert!(!harness.held.released(0), "held from the start");
+    assert!(!harness.inhibitor_locks.released(0), "held from the start");
 
     Manager::prepare_for_sleep(&harness.manager_signals(), true)
         .await
@@ -247,12 +247,18 @@ async fn logind_inhibitor_is_held_until_the_owner_has_delivered_the_sleep() {
     // The machine is going down but the owner has not yet saved: the inhibitor
     // is still held.
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(!harness.held.released(0), "held until the owner delivers");
+    assert!(
+        !harness.inhibitor_locks.released(0),
+        "held until the owner delivers"
+    );
 
     let mut seen = None;
     delivery.deliver_with(|event| seen = Some(event));
     assert_eq!(seen, Some(HostEvent::Notice(SystemNotice::Sleep)));
-    until("the inhibitor to be released", || harness.held.released(0)).await;
+    until("the inhibitor to be released", || {
+        harness.inhibitor_locks.released(0)
+    })
+    .await;
 
     // The machine is back: a new inhibitor is taken for the next sleep.
     Manager::prepare_for_sleep(&harness.manager_signals(), false)
@@ -261,10 +267,10 @@ async fn logind_inhibitor_is_held_until_the_owner_has_delivered_the_sleep() {
     let wake = next_delivery(&harness.inbox).await;
     wake.deliver_with(|event| assert_eq!(event, HostEvent::Notice(SystemNotice::Wake)));
     until("a new inhibitor", || {
-        harness.held.taken.load(Ordering::SeqCst) == 2
+        harness.inhibitor_locks.taken.load(Ordering::SeqCst) == 2
     })
     .await;
-    assert!(!harness.held.released(1));
+    assert!(!harness.inhibitor_locks.released(1));
     harness.adapter.abort();
 }
 
@@ -280,7 +286,7 @@ async fn logind_inhibitor_is_not_held_longer_than_the_budget_by_an_owner_that_ne
     assert_eq!(undelivered.event, HostEvent::SessionEnding);
     // The owner holds the event and never delivers it.
     until("the budget to release the inhibitor", || {
-        harness.held.released(0)
+        harness.inhibitor_locks.released(0)
     })
     .await;
     drop(undelivered);
@@ -293,7 +299,7 @@ async fn logind_inhibitor_is_not_held_longer_than_the_budget_by_an_owner_that_ne
     let cancelled = next_delivery(&harness.inbox).await;
     assert_eq!(cancelled.event, HostEvent::SessionEndCancelled);
     until("a new inhibitor", || {
-        harness.held.taken.load(Ordering::SeqCst) == 2
+        harness.inhibitor_locks.taken.load(Ordering::SeqCst) == 2
     })
     .await;
     harness.adapter.abort();
@@ -320,7 +326,7 @@ async fn logind_lock_and_unlock_reach_the_owner() {
     );
     // Sleep and shutdown do not take the lock events' place: the inhibitor
     // stayed held through both.
-    assert!(!harness.held.released(0));
+    assert!(!harness.inhibitor_locks.released(0));
     harness.adapter.abort();
 }
 

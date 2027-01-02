@@ -26,9 +26,9 @@ pub(crate) struct HostQueue<Op> {
 /// queue is never drained from here: the host drains it explicitly, after the
 /// call's body.
 #[must_use = "the call is counted only while the guard lives"]
-pub(crate) struct Entered<'a>(&'a Cell<u32>);
+pub(crate) struct StoreCallGuard<'a>(&'a Cell<u32>);
 
-impl Drop for Entered<'_> {
+impl Drop for StoreCallGuard<'_> {
     fn drop(&mut self) {
         self.0.set(self.0.get().saturating_sub(1));
     }
@@ -43,14 +43,14 @@ impl<Op> HostQueue<Op> {
     }
 
     /// A call into a store starts: requests queue until the guard drops.
-    pub(crate) fn enter(&self) -> Entered<'_> {
+    pub(crate) fn enter(&self) -> StoreCallGuard<'_> {
         let depth = self
             .depth
             .get()
             .checked_add(1)
             .expect("BUG: store calls nest deeper than u32::MAX");
         self.depth.set(depth);
-        Entered(&self.depth)
+        StoreCallGuard(&self.depth)
     }
 
     /// Run `body` while queueing reentrant ops, then drain all queued ops via

@@ -42,7 +42,7 @@ use flui_platform::{
 };
 use rustix::event::{EventfdFlags, eventfd};
 
-use self::command::{Command, Generation, Name, Notice, Owed, OwedClear, Reader};
+use self::command::{Command, Generation, Name, Notice, OwedClear, PendingReply, Reader};
 use self::selection::Selections;
 use crate::clipboard::linux::offered::{SelectionText, answer_with, ask, drop_retired};
 use crate::error::PlatformError;
@@ -173,30 +173,30 @@ impl LoopClipboard for X11Clipboard {
         };
         // The requests waiting are answered whatever the closure does: a
         // closure that panics answers them with nothing as it unwinds.
-        let unanswered = Unanswered {
+        let pending_text_request = PendingTextRequest {
             clipboard: self,
             offer: asked,
         };
         let text = text.and_then(ask);
-        unanswered.answer(text);
+        pending_text_request.answer(text);
     }
 }
 
 /// The thread's request for an offer's text, which is answered with nothing
 /// unless [`answer`](Self::answer) answers it.
-struct Unanswered<'a> {
+struct PendingTextRequest<'a> {
     clipboard: &'a X11Clipboard,
     offer: Generation,
 }
 
-impl Unanswered<'_> {
+impl PendingTextRequest<'_> {
     fn answer(self, text: Option<String>) {
         let this = std::mem::ManuallyDrop::new(self);
         this.clipboard.send(Command::Answer(this.offer, text));
     }
 }
 
-impl Drop for Unanswered<'_> {
+impl Drop for PendingTextRequest<'_> {
     fn drop(&mut self) {
         self.clipboard.send(Command::Answer(self.offer, None));
     }
@@ -212,7 +212,7 @@ impl host::NativeClipboard for X11Clipboard {
     fn read_text(&self, answer: Resolver<ClipboardRead>) {
         self.send(Command::Read(
             Name::Clipboard,
-            Reader::Text(Owed::new(answer)),
+            Reader::Text(PendingReply::new(answer)),
         ));
     }
 
@@ -221,7 +221,7 @@ impl host::NativeClipboard for X11Clipboard {
     fn read(&self, ask: ClipboardAsk, answer: Resolver<ClipboardPayloadRead>) {
         self.send(Command::Read(
             Name::Clipboard,
-            Reader::Payload(Owed::new(answer), ask),
+            Reader::Payload(PendingReply::new(answer), ask),
         ));
     }
 
@@ -230,7 +230,7 @@ impl host::NativeClipboard for X11Clipboard {
     ///
     /// [`Gone`]: flui_platform::ClipboardError::Gone
     fn write(&self, write: ClipboardWrite, answer: Resolver<ClipboardWritten>) {
-        self.send(Command::Write(write, Owed::new(answer)));
+        self.send(Command::Write(write, PendingReply::new(answer)));
     }
 
     /// A concealed write is offered with KDE's password-manager hint, which
@@ -292,7 +292,7 @@ impl host::NativePrimarySelection for X11Clipboard {
             Some(text) => answer_with(text, answer),
             None => self.send(Command::Read(
                 Name::Primary,
-                Reader::Text(Owed::new(answer)),
+                Reader::Text(PendingReply::new(answer)),
             )),
         }
     }

@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use flui_animation::__runtime::VsyncDriver;
+use flui_animation::__runtime::AnimationRegistryDriver;
 use flui_animation::MotionClock;
 use flui_foundation::PresentationId;
 use flui_interaction::{
@@ -113,6 +113,7 @@ impl PresentationState {
     pub(crate) fn new(
         id: PresentationId,
         pipeline_owner: PipelineOwner,
+        element_tree: flui_view::__runtime::ElementTree,
         device_pixel_ratio: Option<flui_foundation::geometry::DevicePixelRatio>,
         window: PresentationWindow,
         capabilities: RuntimeCapabilities<'_>,
@@ -156,9 +157,10 @@ impl PresentationState {
             capabilities.close.notify.clone(),
         );
         let url_owner = flui_view::__runtime::UrlOwnerSlot::new();
-        let widgets = WidgetsBinding::with_focus_manager(
+        let widgets = WidgetsBinding::with_focus_manager_and_tree(
             Rc::clone(&focus),
             Rc::clone(gestures.tap_regions()),
+            element_tree,
         );
         // A window nobody reads through collects no semantics: the pipeline
         // starts with them off, and `reconcile_semantics_enablement` turns
@@ -244,9 +246,9 @@ impl PresentationState {
                 redraw_window.request_redraw();
             }
         });
-        let vsync_driver = VsyncDriver::new();
+        let registry_driver = AnimationRegistryDriver::new();
         // Controllers ticked here refuse mutation while this runtime builds.
-        vsync_driver.set_build_phase(Some(
+        registry_driver.set_build_phase(Some(
             widgets.with_build_owner(flui_view::__runtime::BuildOwner::build_phase),
         ));
         let presentation_request_frame: Rc<dyn Fn()> = {
@@ -267,8 +269,11 @@ impl PresentationState {
         );
         let request_animation_frame = Arc::clone(&request_frame);
         let animation_owner = Rc::downgrade(&alive);
-        vsync_driver.set_frame_requester(Some(Rc::new(move || {
+        let sleeps_until = Rc::new(Cell::new(None));
+        let awoken = Rc::clone(&sleeps_until);
+        registry_driver.set_frame_requester(Some(Rc::new(move || {
             if animation_owner.upgrade().is_some() {
+                awoken.set(None);
                 request_animation_frame();
             }
         })));
@@ -284,6 +289,9 @@ impl PresentationState {
             widgets.set_on_need_frame(move || request_frame());
         }
         let pace = Rc::<WindowPace>::default();
+        let track_times =
+            super::tracks::TrackTimes::new(frame_clock.source().clone(), Rc::clone(&pace));
+        registry_driver.set_screen_time(Rc::<super::tracks::TrackTimes>::clone(&track_times));
         let haptics = Self::build_haptics(&window, &pace, &gestures, {
             let request_frame = Arc::clone(&request_frame);
             move || request_frame()
@@ -354,7 +362,7 @@ impl PresentationState {
             window_visible: Cell::new(snapshot.is_seen()),
             window_focused: Cell::new(snapshot.focus.is_focused()),
             pace,
-            tracks_shown: Cell::default(),
+            track_times,
             tracks_stated: Cell::default(),
             window_execution: Cell::new(snapshot.execution),
             closing_requested: Cell::new(false),
@@ -430,9 +438,10 @@ impl PresentationState {
             agent_frame_asked: Cell::new(false),
             redraw_requests: Cell::new(0),
             redraw_requests_watched: Cell::new(0),
-            vsync_driver,
+            registry_driver,
             animation_retirement: RefCell::new(None),
             motion_clock: RefCell::new(MotionClock::new()),
+            sleeps_until,
             clock: frame_clock,
             redraw_poked,
             request_frame: presentation_request_frame,
@@ -501,6 +510,7 @@ impl PresentationState {
             Rc::downgrade(&test_request_frame),
         );
         let pace = Rc::<WindowPace>::default();
+        let track_times = super::tracks::TrackTimes::new(ClockSource::Platform, Rc::clone(&pace));
         let haptics = Self::build_haptics(&window, &pace, &gestures, || {});
         let alive = Rc::new(());
         let focus = FocusManager::new();
@@ -550,7 +560,7 @@ impl PresentationState {
             window_visible: Cell::new(snapshot.is_seen()),
             window_focused: Cell::new(snapshot.focus.is_focused()),
             pace,
-            tracks_shown: Cell::default(),
+            track_times,
             tracks_stated: Cell::default(),
             window_execution: Cell::new(snapshot.execution),
             closing_requested: Cell::new(false),
@@ -629,9 +639,10 @@ impl PresentationState {
             agent_frame_asked: Cell::new(false),
             redraw_requests: Cell::new(0),
             redraw_requests_watched: Cell::new(0),
-            vsync_driver: VsyncDriver::new(),
+            registry_driver: AnimationRegistryDriver::new(),
             animation_retirement: RefCell::new(None),
             motion_clock: RefCell::new(MotionClock::new()),
+            sleeps_until: Rc::default(),
             clock: FrameClock::new(),
             redraw_poked: Arc::new(AtomicBool::new(false)),
             request_frame: Rc::clone(&test_request_frame),

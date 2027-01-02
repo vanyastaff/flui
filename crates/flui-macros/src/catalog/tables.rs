@@ -4,7 +4,7 @@
 //! format at compile time; the constants below are that format's.
 
 use super::plural::Category;
-use super::profile::{Compiled, CompiledKey, Grouping, Kind, Piece};
+use super::profile::{CompiledKey, CompiledMessage, Grouping, Kind, Piece};
 
 /// The format number `checked` compares with its own.
 pub(crate) const FORMAT: u32 = 1;
@@ -67,7 +67,7 @@ impl Tables {
     }
 
     /// Write `message`, whose parameters are `parameters` in slot order.
-    pub(crate) fn message(&mut self, message: &Compiled, parameters: &[(String, Kind)]) {
+    pub(crate) fn message(&mut self, message: &CompiledMessage, parameters: &[(String, Kind)]) {
         if let Some(text) = message.text() {
             let (start, end) = self.text_range(&text);
             self.entries.push(Entry::Text(start, end));

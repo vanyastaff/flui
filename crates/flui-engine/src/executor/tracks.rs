@@ -14,7 +14,7 @@ use flui_layer::{DamageRegion, FullReason, SceneSnapshot, TrackCadence, TrackSet
 
 use super::{
     ExecutorSlot, PresentOutcome, RESET, RasterBackend, RasterExecutor, SlotFailure, SlotId,
-    draw::{DrawState, Drawn, draw},
+    draw::{DrawResult, DrawState, draw},
     hold, hold_panic, retire, surface_lost,
 };
 
@@ -161,12 +161,12 @@ fn track_now(clock: &dyn MonotonicClock, first: &mut FirstPanic) -> Option<Track
 
 /// What a tick of one slot did.
 #[derive(Clone, Copy, Default)]
-pub(super) struct Ticked {
+pub(super) struct TickResult {
     /// Whether the slot drew its scene at a new tick.
     pub(super) drawn: bool,
     /// Whether the window presented that tick: one that moves nothing the window shows is not.
     pub(super) presented: bool,
-    /// Whether the tick's draw reached the painter ([`Drawn::painted`]).
+    /// Whether the tick's draw reached the painter ([`DrawResult::painted`]).
     pub(super) rendered: bool,
     /// Whether the slot's record holds something new for the owner: the settle report, or a
     /// failure of the tick's.
@@ -252,7 +252,12 @@ impl<B: RasterBackend> RasterExecutor<B> {
     /// shown that tick yet. The scene is the one the slot shows, so the draw owes nothing of
     /// the owner's: what the tracks moved is the backend's to know, which holds the image they
     /// moved on (ADR-0530 §3).
-    pub(super) fn tick(&mut self, index: usize, ticks: Ticks, first: &mut FirstPanic) -> Ticked {
+    pub(super) fn tick(
+        &mut self,
+        index: usize,
+        ticks: Ticks,
+        first: &mut FirstPanic,
+    ) -> TickResult {
         let Self {
             backend,
             slots,
@@ -262,15 +267,15 @@ impl<B: RasterBackend> RasterExecutor<B> {
             ..
         } = self;
         if !shared.work_goes_on() {
-            return Ticked::default();
+            return TickResult::default();
         }
         let Some(slot) = slots.get_mut(index).and_then(Option::as_mut) else {
-            return Ticked::default();
+            return TickResult::default();
         };
         // The scene is the tick's while it draws, and goes back to the slot when no tick is due
         // or a track still moves in what the tick drew.
         let Some(mut tracked) = slot.tracked.take() else {
-            return Ticked::default();
+            return TickResult::default();
         };
         // A slot hidden or configured again since the frame no longer shows it: the owner's
         // next frame, which such a slot draws in full, takes the tracks up.
@@ -287,7 +292,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         };
         let Some((now, at)) = asked else {
             slot.tracked = Some(tracked);
-            return Ticked::default();
+            return TickResult::default();
         };
         // A tick takes room in the window's swap chain that its next frame may need. The one the
         // tracks settle at is drawn whatever the answer: the owner is told of it. An executor on
@@ -306,7 +311,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             if !room {
                 tracked.refused(now);
                 slot.tracked = Some(tracked);
-                return Ticked::default();
+                return TickResult::default();
             }
         }
         let damage = match (slot.full_redraw, tracked.frame.damage) {
@@ -319,16 +324,16 @@ impl<B: RasterBackend> RasterExecutor<B> {
             shared,
             rebuilds: fault_rebuilds,
         };
-        let (drawn, after) = draw(backend, slot, state, |backend, id| {
+        let (draw_result, after) = draw(backend, slot, state, |backend, id| {
             let outcome =
                 backend.render(id, tracked.frame.stamp, &tracked.frame.scene, damage, at)?;
             // A tick settles nothing, so no record takes its counters.
             Ok((outcome, None))
         });
-        let rendered = drawn.painted();
+        let rendered = draw_result.painted();
         let unshown = !matches!(
-            drawn,
-            Drawn::Shown {
+            draw_result,
+            DrawResult::Shown {
                 outcome: PresentOutcome::Presented,
                 ..
             }
@@ -338,26 +343,27 @@ impl<B: RasterBackend> RasterExecutor<B> {
             shared.ask_backend(&mut caught, || backend.tick_not_presented(slot.id));
         }
         // The draw's own failure is held first, a later backend call's after it.
-        let mut ticked = Self::settle_tick(slot, tracked, drawn, at, rendered, first);
-        ticked.told |= after.is_some() || caught.is_held() || slot.inbox.lock().left_out.is_held();
+        let mut tick_result = Self::settle_tick(slot, tracked, draw_result, at, rendered, first);
+        tick_result.told |=
+            after.is_some() || caught.is_held() || slot.inbox.lock().left_out.is_held();
         if let Some(payload) = after {
             hold(&slot.inbox, SlotFailure::Panicked(payload), first);
         }
         hold_panic(&slot.inbox, caught, first);
-        ticked
+        tick_result
     }
 
     /// What a tick's draw did to its slot and its tracked scene.
     fn settle_tick(
         slot: &mut ExecutorSlot,
         tracked: TrackedScene,
-        drawn: Drawn,
+        draw_result: DrawResult,
         at: TrackTime,
         rendered: bool,
         first: &mut FirstPanic,
-    ) -> Ticked {
-        let ended = match drawn {
-            Drawn::Shown {
+    ) -> TickResult {
+        let ended = match draw_result {
+            DrawResult::Shown {
                 outcome,
                 owes_redraw,
                 ..
@@ -388,16 +394,16 @@ impl<B: RasterBackend> RasterExecutor<B> {
                         ..tracked
                     });
                 }
-                Ticked {
+                TickResult {
                     drawn: true,
                     presented,
                     told: told || rests,
-                    ..Ticked::default()
+                    ..TickResult::default()
                 }
             }
-            Drawn::NotShown => Self::cut_tracks(slot, tracked, None, first),
+            DrawResult::NotShown => Self::cut_tracks(slot, tracked, None, first),
             // The failure that ended the ticks waits in the slot's record for the owner.
-            Drawn::Refused { error, loss, .. } => {
+            DrawResult::Refused { error, loss, .. } => {
                 let extra = {
                     let mut state = slot.inbox.lock();
                     surface_lost(&mut state, &mut slot.applied, loss);
@@ -405,12 +411,12 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 };
                 Self::cut_tracks(slot, tracked, extra, first)
             }
-            Drawn::Panicked { payload, .. } => {
+            DrawResult::Panicked { payload, .. } => {
                 hold(&slot.inbox, SlotFailure::Panicked(payload), first);
                 Self::cut_tracks(slot, tracked, None, first)
             }
         };
-        Ticked { rendered, ..ended }
+        TickResult { rendered, ..ended }
     }
 
     /// End the ticks of `tracked` with its tracks on their way, for anything but a frame that
@@ -421,12 +427,12 @@ impl<B: RasterBackend> RasterExecutor<B> {
         tracked: TrackedScene,
         extra: Option<SlotFailure>,
         first: &mut FirstPanic,
-    ) -> Ticked {
+    ) -> TickResult {
         slot.inbox.lock().tracks_cut = true;
         retire(Some(tracked.frame), extra, first);
-        Ticked {
+        TickResult {
             told: true,
-            ..Ticked::default()
+            ..TickResult::default()
         }
     }
 }

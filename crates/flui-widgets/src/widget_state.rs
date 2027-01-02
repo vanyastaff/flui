@@ -67,7 +67,7 @@ use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
 
-use flui_foundation::{Hosted, Listenable};
+use flui_foundation::{Listenable, SharedListenable};
 
 // ============================================================================
 // WidgetState / WidgetStates
@@ -337,7 +337,7 @@ impl<T: PartialEq> PartialEq for WidgetStateProperty<T> {
 /// controller must be a shared, `Clone`-able handle — an app hands the same
 /// controller to a custom widget and an `InkWell`/button below it
 /// simultaneously. The states and their listeners share one allocation, a
-/// [`Hosted`] value.
+/// [`SharedListenable`] value.
 ///
 /// [`update`](Self::update) is the only mutator, and notifies listeners only
 /// when the set actually changes, so a redundant `update` never wakes
@@ -346,7 +346,7 @@ impl<T: PartialEq> PartialEq for WidgetStateProperty<T> {
 pub struct WidgetStatesController {
     /// One handle: a control keeps a controller in its view, its state and
     /// its recognizers.
-    shared: Rc<Hosted<SharedStates>>,
+    shared: Rc<SharedListenable<SharedStates>>,
 }
 
 struct SharedStates {
@@ -374,7 +374,7 @@ impl WidgetStatesController {
     #[must_use]
     pub fn new(initial: WidgetStates) -> Self {
         Self {
-            shared: Hosted::new(SharedStates {
+            shared: SharedListenable::new(SharedStates {
                 value: Cell::new(initial),
                 pointers_inside: Cell::new(0),
                 holds: Cell::new(0),
@@ -393,7 +393,7 @@ impl WidgetStatesController {
     /// Whether `self` and `other` share the same underlying state cell —
     /// identity, not value equality (two independently-`new`'d controllers
     /// with the same current value are NOT `is_same`). Mirrors
-    /// [`flui_animation::Vsync::is_same`]'s precedent for the same "same
+    /// [`flui_animation::AnimationRegistry::is_same`]'s precedent for the same "same
     /// ambient registry vs. a fresh clone with equal value" question.
     ///
     /// Used to detect "the caller swapped in a different

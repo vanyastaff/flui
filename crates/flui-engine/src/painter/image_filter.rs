@@ -9,7 +9,7 @@ use super::{
         undamaged_geometric_bounds,
     },
     filter_demand::FilterDemand,
-    filter_plan::{FilterPlan, FrameLimits, LayerReads, Unplanned},
+    filter_plan::{FilterPlan, FrameLimits, LayerReads, NoFilterReason},
 };
 use crate::{
     error::GeometryError,
@@ -124,8 +124,8 @@ impl FramePainter {
         let passes = spec.into_passes();
         let plan = match self.image_filter_plan(&passes, &input, &items, composite_clip.as_ref()) {
             Ok(plan) => plan,
-            Err(unplanned) => {
-                if let Unplanned::Refused(error) = unplanned {
+            Err(no_filter_reason) => {
+                if let NoFilterReason::Refused(error) = no_filter_reason {
                     self.current_segment.budget.record_error(error);
                 }
                 self.segment_pool.recycle_draw_items(items);
@@ -168,11 +168,11 @@ impl FramePainter {
         input: &DrawSegment,
         items: &[DrawItem],
         composite_clip: Option<&GroupClip>,
-    ) -> Result<FilterPlan, Unplanned> {
-        let mut demand = self.nested_demand()?.ok_or(Unplanned::Unseen)?;
+    ) -> Result<FilterPlan, NoFilterReason> {
+        let mut demand = self.nested_demand()?.ok_or(NoFilterReason::Unseen)?;
         if let Some(clip) = composite_clip {
             let region = intersect_composite_clip(demand.shown, clip)?;
-            demand = demand.within(region).ok_or(Unplanned::Unseen)?;
+            demand = demand.within(region).ok_or(NoFilterReason::Unseen)?;
         }
         let content = if passes.iter().any(ImageFilterPass::tiles_its_input) {
             layer_geometric_bounds(input, items)

@@ -107,7 +107,7 @@ fn observed(rig: &Rig, observation: WindowObservation) {
 }
 
 fn reported(rig: &Rig, preferences: SystemPreferences) {
-    rig.runtime.apply_system_preferences_for_test(preferences);
+    rig.runtime.probe().apply_system_preferences(preferences);
 }
 
 fn scaled(factor: f64) -> SystemPreferences {

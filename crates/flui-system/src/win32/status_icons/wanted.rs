@@ -70,7 +70,7 @@ struct State<W> {
 ///
 /// The icons' thread compares it with what it shows, so a picture nobody saw is
 /// passed over, and there is no queue. `W` is how its window is reached.
-pub(super) struct Wanted<W: Send>(CrossThreadMutex<State<W>>);
+pub(super) struct WantedIcons<W: Send>(CrossThreadMutex<State<W>>);
 
 /// What differs from what is shown.
 pub(super) struct Difference {
@@ -80,7 +80,7 @@ pub(super) struct Difference {
     pub(super) is_over: bool,
 }
 
-impl<W: Copy + Send> Wanted<W> {
+impl<W: Copy + Send> WantedIcons<W> {
     pub(super) fn new() -> Self {
         Self(CrossThreadMutex::new(State {
             icons: BTreeMap::new(),
@@ -152,7 +152,7 @@ impl<W: Copy + Send> Wanted<W> {
     }
 
     /// `window` could not be told: it is told again with the next change.
-    pub(super) fn was_not_told(&self) {
+    pub(super) fn mark_untold(&self) {
         let mut state = self.0.lock();
         if let Reader::Listening { is_told, .. } = &mut state.reader {
             *is_told = false;

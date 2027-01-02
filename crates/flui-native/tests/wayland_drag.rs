@@ -19,7 +19,7 @@ fn main() {
 }
 
 #[cfg(target_os = "linux")]
-#[path = "support/sway_x11.rs"]
+#[path = "common/sway_x11.rs"]
 #[expect(
     dead_code,
     reason = "the session's screen is the readback harnesses', which this one does not read"
@@ -27,7 +27,7 @@ fn main() {
 mod sway_x11;
 
 #[cfg(target_os = "linux")]
-#[path = "support/wayland_clients.rs"]
+#[path = "common/wayland_clients.rs"]
 #[expect(
     dead_code,
     reason = "a clipboard read is the selection harnesses', which this one does not make"
@@ -35,7 +35,7 @@ mod sway_x11;
 mod wayland_clients;
 
 #[cfg(target_os = "linux")]
-#[path = "support/wayland_drag_peer.rs"]
+#[path = "common/wayland_drag_peer.rs"]
 mod wayland_drag_peer;
 
 #[cfg(target_os = "linux")]
@@ -50,13 +50,13 @@ mod cases {
     use std::rc::Rc;
 
     use flui_foundation::{DataTransferId, DragSessionId, UiRuntimeId};
-    use flui_platform::transfer::data::{
+    use flui_platform::transfer::drag::{
+        DragSessionKey, OsDragEnd, OsDragRequest, OsDragTerms, ProcessNonce,
+    };
+    use flui_platform::transfer::{
         DropConclusion, DropFeedback, RepresentationDescriptor, RepresentationIndex,
         TransferActions, TransferError, TransferFormat, TransferLimits, TransferPayload,
         TransferRequest,
-    };
-    use flui_platform::transfer::drag::{
-        DragSessionKey, OsDragEnd, OsDragRequest, OsDragTerms, ProcessNonce,
     };
     use flui_platform::{DragDropEvent, PlatformInput, input::pointer::PointerEvent};
     use flui_testing::window_commands::AdmitAndApply as _;
@@ -64,7 +64,7 @@ mod cases {
 
     use super::sway_x11::Session;
     use super::wayland_clients::{Client, STEP};
-    use super::wayland_drag_peer::{Heard, Offered, Peer, Role, Wanted};
+    use super::wayland_drag_peer::{Offered, Peer, PeerEvent, Role, Wanted};
 
     /// The size of the output window sway's X11 backend opens.
     const OUTPUT: (u16, u16) = (1024, 768);
@@ -278,19 +278,19 @@ mod cases {
         // source hears the pointer.
         let deadline = Instant::now() + STEP;
         let mut nudge = 0;
-        while !source.heard().contains(&Heard::Pointed) {
+        while !source.peer_events().contains(&PeerEvent::Pointed) {
             nudge = 1 - nudge;
             pointer.to((ON_PEER.0 + nudge, ON_PEER.1));
             client.turn();
             assert!(
                 Instant::now() < deadline,
                 "the pointer never reached the source; it heard {:?}; sway laid out {}",
-                source.heard(),
+                source.peer_events(),
                 pointer.layout()
             );
         }
         pointer.press();
-        until_heard(client, source, &Heard::Started);
+        until_heard(client, source, &PeerEvent::Started);
         pointer.glide(client, ON_PEER, ON_WINDOW);
         client.until("the drag to enter the window", || entered(client).is_some());
         entered(client).expect("entered above")
@@ -313,17 +313,17 @@ mod cases {
     }
 
     /// Turn `client` until `source` heard `what`.
-    fn until_heard(client: &Client, source: &Peer, what: &Heard) {
+    fn until_heard(client: &Client, source: &Peer, what: &PeerEvent) {
         let deadline = Instant::now() + STEP;
 
         loop {
-            let heard = source.heard();
-            if heard.contains(what) {
+            let peer_events = source.peer_events();
+            if peer_events.contains(what) {
                 return;
             }
             assert!(
                 Instant::now() < deadline,
-                "the source never heard {what:?}; heard {heard:?}"
+                "the source never heard {what:?}; heard {peer_events:?}"
             );
             client.turn();
         }
@@ -371,7 +371,7 @@ mod cases {
                 accept: Some(TransferActions::COPY),
             },
         );
-        until_heard(&target, &source, &Heard::Target(Some(TEXT.to_owned())));
+        until_heard(&target, &source, &PeerEvent::Target(Some(TEXT.to_owned())));
         pointer.glide(&target, ON_WINDOW, (ON_WINDOW.0 + 40, ON_WINDOW.1 + 20));
         target.until("the drag to move", || {
             drags(&target).iter().any(
@@ -395,7 +395,7 @@ mod cases {
             ),
             "dropped with the action accepted: {dropped:?}"
         );
-        until_heard(&target, &source, &Heard::DropPerformed);
+        until_heard(&target, &source, &PeerEvent::DropPerformed);
         let payload = resolve(
             &target,
             transfer.request(id, RepresentationIndex(0), TransferLimits::default()),
@@ -417,7 +417,7 @@ mod cases {
             );
         }
         transfer.conclude_drop(id, DropConclusion::Taken);
-        until_heard(&target, &source, &Heard::Finished);
+        until_heard(&target, &source, &PeerEvent::Finished);
         let stale = resolve(
             &target,
             transfer.request(id, RepresentationIndex(0), TransferLimits::default()),
@@ -466,7 +466,7 @@ mod cases {
                 .any(|event| matches!(event, DragDropEvent::Dropped { .. })),
             "a refused drop is no drop"
         );
-        until_heard(&target, &source, &Heard::Cancelled);
+        until_heard(&target, &source, &PeerEvent::Cancelled);
         target.window.close_for_cleanup();
     }
 
@@ -493,7 +493,7 @@ mod cases {
                 accept: Some(TransferActions::COPY),
             },
         );
-        until_heard(&target, &source, &Heard::Target(Some(TEXT.to_owned())));
+        until_heard(&target, &source, &PeerEvent::Target(Some(TEXT.to_owned())));
         let limited = resolve(
             &target,
             transfer.request(
@@ -526,7 +526,7 @@ mod cases {
                 .any(|event| matches!(event, DragDropEvent::Dropped { .. }))
         });
         transfer.conclude_drop(id, DropConclusion::Failed);
-        until_heard(&target, &source, &Heard::Cancelled);
+        until_heard(&target, &source, &PeerEvent::Cancelled);
         target.window.close_for_cleanup();
     }
 
@@ -612,16 +612,16 @@ mod cases {
     }
 
     /// Turn `client` until `peer` heard something `what` matches.
-    fn until_peer(client: &Client, peer: &Peer, what: &str, matches: impl Fn(&Heard) -> bool) {
+    fn until_peer(client: &Client, peer: &Peer, what: &str, matches: impl Fn(&PeerEvent) -> bool) {
         let deadline = Instant::now() + STEP;
         loop {
-            let heard = peer.heard();
-            if heard.iter().any(&matches) {
+            let peer_events = peer.peer_events();
+            if peer_events.iter().any(&matches) {
                 return;
             }
             assert!(
                 Instant::now() < deadline,
-                "the peer never heard {what}; heard {heard:?}"
+                "the peer never heard {what}; heard {peer_events:?}"
             );
             client.turn();
         }
@@ -649,11 +649,11 @@ mod cases {
             &client,
             &peer,
             "the session enter",
-            |heard| matches!(heard, Heard::Entered(types) if types.iter().any(|offered| offered == TEXT)),
+            |peer_event| matches!(peer_event, PeerEvent::Entered(types) if types.iter().any(|offered| offered == TEXT)),
         );
         pointer.release();
-        until_peer(&client, &peer, "the text", |heard| {
-            *heard == Heard::Received(DRAGGED.as_bytes().to_vec())
+        until_peer(&client, &peer, "the text", |peer_event| {
+            *peer_event == PeerEvent::Received(DRAGGED.as_bytes().to_vec())
         });
         client.until("the session to end", || ended.get().is_some());
         assert_eq!(
@@ -704,8 +704,8 @@ mod cases {
             drag.start(counted()).is_ok()
         });
         pointer.glide(&client, ON_WINDOW, ON_PEER);
-        until_peer(&client, &peer, "the session enter", |heard| {
-            matches!(heard, Heard::Entered(_))
+        until_peer(&client, &peer, "the session enter", |peer_event| {
+            matches!(peer_event, PeerEvent::Entered(_))
         });
         pointer.attach_to("flui-elsewhere");
         client.until("the session to end", || ended.get().is_some());
@@ -742,12 +742,12 @@ mod cases {
         let (served, ended) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(None)));
         start_session(&client, &pointer, &megabyte, &served, &ended);
         pointer.glide(&client, ON_WINDOW, ON_PEER);
-        until_peer(&client, &peer, "the session enter", |heard| {
-            matches!(heard, Heard::Entered(_))
+        until_peer(&client, &peer, "the session enter", |peer_event| {
+            matches!(peer_event, PeerEvent::Entered(_))
         });
         pointer.release();
-        until_peer(&client, &peer, "its read to end", |heard| {
-            matches!(heard, Heard::Received(_))
+        until_peer(&client, &peer, "its read to end", |peer_event| {
+            matches!(peer_event, PeerEvent::Received(_))
         });
         client.until("the session to end", || ended.get().is_some());
         assert_eq!(
@@ -756,11 +756,11 @@ mod cases {
             "the provider is asked for the writes that had a place"
         );
         assert!(
-            peer.heard().contains(&Heard::Received(Vec::new())),
+            peer.peer_events().contains(&PeerEvent::Received(Vec::new())),
             "the read past the writers ends with nothing: {:?}",
-            peer.heard()
+            peer.peer_events()
                 .iter()
-                .filter(|heard| !matches!(heard, Heard::Received(bytes) if !bytes.is_empty()))
+                .filter(|peer_event| !matches!(peer_event, PeerEvent::Received(bytes) if !bytes.is_empty()))
                 .collect::<Vec<_>>()
         );
         client.window.close_for_cleanup();
@@ -782,8 +782,8 @@ mod cases {
         let (served, ended) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(None)));
         start_session(&client, &pointer, DRAGGED, &served, &ended);
         pointer.glide(&client, ON_WINDOW, ON_PEER);
-        until_peer(&client, &peer, "the session enter", |heard| {
-            matches!(heard, Heard::Entered(_))
+        until_peer(&client, &peer, "the session enter", |peer_event| {
+            matches!(peer_event, PeerEvent::Entered(_))
         });
         pointer.release();
         client.until("the session to end", || ended.get().is_some());

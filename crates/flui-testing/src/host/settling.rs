@@ -11,8 +11,8 @@ use flui_foundation::PresentationId;
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::session::ClientRole;
 use flui_protocol::tree::WindowId;
-use flui_runtime::pump::FrameOutcome;
-use flui_runtime::settledness::{HostHalf, Unsettled};
+use flui_runtime::pump::PumpOutcome;
+use flui_runtime::settledness::{HostHalf, UnsettledCauses};
 use flui_runtime::ui_runtime::UiRuntime;
 use flui_view::dev_agent::{AgentAnswer, AgentWindow, WindowLease};
 
@@ -24,7 +24,7 @@ impl HeadlessHost {
     /// What keeps the application from being idle now: the UI runtime's half
     /// ([`UiRuntime::unsettled`]) and the host's own, gathered into one list
     /// (ADR-0400 §3). [`time_to_next_frame`](Self::time_to_next_frame) is its
-    /// [wake](Unsettled::wake), [`pump_until_settled`](Self::pump_until_settled)
+    /// [wake](UnsettledCauses::wake), [`pump_until_settled`](Self::pump_until_settled)
     /// settles when it is empty, and a [`pump`](Self::pump) that ends while an
     /// agent's wait is parked ([`UiRuntime::awaits_settled_answer`]) gathers it
     /// once the pump's own steps are done and hands it to the runtime, which
@@ -36,7 +36,7 @@ impl HeadlessHost {
     /// request ([`HeadlessWindow::timed_frame_requests`]). Asking again with
     /// nothing changed asks nothing.
     #[must_use]
-    pub fn unsettled(&self) -> Unsettled {
+    pub fn unsettled_causes(&self) -> UnsettledCauses {
         // What changed since the last turn (a signal written between pumps)
         // may leave a covered window owing a frame: its window is asked first,
         // as a runner's owner delivery asks at the end of the work item that
@@ -64,48 +64,49 @@ impl HeadlessHost {
     /// observation waits for its own presentation's retry, listed at it, and
     /// the application's (background work, a turn owed) for none; the due frame
     /// request and the scenario's step are served at their own instants.
-    fn gather_unsettled(&self) -> Unsettled {
+    fn gather_unsettled(&self) -> UnsettledCauses {
         use flui_protocol::wait::UnsettledReason;
 
         let now = flui_foundation::MonotonicClock::now(&self.clock);
-        let mut unsettled = Unsettled::new(now);
+        let mut unsettled_causes = UnsettledCauses::new(now);
         let runtime = self.ui_runtime.as_ref();
         if let Some(runtime) = runtime {
-            runtime.unsettled(&mut unsettled);
+            runtime.unsettled(&mut unsettled_causes);
         }
         // The runtime's rule for what a dropped frame's retry holds, for a cause of a window's
         // presentation or of the whole application: the one rule both halves follow.
-        let next_turn =
-            |unsettled: &mut Unsettled, reason, presentation: Option<PresentationId>| match runtime
-            {
-                Some(runtime) => runtime.list_for_next_turn(unsettled, reason, presentation),
-                None => unsettled.next_frame(reason, presentation.map(wire_window)),
-            };
+        let next_turn = |unsettled_causes: &mut UnsettledCauses,
+                         reason,
+                         presentation: Option<PresentationId>| match runtime
+        {
+            Some(runtime) => runtime.list_for_next_turn(unsettled_causes, reason, presentation),
+            None => unsettled_causes.next_frame(reason, presentation.map(wire_window)),
+        };
 
         let background = &self.scripted.background;
         let pending = background.pending();
         if background.held.get() {
             if pending > 0 {
-                unsettled.test(UnsettledReason::Background, None);
+                unsettled_causes.test(UnsettledReason::Background, None);
             }
         } else {
             let runnable = background.executors.runnable();
             if runnable > 0 {
-                next_turn(&mut unsettled, UnsettledReason::Background, None);
+                next_turn(&mut unsettled_causes, UnsettledReason::Background, None);
             }
             if pending > runnable {
-                unsettled.outside(UnsettledReason::Background, None);
+                unsettled_causes.outside(UnsettledReason::Background, None);
             }
         }
         if self.turn_owed() {
-            next_turn(&mut unsettled, UnsettledReason::OwedTurn, None);
+            next_turn(&mut unsettled_causes, UnsettledReason::OwedTurn, None);
         }
         let epoch = flui_foundation::MonotonicClock::epoch(&self.clock);
         for open in &self.open {
             let window = Some(wire_window(open.id));
             if open.window.chrome.borrow().unobserved {
                 next_turn(
-                    &mut unsettled,
+                    &mut unsettled_causes,
                     UnsettledReason::WindowObservation,
                     Some(open.id),
                 );
@@ -115,9 +116,9 @@ impl HeadlessHost {
                     .checked_add(Duration::from_nanos(at.as_nanos()))
                     .unwrap_or(epoch);
                 if at <= now {
-                    unsettled.next_frame(UnsettledReason::SurfaceFrame, window);
+                    unsettled_causes.next_frame(UnsettledReason::SurfaceFrame, window);
                 } else {
-                    unsettled.deadline(UnsettledReason::FrameRequest, window, at);
+                    unsettled_causes.deadline(UnsettledReason::FrameRequest, window, at);
                 }
             }
         }
@@ -126,9 +127,9 @@ impl HeadlessHost {
             let at = now
                 .checked_add(due.saturating_sub(scenario.now()))
                 .unwrap_or(now);
-            unsettled.deadline(UnsettledReason::ScenarioStep, None, at);
+            unsettled_causes.deadline(UnsettledReason::ScenarioStep, None, at);
         }
-        unsettled
+        unsettled_causes
     }
 
     /// After a pump's own steps: hands the list to the UI runtime, which
@@ -143,22 +144,22 @@ impl HeadlessHost {
         {
             return;
         }
-        let unsettled = self.gather_unsettled();
+        let unsettled_causes = self.gather_unsettled();
         if let Some(runtime) = self.ui_runtime.as_mut() {
-            runtime.answer_settled(unsettled.at(), HostHalf::Complete(&unsettled));
+            runtime.answer_settled(unsettled_causes.at(), HostHalf::Complete(&unsettled_causes));
         }
     }
 
     /// How long a host's loop waits before its next frame: the list's
-    /// [wake](Unsettled::wake), from now ([`unsettled`](Self::unsettled), which
+    /// [wake](UnsettledCauses::wake), from now ([`unsettled_causes`](Self::unsettled_causes), which
     /// asks each covered window for the frame it owes first). `None` when the
     /// loop would wait for input alone.
     #[must_use]
     pub fn time_to_next_frame(&self) -> Option<Duration> {
-        let unsettled = self.unsettled();
-        unsettled
+        let unsettled_causes = self.unsettled_causes();
+        unsettled_causes
             .wake()
-            .map(|wake| wake.saturating_duration_since(unsettled.at()))
+            .map(|wake| wake.saturating_duration_since(unsettled_causes.at()))
     }
 
     /// Run turns for a request `answer` waits on, on the host's virtual clock,
@@ -203,9 +204,11 @@ impl HeadlessHost {
             if turns_here > flui_runtime::settledness::TURNS_AT_ONE_INSTANT || waited >= limit {
                 return None;
             }
-            let unsettled = self.unsettled();
-            let wake = unsettled.wake()?;
-            let deadline_due = unsettled.next_deadline().is_some_and(|due| due <= now);
+            let unsettled_causes = self.unsettled_causes();
+            let wake = unsettled_causes.wake()?;
+            let deadline_due = unsettled_causes
+                .next_deadline()
+                .is_some_and(|due| due <= now);
             dt = if wake > now {
                 wake.saturating_duration_since(now)
             } else if deadline_due {
@@ -214,7 +217,7 @@ impl HeadlessHost {
                 // Only causes the next turn serves re-armed at this instant:
                 // the next frame is a display period later, or at the next
                 // deadline if that comes sooner.
-                unsettled
+                unsettled_causes
                     .next_deadline()
                     .map_or(frame, |due| frame.min(due.saturating_duration_since(now)))
             };
@@ -335,13 +338,13 @@ impl HeadlessHost {
     /// # Panics
     ///
     /// As [`pump`](Self::pump) does.
-    pub fn pump_next_frame(&mut self) -> Option<FrameOutcome> {
+    pub fn pump_next_frame(&mut self) -> Option<PumpOutcome> {
         let wait = self.time_to_next_frame()?;
         Some(self.pump(wait))
     }
 
     /// Pump frames of `frame` until the host's list
-    /// ([`unsettled`](Self::unsettled)) names no cause, at most `max_frames`
+    /// ([`unsettled_causes`](Self::unsettled_causes)) names no cause, at most `max_frames`
     /// of them. Returns how many frames it took. A wait an agent parked is no
     /// cause: its deadline only wakes the loop.
     ///
@@ -355,7 +358,7 @@ impl HeadlessHost {
         max_frames: usize,
     ) -> Result<usize, NotSettled> {
         for frames in 0..=max_frames {
-            if self.unsettled().is_empty() {
+            if self.unsettled_causes().is_empty() {
                 return Ok(frames);
             }
             if frames < max_frames {

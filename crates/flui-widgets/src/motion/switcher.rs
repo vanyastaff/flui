@@ -26,8 +26,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::{
-    Animation, AnimationController, AnimationStatus, CurvedAnimation, DrivenController, Vsync,
-    VsyncUpdate, curves,
+    Animation, AnimationController, AnimationRegistry, AnimationRegistryUpdate, AnimationStatus,
+    CurvedAnimation, DrivenController, curves,
 };
 use flui_animation::{Curve, SharedCurve};
 use flui_foundation::CreationSite;
@@ -37,10 +37,10 @@ use flui_view::{BoxedView, IntoView, RebuildHandle, ValueKey, View, ViewExt, Vie
 
 use super::animate::{Animate, Trigger};
 use super::transition::Transition;
+use crate::retirement::Terminal;
 use crate::stack::Stack;
-use crate::support::retirement::Terminal;
 use crate::transitions::FadeTransition;
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 
 /// A custom transition for [`AnimatedSwitcher`]: wraps an incoming/outgoing
 /// `child` with a widget driven by `animation` (`0.0` = fully switched out,
@@ -77,7 +77,7 @@ pub type AnimatedSwitcherLayoutBuilder = Rc<dyn Fn(Option<BoxedView>, Vec<BoxedV
 /// with the incoming child painted last (on top).
 ///
 /// Reduced motion needs no switcher code: each entry's controller runs on the
-/// ambient [`VsyncScope`] with the default `Normal` behavior, so under a reduced
+/// ambient [`AnimationRegistryScope`] with the default `Normal` behavior, so under a reduced
 /// motion policy every run settles on its next frame and the new child shows
 /// at once while the old one is dropped.
 ///
@@ -358,7 +358,7 @@ impl ChildEntry {
     /// A fresh entry wrapping `child`, at rest (`animate: false`, the very
     /// first entry created from `create_state`) or animating in
     /// (`animate: true`, every later swap). Builds the controller, curve,
-    /// and initial transition, but does NOT register with a `Vsync` or
+    /// and initial transition, but does NOT register with an `AnimationRegistry` or
     /// attach the dismissal status-listener — [`ChildEntry::register`] does
     /// that once a [`BuildContext`] is available (`create_state` has none;
     /// see `AnimatedSwitcherState::init_state`).
@@ -375,14 +375,14 @@ impl ChildEntry {
         switch_out_curve: SharedCurve,
         transition: &EntryTransition,
         animate: bool,
-        vsync: Option<&Vsync>,
+        animation_registry: Option<&AnimationRegistry>,
     ) -> Self {
-        // No ticker: `Vsync` drives this controller once registered (see
+        // No ticker: `AnimationRegistry` drives this controller once registered (see
         // `ChildEntry::register`).
         let child = Terminal::new(child);
         let controller = AnimationController::builder(duration)
             .debug_label("AnimatedSwitcher.child")
-            .build_on(vsync);
+            .build_on(animation_registry);
         if let Some(reverse_duration) = reverse_duration {
             controller
                 .controller()
@@ -416,12 +416,12 @@ impl ChildEntry {
         }
     }
 
-    /// Register with `vsync` (if any) and attach the dismissal
+    /// Register with `animation_registry` (if any) and attach the dismissal
     /// status-listener, which flips [`ChildEntry::dismissed`] and schedules
     /// `rebuild` when `controller` reaches
     /// [`AnimationStatus::ReverseSettled`].
-    fn register(&mut self, vsync: Option<Vsync>, rebuild: RebuildHandle) {
-        self.rebind(vsync.as_ref());
+    fn register(&mut self, animation_registry: Option<AnimationRegistry>, rebuild: RebuildHandle) {
+        self.rebind(animation_registry.as_ref());
 
         let dismissed = Rc::clone(&self.dismissed);
         drop(self.status_subscription.take());
@@ -439,8 +439,8 @@ impl ChildEntry {
     /// preserving this entry's key. Called both when
     /// `transition_builder` itself changes and when a `can_update`-compatible
     /// child rebuilds the current entry in place.
-    fn rebind(&mut self, vsync: Option<&Vsync>) {
-        if let Err(error) = self.controller.rebind(vsync) {
+    fn rebind(&mut self, animation_registry: Option<&AnimationRegistry>) {
+        if let Err(error) = self.controller.rebind(animation_registry) {
             tracing::error!(%error, "AnimatedSwitcher lost its frame registry");
         }
     }
@@ -478,7 +478,7 @@ impl ChildEntry {
         }
     }
 
-    /// Detach the status listener, unregister from `vsync`, and dispose the
+    /// Detach the status listener, unregister from `animation_registry`, and dispose the
     /// controller.
     fn dispose(&mut self) {
         drop(self.status_subscription.take());
@@ -517,7 +517,7 @@ pub struct AnimatedSwitcherState {
     /// Registered on every entry, the first in `init_state` and each later
     /// one as `did_update_view` creates it.
     rebuild: RebuildHandle,
-    vsync: Option<Vsync>,
+    animation_registry: Option<AnimationRegistry>,
 }
 
 impl std::fmt::Debug for AnimatedSwitcherState {
@@ -535,7 +535,7 @@ impl StatefulView for AnimatedSwitcher {
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         // The initial entry is added without animating. FLUI splits controller
-        // construction (here) from vsync/listener
+        // construction (here) from registry/listener
         // registration (`init_state`, below) — see `ChildEntry::new`'s doc.
         let current_entry = self.child.clone().map(|child| {
             ChildEntry::new(
@@ -555,7 +555,7 @@ impl StatefulView for AnimatedSwitcher {
             outgoing_entries: RefCell::new(Vec::new()),
             child_number: 0,
             rebuild: ctx.rebuild_handle(),
-            vsync: None,
+            animation_registry: None,
         }
     }
 }
@@ -595,30 +595,30 @@ impl AnimatedSwitcherState {
             view.switch_out_curve.clone(),
             &view.transition,
             true,
-            self.vsync.as_ref(),
+            self.animation_registry.as_ref(),
         );
-        entry.register(self.vsync.clone(), self.rebuild.clone());
+        entry.register(self.animation_registry.clone(), self.rebuild.clone());
         self.current_entry = Some(entry);
     }
 }
 
 impl ViewState<AnimatedSwitcher> for AnimatedSwitcherState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        let vsync = VsyncScope::maybe_of(ctx);
+        let animation_registry = AnimationRegistryScope::maybe_of(ctx);
         if let Some(entry) = self.current_entry.as_mut() {
-            entry.register(vsync.clone(), self.rebuild.clone());
+            entry.register(animation_registry.clone(), self.rebuild.clone());
         }
-        self.vsync = vsync;
+        self.animation_registry = animation_registry;
     }
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        self.vsync = VsyncScope::maybe_of(ctx);
-        if let Err(error) = VsyncUpdate::run(|update| {
+        self.animation_registry = AnimationRegistryScope::maybe_of(ctx);
+        if let Err(error) = AnimationRegistryUpdate::run(|update| {
             if let Some(entry) = self.current_entry.as_mut() {
-                update.rebind_controller(&mut entry.controller, self.vsync.as_ref());
+                update.rebind_controller(&mut entry.controller, self.animation_registry.as_ref());
             }
             for entry in self.outgoing_entries.get_mut() {
-                update.rebind_controller(&mut entry.controller, self.vsync.as_ref());
+                update.rebind_controller(&mut entry.controller, self.animation_registry.as_ref());
             }
         }) {
             tracing::error!(%error, "AnimatedSwitcher lost its frame registry");
@@ -672,6 +672,25 @@ impl ViewState<AnimatedSwitcher> for AnimatedSwitcherState {
             }
             if let Some(entry) = self.current_entry.as_mut() {
                 entry.update_transition(&new_view.transition);
+            }
+        }
+
+        // Propagate duration changes to the current and outgoing entries'
+        // controllers so future forward/reverse transitions and revivals use
+        // the updated timing.
+        if old_view.duration != new_view.duration
+            || old_view.reverse_duration != new_view.reverse_duration
+        {
+            let reverse = new_view.reverse_duration.unwrap_or(new_view.duration);
+            for entry in self.outgoing_entries.get_mut() {
+                let controller = entry.controller.controller();
+                controller.set_duration(new_view.duration);
+                controller.set_reverse_duration(reverse);
+            }
+            if let Some(entry) = self.current_entry.as_ref() {
+                let controller = entry.controller.controller();
+                controller.set_duration(new_view.duration);
+                controller.set_reverse_duration(reverse);
             }
         }
 
@@ -737,7 +756,7 @@ mod retirement_tests {
     // the first failure is the one raised (ADR-0281). Only the first entry's
     // destructors fail, so no second panic starts during the unwind.
     fn exercise(child_failure: bool, transition_failure: bool, incoming: bool) {
-        let vsync = Vsync::new();
+        let animation_registry = AnimationRegistry::new();
         let armed = Rc::new(Cell::new(false));
         let drops: [Rc<Cell<usize>>; 4] = std::array::from_fn(|_| Rc::new(Cell::new(0)));
         let mut entries = Vec::new();
@@ -766,7 +785,7 @@ mod retirement_tests {
                 SharedCurve::new(curves::LINEAR),
                 &EntryTransition::Builder(builder),
                 true,
-                Some(&vsync),
+                Some(&animation_registry),
             );
             futures.push(
                 entry
@@ -800,7 +819,7 @@ mod retirement_tests {
         }
         assert_eq!(drops.each_ref().map(|count| count.get()), [1, 1, 1, 1]);
         assert!(
-            vsync.is_empty(),
+            animation_registry.is_empty(),
             "every driver releases its seat, including the tail"
         );
         assert!(

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use flui_foundation::inspect::{Fields, Inspect, Untyped, Value};
+use flui_foundation::inspect::{DebugField, Fields, Inspect, Value};
 use flui_painting::{Alignment, paint::ImageFilter};
 use flui_rendering::{
     RenderUpdateImpact,
@@ -36,21 +36,21 @@ use flui_rendering::{
 /// ```
 #[derive(Debug, RenderConfig)]
 pub struct RenderImageFiltered {
-    #[affects(by = Applied::change)]
-    applied: Applied,
+    #[affects(by = FilterState::change)]
+    filter_state: FilterState,
 }
 
 /// The filter and whether it applies. The two decide together what a change of either marks: the
 /// value of a filter that is off shows nowhere.
 #[derive(Debug)]
-struct Applied {
+struct FilterState {
     /// Shared with the layer the scene holds.
     filter: Arc<ImageFilter>,
     alignment: Alignment,
     enabled: bool,
 }
 
-impl Applied {
+impl FilterState {
     /// What going from `shown` to `next` marks: first the filter and its pivot go there, then
     /// the flag, with which the layer comes or goes.
     fn change(shown: &Self, next: &Self) -> RenderUpdateImpact {
@@ -79,7 +79,7 @@ impl RenderImageFiltered {
     pub fn updating(shown: Option<&Self>, filter: &ImageFilter) -> Self {
         match shown {
             Some(shown) if shown.filter() == filter => {
-                Self::sharing(Arc::clone(&shown.applied.filter))
+                Self::sharing(Arc::clone(&shown.filter_state.filter))
             }
             _ => Self::new(filter.clone()),
         }
@@ -87,7 +87,7 @@ impl RenderImageFiltered {
 
     const fn sharing(filter: Arc<ImageFilter>) -> Self {
         Self {
-            applied: Applied {
+            filter_state: FilterState {
                 filter,
                 alignment: Alignment::TOP_LEFT,
                 enabled: true,
@@ -98,14 +98,14 @@ impl RenderImageFiltered {
     /// States the filter's transform stages about this point of the box.
     #[must_use]
     pub const fn with_alignment(mut self, alignment: Alignment) -> Self {
-        self.applied.alignment = alignment;
+        self.filter_state.alignment = alignment;
         self
     }
 
     /// Whether the filter applies. A node whose filter is off pushes no layer.
     #[must_use]
     pub const fn with_enabled(mut self, enabled: bool) -> Self {
-        self.applied.enabled = enabled;
+        self.filter_state.enabled = enabled;
         self
     }
 
@@ -113,21 +113,21 @@ impl RenderImageFiltered {
     #[inline]
     #[must_use]
     pub fn filter(&self) -> &ImageFilter {
-        &self.applied.filter
+        &self.filter_state.filter
     }
 
     /// The point of the box the filter's transform stages are about.
     #[inline]
     #[must_use]
     pub const fn alignment(&self) -> Alignment {
-        self.applied.alignment
+        self.filter_state.alignment
     }
 
     /// Whether the filter applies.
     #[inline]
     #[must_use]
     pub const fn enabled(&self) -> bool {
-        self.applied.enabled
+        self.filter_state.enabled
     }
 }
 
@@ -141,10 +141,14 @@ impl Inspect for RenderImageFiltered {
             deprecated,
             reason = "ImageFilter is a composite of blur, matrix and compose variants with no typed value"
         )]
-        out.value("filter", Value::Debug(Untyped::new(&self.applied.filter)));
-        out.field("alignment", &self.applied.alignment)
+        out.value(
+            "filter",
+            Value::Debug(DebugField::new(&self.filter_state.filter)),
+        );
+        out.field("alignment", &self.filter_state.alignment)
             .default(&Alignment::TOP_LEFT);
-        out.field("enabled", &self.applied.enabled).default(&true);
+        out.field("enabled", &self.filter_state.enabled)
+            .default(&true);
     }
 }
 
@@ -154,11 +158,12 @@ impl Render for RenderImageFiltered {
     /// The pivot is a point of the box, so it follows the size and never the place the node is
     /// painted at.
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.effects(|shown| {
-        let applied = &shown.node.applied;
-        if !applied.enabled {
+        let filter_state = &shown.node.filter_state;
+        if !filter_state.enabled {
             return PaintEffects::NONE;
         }
-        let pivot = applied.alignment.along_size(shown.size);
-        PaintEffects::NONE.with_filter(PaintFilter::image(Arc::clone(&applied.filter)).about(pivot))
+        let pivot = filter_state.alignment.along_size(shown.size);
+        PaintEffects::NONE
+            .with_filter(PaintFilter::image(Arc::clone(&filter_state.filter)).about(pivot))
     });
 }

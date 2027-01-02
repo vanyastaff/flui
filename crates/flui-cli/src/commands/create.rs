@@ -1,9 +1,9 @@
 use super::doctor;
 use crate::app_id::AppId;
 use crate::error::{CliResult, ResultExt};
+use crate::project_names::{OrganizationId, ProjectName, ProjectPath};
 use crate::runner::{GitCommand, OutputStyle};
 use crate::templates::{DependencySource, PlannedFile, ProjectPlan, TemplateBuilder};
-use crate::types::{OrganizationId, ProjectName, ProjectPath};
 use crate::ui;
 use crate::{Platform, Template};
 use console::style;

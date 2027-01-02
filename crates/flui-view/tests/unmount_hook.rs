@@ -7,7 +7,7 @@ use std::rc::Rc;
 use flui_foundation::observe::{ElementUnmounted, TreeObserver};
 use flui_objects::RenderSizedBox;
 use flui_rendering::protocol::BoxProtocol;
-use flui_testing::widgets::{lay_out, tight};
+use flui_testing::scenario::{Tester, WindowSpec};
 use flui_view::__runtime::{BuildOwner, ElementTree, LifecycleHook};
 use flui_view::{
     BuildContext, IntoView, LifecycleContext, RenderView, StatefulView, UnmountHook, View, ViewExt,
@@ -223,22 +223,22 @@ fn a_move_is_not_an_unmount() {
 #[test]
 fn a_tree_torn_down_runs_its_hooks() {
     let log = Log::default();
-    let laid = lay_out(
+    let t = Tester::mount_unobserved(
         Hooked {
             log: Rc::clone(&log),
             hooks: Hooks::Two,
         },
-        tight(10.0, 10.0),
+        WindowSpec::new(10, 10),
     );
     assert!(log.borrow().is_empty());
-    drop(laid);
+    t.finish();
     assert_eq!(*log.borrow(), ["dispose", "first", "second", "state"]);
 }
 
 /// Tells the log of each removal.
-struct Told(Log);
+struct RemovalHook(Log);
 
-impl TreeObserver for Told {
+impl TreeObserver for RemovalHook {
     fn element_unmounted(&self, _event: &ElementUnmounted) {
         self.0.borrow_mut().push("unmounted");
     }
@@ -249,7 +249,7 @@ impl TreeObserver for Told {
 #[test]
 fn a_state_drops_once_its_element_has_left_the_tree() {
     let (mut tree, mut owner, root, log) = mounted(Hooks::Two);
-    owner.set_tree_observer(Rc::new(Told(Rc::clone(&log))));
+    owner.set_tree_observer(Rc::new(RemovalHook(Rc::clone(&log))));
     let removed = tree.remove(root, &mut owner.element_owner_mut());
     assert!(removed);
     let entries = ["dispose", "first", "second", "unmounted", "state"];

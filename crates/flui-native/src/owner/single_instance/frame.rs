@@ -8,7 +8,7 @@
 //! (`u32`) and the units (little-endian); the first instance answers with an
 //! [`Answer`]. The body is read as untrusted input: its
 //! length is checked before it is read, and a frame past any bound
-//! [`Opened`](flui_platform::Opened) keeps, or malformed, is refused whole,
+//! [`OpenedItems`](flui_platform::OpenedItems) keeps, or malformed, is refused whole,
 //! so its process runs as an instance of its own.
 
 use flui_platform::{MAX_OPENED_ITEMS, MAX_OPENED_URL_LEN};
@@ -33,7 +33,7 @@ const ITEM_HEADER: usize = 1 + 4;
 
 /// What a later process hands the first.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Forwarded {
+pub(crate) struct ForwardedLaunch {
     /// Links as they were given.
     pub(crate) links: Vec<String>,
     /// Files as absolute paths, in UTF-16 units (a Windows path need not be
@@ -56,10 +56,10 @@ pub(crate) enum FrameError {
     /// The body ends inside an item, or carries bytes past its last one.
     #[error("the frame's body is cut or padded")]
     Malformed,
-    /// More items than an [`Opened`](flui_platform::Opened) keeps.
+    /// More items than an [`OpenedItems`](flui_platform::OpenedItems) keeps.
     #[error("the frame carries more items than a launch opens")]
     TooManyItems,
-    /// A link longer than an `Opened` keeps, or not text.
+    /// A link longer than an `OpenedItems` keeps, or not text.
     #[error("a link is too long or not text")]
     Link,
     /// A path that is empty, too long or carries a NUL.
@@ -67,7 +67,7 @@ pub(crate) enum FrameError {
     Path,
 }
 
-impl Forwarded {
+impl ForwardedLaunch {
     /// The frame of this launch, its length first; `None` when it passes a
     /// bound the first instance holds it to, and the launch then runs as an
     /// instance of its own.
@@ -122,9 +122,9 @@ impl Forwarded {
         if version != VERSION {
             return Err(FrameError::Version(version));
         }
-        let mut forwarded = Self::default();
+        let mut forwarded_launch = Self::default();
         while !rest.is_empty() {
-            if forwarded.links.len() + forwarded.files.len() == MAX_OPENED_ITEMS {
+            if forwarded_launch.links.len() + forwarded_launch.files.len() == MAX_OPENED_ITEMS {
                 return Err(FrameError::TooManyItems);
             }
             let (header, after) = rest
@@ -165,17 +165,17 @@ impl Forwarded {
                     .ok()
                     .filter(|link| link.len() <= MAX_OPENED_URL_LEN)
                     .ok_or(FrameError::Link)?;
-                forwarded.links.push(link);
+                forwarded_launch.links.push(link);
             } else {
                 let path = units.collect::<Vec<u16>>();
                 if !path_admitted(&path) {
                     return Err(FrameError::Path);
                 }
-                forwarded.files.push(path);
+                forwarded_launch.files.push(path);
             }
             rest = after;
         }
-        Ok(forwarded)
+        Ok(forwarded_launch)
     }
 }
 
@@ -285,10 +285,10 @@ fn push_item(frame: &mut Vec<u8>, kind: u8, units: impl Iterator<Item = u16> + C
 }
 
 #[cfg(windows)]
-impl Forwarded {
+impl ForwardedLaunch {
     /// What `launch`, this process's own cold launch, forwards: its links,
     /// then its files, whose paths the launch made absolute.
-    pub(crate) fn of_launch(launch: flui_platform::Opened) -> Self {
+    pub(crate) fn of_launch(launch: flui_platform::OpenedItems) -> Self {
         use std::os::windows::ffi::OsStrExt as _;
 
         Self {
@@ -303,7 +303,7 @@ impl Forwarded {
 
     /// What a forwarded launch opens in this instance: its links and files,
     /// as reaching the running application as a whole.
-    pub(crate) fn opened(&self) -> flui_platform::Opened {
+    pub(crate) fn opened_items(&self) -> flui_platform::OpenedItems {
         use std::os::windows::ffi::OsStringExt as _;
 
         use flui_platform::{Launch, OpenTarget, OpenedFile};
@@ -330,8 +330,8 @@ mod tests {
     use flui_platform::{MAX_OPENED_ITEMS, MAX_OPENED_URL_LEN};
 
     use super::{
-        Answer, AnswerKind, Forwarded, FrameError, MAX_FRAME_LEN, MAX_PATH_UNITS, answer_kind,
-        body_len, decode_reasons,
+        Answer, AnswerKind, ForwardedLaunch, FrameError, MAX_FRAME_LEN, MAX_PATH_UNITS,
+        answer_kind, body_len, decode_reasons,
     };
     use crate::RefusedLinks;
 
@@ -339,9 +339,11 @@ mod tests {
         text.encode_utf16().collect()
     }
 
-    /// The body of `forwarded`'s frame, after its length.
-    fn body(forwarded: &Forwarded) -> Vec<u8> {
-        let frame = forwarded.encode().expect("a frame within its bounds");
+    /// The body of `forwarded_launch`'s frame, after its length.
+    fn body(forwarded_launch: &ForwardedLaunch) -> Vec<u8> {
+        let frame = forwarded_launch
+            .encode()
+            .expect("a frame within its bounds");
         let len = body_len(frame[..4].try_into().expect("a length prefix")).expect("a length");
         assert_eq!(len, frame.len() - 4, "the prefix counts the body");
         frame[4..].to_vec()
@@ -357,21 +359,24 @@ mod tests {
             path.push(0xD800);
             path
         };
-        for forwarded in [
-            Forwarded::default(),
-            Forwarded {
+        for forwarded_launch in [
+            ForwardedLaunch::default(),
+            ForwardedLaunch {
                 links: vec![
                     "notes:///note/3".to_owned(),
                     "https://example.com/ü".to_owned(),
                 ],
                 files: vec![wide(r"C:\Users\me\Документы\a.note"), lone_surrogate],
             },
-            Forwarded {
+            ForwardedLaunch {
                 links: vec!["x".repeat(MAX_OPENED_URL_LEN)],
                 files: vec![vec![u16::from(b'a'); MAX_PATH_UNITS]],
             },
         ] {
-            assert_eq!(Forwarded::decode(&body(&forwarded)), Ok(forwarded.clone()));
+            assert_eq!(
+                ForwardedLaunch::decode(&body(&forwarded_launch)),
+                Ok(forwarded_launch.clone())
+            );
         }
     }
 
@@ -406,23 +411,23 @@ mod tests {
     /// runs as an instance of its own.
     #[test]
     fn a_launch_past_its_bounds_is_not_sent() {
-        let too_many = Forwarded {
+        let too_many = ForwardedLaunch {
             links: vec!["a:b".to_owned(); MAX_OPENED_ITEMS + 1],
             files: Vec::new(),
         };
-        let long_link = Forwarded {
+        let long_link = ForwardedLaunch {
             links: vec!["x".repeat(MAX_OPENED_URL_LEN + 1)],
             files: Vec::new(),
         };
-        let long_path = Forwarded {
+        let long_path = ForwardedLaunch {
             links: Vec::new(),
             files: vec![vec![u16::from(b'a'); MAX_PATH_UNITS + 1]],
         };
-        let empty_path = Forwarded {
+        let empty_path = ForwardedLaunch {
             links: Vec::new(),
             files: vec![Vec::new()],
         };
-        let past_the_frame = Forwarded {
+        let past_the_frame = ForwardedLaunch {
             links: Vec::new(),
             files: vec![vec![u16::from(b'a'); MAX_PATH_UNITS]; 17],
         };
@@ -502,10 +507,10 @@ mod tests {
             ),
         ];
         for (case, body, refused) in cases {
-            assert_eq!(Forwarded::decode(&body), Err(refused), "{case}");
+            assert_eq!(ForwardedLaunch::decode(&body), Err(refused), "{case}");
         }
         assert_eq!(
-            Forwarded::decode(&frame(&vec![link; MAX_OPENED_ITEMS])).map(|f| f.links.len()),
+            ForwardedLaunch::decode(&frame(&vec![link; MAX_OPENED_ITEMS])).map(|f| f.links.len()),
             Ok(MAX_OPENED_ITEMS),
             "as many items as a launch opens"
         );

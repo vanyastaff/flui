@@ -3,7 +3,7 @@ error[E0597]: `gap` does not live long enough
    |
 17 |         let gap = Gap;
    |             --- binding `gap` declared here
-18 |         record.node(0, &gap, Kept::kind());
+18 |         record.node(0, &gap, NodeDetails::kind());
    |                        ^^^^ borrowed value does not live long enough
 19 |     }
    |     - `gap` dropped here while still borrowed

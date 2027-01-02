@@ -19,6 +19,14 @@ pub struct EncodedImage {
     hash: u64,
 }
 
+/// Process-seeded SipHash shared across in-memory image bytes and [`ImageSource`](super::ImageSource)
+/// cache keys so untrusted URLs, paths, and byte buffers are hashed once at construction while
+/// keeping randomized collision resistance.
+pub(super) fn sip_hash_one<T: Hash + ?Sized>(value: &T) -> u64 {
+    static KEYS: OnceLock<RandomState> = OnceLock::new();
+    KEYS.get_or_init(RandomState::new).hash_one(value)
+}
+
 impl EncodedImage {
     /// The image encoded in `bytes`.
     ///
@@ -27,13 +35,12 @@ impl EncodedImage {
     #[must_use]
     pub fn new(bytes: impl Into<Arc<[u8]>>) -> Self {
         let bytes = bytes.into();
-        // SipHash under keys drawn once per process: the bytes are the
-        // application's content, so a buffer crafted to collide with another
-        // cannot be computed ahead, and a collision costs a byte comparison,
-        // never a wrong match. The keys are immutable once drawn.
-        static KEYS: OnceLock<RandomState> = OnceLock::new();
-        let hash = KEYS.get_or_init(RandomState::new).hash_one(&*bytes);
+        let hash = sip_hash_one(&*bytes);
         Self { bytes, hash }
+    }
+
+    pub(super) const fn precomputed_hash(&self) -> u64 {
+        self.hash
     }
 
     /// The encoded bytes.

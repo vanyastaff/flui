@@ -431,6 +431,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn x11_refresh_is_dot_clock_over_totals() {
         // Exactly 60 Hz.
         assert_eq!(mode_refresh_millihertz(&p1080()), Some(60_000));
@@ -448,6 +449,7 @@ mod tests {
         assert_eq!(mode_refresh_millihertz(&off), Some(59_947));
     }
 
+    #[test]
     fn x11_double_scan_and_interlace_adjust_the_rate() {
         // 640x400 doublescan: every line is scanned twice, so the rate is
         // half of what the totals alone give.
@@ -475,6 +477,7 @@ mod tests {
         assert_eq!(mode_refresh_millihertz(&both), Some(30_000));
     }
 
+    #[test]
     fn x11_zero_htotal_or_vtotal_is_unknown() {
         for (htotal, vtotal) in [(0, 1125), (2200, 0), (0, 0)] {
             let broken = mode(3, 148_500_000, htotal, vtotal);
@@ -489,6 +492,7 @@ mod tests {
         assert_eq!(views[0].refresh_period, None);
     }
 
+    #[test]
     fn x11_big_dot_clock_does_not_overflow() {
         // The largest dot clock with the smallest totals: no 32-bit product
         // of these holds, and the rate is far past 1000 Hz.
@@ -515,6 +519,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn x11_monitor_is_keyed_by_its_first_output() {
         let registry = DisplayRegistry::new();
         let mut fresh = FreshIds::default();
@@ -564,6 +569,7 @@ mod tests {
         Option<&'static str>,
     );
 
+    #[test]
     fn x11_persistent_key_is_the_connector_and_the_panel() {
         // (case, connector, EDID, key)
         let mut wrong_header = edid();
@@ -626,6 +632,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn x11_screen_change_replaces_outputs() {
         let registry = DisplayRegistry::new();
         let mut fresh = FreshIds::default();
@@ -649,6 +656,7 @@ mod tests {
         assert_eq!(again.displays[1].id, before.displays[1].id);
     }
 
+    #[test]
     fn a_window_matches_its_output_by_native_id() {
         // Two monitors with one rectangle (mirrored by two CRTCs) and a tiled
         // one spanning two CRTCs: a window names its monitor by CRTC alone.
@@ -669,6 +677,7 @@ mod tests {
         assert_eq!(lookup(999), None, "a CRTC no listed monitor uses");
     }
 
+    #[test]
     fn scale_and_work_area_come_from_the_server() {
         let mut randr = state(vec![monitor("DP-1", &[1], 0)]);
         assert_eq!(randr.views()[0].scale_factor, DevicePixelRatio::ONE);
@@ -704,6 +713,7 @@ mod tests {
     /// A server that lists monitors, outputs and modes without end is read as
     /// far as the caps: the first monitors, each output once up to the cap,
     /// and of the modes only those a CRTC runs.
+    #[test]
     fn a_list_without_end_is_read_as_far_as_its_cap() {
         let listed = (0..10_000_u32).map(|number| {
             // Each monitor lists a hundred outputs of its own.
@@ -764,6 +774,7 @@ mod tests {
         assert_eq!(kept, [7, 9_999], "the modes a CRTC runs, each once");
     }
 
+    #[test]
     fn a_monitor_shows_the_stripes_of_the_resources_as_it_stands() {
         use flui_platform::SubpixelOrder::{Bgr, Rgb};
         const FULL: (u16, u16) = (1920, 1080);
@@ -807,6 +818,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn xft_dpi_parsing() {
         assert_eq!(xft_scale_factor("Xft.dpi: 96"), Some(1.0));
         assert_eq!(xft_scale_factor("Xft.dpi: 192\n"), Some(2.0));
@@ -815,59 +827,5 @@ mod tests {
         assert_eq!(xft_scale_factor("Xft.dpi: -96"), Some(-1.0));
         assert_eq!(xft_scale_factor("Xft.dpi: lots"), None);
         assert_eq!(xft_scale_factor("Xft.antialias: 1"), None);
-    }
-
-    #[test]
-    fn x11_output_model() {
-        crate::table_test::run_table(
-            "x11_output_model",
-            &[
-                (
-                    "a_monitor_shows_the_stripes_of_the_resources_as_it_stands",
-                    a_monitor_shows_the_stripes_of_the_resources_as_it_stands as fn(),
-                ),
-                (
-                    "x11_refresh_is_dot_clock_over_totals",
-                    x11_refresh_is_dot_clock_over_totals as fn(),
-                ),
-                (
-                    "x11_double_scan_and_interlace_adjust_the_rate",
-                    x11_double_scan_and_interlace_adjust_the_rate,
-                ),
-                (
-                    "x11_zero_htotal_or_vtotal_is_unknown",
-                    x11_zero_htotal_or_vtotal_is_unknown,
-                ),
-                (
-                    "x11_big_dot_clock_does_not_overflow",
-                    x11_big_dot_clock_does_not_overflow,
-                ),
-                (
-                    "x11_monitor_is_keyed_by_its_first_output",
-                    x11_monitor_is_keyed_by_its_first_output,
-                ),
-                (
-                    "x11_persistent_key_is_the_connector_and_the_panel",
-                    x11_persistent_key_is_the_connector_and_the_panel,
-                ),
-                (
-                    "x11_screen_change_replaces_outputs",
-                    x11_screen_change_replaces_outputs,
-                ),
-                (
-                    "a_window_matches_its_output_by_native_id",
-                    a_window_matches_its_output_by_native_id,
-                ),
-                (
-                    "scale_and_work_area_come_from_the_server",
-                    scale_and_work_area_come_from_the_server,
-                ),
-                (
-                    "a_list_without_end_is_read_as_far_as_its_cap",
-                    a_list_without_end_is_read_as_far_as_its_cap,
-                ),
-                ("xft_dpi_parsing", xft_dpi_parsing),
-            ],
-        );
     }
 }

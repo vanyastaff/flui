@@ -120,7 +120,7 @@ fn grouped_readers(
     placed: FirstMember,
     root_too: bool,
 ) {
-    use flui_layer::{BackdropFilterLayer, Effect};
+    use flui_layer::{BackdropFilterLayer, EffectLayer};
     use flui_painting::paint::{BlendMode, FilterLength, ImageFilter};
 
     let picture = |writer: &mut SceneWriter<'_>, id: usize, paint: &dyn Fn(&mut Canvas)| {
@@ -149,7 +149,7 @@ fn grouped_readers(
         placement: Placement::try_new(Offset::new(100.0, 4.0)).expect("a finite offset"),
     });
     let member = |bounds: Rect<f64>| {
-        Effect::from(
+        EffectLayer::from(
             BackdropFilterLayer::new(
                 ImageFilter::blur(FilterLength::new(3.0)),
                 BlendMode::SrcOver,
@@ -177,7 +177,7 @@ fn grouped_readers(
         // A save layer under a clip that shows the second member alone: the
         // first draws into the layer, whose composite the clip cuts.
         content.push_effect(
-            Effect::from(flui_layer::ClipRectLayer::new(
+            EffectLayer::from(flui_layer::ClipRectLayer::new(
                 Rect::from_ltrb(90.0, 0.0, 128.0, 40.0),
                 flui_painting::paint::Clip::AntiAliasWithSaveLayer,
             )),
@@ -203,7 +203,7 @@ fn grouped_readers(
         if placed == FirstMember::Clipped {
             // Over none of the member's pixels.
             content.push_effect(
-                Effect::from(flui_layer::ClipRectLayer::new(
+                EffectLayer::from(flui_layer::ClipRectLayer::new(
                     Rect::from_ltrb(60.0, 8.0, 70.0, 24.0),
                     flui_painting::paint::Clip::HardEdge,
                 )),
@@ -375,7 +375,9 @@ fn clipped_reader(
     [left, right]: [f64; 2],
     root_too: bool,
 ) {
-    use flui_layer::{BackdropFilterLayer, ClipRectLayer, Effect, ImageFilterLayer, OpacityLayer};
+    use flui_layer::{
+        BackdropFilterLayer, ClipRectLayer, EffectLayer, ImageFilterLayer, OpacityLayer,
+    };
     use flui_painting::paint::{BlendMode, Clip, FilterLength, ImageFilter};
 
     let picture = |writer: &mut SceneWriter<'_>, id: usize, paint: &dyn Fn(&mut Canvas)| {
@@ -434,20 +436,20 @@ fn clipped_reader(
     }));
     let window = Rect::from_ltrb(left, 0.0, 128.0, 40.0);
     let layers = match clip {
-        LayerClip::SaveLayer => vec![Effect::from(ClipRectLayer::new(
+        LayerClip::SaveLayer => vec![EffectLayer::from(ClipRectLayer::new(
             window,
             Clip::AntiAliasWithSaveLayer,
         ))],
         LayerClip::HardOverOpacity => vec![
-            Effect::from(ClipRectLayer::new(window, Clip::HardEdge)),
-            Effect::from(OpacityLayer::new(0.5)),
+            EffectLayer::from(ClipRectLayer::new(window, Clip::HardEdge)),
+            EffectLayer::from(OpacityLayer::new(0.5)),
         ],
-        LayerClip::Unchanging => vec![Effect::from(ImageFilterLayer::new(ImageFilter::Compose(
-            Vec::new(),
-        )))],
+        LayerClip::Unchanging => vec![EffectLayer::from(ImageFilterLayer::new(
+            ImageFilter::Compose(Vec::new()),
+        ))],
         LayerClip::SaveLayerOverImageFilter => vec![
-            Effect::from(ClipRectLayer::new(window, Clip::AntiAliasWithSaveLayer)),
-            Effect::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+            EffectLayer::from(ClipRectLayer::new(window, Clip::AntiAliasWithSaveLayer)),
+            EffectLayer::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
                 1.0,
             )))),
         ],
@@ -459,7 +461,7 @@ fn clipped_reader(
     content.slot(nodes[0]);
     content.slot(nodes[1]);
     content.push_effect(
-        Effect::from(BackdropFilterLayer::new(
+        EffectLayer::from(BackdropFilterLayer::new(
             ImageFilter::blur(FilterLength::new(3.0)),
             BlendMode::SrcOver,
             Rect::from_ltrb(90.0, 8.0, 110.0, 24.0),
@@ -568,14 +570,14 @@ fn content_clipped_box(
     right: f64,
     root_too: bool,
 ) {
-    use flui_layer::{ClipRectLayer, Effect};
+    use flui_layer::{ClipRectLayer, EffectLayer};
     use flui_painting::paint::Clip;
 
     let mut canvas = Canvas::new();
     canvas.draw_rect(Rect::from_ltrb(70.0, 4.0, right, 28.0), &Paint::fill(color));
     let mut content = BoundaryContent::builder();
     content.push_effect(
-        Effect::from(ClipRectLayer::new(
+        EffectLayer::from(ClipRectLayer::new(
             Rect::from_ltrb(89.4, 0.0, 128.0, 40.0),
             Clip::AntiAlias,
         )),
@@ -691,7 +693,7 @@ fn clipped_stripes(
     spread: Option<f64>,
     backdrop: Option<Rect<f64>>,
 ) -> Vec<u8> {
-    use flui_layer::{BackdropFilterLayer, ClipRectLayer, Effect, ImageFilterLayer};
+    use flui_layer::{BackdropFilterLayer, ClipRectLayer, EffectLayer, ImageFilterLayer};
     use flui_painting::paint::{BlendMode, Clip, FilterLength, ImageFilter};
 
     let mut owner = SceneOwner::new();
@@ -726,7 +728,7 @@ fn clipped_stripes(
         let mut content = BoundaryContent::builder();
         for (index, &(left, right)) in clips.iter().enumerate() {
             content.push_effect(
-                Effect::from(ClipRectLayer::new(
+                EffectLayer::from(ClipRectLayer::new(
                     Rect::from_ltrb(left, 0.0, right, 40.0),
                     Clip::AntiAliasWithSaveLayer,
                 )),
@@ -736,7 +738,7 @@ fn clipped_stripes(
         }
         if let Some(sigma) = spread {
             content.push_effect(
-                Effect::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+                EffectLayer::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
                     sigma,
                 )))),
                 RenderId::new(4),
@@ -746,7 +748,7 @@ fn clipped_stripes(
         content.chunk(stripes);
         if let Some(bounds) = backdrop {
             content.push_effect(
-                Effect::from(BackdropFilterLayer::new(
+                EffectLayer::from(BackdropFilterLayer::new(
                     ImageFilter::blur(FilterLength::new(3.0)),
                     BlendMode::SrcOver,
                     bounds,

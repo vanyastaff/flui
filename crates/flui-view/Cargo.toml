@@ -32,7 +32,7 @@ flui-interaction = { workspace = true }
 # Two reasons, one of which T09 removes: the snap/expand controller
 # plumb-through for the floating persistent headers (the WIDGET catalog owns
 # the controller lifecycle; this crate only carries the already-built
-# controller into the render object), and `environment::VsyncScope` — the
+# controller into the render object), and `environment::AnimationRegistryScope` — the
 # inherited frame registry implicitly-animated widgets acquire.
 flui-animation = { workspace = true }
 flui-objects = { workspace = true }

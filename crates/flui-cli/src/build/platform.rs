@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use crate::build::app_version::{AppVersion, BuildNumber, PackageNumbers};
 use crate::build::error::{BuildError, BuildResult};
-use crate::types::DisplayName;
+use crate::project_names::DisplayName;
 
 /// Build context containing configuration and paths.
 ///
@@ -120,6 +120,8 @@ pub(crate) struct AppBundle {
     pub(crate) languages: Option<crate::languages::Languages>,
     /// The way up it starts on an iPhone (`[app] orientation`).
     pub(crate) orientation: Option<crate::orientation::AppOrientation>,
+    /// The colour behind it until its first frame (`[app] launch_color`).
+    pub(crate) launch_color: Option<crate::launch_color::LaunchColor>,
     /// The menu sections a Linux desktop lists it under (`[linux] categories`).
     pub(crate) categories: crate::build::linux_categories::Categories,
 }
@@ -142,6 +144,7 @@ impl AppBundle {
             icon: None,
             languages: None,
             orientation: None,
+            launch_color: None,
             categories: crate::build::linux_categories::Categories::default(),
         }
     }
@@ -162,6 +165,7 @@ impl AppBundle {
             icon: None,
             languages: app.languages.clone(),
             orientation: app.orientation,
+            launch_color: app.launch_color,
             categories: crate::build::linux_categories::Categories::default(),
         }
     }

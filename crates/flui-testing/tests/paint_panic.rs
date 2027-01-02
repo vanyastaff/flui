@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use flui_foundation::geometry::Size;
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
+use flui_testing::fixture::SharedSignal;
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::scenario::{Tester, find, matcher};
-use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
 use flui_widgets::{CustomPaint, Row, Text};
 

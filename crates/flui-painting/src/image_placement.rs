@@ -127,7 +127,7 @@ impl ImagePlacement {
     ) -> Option<Rect<f64>> {
         match *self {
             Self::Fitted { fit, alignment, .. } => {
-                fitted(fit, alignment, rect, pixels, natural).map(|placed| placed.tile)
+                fitted(fit, alignment, rect, pixels, natural).map(|placed_image| placed_image.tile)
             }
             Self::Sliced { center } => slices(center, rect, pixels, natural).map(|_| rect),
         }
@@ -152,10 +152,19 @@ impl ImagePlacement {
                 alignment,
                 repeat,
             } => {
-                let Some(placed) = fitted(fit, alignment, rect, pixels, natural) else {
+                let Some(placed_image) = fitted(fit, alignment, rect, pixels, natural) else {
                     return;
                 };
-                paint_fitted(canvas, rect, image, pixels, placed, repeat, filter, paint);
+                paint_fitted(
+                    canvas,
+                    rect,
+                    image,
+                    pixels,
+                    placed_image,
+                    repeat,
+                    filter,
+                    paint,
+                );
             }
             Self::Sliced { center } => {
                 let Some(pieces) = slices(center, rect, pixels, natural) else {
@@ -185,7 +194,7 @@ impl ImagePlacement {
 
 /// A fitted image: the decoded source region and its logical tile.
 #[derive(Debug, Clone, Copy)]
-struct Placed {
+struct PlacedImage {
     src: Rect<f64>,
     tile: Rect<f64>,
 }
@@ -228,7 +237,7 @@ fn fitted(
     rect: Rect<f64>,
     pixels: Size<f64>,
     natural: Size<f64>,
-) -> Option<Placed> {
+) -> Option<PlacedImage> {
     if !valid_rect(rect) {
         return None;
     }
@@ -258,7 +267,7 @@ fn fitted(
     );
     // A finite alignment far outside [-1, 1] can overflow either offset; no
     // texel or tile of such a placement is representable.
-    (valid_rect(src) && valid_rect(tile)).then_some(Placed { src, tile })
+    (valid_rect(src) && valid_rect(tile)).then_some(PlacedImage { src, tile })
 }
 
 #[expect(
@@ -270,12 +279,12 @@ fn paint_fitted(
     rect: Rect<f64>,
     image: &Image,
     pixels: Size<f64>,
-    placed: Placed,
+    placed_image: PlacedImage,
     repeat: ImageRepeat,
     filter: Option<ColorFilter>,
     paint: Option<&Paint>,
 ) {
-    let Placed { src, tile } = placed;
+    let PlacedImage { src, tile } = placed_image;
     let repeat = if tile == rect {
         ImageRepeat::NoRepeat
     } else {

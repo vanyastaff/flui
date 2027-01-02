@@ -4,7 +4,7 @@
 use flui_foundation::geometry::{Point, RRect, Radius, Rect};
 use flui_painting::paint::{PaintStyle, Path, PathCommand, PathOp};
 
-use crate::record::state_stack::{Fitted, NotSnapped};
+use crate::record::state_stack::{GridRect, NotSnapped};
 
 /// The points of `outer` that are not in `inner`.
 ///
@@ -18,7 +18,7 @@ use crate::record::state_stack::{Fitted, NotSnapped};
 pub(super) fn ring_path(
     outer: &RRect,
     inner: &RRect,
-    placed: Result<(Fitted, Fitted), NotSnapped>,
+    placed: Result<(GridRect, GridRect), NotSnapped>,
 ) -> Option<Path> {
     let (outer, inner) = fitted_ring(outer, inner, &placed);
     if !has_area(&outer) {
@@ -113,7 +113,7 @@ pub(super) fn fitted_rrect(rrect: &RRect) -> RRect {
 pub(super) fn fitted_ring(
     outer: &RRect,
     inner: &RRect,
-    placed: &Result<(Fitted, Fitted), NotSnapped>,
+    placed: &Result<(GridRect, GridRect), NotSnapped>,
 ) -> (RRect, RRect) {
     let (outer_rect, inner_rect) = match placed {
         Ok((outer, inner)) => (outer.local(), inner.local()),

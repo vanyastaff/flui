@@ -9,7 +9,7 @@ use crate::geometry::{EdgeInsets, Matrix4, Offset, Rect, Size};
 
 use super::fields::{Field, Fields, Inspect, Level, Meta, Seq, Sink, Unit};
 use super::tree::{InspectId, InspectTree, Link, Links};
-use super::value::{Identity, Rgba, Shared, Value};
+use super::value::{Identity, Rgba, SharedObject, Value};
 
 /// A [`Value`] that owns its data, as a snapshot keeps it.
 #[derive(Clone, Debug, PartialEq)]
@@ -113,9 +113,9 @@ impl OwnedValue {
             Self::Matrix(matrix) => Value::Matrix(matrix),
             Self::Duration(duration) => Value::Duration(*duration),
             Self::Link(link) => Value::Link(*link),
-            Self::Shared { ty, number } => Value::Shared(Shared::numbered(ty, *number)),
+            Self::Shared { ty, number } => Value::Shared(SharedObject::numbered(ty, *number)),
             // The text, so it prints as written rather than quoted.
-            Self::Debug(text) => Value::Debug(super::value::Untyped(text)),
+            Self::Debug(text) => Value::Debug(super::value::DebugField(text)),
             Self::None => Value::None,
             Self::Seq(_) => return None,
         })
@@ -332,25 +332,25 @@ fn take<T: InspectTree + ?Sized>(
 ) -> Option<SnapshotNode> {
     let view = tree.node(id)?;
     *budget = budget.saturating_sub(1);
-    let described = describe(view.object, query.level, numbering, |out| {
+    let object_description = describe(view.object, query.level, numbering, |out| {
         tree.facts(id, out);
     });
     Some(SnapshotNode {
         id,
         kind: view.object.kind(),
-        kind_args: described.kind_args,
-        facts: described.facts,
-        fields: described.fields,
+        kind_args: object_description.kind_args,
+        facts: object_description.facts,
+        fields: object_description.fields,
         rect: view.rect,
         links: view.links,
         children: Vec::new(),
         omitted_children: 0,
-        debug_fields: described.debug_fields,
+        debug_fields: object_description.debug_fields,
     })
 }
 
 /// What an object says of itself, owned: the part of a [`SnapshotNode`] that needs no tree.
-pub(crate) struct Described {
+pub(crate) struct ObjectDescription {
     /// Its kind's type arguments.
     pub(crate) kind_args: Vec<&'static str>,
     /// What `facts` wrote, up to its panic when it raised one, and then [`INSPECT_FAILED`] with
@@ -373,7 +373,7 @@ pub(crate) fn describe<N: Inspect + ?Sized>(
     level: Level,
     numbering: &mut Numbering,
     facts: impl FnOnce(&mut Fields<'_>),
-) -> Described {
+) -> ObjectDescription {
     let mut kind_args = Vec::new();
     object.kind_args(&mut |arg| kind_args.push(arg));
     let mut sink = OwnedSink {
@@ -397,7 +397,7 @@ pub(crate) fn describe<N: Inspect + ?Sized>(
     record_failure(&fields_failure, &mut fields);
     // Dropping the collectors discards the payloads under containment.
     drop((facts_failure, fields_failure));
-    Described {
+    ObjectDescription {
         kind_args,
         facts,
         fields,
@@ -427,7 +427,7 @@ pub(crate) struct Numbering {
 }
 
 impl Numbering {
-    pub(crate) fn number(&mut self, shared: Shared<'_>) -> NonZeroU32 {
+    pub(crate) fn number(&mut self, shared: SharedObject<'_>) -> NonZeroU32 {
         let Some(identity) = shared.identity() else {
             return shared
                 .number()
@@ -561,7 +561,7 @@ from_field! {
     &'a Matrix4 => "matrix", OwnedValue::Matrix(matrix) => matrix.as_ref();
     Duration => "duration", OwnedValue::Duration(duration) => *duration;
     Link => "link", OwnedValue::Link(link) => *link;
-    Shared<'a> => "shared", OwnedValue::Shared { ty, number } => Shared::numbered(ty, *number);
+    SharedObject<'a> => "shared", OwnedValue::Shared { ty, number } => SharedObject::numbered(ty, *number);
     &'a [OwnedValue] => "seq", OwnedValue::Seq(items) => items.as_slice();
 }
 

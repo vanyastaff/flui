@@ -9,7 +9,7 @@
 
 ### Changed
 
-- `flui build web` writes `index.html`, `flui.js` and `flui.css` on every build instead of copying `platforms/web/index.html`; the page has no inline script or style, so it runs under `script-src 'self'; style-src 'self'`. `flui platform add web` no longer scaffolds a page, and its manifest comes from the same renderer as the one a build writes for a project that keeps none.
+- `flui build web` writes `index.html`, `flui.js` and `flui.css` on every build instead of copying `platforms/web/index.html`; the page has no inline script or style, so it runs under `script-src 'self'; style-src 'self'`. `flui platform add web` no longer scaffolds a page.
 - **An existing web project must act:** while `platforms/web/index.html` exists, `flui build web` stops with an error until the file is deleted (the generated page takes over) or named as the page template with `page = "platforms/web/index.html"` under `[web]` (add `{{flui_module}}` where the app starts).
 - On a page with no `<canvas id="flui-canvas">`, the web window puts one `<flui-view>` root in the body, fixed over the viewport, holding the canvas, the text-input host and the semantics host in that order, instead of a `100vw`×`100vh` canvas; on the page's own canvas, the two hosts follow it. Closing the window takes out what it added and gives the page's canvas back its `width`, `height`, `tabindex` and inline style.
 - A `#flui-canvas` that another FLUI instance's window made is no longer taken over: a second instance on the page makes a root of its own.

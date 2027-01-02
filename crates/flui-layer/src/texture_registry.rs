@@ -154,14 +154,14 @@ impl TextureUpdates {
     }
 
     /// Where `id`'s entry is held, by a scan of both lists.
-    fn find(&self, id: TextureId) -> Option<Held> {
+    fn find(&self, id: TextureId) -> Option<TextureEntrySlot> {
         if let Some(at) = self.frames.iter().position(|(held, _)| *held == id) {
-            return Some(Held::Frame(at));
+            return Some(TextureEntrySlot::Frame(at));
         }
         self.surfaces
             .iter()
             .position(|(held, _)| *held == id)
-            .map(Held::Surface)
+            .map(TextureEntrySlot::Surface)
     }
 
     /// Puts each of `newer` in as its texture's entry and hands the entries
@@ -175,12 +175,12 @@ impl TextureUpdates {
         newer: impl Iterator<Item = (TextureId, Pending)>,
         replaced: &mut Vec<Pending>,
     ) {
-        let index: Option<FxHashMap<TextureId, Held>> = (self.held() > 8).then(|| {
+        let index: Option<FxHashMap<TextureId, TextureEntrySlot>> = (self.held() > 8).then(|| {
             let frames = self.frames.iter().enumerate();
             let surfaces = self.surfaces.iter().enumerate();
             frames
-                .map(|(at, (id, _))| (*id, Held::Frame(at)))
-                .chain(surfaces.map(|(at, (id, _))| (*id, Held::Surface(at))))
+                .map(|(at, (id, _))| (*id, TextureEntrySlot::Frame(at)))
+                .chain(surfaces.map(|(at, (id, _))| (*id, TextureEntrySlot::Surface(at))))
                 .collect()
         });
         // Ids whose held entry is of the other kind than their new one: taken
@@ -188,16 +188,16 @@ impl TextureUpdates {
         let mut left_frames = FxHashSet::<TextureId>::default();
         let mut left_surfaces = FxHashSet::<TextureId>::default();
         for (id, pending) in newer {
-            let held = match &index {
+            let texture_entry_slot = match &index {
                 Some(index) => index.get(&id).copied(),
                 None => self.find(id),
             };
-            match (held, pending) {
-                (Some(Held::Frame(at)), Pending::Image(image)) => {
+            match (texture_entry_slot, pending) {
+                (Some(TextureEntrySlot::Frame(at)), Pending::Image(image)) => {
                     let older = std::mem::replace(&mut self.frames[at].1, image);
                     replaced.push(Pending::Image(older));
                 }
-                (Some(Held::Surface(at)), Pending::Surface(surface)) => {
+                (Some(TextureEntrySlot::Surface(at)), Pending::Surface(surface)) => {
                     let older = std::mem::replace(&mut self.surfaces[at].1, surface);
                     replaced.push(Pending::Surface(older));
                 }
@@ -249,7 +249,7 @@ impl TextureUpdates {
 
 /// Where a texture's entry sits in a [`TextureUpdates`].
 #[derive(Clone, Copy)]
-enum Held {
+enum TextureEntrySlot {
     Frame(usize),
     Surface(usize),
 }

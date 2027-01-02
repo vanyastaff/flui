@@ -33,6 +33,7 @@ mod drafts;
 #[path = "effect_descriptor_poison.rs"]
 mod effect_descriptor_poison;
 mod filter_reach;
+mod held_children;
 mod hidden_blocks;
 #[path = "hit_test_pipeline.rs"]
 mod hit_test_pipeline;
@@ -42,9 +43,14 @@ mod intrinsics_cache;
 mod layout_cycle_guard;
 #[path = "layout_dirty_root.rs"]
 mod layout_dirty_root;
+mod layout_from_origins;
 mod moved_space;
 mod own_moves;
+mod painted_in_place;
+#[path = "scrolled_space.rs"]
+mod scrolled_space;
 mod shown_box;
+mod sliver_sized_twice;
 #[path = "snapshot_paints.rs"]
 mod snapshot_paints;
 #[path = "subscriber_panics.rs"]

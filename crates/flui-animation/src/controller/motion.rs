@@ -69,7 +69,13 @@ impl ValueSeam {
 /// curves and simulations, so it runs outside the state borrow. An
 /// unrepresentable derivative stays non-finite: the retarget seam refuses
 /// it and [`AnimationController::velocity`] reports zero.
-fn run_velocity(source: &TickSource, cycle: f64, span: f64, duration: Duration, scale: f64) -> f64 {
+pub(super) fn run_velocity(
+    source: &TickSource,
+    cycle: f64,
+    span: f64,
+    duration: Duration,
+    scale: f64,
+) -> f64 {
     let seconds = duration.as_secs_f64();
     match source {
         TickSource::Simulation(simulation) => simulation.dx(cycle) * scale,
@@ -183,7 +189,13 @@ impl AnimationController {
     pub(crate) fn admit_value_metadata(&self) -> ValuePublication {
         let inner = self.inner.borrow_mut();
         let status = inner.status;
-        let drain = Self::enqueue_delivery(status, None, RetiredSources::new(), inner);
+        let drain = Self::enqueue_delivery(
+            status,
+            ValueChange::Notify,
+            None,
+            RetiredSources::new(),
+            inner,
+        );
         ValuePublication {
             controller: self.clone(),
             drain,
@@ -256,7 +268,7 @@ impl AnimationController {
         inner.run_start = seam.origin;
         let outgoing = commit();
         let status = inner.status;
-        let drain = Self::enqueue_delivery(status, displaced, retired, inner);
+        let drain = Self::enqueue_delivery(status, ValueChange::Notify, displaced, retired, inner);
         Ok((
             future,
             outgoing,

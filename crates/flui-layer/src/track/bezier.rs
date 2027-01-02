@@ -200,7 +200,7 @@ pub(super) fn cubic_through([start, first, second, end]: [f64; 4], parameter: f6
 /// `carry · d · u (1 - u)²`, which changes the velocity at the start alone, and
 /// `arrival · u² (1 - u)`, which changes it at the end alone. Both are zero at both ends, so
 /// the track still arrives at its resting value on time.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy)]
 pub struct CubicBezierTrack {
     curve: CubicBezier,
     start: TrackTime,
@@ -212,6 +212,24 @@ pub struct CubicBezierTrack {
     /// The curve's own slope over the fraction of the duration at the end, in units of the
     /// value, where the track arrives with no velocity; zero where it arrives with the curve's.
     arrival: f64,
+    /// Cached `start.saturating_add(duration)`.
+    settles_at: TrackTime,
+    /// Cached `duration.as_secs_f64()`.
+    duration_secs: f64,
+    /// Cached `1.0 / duration_secs`.
+    inv_duration_secs: f64,
+}
+
+impl PartialEq for CubicBezierTrack {
+    fn eq(&self, other: &Self) -> bool {
+        self.curve == other.curve
+            && self.start == other.start
+            && self.duration == other.duration
+            && self.from == other.from
+            && self.to == other.to
+            && self.carry == other.carry
+            && self.arrival == other.arrival
+    }
 }
 
 impl CubicBezierTrack {
@@ -233,9 +251,11 @@ impl CubicBezierTrack {
         if duration.is_zero() {
             return Err(TrackError::Duration);
         }
-        if start.saturating_add(duration) == TrackTime::REST {
+        let settles_at = start.saturating_add(duration);
+        if settles_at == TrackTime::REST {
             return Err(TrackError::NeverRests);
         }
+        let duration_secs = duration.as_secs_f64();
         Ok(Self {
             curve,
             start,
@@ -244,6 +264,9 @@ impl CubicBezierTrack {
             to,
             carry: 0.0,
             arrival: 0.0,
+            settles_at,
+            duration_secs,
+            inv_duration_secs: 1.0 / duration_secs,
         })
     }
 
@@ -306,14 +329,15 @@ impl CubicBezierTrack {
     /// The value and its velocity at `at`.
     #[must_use]
     pub fn evaluate(&self, at: TrackTime) -> TrackSample {
-        if at >= self.settles_at() {
+        if at >= self.settles_at {
             return TrackSample::resting(self.to);
         }
         if at < self.start {
             return TrackSample::resting(self.from);
         }
-        let seconds = self.duration.as_secs_f64();
-        let fraction = at.seconds_since(self.start) / seconds;
+        let seconds = self.duration_secs;
+        let inv_seconds = self.inv_duration_secs;
+        let fraction = at.seconds_since(self.start) * inv_seconds;
         let eased = self.curve.ease(fraction);
         let left = 1.0 - fraction;
         let span = self.to - self.from;
@@ -322,9 +346,9 @@ impl CubicBezierTrack {
                 + span * eased.value
                 + self.carry * seconds * fraction * left * left
                 + self.arrival * fraction * fraction * left,
-            velocity: span * eased.velocity / seconds
+            velocity: span * eased.velocity * inv_seconds
                 + self.carry * left * (1.0 - 3.0 * fraction)
-                + self.arrival * fraction * (2.0 - 3.0 * fraction) / seconds,
+                + self.arrival * fraction * (2.0 - 3.0 * fraction) * inv_seconds,
         }
     }
 
@@ -338,7 +362,7 @@ impl CubicBezierTrack {
         let (least, greatest) = self.curve.extent();
         let span = self.to - self.from;
         let (one, other) = (self.from + span * least, self.from + span * greatest);
-        let carried = self.carry * self.duration.as_secs_f64() * BENT;
+        let carried = self.carry * self.duration_secs * BENT;
         let arriving = self.arrival * BENT;
         (
             one.min(other).min(self.to) + carried.min(0.0) + arriving.min(0.0),
@@ -348,8 +372,8 @@ impl CubicBezierTrack {
 
     /// When the track arrives: its start plus its duration.
     #[must_use]
-    pub fn settles_at(&self) -> TrackTime {
-        self.start.saturating_add(self.duration)
+    pub const fn settles_at(&self) -> TrackTime {
+        self.settles_at
     }
 
     /// The value the track arrives at.

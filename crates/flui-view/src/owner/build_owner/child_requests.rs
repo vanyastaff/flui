@@ -3,7 +3,7 @@
 
 use super::BuildOwner;
 use crate::element::Lifecycle;
-use crate::element::child_manager::{ChildManager, Served, ServicePass};
+use crate::element::child_manager::{ChildManager, ServicePass, ServiceResult};
 use crate::tree::ElementTree;
 use flui_foundation::RenderId;
 use flui_foundation::panic::FirstPanic;
@@ -171,10 +171,11 @@ impl BuildOwner {
                 // No host to serve it yet: its demand waits for one.
                 continue;
             };
-            let served = failure.contain(|| self.serve_host(&manager, pass, tree, pipeline));
-            let unbuilt = match served {
-                Some(Served::Settled) => false,
-                Some(Served::Worked { unbuilt }) => {
+            let service_result =
+                failure.contain(|| self.serve_host(&manager, pass, tree, pipeline));
+            let unbuilt = match service_result {
+                Some(ServiceResult::Settled) => false,
+                Some(ServiceResult::Worked { unbuilt }) => {
                     hosts[worked] = id;
                     worked += 1;
                     unbuilt
@@ -239,7 +240,7 @@ impl BuildOwner {
         pass: ServicePass,
         tree: &mut ElementTree,
         pipeline: &PipelineCell,
-    ) -> Served {
+    ) -> ServiceResult {
         struct OwedWakeGuard<'a> {
             inbox: &'a super::super::external_build_inbox::ExternalBuildInbox,
             owed: bool,
@@ -259,16 +260,17 @@ impl BuildOwner {
         // Inline split-borrow (same pattern as `build_scope` catch_unwind).
         let partitioned_dirty_count = self.partitioned_dirty_count();
         let mut inline_owner = super::super::ElementOwner {
+            tree_seal: &mut self.tree_seal,
             global_keys: &mut self.global_keys,
             global_key_reservations: &mut self.global_key_reservations,
             dirty_elements: &mut self.dirty_elements,
             partitioned_dirty_count,
             dirty_reasons: &mut self.dirty_reasons,
             inactive_elements: &mut self.inactive_elements,
-            retired: &mut self.retired,
+            retired_stack: &mut self.retired_stack,
             pending_dependency_changes: &mut self.pending_dependency_changes,
-            keep_alive: self.keep_alive.clone(),
-            unmount_hooks: self.unmount_hooks.clone(),
+            keep_alive: &self.keep_alive,
+            unmount_hooks: &self.unmount_hooks,
             frame_wake: super::super::element_owner::FrameWake::AfterPass(&mut wake_guard.owed),
             external_inbox: &self.external_inbox,
             external_scheduler: &self.scheduler,

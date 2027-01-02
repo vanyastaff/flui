@@ -10,7 +10,9 @@ use crate::{
         pass::{FullscreenPipelineSpec, create_fullscreen_replace_pipeline},
         sheet::{Between, StepDraw},
     },
-    resources::memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
+    resources::memory::{
+        DrawTick, DroppedBytes, EvictionResult, HolderReport, MemoryClass, MemoryHolder,
+    },
     resources::uniform_pool::UniformPool,
 };
 
@@ -136,9 +138,9 @@ impl MemoryHolder for LutCache {
             .min()
     }
 
-    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, _need: u64) -> Evicted {
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, _need: u64) -> EvictionResult {
         if class != MemoryClass::Cache {
-            return Evicted::default();
+            return EvictionResult::default();
         }
         // At most 32 entries: every one older than `before` goes at once.
         let held = self.bytes();
@@ -149,7 +151,7 @@ impl MemoryHolder for LutCache {
         }
         let bytes = held - self.bytes();
         self.dropped.add(MemoryClass::Cache, bytes);
-        Evicted { bytes }
+        EvictionResult { bytes }
     }
 }
 
@@ -298,8 +300,6 @@ fn upload_lut(
         ColorLutKind::Lut3d { dimension, texels } => {
             let dim = u32::from(*dimension);
             let row_bytes = dim * 4;
-            let padded_row_bytes = row_bytes.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
-                * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
             let size = wgpu::Extent3d {
                 width: dim,
                 height: dim,
@@ -316,48 +316,21 @@ fn upload_lut(
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             });
-            if padded_row_bytes == row_bytes {
-                queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &texture,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    texels.as_ref(),
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(row_bytes),
-                        rows_per_image: Some(dim),
-                    },
-                    size,
-                );
-            } else {
-                let mut staging = vec![0_u8; (padded_row_bytes * dim * dim) as usize];
-                for z in 0..dim {
-                    for y in 0..dim {
-                        let src_off = ((z * dim + y) * row_bytes) as usize;
-                        let dst_off = ((z * dim + y) * padded_row_bytes) as usize;
-                        staging[dst_off..dst_off + row_bytes as usize]
-                            .copy_from_slice(&texels[src_off..src_off + row_bytes as usize]);
-                    }
-                }
-                queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &texture,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    &staging,
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(padded_row_bytes),
-                        rows_per_image: Some(dim),
-                    },
-                    size,
-                );
-            }
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                texels.as_ref(),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row_bytes),
+                    rows_per_image: Some(dim),
+                },
+                size,
+            );
             let view = texture.create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(wgpu::TextureViewDimension::D3),
                 ..Default::default()

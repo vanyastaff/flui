@@ -1,8 +1,10 @@
 use std::sync::Arc;
 
 use super::{
-    Bytecode, Compiler, ENTRY_HEADER_BYTES, Key, MAX_IDLE_RUNS, Malformed, Stages,
-    hlsl::{self, Group, Hlsl, Parsed, ParsedStage},
+    Bytecode, Compiler, ENTRY_HEADER_BYTES, Key, LeftToWgpu, MAX_IDLE_RUNS, MalformedPayload,
+    Stages,
+    hlsl::{self, Group, Hlsl, ParsedShader, ParsedStage},
+    shipped::ShippedBytecode,
 };
 use crate::device::{pipeline_descriptor::Stage, shader::Shader};
 
@@ -59,7 +61,7 @@ fn run_after(payload: &[u8], compiler: Compiler) -> Bytecode {
 /// ```
 /// ```diff
 /// src/device/bytecode.rs
-/// -        let code = match self.left(key) {
+/// -        let code = match self.shipped.code(key).or_else(|| self.left(key)) {
 /// -            Some(code) => code,
 /// -            None => self.compiled(key, hlsl).map_err(LeftToWgpu::NotCompiled)?,
 /// -        };
@@ -116,13 +118,13 @@ fn a_stage_that_differs_in_anything_has_bytecode_of_its_own() {
 /// than one.
 /// ```diff
 /// src/device/bytecode.rs
-/// -        let (code, found) = kept.compiled.get_or_build(key, || {
+/// -        let (code, object_origin) = kept.compiled.get_or_build(key, || {
 /// -            (kept.compiler.compile)(hlsl)
 /// -                .map(Code::new)
 /// -                .map_err(Arc::from)
 /// -        });
 /// +        let early = (kept.compiler.compile)(hlsl);
-/// +        let (code, found) = kept.compiled.get_or_build(key, || {
+/// +        let (code, object_origin) = kept.compiled.get_or_build(key, || {
 /// +            early.map(Code::new).map_err(Arc::from)
 /// +        });
 /// ```
@@ -158,8 +160,8 @@ fn threads_that_ask_for_one_stage_compile_it_once() {
 /// `Bytecode::refuse` and the last run saves nothing.
 /// ```diff
 /// src/device/bytecode.rs
-/// -            *idle_runs <= MAX_IDLE_RUNS && code.refused.get().is_none()
-/// +            *idle_runs <= MAX_IDLE_RUNS
+/// -        entries.retain(|(idle_runs, _, code)| *idle_runs <= MAX_IDLE_RUNS && !code.is_refused());
+/// +        entries.retain(|(idle_runs, _, _)| *idle_runs <= MAX_IDLE_RUNS);
 /// ```
 /// ```diff
 /// src/device/bytecode.rs
@@ -202,8 +204,8 @@ fn what_is_refused_is_not_used_again_nor_saved() {
 /// `Bytecode::from_payload` too and it goes while runs still ask for it.
 /// ```diff
 /// src/device/bytecode.rs
-/// -                left.idle_runs.saturating_add(1)
-/// +                left.idle_runs
+/// -                stored_bytecode.idle_runs.saturating_add(1)
+/// +                stored_bytecode.idle_runs
 /// ```
 /// ```diff
 /// src/device/bytecode.rs
@@ -226,7 +228,10 @@ fn bytecode_no_run_uses_goes_after_a_while() {
     let payload = next.unsaved_payload().expect("something was compiled");
     let last = run_after(&payload, compiler());
     // The one every run used, and what each of the runs compiled.
-    assert_eq!(last.0.left.lock().len(), 1 + usize::from(MAX_IDLE_RUNS) + 1);
+    assert_eq!(
+        last.run.stored_bytecodes.lock().len(),
+        1 + usize::from(MAX_IDLE_RUNS) + 1
+    );
     assert!(last.code(&stage("old")).is_ok());
     assert!(
         last.unsaved_payload().is_some(),
@@ -272,16 +277,16 @@ fn bytecode_used_after_a_save_does_not_age() {
 /// was let go, and a payload written in between lacks it.
 /// ```diff
 /// src/device/bytecode.rs
-/// -        let left = table.get_mut(&key)?;
-/// -        let before = std::mem::replace(&mut left.now, InThisRun::Used);
-/// -        let code = Arc::clone(&left.code);
+/// -        let stored_bytecode = table.get_mut(&key)?;
+/// -        let before = std::mem::replace(&mut stored_bytecode.now, InThisRun::Used);
+/// -        let code = Arc::clone(&stored_bytecode.code);
 /// -        drop(table);
-/// +        let mut left = table.remove(&key)?;
+/// +        let mut stored_bytecode = table.remove(&key)?;
 /// +        drop(table);
-/// +        let before = std::mem::replace(&mut left.now, InThisRun::Used);
-/// +        let code = Arc::clone(&left.code);
+/// +        let before = std::mem::replace(&mut stored_bytecode.now, InThisRun::Used);
+/// +        let code = Arc::clone(&stored_bytecode.code);
 /// +        std::thread::sleep(std::time::Duration::from_micros(50));
-/// +        self.0.left.lock().insert(key, left);
+/// +        self.run.stored_bytecodes.lock().insert(key, stored_bytecode);
 /// ```
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
@@ -314,7 +319,7 @@ fn a_payload_written_beside_other_threads_lacks_nothing() {
 /// Red-check: take the length of an entry on trust and the slice panics.
 /// ```diff
 /// src/device/bytecode.rs
-/// -            let (bytes, after) = after.split_at_checked(len).ok_or(Malformed)?;
+/// -            let (bytes, after) = after.split_at_checked(len).ok_or(MalformedPayload)?;
 /// +            let (bytes, after) = after.split_at(len);
 /// ```
 #[test]
@@ -323,7 +328,7 @@ fn a_payload_cut_short_is_refused() {
     for len in 1..payload.len() {
         assert_eq!(
             Bytecode::from_payload(compiler(), &payload[..len]).err(),
-            Some(Malformed),
+            Some(MalformedPayload),
             "{len} bytes"
         );
     }
@@ -333,7 +338,7 @@ fn a_payload_cut_short_is_refused() {
     let empty = &[&payload[..Key::BYTES], &[0; 5]].concat();
     assert_eq!(
         Bytecode::from_payload(compiler(), empty).err(),
-        Some(Malformed)
+        Some(MalformedPayload)
     );
 }
 
@@ -409,9 +414,9 @@ fn each_binding_is_read_from_the_register_wgpu_gives_it() {
         }"
         .into(),
     );
-    let parsed = Parsed::read(&shader.wgsl()).expect("naga reads it");
+    let parsed_shader = ParsedShader::read(&shader.wgsl()).expect("naga reads it");
     let fragment = ParsedStage {
-        parsed: &parsed,
+        parsed_shader: &parsed_shader,
         stage: Stage::new(&shader, "fs"),
     };
     let hlsl = hlsl::fragment(&groups, fragment, false).expect("naga writes it");
@@ -460,4 +465,89 @@ fn each_binding_is_read_from_the_register_wgpu_gives_it() {
     let mut unknown = groups.clone();
     unknown.push(Some(&storage));
     assert!(hlsl::fragment(&unknown, fragment, false).is_err());
+}
+
+/// A table with `groups` of sources, compiled as [`compiler`] does.
+fn shipped(groups: &[&[&str]]) -> ShippedBytecode {
+    let compiled = |source: &&str| (stage(source), source.as_bytes().into());
+    let groups: Vec<Vec<_>> = groups
+        .iter()
+        .map(|group| group.iter().map(compiled).collect())
+        .collect();
+    ShippedBytecode::read(ShippedBytecode::write(&groups))
+}
+
+/// A stage the engine ships is not compiled, and not saved for the next run either.
+///
+/// Red-check: leave `shipped` out of `Bytecode::code` and the stage is compiled.
+/// ```diff
+/// src/device/bytecode.rs
+/// -        let code = match self.shipped.code(key).or_else(|| self.left(key)) {
+/// +        let code = match self.left(key) {
+/// ```
+#[test]
+fn a_shipped_stage_is_neither_compiled_nor_saved() {
+    let run = Bytecode::empty(no_compiler()).shipping(shipped(&[&["one", "another"], &["third"]]));
+    for source in ["third", "one", "another"] {
+        assert_eq!(bytes_of(&run, source).as_deref(), Some(source.as_bytes()));
+    }
+    assert_eq!(run.unsaved_payload(), None);
+
+    let run = Bytecode::empty(compiler()).shipping(shipped(&[&["one"]]));
+    assert_eq!(bytes_of(&run, "two").as_deref(), Some(&b"two"[..]));
+    let next = run_after(&run.unsaved_payload().expect("compiled"), no_compiler());
+    assert_eq!(bytes_of(&next, "two").as_deref(), Some(&b"two"[..]));
+}
+
+/// A block is inflated for the first of its stages that is asked for, and let go of when nothing
+/// more is built; what the device refused is not handed to it again.
+///
+/// Red-check: let go of every block, or of none, in `ShippedBytecode::forget_inflated` and the count
+/// is another.
+/// ```diff
+/// src/device/bytecode/shipped.rs
+/// -            if inflated.as_deref().is_some_and(|codes| !is_in_use(codes)) {
+/// +            if inflated.is_some() {
+/// ```
+/// ```diff
+/// src/device/bytecode/shipped.rs
+/// -                *inflated = None;
+/// ```
+#[test]
+fn a_shipped_block_is_inflated_while_pipelines_are_built_and_keeps_a_refusal() {
+    let run = Bytecode::empty(no_compiler()).shipping(shipped(&[&["one"], &["two"], &["three"]]));
+    assert_eq!(run.shipped.inflated(), 0);
+    let stages = Stages {
+        vertex: run.code(&stage("one")).expect("shipped"),
+        fragment: None,
+    };
+    assert!(run.code(&stage("two")).is_ok());
+    assert_eq!(run.shipped.inflated(), 2);
+
+    run.forget_inflated();
+    assert_eq!(
+        run.shipped.inflated(),
+        1,
+        "the block a pipeline is made from"
+    );
+    run.refuse(&stages, &"no such register".into());
+    run.forget_inflated();
+    assert_eq!(run.shipped.inflated(), 1, "the block of the refused stage");
+    assert!(matches!(
+        run.code(&stage("one")),
+        Err(LeftToWgpu::Refused(_))
+    ));
+    assert_eq!(bytes_of(&run, "two").as_deref(), Some(&b"two"[..]));
+}
+
+/// A large group is cut into blocks, and each of its stages is found.
+#[test]
+fn a_group_of_many_stages_is_cut_into_blocks() {
+    let sources: Vec<String> = (0..5).map(|n| n.to_string().repeat(60 * 1024)).collect();
+    let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
+    let run = Bytecode::empty(no_compiler()).shipping(shipped(&[&sources]));
+    for source in &sources {
+        assert_eq!(bytes_of(&run, source).as_deref(), Some(source.as_bytes()));
+    }
+    assert_eq!(run.shipped.inflated(), 3, "two stages of 60 KiB a block");
 }

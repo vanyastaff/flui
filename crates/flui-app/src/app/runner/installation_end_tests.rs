@@ -11,7 +11,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use flui_platform::{Launch, OpenTarget, Opened};
+use flui_platform::{Launch, OpenTarget, OpenedItems};
 use flui_view::NewWindow;
 use flui_view::navigation::OpenDeclarations;
 use flui_view::prelude::*;
@@ -64,8 +64,8 @@ fn router(built: &Built) -> Router<Page> {
     })
 }
 
-fn link(url: &str) -> Opened {
-    Opened::bounded(
+fn link(url: &str) -> OpenedItems {
+    OpenedItems::bounded(
         [url.to_owned()],
         [],
         OpenTarget::Application,

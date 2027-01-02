@@ -109,7 +109,7 @@ mod lane {
     use super::guard::WindowsGuard;
     use super::held::{HeldButtons, HeldKeys, KeyInput, Keystroke};
     use super::keys::{self, KeyName, VirtualKey};
-    use super::safety::{self, Desk, Held, Landing, Refusal};
+    use super::safety::{self, Desk, HeldInputs, Landing, Refusal};
     use super::win32::{self, DeviceUnits, Hwnd, PointerDevice as SyntheticDevice};
     use super::{capture, screen, send_input, uia};
     use crate::coordinates::{DevicePoint, WindowGeometry};
@@ -117,7 +117,7 @@ mod lane {
     use crate::lane::aim::{self, Desktop, WindowFrame};
     use crate::lane::pacing::ECHO_WITHIN;
     use crate::lane::{
-        AccessibilityApi, ActingInput, ActivityGuard, Delivered, Lane, LaneCapabilities,
+        AccessibilityApi, ActingInput, ActivityGuard, DeliveryCount, Lane, LaneCapabilities,
         PositionFidelity, SendFailure, uninterrupted,
     };
     use crate::steps::OsEvent;
@@ -303,8 +303,8 @@ mod lane {
         }
 
         /// What the lane holds, as the safety rules read it.
-        fn held(&self) -> Held {
-            Held {
+        fn held(&self) -> HeldInputs {
+            HeldInputs {
                 buttons: self.buttons.bits(),
                 keys: self.keys.held().to_vec(),
             }
@@ -365,13 +365,13 @@ mod lane {
         }
 
         /// Send the keystrokes of `input` one by one, the desktop read again before each, each
-        /// recorded and said in `delivered` as soon as Windows took it, and then confirmed through
-        /// the guard's echo.
+        /// recorded and said in `delivery_count` as soon as Windows took it, and then confirmed
+        /// through the guard's echo.
         fn type_keys(
             &mut self,
             window: Hwnd,
             input: &KeyInput,
-            delivered: &mut Delivered,
+            delivery_count: &mut DeliveryCount,
         ) -> Result<()> {
             for stroke in self.keys.plan(input) {
                 self.checked(window, None)?;
@@ -379,7 +379,7 @@ mod lane {
                 let guard = &self.guard;
                 self.keys.deliver(
                     stroke,
-                    delivered,
+                    delivery_count,
                     || send_stroke(stroke),
                     || echo_since(guard, before),
                 )?;
@@ -387,12 +387,12 @@ mod lane {
             Ok(())
         }
 
-        /// Press or release `button`, said in `delivered` as soon as Windows took it.
+        /// Press or release `button`, said in `delivery_count` as soon as Windows took it.
         fn mouse_button(
             &mut self,
             button: PointerButton,
             pressed: bool,
-            delivered: &mut Delivered,
+            delivery_count: &mut DeliveryCount,
         ) -> Result<()> {
             let swapped = win32::buttons_swapped();
             let physical = match button {
@@ -413,7 +413,7 @@ mod lane {
             self.buttons.deliver(
                 physical,
                 pressed,
-                delivered,
+                delivery_count,
                 || win32::mouse_button(physical, pressed),
                 || echo_since(guard, before),
             )
@@ -425,7 +425,7 @@ mod lane {
             &mut self,
             window: Hwnd,
             event: &OsEvent,
-            delivered: &mut Delivered,
+            delivery_count: &mut DeliveryCount,
         ) -> Result<()> {
             match event {
                 OsEvent::PointerMove {
@@ -454,7 +454,7 @@ mod lane {
                 } => {
                     let Some(kind) = kind_of(*kind) else {
                         aim::aim_press(self, *at)?;
-                        return self.mouse_button(*button, true, delivered);
+                        return self.mouse_button(*button, true, delivery_count);
                     };
                     aim::admitted(self, *at)?;
                     // Making the first of a kind takes a while, in which the desktop may have changed.
@@ -463,7 +463,7 @@ mod lane {
                     }
                     let device = self.synthetic.of(kind)?;
                     self.contacts.down(pointer, kind, *at, |frame| {
-                        delivered
+                        delivery_count
                             .send(&ActingInput, || device.inject(frame))
                             .map_err(Error::from)
                     })
@@ -477,13 +477,13 @@ mod lane {
                     Some(kind) => {
                         let device = self.synthetic.of(kind)?;
                         self.contacts.up(pointer, kind, |frame| {
-                            delivered
+                            delivery_count
                                 .send(&ActingInput, || device.inject(frame))
                                 .map_err(Error::from)
                         })
                     }
                     None => aim::aim_release(self, *at, |lane| {
-                        lane.mouse_button(*button, false, delivered)
+                        lane.mouse_button(*button, false, delivery_count)
                     }),
                 },
                 OsEvent::Scroll {
@@ -497,7 +497,7 @@ mod lane {
                         return Ok(());
                     }
                     let before = self.guard.echoes();
-                    delivered.send(&ActingInput, || win32::wheel(*delta_x, *delta_y))?;
+                    delivery_count.send(&ActingInput, || win32::wheel(*delta_x, *delta_y))?;
                     echo_since(&self.guard, before)
                 }
                 _ => Ok(()),
@@ -615,13 +615,17 @@ mod lane {
         }
 
         fn send(&mut self, event: &OsEvent) -> Result<()> {
-            self.send_counted(event, &mut Delivered::default())
+            self.send_counted(event, &mut DeliveryCount::default())
         }
 
         /// A key event or text is a keystroke or several, a button, a contact's press or release
         /// and a turn of the wheel one input each, each said once Windows took it, so text cut
         /// part way is partly sent.
-        fn send_counted(&mut self, event: &OsEvent, delivered: &mut Delivered) -> Result<()> {
+        fn send_counted(
+            &mut self,
+            event: &OsEvent,
+            delivery_count: &mut DeliveryCount,
+        ) -> Result<()> {
             // `send_guarded` refuses it first; a caller that sends directly hears the same.
             if matches!(event, OsEvent::Composition(_)) {
                 return Err(crate::lane::no_composition(self.name()));
@@ -633,9 +637,9 @@ mod lane {
             let _units = DeviceUnits::enter();
             let (window, _) = self.target()?;
             if let Some(input) = self.key_input(event)? {
-                return self.type_keys(window, &input, delivered);
+                return self.type_keys(window, &input, delivery_count);
             }
-            self.pointer(window, event, delivered)
+            self.pointer(window, event, delivery_count)
         }
 
         fn release_all(&mut self) -> Result<()> {

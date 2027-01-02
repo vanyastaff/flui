@@ -241,7 +241,7 @@ impl BuildOwner {
 
     /// The phase this owner's builds are published into: the UI runtime's
     /// once [`set_build_in_progress`](Self::set_build_in_progress) joined it.
-    /// A host binds the registries it owns (a presentation's `Vsync`) to it.
+    /// A host binds the registries it owns (a presentation's `AnimationRegistry`) to it.
     #[must_use]
     pub fn build_phase(&self) -> flui_foundation::BuildPhase {
         self.reactive.build_phase()

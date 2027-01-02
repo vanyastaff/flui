@@ -22,7 +22,7 @@
 //!   scroll fling that rest at a precomputed time
 //! - [`AnimatedValue`] - An owned value driven by [`MotionSpec`], with
 //!   velocity-preserving retargeting (`#[derive(MotionValue)]` for custom types)
-//! - [`Vsync`] - The registry handle a tree hands its controllers; a presentation's
+//! - [`AnimationRegistry`] - The registry handle a tree hands its controllers; a presentation's
 //!   frame driver alone ticks and closes it (ADR-0382)
 //! - [`AnimationError`] - Error type for animation operations
 //!
@@ -109,11 +109,10 @@
 )]
 extern crate self as flui_animation;
 
-#[cfg(test)]
-mod test_cases;
-
 mod animated_value;
 mod animation;
+mod animation_registry;
+mod animation_registry_update;
 mod builder;
 mod channels;
 mod constant;
@@ -137,8 +136,6 @@ mod stagger;
 mod switch;
 mod turn;
 mod tween;
-mod vsync;
-mod vsync_update;
 
 // The frame driver's seam for flui-runtime and test hosts (ADR-0382).
 #[doc(hidden)]
@@ -154,9 +151,10 @@ mod tween_types;
 // Re-exports from animation modules
 pub use animated_value::{AnimatedValue, AnimatedValueBuilder, AnimatedValueView, MotionUpdate};
 pub use animation::{Animation, StatusCallback, StatusObserver};
+pub use animation_registry_update::{AnimationRegistryPublication, AnimationRegistryUpdate};
 pub use builder::{AnimationControllerBuilder, ValueRange};
 pub use constant::{ConstantAnimation, UNIT_END_ANIMATION, UNIT_START_ANIMATION};
-pub use controller::AnimationController;
+pub use controller::{AnimationController, MotionSample, TickDemand};
 pub use curved::CurvedAnimation;
 pub use driven::DrivenController;
 pub use error::{AnimationError, AnimationInput, RangeDefect};
@@ -178,20 +176,21 @@ pub use simulation::{
     SpringSimulation, SpringType, Tolerance,
 };
 pub use stagger::{Stagger, StaggerOrigin};
-pub use vsync_update::{VsyncPublication, VsyncUpdate};
 // `#[derive(MotionValue)]` shares the trait's name in the macro namespace (as
 // serde's `Serialize` does), so one `use flui_animation::MotionValue` brings in
 // both; interpolation is the separate `flui_foundation::geometry::Lerp` derive.
+pub use animation_registry::{
+    AnimationRegistration, AnimationRegistrationError, AnimationRegistry, NextTick, ScreenTime,
+};
 pub use flui_macros::MotionValue;
 pub use switch::AnimationSwitch;
 pub use tween::TweenAnimation;
-pub use vsync::{Vsync, VsyncRegistration, VsyncRegistrationError};
 
 // Re-exports from data type modules
 pub use curve::{
-    Bounce, Cubic, Curve, CurveError, CurveParameter, Decelerate, Ease, Elastic, Flipped, Interval,
-    JumpAt, Linear, LinearStop, PiecewiseLinear, PiecewiseLinearError, SharedCurve, Split,
-    SpringCurve, Steps, ThreePointCubic,
+    Bounce, Cubic, Curve, CurveError, CurveParameter, Decelerate, Ease, Elastic, FlippedCurve,
+    Interval, JumpAt, Linear, LinearStop, PiecewiseLinear, PiecewiseLinearError, SharedCurve,
+    Split, SpringCurve, Steps, ThreePointCubic,
 };
 pub use status::{AnimationBehavior, AnimationStatus};
 pub use tween_types::{Animatable, IntTween, Rounding, Tween};

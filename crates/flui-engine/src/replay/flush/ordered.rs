@@ -48,7 +48,7 @@ use crate::{
     replay::{GpuReplay, ReplayContext, quad},
     resources::{
         glyph_atlas::GlyphBindings,
-        memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
+        memory::{DrawTick, DroppedBytes, EvictionResult, HolderReport, MemoryClass, MemoryHolder},
         uniform_pool::{DynamicUniformBinding, RingBlock},
     },
     shaders::keys::BlendSources,
@@ -639,20 +639,20 @@ impl MemoryHolder for GradientStopRamp {
             .filter(|tick| *tick < now)
     }
 
-    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, _need: u64) -> Evicted {
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, _need: u64) -> EvictionResult {
         if class != MemoryClass::Transient
             || self.ramp.is_none()
             || self.cursor_rows != 0
             || self.last_used >= before
         {
-            return Evicted::default();
+            return EvictionResult::default();
         }
         let bytes = self.held_bytes();
         self.dropped.add(MemoryClass::Transient, bytes);
         self.ramp = None;
         self.retired.clear();
         self.retired.shrink_to_fit();
-        Evicted { bytes }
+        EvictionResult { bytes }
     }
 
     fn max_age(&self, class: MemoryClass) -> Option<u64> {
@@ -760,8 +760,8 @@ mod gradient_ramp_tests {
         // Next draw that does not touch the ramp allows the ledger to evict it.
         ledger.advance_tick();
         ramp.begin_draw(ledger.tick());
-        let evicted = evict_to(&mut ledger, &mut [&mut ramp], 0);
-        assert_eq!(evicted.bytes, ramp_bytes(32));
+        let eviction_result = evict_to(&mut ledger, &mut [&mut ramp], 0);
+        assert_eq!(eviction_result.bytes, ramp_bytes(32));
         let done = SubmissionSerial::default();
         ledger.sweep(done, done);
         assert_eq!(ledger.measure(&mut [&mut ramp]).transient, 0);

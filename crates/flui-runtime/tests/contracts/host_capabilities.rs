@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_platform::capability::{
-    Abandoned, Capability, CapabilityRegistrar, OwnerPoster, OwnerRetired, ProviderContext,
+    AbandonedReason, Capability, CapabilityRegistrar, OwnerPoster, OwnerRetired, ProviderContext,
 };
 use flui_platform::{Unsupported, UnsupportedReason};
 use flui_runtime::capability::{CapabilityRegistry, HostCapabilities};
@@ -23,16 +23,16 @@ impl Capability for Greeting {
 
 /// What the provider saw and kept on each acquisition.
 #[derive(Default)]
-struct Seen {
+struct AcquisitionLog {
     had_window: Cell<Option<bool>>,
     poster: RefCell<Option<OwnerPoster>>,
 }
 
-/// A scope over a registry whose greeting provider records into `seen`,
+/// A scope over a registry whose greeting provider records into `acquisition_log`,
 /// with a wake that counts.
-fn scope(seen: &Rc<Seen>) -> (HostCapabilities, Arc<AtomicUsize>) {
+fn scope(acquisition_log: &Rc<AcquisitionLog>) -> (HostCapabilities, Arc<AtomicUsize>) {
     let mut registrar = CapabilityRegistrar::new();
-    let recorded = Rc::clone(seen);
+    let recorded = Rc::clone(acquisition_log);
     registrar.provide::<Greeting>(move |ctx: &ProviderContext<'_>| {
         recorded.had_window.set(Some(ctx.window().is_some()));
         recorded.poster.replace(Some(ctx.owner().clone()));
@@ -54,11 +54,11 @@ fn scope(seen: &Rc<Seen>) -> (HostCapabilities, Arc<AtomicUsize>) {
 /// refused as not registered, naming it.
 #[test]
 fn a_host_scope_acquires_with_no_window() {
-    let seen = Rc::default();
-    let (scope, _) = scope(&seen);
+    let acquisition_log = Rc::default();
+    let (scope, _) = scope(&acquisition_log);
     assert_eq!(scope.acquire::<Greeting>().as_deref(), Ok("hello"));
     assert_eq!(
-        seen.had_window.get(),
+        acquisition_log.had_window.get(),
         Some(false),
         "no window in the context"
     );
@@ -78,10 +78,10 @@ fn a_host_scope_acquires_with_no_window() {
 /// returned.
 #[test]
 fn a_host_scope_contains_a_panicking_job() {
-    let seen = Rc::default();
-    let (scope, wakes) = scope(&seen);
+    let acquisition_log = Rc::default();
+    let (scope, wakes) = scope(&acquisition_log);
     let _ = scope.acquire::<Greeting>();
-    let poster = seen
+    let poster = acquisition_log
         .poster
         .borrow()
         .clone()
@@ -113,10 +113,10 @@ fn a_host_scope_contains_a_panicking_job() {
 /// and a completion still pending ends as abandoned by its owner.
 #[test]
 fn a_host_scope_refuses_posts_after_retirement() {
-    let seen = Rc::default();
-    let (scope, _) = scope(&seen);
+    let acquisition_log = Rc::default();
+    let (scope, _) = scope(&acquisition_log);
     let _ = scope.acquire::<Greeting>();
-    let poster = seen
+    let poster = acquisition_log
         .poster
         .borrow()
         .clone()
@@ -140,7 +140,7 @@ fn a_host_scope_refuses_posts_after_retirement() {
         (pending, completion, resolver)
     };
     let (_pending, mut completion, _resolver) = completions;
-    assert_eq!(completion.poll(), Some(Err(Abandoned::OwnerRetired)));
+    assert_eq!(completion.poll(), Some(Err(AbandonedReason::OwnerRetired)));
 
     assert!(scope.retire().held().is_none());
     assert_eq!(poster.post(|| {}), Err(OwnerRetired));

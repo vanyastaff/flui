@@ -40,7 +40,7 @@ use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, WM_RENDERFORMAT};
 
-use super::session::{CONCEALMENT_FORMATS, EXCLUDE, FAIL_NEXT_PREPARE, Prepared, registered};
+use super::session::{CONCEALMENT_FORMATS, EXCLUDE, FAIL_NEXT_PREPARE, PreparedFormat, registered};
 use super::*;
 use crate::clipboard::cf_html;
 use crate::clipboard::lane::MAX_WAITING;
@@ -127,7 +127,8 @@ impl Drop for ClipboardTest {
                         return false;
                     }
                     attempt.into_iter().all(|(format, bytes)| {
-                        Prepared::try_new(format, &bytes).is_ok_and(|prepared| prepared.hand_over())
+                        PreparedFormat::try_new(format, &bytes)
+                            .is_ok_and(|prepared_format| prepared_format.hand_over())
                     })
                 }
             });
@@ -364,7 +365,7 @@ fn a_write_that_cannot_be_made_leaves_the_clipboard_as_it_was() {
 /// for in a read, such a name is on no clipboard.
 #[test]
 fn a_write_whose_format_cannot_be_registered_is_refused_whole() {
-    use flui_platform::transfer::data::{Mime, TransferLimits, TransferPayload};
+    use flui_platform::transfer::{Mime, TransferLimits, TransferPayload};
     use flui_platform::{ClipboardAsk, ClipboardFormat, ClipboardPayloadRead};
 
     let _test = ClipboardTest::begin();
@@ -479,11 +480,13 @@ unsafe extern "system" fn late_renderer(
                 ));
                 let wide: Vec<u16> = RENDERED.encode_utf16().chain(std::iter::once(0)).collect();
                 let bytes: Vec<u8> = wide.iter().flat_map(|unit| unit.to_le_bytes()).collect();
-                if let Ok(prepared) = Prepared::try_new(CF_UNICODETEXT.0 as u32, &bytes) {
+                if let Ok(prepared_format) =
+                    PreparedFormat::try_new(CF_UNICODETEXT.0 as u32, &bytes)
+                {
                     // SAFETY: Win32 holds the clipboard open for the renderer
                     // while it answers `WM_RENDERFORMAT`, which is what
                     // `hand_over` asks.
-                    let _ = unsafe { prepared.hand_over() };
+                    let _ = unsafe { prepared_format.hand_over() };
                 }
                 return LRESULT(0);
             }
@@ -808,10 +811,11 @@ fn copy_from_another_window(text: &'static str) {
             EmptyClipboard().expect("the clipboard empties");
             for name in CONCEALMENT_FORMATS {
                 let format = registered(name).expect("a registered format");
-                let marker = Prepared::try_new(format, &EXCLUDE.to_le_bytes()).expect("memory");
+                let marker =
+                    PreparedFormat::try_new(format, &EXCLUDE.to_le_bytes()).expect("memory");
                 assert!(marker.hand_over(), "a marker lands");
             }
-            let text = Prepared::utf16(CF_UNICODETEXT.0 as u32, text).expect("memory");
+            let text = PreparedFormat::utf16(CF_UNICODETEXT.0 as u32, text).expect("memory");
             assert!(text.hand_over(), "the text lands");
             let _ = CloseClipboard();
             let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(window);
@@ -883,7 +887,7 @@ fn an_expiring_entry_clears_only_while_the_clipboard_still_holds_it() {
 
 #[test]
 fn windows_clipboard_round_trips_html_and_custom_mime_and_enforces_limits() {
-    use flui_platform::transfer::data::{Mime, TransferLimits, TransferPayload};
+    use flui_platform::transfer::{Mime, TransferLimits, TransferPayload};
     use flui_platform::{ClipboardAsk, ClipboardFormat, ClipboardPayloadRead};
 
     let _test = ClipboardTest::begin();
@@ -954,7 +958,7 @@ fn windows_clipboard_round_trips_html_and_custom_mime_and_enforces_limits() {
 /// HTML in, as markup written as HTML has.
 #[test]
 fn html_written_as_a_media_type_carries_the_header_of_html_format() {
-    use flui_platform::transfer::data::{Mime, TransferPayload};
+    use flui_platform::transfer::{Mime, TransferPayload};
 
     let _test = ClipboardTest::begin();
     let clipboard = WindowsClipboard::new();
@@ -975,7 +979,7 @@ fn html_written_as_a_media_type_carries_the_header_of_html_format() {
 /// list under its own name; one Explorer copied reads as a list.
 #[test]
 fn files_cross_the_clipboard_in_the_form_explorer_takes() {
-    use flui_platform::transfer::data::{Mime, TransferLimits, TransferPayload};
+    use flui_platform::transfer::{Mime, TransferLimits, TransferPayload};
     use flui_platform::{ClipboardAsk, ClipboardFormat, ClipboardPayloadRead};
 
     let _test = ClipboardTest::begin();
@@ -1008,12 +1012,13 @@ fn files_cross_the_clipboard_in_the_form_explorer_takes() {
 
     let foreign = crate::drag::file_drop::encode(&file).expect("a local file");
     submit(Task::Look(Box::new(move || {
-        let prepared = super::session::Prepared::try_new(files, &foreign).expect("memory");
+        let prepared_format =
+            super::session::PreparedFormat::try_new(files, &foreign).expect("memory");
         // SAFETY: a look runs on the clipboard thread inside its open session,
         // which is emptied here before the memory is handed over.
         unsafe {
             windows::Win32::System::DataExchange::EmptyClipboard().expect("emptied");
-            assert!(prepared.hand_over());
+            assert!(prepared_format.hand_over());
         }
     })));
     assert_eq!(read(), Ok(Some(file)));

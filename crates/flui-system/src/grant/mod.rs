@@ -306,7 +306,7 @@ impl Grants {
             .sandbox
             .when_read(start, || read_sandbox(&*reader, &completions))
         {
-            Ok(Some(ticket)) => state.waits_in(&self.sandbox, ticket),
+            Ok(Some(ticket)) => state.wait_in(&self.sandbox, ticket),
             Ok(None) => {}
             Err(TooManyWaiting) => {
                 if let Some(caller) = caller.take() {

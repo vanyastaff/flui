@@ -16,7 +16,7 @@
 //!
 //! An affine matrix whose linear block collapses an axis (zero scale) has no orientation of
 //! its own: its scales are kept, and the rotation and shear are left for the caller to take
-//! from the other endpoint ([`Decomposed::Collapsed`]).
+//! from the other endpoint ([`DecomposedEndpoint::Collapsed`]).
 
 use crate::geometry::{Matrix4, UnitQuaternion};
 
@@ -34,7 +34,7 @@ pub(super) struct Parts {
 
 /// The outcome of decomposing one endpoint.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum Decomposed {
+pub(super) enum DecomposedEndpoint {
     /// A full decomposition.
     Full(Parts),
     /// An affine matrix with a collapsed axis: perspective, translation and scale are its
@@ -103,16 +103,16 @@ fn solve_transposed(c: [[f64; 3]; 3], b: [f64; 3]) -> Option<[f64; 3]> {
 }
 
 /// Decomposes `matrix` (finite elements expected; the caller filters the rest).
-pub(super) fn decompose(matrix: &Matrix4) -> Decomposed {
+pub(super) fn decompose(matrix: &Matrix4) -> DecomposedEndpoint {
     let m33 = at(&matrix.m, 3, 3);
     if m33 == 0.0 {
-        return Decomposed::Singular;
+        return DecomposedEndpoint::Singular;
     }
     let m = matrix.m.map(|v| v / m33);
     // A tiny m33 can push finite elements past f64::MAX; such a matrix has no
     // finite decomposition, so it takes the discrete path.
     if !m.iter().all(|v| v.is_finite()) {
-        return Decomposed::Singular;
+        return DecomposedEndpoint::Singular;
     }
     let columns = [0, 1, 2].map(|col| [at(&m, 0, col), at(&m, 1, col), at(&m, 2, col)]);
     let translation = [at(&m, 0, 3), at(&m, 1, 3), at(&m, 2, 3)];
@@ -122,7 +122,7 @@ pub(super) fn decompose(matrix: &Matrix4) -> Decomposed {
         [0.0, 0.0, 0.0, 1.0]
     } else {
         let Some(pi) = solve_transposed(columns, bottom) else {
-            return Decomposed::Singular;
+            return DecomposedEndpoint::Singular;
         };
         [pi[0], pi[1], pi[2], 1.0 - dot(pi, translation)]
     };
@@ -152,7 +152,7 @@ pub(super) fn decompose(matrix: &Matrix4) -> Decomposed {
     }
 
     let [Some(q0), Some(q1), Some(q2)] = axes else {
-        return Decomposed::Collapsed(Parts {
+        return DecomposedEndpoint::Collapsed(Parts {
             perspective,
             translation,
             scale,
@@ -174,7 +174,7 @@ pub(super) fn decompose(matrix: &Matrix4) -> Decomposed {
     } else {
         ([q0, q1, q2], scale)
     };
-    Decomposed::Full(Parts {
+    DecomposedEndpoint::Full(Parts {
         perspective,
         translation,
         scale,

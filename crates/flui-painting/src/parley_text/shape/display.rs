@@ -7,7 +7,7 @@ use smallvec::SmallVec;
 
 use super::cutting::PAST_THE_BOX;
 use super::kept_line::{KeptLine, KeptRun};
-use super::{ParagraphLayout, SpanEnds, Unpainted};
+use super::{NoBrush, ParagraphLayout, SpanEnds};
 use crate::display_list::{FontBlob, FontFace, InkBox, InkReach, OwnFill, RunData};
 use crate::display_list::{
     INLINE_COORDS, INLINE_FACES, INLINE_GLYPHS, INLINE_RUNS, INLINE_SPANS, ShapedGlyph,
@@ -38,10 +38,14 @@ impl ParagraphLayout {
     pub(crate) fn ink(&self) -> Option<Rect<f64>> {
         let ink_of_kept = || {
             let lines = self.kept_lines(self.shaping.layout());
-            ink_of(lines, |run, _| Pens::of(run.positioned_glyphs()))
+            ink_of(lines, |run, _| Pens::of_run(run))
         };
-        let ink = if self.shaping_places_lines() {
-            *self.shaping.ink.get_or_init(ink_of_kept)
+        let known = match &self.counted_lines {
+            Some(counted) if self.is_label() => Some(&counted.ink),
+            _ => self.shaping_places_lines().then_some(&self.shaping.ink),
+        };
+        let ink = if let Some(known) = known {
+            *known.get_or_init(ink_of_kept)
         } else if self.knows_ink() {
             ink_of_kept()
         } else {
@@ -50,35 +54,34 @@ impl ParagraphLayout {
         ink.map(InkBox::rect)
     }
 
-    /// Whether [`Self::ink`] is what the painting says of itself, and not a wider box: a layout
+    /// Whether [`Self::ink`] is what the painting says of itself, and not a wider box: a layout or a label
     /// holds the kept lines, and none is cut or ends with a hyphen the layout has not.
     pub(crate) fn knows_ink(&self) -> bool {
-        self.counted.is_none() && self.cutting.is_none() && !self.ends_with_a_hyphen()
+        let holds_lines = self.counted_lines.is_none() || self.is_label();
+        holds_lines && self.cutting.is_none() && !self.ends_with_a_hyphen()
     }
 
-    /// The kept lines as `layout`, one that holds them, has them, or the one line of a label where
+    /// The kept lines as `layout`, one that holds them, has them, or the lines of a label where
     /// its box puts it.
     fn kept_lines<'l>(
         &'l self,
-        layout: Option<&'l Layout<Unpainted>>,
+        layout: Option<&'l Layout<NoBrush>>,
     ) -> impl Iterator<Item = KeptLine<'l>> {
         let set = layout.into_iter().flat_map(Layout::lines).take(self.kept());
-        let label = self.shaping.label().map(|label| KeptLine::Label {
-            label,
-            start: self.line_start(0.0, label.line.advance),
-        });
-        set.map(KeptLine::Set).chain(label)
+        set.map(KeptLine::Set)
+            .chain(self.label_rows().map(KeptLine::Label))
     }
 
     /// Whether the kept lines stand where the shaping says, and not where a box moves a label or a
     /// width counted or cut them: what is found of them once is so for each layout that shares it.
     fn shaping_places_lines(&self) -> bool {
-        self.knows_ink() && !(self.is_label() && self.alignment.is_some())
+        let is_moved = self.alignment.is_some() || self.counted_lines.is_some();
+        self.knows_ink() && !(self.is_label() && is_moved)
     }
 
     /// How far past an end of what is seen of a kept line its white space hangs at most.
-    fn hang(&self) -> f32 {
-        if let Some(counted) = &self.counted {
+    pub(super) fn hang(&self) -> f32 {
+        if let Some(counted) = &self.counted_lines {
             return counted.hang;
         }
         let cuts = self
@@ -129,7 +132,7 @@ impl ParagraphLayout {
         let back = match &self.cutting {
             Some(cutting) => cutting.back,
             // A line a layout holds is here for the hyphen it ends with; no counted one has such letters.
-            None if self.counted.is_none() && self.shaping.steps_back() => {
+            None if self.counted_lines.is_none() && self.shaping.steps_back() => {
                 let lines = self.shaping.layout().into_iter().flat_map(Layout::lines);
                 steps_back_by(lines.take(self.kept()))
             }
@@ -176,7 +179,7 @@ impl ParagraphLayout {
         // Where a glyph is drawn whose cluster starts at a byte, and what in.
         let place = |byte: usize, across: f32| {
             let Some(ends) = &ends else {
-                return Some(Placed {
+                return Some(GlyphPlacement {
                     across,
                     fill: None,
                     hyphen: None,
@@ -185,7 +188,7 @@ impl ParagraphLayout {
             let span = ends.at(byte);
             casts
                 .is_none_or(|casts| span.is_some_and(casts))
-                .then(|| Placed {
+                .then(|| GlyphPlacement {
                     across,
                     fill: span.and_then(|span| fills.own(span)),
                     hyphen: None,
@@ -199,26 +202,26 @@ impl ParagraphLayout {
             painting.reserve(self.kept_lines(self.parley_lines()), fills.changes());
         }
         // What becomes of each glyph of a line, in the order its runs come in.
-        let mut placed: PlacedGlyphs = SmallVec::new();
+        let mut placements: PlacedGlyphs = SmallVec::new();
         for shown in self.shown_lines() {
             let (start, baseline) = shown.line.origin();
             let down = shown.baseline - baseline;
             painting.line = shown.baseline;
             let across = shown.start - start;
-            let each = ends.is_some() || shown.hidden.is_some() || shown.hyphen.is_some();
-            placed.clear();
+            let each = ends.is_some() || shown.hidden_text.is_some() || shown.hyphen.is_some();
+            placements.clear();
             let ellipsis_at = if each {
-                shown.place_glyphs(across, place, &mut placed)
+                shown.place_glyphs(across, place, &mut placements)
             } else {
                 None
             };
             if let Some(cutting) = hiding.filter(|_| ellipsis_at.is_some()) {
-                painting.reserve_cut(placed.iter().flatten().count(), &cutting.ellipsis);
+                painting.reserve_cut(placements.iter().flatten().count(), &cutting.ellipsis);
             }
             let mut taken = 0;
             for glyph_run in shown.line.glyph_runs() {
                 if each {
-                    taken += painting.add_some(&glyph_run, down, &placed[taken..]);
+                    taken += painting.add_some(&glyph_run, down, &placements[taken..]);
                 } else {
                     painting.add(&glyph_run, down, across);
                 }
@@ -268,7 +271,7 @@ impl ParagraphLayout {
 
 /// Where a glyph is drawn, and what in.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Placed {
+pub(super) struct GlyphPlacement {
     /// How far it is moved from where its line has it.
     pub(super) across: f32,
     /// Its span's fill; `None` for the paragraph's.
@@ -286,7 +289,7 @@ pub(super) enum ShownHyphen {
     Past { glyph: u16, x: f32 },
 }
 
-impl Placed {
+impl GlyphPlacement {
     /// What is drawn for `glyph` of a run on `baseline`, each with how far it is moved across.
     pub(super) fn shown(self, glyph: Glyph, baseline: f32) -> impl Iterator<Item = (Glyph, f32)> {
         let (id, past) = match self.hyphen {
@@ -308,7 +311,7 @@ impl Placed {
 
 /// What becomes of each glyph of a line, in the order its runs come in; `None` for a hidden one. Off
 /// the heap for as many as a label has.
-pub(super) type PlacedGlyphs = SmallVec<[Option<Placed>; 64]>;
+pub(super) type PlacedGlyphs = SmallVec<[Option<GlyphPlacement>; 64]>;
 
 impl Shaping {
     /// How far any glyph of the shaping inks from its pen across, or from the end of its cluster where
@@ -377,18 +380,24 @@ impl Painting {
         self.collect(glyph_run, down, None, glyphs);
     }
 
-    /// [`add`](Self::add) of the glyphs `placed` says are drawn, each where and with the fill it
-    /// says: a run for each stretch of one. Answers how many of `placed` are the run's.
-    fn add_some(&mut self, glyph_run: &KeptRun<'_>, down: f32, placed: &[Option<Placed>]) -> usize {
+    /// [`add`](Self::add) of the glyphs `placement` says are drawn, each where and with the fill it
+    /// says: a run for each stretch of one. Answers how many of `placement` are the run's.
+    fn add_some(
+        &mut self,
+        glyph_run: &KeptRun<'_>,
+        down: f32,
+        placements: &[Option<GlyphPlacement>],
+    ) -> usize {
         let count = glyph_run.glyph_count();
         let mut glyphs = glyph_run
             .positioned_glyphs()
-            .zip(placed)
-            .filter_map(|(glyph, placed)| Some((glyph, (*placed)?)))
+            .zip(placements)
+            .filter_map(|(glyph, placement)| Some((glyph, (*placement)?)))
             .peekable();
-        while let Some(&(_, Placed { fill, .. })) = glyphs.peek() {
-            let stretch = std::iter::from_fn(|| glyphs.next_if(|(_, placed)| placed.fill == fill))
-                .flat_map(|(glyph, placed)| placed.shown(glyph, glyph_run.baseline()));
+        while let Some(&(_, GlyphPlacement { fill, .. })) = glyphs.peek() {
+            let stretch =
+                std::iter::from_fn(|| glyphs.next_if(|(_, placement)| placement.fill == fill))
+                    .flat_map(|(glyph, placement)| placement.shown(glyph, glyph_run.baseline()));
             self.collect(glyph_run, down, fill, stretch);
         }
         count
@@ -656,6 +665,20 @@ impl Pens {
             pens.add(glyph.x, glyph.y);
         }
         pens
+    }
+
+    /// The pens of `run` where its glyphs stand. The letters of a label follow one another, so the outermost
+    /// pens are those of the first and the last.
+    fn of_run(run: &KeptRun<'_>) -> Self {
+        let KeptRun::Label(row) = run else {
+            return Self::of(run.positioned_glyphs());
+        };
+        row.last_pen().map_or(Self::NONE, |last| Self {
+            min_x: row.start(),
+            max_x: last,
+            min_y: run.baseline(),
+            max_y: run.baseline(),
+        })
     }
 
     /// Adds a glyph whose pen is at `x` on a baseline at `y`.

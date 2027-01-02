@@ -34,12 +34,12 @@ impl NotWritten {
 
 /// A shader read and checked by naga, from which the HLSL of each of its stages is written.
 #[derive(Debug)]
-pub(crate) struct Parsed {
+pub(crate) struct ParsedShader {
     module: Module,
     info: ModuleInfo,
 }
 
-impl Parsed {
+impl ParsedShader {
     /// Reads `wgsl`. What the device can do is not asked here: a shader it refuses fails as a
     /// pipeline, and wgpu is then given the text and says why.
     pub(crate) fn read(wgsl: &str) -> Result<Self, NotWritten> {
@@ -70,7 +70,7 @@ pub(crate) struct Hlsl {
 /// A stage of a pipeline and what naga read of its shader.
 #[derive(Clone, Copy)]
 pub(crate) struct ParsedStage<'a> {
-    pub(crate) parsed: &'a Parsed,
+    pub(crate) parsed_shader: &'a ParsedShader,
     pub(crate) stage: Stage<'a>,
 }
 
@@ -84,8 +84,11 @@ pub(crate) fn vertex(
 ) -> Result<Hlsl, NotWritten> {
     let reader = fragment
         .map(|fragment| {
-            hlsl::FragmentEntryPoint::new(&fragment.parsed.module, fragment.stage.entry_point)
-                .ok_or_else(|| NotWritten::because(&"the shader has no such fragment stage"))
+            hlsl::FragmentEntryPoint::new(
+                &fragment.parsed_shader.module,
+                fragment.stage.entry_point,
+            )
+            .ok_or_else(|| NotWritten::because(&"the shader has no such fragment stage"))
         })
         .transpose()?;
     write(
@@ -108,7 +111,10 @@ pub(crate) fn fragment(
 
 fn write(
     groups: &[Group<'_>],
-    ParsedStage { parsed, stage }: ParsedStage<'_>,
+    ParsedStage {
+        parsed_shader,
+        stage,
+    }: ParsedStage<'_>,
     kind: ShaderStage,
     reader: Option<&hlsl::FragmentEntryPoint<'_>>,
     multisampled: bool,
@@ -119,8 +125,8 @@ fn write(
         .map(|(name, value)| ((*name).to_owned(), *value))
         .collect();
     let (module, info) = process_overrides(
-        &parsed.module,
-        &parsed.info,
+        &parsed_shader.module,
+        &parsed_shader.info,
         Some((kind, stage.entry_point)),
         &constants,
     )

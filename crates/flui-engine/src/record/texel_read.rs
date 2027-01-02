@@ -11,7 +11,7 @@ use flui_painting::paint::{BlendMode, FilterQuality};
 /// How a draw filters its image: its [`FilterQuality`] over the levels its texture has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ImageSampling {
-    minified: Minified,
+    minify_filter: MinifyFilter,
     /// `FilterQuality::High`: the Mitchell cubic of level zero where the draw magnifies
     /// along both axes (ADR-0457 §1).
     cubic: bool,
@@ -19,7 +19,7 @@ pub(crate) struct ImageSampling {
 
 /// How a draw that the cubic does not magnify reads its image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Minified {
+enum MinifyFilter {
     /// The nearest texel of level zero.
     Nearest,
     /// Four texels of level zero.
@@ -33,15 +33,15 @@ impl ImageSampling {
     /// The sampling of a draw at `quality` over a texture of `levels` levels, `None` where
     /// it has level zero alone.
     pub(crate) fn new(quality: FilterQuality, levels: Option<u32>) -> Self {
-        let minified = match (quality, levels) {
-            (FilterQuality::None, _) => Minified::Nearest,
+        let minify_filter = match (quality, levels) {
+            (FilterQuality::None, _) => MinifyFilter::Nearest,
             (FilterQuality::Medium | FilterQuality::High, Some(levels)) => {
-                Minified::Trilinear { levels }
+                MinifyFilter::Trilinear { levels }
             }
-            _ => Minified::Bilinear,
+            _ => MinifyFilter::Bilinear,
         };
         Self {
-            minified,
+            minify_filter,
             cubic: quality == FilterQuality::High,
         }
     }
@@ -317,15 +317,15 @@ impl TexelRead {
                 ..level_zero
             };
         }
-        let levels = match sampling.minified {
-            Minified::Nearest => {
+        let levels = match sampling.minify_filter {
+            MinifyFilter::Nearest => {
                 return Self {
                     bits: KERNEL_NEAREST << READ_KERNEL_SHIFT,
                     ..level_zero
                 };
             }
-            Minified::Bilinear => return level_zero,
-            Minified::Trilinear { levels } => levels,
+            MinifyFilter::Bilinear => return level_zero,
+            MinifyFilter::Trilinear { levels } => levels,
         };
         let across = footprint.across[0].hypot(footprint.across[1]);
         let down = footprint.down[0].hypot(footprint.down[1]);

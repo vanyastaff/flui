@@ -12,13 +12,14 @@ use std::time::Duration;
 use flui_foundation::panic::{FirstPanic, commit, payload_text};
 use flui_foundation::{ChangeNotifier, Listenable, ListenerObserver};
 use flui_platform::{
-    CopiedAside, StorageError, StorageFuture, Stored, StoredVersion, Unsupported,
+    CopiedAside, StorageError, StorageFuture, StoredValue, StoredVersion, Unsupported,
     UnsupportedReason, WriteMode,
 };
 use flui_scheduler::Instant;
 
 use super::{CodecStep, Document, PersistError, ReadOnlyReason, Revision, SaveStatus};
 use super::{StorageCapability, StorageHandle};
+use crate::close_guard::HoldKind;
 use crate::context::CrateToken;
 use crate::flush_registry::{FlushPublisher, FlushRegistry, FlushState};
 use crate::{AppLifecycleState, CloseGuard, CloseHold, LifecycleSubscription};
@@ -107,13 +108,13 @@ struct DocumentState<D> {
     /// (one bump a nanosecond takes 584 years to overflow).
     generation: u64,
     /// The value the last applied load produced, and every value set since.
-    loaded: Option<Loaded<D>>,
+    loaded_value: Option<LoadedValue<D>>,
     /// The registry's last confirmed write when the last applied load
     /// issued its read: a later one means another document of this name
     /// wrote.
     committed_at_load: Option<(Revision, StoredVersion)>,
     /// The latest bytes handed to the registry.
-    published: Option<Published>,
+    unwritten_bytes: Option<UnwrittenBytes>,
     /// The first failure since the last write that succeeded; later ones
     /// are logged.
     failure: Option<PersistError>,
@@ -141,7 +142,7 @@ struct DocumentState<D> {
 }
 
 /// A loaded value and the stored file it came from.
-struct Loaded<D> {
+struct LoadedValue<D> {
     value: Rc<D>,
     /// The version of the stored bytes, which a data write is based on.
     base: StoredVersion,
@@ -151,7 +152,7 @@ struct Loaded<D> {
 }
 
 /// Bytes handed to the registry, kept for a retry.
-struct Published {
+struct UnwrittenBytes {
     bytes: Arc<[u8]>,
     mode: WriteMode,
     revision: Revision,
@@ -167,15 +168,6 @@ enum Restart {
     /// They are kept; the initial value is written only over this version,
     /// the one the failed load read.
     Copied(StoredVersion),
-}
-
-/// Which close hold a document keeps.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum HoldKind {
-    /// A write in flight: [`CloseGuard::hold`].
-    Work,
-    /// A failed write: [`CloseGuard::require_decision`].
-    Decision,
 }
 
 /// What a document's listeners are told about: its status, the latest
@@ -324,8 +316,8 @@ impl<D: Document> Persisted<D> {
             state: RefCell::new(DocumentState {
                 status,
                 generation: 0,
-                loaded: None,
-                published: None,
+                loaded_value: None,
+                unwritten_bytes: None,
                 committed_at_load: None,
                 failure: None,
                 hold: None,
@@ -377,9 +369,9 @@ impl<D: Document> Persisted<D> {
                 read,
             } = start?;
             let (outcome, read) = match read.await {
-                Ok(stored) => {
-                    let version = stored.version;
-                    (decode_stored::<D>(stored), Some(version))
+                Ok(stored_value) => {
+                    let version = stored_value.version;
+                    (decode_stored::<D>(stored_value), Some(version))
                 }
                 Err(error) => (Err(PersistError::Storage(error)), None),
             };
@@ -429,15 +421,15 @@ impl<D: Document> Persisted<D> {
             // A load still in flight read the file before this edit: its
             // result is not applied over it.
             state.generation += 1;
-            let loaded = state
-                .loaded
+            let loaded_value = state
+                .loaded_value
                 .as_mut()
                 .expect("BUG: next_write found a loaded value");
-            loaded.revision = revision;
-            let replaced = std::mem::replace(&mut loaded.value, Rc::new(value));
+            loaded_value.revision = revision;
+            let replaced = std::mem::replace(&mut loaded_value.value, Rc::new(value));
             state.failure = None;
             document.clear_busy(state);
-            state.published = Some(Published {
+            state.unwritten_bytes = Some(UnwrittenBytes {
                 bytes: Arc::clone(&bytes),
                 mode,
                 revision,
@@ -504,11 +496,11 @@ impl<D: Document> Persisted<D> {
                 document.restart();
                 return;
             }
-            let republish = state.published.as_ref().map(|published| {
+            let republish = state.unwritten_bytes.as_ref().map(|unwritten_bytes| {
                 (
-                    Arc::clone(&published.bytes),
-                    published.mode,
-                    published.revision,
+                    Arc::clone(&unwritten_bytes.bytes),
+                    unwritten_bytes.mode,
+                    unwritten_bytes.revision,
                 )
             });
             state.status = if republish.is_some() {
@@ -613,7 +605,7 @@ struct LoadStart {
     /// one means the bytes read may no longer be stored.
     baseline: Option<(Revision, StoredVersion)>,
     /// The storage read.
-    read: StorageFuture<Stored>,
+    read: StorageFuture<StoredValue>,
 }
 
 impl<D: Document> OpenDocument<D> {
@@ -647,7 +639,7 @@ impl<D: Document> OpenDocument<D> {
         self: &Rc<Self>,
         generation: u64,
         baseline: Option<(Revision, StoredVersion)>,
-        outcome: Result<Loaded<D>, PersistError>,
+        outcome: Result<LoadedValue<D>, PersistError>,
         read: Option<StoredVersion>,
     ) -> Result<Rc<D>, PersistError> {
         commit(&self.state, |state, out| {
@@ -656,21 +648,21 @@ impl<D: Document> OpenDocument<D> {
                 // Bytes written before this load belong to the value it
                 // replaces: the status follows the load, not their write, and
                 // the next edit replaces what the load read.
-                state.published = None;
+                state.unwritten_bytes = None;
                 if let Some((_, publisher)) = &self.registry {
                     publisher.start_line();
                 }
                 state.unreadable = outcome.is_err().then_some(read).flatten();
             }
             let (result, replaced) = match outcome {
-                Ok(loaded) => {
-                    let value = Rc::clone(&loaded.value);
+                Ok(loaded_value) => {
+                    let value = Rc::clone(&loaded_value.value);
                     let replaced = if latest {
                         state.status = SaveStatus::Clean;
                         state.committed_at_load = baseline;
-                        state.loaded.replace(loaded)
+                        state.loaded_value.replace(loaded_value)
                     } else {
-                        Some(loaded)
+                        Some(loaded_value)
                     };
                     (Ok(value), replaced)
                 }
@@ -685,7 +677,7 @@ impl<D: Document> OpenDocument<D> {
                             }
                             other => SaveStatus::NotLoaded(Some(other.clone())),
                         };
-                        state.loaded.take()
+                        state.loaded_value.take()
                     } else {
                         None
                     };
@@ -726,8 +718,8 @@ impl<D: Document> OpenDocument<D> {
             }
             _ => {}
         }
-        let loaded = state.loaded.as_ref().ok_or(PersistError::NotLoaded)?;
-        let revision = loaded
+        let loaded_value = state.loaded_value.as_ref().ok_or(PersistError::NotLoaded)?;
+        let revision = loaded_value
             .revision
             .get()
             .checked_add(1)
@@ -736,7 +728,7 @@ impl<D: Document> OpenDocument<D> {
         let mode = if D::NAME.is_machine_local() {
             WriteMode::Replace
         } else {
-            WriteMode::IfUnchanged(loaded.base)
+            WriteMode::IfUnchanged(loaded_value.base)
         };
         Ok((revision, mode))
     }
@@ -811,13 +803,13 @@ impl<D: Document> OpenDocument<D> {
             state.unreadable = None;
             state.failure = None;
             self.clear_busy(state);
-            state.published = Some(Published {
+            state.unwritten_bytes = Some(UnwrittenBytes {
                 bytes: Arc::clone(&bytes),
                 mode,
                 revision,
             });
             state.status = SaveStatus::Saving;
-            let replaced = state.loaded.replace(Loaded {
+            let replaced = state.loaded_value.replace(LoadedValue {
                 value: Rc::new(value),
                 base,
                 revision,
@@ -848,11 +840,11 @@ impl<D: Document> OpenDocument<D> {
             }
             state.busy_deadline = None;
             state.busy_retries += 1;
-            state.published.as_ref().map(|published| {
+            state.unwritten_bytes.as_ref().map(|unwritten_bytes| {
                 (
-                    Arc::clone(&published.bytes),
-                    published.mode,
-                    published.revision,
+                    Arc::clone(&unwritten_bytes.bytes),
+                    unwritten_bytes.mode,
+                    unwritten_bytes.revision,
                 )
             })
         };
@@ -886,11 +878,11 @@ impl<D: Document> OpenDocument<D> {
     ///
     /// The released hold and the stale watch are destroyed, the watch
     /// started and the listeners' delivery queued after the borrow ends,
-    /// each contained: a hold whose release signals a panicking owner leaves
+    /// each contained: a hold that signals a panicking owner leaves
     /// the watch started all the same.
     fn refresh(self: &Rc<Self>) {
         commit(&self.state, |state, out| {
-            if let (Some(_), Some((_, publisher))) = (&state.published, &self.registry) {
+            if let (Some(_), Some((_, publisher))) = (&state.unwritten_bytes, &self.registry) {
                 let flush = publisher.state();
                 match &flush {
                     FlushState::Clean => {
@@ -944,13 +936,11 @@ impl<D: Document> OpenDocument<D> {
             };
             if state.hold.as_ref().map(|(kind, _)| *kind) != wanted {
                 let taken = wanted.zip(self.guard.as_ref()).map(|(kind, guard)| {
-                    let hold = match kind {
-                        HoldKind::Work => guard.hold(),
-                        HoldKind::Decision => guard.require_decision(),
-                    };
+                    let (hold, signal) = guard.take_unsignalled(kind);
+                    out.call(move || signal.send());
                     (kind, hold)
                 });
-                // A hold's release signals the owner.
+                // Taking a hold and letting one go both signal the owner.
                 if let Some(released) = std::mem::replace(&mut state.hold, taken) {
                     out.release(released);
                 }
@@ -1009,22 +999,22 @@ impl<D: Document> OpenDocument<D> {
     /// The revision of the value in memory, if it is the stored one.
     fn revision(&self) -> Option<Revision> {
         let state = self.state.borrow();
-        let (SaveStatus::Clean, Some(loaded)) = (&state.status, &state.loaded) else {
+        let (SaveStatus::Clean, Some(loaded_value)) = (&state.status, &state.loaded_value) else {
             return None;
         };
         let Some((_, publisher)) = &self.registry else {
-            return Some(loaded.revision);
+            return Some(loaded_value.revision);
         };
         // `Clean` is the value's, shared with every document of its name in
         // the runtime: the bytes on disk are this document's only when it
         // wrote last, or, when it wrote nothing since its load, while no
         // document of its name wrote after that load.
-        let on_disk = if state.published.is_some() {
-            publisher.committed_here() == Some(loaded.revision)
+        let on_disk = if state.unwritten_bytes.is_some() {
+            publisher.committed_here() == Some(loaded_value.revision)
         } else {
             publisher.committed() == state.committed_at_load
         };
-        on_disk.then_some(loaded.revision)
+        on_disk.then_some(loaded_value.revision)
     }
 
     /// What the listeners are told about, as it stands.
@@ -1341,11 +1331,11 @@ fn contained_initial<D: Document>() -> Result<D, PersistError> {
 /// The document a storage read holds: [`Document::initial`] when nothing is
 /// stored, otherwise the body under a header naming this document in a
 /// format this build reads, decoded with any codec panic contained.
-fn decode_stored<D: Document>(stored: Stored) -> Result<Loaded<D>, PersistError> {
-    let Some(bytes) = stored.bytes else {
-        return Ok(Loaded {
+fn decode_stored<D: Document>(stored_value: StoredValue) -> Result<LoadedValue<D>, PersistError> {
+    let Some(bytes) = stored_value.bytes else {
+        return Ok(LoadedValue {
             value: Rc::new(contained_initial::<D>()?),
-            base: stored.version,
+            base: stored_value.version,
             revision: Revision::NONE,
         });
     };
@@ -1359,9 +1349,9 @@ fn decode_stored<D: Document>(stored: Stored) -> Result<Loaded<D>, PersistError>
     let body = &bytes[header.body_start..];
     let value = contained_step(CodecStep::Decode, || D::decode(header.version, body))?
         .map_err(PersistError::Decode)?;
-    Ok(Loaded {
+    Ok(LoadedValue {
         value: Rc::new(value),
-        base: stored.version,
+        base: stored_value.version,
         revision: header.revision,
     })
 }

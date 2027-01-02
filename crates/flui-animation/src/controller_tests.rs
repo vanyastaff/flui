@@ -11,6 +11,7 @@ fn controller(ms: u64) -> AnimationController {
     AnimationController::builder(Duration::from_millis(ms)).build()
 }
 
+#[test]
 fn exhausted_run_identities_refuse_without_displacing_the_last_run() {
     for (name, start) in [
         (
@@ -54,6 +55,7 @@ fn exhausted_run_identities_refuse_without_displacing_the_last_run() {
     }
 }
 
+#[test]
 fn disposed_status_admission_is_inert() {
     let mut owner = AnimationController::builder(Duration::from_millis(100)).build_on(None);
     owner.dispose();
@@ -122,6 +124,7 @@ fn disposed_value_registrations_retire_their_captures() {
     child::of_this_test().run(row);
 }
 
+#[test]
 fn exhausted_sample_identities_cancel_without_reissuing_a_stale_sample() {
     let c = controller(100);
     let run = c.forward().expect("run");
@@ -164,22 +167,4 @@ impl Simulation for InstantSimulation {
     fn is_done(&self, _: f64) -> bool {
         true
     }
-}
-
-#[test]
-fn failure_modes_are_contained() {
-    crate::test_cases::run_cases(&[
-        (
-            "disposed status admission",
-            disposed_status_admission_is_inert,
-        ),
-        (
-            "exhausted run identities refuse without displacing the last run",
-            exhausted_run_identities_refuse_without_displacing_the_last_run,
-        ),
-        (
-            "exhausted sample identities cancel without reissuing a stale sample",
-            exhausted_sample_identities_cancel_without_reissuing_a_stale_sample,
-        ),
-    ]);
 }

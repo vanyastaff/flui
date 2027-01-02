@@ -43,7 +43,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::w;
 
 use crate::error::Result;
-use crate::lane::windows::activity::{self, LaneDevices, LaneKeys, MouseMotion, Observed};
+use crate::lane::windows::activity::{self, GuardEvent, LaneDevices, LaneKeys, MouseMotion};
 use crate::lane::windows::win32::{lane_error, screen_reader_runs};
 use crate::lane::{ActivityGuard, ForeignInput};
 
@@ -226,12 +226,12 @@ impl Drop for WindowsGuard {
 }
 
 /// Uninstalls the hooks and destroys the raw-input window when the watching thread ends.
-struct Installed {
+struct InstalledHooks {
     hooks: Vec<HHOOK>,
     window: Option<HWND>,
 }
 
-impl Drop for Installed {
+impl Drop for InstalledHooks {
     fn drop(&mut self) {
         for hook in self.hooks.drain(..) {
             // SAFETY: a hook this thread installed, removed once.
@@ -263,8 +263,8 @@ fn watch(
     if ready.send(Start::Started(thread_id)).is_err() {
         return keys;
     }
-    let installed = match install() {
-        Ok(installed) => installed,
+    let installed_hooks = match install() {
+        Ok(installed_hooks) => installed_hooks,
         Err(why) => {
             let _ = ready.send(Start::Failed(why));
             return keys;
@@ -272,7 +272,7 @@ fn watch(
     };
     if ready.send(Start::Watching).is_err() {
         // `arm` gave up waiting: unhook, and end.
-        drop(installed);
+        drop(installed_hooks);
         return keys;
     }
     let mut sent = false;
@@ -283,8 +283,8 @@ fn watch(
             break;
         }
         let mut from = 0;
-        let observed = match message.message {
-            SAW_MOUSE => Some(Observed::Mouse {
+        let guard_event = match message.message {
+            SAW_MOUSE => Some(GuardEvent::Mouse {
                 motion: match message.wParam.0 & 0xFF {
                     0 => MouseMotion::Move,
                     1 => MouseMotion::Button,
@@ -293,14 +293,14 @@ fn watch(
                 injected: message.wParam.0 & INJECTED != 0,
                 extra: message.lParam.0.cast_unsigned(),
             }),
-            SAW_KEY => Some(Observed::Key {
+            SAW_KEY => Some(GuardEvent::Key {
                 key: (message.wParam.0 & 0xFF) as u8,
                 injected: message.wParam.0 & INJECTED != 0,
                 extra: message.lParam.0.cast_unsigned(),
             }),
-            WM_INPUT => digitizer(message.lParam, devices).map(|(observed, device)| {
+            WM_INPUT => digitizer(message.lParam, devices).map(|(guard_event, device)| {
                 from = device;
-                observed
+                guard_event
             }),
             _ => None,
         };
@@ -309,11 +309,11 @@ fn watch(
             // SAFETY: a message this thread's queue returned.
             unsafe { DispatchMessageW(&raw const message) };
         }
-        if let Some(observed) = observed {
-            if activity::is_echo(observed) {
+        if let Some(guard_event) = guard_event {
+            if activity::is_echo(guard_event) {
                 echoes.fetch_add(1, Ordering::AcqRel);
             }
-            let foreign = keys.foreign(observed, screen_reader_runs());
+            let foreign = keys.foreign(guard_event, screen_reader_runs());
             if !sent && let Some(what) = foreign {
                 let what = device_name(from)
                     .map_or_else(|| what.to_owned(), |device| format!("{what} from {device}"));
@@ -321,12 +321,12 @@ fn watch(
             }
         }
     }
-    drop(installed);
+    drop(installed_hooks);
     keys
 }
 
-fn install() -> std::result::Result<Installed, String> {
-    let mut installed = Installed {
+fn install() -> std::result::Result<InstalledHooks, String> {
+    let mut installed_hooks = InstalledHooks {
         hooks: Vec::new(),
         window: None,
     };
@@ -341,13 +341,13 @@ fn install() -> std::result::Result<Installed, String> {
         (WH_KEYBOARD_LL, key_hook),
     ] {
         // SAFETY: a low-level hook procedure of this module; low-level hooks run on this thread,
-        // inside its message loop, until `Installed` removes them.
+        // inside its message loop, until `InstalledHooks` removes them.
         let handle = unsafe { SetWindowsHookExW(hook, Some(procedure), Some(module.into()), 0) }
             .map_err(|error| format!("a low-level hook could not be installed: {error}"))?;
-        installed.hooks.push(handle);
+        installed_hooks.hooks.push(handle);
     }
     // SAFETY: a message-only window of a system class, with no creation data; destroyed by
-    // `Installed` on this thread.
+    // `InstalledHooks` on this thread.
     let window = unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
@@ -365,7 +365,7 @@ fn install() -> std::result::Result<Installed, String> {
         )
     }
     .map_err(|error| format!("the raw-input window could not be created: {error}"))?;
-    installed.window = Some(window);
+    installed_hooks.window = Some(window);
     let devices = [TOUCH_SCREEN, PEN].map(|usage| RAWINPUTDEVICE {
         usUsagePage: DIGITIZER_PAGE,
         usUsage: usage,
@@ -381,7 +381,7 @@ fn install() -> std::result::Result<Installed, String> {
         )
     }
     .map_err(|error| format!("raw input from digitizers could not be registered: {error}"))?;
-    Ok(installed)
+    Ok(installed_hooks)
 }
 
 /// The low-level mouse hook: post what moved, whether it was injected and its extra information
@@ -441,7 +441,7 @@ unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) ->
 }
 
 /// The digitizer event a `WM_INPUT` carries, and the device it names (0 for none).
-fn digitizer(lparam: LPARAM, devices: &LaneDevices) -> Option<(Observed, isize)> {
+fn digitizer(lparam: LPARAM, devices: &LaneDevices) -> Option<(GuardEvent, isize)> {
     let mut header = RAWINPUTHEADER::default();
     let mut size = u32::try_from(size_of::<RAWINPUTHEADER>()).expect("BUG: a header is small");
     // SAFETY: the handle `WM_INPUT` carries, read once before dispatch; `header` is a local of
@@ -461,7 +461,7 @@ fn digitizer(lparam: LPARAM, devices: &LaneDevices) -> Option<(Observed, isize)>
     let device = header.hDevice.0 as isize;
     let sender = devices.sender(device);
     let pen = device != 0 && usage(header.hDevice) == Some(PEN);
-    Some((Observed::Digitizer { pen, sender }, device))
+    Some((GuardEvent::Digitizer { pen, sender }, device))
 }
 
 /// The name Windows gives the device `device`, for the person to know what was touched; none for no

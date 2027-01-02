@@ -1096,6 +1096,7 @@ mod tests {
         (scheduler, frame)
     }
 
+    #[test]
     fn exhausted_task_ids_preserve_cancellation_and_progress() {
         struct Rejected {
             polls: Arc<AtomicUsize>,
@@ -1229,6 +1230,7 @@ mod tests {
     }
 
     /// A panic inside `future.poll` must not leave a zombie slot behind.
+    #[test]
     fn async_driver_poll_panic_does_not_leave_a_zombie_slot() {
         let (_scheduler, frame) = owner_frame();
         let driver = frame.async_driver();
@@ -1256,6 +1258,7 @@ mod tests {
         assert_eq!(frame.async_driver().pending_task_count(), before);
     }
 
+    #[test]
     fn async_driver_coalesces_repeated_wakes_into_one_frame_request() {
         let (_scheduler, frame) = owner_frame();
         let driver = frame.async_driver();
@@ -1295,6 +1298,7 @@ mod tests {
 
     /// A wake from a worker thread arms the task and requests a frame, but the
     /// future is polled only when the owner thread pumps.
+    #[test]
     fn async_driver_wake_from_another_thread_polls_on_the_driving_thread() {
         let (_scheduler, frame) = owner_frame();
         let driver = frame.async_driver();
@@ -1343,6 +1347,7 @@ mod tests {
     }
 
     /// Tasks are polled in ascending spawn order, so a frame is reproducible.
+    #[test]
     fn async_driver_polls_in_deterministic_spawn_order() {
         let (_scheduler, frame) = owner_frame();
         let driver = frame.async_driver();
@@ -1363,6 +1368,7 @@ mod tests {
     }
 
     /// A task woken *during* the poll is picked up next frame, not spun on.
+    #[test]
     fn async_driver_self_wake_defers_to_the_next_frame() {
         let (_scheduler, frame) = owner_frame();
         let polls = Rc::new(Cell::new(0_usize));
@@ -1388,6 +1394,7 @@ mod tests {
     /// first poll. The third — never reached this pump — must still be
     /// indexed as ready after the unwind, and the very next pump must poll
     /// exactly it, with no external wake needed.
+    #[test]
     fn panic_mid_pump_keeps_unreached_siblings_indexed() {
         let (_scheduler, frame) = owner_frame();
         let driver = frame.async_driver();
@@ -1442,6 +1449,7 @@ mod tests {
     /// Called directly (not via `Drop`, and not while already unwinding),
     /// `cancel()` must propagate a panic raised by the removed future's own
     /// destructor.
+    #[test]
     fn cancel_propagates_the_removed_futures_panic() {
         struct PanicsOnDrop;
         impl Drop for PanicsOnDrop {
@@ -1468,6 +1476,7 @@ mod tests {
 
     /// A failed destructor does not stop retirement: later futures are still
     /// destroyed under containment, and the first panic is the one returned.
+    #[test]
     fn retirement_destroys_the_tail_and_keeps_the_first_panic() {
         struct Capture {
             drops: Rc<Cell<usize>>,
@@ -1523,6 +1532,7 @@ mod tests {
     /// A scheduler has one live owner frame, so the owner a frame drive polls
     /// is the only one a task can be admitted to: a second owner would hold
     /// ready tasks that no frame polls and no demand is left to request.
+    #[test]
     fn a_scheduler_has_one_live_owner_frame() {
         let (scheduler, first) = owner_frame();
         assert_eq!(
@@ -1553,54 +1563,5 @@ mod tests {
             .drive_frame(crate::Instant::now(), || {}, || {})
             .expect("live owner frame");
         assert_eq!(second.async_driver().pending_task_count(), 0);
-    }
-
-    #[test]
-    fn async_driver_failure_and_ordering_matrix() {
-        crate::table_test::run_table(
-            "async_driver_failure_and_ordering_matrix",
-            &[
-                (
-                    "exhausted_task_ids_preserve_cancellation_and_progress",
-                    exhausted_task_ids_preserve_cancellation_and_progress as fn(),
-                ),
-                (
-                    "async_driver_poll_panic_does_not_leave_a_zombie_slot",
-                    async_driver_poll_panic_does_not_leave_a_zombie_slot as fn(),
-                ),
-                (
-                    "async_driver_coalesces_repeated_wakes_into_one_frame_request",
-                    async_driver_coalesces_repeated_wakes_into_one_frame_request as fn(),
-                ),
-                (
-                    "async_driver_wake_from_another_thread_polls_on_the_driving_thread",
-                    async_driver_wake_from_another_thread_polls_on_the_driving_thread as fn(),
-                ),
-                (
-                    "async_driver_polls_in_deterministic_spawn_order",
-                    async_driver_polls_in_deterministic_spawn_order as fn(),
-                ),
-                (
-                    "async_driver_self_wake_defers_to_the_next_frame",
-                    async_driver_self_wake_defers_to_the_next_frame as fn(),
-                ),
-                (
-                    "panic_mid_pump_keeps_unreached_siblings_indexed",
-                    panic_mid_pump_keeps_unreached_siblings_indexed as fn(),
-                ),
-                (
-                    "cancel_propagates_the_removed_futures_panic",
-                    cancel_propagates_the_removed_futures_panic as fn(),
-                ),
-                (
-                    "retirement_destroys_the_tail_and_keeps_the_first_panic",
-                    retirement_destroys_the_tail_and_keeps_the_first_panic as fn(),
-                ),
-                (
-                    "a_scheduler_has_one_live_owner_frame",
-                    a_scheduler_has_one_live_owner_frame as fn(),
-                ),
-            ],
-        );
     }
 }

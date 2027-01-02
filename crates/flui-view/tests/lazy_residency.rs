@@ -17,7 +17,7 @@ use flui_view::{
     View, ViewExt, ViewState,
 };
 
-use crate::lazy_rows::{Adapter, Component, Leases, Row, Shown, datum_at, numbered, rows};
+use crate::lazy_rows::{Adapter, Component, Leases, Row, WidthBox, datum_at, numbered, rows};
 
 /// A sliver that commits `window` over a row for each datum of `data`, keyed by it, which finds a
 /// moved row through its key.
@@ -274,7 +274,7 @@ struct Settled {
 
 impl StatelessView for Settled {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        Shown { datum: self.datum }
+        WidthBox { datum: self.datum }
     }
 }
 

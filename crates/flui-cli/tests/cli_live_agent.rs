@@ -26,6 +26,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::cli_agent::Mcp;
+use crate::harness::flui_process;
+pub(crate) use crate::harness::repo_root;
 
 /// How long the app may take to build and answer the agent: `run.app.start`
 /// comes before the build on the desktop, and a cold build of the counter
@@ -37,17 +39,9 @@ const LAUNCH: Duration = Duration::from_mins(45);
 const SETTLE: Duration = Duration::from_secs(120);
 
 pub(crate) fn flui() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_flui"));
+    let mut command = flui_process();
     command.env("NO_COLOR", "1");
     command
-}
-
-pub(crate) fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("BUG: crates/flui-cli sits two levels under the workspace root")
-        .to_path_buf()
 }
 
 /// The target directory the counter's desktop scenarios build into, held for one of them: under

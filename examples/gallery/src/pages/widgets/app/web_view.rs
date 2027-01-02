@@ -1,5 +1,5 @@
 use flui::material::OutlinedButton;
-use flui::platform::Told;
+use flui::platform::EngineValue;
 use flui::platform::web_page::{Loading, PageEngine, WebPageRules};
 use flui::prelude::*;
 
@@ -17,33 +17,33 @@ const HTML: &str = "<!doctype html><title>A form</title>\
 
 /// A page that is hidden and shown again, with what it says of itself above it.
 #[derive(Clone, StatefulView)]
-struct Held;
+struct HiddenPage;
 
-struct HeldState {
+struct HiddenPageState {
     page: WebPage,
     is_shown: Signal<bool>,
 }
 
-impl StatefulView for Held {
-    type State = HeldState;
+impl StatefulView for HiddenPage {
+    type State = HiddenPageState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         // The text leads nowhere. In a browser a page is shown under this rule alone.
         let rules = WebPageRules::new().anywhere();
-        HeldState {
+        HiddenPageState {
             page: WebPage::of_text(ctx, HTML, rules).expect("a short text"),
             is_shown: ctx.signal(true),
         }
     }
 }
 
-impl ViewState<Held> for HeldState {
-    fn build(&self, _view: &Held, ctx: &dyn BuildContext) -> impl IntoView {
+impl ViewState<HiddenPage> for HiddenPageState {
+    fn build(&self, _view: &HiddenPage, ctx: &dyn BuildContext) -> impl IntoView {
         let (page, is_shown) = (self.page.clone(), self.is_shown);
         let title = match page.title().get(ctx) {
-            Told::Is(title) => title.to_string(),
-            Told::NotYet => "No title yet".to_owned(),
-            Told::Never => "A browser tells no title".to_owned(),
+            EngineValue::Is(title) => title.to_string(),
+            EngineValue::NotYet => "No title yet".to_owned(),
+            EngineValue::Never => "A browser tells no title".to_owned(),
         };
         let life = match (page.engine().get(ctx), page.loading().get(ctx)) {
             (PageEngine::Refused(why), _) => why.to_string(),
@@ -114,7 +114,7 @@ pub(super) const PAGE: Page = Page {
     stories: &[
         Story {
             name: "Hide the page and show it as it was",
-            build: || stage::left(Held),
+            build: || stage::left(HiddenPage),
         },
         Story {
             name: "A page under a button, and Tab through the four",

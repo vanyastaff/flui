@@ -12,7 +12,8 @@
 use std::fmt;
 use std::time::Duration;
 
-use flui_driver::explore::{Exploration, Growth, Repeated};
+use flui_driver::explore::{Exploration, Growth, RepeatedLoop};
+use flui_driver::spare::Spare;
 use flui_protocol::check::{
     CheckPart, CheckReport, CheckVerdict, CheckedView, CheckedWork, LateStep, MAX_LISTED,
     SkippableView,
@@ -386,7 +387,8 @@ fn memory(explored: &Exploration) -> Part {
     if let Some(why) = &explored.unread_heap {
         return unjudged(why);
     }
-    let count = |is: fn(&Repeated) -> bool| explored.repeated.iter().filter(|way| is(way)).count();
+    let count =
+        |is: fn(&RepeatedLoop) -> bool| explored.repeated.iter().filter(|way| is(way)).count();
     let keep = count(|way| way.keeps().is_some());
     // Those a kept report does not count, for it was made before they were, are at least the ones it holds.
     let untold = explored.ways_back.max(explored.repeated.len());
@@ -460,10 +462,11 @@ impl Score {
 
 /// What the steps of a check showed beside the failures.
 #[derive(Debug, Default)]
-pub(super) struct Shown {
+pub(super) struct StepReport {
     pub(super) frames: Frames,
     pub(super) slow: Vec<SlowStep>,
     pub(super) views: Vec<ViewCost>,
+    pub(super) spares: Vec<Spare>,
 }
 
 /// A view that built again and again because its parent did, and what would let it be skipped.
@@ -498,6 +501,8 @@ pub(super) struct Report<'a> {
     views: Vec<ViewCost>,
     /// The application's views that built because their parent did and were never skipped.
     could_skip: Vec<CouldSkip>,
+    /// The places of the application whose elements another shape has fewer of.
+    spares: Vec<Spare>,
     /// What is new since the report the check was held against.
     #[serde(skip_serializing_if = "Option::is_none")]
     against: Option<Against>,
@@ -511,12 +516,13 @@ impl<'a> Report<'a> {
         repeat: String,
         lasted: Duration,
         exploration: &'a Exploration,
-        shown: Shown,
+        shown: StepReport,
     ) -> Self {
-        let Shown {
+        let StepReport {
             frames,
             mut slow,
             mut views,
+            spares,
         } = shown;
         slow.sort_by(|left, right| right.late_ms.total_cmp(&left.late_ms));
         views.sort_by(|left, right| right.ms.total_cmp(&left.ms));
@@ -536,6 +542,7 @@ impl<'a> Report<'a> {
             slow_steps: slow,
             views,
             could_skip,
+            spares,
             against: None,
         }
     }
@@ -701,6 +708,25 @@ impl Report<'_> {
         rest(f, self.could_skip.len())
     }
 
+    fn spares(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.spares.is_empty() {
+            return Ok(());
+        }
+        writeln!(f, "\nELEMENTS TO SPARE")?;
+        for spare in self.spares.iter().take(SHOWN) {
+            writeln!(
+                f,
+                "  {} ({}): {} on one screen, {} too many",
+                spare.shape,
+                spare.created_at,
+                counted(spare.times as u64, "time", "times"),
+                counted(spare.elements as u64, "element", "elements"),
+            )?;
+            writeln!(f, "      {}", spare.how)?;
+        }
+        rest(f, self.spares.len())
+    }
+
     fn defects(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let defects = &self.exploration.defects;
         if defects.is_empty() {
@@ -771,6 +797,7 @@ impl fmt::Display for Report<'_> {
         }
         self.slow_steps(f)?;
         self.views(f)?;
+        self.spares(f)?;
         self.defects(f)?;
         if !explored.silent.is_empty() && explored.is_clean() {
             writeln!(f, "\nCONTROLS THAT DID NOTHING")?;
@@ -1270,7 +1297,7 @@ pub(super) mod tests {
             None,
             21.5,
         );
-        let shown = Shown {
+        let step_report = StepReport {
             frames: measured,
             slow: vec![
                 SlowStep {
@@ -1299,6 +1326,13 @@ pub(super) mod tests {
                 },
             ],
             views: vec![built],
+            spares: vec![Spare {
+                shape: "SizedBox > Align".to_owned(),
+                created_at: "src/shop.rs:20:9".to_owned(),
+                times: 60,
+                elements: 60,
+                how: "one `Container` states all of it",
+            }],
         };
         let report = Report::new(
             "shop",
@@ -1306,7 +1340,7 @@ pub(super) mod tests {
             "flui check --seed 7 --steps 12 --for 45s".to_owned(),
             Duration::from_secs(9),
             &exploration,
-            shown,
+            step_report,
         );
         let text = report.to_string();
         // 40, 8 of the speed (15 ms late a second is half-way from 10 to 20), 20 (two defects), 10 (one
@@ -1335,6 +1369,10 @@ MOST BUILD TIME
 VIEWS BUILT BECAUSE THEIR PARENT DID, NEVER SKIPPED
   Row (src/shop.rs:14:9): 5 such builds
       its field `on_press` has a type with no comparison: `#[derive(ViewValue)]` on that type
+
+ELEMENTS TO SPARE
+  SizedBox > Align (src/shop.rs:20:9): 60 times on one screen, 60 elements too many
+      one `Container` states all of it
 
 SCREEN DEFECTS
   unnamed: this button has no accessible name (3 elements)
@@ -1413,14 +1451,14 @@ The same steps again: flui check --seed 7 --steps 12 --for 45s
         });
         explored["defects"] = vec![defect; 20].into();
         let explored: Exploration = serde_json::from_value(explored).expect("an exploration");
-        let shown = Shown::default();
+        let step_report = StepReport::default();
         let told = Report::new(
             "shop",
             "shop",
             String::new(),
             Duration::ZERO,
             &explored,
-            shown,
+            step_report,
         );
         let told = told.answer();
         let steps = &told.found[0].steps;
@@ -1448,7 +1486,7 @@ The same steps again: flui check --seed 7 --steps 12 --for 45s
                 String::new(),
                 lasted,
                 explored,
-                Shown::default(),
+                StepReport::default(),
             )
         };
         let explored = with_defects(1);

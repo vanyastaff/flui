@@ -36,11 +36,11 @@ struct Ink {
     /// What it answers when asked whether it draws something else.
     differs: bool,
     /// The question that panics.
-    fails: Option<Asked>,
+    fails: Option<DrawingQuestion>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Asked {
+enum DrawingQuestion {
     Comparison,
     Listenable,
     Settled,
@@ -57,14 +57,14 @@ impl Ink {
         }
     }
 
-    fn failing(self, asked: Asked) -> Self {
+    fn failing(self, drawing_question: DrawingQuestion) -> Self {
         Self {
-            fails: Some(asked),
+            fails: Some(drawing_question),
             ..self
         }
     }
 
-    fn asked(&self, what: Asked) {
+    fn asked(&self, what: DrawingQuestion) {
         assert!(self.fails != Some(what), "the painter fails: {what:?}");
     }
 }
@@ -81,7 +81,7 @@ impl CustomPainter for Ink {
     }
 
     fn should_repaint(&self, _old: &dyn CustomPainter) -> bool {
-        self.asked(Asked::Comparison);
+        self.asked(DrawingQuestion::Comparison);
         self.differs
     }
 
@@ -90,12 +90,12 @@ impl CustomPainter for Ink {
     }
 
     fn repaint(&self) -> Option<Rc<dyn Listenable>> {
-        self.asked(Asked::Listenable);
+        self.asked(DrawingQuestion::Listenable);
         Some(Rc::clone(&self.source) as Rc<dyn Listenable>)
     }
 
     fn motion_settled(&self, _at: TrackTime) {
-        self.asked(Asked::Settled);
+        self.asked(DrawingQuestion::Settled);
     }
 }
 
@@ -141,7 +141,8 @@ fn fills(run: &FrameRun) -> Vec<Color> {
 
 /// A control draws under its child or over it, and its focus ring over both; a drawing that moves
 /// between the two paints again.
-pub(crate) fn harness_interactive_draws_under_its_child_or_over_it() {
+#[test]
+fn harness_interactive_draws_under_its_child_or_over_it() {
     let ink = Ink {
         differs: false,
         ..Ink::new(INK)
@@ -176,7 +177,8 @@ pub(crate) fn harness_interactive_draws_under_its_child_or_over_it() {
 
 /// The painter's listenable paints the control while the painter is shown, and nothing after. A
 /// painter that shows the same in place of another paints nothing, and is listened to.
-pub(crate) fn harness_interactive_listens_to_the_painter_it_shows() {
+#[test]
+fn harness_interactive_listens_to_the_painter_it_shows() {
     let ink = Ink::new(INK);
     let mut run = mount(control(Some(&ink), PaintOrder::UnderChild));
     assert_eq!(ink.source.len(), 1);
@@ -219,7 +221,8 @@ pub(crate) fn harness_interactive_listens_to_the_painter_it_shows() {
 
 /// A painter that panics as it is compared leaves the shown one. One that panics as it is listened
 /// to is shown, and is listened to by the next update.
-pub(crate) fn harness_interactive_keeps_a_drawing_through_a_panic_of_its_painter() {
+#[test]
+fn harness_interactive_keeps_a_drawing_through_a_panic_of_its_painter() {
     let shown = Ink::new(INK);
     let mut run = mount(control(Some(&shown), PaintOrder::UnderChild));
     let fail = |run: &mut FrameRun, next: &Ink| {
@@ -228,14 +231,14 @@ pub(crate) fn harness_interactive_keeps_a_drawing_through_a_panic_of_its_painter
         assert!(outcome.is_err(), "the panic is the caller's");
     };
 
-    let refused = Ink::new(Color::GREEN).failing(Asked::Comparison);
+    let refused = Ink::new(Color::GREEN).failing(DrawingQuestion::Comparison);
     fail(&mut run, &refused);
     assert_eq!((shown.source.len(), refused.source.len()), (1, 0));
     shown.source.notify_listeners();
     assert!(run.pump().painted);
     assert_eq!(fills(&run), [INK, CHILD]);
 
-    let deaf = Ink::new(Color::GREEN).failing(Asked::Listenable);
+    let deaf = Ink::new(Color::GREEN).failing(DrawingQuestion::Listenable);
     fail(&mut run, &deaf);
     assert_eq!((shown.source.len(), deaf.source.len()), (0, 0));
     assert!(run.pump().painted, "the mark outlives the unwind");
@@ -253,7 +256,8 @@ pub(crate) fn harness_interactive_keeps_a_drawing_through_a_panic_of_its_painter
 /// A colour that moves by a track is stated until the track rests, then drawn as it rests, by a
 /// painter in place of the one that was told too. The control paints it at rest though the painter
 /// panics as it is told.
-pub(crate) fn harness_interactive_draws_a_track_until_it_rests() {
+#[test]
+fn harness_interactive_draws_a_track_until_it_rests() {
     let start = TrackTime::from_nanos(2_000_000_000);
     let whole = Duration::from_millis(100);
     let way = |from, to| {
@@ -265,7 +269,7 @@ pub(crate) fn harness_interactive_draws_a_track_until_it_rests() {
     let end = start.saturating_add(whole);
     let tints = |run: &FrameRun| tints_at(run.layer_tree().expect("a painted frame"), start).len();
 
-    for fails in [None, Some(Asked::Settled)] {
+    for fails in [None, Some(DrawingQuestion::Settled)] {
         let ink = Ink {
             track: Some(dims.clone()),
             fails,

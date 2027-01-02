@@ -1,17 +1,25 @@
 //! Why each queued element is owed a build: one entry an element, reached by its slot.
 //!
-//! The absorb and the pop consult this for every woken reader, so an entry is found through a
-//! [`SlotIndex`], which compares the whole key at the slot, and no element is hashed
-//! (ADR-0549 §1). A slot holds one entry: an element that takes the slot of one that left while
-//! queued replaces that one's entry, and the queue's entry of the element that left then finds
-//! no reasons, which the pop reads as an element that is gone.
+//! The absorb and the pop consult this for every woken reader, so an entry is found without
+//! hashing: up to [`LINEAR_LIMIT`] entries by a scan, more through a [`SlotIndex`], which compares
+//! the whole key at the slot (ADR-0549 §1). The index has a position for every slot up to the
+//! highest one queued, so a click that queues a few elements of a large tree makes none.
+//!
+//! A slot holds one entry: an element that takes the slot of one that left while queued replaces
+//! that one's entry, and the queue's entry of the element that left then finds no reasons, which
+//! the pop reads as an element that is gone.
 
 use flui_foundation::{ElementId, RebuildReasons, SlotIndex};
+
+/// The most entries a scan looks through before the index is made.
+const LINEAR_LIMIT: usize = 32;
 
 /// The reasons of the elements the build owner has queued.
 #[derive(Debug, Default)]
 pub(crate) struct DirtyReasons {
     entries: Vec<(ElementId, RebuildReasons)>,
+    /// Holds no room until the entries first pass [`LINEAR_LIMIT`]; from then until memory
+    /// pressure it lists every entry.
     index: SlotIndex<ElementId>,
 }
 
@@ -20,26 +28,51 @@ impl DirtyReasons {
         entry.0
     }
 
+    /// Whether the index lists the entries. Without it they are scanned.
+    #[inline]
+    fn is_indexed(&self) -> bool {
+        self.index.capacity() > 0
+    }
+
+    /// Where the entry of `id` is.
+    #[inline]
+    fn position(&self, id: ElementId) -> Option<usize> {
+        if self.is_indexed() {
+            self.index.find(&self.entries, id, Self::key_of)
+        } else {
+            self.entries.iter().position(|entry| entry.0 == id)
+        }
+    }
+
+    /// Where the entry of the slot of `id` is, whatever its generation.
+    #[inline]
+    fn occupant(&self, id: ElementId) -> Option<usize> {
+        if self.is_indexed() {
+            self.index.occupant(&self.entries, id, Self::key_of)
+        } else {
+            self.entries
+                .iter()
+                .position(|entry| entry.0.index() == id.index())
+        }
+    }
+
     /// The reasons `id` is queued for.
     #[inline]
     pub(crate) fn get(&self, id: ElementId) -> Option<RebuildReasons> {
-        self.index
-            .find(&self.entries, id, Self::key_of)
-            .map(|position| self.entries[position].1)
+        self.position(id).map(|position| self.entries[position].1)
     }
 
     /// The reasons `id` is queued for, to add to.
     #[inline]
     pub(crate) fn get_mut(&mut self, id: ElementId) -> Option<&mut RebuildReasons> {
-        self.index
-            .find(&self.entries, id, Self::key_of)
+        self.position(id)
             .map(|position| &mut self.entries[position].1)
     }
 
     /// Whether `id` is queued.
     #[inline]
     pub(crate) fn contains(&self, id: ElementId) -> bool {
-        self.index.find(&self.entries, id, Self::key_of).is_some()
+        self.position(id).is_some()
     }
 
     /// Adds `reasons` to the entry of `id`. Returns whether the entry is new: the caller then
@@ -60,24 +93,37 @@ impl DirtyReasons {
     /// and the entry of the element that holds the slot now stays.
     #[inline]
     pub(crate) fn insert(&mut self, id: ElementId, reasons: RebuildReasons) -> bool {
-        if let Some(position) = self.index.occupant(&self.entries, id, Self::key_of) {
-            if self.entries[position].0.generation() > id.generation() {
+        if let Some(position) = self.occupant(id) {
+            let existing = self.entries[position].0;
+            if existing.seal() != id.seal() || existing.name().count() > id.name().count() {
                 return false;
             }
             self.entries[position] = (id, reasons);
             return true;
         }
-        self.index.insert(id, self.entries.len());
-        self.entries.push((id, reasons));
+        if self.is_indexed() {
+            self.index.insert(id, self.entries.len());
+            self.entries.push((id, reasons));
+        } else {
+            self.entries.push((id, reasons));
+            if self.entries.len() > LINEAR_LIMIT {
+                self.index.reindex(self.entries.iter().map(|(id, _)| *id));
+            }
+        }
         true
     }
 
     /// Takes the entry of `id` out.
     #[inline]
     pub(crate) fn remove(&mut self, id: ElementId) -> Option<RebuildReasons> {
-        self.index
-            .swap_remove(&mut self.entries, id, Self::key_of)
-            .map(|(_, reasons)| reasons)
+        let (_, reasons) = if self.is_indexed() {
+            self.index
+                .swap_remove(&mut self.entries, id, Self::key_of)?
+        } else {
+            let position = self.position(id)?;
+            self.entries.swap_remove(position)
+        };
+        Some(reasons)
     }
 
     /// How many elements are queued.
@@ -94,10 +140,15 @@ impl DirtyReasons {
         self.entries.clear();
     }
 
-    /// Gives back the room beyond the entries held (memory pressure).
+    /// Gives back the room beyond the entries held (memory pressure), and the whole index where
+    /// a scan serves them.
     pub(crate) fn shrink_to_fit(&mut self) {
         self.entries.shrink_to_fit();
-        self.index.shrink();
+        if self.entries.len() <= LINEAR_LIMIT {
+            self.index = SlotIndex::default();
+        } else {
+            self.index.shrink();
+        }
     }
 
     /// The bytes the entries and the index hold, used or not.
@@ -128,10 +179,10 @@ mod tests {
             both.contains(RebuildReason::StateChange) && both.contains(RebuildReason::SignalChange)
         );
 
-        // The slot of `first`, under another generation.
-        let next = ElementId::new_gen(
+        // The slot of `first`, under another count.
+        let next = ElementId::fixture(
             first.index(),
-            first.generation().next().expect("a second generation"),
+            first.name().count().next().expect("a second count"),
         );
         assert_eq!(table.get(next), None);
         assert!(table.add(next, reasons(RebuildReason::ParentUpdate)));
@@ -154,9 +205,9 @@ mod tests {
     fn an_id_older_than_the_queued_occupant_of_its_slot_leaves_its_entry() {
         let mut table = DirtyReasons::default();
         let left = ElementId::new(5);
-        let now = ElementId::new_gen(
+        let now = ElementId::fixture(
             left.index(),
-            left.generation().next().expect("a second generation"),
+            left.name().count().next().expect("a second count"),
         );
         assert!(table.add(now, reasons(RebuildReason::StateChange)));
         assert!(!table.add(left, reasons(RebuildReason::ParentUpdate)));
@@ -164,6 +215,43 @@ mod tests {
         assert_eq!(table.get(now), Some(reasons(RebuildReason::StateChange)));
         assert_eq!(table.get(left), None);
         assert_eq!(table.len(), 1);
+    }
+
+    /// Every operation answers alike on both sides of the limit, and on the way back.
+    #[test]
+    fn a_few_elements_of_a_large_tree_are_queued_without_an_index() {
+        const HIGH: usize = 1_000_000;
+        let of = |offset: usize| ElementId::new(HIGH + offset);
+        let mut table = DirtyReasons::default();
+        for offset in 0..LINEAR_LIMIT {
+            assert!(table.insert(of(offset), reasons(RebuildReason::StateChange)));
+        }
+        assert!(
+            table.room_bytes() < 4 * LINEAR_LIMIT * size_of::<(ElementId, RebuildReasons)>(),
+            "no room for the slots below"
+        );
+
+        assert!(table.insert(of(LINEAR_LIMIT), reasons(RebuildReason::StateChange)));
+        assert!(
+            table.room_bytes() > HIGH,
+            "past the limit the slots are listed"
+        );
+        assert!(table.remove(of(3)).is_some());
+        assert!(!table.add(of(4), reasons(RebuildReason::SignalChange)));
+        for offset in 0..=LINEAR_LIMIT {
+            assert_eq!(table.contains(of(offset)), offset != 3, "{offset}");
+        }
+
+        table.shrink_to_fit();
+        assert!(table.room_bytes() < HIGH, "a scan serves what is left");
+        assert!(table.remove(of(4)).is_some());
+        for offset in 0..=LINEAR_LIMIT {
+            assert_eq!(
+                table.contains(of(offset)),
+                ![3, 4].contains(&offset),
+                "{offset}"
+            );
+        }
     }
 
     #[test]

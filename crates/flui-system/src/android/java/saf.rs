@@ -13,8 +13,8 @@ use jni::objects::{Global, JObject, JObjectArray, JString};
 use jni::{Env, jni_str};
 
 use super::super::documents::{
-    self, Described, DocumentPicker, Interrupt, LetGo, MAX_NAME_UNITS, NotOpened, PickedDocuments,
-    PickerIntent,
+    self, DocumentMetadata, DocumentPicker, Interrupt, LetGo, MAX_NAME_UNITS, NotOpened,
+    PickedDocuments, PickerIntent,
 };
 use super::super::grants::DocumentReach;
 use super::{
@@ -310,10 +310,10 @@ impl PickedDocuments for JavaDocuments {
         self.count
     }
 
-    fn describe(&mut self, index: usize) -> Described {
+    fn describe(&mut self, index: usize) -> DocumentMetadata {
         self.java
             .attached(|env| {
-                env.with_local_frame(16, |env| -> jni::errors::Result<Described> {
+                env.with_local_frame(16, |env| -> jni::errors::Result<DocumentMetadata> {
                     let uri = self.uris.get_element(env, index)?;
                     let name = self.column(env, &uri, "_display_name", |env, cursor| {
                         let name = cursor.get_string(env, 0)?;
@@ -329,7 +329,7 @@ impl PickedDocuments for JavaDocuments {
                     if mime_type.is_err() {
                         env.exception_clear();
                     }
-                    Ok(Described {
+                    Ok(DocumentMetadata {
                         // A provider that fails a query describes nothing.
                         name: name.ok().flatten(),
                         mime_type: mime_type.ok().flatten(),

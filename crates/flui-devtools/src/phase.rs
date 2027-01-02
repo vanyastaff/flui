@@ -30,7 +30,7 @@ pub enum Phase {
     Commit,
     /// The scene is handed to the sink.
     Submit,
-    /// The vsync registry walks its running tickers.
+    /// The animation registry walks its running tickers.
     AnimationTick,
     /// An animation computes a value from time, a simulation or a repeat.
     AnimationSampling,

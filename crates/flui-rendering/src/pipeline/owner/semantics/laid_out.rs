@@ -6,8 +6,10 @@ use flui_foundation::geometry::{Offset, Rect};
 
 use crate::storage::RenderNode;
 
-use super::kept::{ChildPlace, Shared, Surroundings, translation_of};
-use super::{Inherited, LastPass, LazySlot, PresentedChild, Walk, present_child, stamped_slot};
+use super::kept::{ChildPlace, SiblingSurroundings, Surroundings, translation_of};
+use super::{
+    InheritedSemantics, LastPass, LazySlot, PresentedChild, Walk, present_child, stamped_slot,
+};
 
 /// How a node that says nothing of itself held its children when a pass last came to it.
 ///
@@ -32,7 +34,7 @@ struct OnlyChild {
 }
 
 impl OnlyChild {
-    fn of(child: &PresentedChild<'_>, above: &Inherited) -> Self {
+    fn of(child: &PresentedChild<'_>, above: &InheritedSemantics) -> Self {
         Self {
             surroundings: Surroundings::of(above),
             lazy_slot: stamped_slot(child.node),
@@ -40,7 +42,7 @@ impl OnlyChild {
         }
     }
 
-    fn stands(&self, child: &PresentedChild<'_>, above: &Inherited) -> bool {
+    fn stands(&self, child: &PresentedChild<'_>, above: &InheritedSemantics) -> bool {
         self.surroundings.are_of(above)
             && self.lazy_slot == stamped_slot(child.node)
             && self.reading_rank == child.node.reading_rank()
@@ -62,7 +64,7 @@ impl Arrangement {
         &mut self,
         id: RenderId,
         child: &PresentedChild<'_>,
-        above: &Inherited,
+        above: &InheritedSemantics,
         is_only_child: bool,
     ) {
         self.presented.push((id, translation_of(above.transform)));
@@ -80,14 +82,14 @@ impl Arrangement {
         last: LastPass<'_>,
         (id, node): (RenderId, &RenderNode),
         rect: Rect<f64>,
-        handed_down: &Inherited,
+        handed_down: &InheritedSemantics,
         presents: bool,
     ) -> bool {
         if self.rect != rect {
             return false;
         }
         let children = if presents { node.children() } else { &[] };
-        let mut shared: Option<Shared> = None;
+        let mut shared: Option<SiblingSurroundings> = None;
         let mut presented = 0;
         for (slot, &child_id) in children.iter().enumerate() {
             let Some(child) = present_child(
@@ -116,7 +118,12 @@ impl Arrangement {
                 }
                 return false;
             };
-            shared = Shared::with(shared.take(), &above, child.is_only_offset, Some(record));
+            shared = SiblingSurroundings::with(
+                shared.take(),
+                &above,
+                child.is_only_offset,
+                Some(record),
+            );
             let place = ChildPlace {
                 id: child_id,
                 node: child.node,

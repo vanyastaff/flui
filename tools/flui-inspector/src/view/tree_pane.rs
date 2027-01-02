@@ -21,7 +21,7 @@ use super::scrolling::{reveal, scroll_to};
 use super::{Notice, POINTED};
 use crate::look::Look;
 use crate::outline::{Chain, Outline};
-use crate::tree::{Answer, Handle, Item, Listed, Pick, Stage, Tree, TreeKind, is_same_answer};
+use crate::tree::{Answer, Handle, Item, ListedNodes, Pick, Stage, Tree, TreeKind, is_same_answer};
 
 /// How high a row is.
 const ROW: f64 = 24.0;
@@ -58,7 +58,7 @@ impl StatelessView for TreePane {
                 Some(answer) => answer.cloned().map_err(|refusal| Arc::clone(&refusal.why)),
                 None => Err("Reading the tree…".into()),
             },
-            listed: kind.listed(widgets),
+            listed_nodes: kind.listed(widgets),
             shown,
             is_here: now.is_here(),
         }
@@ -77,7 +77,7 @@ struct TreeList {
     kind: TreeKind,
     /// The tree, or what is said in its place.
     tree: Answer<Arc<str>>,
-    listed: Listed,
+    listed_nodes: ListedNodes,
     /// The row that shows where the selected node is.
     shown: Option<Handle>,
     /// Whether the tree is of the window a person looks at, which has that row marked. The rows stay
@@ -98,7 +98,7 @@ impl PartialEq for TreeList {
 
 impl TreeList {
     fn lists_the_same(&self, other: &Self) -> bool {
-        is_same_answer(&self.tree, &other.tree) && self.listed == other.listed
+        is_same_answer(&self.tree, &other.tree) && self.listed_nodes == other.listed_nodes
     }
 
     fn outline(&self) -> Rc<Outline> {
@@ -106,7 +106,7 @@ impl TreeList {
             Ok(tree) => Arc::clone(tree),
             Err(_) => Arc::new(Tree::empty(*self.stage.value())),
         };
-        Rc::new(Outline::new(tree, self.listed))
+        Rc::new(Outline::new(tree, self.listed_nodes))
     }
 }
 
@@ -151,7 +151,7 @@ impl ViewState<TreeList> for TreeListState {
         // A new reading of the same tree leaves the rows where a person scrolled them.
         let is_back = new.kind != old.kind || old.tree.is_err();
         let left_at = is_back.then(|| self.left_at.get(&new.kind).copied().unwrap_or_default());
-        if is_back || (new.listed, &new.shown) != (old.listed, &old.shown) {
+        if is_back || (new.listed_nodes, &new.shown) != (old.listed_nodes, &old.shown) {
             self.show(left_at, new.shown.as_ref());
         }
     }

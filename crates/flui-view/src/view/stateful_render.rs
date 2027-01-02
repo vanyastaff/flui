@@ -136,7 +136,7 @@ pub trait RenderViewState<V: StatefulRenderView>: 'static {
     /// Publishes values to the subtree, as [`ViewState::provide`] does.
     ///
     /// [`ViewState::provide`]: crate::ViewState::provide
-    fn provide(&self, view: &V, ctx: &dyn BuildContext, values: &mut crate::Provided<'_>) {
+    fn provide(&self, view: &V, ctx: &dyn BuildContext, values: &mut crate::ProvidedSlot<'_>) {
         let _ = (view, ctx, values);
     }
 

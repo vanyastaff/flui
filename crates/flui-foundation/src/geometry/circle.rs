@@ -22,7 +22,7 @@ use std::fmt;
 
 use super::{
     Offset, Point, Rect, Size, Vec2,
-    traits::{CoordinateSpace, FloatUnit, NumericUnit},
+    coordinate::{CoordinateSpace, FloatUnit, NumericUnit},
 };
 
 /// A circle defined by a center point and radius.

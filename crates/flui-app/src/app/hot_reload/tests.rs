@@ -275,6 +275,7 @@ fn installed(hook: &Scripted) -> CodeReload {
     CodeReload::from_config(&installing(hook))
 }
 
+#[test]
 fn a_version_polled_through_the_hook_reassembles_the_ui_runtime() {
     let hook = Scripted::default();
     let reload = installed(&hook);
@@ -298,6 +299,7 @@ fn a_version_polled_through_the_hook_reassembles_the_ui_runtime() {
 /// A reassemble to a version asks the hook for the code of that version's image, which the
 /// reassemble adopts elements into (ADR-0394 §2), once for each version: a boundary with no new
 /// version asks for none.
+#[test]
 fn a_reassemble_asks_the_hook_for_the_code_of_its_version() {
     let hook = Scripted::default();
     let reload = installed(&hook);
@@ -325,6 +327,7 @@ fn a_reassemble_asks_the_hook_for_the_code_of_its_version() {
 /// the revision it reassembled to and reports the view types behind, the restart is due to the
 /// newest version loaded when it runs, and it carries its own reason, which a raise after it does
 /// not take.
+#[test]
 #[cfg(not(target_os = "ios"))]
 fn a_refused_adopt_raises_the_reassemble_to_a_restart() {
     let hook = Scripted::default();
@@ -382,7 +385,7 @@ fn a_refused_adopt_raises_the_reassemble_to_a_restart() {
     frame_boundary(&handle, &ui_runtime);
     hook.then(ReloadEvent::Loaded(version(2, 5)));
     frame_boundary(&handle, &ui_runtime);
-    reload.restarted(due, Unapplied::default());
+    reload.restarted(due, UnappliedConfiguration::default());
     let next = reload.take_restart_due().expect("the second raise is due");
     assert_eq!(next.version, version(2, 5));
     assert!(
@@ -412,6 +415,7 @@ fn a_refused_adopt_raises_the_reassemble_to_a_restart() {
 
 /// An element the tree finds behind after the reassemble, in a reassemble the UI runtime ran on
 /// its own command, raises at the next frame boundary when its adopt is refused (ADR-0394 §2).
+#[test]
 #[cfg(not(target_os = "ios"))]
 fn a_refusal_after_a_reassemble_raises_at_the_next_boundary() {
     let hook = Scripted::default();
@@ -445,6 +449,7 @@ fn a_refusal_after_a_reassemble_raises_at_the_next_boundary() {
 
 /// A reassemble whose image panics is recorded before its panic is raised: the panic reaches the
 /// loop's caller, and the wake that caught it still reports the outcome (ADR-0394 §2, ADR-0281).
+#[test]
 #[cfg(not(target_os = "ios"))]
 fn a_panicking_reassemble_is_recorded_before_it_is_raised() {
     let hook = Scripted::default();
@@ -473,6 +478,7 @@ fn a_panicking_reassemble_is_recorded_before_it_is_raised() {
 /// The outcome of a reassemble names what is still behind when the turn's frame ends, not what
 /// the pass left (ADR-0394 §2): that frame adopts by the parent's view each element the pass
 /// could not adopt by its type, a generic view's among them.
+#[test]
 #[cfg(not(target_os = "ios"))]
 fn a_reassemble_names_what_is_behind_when_its_frame_ends() {
     let hook = Scripted::default();
@@ -521,6 +527,7 @@ fn a_reassemble_names_what_is_behind_when_its_frame_ends() {
 /// The outcome of a version two windows reassembled to is the application's (ADR-0394 §4): it is
 /// reported once, when the second window's frame ended, and names the view types each window
 /// left behind, a type both left once.
+#[test]
 #[cfg(not(target_os = "ios"))]
 fn the_outcome_of_a_version_names_what_every_window_left_behind() {
     let hook = Scripted::default();
@@ -572,6 +579,7 @@ fn the_outcome_of_a_version_names_what_every_window_left_behind() {
 /// A window that closes before it reports a version waits for nothing (ADR-0394 §4): the owner
 /// turn after reports what the windows left open gathered, and a window whose walk panicked
 /// leaves its version unreported, as it would alone.
+#[test]
 #[cfg(not(target_os = "ios"))]
 fn a_window_that_closes_is_not_waited_for() {
     let hook = Scripted::default();
@@ -618,6 +626,7 @@ fn a_window_that_closes_is_not_waited_for() {
 /// A window whose frame deferred the outcome of one version, while the other window reassembled
 /// to the next, reports the earlier version at its next boundary and holds the later one until
 /// its own frame ends: each is reported once (ADR-0394 §4).
+#[test]
 #[cfg(not(target_os = "ios"))]
 fn a_deferred_frame_holds_the_next_version_until_it_ends() {
     let hook = Scripted::default();
@@ -645,6 +654,7 @@ fn a_deferred_frame_holds_the_next_version_until_it_ends() {
 
 /// A restart builds every UI runtime anew (ADR-0394 §4): a version whose outcome a deferred frame
 /// still owed is reported with what the other windows left behind, before the restart's own.
+#[test]
 #[cfg(not(target_os = "ios"))]
 fn a_restart_reports_the_outcome_a_deferred_frame_owed_first() {
     let hook = Scripted::default();
@@ -668,7 +678,7 @@ fn a_restart_reports_the_outcome_a_deferred_frame_owed_first() {
         .take_restart_due()
         .expect("another layout is a due restart");
 
-    reload.restarted(due, Unapplied::default());
+    reload.restarted(due, UnappliedConfiguration::default());
     assert_eq!(
         hook.applied(),
         [
@@ -684,6 +694,7 @@ fn a_restart_reports_the_outcome_a_deferred_frame_owed_first() {
 /// A raise whose turn wake panics has raised all the same (ADR-0394 §2, ADR-0281): the restart
 /// is due before the wake runs, the wake's panic reaches the loop's caller, and the reassemble's
 /// outcome is still owed and reported once.
+#[test]
 #[cfg(not(target_os = "ios"))]
 fn a_raise_whose_turn_panics_keeps_the_restart_it_raised() {
     let hook = Scripted::default();
@@ -735,6 +746,7 @@ fn a_raise_whose_turn_panics_keeps_the_restart_it_raised() {
 /// An outcome whose walk panics is not owed again (ADR-0394 §2, ADR-0281): `report_owed` takes
 /// it before it asks the loader's image, so the image's panic reaches the caller once, the next
 /// turn reports nothing, and a later version reassembles and reports as before.
+#[test]
 #[cfg(not(target_os = "ios"))]
 fn an_outcome_whose_walk_panics_is_not_owed_again() {
     let hook = Scripted::default();
@@ -771,6 +783,7 @@ fn an_outcome_whose_walk_panics_is_not_owed_again() {
     );
 }
 
+#[test]
 fn without_a_hook_the_frame_is_unchanged() {
     let reload = CodeReload::from_config(&AppConfig::new());
     let (ui_runtime, handle) = registered(&reload);
@@ -795,6 +808,7 @@ fn without_a_hook_the_frame_is_unchanged() {
     );
 }
 
+#[test]
 fn one_version_reaches_every_ui_runtime_exactly_once() {
     let hook = Scripted::default();
     let reload = installed(&hook);
@@ -829,6 +843,7 @@ fn one_version_reaches_every_ui_runtime_exactly_once() {
     assert_eq!(hook.polls(), 4, "every boundary polls");
 }
 
+#[test]
 fn a_ui_runtime_mounted_after_a_version_does_not_replay_it() {
     let hook = Scripted::default();
     let reload = installed(&hook);
@@ -845,6 +860,7 @@ fn a_ui_runtime_mounted_after_a_version_does_not_replay_it() {
     );
 }
 
+#[test]
 fn a_ui_runtime_mounted_before_a_version_applies_it_at_its_first_boundary() {
     let hook = Scripted::default();
     let reload = installed(&hook);
@@ -883,6 +899,7 @@ fn two_windows_on_the_first_version(
     ((a, handle_a), (b, handle_b))
 }
 
+#[test]
 fn a_window_that_draws_late_reassembles_to_the_latest_revision() {
     let hook = Scripted::default();
     let ((a, handle_a), (b, handle_b)) = two_windows_on_the_first_version(&hook);
@@ -921,6 +938,7 @@ fn a_window_that_draws_late_reassembles_to_the_latest_revision() {
     );
 }
 
+#[test]
 fn two_versions_before_a_boundary_apply_once() {
     let hook = Scripted::default();
     let ((a, handle_a), (b, handle_b)) = two_windows_on_the_first_version(&hook);
@@ -945,6 +963,7 @@ fn two_versions_before_a_boundary_apply_once() {
     );
 }
 
+#[test]
 fn a_version_reported_twice_changes_nothing() {
     let hook = Scripted::default();
     let ((a, handle_a), _b) = two_windows_on_the_first_version(&hook);
@@ -958,6 +977,7 @@ fn a_version_reported_twice_changes_nothing() {
     assert_eq!(hook.applied(), [], "and nothing is reported back");
 }
 
+#[test]
 #[cfg(not(target_os = "ios"))]
 fn a_changed_layout_is_a_due_restart_and_nothing_reassembles() {
     let hook = Scripted::default();
@@ -1014,7 +1034,7 @@ fn a_changed_layout_is_a_due_restart_and_nothing_reassembles() {
             version: version(1, 3),
             raised: None,
         },
-        Unapplied::default(),
+        UnappliedConfiguration::default(),
     );
     assert_eq!(hook.applied(), [Applied::Restarted(version(1, 3))]);
     hook.then(ReloadEvent::Loaded(version(1, 4)));
@@ -1028,6 +1048,7 @@ fn a_changed_layout_is_a_due_restart_and_nothing_reassembles() {
 
 /// A version two UI runtimes reassembled to is reported once, when the second one's frame ended
 /// (ADR-0394 §4); a restart once, when the loop ran it.
+#[test]
 #[cfg(not(target_os = "ios"))]
 fn each_reassembled_version_and_each_restart_is_reported_once() {
     let hook = Scripted::default();
@@ -1057,11 +1078,12 @@ fn each_reassembled_version_and_each_restart_is_reported_once() {
             version: version(2, 2),
             raised: None,
         },
-        Unapplied::default(),
+        UnappliedConfiguration::default(),
     );
     assert_eq!(hook.applied(), [Applied::Restarted(version(2, 2))]);
 }
 
+#[test]
 fn a_retired_ui_runtime_leaves_the_record() {
     let hook = Scripted::default();
     let reload = installed(&hook);
@@ -1081,6 +1103,7 @@ fn a_retired_ui_runtime_leaves_the_record() {
     assert!(!record_holds(ui_runtime.id()), "the window closed");
 }
 
+#[test]
 fn a_panicking_applied_retires_the_hook() {
     let (calls, drops) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let reload = CodeReload::from_config(&AppConfig::new().dev_reload({
@@ -1107,6 +1130,7 @@ fn a_panicking_applied_retires_the_hook() {
     assert_eq!(calls.load(Ordering::SeqCst), 2, "never called again");
 }
 
+#[test]
 fn a_panicking_poll_disables_the_hook_and_the_frame_continues() {
     let (calls, drops) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let reload = CodeReload::from_config(&AppConfig::new().dev_reload({
@@ -1145,6 +1169,7 @@ fn a_panicking_poll_disables_the_hook_and_the_frame_continues() {
 
 /// A loop attaches the hook it built once, and its end detaches and destroys it; a loop started
 /// from a clone of the configuration while the first runs attaches one of its own.
+#[test]
 fn each_loop_attaches_and_detaches_a_hook_of_its_own() {
     let (first, second) = (Scripted::default(), Scripted::default());
     let hooks = RefCell::new(VecDeque::from([first.clone(), second.clone()]));
@@ -1198,6 +1223,7 @@ fn each_loop_attaches_and_detaches_a_hook_of_its_own() {
     assert_eq!((calls(&first), calls(&second)), ((1, 1), (1, 1)));
 }
 
+#[test]
 fn a_detach_that_arrives_during_a_hook_call_runs_when_the_call_returns() {
     let hook = Scripted::default();
     let reload = installed(&hook);
@@ -1233,6 +1259,7 @@ fn a_detach_that_arrives_during_a_hook_call_runs_when_the_call_returns() {
     assert_eq!(hook.polls(), 1, "a loop that ended polls nothing");
 }
 
+#[test]
 fn a_panicking_attach_leaves_the_loop_without_reload() {
     let (calls, drops) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let reload = CodeReload::from_config(&AppConfig::new().dev_reload({
@@ -1258,6 +1285,7 @@ fn a_panicking_attach_leaves_the_loop_without_reload() {
 
 /// The end of a loop is contained whichever part of the hook's end panics (ADR-0311 §5): its
 /// `detach`, its `Drop`, or both. The hook is destroyed once each time.
+#[test]
 fn a_hook_that_panics_as_its_loop_ends_is_destroyed_with_it() {
     for (in_detach, in_drop) in [(true, false), (false, true), (true, true)] {
         let (calls, drops) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
@@ -1304,6 +1332,7 @@ impl DevReloadHook for EndsItsLoop {
 
 /// A poll that ends its loop and then panics retires the hook as any panic does, with no
 /// `detach`.
+#[test]
 fn a_poll_that_panics_after_its_loop_ended_gets_no_detach() {
     let (calls, drops) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let guard = Rc::new(RefCell::new(None));
@@ -1359,6 +1388,7 @@ impl flui_view::dev_agent::DevAgentHook for Agent {
 /// Every outcome the loop gives its reload hook reaches the loop's development agents too, in
 /// the same order, each once: a reassemble of two UI runtimes, a restart and a failed one. A hook
 /// that panics in `applied` leaves the agents told.
+#[test]
 #[cfg(not(target_os = "ios"))]
 fn each_outcome_reaches_the_loops_dev_agents_as_the_hook_has_it() {
     let agent = Agent::default();
@@ -1376,7 +1406,7 @@ fn each_outcome_reaches_the_loops_dev_agents_as_the_hook_has_it() {
             version: version(2, 2),
             raised: None,
         },
-        Unapplied::default(),
+        UnappliedConfiguration::default(),
     );
     reload.restart_failed(version(3, 3), RestartFailure::NoApplication);
     let applied = hook.applied();
@@ -1408,144 +1438,4 @@ fn each_outcome_reaches_the_loops_dev_agents_as_the_hook_has_it() {
         "a hook that panics in `applied` leaves the agents told"
     );
     crate::app::runner::end_dev_agents();
-}
-
-#[test]
-fn dev_reload_hook_matrix() {
-    crate::table_test::run_table(
-        "dev_reload_hook_matrix",
-        &[
-            (
-                "a_version_polled_through_the_hook_reassembles_the_ui_runtime",
-                a_version_polled_through_the_hook_reassembles_the_ui_runtime as fn(),
-            ),
-            (
-                "a_reassemble_asks_the_hook_for_the_code_of_its_version",
-                a_reassemble_asks_the_hook_for_the_code_of_its_version as fn(),
-            ),
-            (
-                "without_a_hook_the_frame_is_unchanged",
-                without_a_hook_the_frame_is_unchanged as fn(),
-            ),
-            (
-                "one_version_reaches_every_ui_runtime_exactly_once",
-                one_version_reaches_every_ui_runtime_exactly_once as fn(),
-            ),
-            (
-                "a_ui_runtime_mounted_after_a_version_does_not_replay_it",
-                a_ui_runtime_mounted_after_a_version_does_not_replay_it as fn(),
-            ),
-            (
-                "a_ui_runtime_mounted_before_a_version_applies_it_at_its_first_boundary",
-                a_ui_runtime_mounted_before_a_version_applies_it_at_its_first_boundary as fn(),
-            ),
-            (
-                "a_window_that_draws_late_reassembles_to_the_latest_revision",
-                a_window_that_draws_late_reassembles_to_the_latest_revision as fn(),
-            ),
-            (
-                "two_versions_before_a_boundary_apply_once",
-                two_versions_before_a_boundary_apply_once as fn(),
-            ),
-            (
-                "a_version_reported_twice_changes_nothing",
-                a_version_reported_twice_changes_nothing as fn(),
-            ),
-            (
-                "a_retired_ui_runtime_leaves_the_record",
-                a_retired_ui_runtime_leaves_the_record as fn(),
-            ),
-            (
-                "a_panicking_applied_retires_the_hook",
-                a_panicking_applied_retires_the_hook as fn(),
-            ),
-            (
-                "a_panicking_poll_disables_the_hook_and_the_frame_continues",
-                a_panicking_poll_disables_the_hook_and_the_frame_continues as fn(),
-            ),
-            (
-                "each_loop_attaches_and_detaches_a_hook_of_its_own",
-                each_loop_attaches_and_detaches_a_hook_of_its_own as fn(),
-            ),
-            (
-                "a_detach_that_arrives_during_a_hook_call_runs_when_the_call_returns",
-                a_detach_that_arrives_during_a_hook_call_runs_when_the_call_returns as fn(),
-            ),
-            (
-                "a_panicking_attach_leaves_the_loop_without_reload",
-                a_panicking_attach_leaves_the_loop_without_reload as fn(),
-            ),
-            (
-                "a_hook_that_panics_as_its_loop_ends_is_destroyed_with_it",
-                a_hook_that_panics_as_its_loop_ends_is_destroyed_with_it as fn(),
-            ),
-            (
-                "a_poll_that_panics_after_its_loop_ended_gets_no_detach",
-                a_poll_that_panics_after_its_loop_ended_gets_no_detach as fn(),
-            ),
-        ],
-    );
-}
-
-/// The rows that restart in the process, which the iOS host does not run yet (ADR-0393 §4).
-#[cfg(not(target_os = "ios"))]
-#[test]
-fn dev_reload_restart_matrix() {
-    crate::table_test::run_table(
-        "dev_reload_restart_matrix",
-        &[
-            (
-                "a_refused_adopt_raises_the_reassemble_to_a_restart",
-                a_refused_adopt_raises_the_reassemble_to_a_restart as fn(),
-            ),
-            (
-                "a_refusal_after_a_reassemble_raises_at_the_next_boundary",
-                a_refusal_after_a_reassemble_raises_at_the_next_boundary as fn(),
-            ),
-            (
-                "a_reassemble_names_what_is_behind_when_its_frame_ends",
-                a_reassemble_names_what_is_behind_when_its_frame_ends as fn(),
-            ),
-            (
-                "the_outcome_of_a_version_names_what_every_window_left_behind",
-                the_outcome_of_a_version_names_what_every_window_left_behind as fn(),
-            ),
-            (
-                "a_window_that_closes_is_not_waited_for",
-                a_window_that_closes_is_not_waited_for as fn(),
-            ),
-            (
-                "a_deferred_frame_holds_the_next_version_until_it_ends",
-                a_deferred_frame_holds_the_next_version_until_it_ends as fn(),
-            ),
-            (
-                "a_restart_reports_the_outcome_a_deferred_frame_owed_first",
-                a_restart_reports_the_outcome_a_deferred_frame_owed_first as fn(),
-            ),
-            (
-                "a_panicking_reassemble_is_recorded_before_it_is_raised",
-                a_panicking_reassemble_is_recorded_before_it_is_raised as fn(),
-            ),
-            (
-                "a_raise_whose_turn_panics_keeps_the_restart_it_raised",
-                a_raise_whose_turn_panics_keeps_the_restart_it_raised as fn(),
-            ),
-            (
-                "an_outcome_whose_walk_panics_is_not_owed_again",
-                an_outcome_whose_walk_panics_is_not_owed_again as fn(),
-            ),
-            (
-                "a_changed_layout_is_a_due_restart_and_nothing_reassembles",
-                a_changed_layout_is_a_due_restart_and_nothing_reassembles as fn(),
-            ),
-            (
-                "each_reassembled_version_and_each_restart_is_reported_once",
-                each_reassembled_version_and_each_restart_is_reported_once as fn(),
-            ),
-            (
-                "each_outcome_reaches_the_loops_dev_agents_as_the_hook_has_it",
-                each_outcome_reaches_the_loops_dev_agents_as_the_hook_has_it as fn(),
-            ),
-        ],
-    );
 }

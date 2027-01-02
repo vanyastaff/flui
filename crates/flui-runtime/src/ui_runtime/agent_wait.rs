@@ -7,9 +7,9 @@
 //! answered from the host's list after its turn ([`UiRuntime::answer_settled`]): a condition
 //! containing `Settled`, every wait's timeout and the idle end. The deadline is on the
 //! presentation's own clock, so a manual clock expires it deterministically, and it is a wake of
-//! the list ([`Unsettled::wake_at`]) so a window that draws nothing still times out. A timeout is
-//! an answer (`unsatisfied`, with the last observation and why the window had not settled), not
-//! an error.
+//! the list ([`UnsettledCauses::wake_at`]) so a window that draws nothing still times out. A
+//! timeout is an answer (`unsatisfied`, with the last observation and why the window had not
+//! settled), not an error.
 
 use std::time::Duration;
 
@@ -28,7 +28,7 @@ use super::UiRuntime;
 use super::agent::{AgentError, ReplySender, send_reply};
 use super::agent_serve::PanicAnswer;
 use crate::presentation::PresentationState;
-use crate::settledness::{TURNS_AT_ONE_INSTANT, Unsettled};
+use crate::settledness::{TURNS_AT_ONE_INSTANT, UnsettledCauses};
 
 /// The most waits one presentation holds at once. A wait past it is refused with
 /// [`AgentError::TooManyWaits`], never dropped silently or in place of an older one.
@@ -121,7 +121,7 @@ enum Answering<'a> {
     /// The host's list after its turn: any wait may end, by holding, idle, by its deadline or by
     /// the turn bound.
     Settled {
-        unsettled: &'a Unsettled,
+        unsettled_causes: &'a UnsettledCauses,
         scope: SettleScope,
         /// Every cause listed, in any window, is one only the test discharges, and the host's
         /// half is counted.
@@ -190,15 +190,19 @@ impl UiRuntime {
 
     /// Answers every parked wait from the host's list (ADR-0400 §3), each at its presentation's
     /// clock reading: see [`UiRuntime::answer_settled`].
-    pub(crate) fn answer_settled_agent_waits(&self, unsettled: &Unsettled, scope: SettleScope) {
+    pub(crate) fn answer_settled_agent_waits(
+        &self,
+        unsettled_causes: &UnsettledCauses,
+        scope: SettleScope,
+    ) {
         let idle = scope == SettleScope::Complete
-            && unsettled
+            && unsettled_causes
                 .causes()
                 .all(|cause| cause.cleared_by == ClearedBy::Test);
         self.evaluate_parked_waits(
             false,
             Answering::Settled {
-                unsettled,
+                unsettled_causes,
                 scope,
                 idle,
             },
@@ -278,7 +282,9 @@ impl UiRuntime {
         let in_window = |cause: &&UnsettledCause| cause.window.is_none_or(|named| named == window);
         let settled = match answering {
             Answering::Holds => false,
-            Answering::Settled { unsettled, .. } => !unsettled.causes().any(|c| in_window(&c)),
+            Answering::Settled {
+                unsettled_causes, ..
+            } => !unsettled_causes.causes().any(|c| in_window(&c)),
         };
         let facts = WaitFacts {
             frames: wait.frames,
@@ -302,7 +308,7 @@ impl UiRuntime {
             };
         } else {
             let Answering::Settled {
-                unsettled,
+                unsettled_causes,
                 scope,
                 idle,
             } = answering
@@ -313,7 +319,11 @@ impl UiRuntime {
             let (end, causes): (WaitEnd, Vec<UnsettledCause>) = if stalled {
                 (
                     WaitEnd::Unsatisfied,
-                    unsettled.due_by(now).filter(in_window).cloned().collect(),
+                    unsettled_causes
+                        .due_by(now)
+                        .filter(in_window)
+                        .cloned()
+                        .collect(),
                 )
             // A wait that counts frames is changed by the frames the agent asks for it, which
             // keep nothing else unsettled, and one for input by what another program sends: neither
@@ -324,12 +334,20 @@ impl UiRuntime {
             {
                 (
                     WaitEnd::Idle,
-                    unsettled.causes().filter(in_window).cloned().collect(),
+                    unsettled_causes
+                        .causes()
+                        .filter(in_window)
+                        .cloned()
+                        .collect(),
                 )
             } else if now >= wait.deadline {
                 (
                     WaitEnd::Unsatisfied,
-                    unsettled.causes().filter(in_window).cloned().collect(),
+                    unsettled_causes
+                        .causes()
+                        .filter(in_window)
+                        .cloned()
+                        .collect(),
                 )
             } else {
                 return Some(wait);

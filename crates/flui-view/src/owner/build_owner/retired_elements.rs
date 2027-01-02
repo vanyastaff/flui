@@ -21,12 +21,12 @@ impl BuildOwner {
     /// }
     /// ```
     pub fn take_retired(&mut self) -> Option<ElementNode> {
-        self.retired.take_newest()
+        self.retired_stack.take_newest()
     }
 
     /// How many elements left the tree and wait to be freed.
     #[must_use]
     pub const fn retired_count(&self) -> usize {
-        self.retired.len()
+        self.retired_stack.len()
     }
 }

@@ -17,9 +17,9 @@ use flui_interaction::focus::FocusNode;
 use flui_painting::typography::TextStyle;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::wire::Role as WireRole;
+use flui_testing::fixture::SharedSignal;
 use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
-use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{

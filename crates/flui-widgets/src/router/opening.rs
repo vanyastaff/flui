@@ -7,12 +7,12 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use super::guard::NavigationCause;
-use super::parked::{Parked, opening_of_one_branch};
+use super::parked::{ParkedEntries, opening_of_one_branch};
 use super::placement::StartedRuns;
 use super::restore::SavedLevel;
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterShared};
-use crate::support::retirement::RetiredValues;
+use crate::retirement::RetiredValues;
 
 /// A route a Router opens with, and where it stood in the restored sequence:
 /// what a parked run names its place by. `None` for one that was not restored.
@@ -189,7 +189,7 @@ impl<R: Routable> RouterShared<R> {
                 continue;
             };
             self.runs.borrow_mut().extend(started);
-            self.parked.borrow_mut().push(Parked {
+            self.parked_entries.borrow_mut().push(ParkedEntries {
                 branched,
                 branch,
                 entries: entries.iter().map(|(_, entry)| entry.clone()).collect(),

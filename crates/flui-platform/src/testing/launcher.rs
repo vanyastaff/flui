@@ -26,7 +26,7 @@ pub enum LaunchRequest {
 /// does not answer is the scenario's
 /// [`Unexpected`](crate::capability::scripted::ScenarioFailure::Unexpected)
 /// failure, and its completion ends
-/// [`ProviderDropped`](crate::capability::Abandoned::ProviderDropped): there
+/// [`ProviderDropped`](crate::capability::AbandonedReason::ProviderDropped): there
 /// is no answer nobody wrote.
 ///
 /// Cheap to clone; clones share the script, so a test keeps one and hands

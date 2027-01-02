@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use flui_platform::SystemFailure;
-use flui_platform::capability::Abandoned;
+use flui_platform::capability::AbandonedReason;
 use flui_platform::capability::scripted::{Answer, Expect, Scenario};
 use flui_platform::launch::{ExternalUri, Scheme};
 use flui_sdk::view::{CloseReason, LifecycleContext};
@@ -22,17 +22,17 @@ use flui_testing::host::{HeadlessHost, HeadlessWindow};
 
 use crate::{CapabilitySlot, acquire_in, acquire_on, outcome_slot, turn, within};
 
-type Slot<T> = Rc<RefCell<Option<Result<T, Abandoned>>>>;
+type Slot<T> = Rc<RefCell<Option<Result<T, AbandonedReason>>>>;
 
 fn land_completion<T: 'static>(completion: flui_platform::capability::Completion<T>) -> Slot<T> {
-    let slot = outcome_slot::<Result<T, Abandoned>>();
+    let slot = outcome_slot::<Result<T, AbandonedReason>>();
     let into = Rc::clone(&slot);
     completion.on_complete(move |outcome| *into.borrow_mut() = Some(outcome));
     slot
 }
 
 fn land_dialog<T: 'static>(dialog: flui_system::dialog::Dialog<T>) -> Slot<T> {
-    let slot = outcome_slot::<Result<T, Abandoned>>();
+    let slot = outcome_slot::<Result<T, AbandonedReason>>();
     let into = Rc::clone(&slot);
     dialog.on_complete(move |outcome| *into.borrow_mut() = Some(outcome));
     slot

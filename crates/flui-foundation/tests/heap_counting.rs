@@ -4,7 +4,7 @@
 
 use std::hint::black_box;
 
-use flui_foundation::Retired;
+use flui_foundation::RetiredStack;
 use flui_foundation::testing::heap::{
     CountingAllocator, HeapCounts, largest_allocation_during, peak_live_bytes_during,
 };
@@ -175,10 +175,10 @@ fn a_queue_of_retired_values_asks_for_what_waits_and_gives_it_back() {
     type Value = [u64; 32];
     let size = size_of::<Value>() as u64;
 
-    let mut retired = Retired::new();
+    let mut retired_stack = RetiredStack::new();
     let (filled, ()) = HeapCounts::during(|| {
         for at in 0..VALUES {
-            retired.push([at; 32]);
+            retired_stack.push([at; 32]);
         }
     });
     assert!(
@@ -187,7 +187,7 @@ fn a_queue_of_retired_values_asks_for_what_waits_and_gives_it_back() {
         filled.allocated_bytes
     );
 
-    let (emptied, ()) = HeapCounts::during(|| while retired.take_newest().is_some() {});
+    let (emptied, ()) = HeapCounts::during(|| while retired_stack.take_newest().is_some() {});
     assert_eq!(emptied.allocations, 0, "taking a value asks for nothing");
     let kept = filled.live_bytes.wrapping_add(emptied.live_bytes);
     // The first page, and the list of pages.

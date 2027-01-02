@@ -26,11 +26,11 @@ pub(super) fn gzip(bytes: &[u8], chunk: usize) -> VecDeque<Vec<u8>> {
 /// ```
 /// ```diff
 /// src/http/blocking/body.rs
-///                          if coded.peek(1)?.is_empty() {
+///                          if encoded_body.peek(1)?.is_empty() {
 ///                              return Ok(None);
 ///                          }
-/// -                        *self = Self::Member(Box::new(GzDecoder::new(coded)));
-/// +                        return Ok(Some(std::mem::take(&mut coded.chunk)));
+/// -                        *self = Self::Member(Box::new(GzDecoder::new(encoded_body)));
+/// +                        return Ok(Some(std::mem::take(&mut encoded_body.chunk)));
 /// ```
 #[test]
 fn a_gzip_body_arrives_decoded() {
@@ -164,7 +164,7 @@ fn a_gzip_body_of_nothing_without_end_is_cut_off() {
 /// ```diff
 /// src/http/blocking/body.rs
 /// +        wire.left = length;
-///          if offered == Offered::BySystem && describe_by_system(headers) {
+///          if coding_offer == CodingOffer::BySystem && describe_by_system(headers) {
 /// ```
 #[test]
 fn a_system_that_decodes_hands_on_what_it_does_not() {
@@ -246,13 +246,13 @@ fn a_gzip_body_that_swells_past_the_limit_is_cut_off() {
 /// read the padding as a member (the body is broken).
 /// ```diff
 /// src/http/blocking/body.rs
-/// -                                if coded.peek(MAGIC.len())? != MAGIC {
+/// -                                if encoded_body.peek(MAGIC.len())? != MAGIC {
 /// +                                if true {
 /// ```
 /// ```diff
 /// src/http/blocking/body.rs
-/// -                                if coded.peek(MAGIC.len())? != MAGIC {
-/// +                                if coded.peek(1)?.is_empty() {
+/// -                                if encoded_body.peek(MAGIC.len())? != MAGIC {
+/// +                                if encoded_body.peek(1)?.is_empty() {
 /// ```
 #[test]
 fn a_gzip_body_is_every_member_of_it() {
@@ -282,7 +282,7 @@ fn a_gzip_body_is_every_member_of_it() {
 /// broken).
 /// ```diff
 /// src/http/blocking/body.rs
-/// -        if offered == Offered::Gzip && coding_of(headers) == Coding::Gzip {
+/// -        if coding_offer == CodingOffer::Gzip && coding_of(headers) == Coding::Gzip {
 /// +        if coding_of(headers) == Coding::Gzip {
 /// ```
 #[test]

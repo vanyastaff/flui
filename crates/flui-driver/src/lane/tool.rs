@@ -27,7 +27,7 @@ const POLL: Duration = Duration::from_millis(5);
 
 /// What a tool that ran to its end answered.
 #[derive(Debug)]
-pub(crate) struct Finished {
+pub(crate) struct ToolOutput {
     /// Its exit code; `None` when it ended without one (a signal).
     pub(crate) exit: Option<i32>,
     /// What it printed, at most the bound it ran with.
@@ -76,7 +76,7 @@ pub(crate) fn run(
     limit: usize,
     timeout: Duration,
     name: &str,
-) -> Result<Finished, Failure> {
+) -> Result<ToolOutput, Failure> {
     process
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -85,12 +85,12 @@ pub(crate) fn run(
         NotStarted::Program(error) => Failure::Start(error),
         NotStarted::Kept(error) => Failure::Kept(error),
     })?;
-    let finished = watch(&mut child, limit, timeout, name);
-    match finished {
+    let tool_output = watch(&mut child, limit, timeout, name);
+    match tool_output {
         Ok(_) | Err(Failure::OutputLeftOpen) => tree.release(),
         Err(_) => tree.end(&mut child),
     }
-    finished
+    tool_output
 }
 
 /// Read what `child` prints until it ended, its deadline or its bound.
@@ -99,7 +99,7 @@ fn watch(
     limit: usize,
     timeout: Duration,
     name: &str,
-) -> Result<Finished, Failure> {
+) -> Result<ToolOutput, Failure> {
     let stdout = child
         .stdout
         .take()
@@ -124,7 +124,7 @@ fn watch(
         })
         .map_err(Failure::Io)?;
     let deadline = Instant::now().checked_add(timeout);
-    let mut early: Option<Bounded> = None;
+    let mut early: Option<BoundedRead> = None;
     let status = loop {
         if let Some(status) = child.try_wait().map_err(Failure::Io)? {
             break status;
@@ -157,7 +157,7 @@ fn watch(
         |_| String::new(),
         |read| String::from_utf8_lossy(&read.bytes).into_owned(),
     );
-    Ok(Finished {
+    Ok(ToolOutput {
         exit: status.code(),
         stdout: read.bytes,
         stderr,
@@ -165,21 +165,21 @@ fn watch(
 }
 
 /// What a reader read: at most its bound, and whether there was more.
-struct Bounded {
+struct BoundedRead {
     bytes: Vec<u8>,
     over: bool,
 }
 
 /// Read `from` to its end, keeping at most `limit` bytes; past them, stop reading.
-fn read_bounded(mut from: impl Read, limit: usize) -> Bounded {
+fn read_bounded(mut from: impl Read, limit: usize) -> BoundedRead {
     let mut bytes = Vec::new();
     let mut buffer = [0_u8; 16 * 1024];
     loop {
         match from.read(&mut buffer) {
-            Ok(0) | Err(_) => return Bounded { bytes, over: false },
+            Ok(0) | Err(_) => return BoundedRead { bytes, over: false },
             Ok(read) => {
                 if bytes.len() + read > limit {
-                    return Bounded { bytes, over: true };
+                    return BoundedRead { bytes, over: true };
                 }
                 bytes.extend_from_slice(&buffer[..read]);
             }

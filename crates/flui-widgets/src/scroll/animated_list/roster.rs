@@ -9,15 +9,15 @@ use std::hash::Hash;
 use std::rc::Rc;
 
 use flui_animation::{
-    Animation, AnimationController, AnimationError, AnimationRunFuture, AnimationStatus,
-    CurvedAnimation, DrivenController, Vsync,
+    Animation, AnimationController, AnimationError, AnimationRegistry, AnimationRunFuture,
+    AnimationStatus, CurvedAnimation, DrivenController,
 };
 use flui_foundation::RebuildReason;
 use flui_objects::PlacementSlot;
 use flui_view::{BoxedView, RebuildHandle};
 
 use crate::motion::Transition;
-use crate::support::retirement::Terminal;
+use crate::retirement::Terminal;
 
 /// Builds the view of one item.
 pub(super) type ItemBuilder<T> = Rc<dyn Fn(&T) -> BoxedView>;
@@ -139,7 +139,7 @@ where
 /// What the lazy item builder reads of an entry. One build hands the sliver
 /// closures holding these, so they outlive the entry's place in the roster
 /// until the sliver's next update.
-pub(super) struct Shown<T> {
+pub(super) struct BuilderEntry<T> {
     item: RefCell<Terminal<Rc<T>>>,
     builder: RefCell<Terminal<ItemBuilder<T>>>,
     /// The entry's presence, eased by the transition's curve: `0` absent,
@@ -152,7 +152,7 @@ pub(super) struct Shown<T> {
     pub(super) entrance: Option<(usize, usize)>,
 }
 
-impl<T> Shown<T> {
+impl<T> BuilderEntry<T> {
     /// The item's view. The item and builder are cloned out before the
     /// builder runs, so it may reach this entry again.
     pub(super) fn view(&self) -> BoxedView {
@@ -175,8 +175,8 @@ impl<T> Shown<T> {
 /// was dropped.
 pub(super) struct Entry<T, K> {
     pub(super) key: K,
-    pub(super) shown: Rc<Shown<T>>,
-    /// Drives `shown.progress`.
+    pub(super) contents: Rc<BuilderEntry<T>>,
+    /// Drives `contents.progress`.
     driver: DrivenController,
     status: Option<Subscription>,
     /// Set once a leaving entry's exit has run out.
@@ -194,11 +194,11 @@ impl<T, K> Entry<T, K> {
         transition: &Transition,
         entering: bool,
         entrance: Option<(usize, usize)>,
-        vsync: Option<&Vsync>,
+        animation_registry: Option<&AnimationRegistry>,
     ) -> Self {
         let driver = AnimationController::builder(transition.run_duration())
             .debug_label("AnimatedList.item")
-            .build_on(vsync);
+            .build_on(animation_registry);
         if !entering {
             let _ = driver.controller().set_value(1.0);
         }
@@ -207,7 +207,7 @@ impl<T, K> Entry<T, K> {
             Rc::new(CurvedAnimation::new(linear, transition.run_curve()));
         let entry = Self {
             key,
-            shown: Rc::new(Shown {
+            contents: Rc::new(BuilderEntry {
                 item: RefCell::new(Terminal::new(item)),
                 builder: RefCell::new(Terminal::new(builder)),
                 progress,
@@ -247,7 +247,7 @@ impl<T, K> Entry<T, K> {
 
     /// Show the item's latest value.
     pub(super) fn show(&self, item: Rc<T>, builder: ItemBuilder<T>) {
-        self.shown.show(item, builder);
+        self.contents.show(item, builder);
     }
 
     /// Runs of this entry take the transition's duration.
@@ -300,7 +300,7 @@ impl<T, K> Entry<T, K> {
 impl<T, K> Drop for Entry<T, K> {
     fn drop(&mut self) {
         // Logical cancellation runs even during an incoming unwind; the
-        // authored item and builder sit in terminal slots of `shown`.
+        // authored item and builder sit in terminal slots of `contents`.
         drop(self.status.take());
         self.driver.dispose();
     }

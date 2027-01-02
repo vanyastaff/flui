@@ -39,23 +39,3 @@ pub(crate) fn capture_rendered_events(emit: impl FnOnce()) -> Vec<String> {
 
     capture.0.lock().clone()
 }
-
-/// Runs every `(name, scenario)` row; the first failure names its row.
-pub(crate) fn run_cases(cases: &[(&str, fn())]) {
-    for (name, case) in cases {
-        if let Err(payload) = flui_foundation::panic::catch(case) {
-            let message = payload
-                .payload()
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| {
-                    payload
-                        .payload()
-                        .downcast_ref::<&str>()
-                        .map(|text| (*text).to_owned())
-                })
-                .unwrap_or_else(|| "non-string panic payload".to_owned());
-            panic!("case `{name}` failed: {message}");
-        }
-    }
-}

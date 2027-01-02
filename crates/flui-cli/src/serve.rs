@@ -82,13 +82,18 @@ const MAX_PAGE: u64 = 4 * 1024 * 1024;
 /// serving the page and its first poll reloads it too. A poll answered at
 /// once because too many wait (`short`) is asked again a second later.
 const RELOAD_SCRIPT: &str = r#"(async () => {
-  const seen = new URL(document.currentScript.src).searchParams.get("generation");
+  let seen = new URL(document.currentScript.src).searchParams.get("generation");
   const pause = () => new Promise((resolve) => setTimeout(resolve, 1000));
   for (;;) {
     try {
       const response = await fetch(`/__flui/reload?since=${seen}`, { cache: "no-store" });
       const { generation, short } = await response.json();
-      if (String(generation) !== seen) { location.reload(); return; }
+      if (String(generation) !== seen) {
+        // The user may keep a page that holds unsaved work: wait for the next one.
+        seen = String(generation);
+        location.reload();
+        continue;
+      }
       if (short) await pause();
     } catch (_) {
       await pause();
@@ -226,35 +231,35 @@ fn accept_loop(listener: &TcpListener, shared: &Arc<Shared>) {
         // a connection is refused with a 503 on its own thread, at most
         // `MAX_REFUSALS` at once; past those it is closed at once, so a client
         // that opens connections without end gets no thread for each.
-        let (held, work): (Held, fn(&mut TcpStream, &Shared)) =
-            if let Some(held) = Held::take(shared, Count::Connections) {
-                (held, |stream, shared| {
+        let (connection_slot, work): (ConnectionSlot, fn(&mut TcpStream, &Shared)) =
+            if let Some(connection_slot) = ConnectionSlot::take(shared, Count::Connections) {
+                (connection_slot, |stream, shared| {
                     let _ = serve_connection(stream, shared);
                 })
-            } else if let Some(held) = Held::take(shared, Count::Refusals) {
-                (held, |stream, _| {
+            } else if let Some(connection_slot) = ConnectionSlot::take(shared, Count::Refusals) {
+                (connection_slot, |stream, _| {
                     let busy = Response::text("503 Service Unavailable", "too many connections\n");
                     refuse(stream, busy, Instant::now() + REFUSAL);
                 })
             } else {
                 continue;
             };
-        // A thread that cannot start drops `held` with its closure.
+        // A thread that cannot start drops `connection_slot` with its closure.
         let _ = thread::Builder::new()
             .name("flui-dev-server-conn".into())
             .spawn(move || {
                 let mut stream = stream;
-                work(&mut stream, &held.shared);
+                work(&mut stream, &connection_slot.shared);
                 // The place is given back before the socket closes: a client
                 // that has read its answer to the close finds it free when it
                 // connects again.
-                drop(held);
+                drop(connection_slot);
                 drop(stream);
             });
     }
 }
 
-/// What a [`Held`] place counts.
+/// What a [`ConnectionSlot`] place counts.
 #[derive(Clone, Copy)]
 enum Count {
     /// A connection being served, at most `MAX_CONNECTIONS`.
@@ -281,12 +286,12 @@ impl Count {
 
 /// A connection's place, given back however its thread ends, a panic
 /// included.
-struct Held {
+struct ConnectionSlot {
     shared: Arc<Shared>,
     count: Count,
 }
 
-impl Held {
+impl ConnectionSlot {
     /// A place of `count`, or `None` when all are taken.
     fn take(shared: &Arc<Shared>, count: Count) -> Option<Self> {
         if count.of(shared).fetch_add(1, Ordering::SeqCst) >= count.max() {
@@ -300,7 +305,7 @@ impl Held {
     }
 }
 
-impl Drop for Held {
+impl Drop for ConnectionSlot {
     fn drop(&mut self) {
         self.count.of(&self.shared).fetch_sub(1, Ordering::SeqCst);
     }
@@ -1079,6 +1084,7 @@ mod tests {
         (dir, server)
     }
 
+    #[test]
     fn serves_files_with_their_mime_types_and_no_caching() {
         let (_dir, server) = fixture();
         let (head, body) = get(server.addr, "GET", "/pkg/app_bg.wasm");
@@ -1091,6 +1097,7 @@ mod tests {
         assert!(head.contains("Content-Type: text/javascript"), "{head}");
     }
 
+    #[test]
     fn missing_files_traversal_and_directories_are_404_and_head_has_no_body() {
         let (_dir, server) = fixture();
         for target in [
@@ -1114,6 +1121,7 @@ mod tests {
             && String::from_utf8_lossy(&response.1).contains("<canvas>")
     }
 
+    #[test]
     fn a_navigation_to_a_route_gets_the_page_and_an_asset_never_does() {
         let (_dir, server) = fixture();
         for route in [
@@ -1180,6 +1188,7 @@ mod tests {
     /// The `Host` check runs on a whole head with exactly one `Host`: a
     /// head cut at the cap is 431, none or two `Host`s 400, so a long URL
     /// cannot push `Host: evil.example` past what is read.
+    #[test]
     fn the_host_check_runs_on_a_whole_head_with_one_host() {
         let (_dir, server) = fixture();
         let long = format!(
@@ -1213,6 +1222,7 @@ mod tests {
     /// The page is served with the generation it is, so a rebuild between
     /// serving it and its first poll is not taken as seen: a poll since the
     /// page's generation answers the newer one at once.
+    #[test]
     fn the_page_carries_the_generation_it_was_served_with() {
         let (_dir, server) = fixture();
         let local = server.addr.to_string();
@@ -1236,6 +1246,7 @@ mod tests {
     /// Reload long polls past their own bound are answered at once with the
     /// current generation (a short poll), and a request still finds a slot
     /// while they wait.
+    #[test]
     fn long_polls_cannot_take_every_slot() {
         let (_dir, server) = fixture();
         let local = server.addr.to_string();
@@ -1285,6 +1296,7 @@ mod tests {
     /// A connection past `MAX_CONNECTIONS` reads its 503, and refused
     /// clients that never read hold no thread the server accepts on: once a
     /// place is free, the next request is served while they drain.
+    #[test]
     fn a_connection_over_the_cap_reads_its_503_and_delays_no_other() {
         let (_dir, server) = fixture();
         let mut held: Vec<TcpStream> = (0..MAX_CONNECTIONS)
@@ -1343,6 +1355,7 @@ mod tests {
     /// A client that has read an answer to its close holds no place: with
     /// every place but one taken, requests one after another, several times
     /// `MAX_CONNECTIONS` of them, are each served.
+    #[test]
     fn a_closed_exchange_gives_its_place_back_before_the_client_sees_the_close() {
         let (_dir, server) = fixture();
         // Accepted, and counted, in the order they connect: before the first
@@ -1357,6 +1370,7 @@ mod tests {
         drop(held);
     }
 
+    #[test]
     fn a_request_for_another_host_is_refused() {
         let (_dir, server) = fixture();
         for host in [
@@ -1380,6 +1394,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn a_request_head_that_trickles_is_cut_off_at_its_deadline() {
         let (_dir, server) = fixture();
         let mut stream = TcpStream::connect(server.addr).expect("connect");
@@ -1414,6 +1429,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn encoded_traversal_and_foreign_paths_are_404_even_for_a_navigation() {
         let (_dir, server) = fixture();
         for target in [
@@ -1450,6 +1466,7 @@ mod tests {
         assert_eq!(body, b"\0asm", "an escaped name is the file it names");
     }
 
+    #[test]
     fn a_link_out_of_the_directory_is_not_followed() {
         let (dir, server) = fixture();
         let outside = tempfile::tempdir().expect("an outside directory");
@@ -1475,6 +1492,7 @@ mod tests {
     /// A file of the build is copied whole, byte for byte, however large; the
     /// page, which the server reads whole to add its script, is refused past
     /// `MAX_PAGE` before it is read.
+    #[test]
     fn a_large_file_is_served_whole_and_a_page_past_its_bound_is_refused() {
         let (dir, server) = fixture();
         let module: Vec<u8> = (0..8 * 1024 * 1024_u32)
@@ -1500,6 +1518,7 @@ mod tests {
     /// A client that stops reading holds its connection no longer than the
     /// response's write deadline: the server ends the response short and its
     /// place is free for the next request.
+    #[test]
     fn a_client_that_stops_reading_is_cut_off_at_the_write_deadline() {
         let dir = tempfile::tempdir().expect("temp dir");
         std::fs::create_dir_all(dir.path().join("pkg")).expect("pkg");
@@ -1539,6 +1558,7 @@ mod tests {
     /// A FIFO or a socket in the served directory is no file: it is answered
     /// 404 at once, never opened, so it holds no connection's place. (Opening
     /// a FIFO for reading waits for a writer.)
+    #[test]
     fn a_special_file_is_not_opened() {
         #[cfg(unix)]
         {
@@ -1572,6 +1592,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn a_build_served_under_its_base_path_is_reached_only_there() {
         let base = BaseHref::try_new("/apps/demo/").expect("a base path");
         let (_dir, server) = fixture_under(base);
@@ -1598,76 +1619,6 @@ mod tests {
     }
 
     #[test]
-    fn dev_server_contract() {
-        crate::test_cases::run_cases(&[
-            (
-                "a navigation to a route gets the page and an asset never does",
-                a_navigation_to_a_route_gets_the_page_and_an_asset_never_does,
-            ),
-            (
-                "encoded traversal and foreign paths are 404 even for a navigation",
-                encoded_traversal_and_foreign_paths_are_404_even_for_a_navigation,
-            ),
-            (
-                "a link out of the directory is not followed",
-                a_link_out_of_the_directory_is_not_followed,
-            ),
-            (
-                "a build served under its base path is reached only there",
-                a_build_served_under_its_base_path_is_reached_only_there,
-            ),
-            (
-                "the host check runs on a whole head with one host",
-                the_host_check_runs_on_a_whole_head_with_one_host,
-            ),
-            (
-                "the page carries the generation it was served with",
-                the_page_carries_the_generation_it_was_served_with,
-            ),
-            (
-                "long polls cannot take every slot",
-                long_polls_cannot_take_every_slot,
-            ),
-            (
-                "a connection over the cap reads its 503 and delays no other",
-                a_connection_over_the_cap_reads_its_503_and_delays_no_other,
-            ),
-            (
-                "a closed exchange gives its place back before the client sees the close",
-                a_closed_exchange_gives_its_place_back_before_the_client_sees_the_close,
-            ),
-            (
-                "a request for another host is refused",
-                a_request_for_another_host_is_refused,
-            ),
-            (
-                "a request head that trickles is cut off at its deadline",
-                a_request_head_that_trickles_is_cut_off_at_its_deadline,
-            ),
-            (
-                "serves files with their mime types and no caching",
-                serves_files_with_their_mime_types_and_no_caching,
-            ),
-            (
-                "a large file is served whole and a page past its bound is refused",
-                a_large_file_is_served_whole_and_a_page_past_its_bound_is_refused,
-            ),
-            (
-                "a client that stops reading is cut off at the write deadline",
-                a_client_that_stops_reading_is_cut_off_at_the_write_deadline,
-            ),
-            ("a special file is not opened", a_special_file_is_not_opened),
-            (
-                "missing files traversal and directories are 404 and head has no body",
-                missing_files_traversal_and_directories_are_404_and_head_has_no_body,
-            ),
-            (
-                "a child process spawned mid-request does not keep the connection open",
-                a_child_process_spawned_mid_request_does_not_keep_the_connection_open,
-            ),
-        ]);
-    }
-
     fn a_child_process_spawned_mid_request_does_not_keep_the_connection_open() {
         let (_dir, server) = fixture();
 

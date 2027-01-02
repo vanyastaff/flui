@@ -6,7 +6,7 @@ use flui_foundation::geometry::{Corners, Edges, Offset, RRect, RSuperellipse, Ra
 use flui_foundation::testing::heap::HeapCounts;
 use flui_layer::{
     ClipMotion, ClipRRectLayer, ClipSuperellipseLayer, ClipTrack, CubicBezier, CubicBezierTrack,
-    Effect, LayerClip, TrackError, TrackTime,
+    EffectLayer, LayerClip, TrackError, TrackTime,
 };
 use flui_painting::paint::Clip;
 
@@ -34,8 +34,8 @@ fn cornered() -> [RRect; 6] {
 fn the_clip_of_a_card_asks_the_heap_for_nothing() {
     let shape = RRect::from_rect_circular(card(), 8.0);
     let (heap, effects) = HeapCounts::during(|| {
-        let clip = Effect::from(ClipRRectLayer::new(shape, Clip::AntiAlias));
-        let squircle = Effect::from(ClipSuperellipseLayer::new(
+        let clip = EffectLayer::from(ClipRRectLayer::new(shape, Clip::AntiAlias));
+        let squircle = EffectLayer::from(ClipSuperellipseLayer::new(
             RSuperellipse::from_rect_circular(card(), 8.0),
             Clip::AntiAlias,
         ));

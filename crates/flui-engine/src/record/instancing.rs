@@ -12,7 +12,7 @@
 
 use super::glyph_quad::GlyphQuad;
 use crate::record::{
-    state_stack::{Fitted, NotSnapped},
+    state_stack::{GridRect, NotSnapped},
     texel_read::TexelRead,
 };
 use bytemuck::{Pod, Zeroable};
@@ -135,8 +135,8 @@ impl RectInstance {
     /// A rectangle on the device grid (baked-AABB fast path): its fitted
     /// device rectangle under an identity linear part (ADR-0425 §4).
     #[must_use]
-    pub(crate) fn rect(fitted: &Fitted, color: Color) -> Self {
-        let rect = fitted.device();
+    pub(crate) fn rect(grid_rect: &GridRect, color: Color) -> Self {
+        let rect = grid_rect.device();
         Self {
             bounds: [
                 (rect.left() as f32),
@@ -320,8 +320,8 @@ pub(crate) struct FittedPlacement {
 
 impl FittedPlacement {
     #[must_use]
-    pub(crate) fn new(fitted: &Fitted, scale: [f64; 2]) -> Self {
-        let device = fitted.device();
+    pub(crate) fn new(grid_rect: &GridRect, scale: [f64; 2]) -> Self {
+        let device = grid_rect.device();
         if scale[0] == scale[1] {
             Self {
                 bounds: [

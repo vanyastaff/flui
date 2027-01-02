@@ -71,11 +71,11 @@ use flui_rendering::{
 
 use self::reveal::{RevealMap, RevealedRows, RowPlace};
 use super::announced_set::AnnouncedSet;
-use super::answer_settlement::{AnswerSettlement, Settled};
+use super::answer_settlement::{AnswerSettlement, BandSettlement};
 use super::item_extent::{ExtentAnswers, ItemExtentDimensions};
 use super::key_slots::KeySlots;
 use super::pinned::{PinnedChildren, PinnedPlace};
-use super::placement::Placed;
+use super::placement::PlacedChild;
 use super::virtualized_band::{
     AuthoredExtents, BandExtents, BandRows, WalkedBand, band_geometry,
     constraints_to_scroll_window, walk_virtualizer_band,
@@ -202,7 +202,7 @@ pub struct RenderTreeSliver {
     /// The rows the last layout shows, and the pinned residents it announces.
     shown: SliverParts,
     warned_unbounded: Option<usize>,
-    placed: Vec<Placed>,
+    placed_children: Vec<PlacedChild>,
     pinned: PinnedChildren<usize>,
     /// The items the last layout keeps built, and the absent ones it wants.
     demand: LazyDemand<usize>,
@@ -228,7 +228,7 @@ impl RenderTreeSliver {
             settlement: AnswerSettlement::new(),
             shown: SliverParts::new(),
             warned_unbounded: None,
-            placed: Vec::new(),
+            placed_children: Vec::new(),
             pinned: PinnedChildren::default(),
             demand: LazyDemand::new(),
         }
@@ -523,14 +523,14 @@ impl RenderTreeSliver {
 
         let fractions = self.reveal_fractions();
         let map = RevealMap::new(&fractions, &self.virtualizer);
-        let settled = self.settlement.settle(
+        let band_settlement = self.settlement.settle(
             &RevealedRows {
                 map: &map,
                 virtualizer: &self.virtualizer,
             },
             constraints.scroll_offset,
         );
-        if let Settled::Alone(correction) = settled {
+        if let BandSettlement::Alone(correction) = band_settlement {
             self.laid_reveals = fractions;
             return Ok((SliverGeometry::scroll_offset_correction(correction), pass));
         }
@@ -558,13 +558,13 @@ impl RenderTreeSliver {
             ctx,
             &extents,
             &mut |index| demand.want(index),
-            &mut self.placed,
+            &mut self.placed_children,
         )?;
 
         let map = RevealMap::new(&fractions, &self.virtualizer);
         let indentation = self.indentation;
         let geometry = band_geometry(&constraints, map.total(&self.virtualizer));
-        for child in &self.placed {
+        for child in &self.placed_children {
             let place = map.row(&self.virtualizer, child.logical);
             let cross = cross_offset(indentation, &*rows, child.logical, &constraints);
             if let Some(data) = ctx.child_parent_data_mut(child.slot) {

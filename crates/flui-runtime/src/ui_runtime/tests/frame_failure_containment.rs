@@ -185,10 +185,6 @@ fn with_quiet_panics<R>(f: impl FnOnce() -> R) -> R {
 /// `WidgetsBinding::draw_frame`, so this test intentionally makes no
 /// building-flag claim; lifecycle insertion panics are bounded by
 /// the dense reconciler itself.
-///
-/// A test of its own, outside `frame_failure_containment_matrix`: it records where the probe
-/// panicked, and the matrix runs its cases in one process, where a case that restores an older
-/// panic hook ends the recording for every later one (ADR-0537, "Known limits").
 #[test]
 fn an_escaped_segment_panic_is_contained_to_its_own_presentation_and_the_sibling_still_frames() {
     let mut ui_runtime = UiRuntime::for_test();
@@ -199,7 +195,7 @@ fn an_escaped_segment_panic_is_contained_to_its_own_presentation_and_the_sibling
         .attach_root_widget(&SizedBox::new(10.0, 10.0))
         .expect("A attaches");
     ui_runtime
-        .attach_root_widget_to_for_test(b_id, &SizedBox::new(20.0, 20.0))
+        .attach_root_widget_to(b_id, &SizedBox::new(20.0, 20.0))
         .expect("B attaches");
 
     let mut backend = ScriptedSink::always_presents();
@@ -346,7 +342,7 @@ fn an_escaped_segment_panic_is_contained_to_its_own_presentation_and_the_sibling
             }
         });
     });
-    assert!(ui_runtime.wait_out_failure_retry_for_test());
+    assert!(ui_runtime.probe().wait_out_failure_retry());
     ui_runtime.request_redraw();
     let presented = with_quiet_panics(|| {
         flui_foundation::panic::catch(|| ui_runtime.render_frame(&mut backend))
@@ -368,7 +364,8 @@ fn an_escaped_segment_panic_is_contained_to_its_own_presentation_and_the_sibling
 /// The consecutive-failure streak counts uninterrupted failures and
 /// resets once a frame commits the current tree (ADR-0334 §2) — the field an
 /// embedder keys escalation off.
-pub(crate) fn consecutive_failures_count_up_and_reset_on_a_presented_frame() {
+#[test]
+fn consecutive_failures_count_up_and_reset_on_a_presented_frame() {
     let ui_runtime = UiRuntime::for_test();
     ui_runtime
         .attach_root_widget(&SizedBox::new(10.0, 10.0))
@@ -387,7 +384,7 @@ pub(crate) fn consecutive_failures_count_up_and_reset_on_a_presented_frame() {
 
     let pump = |ui_runtime: &UiRuntime, backend: &mut ScriptedSink| {
         // Each pump is the one the host makes when the retry deadline comes.
-        ui_runtime.wait_out_failure_retry_for_test();
+        ui_runtime.probe().wait_out_failure_retry();
         ui_runtime.request_redraw();
         ui_runtime.mark_rendered();
         with_quiet_panics(|| flui_foundation::panic::catch(|| ui_runtime.render_frame(backend)))
@@ -446,7 +443,8 @@ impl flui_rendering::traits::RenderBox for PanicOnLayoutForReportBox {
 /// re-reported it — invoking the same panicking handler a second
 /// time, outside any catch. Containment at the delivery site
 /// means exactly one delivery, of the Pipeline kind, per failure.
-pub(crate) fn a_panicking_handler_during_a_pipeline_report_is_delivered_once_not_re_reported() {
+#[test]
+fn a_panicking_handler_during_a_pipeline_report_is_delivered_once_not_re_reported() {
     let ui_runtime = UiRuntime::for_test();
     let delivered = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&delivered);
@@ -464,7 +462,7 @@ pub(crate) fn a_panicking_handler_during_a_pipeline_report_is_delivered_once_not
         });
         panic!("FrameFailureHandler — intentional embedder-bug test panic");
     })));
-    ui_runtime.pipeline_for_test().with_mut(|owner| {
+    ui_runtime.probe().pipeline().with_mut(|owner| {
         let root_id = owner.insert(Box::new(PanicOnLayoutForReportBox)
             as Box<
                 dyn flui_rendering::traits::RenderObject<flui_rendering::protocol::BoxProtocol>,
@@ -570,7 +568,7 @@ pub(crate) fn run_opaque_frame_child(kind: &str) {
         "one authoritative report"
     );
     assert!(
-        ui_runtime.wait_out_failure_retry_for_test(),
+        ui_runtime.probe().wait_out_failure_retry(),
         "the failure armed its retry"
     );
     assert!(
@@ -592,16 +590,20 @@ fn opaque_frame_child(kind: &str) {
         .run(|| run_opaque_frame_child(kind));
 }
 
-pub(crate) fn a_segment_opaque_payload_is_dropped_and_the_frame_recovers() {
+#[test]
+fn a_segment_opaque_payload_is_dropped_and_the_frame_recovers() {
     opaque_frame_child("producer");
 }
-pub(crate) fn an_opaque_handler_failure_preserves_frame_recovery() {
+#[test]
+fn an_opaque_handler_failure_preserves_frame_recovery() {
     opaque_frame_child("handler");
 }
-pub(crate) fn opaque_diagnostics_cannot_suppress_the_frame_handler() {
+#[test]
+fn opaque_diagnostics_cannot_suppress_the_frame_handler() {
     opaque_frame_child("diagnostics");
 }
-pub(crate) fn competing_opaque_frame_failures_keep_one_report_and_retry() {
+#[test]
+fn competing_opaque_frame_failures_keep_one_report_and_retry() {
     opaque_frame_child("competition");
 }
 
@@ -635,7 +637,7 @@ fn a_contained_callback_panic_reports_once() {
             consecutive: 0,
             kind: SeenKind::CallbackPanic {
                 message: crate::frame_failure::panic_text(
-                    ui_runtime.frame_failure_detail_for_test(),
+                    ui_runtime.frame_failure_detail.get(),
                     &*payload,
                 ),
                 internal_invariant: false,
@@ -647,7 +649,8 @@ fn a_contained_callback_panic_reports_once() {
 /// A semantics subscriber that panics on a frame's report does not fail the
 /// frame, and the finding it left unreported is retried: the presentation
 /// asks for another frame, though nothing else is pending.
-pub(crate) fn a_panicking_semantics_report_schedules_its_retry() {
+#[test]
+fn a_panicking_semantics_report_schedules_its_retry() {
     /// Panics on each semantics warning.
     struct Panicking;
     impl tracing::Subscriber for Panicking {
@@ -727,7 +730,8 @@ fn selected_button() -> flui_widgets::Semantics {
 /// A frame reports the pipeline's semantics diagnostics once its checkout is
 /// released, so none stays queued after the draw; the findings themselves
 /// were recorded by the frame.
-pub(crate) fn a_frame_reports_its_semantics_diagnostics() {
+#[test]
+fn a_frame_reports_its_semantics_diagnostics() {
     let ui_runtime = UiRuntime::for_test();
     ui_runtime
         .attach_root_widget(&selected_button())
@@ -788,7 +792,8 @@ pub(crate) fn a_frame_reports_its_semantics_diagnostics() {
 /// -        let mut first = hit_panic.into_inner();
 /// +        let mut first = hit_panic.into_inner();
 /// ```
-pub(crate) fn a_hover_refresh_a_render_object_panicked_in_is_run_again() {
+#[test]
+fn a_hover_refresh_a_render_object_panicked_in_is_run_again() {
     hover_after_a_partial_refresh(false);
     hover_after_a_partial_refresh(true);
 }
@@ -884,7 +889,7 @@ fn hover_after_a_partial_refresh(exit_panics: bool) {
     let id = ui_runtime.presentation_id();
     ui_runtime
         .enter(|ui_runtime| {
-            ui_runtime.attach_root_widget_to_for_test(
+            ui_runtime.attach_root_widget_to(
                 id,
                 &Probed {
                     probes: Rc::clone(&probes),

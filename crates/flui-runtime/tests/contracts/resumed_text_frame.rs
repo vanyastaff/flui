@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use flui_foundation::{PresentationAddress, TextSize};
 use flui_painting::{TextSizing, TextSizingAdmission, typography::TextStyle};
 use flui_runtime::owner::{OwnerHost, TextSizingFrontier};
-use flui_runtime::testing::ScriptedHost;
+use flui_runtime::sink::SubmitVerdict;
+use flui_runtime::testing::{ScriptedHost, ScriptedSink};
 use flui_runtime::ui_runtime::TextSizingSettlement;
 use flui_view::prelude::*;
 
@@ -40,23 +41,7 @@ struct Sizes {
     kept: RefCell<Option<TextSizingFrontier>>,
     newer: RefCell<Option<flui_runtime::owner::FrameDispatcher>>,
     asked: Cell<usize>,
-    scenes: Cell<usize>,
-}
-
-struct Sink<'a>(&'a Cell<usize>);
-
-impl flui_runtime::sink::FrameSink for Sink<'_> {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (400, 400)
-    }
-    fn submit(
-        &mut self,
-        _: flui_foundation::FrameEpoch,
-        _: flui_layer::ScenePublication,
-    ) -> flui_runtime::sink::SubmitVerdict {
-        self.0.set(self.0.get() + 1);
-        flui_runtime::sink::SubmitVerdict::Presented
-    }
+    scenes: Rc<Cell<usize>>,
 }
 
 impl Sizes {
@@ -155,14 +140,20 @@ fn host(answer: Answer) -> (OwnerHost, PresentationAddress, Host) {
         kept: RefCell::new(None),
         newer: RefCell::new(owner.frame_dispatcher(address).ok()),
         asked: Cell::new(0),
-        scenes: Cell::new(0),
+        scenes: Rc::default(),
     });
     let (drawing, answering) = (Rc::clone(&sizes), Rc::clone(&sizes));
     let script = ScriptedHost::new()
         .on_frame(move |_, _, runtime| {
+            let scenes = Rc::clone(&drawing.scenes);
+            let mut sink = ScriptedSink::new(move |_, _| {
+                scenes.set(scenes.get() + 1);
+                SubmitVerdict::Presented
+            })
+            .with_size(400, 400);
             let _ = runtime.pump(
                 &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
-                &mut Sink(&drawing.scenes),
+                &mut sink,
             );
         })
         .on_text_sizing(move |host, frontier, _| answering.answer(host, frontier));

@@ -106,12 +106,12 @@ const fn web_order(webgl2: bool) -> &'static [Attempt] {
 
 /// How one attempt refused: the step and wgpu's words for it.
 #[derive(Debug)]
-pub(crate) struct Refused {
+pub(crate) struct AttemptRefusal {
     pub(crate) reason: BackendRefusal,
     pub(crate) detail: String,
 }
 
-impl Refused {
+impl AttemptRefusal {
     /// A refusal at `reason`, with `error`'s text as its detail.
     pub(crate) fn new(reason: BackendRefusal, error: impl fmt::Display) -> Self {
         Self {
@@ -143,7 +143,11 @@ impl Walk {
     }
 
     /// Record and log why `attempt` gave no device.
-    pub(crate) fn refused(&mut self, attempt: Attempt, Refused { reason, detail }: Refused) {
+    pub(crate) fn refused(
+        &mut self,
+        attempt: Attempt,
+        AttemptRefusal { reason, detail }: AttemptRefusal,
+    ) {
         tracing::warn!(
             backend.public = %attempt.backend,
             reason.public = %reason,
@@ -173,13 +177,13 @@ pub(crate) async fn first_answering<T, F, Fut>(
 ) -> Result<(GpuBackend, T), Vec<BackendFailure>>
 where
     F: FnMut(Attempt) -> Fut,
-    Fut: std::future::Future<Output = Result<T, Refused>>,
+    Fut: std::future::Future<Output = Result<T, AttemptRefusal>>,
 {
     let mut walk = Walk::over(attempts);
     while let Some(attempt) = walk.next_attempt() {
         match try_one(attempt).await {
             Ok(device) => return Ok((attempt.backend, device)),
-            Err(refused) => walk.refused(attempt, refused),
+            Err(attempt_refusal) => walk.refused(attempt, attempt_refusal),
         }
     }
     Err(walk.into_failures())
@@ -200,7 +204,7 @@ pub(crate) fn attempts(order: &[Attempt], forced: Option<wgpu::Backends>) -> Vec
 #[cfg(test)]
 mod tests {
     use super::{
-        Attempt, BackendFailure, BackendRefusal, Family, GpuBackend, Refused, attempts,
+        Attempt, AttemptRefusal, BackendFailure, BackendRefusal, Family, GpuBackend, attempts,
         first_answering, web_order,
     };
 
@@ -221,7 +225,7 @@ mod tests {
                     if answers {
                         Ok(())
                     } else {
-                        Err(Refused::new(BackendRefusal::NoAdapter, "no adapter"))
+                        Err(AttemptRefusal::new(BackendRefusal::NoAdapter, "no adapter"))
                     }
                 }
             },
@@ -352,7 +356,7 @@ mod tests {
             let failure = pollster::block_on(first_answering(
                 &Family::Vulkan.order()[..1],
                 |_: Attempt| async move {
-                    Err::<(), _>(Refused::new(refusal, "no Vulkan adapter found"))
+                    Err::<(), _>(AttemptRefusal::new(refusal, "no Vulkan adapter found"))
                 },
             ))
             .expect_err("the one attempt refuses");

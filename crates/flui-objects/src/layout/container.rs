@@ -36,8 +36,8 @@
 
 use std::sync::Arc;
 
-use flui_foundation::geometry::{Axis, EdgeInsets, Matrix4, Offset, Point, Rect, Size};
-use flui_foundation::inspect::{Fields, Inspect, Unit, Untyped, Value};
+use flui_foundation::geometry::{Axis, DevicePixelRatio, EdgeInsets, Matrix4, Offset, Rect, Size};
+use flui_foundation::inspect::{DebugField, Fields, Inspect, Unit, Value};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_layer::{ColorTrack, DecorationTrack};
 use flui_painting::Alignment;
@@ -45,7 +45,8 @@ use flui_painting::paint::Paint;
 use flui_painting::styling::{BoxDecoration, Color, DecorationPaintOptions};
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::layout::{
-    BoxLayout, Cx, Hit, Hooks, Kept, KidsOf, One, Pose, Reading, Render, RenderConfig, Room, Stated,
+    BoxLayout, Hit, Hooks, KidsOf, LayoutContext, One, Pose, Reading, Render, RenderConfig, Room,
+    Stated,
 };
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::traits::PaintTransform;
@@ -84,6 +85,7 @@ use crate::layout::transform_change;
 /// assert_eq!(run.box_geometry(run.root()), Size::new(64.0, 54.0));
 /// ```
 #[derive(Debug, Clone, Default, RenderConfig)]
+#[keeps(DevicePixelRatio)]
 pub struct RenderContainer {
     #[affects(layout)]
     alignment: Option<Alignment>,
@@ -338,14 +340,31 @@ impl RenderContainer {
     /// each but `Align` has the decorated area for its box. So a point in the margin reaches the
     /// child only with none of them, even though the child may be hit outside its own size, as a
     /// scaled one is. `Align`, there with an alignment, has the content area for its box.
-    fn reaches_child(&self, size: Size, content: Option<Rect>, at: Offset) -> bool {
+    ///
+    /// `ratio` is the one the border was laid out at.
+    fn reaches_child(&self, size: Size, ratio: Option<DevicePixelRatio>, at: Offset) -> bool {
         let has_level = self.padding.is_some()
             || self.color().is_some()
             || self.decoration().is_some()
             || self.additional_constraints.is_some()
             || self.alignment.is_some();
-        (!has_level || is_inside(self.decorated(size), at))
-            && content.is_none_or(|content| is_inside(content, at))
+        let decorated = self.decorated(size);
+        (!has_level || is_inside(decorated, at))
+            && (self.alignment.is_none() || {
+                let by = self.content_insets(|| ratio.unwrap_or_default());
+                is_inside(by.deflate_rect(decorated), at)
+            })
+    }
+
+    /// What lies between the decorated area and the content. What of a border lies inside the box
+    /// insets the child too, at the widths it is painted in (ADR-0425 §5). Without a border no ratio
+    /// is read.
+    fn content_insets(&self, ratio: impl FnOnce() -> DevicePixelRatio) -> EdgeInsets {
+        let padding = self.padding.unwrap_or_default();
+        match self.decoration().and_then(|decoration| decoration.border) {
+            Some(border) => padding + border.resolve(ratio()).insets(),
+            None => padding,
+        }
     }
 }
 
@@ -374,15 +393,26 @@ impl Inspect for RenderContainer {
                 deprecated,
                 reason = "BoxDecoration is a composite with no typed value"
             )]
-            out.value("decoration", Value::Debug(Untyped::new(decoration)));
+            out.value("decoration", Value::Debug(DebugField::new(decoration)));
         }
         out.field("hasConstraints", &self.additional_constraints.is_some());
+        if let Some(limits) = self.additional_constraints {
+            let unit = Unit::LogicalPx;
+            out.field("additional_min_width", &limits.min_width)
+                .unit(unit);
+            out.field("additional_min_height", &limits.min_height)
+                .unit(unit);
+            out.field("additional_max_width", &limits.max_width)
+                .unit(unit);
+            out.field("additional_max_height", &limits.max_height)
+                .unit(unit);
+        }
         out.field("hasTransform", &self.transform.is_some());
     }
 }
 
 impl Render for RenderContainer {
-    type Children = One<BoxProtocol, Kept>;
+    type Children = One<BoxProtocol>;
 
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
         .transform(|shown| shown.node.transform.as_deref().copied().map(Pose::from))
@@ -414,7 +444,7 @@ impl Render for RenderContainer {
         // The child first: a decoration has no hits in its cut corners, and a child there is still
         // hit.
         .hit(|_| Hit::behind_child(HitTestBehavior::Opaque))
-        .hit_child(|shown, at| (shown.node).reaches_child(shown.size, shown.child_area(), at))
+        .hit_child(|shown, at| (shown.node).reaches_child(shown.size, shown.kept().copied(), at))
         // The colour is hit in its whole rectangle.
         .hit_self(|shown, at| {
             let node = shown.node;
@@ -434,7 +464,7 @@ impl BoxLayout for RenderContainer {
         &self,
         room: Room,
         child: KidsOf<'_, Self>,
-        cx: &mut Cx<'_, Self>,
+        cx: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         let decorated = room.deflate(self.margin);
         let decorated = match self.additional_constraints {
@@ -443,13 +473,12 @@ impl BoxLayout for RenderContainer {
                 .within(Axis::Vertical, own.min_height..=own.max_height),
             None => decorated,
         };
-        // What of a border lies inside the box insets the child too, at the widths it is painted
-        // in (ADR-0425 §5). Without a border no ratio is read.
-        let padding = self.padding.unwrap_or_default();
-        let padding = match self.decoration().and_then(|decoration| decoration.border) {
-            Some(border) => padding + border.resolve(cx.device_pixel_ratio()).insets(),
-            None => padding,
-        };
+        let padding = self.content_insets(|| {
+            let ratio = cx.device_pixel_ratio();
+            // For the hits of an aligned child, which are bounded by the content.
+            cx.keep(ratio);
+            ratio
+        });
         let content = decorated.deflate(padding);
         let origin = Offset::new(
             self.margin.left + padding.left,
@@ -461,8 +490,7 @@ impl BoxLayout for RenderContainer {
                 let child = child.layout(content.loosen())?;
                 let size = content.fill(child.size());
                 let at = origin + alignment.along_size(size - child.size());
-                let area = Rect::from_origin_size(Point::new(origin.dx, origin.dy), size);
-                child.place_in(area, at);
+                child.place(at);
                 size
             }
             (Some(child), None) => {

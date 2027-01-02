@@ -15,6 +15,7 @@
   (the `TextStoreHost` a window offers), [ADR-0211](ADR-0211-unified-drag-and-drop.md) (the drag
   contract §6 serves), [ADR-0340](ADR-0340-the-android-activity-forwards-what-has-a-consumer-and-routes-results-by-token-and-epoch.md)
   (the soft input mode and the keyboard inset)
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 
 ## Context and problem statement
 
@@ -96,7 +97,7 @@ authoritative when both changed the text, and its rule is a pure function tested
       text it holds raced the input method: if it only moved the selection, the view keeps its
       text (`Install::Keep`) and the owner still replays the edit; if it changed the text, the view
       takes it and restarts, and `Ledger::replay` drops the edit made before it
-      (`Replayed::Stale`); otherwise the view takes it and restarts the input method only when it
+      (`EditReplay::Stale`); otherwise the view takes it and restarts the input method only when it
       ends the composition or changes the composed text, and is told the rest (`updateSelection`,
       and `updateExtractedText` to an input method that monitors it);
    3. the view's editor takes it (`focusEditor`, `pushState`), and only then the mirror
@@ -169,7 +170,7 @@ authoritative when both changed the text, and its rule is a pure function tested
 
 ### Confirmation
 
-- `android_ime_adapter` (`crates/flui-native/src/text/android/ime/tests.rs`):
+- `ime::tests` (`crates/flui-native/src/text/android/ime/tests.rs`):
   `a_selection_snapshot_that_raced_an_edit_keeps_it`,
   `a_selection_snapshot_that_saw_every_edit_is_taken`,
   `a_text_snapshot_that_raced_an_edit_wins_and_restarts`,
@@ -181,7 +182,7 @@ authoritative when both changed the text, and its rule is a pure function tested
   `an_edit_for_the_field_focus_left_is_dropped`, `a_refused_step_asks_for_a_new_snapshot`, with
   the surrogate, protected field, key rule, `EditorInfo`, editor action, handwriting and cursor
   anchor cases; the Android drag model in `src/drag/android/clip/tests.rs`
-  (`android_drag_mapping`).
+  (`clip::tests`).
 - `flui-widgets`: `a_tap_on_the_focused_field_asks_for_the_keyboard` and
   `a_fields_bounds_are_its_box`.
 - The Java side: `flui-native`'s `the_checked_in_dex_is_built_from_its_java_sources` and the

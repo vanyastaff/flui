@@ -12,12 +12,13 @@ use super::hold::hold_for;
 use flui_foundation::testing::{eventually, try_eventually};
 use std::io::{BufRead as _, BufReader, Lines, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 
-use assert_cmd::cargo::cargo_bin_cmd;
 use flui_protocol::version::PROTOCOL_VERSION;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+use crate::harness::{flui, flui_process, write_file};
 
 /// The fixture app. It prints whether its facade was built with the
 /// `driver` feature, and with `FIXTURE_EXIT` set exits right after; with
@@ -117,22 +118,18 @@ fn fixture(root: &Path, dependency: &str) -> std::path::PathBuf {
 /// they differ), as an app that renames the facade does.
 fn fixture_as(root: &Path, dependency: &str, key: &str) -> std::path::PathBuf {
     let facade = root.join("facade");
-    std::fs::create_dir_all(facade.join("src")).expect("fixture");
-    std::fs::write(
+    write_file(
         facade.join("Cargo.toml"),
         format!(
             "[package]\nname = \"{dependency}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\
              [lib]\nname = \"flui\"\n[features]\ndriver = []\n"
         ),
-    )
-    .expect("fixture");
-    std::fs::write(
+    );
+    write_file(
         facade.join("src/lib.rs"),
         "pub const DRIVER: bool = cfg!(feature = \"driver\");\n",
-    )
-    .expect("fixture");
+    );
     let app = root.join("app");
-    std::fs::create_dir_all(app.join("src")).expect("fixture");
     // A renamed dependency is reached by its key, not its library name.
     let (declaration, krate) = if key == dependency {
         (
@@ -145,26 +142,20 @@ fn fixture_as(root: &Path, dependency: &str, key: &str) -> std::path::PathBuf {
             key.replace('-', "_"),
         )
     };
-    std::fs::write(
+    write_file(
         app.join("Cargo.toml"),
         format!(
             "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\
              [workspace]\n[dependencies]\n{declaration}\n"
         ),
-    )
-    .expect("fixture");
-    std::fs::write(
+    );
+    write_file(
         app.join("src/main.rs"),
         FIXTURE_MAIN
             .replace("__PROTOCOL__", &PROTOCOL_VERSION.to_string())
             .replace("flui::DRIVER", &format!("{krate}::DRIVER")),
-    )
-    .expect("fixture");
+    );
     app
-}
-
-fn flui() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_flui"))
 }
 
 /// `flui mcp` in a project, one call and its result at a time.
@@ -183,7 +174,7 @@ impl Mcp {
     /// `flui mcp` with `args` in `project`, finding the session file in `target_dir` when the
     /// app builds into one of its own.
     pub(crate) fn start(project: &Path, target_dir: Option<&Path>, args: &[&str]) -> Self {
-        let mut command = flui();
+        let mut command = flui_process();
         command
             .current_dir(project)
             .env("NO_COLOR", "1")
@@ -246,7 +237,7 @@ impl Mcp {
     /// event of its refusal: `flui drive --json` beside the server, in the same session.
     pub(crate) fn tree(&self) -> Result<Value, Value> {
         let (project, target_dir) = &self.place;
-        let mut command = flui();
+        let mut command = flui_process();
         command
             .current_dir(project)
             .env_remove("FLUI_AGENT_ENDPOINT")
@@ -291,7 +282,7 @@ fn an_optimized_agent_build_is_refused_where_no_crate_keeps_the_agent() {
     let tmp = TempDir::new().unwrap();
     let app = fixture(tmp.path(), "flui-widgets");
 
-    let optimized = cargo_bin_cmd!("flui")
+    let optimized = flui()
         .current_dir(&app)
         .args(["run", "--agent", "--release", "--no-hot-reload"])
         .assert()
@@ -325,8 +316,8 @@ fn an_optimized_agent_build_turns_on_the_driver_feature_and_a_debug_one_needs_no
     ] {
         let tmp = TempDir::new().unwrap();
         let app = fixture_as(tmp.path(), "flui", key);
-        let mut run = flui()
-            .current_dir(&app)
+        let mut run = flui_process();
+        run.current_dir(&app)
             .env("CARGO_TARGET_DIR", tmp.path().join("target"))
             .env("CARGO_NET_OFFLINE", "true")
             .env("FIXTURE_EXIT", "1")
@@ -334,9 +325,8 @@ fn an_optimized_agent_build_turns_on_the_driver_feature_and_a_debug_one_needs_no
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+            .stderr(Stdio::null());
+        let mut run = run.spawn().unwrap();
         let lines = app_lines(BufReader::new(run.stdout.take().unwrap()));
         run.wait().unwrap();
         assert!(
@@ -398,7 +388,7 @@ fn an_agent_reloads_the_app_through_the_run_that_started_it() {
     let tmp = TempDir::new().unwrap();
     let app = fixture(tmp.path(), "flui");
     let target = tmp.path().join("target");
-    let mut run = Run(flui()
+    let mut run = Run(flui_process()
         .current_dir(&app)
         .env("CARGO_TARGET_DIR", &target)
         .env("CARGO_NET_OFFLINE", "true")
@@ -567,7 +557,7 @@ fn an_agent_reloads_the_app_through_the_run_that_started_it() {
         .and_then(|event| event["pid"].as_u64())
         .expect("the replaced app's start");
     assert!(
-        Command::new("kill")
+        std::process::Command::new("kill")
             .arg(started.to_string())
             .status()
             .unwrap()
@@ -650,7 +640,7 @@ fn an_aborted_apps_exit_and_panic_are_read_through_the_run() {
     let app = fixture(tmp.path(), "flui");
     let target = tmp.path().join("target");
     for json in [true, false] {
-        let mut run = flui();
+        let mut run = flui_process();
         run.current_dir(&app)
             .env("CARGO_TARGET_DIR", &target)
             .env("CARGO_NET_OFFLINE", "true")
@@ -825,11 +815,7 @@ fn the_flags_of_mcp_say_which_tools_it_lists() {
             "cannot be used with",
         ),
     ] {
-        let refused = cargo_bin_cmd!("flui")
-            .arg("mcp")
-            .args(args)
-            .assert()
-            .code(2);
+        let refused = flui().arg("mcp").args(args).assert().code(2);
         let stderr = String::from_utf8_lossy(&refused.get_output().stderr).into_owned();
         assert!(stderr.contains(said), "{args:?}: {stderr}");
     }
@@ -842,7 +828,7 @@ fn an_agent_reads_and_taps_the_app_run_with_agent_through_mcp() {
     let app = fixture(tmp.path(), "flui");
     let target = tmp.path().join("target");
 
-    let mut run = flui()
+    let mut run = flui_process()
         .current_dir(&app)
         .env("CARGO_TARGET_DIR", &target)
         .env("CARGO_NET_OFFLINE", "true")
@@ -935,7 +921,7 @@ fn a_model_starts_the_app_and_its_end_ends_it() {
             stat.rsplit_once(") ")
                 .map_or_default(|(_, state)| state.to_owned())
         } else {
-            let listed = Command::new("ps")
+            let listed = std::process::Command::new("ps")
                 .args(["-o", "stat=", "-p", &pid.to_string()])
                 .output()
                 .expect("run ps");

@@ -7,8 +7,8 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use flui_sdk::animation::{
-    AnimatedValue, AnimatedValueView, Animation as _, Curve as _, MotionSpec, SharedCurve, Vsync,
-    curves,
+    AnimatedValue, AnimatedValueView, Animation as _, AnimationRegistry, Curve as _, MotionSpec,
+    SharedCurve, curves,
 };
 use flui_sdk::foundation::panic::{FirstPanic, PanicRecovery, RecoveryScope};
 use flui_sdk::foundation::{
@@ -17,7 +17,7 @@ use flui_sdk::foundation::{
 };
 use flui_sdk::scheduler::PostFrameHandle;
 use flui_sdk::semantics::SemanticsAnchor;
-use flui_sdk::view::environment::VsyncScope;
+use flui_sdk::view::environment::AnimationRegistryScope;
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{BoxedView, InheritedView, impl_inherited_view};
 use flui_sdk::widgets::{
@@ -150,7 +150,7 @@ struct Shared {
     reduce_pager: Cell<bool>,
     /// The clocks of the widgets that bound this controller, oldest first.
     /// The owned position follows the newest still-live one.
-    clocks: RefCell<Vec<(u64, Option<Vsync>)>>,
+    clocks: RefCell<Vec<(u64, Option<AnimationRegistry>)>>,
     next_clock: Cell<u64>,
     /// Notifies whenever the position may have moved, from either source.
     position_listeners: ChangeNotifier,
@@ -180,7 +180,7 @@ impl Shared {
         self.clocks
             .borrow()
             .iter()
-            .any(|(_, clock)| clock.as_ref().is_some_and(Vsync::is_building))
+            .any(|(_, clock)| clock.as_ref().is_some_and(AnimationRegistry::is_building))
     }
 
     fn index(&self) -> usize {
@@ -313,13 +313,13 @@ impl Shared {
             .clocks
             .borrow()
             .last()
-            .and_then(|(_, vsync)| vsync.clone());
+            .and_then(|(_, animation_registry)| animation_registry.clone());
         self.rebind(newest.as_ref());
     }
 
-    fn rebind(&self, vsync: Option<&Vsync>) {
+    fn rebind(&self, animation_registry: Option<&AnimationRegistry>) {
         self.with_owner(|_, owner| {
-            if let Err(error) = owner.rebind(vsync) {
+            if let Err(error) = owner.rebind(animation_registry) {
                 tracing::error!(%error, "TabController: position has no clock");
             }
         });
@@ -393,7 +393,7 @@ pub(crate) struct ClockLease {
 
 impl ClockLease {
     /// The widget's ambient clock changed.
-    pub(crate) fn set(&self, vsync: Option<Vsync>) {
+    pub(crate) fn set(&self, animation_registry: Option<AnimationRegistry>) {
         let Some(shared) = self.shared.upgrade() else {
             return;
         };
@@ -403,7 +403,7 @@ impl ClockLease {
             .iter_mut()
             .find(|(id, _)| *id == self.id)
         {
-            entry.1 = vsync;
+            entry.1 = animation_registry;
         }
         shared.follow_newest_clock();
     }
@@ -505,7 +505,7 @@ impl Listenable for Shared {
 ///   [`TabController::animate_to`] retargets it with the controller's motion
 ///   (300 ms ease-in-out unless [`TabController::with_motion`] says
 ///   otherwise); [`TabController::set_index`] snaps it. It runs on the
-///   ambient `VsyncScope` clock that a `TabBar` or `DefaultTabController`
+///   ambient `AnimationRegistryScope` clock that a `TabBar` or `DefaultTabController`
 ///   binds it to, so reduced motion settles it on the next frame and a
 ///   subtree with no clock settles it at once.
 /// - **A `TabBarView` attached** — the view's `PageController::page()`. A tap
@@ -739,14 +739,17 @@ impl TabController {
         self.shared.reduce_pager.set(reduce);
     }
 
-    /// Registers `vsync`, the ambient clock of a widget that uses this
+    /// Registers `animation_registry`, the ambient clock of a widget that uses this
     /// controller, as the one the owned position runs on. With several
     /// widgets under different clocks the newest registration wins, and
     /// releasing it hands the position back to the one before.
-    pub(crate) fn lease_clock(&self, vsync: Option<Vsync>) -> ClockLease {
+    pub(crate) fn lease_clock(&self, animation_registry: Option<AnimationRegistry>) -> ClockLease {
         let id = self.shared.next_clock.get();
         self.shared.next_clock.set(id + 1);
-        self.shared.clocks.borrow_mut().push((id, vsync));
+        self.shared
+            .clocks
+            .borrow_mut()
+            .push((id, animation_registry));
         self.shared.follow_newest_clock();
         ClockLease {
             shared: Rc::downgrade(&self.shared),
@@ -992,7 +995,7 @@ impl_inherited_view!(TabControllerScope);
 ///
 /// The controller's motion is configured through [`MotionBuilder`]
 /// (`duration`, `curve`, `spring`, `motion`); its position runs on the
-/// ambient `VsyncScope` clock.
+/// ambient `AnimationRegistryScope` clock.
 ///
 /// # Length-change re-creation
 ///
@@ -1106,9 +1109,9 @@ impl std::fmt::Debug for DefaultTabController {
 /// [`DefaultTabController`]'s docs.
 pub struct DefaultTabControllerState {
     controller: TabController,
-    /// The ambient clock, `None` with no [`VsyncScope`] above; re-read in
+    /// The ambient clock, `None` with no [`AnimationRegistryScope`] above; re-read in
     /// `did_change_dependencies`.
-    vsync: Option<Vsync>,
+    animation_registry: Option<AnimationRegistry>,
     /// Registered under the owned controller; replaced with it.
     clock: ClockLease,
 }
@@ -1127,11 +1130,11 @@ impl StatefulView for DefaultTabController {
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         let controller =
             TabController::new(self.length, self.initial_index).with_motion(self.motion.clone());
-        let vsync = VsyncScope::maybe_of(ctx);
-        let clock = controller.lease_clock(vsync.clone());
+        let animation_registry = AnimationRegistryScope::maybe_of(ctx);
+        let clock = controller.lease_clock(animation_registry.clone());
         DefaultTabControllerState {
             controller,
-            vsync,
+            animation_registry,
             clock,
         }
     }
@@ -1139,8 +1142,8 @@ impl StatefulView for DefaultTabController {
 
 impl ViewState<DefaultTabController> for DefaultTabControllerState {
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        self.vsync = VsyncScope::maybe_of(ctx);
-        self.clock.set(self.vsync.clone());
+        self.animation_registry = AnimationRegistryScope::maybe_of(ctx);
+        self.clock.set(self.animation_registry.clone());
     }
 
     fn did_update_view(
@@ -1150,7 +1153,7 @@ impl ViewState<DefaultTabController> for DefaultTabControllerState {
     ) {
         if new_view.length != old_view.length {
             let controller = recreate_for_length_change(&self.controller, new_view.length);
-            let clock = controller.lease_clock(self.vsync.clone());
+            let clock = controller.lease_clock(self.animation_registry.clone());
             // The outgoing lease leaves the outgoing controller before that
             // controller is released.
             drop(std::mem::replace(&mut self.clock, clock));

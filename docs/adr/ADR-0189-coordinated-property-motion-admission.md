@@ -56,12 +56,12 @@ Absent matrix endpoints have no progress owner or registration. Appearance
 starts at its exact endpoint; disappearance removes progress in the same update
 as the matrix representation.
 
-`VsyncUpdate` coordinates clock migration separately from target admission.
+`AnimationRegistryUpdate` coordinates clock migration separately from target admission.
 Every owner commits its new seat and clock state before the first wake or
 unbound settlement callout. Registration exhaustion releases the failed owner's
 old seat and settles it unbound while other owners still migrate. Delivery
 failures propagate after the accepted tail drains through the same recovery
-scope. Align and Container use this contract when their Vsync scope changes.
+scope. Align and Container use this contract when their AnimationRegistry scope changes.
 
 A single composite property vector would couple optional endpoints and deadlines.
 Per-property rollback would expose transient runs and irrevocable callouts.

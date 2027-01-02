@@ -12,7 +12,7 @@ use super::own_files::OwnFiles;
 use super::programs::Project;
 use super::sources::{Change, Sources};
 use super::up_to_date::UpToDate;
-use super::{Of, Request, Told};
+use super::{Of, Request, RunSummary};
 use crate::error::{CliError, CliResult};
 use crate::interrupt::{self, Stop};
 use crate::keys::KeyReader;
@@ -303,7 +303,7 @@ fn run(
     Ok(next)
 }
 
-fn say_ended(ran: &Told) -> CliResult<()> {
+fn say_ended(ran: &RunSummary) -> CliResult<()> {
     match &ran.end {
         Err(CliError::Interrupted) => {}
         Err(error @ (CliError::NoTestMatches { .. } | CliError::Usage(_))) => ui::error(error)?,

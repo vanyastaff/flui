@@ -70,7 +70,7 @@ use super::super::reconcile_event::{RECONCILE_TARGET, ReconcileEventKind};
 pub struct CollectedEvent {
     /// Parsed disposition.
     pub kind: ReconcileEventKind,
-    /// Owning parent's packed `u64` (`ElementId::as_u64()`).
+    /// Owning parent's packed `u64` (`ElementId::name().as_u64()`).
     pub parent: u64,
     /// `Some(hash)` when the child carries a key.
     pub child_key: Option<u64>,

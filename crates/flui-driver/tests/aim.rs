@@ -16,7 +16,7 @@ const ELSEWHERE: DevicePoint = DevicePoint::new(7, 7);
 
 /// What a lane asked of the desktop, the reads of its pointer left out but the last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Asked {
+enum DesktopCall {
     Person,
     Checks,
     Move(DevicePoint),
@@ -39,7 +39,7 @@ struct Desk {
     refuses_from: u32,
     /// The guard saw a person's input from this question on, counted from 1.
     person_from: u32,
-    asked: Vec<Asked>,
+    desktop_calls: Vec<DesktopCall>,
 }
 
 impl Desk {
@@ -53,12 +53,16 @@ impl Desk {
             warps: 0,
             refuses_from: u32::MAX,
             person_from: u32::MAX,
-            asked: Vec::new(),
+            desktop_calls: Vec::new(),
         }
     }
 
-    fn times(&self, what: Asked) -> u32 {
-        let count = self.asked.iter().filter(|asked| **asked == what).count();
+    fn times(&self, what: DesktopCall) -> u32 {
+        let count = self
+            .desktop_calls
+            .iter()
+            .filter(|desktop_call| **desktop_call == what)
+            .count();
         u32::try_from(count).expect("a handful")
     }
 }
@@ -74,8 +78,8 @@ fn busy(message: &str) -> Error {
 
 impl Desktop for Desk {
     fn uninterrupted(&mut self) -> Result<()> {
-        self.asked.push(Asked::Person);
-        if self.times(Asked::Person) >= self.person_from {
+        self.desktop_calls.push(DesktopCall::Person);
+        if self.times(DesktopCall::Person) >= self.person_from {
             return Err(Error::InterruptedByUser {
                 lane: "test".to_owned(),
                 event: "a mouse move".to_owned(),
@@ -85,8 +89,8 @@ impl Desktop for Desk {
     }
 
     fn admits(&mut self, _: DevicePoint) -> Result<()> {
-        self.asked.push(Asked::Checks);
-        if self.times(Asked::Checks) >= self.refuses_from {
+        self.desktop_calls.push(DesktopCall::Checks);
+        if self.times(DesktopCall::Checks) >= self.refuses_from {
             return Err(busy("a window opened over the point"));
         }
         if self.warps > 0 {
@@ -109,7 +113,7 @@ impl Desktop for Desk {
     }
 
     fn move_pointer(&mut self, at: DevicePoint) -> Result<()> {
-        self.asked.push(Asked::Move(at));
+        self.desktop_calls.push(DesktopCall::Move(at));
         if self.moves_blocked {
             return Err(busy("the move was blocked"));
         }
@@ -122,10 +126,10 @@ impl Desktop for Desk {
 /// seen, and the pointer is read at the point after them all.
 #[test]
 fn a_press_is_aimed_until_the_checks_hold_with_the_pointer_there() {
-    use Asked::{Checks, Move, Person};
+    use DesktopCall::{Checks, Move, Person};
     let mut there = Desk::at(AT);
     aim_press(&mut there, AT).expect("the pointer is there");
-    assert_eq!(there.asked, [Person, Checks, Person]);
+    assert_eq!(there.desktop_calls, [Person, Checks, Person]);
     // Windows shows a move some reads after it confirmed it.
     for late in [0, 3] {
         let mut brought = Desk {
@@ -134,7 +138,7 @@ fn a_press_is_aimed_until_the_checks_hold_with_the_pointer_there() {
         };
         aim_press(&mut brought, AT).expect("the pointer is brought");
         assert_eq!(
-            brought.asked,
+            brought.desktop_calls,
             [
                 Person,
                 Checks,
@@ -204,7 +208,7 @@ fn a_pointer_that_is_held_elsewhere_or_cannot_be_read_presses_nothing() {
             if message.contains("is at (7, 7)") && message.contains("to (40, 30)")),
         "{refused:?}"
     );
-    assert_eq!(locked.times(Asked::Move(AT)), 1);
+    assert_eq!(locked.times(DesktopCall::Move(AT)), 1);
 
     struct Unread(Desk);
     impl Desktop for Unread {
@@ -249,7 +253,7 @@ fn a_person_who_uses_the_desktop_ends_the_run() {
             "seen at question {person_from}: {ended:?}"
         );
         assert_eq!(
-            theirs.times(Asked::Move(AT)),
+            theirs.times(DesktopCall::Move(AT)),
             moves,
             "seen at question {person_from}"
         );
@@ -267,7 +271,7 @@ fn a_release_goes_out_wherever_the_pointer_is() {
             answer
         });
         assert_eq!(sent, 1, "the release went out");
-        assert_eq!(desk.times(Asked::Checks), 0, "nothing held it back");
+        assert_eq!(desk.times(DesktopCall::Checks), 0, "nothing held it back");
         ended
     };
     let mut brought = Desk::at(ELSEWHERE);
@@ -288,7 +292,7 @@ fn a_release_goes_out_wherever_the_pointer_is() {
             matches!(ended, Err(Error::InterruptedByUser { .. })),
             "{ended:?}"
         );
-        assert_eq!(theirs.times(Asked::Move(AT)), 0);
+        assert_eq!(theirs.times(DesktopCall::Move(AT)), 0);
     }
     let failed = release(&mut Desk::at(AT), Err(busy("the release was blocked")));
     assert!(matches!(failed, Err(Error::Busy { .. })), "{failed:?}");

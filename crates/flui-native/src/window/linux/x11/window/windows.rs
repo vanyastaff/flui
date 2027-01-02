@@ -25,7 +25,7 @@ use x11rb::wrapper::ConnectionExt as _;
 use super::compositing::CompositingManager;
 use super::normal_place::NormalPlace;
 use super::popups::Popups;
-use super::present_events::{Completed, PresentEvents, initialize_present};
+use super::present_events::{CompletionOutcome, PresentEvents, initialize_present};
 use super::screen::{LitScreen, initialize_screen_saver};
 use super::sync::{SyncCounters, initialize_sync};
 use super::to_map::ToMap;
@@ -623,7 +623,7 @@ impl X11Windows {
         // Mapped now unless it waits for its first frame or the application
         // asked for it hidden.
         if options.visible && !plan.hidden_until_first_frame {
-            window.it_is_on_its_way();
+            window.mark_map_requested();
             window.map();
         }
         if let Err(error) = xcb.flush() {
@@ -714,16 +714,16 @@ impl X11Windows {
         // The completion may be of the present a frame sent before has become.
         window.follow_sent_frame();
         match (window.presents).completed(self.connection.xcb(), completed, window.mapped.get()) {
-            Completed::Nothing => {}
-            Completed::Taken { present, reported } => {
+            CompletionOutcome::Nothing => {}
+            CompletionOutcome::Taken { present, reported } => {
                 window.present_shown(present);
                 if reported && !self.names_presents.replace(true) {
                     self.support.set(self.support.get().with_presents(true));
                     self.mark_all();
                 }
             }
-            Completed::NamesNoFrame => {
-                window.presents_untold();
+            CompletionOutcome::NamesNoFrame => {
+                window.stop_tracking_presents();
                 window.mark_stale();
             }
         }

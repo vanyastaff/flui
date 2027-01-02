@@ -22,7 +22,7 @@ use flui_objects::{
     SliverConstraintsCell, SubtreeAnchor,
 };
 use flui_painting::styling::{BoxDecoration, Color};
-use flui_rendering::constraints::{AxisDirection, SliverGeometry};
+use flui_rendering::constraints::{AxisDirection, MovesAlong, SliverGeometry};
 use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{Probe, RenderTester, TreeNode, box_node, sliver_node};
 use flui_rendering::view::{ScrollPosition, ViewportOffset};
@@ -192,7 +192,8 @@ fn inside_the_content(axis: AxisDirection) -> (f64, f64) {
 /// A pass-through sliver that does not gate its child reports the child's geometry as its own
 /// (a cross-axis limit adds only its claim) and passes a hit inside the child to it, in each
 /// axis direction. Opacity does not gate hits: a fully transparent sliver still passes them.
-pub(super) fn harness_a_sliver_proxy_reports_its_child_geometry_and_passes_hits_to_it() {
+#[test]
+fn harness_a_sliver_proxy_reports_its_child_geometry_and_passes_hits_to_it() {
     for axis in [
         AxisDirection::TopToBottom,
         AxisDirection::BottomToTop,
@@ -217,6 +218,10 @@ pub(super) fn harness_a_sliver_proxy_reports_its_child_geometry_and_passes_hits_
             let child = run.sliver_geometry(run.id("child"));
             assert_eq!(child.scroll_extent, CONTENT_EXTENT, "{name}, {axis:?}");
             let mut expected = child;
+            // Scrolled on, the edge of a clip stays at the one of the viewport.
+            if name.starts_with("RenderSliverClip") {
+                expected.moves_along = MovesAlong::outside(0.0, f64::INFINITY);
+            }
             if claims_cross_axis {
                 expected.cross_axis_extent = Some(VIEWPORT);
             }
@@ -238,7 +243,8 @@ pub(super) fn harness_a_sliver_proxy_reports_its_child_geometry_and_passes_hits_
 /// A pass-through sliver forwards its child's scroll-offset correction to the viewport, which
 /// corrects its position and lays the sliver out again; a hidden `RenderOffstage` lays
 /// its child out but drops the correction, so the position stays and its geometry is zero.
-pub(super) fn harness_a_sliver_proxy_forwards_its_child_correction_unless_hidden() {
+#[test]
+fn harness_a_sliver_proxy_forwards_its_child_correction_unless_hidden() {
     const CORRECTION: f64 = 10.0;
     let hidden = (
         "RenderOffstage hidden",
@@ -284,6 +290,10 @@ pub(super) fn harness_a_sliver_proxy_forwards_its_child_correction_unless_hidden
             if claims_cross_axis {
                 expected.cross_axis_extent = Some(VIEWPORT);
             }
+            // The edge of a clip stays at the one of the viewport, past which its content is scrolled.
+            if name.starts_with("RenderSliverClip") {
+                expected.moves_along = MovesAlong::NOT;
+            }
             assert_eq!(proxy, expected, "{name}");
         } else {
             assert_eq!(position.pixels(), 0.0, "{name}: the correction is dropped");
@@ -295,7 +305,8 @@ pub(super) fn harness_a_sliver_proxy_forwards_its_child_correction_unless_hidden
 
 /// A pass-through sliver without a child takes no extent and claims no cross axis: its whole
 /// geometry is [`SliverGeometry::ZERO`], through a full frame.
-pub(super) fn harness_a_childless_sliver_proxy_has_zero_geometry() {
+#[test]
+fn harness_a_childless_sliver_proxy_has_zero_geometry() {
     for (name, proxy) in childless_proxies() {
         let run = RenderTester::mount(viewport(proxy.label("proxy")))
             .with_size(Size::new(VIEWPORT, VIEWPORT))

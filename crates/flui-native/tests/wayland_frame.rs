@@ -19,7 +19,7 @@ fn main() {
 }
 
 #[cfg(target_os = "linux")]
-#[path = "support/weston_x11.rs"]
+#[path = "common/weston_x11.rs"]
 mod weston_x11;
 
 #[cfg(target_os = "linux")]

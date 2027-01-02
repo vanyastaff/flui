@@ -1,7 +1,7 @@
 //! Public-API tests for `Navigator`.
 //!
 //! Driven through the real `flui_widgets::prelude` surface and a real
-//! frame of a UI runtime (`lay_out`). If a name
+//! frame of a UI runtime ((`Tester`)). If a name
 //! were not exported, this file would not compile.
 //!
 //! # Scenarios
@@ -18,9 +18,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
-use crate::common::{lay_out, loose};
+use crate::common::{fill_opacity, loosely};
+use flui_foundation::geometry::Size;
 use flui_foundation::testing::child;
+use flui_testing::fixture::Constrain;
 use flui_view::navigation::RouteParseError;
 
 // Exercise the public prelude import path.
@@ -213,12 +216,10 @@ fn leaf(_ctx: &dyn BuildContext) -> BoxedView {
 #[test]
 pub(crate) fn explicit_finish_commits_an_authored_page_and_retires_the_old_route() {
     use std::cell::Cell;
-    use std::time::Duration;
 
     use flui_animation::AnimationRunFuture;
-    use flui_animation::{Animation, AnimationController, AnimationError, DrivenController, Vsync};
-    use flui_layer::Layer;
-    use flui_painting::{DrawOp, styling::Color};
+    use flui_animation::{Animation, AnimationController, AnimationError, DrivenController};
+    use flui_painting::styling::Color;
     use flui_widgets::{FadeTransition, PushCompletion};
 
     struct AuthoredPage {
@@ -257,32 +258,10 @@ pub(crate) fn explicit_finish_commits_an_authored_page_and_retires_the_old_route
         }
     }
 
-    fn scene_alpha(app: &crate::common::LaidOut) -> f64 {
-        let scene = app.layer_tree().expect("page scene submitted");
-        let mut alpha = 1.0;
-        let mut rectangles = 0;
-        for (_, node) in scene.iter() {
-            match node.layer() {
-                Layer::Opacity(layer) => alpha *= layer.alpha(),
-                Layer::Picture(picture) => {
-                    for command in picture.picture() {
-                        if let DrawOp::Rect { rect, paint } = &command.op
-                            && paint.color == Color::RED
-                        {
-                            assert!(rect.width() > 0.0 && rect.height() > 0.0);
-                            rectangles += 1;
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        assert_eq!(rectangles, 1, "authored page actually paints");
-        alpha
-    }
-
-    let vsync = Vsync::new();
-    let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync));
+    let mut app = loosely(SizedBox::shrink(), 400.0);
+    let animation_registry = app.platform().animation_registry();
+    let owner =
+        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&animation_registry));
     let controller = owner.controller().clone();
     let original = Rc::new(RefCell::new(None));
     let old_disposals = Rc::new(Cell::new(0));
@@ -295,10 +274,8 @@ pub(crate) fn explicit_finish_commits_an_authored_page_and_retires_the_old_route
         run: Rc::clone(&original),
         disposals: Rc::clone(&old_disposals),
     });
-    let mut app = crate::common::lay_out_animated(
-        Navigator::new(handle.clone()),
-        loose(400.0),
-        vsync.clone(),
+    app.replace_root(
+        Constrain::loose(Size::new(400.0, 400.0)).child(Navigator::new(handle.clone())),
     );
     let opacity: Rc<dyn Animation<f64>> = Rc::new(controller.clone());
     let _popped = handle.push_and_remove_until(
@@ -316,15 +293,14 @@ pub(crate) fn explicit_finish_commits_an_authored_page_and_retires_the_old_route
         },
         |_| false,
     );
-    app.tick();
+    app.pump_for(Duration::ZERO);
     app.pump_for(Duration::from_millis(400));
-    let fade = app.find_by_render_type("RenderAnimatedOpacity");
-    let interior = app.opacity(fade);
+    let interior = controller.value();
     assert!(
         interior > 0.0 && interior < 1.0,
         "entrance is painted midway"
     );
-    assert_eq!(scene_alpha(&app), interior);
+    assert_eq!(fill_opacity(&mut app, Color::RED), Some(interior));
     assert_eq!(old_disposals.get(), 0, "old page waits for the entrance");
     let run = original
         .borrow()
@@ -347,11 +323,10 @@ pub(crate) fn explicit_finish_commits_an_authored_page_and_retires_the_old_route
     controller
         .finish()
         .expect("application finishes the entrance");
-    app.tick();
+    app.pump_for(Duration::ZERO);
     assert!(run.is_complete());
     assert_eq!(outcomes.get(), 1);
-    assert_eq!(app.opacity(fade), 1.0);
-    assert_eq!(scene_alpha(&app), 1.0);
+    assert_eq!(fill_opacity(&mut app, Color::RED), Some(1.0));
     assert_eq!(old_disposals.get(), 1);
     app.pump_for(Duration::from_secs(2));
     assert_eq!(outcomes.get(), 1);
@@ -359,17 +334,18 @@ pub(crate) fn explicit_finish_commits_an_authored_page_and_retires_the_old_route
 
     let id = handle.route_ids()[0];
     handle.remove_route(id);
-    app.tick();
+    app.pump_for(Duration::ZERO);
     assert_eq!(new_disposals.get(), 1, "route releases its animation owner");
     assert_eq!(controller.finish(), Err(AnimationError::Disposed));
-    assert!(!vsync.has_running());
+    assert!(!animation_registry.has_running());
     assert!(
-        vsync.is_empty(),
+        animation_registry.is_empty(),
         "disposed route withdraws its registration"
     );
     let _next = handle.push(SimpleRoute::<()>::new(leaf).named("/next"));
-    app.tick();
+    app.pump_for(Duration::ZERO);
     assert_eq!(handle.route_ids().len(), 1, "navigation remains usable");
+    app.finish();
 }
 
 // ----------------------------------------------------------------------------
@@ -491,12 +467,12 @@ pub(crate) fn a_mismatched_pop_result_is_reported_and_dropped_outside_the_histor
     let handle = NavigatorHandle::new(flui_foundation::BuildPhase::default());
     handle.seed_initial(page(&built, "/"));
     OWNER_NAVIGATOR.with(|cell| *cell.borrow_mut() = Some(handle.clone()));
-    let mut laid = lay_out(Navigator::new(handle.clone()), loose(400.0));
+    let mut t = loosely(Navigator::new(handle.clone()), 400.0);
 
     // `page` is a `SimpleRoute<i32>`, so this payload is the wrong type for it and
     // takes the mismatch path.
     let route = handle.push(page(&built, "target"));
-    laid.tick();
+    t.pump_for(Duration::ZERO);
 
     let ((), log) = flui_testing::log_capture::capture(|| {
         assert!(handle.pop_with(CommandsNavigatorOnDrop {
@@ -510,7 +486,7 @@ pub(crate) fn a_mismatched_pop_result_is_reported_and_dropped_outside_the_histor
              without deadlocking"
         );
     });
-    laid.tick();
+    t.pump_for(Duration::ZERO);
 
     assert_eq!(
         log.count_containing("pop result has the wrong type"),
@@ -523,6 +499,7 @@ pub(crate) fn a_mismatched_pop_result_is_reported_and_dropped_outside_the_histor
         Some(None),
         "the route completed, without the value"
     );
+    t.finish();
 }
 
 /// Every operation that cannot deliver a caller's result **reports** it,
@@ -614,11 +591,12 @@ pub(crate) fn every_operation_that_cannot_deliver_a_result_reports_it() {
         let built = Built::default();
         let handle = NavigatorHandle::new(flui_foundation::BuildPhase::default());
         handle.seed_initial(page(&built, "/"));
-        let _laid = lay_out(Navigator::new(handle.clone()), loose(400.0));
+        let t = loosely(Navigator::new(handle.clone()), 400.0);
         assert!(
             !handle.maybe_pop_with(7_i32),
             "a lone route bubbles: popDisposition is `isFirst ? bubble : pop`"
         );
+        t.finish();
     })
     .1;
     assert_eq!(
@@ -640,11 +618,11 @@ pub(crate) fn every_operation_that_cannot_deliver_a_result_reports_it() {
         let built = Built::default();
         let handle = NavigatorHandle::new(flui_foundation::BuildPhase::default());
         handle.seed_initial(page(&built, "/"));
-        let mut laid = lay_out(Navigator::new(handle.clone()), loose(400.0));
+        let mut t = loosely(Navigator::new(handle.clone()), 400.0);
         let route = VetoingRoute::new();
         let refusals = Rc::clone(&route.refusals);
         handle.push(route);
-        laid.tick();
+        t.pump_for(Duration::ZERO);
         assert!(
             handle.maybe_pop_with(DropCounter::new(&vetoed_drops)),
             "a veto HANDLES the request: it just does not pop"
@@ -654,7 +632,7 @@ pub(crate) fn every_operation_that_cannot_deliver_a_result_reports_it() {
             [(flui_widgets::PopOutcome::Refused, true)],
             "the route hears it, with the value lent"
         );
-        laid.tick();
+        t.pump_for(Duration::ZERO);
         assert_eq!(
             handle.route_ids().len(),
             2,
@@ -667,6 +645,7 @@ pub(crate) fn every_operation_that_cannot_deliver_a_result_reports_it() {
              below still answers, which it could not do from inside its own lock"
         );
         assert!(handle.can_pop(), "still usable");
+        t.finish();
     })
     .1;
     assert_eq!(
@@ -684,10 +663,10 @@ pub(crate) fn every_operation_that_cannot_deliver_a_result_reports_it() {
         let built = Built::default();
         let handle = NavigatorHandle::new(flui_foundation::BuildPhase::default());
         handle.seed_initial(page(&built, "/"));
-        let mut laid = lay_out(Navigator::new(handle.clone()), loose(400.0));
+        let mut t = loosely(Navigator::new(handle.clone()), 400.0);
         let root = handle.current().expect("seeded");
         assert!(handle.remove_route(root), "removed");
-        laid.tick();
+        t.pump_for(Duration::ZERO);
         assert_eq!(handle.current(), None, "nothing is present any more");
         assert!(
             handle.is_mounted(),
@@ -697,6 +676,7 @@ pub(crate) fn every_operation_that_cannot_deliver_a_result_reports_it() {
             !handle.maybe_pop_with(7_i32),
             "no disposition means nothing handled it"
         );
+        t.finish();
     })
     .1;
     assert_eq!(

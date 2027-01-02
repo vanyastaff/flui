@@ -37,6 +37,9 @@ use flui_painting::paint::BlendMode;
 /// The runs one block of [`PlacedBoxes::blocks`] bounds.
 const BLOCK: usize = 16;
 
+/// The blocks one span of [`PlacedBoxes::spans`] bounds.
+const SPAN: usize = 8;
+
 /// The most blocks one run is compared with, which bounds the walk by the
 /// number of runs. A run that finds none of its kind within them starts a new
 /// one.
@@ -47,18 +50,35 @@ const KINDS: usize = 16;
 
 /// A run already in its place.
 #[derive(Clone, Copy, Debug)]
-struct Placed {
+struct OrderedRun {
     ink: PixelBox,
     /// The place it is drawn at.
     place: usize,
 }
 
-/// What [`BLOCK`] consecutive placed runs come to together.
+/// What consecutive placed runs come to together: [`BLOCK`] of them, or [`SPAN`] blocks.
 #[derive(Clone, Copy, Debug)]
 struct Block {
     ink: PixelBox,
     /// The last place one of them is drawn at.
     last_place: usize,
+}
+
+impl Block {
+    const EMPTY: Self = Self {
+        ink: PixelBox::EMPTY,
+        last_place: 0,
+    };
+
+    fn take_in(&mut self, run: OrderedRun) {
+        self.ink = self.ink.union(run.ink);
+        self.last_place = self.last_place.max(run.place);
+    }
+
+    /// Whether `ink` meets none of them that is drawn after `place`, as far as their box tells.
+    fn is_apart(&self, place: usize, ink: PixelBox) -> bool {
+        self.last_place <= place || !self.ink.meets(ink)
+    }
 }
 
 /// The last run of one kind.
@@ -79,32 +99,33 @@ struct Latest {
 /// What is placed already, with the boxes a later draw is compared with.
 #[derive(Debug, Default)]
 struct PlacedBoxes {
-    placed: Vec<Placed>,
+    ordered_runs: Vec<OrderedRun>,
     blocks: Vec<Block>,
+    spans: Vec<Block>,
 }
 
 impl PlacedBoxes {
     fn clear(&mut self) {
-        self.placed.clear();
+        self.ordered_runs.clear();
         self.blocks.clear();
+        self.spans.clear();
     }
 
     /// How many are placed.
     const fn len(&self) -> usize {
-        self.placed.len()
+        self.ordered_runs.len()
     }
 
-    fn place(&mut self, run: Placed) {
-        if self.placed.len().is_multiple_of(BLOCK) {
-            self.blocks.push(Block {
-                ink: PixelBox::EMPTY,
-                last_place: 0,
-            });
-        }
-        self.placed.push(run);
-        if let Some(block) = self.blocks.last_mut() {
-            block.ink = block.ink.union(run.ink);
-            block.last_place = block.last_place.max(run.place);
+    fn place(&mut self, run: OrderedRun) {
+        let at = self.ordered_runs.len();
+        self.ordered_runs.push(run);
+        for (bounds, size) in [(&mut self.blocks, BLOCK), (&mut self.spans, BLOCK * SPAN)] {
+            if at.is_multiple_of(size) {
+                bounds.push(Block::EMPTY);
+            }
+            if let Some(last) = bounds.last_mut() {
+                last.take_in(run);
+            }
         }
     }
 
@@ -115,16 +136,19 @@ impl PlacedBoxes {
         if self.blocks.len() - oldest > MAX_BLOCKS {
             return false;
         }
-        (oldest..self.blocks.len()).rev().all(|at| {
-            let block = self.blocks[at];
-            if block.last_place <= place || !block.ink.meets(ink) {
+        (oldest / SPAN..self.spans.len()).rev().all(|span| {
+            if self.spans[span].is_apart(place, ink) {
                 return true;
             }
-            let start = at * BLOCK;
-            let end = self.placed.len().min(start + BLOCK);
-            self.placed[start..end]
-                .iter()
-                .all(|placed| placed.place <= place || !placed.ink.meets(ink))
+            let first = oldest.max(span * SPAN);
+            let end = self.blocks.len().min((span + 1) * SPAN);
+            (first..end).rev().all(|at| {
+                let end = self.ordered_runs.len().min((at + 1) * BLOCK);
+                self.blocks[at].is_apart(place, ink)
+                    || (self.ordered_runs[at * BLOCK..end].iter()).all(|ordered_run| {
+                        ordered_run.place <= place || !ordered_run.ink.meets(ink)
+                    })
+            })
         })
     }
 }
@@ -203,7 +227,7 @@ impl RunOrder {
                     extend(&mut segment.runs, last.place, index, ink);
                     last.ink = joined;
                     let place = last.place;
-                    self.boxes.place(Placed { ink, place });
+                    self.boxes.place(OrderedRun { ink, place });
                     continue;
                 }
                 if self.boxes.apart_since(last.since, last.place, last.ink) {
@@ -225,7 +249,7 @@ impl RunOrder {
                     };
                     segment.runs.swap(kept, index);
                     for ink in [before, ink] {
-                        self.boxes.place(Placed { ink, place: kept });
+                        self.boxes.place(OrderedRun { ink, place: kept });
                     }
                     kept += 1;
                     continue;
@@ -239,7 +263,7 @@ impl RunOrder {
                 ink,
             });
             segment.runs.swap(kept, index);
-            self.boxes.place(Placed { ink, place: kept });
+            self.boxes.place(OrderedRun { ink, place: kept });
             kept += 1;
         }
         if moved {

@@ -2,33 +2,28 @@
 //! through mounted trees — what an exit paints, which element a returning
 //! key gets, where moved items are mid-slide — read back from the laid-out
 //! opacity and offsets of each row.
-//!
-//! `swapped_items_slide_between_their_places`, `an_item_entering_the_band_takes_its_place_without_sliding`,
-//! `a_resized_item_moves_its_followers_at_once` and `grid_tiles_slide_between_cells` run on the
-//! scenario `Tester`, which reads where each row's text sits. The other tests but one read the opacity an
-//! item is painted with, the product of the animated opacities above its render object, and the
-//! Tester reads no render object above an element, so they keep the widget harness (the `lay_out`
-//! entry of `docs/gaps.md`); `reduced_motion_lands_every_change_on_the_next_frame` also sets the
-//! motion override and `a_panicking_item_drop_leaves_the_list_working` takes a panic out of a step.
-//! `a_duplicate_key_panics_naming_it` mounts nothing: it builds the list and reads the refusal.
 
 use rustc_hash::FxHashMap;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use crate::common::{LaidOut, lay_out_animated, tight};
-use flui_animation::{MotionOverride, MotionSpec, Stagger, StaggerOrigin, Vsync, curves};
-use flui_foundation::RenderId;
+use crate::common::{TICK_DUE, fill_opacity, in_window};
+use flui_animation::{MotionOverride, MotionSpec, Stagger, StaggerOrigin, curves};
 use flui_foundation::geometry::Size;
+use flui_painting::styling::Color;
 use flui_rendering::delegates::SliverGridDelegateWithFixedCrossAxisCount;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{Tester, find};
-use flui_view::environment::VsyncScope;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{IntoView, ViewState};
-use flui_widgets::{AnimatedGrid, AnimatedList, SizedBox, Text};
+use flui_widgets::{AnimatedGrid, AnimatedList, ColoredBox, SizedBox, Text};
 use flui_widgets::{Effects, Transition};
+
+/// The fill of row `id`, which names it in what the window draws.
+fn fill(id: u32) -> Color {
+    Color::rgb(10 + u8::try_from(id).expect("a small id"), 200, 240)
+}
 
 /// Every row's height, and a grid tile's side.
 const ROW: f64 = 40.0;
@@ -85,7 +80,8 @@ impl ViewState<Row> for RowState {
     }
 
     fn build(&self, view: &Row, _ctx: &dyn BuildContext) -> impl IntoView {
-        SizedBox::new(ROW, view.extent).child(Text::new(format!("row{}", self.id)))
+        let text = Text::new(format!("row{}", self.id));
+        SizedBox::new(ROW, view.extent).child(ColoredBox::new(fill(self.id)).child(text))
     }
 
     fn dispose(&mut self) {
@@ -107,7 +103,6 @@ fn slide() -> MotionSpec {
 
 /// A list of `ids` in a 100 × `height` viewport.
 struct Fixture {
-    registry: Vsync,
     lives: Rc<Lives>,
     height: f64,
     placement: Option<MotionSpec>,
@@ -116,14 +111,13 @@ struct Fixture {
 impl Fixture {
     fn new(height: f64) -> Self {
         Self {
-            registry: Vsync::new(),
             lives: Rc::default(),
             height,
             placement: Some(slide()),
         }
     }
 
-    /// The list of `ids`, under the window's own `Vsync`.
+    /// The list of `ids`, under the window's own `AnimationRegistry`.
     fn bare_list(&self, ids: &[u32]) -> impl IntoView {
         let lives = Rc::clone(&self.lives);
         AnimatedList::new(
@@ -140,26 +134,17 @@ impl Fixture {
         .placement(self.placement.clone())
     }
 
-    fn list(&self, ids: &[u32]) -> VsyncScope {
-        VsyncScope::new(self.registry.clone(), self.bare_list(ids))
-    }
-
     /// The list of `ids` in a window of the fixture's height.
     fn show(&self, ids: &[u32]) -> Tester {
-        Tester::mount(Constrain::tight(Size::new(100.0, self.height)).child(self.bare_list(ids)))
+        let list = self.bare_list(ids);
+        let mut t = Tester::mount(Constrain::tight(Size::new(100.0, self.height)).child(list));
+        t.pump_for(TICK_DUE);
+        t
     }
 
     /// Replace the list a window of the fixture's height shows with the one of `ids`.
     fn replace(&self, t: &mut Tester, ids: &[u32]) {
         t.replace_root(Constrain::tight(Size::new(100.0, self.height)).child(self.bare_list(ids)));
-    }
-
-    fn mount(&self, ids: &[u32]) -> LaidOut {
-        lay_out_animated(
-            self.list(ids),
-            tight(100.0, self.height),
-            self.registry.clone(),
-        )
     }
 }
 
@@ -173,32 +158,9 @@ fn mounted(t: &mut Tester, id: u32) -> bool {
     !t.find_all(&find::text(format!("row{id}")).all()).is_empty()
 }
 
-fn row(laid: &LaidOut, id: u32) -> Option<RenderId> {
-    laid.find_text(&format!("row{id}"))
-}
-
-/// Where row `id` is painted, from the top of the list.
-fn dy(laid: &LaidOut, id: u32) -> f64 {
-    let node = row(laid, id).unwrap_or_else(|| panic!("row{id} is mounted"));
-    laid.absolute_offset(node).dy
-}
-
-/// The opacity row `id` is painted with: the product of every animated
-/// opacity above it.
-fn opacity(laid: &LaidOut, id: u32) -> f64 {
-    let node = row(laid, id).unwrap_or_else(|| panic!("row{id} is mounted"));
-    let fades = laid.find_all_by_render_type("RenderAnimatedOpacity");
-    let mut alpha = 1.0;
-    let mut current = Some(node);
-    while let Some(id) = current {
-        if fades.contains(&id) {
-            alpha *= laid.opacity(id);
-        }
-        current = laid
-            .pipeline_owner()
-            .with(|owner| owner.render_tree().parent(id));
-    }
-    alpha
+/// The opacity the window shows the fill of row `id` at, of everything above it.
+fn opacity(t: &mut Tester, id: u32) -> f64 {
+    fill_opacity(t, fill(id)).unwrap_or_else(|| panic!("row{id} is drawn"))
 }
 
 fn within(actual: f64, low: f64, high: f64, what: &str) {
@@ -220,31 +182,37 @@ fn close(actual: f64, expected: f64, tolerance: f64, what: &str) {
 #[test]
 pub(crate) fn a_removed_item_plays_its_exit_and_then_drops() {
     let fixture = Fixture::new(400.0);
-    let mut laid = fixture.mount(&[1, 2, 3]);
-    close(dy(&laid, 3), 2.0 * ROW, 1e-9, "row3 mounts third");
+    let mut t = fixture.show(&[1, 2, 3]);
+    close(top(&mut t, 3), 2.0 * ROW, 1e-9, "row3 mounts third");
 
-    laid.pump_widget(fixture.list(&[1, 3]));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(50));
-    close(opacity(&laid, 2), 0.5, 0.05, "the leaving row at half time");
-    close(dy(&laid, 2), ROW, 1e-9, "the leaving row holds its place");
+    fixture.replace(&mut t, &[1, 3]);
+    t.pump_for(Duration::ZERO);
+    t.pump_for(ms(50));
     close(
-        dy(&laid, 3),
+        opacity(&mut t, 2),
+        0.5,
+        0.05,
+        "the leaving row at half time",
+    );
+    close(top(&mut t, 2), ROW, 1e-9, "the leaving row holds its place");
+    close(
+        top(&mut t, 3),
         2.0 * ROW,
         1e-9,
         "the next row waits behind it",
     );
     assert_eq!(fixture.lives.disposes(2), 0, "still mounted mid-exit");
 
-    laid.pump_for(ms(60));
-    assert!(row(&laid, 2).is_none(), "the exit ran out: the row is gone");
+    t.pump_for(ms(60));
+    assert!(!mounted(&mut t, 2), "the exit ran out: the row is gone");
     assert_eq!(fixture.lives.disposes(2), 1, "and its state disposed");
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(50));
-    within(dy(&laid, 3), ROW, 2.0 * ROW, "the next row slides up");
-    laid.pump_for(ms(100));
-    close(dy(&laid, 3), ROW, 1e-9, "and lands in the gap");
+    t.pump_for(Duration::ZERO);
+    t.pump_for(ms(50));
+    within(top(&mut t, 3), ROW, 2.0 * ROW, "the next row slides up");
+    t.pump_for(ms(100));
+    close(top(&mut t, 3), ROW, 1e-9, "and lands in the gap");
     assert_eq!(fixture.lives.inits(3), 1, "the next row kept its state");
+    t.finish();
 }
 
 /// A key that comes back mid-exit, at another index, takes back its element
@@ -252,29 +220,29 @@ pub(crate) fn a_removed_item_plays_its_exit_and_then_drops() {
 #[test]
 pub(crate) fn a_key_returning_mid_exit_reclaims_its_element() {
     let fixture = Fixture::new(400.0);
-    let mut laid = fixture.mount(&[1, 2, 3]);
-    laid.pump_widget(fixture.list(&[1, 3]));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(50));
-    let seam = opacity(&laid, 2);
+    let mut t = fixture.show(&[1, 2, 3]);
+    fixture.replace(&mut t, &[1, 3]);
+    t.pump_for(Duration::ZERO);
+    t.pump_for(ms(50));
+    let seam = opacity(&mut t, 2);
     within(seam, 0.4, 0.6, "half way out");
 
-    laid.pump_widget(fixture.list(&[2, 1, 3]));
-    laid.pump_for(Duration::ZERO);
+    fixture.replace(&mut t, &[2, 1, 3]);
+    t.pump_for(Duration::ZERO);
     close(
-        opacity(&laid, 2),
+        opacity(&mut t, 2),
         seam,
         1e-9,
         "the return starts at the seam",
     );
-    laid.pump_for(ms(20));
-    let next = opacity(&laid, 2);
+    t.pump_for(ms(20));
+    let next = opacity(&mut t, 2);
     assert!(
         next > seam && next - seam < 0.3,
         "rising from the seam: {seam} -> {next}"
     );
-    laid.pump_for(ms(100));
-    close(opacity(&laid, 2), 1.0, 1e-9, "fully back");
+    t.pump_for(ms(100));
+    close(opacity(&mut t, 2), 1.0, 1e-9, "fully back");
     assert_eq!(
         fixture.lives.disposes(2),
         0,
@@ -282,7 +250,8 @@ pub(crate) fn a_key_returning_mid_exit_reclaims_its_element() {
     );
     assert_eq!(fixture.lives.inits(2), 1, "nor created again");
     assert_eq!(fixture.lives.inits(1), 1, "row1 kept its own element");
-    close(dy(&laid, 2), 0.0, 1e-9, "in its new place");
+    close(top(&mut t, 2), 0.0, 1e-9, "in its new place");
+    t.finish();
 }
 
 /// Swapped items slide past each other: mid-slide both sit strictly between
@@ -404,31 +373,28 @@ pub(crate) fn reduced_motion_lands_every_change_on_the_next_frame() {
         (MotionOverride::Reduce, true),
     ] {
         let fixture = Fixture::new(400.0);
-        let mut laid = fixture.mount(&[1, 2, 3]);
-        laid.set_motion_override(policy);
+        let mut t = fixture.show(&[1, 2, 3]);
+        t.platform().set_motion(policy);
         // 2 leaves, 4 enters, 1 and 3 swap.
-        laid.pump_widget(fixture.list(&[3, 4, 1]));
-        laid.pump_for(Duration::ZERO);
-        laid.pump_for(ms(10));
+        fixture.replace(&mut t, &[3, 4, 1]);
+        t.pump_for(Duration::ZERO);
+        t.pump_for(ms(10));
         let what = |case: &str| format!("{policy:?}: {case}");
         if reduced {
-            assert!(row(&laid, 2).is_none(), "{}", what("the removal dropped"));
-            close(opacity(&laid, 4), 1.0, 1e-9, &what("the insertion shows"));
-            close(dy(&laid, 3), 0.0, 1e-9, &what("the move landed"));
+            assert!(!mounted(&mut t, 2), "{}", what("the removal dropped"));
+            close(opacity(&mut t, 4), 1.0, 1e-9, &what("the insertion shows"));
+            close(top(&mut t, 3), 0.0, 1e-9, &what("the move landed"));
         } else {
-            assert!(
-                row(&laid, 2).is_some(),
-                "{}",
-                what("the removal is leaving")
-            );
+            assert!(mounted(&mut t, 2), "{}", what("the removal is leaving"));
             within(
-                opacity(&laid, 4),
+                opacity(&mut t, 4),
                 0.0,
                 1.0,
                 &what("the insertion is entering"),
             );
-            within(dy(&laid, 3), 0.0, 2.0 * ROW, &what("the move is sliding"));
+            within(top(&mut t, 3), 0.0, 2.0 * ROW, &what("the move is sliding"));
         }
+        t.finish();
     }
 }
 
@@ -478,32 +444,35 @@ pub(crate) fn grid_tiles_slide_between_cells() {
 /// The items a staggered list mounts with arrive one stagger step apart.
 #[test]
 pub(crate) fn a_staggered_list_mounts_its_items_one_after_another() {
-    let registry = Vsync::new();
     let lives = Rc::new(Lives::default());
     let entrance = Effects::new()
         .duration(ms(100))
         .curve(curves::LINEAR)
         .fade_in();
-    let list = VsyncScope::new(
-        registry.clone(),
-        AnimatedList::new(
-            [0_u32, 1, 2],
-            |id| *id,
-            move |id| Row {
-                id: *id,
-                extent: ROW,
-                lives: Rc::clone(&lives),
-            },
-        )
-        .item_extent_estimate(ROW)
-        .stagger(entrance, Stagger::new(ms(100), StaggerOrigin::First)),
+    let list = AnimatedList::new(
+        [0_u32, 1, 2],
+        |id| *id,
+        move |id| Row {
+            id: *id,
+            extent: ROW,
+            lives: Rc::clone(&lives),
+        },
+    )
+    .item_extent_estimate(ROW)
+    .stagger(entrance, Stagger::new(ms(100), StaggerOrigin::First));
+    let mut t = in_window(SizedBox::shrink(), 100, 400);
+    t.pump_for(TICK_DUE);
+    t.replace_root(list);
+    t.pump_for(Duration::ZERO);
+    t.pump_for(ms(150));
+    close(opacity(&mut t, 0), 1.0, 1e-9, "the first arrived");
+    close(opacity(&mut t, 1), 0.5, 0.05, "the second is half way");
+    assert_eq!(
+        fill_opacity(&mut t, fill(2)),
+        None,
+        "the third waits its turn"
     );
-    let mut laid = lay_out_animated(list, tight(100.0, 400.0), registry);
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(150));
-    close(opacity(&laid, 0), 1.0, 1e-9, "the first arrived");
-    close(opacity(&laid, 1), 0.5, 0.05, "the second is half way");
-    close(opacity(&laid, 2), 0.0, 1e-9, "the third waits its turn");
+    t.finish();
 }
 
 /// An item whose destructor panics when its exit drops it: the failure
@@ -522,7 +491,6 @@ pub(crate) fn a_panicking_item_drop_leaves_the_list_working() {
             }
         }
     }
-    let registry = Vsync::new();
     let lives = Rc::new(Lives::default());
     let armed = Rc::new(Cell::new(false));
     let list = |ids: &[u32]| {
@@ -534,40 +502,39 @@ pub(crate) fn a_panicking_item_drop_leaves_the_list_working() {
                 armed: Rc::clone(&armed),
             })
             .collect();
-        VsyncScope::new(
-            registry.clone(),
-            AnimatedList::new(
-                items,
-                |item| item.id,
-                move |item| Row {
-                    id: item.id,
-                    extent: ROW,
-                    lives: Rc::clone(&lives),
-                },
-            )
-            .item_extent_estimate(ROW)
-            .transition(fade())
-            .placement(Some(slide())),
+        AnimatedList::new(
+            items,
+            |item| item.id,
+            move |item| Row {
+                id: item.id,
+                extent: ROW,
+                lives: Rc::clone(&lives),
+            },
         )
+        .item_extent_estimate(ROW)
+        .transition(fade())
+        .placement(Some(slide()))
     };
-    let mut laid = lay_out_animated(list(&[1, 2, 3]), tight(100.0, 400.0), registry.clone());
-    laid.pump_widget(list(&[1, 3]));
+    let mut t = in_window(list(&[1, 2, 3]), 100, 400);
+    t.replace_root(list(&[1, 3]));
     armed.set(true);
-    laid.pump_for(Duration::ZERO);
-    let outcome = flui_foundation::panic::catch(|| laid.pump_for(ms(200)));
+    t.pump_for(Duration::ZERO);
+    let outcome = flui_foundation::panic::catch(|| t.pump_for(ms(200)));
     assert!(!armed.get(), "the dropped item's destructor ran");
     drop(outcome);
-    laid.pump_for(ms(20));
-    assert!(row(&laid, 2).is_none(), "the dropped item stays dropped");
+    drop(t.take_destructor_panics());
+    t.pump_for(ms(20));
+    assert!(!mounted(&mut t, 2), "the dropped item stays dropped");
 
-    laid.pump_widget(list(&[1, 3, 4]));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(200));
+    t.replace_root(list(&[1, 3, 4]));
+    t.pump_for(Duration::ZERO);
+    t.pump_for(ms(200));
     close(
-        opacity(&laid, 4),
+        opacity(&mut t, 4),
         1.0,
         1e-9,
         "a later insertion still enters",
     );
-    close(dy(&laid, 4), 2.0 * ROW, 1e-9, "after the survivors");
+    close(top(&mut t, 4), 2.0 * ROW, 1e-9, "after the survivors");
+    t.finish();
 }

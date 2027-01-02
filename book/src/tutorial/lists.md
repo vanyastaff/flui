@@ -109,7 +109,7 @@ impl ViewState<NoteRow> for NoteRowState {
         ))
     }
 }
-# use flui::testing::scenario::{Tester, find, matcher::{exists, gone}};
+# use flui::testing::{Tester, find, matcher::{exists, gone}};
 # let mut t = Tester::mount(NotesScreen);
 # for title in ["Groceries", "Talk outline"] {
 #     t.type_text(&find::id("new-note"), title);

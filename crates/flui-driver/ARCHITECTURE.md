@@ -85,7 +85,7 @@ app's trees, frames and input, and this crate composes that with what only the O
   (`Method::repeats`, ADR-0421 §4: an act, a start, a stop), and retry `soon` for one that does
   (a read, a build status); `call_repeats` reads the rule for a call named on the wire. A late
   answer is passed over by its id. `Error::Timeout`
-  says what it awaited (`Awaited`): the agent's answer or, where the agent answered `timeout`, what the
+  says what it awaited (`AwaitedCondition`): the agent's answer or, where the agent answered `timeout`, what the
   app was to come to. Either is a `Connection`'s `CallError::Unanswered`, which releases the input of the
   connection's window; a tool on the host that hung is the lane's failure, `CallError::Failed` with its
   message.
@@ -140,7 +140,7 @@ app's trees, frames and input, and this crate composes that with what only the O
   refusal, the guard's interruption, a failed command, a release that fails after the last
   event, `send_guarded` answers as `Error::PartlySent` around it, on every lane, read from one
   record (`lane::Delivered`): the lane says each input of an event that reached the device
-  (`Lane::send_counted`, through `Delivered::send`, whose input's type says whether it acts
+  (`Lane::send_counted`, through `DeliveryCount::send`, whose input's type says whether it acts
   (`lane::OsInput`), so a move, a pen's hover and a lane's housekeeping, the X11 keymap change
   and its settle, are never said; a send that put part of its input out, a `SendInput` that
   inserted some of its events, a macOS text run posted without its release, says that part
@@ -170,7 +170,7 @@ app's trees, frames and input, and this crate composes that with what only the O
   hold a `wait.until` over `Condition::Input` and `Condition::Typed` until each has grown by what the
   run sent, so the answer comes with the input and not at the next poll, and no entry is read,
   however long the session. All of it is `ran`; part of it, or none, is `may_have_run`, naming what
-  arrived of what was sent. `Expected` counts by the app's own rule, the same on every platform: a
+  arrived of what was sent. `ExpectedDelivery` counts by the app's own rule, the same on every platform: a
   text counts its UTF-16 code units, whether keys typed it, an input method committed it or the
   platform wrote it into the field, a password field included, and the keys that typed it are not
   counted beside it; a pointer's moves count nothing; and what a press and a release of a key count
@@ -265,7 +265,7 @@ app's trees, frames and input, and this crate composes that with what only the O
   `lane::android::adb::Adb` with a deadline and a bound on its output, and its failure says
   whether the command reached the device (`adb::RunFailure`: never started, or its answer lost).
   A timed-out command that acts is `timeout` with `may_have_run`, and one that reads
-  (`Printed::Data`: the windows, the settings, a dump, a capture) keeps no effect, since it sends
+  (`CommandOutput::Data`: the windows, the settings, a dump, a capture) keeps no effect, since it sends
   nothing that acts on the app; a stream (`getevent`, `uinput`) hands over bounded records, at
   most a fixed number waiting; a value from outside the lane enters a device shell line only
   through `adb::quote`. What the device prints is read as untrusted input: sizes checked before
@@ -364,7 +364,7 @@ app's trees, frames and input, and this crate composes that with what only the O
   answers `kAXErrorInvalidUIElement`, the parent gone, as that), or one element gone while read,
   left out of a list read on to its end. Each marks its level unread and the read truncated, and
   a press refuses a lone match on a short read with a retry unless a bound cut it
-  (`Cut::repeats`). The projection leaves FLUI's announcers out only of the list that holds
+  (`WalkCutoff::repeats`). The projection leaves FLUI's announcers out only of the list that holds
   them (a lifted container's, else the screen's) read whole, since a gap may have taken one of
   them. The searches (`walk::find_by`, the screen search) keep
   their own record of a cut, the screen search's retry by the same two causes
@@ -702,7 +702,7 @@ app's trees, frames and input, and this crate composes that with what only the O
   on locators that was run and seen to fail. A seed gives the same steps only while the app, its tree
   and this crate stay as they are, so it is no part of what is kept: any small generator will do
   (`fastrand`), and a trace names no seed. The list is data (`Step` is `serde`), taken again by
-  `Explore::replay` and written as a Rust test by `Found::to_test`.
+  `Explore::replay` and written as a Rust test by `FoundDefect::to_test`.
 - **The search is led by what each act has brought** (`explore::map`). `app.trail` tells which handlers,
   writes and views ran for a step. An act never tried on its screen promises as much as its like has
   brought elsewhere, one tried there promises again on each element and in each state of the screen it was
@@ -715,7 +715,7 @@ app's trees, frames and input, and this crate composes that with what only the O
   row with it. Ways are known from state to state and from screen to screen: the first bring the
   search back to a basket of three with something left to do in it, the second serve an app that never
   shows the same state twice. An app without the trail is led by its screens and their states alone.
-- **What is left alone is held before each step, not in the choice of it** (`Run::take_guarded`). A list
+- **What is left alone is held before each step, not in the choice of it** (`RunningApp::take_guarded`). A list
   being shortened or replayed was never chosen on the screen it now meets, so the rule stands where every
   step passes, at each frame the step waits, against the tree of that frame: the focus for a key, and for a
   pointer the point the agent says it would aim at. The act itself waits for nothing. A list with a step

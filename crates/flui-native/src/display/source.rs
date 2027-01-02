@@ -131,7 +131,7 @@ impl MeasuredPeriod {
 /// the last snapshot is answered until `invalidate` marks it stale.
 pub(crate) struct DisplaySource {
     registry: DisplayRegistry,
-    last: CrossThreadMutex<Published>,
+    last: CrossThreadMutex<PublishedSnapshot>,
     /// How often the displays may have changed, counted from any thread. A
     /// sample answers for the changes counted before it read the OS, and
     /// `last` is stale while it answers for fewer than were counted, so a
@@ -147,7 +147,7 @@ pub(crate) struct DisplaySource {
 }
 
 /// The last published snapshot, and the changes its sample answers for.
-struct Published {
+struct PublishedSnapshot {
     snapshot: DisplaySnapshot,
     #[cfg(any(native_loop, test))]
     answers: u64,
@@ -170,7 +170,7 @@ impl DisplaySource {
     pub(crate) fn new() -> Self {
         Self {
             registry: DisplayRegistry::new(),
-            last: CrossThreadMutex::new(Published {
+            last: CrossThreadMutex::new(PublishedSnapshot {
                 snapshot: DisplaySnapshot::empty(),
                 #[cfg(any(native_loop, test))]
                 answers: 0,
@@ -301,7 +301,7 @@ impl DisplaySource {
 }
 
 #[cfg(any(native_loop, test))]
-impl Published {
+impl PublishedSnapshot {
     /// Publish `displays`: the snapshot held when nothing differs, otherwise
     /// the next revision.
     fn succeed(

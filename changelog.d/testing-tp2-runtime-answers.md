@@ -3,8 +3,8 @@
 - `flui_runtime::settledness::{Unsettled, HostHalf, TURNS_AT_ONE_INSTANT}`: one list of what keeps
   an application from being idle at an instant, each cause added through the method of what
   discharges it (`next_frame`, `deadline` with its exact instant, `test`, `outside`), with
-  `Unsettled::wake_at` and `Unsettled::wake_at_once` for what only wakes the loop, and
-  `Unsettled::wake`, the wake rule `HeadlessHost` follows; the native runners' loops still wake
+  `UnsettledCauses::wake_at` and `UnsettledCauses::wake_at_once` for what only wakes the loop, and
+  `UnsettledCauses::wake`, the wake rule `HeadlessHost` follows; the native runners' loops still wake
   from the owner registry's `next_wake` until they compose a half (`docs/gaps.md`).
 - `UiRuntime::unsettled` (the runtime's half) and `UiRuntime::answer_settled`, which answers the
   agent's waits that read settledness, every wait's timeout and the idle end from the host's
@@ -15,7 +15,7 @@
   `UiRuntime::list_for_next_turn` is the one rule for what a dropped frame's retry holds, which
   the headless host's half follows too.
 - The development agent answers `wait.settled` and `wait.frames`.
-- `HeadlessHost::unsettled`, the host's whole list, and `HeadlessHost::run_until_answered`, which
+- `HeadlessHost::unsettled_causes`, the host's whole list, and `HeadlessHost::run_until_answered`, which
   runs turns for a parked request on the virtual clock, moving it to the list's wake.
 - The development agent answers `audit.a11y`: `unnamed` and `target_size` over the committed
   semantics tree, `text_contrast` over the last applied frame, and every rule it cannot run
@@ -115,7 +115,7 @@
 - `Tester::press_keys` reads its chord with `gestures::chord_keys` and refuses one that does not
   read (`Control+`, `a++b`, a spaced `Control + a`) instead of pressing part of it.
 
-- `Tester::drag` and `drag_from` hold the contact still for `SWIPE_SETTLE_MS` before the release,
+- `Tester::drag` holds the contact still for `SWIPE_SETTLE_MS` before the release,
   so a drag ends below the fling velocity on the plan's timeline.
 
 ### Removed
@@ -126,7 +126,7 @@
 
 ### Fixed
 
-- A gesture's reply deadline (`Addressed::holds_for`) counts the time its input takes to play after
+- A gesture's reply deadline (`TargetsWindow::holds_for`) counts the time its input takes to play after
   the act's timeout, so a long press, a slow swipe or a double tap the driver sends is no longer
   cut short.
 - A strict locator the driver resolves for a gesture it composes reports its true count past ten

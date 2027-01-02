@@ -17,7 +17,7 @@
 - `ActionSequence::plays_within`: a sequence's span and a frame (`input::STEP`) for each tick,
   what an injection's reply is bounded by past the agent's own timeout.
 - `GestureOptions::named_timeout_ms`, an act's named timeout bounded at a day.
-- `flui_driver::Awaited` on `Error::Timeout`: whether the app's agent or a tool on the host did
+- `flui_driver::AwaitedCondition` on `Error::Timeout`: whether the app's agent or a tool on the host did
   not answer. Only the agent's becomes `CallError::Unanswered`; a hung host tool is
   `CallError::Failed` with its message.
 - `Launch::frame_period`: how far each frame moves a headless app's virtual clock, 16 ms unless
@@ -33,7 +33,7 @@
   `capabilities.pointers` its injection delivers; `AuditRule::TextContrast`;
   `LogicalRect::approx_eq`; the method `element.scroll_until`.
 - `Driver::run_scenario(&mut report, name, scenario)`.
-- `flui_testing::scenario` (`flui::testing::scenario`): `Tester<C>` over the
+- `flui_testing::scenario` (`flui::testing`): `Tester<C>` over the
   in-process `Headless` connection (ADR-0400). Its finders are `Find<One>` and `Find<Many>`, so a
   gesture aimed at many elements does not compile. Its matchers are data that `Tester::expect`
   waits on. A read runs no frame, and an act ends with an owner turn that drains what its frames
@@ -58,7 +58,7 @@
   `Connection` that calls `frame` does not compile. A read of one render object fails with
   `TestError::RenderObjectCount` when it finds another number, and a read at an element no render
   object forms with `TestError::NoRenderObject`.
-- **Gestures** (`flui-testing`, `flui::testing::scenario::gesture`; ADR-0400 §2): `Gesture`,
+- **Gestures** (`flui-testing`, `flui::testing::gesture`; ADR-0400 §2): `Gesture`,
   `Pointer` and `Keys` build the protocol's `ActionSequence` for several pointers, keys and text,
   with a press held for a stated time (`Pointer::hold`); `try_build` refuses a press the gesture
   leaves down or a release it did not press (`GestureError`). `Tester::perform` and
@@ -66,7 +66,7 @@
   sequence of one touch tap at a point no element names, Flutter's `WidgetTester.tapAt`:
   `t.perform(&tap_at(point))`.
 - **A tester with no agent** (`flui-testing`; ADR-0400 §1): `Tester::mount_unobserved` mounts a
-  view on a `Headless<Unobserved>` target, which attaches no development agent; it pumps on
+  view on a `Headless<UnobservedWindow>` target, which attaches no development agent; it pumps on
   the virtual clock, settles (`settle`, `freeze_at`) on the host's own list of causes, reads its
   frame, performs a `Gesture` as built (`Tester::perform`, `try_perform`) as host input on its
   clock, and ends by settling, unmounting and checking what was left behind. With no input lease
@@ -83,7 +83,7 @@
   tick, the agent's pointer ids and device. It fails with `LoweringError`, which refuses what the
   agent refuses and a sequence that ends holding input; `LoweringError::into_error` gives the
   error object the agent answers it with.
-- `flui_testing::scenario::WindowSpec` (`flui::testing::scenario::WindowSpec`), the window a
+- `flui_testing::scenario::WindowSpec` (`flui::testing::WindowSpec`), the window a
   scenario fixes (ADR-0400 §1): a logical size (`WindowSpec::new(width, height)`), a scale factor
   (`scale`), a platform convention (`platform`) and a safe area (`safe_area`, or `try_safe_area`
   for edges that may not be one). `WindowSpec::default()` is 800 by 600 at scale 1; `phone()` is
@@ -106,13 +106,13 @@
   Connection>`, which visits the scenarios by name, in order, over any connection.
   `flui_testing::scenario::Connection` re-exports the protocol's `Connection`, so a facade user
   can write the bound.
-- `Tester::replace_root` (`flui-testing`, `flui::testing::scenario`; ADR-0400 §4) on a
+- `Tester::replace_root` (`flui-testing`, `flui::testing`; ADR-0400 §4) on a
   `Tester<Headless<_>>`, with or without an agent, replaces the view the test mounted and
   presents the next frame, which `Frame::report` reads, as Flutter's `WidgetTester.pumpWidget`
   does: a view of the mounted type and key updates in place and keeps its state, any other
   replaces the tree and disposes the old state. A scenario over a generic `Connection` cannot
   call it, as a device cannot replace a running application's root.
-- `Tester::platform` (`flui-testing`, `flui::testing::scenario`; ADR-0400 §4) on a
+- `Tester::platform` (`flui-testing`, `flui::testing`; ADR-0400 §4) on a
   `Tester<Headless<_>>`, with or without an agent, lends a `TestPlatform` that writes what the
   window's platform reports, as Flutter's `tester.platformDispatcher` test values do:
   `set_system_preferences`, `set_motion` (the application's `MotionOverride`),
@@ -136,12 +136,12 @@
   `testing`): what a render-object frame painted, `opacities()` (every opacity layer's alpha in
   pre-order) and `pictures()` (how many picture layers); `flui_layer::testing::inspect::opacity_alphas`
   and `picture_count`, the walkers it reads through.
-- `flui_testing::scenario::tree` (`flui::testing::scenario::tree`): `children_of(tree, id)`, the
+- `flui_testing::scenario::tree` (`flui::testing::tree`): `children_of(tree, id)`, the
   children of one node of a semantics tree `Tester::snapshot` returned (`None` when no node is
   `id`), and `nodes_below_window(tree)`, every node below the window's root in tree order, each
   before its children. A located `Node` carries no children, so a test that says what a node
   holds, or that a view forms exactly the nodes it names, reads the snapshot through these.
-- `Settled::ticking` (`flui-testing`, `flui::testing::scenario`): whether a ticker runs at the
+- `StillFrame::ticking` (`flui-testing`, `flui::testing`): whether a ticker runs at the
   frame held, a cause of `UnsettledReason::Ticker` among `running`. A running animation
   controller in a shown window with frames on reads true; one stopped while it stays registered
   with the window reads false, as does a running one in a hidden window or under a paused motion
@@ -177,7 +177,7 @@
   plays.
 - `Driver::capabilities().pointers` lists what the agent's hello says its injection delivers;
   for an agent older than 0.32, which lists none, a mouse, a touch contact and a pen.
-- `Addressed` has a required `address(window)`, which names a window where the parameters name
+- `TargetsWindow` has a required `address(window)`, which names a window where the parameters name
   none.
 - The driver's OS lane plays `input::plan` and refuses, before any event, what the plan refuses:
   more than 32 sources, more than 4096 ticks, two sources of one name, a point more than 1e9
@@ -194,35 +194,23 @@
   with `Error::Version` before any command.
 - `window.placement` answers the window's safe area.
 - An act of the development agent leaves a key its input lease held as the act started as it
-  was: a chord naming it sends no second press and no release. `flui_testing::tester::Tester`'s
-  `press_keys` is now that act, and the tester keeps no record of held keys of its own.
+  was: a chord naming it sends no second press and no release. `Tester::press_keys` is that
+  act, and the tester keeps no record of held keys of its own.
 - The book's tutorial chapters, the testing cookbook page and the `Tester` row of the Flutter
-  mapping teach `flui::testing::scenario::Tester`: `find` builds a `Find` that names one element,
+  mapping teach `flui::testing::Tester`: `find` builds a `Find` that names one element,
   and `t.expect(&find, exists())` takes a matcher.
 - A project `flui create` makes from the counter template lists its scenarios with
   `flui::testing::scenarios!`: `counter_increments` and `counter_content_is_centred` are
   functions over any `Connection`, run as the headless tests `tests::headless::<scenario>` in a
   480 by 320 window, and `each_app_owns_its_state`, which mounts two testers, stays a `#[test]`.
 - `TestWindow::new(width, height)` is `TestWindow::new(spec)`, a window built to a `WindowSpec`:
-  `TestWindow::new(WindowSpec::new(480, 320))`. The deprecated `flui_testing::tester::Tester`
-  builds its window from the spec too.
+  `TestWindow::new(WindowSpec::new(480, 320))`.
 - `SemanticsNode::with_region_id(id)` (`flui-semantics`) is `with_region(id, host, hit_rects)`:
   a region node names the render object that authored it and where a pointer reaches it
   (`BREAKING` for code that builds a semantics tree by hand).
 - `SemanticsNode::set_rect` (`flui-semantics`) also sets the node's reveal rect, which
   `set_reveal_rect` called after it replaces. Before, a reveal rect set first survived a later
   `set_rect`. A hand-built node that sets both sets its rect first.
-
-### Deprecated
-
-- `flui_testing::tester::{Tester, Expectation, TestError}` and the `Locator`-returning functions
-  of `flui_testing::find`, also re-exported at `flui::testing`'s root: use
-  `flui_testing::scenario`.
-- `LaidOut::find_by_render_type`, `try_find_by_render_type` and `find_all_by_render_type`, which
-  select render objects by their type's name: use `Tester::frame` and `Frame::only::<R>`,
-  `Frame::render_all::<R>` or `Frame::geometry::<R>` (`flui_testing::frame`).
-- `LaidOut::pump_report`: use `Frame::report` after `Tester::pump`, or `Tester::measure` for the
-  steps it runs, which count each frame as it does.
 
 ### Removed
 

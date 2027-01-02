@@ -9,7 +9,7 @@ use flui::cupertino::{
 };
 use flui::platform::Brightness;
 use flui::prelude::*;
-use flui::testing::scenario::{HeldPointer, Tester, find};
+use flui::testing::{HeldPointer, Tester, find};
 use flui::view::BoxedView;
 
 use crate::sheet;

@@ -12,7 +12,7 @@ use crate::link::{MAX_FOLLOWER_NESTING, invert};
 use crate::{Layer, LayerLink, LayerTree, LeaderClip};
 
 /// Why a follower resolves to nothing.
-enum Unresolved {
+enum UnresolvedReason {
     /// Nothing is painted there: unlinked and hidden, clipped under
     /// [`LeaderClip::Hide`], a singular or non-finite chain, or a nested
     /// follower on a chain that is itself hidden.
@@ -59,8 +59,8 @@ enum Unresolved {
 pub fn resolve_follower_transform(tree: &LayerTree, follower_layer_id: LayerId) -> Option<Matrix4> {
     match resolve_at_depth(tree, follower_layer_id, 0) {
         Ok(transform) => Some(transform),
-        Err(Unresolved::Hidden) => None,
-        Err(Unresolved::TooDeep) => {
+        Err(UnresolvedReason::Hidden) => None,
+        Err(UnresolvedReason::TooDeep) => {
             #[cfg(debug_assertions)]
             tracing::warn!(
                 ?follower_layer_id,
@@ -106,20 +106,20 @@ fn resolve_at_depth(
     tree: &LayerTree,
     follower_layer_id: LayerId,
     depth: usize,
-) -> Result<Matrix4, Unresolved> {
+) -> Result<Matrix4, UnresolvedReason> {
     if depth > MAX_FOLLOWER_NESTING {
-        return Err(Unresolved::TooDeep);
+        return Err(UnresolvedReason::TooDeep);
     }
     let follower = tree
         .layer(follower_layer_id)
         .and_then(Layer::as_follower)
-        .ok_or(Unresolved::Hidden)?;
+        .ok_or(UnresolvedReason::Hidden)?;
     let unlinked_fallback = || {
         if follower.show_when_unlinked() {
             let offset = follower.target_offset();
             finite(Matrix4::translation(offset.dx, offset.dy, 0.0))
         } else {
-            Err(Unresolved::Hidden)
+            Err(UnresolvedReason::Hidden)
         }
     };
 
@@ -158,19 +158,19 @@ fn resolve_at_depth(
         if id == common_ancestor {
             break;
         }
-        let layer = tree.layer(id).ok_or(Unresolved::Hidden)?;
+        let layer = tree.layer(id).ok_or(UnresolvedReason::Hidden)?;
         if hide_when_clipped && id != leader_id {
             let (x, y) = leader_chain
                 .project_plane_point(anchor.dx, anchor.dy)
-                .ok_or(Unresolved::Hidden)?;
+                .ok_or(UnresolvedReason::Hidden)?;
             if let Layer::Popup(popup) = layer {
                 // The page is shown whole on its surface: what clips it above cuts nothing of it.
                 if !popup.page().contains(Point::new(x, y)) {
-                    return Err(Unresolved::Hidden);
+                    return Err(UnresolvedReason::Hidden);
                 }
                 hide_when_clipped = false;
             } else if !layer.clip_admits(Point::new(x, y)) {
-                return Err(Unresolved::Hidden);
+                return Err(UnresolvedReason::Hidden);
             }
         }
         leader_chain = chain_transform(tree, id, layer, depth)? * leader_chain;
@@ -182,18 +182,18 @@ fn resolve_at_depth(
             if id == common_ancestor {
                 break;
             }
-            let layer = tree.layer(id).ok_or(Unresolved::Hidden)?;
+            let layer = tree.layer(id).ok_or(UnresolvedReason::Hidden)?;
             follower_chain = chain_transform(tree, id, layer, depth)? * follower_chain;
         }
     }
 
-    let follower_from_ancestor = invert(&follower_chain).ok_or(Unresolved::Hidden)?;
+    let follower_from_ancestor = invert(&follower_chain).ok_or(UnresolvedReason::Hidden)?;
     let linked = follower.linked_offset(leader);
     let transform =
         follower_from_ancestor * leader_chain * Matrix4::translation(linked.dx, linked.dy, 0.0);
     // A singular leader chain (a zero scale) collapses the follower: nothing
     // of it can be seen or hit, and hit-testing needs the inverse.
-    invert(&transform).ok_or(Unresolved::Hidden)?;
+    invert(&transform).ok_or(UnresolvedReason::Hidden)?;
     Ok(transform)
 }
 
@@ -204,7 +204,7 @@ fn chain_transform(
     id: LayerId,
     layer: &Layer,
     depth: usize,
-) -> Result<Matrix4, Unresolved> {
+) -> Result<Matrix4, UnresolvedReason> {
     match layer {
         Layer::Transform(transform) => finite(transform.transform().flattened()),
         Layer::Follower(_) => resolve_at_depth(tree, id, depth + 1),
@@ -215,10 +215,10 @@ fn chain_transform(
     }
 }
 
-fn finite(transform: Matrix4) -> Result<Matrix4, Unresolved> {
+fn finite(transform: Matrix4) -> Result<Matrix4, UnresolvedReason> {
     if transform.m.iter().all(|value| value.is_finite()) {
         Ok(transform)
     } else {
-        Err(Unresolved::Hidden)
+        Err(UnresolvedReason::Hidden)
     }
 }

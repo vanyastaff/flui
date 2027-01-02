@@ -130,7 +130,7 @@ impl WindowContext {
         let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
         let outer = super::limits::PixelSize::new(pending.cx, pending.cy);
         let mut kept = self.kept_logical.get();
-        let Some(rescaled) = self.rescaled_outer(
+        let Some(rescaled_size) = self.rescaled_outer(
             hwnd,
             style,
             outer,
@@ -139,10 +139,10 @@ impl WindowContext {
         ) else {
             return false;
         };
-        kept.content = Some(rescaled.logical);
+        kept.content = Some(rescaled_size.logical);
         self.kept_logical.set(kept);
-        pending.cx = rescaled.outer.width;
-        pending.cy = rescaled.outer.height;
+        pending.cx = rescaled_size.outer.width;
+        pending.cy = rescaled_size.outer.height;
         true
     }
 
@@ -158,7 +158,7 @@ impl WindowContext {
         outer: super::limits::PixelSize,
         (from, to): (u32, u32),
         kept: Option<Size<f64>>,
-    ) -> Option<super::rescale::Rescaled> {
+    ) -> Option<super::rescale::RescaledSize> {
         use super::rescale::{FramedScale, rescaled_outer};
 
         // SAFETY: a plain style query of the live window.
@@ -208,10 +208,10 @@ impl WindowContext {
                 (from, to),
                 kept.restore,
             );
-            kept.restore = rescaled_bounds.map(|rescaled| rescaled.logical);
+            kept.restore = rescaled_bounds.map(|rescaled_size| rescaled_size.logical);
             self.kept_logical.set(kept);
             let size = rescaled_bounds
-                .map(|rescaled| (rescaled.outer.width, rescaled.outer.height))
+                .map(|rescaled_size| (rescaled_size.outer.width, rescaled_size.outer.height))
                 .or_else(|| {
                     rescaled(bounds.size.width, ratio).zip(rescaled(bounds.size.height, ratio))
                 });

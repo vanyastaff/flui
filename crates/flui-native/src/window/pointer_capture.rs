@@ -77,7 +77,7 @@ pub(crate) enum CaptureCall<W> {
 
 /// What the system holds, as its last answer said, and for whom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Held<W> {
+enum CaptureHold<W> {
     /// No capture.
     Free,
     /// Capture granted to the request the owner made for `W`.
@@ -86,7 +86,7 @@ enum Held<W> {
     Unattributed,
 }
 
-impl<W: Copy> Held<W> {
+impl<W: Copy> CaptureHold<W> {
     fn holder(self) -> Option<W> {
         match self {
             Self::For(window) => Some(window),
@@ -119,7 +119,7 @@ pub(crate) struct CaptureStep<W> {
 #[derive(Debug, Clone)]
 pub(crate) struct CaptureOwner<W> {
     wanted: Option<W>,
-    held: Held<W>,
+    capture_hold: CaptureHold<W>,
     /// The answer the owner waits for; no call is made while it waits.
     pending: Option<Pending<W>>,
     /// Whether the Activity window has the focus, as `FluiView` last said;
@@ -131,7 +131,7 @@ impl<W> Default for CaptureOwner<W> {
     fn default() -> Self {
         Self {
             wanted: None,
-            held: Held::Free,
+            capture_hold: CaptureHold::Free,
             pending: None,
             focused: true,
         }
@@ -143,7 +143,7 @@ impl<W: Copy + Eq> CaptureOwner<W> {
     /// publishes the lock (the steps report each change of it).
     #[cfg(test)]
     pub(crate) fn holder(&self) -> Option<W> {
-        self.held.holder()
+        self.capture_hold.holder()
     }
 
     /// `window` asks for the mouse. While the Activity window is unfocused
@@ -153,7 +153,7 @@ impl<W: Copy + Eq> CaptureOwner<W> {
         if self.focused {
             self.wanted = Some(window);
         }
-        self.settle(self.held)
+        self.settle(self.capture_hold)
     }
 
     /// `window` lets go (its release command, or its retirement); a window
@@ -162,7 +162,7 @@ impl<W: Copy + Eq> CaptureOwner<W> {
         if self.wanted == Some(window) {
             self.wanted = None;
         }
-        self.settle(self.held)
+        self.settle(self.capture_hold)
     }
 
     /// The system answered (`onPointerCaptureChange`): the capture is held or
@@ -172,24 +172,24 @@ impl<W: Copy + Eq> CaptureOwner<W> {
     /// capture the system ends on its own, ends what the windows wanted too,
     /// so nothing takes the mouse again unasked.
     pub(crate) fn answered(&mut self, has_capture: bool) -> CaptureStep<W> {
-        let before = self.held;
+        let before = self.capture_hold;
         let pending = self.pending.take();
-        self.held = match (has_capture, pending) {
+        self.capture_hold = match (has_capture, pending) {
             (true, Some(Pending::Call(CaptureCall::Request(window))))
                 if self.wanted == Some(window) =>
             {
-                Held::For(window)
+                CaptureHold::For(window)
             }
             (true, _) => match before {
-                Held::For(window) => Held::For(window),
-                Held::Free | Held::Unattributed => Held::Unattributed,
+                CaptureHold::For(window) => CaptureHold::For(window),
+                CaptureHold::Free | CaptureHold::Unattributed => CaptureHold::Unattributed,
             },
             (false, Some(Pending::Call(CaptureCall::Release) | Pending::SystemRelease)) => {
-                Held::Free
+                CaptureHold::Free
             }
             (false, _) => {
                 self.wanted = None;
-                Held::Free
+                CaptureHold::Free
             }
         };
         self.settle(before)
@@ -205,7 +205,7 @@ impl<W: Copy + Eq> CaptureOwner<W> {
     /// wait it finds is forgotten, so a `false` that never came cannot hold
     /// the owner for good.
     pub(crate) fn focus_changed(&mut self, focused: bool) -> CaptureStep<W> {
-        let before = self.held;
+        let before = self.capture_hold;
         if self.focused == focused {
             return self.settle(before);
         }
@@ -213,7 +213,7 @@ impl<W: Copy + Eq> CaptureOwner<W> {
         self.pending = None;
         if !focused {
             self.wanted = None;
-            if before != Held::Free {
+            if before != CaptureHold::Free {
                 self.pending = Some(Pending::SystemRelease);
             }
         }
@@ -229,24 +229,24 @@ impl<W: Copy + Eq> CaptureOwner<W> {
         }
     }
 
-    /// The call that moves `held` toward `wanted`, unless the owner waits
+    /// The call that moves `capture_hold` toward `wanted`, unless the owner waits
     /// or the window is unfocused, and the publications from `before` to
     /// now.
-    fn settle(&mut self, before: Held<W>) -> CaptureStep<W> {
+    fn settle(&mut self, before: CaptureHold<W>) -> CaptureStep<W> {
         let call = if self.pending.is_some() || !self.focused {
             None
         } else {
-            match (self.wanted, self.held) {
-                (Some(window), Held::Free) => Some(CaptureCall::Request(window)),
-                (Some(window), Held::For(holder)) if holder == window => None,
-                (None, Held::Free) => None,
+            match (self.wanted, self.capture_hold) {
+                (Some(window), CaptureHold::Free) => Some(CaptureCall::Request(window)),
+                (Some(window), CaptureHold::For(holder)) if holder == window => None,
+                (None, CaptureHold::Free) => None,
                 _ => Some(CaptureCall::Release),
             }
         };
         if let Some(call) = call {
             self.pending = Some(Pending::Call(call));
         }
-        let (was, now) = (before.holder(), self.held.holder());
+        let (was, now) = (before.holder(), self.capture_hold.holder());
         let changed = if was == now {
             [None, None]
         } else {
@@ -295,6 +295,7 @@ mod tests {
     const W2: u8 = 2;
 
     /// A grant holds the capture for the window asked for, publishing it.
+    #[test]
     fn a_grant_holds_the_capture_for_the_window_asked_for() {
         let mut owner = CaptureOwner::default();
         assert_eq!(owner.request(W1).call, Some(CaptureCall::Request(W1)));
@@ -309,6 +310,7 @@ mod tests {
 
     /// A release for a replaced window cannot cancel its successor's request:
     /// the successor's request waits for the release's answer, then is made.
+    #[test]
     fn a_replaced_windows_release_does_not_cancel_its_successors_request() {
         let mut owner = CaptureOwner::default();
         owner.request(W1);
@@ -326,6 +328,7 @@ mod tests {
     /// A release asked while the request is unanswered is not dropped
     /// (API 26–30 ignores it then): the grant is released once it comes, and
     /// nothing is ever published as held.
+    #[test]
     fn a_release_before_the_grant_ends_free() {
         let mut owner = CaptureOwner::default();
         owner.request(W1);
@@ -339,6 +342,7 @@ mod tests {
 
     /// A window that asks while the previous holder's release is unanswered
     /// gets the mouse once the release is answered.
+    #[test]
     fn an_ask_during_a_release_gets_the_mouse_after_it() {
         let mut owner = CaptureOwner::default();
         owner.request(W1);
@@ -353,6 +357,7 @@ mod tests {
     /// A grant that comes after the window that asked was replaced is held
     /// for no window: its successor is not published as holding a capture it
     /// did not ask for, and asks for its own once that one is released.
+    #[test]
     fn a_late_grant_for_a_replaced_window_goes_to_no_window() {
         let mut owner = CaptureOwner::default();
         owner.request(W1);
@@ -371,6 +376,7 @@ mod tests {
     /// A call that never reached the system changes nothing: a held capture
     /// stays published as held, the next command is not blocked behind an
     /// answer that never comes, and nothing is made again by itself.
+    #[test]
     fn a_failed_call_changes_nothing() {
         let mut owner = CaptureOwner::default();
         owner.request(W1);
@@ -394,6 +400,7 @@ mod tests {
     /// forgotten (the system may drop it without an answer, and the next ask
     /// is made all the same), and a late grant is released once the focus is
     /// back.
+    #[test]
     fn the_focus_leaving_ends_what_was_wanted() {
         let mut owner = CaptureOwner::default();
         owner.request(W1);
@@ -427,6 +434,7 @@ mod tests {
     /// system holds, no release is made over the system's own, and the next
     /// ask is made once the capture is free, so it never meets API 26–30's
     /// early return for a capture still held.
+    #[test]
     fn a_focus_loss_leaves_the_hold_to_the_systems_answer() {
         let mut owner = CaptureOwner::default();
         owner.request(W1);
@@ -447,6 +455,7 @@ mod tests {
     /// The system's `false` may come before the focus report: it ends the
     /// hold, the report after it changes nothing more, and the next ask is
     /// made once the focus is back.
+    #[test]
     fn the_systems_false_before_the_focus_report_ends_the_hold() {
         let mut owner = CaptureOwner::default();
         owner.request(W1);
@@ -466,6 +475,7 @@ mod tests {
     /// the owner thread heard of it, changes nothing: no call the system
     /// would drop unanswered, and the focus coming back takes nothing, since
     /// nobody asked since the loss (ADR-0354 §2).
+    #[test]
     fn a_request_while_unfocused_is_dropped_and_the_focus_return_takes_nothing() {
         let mut owner = CaptureOwner::default();
         owner.focus_changed(false);
@@ -478,6 +488,7 @@ mod tests {
 
     /// After the focus is back, an ask, a release and another ask each make
     /// their call: nothing of the unfocused time stands in their way.
+    #[test]
     fn a_release_and_an_ask_after_the_focus_returns_are_made() {
         let mut owner = CaptureOwner::default();
         owner.focus_changed(false);
@@ -496,6 +507,7 @@ mod tests {
     /// `false` comes at the loss, `ViewRootImpl` lines 3283–3285, or before
     /// it); the row keeps a `false` that never came from holding the owner
     /// for good.
+    #[test]
     fn a_wait_for_the_systems_release_does_not_outlast_the_focus_return() {
         let mut owner = CaptureOwner::default();
         owner.request(W1);
@@ -510,6 +522,7 @@ mod tests {
 
     /// A capture the system ends on its own (another window took the focus
     /// at once) is not asked for again.
+    #[test]
     fn a_capture_the_system_ends_is_not_asked_for_again() {
         let mut owner = CaptureOwner::default();
         owner.request(W1);
@@ -523,75 +536,11 @@ mod tests {
 
     /// Only a focused window with its view asks; an unfocused one asks
     /// nothing, and one without `FluiView` refuses.
+    #[test]
     fn only_a_focused_window_with_its_view_asks_for_the_mouse() {
         assert_eq!(capture_request(true, true), CaptureRequest::Ask);
         assert_eq!(capture_request(false, true), CaptureRequest::Nothing);
         assert_eq!(capture_request(false, false), CaptureRequest::Nothing);
         assert_eq!(capture_request(true, false), CaptureRequest::Refuse);
-    }
-
-    #[test]
-    fn android_pointer_capture() {
-        crate::table_test::run_table(
-            "android_pointer_capture",
-            &[
-                (
-                    "a_grant_holds_the_capture_for_the_window_asked_for",
-                    a_grant_holds_the_capture_for_the_window_asked_for,
-                ),
-                (
-                    "a_replaced_windows_release_does_not_cancel_its_successors_request",
-                    a_replaced_windows_release_does_not_cancel_its_successors_request,
-                ),
-                (
-                    "a_release_before_the_grant_ends_free",
-                    a_release_before_the_grant_ends_free,
-                ),
-                (
-                    "an_ask_during_a_release_gets_the_mouse_after_it",
-                    an_ask_during_a_release_gets_the_mouse_after_it,
-                ),
-                (
-                    "a_late_grant_for_a_replaced_window_goes_to_no_window",
-                    a_late_grant_for_a_replaced_window_goes_to_no_window,
-                ),
-                (
-                    "a_failed_call_changes_nothing",
-                    a_failed_call_changes_nothing,
-                ),
-                (
-                    "the_focus_leaving_ends_what_was_wanted",
-                    the_focus_leaving_ends_what_was_wanted,
-                ),
-                (
-                    "a_focus_loss_leaves_the_hold_to_the_systems_answer",
-                    a_focus_loss_leaves_the_hold_to_the_systems_answer,
-                ),
-                (
-                    "the_systems_false_before_the_focus_report_ends_the_hold",
-                    the_systems_false_before_the_focus_report_ends_the_hold,
-                ),
-                (
-                    "a_request_while_unfocused_is_dropped_and_the_focus_return_takes_nothing",
-                    a_request_while_unfocused_is_dropped_and_the_focus_return_takes_nothing,
-                ),
-                (
-                    "a_release_and_an_ask_after_the_focus_returns_are_made",
-                    a_release_and_an_ask_after_the_focus_returns_are_made,
-                ),
-                (
-                    "a_wait_for_the_systems_release_does_not_outlast_the_focus_return",
-                    a_wait_for_the_systems_release_does_not_outlast_the_focus_return,
-                ),
-                (
-                    "a_capture_the_system_ends_is_not_asked_for_again",
-                    a_capture_the_system_ends_is_not_asked_for_again,
-                ),
-                (
-                    "only_a_focused_window_with_its_view_asks_for_the_mouse",
-                    only_a_focused_window_with_its_view_asks_for_the_mouse,
-                ),
-            ],
-        );
     }
 }

@@ -93,17 +93,17 @@ async fn keep(
         connection = connecting => connection?,
     };
     loop {
-        let ended = match through_the_portal(&connection, &mut dropped).await {
-            Ok(ended) => ended,
+        let end_reason = match through_the_portal(&connection, &mut dropped).await {
+            Ok(end_reason) => end_reason,
             Err(_) if matches!(dropped.try_recv(), Err(TryRecvError::Closed)) => return Ok(()),
             Err(refusal) => {
                 tracing::debug!(%refusal, "the desktop portal keeps no session from idling");
                 through_the_screen_saver(&connection, application, &mut dropped).await?
             }
         };
-        match ended {
-            Ended::Dropped => return Ok(()),
-            Ended::ServiceGone => {
+        match end_reason {
+            EndReason::Dropped => return Ok(()),
+            EndReason::ServiceGone => {
                 tracing::debug!("the service that kept the desktop from idling is gone");
             }
         }
@@ -116,7 +116,7 @@ async fn keep(
 
 /// Why a request that a service took is over.
 #[derive(Debug)]
-enum Ended {
+enum EndReason {
     /// The hold was dropped, and the service told so.
     Dropped,
     /// The service left the bus, and its requests with it.
@@ -131,7 +131,7 @@ enum Ended {
 async fn through_the_portal(
     connection: &Connection,
     dropped: &mut oneshot::Receiver<Infallible>,
-) -> zbus::Result<Ended> {
+) -> zbus::Result<EndReason> {
     // Listening before the request is made: its answer can come first.
     let mut answers = MessageStream::for_match_rule(
         MatchRule::builder()
@@ -170,10 +170,10 @@ async fn through_the_portal(
         tokio::select! {
             _ = &mut *dropped => {
                 close().await?;
-                return Ok(Ended::Dropped);
+                return Ok(EndReason::Dropped);
             }
             owner = owners.next() => if has_left(owner.ok_or_else(bus_gone)?, &taken) {
-                return Ok(Ended::ServiceGone);
+                return Ok(EndReason::ServiceGone);
             },
             answer = answers.next() => {
                 let answer = answer.ok_or_else(bus_gone)??;
@@ -205,7 +205,7 @@ async fn through_the_screen_saver(
     connection: &Connection,
     application: &str,
     dropped: &mut oneshot::Receiver<Infallible>,
-) -> zbus::Result<Ended> {
+) -> zbus::Result<EndReason> {
     let screen_saver = Proxy::new(
         connection,
         "org.freedesktop.ScreenSaver",
@@ -222,10 +222,10 @@ async fn through_the_screen_saver(
         tokio::select! {
             _ = &mut *dropped => {
                 screen_saver.call::<_, _, ()>("UnInhibit", &cookie).await?;
-                return Ok(Ended::Dropped);
+                return Ok(EndReason::Dropped);
             }
             owner = owners.next() => if has_left(owner.ok_or_else(bus_gone)?, &taken) {
-                return Ok(Ended::ServiceGone);
+                return Ok(EndReason::ServiceGone);
             },
         }
     }

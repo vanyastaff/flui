@@ -48,13 +48,13 @@ type Placed = (i32, i32, i32, i32);
 /// looks. The user data of each of them, so it is `Send + Sync`.
 #[derive(Default)]
 pub(crate) struct PopupRecord {
-    told: CrossThreadMutex<Told>,
+    told: CrossThreadMutex<PopupConfigure>,
     /// The surface was taken back: its handles answer no more.
     gone: AtomicBool,
 }
 
 #[derive(Default)]
-struct Told {
+struct PopupConfigure {
     /// The popup's rectangle, waiting for its `xdg_surface.configure`.
     placed: Option<Placed>,
     /// The request the next configure answers.
@@ -81,22 +81,22 @@ struct Configure {
 pub(super) struct Popups {
     asked: RefCell<ShownPopups>,
     /// In the order they opened.
-    shown: RefCell<Vec<Shown>>,
+    stack: RefCell<Vec<ShownPopup>>,
 }
 
 impl Popups {
     /// The popup the compositor has on popup `id`, the last opened.
     fn last_on(&self, id: PopupId) -> Option<PopupId> {
-        let shown = self.shown.borrow();
-        let mut on_top = shown.iter().rev();
+        let shown_popups = self.stack.borrow();
+        let mut on_top = shown_popups.iter().rev();
         on_top
-            .find(|shown| shown.show.parent == Some(id))
-            .map(Shown::id)
+            .find(|shown_popup| shown_popup.show.parent == Some(id))
+            .map(ShownPopup::id)
     }
 }
 
 /// One popup the compositor has.
-struct Shown {
+struct ShownPopup {
     record: Arc<PopupRecord>,
     surface: Arc<SurfaceHandle>,
     xdg_surface: XdgSurface,
@@ -119,7 +119,7 @@ struct Shown {
     told: Option<WindowMetrics>,
 }
 
-impl Shown {
+impl ShownPopup {
     fn id(&self) -> PopupId {
         self.show.id
     }
@@ -297,23 +297,23 @@ impl WaylandWindow {
         let mut corners = Vec::new();
         // Each parent comes before the popups on it, so its place is the newest here.
         let mut pages: Vec<(PopupId, Rect)> = Vec::new();
-        for shown in self.popups.shown.borrow_mut().iter_mut() {
+        for shown_popup in self.popups.stack.borrow_mut().iter_mut() {
             let (gone, configure) = {
-                let mut told = shown.record.told.lock();
+                let mut told = shown_popup.record.told.lock();
                 (told.done, told.configure.take())
             };
             if gone {
-                done.push(shown.id());
+                done.push(shown_popup.id());
                 continue;
             }
             let is_told = configure.is_some();
             if let Some(configure) = configure {
-                shown.take(configure, &self.queue, &self.maker);
+                shown_popup.take(configure, &self.queue, &self.maker);
             }
-            let Some(at) = shown.placed else {
+            let Some(at) = shown_popup.placed else {
                 continue;
             };
-            let parent = match shown.show.parent {
+            let parent = match shown_popup.show.parent {
                 Some(parent) => pages
                     .iter()
                     .find(|(id, _)| *id == parent)
@@ -324,23 +324,26 @@ impl WaylandWindow {
                 continue;
             };
             let rect = on_content(parent.origin(), at);
-            pages.push((shown.id(), rect));
+            pages.push((shown_popup.id(), rect));
             // One that moved with its parent is heard of too.
-            if !is_told && shown.reported == Some(rect) {
+            if !is_told && shown_popup.reported == Some(rect) {
                 continue;
             }
-            shown.reported = Some(rect);
+            shown_popup.reported = Some(rect);
             let corner = rect.origin() - Offset::new(f64::from(SHADOW), f64::from(SHADOW));
-            corners.push((shown.surface.0.clone(), (corner.x, corner.y)));
+            corners.push((shown_popup.surface.0.clone(), (corner.x, corner.y)));
             let event = PopupEvent::Placed {
-                generation: shown.show.generation,
+                generation: shown_popup.show.generation,
                 rect,
-                side: shown.show.page.side_at(match shown.show.parent {
-                    Some(_) => on_content(Point::ZERO, at),
-                    None => rect,
-                }),
+                side: shown_popup
+                    .show
+                    .page
+                    .side_at(match shown_popup.show.parent {
+                        Some(_) => on_content(Point::ZERO, at),
+                        None => rect,
+                    }),
             };
-            placed.push((shown.id(), event));
+            placed.push((shown_popup.id(), event));
         }
         // A field's store, application code, says where the caret is: with no popup borrowed.
         for (surface, corner) in corners {
@@ -377,33 +380,33 @@ impl WaylandWindow {
 
     /// Tell the renderer of each popup's surface that is new to it, or is of another size or scale.
     fn tell_popup_surfaces(&self, failure: &mut FirstPanic) {
-        let window = self.buffer_scale(&self.applied.borrow());
+        let window = self.buffer_scale(&self.applied_state.borrow());
         let mut tell = Vec::new();
         let mut undrawable = Vec::new();
-        for shown in self.popups.shown.borrow_mut().iter_mut() {
-            let Some((.., width, height)) = shown.placed else {
+        for shown_popup in self.popups.stack.borrow_mut().iter_mut() {
+            let Some((.., width, height)) = shown_popup.placed else {
                 continue;
             };
             let (width, height) = with_shadow(width, height);
             let size = Size::new(f64::from(width), f64::from(height));
             let metrics = scale::metrics(size, window.fitted(size));
             if metrics.is_none() {
-                undrawable.push(shown.id());
+                undrawable.push(shown_popup.id());
             }
-            let Some(metrics) = metrics.filter(|metrics| shown.told != Some(*metrics)) else {
+            let Some(metrics) = metrics.filter(|metrics| shown_popup.told != Some(*metrics)) else {
                 continue;
             };
-            shown.told = Some(metrics);
+            shown_popup.told = Some(metrics);
             let target = Arc::new(PopupTarget {
-                surface: Arc::clone(&shown.surface),
+                surface: Arc::clone(&shown_popup.surface),
                 connection: self.connection.clone(),
-                record: Arc::clone(&shown.record),
+                record: Arc::clone(&shown_popup.record),
                 retirement: self.delivery.retirement(),
             });
             let corner = f64::from(SHADOW);
             let surface = PopupSurface::new(target, metrics.physical(), metrics.scale())
                 .corner(Point::new(corner, corner));
-            tell.push((shown.id(), surface));
+            tell.push((shown_popup.id(), surface));
         }
         for (popup, surface) in tell {
             let change = PopupSurfaceChange::Shown(surface);
@@ -419,9 +422,13 @@ impl WaylandWindow {
         loop {
             let unasked = {
                 let asked = self.popups.asked.borrow();
-                let shown = self.popups.shown.borrow();
+                let shown_popups = self.popups.stack.borrow();
                 let wanted = |id| asked.as_slice().iter().any(|show| show.id == id);
-                shown.iter().rev().map(Shown::id).find(|id| !wanted(*id))
+                shown_popups
+                    .iter()
+                    .rev()
+                    .map(ShownPopup::id)
+                    .find(|id| !wanted(*id))
             };
             let Some(popup) = unasked else {
                 return;
@@ -440,7 +447,7 @@ impl WaylandWindow {
             self.popups.asked.borrow_mut().leave();
         }
         loop {
-            let Some(popup) = self.popups.shown.borrow().last().map(Shown::id) else {
+            let Some(popup) = self.popups.stack.borrow().last().map(ShownPopup::id) else {
                 return;
             };
             self.take_popup(popup, failure);
@@ -456,9 +463,11 @@ impl WaylandWindow {
             self.take_popup(child, failure);
         }
         let taken = {
-            let mut shown = self.popups.shown.borrow_mut();
-            let at = shown.iter().position(|shown| shown.id() == id);
-            at.map(|at| shown.remove(at))
+            let mut shown_popups = self.popups.stack.borrow_mut();
+            let at = shown_popups
+                .iter()
+                .position(|shown_popup| shown_popup.id() == id);
+            at.map(|at| shown_popups.remove(at))
         };
         let Some(taken) = taken else {
             return;
@@ -475,8 +484,8 @@ impl WaylandWindow {
 
     /// Destroy the popups with no word to the handler, which was let go of.
     pub(super) fn drop_popups(&mut self) {
-        while let Some(shown) = self.popups.shown.get_mut().pop() {
-            shown.destroy();
+        while let Some(shown_popup) = self.popups.stack.get_mut().pop() {
+            shown_popup.destroy();
         }
     }
 
@@ -485,23 +494,26 @@ impl WaylandWindow {
     fn ask_for_popups(&self) {
         let asked = self.popups.asked.borrow();
         for show in asked.as_slice() {
-            let mut held = self.popups.shown.borrow_mut();
+            let mut held = self.popups.stack.borrow_mut();
             // One on a popup that is not on the screen yet, or no more, waits for it.
             let Some(geometry) = self.parent_geometry(show, &held) else {
                 continue;
             };
-            if let Some(shown) = held.iter_mut().find(|shown| shown.id() == show.id) {
+            if let Some(shown_popup) = held
+                .iter_mut()
+                .find(|shown_popup| shown_popup.id() == show.id)
+            {
                 // A title bar that came or went moved what the places count from.
-                let moved =
-                    shown.newest().generation != show.generation || shown.asked_in != geometry;
-                if shown.awaited.is_none() && moved {
-                    let token = shown.next_token;
-                    shown.next_token = token.wrapping_add(1);
+                let moved = shown_popup.newest().generation != show.generation
+                    || shown_popup.asked_in != geometry;
+                if shown_popup.awaited.is_none() && moved {
+                    let token = shown_popup.next_token;
+                    shown_popup.next_token = token.wrapping_add(1);
                     let positioner = self.positioner(show, geometry);
-                    shown.popup.reposition(&positioner, token);
+                    shown_popup.popup.reposition(&positioner, token);
                     positioner.destroy();
-                    shown.awaited = Some((Some(token), show.clone()));
-                    shown.asked_in = geometry;
+                    shown_popup.awaited = Some((Some(token), show.clone()));
+                    shown_popup.asked_in = geometry;
                 }
             } else if let Some(opened) = self.open_popup(show, geometry, &held) {
                 held.push(opened);
@@ -511,11 +523,11 @@ impl WaylandWindow {
 
     /// The window geometry of what `show` stands on: the window, or a popup of those `held` that
     /// the compositor shows.
-    fn parent_geometry(&self, show: &PopupShow, held: &[Shown]) -> Option<client_frame::Rect> {
+    fn parent_geometry(&self, show: &PopupShow, held: &[ShownPopup]) -> Option<client_frame::Rect> {
         let Some(parent) = show.parent else {
             return Some(self.window_geometry());
         };
-        let parent = held.iter().find(|shown| shown.id() == parent)?;
+        let parent = held.iter().find(|shown_popup| shown_popup.id() == parent)?;
         let (.., width, height) = parent.placed?;
         let is_mapped = parent.record.told.lock().mapped;
         is_mapped.then(|| client_frame::Rect {
@@ -535,11 +547,16 @@ impl WaylandWindow {
         &self,
         show: &PopupShow,
         geometry: client_frame::Rect,
-        held: &[Shown],
-    ) -> Option<Shown> {
+        held: &[ShownPopup],
+    ) -> Option<ShownPopup> {
         let roles = self.roles.borrow();
         let parent = match show.parent {
-            Some(parent) => &held.iter().find(|shown| shown.id() == parent)?.xdg_surface,
+            Some(parent) => {
+                &held
+                    .iter()
+                    .find(|shown_popup| shown_popup.id() == parent)?
+                    .xdg_surface
+            }
             None => &roles.as_ref()?.xdg_surface,
         };
         let record = Arc::new(PopupRecord::default());
@@ -567,7 +584,7 @@ impl WaylandWindow {
             corner: (f64::from(SHADOW), f64::from(SHADOW)),
             grabs: named.is_some(),
         });
-        Some(Shown {
+        Some(ShownPopup {
             record,
             surface: Arc::new(SurfaceHandle(surface)),
             xdg_surface,
@@ -609,16 +626,20 @@ impl WaylandWindow {
     /// before it is told of one.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn present_blank_popup(&self, id: PopupId) -> bool {
-        let shown = self.popups.shown.borrow();
-        let told = (shown.iter().find(|shown| shown.id() == id))
-            .and_then(|shown| Some((shown, shown.told?)));
-        told.is_some_and(|(shown, told)| self.attach_blank(&shown.surface.0, told.physical()))
+        let shown_popups = self.popups.stack.borrow();
+        let told = (shown_popups
+            .iter()
+            .find(|shown_popup| shown_popup.id() == id))
+        .and_then(|shown_popup| Some((shown_popup, shown_popup.told?)));
+        told.is_some_and(|(shown_popup, told)| {
+            self.attach_blank(&shown_popup.surface.0, told.physical())
+        })
     }
 
     /// What the compositor takes for the window, from the corner of its content: a title bar the
     /// window draws itself is above that.
     fn window_geometry(&self) -> client_frame::Rect {
-        let applied = self.applied.borrow();
+        let applied = self.applied_state.borrow();
         applied.geometry.unwrap_or_else(|| {
             let content = applied.sizing.content();
             client_frame::Rect {

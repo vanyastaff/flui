@@ -12,7 +12,7 @@
 //!
 //! It runs on a thread of its own. A test connects the host to
 //! [`ScriptedCompositor::socket`] (`WaylandPlatform::try_new_at`), plays it
-//! [`Step`]s, and reads back what the host asked of it ([`Heard`]). Steps are
+//! [`Step`]s, and reads back what the host asked of it ([`ClientActivity`]). Steps are
 //! carried out in the order played, at the compositor's next turn, which comes
 //! as soon as they are played.
 //!
@@ -133,7 +133,7 @@ mod text_input;
 pub use popup::{AskedPlace, AskedPopup, Ended};
 use popup::{Place, Popup, Region};
 use screen::{Commit, Screen};
-pub use screen::{Refreshes, Shown};
+pub use screen::{DisplayedBuffer, Refreshes};
 
 /// A state a toplevel configure names (`xdg_toplevel.state`). The kit's own
 /// type, so a test names no type of the Wayland protocol crate (ADR-0089).
@@ -356,8 +356,8 @@ impl Offer {
 
     /// Show the toplevel on a screen that refreshes, and offer `wp_presentation`, which says
     /// when: a commit's frame callback is answered as the screen takes it, a commit that
-    /// another replaced before that is never seen, and [`Heard::shown`] lists those that were.
-    /// Without it every callback is answered at once.
+    /// another replaced before that is never seen, and [`ClientActivity::displayed_buffers`] lists
+    /// those that were. Without it every callback is answered at once.
     #[must_use]
     pub fn refreshes(mut self, refreshes: Refreshes) -> Self {
         self.refreshes = Some(refreshes);
@@ -372,7 +372,7 @@ impl Offer {
     }
 
     /// Offer `zxdg_exporter_v2` (`xdg-foreign`): each export is handed the
-    /// handle `flui-export-<n>`, counting from 1, and [`Heard::exported`]
+    /// handle `flui-export-<n>`, counting from 1, and [`ClientActivity::exported`]
     /// lists those still alive.
     #[must_use]
     pub fn exporter(mut self) -> Self {
@@ -389,7 +389,7 @@ impl Offer {
     }
 
     /// Offer `xdg_activation_v1`: every token is granted, and
-    /// [`Heard::activations`] says what each one handed back named.
+    /// [`ClientActivity::activations`] says what each one handed back named.
     #[must_use]
     pub fn activation(mut self) -> Self {
         self.activation = true;
@@ -398,7 +398,7 @@ impl Offer {
 
     /// Offer `xdg_toplevel_icon_manager_v1`, which prefers icons of these
     /// `sizes`, in logical pixels, or none in particular;
-    /// [`Heard::icon`] is what a toplevel shows.
+    /// [`ClientActivity::icon`] is what a toplevel shows.
     #[must_use]
     pub fn toplevel_icons(mut self, sizes: impl IntoIterator<Item = i32>) -> Self {
         self.icon_sizes = Some(sizes.into_iter().collect());
@@ -412,21 +412,22 @@ impl Offer {
         self
     }
 
-    /// Offer `zwp_text_input_manager_v3`: [`Heard::carets`] is where its client's carets are.
+    /// Offer `zwp_text_input_manager_v3`: [`ClientActivity::carets`] is where its client's carets
+    /// are.
     #[must_use]
     pub fn text_input(mut self) -> Self {
         self.text_input = true;
         self
     }
 
-    /// Offer `xdg_system_bell_v1`: [`Heard::bells`] counts its rings.
+    /// Offer `xdg_system_bell_v1`: [`ClientActivity::bells`] counts its rings.
     #[must_use]
     pub fn bell(mut self) -> Self {
         self.bell = true;
         self
     }
 
-    /// Offer `zwp_idle_inhibit_manager_v1`: [`Heard::inhibitors`] counts what
+    /// Offer `zwp_idle_inhibit_manager_v1`: [`ClientActivity::inhibitors`] counts what
     /// keeps the toplevel's output from idling.
     #[must_use]
     pub fn idle_inhibit(mut self) -> Self {
@@ -776,7 +777,7 @@ pub struct AskedToplevel {
 /// What the compositor heard from its client.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct Heard {
+pub struct ClientActivity {
     /// How many connections are open now: the host's own, and its display
     /// source's while that one is open (a first read of the outputs closes
     /// again once it has them).
@@ -852,18 +853,18 @@ pub struct Heard {
     pub carets: Vec<(i32, i32)>,
     /// The toplevel's buffers a screen that refreshes showed, in order
     /// ([`Offer::refreshes`]).
-    pub shown: Vec<Shown>,
+    pub displayed_buffers: Vec<DisplayedBuffer>,
 }
 
 /// What the test thread and the compositor's thread share.
 #[derive(Debug, Default)]
 struct Shared {
-    heard: CrossThreadMutex<Heard>,
+    client_activity: CrossThreadMutex<ClientActivity>,
 }
 
 impl Shared {
-    fn note(&self, change: impl FnOnce(&mut Heard)) {
-        change(&mut self.heard.lock());
+    fn note(&self, change: impl FnOnce(&mut ClientActivity)) {
+        change(&mut self.client_activity.lock());
     }
 }
 
@@ -937,8 +938,8 @@ impl ScriptedCompositor {
 
     /// What the compositor has heard so far.
     #[must_use]
-    pub fn heard(&self) -> Heard {
-        self.shared.heard.lock().clone()
+    pub fn client_activity(&self) -> ClientActivity {
+        self.shared.client_activity.lock().clone()
     }
 
     fn ring(&self) {
@@ -1001,7 +1002,9 @@ fn serve(
                 .is_ok()
             {
                 state.connections.push(hang_up);
-                shared.note(|heard| heard.clients = heard.clients.saturating_add(1));
+                shared.note(|client_activity| {
+                    client_activity.clients = client_activity.clients.saturating_add(1);
+                });
             }
         }
         if requests {
@@ -1027,9 +1030,9 @@ struct ClientState {
 
 impl ClientData for ClientState {
     fn disconnected(&self, _: ClientId, _: DisconnectReason) {
-        self.shared.note(|heard| {
-            heard.clients = heard.clients.saturating_sub(1);
-            heard.disconnects = heard.disconnects.saturating_add(1);
+        self.shared.note(|client_activity| {
+            client_activity.clients = client_activity.clients.saturating_sub(1);
+            client_activity.disconnects = client_activity.disconnects.saturating_add(1);
         });
     }
 }
@@ -1301,8 +1304,10 @@ impl Compositor {
     fn refresh(&mut self) {
         let time = self.time();
         if let Some(screen) = &mut self.screen {
-            screen.turn(Instant::now(), time, |shown| {
-                self.shared.note(|heard| heard.shown.push(shown));
+            screen.turn(Instant::now(), time, |displayed_buffer| {
+                self.shared.note(|client_activity| {
+                    client_activity.displayed_buffers.push(displayed_buffer);
+                });
             });
         }
     }
@@ -1342,7 +1347,8 @@ impl Compositor {
         toplevel.xdg.configure(serial);
         toplevel.first_sent = true;
         toplevel.unacknowledged.push(serial);
-        self.shared.note(|heard| heard.configures.push(serial));
+        self.shared
+            .note(|client_activity| client_activity.configures.push(serial));
     }
 
     /// The pens of the toplevel's client: a pen of another client, or any
@@ -1442,7 +1448,8 @@ impl Compositor {
                 const PRIMARY: u32 = 0x110;
                 let serial = self.next_serial();
                 if down {
-                    self.shared.note(|heard| heard.presses.push(serial));
+                    self.shared
+                        .note(|client_activity| client_activity.presses.push(serial));
                 }
                 let time = self.time();
                 let state = if down {
@@ -1493,7 +1500,8 @@ impl Compositor {
             Step::InputMethodWrites(text) => self.input_method_writes(text),
             Step::Key { code, down } => {
                 let serial = self.next_serial();
-                self.shared.note(|heard| heard.presses.push(serial));
+                self.shared
+                    .note(|client_activity| client_activity.presses.push(serial));
                 let time = self.time();
                 let state = if down {
                     wl_keyboard::KeyState::Pressed
@@ -1511,7 +1519,8 @@ impl Compositor {
                     for callback in self.withheld.drain(..) {
                         callback.done(time);
                     }
-                    self.shared.note(|heard| heard.withheld = 0);
+                    self.shared
+                        .note(|client_activity| client_activity.withheld = 0);
                 }
             }
             Step::PreferFractionalScale(numerator) => {
@@ -1712,8 +1721,8 @@ impl Compositor {
 
     /// Post `code` on `resource`, and keep a record of it.
     fn post<I: Resource>(&self, display: &DisplayHandle, resource: &I, code: u32, message: String) {
-        self.shared.note(|heard| {
-            heard.errors.push(PostedError {
+        self.shared.note(|client_activity| {
+            client_activity.errors.push(PostedError {
                 interface: I::interface().name,
                 code,
                 message: message.clone(),
@@ -1824,26 +1833,27 @@ impl Compositor {
                     .as_mut()
                     .filter(|toplevel| toplevel.surface.id() == surface.id())
                     .and_then(|toplevel| toplevel.pending_icon.take());
-                self.shared.note(|heard| {
-                    heard.frame_callbacks = heard.frame_callbacks.saturating_add(asked);
+                self.shared.note(|client_activity| {
+                    client_activity.frame_callbacks =
+                        client_activity.frame_callbacks.saturating_add(asked);
                     if withhold {
-                        heard.withheld = heard.withheld.saturating_add(asked);
+                        client_activity.withheld = client_activity.withheld.saturating_add(asked);
                     }
                     if let Some(icon) = icon {
-                        heard.icon = icon;
+                        client_activity.icon = icon;
                     }
                     if configure_without_frame {
-                        heard.configures_without_frame =
-                            heard.configures_without_frame.saturating_add(1);
+                        client_activity.configures_without_frame =
+                            client_activity.configures_without_frame.saturating_add(1);
                     }
                     if new_buffer {
-                        heard.frames = heard.frames.saturating_add(1);
-                        heard.buffer = size.map(|size| (size.width, size.height));
+                        client_activity.frames = client_activity.frames.saturating_add(1);
+                        client_activity.buffer = size.map(|size| (size.width, size.height));
                     }
                 });
                 if let Some(screen) = &mut self.screen {
                     screen.commit(Commit {
-                        frame: self.shared.heard.lock().frames,
+                        frame: self.shared.client_activity.lock().frames,
                         callbacks: answered,
                         feedbacks,
                     });
@@ -1860,8 +1870,8 @@ impl Compositor {
                 if let Some(size) = size
                     && new_buffer
                 {
-                    self.shared.note(|heard| {
-                        heard.cursor.push(CursorImage {
+                    self.shared.note(|client_activity| {
+                        client_activity.cursor.push(CursorImage {
                             size: (size.width, size.height),
                             scale,
                             destination,
@@ -2210,7 +2220,9 @@ impl Dispatch<ZwpIdleInhibitManagerV1, ()> for Compositor {
                 .is_some_and(|toplevel| toplevel.surface.id() == surface.id());
             data_init.init(id, of_the_toplevel);
             if of_the_toplevel {
-                state.shared.note(|heard| heard.inhibitors += 1);
+                state
+                    .shared
+                    .note(|client_activity| client_activity.inhibitors += 1);
             }
         }
     }
@@ -2232,7 +2244,9 @@ impl Dispatch<ZwpIdleInhibitorV1, bool> for Compositor {
 
     fn destroyed(state: &mut Self, _: ClientId, _: &ZwpIdleInhibitorV1, of_the_toplevel: &bool) {
         if *of_the_toplevel {
-            state.shared.note(|heard| heard.inhibitors -= 1);
+            state
+                .shared
+                .note(|client_activity| client_activity.inhibitors -= 1);
         }
     }
 }
@@ -2261,7 +2275,9 @@ impl Dispatch<XdgSystemBellV1, ()> for Compositor {
         _: &mut DataInit<'_, Self>,
     ) {
         if matches!(request, xdg_system_bell_v1::Request::Ring { .. }) {
-            state.shared.note(|heard| heard.bells += 1);
+            state
+                .shared
+                .note(|client_activity| client_activity.bells += 1);
         }
     }
 }
@@ -2299,9 +2315,13 @@ impl Dispatch<XdgActivationV1, ()> for Compositor {
             }
             xdg_activation_v1::Request::Activate { token, .. } => {
                 if let Some((named, _)) = TOKENS.iter().find(|(_, granted)| *granted == token) {
-                    state.shared.note(|heard| heard.activations.push(*named));
+                    state
+                        .shared
+                        .note(|client_activity| client_activity.activations.push(*named));
                 } else {
-                    state.shared.note(|heard| heard.given_tokens.push(token));
+                    state
+                        .shared
+                        .note(|client_activity| client_activity.given_tokens.push(token));
                 }
             }
             _ => {}
@@ -2384,8 +2404,8 @@ impl Dispatch<ZxdgToplevelDecorationV1, XdgToplevel> for Compositor {
         if !state.is_last_toplevel(toplevel) {
             return;
         }
-        state.shared.note(|heard| {
-            if let Some(asked) = &mut heard.toplevel {
+        state.shared.note(|client_activity| {
+            if let Some(asked) = &mut client_activity.toplevel {
                 asked.framed = Some(mode == zxdg_toplevel_decoration_v1::Mode::ServerSide);
             }
         });
@@ -2418,10 +2438,10 @@ impl Dispatch<ZxdgExporterV2, ()> for Compositor {
     ) {
         if let zxdg_exporter_v2::Request::ExportToplevel { id, .. } = request {
             let mut handle = String::new();
-            state.shared.note(|heard| {
-                heard.exports += 1;
-                handle = format!("flui-export-{}", heard.exports);
-                heard.exported.push(handle.clone());
+            state.shared.note(|client_activity| {
+                client_activity.exports += 1;
+                handle = format!("flui-export-{}", client_activity.exports);
+                client_activity.exported.push(handle.clone());
             });
             let exported = data_init.init(id, handle.clone());
             exported.handle(handle);
@@ -2445,7 +2465,7 @@ impl Dispatch<ZxdgExportedV2, String> for Compositor {
     fn destroyed(state: &mut Self, _: ClientId, _: &ZxdgExportedV2, handle: &String) {
         state
             .shared
-            .note(|heard| heard.exported.retain(|live| live != handle));
+            .note(|client_activity| client_activity.exported.retain(|live| live != handle));
     }
 }
 
@@ -2615,10 +2635,10 @@ impl Dispatch<XdgSurface, WlSurface> for Compositor {
         match request {
             xdg_surface::Request::GetToplevel { id } => {
                 let toplevel = data_init.init(id, surface.clone());
-                state.shared.note(|heard| {
-                    heard.toplevels = heard.toplevels.saturating_add(1);
-                    heard.toplevel = Some(AskedToplevel::default());
-                    heard.icon.clear();
+                state.shared.note(|client_activity| {
+                    client_activity.toplevels = client_activity.toplevels.saturating_add(1);
+                    client_activity.toplevel = Some(AskedToplevel::default());
+                    client_activity.icon.clear();
                 });
                 if let Some(held) = state.surface_mut(surface) {
                     held.role = Role::Toplevel;
@@ -2651,7 +2671,9 @@ impl Dispatch<XdgSurface, WlSurface> for Compositor {
             ),
             request if state.popup_request(surface, &request, display) => {}
             xdg_surface::Request::AckConfigure { serial } => {
-                state.shared.note(|heard| heard.acknowledged.push(serial));
+                state
+                    .shared
+                    .note(|client_activity| client_activity.acknowledged.push(serial));
                 let Some(toplevel) = state
                     .toplevel
                     .as_mut()
@@ -2704,13 +2726,15 @@ impl Dispatch<XdgToplevel, WlSurface> for Compositor {
                 .surface_mut(surface)
                 .is_some_and(|held| held.buffer.is_some())
         {
-            state.shared.note(|heard| heard.owned += 1);
+            state
+                .shared
+                .note(|client_activity| client_activity.owned += 1);
         }
         if !state.is_last_toplevel(toplevel) {
             return;
         }
-        state.shared.note(|heard| {
-            let Some(asked) = &mut heard.toplevel else {
+        state.shared.note(|client_activity| {
+            let Some(asked) = &mut client_activity.toplevel else {
                 return;
             };
             match request {
@@ -2737,9 +2761,9 @@ impl Dispatch<XdgToplevel, WlSurface> for Compositor {
     fn destroyed(state: &mut Self, _: ClientId, toplevel: &XdgToplevel, _: &WlSurface) {
         if state.is_last_toplevel(toplevel) {
             state.toplevel = None;
-            state.shared.note(|heard| {
-                heard.toplevel = None;
-                heard.ended.push(Ended::Toplevel);
+            state.shared.note(|client_activity| {
+                client_activity.toplevel = None;
+                client_activity.ended.push(Ended::Toplevel);
             });
         }
     }
@@ -2859,9 +2883,9 @@ impl Dispatch<WlSeat, ()> for Compositor {
             }
             wl_seat::Request::GetTouch { id } => {
                 state.touches.push(data_init.init(id, ()));
-                state
-                    .shared
-                    .note(|heard| heard.touches = heard.touches.saturating_add(1));
+                state.shared.note(|client_activity| {
+                    client_activity.touches = client_activity.touches.saturating_add(1);
+                });
             }
             _ => {}
         }
@@ -2906,7 +2930,9 @@ impl Dispatch<WlPointer, ()> for Compositor {
             }
             held.role = Role::Cursor;
             if let Some(image) = held.cursor_image() {
-                state.shared.note(|heard| heard.cursor.push(image));
+                state
+                    .shared
+                    .note(|client_activity| client_activity.cursor.push(image));
             }
         }
     }
@@ -2944,7 +2970,9 @@ impl GlobalDispatch<ZwpPointerGesturesV1, ()> for Compositor {
     ) {
         let manager = data_init.init(resource, ());
         let version = manager.version();
-        state.shared.note(|heard| heard.gestures = Some(version));
+        state
+            .shared
+            .note(|client_activity| client_activity.gestures = Some(version));
     }
 }
 
@@ -2961,21 +2989,21 @@ impl Dispatch<ZwpPointerGesturesV1, ()> for Compositor {
         match request {
             zwp_pointer_gestures_v1::Request::GetSwipeGesture { id, .. } => {
                 state.swipes.push(data_init.init(id, ()));
-                state
-                    .shared
-                    .note(|heard| heard.swipes = heard.swipes.saturating_add(1));
+                state.shared.note(|client_activity| {
+                    client_activity.swipes = client_activity.swipes.saturating_add(1);
+                });
             }
             zwp_pointer_gestures_v1::Request::GetPinchGesture { id, .. } => {
                 state.pinches.push(data_init.init(id, ()));
-                state
-                    .shared
-                    .note(|heard| heard.pinches = heard.pinches.saturating_add(1));
+                state.shared.note(|client_activity| {
+                    client_activity.pinches = client_activity.pinches.saturating_add(1);
+                });
             }
             zwp_pointer_gestures_v1::Request::GetHoldGesture { id, .. } => {
                 state.holds.push(data_init.init(id, ()));
-                state
-                    .shared
-                    .note(|heard| heard.holds = heard.holds.saturating_add(1));
+                state.shared.note(|client_activity| {
+                    client_activity.holds = client_activity.holds.saturating_add(1);
+                });
             }
             _ => {}
         }
@@ -3089,9 +3117,9 @@ impl Dispatch<ZwpTabletManagerV2, ()> for Compositor {
             return;
         };
         let tablet_seat = data_init.init(tablet_seat, ());
-        state
-            .shared
-            .note(|heard| heard.tablet_seats = heard.tablet_seats.saturating_add(1));
+        state.shared.note(|client_activity| {
+            client_activity.tablet_seats = client_activity.tablet_seats.saturating_add(1);
+        });
         let version = tablet_seat.version();
         // One tablet and one pen on it, each announced before its `done`.
         let Ok(tablet) = client.create_resource::<ZwpTabletV2, (), Self>(display, version, ())
@@ -3144,9 +3172,9 @@ impl Dispatch<ZwpTabletV2, ()> for Compositor {
     }
 
     fn destroyed(state: &mut Self, _: ClientId, tablet: &ZwpTabletV2, (): &()) {
-        state
-            .shared
-            .note(|heard| heard.tablets_released = heard.tablets_released.saturating_add(1));
+        state.shared.note(|client_activity| {
+            client_activity.tablets_released = client_activity.tablets_released.saturating_add(1);
+        });
         // A pen on a tablet the client let go of can come into proximity no
         // more: `proximity_in` names its tablet.
         state

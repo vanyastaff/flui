@@ -3,7 +3,7 @@
 
 use flui_foundation::Variable;
 use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
-use flui_layer::Layer;
+use flui_layer::{Layer, StaysWithin};
 use flui_objects::{RenderColoredBox, RenderRepaintBoundary, RenderTransform};
 use flui_painting::paint::Paint;
 use flui_painting::styling::Color;
@@ -99,7 +99,7 @@ fn a_painters_transform_states_the_box_of_its_one_child() {
         ("where it is laid out", |ctx| ctx.paint_child(0), Some(red)),
         (
             "in a space of its own",
-            |ctx| ctx.paint_child_in_own_space(0),
+            |ctx| ctx.paint_child_in_own_space(0, StaysWithin::ALWAYS),
             Some(red),
         ),
         (

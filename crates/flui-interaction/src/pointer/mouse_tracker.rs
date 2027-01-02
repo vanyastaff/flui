@@ -31,9 +31,10 @@
 //! differs.
 
 use crate::containment::keep_first;
-use std::{cell::RefCell, collections::BTreeMap, num::NonZeroU64, rc::Rc};
+use std::{cell::RefCell, num::NonZeroU64, rc::Rc};
 
-use flui_foundation::{IdMint, geometry::Offset};
+use flui_foundation::{IdMint, ShortSort as _, geometry::Offset};
+use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 pub use super::interaction_lane::{
@@ -54,7 +55,7 @@ pub use crate::events::DeviceId;
 /// arrow.
 const ARROW: Cursor = Cursor::Icon(CursorIcon::Default);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum SourceKey {
     KnownDevice(DeviceId),
     FallbackContact(crate::ids::PointerId),
@@ -331,13 +332,13 @@ struct MouseTrackerInner {
     closed: bool,
     close_mode: crate::close::CloseTombstone,
     /// State for each reported hardware device or fallback contact, per surface.
-    devices: BTreeMap<TrackedSource, DeviceState>,
+    devices: FxHashMap<TrackedSource, DeviceState>,
     /// Last resolved annotations by surface and region.
     ///
     /// Entries stay here until their exit callback has been collected: the
     /// previous map is replaced only after it has been diffed against the
     /// fresh one.
-    annotations: BTreeMap<SurfaceRegion, ResolvedMouseTrackerAnnotation>,
+    annotations: FxHashMap<SurfaceRegion, ResolvedMouseTrackerAnnotation>,
     /// Whether any mouse is connected.
     mouse_connected: bool,
     /// Callback for cursor changes.
@@ -414,6 +415,14 @@ impl MouseTrackerInner {
             .devices
             .get_mut(&source)
             .expect("BUG: a hover commit names a tracked source");
+        if state.active_order.as_slice() == order.as_slice() {
+            state.current_cursor = cursor;
+            return Transition {
+                enter_callbacks: SmallVec::new(),
+                exit_callbacks: SmallVec::new(),
+                retired,
+            };
+        }
         let entered: RegionOrder = order
             .iter()
             .rev()
@@ -479,12 +488,13 @@ impl MouseTrackerInner {
 
     /// Release every annotation no tracked source hovers.
     fn take_unheld(&mut self) -> Retired {
-        let unheld: SmallVec<[SurfaceRegion; 4]> = self
+        let mut unheld: SmallVec<[SurfaceRegion; 4]> = self
             .annotations
             .keys()
             .copied()
             .filter(|key| !self.is_held(*key))
             .collect();
+        unheld.sort_short();
         unheld
             .into_iter()
             .filter_map(|key| self.annotations.remove(&key))
@@ -509,12 +519,13 @@ impl MouseTrackerInner {
         tracker: &Rc<RefCell<Self>>,
         leaving: impl Fn(&TrackedSource) -> bool,
     ) -> (SmallVec<[DeviceWork; 1]>, Retired) {
-        let keys: SmallVec<[TrackedSource; 2]> = self
+        let mut keys: SmallVec<[TrackedSource; 2]> = self
             .devices
             .keys()
             .copied()
             .filter(|key| leaving(key))
             .collect();
+        keys.sort_short();
         let mut works: SmallVec<[DeviceWork; 1]> = SmallVec::new();
         for key in keys {
             let state = self
@@ -661,8 +672,8 @@ impl MouseTracker {
             inner: Rc::new(RefCell::new(MouseTrackerInner {
                 closed: false,
                 close_mode: crate::close::CloseTombstone::default(),
-                devices: BTreeMap::new(),
-                annotations: BTreeMap::new(),
+                devices: FxHashMap::default(),
+                annotations: FxHashMap::default(),
                 mouse_connected: false,
                 cursor_change_callback: None,
                 cursor_publication: CursorPublication::default(),
@@ -721,7 +732,7 @@ impl MouseTracker {
             return;
         }
         let region_id = annotation.region_id;
-        if let Some(resolved) = resolve_annotation(annotation) {
+        if let Some(resolved) = resolve_annotation(&annotation) {
             let outgoing = {
                 let mut inner = self.inner.borrow_mut();
                 inner.refreshed_at = None;
@@ -746,12 +757,13 @@ impl MouseTracker {
             for state in inner.devices.values_mut() {
                 state.active_order.retain(|id| *id != region_id);
             }
-            let keys: SmallVec<[SurfaceRegion; 2]> = inner
+            let mut keys: SmallVec<[SurfaceRegion; 2]> = inner
                 .annotations
                 .keys()
                 .copied()
                 .filter(|(_, region)| *region == region_id)
                 .collect();
+            keys.sort_short();
             keys.into_iter()
                 .filter_map(|key| inner.annotations.remove(&key))
                 .collect()
@@ -863,12 +875,13 @@ impl MouseTracker {
                 inner.cursor_publication.pending |= inner.cursor_publication.published != ARROW;
             }
             let mut sweeps: SmallVec<[DeviceWork; 1]> = SmallVec::new();
-            let keys: SmallVec<[TrackedSource; 2]> = inner
+            let mut keys: SmallVec<[TrackedSource; 2]> = inner
                 .devices
                 .keys()
                 .copied()
                 .filter(|(surface, _)| surface.is_left_with_window())
                 .collect();
+            keys.sort_short();
             for key in keys {
                 let state = inner
                     .devices
@@ -916,7 +929,7 @@ impl MouseTracker {
         self.update_with_motion_on(InputSurface::Window, event, kind, hit_test_result);
     }
 
-    /// Record where a move took its source while hover is frozen, without
+    /// Record where a move took its source while hover is frozen, or waits for the next frame, without
     /// entering, exiting or changing the cursor: the first refresh after the
     /// freeze ([`refresh_devices`](Self::refresh_devices) on the next
     /// frame, or the next move) hit-tests the position the source reached.
@@ -975,9 +988,18 @@ impl MouseTracker {
     /// so the caller can hand the path on before [`apply_motion_on`](Self::apply_motion_on)
     /// runs any callback. Resolution runs no user code.
     pub(crate) fn resolve_motion(hit_test_result: &HitTestResult) -> HoverResolution {
+        let pending = HoverResolution {
+            annotations: ResolvedHitAnnotations::new(),
+            cursor: ARROW,
+            awaits_frame: hit_test_result.awaits_frame(),
+        };
+        if pending.awaits_frame {
+            return pending;
+        }
         HoverResolution {
             annotations: resolve_hit_test_annotations(hit_test_result),
             cursor: hit_test_result.resolve_cursor(),
+            awaits_frame: false,
         }
     }
 
@@ -1018,6 +1040,15 @@ impl MouseTracker {
             failure.finish();
             return;
         }
+        if resolution.awaits_frame {
+            self.follow_frozen_on(surface, event);
+            let mut failure = crate::close::ClosePanic::new();
+            for (_, annotation) in resolution.annotations {
+                annotation.retire_for_close(&mut failure);
+            }
+            failure.finish();
+            return;
+        }
         let device_id = (surface, SourceKey::from_pointer(&pointer));
         let point = update.current().position.get();
         let position = Offset::new(point.x, point.y);
@@ -1029,6 +1060,7 @@ impl MouseTracker {
         let HoverResolution {
             annotations,
             cursor: new_cursor,
+            ..
         } = resolution;
 
         let work = {
@@ -1180,7 +1212,7 @@ impl MouseTracker {
             } else {
                 // Recorded before the hit tests: a move their callbacks admit clears it.
                 inner.refreshed_at = revision;
-                inner
+                let mut probes: SmallVec<[Probe; 2]> = inner
                     .devices
                     .iter()
                     // A device swept by a window-leave is not re-hit-tested at its
@@ -1191,7 +1223,9 @@ impl MouseTracker {
                         let observation = state.observation;
                         (*id, state.pointer, state.last_position, observation)
                     })
-                    .collect()
+                    .collect();
+                probes.sort_short_by_key(|(id, _, _, _)| *id);
+                probes
             }
         };
 
@@ -1220,6 +1254,15 @@ impl MouseTracker {
             // User hit testing may admit newer work, even for the same source
             // at the same position. Only the captured admission can commit.
             if !is_current(device_id, observation) {
+                for (_, annotation) in resolution.annotations {
+                    annotation.retire_for_close(&mut failure);
+                }
+                continue;
+            }
+
+            if resolution.awaits_frame {
+                // Entered and exited by the refresh of that frame.
+                self.inner.borrow_mut().refreshed_at = None;
                 for (_, annotation) in resolution.annotations {
                     annotation.retire_for_close(&mut failure);
                 }
@@ -1386,7 +1429,9 @@ impl MouseTracker {
         };
         let mut failure = crate::close::ClosePanic::for_close(mode, terminal);
         failure.retire(callback);
-        for annotation in annotations.into_values() {
+        let mut annotations: Vec<_> = annotations.into_iter().collect();
+        annotations.sort_short_by_key(|(key, _)| *key);
+        for (_, annotation) in annotations {
             failure.retire(annotation);
         }
         failure.finish();
@@ -1406,12 +1451,14 @@ type ResolvedHitAnnotations = SmallVec<[(RegionId, ResolvedMouseTrackerAnnotatio
 pub(crate) struct HoverResolution {
     annotations: ResolvedHitAnnotations,
     cursor: Cursor,
+    /// Whether the next frame alone tells what is under the source ([`HitTestResult::await_frame`]).
+    awaits_frame: bool,
 }
 
 fn resolve_hit_test_annotations(result: &HitTestResult) -> ResolvedHitAnnotations {
     let mut resolved = ResolvedHitAnnotations::new();
     for entry in result.iter() {
-        let Some(annotation) = entry.mouse_annotation.as_ref() else {
+        let Some(annotation) = entry.mouse_tracker_annotation() else {
             continue;
         };
         if resolved
@@ -1420,7 +1467,7 @@ fn resolve_hit_test_annotations(result: &HitTestResult) -> ResolvedHitAnnotation
         {
             continue;
         }
-        if let Some(fresh) = resolve_annotation(annotation.clone()) {
+        if let Some(fresh) = resolve_annotation(annotation) {
             resolved.push((annotation.region_id, fresh));
         }
     }
@@ -1428,19 +1475,11 @@ fn resolve_hit_test_annotations(result: &HitTestResult) -> ResolvedHitAnnotation
 }
 
 fn resolve_annotation(
-    annotation: MouseTrackerAnnotation,
+    annotation: &MouseTrackerAnnotation,
 ) -> Option<ResolvedMouseTrackerAnnotation> {
-    let handle = annotation.target.lane_handle().ok()?;
-    resolve_annotation_with_handle(&handle, annotation)
-}
-
-fn resolve_annotation_with_handle(
-    handle: &super::InteractionDispatchHandle,
-    annotation: MouseTrackerAnnotation,
-) -> Option<ResolvedMouseTrackerAnnotation> {
-    match handle.resolve_mouse_region(annotation.target.clone()) {
+    match annotation.target.resolve() {
         Ok((cell, latch)) => Some(ResolvedMouseTrackerAnnotation {
-            target: annotation.target,
+            target: annotation.target.clone(),
             cell: Some(cell),
             latch,
         }),
@@ -1955,5 +1994,32 @@ mod tests {
             completed.get(),
             "apply_motion_on during active PreservingFailure close must discard both callback drops without aborting"
         );
+    }
+
+    #[test]
+    fn resolve_motion_short_circuits_annotation_and_cursor_resolution_while_awaiting_frame() {
+        use crate::events::CursorIcon;
+        use crate::pointer::interaction_lane::{InteractionLane, MouseRegionCallbacks};
+        use crate::pointer::{HitTestEntry, RenderId};
+
+        let lane = InteractionLane::try_new().expect("lane");
+        let handle = lane.dispatch_handle();
+        lane.enter(|| {
+            let target = handle
+                .register_mouse_region(MouseRegionCallbacks::default())
+                .expect("region");
+            let mut hit = HitTestResult::new();
+            hit.add(
+                HitTestEntry::new(RenderId::new(1))
+                    .cursor(CursorIcon::Pointer)
+                    .mouse_annotation(MouseTrackerAnnotation::new(RenderId::new(1), target)),
+            );
+            hit.await_frame();
+
+            let resolution = MouseTracker::resolve_motion(&hit);
+            assert!(resolution.awaits_frame);
+            assert!(resolution.annotations.is_empty());
+            assert_eq!(resolution.cursor, ARROW);
+        });
     }
 }

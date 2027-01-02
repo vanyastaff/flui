@@ -10,7 +10,7 @@ use flui_rendering::constraints::SliverConstraints;
 use flui_rendering::delegates::{SliverGridDelegate, SliverGridLayout};
 
 use super::config::{Config, Layout};
-use super::types::ReorderIntent;
+use super::reorder::ReorderIntent;
 
 /// How a grid laid its tiles out at its last layout: what its row moves need.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

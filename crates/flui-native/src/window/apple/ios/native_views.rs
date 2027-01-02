@@ -25,6 +25,7 @@ use flui_platform::native_view::{
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly, Message as _};
 use objc2_core_foundation::{CGAffineTransform, CGPoint, CGRect, CGSize};
+use objc2_foundation::ns_string;
 use objc2_ui_kit::{NSObjectUIAccessibility as _, UIColor, UIView, UIViewAutoresizing, UIWindow};
 
 use super::{FluiView, SurfaceAdmission, WindowMetrics};
@@ -48,9 +49,11 @@ fn rect(area: Bounds<f64>) -> CGRect {
 /// it: the frames let it through where a native view stands, so `content` has none of its own.
 pub(super) fn create_root(content: &FluiView, main: MainThreadMarker) -> Retained<UIView> {
     let root = UIView::initWithFrame(UIView::alloc(main), content.frame());
-    // Until the first frame the window shows this colour, which is that of the empty launch
-    // screen the bundle declares, light or dark: the launch screen seems to stay.
-    root.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
+    // Until the first frame the window shows this colour, which is that of the launch screen the
+    // bundle declares, light or dark: the launch screen seems to stay. `flui build` puts
+    // `[app] launch_color` into the bundle under this name (`apple_assets`).
+    let launch = UIColor::colorNamed(ns_string!("FluiLaunchColor"));
+    root.setBackgroundColor(Some(&launch.unwrap_or_else(UIColor::systemBackgroundColor)));
     content.setFrame(root.bounds());
     content.setAutoresizingMask(FILL);
     root.addSubview(content);
@@ -131,12 +134,12 @@ pub(super) fn first_responder_in(view: &UIView) -> Option<Retained<UIView>> {
 
 /// Has the views moved at once until it is dropped, inside a rotation's animation too: the hole is
 /// where the frame has it from the start.
-struct Unanimated {
+struct AnimationSuppressor {
     were_enabled: bool,
     main: MainThreadMarker,
 }
 
-impl Unanimated {
+impl AnimationSuppressor {
     fn new(main: MainThreadMarker) -> Self {
         let were_enabled = UIView::areAnimationsEnabled(main);
         UIView::setAnimationsEnabled(false, main);
@@ -144,7 +147,7 @@ impl Unanimated {
     }
 }
 
-impl Drop for Unanimated {
+impl Drop for AnimationSuppressor {
     fn drop(&mut self) {
         UIView::setAnimationsEnabled(self.were_enabled, self.main);
     }
@@ -283,7 +286,7 @@ impl WindowViews {
     /// Answers [`SurfaceTarget::native_views_settled`](flui_platform::SurfaceTarget), in the
     /// transaction the frame was presented in.
     pub(super) fn settled(&self, presented: bool) {
-        let _at_once = Unanimated::new(self.window.root.mtm());
+        let _at_once = AnimationSuppressor::new(self.window.root.mtm());
         self.window.view.native_views_settled();
         if presented {
             // They keep the last picture on the screen, and with it what a view is to show through.

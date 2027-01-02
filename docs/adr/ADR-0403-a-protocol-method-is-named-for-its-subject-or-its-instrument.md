@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-11-24)
 - **Date:** 2026-11-24
+- **Revised:** 2027-01-01 (§3: `pump_and_settle` went with the tester that had it, `settle` of `Tester<C>` is the verb)
 - **Supersedes:**
   [ADR-0238](ADR-0238-flui-driver-protocol.md) §1's form of a wire name (`group.verb`) and of a
   tool name (`group_verb`), only (§2, §7 here); §9's tier name `session` and the names its core
@@ -18,7 +19,7 @@
   [ADR-0400](ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
   §1's clause that `Placement` carries the platform convention (§6); §2's verbs `enter_text` and
   `scroll_until` and §5's `Tester::semantics` (§3); and the method name `audit.a11y` in §3 and
-  §5 (§3). Its `settle`, `Settled` and `wait_settled` stand.
+  §5 (§3). Its `settle`, `StillFrame` and `wait_settled` stand.
   [ADR-0095](ADR-0095-agent-protocol-schema-crate.md) §3's names of `flui mcp`'s tools and of the
   operations they call, only (§3, §7).
   [ADR-0176](ADR-0176-presentation-animation-playback.md)'s sentence that the operation is
@@ -444,16 +445,16 @@ a table in the kit lists every verb with its kind:
   or `group_member` where the member alone is not a verb or two groups have it (`wait_until`,
   `wait_settled`, `wait_frames`).
 - A **kit verb** moves the clock, composes several methods or projects an answer (`pump`,
-  `pump_and_settle`, `expect`, `read`, `rect`, `find_all`, `drag`, `background`, `foreground`).
+  `settle`, `expect`, `read`, `rect`, `find_all`, `drag`, `background`, `foreground`).
   Its name is no method's member.
 
-| Was (`crates/flui-testing/src/tester.rs`) | Is | Kind |
+| Was (the tester before ADR-0400) | Is | Kind |
 |-----|----|------|
 | `enter_text` | `type_text` | method verb, `element.type_text` |
 | `semantics` | `snapshot` | method verb, `window.snapshot` |
 | `inspect_widgets`, `inspect_render` | `inspect_widget_tree`, `inspect_render_tree` | method verbs |
 | `scroll_until` (ADR-0400 §2; not built) | `scroll_until_visible` | method verb |
-| `pump_and_settle` | unchanged | kit verb. ADR-0400's `settle` belongs to `Tester<C>` and returns a `Settled`; the type is not built, and the change that builds it replaces this verb. Until then no verb of the kit is named `settle` |
+| `pump_and_settle` | `settle` | kit verb of `Tester<C>`, answers a `StillFrame` (ADR-0400) |
 | `background`, `foreground` | unchanged | kit verbs of the headless host; they take their methods' names when `app.background` and `app.activate` are rows |
 
 Each `try_` twin follows.

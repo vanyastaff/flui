@@ -24,7 +24,7 @@ impl WindowPace {
     }
 
     /// The window is on `display` now: what the host told was of the display before.
-    pub(crate) fn moves_to(&self, display: Option<WindowDisplay>) {
+    pub(crate) fn set_display(&self, display: Option<WindowDisplay>) {
         self.display.set(display);
         self.told.set(None);
         self.tracks.set(None);

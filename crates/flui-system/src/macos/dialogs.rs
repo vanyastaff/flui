@@ -162,7 +162,7 @@ mod appkit {
     use super::{ABORTED, PanelPick, open_answer, save_answer, with_grants};
     use crate::apple::bookmark::bookmark;
     use crate::apple::content_types::{
-        ContentFilter, HasContentTypes, Judged, NameRule, content_filter, unsupported, ut_type,
+        ContentFilter, HasContentTypes, ItemVerdict, NameRule, content_filter, unsupported, ut_type,
     };
     use crate::apple::modal::Pending;
     use crate::apple::version::MacOSVersion;
@@ -276,23 +276,23 @@ mod appkit {
     /// What `rule` makes of `item`, with its kind as far as it had to be
     /// read: `None` for an item its name admitted, or whose kind the file
     /// system does not say.
-    fn judge(rule: &NameRule, item: &NSURL) -> (Judged, Option<ItemKind>) {
+    fn judge(rule: &NameRule, item: &NSURL) -> (ItemVerdict, Option<ItemKind>) {
         let mut kind = None;
-        let judged = rule.judge(item, || {
+        let item_verdict = rule.judge(item, || {
             let read = ItemKind::read(item)?;
             let conforms = rule.conforms(read.type_identifier.as_deref());
             kind = Some(read);
             Some(conforms)
         });
-        (judged, kind)
+        (item_verdict, kind)
     }
 
     /// Whether the panel shows `url` enabled under `rule`: a file the rule
     /// admits, or a folder to browse. An item whose name does not admit it
     /// and whose kind cannot be read is not shown as one to choose.
     fn rule_enables(rule: &NameRule, url: &NSURL) -> bool {
-        let (judged, kind) = judge(rule, &answered_item(url));
-        judged == Judged::Admitted || kind.is_some_and(|kind| kind.browsable)
+        let (item_verdict, kind) = judge(rule, &answered_item(url));
+        item_verdict == ItemVerdict::Admitted || kind.is_some_and(|kind| kind.browsable)
     }
 
     define_class!(
@@ -470,7 +470,7 @@ mod appkit {
         let Some(path) = url_path(&item) else {
             return PanelPick::NotAFile;
         };
-        if rule.judges_types() && judge(rule, &item).0 == Judged::Refused {
+        if rule.judges_types() && judge(rule, &item).0 == ItemVerdict::Refused {
             PanelPick::NotInFilter
         } else {
             PanelPick::Path(path)
@@ -661,7 +661,7 @@ mod appkit {
         use std::cell::RefCell;
         use std::rc::Rc;
 
-        use flui_platform::capability::Abandoned;
+        use flui_platform::capability::AbandonedReason;
         use flui_platform::{Unsupported, UnsupportedReason};
         use objc2::MainThreadMarker;
         use objc2::rc::Retained;
@@ -694,7 +694,7 @@ mod appkit {
         /// Turn `owner` until the completion `into` waits for lands.
         fn landed<T: 'static>(
             owner: &TestOwner,
-            into: &Rc<RefCell<Option<Result<T, Abandoned>>>>,
+            into: &Rc<RefCell<Option<Result<T, AbandonedReason>>>>,
         ) -> T {
             owner.turn_until(|| into.borrow().is_some());
             into.borrow_mut()
@@ -722,7 +722,7 @@ mod appkit {
                 UnsupportedReason::Unavailable
             )));
 
-            let opened: Rc<RefCell<Option<Result<OpenResult, Abandoned>>>> = Rc::default();
+            let opened: Rc<RefCell<Option<Result<OpenResult, AbandonedReason>>>> = Rc::default();
             let into = Rc::clone(&opened);
             dialogs
                 .open(OpenRequest::files())
@@ -734,7 +734,7 @@ mod appkit {
             );
 
             // The window is free for the next dialog.
-            let saved: Rc<RefCell<Option<Result<SaveResult, Abandoned>>>> = Rc::default();
+            let saved: Rc<RefCell<Option<Result<SaveResult, AbandonedReason>>>> = Rc::default();
             let into = Rc::clone(&saved);
             dialogs
                 .save(SaveRequest::new())

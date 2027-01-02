@@ -143,7 +143,7 @@ use flui_sdk::foundation::CreationSite;
 use flui_sdk::foundation::panic::FirstPanic;
 use flui_sdk::foundation::{ElementId, Subscription};
 use flui_sdk::scheduler::{AsyncDriver, Instant, PostFrameHandle, TaskToken, TimerHandle};
-use flui_sdk::view::environment::VsyncScope;
+use flui_sdk::view::environment::AnimationRegistryScope;
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{RebuildHandle, impl_inherited_view};
 
@@ -812,8 +812,8 @@ impl std::fmt::Debug for ScaffoldMessengerHandle {
 
 impl ScaffoldMessengerHandle {
     /// A handle with an empty queue, born bound to `ctx`'s writer, post-frame
-    /// lane and task driver. The entrance controller has no `Vsync` until
-    /// [`Self::rebind`]: the ambient `VsyncScope` is read in `init_state` and
+    /// lane and task driver. The entrance controller has no `AnimationRegistry` until
+    /// [`Self::rebind`]: the ambient `AnimationRegistryScope` is read in `init_state` and
     /// `did_change_dependencies`. [`Self::detach`] takes the writer, so a
     /// handle that outlives its messenger writes nothing.
     fn new(ctx: &dyn LifecycleContext) -> Self {
@@ -852,15 +852,15 @@ impl ScaffoldMessengerHandle {
             }))
     }
 
-    /// Binds the entrance controller to the ambient `Vsync`.
+    /// Binds the entrance controller to the ambient `AnimationRegistry`.
     fn rebind(&self, ctx: &dyn LifecycleContext) {
-        let vsync = VsyncScope::maybe_of(ctx);
+        let animation_registry = AnimationRegistryScope::maybe_of(ctx);
         let Some(mut owner) = self.shared.entry_owner.borrow_mut().take() else {
             return;
         };
         let mut failure = FirstPanic::new();
         failure.contain(|| {
-            if let Err(error) = owner.rebind(vsync.as_ref()) {
+            if let Err(error) = owner.rebind(animation_registry.as_ref()) {
                 tracing::error!(%error, "ScaffoldMessenger lost its frame registry");
             }
         });
@@ -1214,9 +1214,4 @@ mod tests {
     }
 
     mod failure_cases;
-
-    #[test]
-    fn a_panicking_completion_does_not_lock_future_queue_operations() {
-        failure_cases::run();
-    }
 }

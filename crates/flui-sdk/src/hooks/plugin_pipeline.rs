@@ -356,8 +356,9 @@ mod tests {
                 // The user root is built on the first draw, so mount uses a
                 // registry entry of its own, installed after attach released
                 // its binding lock.
+                let root_id = widgets.root_element().expect("root element mounted");
                 widgets.with_build_owner_mut(|owner| {
-                    owner.register_global_key(&key_at_mount, flui_foundation::ElementId::new(73));
+                    owner.register_global_key(&key_at_mount, root_id);
                 });
                 mount_observed_in_probe.set(matches!(
                     key_at_mount.current_element(),
@@ -461,9 +462,9 @@ mod tests {
         use flui_rendering::delegates::SingleChildLayoutDelegate;
 
         #[derive(Debug)]
-        struct Held;
+        struct HeldPlugin;
 
-        impl SingleChildLayoutDelegate for Held {
+        impl SingleChildLayoutDelegate for HeldPlugin {
             fn should_relayout(&self, _: &dyn SingleChildLayoutDelegate) -> bool {
                 false
             }
@@ -474,8 +475,8 @@ mod tests {
         };
         let mut pipeline = PluginPipeline::mount(root, TextContextHandle::standalone())
             .expect("a test mounts one plugin pipeline");
-        let held: Rc<dyn SingleChildLayoutDelegate> = Rc::new(Held);
-        let node = RenderCustomSingleChildLayoutBox::new(Rc::clone(&held));
+        let held_plugin: Rc<dyn SingleChildLayoutDelegate> = Rc::new(HeldPlugin);
+        let node = RenderCustomSingleChildLayoutBox::new(Rc::clone(&held_plugin));
         let cell = pipeline.pipeline_owner.clone();
         let shown = cell.with_mut(|owner| {
             let shown = owner.insert(Box::new(node));
@@ -487,10 +488,10 @@ mod tests {
             cell.with_mut(|owner| owner.set_root_id(None));
         }));
 
-        assert_eq!(Rc::strong_count(&held), 2);
+        assert_eq!(Rc::strong_count(&held_plugin), 2);
         let failed = pipeline.draw_frame(Size::new(10.0, 10.0));
         assert!(matches!(failed, Err(PluginFrameError::NothingPainted)));
-        assert_eq!(Rc::strong_count(&held), 1);
+        assert_eq!(Rc::strong_count(&held_plugin), 1);
     }
 
     #[test]

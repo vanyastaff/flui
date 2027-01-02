@@ -174,7 +174,8 @@ fn layout_of(frame: &HeaderFrameRecord) -> HeaderLayout {
 /// space it has left to the sliver after it, and follows its child when the
 /// child's size changes while it is pinned. A header with no child takes no
 /// space, and one past the viewport takes its child's extent of cache.
-pub(super) fn harness_pinned_header_takes_its_extent_from_its_child() {
+#[test]
+fn harness_pinned_header_takes_its_extent_from_its_child() {
     for axis in AXES {
         let record = HeaderFrameRecord::new();
         let mut run = frame(
@@ -274,7 +275,8 @@ pub(super) fn harness_pinned_header_takes_its_extent_from_its_child() {
 /// the room the viewport has, never more, at every scroll offset, with the
 /// child's leading edge at the viewport's, and every extent it reports stays
 /// finite; in a shrink-wrapping viewport it paints the whole child.
-pub(super) fn harness_pinned_header_taller_than_the_viewport_stays_finite() {
+#[test]
+fn harness_pinned_header_taller_than_the_viewport_stays_finite() {
     for axis in AXES {
         for name in ["pinned", "resizing"] {
             let record = HeaderFrameRecord::new();
@@ -377,7 +379,8 @@ fn published_labels(run: &FrameRun) -> Vec<String> {
 /// A resizing header lays its prototypes out and never paints, hits or
 /// publishes them: only its child is drawn, hit and in the semantics tree,
 /// in the four axis directions, at rest and shrunk.
-pub(super) fn harness_resizing_header_never_paints_hits_or_publishes_its_prototypes() {
+#[test]
+fn harness_resizing_header_never_paints_hits_or_publishes_its_prototypes() {
     for axis in AXES {
         for pixels in [0.0, 30.0] {
             let case = format!("{axis:?} at {pixels}");
@@ -453,7 +456,8 @@ pub(super) fn harness_resizing_header_never_paints_hits_or_publishes_its_prototy
 /// A resizing header reports its minimum as its scroll obstruction at every
 /// offset, and the viewport counts it before the sliver after it; its child
 /// shrinks from the maximum to the minimum, in the four axis directions.
-pub(super) fn harness_resizing_header_reports_its_minimum_as_obstruction() {
+#[test]
+fn harness_resizing_header_reports_its_minimum_as_obstruction() {
     for axis in AXES {
         let record = HeaderFrameRecord::new();
         let mut run = frame(
@@ -539,8 +543,8 @@ impl RenderBox for RefusedIntrinsics {
 /// directions; an answer below the minimum is raised to it, and a child whose
 /// query fails measures nothing, so before any measured layout the header
 /// takes its minimum as its maximum and records nothing.
-pub(super) fn harness_resizing_header_without_a_maximum_prototype_takes_its_child_intrinsic_extent()
-{
+#[test]
+fn harness_resizing_header_without_a_maximum_prototype_takes_its_child_intrinsic_extent() {
     for axis in AXES {
         for (min, expected) in [(None, 70.0), (Some(20.0), 70.0), (Some(90.0), 90.0)] {
             let case = format!("{axis:?} with minimum {min:?}");
@@ -728,7 +732,8 @@ fn keeps_the_layout(run: &FrameRun, record: &HeaderFrameRecord, kept: HeaderLayo
 /// a scroll that puts content under it, reports `measured=false`, and lays
 /// out with both extents of its last measured layout, or zero for each
 /// stand-in before it has one; a measure again is recorded.
-pub(super) fn harness_child_sized_header_keeps_its_measured_extents_over_a_stand_in() {
+#[test]
+fn harness_child_sized_header_keeps_its_measured_extents_over_a_stand_in() {
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
 
@@ -1177,7 +1182,8 @@ pub(super) fn harness_child_sized_header_keeps_its_measured_extents_over_a_stand
 /// mismatched children) reports `measured=false`, and one that measured
 /// reports `measured=true` even when the record's wake then panics. A
 /// floating header's next layout then moves it by its own scroll alone.
-pub(super) fn harness_child_sized_header_reports_whether_its_last_layout_measured() {
+#[test]
+fn harness_child_sized_header_reports_whether_its_last_layout_measured() {
     let axis = AxisDirection::TopToBottom;
     let answer = Rc::new(Cell::new(Some(0.0)));
     let measured_line = |run: &FrameRun, kind: &str, measured: bool| {
@@ -1365,7 +1371,8 @@ impl RenderSliver for OverlapPastTheRoom {
 /// viewport's or a preceding pinned sliver overlaps it, and not at rest; a
 /// parent whose overlap passes the remaining paint extent gets a header that
 /// paints nothing.
-pub(super) fn harness_child_sized_header_publishes_its_extents_and_overlap() {
+#[test]
+fn harness_child_sized_header_publishes_its_extents_and_overlap() {
     let axis = AxisDirection::TopToBottom;
     type Header = fn(AxisDirection, &HeaderFrameRecord) -> TreeNode;
     let headers: [(&str, Header, (f64, f64)); 2] = [
@@ -1541,7 +1548,8 @@ impl Drop for ReadsOnDrop {
 /// change again. A removed wake is not run. A wake that replaces itself and
 /// reads the record, and a replaced wake whose capture reads the record as it
 /// drops, run with no borrow of the record held.
-pub(super) fn harness_a_header_frame_is_delivered_until_a_wake_returns() {
+#[test]
+fn harness_a_header_frame_is_delivered_until_a_wake_returns() {
     let axis = AxisDirection::TopToBottom;
     let record = HeaderFrameRecord::new();
     let mut run = frame(
@@ -1663,7 +1671,8 @@ pub(super) fn harness_a_header_frame_is_delivered_until_a_wake_returns() {
 /// setter makes its flags match; a setter that changes nothing reports no
 /// impact. The error's wording is pinned beside the code, since the
 /// viewport swaps the error for a stand-in.
-pub(super) fn harness_resizing_header_refuses_children_that_differ_from_its_prototype_flags() {
+#[test]
+fn harness_resizing_header_refuses_children_that_differ_from_its_prototype_flags() {
     let axis = AxisDirection::TopToBottom;
     let both = HeaderPrototypes {
         min_extent: true,
@@ -1825,7 +1834,8 @@ impl GroupHeader {
 /// A pinned header in a main-axis group stays at the viewport's leading edge
 /// while its group does, is pushed off by the end of its group, and is gone
 /// once the group is (Flutter #178808).
-pub(super) fn harness_a_pinned_header_in_a_group_leaves_with_its_group() {
+#[test]
+fn harness_a_pinned_header_in_a_group_leaves_with_its_group() {
     let axis = AxisDirection::TopToBottom;
     for kind in GROUP_HEADERS {
         let group = sliver_node(RenderSliverMainAxisGroup::new())
@@ -1869,7 +1879,8 @@ pub(super) fn harness_a_pinned_header_in_a_group_leaves_with_its_group() {
 
 /// Two pinned headers in one main-axis group stack at the viewport's leading
 /// edge, the second below the first (Flutter #155758).
-pub(super) fn harness_two_pinned_headers_in_one_group_stack() {
+#[test]
+fn harness_two_pinned_headers_in_one_group_stack() {
     let axis = AxisDirection::TopToBottom;
     for kind in GROUP_HEADERS {
         let group = sliver_node(RenderSliverMainAxisGroup::new())
@@ -1906,7 +1917,8 @@ pub(super) fn harness_two_pinned_headers_in_one_group_stack() {
 
 /// A pinned header in a cross-axis group after a pinned sliver sits below that
 /// sliver once both are pinned (Flutter #134535, #147704).
-pub(super) fn harness_a_pinned_header_in_a_cross_axis_group_sits_below_a_preceding_pinned_sliver() {
+#[test]
+fn harness_a_pinned_header_in_a_cross_axis_group_sits_below_a_preceding_pinned_sliver() {
     let axis = AxisDirection::TopToBottom;
     for kind in GROUP_HEADERS {
         let group = sliver_node(RenderSliverCrossAxisGroup::new())
@@ -2005,7 +2017,8 @@ fn leading_edge(run: &FrameRun, axis: AxisDirection, id: RenderId, main: f64) ->
 /// moves nothing. The header returns over the content after it, which keeps
 /// its place; with `FloatingHeaderSnapMode::Scroll` it pushes that content.
 /// Each layout writes a minimum of zero and the child's extent to its record.
-pub(super) fn harness_floating_header_returns_by_the_distance_scrolled_back() {
+#[test]
+fn harness_floating_header_returns_by_the_distance_scrolled_back() {
     use ScrollDirection::{Forward, Idle, Reverse};
     for axis in AXES {
         let record = HeaderFrameRecord::new();
@@ -2210,7 +2223,8 @@ pub(super) fn harness_floating_header_returns_by_the_distance_scrolled_back() {
 /// its child slides out from under that sliver's trailing edge, and the
 /// pinned sliver keeps the hits on what it covers. A child longer than the
 /// room after the overlap paints only that room.
-pub(super) fn harness_floating_header_returns_under_a_preceding_pinned_sliver() {
+#[test]
+fn harness_floating_header_returns_under_a_preceding_pinned_sliver() {
     use ScrollDirection::{Forward, Reverse};
     for axis in AXES {
         for (child_main, room) in [(50.0, 70.0), (90.0, 70.0)] {
@@ -2292,7 +2306,8 @@ pub(super) fn harness_floating_header_returns_under_a_preceding_pinned_sliver() 
 /// The persistent floating headers return below a preceding pinned sliver as the child-sized one
 /// does: 20 px scrolled back show 20 px of the header, all of them clear of that sliver. The one
 /// that stays pinned keeps its minimum there while the other is hidden.
-pub(super) fn harness_persistent_floating_headers_return_under_a_preceding_pinned_sliver() {
+#[test]
+fn harness_persistent_floating_headers_return_under_a_preceding_pinned_sliver() {
     use ScrollDirection::{Forward, Reverse};
     for axis in AXES {
         for (pins, min) in [(false, 0.0), (true, 10.0)] {
@@ -2337,7 +2352,8 @@ pub(super) fn harness_persistent_floating_headers_return_under_a_preceding_pinne
 
 /// A pinned header whose child stands shorter than the header is still as long as the room it
 /// takes from the layout, so what follows is placed where the header ends.
-pub(super) fn harness_pinned_persistent_header_paints_the_room_it_takes_over_a_short_child() {
+#[test]
+fn harness_pinned_persistent_header_paints_the_room_it_takes_over_a_short_child() {
     for axis in AXES {
         let run = frame(
             axis,
@@ -2376,14 +2392,15 @@ pub(super) fn harness_pinned_persistent_header_paints_the_room_it_takes_over_a_s
 /// asks an attached header for layout as it moves, and a removed header
 /// hears none. A settle keeps the direction of the scroll that ended, so a
 /// wheel scroll back after it reveals.
-pub(super) fn harness_floating_header_snaps_open_when_released_past_half() {
+#[test]
+fn harness_floating_header_snaps_open_when_released_past_half() {
     use ScrollDirection::{Forward, Idle, Reverse};
-    use flui_animation::__runtime::VsyncDriver;
+    use flui_animation::__runtime::AnimationRegistryDriver;
     use flui_animation::{Animation, MotionClock, SharedCurve, curves};
     use std::time::Duration;
 
     let axis = AxisDirection::TopToBottom;
-    let driver = VsyncDriver::new();
+    let driver = AnimationRegistryDriver::new();
     let mut clock = MotionClock::new();
     let mut elapsed = 0;
     let mut tick = |run: &mut FrameRun, millis: u64| {
@@ -2420,7 +2437,7 @@ pub(super) fn harness_floating_header_snaps_open_when_released_past_half() {
         run
     };
     let controller =
-        || AnimationController::builder(Duration::from_millis(1)).build_on(Some(driver.vsync()));
+        || AnimationController::builder(Duration::from_millis(1)).build_on(Some(driver.registry()));
 
     // 30 of 50 shows: past half, the header snaps open over 100 ms while the
     // offset stays.
@@ -2658,7 +2675,7 @@ pub(super) fn harness_floating_header_snaps_open_when_released_past_half() {
 /// viewport resizes to another must not cache the poisoned descendant's
 /// zero-based intrinsic answer as the header's maximum.
 #[test]
-fn harness_resizing_header_does_not_cache_poisoned_descendant_intrinsic_across_resize_recovery() {
+fn harness_resizing_header_drops_a_poisoned_intrinsic() {
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -2789,8 +2806,9 @@ fn harness_resizing_header_does_not_cache_poisoned_descendant_intrinsic_across_r
 /// - a last scroll step that reveals part of the header starts the snap from that revealed
 ///   offset rather than jumping back to the prior layout's offset,
 /// - a `Stop` admitted before that layout drops the owed settle.
-pub fn harness_floating_persistent_header_settle_waits_for_the_last_scroll_steps_layout() {
-    use flui_animation::__runtime::VsyncDriver;
+#[test]
+fn harness_floating_persistent_header_settle_waits_for_the_last_scroll_steps_layout() {
+    use flui_animation::__runtime::AnimationRegistryDriver;
     use flui_animation::{Animation, MotionClock, SharedCurve, curves};
     use flui_objects::{
         RenderSliverFloatingPersistentHeader, RenderSliverFloatingPinnedPersistentHeader,
@@ -2798,7 +2816,7 @@ pub fn harness_floating_persistent_header_settle_waits_for_the_last_scroll_steps
     use flui_rendering::view::ScrollDirection::{Forward, Reverse};
     use std::time::Duration;
 
-    let driver = VsyncDriver::new();
+    let driver = AnimationRegistryDriver::new();
     let mut clock = MotionClock::new();
     let mut elapsed = 0;
     let mut tick = |run: &mut FrameRun, millis: u64| {
@@ -2807,7 +2825,7 @@ pub fn harness_floating_persistent_header_settle_waits_for_the_last_scroll_steps
         run.pump();
     };
     let controller =
-        || AnimationController::builder(Duration::from_millis(1)).build_on(Some(driver.vsync()));
+        || AnimationController::builder(Duration::from_millis(1)).build_on(Some(driver.registry()));
     let scrolled = |pixels: f64, direction: ScrollDirection| -> ScrollPosition {
         let (position, writer) = ScrollPosition::with_writer(pixels);
         writer.set_is_scrolling(direction != ScrollDirection::Idle);
@@ -3014,33 +3032,27 @@ impl RenderBox for CountsPaints {
 /// ```diff
 /// src/sliver/child_sized_header.rs
 /// -        // It stands still while the space around it scrolls (ADR-0622 §5).
-/// -        ctx.paint_child_in_own_space();
+/// -        ctx.paint_child_in_own_space(self.stays);
 /// +        ctx.paint_child();
 /// ```
 /// ```diff
 /// src/sliver/child_sized_header.rs
 /// -        // It stands or slides while the space around it scrolls (ADR-0622 §5).
-/// -        ctx.paint_child_in_own_space();
+/// -        ctx.paint_child_in_own_space(self.stays);
 /// +        ctx.paint_child();
 /// ```
 /// ```diff
 /// src/sliver/child_sized_header.rs
-/// -        pass.show_in_own_space(0);
+/// -        pass.show_in_own_space(0, kept_place::pinned(&constraints));
 /// +        pass.show(0, None);
 /// ```
 /// ```diff
 /// src/sliver/sliver_persistent_header.rs
-/// -        // It stands still while the space around it scrolls (ADR-0622 §5).
-/// -        ctx.paint_child_in_own_space();
-/// +        ctx.paint_child();
+/// -            Some(within) => ctx.paint_child_in_own_space(within),
+/// +            Some(_) => ctx.paint_child(),
 /// ```
-/// ```diff
-/// src/sliver/sliver_persistent_header.rs
-/// -        // It stands or slides while the space around it scrolls (ADR-0622 §5).
-/// -        ctx.paint_child_in_own_space();
-/// +        ctx.paint_child();
-/// ```
-pub(super) fn harness_a_header_at_the_edge_is_painted_once_while_the_content_scrolls() {
+#[test]
+fn harness_a_header_at_the_edge_is_painted_once_while_the_content_scrolls() {
     use ScrollDirection::{Forward, Reverse};
     const HEADER: f64 = 30.0;
     let record = HeaderFrameRecord::new;

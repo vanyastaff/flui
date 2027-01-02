@@ -64,6 +64,46 @@ impl AnimationController {
             time = SampleTime::capture(&inner, elapsed);
             cycle = time.local_elapsed.as_secs_f64();
             inner.sample_epoch = epoch;
+
+            // Fast path when diagnostics spans are disabled: pure built-in
+            // timed curves and repeats cannot invoke user code or reenter
+            // this controller, so we evaluate inline under the existing borrow
+            // without cloning the curve, entering a Computation catch_unwind,
+            // re-borrowing, or retiring an Opaque source.
+            #[cfg(not(feature = "diagnostics"))]
+            match inner.run.as_ref().map(|run| &run.mode) {
+                Some(super::run::RunMode::Repeat(run)) => {
+                    let sample = run.sample(cycle);
+                    time.commit(&mut inner);
+                    self.tick_repeat(inner, sample, retirement);
+                    return;
+                }
+                Some(super::run::RunMode::Timed { curve, .. })
+                    if curve.as_ref().is_none_or(|curve| curve.is_builtin()) =>
+                {
+                    let duration = inner.current_duration();
+                    let t = if duration.is_zero() {
+                        1.0
+                    } else {
+                        (cycle / duration.as_secs_f64()).clamp(0.0, 1.0)
+                    };
+                    let value = if t <= 0.0 {
+                        inner.start_value
+                    } else if t >= 1.0 {
+                        inner.target_value
+                    } else {
+                        let eased = curve.as_ref().map_or(t, |curve| curve.transform(t));
+                        inner.start_value + (inner.target_value - inner.start_value) * eased
+                    };
+                    if value.is_finite() {
+                        time.commit(&mut inner);
+                    }
+                    self.tick_time_based(inner, t, value, retirement);
+                    return;
+                }
+                _ => {}
+            }
+
             identity = SampleIdentity {
                 generation: inner.run_generation,
                 epoch: inner.sample_epoch,
@@ -92,12 +132,17 @@ impl AnimationController {
                     if !self.inner.borrow().matches_sample(&identity) {
                         return;
                     }
-                    if let SimulationRun::Value(source) = simulation
-                        && !source.stage_sample(cycle, self.device_pixel_ratio(), &|| {
+                    if let SimulationRun::Value(source) = simulation {
+                        let ratio = if source.tracks_device_pixel_ratio() {
+                            self.device_pixel_ratio()
+                        } else {
+                            flui_foundation::geometry::DevicePixelRatio::ONE
+                        };
+                        if !source.stage_sample(cycle, ratio, &|| {
                             self.inner.borrow().matches_sample(&identity)
-                        })
-                    {
-                        return;
+                        }) {
+                            return;
+                        }
                     }
                     let sampled = simulation.x(cycle);
                     // A reentrant position call may replace the source.

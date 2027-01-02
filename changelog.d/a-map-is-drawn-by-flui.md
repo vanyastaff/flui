@@ -12,7 +12,7 @@
   the scene to another (`go`), stops it (`stop`) and tells where a move comes to rest (`rests_at`).
   `SceneGestures::over` takes what lies over the scene and is pressed for itself.
 - **`flui-widgets`**: `MatrixTransition`, which shows its child through a matrix an animation holds.
-- **`flui-animation`**: `Vsync::is_advancing`, whether a run started on a clock gets ticks now:
+- **`flui-animation`**: `AnimationRegistry::is_advancing`, whether a run started on a clock gets ticks now:
   not on one that is muted or closed.
 
 ### Changed

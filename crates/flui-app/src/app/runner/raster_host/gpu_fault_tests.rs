@@ -69,7 +69,7 @@ fn a_threaded_frame_the_gpu_refused_reports_its_fault_to_the_runtime() {
     let faults = reported_faults(&ui_runtime);
     let at = PresentationAddress {
         ui_runtime_id: ui_runtime.id(),
-        presentation_id: ui_runtime.active_presentation_for_test(),
+        presentation_id: ui_runtime.presentation_id(),
     };
     let (shared, slots, _wakes) = threaded_host_at(at, None);
     slots.script_render(refused(GpuFault::Validation));
@@ -172,7 +172,7 @@ fn a_panic_in_settle_late_faults_is_kept_when_follow_up_work_also_panics() {
         .expect("root attaches");
     let at = PresentationAddress {
         ui_runtime_id: ui_runtime.id(),
-        presentation_id: ui_runtime.active_presentation_for_test(),
+        presentation_id: ui_runtime.presentation_id(),
     };
     let slots = ScriptedSlots::new();
     let shared = SharedRasterHost::new(

@@ -39,23 +39,23 @@ fn ticket(size: Size) -> Path {
 #[derive(Clone, StatefulView)]
 struct KeptClip;
 
-struct Kept {
+struct KeptClipState {
     source: ClipSourceToken,
     rebuilds: Signal<u32>,
 }
 
 impl StatefulView for KeptClip {
-    type State = Kept;
+    type State = KeptClipState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        Kept {
+        KeptClipState {
             source: ClipSourceToken::fresh(),
             rebuilds: ctx.signal(0),
         }
     }
 }
 
-impl ViewState<KeptClip> for Kept {
+impl ViewState<KeptClip> for KeptClipState {
     fn build(&self, _view: &KeptClip, ctx: &dyn BuildContext) -> impl IntoView {
         let rebuilds = self.rebuilds;
         let count = rebuilds.get(ctx);

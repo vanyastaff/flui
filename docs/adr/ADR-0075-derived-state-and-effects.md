@@ -1,29 +1,23 @@
-# ADR-0075: Derived state and effects on the UI runtime-scoped signal graph
+# ADR-0075: Effects on the UI runtime-scoped signal graph
 
 - **Status:** Proposed (2026-09-22)
 - **Date:** 2026-09-22
-- **Split from:** ADR-0074
+- **Related:** [ADR-0074](ADR-0074-realm-scoped-signals.md) (this was split from it),
+  [ADR-0640](ADR-0640-a-value-worked-out-from-others-wakes-its-readers-only-when-it-changed.md)
+  (derived values, decided and built there)
+- **Revised:** 2027-01-01: derived values left this record for ADR-0640, and effects are what is left
 
-`Computed<T>` and `Effect` shipped in the first signals prototype (PR #1242, reverted there) and
-were split out of ADR-0074 because that prototype was wrong in four ways a derived-value layer
-must get right before it is a contract. Nothing here is implemented; the prototype's code
+`Effect` shipped with derived values in the first signals prototype (PR #1242, reverted there) and
+was split out of ADR-0074 because that prototype was wrong in ways an effect layer must get right
+before it is a contract. Nothing here is implemented; the prototype's code
 (`git show 5c3922b4 -- crates/flui-view/src/reactive/mod.rs`) is a reference for what *not* to
 keep.
 
 ## Context
 
-ADR-0074 (Accepted) gives the view layer UI runtime-owned `Signal<T>` values and a reader
-registry: a read in `build` subscribes the element, a write schedules exactly the readers.
-The 3-screen app in ADR-0074 §1.2 also needs two things a plain signal does not give:
-
-- **derived values** — "3 of 20 fields invalid", "total of the visible rows" — computed
-  once per change and notifying their readers only when the *output* changes;
-- **effects** — persist to disk, push to an `AnimationController`, log — run after a
-  change, outside any build.
-
-The prototype implemented both as extra node kinds in the same arena and measured well
-(ADR-0074 §8.1: the "validity flips" form scenario rebuilt 4 elements instead of 44). The
-implementation was unsound in ways the tests did not reach.
+ADR-0074 (Accepted) gives the view layer UI runtime-owned `Signal<T>` values, and ADR-0640 values
+worked out from them. An application also needs **effects**: persist to disk, push to an
+`AnimationController`, log, run after a change and outside any build.
 
 ## What the prototype got wrong (requirements for this design)
 
@@ -34,69 +28,37 @@ implementation was unsound in ways the tests did not reach.
    phase is a named phase of the **binding's** frame (`build → effects → layout → paint`)
    with a test that drives `draw_frame`, not `pump_frame`, and the desktop/android/web
    runners are enumerated as call sites.
-2. **A panic inside a computation or effect poisoned the graph.** The node index was
-   pushed on `tracking` before the user closure ran and popped after; an unwinding closure
-   left it there forever, so every later read in the UI runtime registered a dead index, and
-   the pending-effects list was lost with it. Requirement: tracking is an RAII guard (or
-   `catch_unwind` with the pop on both paths), pending work survives a panicking effect,
-   and the panic is contained the way `build_or_recover` contains a `build` panic.
-3. **Diamond glitches.** `mark` recomputed dependents in registration order and
-   `ensure_fresh` looked only at its own `stale` flag, so `C = f(A, B)` with `A` and `B`
-   both derived from `S` could observe a new `A` with a stale `B` — concretely,
-   `current = items[clamp(raw, items.len())]` indexed past the end after a `pop` inside
-   `set`. The claimed Leptos stale/check/clean discipline was not implemented (it was
-   two-phase eager). Requirement: topological (height-ordered) or mark-then-pull
-   evaluation with the three-state algorithm actually implemented and a diamond test that
-   fails on the prototype.
-4. **Eager recomputation with zero readers, and no guard against a computation writing
-   its own source.** Requirement: a computed value with no readers is lazy (recomputed on
-   the next read only); a write to a source from inside a computation is a typed error
-   (`SignalError::WrittenDuringCompute`), not recursion.
-
-Two more:
-
-5. A write whose only readers are effects must still **wake the frame** (under
+2. **A panic inside an effect poisoned the graph**, and the pending-effects list was lost with it.
+   Requirement: pending work survives a panicking effect, and the panic is contained the way
+   `build_or_recover` contains a `build` panic.
+3. A write whose only readers are effects must still **wake the frame** (under
    `ControlFlow::Wait` nothing else would), through a wake-only path on the external
-   scheduler — or the ADR must say effects run only when something else wakes a frame.
-6. A LayoutBuilder-scoped drain in the same frame can absorb an effect's write
+   scheduler, or the ADR must say effects run only when something else wakes a frame.
+4. A LayoutBuilder-scoped drain in the same frame can absorb an effect's write
    (`build_owner.rs` `service_child_requests_impl`), so "lands in the next frame" is
    only true for the main build phase; the guarantee must be stated precisely.
 
 ## Decision (proposed)
 
-Design `Computed<T>` and `Effect` as `Copy` handles into ADR-0074's UI runtime arena, `PartialEq` on a computed output by construction, effects owned by
-their creating element or the UI runtime — with the six requirements above as acceptance
-criteria, each backed by a test that fails against the reverted prototype:
+Design `Effect` as a `Copy` handle into ADR-0074's UI runtime arena, owned by its creating element
+or the UI runtime, with the four requirements above as acceptance criteria, each backed by a test
+that fails against the reverted prototype:
 
 | Requirement | Test |
 |---|---|
 | effects run in the product frame | a `flui-view` binding test drives `draw_frame` and observes the effect; grep-guard that every runner's frame closure calls the effects phase |
 | panic containment | an effect that panics leaves the graph reading normally and the other pending effects run |
-| glitch freedom | diamond `S → A, B → C` asserts `C` never sees mixed generations; the `items[clamp]` case above |
-| lazy with no readers | a computed value with no readers is not recomputed on source writes (counter) |
-| write-in-compute | typed error, no recursion |
 | wake on effect-only write | scheduler counter shows one frame request |
 | same-frame absorb | documented and asserted, whichever way it is decided |
 
 The reader registry, the arena, `SignalSlot` identity and the run-time refusals are
-inherited from ADR-0074 unchanged; this ADR adds node kinds, not a second graph.
-
-## Alternatives
-
-- **No derived layer**: compute in `build` from the signals read (a "Save" cell reads all
-  20 fields). Correct today; costs a rebuild of that cell on every keystroke. The
-  bench keeps this shape as the baseline the derived layer must beat.
-- **`Memo<V>`/`can_update` only** (C1's view-level memoisation): stops propagation at an
-  unchanged *view*, not an unchanged *value*; complementary, not a replacement.
+inherited from ADR-0074 unchanged; this ADR adds a node kind, not a second graph.
 
 ## Consequences
 
-Until this ADR is accepted, application code derives values in `build` and runs side
-effects from callbacks, `did_update_view` or UI runtime commands. The prototype's numbers in
-ADR-0074 §8.1 for the "validity flips" scenario are kept there as a measurement of the
-reverted design, not as a promise.
+Until this ADR is accepted, application code runs side effects from callbacks, `did_update_view` or
+UI runtime commands.
 
 ## References
 
-ADR-0074 §5, §8.1; PR #1242; [`docs/research/state-model-2026.md`](https://github.com/vanyastaff/flui/blob/083b0f75da003030e908d107825e9f4db4e54437/docs/research/state-model-2026.md)
-§2 (Leptos three-state), §6 (Compose `derivedStateOf`), §7 (Solid memos).
+ADR-0074 §5; PR #1242; [`docs/research/state-model-2026.md`](https://github.com/vanyastaff/flui/blob/083b0f75da003030e908d107825e9f4db4e54437/docs/research/state-model-2026.md).

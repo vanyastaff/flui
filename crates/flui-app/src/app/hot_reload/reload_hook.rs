@@ -56,7 +56,7 @@ mod driven {
     use flui_view::dev_reload::{CodeVersion, DevReloadHook, ReloadOutcome};
 
     use super::{
-        super::{DueRestart, Lent, hook_slot::HookSlot, record::Record},
+        super::{DueRestart, HookCallOutcome, hook_slot::HookSlot, record::Record},
         DevReloadFactory,
     };
 
@@ -107,9 +107,9 @@ mod driven {
             &self,
             what: &'static str,
             call: impl FnOnce(&mut dyn DevReloadHook) -> R,
-        ) -> Lent<R> {
+        ) -> HookCallOutcome<R> {
             let lent = self.hook.lend(what, call);
-            if self.ended.get() && matches!(lent, Lent::Returned(_)) {
+            if self.ended.get() && matches!(lent, HookCallOutcome::Returned(_)) {
                 self.retire();
             }
             lent

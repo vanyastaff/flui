@@ -14,7 +14,7 @@ use parley::Layout;
 use smallvec::SmallVec;
 
 use super::line_boxes::{LineBox, LineBoxes};
-use super::{Hyphenated, ParagraphSpec, Unpainted, break_above, trim_hard_breaks};
+use super::{Hyphenated, NoBrush, ParagraphSpec, break_above, trim_hard_breaks};
 use crate::parley_text::cut::{Unit, fit, hard_lines, units_of};
 use crate::parley_text::indent::{After, Indent, box_for};
 use crate::parley_text::line_ends::{LineEnds, Lines, Rest, hangs, lines_reach};
@@ -63,7 +63,7 @@ struct Room {
 #[derive(Clone, Debug)]
 pub(in crate::parley_text) struct CutLine {
     /// What an ellipsis stands for; `None` where the line is shown whole.
-    pub(super) hidden: Option<Hidden>,
+    pub(super) hidden_text: Option<HiddenText>,
     /// How far it stands in from its side.
     pub(super) indent: f32,
     /// How wide what is shown is, the ellipsis included.
@@ -76,7 +76,7 @@ pub(in crate::parley_text) struct CutLine {
 
 /// The text an ellipsis stands for.
 #[derive(Clone, Debug)]
-pub(super) struct Hidden {
+pub(super) struct HiddenText {
     pub(super) bytes: Range<usize>,
     /// The first byte of the cluster whose place the ellipsis takes: the hidden one next to what
     /// is kept.
@@ -153,7 +153,7 @@ impl Cutting {
     pub(super) fn move_to_height(
         &mut self,
         max_height: Option<f32>,
-        layout: &Layout<Unpainted>,
+        layout: &Layout<NoBrush>,
         max_lines: Option<NonZeroUsize>,
         height: f32,
         lines: LinesInABox,
@@ -177,7 +177,7 @@ impl Cutting {
 
     /// Whether an ellipsis stands for some of the text.
     pub(super) fn hides(&self) -> bool {
-        self.lines.iter().any(|line| line.hidden.is_some())
+        self.lines.iter().any(|line| line.hidden_text.is_some())
     }
 
     /// The bytes held beside the paragraph's own shaping.
@@ -191,7 +191,7 @@ impl Cutting {
     /// end at hard breaks alone; `None` for another text.
     pub(super) fn cut_hard_lines(
         &mut self,
-        layout: &Layout<Unpainted>,
+        layout: &Layout<NoBrush>,
         text: &str,
         width: f32,
         max_lines: Option<NonZeroUsize>,
@@ -235,7 +235,7 @@ impl Cutting {
     /// Breaks `layout`, a layout of the text `of`, into the lines a box `width` wide keeps.
     pub(super) fn break_lines(
         &mut self,
-        layout: &mut Layout<Unpainted>,
+        layout: &mut Layout<NoBrush>,
         of: Hyphenated<'_>,
         width: f32,
         max_lines: Option<NonZeroUsize>,
@@ -289,7 +289,7 @@ impl Cutting {
     pub(super) fn count_lines(
         &mut self,
         ends: &LineEnds,
-        layout: &Layout<Unpainted>,
+        layout: &Layout<NoBrush>,
         text: &str,
         width: f32,
         max_lines: Option<NonZeroUsize>,
@@ -339,10 +339,10 @@ impl Cutting {
         // Of the line without its hard break.
         let length = line.len() - usize::from(line.last().is_some_and(Unit::is_break));
         let byte = |unit: usize| line.get(unit).map_or(end, Unit::start);
-        let hidden = fitted.hidden.as_ref().map(|units| {
+        let hidden_text = fitted.hidden.as_ref().map(|units| {
             let to = if below { text.len() } else { byte(units.end) };
             let to_break = before_carriage_return(text, to);
-            Hidden {
+            HiddenText {
                 bytes: byte(units.start)..to_break,
                 at: byte(if units.start == 0 && units.end < length {
                     units.end - 1
@@ -367,7 +367,7 @@ impl Cutting {
         lines.fits = lines.fits.max(box_for(fitted.least, indent));
         lines.longer = lines.longer.min(box_for(fitted.more, indent));
         self.lines.push(CutLine {
-            hidden,
+            hidden_text,
             indent,
             shown: fitted.shown,
             hang: fitted.hang,
@@ -377,7 +377,7 @@ impl Cutting {
 
     /// How many lines are kept at most: as many as `max_lines` allows and, where all have the box
     /// of the first one of `layout`, as end within the height.
-    fn line_limit(&self, layout: &Layout<Unpainted>, max_lines: Option<NonZeroUsize>) -> usize {
+    fn line_limit(&self, layout: &Layout<NoBrush>, max_lines: Option<NonZeroUsize>) -> usize {
         let limit = max_lines.map_or(usize::MAX, NonZeroUsize::get);
         let line_height = layout.get(0).map_or(0.0, |line| line.metrics().line_height);
         match self.max_height {
@@ -400,7 +400,7 @@ impl Cutting {
     ///
     /// The lines that end within it stay as they are, and the one after them may be lower once it
     /// is the last: what makes it high may be what its ellipsis hides.
-    fn fewer(&self, layout: &Layout<Unpainted>, count: usize) -> Option<usize> {
+    fn fewer(&self, layout: &Layout<NoBrush>, count: usize) -> Option<usize> {
         let (height, boxes) = (self.max_height?, self.boxes.as_ref()?);
         let height = f64::from(height) + PAST_THE_BOX;
         let (mut within, mut bottom) = (0, 0.0);
@@ -427,8 +427,10 @@ impl Cutting {
     /// Where the text of the kept `lines` ends for a reader: with it all where the ellipsis stands
     /// for the rest, or without the hard breaks after which lines were left out.
     pub(super) fn kept_text(&self, text: &str, lines: &Lines) -> usize {
-        let hidden = self.lines.last().and_then(|line| line.hidden.as_ref());
-        if lines.total > lines.kept && hidden.is_none_or(|hidden| hidden.bytes.end < text.len()) {
+        let hidden_text = self.lines.last().and_then(|line| line.hidden_text.as_ref());
+        if lines.total > lines.kept
+            && hidden_text.is_none_or(|hidden_text| hidden_text.bytes.end < text.len())
+        {
             trim_hard_breaks(text, lines.text_end)
         } else {
             text.len()

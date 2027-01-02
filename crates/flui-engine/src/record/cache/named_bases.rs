@@ -97,7 +97,7 @@ impl ReadsStops for ResidentMeshDraw {
     }
 }
 
-/// Each of `items` through `rebase`, in a vector of exactly their number, as `Added::capture`
+/// Each of `items` through `rebase`, in a vector of exactly their number, as `AddedElements::capture`
 /// makes one. `None` when one does not rebase.
 fn rebased<T, U>(items: &[T], rebase: impl Fn(&T) -> Option<U>) -> Option<Vec<U>> {
     let mut out = Vec::with_capacity(items.len());

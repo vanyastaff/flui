@@ -128,6 +128,7 @@ mod tests {
         image
     }
 
+    #[test]
     fn the_smallest_loadable_alignment_is_read() {
         // PT_PHDR (6) and PT_GNU_STACK carry alignments that are not pages.
         let image = elf(&[
@@ -141,6 +142,7 @@ mod tests {
         assert_eq!(min_load_alignment(&image), Ok(4096));
     }
 
+    #[test]
     fn a_library_aligned_for_4_kb_pages_is_refused() {
         let dir = tempfile::tempdir().expect("temp");
         let library = dir.path().join("libapp.so");
@@ -156,6 +158,7 @@ mod tests {
         check_page_alignment(&library).expect("a 16 KB-aligned library is accepted");
     }
 
+    #[test]
     fn a_file_that_is_not_an_elf64_library_is_refused() {
         let mut elf32 = elf(&[(PT_LOAD, 16384)]);
         elf32[4] = 1;
@@ -176,32 +179,11 @@ mod tests {
         }
     }
 
+    #[test]
     fn only_64_bit_abis_need_16_kb_pages() {
         assert!(needs_16_kb_pages("arm64-v8a"));
         assert!(needs_16_kb_pages("x86_64"));
         assert!(!needs_16_kb_pages("armeabi-v7a"));
         assert!(!needs_16_kb_pages("x86"));
-    }
-
-    #[test]
-    fn android_libraries_load_on_16_kb_pages() {
-        crate::test_cases::run_cases(&[
-            (
-                "the smallest loadable alignment is read",
-                the_smallest_loadable_alignment_is_read,
-            ),
-            (
-                "a library aligned for 4 KB pages is refused",
-                a_library_aligned_for_4_kb_pages_is_refused,
-            ),
-            (
-                "a file that is not an ELF64 library is refused",
-                a_file_that_is_not_an_elf64_library_is_refused,
-            ),
-            (
-                "only 64-bit ABIs need 16 KB pages",
-                only_64_bit_abis_need_16_kb_pages,
-            ),
-        ]);
     }
 }

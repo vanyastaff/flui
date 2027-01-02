@@ -18,7 +18,7 @@ use flui_foundation::{
     FrameEpoch, FrameStamp, GpuFault, MonotonicClock, SurfaceGeneration, SystemClock,
 };
 use flui_layer::{
-    DamageMode, RasterBase, RedrawScratch, SceneSnapshot, SceneVersionId, SurfaceKey,
+    DamageBaseline, DamageMode, RedrawScratch, SceneSnapshot, SceneVersionId, SurfaceKey,
 };
 use flui_runtime::sink::SubmitVerdict;
 
@@ -64,7 +64,7 @@ impl From<flui_engine::Error> for PaintError {
     clippy::exhaustive_enums,
     reason = "the texture shows something new or it does not, and the application composites again on the first"
 )]
-pub enum Drawn {
+pub enum DrawOutcome {
     /// The texture shows something new.
     New,
     /// The texture is as it was: nothing in the frame changed it, or a newer frame was drawn
@@ -122,7 +122,7 @@ pub struct EmbeddedPainter {
     drawn: Option<FrameEpoch>,
     /// Room for the footprint of the textures that changed.
     scratch: RedrawScratch,
-    outcomes: Vec<flui_engine::executor::FrameOutcome>,
+    outcomes: Vec<flui_engine::executor::RasterOutcome>,
     #[cfg(feature = "testing")]
     counters: Option<flui_foundation::RasterCounters>,
     /// Has the next frame leave something out (`testing::owe_picture`).
@@ -142,7 +142,7 @@ struct Stage {
     /// The size the device refused last.
     refused: Option<DeviceSize>,
     /// The version whose picture stands in the texture.
-    base: RasterBase,
+    base: DamageBaseline,
     /// Whether the engine has the images of the interface's external textures.
     has_textures: bool,
     compositor: Compositor,
@@ -227,12 +227,12 @@ impl EmbeddedPainter {
     /// With the panic of a destructor of the application's that the frame ran. One of a painter
     /// or an effect in the scene is contained: the frame is drawn without that part, and the
     /// interface reports it as it does any panic of a callback.
-    pub fn draw(&mut self, mut frame: EmbeddedFrame) -> Result<Drawn, PaintError> {
+    pub fn draw(&mut self, mut frame: EmbeddedFrame) -> Result<DrawOutcome, PaintError> {
         if !frame.is_of(self.link.frames()) || !self.link.is_newest() {
             return Err(PaintError::Unlinked);
         }
         if self.drawn.is_some_and(|drawn| frame.epoch() < drawn) {
-            return Ok(Drawn::Same);
+            return Ok(DrawOutcome::Same);
         }
         if let Err(error) = self.stage.executor.backend().host_device_stands() {
             let error = PaintError::from(error);
@@ -317,7 +317,7 @@ impl EmbeddedPainter {
         frame: EmbeddedFrame,
         (version, surface): (SceneVersionId, SurfaceKey),
         first: &mut FirstPanic,
-    ) -> Result<Drawn, PaintError> {
+    ) -> Result<DrawOutcome, PaintError> {
         let stage = &mut self.stage;
         self.outcomes.clear();
         stage.sender.drain_outcomes(stage.slot, &mut self.outcomes);
@@ -342,8 +342,8 @@ impl EmbeddedPainter {
             self.counters = counters;
         }
         let (verdict, answer) = match status {
-            FrameStatus::Presented => (SubmitVerdict::Presented, Ok(Drawn::New)),
-            FrameStatus::NoPresent => (SubmitVerdict::NoPresent, Ok(Drawn::Same)),
+            FrameStatus::Presented => (SubmitVerdict::Presented, Ok(DrawOutcome::New)),
+            FrameStatus::NoPresent => (SubmitVerdict::NoPresent, Ok(DrawOutcome::Same)),
             FrameStatus::DeviceLost => (SubmitVerdict::DeviceLost, Err(PaintError::DeviceLost)),
             FrameStatus::Retry => (SubmitVerdict::Retry, Err(PaintError::Failed)),
             FrameStatus::NotShown => (SubmitVerdict::NotShown, Err(PaintError::Failed)),
@@ -367,7 +367,7 @@ impl EmbeddedPainter {
             (answer, ..) => (verdict, answer),
         };
         if answer.is_ok() {
-            stage.base.shown(version, surface);
+            stage.base.set_shown(version, surface);
             self.drawn = Some(frame.epoch());
         } else {
             stage.base.forget();
@@ -535,7 +535,7 @@ impl Stage {
             size,
             generation,
             refused: None,
-            base: RasterBase::new(DamageMode::default()),
+            base: DamageBaseline::new(DamageMode::default()),
             has_textures: false,
             compositor: Compositor::new(on),
         })

@@ -29,10 +29,10 @@ use flui_interaction::pointer::HitTestResult;
 // using `inspect::layer_structure` / `inspect::first_picture_bounds`.
 pub use flui_layer::testing::inspect::{
     backdrop_filters_at, clip_paths, clip_rects, clip_rrects, clip_rrects_at,
-    clip_superellipses_at, first_picture_bounds, first_transform_matrix, image_filters_at,
-    layer_kind, opacity_alphas, opacity_alphas_at, picture_count, structure as layer_structure,
-    structure_with_depth as layer_structure_with_depth, tints_at, transform_matrices,
-    transform_matrices_at,
+    clip_superellipses_at, clipping_rects, first_picture_bounds, first_transform_matrix,
+    image_filters_at, layer_kind, opacity_alphas, opacity_alphas_at, picture_count,
+    structure as layer_structure, structure_with_depth as layer_structure_with_depth, tints_at,
+    transform_matrices, transform_matrices_at,
 };
 
 // ============================================================================
@@ -70,11 +70,11 @@ pub fn hit_path(owner: &PipelineOwner, x: f64, y: f64) -> Vec<RenderId> {
 ///
 /// The recorded value is the globalized global-to-local transform that
 /// `HitTestResult::add` unconditionally attaches to every entry
-/// (`crates/flui-interaction/src/pointer/hit_test.rs`'s `add`, which sets
-/// `entry.transform = Some(self.last_transform())` regardless of whether any
-/// offset/transform was ever pushed — an empty stack still folds to
-/// `Matrix4::identity()`). The `Option` wrapper exists for the field's
-/// general shape, not because `None` is reachable through this path.
+/// (`crates/flui-interaction/src/pointer/hit_test.rs`'s `add`, answered by
+/// `entry.transform()` regardless of whether any offset/transform was ever
+/// pushed, as an empty stack still folds to `Matrix4::identity()`). The `Option`
+/// wrapper exists for standalone entries not yet added to a `HitTestResult`,
+/// not because `None` is reachable through this path.
 ///
 /// Pair with [`localize_hit_point`] to assert that the recorded transform
 /// correctly maps a global hit point to the child's local coordinate space.
@@ -90,7 +90,7 @@ pub fn hit_path_with_transforms(
     result
         .path()
         .iter()
-        .map(|entry| (entry.target, entry.transform))
+        .map(|entry| (entry.target, entry.transform()))
         .collect()
 }
 

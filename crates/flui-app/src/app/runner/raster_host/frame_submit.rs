@@ -3,15 +3,15 @@
 
 use std::num::NonZeroUsize;
 
-use super::{PendingFrame, Placed, RasterHost, SlotTurn};
+use super::{PendingFrame, PlacedExecutor, RasterHost, SlotTurn};
 
 use flui_engine::{
-    executor::{FrameOutcome, FrameStatus, RasterCommand, SendOutcome},
+    executor::{FrameStatus, RasterCommand, RasterOutcome, SendOutcome},
     surface::SurfaceState,
 };
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{FrameEpoch, FrameStamp, PresentationAddress};
-use flui_layer::{RasterBase, ScenePublication, SceneSnapshot, SurfaceKey};
+use flui_layer::{DamageBaseline, ScenePublication, SceneSnapshot, SurfaceKey};
 use flui_runtime::sink::SubmitVerdict;
 
 impl RasterHost {
@@ -199,7 +199,7 @@ impl RasterHost {
     /// [`SubmitVerdict::QueuedReplacing`] naming the frame it took the place
     /// of, which never settles and is no longer held (ADR-0305 §4).
     fn queue(
-        placed: &mut Placed,
+        placed: &mut PlacedExecutor,
         address: PresentationAddress,
         mut frame: PendingFrame,
         receipt: SendOutcome,
@@ -234,7 +234,7 @@ impl RasterHost {
     /// what the screen now holds; `None` when nothing settled it and nothing
     /// refuses it.
     pub(super) fn settle_one(
-        placed: &mut Placed,
+        placed: &mut PlacedExecutor,
         address: PresentationAddress,
         frame: PendingFrame,
         settled: Option<FrameStatus>,
@@ -368,7 +368,7 @@ impl RasterHost {
                     .any(|settlement| settlement.epoch == held.epoch);
             }
         }
-        let turned = |settlement: &FrameOutcome| {
+        let turned = |settlement: &RasterOutcome| {
             if settlement.panicked {
                 SlotTurn::Panicked
             } else {
@@ -733,18 +733,18 @@ impl RasterHost {
     /// What a settled frame of `version`, drawn on `surface`, became, with
     /// the slot's base moved to what the screen now holds.
     pub(super) fn verdict(
-        base: &mut RasterBase,
+        base: &mut DamageBaseline,
         verdict: FrameStatus,
         version: flui_layer::SceneVersionId,
         surface: SurfaceKey,
     ) -> SubmitVerdict {
         match verdict {
             FrameStatus::Presented => {
-                base.shown(version, surface);
+                base.set_shown(version, surface);
                 SubmitVerdict::Presented
             }
             FrameStatus::NoPresent => {
-                base.shown(version, surface);
+                base.set_shown(version, surface);
                 SubmitVerdict::NoPresent
             }
             FrameStatus::NotShown => SubmitVerdict::NotShown,

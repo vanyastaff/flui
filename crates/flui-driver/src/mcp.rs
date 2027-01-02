@@ -75,7 +75,7 @@ use crate::rows::schema::Shape;
 use crate::trace::{TraceOptions, TraceSummary};
 use crate::{Endpoint, Interrupt};
 use budget::Budget;
-use calls::{Call, Calls, CameTo, Made, receive};
+use calls::{Call, Calls, CameTo, FinishedCall, receive};
 use message::{Era, Message, Refusal, Request, code};
 use session::News;
 use streams::{Input, Output};
@@ -193,7 +193,7 @@ pub fn serve(
         },
         turns: Turns::default(),
         news: News::default(),
-        left: None,
+        departed_client: None,
     };
     let mut end = Ok(());
     while !server.is_done() {
@@ -226,14 +226,14 @@ pub fn serve(
 
 /// What the server does for a client that left, and until when.
 #[derive(Debug, Clone, Copy)]
-enum Left {
+enum DepartedClient {
     /// It answers what the client asked for.
     Answered(Instant),
     /// It withdrew what was left of that, and waits for its end.
     Withdrawn(Instant),
 }
 
-impl Left {
+impl DepartedClient {
     const fn until(self) -> Instant {
         match self {
             Self::Answered(until) | Self::Withdrawn(until) => until,
@@ -256,7 +256,7 @@ enum Event {
     /// The app queued the wait of this ticket for its window: it holds up no call from here on.
     Queued(u64),
     /// A call ended.
-    Made(Made),
+    Made(FinishedCall),
     /// The thread that makes the calls is gone. Unless none was to come, it panicked.
     CallsEnded,
     /// What the client is read from, or written to, panicked.
@@ -286,12 +286,12 @@ struct Server {
     /// What happened to the connections, while no result that was sent has said so.
     news: News,
     /// Once the client left, or the process was told to end.
-    left: Option<Left>,
+    departed_client: Option<DepartedClient>,
 }
 
 impl Server {
     fn is_leaving(&self) -> bool {
-        matches!(self.left, Some(Left::Withdrawn(_)))
+        matches!(self.departed_client, Some(DepartedClient::Withdrawn(_)))
     }
 
     /// Whether nothing is left to do: the calls ended, and the client has read what it asked for,
@@ -308,7 +308,7 @@ impl Server {
         {
             self.calls.make(turn);
         }
-        if self.left.is_some() && self.turns.is_empty() {
+        if self.departed_client.is_some() && self.turns.is_empty() {
             self.calls.close();
         }
         self.input.read_on(&self.output);
@@ -316,19 +316,20 @@ impl Server {
 
     /// Until when it waits for an event.
     fn until(&self) -> Option<Instant> {
-        let left = self.left.map(Left::until);
+        let left = self.departed_client.map(DepartedClient::until);
         left.into_iter().chain(self.to_be_said_at()).min()
     }
 
     /// Whether a client that left is waited for no longer.
     fn is_overdue(&self) -> bool {
-        self.left.is_some_and(|left| Instant::now() >= left.until())
+        self.departed_client
+            .is_some_and(|departed_client| Instant::now() >= departed_client.until())
     }
 
     /// When the client is next to hear of a call that takes long: only once it read what it was sent,
     /// and never once it left, since a line it takes is what the server waits for then.
     fn to_be_said_at(&self) -> Option<Instant> {
-        let is_heard = self.left.is_none() && self.output.unwritten() == 0;
+        let is_heard = self.departed_client.is_none() && self.output.unwritten() == 0;
         is_heard.then(|| self.turns.to_be_said_at())?
     }
 
@@ -348,7 +349,7 @@ impl Server {
                 Ok(())
             }
             Event::Queued(ticket) => {
-                self.turns.stands_apart(ticket);
+                self.turns.unblock_later_calls(ticket);
                 Ok(())
             }
             Event::Made(made) => {
@@ -372,7 +373,7 @@ impl Server {
                 written
             }
             Event::Left => {
-                self.left = Some(Left::Answered(Instant::now() + ENDING));
+                self.departed_client = Some(DepartedClient::Answered(Instant::now() + ENDING));
                 Ok(())
             }
             Event::Stopped => {
@@ -384,7 +385,7 @@ impl Server {
 
     /// Waits for the next answer to a client that left for as long as for the one before.
     fn renew(&mut self) {
-        if let Some(Left::Answered(until)) = &mut self.left {
+        if let Some(DepartedClient::Answered(until)) = &mut self.departed_client {
             *until = Instant::now() + ENDING;
         }
     }
@@ -427,11 +428,11 @@ impl Server {
     fn leave(&mut self) {
         self.turns.withdraw_all();
         self.calls.leave();
-        self.left = Some(Left::Withdrawn(Instant::now() + LEAVING));
+        self.departed_client = Some(DepartedClient::Withdrawn(Instant::now() + LEAVING));
     }
 
     /// Ends a call: answers whoever still waits for it, or has it made anew.
-    fn end(&mut self, Made { ticket, came_to }: Made) -> io::Result<()> {
+    fn end(&mut self, FinishedCall { ticket, came_to }: FinishedCall) -> io::Result<()> {
         let Some(caller) = self.turns.ended(ticket) else {
             return Ok(());
         };

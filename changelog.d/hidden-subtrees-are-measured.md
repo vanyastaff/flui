@@ -18,8 +18,8 @@
 - **`flui-rendering`**: `PipelineCounters::nodes_measured` counts the nodes whose paint ran for
   their extent alone, and is a counter of a perf baseline.
 - **`flui-painting`**: `RecordingCanvas` lends a painter a `Canvas` to record on and answers what it
-  drew and whether the drawing moves with the place it was started at (`Recorded`);
-  `MeasuringCanvas` lends one that answers how far what is drawn reaches (`Measured`), without
+  drew and whether the drawing moves with the place it was started at (`CanvasRecording`);
+  `MeasuringCanvas` lends one that answers how far what is drawn reaches (`RecordingMeasure`), without
   keeping the drawing. `DisplayList::holds_callers_value` answers whether dropping a list can run a
   caller's code, and `DisplayList::shares_callers_values` whether another list keeps those values.
 - **`flui-layer`**: `ContentBuilder::entries_since` reads what a content took since a mark.

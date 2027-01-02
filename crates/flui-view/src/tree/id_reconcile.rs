@@ -171,15 +171,18 @@ pub(crate) fn reconcile_children_by_id(
          a phase dropped or duplicated a slot"
     );
 
-    // ── Step 3: re-borrow the parent exactly once to store the result.
-    // The parent may have been soft-removed mid-reconcile (a keyed child
-    // removal cannot affect the parent, but a stale parent is handled
-    // defensively): if it no longer resolves we drop the result rather
-    // than panic.
-    if let Some(parent_node) = tree.get_mut(parent_id) {
+    // ── Step 3: re-borrow the parent only when the child id list or slot
+    // count changed. In-place dense updates (the common case) leave both
+    // unchanged, so neither the slab write nor the render reorder mark is
+    // needed; closing a trailing gap after a GlobalKey retake still calls
+    // `set_child_ids` to compact `child_slots` without marking a reorder.
+    let ids_changed = old_ids != pass.placed;
+    if (ids_changed || pass.unclaimed.len() != pass.placed.len())
+        && let Some(parent_node) = tree.get_mut(parent_id)
+    {
         parent_node.set_child_ids(&pass.placed);
     }
-    if old_ids != pass.placed {
+    if ids_changed {
         // A retake installs its destination-local provisional order before
         // update/observer callbacks. Later keyed claims may still permute the
         // suffix, so the order is settled once the build is over.
@@ -245,6 +248,11 @@ impl Pass {
             self.update(tree, top, view, owner);
             top += 1;
         }
+        // Fast path: every child matched positionally in Phase 1. Skip Phase 2,
+        // `RemovalBatch` pipeline lookup/clone, `KeyHashIndex`, and Phases 3-5.
+        if top == old_len && top == new_len {
+            return;
+        }
 
         // ── Phase 2: scan the bottom of both lists while children match.
         // Matches are RECORDED (the bounds shrink); the actual `update` runs
@@ -286,7 +294,8 @@ impl Pass {
         // claim by index in O(1): indexing the bucket by slot, not id, is what
         // keeps phase 4 linear rather than O(n*m). The index's positions are
         // offsets from `top`.
-        let mut old_keyed = KeyHashIndex::over(old_bottom - top);
+        let mut old_keyed = tree.key_index_scratch.take().unwrap_or_default();
+        old_keyed.reset_for(old_bottom - top);
         batched_removals(batch.as_ref().filter(|_| top < old_bottom), || {
             for old_slot in top..old_bottom {
                 let Some(old_id) = self.unclaimed[old_slot] else {
@@ -335,6 +344,8 @@ impl Pass {
 
         // ── Phase 5a: apply the bottom matches recorded in phase 2, now
         // strictly front-to-back, keeping each reused child's id.
+        old_keyed.recycle();
+        tree.key_index_scratch = Some(old_keyed);
         for offset in 0..(old_len - old_bottom) {
             let view = view_at(new_views, new_bottom + offset);
             self.update(tree, old_bottom + offset, view, owner);
@@ -599,7 +610,7 @@ fn claim_old_for_new(
 /// its `parent` edge left dangling at a freed slot.
 ///
 /// Two cases, branched on the top node's keyed-ness, peeked via
-/// `registered_global_key_hash` BEFORE touching anything:
+/// `registered_global_key` BEFORE touching anything:
 /// - **Keyed top** → soft-removes via `remove` into the inactive queue and
 ///   returns immediately, leaving the subtree intact in the slab.
 ///   [`BuildOwner::finalize_tree`](crate::owner::BuildOwner::finalize_tree) later

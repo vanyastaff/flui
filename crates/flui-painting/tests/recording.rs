@@ -2706,13 +2706,13 @@ pub(crate) fn a_balanced_recording_is_silent_at_the_default_filter() {
 #[test]
 pub(crate) fn a_texture_reads_by_the_order_it_was_met() {
     use flui_foundation::inspect::{Fields, Inspect};
-    use flui_foundation::testing::seam::{Kept, Names, Record};
+    use flui_foundation::testing::seam::{Names, NodeDetails, Record};
     use flui_painting::paint::TextureId;
 
-    struct Shown(TextureId);
-    impl Inspect for Shown {
+    struct TextureDraw(TextureId);
+    impl Inspect for TextureDraw {
         fn kind(&self) -> &'static str {
-            "Shown"
+            "TextureDraw"
         }
         fn inspect(&self, out: &mut Fields<'_>) {
             out.field("texture", &self.0);
@@ -2720,17 +2720,17 @@ pub(crate) fn a_texture_reads_by_the_order_it_was_met() {
     }
 
     let frame = |ids: [u64; 3]| {
-        let shown = ids.map(|id| Shown(TextureId::new(id)));
+        let texture_draws = ids.map(|id| TextureDraw(TextureId::new(id)));
         let mut record = Record::new();
-        for texture in &shown {
-            record.node(0, texture, Kept::kind().fields(Names::All));
+        for texture in &texture_draws {
+            record.node(0, texture, NodeDetails::kind().fields(Names::All));
         }
         record.finish()
     };
     let minted_by_one = frame([900, 900, 17]);
     assert_eq!(
         minted_by_one,
-        "Shown  texture=Texture#1\nShown  texture=Texture#1\nShown  texture=Texture#2\n",
+        "TextureDraw  texture=Texture#1\nTextureDraw  texture=Texture#1\nTextureDraw  texture=Texture#2\n",
     );
     assert_eq!(frame([5, 5, 6]), minted_by_one, "another registry's ids");
 
@@ -3300,4 +3300,65 @@ pub(crate) fn a_count_of_what_is_beside_glyphs_is_told_of() {
             assert_eq!(recording.take().drawn_blind, !asks);
         }
     }
+}
+
+#[test]
+pub(crate) fn shared_fragment_program_draws_as_avoids_spilling_command_values() {
+    use flui_foundation::testing::heap::HeapCounts;
+    use flui_painting::CommandValues;
+    use flui_painting::paint::{FragmentProgram, Shader};
+
+    // Build a valid WGSL program > 2048 bytes so copying `wgsl_source` would spill past
+    // `CommandValues`' initial 512-byte buffer onto the heap.
+    let padding_comment = "// ".to_owned() + &"x".repeat(2400) + "\n";
+    let wgsl_a = format!(
+        "{padding_comment}fn flui_fragment(coord: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {{ \
+         let u = flui_uniform(0u); return vec4<f32>(uv.x + u.x + coord.x * 0.0, uv.y, 0.5, 1.0); }}"
+    );
+    let wgsl_b = format!(
+        "{padding_comment}fn flui_fragment(coord: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {{ \
+         let u = flui_uniform(0u); return vec4<f32>(uv.x + u.x + coord.x * 0.0, uv.y, 0.25, 1.0); }}"
+    );
+
+    let program = FragmentProgram::try_new("test_large", wgsl_a.clone(), 16).unwrap();
+    let twin_program = FragmentProgram::try_new("test_large_twin", wgsl_a, 16).unwrap();
+    let other_program = FragmentProgram::try_new("test_other", wgsl_b, 16).unwrap();
+
+    let record_with = |prog: &FragmentProgram, uniform_x: f32| {
+        let shader = prog.shader().try_f32(0, uniform_x).unwrap();
+        let paint = Paint::fill(Color::WHITE).with_shader(Shader::Fragment(shader));
+        let mut canvas = Canvas::new();
+        canvas.draw_rect(Rect::from_xywh(0.0, 0.0, 100.0, 50.0), &paint);
+        canvas.finish()
+    };
+
+    let list_a = record_with(&program, 1.0);
+    let list_a_same = record_with(&program, 1.0);
+    let list_a_changed = record_with(&program, 2.0);
+    let list_twin = record_with(&twin_program, 1.0);
+    let list_other = record_with(&other_program, 1.0);
+
+    let mut values = CommandValues::default();
+    // Prime the 512-byte buffer on an ordinary rect draw.
+    let mut plain_canvas = Canvas::new();
+    plain_canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 10.0, 10.0),
+        &Paint::fill(Color::RED),
+    );
+    let plain = plain_canvas.finish();
+    assert!(plain.draws_as(&plain, &mut values));
+
+    // Comparing commands that share the same `FragmentProgram` registration must not spill
+    // `CommandValues` past 512 bytes onto the heap.
+    let (spent_same, same) = HeapCounts::during(|| list_a.draws_as(&list_a_same, &mut values));
+    assert!(same);
+    assert_eq!(spent_same.allocations, 0);
+
+    let (spent_diff, diff) = HeapCounts::during(|| list_a.draws_as(&list_a_changed, &mut values));
+    assert!(!diff);
+    assert_eq!(spent_diff.allocations, 0);
+
+    // Separately registered programs still compare by value (`wgsl_source`).
+    assert!(list_a.draws_as(&list_twin, &mut values));
+    assert!(!list_a.draws_as(&list_other, &mut values));
 }

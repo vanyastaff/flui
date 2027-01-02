@@ -17,12 +17,13 @@
 //! stay with the window's driver lease into the next step. Keys may stay down, as a modifier held
 //! across steps does. What happens to held input depends on the depth:
 //!
-//! - With an agent ([`Observed`](super::Observed)), the window's driver lease keeps it: a chord
-//!   that names a key it holds sends no second press, and a [`HeldPointer`](super::HeldPointer)
-//!   holds a contact across steps, as the protocol's `input.inject` does, until a
-//!   later sequence lifts it or the end of the test releases it, which cancels it.
-//! - With no agent ([`Unobserved`](super::Unobserved)), nothing keeps it between steps: a
-//!   sequence that ends holding a key, a button, a contact or a scroll or trackpad gesture under
+//! - With an agent ([`ObservedWindow`](super::ObservedWindow)), the window's driver lease keeps it:
+//!   a chord that names a key it holds sends no second press, and a
+//!   [`HeldPointer`](super::HeldPointer) holds a contact across steps, as the protocol's
+//!   `input.inject` does, until a later sequence lifts it or the end of the test releases it, which
+//!   cancels it.
+//! - With no agent ([`UnobservedWindow`](super::UnobservedWindow)), nothing keeps it between steps:
+//!   a sequence that ends holding a key, a button, a contact or a scroll or trackpad gesture under
 //!   way ([`Wheel::in_phase`] can leave one open) is refused when it is performed,
 //!   with nothing of it played, and each sequence starts with nothing held, so a pointer that goes
 //!   down before a move of its own is refused too. Every [`Pointer`] moves to its point first.

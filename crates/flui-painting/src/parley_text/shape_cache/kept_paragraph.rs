@@ -17,13 +17,13 @@ struct SharedParagraph {
     paragraph: ParagraphLayout,
     /// What its lines were first painted as. Every layout of it that has not moved its lines
     /// paints that again, whatever it is drawn with, instead of collecting the glyphs once more.
-    painted: OnceLock<Painted>,
+    painted_paragraph: OnceLock<PaintedParagraph>,
     /// What it holds beside its shaping.
     own: Charge,
     shaping: Arc<KeptShaping>,
 }
 
-struct Painted {
+struct PaintedParagraph {
     fills: GlyphFills,
     paragraph: Arc<ShapedParagraph>,
 }
@@ -80,7 +80,7 @@ impl KeptParagraph {
                 rules: LineRules::of(spec),
                 within: BoxSides::of(spec),
                 paragraph: paragraph.to_measure(),
-                painted: OnceLock::new(),
+                painted_paragraph: OnceLock::new(),
                 own,
                 shaping,
             }),
@@ -112,9 +112,14 @@ impl KeptParagraph {
         self.shared.paragraph.lines_stand_at(max_width)
     }
 
-    /// Whether it is held as a label, which no box breaks without a shaping.
+    /// Whether it is held as a label.
     pub(super) fn is_label(&self) -> bool {
         self.shared.paragraph.is_label()
+    }
+
+    /// Whether a box that ends its lines elsewhere has it shaped anew.
+    pub(super) fn breaks_by_a_shaping(&self) -> bool {
+        self.is_label() && !self.shared.paragraph.breaks_itself()
     }
 
     /// The paragraph for the painter that laid it out.
@@ -164,16 +169,16 @@ impl LentParagraph {
         fills: &GlyphFills,
         paint: impl FnOnce() -> ShapedParagraph,
     ) -> Arc<ShapedParagraph> {
-        if let Some(painted) = self.0.painted.get() {
-            if painted.fills == *fills {
-                return Arc::clone(&painted.paragraph);
+        if let Some(painted_paragraph) = self.0.painted_paragraph.get() {
+            if painted_paragraph.fills == *fills {
+                return Arc::clone(&painted_paragraph.paragraph);
             }
             return Arc::new(paint());
         }
         let paragraph = Arc::new(paint());
         if painted_gradient_bytes(fills.gradients()) <= self.0.shaping.painted_gradient_bytes() {
             // One another holder of the lines kept meanwhile stays.
-            let _ = self.0.painted.set(Painted {
+            let _ = self.0.painted_paragraph.set(PaintedParagraph {
                 fills: fills.clone(),
                 paragraph: Arc::clone(&paragraph),
             });

@@ -104,7 +104,7 @@ impl LaidRows for Virtualizer {
 
 /// The point of the rows the viewport showed when a change began.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Shown {
+enum VisiblePoint {
     /// The viewport's leading edge at or above the rows' start: no change moves it.
     Start,
     /// The leading edge of `row`, the first row visible, which lay at `at`. The offsets in
@@ -123,7 +123,7 @@ enum Shown {
     PastEnd { total: f64 },
 }
 
-impl Shown {
+impl VisiblePoint {
     /// The point `rows` show at scroll offset `offset`.
     fn at(rows: &impl LaidRows, offset: f64) -> Self {
         // An offset that is not a number names no row either.
@@ -213,9 +213,12 @@ enum Phase {
     Unshown,
     /// A layout showed the rows, and every change since is settled.
     Settled,
-    /// A layout took `shown` before it changed anything, and none has returned since; the
+    /// A layout took `visible_point` before it changed anything, and none has returned since; the
     /// latest of them ran at `offset`.
-    Changing { shown: Shown, offset: f64 },
+    Changing {
+        visible_point: VisiblePoint,
+        offset: f64,
+    },
     /// A layout failed, and the next one ran at an offset that names another row than the one
     /// kept: the point is taken once that layout has applied what changed.
     Unmeasured,
@@ -223,7 +226,7 @@ enum Phase {
 
 /// What one layout does before it walks the band.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Settled {
+pub(super) enum BandSettlement {
     /// Return this correction alone, positioning nothing.
     Alone(f64),
     /// Walk the band.
@@ -299,15 +302,18 @@ impl AnswerSettlement {
     pub(super) fn begin(&mut self, rows: &impl LaidRows, offset: f64) {
         self.phase = match self.phase {
             Phase::Settled => Phase::Changing {
-                shown: Shown::at(rows, offset),
+                visible_point: VisiblePoint::at(rows, offset),
                 offset,
             },
             Phase::Changing {
-                shown,
+                visible_point,
                 offset: taken_at,
             } => {
-                if offset == taken_at || shown.spans(offset) {
-                    Phase::Changing { shown, offset }
+                if offset == taken_at || visible_point.spans(offset) {
+                    Phase::Changing {
+                        visible_point,
+                        offset,
+                    }
                 } else {
                     Phase::Unmeasured
                 }
@@ -319,9 +325,13 @@ impl AnswerSettlement {
     /// Moves the recorded row with an edit of the rows: `removed` rows left at row `at`, and
     /// `inserted` took their place.
     pub(super) fn edit(&mut self, at: usize, removed: usize, inserted: usize) {
-        if let Phase::Changing { shown, offset } = self.phase {
+        if let Phase::Changing {
+            visible_point,
+            offset,
+        } = self.phase
+        {
             self.phase = Phase::Changing {
-                shown: shown.edited(at, removed, inserted),
+                visible_point: visible_point.edited(at, removed, inserted),
                 offset,
             };
         }
@@ -331,7 +341,7 @@ impl AnswerSettlement {
     /// so far left them, their length when the edits took every row from the point on.
     pub(super) fn shown_row(&self) -> Option<usize> {
         match self.phase {
-            Phase::Changing { shown, .. } => shown.row(),
+            Phase::Changing { visible_point, .. } => visible_point.row(),
             _ => None,
         }
     }
@@ -340,12 +350,15 @@ impl AnswerSettlement {
     /// forgets it when the new rows hold it nowhere (`None`): nothing of the old rows is then
     /// kept in place, and the layout shows what its offset holds.
     pub(super) fn follow(&mut self, row: Option<usize>) {
-        if let Phase::Changing { shown, offset } = self.phase
-            && shown.row().is_some()
+        if let Phase::Changing {
+            visible_point,
+            offset,
+        } = self.phase
+            && visible_point.row().is_some()
         {
             self.phase = match row {
                 Some(row) => Phase::Changing {
-                    shown: shown.on(row),
+                    visible_point: visible_point.on(row),
                     offset,
                 },
                 None => Phase::Settled,
@@ -385,29 +398,33 @@ impl AnswerSettlement {
     /// alone what the changes since [`begin`](Self::begin) moved the point, or walk when they
     /// moved nothing. A layout that follows a failed one at an offset the kept point does not
     /// span takes its point here, on `rows`, and walks.
-    pub(super) fn settle(&mut self, rows: &impl LaidRows, offset: f64) -> Settled {
+    pub(super) fn settle(&mut self, rows: &impl LaidRows, offset: f64) -> BandSettlement {
         if self.phase == Phase::Unmeasured {
             self.phase = Phase::Changing {
-                shown: Shown::at(rows, offset),
+                visible_point: VisiblePoint::at(rows, offset),
                 offset,
             };
-            return Settled::Walk;
+            return BandSettlement::Walk;
         }
         let moved = self.moved(rows);
         if moved == 0.0 {
-            return Settled::Walk;
+            return BandSettlement::Walk;
         }
         self.phase = Phase::Settled;
-        Settled::Alone(moved)
+        BandSettlement::Alone(moved)
     }
 
     /// How far `rows`, as laid out now, moved the point since it was taken; zero without a
     /// point, and for a move that is not finite, which no offset can be corrected by.
     pub(super) fn moved(&self, rows: &impl LaidRows) -> f64 {
-        let Phase::Changing { shown, offset } = self.phase else {
+        let Phase::Changing {
+            visible_point,
+            offset,
+        } = self.phase
+        else {
             return 0.0;
         };
-        let moved = shown.shift(rows, offset);
+        let moved = visible_point.shift(rows, offset);
         if moved.is_finite() { moved } else { 0.0 }
     }
 

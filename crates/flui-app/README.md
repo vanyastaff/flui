@@ -41,12 +41,12 @@ AppRuntime (loop-scoped composition root)
   desktop also `run_resident(factory)`), the same on every platform; on Android
   the `android_main` that `#[flui::main]` writes hands the run the system's
   `AndroidApp`. They bootstrap a platform window and hand the root `View` to the runner-owned `UiRuntime`, which
-  auto-wraps it in an outer `GestureArenaScope` plus `VsyncScope`, so competing
+  auto-wraps it in an outer `GestureArenaScope` plus `AnimationRegistryScope`, so competing
   detectors share the UI runtime arena and implicit-animation widgets tick with
   zero boilerplate.
 - **Lifecycle** — `flui_scheduler::AppLifecycleState` (resumed, inactive,
   hidden, paused, detached) is the canonical state; the
-  runner drives `UpdateScheduler::handle_app_lifecycle_state_change` directly at
+  runner drives `UpdateScheduler::handle_app_lifecycle_state_changed` directly at
   bootstrap/shutdown (ADR-0035).
 - **Frame loop** — on-demand rendering: a frame runs only when the tree is
   dirty or the scheduler has pending work; physical pacing between frames

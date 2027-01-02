@@ -89,27 +89,27 @@ impl Clip {
     }
 }
 
-fn within<T>(whole: Option<T>, len: usize, limit: u64) -> Held<T> {
+fn within<T>(whole: Option<T>, len: usize, limit: u64) -> ClipReply<T> {
     match whole {
-        None => Held::Absent,
-        Some(_) if len as u64 > limit => Held::Past(len as u64),
-        Some(whole) => Held::Whole(whole),
+        None => ClipReply::Absent,
+        Some(_) if len as u64 > limit => ClipReply::Past(len as u64),
+        Some(whole) => ClipReply::Whole(whole),
     }
 }
 
 impl PrimaryClip for Clip {
-    fn text(&self, limit: u64) -> Held<String> {
+    fn text(&self, limit: u64) -> ClipReply<String> {
         *self.provided.text_limit.lock() = Some(limit);
         let text = self.text.map(str::to_owned);
         within(text, self.text.map_or(0, str::len), limit)
     }
 
-    fn html(&self, limit: u64) -> Held<String> {
+    fn html(&self, limit: u64) -> ClipReply<String> {
         let html = self.html.map(str::to_owned);
         within(html, self.html.map_or(0, str::len), limit)
     }
 
-    fn uris(&self, limit: u64) -> Held<Vec<String>> {
+    fn uris(&self, limit: u64) -> ClipReply<Vec<String>> {
         let uris: Vec<String> = self.uris.iter().map(|&uri| uri.to_owned()).collect();
         let len = uris.iter().map(|uri| uri.len() + 2).sum();
         within((!uris.is_empty()).then_some(uris), len, limit)
@@ -125,7 +125,7 @@ impl PrimaryClip for Clip {
         }
     }
 
-    fn bytes(&self, mime: &Mime, limit: u64) -> Held<Vec<u8>> {
+    fn bytes(&self, mime: &Mime, limit: u64) -> ClipReply<Vec<u8>> {
         self.provided
             .asked
             .lock()
@@ -133,7 +133,7 @@ impl PrimaryClip for Clip {
         match self.provider {
             Provider::Answers => {}
             Provider::LetsGo | Provider::Holds => self.provided.wait(),
-            Provider::Refuses => return Held::Failed,
+            Provider::Refuses => return ClipReply::Failed,
             Provider::Panics => panic!("the provider's binding failed"),
         }
         let bytes = self.media.iter().find(|(held, _)| *held == mime.as_str());
@@ -173,8 +173,8 @@ fn answer(read: PayloadRead) -> ClipboardPayloadRead {
         PayloadRead::Found(found) => return found,
         PayloadRead::Elsewhere(reader) => reader,
     };
-    let (owed, answered) = Owed::to_waiter();
-    drop(reader.send(owed));
+    let (pending_reply, answered) = PendingReply::to_waiter();
+    drop(reader.send(pending_reply));
     answered.recv_timeout(LONG).expect("the read is answered")
 }
 

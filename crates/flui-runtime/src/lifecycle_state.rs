@@ -127,6 +127,7 @@ mod lifecycle_derivation_tests {
         }
     }
 
+    #[test]
     fn derivation_truth_table() {
         assert_eq!(
             derive_lifecycle_state(true, true),
@@ -149,6 +150,7 @@ mod lifecycle_derivation_tests {
 
     /// Pause's ladder: Resumed -> Paused must visit Inactive, then Hidden,
     /// then Paused, in that order.
+    #[test]
     fn ladder_steps_forward_through_every_intermediate_state_in_order() {
         assert_eq!(
             lifecycle_ladder(AppLifecycleState::Resumed, AppLifecycleState::Paused),
@@ -163,6 +165,7 @@ mod lifecycle_derivation_tests {
     /// Every ladder walks each state between its ends, in order of activity,
     /// and nothing outside them; the table pins exact ladders up,
     /// down and into `Detached`.
+    #[test]
     fn every_ladder_walks_each_state_between_its_ends() {
         use AppLifecycleState::{Detached, Hidden, Inactive, Paused, Resumed};
         let cases: [(AppLifecycleState, AppLifecycleState, &[AppLifecycleState]); 7] = [
@@ -216,6 +219,7 @@ mod lifecycle_derivation_tests {
     /// Leaving `Detached` climbs from the `Paused` side: no step is more active
     /// than the state entered, so a window that comes up unfocused or hidden
     /// never reports `Resumed`.
+    #[test]
     fn leaving_detached_never_passes_a_state_more_active_than_the_target() {
         use AppLifecycleState::{Detached, Hidden, Inactive, Paused, Resumed};
         let activity = |state| match state {
@@ -240,6 +244,7 @@ mod lifecycle_derivation_tests {
         }
     }
 
+    #[test]
     fn multi_step_lifecycle_commits_the_target_before_the_first_panic_resumes() {
         let ui_runtime = crate::ui_runtime::UiRuntime::for_test();
         ui_runtime.synchronize_window_lifecycle();
@@ -331,32 +336,5 @@ mod lifecycle_derivation_tests {
                 ui_runtime.update_host_lifecycle(AppLifecycleState::Resumed);
             });
         });
-    }
-
-    #[test]
-    fn lifecycle_derivation_matrix() {
-        crate::table_test::run_table(
-            "lifecycle_derivation_matrix",
-            &[
-                ("derivation_truth_table", derivation_truth_table as fn()),
-                (
-                    "ladder_steps_forward_through_every_intermediate_state_in_order",
-                    ladder_steps_forward_through_every_intermediate_state_in_order as fn(),
-                ),
-                (
-                    "every_ladder_walks_each_state_between_its_ends",
-                    every_ladder_walks_each_state_between_its_ends as fn(),
-                ),
-                (
-                    "leaving_detached_never_passes_a_state_more_active_than_the_target",
-                    leaving_detached_never_passes_a_state_more_active_than_the_target as fn(),
-                ),
-                (
-                    "multi_step_lifecycle_commits_the_target_before_the_first_panic_resumes",
-                    multi_step_lifecycle_commits_the_target_before_the_first_panic_resumes
-                        as fn(),
-                ),
-            ],
-        );
     }
 }

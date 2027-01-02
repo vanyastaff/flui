@@ -52,7 +52,7 @@ use crate::owner::window_delivery::{NativeFate, Retirement, WindowDelivery};
 use crate::owner::windows::{
     WindowRef, WindowStep, around_window_message, get_x_lparam, get_y_lparam, window_inputs,
 };
-use crate::window::popups::{self, Placed, PopupHost};
+use crate::window::popups::{self, PopupHost, PopupPosition};
 
 /// Posted by a window whose popups are to be brought up to date ([`WindowContext::owe_popups`]).
 pub(crate) const SETTLE_POPUPS: u32 = WM_APP + 7;
@@ -79,7 +79,7 @@ impl WindowContext {
     }
 
     /// Something of the window changed, which its popups follow.
-    pub(super) fn popups_follow(&self) {
+    pub(super) fn schedule_popup_update(&self) {
         if self.popups.is_shown() {
             self.popup_post.ask();
         }
@@ -260,7 +260,11 @@ impl PopupHost for OnWindow<'_> {
         true
     }
 
-    fn open_popup(&self, show: &PopupShow, placed: Placed) -> Option<(Rc<PopupWindow>, bool)> {
+    fn open_popup(
+        &self,
+        show: &PopupShow,
+        position: PopupPosition,
+    ) -> Option<(Rc<PopupWindow>, bool)> {
         // A press opened it, and the user went to another application meanwhile: nothing would tell
         // of a press there any more.
         // SAFETY: a plain query of this thread's active window.
@@ -272,14 +276,14 @@ impl PopupHost for OnWindow<'_> {
         if !self.is_on_screen() {
             return None;
         }
-        let popup = PopupWindow::try_new(self.hwnd, placed)
+        let popup = PopupWindow::try_new(self.hwnd, position)
             .inspect_err(|error| tracing::warn!(%error, "Win32 made no window for a popup"))
             .ok()?;
         if self.context.out_of_captures.get() {
             popup.exclude_from_capture(true);
         }
         if let Some(input) = window_inputs() {
-            input.popup_opened(self.window(), show.id, popup.hwnd, placed.page.origin);
+            input.popup_opened(self.window(), show.id, popup.hwnd, position.page.origin);
         }
         let step = WindowStep::PopupOpened(popup.hwnd);
         // Contained, as nothing would forget the popup that is made by now.
@@ -289,9 +293,9 @@ impl PopupHost for OnWindow<'_> {
         Some((Rc::new(popup), true))
     }
 
-    fn move_popup(&self, popup: &Rc<PopupWindow>, placed: Placed) -> bool {
-        popup.placed.set(placed);
-        let Bounds { origin, size } = placed.surface;
+    fn move_popup(&self, popup: &Rc<PopupWindow>, position: PopupPosition) -> bool {
+        popup.position.set(position);
+        let Bounds { origin, size } = position.surface;
         // SAFETY: plain numbers for a popup of this thread; a stale handle fails the call.
         let moved = unsafe {
             SetWindowPos(
@@ -342,16 +346,16 @@ impl PopupHost for OnWindow<'_> {
 /// The Win32 window of a popup.
 pub(crate) struct PopupWindow {
     hwnd: HWND,
-    placed: Cell<Placed>,
+    position: Cell<PopupPosition>,
     /// What the targets of its surface read; started before the window is destroyed.
     gone: Retirement,
 }
 
 impl PopupWindow {
-    /// A popup of `owner` at `placed`, hidden.
-    fn try_new(owner: HWND, placed: Placed) -> windows::core::Result<Self> {
+    /// A popup of `owner` at `position`, hidden.
+    fn try_new(owner: HWND, position: PopupPosition) -> windows::core::Result<Self> {
         register_class()?;
-        let Bounds { origin, size } = placed.surface;
+        let Bounds { origin, size } = position.surface;
         // Above a window kept above the others, it is one too.
         // SAFETY: a plain style query of the owner.
         let owner_style = unsafe { GetWindowLongPtrW(owner, GWL_EXSTYLE) } as u32;
@@ -378,7 +382,7 @@ impl PopupWindow {
         }?;
         Ok(Self {
             hwnd,
-            placed: Cell::new(placed),
+            position: Cell::new(position),
             gone: Retirement::default(),
         })
     }
@@ -417,7 +421,7 @@ impl PopupWindow {
     /// past any other, so where one of another application is next under it the popup takes the press
     /// itself ([`Self::press_off_the_page`]).
     fn hit_test(&self, at: POINT) -> LRESULT {
-        let Placed { surface, page } = self.placed.get();
+        let PopupPosition { surface, page } = self.position.get();
         let on_surface = POINT {
             x: at.x.saturating_sub(surface.origin.x),
             y: at.y.saturating_sub(surface.origin.y),
@@ -440,7 +444,7 @@ impl PopupWindow {
             }
             _ => return false,
         }
-        !holds(self.placed.get().page, at)
+        !holds(self.position.get().page, at)
     }
 }
 

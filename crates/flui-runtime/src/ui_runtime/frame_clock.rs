@@ -1,9 +1,10 @@
-//! Rendering binding, vsync and frame clock; frame wake; first-frame deferral and frame accounting.
+//! Rendering binding, animation registry and frame clock; frame wake; first-frame deferral and
+//! frame accounting.
 
 use super::UiRuntime;
 use crate::presentation::PresentationState;
 use crate::renderer_binding::RenderingBinding;
-use flui_animation::Vsync;
+use flui_animation::AnimationRegistry;
 use flui_foundation::{PresentationAddress, PresentationId};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -11,7 +12,7 @@ use std::time::Duration;
 
 impl UiRuntime {
     // ========================================================================
-    // Rendering binding, vsync, frame clock
+    // Rendering binding, animation registry, frame clock
     // ========================================================================
 
     /// The render tree, layout/paint pipeline coordination, and semantics
@@ -31,23 +32,23 @@ impl UiRuntime {
     /// A clone of the PRIMARY presentation's own controller registry for
     /// implicit animations.
     ///
-    /// `Vsync` shares its owner-local registry through `Rc`. App
-    /// code constructs a `VsyncScope` from this clone so every
+    /// `AnimationRegistry` shares its owner-local registry through `Rc`. App
+    /// code constructs an `AnimationRegistryScope` from this clone so every
     /// implicitly-animated widget below registers its controller here. The
     /// production frame driver (`Self::draw_frame_entered`) ticks EVERY
     /// presentation's own registry once per frame (before that
     /// presentation's build phase) and keeps the frame loop alive until the
     /// last running controller, on any presentation, completes.
     ///
-    /// Moved from this UI runtime's own `vsync_slot` to per-presentation storage
+    /// Moved from this UI runtime's own `registry_slot` to per-presentation storage
     /// (each surface paces its own animations independently)
     /// — this forwarder to `self.presentations.primary()` keeps every
     /// existing single-presentation caller and test unchanged; a genuine
     /// multi-presentation caller reads
-    /// `self.presentations.get(id).vsync()` directly instead.
+    /// `self.presentations.get(id).animation_registry()` directly instead.
     #[must_use]
-    pub fn vsync(&self) -> Vsync {
-        self.presentations.primary().vsync()
+    pub fn animation_registry(&self) -> AnimationRegistry {
+        self.presentations.primary().animation_registry()
     }
 
     /// The raw frame time, relative to this UI runtime's `start`, that every
@@ -58,7 +59,7 @@ impl UiRuntime {
     ///
     /// 1. the timestamp of the frame [`Self::pump`] is running: the one
     ///    instant its [`FrameClockSource`](crate::pump::FrameClockSource)
-    ///    returned, so `Vsync` controllers advance on the frame's clock, as
+    ///    returned, so `AnimationRegistry` controllers advance on the frame's clock, as
     ///    every ticker sees the frame's timestamp;
     /// 2. the UI runtime's clock source now, for a frame driven outside a pump
     ///    (the wall clock for `ClockSource::Platform`, or the virtual clock
@@ -225,7 +226,7 @@ impl UiRuntime {
     /// §2), so the publication's damage can be `Unchanged`. The full redraw is
     /// the raster side's: a slot whose frame failed, panicked or went unshown
     /// owes a full one until it presents (`ExecutorSlot::owe_full` in
-    /// `flui-engine`), and `RasterBase::damage_for` draws in full on a changed
+    /// `flui-engine`), and `DamageBaseline::damage_for` draws in full on a changed
     /// surface or a base the slot does not show.
     ///
     /// [`PipelineOwner::mark_needs_paint`](flui_rendering::pipeline::PipelineOwner::mark_needs_paint), deliberately NOT `mark_needs_
@@ -743,7 +744,8 @@ impl UiRuntime {
     /// serves that has come (`visit_turn_deadlines`, part of the enumeration
     /// [`next_wake`](Self::next_wake) reads, so a wake is never brought by such a
     /// deadline this answer leaves out), a haptic delivery, a dropped frame
-    /// whose backoff is over (a seen window's), or a frame-rate hold that ran
+    /// whose backoff is over (a seen window's), the tick of a motion that the window showed by itself
+    /// until now (ADR-0641), or a frame-rate hold that ran
     /// out. A runner serves it on the wake its deadline brings, never behind a
     /// pacing deferral (ADR-0353 decision 4). The frame a covered window owes
     /// its surface is none of it: only its own window's served request makes it
@@ -770,6 +772,9 @@ impl UiRuntime {
                     || presentation.haptics().has_pending_delivery()
                     || presentation
                         .frame_rate_hold()
+                        .is_some_and(|due| presentation.clock().now() >= due)
+                    || presentation
+                        .tick_served_at()
                         .is_some_and(|due| presentation.clock().now() >= due)
             })
     }
@@ -943,8 +948,16 @@ impl UiRuntime {
             .map(|presentation| {
                 let wanted = !presentation.closing_requested.get()
                     && presentation.wants_high_frame_rate(frames_enabled);
+                let recheck_at = wanted
+                    .then(|| presentation.frame_rate_recheck_at(frames_enabled))
+                    .flatten();
                 let mut governor = presentation.frame_rate.get();
-                governor.observe(wanted, presentation.is_shown(), presentation.clock().now());
+                governor.observe(
+                    wanted,
+                    presentation.is_shown(),
+                    presentation.clock().now(),
+                    recheck_at,
+                );
                 presentation.frame_rate.set(governor);
                 (presentation.id(), governor.decided())
             })
@@ -1039,6 +1052,7 @@ impl UiRuntime {
                 // presentation asks its own window for it (`owed_frame_requests`,
                 // ADR-0389).
                 presentation.retry_served_at(),
+                presentation.tick_served_at(),
                 presentation.in_flight_floor().filter(|_| {
                     self.owes_floor(PresentationAddress {
                         ui_runtime_id,
@@ -1099,31 +1113,6 @@ impl UiRuntime {
             .filter(|presentation| !presentation.closing_requested.get())
             .filter_map(PresentationState::failure_retry_at)
             .min()
-    }
-}
-
-#[cfg(test)]
-impl UiRuntime {
-    /// Bring every presentation's dropped-frame retry deadline to now, as a
-    /// host woken at that deadline finds it, for tests on a platform clock
-    /// that cannot be advanced. Returns whether any presentation was waiting.
-    pub(crate) fn wait_out_failure_retry_for_test(&self) -> bool {
-        let mut waited = false;
-        for presentation in self.presentations.iter() {
-            if presentation.failure_retry_at().is_some() {
-                presentation.arm_failure_retry(presentation.clock().now());
-                waited = true;
-            }
-        }
-        waited
-    }
-
-    /// Read and clear presentation `id`'s redraw bit, for tests of addressed
-    /// redraw routing; `None` when this UI runtime does not host `id`.
-    pub(crate) fn take_redraw_pending_for_test(&self, id: PresentationId) -> Option<bool> {
-        self.presentations
-            .get(id)
-            .map(PresentationState::take_redraw_pending)
     }
 }
 
@@ -1247,7 +1236,7 @@ mod tests {
         );
 
         let now = flui_foundation::MonotonicClock::now(&ui_runtime.clock);
-        let mut before = crate::settledness::Unsettled::new(now);
+        let mut before = crate::settledness::UnsettledCauses::new(now);
         ui_runtime.unsettled(&mut before);
         assert!(
             before
@@ -1261,7 +1250,7 @@ mod tests {
             !ui_runtime.has_pending_input_work(),
             "closing presentations must not report pending input work"
         );
-        let mut after = crate::settledness::Unsettled::new(now);
+        let mut after = crate::settledness::UnsettledCauses::new(now);
         ui_runtime.unsettled(&mut after);
         assert!(
             after.is_empty(),

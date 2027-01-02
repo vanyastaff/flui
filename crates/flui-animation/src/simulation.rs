@@ -757,6 +757,10 @@ impl SpringSimulation {
     /// `(e^{-at}*C(t), e^{-at}*S(t))`, where `C = cos(ω_d*t)`,
     /// `S = sin(ω_d*t)/ω_d` (and their hyperbolic and `ζ = 1` limits).
     fn propagator(&self, t: f64) -> (f64, f64) {
+        if matches!(self.roots, Roots::Critical) {
+            let decay = (-self.a * t).exp();
+            return (decay, decay * t);
+        }
         let qt2 = self.q * t * t;
         if qt2.abs() < SERIES_LIMIT {
             // C = Σ (-q*t²)^n/(2n)!, S = t*Σ (-q*t²)^n/(2n+1)!.
@@ -781,11 +785,7 @@ impl SpringSimulation {
                 let (sin, cos) = (damped_omega * t).sin_cos();
                 (decay * cos, decay * sin / damped_omega)
             }
-            // q = 0 always takes the series branch.
-            Roots::Critical => {
-                let decay = (-self.a * t).exp();
-                (decay, decay * t)
-            }
+            Roots::Critical => unreachable!("handled before the Taylor series"),
             Roots::Decaying { s, slow, .. } => {
                 // e^{-at}cosh(st) = 0.5*e^{λs*t}(1 + e^{-2st}),
                 // e^{-at}sinh(st)/s = e^{λs*t}(1 - e^{-2st})/(2s).
@@ -808,9 +808,10 @@ impl SpringSimulation {
     /// The analytic trajectory used by interruptible motion, without the
     /// standalone simulation's final correction at its rest boundary.
     pub(crate) fn analytic_sample(&self, time: f64) -> (f64, f64) {
+        let (c, s) = self.propagator(time);
         (
-            saturate(self.end + self.displacement(time)),
-            saturate(self.velocity(time)),
+            saturate(self.end + (c * self.x0 + s * self.position_s)),
+            saturate(c * self.v0 - s * self.velocity_s),
         )
     }
 
@@ -1088,12 +1089,7 @@ fn settle_two_exponentials(slow: (f64, f64), fast: (f64, f64), limit: f64) -> f6
     let ln_envelope = |t: f64| {
         let first = slow_amplitude.ln() + slow_rate * t;
         let second = fast_amplitude.ln() + fast_rate * t;
-        let (high, low) = if first >= second {
-            (first, second)
-        } else {
-            (second, first)
-        };
-        high + (low - high).exp().ln_1p()
+        ln_sum_exp(first, second)
     };
     settle_monotone(
         0.0,
@@ -1654,5 +1650,21 @@ mod bouncing_handoff_tests {
             tested > 0,
             "sweep must exercise at least one boundary rounding handoff where time_at_x is +inf"
         );
+    }
+
+    #[test]
+    fn settle_two_exponentials_handles_neg_infinity_underflow() {
+        // When both log terms underflow to `-inf`, `ln_sum_exp` must return
+        // `-inf` rather than `(-inf) + ((-inf) - (-inf)).exp().ln_1p() == NaN`.
+        assert_eq!(
+            ln_sum_exp(f64::NEG_INFINITY, f64::NEG_INFINITY),
+            f64::NEG_INFINITY
+        );
+        // Exercise `settle_two_exponentials` with an initial envelope above
+        // `limit` so `settle_monotone` enters bisection at `t > 0` where both
+        // terms underflow to `-inf`.
+        let rest = settle_two_exponentials((0.0, -1e-20), (1.0, -1e300), 1e-12);
+        assert!(rest.is_finite(), "rest time must be finite, got {rest}");
+        assert!(rest >= 0.0, "rest time must be non-negative, got {rest}");
     }
 }

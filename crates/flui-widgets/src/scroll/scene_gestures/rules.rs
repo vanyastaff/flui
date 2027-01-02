@@ -28,7 +28,7 @@ pub trait SceneRules: Clone + PartialEq + fmt::Debug + 'static {
         from: Self::Place,
         step: SceneStep,
         view: Size<f64>,
-    ) -> Option<Taken<Self::Place>>;
+    ) -> Option<AppliedStep<Self::Place>>;
 
     /// `place` with `stretch` over it: what is shown while a gesture pulls past the bounds.
     /// `None` where there is no such place, and the stretch is dropped.
@@ -90,7 +90,7 @@ pub enum SceneStep {
 
 /// A step as the rules took it.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Taken<P> {
+pub struct AppliedStep<P> {
     /// Where it led.
     pub place: P,
     /// How far the scene moved, per axis within what a [`SceneStep::Pan`] asked for. Zero for

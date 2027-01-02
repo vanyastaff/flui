@@ -48,7 +48,7 @@ An application with no Material and no Cupertino must still get navigation, loca
 
 | Widget | Crate | Provides |
 |---|---|---|
-| `WidgetsApp` | `flui-widgets` | navigator, localizations, focus root, `MediaQuery`, vsync scope — design-neutral |
+| `WidgetsApp` | `flui-widgets` | navigator, localizations, focus root, `MediaQuery`, animation registry scope, design-neutral |
 | `MaterialApp` | `flui-material` | `WidgetsApp` + `ThemeMode` resolution + `Theme` publication + Material defaults |
 | `CupertinoApp` | `flui-cupertino` | `WidgetsApp` + `CupertinoTheme` publication + Cupertino defaults |
 

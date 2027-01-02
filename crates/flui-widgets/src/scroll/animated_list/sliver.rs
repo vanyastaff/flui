@@ -12,7 +12,8 @@ use std::hash::Hash;
 use std::rc::Rc;
 
 use flui_animation::{
-    AnimationController, DrivenController, MotionSpec, Stagger, Vsync, VsyncUpdate,
+    AnimationController, AnimationRegistry, AnimationRegistryUpdate, DrivenController, MotionSpec,
+    Stagger,
 };
 use flui_foundation::{CreationSite, ValueKey, ViewKey};
 use flui_objects::{Placement, PlacementSlot};
@@ -20,11 +21,11 @@ use flui_rendering::delegates::SliverGridDelegate;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView, StatelessView};
 use flui_view::{BoxedView, IntoView, RebuildHandle, ViewExt, ViewState};
 
-use super::roster::{Entry, ItemBuilder, Items, Shown, Source, merge};
+use super::roster::{BuilderEntry, Entry, ItemBuilder, Items, Source, merge};
 use crate::motion::{Animate, Effects, Transition, Trigger};
 use crate::scroll::sliver_list::wrap_in_repaint_boundary;
 use crate::scroll::{SliverGrid, SliverList};
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 
 /// The per-item extent a list estimates before it measures its items.
 const DEFAULT_ITEM_EXTENT_ESTIMATE: f64 = 48.0;
@@ -263,7 +264,7 @@ pub struct SliverAnimatedListState<T, K> {
     generation: Cell<u64>,
     /// The placement clock, restarted by the sliver's layout.
     clock: DrivenController,
-    vsync: Option<Vsync>,
+    animation_registry: Option<AnimationRegistry>,
     rebuild: RebuildHandle,
     /// Whether the mount frame's staggered entrance still plays for an item
     /// built now.
@@ -313,7 +314,7 @@ where
             roster: RefCell::new(roster),
             generation: Cell::new(0),
             clock,
-            vsync: None,
+            animation_registry: None,
             rebuild: ctx.rebuild_handle(),
             entrance_open: Rc::new(Cell::new(staggered)),
         }
@@ -325,16 +326,16 @@ where
     T: 'static,
     K: Clone + Eq + Hash + fmt::Debug + 'static,
 {
-    /// Bind every driver and the clock to `vsync` in one update.
+    /// Bind every driver and the clock to `animation_registry` in one update.
     fn rebind(&mut self) {
-        let vsync = self.vsync.clone();
+        let animation_registry = self.animation_registry.clone();
         let roster = self.roster.get_mut();
         let clock = &mut self.clock;
-        if let Err(error) = VsyncUpdate::run(|update| {
+        if let Err(error) = AnimationRegistryUpdate::run(|update| {
             for entry in roster.iter_mut() {
-                update.rebind_controller(entry.driver_mut(), vsync.as_ref());
+                update.rebind_controller(entry.driver_mut(), animation_registry.as_ref());
             }
-            update.rebind_controller(clock, vsync.as_ref());
+            update.rebind_controller(clock, animation_registry.as_ref());
         }) {
             tracing::error!(%error, "an animated list lost its frame registry");
         }
@@ -381,7 +382,7 @@ where
                         &view.motion.transition,
                         true,
                         None,
-                        self.vsync.as_ref(),
+                        self.animation_registry.as_ref(),
                     );
                     entry.watch(self.rebuild.clone());
                     entry
@@ -431,7 +432,7 @@ where
         for entry in self.roster.get_mut() {
             entry.watch(self.rebuild.clone());
         }
-        self.vsync = VsyncScope::maybe_of(ctx);
+        self.animation_registry = AnimationRegistryScope::maybe_of(ctx);
         self.rebind();
         if self.entrance_open.get() {
             // The mount frame's items play the entrance; anything built
@@ -449,7 +450,7 @@ where
     }
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        self.vsync = VsyncScope::maybe_of(ctx);
+        self.animation_registry = AnimationRegistryScope::maybe_of(ctx);
         self.rebind();
     }
 
@@ -468,15 +469,17 @@ where
 
         // One snapshot per build: the closures the sliver keeps read these,
         // never the roster.
-        let (keys, shown): (Vec<K>, Vec<Rc<Shown<T>>>) = self
+        let (keys, builder_entries): (Vec<K>, Vec<Rc<BuilderEntry<T>>>) = self
             .roster
             .borrow()
             .iter()
-            .map(|entry| (entry.key.clone(), Rc::clone(&entry.shown)))
+            .map(|entry| (entry.key.clone(), Rc::clone(&entry.contents)))
             .unzip();
-        let count = shown.len();
-        let slots: Rc<[Rc<PlacementSlot>]> =
-            shown.iter().map(|shown| Rc::clone(&shown.slot)).collect();
+        let count = builder_entries.len();
+        let slots: Rc<[Rc<PlacementSlot>]> = builder_entries
+            .iter()
+            .map(|builder_entry| Rc::clone(&builder_entry.slot))
+            .collect();
         #[expect(
             clippy::disallowed_types,
             reason = "keys are the application's item keys"
@@ -493,8 +496,8 @@ where
             entrance_open: Rc::clone(&self.entrance_open),
         };
         let builder: Rc<dyn Fn(usize) -> Option<BoxedView>> = Rc::new(move |position| {
-            let shown = shown.get(position)?;
-            Some(item.build(&keys[position], shown))
+            let builder_entry = builder_entries.get(position)?;
+            Some(item.build(&keys[position], builder_entry))
         });
         let find = move |key: &dyn ViewKey| {
             (key as &dyn std::any::Any)
@@ -547,16 +550,16 @@ struct ItemView {
 }
 
 impl ItemView {
-    fn build<T, K>(&self, key: &K, shown: &Shown<T>) -> BoxedView
+    fn build<T, K>(&self, key: &K, builder_entry: &BuilderEntry<T>) -> BoxedView
     where
         K: Clone + Eq + Hash + fmt::Debug + 'static,
     {
-        let mut child = Animate::transition(self.transition.clone(), shown.view())
-            .trigger(Trigger::Controller(Rc::clone(&shown.progress)))
+        let mut child = Animate::transition(self.transition.clone(), builder_entry.view())
+            .trigger(Trigger::Controller(Rc::clone(&builder_entry.progress)))
             .boxed();
         if let Some((effects, stagger)) = &self.entrance {
-            let (index, count) = shown.entrance.unwrap_or((0, 1));
-            let trigger = if self.entrance_open.get() && shown.entrance.is_some() {
+            let (index, count) = builder_entry.entrance.unwrap_or((0, 1));
+            let trigger = if self.entrance_open.get() && builder_entry.entrance.is_some() {
                 Trigger::OnMount
             } else {
                 Trigger::Target(1.0)

@@ -632,6 +632,7 @@ mod tests {
         (wake, count)
     }
 
+    #[test]
     fn dropped_after_delivery_abandons_with_recoverable_payload() {
         let (wake, wake_count) = counting_wake();
         let (slot, handle) = claim_slot::<String>(wake);
@@ -670,6 +671,7 @@ mod tests {
         assert!(slot.is_settled());
     }
 
+    #[test]
     fn concurrent_abandon_and_deliver_race_wakes_exactly_once() {
         // Stress the race the module doc calls out: the owner may call
         // `deliver` concurrently with the requester dropping its handle.
@@ -697,6 +699,7 @@ mod tests {
     /// scrutinee temporary lives through its arm body), so a waker that
     /// re-enters this same slot from its own `wake()` would observe the
     /// lock still held. This waker's `wake_by_ref` probes exactly that.
+    #[test]
     fn wake_task_releases_the_waker_lock_before_calling_wake() {
         let (wake, _wake_count) = counting_wake();
         let (slot, mut handle) = claim_slot::<u32>(wake);
@@ -722,6 +725,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn panic_during_owner_work_before_delivery_leaves_the_slot_claimable_or_abandoned() {
         // Simulates the owner panicking while producing `T`, *before* ever
         // calling `deliver` — since `ClaimSlot`'s own `Drop` covers owner
@@ -759,6 +763,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn resolved_poll_clears_registered_waker_from_slot() {
         let (wake, _) = counting_wake();
         let (slot, mut handle) = claim_slot::<u32>(wake);
@@ -774,31 +779,5 @@ mod tests {
             handle.inner.waker().is_none(),
             "a resolved Future poll must not leave a stale Waker retained in the slot"
         );
-    }
-
-    #[test]
-    fn claim_slot_contract() {
-        crate::test_cases::run_cases(&[
-            (
-                "dropped after delivery abandons with recoverable payload",
-                dropped_after_delivery_abandons_with_recoverable_payload,
-            ),
-            (
-                "concurrent abandon and deliver race wakes exactly once",
-                concurrent_abandon_and_deliver_race_wakes_exactly_once,
-            ),
-            (
-                "wake task releases the waker lock before calling wake",
-                wake_task_releases_the_waker_lock_before_calling_wake,
-            ),
-            (
-                "panic during owner work before delivery leaves the slot claimable or abandoned",
-                panic_during_owner_work_before_delivery_leaves_the_slot_claimable_or_abandoned,
-            ),
-            (
-                "resolved poll clears registered waker from slot",
-                resolved_poll_clears_registered_waker_from_slot,
-            ),
-        ]);
     }
 }

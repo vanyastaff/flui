@@ -30,7 +30,7 @@
   [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md) and
   [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
   §5 (the text context and the pixel ratio stay lent and their reads recorded; the contexts that lend
-  them become `Cx`),
+  them become `LayoutContext`),
   [ADR-0424](ADR-0424-a-tap-is-classified-against-the-regions-on-the-path-of-its-down-by-the-binding.md) §2 (a region publishes its id: by the `identity` hook of §6)
 - **Sources:** `chromium/chromium@e5e04bf1`, `linebender/xilem@dfaf9bab1e`, `DioxusLabs/taffy@6552ae5054`,
   `flutter/flutter@7cdce60728`, `androidx/androidx@5ea3a810bc`, `facebook/yoga@314274dac7`
@@ -91,10 +91,10 @@ pub trait Render: RenderConfig + Sized + 'static {
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE;   // §6
 }
 pub trait BoxLayout: Render<Children: InBox> {
-    fn layout<'p>(&self, room: Room, kids: KidsOf<'p, Self>, cx: &mut Cx<'p, Self>) -> RenderResult<Size>;
+    fn layout<'p>(&self, room: Room, kids: KidsOf<'p, Self>, cx: &mut LayoutContext<'p, Self>) -> RenderResult<Size>;
 }
 pub trait SliverLayout: Render<Children: InSliver> {
-    fn layout<'p>(&self, given: &SliverConstraints, kids: KidsOf<'p, Self>, cx: &mut Cx<'p, Self>)
+    fn layout<'p>(&self, given: &SliverConstraints, kids: KidsOf<'p, Self>, cx: &mut LayoutContext<'p, Self>)
         -> Result<SliverGeometry, Halt>;
 }
 pub enum Halt { Failed(RenderError), Correct(f64) }
@@ -192,7 +192,7 @@ impl Room {
 | `Lazy<E, D>` | `Rows`: rows by index, and the table `E` | is never asked: a sliver |
 
 `Through<Kept>` is a sliver whose hooks compute from its last layout: a clip or a decoration over all
-the sliver can paint. The node keeps the constraints and the geometry, which `Shown::laid` lends to such
+the sliver can paint. The node keeps the constraints and the geometry, which `LaidOutNode::laid` lends to such
 a type alone, and `Through` keeps nothing. The constraints are those its child's geometry was computed
 under, which are another pass's where the child is served poisoned. The record is emptied when a layout
 begins and written only with a geometry the walk accepts; while it is empty the node is neither painted,
@@ -215,11 +215,10 @@ on its children does, and so does a viewport that answers with what it last meas
 - **`prepare(self, room)`** lays out a child that is not shown now, such as the other children of an
   `IndexedStack`, so that its geometry is there once it is. Every question skips it.
 - **Where the child lies is for the hooks of a type that says so.** `One<BoxProtocol, Kept>` keeps the
-  rectangle of the last layout that ended well; `Shown` lends it with a word on whether it can be relied
-  on, and a box that cuts what leaves it cuts while it cannot. `place_in(self, area, at)` keeps the
-  area the child is aligned in beside its rectangle, for a hook that bounds the hits of the child by
-  it: like the rectangle, it is of the last layout that ended well, and it does not go through the
-  memory, which no hook sees (§4). `One<P>` keeps nothing, and reading the
+  rectangle of the last layout that ended well; `LaidOutNode` lends it with a word on whether it can be relied
+  on, and a box that cuts what leaves it cuts while it cannot. A box that bounds
+  the hits of its child by the area it is aligned in computes that area from its size, as
+  `RenderContainer` does, or leaves it with `#[keeps(..)]` (§4). `One<P>` keeps nothing, and reading the
   place there does not compile. `Many<P, D, Kept>` keeps one bit, whether the box holds every child it
   shows: a box that cuts what leaves it asks nothing else of them. A child the body dropped has no part in
   it, and neither has a failure below that child.
@@ -285,7 +284,7 @@ on its children does, and so does a viewport that answers with what it last meas
 ### §5. A body reaches the outside by a value
 
 ```rust
-impl<'p, T: Render> Cx<'p, T> {
+impl<'p, T: Render> LayoutContext<'p, T> {
     pub fn tell<M: 'static>(&mut self, to: &Rc<impl Listens<M> + ?Sized>, told: M);
     pub fn propose<M: 'static>(&mut self, to: &Rc<impl Decides<M> + ?Sized>, asked: M) -> RenderResult<()>;
     pub fn contribute<M: 'static>(&mut self, to: &Rc<impl Gathers<M> + ?Sized>, measured: M) -> RenderResult<()>;
@@ -406,10 +405,10 @@ forwards it: its method is `#[doc(hidden)]`.
 | `semantics`, `semantics_regions`, `excludes_semantics` | `describe_semantics_configuration`, `semantics_regions`, `excludes_semantics_subtree` |
 | `visits` | `visits_child_for_semantics` |
 | `only_drawn` | `visits_child_for_semantics` and the part of `hit_test` that passes a child over: a child in a slot is a part of the picture alone, painted, neither hit nor presented |
-| `inspect` | `inspect_layout`, given `Shown`: what the hooks compute from the last layout |
+| `inspect` | `inspect_layout`, given `LaidOutNode`: what the hooks compute from the last layout |
 | `stays_inside` | `HIT_TEST_STAYS_IN_SIZE` (ADR-0440) of a type that places its children; a `Through` box holds it unless it has `hit_area`, `bounds_no_hits` or `asks_child_outside_size` |
 | `in_sequence` | the `hit_test` that calls `hit_test_children_in_sequence` (ADR-0440 §4): the axis along which the layout placed the children one after another, none over the next, or `None` |
-| `in_runs` | the `hit_test` of a box of several runs (ADR-0440 §6): the axis of a run and the edges the children and the runs begin at, read of `Shown`, or `None` where the last layout did not place its children so |
+| `in_runs` | the `hit_test` of a box of several runs (ADR-0440 §6): the axis of a run and the edges the children and the runs begin at, read of `LaidOutNode`, or `None` where the last layout did not place its children so |
 | `holds_children` | `content_fit` that answers `HoldsChildren`: a child past an edge of the box had no room |
 | `same_room` | `constraints_hold`: two rooms the node cannot tell apart |
 | `identity` | `attach`, `detach`: the anchor (`SubtreeAnchor`) that names the node while it is mounted, and an update of the configuration that brings another moves the name |
@@ -425,7 +424,7 @@ at the laid-out size: a layer that appears, goes or collapses is a mark for pain
 for the layer. Paint, hit test, semantics and coordinates read that one record. A track is dropped only
 when it has settled where the sample stands.
 
-Hooks that draw or measure read `Shown<'_, T> { node, size }` with `child_rect(slot)` and
+Hooks that draw or measure read `LaidOutNode<'_, T> { node, size }` with `child_rect(slot)` and
 `child_line(slot, kind)`, of a type with `#[keeps(G)]` `kept()`, and of a sliver with `Through<Kept>`
 `laid()`: the committed run and nothing of a draft.
 

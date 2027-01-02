@@ -62,8 +62,8 @@ pub use crate::frame::protocol::RasterCounters;
 pub use backend::RasterBackend;
 pub(crate) use command::GpuFrameTime;
 pub use command::{
-    ExecutorFailure, ExecutorHealth, FontReset, FrameOutcome, FrameStatus, LIFECYCLE_CAPACITY,
-    LateFrameFault, PresentOutcome, RasterCommand, RasterSendError, RedrawOwed, SendOutcome,
+    ExecutorFailure, ExecutorHealth, FontReset, FrameStatus, LIFECYCLE_CAPACITY, LateFrameFault,
+    PresentOutcome, RasterCommand, RasterOutcome, RasterSendError, RedrawOwed, SendOutcome,
     SlotChange, SlotConfig, SlotTarget, SlotVisibility, WEDGED_AFTER,
 };
 pub use inbox::{SlotFailure, SlotPhase, SlotStatus};
@@ -139,7 +139,7 @@ impl RasterPlacement {
 
 use self::{
     device_health::{DeviceRebuilds, FailedRebuild},
-    draw::Drawn,
+    draw::DrawResult,
     inbox::{InboxState, SlotInbox},
     shared::{Lifecycle, SharedState},
 };
@@ -389,7 +389,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             shared,
             rebuilds: fault_rebuilds,
         };
-        let (drawn, after) = draw::draw(backend, held, state, |backend, id| {
+        let (draw_result, after) = draw::draw(backend, held, state, |backend, id| {
             let outcome = backend.render_immediate(id, scene, font_reset)?;
             // A lent scene settles nothing, so no record takes its counters.
             Ok((outcome, None))
@@ -397,19 +397,19 @@ impl<B: RasterBackend> RasterExecutor<B> {
         // A draw that reached the painter filled its pools, so the idle release
         // counts from it.
         let mut first = FirstPanic::new();
-        if drawn.painted() {
+        if draw_result.painted() {
             idle.drew(read_clock(&**clock, read_at, &mut first));
         }
         // The slot owes a full repaint whatever the outcome, a shown one included:
         // the screen shows a scene the slot's frames never described.
-        let answer = match drawn {
-            Drawn::Shown { outcome, .. } => Ok(outcome),
-            Drawn::NotShown => Ok(PresentOutcome::NotShown),
-            Drawn::Refused { error, loss, .. } => {
+        let answer = match draw_result {
+            DrawResult::Shown { outcome, .. } => Ok(outcome),
+            DrawResult::NotShown => Ok(PresentOutcome::NotShown),
+            DrawResult::Refused { error, loss, .. } => {
                 surface_lost(&mut held.inbox.lock(), &mut held.applied, loss);
                 Err(error)
             }
-            Drawn::Panicked { payload, .. } => {
+            DrawResult::Panicked { payload, .. } => {
                 hold(&held.inbox, SlotFailure::Panicked(payload), &mut first);
                 Ok(PresentOutcome::NotShown)
             }

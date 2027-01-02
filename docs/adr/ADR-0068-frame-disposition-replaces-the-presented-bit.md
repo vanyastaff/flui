@@ -54,7 +54,7 @@ pub enum PresentOutcome { Presented, NoDamage, NotShown }
 The engine answers each where it is known. `NotShown` is a window slot that
 holds no configured surface, which `GpuContext::draw_slot` answers before it
 takes a painter for the frame (`WindowSlot::target_format`), or an acquisition
-that hands out no texture with nothing wrong (`Acquired::Occluded` of
+that hands out no texture with nothing wrong (`AcquireOutcome::Occluded` of
 `surface::present`), which `WindowSlot::draw_and_present` answers. `NoDamage` is the
 frame plan finding nothing to repaint, before the surface is asked.
 `Presented` is the frame on the surface. Scripted acquisitions reach both

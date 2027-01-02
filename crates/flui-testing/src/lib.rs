@@ -12,13 +12,12 @@
 //! at once, so test suites run in parallel without contending on shared
 //! state. Two presentations that need independent clocks are two hosts.
 //!
-//! - [`widgets::lay_out`] mounts a widget tree in a host and adds geometry,
-//!   layer and semantics probes; [`scenario::Tester`] is the application test API
-//!   (ADR-0400), and [`tester::Tester`], which it replaces, is deprecated;
-//!   [`fixture`] holds the views a scenario writes around what it lays out.
+//! - [`scenario::Tester`] mounts a widget tree in a host and is the application test API (ADR-0400):
+//!   gestures, queries and audits by what the window announces, and a [`Frame`](frame::Frame) of
+//!   what was laid out and painted. [`fixture`] holds the views a test writes around what it mounts.
 //! - [`replay`] scripts pointer input as data on virtual time;
-//!   [`HeadlessHost::run_script`](host::HeadlessHost::run_script) and [`LaidOut::replay`](widgets::LaidOut::replay)
-//!   deliver it to the UI runtime's input path.
+//!   [`HeadlessHost::run_script`](host::HeadlessHost::run_script) delivers it to the UI runtime's
+//!   input path.
 //!
 //! ### What a frame cost
 //!
@@ -31,8 +30,7 @@
 //! `flui-widgets`' `perf` test target drives a fixed app through idle,
 //! scroll, text-change and full-reassemble frames, asserts budgets on those
 //! reports, and — when `FLUI_PERF_BASELINE` is `check` — holds each
-//! scenario's counts to the checked-in baseline; it still counts them with
-//! the deprecated `LaidOut::pump_report`, which counts a frame alike.
+//! scenario's counts to the checked-in baseline.
 //!
 //! ## Example
 //!
@@ -86,11 +84,12 @@ mod seam;
 
 pub mod a11y;
 pub mod agent_service;
+#[cfg(feature = "conformance")]
 pub mod backend_conformance;
+#[cfg(feature = "conformance")]
 pub mod close_conformance;
 pub mod control_cost;
 pub mod drop_ledger;
-pub mod find;
 pub mod fixture;
 pub mod frame;
 pub mod gesture_alternatives;
@@ -106,17 +105,17 @@ pub mod motion;
 #[cfg(not(target_arch = "wasm32"))]
 pub use flui_foundation::testing::{NotInTime, eventually, try_eventually};
 pub use flui_log::testing as log_capture;
+#[cfg(feature = "conformance")]
 pub mod ownership;
 pub mod perf;
 pub mod portal_exports;
 pub mod recording;
 pub mod replay;
 pub mod scenario;
-pub mod tester;
-pub mod text_store_host;
+#[cfg(feature = "conformance")]
 pub mod text_store_kit;
-pub mod widgets;
 pub mod window_commands;
+#[cfg(feature = "conformance")]
 pub mod window_conformance;
 pub mod window_handler;
 

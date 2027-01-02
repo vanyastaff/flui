@@ -208,11 +208,13 @@ fn mounted(placement: Placement) -> Fixture {
     );
     let ui_runtime = UiRuntime::for_test_with_window(Rc::clone(&window));
     let graph = ui_runtime
-        .presentation_widgets_for_test(ui_runtime.presentation_id())
+        .probe()
+        .widgets(ui_runtime.presentation_id())
         .with_build_owner(|owner| owner.signal_graph().clone());
     let shown = graph.signal(1_u32);
     let writer = ui_runtime
-        .presentation_widgets_for_test(ui_runtime.presentation_id())
+        .probe()
+        .widgets(ui_runtime.presentation_id())
         .with_build_owner(flui_view::__runtime::BuildOwner::writer_source);
     let shared = Shared::default();
     ui_runtime
@@ -236,7 +238,7 @@ fn mounted(placement: Placement) -> Fixture {
 /// What a sink saw of one publication: the version it names, its scene
 /// damage, and the texture frames it took from the registry with it.
 #[derive(Debug, Clone, PartialEq)]
-struct Seen {
+struct PublicationRecord {
     version: flui_layer::SceneVersionId,
     damage: DamageRegion,
     frames: Vec<(TextureId, u8)>,
@@ -247,14 +249,14 @@ struct Seen {
 /// a frame it does not present leaves them in the registry.
 fn taking_sink(
     fixture: &Fixture,
-    seen: &Rc<RefCell<Vec<Seen>>>,
+    publication_records: &Rc<RefCell<Vec<PublicationRecord>>>,
     mut verdict: impl FnMut(u32) -> crate::sink::SubmitVerdict + Send + 'static,
 ) -> ScriptedSink {
     let registry = fixture
         .ui_runtime
         .texture_registry(fixture.ui_runtime.presentation_id())
         .expect("primary presentation");
-    let seen = Rc::clone(seen);
+    let publication_records = Rc::clone(publication_records);
     ScriptedSink::new(move |index, publication| {
         let answer = verdict(index);
         let frames = if answer == crate::sink::SubmitVerdict::Presented {
@@ -267,7 +269,7 @@ fn taking_sink(
         } else {
             Vec::new()
         };
-        seen.borrow_mut().push(Seen {
+        publication_records.borrow_mut().push(PublicationRecord {
             version: publication.scene.id(),
             damage: publication.damage,
             frames,
@@ -302,14 +304,17 @@ fn texture_id(fixture: &Fixture) -> TextureId {
 /// the runtime, and its frame publishes the version the scene holds, with no
 /// scene damage, for the raster side to take the frame with; the frame after
 /// publishes nothing.
-pub(crate) fn a_fed_frame_republishes_the_held_version() {
+#[test]
+fn a_fed_frame_republishes_the_held_version() {
     let fixture = mounted(Placement::Small);
-    let seen = Rc::new(RefCell::new(Vec::new()));
-    let mut sink = taking_sink(&fixture, &seen, |_| crate::sink::SubmitVerdict::Presented);
+    let publication_records = Rc::new(RefCell::new(Vec::new()));
+    let mut sink = taking_sink(&fixture, &publication_records, |_| {
+        crate::sink::SubmitVerdict::Presented
+    });
     fixture.ui_runtime.render_frame(&mut sink);
     fixture.ui_runtime.render_frame(&mut sink);
     assert_eq!(
-        seen.borrow().len(),
+        publication_records.borrow().len(),
         1,
         "nothing changed after the first frame"
     );
@@ -322,12 +327,16 @@ pub(crate) fn a_fed_frame_republishes_the_held_version() {
     );
     fixture.ui_runtime.render_frame(&mut sink);
     fixture.ui_runtime.render_frame(&mut sink);
-    let seen = seen.borrow();
-    assert_eq!(seen.len(), 2, "the texture frame is published once");
+    let publication_records = publication_records.borrow();
     assert_eq!(
-        seen[1],
-        Seen {
-            version: seen[0].version,
+        publication_records.len(),
+        2,
+        "the texture frame is published once"
+    );
+    assert_eq!(
+        publication_records[1],
+        PublicationRecord {
+            version: publication_records[0].version,
             damage: DamageRegion::Unchanged,
             frames: vec![(texture_id(&fixture), 9)],
         },
@@ -339,10 +348,13 @@ pub(crate) fn a_fed_frame_republishes_the_held_version() {
 /// frames its producer feeds: the held version draws no user of it, so no
 /// frame is published and none stays owed; the newest frame waits in the
 /// registry for the next publication.
-pub(crate) fn a_hidden_texture_repaints_nothing() {
+#[test]
+fn a_hidden_texture_repaints_nothing() {
     let fixture = mounted(Placement::Small);
-    let seen = Rc::new(RefCell::new(Vec::new()));
-    let mut sink = taking_sink(&fixture, &seen, |_| crate::sink::SubmitVerdict::Presented);
+    let publication_records = Rc::new(RefCell::new(Vec::new()));
+    let mut sink = taking_sink(&fixture, &publication_records, |_| {
+        crate::sink::SubmitVerdict::Presented
+    });
     fixture.ui_runtime.render_frame(&mut sink);
     fixture
         .writer
@@ -362,8 +374,12 @@ pub(crate) fn a_hidden_texture_repaints_nothing() {
             "a hidden texture's frame owes no frame"
         );
     }
-    let seen = seen.borrow().clone();
-    assert_eq!(seen.len(), 2, "nothing is published: {seen:?}");
+    let publication_records = publication_records.borrow().clone();
+    assert_eq!(
+        publication_records.len(),
+        2,
+        "nothing is published: {publication_records:?}"
+    );
     let registry = fixture
         .ui_runtime
         .texture_registry(fixture.ui_runtime.presentation_id())
@@ -376,15 +392,17 @@ pub(crate) fn a_hidden_texture_repaints_nothing() {
 /// A frame fed while the previous one is submitted, after the raster side
 /// took the updates, outlives the redraw mark the frame's end clears: the
 /// runner's gate still sees it, and its next frame publishes it.
-pub(crate) fn a_frame_fed_during_a_submit_is_still_owed() {
+#[test]
+fn a_frame_fed_during_a_submit_is_still_owed() {
     let fixture = mounted(Placement::Small);
-    let seen = Rc::new(RefCell::new(Vec::new()));
+    let publication_records = Rc::new(RefCell::new(Vec::new()));
     let mut sink = {
         let registry = fixture
             .ui_runtime
             .texture_registry(fixture.ui_runtime.presentation_id())
             .expect("primary presentation");
-        let (seen, shared) = (Rc::clone(&seen), Arc::clone(&fixture.shared));
+        let (publication_records, shared) =
+            (Rc::clone(&publication_records), Arc::clone(&fixture.shared));
         ScriptedSink::new(move |index, publication| {
             let frames = registry
                 .take_updates()
@@ -392,7 +410,7 @@ pub(crate) fn a_frame_fed_during_a_submit_is_still_owed() {
                 .iter()
                 .map(|(id, image)| (*id, first_byte(image)))
                 .collect();
-            seen.borrow_mut().push(Seen {
+            publication_records.borrow_mut().push(PublicationRecord {
                 version: publication.scene.id(),
                 damage: publication.damage,
                 frames,
@@ -416,10 +434,13 @@ pub(crate) fn a_frame_fed_during_a_submit_is_still_owed() {
         "the runner's gate still sees the texture frame"
     );
     fixture.ui_runtime.render_frame(&mut sink);
-    let seen = seen.borrow();
-    assert_eq!(seen.len(), 3, "{seen:?}");
-    assert_eq!(seen[2].version, seen[0].version, "the held version again");
-    assert_eq!(seen[2].frames, [(texture_id(&fixture), 10)]);
+    let publication_records = publication_records.borrow();
+    assert_eq!(publication_records.len(), 3, "{publication_records:?}");
+    assert_eq!(
+        publication_records[2].version, publication_records[0].version,
+        "the held version again"
+    );
+    assert_eq!(publication_records[2].frames, [(texture_id(&fixture), 10)]);
     assert!(
         !fixture.ui_runtime.has_pending_tree_work(),
         "and nothing more"
@@ -430,10 +451,13 @@ pub(crate) fn a_frame_fed_during_a_submit_is_still_owed() {
 /// (ADR-0334 §4): the refused version is not published again for one, the
 /// runner's gate sees nothing owed, and the newest frame waits, one per
 /// texture, for the frame that applies a version.
-pub(crate) fn a_refused_window_costs_no_texture_frame() {
+#[test]
+fn a_refused_window_costs_no_texture_frame() {
     let fixture = mounted(Placement::Small);
-    let seen = Rc::new(RefCell::new(Vec::new()));
-    let mut sink = taking_sink(&fixture, &seen, |_| crate::sink::SubmitVerdict::Refused);
+    let publication_records = Rc::new(RefCell::new(Vec::new()));
+    let mut sink = taking_sink(&fixture, &publication_records, |_| {
+        crate::sink::SubmitVerdict::Refused
+    });
     fixture.ui_runtime.render_frame(&mut sink);
     for shade in 1..=3 {
         feed(&fixture.shared, shade);
@@ -443,8 +467,12 @@ pub(crate) fn a_refused_window_costs_no_texture_frame() {
             "a refused window owes no texture frame"
         );
     }
-    let seen = seen.borrow().clone();
-    assert_eq!(seen.len(), 1, "only the refused frame: {seen:?}");
+    let publication_records = publication_records.borrow().clone();
+    assert_eq!(
+        publication_records.len(),
+        1,
+        "only the refused frame: {publication_records:?}"
+    );
     let registry = fixture
         .ui_runtime
         .texture_registry(fixture.ui_runtime.presentation_id())
@@ -457,12 +485,13 @@ pub(crate) fn a_refused_window_costs_no_texture_frame() {
 /// A window that shows the version it refused takes texture frames again:
 /// of two republishes of one version in flight, the first is refused and the
 /// second shown, and the next texture frame is published with that version.
-pub(crate) fn a_shown_refused_version_takes_texture_frames_again() {
+#[test]
+fn a_shown_refused_version_takes_texture_frames_again() {
     use crate::sink::{FrameSettlement, SubmitVerdict};
 
     let mut fixture = mounted(Placement::Small);
-    let seen = Rc::new(RefCell::new(Vec::new()));
-    let mut sink = taking_sink(&fixture, &seen, |index| match index {
+    let publication_records = Rc::new(RefCell::new(Vec::new()));
+    let mut sink = taking_sink(&fixture, &publication_records, |index| match index {
         1 | 2 => SubmitVerdict::Queued,
         _ => SubmitVerdict::Presented,
     })
@@ -490,17 +519,19 @@ pub(crate) fn a_shown_refused_version_takes_texture_frames_again() {
     feed(&fixture.shared, 3);
     fixture.ui_runtime.render_frame(&mut sink);
 
-    let seen = seen.borrow().clone();
+    let publication_records = publication_records.borrow().clone();
     assert_eq!(
-        seen.len(),
+        publication_records.len(),
         4,
-        "the shown version takes the next texture frame: {seen:?}"
+        "the shown version takes the next texture frame: {publication_records:?}"
     );
     assert!(
-        seen.iter().all(|frame| frame.version == seen[0].version),
-        "{seen:?}"
+        publication_records
+            .iter()
+            .all(|frame| frame.version == publication_records[0].version),
+        "{publication_records:?}"
     );
-    assert_eq!(seen[3].frames, [(texture_id(&fixture), 3)]);
+    assert_eq!(publication_records[3].frames, [(texture_id(&fixture), 3)]);
 }
 
 /// A texture frame fed while the window's new size cannot be laid out (the
@@ -508,15 +539,24 @@ pub(crate) fn a_shown_refused_version_takes_texture_frames_again() {
 /// was applied for the old size, and the repaint the new size asks for is
 /// what carries the frame. The runner's gate sees nothing to do, rather
 /// than a no-present frame every period.
-pub(crate) fn a_texture_frame_while_a_new_size_waits_owes_nothing() {
+#[test]
+fn a_texture_frame_while_a_new_size_waits_owes_nothing() {
     let fixture = mounted(Placement::Gated);
-    let seen = Rc::new(RefCell::new(Vec::new()));
-    let mut sink = taking_sink(&fixture, &seen, |_| crate::sink::SubmitVerdict::Presented);
+    let publication_records = Rc::new(RefCell::new(Vec::new()));
+    let mut sink = taking_sink(&fixture, &publication_records, |_| {
+        crate::sink::SubmitVerdict::Presented
+    });
     fixture.ui_runtime.render_frame(&mut sink);
-    assert_eq!(seen.borrow().len(), 1, "the first frame is shown");
+    assert_eq!(
+        publication_records.borrow().len(),
+        1,
+        "the first frame is shown"
+    );
 
-    let mut resized = taking_sink(&fixture, &seen, |_| crate::sink::SubmitVerdict::Presented)
-        .with_size(SURFACE.0 - 100, SURFACE.1);
+    let mut resized = taking_sink(&fixture, &publication_records, |_| {
+        crate::sink::SubmitVerdict::Presented
+    })
+    .with_size(SURFACE.0 - 100, SURFACE.1);
     feed(&fixture.shared, 9);
     fixture.ui_runtime.render_frame(&mut resized);
     assert!(
@@ -532,12 +572,17 @@ pub(crate) fn a_texture_frame_while_a_new_size_waits_owes_nothing() {
         !fixture.ui_runtime.has_pending_tree_work(),
         "the texture frame owes no frame under the new size"
     );
-    let seen = seen.borrow().clone();
-    assert_eq!(seen.len(), 1, "nothing more is published: {seen:?}");
+    let publication_records = publication_records.borrow().clone();
+    assert_eq!(
+        publication_records.len(),
+        1,
+        "nothing more is published: {publication_records:?}"
+    );
 }
 
 /// Unmounting the widget that owns the registration retires its texture.
-pub(crate) fn unmounting_the_owner_retires_its_texture() {
+#[test]
+fn unmounting_the_owner_retires_its_texture() {
     let fixture = mounted(Placement::Whole);
     let seen = Rc::new(RefCell::new(Vec::new()));
     let mut sink = {
@@ -565,10 +610,11 @@ pub(crate) fn unmounting_the_owner_retires_its_texture() {
 /// A texture frame whose publication the surface withheld is published
 /// again: the registry keeps it until a frame reaches the raster side, and
 /// the retry takes it.
-pub(crate) fn a_texture_frame_not_taken_is_published_again() {
+#[test]
+fn a_texture_frame_not_taken_is_published_again() {
     let fixture = mounted(Placement::Small);
-    let seen = Rc::new(RefCell::new(Vec::new()));
-    let mut sink = taking_sink(&fixture, &seen, |index| {
+    let publication_records = Rc::new(RefCell::new(Vec::new()));
+    let mut sink = taking_sink(&fixture, &publication_records, |index| {
         if index == 1 {
             crate::sink::SubmitVerdict::NotShown
         } else {
@@ -581,17 +627,26 @@ pub(crate) fn a_texture_frame_not_taken_is_published_again() {
     fixture.ui_runtime.render_frame(&mut sink);
     fixture.ui_runtime.render_frame(&mut sink);
 
-    let seen = seen.borrow();
+    let publication_records = publication_records.borrow();
     assert_eq!(
-        seen.len(),
+        publication_records.len(),
         3,
-        "the refused frame is retried, once: {seen:?}"
+        "the refused frame is retried, once: {publication_records:?}"
     );
-    assert_eq!(seen[1].version, seen[0].version);
-    assert!(seen[1].frames.is_empty(), "the refused frame took nothing");
-    assert_eq!(seen[2].version, seen[0].version, "the retry republishes");
     assert_eq!(
-        seen[2].frames,
+        publication_records[1].version,
+        publication_records[0].version
+    );
+    assert!(
+        publication_records[1].frames.is_empty(),
+        "the refused frame took nothing"
+    );
+    assert_eq!(
+        publication_records[2].version, publication_records[0].version,
+        "the retry republishes"
+    );
+    assert_eq!(
+        publication_records[2].frames,
         [(texture_id(&fixture), 9)],
         "and the frame reaches the raster side"
     );
@@ -601,7 +656,8 @@ pub(crate) fn a_texture_frame_not_taken_is_published_again() {
 /// published against the version still on screen and its damage covers the
 /// box the unshown frame changed, though the retry itself changes nothing
 /// more.
-pub(crate) fn a_refused_submit_keeps_its_damage_owed() {
+#[test]
+fn a_refused_submit_keeps_its_damage_owed() {
     let fixture = mounted(Placement::Small);
     let seen = Rc::new(RefCell::new(Vec::new()));
     let mut sink = {

@@ -35,6 +35,8 @@ use std::rc::{Rc, Weak};
 
 use flui_foundation::CreationSite;
 use flui_interaction::focus::{FocusCause, FocusNode};
+use flui_interaction::text_input::TextInputHandle;
+use flui_platform::text::autofill::AutofillFormId;
 use flui_semantics::SemanticsRole;
 use flui_view::EventContextError;
 use flui_view::element::ElementKind;
@@ -99,6 +101,12 @@ pub(crate) struct FormInner {
     /// Set while `reset` visits its fields: a field's change notice then
     /// reports `on_changed` but defers autovalidation to the end.
     resetting: Cell<bool>,
+    /// The mounted form as the system that fills its fields knows it, minted
+    /// when a field first asks.
+    autofill_id: Cell<Option<AutofillFormId>>,
+    /// The text input of the window the form is in, as its fields that the
+    /// system may fill have it.
+    autofill_input: RefCell<Option<TextInputHandle>>,
 }
 
 /// A typed diagnostic emitted when one [`FormHandle`] is requested by two
@@ -125,6 +133,8 @@ impl Drop for FormAttachment {
         self.inner.fields.borrow_mut().clear();
         self.inner.interacted.set(false);
         self.inner.resetting.set(false);
+        self.inner.autofill_id.set(None);
+        self.inner.autofill_input.take();
     }
 }
 
@@ -258,7 +268,9 @@ impl FormHandle {
     }
 
     /// Call every field's `on_saved` with its current value, in registration
-    /// order.
+    /// order. The system then offers to save the user name and the password
+    /// of the form, where its fields name them
+    /// ([`Autofill`](flui_platform::text::store::Autofill)).
     ///
     /// Takes the `&mut EventContext<'_>` of the event callback that saves (a
     /// submit button's press), and hands it to each `on_saved` (ADR-0086 §6):
@@ -272,10 +284,29 @@ impl FormHandle {
     /// effects are not rolled back.
     pub fn save(&self, ctx: &mut EventContext<'_>) -> Result<(), EventContextError> {
         let fields = self.checked_fields(ctx)?;
+        // Read first: a callback may clear the password it took.
+        let input = self.inner.autofill_input.borrow().clone();
+        let login = (self.inner.autofill_id.get().zip(input))
+            .and_then(|(form, input)| input.read_autofill_form(form));
         for field in fields {
             field.save(ctx)?;
         }
+        if let Some(login) = login {
+            login.submit();
+        }
         Ok(())
+    }
+
+    /// The form as the system that fills its fields, which are in the window
+    /// of `input`, knows it.
+    pub(crate) fn autofill_form(&self, input: &TextInputHandle) -> AutofillFormId {
+        let id = (self.inner.autofill_id.get()).unwrap_or_else(AutofillFormId::mint);
+        self.inner.autofill_id.set(Some(id));
+        self.inner
+            .autofill_input
+            .borrow_mut()
+            .get_or_insert_with(|| input.clone());
+        id
     }
 
     /// Every field back to its initial value, its error and interaction

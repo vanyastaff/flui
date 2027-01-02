@@ -237,7 +237,7 @@ pub(crate) fn create_intent(
 
 /// What a document's provider says of it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Described {
+pub(crate) struct DocumentMetadata {
     /// The name it shows (`OpenableColumns.DISPLAY_NAME`), when it shows
     /// one within the length the library copies.
     pub(crate) name: Option<String>,
@@ -316,7 +316,7 @@ pub(crate) trait PickedDocuments: Send + 'static {
     fn len(&self) -> usize;
 
     /// What the provider says of document `index`.
-    fn describe(&mut self, index: usize) -> Described;
+    fn describe(&mut self, index: usize) -> DocumentMetadata;
 
     /// The first `at_most` bytes of document `index`, or all of it when it
     /// holds fewer, read by [`read_bounded`] under `let_go`.
@@ -374,7 +374,7 @@ pub(crate) fn read_picks(
     }
     let described = (0..count)
         .map(|index| documents.describe(index))
-        .collect::<Vec<Described>>();
+        .collect::<Vec<DocumentMetadata>>();
     let names = described
         .iter()
         .map(|document| document.name.as_deref())
@@ -501,7 +501,7 @@ pub(crate) fn request_refusal(refused: ResultRefused) -> DialogError {
 
 /// What a dialog's hold and its request's answer share.
 #[derive(Default)]
-struct Asked {
+struct DialogState {
     /// The request's claim; dropping it finishes the picker.
     ticket: Cell<Option<ResultTicket>>,
     /// Stops the worker's calls into the provider, once there is an answer.
@@ -515,7 +515,7 @@ struct Asked {
 
 /// A dialog's hold: its drop finishes the picker, or stops the read of what
 /// it answered.
-struct PickerHold(Rc<Asked>);
+struct PickerHold(Rc<DialogState>);
 
 impl Drop for PickerHold {
     fn drop(&mut self) {
@@ -585,10 +585,10 @@ impl<P: DocumentPicker> AndroidDialogs<P> {
             }
         };
         let (ticket, answered) = request.into_parts();
-        let asked = Rc::new(Asked::default());
-        asked.ticket.set(Some(ticket));
-        let hold = PickerHold(Rc::clone(&asked));
-        let chosen = Rc::clone(&asked.chosen);
+        let dialog_state = Rc::new(DialogState::default());
+        dialog_state.ticket.set(Some(ticket));
+        let hold = PickerHold(Rc::clone(&dialog_state));
+        let chosen = Rc::clone(&dialog_state.chosen);
         let activity = self.activity.clone();
         let workers = Rc::clone(&self.workers);
         let mut pending = Some((answer, work));
@@ -597,7 +597,7 @@ impl<P: DocumentPicker> AndroidDialogs<P> {
                 return;
             };
             // The request is answered: its claim holds nothing more.
-            drop(asked.ticket.take());
+            drop(dialog_state.ticket.take());
             let documents = match outcome {
                 // The host dropped the request: the caller hears the same.
                 Err(_) => return,
@@ -616,14 +616,14 @@ impl<P: DocumentPicker> AndroidDialogs<P> {
                     // A save the user answered is written whoever waits.
                     let let_go = match after {
                         AfterAnswer::StopsWithCaller => {
-                            if asked.let_go.is_set() {
+                            if dialog_state.let_go.is_set() {
                                 return;
                             }
-                            asked.interrupt.set(Some(interrupt));
-                            asked.let_go.clone()
+                            dialog_state.interrupt.set(Some(interrupt));
+                            dialog_state.let_go.clone()
                         }
                         AfterAnswer::Completes => {
-                            asked.chosen.set(true);
+                            dialog_state.chosen.set(true);
                             LetGo::default()
                         }
                     };

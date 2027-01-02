@@ -26,7 +26,7 @@ use crate::{
             InstanceBatch, LinearGradientInstance, RadialGradientInstance, SweepGradientInstance,
         },
         ramps::PackedRamp,
-        state_stack::{Fitted, GpuStateStack},
+        state_stack::{GpuStateStack, GridRect},
     },
     shaders::keys::lays_a_mask,
 };
@@ -314,11 +314,11 @@ impl DrawBatcher {
         // texels and `uv` stay where they were recorded while the box takes its fitted edges.
         // A mesh has no edge parallel to an axis.
         let recorded = bounds;
-        let fitted = match geometry {
+        let grid_rect = match geometry {
             ShaderGeometry::RoundedBox { .. } => state.fit_edges(bounds).ok(),
             ShaderGeometry::Mesh { .. } => None,
         };
-        let bounds = fitted.as_ref().map_or(bounds, Fitted::local);
+        let bounds = grid_rect.as_ref().map_or(bounds, GridRect::local);
 
         let fill = match shader {
             Shader::Image(image) => Some(ShaderFillPaint::Image(image.clone())),
@@ -357,7 +357,7 @@ impl DrawBatcher {
             packed: placed.packed.unwrap_or(PackedGeometry::ONE_COLOR),
             ramp: &ramp,
             geometry,
-            ends_on_pixels: fitted.is_some()
+            ends_on_pixels: grid_rect.is_some()
                 && matches!(geometry, ShaderGeometry::RoundedBox { radii_x, .. } if radii_x == [0.0; 4]),
             single_coverage: match geometry {
                 ShaderGeometry::Mesh { .. } => {

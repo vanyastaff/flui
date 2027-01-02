@@ -16,13 +16,13 @@ starting with `#` are hidden setup.
 2. **Retiring idle registry owners allocates nothing.** A registry's cleanup custody has a known
    type and is queued directly, not boxed per owner. Retiring owners that have an active run, a
    callback or an arbitrary property capture can allocate.
-3. **Per-tick cost is per resident controller.** `VsyncDriver::tick_all` visits every resident
+3. **Per-tick cost is per resident controller.** `AnimationRegistryDriver::tick_all` visits every resident
    controller once per frame, running or stopped, so a registry of N controllers costs O(N) per
    frame plus the sampling of the running ones. Each step seeks the next registration in an
    ordered map, so a stopped controller costs a cursor step and one controller-state read, not a
    sample. Keep long-lived controllers that are not animating unregistered or disposed when a
    registry holds thousands.
-4. **Idle frames are free of continuous demand.** `Vsync::has_running` is the frame driver's
+4. **Idle frames are free of continuous demand.** `AnimationRegistry::has_running` is the frame driver's
    test for "request another frame". A scan that finds nothing running is remembered until
    something can start a run (a run's frame request, an admission, an attach, an unmute or a
    tick), and a scan that finds a run stops at the first. A parked Normal repeat under Reduce
@@ -120,12 +120,12 @@ Drive many owners from one presentation registry, and share a callback's capture
 ```rust
 # use std::rc::Rc;
 # use std::time::Duration;
-# use flui_animation::{AnimationController, Vsync};
+# use flui_animation::{AnimationController, AnimationRegistry};
 use flui_foundation::{Listenable, ListenerCallback};
-let vsync = Vsync::new();
+let animation_registry = AnimationRegistry::new();
 let d = Duration::from_millis(300);
-let mut first = AnimationController::builder(d).build_on(Some(&vsync));
-let mut second = AnimationController::builder(d).build_on(Some(&vsync));
+let mut first = AnimationController::builder(d).build_on(Some(&animation_registry));
+let mut second = AnimationController::builder(d).build_on(Some(&animation_registry));
 
 let callback: ListenerCallback = Rc::new(|| println!("changed"));
 let _first = first.controller().listen(Rc::clone(&callback));
@@ -149,7 +149,7 @@ Two Criterion targets live in `benches/`, both with `harness = false`:
 | Target | Measures |
 |--------|----------|
 | `animation_bench` | `tween_transform` (f64, offset, color), `curve_eval` (linear, ease-in-out, elastic, three-point cubic), `spring` (`simulation_x_dx`, `simulation_new`, `animated_value_color_frame`), `controller` (`tick_at` for linear, eased, with listeners, friction and spring runs; `curved_value`; `status_fan_out`; `forward`) |
-| `vsync_registry` | `tick_all` over 100 to 10,000 resident controllers, stopped (`stopped_vsync_registry`), running (`running_vsync_registry`), nested at depths 1, 8 and 32 (`nested_vsync_registry`) and mixed (`mixed_vsync_registry`), and `unregister_all` |
+| `animation_registry` | `tick_all` over 100 to 10,000 resident controllers, stopped (`stopped_registry`), running (`running_registry`), nested at depths 1, 8 and 32 (`nested_registry`) and mixed (`mixed_registry`), and `unregister_all` |
 
 Every controller bench measures a controller that is genuinely mid-run: a run too long to finish
 or a simulation that cannot settle in the measured span. A finished run would make `tick_at` an
@@ -161,14 +161,14 @@ only registry lookup.
 Check that the workloads still hold their own assertions, without collecting timings:
 
 ```bash
-cargo bench --profile dev -p flui-animation --bench vsync_registry -- --test
+cargo bench --profile dev -p flui-animation --bench animation_registry -- --test
 ```
 
 Measure a change on your host, on a quiet machine, with the optimized bench profile and the same
 sampling settings before and after:
 
 ```bash
-cargo bench --locked -p flui-animation --bench vsync_registry -- --noplot 'running_vsync_registry/10000|nested_vsync_registry/1000'
+cargo bench --locked -p flui-animation --bench animation_registry -- --noplot 'running_registry/10000|nested_registry/1000'
 ```
 
 For an A/B comparison use `cargo bench -p flui-animation --bench <target> -- --save-baseline <name>` on each commit and `critcmp`

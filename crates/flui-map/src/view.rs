@@ -5,7 +5,9 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_sdk::animation::{Animation as _, AnimationController, DrivenController, Vsync};
+use flui_sdk::animation::{
+    Animation as _, AnimationController, AnimationRegistry, DrivenController,
+};
 use flui_sdk::foundation::{Listenable, Subscription};
 use flui_sdk::geometry::{Offset, Point, RRect, Rect, Size};
 use flui_sdk::painting::paint::Paint;
@@ -15,7 +17,7 @@ use flui_sdk::painting::{CustomPaintContext, CustomPainter, TextSizing};
 use flui_sdk::rendering::objects::StackFit;
 use flui_sdk::scheduler::PostFrameHandle;
 use flui_sdk::view::BoxedView;
-use flui_sdk::view::environment::{MediaQuery, VsyncScope};
+use flui_sdk::view::environment::{AnimationRegistryScope, MediaQuery};
 use flui_sdk::view::handler::{RefCallback, ValueCallback, ref_callback, value_callback};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::scene::{SceneGestures, SceneInput};
@@ -28,7 +30,7 @@ use flui_sdk::widgets::{
 use crate::clusters::{BuildCluster, ClusterPins, MapCluster, MapClusters};
 use crate::geo::{GeoPoint, World};
 use crate::loader::Services;
-use crate::map::{Map, Seen};
+use crate::map::{Map, MoveContext};
 use crate::markers::{MapMarker, pins};
 use crate::rules::MapRules;
 use crate::shapes::{MapGeometry, MapShape, OverPainter};
@@ -229,14 +231,14 @@ impl MapView {
 /// What a [`MapView`] keeps: its tiles, and the clock of those that come in.
 pub struct MapViewState {
     services: Option<Services>,
-    sheet: Rc<RefCell<Option<Shown>>>,
+    sheet: Rc<RefCell<Option<VisibleTiles>>>,
     comes_in: DrivenController,
-    clock: Option<Vsync>,
+    clock: Option<AnimationRegistry>,
     post_frame: Option<PostFrameHandle>,
 }
 
 /// The tiles of a view, which follow its map.
-struct Shown {
+struct VisibleTiles {
     sheet: Rc<Sheet>,
     map: Map,
     _follows: [Subscription; 2],
@@ -282,8 +284,8 @@ impl ViewState<MapView> for MapViewState {
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
         self.post_frame = ctx.post_frame_handle();
-        let clock = VsyncScope::maybe_of(ctx);
-        if !VsyncScope::same_registry(self.clock.as_ref(), clock.as_ref()) {
+        let clock = AnimationRegistryScope::maybe_of(ctx);
+        if !AnimationRegistryScope::same_registry(self.clock.as_ref(), clock.as_ref()) {
             self.clock = clock;
             if let Err(error) = self.comes_in.rebind(self.clock.as_ref()) {
                 tracing::error!(%error, "the tiles of a map lost their frame registry");
@@ -302,7 +304,7 @@ impl ViewState<MapView> for MapViewState {
             .unwrap_or(1.0);
         let is_still = MediaQuery::motion_of(ctx)
             .is_some_and(|motion| motion == flui_sdk::animation::MotionPolicy::Reduce);
-        let laid = Laid {
+        let map_sizer = MapSizer {
             view: view.clone(),
             services: self.services.clone(),
             sheet: Rc::clone(&self.sheet),
@@ -312,7 +314,7 @@ impl ViewState<MapView> for MapViewState {
             is_still,
             sizing: MediaQuery::text_sizing_of(ctx).unwrap_or_else(TextSizing::fixed),
         };
-        let map = LayoutBuilder::new(move |_, constraints| laid.build(constraints.biggest()));
+        let map = LayoutBuilder::new(move |_, constraints| map_sizer.build(constraints.biggest()));
         // The words are a node beside the map's, which is one control of one value.
         let mut parts = vec![Semantics::new().label(&*view.label).child(map).boxed()];
         if view.has_words {
@@ -324,10 +326,10 @@ impl ViewState<MapView> for MapViewState {
 }
 
 /// Builds the map once the size of its view is known.
-struct Laid {
+struct MapSizer {
     view: MapView,
     services: Option<Services>,
-    sheet: Rc<RefCell<Option<Shown>>>,
+    sheet: Rc<RefCell<Option<VisibleTiles>>>,
     clock: AnimationController,
     post_frame: Option<PostFrameHandle>,
     ratio: f64,
@@ -335,7 +337,7 @@ struct Laid {
     sizing: TextSizing,
 }
 
-impl Laid {
+impl MapSizer {
     fn build(&self, size: Size<f64>) -> BoxedView {
         let view = &self.view;
         let map = &view.map;
@@ -347,7 +349,7 @@ impl Laid {
             zooms: view.source.tiles().zooms(),
             view: size,
         };
-        let seen = Seen {
+        let seen = MoveContext {
             rules,
             is_still: self.is_still,
         };
@@ -439,15 +441,15 @@ impl Laid {
     fn sheet(&self, look: Look) -> Option<Rc<Sheet>> {
         let services = self.services.as_ref()?;
         let view = &self.view;
-        if let Some(shown) = &*self.sheet.borrow()
-            && shown.map.is(&view.map)
-            && shown.sheet.serves(&view.source, look.ratio)
+        if let Some(visible_tiles) = &*self.sheet.borrow()
+            && visible_tiles.map.is(&view.map)
+            && visible_tiles.sheet.serves(&view.source, look.ratio)
         {
-            shown.sheet.restyle(view.source.style());
-            shown.sheet.over.draw(&view.shapes);
-            shown.sheet.words.size_by(self.sizing.clone());
-            shown.sheet.look(look);
-            return Some(Rc::clone(&shown.sheet));
+            visible_tiles.sheet.restyle(view.source.style());
+            visible_tiles.sheet.over.draw(&view.shapes);
+            visible_tiles.sheet.words.size_by(self.sizing.clone());
+            visible_tiles.sheet.look(look);
+            return Some(Rc::clone(&visible_tiles.sheet));
         }
         let (clock, post_frame) = (self.clock.clone(), self.post_frame.clone());
         let sheet = Sheet::new(
@@ -484,7 +486,7 @@ impl Laid {
         sheet.over.draw(&view.shapes);
         sheet.words.size_by(self.sizing.clone());
         sheet.look(look);
-        let old = self.sheet.replace(Some(Shown {
+        let old = self.sheet.replace(Some(VisibleTiles {
             sheet: Rc::clone(&sheet),
             map: view.map.clone(),
             _follows: follows,

@@ -130,7 +130,7 @@ impl flui_foundation::inspect::Inspect for RenderCustomSingleChildLayoutBox {
         )]
         out.value(
             "delegate",
-            flui_foundation::inspect::Value::Debug(flui_foundation::inspect::Untyped::new(
+            flui_foundation::inspect::Value::Debug(flui_foundation::inspect::DebugField::new(
                 &self.delegate,
             )),
         );

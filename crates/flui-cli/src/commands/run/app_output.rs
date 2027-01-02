@@ -195,12 +195,12 @@ mod tests {
     /// last line of the state that ends at the grace while the pipe is still open.
     #[test]
     fn a_line_without_an_ending_is_kept_while_the_pipe_stays_open() {
-        struct Held {
+        struct GatedOutput {
             first: Option<&'static [u8]>,
             asked: mpsc::Sender<()>,
             release: mpsc::Receiver<()>,
         }
-        impl Read for Held {
+        impl Read for GatedOutput {
             fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
                 if let Some(bytes) = self.first.take() {
                     buf[..bytes.len()].copy_from_slice(bytes);
@@ -215,7 +215,7 @@ mod tests {
         let record = AppProcesses::default().started();
         let (asked, asked_rx) = mpsc::channel();
         let (release, release_rx) = mpsc::channel();
-        let reader = Held {
+        let reader = GatedOutput {
             first: Some(b"fatal: no newline"),
             asked,
             release: release_rx,

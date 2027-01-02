@@ -24,9 +24,9 @@ use crate::animated::tracked_motion::TrackedMotion;
 /// The blur is a Gaussian, as strong along both axes, its standard deviation in this widget's
 /// units; at the edge of the window it reads what is behind mirrored, so a bar there frosts whole. At
 /// zero nothing behind the child is read, unless it is grouped. A new deviation starts from the one shown now,
-/// at its speed. An ambient `VsyncScope` drives the motion; an unbound presentation settles at its
-/// target synchronously. With [`grouped`](Self::grouped), it samples the backdrop shared by its
-/// nearest [`BackdropGroup`] instead of the live one.
+/// at its speed. An ambient `AnimationRegistryScope` drives the motion; an unbound presentation
+/// settles at its target synchronously. With [`grouped`](Self::grouped), it samples the backdrop
+/// shared by its nearest [`BackdropGroup`] instead of the live one.
 ///
 /// With a [`lens`](Self::lens) it is a pane of glass whose corners, bevel, depth and light move by the
 /// same transition. Turned back midway the glass takes the whole time of the transition again, where

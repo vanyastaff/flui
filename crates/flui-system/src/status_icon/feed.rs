@@ -21,7 +21,7 @@ use super::{Presence, StatusError};
 pub struct StatusFeed(Arc<CrossThreadMutex<State>>);
 
 /// One choice, as the system tells it.
-pub(crate) enum Told {
+pub(crate) enum ChoiceReport {
     Chosen {
         id: MenuEntryId,
         token: Option<ForwardToken>,
@@ -35,7 +35,7 @@ pub(crate) enum Told {
 }
 
 struct State {
-    told: VecDeque<Told>,
+    choice_reports: VecDeque<ChoiceReport>,
     /// Where the icon is, until the application heard it.
     presence: Option<Presence>,
     /// The picture of the menu that is open now.
@@ -52,7 +52,7 @@ impl StatusFeed {
 
     pub(super) fn new(reachable: Reachable) -> Self {
         Self(Arc::new(CrossThreadMutex::new(State {
-            told: VecDeque::new(),
+            choice_reports: VecDeque::new(),
             presence: None,
             open: None,
             ended: None,
@@ -78,17 +78,17 @@ impl StatusFeed {
     /// to the front.
     pub fn chosen(&self, id: MenuEntryId, token: Option<ForwardToken>) {
         self.tell(|state| {
-            if state.told.len() < Self::MAX_WAITING {
-                state.told.push_back(Told::Chosen {
+            if state.choice_reports.len() < Self::MAX_WAITING {
+                state.choice_reports.push_back(ChoiceReport::Chosen {
                     id,
                     token,
                     at: Instant::now(),
                     open: state.open.clone(),
                 });
-            } else if let Some(Told::Missed(missed)) = state.told.back_mut() {
+            } else if let Some(ChoiceReport::Missed(missed)) = state.choice_reports.back_mut() {
                 *missed = missed.saturating_add(1);
             } else {
-                state.told.push_back(Told::Missed(1));
+                state.choice_reports.push_back(ChoiceReport::Missed(1));
             }
         });
     }
@@ -154,9 +154,12 @@ impl StatusFeed {
 
     /// What was chosen since this was asked last, and the picture of the menu that
     /// is open now: both as they were at one moment.
-    pub(crate) fn take(&self) -> (VecDeque<Told>, Option<MenuPicture>) {
+    pub(crate) fn take(&self) -> (VecDeque<ChoiceReport>, Option<MenuPicture>) {
         let mut state = self.0.lock();
-        (std::mem::take(&mut state.told), state.open.clone())
+        (
+            std::mem::take(&mut state.choice_reports),
+            state.open.clone(),
+        )
     }
 
     pub(crate) fn take_presence(&self) -> Option<Presence> {
@@ -170,15 +173,15 @@ impl StatusFeed {
     /// The item is gone: what is told from here on reaches nobody, and the icon is
     /// no way back to the application any more.
     pub(super) fn close(&self) {
-        let (reachable, waker, told) = {
+        let (reachable, waker, choice_reports) = {
             let mut state = self.0.lock();
             (
                 state.reachable.take(),
                 state.waker.take(),
-                std::mem::take(&mut state.told),
+                std::mem::take(&mut state.choice_reports),
             )
         };
-        drop((reachable, waker, told));
+        drop((reachable, waker, choice_reports));
     }
 }
 
@@ -206,7 +209,10 @@ mod tests {
             feed.chosen(id, None);
         }
         let state = feed.0.lock();
-        assert_eq!(state.told.len(), StatusFeed::MAX_WAITING + 1);
-        assert!(matches!(state.told.back(), Some(Told::Missed(5))));
+        assert_eq!(state.choice_reports.len(), StatusFeed::MAX_WAITING + 1);
+        assert!(matches!(
+            state.choice_reports.back(),
+            Some(ChoiceReport::Missed(5))
+        ));
     }
 }

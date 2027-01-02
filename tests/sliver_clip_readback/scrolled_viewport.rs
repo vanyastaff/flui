@@ -74,13 +74,13 @@ impl RenderBox for Rows {
     }
 }
 
-struct Shown {
+struct ScrolledView {
     owner: PipelineOwner,
     scene: SceneHost,
     side: u32,
 }
 
-impl Shown {
+impl ScrolledView {
     fn new(root: TreeNode, ratio: f64) -> Self {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         let (root, _) = tree::mount(&mut owner, root);
@@ -147,7 +147,7 @@ pub(super) fn a_scrolled_viewport_shows_its_rows_on_the_pixels_they_have_without
             };
             viewport = viewport.child(sliver.child(shown));
         }
-        let mut viewport = Shown::new(viewport, ratio);
+        let mut viewport = ScrolledView::new(viewport, ratio);
         let _ = viewport.column(&renderer);
         // As the viewport sums it, since an offset beside it is laid out on the grid.
         let end = position.max_scroll_extent();
@@ -158,7 +158,7 @@ pub(super) fn a_scrolled_viewport_shows_its_rows_on_the_pixels_they_have_without
             let rows = box_node(Rows { scroll, pinned });
             assert_eq!(
                 viewport.column(&renderer),
-                Shown::new(rows, ratio).column(&renderer),
+                ScrolledView::new(rows, ratio).column(&renderer),
                 "scrolled to {scroll} at {ratio}, pinned {pinned}"
             );
         }

@@ -478,7 +478,7 @@ impl ListView {
                 }
             };
             if let Some(extents) = &self.item_extents {
-                let sliver = flui_view::element::SliverVariedExtentList::new(
+                let sliver = flui_view::element::LazyVariedExtentList::new(
                     delegate.item_count,
                     Rc::clone(extents),
                     builder,

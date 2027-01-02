@@ -12,7 +12,7 @@ use flui_native::{HostWindow, OwnerPlatform, Platform as _, WebPlatform};
 use flui_platform::input::keyboard::{Code, Key, KeyPress, KeyState, Modifiers};
 use flui_platform::input::pointer::{PointerButton, PointerEvent, PointerMove};
 use flui_platform::{
-    Cursor, CursorIcon, CursorImage, InputLatency, Launch, OpenTarget, Opened, PlatformInput,
+    Cursor, CursorIcon, CursorImage, InputLatency, Launch, OpenTarget, OpenedItems, PlatformInput,
     SessionEndPhase, SurfaceChange, SystemNavigationState, WindowCommand, WindowExecutionState,
     WindowOptions,
 };
@@ -63,6 +63,12 @@ export async function cursorImageSides(cursor) {
     await image.decode();
     return `${image.naturalWidth}x${image.naturalHeight}`;
 }
+// Whether the browser would ask its user, as the page is told that it goes.
+export function asksBeforeItGoes() {
+    const leaving = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(leaving);
+    return leaving.defaultPrevented;
+}
 export function keyWith(type, key, code, shift, repeat) {
     canvas().dispatchEvent(new KeyboardEvent(type, {
         bubbles: true, cancelable: true, key, code, shiftKey: shift, repeat,
@@ -79,6 +85,18 @@ export function pretendPlatform(platform) {
         Object.defineProperty(navigator, 'userAgentData', { value: { platform }, configurable: true });
     }
 }
+// Each event of the application's start, a refusal taken over.
+let starts = [];
+export function hearStarts() {
+    starts = [];
+    for (const name of ['flui-first-frame', 'flui-start-failed']) {
+        addEventListener(name, (event) => {
+            event.preventDefault();
+            starts.push([name, event.detail?.reason, event.defaultPrevented && 'taken'].filter(Boolean).join(':'));
+        });
+    }
+}
+export function startsHeard() { return starts.join(' '); }
 export function hasRawUpdates() { return 'onpointerrawupdate' in window; }
 // One mouse move to (30, 10) by way of (10, 10) and (20, 10), which the
 // browser held back for the frame.
@@ -138,8 +156,14 @@ extern "C" {
     fn primary_with(kind: &str, buttons: u16, control: bool);
     #[wasm_bindgen(js_name = pretendPlatform)]
     fn pretend_platform(platform: &str);
+    #[wasm_bindgen(js_name = hearStarts)]
+    fn hear_starts();
+    #[wasm_bindgen(js_name = startsHeard)]
+    fn starts_heard() -> String;
     #[wasm_bindgen(js_name = hasRawUpdates)]
     fn has_raw_updates() -> bool;
+    #[wasm_bindgen(js_name = asksBeforeItGoes)]
+    fn asks_before_it_goes() -> bool;
     #[wasm_bindgen(js_name = moveThrough)]
     fn move_through(kind: &str);
 }
@@ -164,6 +188,31 @@ impl Drop for RunningPage {
     fn drop(&mut self) {
         self.owner.quit();
     }
+}
+
+/// The browser asks before the page goes while the window holds unsaved work, and only then: a page that
+/// listens all the time may be kept out of the back/forward cache.
+#[wasm_bindgen_test]
+fn the_page_asks_before_it_goes_while_it_holds_work() {
+    let canvas = HostedCanvas::open();
+    assert!(!asks_before_it_goes());
+    canvas.window.mark_unsaved_work(true);
+    canvas.window.mark_unsaved_work(true);
+    assert!(asks_before_it_goes());
+    canvas.window.mark_unsaved_work(false);
+    assert!(!asks_before_it_goes());
+
+    canvas.window.mark_unsaved_work(true);
+    canvas
+        .window
+        .admit_and_apply(WindowCommand::Close)
+        .expect("a page retires its canvas");
+    assert!(
+        !asks_before_it_goes(),
+        "a window that is gone holds nothing"
+    );
+    canvas.window.mark_unsaved_work(true);
+    assert!(!asks_before_it_goes());
 }
 
 /// The page's title is the window's, and the snapshot holds it.
@@ -284,7 +333,7 @@ fn the_page_s_address_is_the_link_the_application_opens() {
     let page = RunningPage::start();
     assert_eq!(
         page.log.opens(),
-        [Opened::bounded([page_address()], [], OpenTarget::Application, Launch::Cold).0]
+        [OpenedItems::bounded([page_address()], [], OpenTarget::Application, Launch::Cold).0]
     );
 }
 
@@ -523,4 +572,22 @@ fn a_control_click_on_a_mac_is_a_secondary_click() {
     };
     assert_eq!(heard("macOS"), [PointerButton::SECONDARY; 3]);
     assert_eq!(heard("Windows"), [PointerButton::PRIMARY; 3]);
+}
+
+/// A page's script hears that the application has drawn or cannot draw, once
+/// the caller is done, and may take the refusal over.
+#[wasm_bindgen_test]
+async fn a_page_hears_how_the_start_went() {
+    use flui_native::page_start::{PageStart, announce};
+
+    hear_starts();
+    announce(PageStart::FirstFrame);
+    announce(PageStart::NoGraphics);
+    announce(PageStart::Ended);
+    assert_eq!(starts_heard(), "", "nothing runs inside the caller");
+    wait(0).await;
+    assert_eq!(
+        starts_heard(),
+        "flui-first-frame flui-start-failed:browser:taken flui-start-failed:crash:taken"
+    );
 }

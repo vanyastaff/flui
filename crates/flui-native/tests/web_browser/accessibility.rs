@@ -201,7 +201,7 @@ extern "C" {
     #[wasm_bindgen(js_name = placeholderLabel)]
     fn placeholder_label() -> Option<String>;
     #[wasm_bindgen(js_name = activatePlaceholder)]
-    fn activate_placeholder();
+    pub(super) fn activate_placeholder();
     #[wasm_bindgen(js_name = semanticsSlot)]
     fn semantics_slot() -> Option<String>;
     #[wasm_bindgen(js_name = focusPlaceholder)]

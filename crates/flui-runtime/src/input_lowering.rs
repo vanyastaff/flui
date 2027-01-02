@@ -171,7 +171,7 @@ pub fn host_input(
     start: EventTime,
 ) -> Result<Vec<TimedHostInput>, LoweringError> {
     let script = lower(sequence)?;
-    let mut held = Held::default();
+    let mut held = PressedInput::default();
     let mut device = AgentDevice::default();
     let mut rows = Vec::new();
     let mut tick_start = Duration::ZERO;
@@ -635,7 +635,7 @@ fn ime_event(action: &ImeAction) -> Result<ImeEvent, LoweringError> {
 /// keys it pressed. The agent keeps one for each driver lease; [`host_input`] one for the
 /// sequence it plays.
 #[derive(Default)]
-pub(crate) struct Held {
+pub(crate) struct PressedInput {
     /// Its contacts, by name. The one that went down latest is the last, so a release lets them
     /// go from the end.
     pub(crate) pointers: Vec<Contact>,
@@ -715,7 +715,7 @@ impl AgentDevice {
     }
 
     /// Whether the gesture under way is one a contact of `held` began.
-    pub(crate) fn gesture_is_of(&self, held: &Held) -> bool {
+    pub(crate) fn gesture_is_of(&self, held: &PressedInput) -> bool {
         self.under_way.as_ref().is_some_and(|under_way| {
             held.pointers
                 .iter()
@@ -724,7 +724,7 @@ impl AgentDevice {
     }
 
     /// Whether the gesture under way is one a contact of `held` for one of `sources` began.
-    pub(crate) fn gesture_is_from(&self, held: &Held, sources: &[Source]) -> bool {
+    pub(crate) fn gesture_is_from(&self, held: &PressedInput, sources: &[Source]) -> bool {
         self.under_way.as_ref().is_some_and(|under_way| {
             held.pointers.iter().any(|contact| {
                 contact.id == under_way.pointer.id
@@ -1010,7 +1010,7 @@ pub(crate) fn sample(
     })
 }
 
-impl Held {
+impl PressedInput {
     /// The contact of `source`, made when it is first used, with the next pointer id `device`
     /// hands out.
     fn contact(

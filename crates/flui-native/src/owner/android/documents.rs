@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 use flui_foundation::IdMint;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::sync::CrossThreadMutex;
-use flui_platform::{Launch, MAX_OPENED_ITEMS, OpenTarget, Opened, OpenedFile};
+use flui_platform::{Launch, MAX_OPENED_ITEMS, OpenTarget, OpenedFile, OpenedItems};
 
 use super::intent::{Document, Opening};
 
@@ -96,7 +96,7 @@ struct Waiting {
     outcomes: Vec<Option<Outcome>>,
     /// The tickets of the jobs still out, and the document each opens.
     pending: Vec<(NonZeroU64, usize)>,
-    /// The documents past the room an `Opened` leaves, never opened.
+    /// The documents past the room an `OpenedItems` leaves, never opened.
     unread: usize,
     launch: Launch,
     deadline: Instant,
@@ -122,7 +122,7 @@ impl Waiting {
 #[derive(Debug)]
 pub(crate) struct Ready {
     /// What the application hears, bounded.
-    pub(crate) opened: Opened,
+    pub(crate) opened_items: OpenedItems,
     /// Why each document left out was not opened, in the intent's order.
     pub(crate) refused: Vec<OpenRefusal>,
 }
@@ -141,7 +141,7 @@ pub(crate) struct Busy;
 
 impl Openings {
     /// Accept `opening` at `now`: its paths are files at once, each
-    /// `content:` document within the room an `Opened` leaves after its links
+    /// `content:` document within the room an `OpenedItems` leaves after its links
     /// becomes a job, returned to start, and the intent waits behind the
     /// earlier ones until each has an outcome.
     ///
@@ -229,7 +229,7 @@ impl Openings {
                 }
             }
             ready.push(Ready {
-                opened: crate::owner::opened::bounded(
+                opened_items: crate::owner::opened::bounded(
                     intent.links,
                     files,
                     intent.unread,

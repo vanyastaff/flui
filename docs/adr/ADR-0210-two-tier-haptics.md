@@ -2,7 +2,7 @@
 
 - **Status:** Implemented (2026-10-13)
 - **Date:** 2026-10-13
-- **Revised:** 2027-01-01: Decision and Consequences and verification name the haptics test modules and `#[test]` functions directly.
+- **Revised:** 2027-01-01: Decision and Consequences and verification name the haptics test modules and `#[test]` functions directly; 2027-01-01: the tests are named by the module that holds them.
 - **Supersedes:** [ADR-0031](ADR-0031-platform-haptics-capability-and-system-chrome-deferral.md)
   §1–§4 only. ADR-0031 §5, the system chrome deferral, stays in force.
 - **Related:** [ADR-0207](ADR-0207-host-input-boundary-and-timeline.md) (`InputSequenceId`,
@@ -192,10 +192,10 @@ No widget can reach haptics today.
   `Suppressed`, drain on hide, occlusion and close, never played late, a visible surface that
   never presents a frame, a request made outside dispatch with no sequence, presentation
   exactly at the deadline plays, ticket exhaustion degrades to `Immediate`);
-  `stale_haptic_source_plays_on_the_window_actuator`;
+  `degradation::tests`;
   `crates/flui-widgets/tests/haptics.rs` (`the_user_preference_suppresses_both_tiers`,
   `a_switched_off_subtree_suppresses_both_tiers`,
-  `turning_the_switch_back_on_reaches_the_mounted_element`); `haptic_degradation_table`, one row
+  `turning_the_switch_back_on_reaches_the_mounted_element`); `degradation::tests`, one test
   set per backend over its pure mapping functions; haptics rows in `assert_backend_conforms`.
 - CI executes the headless backend, the queue, the builder and every backend's mapping table
   (pure functions). Actual vibration runs on a native host only: Windows pen, iOS Core Haptics

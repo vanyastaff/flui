@@ -136,9 +136,100 @@ type Result<T> = std::result::Result<T, ImageLoadErrorKind>;
 /// within one cache; each cache keeps its own decoded images.
 #[derive(Clone)]
 pub struct ImageSource {
-    key: SourceKey,
+    key: PrehashedKey,
     /// What the bytes are read with.
     reader: Reader,
+}
+
+/// [`SourceKey`] paired with its process-seeded SipHash computed once at
+/// construction so every `entries` and `pending` probe hashes a single `u64`
+/// instead of re-hashing full URLs or file paths.
+#[derive(Clone)]
+struct PrehashedKey {
+    hash: u64,
+    inner: SourceKey,
+}
+
+impl PrehashedKey {
+    fn new(inner: SourceKey) -> Self {
+        let hash = match &inner {
+            // `EncodedImage` already carries a process-seeded SipHash of its bytes.
+            SourceKey::Memory(image) => image.precomputed_hash() ^ 0x9e37_79b9_7f4a_7c15,
+            other => super::encoded::sip_hash_one(other),
+        };
+        Self { hash, inner }
+    }
+}
+
+impl PartialEq for PrehashedKey {
+    fn eq(&self, other: &Self) -> bool {
+        if self.hash != other.hash {
+            return false;
+        }
+        match (&self.inner, &other.inner) {
+            (
+                SourceKey::Network {
+                    url: a,
+                    authority: auth_a,
+                },
+                SourceKey::Network {
+                    url: b,
+                    authority: auth_b,
+                },
+            ) => auth_a == auth_b && (Arc::ptr_eq(a, b) || a == b),
+            (SourceKey::File(a), SourceKey::File(b)) => Arc::ptr_eq(a, b) || a == b,
+            (a, b) => a == b,
+        }
+    }
+}
+
+impl Eq for PrehashedKey {}
+
+impl std::hash::Hash for PrehashedKey {
+    #[inline]
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u64(self.hash);
+    }
+}
+
+impl std::fmt::Debug for PrehashedKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.inner.fmt(f)
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct PrehashedBuildHasher;
+
+#[derive(Default)]
+struct PrehashedHasher(u64);
+
+impl std::hash::BuildHasher for PrehashedBuildHasher {
+    type Hasher = PrehashedHasher;
+
+    #[inline]
+    fn build_hasher(&self) -> Self::Hasher {
+        PrehashedHasher(0)
+    }
+}
+
+impl std::hash::Hasher for PrehashedHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 = self.0.rotate_left(8) ^ u64::from(byte);
+        }
+    }
+
+    #[inline]
+    fn write_u64(&mut self, value: u64) {
+        self.0 = value;
+    }
 }
 
 /// What a source's image is kept and its load shared under. It holds no
@@ -183,10 +274,10 @@ impl ImageSource {
     #[must_use]
     pub fn asset(key: AssetKey, bundle: &AssetBundle) -> Self {
         Self {
-            key: SourceKey::Asset {
+            key: PrehashedKey::new(SourceKey::Asset {
                 key,
                 authority: bundle.authority(),
-            },
+            }),
             reader: Reader::Bundle(bundle.clone()),
         }
     }
@@ -198,10 +289,10 @@ impl ImageSource {
     #[must_use]
     pub fn network(url: impl Into<Arc<str>>, http: &Http) -> Self {
         Self {
-            key: SourceKey::Network {
+            key: PrehashedKey::new(SourceKey::Network {
                 url: url.into(),
                 authority: http.authority(),
-            },
+            }),
             reader: Reader::Http(http.clone(), Keep::OldFirst),
         }
     }
@@ -223,7 +314,7 @@ impl ImageSource {
     #[must_use]
     pub fn memory(image: EncodedImage) -> Self {
         Self {
-            key: SourceKey::Memory(image),
+            key: PrehashedKey::new(SourceKey::Memory(image)),
             reader: Reader::Local,
         }
     }
@@ -237,7 +328,7 @@ impl ImageSource {
     #[must_use]
     pub fn file(path: impl AsRef<Path>) -> Self {
         Self {
-            key: SourceKey::File(Arc::from(path.as_ref())),
+            key: PrehashedKey::new(SourceKey::File(Arc::from(path.as_ref()))),
             reader: Reader::Local,
         }
     }
@@ -245,7 +336,7 @@ impl ImageSource {
     /// The key, for an asset source.
     #[must_use]
     pub fn asset_key(&self) -> Option<&AssetKey> {
-        match &self.key {
+        match &self.key.inner {
             SourceKey::Asset { key, .. } => Some(key),
             SourceKey::Network { .. } | SourceKey::Memory(_) | SourceKey::File(_) => None,
         }
@@ -254,7 +345,7 @@ impl ImageSource {
     /// The URL, for a network source.
     #[must_use]
     pub fn url(&self) -> Option<&str> {
-        match &self.key {
+        match &self.key.inner {
             SourceKey::Network { url, .. } => Some(url),
             SourceKey::Asset { .. } | SourceKey::Memory(_) | SourceKey::File(_) => None,
         }
@@ -263,7 +354,7 @@ impl ImageSource {
     /// The path, for a file source.
     #[must_use]
     pub fn path(&self) -> Option<&Path> {
-        match &self.key {
+        match &self.key.inner {
             SourceKey::File(path) => Some(path),
             SourceKey::Asset { .. } | SourceKey::Network { .. } | SourceKey::Memory(_) => None,
         }
@@ -293,7 +384,7 @@ impl std::fmt::Debug for ImageSource {
 /// The asset key, the URL, the path, or the length of bytes in memory.
 impl std::fmt::Display for ImageSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.key {
+        match &self.key.inner {
             SourceKey::Asset { key, .. } => std::fmt::Display::fmt(key, f),
             SourceKey::Network { url, .. } => f.write_str(url),
             SourceKey::Memory(image) => write!(f, "{} encoded bytes", image.bytes().len()),
@@ -369,19 +460,19 @@ impl std::fmt::Debug for LoadServices {
 }
 
 /// The bytes of one source, read on the IO lane.
-type Fetch = Pin<Box<dyn Future<Output = Result<Encoded>> + Send>>;
+type Fetch = Pin<Box<dyn Future<Output = Result<EncodedSource>> + Send>>;
 
 /// The encoded bytes a load decodes: read for it, or shared with the source
 /// that holds them, so bytes in memory are never copied to be decoded.
 /// Cloning shares them, so an entry keeps the bytes its upgrade decodes
 /// without a copy.
 #[derive(Clone)]
-enum Encoded {
+enum EncodedSource {
     Read(Arc<Vec<u8>>),
     Held(Arc<[u8]>),
 }
 
-impl Encoded {
+impl EncodedSource {
     /// Bytes read from a source, their allocation shrunk to their length: the
     /// budget charges an entry's kept bytes by length, and a source may hand
     /// over a buffer with spare capacity.
@@ -405,7 +496,7 @@ struct Entry {
     decoded: DecodedImage,
     /// `None` once the decode holds the whole source, after memory pressure
     /// dropped them, and for a source in memory, whose key holds its bytes.
-    encoded: Option<Encoded>,
+    encoded_source: Option<EncodedSource>,
 }
 
 /// What a load needs of the entry it upgrades.
@@ -415,16 +506,16 @@ struct Upgrade {
     /// so every request the entry covered stays covered.
     floor: SizeFloor,
     /// The entry's encoded bytes, decoded without a fetch; `None` fetches.
-    encoded: Option<Encoded>,
+    encoded_source: Option<EncodedSource>,
 }
 
 /// A source's size in pixels and the decoded size a load keeps at least.
 type SizeFloor = Option<((u32, u32), (u32, u32))>;
 
 /// A decode and the bytes it was decoded from.
-struct Decoded {
+struct DecodeResult {
     image: DecodedImage,
-    encoded: Encoded,
+    encoded_source: EncodedSource,
 }
 
 /// The size in pixels of `image`.
@@ -558,16 +649,16 @@ enum LoadSlot {
 struct State {
     /// One entry per source, unbounded by count: [`DecodedImages::budget`]
     /// bounds it by bytes.
-    entries: lru::LruCache<SourceKey, Entry>,
+    entries: lru::LruCache<PrehashedKey, Entry, PrehashedBuildHasher>,
     /// Sum of what `entries` holds: each decode's pixel bytes, the encoded
     /// bytes an entry keeps, and those a memory source's key keeps alive
     /// ([`charged`]).
     bytes: usize,
     #[expect(
         clippy::disallowed_types,
-        reason = "keyed by asset paths and network URLs an application or its content supplies, so the table keeps SipHash's random seed against chosen collisions"
+        reason = "PrehashedKey hashes asset paths and network URLs with a process-seeded SipHash RandomState against chosen collisions"
     )]
-    pending: std::collections::HashMap<SourceKey, Pending>,
+    pending: std::collections::HashMap<PrehashedKey, Pending, PrehashedBuildHasher>,
     /// The admission order the next started load takes.
     next_order: AdmissionOrder,
     /// Memory pressure events so far. A load notes it at admission, and one
@@ -595,18 +686,18 @@ impl State {
             let Some((key, entry)) = self.entries.pop_lru() else {
                 break;
             };
-            self.bytes = self.bytes.saturating_sub(charged(&key, &entry));
+            self.bytes = self.bytes.saturating_sub(charged(&key.inner, &entry));
             retired.push(entry);
         }
     }
 
     /// Takes the encoded bytes every entry keeps: an entry below its source
     /// then fetches again to grow.
-    fn drop_encoded(&mut self, retired: &mut Vec<Encoded>) {
+    fn drop_encoded(&mut self, retired: &mut Vec<EncodedSource>) {
         for (_, entry) in &mut self.entries {
-            if let Some(encoded) = entry.encoded.take() {
-                self.bytes = self.bytes.saturating_sub(encoded.as_bytes().len());
-                retired.push(encoded);
+            if let Some(encoded_source) = entry.encoded_source.take() {
+                self.bytes = self.bytes.saturating_sub(encoded_source.as_bytes().len());
+                retired.push(encoded_source);
             }
         }
     }
@@ -683,9 +774,9 @@ impl DecodedImages {
     pub(crate) fn new(budget: usize, decode_threads: NonZeroUsize) -> Self {
         Self {
             state: CrossThreadMutex::new(State {
-                entries: lru::LruCache::unbounded(),
+                entries: lru::LruCache::unbounded_with_hasher(PrehashedBuildHasher),
                 bytes: 0,
-                pending: std::collections::HashMap::new(),
+                pending: std::collections::HashMap::with_hasher(PrehashedBuildHasher),
                 next_order: 0,
                 pressure_epoch: 0,
                 waiter_ids: IdMint::new(),
@@ -709,20 +800,15 @@ impl DecodedImages {
     ) -> Option<DecodedImage> {
         if request.is_full() {
             let mut state = self.state.lock();
-            let covers = state.entries.peek(&source.key).is_some_and(|entry| {
+            let kept = state.entries.peek(&source.key).and_then(|entry| {
                 let target = (
                     entry.decoded.source_size.0.max(1),
                     entry.decoded.source_size.1.max(1),
                 );
-                entry.decoded.covers(target)
-            });
-            if !covers {
-                return None;
-            }
-            return state
-                .entries
-                .get(&source.key)
-                .map(|entry| entry.decoded.clone());
+                entry.decoded.covers(target).then(|| entry.decoded.clone())
+            })?;
+            state.entries.promote(&source.key);
+            return Some(kept);
         }
         let kept = self
             .state
@@ -795,7 +881,7 @@ impl DecodedImages {
                         }
                         Some(Upgrade {
                             floor: Some((source_size, pixel_size(&entry.decoded))),
-                            encoded: entry.encoded.clone(),
+                            encoded_source: entry.encoded_source.clone(),
                         })
                     }
                     _ => {
@@ -1010,8 +1096,9 @@ impl DecodedImages {
         services: LoadServices,
         upgrade: Option<Upgrade>,
     ) -> Run {
-        let (floor, kept) =
-            upgrade.map_or((None, None), |upgrade| (upgrade.floor, upgrade.encoded));
+        let (floor, kept) = upgrade.map_or((None, None), |upgrade| {
+            (upgrade.floor, upgrade.encoded_source)
+        });
         // An upgrade from kept bytes fetches nothing.
         let fetch = match kept {
             Some(bytes) => Box::pin(std::future::ready(Ok(bytes))) as Fetch,
@@ -1153,7 +1240,7 @@ impl DecodedImages {
         &self,
         source: &ImageSource,
         ticket: &Arc<LoadTicket>,
-        outcome: Option<Result<Decoded>>,
+        outcome: Option<Result<DecodeResult>>,
     ) {
         let mut retired = Vec::new();
         let (pending, answer) = {
@@ -1173,8 +1260,14 @@ impl DecodedImages {
                 .expect("BUG: the pending entry was present under the same lock");
             let keeps_bytes = pending.pressure_epoch == state.pressure_epoch;
             let answer = outcome.map(|outcome| {
-                outcome.map(|decoded| {
-                    self.keep(&mut state, &source.key, decoded, keeps_bytes, &mut retired)
+                outcome.map(|decode_result| {
+                    self.keep(
+                        &mut state,
+                        &source.key,
+                        decode_result,
+                        keeps_bytes,
+                        &mut retired,
+                    )
                 })
             });
             (pending, answer)
@@ -1234,7 +1327,7 @@ impl DecodedImages {
         first.resume();
     }
 
-    /// Keeps `decoded` as the entry under `key` within the budget, and
+    /// Keeps `decode_result` as the entry under `key` within the budget, and
     /// returns what answers the load: the entry kept in its place when it
     /// answers another source size or holds more pixels, else the decode.
     /// `keeps_bytes` is false for a load admitted before memory pressure,
@@ -1242,12 +1335,15 @@ impl DecodedImages {
     fn keep(
         &self,
         state: &mut State,
-        key: &SourceKey,
-        decoded: Decoded,
+        key: &PrehashedKey,
+        decode_result: DecodeResult,
         keeps_bytes: bool,
         retired: &mut Vec<Entry>,
     ) -> DecodedImage {
-        let Decoded { image, encoded } = decoded;
+        let DecodeResult {
+            image,
+            encoded_source,
+        } = decode_result;
         if let Some(entry) = state.entries.get(key)
             && (entry.decoded.source_size != image.source_size
                 || !image.covers(pixel_size(&entry.decoded)))
@@ -1257,10 +1353,10 @@ impl DecodedImages {
             return entry.decoded.clone();
         }
         let below_source = pixel_size(&image) != image.source_size;
-        let in_memory = matches!(key, SourceKey::Memory(_));
+        let in_memory = matches!(key.inner, SourceKey::Memory(_));
         let mut entry = Entry {
             decoded: image.clone(),
-            encoded: (keeps_bytes && below_source && !in_memory).then_some(encoded),
+            encoded_source: (keeps_bytes && below_source && !in_memory).then_some(encoded_source),
         };
         // What the other entries hold: the one this decode replaces is not
         // charged beside it.
@@ -1268,9 +1364,9 @@ impl DecodedImages {
             state
                 .entries
                 .peek(key)
-                .map_or(0, |replaced| charged(key, replaced)),
+                .map_or(0, |replaced| charged(&key.inner, replaced)),
         );
-        let mut size = charged(key, &entry);
+        let mut size = charged(&key.inner, &entry);
         if others
             .checked_add(size)
             .is_none_or(|total| total > self.budget)
@@ -1279,14 +1375,14 @@ impl DecodedImages {
             // evict another entry, or pass the budget alone, is kept without
             // them, and a larger request then fetches again, as after memory
             // pressure. Entries are evicted only for its pixels.
-            entry.encoded = None;
-            size = charged(key, &entry);
+            entry.encoded_source = None;
+            size = charged(&key.inner, &entry);
             if size > self.budget {
                 return image;
             }
         }
         if let Some(replaced) = state.entries.pop(key) {
-            state.bytes = state.bytes.saturating_sub(charged(key, &replaced));
+            state.bytes = state.bytes.saturating_sub(charged(&key.inner, &replaced));
             retired.push(replaced);
         }
         state.trim_to(self.budget - size, retired);
@@ -1348,14 +1444,14 @@ impl DecodedImages {
     /// run on, and keep no encoded bytes when they settle.
     pub(crate) fn reclaim(&self, level: MemoryPressureLevel) {
         let mut retired = Vec::new();
-        let mut encoded = Vec::new();
+        let mut encoded_sources = Vec::new();
         {
             let mut state = self.state.lock();
             state.pressure_epoch = state
                 .pressure_epoch
                 .checked_add(1)
                 .expect("BUG: a cache was reclaimed 2^64 times");
-            state.drop_encoded(&mut encoded);
+            state.drop_encoded(&mut encoded_sources);
             let limit = match level {
                 MemoryPressureLevel::Moderate => self.budget / 2,
                 _ => 0,
@@ -1363,7 +1459,7 @@ impl DecodedImages {
             state.trim_to(limit, &mut retired);
         }
         drop(retired);
-        drop(encoded);
+        drop(encoded_sources);
     }
 
     /// The size the load `ticket` names keeps of a source of `source_size`
@@ -1380,7 +1476,7 @@ impl DecodedImages {
     /// the later ones are discarded.
     fn decode_size(
         &self,
-        key: &SourceKey,
+        key: &PrehashedKey,
         ticket: &Arc<LoadTicket>,
         source_size: (u32, u32),
         floor: SizeFloor,
@@ -1460,10 +1556,10 @@ impl DecodedImages {
         self: &Arc<Self>,
         source: &ImageSource,
         ticket: &Arc<LoadTicket>,
-        bytes: Encoded,
+        bytes: EncodedSource,
         lanes: &Lanes,
         floor: SizeFloor,
-    ) -> Option<Result<Decoded>> {
+    ) -> Option<Result<DecodeResult>> {
         if ticket.is_cancelled() {
             return None;
         }
@@ -1493,9 +1589,9 @@ impl DecodedImages {
                 .map_err(ImageLoadErrorKind::Decode)
             });
             Some(match decoded {
-                Some(decoded) => decoded.map(|image| Decoded {
+                Some(decoded) => decoded.map(|image| DecodeResult {
                     image,
-                    encoded: bytes,
+                    encoded_source: bytes,
                 }),
                 None => Err(panicked(caught)),
             })
@@ -1547,7 +1643,7 @@ impl DecodedImages {
 /// the bundle it was built with, a network image with its client, a file
 /// through [`read_bounded`]; bytes in memory are shared as they are.
 fn fetch(source: &ImageSource) -> Fetch {
-    match (&source.key, &source.reader) {
+    match (&source.key.inner, &source.reader) {
         (SourceKey::Asset { key, .. }, Reader::Bundle(bundle)) => {
             // The read is made inside the future: a source's `load` is host
             // code, and only the run's polls are contained.
@@ -1556,22 +1652,22 @@ fn fetch(source: &ImageSource) -> Fetch {
                 bundle
                     .load(&key, MAX_ENCODED_IMAGE_BYTES)
                     .await
-                    .map(Encoded::read)
+                    .map(EncodedSource::read)
                     .map_err(ImageLoadErrorKind::from_asset)
             })
         }
         (SourceKey::Network { url, .. }, Reader::Http(http, keep)) => {
             let read = fetch_over_http(Arc::clone(url), http.clone(), *keep);
-            Box::pin(async move { read.await.map(Encoded::read) })
+            Box::pin(async move { read.await.map(EncodedSource::read) })
         }
         (SourceKey::Memory(image), Reader::Local) => {
-            Box::pin(std::future::ready(Ok(Encoded::Held(image.shared()))))
+            Box::pin(std::future::ready(Ok(EncodedSource::Held(image.shared()))))
         }
         (SourceKey::File(path), Reader::Local) => {
             let read = read_bounded(path.to_path_buf(), MAX_ENCODED_IMAGE_BYTES);
             Box::pin(async move {
                 read.await
-                    .map(Encoded::read)
+                    .map(EncodedSource::read)
                     .map_err(ImageLoadErrorKind::from_file)
             })
         }
@@ -1609,7 +1705,7 @@ async fn fetch_over_http(url: Arc<str>, http: Http, keep: Keep) -> Result<Vec<u8
 /// fails this load with [`ImageLoadErrorKind::Panicked`] instead of
 /// unwinding through the lane or the request that polls it. The fetch is
 /// dropped, under containment too, as soon as it ends.
-fn contained(fetch: Fetch) -> impl Future<Output = Result<Encoded>> {
+fn contained(fetch: Fetch) -> impl Future<Output = Result<EncodedSource>> {
     let mut fetch = Some(fetch);
     std::future::poll_fn(move |ctx| {
         let running = fetch
@@ -1663,7 +1759,7 @@ struct Completion {
 
 impl Completion {
     /// Hands `outcome` to the load's waiters; `None` closes them.
-    fn settle(mut self, outcome: Option<Result<Decoded>>) {
+    fn settle(mut self, outcome: Option<Result<DecodeResult>>) {
         self.settled = true;
         self.images.complete(&self.source, &self.ticket, outcome);
     }
@@ -2027,9 +2123,9 @@ fn charged(key: &SourceKey, entry: &Entry) -> usize {
         SourceKey::Asset { .. } | SourceKey::Network { .. } | SourceKey::File(_) => 0,
     };
     let kept = entry
-        .encoded
+        .encoded_source
         .as_ref()
-        .map_or(0, |encoded| encoded.as_bytes().len());
+        .map_or(0, |encoded_source| encoded_source.as_bytes().len());
     entry
         .decoded
         .pixels
@@ -2244,7 +2340,7 @@ mod tests {
                 &key,
                 &super::Entry {
                     decoded: DecodedImage::full(pixels),
-                    encoded: None,
+                    encoded_source: None,
                 },
             )
         };
@@ -2253,5 +2349,42 @@ mod tests {
             32 + 8
         );
         assert_eq!(charge(Image::from_rgba8(8, 8, red)), 8 * 8 * 4);
+    }
+
+    #[test]
+    fn prehashed_source_key_matches_distinct_allocations_and_separates_authorities() {
+        use std::hash::{BuildHasher, Hash};
+
+        let url_a: Arc<str> = Arc::from("https://example.com/banner.png");
+        let url_b: Arc<str> = Arc::from(String::from("https://example.com/banner.png"));
+        assert!(!Arc::ptr_eq(&url_a, &url_b));
+
+        let path_a = ImageSource::file("assets/photo.png");
+        let path_b = ImageSource::file(std::path::PathBuf::from("assets/photo.png"));
+        assert_eq!(path_a, path_a.clone());
+        assert_eq!(path_a, path_b);
+        assert_eq!(
+            super::PrehashedBuildHasher.hash_one(&path_a.key),
+            super::PrehashedBuildHasher.hash_one(&path_b.key)
+        );
+
+        let mem_a = ImageSource::memory(EncodedImage::new(vec![10, 20, 30, 40]));
+        let mem_b = ImageSource::memory(EncodedImage::new(vec![10, 20, 30, 40]));
+        let mem_c = ImageSource::memory(EncodedImage::new(vec![10, 20, 30, 41]));
+        assert_eq!(mem_a, mem_b);
+        assert_ne!(mem_a, mem_c);
+        assert_ne!(mem_a, path_a);
+
+        // Forged hash equality still compares underlying paths / bytes.
+        let mut forged = super::PrehashedKey {
+            hash: path_a.key.hash,
+            inner: super::SourceKey::File(Arc::from(std::path::Path::new("assets/other.png"))),
+        };
+        assert_ne!(path_a.key, forged);
+        let mut hasher = super::PrehashedHasher::default();
+        forged.hash(&mut hasher);
+        assert_eq!(std::hash::Hasher::finish(&hasher), path_a.key.hash);
+        forged.hash = 0;
+        assert_ne!(path_a.key, forged);
     }
 }

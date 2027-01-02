@@ -55,7 +55,7 @@ pub(crate) enum Ending {
 
 /// A recording that ended with its `end` row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Recorded {
+pub(crate) struct FinishedRecording {
     /// What the app says it came to.
     pub(crate) summary: RecordSummary,
     /// Why it ended.
@@ -86,7 +86,7 @@ pub(crate) enum RecordFailure {
 /// One recording on its way to its files: the connection's thread writes the rows, the command
 /// starts it, waits for its end and stops it ([`Self::run`]).
 pub(crate) struct Recording<W: Send> {
-    written: Arc<CrossThreadMutex<Written<W>>>,
+    writer: Arc<CrossThreadMutex<RecordingWriter<W>>>,
     /// Closed by the sink once the recording is over, and with the conversation.
     over: mpsc::Receiver<Infallible>,
 }
@@ -98,7 +98,7 @@ impl<W: Write + Send + 'static> Recording<W> {
         out: W,
         native: Option<NativeFiles>,
     ) -> (Self, impl FnMut(Event) + Send + 'static) {
-        let written = Arc::new(CrossThreadMutex::new(Written {
+        let writer = Arc::new(CrossThreadMutex::new(RecordingWriter {
             out,
             native,
             rows: 0,
@@ -109,15 +109,15 @@ impl<W: Write + Send + 'static> Recording<W> {
         }));
         let (going_on, over) = mpsc::channel();
         let sink = {
-            let written = Arc::clone(&written);
+            let writer = Arc::clone(&writer);
             let mut going_on = Some(going_on);
             move |event| {
-                if written.lock().event(event) {
+                if writer.lock().event(event) {
                     drop(going_on.take());
                 }
             }
         };
-        (Self { written, over }, sink)
+        (Self { writer, over }, sink)
     }
 
     /// Records `params` over `app`, whose events go to this recording's sink, until `stop` answers
@@ -127,18 +127,18 @@ impl<W: Write + Send + 'static> Recording<W> {
         app: &mut Driver,
         params: RecordParams,
         stop: impl Fn() -> bool,
-    ) -> Result<Recorded, RecordFailure> {
+    ) -> Result<FinishedRecording, RecordFailure> {
         let started = app
             .call::<RecordingStart>(params)
             .map_err(|error| RecordFailure::Start(of_its_run(error, app)))?;
         let ours = RecordStopParams::new(started.window, started.recording);
-        let mut is_over = self.written.lock().start(&started);
+        let mut is_over = self.writer.lock().start(&started);
         while !is_over && !stop() {
             is_over = self.over.recv_timeout(POLL) == Err(RecvTimeoutError::Disconnected);
         }
         // An app that ended the recording itself let its lease go with it, so a stop would be
         // answered `gone`; one that went is asked, and the refusal says how.
-        let ended = self.written.lock().is_over();
+        let ended = self.writer.lock().is_over();
         let stopped = (!ended).then(|| {
             app.call::<RecordingStop>(ours)
                 .map_err(|error| of_its_run(error, app))
@@ -146,19 +146,19 @@ impl<W: Write + Send + 'static> Recording<W> {
         // The rows admitted before the stop, and the `end` row, were written before its answer
         // was handed over.
         let (_, lost) = app.take_events();
-        self.written.lock().outcome(stopped, lost)
+        self.writer.lock().outcome(stopped, lost)
     }
 
     /// The native streams, for their files to be finished: once `app` has gone, whose sink
     /// writes to them.
     pub(crate) fn into_native(self, app: Driver) -> Option<NativeFiles> {
         drop(app);
-        self.written.lock().native.take()
+        self.writer.lock().native.take()
     }
 }
 
 /// The rows of one recording, as they are written.
-struct Written<W: Send> {
+struct RecordingWriter<W: Send> {
     out: W,
     /// Where the native streams go, when the recording holds them.
     native: Option<NativeFiles>,
@@ -185,14 +185,14 @@ enum Stage {
         /// The rows the tap lost, as the `end` row counts them.
         lost_rows: u64,
     },
-    /// Nothing more is written; the failure until it is told ([`Written::outcome`]).
+    /// Nothing more is written; the failure until it is told ([`RecordingWriter::outcome`]).
     Failed(Option<RecordFailure>),
 }
 
 /// The window a recording was started on and its number, which counts in that window alone.
 type Of = (WindowId, RecordingNumber);
 
-impl<W: Write + Send> Written<W> {
+impl<W: Write + Send> RecordingWriter<W> {
     /// Whether the recording needs no more rows.
     fn is_over(&self) -> bool {
         matches!(self.stage, Stage::Ended { .. } | Stage::Failed(_))
@@ -287,7 +287,7 @@ impl<W: Write + Send> Written<W> {
         &mut self,
         stopped: Option<Result<RecordSummary, Error>>,
         lost: u64,
-    ) -> Result<Recorded, RecordFailure> {
+    ) -> Result<FinishedRecording, RecordFailure> {
         let failure = match (&mut self.stage, stopped) {
             (Stage::Failed(failure), _) => {
                 failure.take().unwrap_or_else(|| RecordFailure::Broken {
@@ -299,7 +299,7 @@ impl<W: Write + Send> Written<W> {
                 self.broken(format!("{lost} events were lost before they were written"))
             }
             (Stage::Ended { .. }, Some(Ok(summary))) => {
-                return Ok(Recorded {
+                return Ok(FinishedRecording {
                     summary,
                     ending: Ending::Stopped,
                 });
@@ -307,7 +307,7 @@ impl<W: Write + Send> Written<W> {
             // It ended before it was asked to, or while it was: the `end` row carries what the
             // summary would.
             (Stage::Ended { lost_rows, .. }, None | Some(Err(_))) => {
-                return Ok(Recorded {
+                return Ok(FinishedRecording {
                     summary: RecordSummary::new(self.rows, *lost_rows, true),
                     ending: Ending::ByApp,
                 });
@@ -424,7 +424,7 @@ mod tests {
         let (recording, mut sink) = Recording::new(disk.clone(), None);
         sink(event(&deadline(1)));
         assert!(disk.lines().is_empty(), "no row without its header");
-        assert!(!recording.written.lock().start(&started()));
+        assert!(!recording.writer.lock().start(&started()));
         sink(event(&deadline(2)));
         assert_eq!(disk.lines().len(), 3);
         assert_eq!(disk.lines()[1..], [deadline(1), deadline(2)]);
@@ -458,9 +458,9 @@ mod tests {
         assert!(is_going_on(&recording));
         sink(long);
         assert!(!is_going_on(&recording));
-        assert!(recording.written.lock().start(&started()));
+        assert!(recording.writer.lock().start(&started()));
         assert!(matches!(
-            recording.written.lock().outcome(None, 0),
+            recording.writer.lock().outcome(None, 0),
             Err(RecordFailure::Start(Error::Protocol { .. }))
         ));
         assert!(
@@ -475,14 +475,14 @@ mod tests {
     fn a_line_that_cannot_be_written_ends_the_recording() {
         let disk = Disk::with_room(2);
         let (recording, mut sink) = Recording::new(disk.clone(), None);
-        assert!(!recording.written.lock().start(&started()));
+        assert!(!recording.writer.lock().start(&started()));
         sink(event(&deadline(1)));
         assert!(is_going_on(&recording));
         sink(event(&deadline(2)));
         assert!(!is_going_on(&recording));
         sink(event(&json!({ "end": { "lost_rows": 0 } })));
         assert!(matches!(
-            recording.written.lock().outcome(None, 0),
+            recording.writer.lock().outcome(None, 0),
             Err(RecordFailure::Write(error)) if error.kind() == io::ErrorKind::StorageFull
         ));
         disk.free();
@@ -494,9 +494,9 @@ mod tests {
         );
 
         let (recording, _sink) = Recording::new(Disk::with_room(0), None);
-        assert!(recording.written.lock().start(&started()));
+        assert!(recording.writer.lock().start(&started()));
         assert!(matches!(
-            recording.written.lock().outcome(None, 0),
+            recording.writer.lock().outcome(None, 0),
             Err(RecordFailure::Create(_))
         ));
     }
@@ -505,11 +505,11 @@ mod tests {
     #[test]
     fn a_recording_that_lost_events_is_broken() {
         let (recording, mut sink) = Recording::new(Disk::with_room(usize::MAX), None);
-        assert!(!recording.written.lock().start(&started()));
+        assert!(!recording.writer.lock().start(&started()));
         sink(event(&deadline(1)));
         sink(event(&json!({ "end": { "lost_rows": 0 } })));
         let outcome = recording
-            .written
+            .writer
             .lock()
             .outcome(Some(Ok(RecordSummary::new(3, 0, true))), 2);
         assert!(

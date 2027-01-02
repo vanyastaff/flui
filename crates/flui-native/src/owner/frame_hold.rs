@@ -28,7 +28,7 @@ use web_time::Instant;
 
 use super::frame_lead::Start;
 #[cfg(any(room_host, test))]
-use super::frame_lead::{Asked, ChainState, FrameLead};
+use super::frame_lead::{ChainState, FrameLead, StartQuery};
 use super::frame_pace::FramePace;
 #[cfg(any(room_host, test))]
 use super::frame_times::Took;
@@ -112,15 +112,15 @@ impl RoomWait {
     /// later ones keep.
     pub(crate) fn hold(
         &mut self,
-        asked: Asked,
+        start_query: StartQuery,
         took: impl IntoIterator<Item = Took>,
         now: Instant,
     ) -> FrameHold {
         for (ticket, needed) in took {
             self.lead.took(ticket, needed);
         }
-        let paced = asked.chain != ChainState::Unawaited;
-        let until = if let Some(starts) = self.lead.asked(asked, now) {
+        let paced = start_query.chain != ChainState::Unawaited;
+        let until = if let Some(starts) = self.lead.asked(start_query, now) {
             self.until = None;
             self.unanswered = 0;
             starts
@@ -160,12 +160,12 @@ impl RoomWait {
     /// The frame starts at `now`, in a window of that `pace`, where its display's period is
     /// known. One that waits for no chain, or that starts before its time as those under a menu
     /// do, does not keep to it: it says nothing of when the next one follows.
-    pub(crate) fn starts(&mut self, pace: Option<FramePace>, now: Instant) -> Begun {
+    pub(crate) fn start_frame(&mut self, pace: Option<FramePace>, now: Instant) -> FrameStart {
         let overrun = self.until.take().is_some();
         self.unanswered = self.unanswered.saturating_add(u32::from(overrun));
-        Begun {
+        FrameStart {
             overrun,
-            start: self.lead.starts(overrun, pace),
+            start: self.lead.start_frame(overrun, pace),
             pace,
             paced: self.paced_from.is_some_and(|from| from <= now),
         }
@@ -175,7 +175,7 @@ impl RoomWait {
 /// How a window's frame started.
 #[cfg(any(lead_host, test))]
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Begun {
+pub(crate) struct FrameStart {
     /// It went ahead without room, having waited its grace out unanswered.
     #[cfg_attr(
         not(any(windows, test)),
@@ -216,7 +216,7 @@ impl ShownWait {
     }
 
     /// A step ended without a wait.
-    pub(crate) fn skips(&mut self) {
+    pub(crate) fn on_step_skipped(&mut self) {
         self.skips = self.skips.saturating_sub(1);
     }
 
@@ -289,8 +289,8 @@ mod tests {
     }
 
     /// The chain as a frame of a window whose display has no known pace finds it.
-    fn chain(room: bool) -> Asked {
-        Asked {
+    fn chain(room: bool) -> StartQuery {
+        StartQuery {
             chain: ChainState::Holds {
                 presents: 2 - u32::from(room),
                 room,
@@ -320,7 +320,7 @@ mod tests {
         let mut wait = RoomWait::default();
         let hold = |wait: &mut RoomWait, room, now| wait.hold(chain(room), [], now);
         assert_eq!(hold(&mut wait, true, start), FrameHold::Free, "room");
-        assert!(!wait.starts(None, start).overrun);
+        assert!(!wait.start_frame(None, start).overrun);
 
         let mut now = start;
         for expected in [1, 2, 4, 8, 8].map(Duration::from_secs) {
@@ -337,10 +337,10 @@ mod tests {
                 FrameHold::Free,
                 "it goes ahead"
             );
-            assert!(wait.starts(None, now).overrun, "without room");
+            assert!(wait.start_frame(None, now).overrun, "without room");
         }
         assert_eq!(hold(&mut wait, true, now), FrameHold::Free);
-        assert!(!wait.starts(None, now).overrun);
+        assert!(!wait.start_frame(None, now).overrun);
         assert_eq!(
             hold(&mut wait, false, now),
             FrameHold::Until(now + HOLD_GRACE),
@@ -366,7 +366,7 @@ mod tests {
     fn a_frame_with_room_waits_for_its_time_alone() {
         let (start, refresh) = (Instant::now(), Duration::from_millis(10));
         let mut wait = RoomWait::default();
-        let asked = |presents, refreshed| Asked {
+        let asked = |presents, refreshed| StartQuery {
             chain: ChainState::Holds {
                 presents,
                 room: true,
@@ -380,7 +380,7 @@ mod tests {
         assert_eq!(wait.hold(asked(0, start), [], start), FrameHold::Free);
         assert!(
             !wait
-                .starts(Some(FramePace::of(refresh, false)), start)
+                .start_frame(Some(FramePace::of(refresh, false)), start)
                 .overrun
         );
         let next = start + refresh;
@@ -391,7 +391,7 @@ mod tests {
         assert_eq!(wait.hold(asked(0, late), [], late), FrameHold::Free);
         assert!(
             !wait
-                .starts(Some(FramePace::of(refresh, false)), late)
+                .start_frame(Some(FramePace::of(refresh, false)), late)
                 .overrun
         );
         assert_eq!(
@@ -422,22 +422,23 @@ mod tests {
         // once.
         let mut frame = |number: u32, state, at_once: bool| {
             let refreshed = first + refresh * 2 * number;
-            let asked = Asked {
+            let start_query = StartQuery {
                 chain: state,
                 refreshed: Some(refreshed),
                 wanted: Some(refreshed),
                 ..chain(true)
             };
-            let hold = wait.hold(asked, taught.take(), refreshed);
+            let hold = wait.hold(start_query, taught.take(), refreshed);
             let time = if let FrameHold::Until(until) = hold {
                 until
             } else {
                 refreshed
             };
-            let begun = wait.starts(Some(saving), if at_once { refreshed } else { time });
-            taught = (begun.start).map(|start| (start.ticket, Duration::from_millis(1)));
-            assert_eq!(begun.pace, Some(saving), "the window's own pace");
-            (time - refreshed, begun.paced)
+            let frame_start =
+                wait.start_frame(Some(saving), if at_once { refreshed } else { time });
+            taught = (frame_start.start).map(|start| (start.ticket, Duration::from_millis(1)));
+            assert_eq!(frame_start.pace, Some(saving), "the window's own pace");
+            (time - refreshed, frame_start.paced)
         };
         let empty = ChainState::Holds {
             presents: 0,
@@ -475,7 +476,7 @@ mod tests {
             if due {
                 wait.in_vain();
             } else {
-                wait.skips();
+                wait.on_step_skipped();
             }
             due
         });

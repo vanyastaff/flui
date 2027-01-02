@@ -5,11 +5,11 @@
 //! ring of the panicking thread; each catch of this module takes a `Mark`
 //! before its closure runs and `claim`s the record of its own raise after it
 //! catches, and the holder of the payload carries the location in a
-//! `Located`. A resume records the carried location again, since
+//! `LocationSlot`. A resume records the carried location again, since
 //! `resume_unwind` does not run the hook.
 //!
 //! All of it exists only with `debug_assertions`. A release build has no
-//! hook and no ring, a `Mark` and a `Located` are zero-sized, and every
+//! hook and no ring, a `Mark` and a `LocationSlot` are zero-sized, and every
 //! location is `None`. The ring and the hook's `Once` are the `diagnostic`
 //! class of ADR-0097 §2: no behaviour reads them.
 
@@ -75,12 +75,12 @@ pub fn install_hook() {
 /// The location slot of a payload's holder; zero-sized without
 /// `debug_assertions`.
 #[derive(Default)]
-pub(crate) struct Located {
+pub(crate) struct LocationSlot {
     #[cfg(debug_assertions)]
     slot: Option<Box<PanicLocation>>,
 }
 
-impl Located {
+impl LocationSlot {
     /// A slot with no location.
     pub(crate) const fn none() -> Self {
         Self {
@@ -128,9 +128,9 @@ pub(crate) fn mark() -> Mark {
 /// in it was this catch's or was caught inside the run.
 #[cfg_attr(not(debug_assertions), inline)]
 #[cfg_attr(debug_assertions, cold, inline(never))]
-pub(crate) fn claim(mark: Mark, payload: &(dyn Any + Send)) -> Located {
+pub(crate) fn claim(mark: Mark, payload: &(dyn Any + Send)) -> LocationSlot {
     #[cfg(debug_assertions)]
-    return Located {
+    return LocationSlot {
         slot: mark
             .seq
             .and_then(|seq| imp::claim(seq, payload))
@@ -139,19 +139,19 @@ pub(crate) fn claim(mark: Mark, payload: &(dyn Any + Send)) -> Located {
     #[cfg(not(debug_assertions))]
     {
         let _ = (mark, payload);
-        Located::none()
+        LocationSlot::none()
     }
 }
 
-/// Record that `payload`, located at `located`, is about to be resumed on
+/// Record that `payload`, located at `location`, is about to be resumed on
 /// this thread, so the next catch claims it.
 #[cfg_attr(not(debug_assertions), inline)]
 #[cfg_attr(debug_assertions, cold, inline(never))]
-pub(crate) fn record_resume(located: &Located, payload: &(dyn Any + Send)) {
+pub(crate) fn record_resume(location: &LocationSlot, payload: &(dyn Any + Send)) {
     #[cfg(debug_assertions)]
-    imp::record_resume(located.get().cloned(), payload);
+    imp::record_resume(location.get().cloned(), payload);
     #[cfg(not(debug_assertions))]
-    let _ = (located, payload);
+    let _ = (location, payload);
 }
 
 /// Record that `payload` leaves its holder as a bare box, which keeps no

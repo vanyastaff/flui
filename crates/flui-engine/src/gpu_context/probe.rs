@@ -22,7 +22,7 @@ use flui_platform::{DisplayConnection, SurfaceTarget};
 
 use crate::{
     device::{
-        backend::{Attempt, BackendRefusal, Refused},
+        backend::{Attempt, AttemptRefusal, BackendRefusal},
         recipe::{DeviceRecipe, GpuDevice, dx12_options, instance_descriptor},
     },
     error::Result,
@@ -133,10 +133,10 @@ fn instance_for(attempt: Attempt, display: &Arc<dyn DisplayConnection>) -> wgpu:
 fn surface_on(
     instance: &wgpu::Instance,
     target: &Arc<dyn WindowTarget>,
-) -> std::result::Result<wgpu::Surface<'static>, Refused> {
+) -> std::result::Result<wgpu::Surface<'static>, AttemptRefusal> {
     instance
         .create_surface(Arc::clone(target))
-        .map_err(|error| Refused::new(BackendRefusal::SurfaceUnsupported, error))
+        .map_err(|error| AttemptRefusal::new(BackendRefusal::SurfaceUnsupported, error))
 }
 
 /// The device `attempt` answered on `adapter`, or its refusal.
@@ -144,10 +144,10 @@ async fn device_of(
     instance: &wgpu::Instance,
     adapter: wgpu::Adapter,
     attempt: Attempt,
-) -> std::result::Result<GpuDevice, Refused> {
+) -> std::result::Result<GpuDevice, AttemptRefusal> {
     let (_, device, queue) = crate::device::adapter::device_on(&adapter)
         .await
-        .map_err(|error| Refused::new(BackendRefusal::DeviceRefused, error))?;
+        .map_err(|error| AttemptRefusal::new(BackendRefusal::DeviceRefused, error))?;
     Ok(GpuDevice {
         instance: instance.clone(),
         adapter,

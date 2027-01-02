@@ -4,7 +4,7 @@
 - **Date:** 2026-12-25
 - **Supersedes:** [ADR-0490](ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md)
   §3 for the width of a clip's edge only (its three bullets, the paragraph after them, the row of a
-  transform that shrinks more), with the field `edge` of `Learned` in §4 and the Consequences bullet on a
+  transform that shrinks more), with the field `edge` of `ChildReport` in §4 and the Consequences bullet on a
   scale below 1; [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
   §8 for its paint only, with the target, the rows and the Confirmation line that name it
 - **Related:** [ADR-0517](ADR-0517-a-stored-bound-holds-under-any-upright-scale-above-its-node-and-a-blurs-reach-is-kept-beside-it.md)

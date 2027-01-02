@@ -16,17 +16,16 @@ mod inherited_access;
 pub(crate) mod layout_builder;
 pub(crate) mod lazy_children;
 mod lazy_render;
+mod lazy_varied_extent_list;
 mod lifecycle;
 pub(crate) mod notification;
 pub(crate) mod provided;
 mod render_custody;
 pub(crate) mod render_object_element;
-pub(crate) mod root;
 pub(crate) mod sliver_adaptor;
 pub(crate) mod sliver_layout_builder;
 pub(crate) mod sliver_persistent_header;
 mod sliver_tree;
-mod sliver_varied_extent_list;
 mod sliver_wheel;
 
 mod stateful_render;
@@ -35,7 +34,7 @@ pub(crate) mod stream_builder;
 // New generic infrastructure
 mod arity;
 mod behavior;
-pub(crate) mod behavior_commons;
+pub(crate) mod build_recovery;
 mod component_build;
 // `dispatch` is the only View-update routing path:
 // `ElementCore::update_view` unconditionally routes through
@@ -44,7 +43,7 @@ mod component_build;
 pub(crate) mod dispatch;
 mod generic;
 mod kind;
-mod unified;
+mod typed_element;
 
 use flui_foundation::ElementId;
 // `IndexedSlot` lives in flui-foundation. flui-view re-exports it and aliases
@@ -79,11 +78,12 @@ pub(crate) use render_object_element::RenderTreeRootElement;
 // The lazy multi-box adaptor and its extension point: a render object that
 // implements `LazyMultiBoxRender` gets the element-owned child lifecycle by
 // constructing `SliverMultiBoxAdaptor::with_config` (ADR-0053). `SliverList`,
-// `SliverGrid`, `SliverFixedExtentList`, `SliverCarousel`, `SliverVariedExtentList`,
+// `SliverGrid`, `LazyFixedExtentList`, `SliverCarousel`, `LazyVariedExtentList`,
 // `SliverTree` and `SliverWheel` are the in-tree instantiations.
+pub use lazy_varied_extent_list::{LazyVariedExtentList, VariedExtentConfig};
 pub use sliver_adaptor::{
-    CarouselSliverConfig, FixedExtentConfig, ItemCount, ListConfig, SemanticSetMapping,
-    SliverCarousel, SliverFixedExtentList, SliverGrid, SliverList, SliverMultiBoxAdaptor,
+    CarouselSliverConfig, FixedExtentConfig, ItemCount, LazyFixedExtentList, ListConfig,
+    SemanticSetMapping, SliverCarousel, SliverGrid, SliverList, SliverMultiBoxAdaptor,
     StaticChildren, probe_item_count,
 };
 pub use sliver_layout_builder::SliverLayoutBuilder;
@@ -93,11 +93,10 @@ pub use sliver_persistent_header::{
     SliverPersistentHeaderDelegate,
 };
 pub use sliver_tree::{SliverTree, SliverTreeConfig};
-pub use sliver_varied_extent_list::{SliverVariedExtentList, VariedExtentConfig};
 pub use sliver_wheel::SliverWheel;
 pub use stateful_render::StatefulRenderBehavior;
 pub use stream_builder::{BoxedResultStream, StreamBuilder, StreamBuilderState, StreamFactory};
-pub use unified::Element;
+pub use typed_element::Element;
 
 /// Slot describing a child element's position in its parent's children list.
 ///

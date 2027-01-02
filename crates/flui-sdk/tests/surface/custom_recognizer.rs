@@ -8,18 +8,18 @@ use std::{
 };
 
 use flui_sdk::foundation::ValueKey;
-use flui_sdk::geometry::Size;
 use flui_sdk::interaction::{
     ArenaMembership, CancelOutcome, ContactEnd, DownTake, GestureArenaMember, GestureContest,
     GestureRecognizer, MotionRole, PointerDispatch, PointerEvent, PointerEventExt, PointerKind,
     PointerKindSet, PrimaryContact,
 };
 use flui_sdk::painting::styling::Color;
-use flui_sdk::rendering::BoxConstraints;
 use flui_sdk::widgets::{
     ColoredBox, GestureRecognizerFactory, RawGestureDetector, RecognizerContext,
 };
-use flui_testing::widgets::{LaidOut, lay_out};
+use flui_testing::scenario::{AuditRule, HeldPointer, LogicalPoint, Tester, WindowSpec};
+
+const CUSTOM_DETECTOR: &str = "custom RawGestureDetector under test has no semantic action";
 
 type Log = Rc<RefCell<Vec<String>>>;
 
@@ -173,11 +173,8 @@ fn surface() -> ColoredBox {
     ColoredBox::new(Color::rgb(10, 20, 30))
 }
 
-fn mount(detector: RawGestureDetector) -> LaidOut {
-    lay_out(
-        detector.child(surface()),
-        BoxConstraints::tight(Size::new(100.0, 100.0)),
-    )
+fn mount(detector: RawGestureDetector) -> Tester {
+    Tester::mount_in(detector.child(surface()), WindowSpec::new(100, 100))
 }
 
 fn entries(log: &Log) -> Vec<String> {
@@ -190,17 +187,20 @@ fn entries(log: &Log) -> Vec<String> {
 #[test]
 fn a_rebuild_mid_gesture_keeps_the_drag() {
     let log = Log::default();
-    let mut laid = mount(RawGestureDetector::new().recognizer(spec("first", 10.0, &log)));
-    laid.dispatch_pointer_down(50.0, 10.0);
-    laid.dispatch_pointer_move(50.0, 30.0);
+    let mut t = mount(RawGestureDetector::new().recognizer(spec("first", 10.0, &log)));
+    let pointer = HeldPointer::touch();
+    pointer.press(&mut t, LogicalPoint::new(50.0, 10.0));
+    pointer.move_to(&mut t, LogicalPoint::new(50.0, 30.0));
 
-    laid.pump_widget(
+    t.replace_root(
         RawGestureDetector::new()
             .recognizer(spec("second", 10.0, &log))
             .child(surface()),
     );
-    laid.dispatch_pointer_move(50.0, 40.0);
-    laid.dispatch_pointer_up(50.0, 40.0);
+    pointer.move_to(&mut t, LogicalPoint::new(50.0, 40.0));
+    pointer.release(&mut t);
+    t.expect_finding(AuditRule::NoAlternative, CUSTOM_DETECTOR);
+    t.finish();
 
     assert_eq!(
         entries(&log),
@@ -217,18 +217,21 @@ fn a_rebuild_mid_gesture_keeps_the_drag() {
 #[test]
 fn update_applies_the_new_configuration_to_the_live_recognizer() {
     let log = Log::default();
-    let mut laid = mount(RawGestureDetector::new().recognizer(spec("far", 40.0, &log)));
-    laid.dispatch_pointer_down(50.0, 10.0);
-    laid.dispatch_pointer_move(50.0, 30.0);
+    let mut t = mount(RawGestureDetector::new().recognizer(spec("far", 40.0, &log)));
+    let pointer = HeldPointer::touch();
+    pointer.press(&mut t, LogicalPoint::new(50.0, 10.0));
+    pointer.move_to(&mut t, LogicalPoint::new(50.0, 30.0));
     assert_eq!(entries(&log), Vec::<String>::new(), "20 is within 40");
 
-    laid.pump_widget(
+    t.replace_root(
         RawGestureDetector::new()
             .recognizer(spec("near", 10.0, &log))
             .child(surface()),
     );
-    laid.dispatch_pointer_move(50.0, 35.0);
-    laid.dispatch_pointer_up(50.0, 35.0);
+    pointer.move_to(&mut t, LogicalPoint::new(50.0, 35.0));
+    pointer.release(&mut t);
+    t.expect_finding(AuditRule::NoAlternative, CUSTOM_DETECTOR);
+    t.finish();
 
     assert_eq!(entries(&log), ["far/near: drag 25", "far/near: end"]);
 }
@@ -237,13 +240,15 @@ fn update_applies_the_new_configuration_to_the_live_recognizer() {
 #[test]
 fn a_removed_factory_cancels_its_recognizer() {
     let log = Log::default();
-    let mut laid = mount(RawGestureDetector::new().recognizer(spec("only", 10.0, &log)));
-    laid.dispatch_pointer_down(50.0, 10.0);
-    laid.dispatch_pointer_move(50.0, 30.0);
+    let mut t = mount(RawGestureDetector::new().recognizer(spec("only", 10.0, &log)));
+    let pointer = HeldPointer::touch();
+    pointer.press(&mut t, LogicalPoint::new(50.0, 10.0));
+    pointer.move_to(&mut t, LogicalPoint::new(50.0, 30.0));
 
-    laid.pump_widget(RawGestureDetector::new().child(surface()));
-    laid.dispatch_pointer_move(50.0, 40.0);
-    laid.dispatch_pointer_up(50.0, 40.0);
+    t.replace_root(RawGestureDetector::new().child(surface()));
+    pointer.move_to(&mut t, LogicalPoint::new(50.0, 40.0));
+    pointer.release(&mut t);
+    t.finish();
 
     assert_eq!(entries(&log), ["only/only: drag 20", "only/only: cancel"]);
 }
@@ -260,21 +265,24 @@ fn keyed_factories_keep_their_recognizers_when_reordered() {
         factory
     };
     let log = Log::default();
-    let mut laid = mount(
+    let mut t = mount(
         RawGestureDetector::new()
             .recognizer_with_key(ValueKey::new("mouse"), spec("mouse", 10.0, &log))
             .recognizer_with_key(ValueKey::new("touch"), touch_only("touch", &log)),
     );
 
-    laid.pump_widget(
+    t.replace_root(
         RawGestureDetector::new()
             .recognizer_with_key(ValueKey::new("touch"), touch_only("touch again", &log))
             .recognizer_with_key(ValueKey::new("mouse"), spec("mouse again", 10.0, &log))
             .child(surface()),
     );
-    laid.dispatch_pointer_down_with_kind(50.0, 10.0, PointerKind::Mouse);
-    laid.dispatch_pointer_move(50.0, 30.0);
-    laid.dispatch_pointer_up(50.0, 30.0);
+    let mouse = HeldPointer::mouse();
+    mouse.press(&mut t, LogicalPoint::new(50.0, 10.0));
+    mouse.move_to(&mut t, LogicalPoint::new(50.0, 30.0));
+    mouse.release(&mut t);
+    t.expect_finding(AuditRule::NoAlternative, CUSTOM_DETECTOR);
+    t.finish();
 
     assert_eq!(
         entries(&log),

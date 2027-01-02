@@ -9,16 +9,16 @@
 //! node writes its configuration, and the tree gives its rect, the rect a reveal scrolls to and
 //! whether it clips its children, as facts, and its links.
 //!
-//! What a process mints is written by who shares it ([`Shared`]) and never by its value: an anchor,
-//! the focus node, the host of a lazy collection and a native view. So a relation reads as the
-//! number of the anchor its target declares. Left out are the ids a presentation gives the nodes
-//! and their text runs, and a node's dirty flag.
+//! What a process mints is written by who shares it ([`SharedObject`]) and never by its value: an
+//! anchor, the focus node, the host of a lazy collection and a native view. So a relation reads as
+//! the number of the anchor its target declares. Left out are the ids a presentation gives the
+//! nodes and their text runs, and a node's dirty flag.
 
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use flui_foundation::geometry::{Axis, AxisDirection};
 use flui_foundation::inspect::{
-    Fields, Inspect, InspectId, InspectTree, Link, Links, NodeView, Shared, ToValue, Value,
+    Fields, Inspect, InspectId, InspectTree, Link, Links, NodeView, SharedObject, ToValue, Value,
 };
 use flui_foundation::{RenderId, SemanticsId, TextDirection};
 
@@ -52,15 +52,16 @@ impl Inspect for SemanticsConfiguration {
                 ty: "SemanticsIndexOrigin",
                 name: "Authored",
             },
-            SemanticsIndexOrigin::Collection(host) => {
-                Value::Shared(Shared::minted("SemanticsCollection", host.name().as_u64()))
-            }
+            SemanticsIndexOrigin::Collection(host) => Value::Shared(SharedObject::minted(
+                "SemanticsCollection",
+                host.name().as_u64(),
+            )),
         });
         out.field("index_origin", &index_origin)
             .default(&None::<Value<'static>>);
         let focus_node = self
             .focus_node()
-            .map(|node| Value::Shared(Shared::minted("FocusNode", node.get())));
+            .map(|node| Value::Shared(SharedObject::minted("FocusNode", node.get())));
         out.field("focus_node", &focus_node)
             .default(&None::<Value<'static>>);
         out.field("blocks_previous_siblings", &self.blocks_previous_siblings())
@@ -167,7 +168,7 @@ impl RareAttributes {
             out.field(name, &text.as_deref()).default(&None::<&str>);
         }
         let native_view =
-            native_view.map(|view| Value::Shared(Shared::minted("NativeView", view.get())));
+            native_view.map(|view| Value::Shared(SharedObject::minted("NativeView", view.get())));
         out.field("native_view", &native_view)
             .default(&None::<Value<'static>>);
         out.field("scroll_position", scroll_position)
@@ -255,32 +256,23 @@ impl States {
 
 impl Collection {
     fn inspect(&self, out: &mut Fields<'_>) {
-        let Self {
-            position_in_set,
-            set_size,
-            level,
-            table,
-            cell,
-            row,
-            sort,
-            multiselectable,
-        } = self;
-        out.field("position_in_set", position_in_set)
+        out.field("position_in_set", &self.position_in_set())
             .default(&None::<usize>);
-        out.field("size_of_set", set_size).default(&None::<SetSize>);
-        out.field("level", &level.map(NonZeroU32::get))
+        out.field("size_of_set", &self.set_size())
+            .default(&None::<SetSize>);
+        out.field("level", &self.level().map(NonZeroU32::get))
             .default(&None::<u32>);
-        if let Some(table) = table {
+        if let Some(table) = self.table() {
             table.inspect(out);
         }
-        if let Some(cell) = cell {
+        if let Some(cell) = self.cell() {
             cell.inspect(out);
         }
-        out.field("row_index", &row.map(NonZeroUsize::get))
+        out.field("row_index", &self.row().map(NonZeroUsize::get))
             .default(&None::<usize>);
-        out.field("sort_direction", sort)
+        out.field("sort_direction", &self.sort())
             .default(&None::<SortDirection>);
-        out.field("multiselectable", multiselectable)
+        out.field("multiselectable", &self.multiselectable())
             .default(&None::<bool>);
     }
 }

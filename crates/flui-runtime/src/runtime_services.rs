@@ -12,8 +12,8 @@ use flui_foundation::generation::Generation;
 use flui_foundation::{PresentationAddress, PresentationId, UiRuntimeId};
 use flui_layer::TrackTicks;
 use flui_painting::{FontCollection, TextContext};
-use flui_platform::transfer::data::{DragTransport, NullDragTransport};
 use flui_platform::transfer::drag::ProcessNonce;
+use flui_platform::transfer::{DragTransport, NullDragTransport};
 use flui_rendering::TextContextHandle;
 use flui_scheduler::{ClockSource, OwnerFrame, UpdateScheduler};
 use flui_view::__runtime::{FlushRegistry, OwnerNotify};
@@ -417,8 +417,9 @@ fn next_identity_with_counter(counter: &AtomicU32) -> (UiRuntimeId, Presentation
     )
 }
 
+#[test]
 #[cfg(test)]
-pub(crate) fn exhausted_incarnations_never_alias_previous_ui_runtimes() {
+fn exhausted_incarnations_never_alias_previous_ui_runtimes() {
     // A local counter reaches an otherwise impractical failure boundary without
     // changing the process-global identity source used by unrelated ui_runtime tests.
     let counter = AtomicU32::new(Generation::LAST.as_u32() - 1);

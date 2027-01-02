@@ -7,7 +7,7 @@ use std::fmt;
 use std::future::Future;
 use std::rc::Rc;
 
-use flui_platform::capability::{Abandoned, Completion, FirstPanic};
+use flui_platform::capability::{AbandonedReason, Completion, FirstPanic};
 
 use super::GrantResult;
 use crate::sandbox::Sandbox;
@@ -224,7 +224,7 @@ impl ResolveState {
     }
 
     /// The resolve waits in `slot`'s queue under `ticket`.
-    pub(super) fn waits_in(&self, slot: &Rc<SandboxSlot>, ticket: u64) {
+    pub(super) fn wait_in(&self, slot: &Rc<SandboxSlot>, ticket: u64) {
         self.waiting.set(Some((Rc::downgrade(slot), ticket)));
     }
 
@@ -268,7 +268,7 @@ impl Resolving {
 
     /// Runs `f` once, with the outcome, at an owner turn boundary; the
     /// resolve goes on until then.
-    pub fn on_complete(self, mut f: impl FnMut(Result<GrantResult, Abandoned>) + 'static) {
+    pub fn on_complete(self, mut f: impl FnMut(Result<GrantResult, AbandonedReason>) + 'static) {
         let Self { completion, state } = self;
         completion.on_complete(move |outcome| {
             // Held until the outcome arrives, so the resolve goes on.
@@ -279,13 +279,13 @@ impl Resolving {
 
     /// Takes the outcome if it has settled: `None` while the resolve runs,
     /// and after the outcome was taken.
-    pub fn poll(&mut self) -> Option<Result<GrantResult, Abandoned>> {
+    pub fn poll(&mut self) -> Option<Result<GrantResult, AbandonedReason>> {
         self.completion.poll()
     }
 
     /// The outcome as a future, for code outside the frame path; dropping
     /// the future stops the resolve.
-    pub fn into_future(self) -> impl Future<Output = Result<GrantResult, Abandoned>> {
+    pub fn into_future(self) -> impl Future<Output = Result<GrantResult, AbandonedReason>> {
         let Self { completion, state } = self;
         let outcome = completion.into_future();
         async move {

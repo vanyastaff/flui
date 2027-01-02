@@ -6,15 +6,19 @@
 //! The second test guards what the box remembers across rebuilds: an unrelated
 //! rebuild in the middle of a resize brings a new configuration, and the resize
 //! goes on.
-use flui_animation::__runtime::VsyncDriver;
+use flui_animation::__runtime::AnimationRegistryDriver;
 use flui_view::LifecycleContext;
 use std::rc::Rc;
 use std::time::Duration;
 
-use crate::common::{lay_out_animated, loose};
-use flui_animation::{MotionSpec, SharedCurve, SpringDescription, Vsync, curves};
+use flui_animation::{AnimationRegistry, MotionSpec, SharedCurve, SpringDescription, curves};
+use flui_foundation::geometry::Size;
+use flui_objects::RenderAnimatedSize;
 use flui_painting::Alignment;
-use flui_view::environment::VsyncScope;
+use flui_rendering::layout::Mounted;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::Tester;
+use flui_view::environment::AnimationRegistryScope;
 use flui_view::prelude::{BuildContext, StatefulView};
 use flui_view::{BoxedView, EventContext, IntoView, ViewExt, ViewState};
 use flui_widgets::{AnimatedSize, MotionBuilder, SizedBox};
@@ -28,14 +32,12 @@ type EndCallback = Rc<dyn Fn(&mut EventContext<'_>)>;
 
 #[derive(Clone, StatefulView)]
 struct SizeProbe {
-    vsync: Vsync,
     side: Rc<RefCell<f64>>,
     alignment: Rc<RefCell<Alignment>>,
     on_end: Option<EndCallback>,
 }
 
 struct SizeProbeState {
-    vsync: Vsync,
     side: Rc<RefCell<f64>>,
     alignment: Rc<RefCell<Alignment>>,
     on_end: Option<EndCallback>,
@@ -46,7 +48,6 @@ impl StatefulView for SizeProbe {
 
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
         SizeProbeState {
-            vsync: self.vsync.clone(),
             side: Rc::clone(&self.side),
             alignment: Rc::clone(&self.alignment),
             on_end: self.on_end.clone(),
@@ -66,20 +67,35 @@ impl ViewState<SizeProbe> for SizeProbeState {
         if let Some(on_end) = self.on_end.clone() {
             animated = animated.on_end(move |ctx| on_end(ctx));
         }
-        VsyncScope::new(self.vsync.clone(), animated)
+        animated
     }
 }
 
-fn width(laid: &crate::common::LaidOut) -> f64 {
-    laid.size(laid.current_root()).width
+/// The most each view is given, each way.
+const SPACE: f64 = 200.0;
+
+/// `view` in a window, given [`SPACE`] each way at most.
+fn mount(view: impl IntoView) -> Tester {
+    Tester::mount(Constrain::loose(Size::new(SPACE, SPACE)).child(view))
+}
+
+/// Shows `view` in place of the last one, its first frame at the same time.
+fn show(t: &mut Tester, view: impl IntoView) {
+    t.replace_root(Constrain::loose(Size::new(SPACE, SPACE)).child(view));
+}
+
+/// The width of the outermost animated box.
+fn width(t: &mut Tester) -> f64 {
+    let boxes = t.frame().render_all::<Mounted<RenderAnimatedSize>>();
+    boxes[0].size.expect("laid out").width
 }
 
 #[test]
 pub(crate) fn an_active_size_run_migrates_between_registries() {
-    let old = Vsync::new();
-    let next = Vsync::new();
+    let old = AnimationRegistry::new();
+    let next = AnimationRegistry::new();
     let tree = |registry, side| {
-        VsyncScope::new(
+        AnimationRegistryScope::new(
             registry,
             AnimatedSize::new()
                 .duration(RUN)
@@ -87,62 +103,64 @@ pub(crate) fn an_active_size_run_migrates_between_registries() {
                 .child(SizedBox::new(side, side)),
         )
     };
-    let mut laid = lay_out_animated(tree(old.clone(), 20.0), loose(200.0), old.clone());
-    laid.pump_widget(tree(old.clone(), 100.0));
-    laid.pump_for(FRAME);
-    laid.pump_for(FRAME);
-    let before = width(&laid);
+    let mut t = mount(SizedBox::shrink());
+    let window = t.platform().animation_registry();
+    for scope in [&old, &next] {
+        window.attach_child(scope).expect("a scope of the window");
+    }
+    show(&mut t, tree(old.clone(), 20.0));
+    show(&mut t, tree(old.clone(), 100.0));
+    t.pump_for(FRAME);
+    t.pump_for(FRAME);
+    let before = width(&mut t);
     assert!(before > 20.0 && before < 100.0);
     assert!(old.has_running());
 
-    laid.pump_widget(tree(next.clone(), 100.0));
+    show(&mut t, tree(next.clone(), 100.0));
     assert!(old.is_empty(), "size owner withdraws its preceding seat");
-    laid.adopt_vsync(next.clone())
-        .expect("replacement clock admission");
-    laid.pump_for(Duration::ZERO);
-    assert!((width(&laid) - before).abs() < 1e-8);
-    laid.pump_for(FRAME);
-    assert!(width(&laid) > before && width(&laid) < 100.0);
+    t.pump_for(Duration::ZERO);
+    assert!((width(&mut t) - before).abs() < 1e-8);
+    t.pump_for(FRAME);
+    assert!(width(&mut t) > before && width(&mut t) < 100.0);
     assert!(next.has_running());
-    laid.pump_widget(SizedBox::shrink());
+    show(&mut t, SizedBox::shrink());
     assert!(next.is_empty(), "unmount withdraws the active size run");
+    t.finish();
 }
 
 #[test]
 pub(crate) fn animated_size_interpolates_to_a_new_child_size_over_frames() {
-    let vsync = Vsync::new();
     let side = Rc::new(RefCell::new(20.0));
     let probe = SizeProbe {
-        vsync: vsync.clone(),
         side: Rc::clone(&side),
         alignment: Rc::new(RefCell::new(Alignment::CENTER)),
         on_end: None,
     };
-    let mut laid = lay_out_animated(probe, loose(200.0), vsync);
+    let mut t = mount(probe.clone());
 
-    assert!((width(&laid) - 20.0).abs() < 1e-3, "starts at 20px");
+    assert!((width(&mut t) - 20.0).abs() < 1e-3, "starts at 20px");
 
     // Swap in a bigger child (same `SizedBox` type at the same tree
     // position — reconciled in place, not remounted): the AnimatedSize
     // reconciles, its RenderAnimatedSize sees the child's new natural size
     // next layout, and starts a run from 20 toward 100.
     *side.borrow_mut() = 100.0;
-    laid.pump();
+    show(&mut t, probe);
 
     // The detection frame (first pump_for after the retarget) still holds
     // the run-start value: the controller's first tick anchors its epoch.
-    laid.pump_for(FRAME);
+    t.pump_for(Duration::ZERO);
     assert!(
-        width(&laid) < 21.0,
+        width(&mut t) < 21.0,
         "first frame after retarget holds near the start, got {}",
-        width(&laid),
+        width(&mut t),
     );
 
     // Five 20 ms frames over the 100 ms run climb monotonically toward 100.
     let mut samples = Vec::new();
     for _ in 0..5 {
-        laid.pump_for(FRAME);
-        samples.push(width(&laid));
+        t.pump_for(FRAME);
+        samples.push(width(&mut t));
     }
     for pair in samples.windows(2) {
         assert!(
@@ -160,6 +178,7 @@ pub(crate) fn animated_size_interpolates_to_a_new_child_size_over_frames() {
         "the run ends at the new 100px width, got {}",
         samples[4],
     );
+    t.finish();
 }
 
 /// The box follows a child that animates itself and rests with it, however many frames that takes, so
@@ -169,15 +188,11 @@ pub(crate) fn animated_size_rests_once_a_child_that_animates_itself_does() {
     // Among these runs are ones that end at the ninth and at the eighteenth change in a row, where a
     // node that asks for its own layouts is heard no more.
     for frames in 7..=20_u32 {
-        let vsync = Vsync::new();
         let tree = |inner: BoxedView| {
-            VsyncScope::new(
-                vsync.clone(),
-                AnimatedSize::new()
-                    .duration(RUN)
-                    .curve(curves::LINEAR)
-                    .child(inner),
-            )
+            AnimatedSize::new()
+                .duration(RUN)
+                .curve(curves::LINEAR)
+                .child(inner)
         };
         let moving = |side: f64| {
             AnimatedSize::new()
@@ -186,22 +201,26 @@ pub(crate) fn animated_size_rests_once_a_child_that_animates_itself_does() {
                 .child(SizedBox::new(side, side))
                 .boxed()
         };
-        let mut laid = lay_out_animated(tree(moving(20.0)), loose(200.0), vsync.clone());
-        laid.pump_widget(tree(moving(100.0)));
+        let mut t = mount(tree(moving(20.0)));
+        show(&mut t, tree(moving(100.0)));
         for _ in 0..frames + 4 {
-            laid.pump_for(FRAME);
+            t.pump_for(FRAME);
         }
-        assert_eq!(width(&laid), 100.0, "{frames} frames: it has followed");
-        assert!(!vsync.has_running(), "{frames} frames: both are at rest");
+        assert_eq!(width(&mut t), 100.0, "{frames} frames: it has followed");
+        assert!(
+            !t.platform().animation_registry().has_running(),
+            "{frames} frames: both are at rest"
+        );
 
-        laid.pump_widget(tree(SizedBox::new(160.0, 160.0).boxed()));
-        laid.pump_for(FRAME);
-        laid.pump_for(FRAME);
-        let shown = width(&laid);
+        show(&mut t, tree(SizedBox::new(160.0, 160.0).boxed()));
+        t.pump_for(FRAME);
+        t.pump_for(FRAME);
+        let shown = width(&mut t);
         assert!(
             shown > 100.0 && shown < 160.0,
             "{frames} frames: the next change is animated, got {shown}"
         );
+        t.finish();
     }
 }
 
@@ -222,19 +241,18 @@ pub(crate) fn animated_size_completion_writes_a_signal_after_build() {
                 .child(SizedBox::square(side.get()))
         })
     };
-    let vsync = Vsync::new();
     // A new root view is how the scope hands its probe to build again.
-    let root = || VsyncScope::new(vsync.clone(), probe.view());
-    let mut app = lay_out_animated(root(), loose(200.0), vsync.clone());
+    let root = || probe.view();
+    let mut t = mount(root());
     assert_eq!(probe.value(), Ok(0), "mount does not complete a run");
 
     for (target, completions) in [(100.0, 1), (40.0, 2)] {
         side.set(target);
-        app.pump_widget(root());
+        show(&mut t, root());
         assert_eq!(probe.value(), Ok(completions - 1));
         let ((), log) = flui_testing::log_capture::capture(|| {
             for _ in 0..8 {
-                app.pump_for(FRAME);
+                t.pump_for(FRAME);
             }
         });
         assert_eq!(probe.value(), Ok(completions), "each run completes once");
@@ -242,11 +260,12 @@ pub(crate) fn animated_size_completion_writes_a_signal_after_build() {
             !log.contains("refused"),
             "completion write was refused: {log}"
         );
-        assert!((width(&app) - target).abs() < 1.0);
-        app.tick();
-        app.pump_for(RUN);
+        assert!((width(&mut t) - target).abs() < 1.0);
+        t.pump();
+        t.pump_for(RUN);
         assert_eq!(probe.value(), Ok(completions), "no completion replay");
     }
+    t.finish();
 }
 
 #[test]
@@ -290,13 +309,14 @@ pub(crate) fn size_completion_keeps_owner_event_order_and_lifetime() {
                 .boxed()
             })
         };
-        let driver = VsyncDriver::new();
-        let registry = driver.vsync().clone();
+        let driver = AnimationRegistryDriver::new();
+        let registry = driver.registry().clone();
         // A new root view is how the scope hands its probe to build again.
-        let root = || VsyncScope::new(registry.clone(), probe.view());
-        let mut app = lay_out_animated(root(), loose(200.0), registry.clone());
+        let root = || AnimationRegistryScope::new(registry.clone(), probe.view());
+        let mut t = mount(SizedBox::shrink());
+        show(&mut t, root());
         side.set(100.0);
-        app.pump_widget(root());
+        show(&mut t, root());
         let mut clock = MotionClock::new();
         for millis in [20, 120] {
             driver.tick_all(&clock.frame(Duration::from_millis(millis)));
@@ -307,7 +327,8 @@ pub(crate) fn size_completion_keeps_owner_event_order_and_lifetime() {
             "effects wait for the owner frame"
         );
         let peer_events = Rc::clone(&events);
-        app.post_frame_handle()
+        t.platform()
+            .post_frame_handle()
             .schedule(move |_| peer_events.borrow_mut().push((0, "peer")))
             .expect("admit the event after completion");
         let result = flui_foundation::panic::catch(|| {
@@ -316,7 +337,7 @@ pub(crate) fn size_completion_keeps_owner_event_order_and_lifetime() {
                 "unmounted" => mounted.set(false),
                 _ => {}
             }
-            app.pump_widget(root());
+            show(&mut t, root());
         });
         assert_eq!(result.is_err(), delivery == "panicking");
         if let Err(payload) = result {
@@ -325,7 +346,7 @@ pub(crate) fn size_completion_keeps_owner_event_order_and_lifetime() {
                 Some(&"size completion failure")
             );
             assert_eq!(*events.borrow(), [(1, "completion")]);
-            app.tick();
+            t.pump();
         }
         let expected = if delivery == "unmounted" {
             vec![(0, "peer")]
@@ -335,26 +356,31 @@ pub(crate) fn size_completion_keeps_owner_event_order_and_lifetime() {
         assert_eq!(*events.borrow(), expected, "delivery={delivery}");
         if delivery == "unmounted" {
             assert!(registry.is_empty());
-            app.pump_for(RUN);
+            t.pump_for(RUN);
             assert_eq!(*events.borrow(), expected, "no removed-owner completion");
         } else {
-            assert!((width(&app) - 100.0).abs() < 1.0);
+            assert!((width(&mut t) - 100.0).abs() < 1.0);
             let before = probe.value().expect("mounted signal");
             side.set(40.0);
-            app.pump_widget(root());
+            show(&mut t, root());
             for millis in [140, 240] {
                 driver.tick_all(&clock.frame(Duration::from_millis(millis)));
             }
-            app.tick();
+            t.pump();
             assert_eq!(
                 probe.value(),
                 Ok(before + 1),
                 "next completion after recovery"
             );
-            assert!((width(&app) - 40.0).abs() < 1.0);
+            assert!((width(&mut t) - 40.0).abs() < 1.0);
             let completed_events = events.borrow().clone();
-            app.tick();
+            t.pump();
             assert_eq!(*events.borrow(), completed_events, "no replay");
+        }
+        if delivery == "panicking" {
+            t.finish_unchecked("the completion callback panicked in one of its steps");
+        } else {
+            t.finish();
         }
     }
 }
@@ -365,20 +391,14 @@ pub(crate) fn size_completion_keeps_owner_event_order_and_lifetime() {
 /// shown.
 #[test]
 pub(crate) fn animated_size_defaults_to_a_critically_damped_spring() {
-    let registry = Vsync::new();
-    let tree = |side: f64| {
-        VsyncScope::new(
-            registry.clone(),
-            AnimatedSize::new().child(SizedBox::new(side, side)),
-        )
-    };
-    let mut laid = lay_out_animated(tree(20.0), loose(200.0), registry.clone());
-    laid.pump_widget(tree(100.0));
-    let mut previous = width(&laid);
+    let tree = |side: f64| AnimatedSize::new().child(SizedBox::new(side, side));
+    let mut t = mount(tree(20.0));
+    show(&mut t, tree(100.0));
+    let mut previous = width(&mut t);
     let mut samples = Vec::new();
     for _ in 0..11 {
-        laid.pump_for(FRAME);
-        let shown = width(&laid);
+        t.pump_for(FRAME);
+        let shown = width(&mut t);
         assert!(
             shown >= previous - 1e-9 && shown <= 100.0 + 1e-9,
             "monotonic, no overshoot: {shown}"
@@ -390,18 +410,19 @@ pub(crate) fn animated_size_defaults_to_a_critically_damped_spring() {
         previous < 99.0,
         "a spring is still short of the target after 220 ms, got {samples:?}"
     );
-    laid.pump_widget(tree(60.0));
+    show(&mut t, tree(60.0));
     assert!(
-        (width(&laid) - previous).abs() < 1e-6,
+        (width(&mut t) - previous).abs() < 1e-6,
         "a retarget starts from the size shown"
     );
     for _ in 0..40 {
-        laid.pump_for(FRAME);
+        t.pump_for(FRAME);
     }
     assert!(
-        (width(&laid) - 60.0).abs() < 1e-6,
+        (width(&mut t) - 60.0).abs() < 1e-6,
         "settles on the new size"
     );
+    t.finish();
 }
 
 fn spring(stiffness: f64, ratio: f64) -> SpringDescription {
@@ -412,65 +433,60 @@ fn spring(stiffness: f64, ratio: f64) -> SpringDescription {
 /// the new run instead of restarting from rest.
 #[test]
 pub(crate) fn size_retarget_preserves_the_laid_out_velocity() {
-    let registry = Vsync::new();
-    let tree = |side: f64| {
-        VsyncScope::new(
-            registry.clone(),
-            AnimatedSize::new().child(SizedBox::new(side, side)),
-        )
-    };
-    let mut laid = lay_out_animated(tree(20.0), loose(200.0), registry.clone());
-    laid.pump_widget(tree(180.0));
+    let tree = |side: f64| AnimatedSize::new().child(SizedBox::new(side, side));
+    let mut t = mount(tree(20.0));
+    show(&mut t, tree(180.0));
     for _ in 0..4 {
-        laid.pump_for(FRAME);
+        t.pump_for(FRAME);
     }
     let h = Duration::from_micros(100);
-    let previous = width(&laid);
-    laid.pump_for(h);
-    let seam = width(&laid);
+    let previous = width(&mut t);
+    t.pump_for(h);
+    let seam = width(&mut t);
     let arriving = (seam - previous) / h.as_secs_f64();
     assert!(arriving > 100.0, "the size was growing: {arriving}");
-    laid.pump_widget(tree(60.0));
+    show(&mut t, tree(60.0));
     assert!(
-        (width(&laid) - seam).abs() < 1e-9,
+        (width(&mut t) - seam).abs() < 1e-9,
         "no jump at the retarget"
     );
-    laid.pump_for(h);
-    let departing = (width(&laid) - seam) / h.as_secs_f64();
+    t.pump_for(h);
+    let departing = (width(&mut t) - seam) / h.as_secs_f64();
     assert!(
         (departing - arriving).abs() < arriving * 0.02,
         "the size velocity was lost: {arriving} -> {departing}"
     );
+    t.finish();
 }
 
 /// An underdamped spring overshoots the new size, then settles exactly on it.
 #[test]
 pub(crate) fn an_underdamped_spring_overshoots_the_new_size_and_settles() {
-    let registry = Vsync::new();
     let tree = |side: f64| {
-        VsyncScope::new(
-            registry.clone(),
-            AnimatedSize::new()
-                .spring(spring(400.0, 0.3))
-                .child(SizedBox::new(side, side)),
-        )
+        AnimatedSize::new()
+            .spring(spring(400.0, 0.3))
+            .child(SizedBox::new(side, side))
     };
-    let mut laid = lay_out_animated(tree(20.0), loose(200.0), registry.clone());
-    laid.pump_widget(tree(100.0));
+    let mut t = mount(tree(20.0));
+    show(&mut t, tree(100.0));
     let mut widest = 0.0_f64;
     for _ in 0..100 {
-        laid.pump_for(FRAME);
-        widest = widest.max(width(&laid));
+        t.pump_for(FRAME);
+        widest = widest.max(width(&mut t));
     }
     assert!(
         widest > 110.0,
         "the spring overshoots 100, peaked at {widest}"
     );
     assert!(
-        (width(&laid) - 100.0).abs() < 1e-9,
+        (width(&mut t) - 100.0).abs() < 1e-9,
         "settles on the new size"
     );
-    assert!(!registry.has_running(), "and stops");
+    assert!(
+        !t.platform().animation_registry().has_running(),
+        "and stops"
+    );
+    t.finish();
 }
 
 /// Under reduced motion even a spring far too slow to settle within any
@@ -479,67 +495,61 @@ pub(crate) fn an_underdamped_spring_overshoots_the_new_size_and_settles() {
 pub(crate) fn a_slow_spring_lands_on_the_new_size_under_reduced_motion() {
     use flui_animation::MotionOverride;
 
-    let registry = Vsync::new();
     let tree = |side: f64| {
-        VsyncScope::new(
-            registry.clone(),
-            AnimatedSize::new()
-                .spring(spring(0.001, 1.0))
-                .child(SizedBox::new(side, side)),
-        )
+        AnimatedSize::new()
+            .spring(spring(0.001, 1.0))
+            .child(SizedBox::new(side, side))
     };
-    let mut laid = lay_out_animated(tree(20.0), loose(200.0), registry.clone());
-    laid.set_motion_override(MotionOverride::Reduce);
-    laid.pump_widget(tree(100.0));
-    laid.pump_for(Duration::ZERO);
+    let mut t = mount(tree(20.0));
+    t.platform().set_motion(MotionOverride::Reduce);
+    show(&mut t, tree(100.0));
+    t.pump_for(Duration::ZERO);
     assert!(
-        (width(&laid) - 100.0).abs() < 1e-9,
+        (width(&mut t) - 100.0).abs() < 1e-9,
         "lands on 100 in the first frame, got {}",
-        width(&laid)
+        width(&mut t)
     );
+    t.finish();
 }
 
 /// A rebuild that changes only the motion while a resize is in flight keeps
 /// the size shown, and the run still lands on the target.
 #[test]
 pub(crate) fn a_motion_change_mid_resize_keeps_the_size_shown() {
-    let registry = Vsync::new();
     let tree = |motion: MotionSpec, side: f64| {
-        VsyncScope::new(
-            registry.clone(),
-            AnimatedSize::new()
-                .motion(motion)
-                .child(SizedBox::new(side, side)),
-        )
+        AnimatedSize::new()
+            .motion(motion)
+            .child(SizedBox::new(side, side))
     };
     let spring = MotionSpec::Spring(spring(400.0, 1.0));
     let curve = MotionSpec::Curve {
         duration: Duration::from_millis(300),
         curve: SharedCurve::new(curves::EASE_IN),
     };
-    let mut laid = lay_out_animated(tree(spring.clone(), 20.0), loose(200.0), registry.clone());
-    laid.pump_widget(tree(spring, 100.0));
+    let mut t = mount(tree(spring.clone(), 20.0));
+    show(&mut t, tree(spring, 100.0));
     for _ in 0..4 {
-        laid.pump_for(FRAME);
+        t.pump_for(FRAME);
     }
-    let shown = width(&laid);
+    let shown = width(&mut t);
     assert!(shown > 30.0 && shown < 90.0, "mid-flight, got {shown}");
-    laid.pump_widget(tree(curve, 100.0));
+    show(&mut t, tree(curve, 100.0));
     assert!(
-        (width(&laid) - shown).abs() < 1e-9,
+        (width(&mut t) - shown).abs() < 1e-9,
         "the motion change kept {shown}, got {}",
-        width(&laid)
+        width(&mut t)
     );
-    laid.pump_for(Duration::from_millis(1));
+    t.pump_for(Duration::from_millis(1));
     assert!(
-        (width(&laid) - shown).abs() < 1.0,
+        (width(&mut t) - shown).abs() < 1.0,
         "no jump on the next frame either: {shown} -> {}",
-        width(&laid)
+        width(&mut t)
     );
     for _ in 0..20 {
-        laid.pump_for(FRAME);
+        t.pump_for(FRAME);
     }
-    assert!((width(&laid) - 100.0).abs() < 1e-9, "lands on the target");
+    assert!((width(&mut t) - 100.0).abs() < 1e-9, "lands on the target");
+    t.finish();
 }
 
 /// A spring that finishes before the next layout completes the resize once:
@@ -560,13 +570,18 @@ pub(crate) fn a_spring_finishing_before_layout_completes_once() {
                 .child(SizedBox::square(side.get()))
         })
     };
-    let driver = VsyncDriver::new();
-    let registry = driver.vsync().clone();
+    let driver = AnimationRegistryDriver::new();
+    let registry = driver.registry().clone();
     // A new root view is how the scope hands its probe to build again.
-    let root = || VsyncScope::new(registry.clone(), probe.view());
-    let mut app = lay_out_animated(root(), loose(200.0), registry.clone());
+    let root = || AnimationRegistryScope::new(registry.clone(), probe.view());
+    let mut t = mount(SizedBox::shrink());
+    t.platform()
+        .animation_registry()
+        .attach_child(&registry)
+        .expect("a scope of the window");
+    show(&mut t, root());
     side.set(100.0);
-    app.pump_widget(root());
+    show(&mut t, root());
     // The registry runs the spring to rest without an intervening layout.
     let mut clock = MotionClock::new();
     let mut millis = 20;
@@ -576,11 +591,12 @@ pub(crate) fn a_spring_finishing_before_layout_completes_once() {
     }
     assert!(!registry.has_running(), "the spring finished");
     for _ in 0..6 {
-        app.pump_for(FRAME);
+        t.pump_for(FRAME);
     }
-    assert!((width(&app) - 100.0).abs() < 1e-9, "the resize landed");
+    assert!((width(&mut t) - 100.0).abs() < 1e-9, "the resize landed");
     assert!(!registry.has_running(), "nothing runs at the target");
     assert_eq!(probe.value(), Ok(1), "one resize completes once");
+    t.finish();
 }
 
 /// A resize thousands of pixels long comes to rest in geometry units: its
@@ -588,24 +604,22 @@ pub(crate) fn a_spring_finishing_before_layout_completes_once() {
 /// target, so landing does not jump.
 #[test]
 pub(crate) fn a_long_spring_resize_lands_without_a_jump() {
-    let registry = Vsync::new();
-    let tree = |side: f64| {
-        VsyncScope::new(
-            registry.clone(),
-            AnimatedSize::new().child(SizedBox::new(side, 10.0)),
-        )
-    };
-    let mut laid = lay_out_animated(tree(20.0), loose(100_000.0), registry.clone());
-    laid.pump_widget(tree(50_000.0));
-    let mut previous = width(&laid);
-    for _ in 0..200 {
-        laid.pump_for(FRAME);
-        let shown = width(&laid);
+    let tree = |side: f64| AnimatedSize::new().child(SizedBox::new(side, 10.0));
+    let long = Size::new(100_000.0, 100_000.0);
+    let space = |side| Constrain::loose(long).child(tree(side));
+    let mut t = Tester::mount(space(20.0));
+    t.replace_root(space(50_000.0));
+    let mut previous = width(&mut t);
+    for _ in 0..250 {
+        // One frame at a time: the jump of the last one is what is held.
+        t.pump();
+        let shown = width(&mut t);
         if shown == 50_000.0 {
             assert!(
                 (shown - previous).abs() < 0.05,
                 "landing jumped from {previous} to {shown}"
             );
+            t.finish();
             return;
         }
         previous = shown;
@@ -618,26 +632,26 @@ pub(crate) fn a_long_spring_resize_lands_without_a_jump() {
 /// duration shows `3t² − 2t³ = 0.15625` of the span, not the raw 0.25.
 #[test]
 pub(crate) fn a_curve_resize_follows_the_motion_segment() {
-    let registry = Vsync::new();
     let tree = |side: f64| {
-        VsyncScope::new(
-            registry.clone(),
-            AnimatedSize::new()
-                .duration(RUN)
-                .curve(curves::LINEAR)
-                .child(SizedBox::new(side, side)),
-        )
+        AnimatedSize::new()
+            .duration(RUN)
+            .curve(curves::LINEAR)
+            .child(SizedBox::new(side, side))
     };
-    let mut laid = lay_out_animated(tree(20.0), loose(200.0), registry.clone());
-    laid.pump_widget(tree(100.0));
-    laid.pump_for(FRAME);
-    assert!((width(&laid) - 20.0).abs() < 1e-9, "the first tick anchors");
-    laid.pump_for(RUN / 4);
-    let shown = width(&laid);
+    let mut t = mount(tree(20.0));
+    show(&mut t, tree(100.0));
+    t.pump_for(Duration::ZERO);
+    assert!(
+        (width(&mut t) - 20.0).abs() < 1e-9,
+        "the first tick anchors"
+    );
+    t.pump_for(RUN / 4);
+    let shown = width(&mut t);
     assert!(
         (shown - (20.0 + 80.0 * 0.15625)).abs() < 1e-6,
         "a quarter of the way shows the segment value 32.5, got {shown}"
     );
+    t.finish();
 }
 
 /// One rebuild that changes both the child size and the motion (here to an
@@ -661,16 +675,15 @@ pub(crate) fn a_size_and_motion_change_together_complete_one_resize() {
                 .child(SizedBox::square(side.get()))
         })
     };
-    let registry = Vsync::new();
     // A new root view is how the scope hands its probe to build again.
-    let root = || VsyncScope::new(registry.clone(), probe.view());
-    let mut app = lay_out_animated(root(), loose(200.0), registry.clone());
+    let root = || probe.view();
+    let mut t = mount(root());
     side.set(100.0);
-    app.pump_widget(root());
+    show(&mut t, root());
     for _ in 0..3 {
-        app.pump_for(FRAME);
+        t.pump_for(FRAME);
     }
-    assert!(width(&app) > 20.0 && width(&app) < 100.0, "mid-flight");
+    assert!(width(&mut t) > 20.0 && width(&mut t) < 100.0, "mid-flight");
     assert_eq!(probe.value(), Ok(0));
 
     side.set(60.0);
@@ -678,14 +691,18 @@ pub(crate) fn a_size_and_motion_change_together_complete_one_resize() {
         duration: Duration::from_micros(100),
         curve: SharedCurve::new(curves::LINEAR),
     };
-    app.pump_widget(root());
+    show(&mut t, root());
     for _ in 0..6 {
-        app.pump_for(FRAME);
+        t.pump_for(FRAME);
     }
-    assert!((width(&app) - 60.0).abs() < 1e-9, "landed on the new size");
+    assert!(
+        (width(&mut t) - 60.0).abs() < 1e-9,
+        "landed on the new size"
+    );
     assert_eq!(
         probe.value(),
         Ok(1),
         "one completion for one displayed resize"
     );
+    t.finish();
 }

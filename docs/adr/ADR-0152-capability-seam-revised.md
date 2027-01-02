@@ -499,7 +499,7 @@ The primary selection's handle and backend take the same types.
   its failure goes on after them. A write, or a primary-selection claim or its release, through
   any handle of the runtime ends the sharing: a read asked after it never joins one asked
   before. A backend that drops its resolver, or panics and drops it, abandons the read: every
-  reader that joined it settles `Abandoned::ProviderDropped`. A runtime that retires before the
+  reader that joined it settles `AbandonedReason::ProviderDropped`. A runtime that retires before the
   answer drops the waiting closure unrun; the readers go with it, and a later read never finds
   the stale one, because a read clears only its own entry.
 - **Ok(None) means no text.** A clipboard that holds nothing, or only data that is not text,
@@ -586,8 +586,8 @@ The clipboard landing spells the shape of §3 as follows; the properties of §2 
 
 - **A completion always ends.** `Completion<T>` settles with `Result<T, Abandoned>`:
   `on_complete` takes `FnOnce(Result<T, Abandoned>)`, `poll` answers
-  `Option<Result<T, Abandoned>>` and the future yields the same. `Abandoned::ProviderDropped` is a
-  `Resolver` dropped unanswered, `Abandoned::OwnerRetired` a UI runtime that dropped first, so no
+  `Option<Result<T, AbandonedReason>>` and the future yields the same. `AbandonedReason::ProviderDropped` is a
+  `Resolver` dropped unanswered, `AbandonedReason::OwnerRetired` a UI runtime that dropped first, so no
   waiter hangs; a value settled before retirement is still delivered.
 - **Where completions come from.** `ProviderContext::completions()` is the UI runtime's
   `CompletionSource`, whose `pending::<T: Send>()` returns the `(Completion<T>, Resolver<T>)`

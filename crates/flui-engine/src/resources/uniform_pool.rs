@@ -21,7 +21,7 @@ use std::sync::Arc;
 use flui_foundation::MemoryHolderKind;
 
 use crate::resources::memory::{
-    DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder,
+    DrawTick, DroppedBytes, EvictionResult, HolderReport, MemoryClass, MemoryHolder,
 };
 
 /// Universal uniform-buffer offset alignment across WebGPU, DX12, Vulkan,
@@ -477,13 +477,13 @@ impl MemoryHolder for UniformPool {
             .filter(|tick| *tick < now)
     }
 
-    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, _need: u64) -> Evicted {
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, _need: u64) -> EvictionResult {
         if class != MemoryClass::Transient
             || self.ring.is_none()
             || self.ring_cursor != 0
             || self.last_used >= before
         {
-            return Evicted::default();
+            return EvictionResult::default();
         }
         let bytes = self.held_bytes();
         self.dropped.add(MemoryClass::Transient, bytes);
@@ -496,7 +496,7 @@ impl MemoryHolder for UniformPool {
         self.ring_capacity = 0;
         self.cpu_staging.clear();
         self.cpu_staging.shrink_to_fit();
-        Evicted { bytes }
+        EvictionResult { bytes }
     }
 
     fn max_age(&self, class: MemoryClass) -> Option<u64> {
@@ -539,11 +539,15 @@ mod tests {
         ledger.advance_tick();
         let before = ledger.tick();
         let open = pool.evict_oldest(MemoryClass::Transient, before, u64::MAX);
-        assert_eq!(open, Evicted::default(), "the open frame writes the ring");
+        assert_eq!(
+            open,
+            EvictionResult::default(),
+            "the open frame writes the ring"
+        );
 
         pool.reset_frame();
-        let evicted = pool.evict_oldest(MemoryClass::Transient, before, u64::MAX);
-        assert!(evicted.bytes >= 128 * 1024);
+        let eviction_result = pool.evict_oldest(MemoryClass::Transient, before, u64::MAX);
+        assert!(eviction_result.bytes >= 128 * 1024);
         assert_eq!(pool.ring_capacity(), 0);
         let completed = crate::device::domain::SubmissionSerial::default();
         ledger.sweep(completed, completed);

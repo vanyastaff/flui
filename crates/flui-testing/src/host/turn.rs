@@ -20,23 +20,6 @@ use flui_view::CloseReason;
 use super::{HeadlessHost, HeadlessWindowId, session_end_support_of};
 
 impl HeadlessHost {
-    /// The application quits now: each window commits its composition and
-    /// closes past every hold, so its Detached observers publish what they
-    /// keep, and then what the documents published is written, as a runner's
-    /// loop exit tears its runtimes down before its flush. A write a storage
-    /// holds is not waited for, since nothing on this thread can finish it:
-    /// it stays with the storage, which decides it when its hold is released
-    /// or dropped, and what any document still owes then is lost, as at an
-    /// exit the write outlasts.
-    ///
-    /// Each step runs whatever an earlier one's user code did: the first
-    /// panic resumes once the write is done.
-    pub(crate) fn quit_now(&mut self) {
-        let mut first = FirstPanic::new();
-        self.quit_into(&mut first);
-        first.resume();
-    }
-
     /// Fail every open still pending and refuse later ones, close every
     /// window, then write what the documents published without waiting for a
     /// held write; a panic goes to `first`.
@@ -175,6 +158,15 @@ impl HeadlessHost {
             match step {
                 SettledStep::Close(address) => {
                     first.contain(|| self.close_presentation(address.presentation_id));
+                }
+                SettledStep::UnsavedWork(address, held) => {
+                    if let Some(window) = self
+                        .open
+                        .iter()
+                        .find(|one| one.id == address.presentation_id)
+                    {
+                        flui_platform::PlatformWindow::mark_unsaved_work(&*window.window, held);
+                    }
                 }
                 SettledStep::QuitConsented(address) => {
                     let verdict = self.quit.consented(address);

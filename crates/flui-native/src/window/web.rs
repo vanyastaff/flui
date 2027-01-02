@@ -51,6 +51,7 @@ use crate::owner::web::{
 };
 
 pub(crate) mod history;
+mod leaving;
 mod native_views;
 mod page_screen;
 mod root;
@@ -93,6 +94,8 @@ pub struct WebWindow {
     /// Single-entry browser history and `popstate` bridge for system Back.
     system_navigation: Rc<history::WebSystemNavigation>,
     screen_on: ScreenOn<screen::LitScreen>,
+    /// The question before the page goes, while the window holds unsaved work.
+    leaving: RefCell<Option<leaving::LeaveQuestion>>,
     /// Whether the page is wanted fullscreen, and the orientation it holds.
     page_screen: Rc<page_screen::PageScreen>,
     native_views: Rc<native_views::PageViews>,
@@ -591,6 +594,10 @@ impl WebWindow {
         // page's stylesheet cannot hand the gestures back to the browser.
         let _ = canvas.style().set_property("touch-action", "none");
 
+        // The focus the application shows is a widget's. The browser's own
+        // ring would stand around the whole canvas at the first key press.
+        let _ = canvas.style().set_property("outline", "none");
+
         // Set page title
         document.set_title(title);
 
@@ -637,6 +644,7 @@ impl WebWindow {
             cursor_image: RefCell::new(None),
             system_navigation,
             screen_on: ScreenOn::default(),
+            leaving: RefCell::new(None),
             page_screen: Rc::default(),
             native_views,
         })
@@ -1155,6 +1163,8 @@ impl WebWindow {
         }
         failure.contain(|| self.system_navigation.retire());
         failure.contain(|| self.screen_on.let_go());
+        let leaving = self.leaving.borrow_mut().take();
+        failure.contain(|| drop(leaving));
         failure.contain(|| self.page_screen.retire(&self.filling()));
         failure.contain(|| drop(registration));
         self.native_views.close(&mut failure);
@@ -1769,6 +1779,15 @@ impl PlatformWindow for WebWindow {
         Ok(())
     }
 
+    fn mark_unsaved_work(&self, held: bool) {
+        if self.registration.borrow().is_none() {
+            return;
+        }
+        let question = held.then(leaving::LeaveQuestion::ask).flatten();
+        let earlier = self.leaving.replace(question);
+        drop(earlier);
+    }
+
     /// The browser paces `requestAnimationFrame` to the display; a page asks
     /// for no rate.
     fn set_frame_rate_hint(&self, _hint: flui_platform::FrameRateHint) -> Result<(), Unsupported> {
@@ -1995,13 +2014,13 @@ export function effectiveCanvasFocus(canvas) {
     if (!canvas.ownerDocument?.hasFocus()) return false;
     return isOwnedFocus(canvas, canvas.getRootNode().activeElement);
 }
-// The canvas, the text editor its owner registered beside it, an element of its
+// The canvas, an editor in the text-input host beside it, an element of its
 // semantics host, or one of its native views.
 export function isOwnedFocus(canvas, node) {
     if (node === canvas) return true;
     const owner = canvas[ownerKey];
     if (!node || !owner) return false;
-    return node === owner.editor || node === owner.pane
+    return !!owner.editor?.contains(node) || node === owner.pane
         || !!owner.semantics?.contains(node) || !!owner.views?.contains(node);
 }
 export function holdsFocus(canvas, element) {
@@ -2485,7 +2504,8 @@ pub(crate) struct EditorSlot {
 }
 
 impl EditorSlot {
-    /// `editor` is now part of the canvas's focus area; `None` when none is.
+    /// `editor` and every element in it are now part of the canvas's focus
+    /// area; `None` when none is.
     pub(crate) fn set(&self, editor: Option<&web_sys::HtmlElement>) {
         let editor = editor.map_or(JsValue::NULL, |editor| JsValue::from(editor.clone()));
         set_canvas_editor(&self.canvas, &self.token, &editor);

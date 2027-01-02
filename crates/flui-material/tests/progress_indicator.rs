@@ -7,7 +7,7 @@
 //! names: a ticker that runs keeps the window busy, and a controller registered but stopped asks
 //! for no frame, so it is not what they see.
 
-use flui_animation::__runtime::VsyncDriver;
+use flui_animation::__runtime::AnimationRegistryDriver;
 use std::time::Duration;
 
 use flui_protocol::wire::Role as WireRole;
@@ -16,7 +16,7 @@ use flui_sdk::foundation::TextDirection;
 use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::platform::{MotionPreference, SystemPreferences};
-use flui_sdk::view::environment::VsyncScope;
+use flui_sdk::view::environment::AnimationRegistryScope;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{Directionality, SizedBox, TickerMode};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
@@ -70,26 +70,29 @@ fn indeterminate_bars_follow_the_published_timing() {
 /// and the next ones move on from there.
 #[test]
 fn a_retained_indicator_moves_to_another_registry_in_its_phase() {
-    let (first, second) = (VsyncDriver::new(), VsyncDriver::new());
-    let tick = |driver: &VsyncDriver, seconds: f64| {
+    let (first, second) = (
+        AnimationRegistryDriver::new(),
+        AnimationRegistryDriver::new(),
+    );
+    let tick = |driver: &AnimationRegistryDriver, seconds: f64| {
         driver.tick_all(&MotionClock::new().frame(Duration::from_secs_f64(seconds)));
     };
-    let under = |driver: &VsyncDriver| {
-        VsyncScope::new(
-            driver.vsync().clone(),
+    let under = |driver: &AnimationRegistryDriver| {
+        AnimationRegistryScope::new(
+            driver.registry().clone(),
             view(TextDirection::Ltr, LinearProgressIndicator::new()),
         )
     };
     let mut t = Tester::mount_in(under(&first), window());
-    assert_eq!(first.vsync().len(), 1);
+    assert_eq!(first.registry().len(), 1);
     tick(&first, 0.0);
     tick(&first, 0.2);
     t.pump();
     assert_bars_at(&mut t, 200);
 
     t.replace_root(under(&second));
-    assert!(first.vsync().is_empty(), "it leaves its old registry");
-    assert_eq!(second.vsync().len(), 1);
+    assert!(first.registry().is_empty(), "it leaves its old registry");
+    assert_eq!(second.registry().len(), 1);
     assert_bars_at(&mut t, 200);
     tick(&second, 50.0);
     t.pump();
@@ -99,11 +102,11 @@ fn a_retained_indicator_moves_to_another_registry_in_its_phase() {
     assert_bars_at(&mut t, 450);
 
     t.replace_root(under(&first));
-    assert!(second.vsync().is_empty(), "and the one it moved to");
-    assert_eq!(first.vsync().len(), 1);
+    assert!(second.registry().is_empty(), "and the one it moved to");
+    assert_eq!(first.registry().len(), 1);
     t.replace_root(SizedBox::shrink());
     assert!(
-        first.vsync().is_empty(),
+        first.registry().is_empty(),
         "an unmounted indicator is in none"
     );
     t.finish();
@@ -505,8 +508,8 @@ mod reduced_motion_keeps_visible_loading_without_continuation {
 }
 
 /// The disabled ticker mode runs on the scenario tester. The detached scope stays on the widget
-/// harness: its subject is an indicator under a detached `VsyncScope`, and the scenario tester's
-/// window installs its own frame clock, which a test does not wrap.
+/// harness: its subject is an indicator under a detached `AnimationRegistryScope`, and the scenario
+/// tester's window installs its own frame clock, which a test does not wrap.
 mod initially_inactive_loading_stays_visible_without_a_percentage {
     use super::*;
 
@@ -556,7 +559,7 @@ mod initially_inactive_loading_stays_visible_without_a_percentage {
                 LinearProgressIndicator::new(),
             ))
         };
-        let mut t = Tester::mount_in(VsyncScope::detached(indicator()), window());
+        let mut t = Tester::mount_in(AnimationRegistryScope::detached(indicator()), window());
         t.platform().set_motion(MotionOverride::Full);
         t.pump();
         let stopped = bars(&mut t);
@@ -568,12 +571,15 @@ mod initially_inactive_loading_stays_visible_without_a_percentage {
         t.pump_for(ms(500));
         assert_eq!(bars(&mut t), stopped);
         assert_eq!(announced(&mut t, "Loading"), None);
-        let driver = VsyncDriver::new();
+        let driver = AnimationRegistryDriver::new();
         let tick = |t: &mut Tester, at: Duration| {
             driver.tick_all(&MotionClock::new().frame(at));
             t.pump();
         };
-        t.replace_root(VsyncScope::new(driver.vsync().clone(), indicator()));
+        t.replace_root(AnimationRegistryScope::new(
+            driver.registry().clone(),
+            indicator(),
+        ));
         tick(&mut t, Duration::ZERO);
         let resumed = bars(&mut t);
         tick(&mut t, ms(200));
@@ -582,8 +588,11 @@ mod initially_inactive_loading_stays_visible_without_a_percentage {
             resumed,
             "binding or enabling the retained indicator restores motion"
         );
-        t.replace_root(VsyncScope::new(driver.vsync().clone(), SizedBox::shrink()));
-        assert!(driver.vsync().is_empty());
+        t.replace_root(AnimationRegistryScope::new(
+            driver.registry().clone(),
+            SizedBox::shrink(),
+        ));
+        assert!(driver.registry().is_empty());
         t.finish();
     }
 }

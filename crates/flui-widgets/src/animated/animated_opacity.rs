@@ -18,7 +18,7 @@ use crate::animated::implicitly_animated::MotionBuilder;
 use crate::animated::tracked_motion::TrackedMotion;
 
 /// Animates its child's opacity while preserving velocity on interruption.
-/// The child stays laid out throughout a fade. An ambient `VsyncScope` drives
+/// The child stays laid out throughout a fade. An ambient `AnimationRegistryScope` drives
 /// the motion; an unbound presentation settles at its target synchronously.
 ///
 /// Under a [`spring`](MotionBuilder::spring), a cubic curve (the default) or a linear one the

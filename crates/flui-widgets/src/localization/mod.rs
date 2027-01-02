@@ -16,7 +16,7 @@ pub use localizations::{
     BoxedLocalizationsDelegate, Localizations, LocalizationsDelegate, LocalizationsState,
 };
 pub use messages::{
-    Arguments, BoundPack, Catalog, CatalogDef, CatalogKey, CatalogLocale, Integer, Localized,
+    Arguments, BoundPack, Catalog, CatalogDef, CatalogKey, CatalogLocale, Integer, LocalizedLabel,
     Message, MessageText, Messages, Pack, PackSize,
 };
 pub use widgets_messages::WidgetsMessages;

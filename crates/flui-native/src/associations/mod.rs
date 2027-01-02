@@ -80,7 +80,7 @@ const RESERVED: [&str; 7] = [
 /// What a key of the merged classes view holds, as far as registration
 /// reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Found {
+pub(crate) enum RegistryValue {
     /// No key has the name.
     Absent,
     /// The key carries [`MARKER`]: the application id it names, the command
@@ -130,7 +130,7 @@ pub(crate) struct Entry {
 /// machine's classes and the writes reach the user's alone.
 pub(crate) trait Classes {
     /// What the key `name` holds.
-    fn find(&self, name: &str) -> std::io::Result<Found>;
+    fn find(&self, name: &str) -> std::io::Result<RegistryValue>;
     /// Set `entries` in the user's key `name`, in their order. Under
     /// [`Claim::New`] the key is created, and a key that exists by then is
     /// left as it is ([`Wrote::Taken`]); a key the write created is deleted
@@ -141,7 +141,7 @@ pub(crate) trait Classes {
     /// gone already is not an error.
     fn delete(&mut self, name: &str) -> std::io::Result<()>;
     /// The user's keys whose [`MARKER`] is `app_id`.
-    fn marked_by(&self, app_id: &str) -> std::io::Result<Vec<Marked>>;
+    fn marked_by(&self, app_id: &str) -> std::io::Result<Vec<MarkedKey>>;
     /// Name `prog_id` under the user's `<extension_key>\OpenWithProgids`,
     /// creating the keys it needs, and say whether the value is new; a value
     /// that is there already is left as it is.
@@ -156,7 +156,7 @@ pub(crate) trait Classes {
 
 /// A user's key marked with an application's id.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Marked {
+pub(crate) struct MarkedKey {
     /// The key's name, as spelled when it was created.
     pub(crate) name: String,
     /// The extension a ProgID names under [`FILE_TYPE`]; `None` for a
@@ -184,7 +184,7 @@ impl<'a> FileType<'a> {
 /// and the keys it wrote before.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct Registered {
+pub struct RegistrationReport {
     /// Schemes and file types whose key was written: absent before, or this
     /// application's with another executable.
     pub written: usize,
@@ -345,24 +345,29 @@ enum Step {
     /// The key is this application's but of the other kind (a scheme's key
     /// where a ProgID is declared, or the reverse, or a ProgID of another
     /// extension): it is removed, its offer withdrawn, and written anew.
-    Replace(Marked),
+    Replace(MarkedKey),
     Current,
     Refuse(Refusal),
 }
 
-/// What registration does with the key `key` that holds `found`, for a
+/// What registration does with the key `key` that holds `registry_value`, for a
 /// scheme (`file_type` is `None`) or the file type of the extension
 /// `file_type`.
-fn step(key: &str, found: Found, application: &Application<'_>, file_type: Option<&str>) -> Step {
-    match found {
-        Found::Absent => Step::Write(Claim::New),
-        Found::Marked {
+fn step(
+    key: &str,
+    registry_value: RegistryValue,
+    application: &Application<'_>,
+    file_type: Option<&str>,
+) -> Step {
+    match registry_value {
+        RegistryValue::Absent => Step::Write(Claim::New),
+        RegistryValue::Marked {
             app_id,
             command,
             file_type: found_type,
         } if app_id == application.app_id => {
             if found_type.as_deref() != file_type {
-                Step::Replace(Marked {
+                Step::Replace(MarkedKey {
                     name: key.to_owned(),
                     file_type: found_type,
                 })
@@ -372,11 +377,11 @@ fn step(key: &str, found: Found, application: &Application<'_>, file_type: Optio
                 Step::Write(Claim::Own)
             }
         }
-        Found::Marked { app_id, .. } => Step::Refuse(Refusal::OtherApplication {
+        RegistryValue::Marked { app_id, .. } => Step::Refuse(Refusal::OtherApplication {
             key: key.to_owned(),
             owner: app_id,
         }),
-        Found::Unmarked => Step::Refuse(Refusal::Foreign(key.to_owned())),
+        RegistryValue::Unmarked => Step::Refuse(Refusal::Foreign(key.to_owned())),
     }
 }
 
@@ -388,7 +393,7 @@ enum Outcome {
     Refused,
 }
 
-impl Registered {
+impl RegistrationReport {
     fn count(&mut self, outcome: Outcome) {
         match outcome {
             Outcome::Written => self.written += 1,
@@ -411,25 +416,25 @@ fn register_key(
     file_type: Option<&str>,
     withdrawn: &mut usize,
 ) -> Outcome {
-    let found = match classes.find(key) {
-        Ok(found) => found,
+    let registry_value = match classes.find(key) {
+        Ok(registry_value) => registry_value,
         Err(error) => {
             tracing::warn!(%error, key, "the key of a declared {what} cannot be read; it is not registered");
             return Outcome::Refused;
         }
     };
-    match step(key, found, application, file_type) {
+    match step(key, registry_value, application, file_type) {
         Step::Current => Outcome::Current,
         Step::Refuse(refusal) => {
             tracing::warn!(%refusal, "a declared {what} is not registered");
             Outcome::Refused
         }
         Step::Write(claim) => write_key(classes, key, entries, claim, what),
-        Step::Replace(marked) => {
+        Step::Replace(marked_key) => {
             // Removed whole, so no value of the other kind stays behind
             // (`URL Protocol`, `FluiFileType`, an offer), then created anew.
-            let mut replaced = Removed::default();
-            let removal = remove(classes, &marked, &mut replaced);
+            let mut replaced = RemovalReport::default();
+            let removal = remove(classes, &marked_key, &mut replaced);
             *withdrawn += replaced.withdrawn;
             if let Err(error) = removal {
                 tracing::warn!(%error, key, "a key of the other kind cannot be replaced by a declared {what}");
@@ -471,8 +476,8 @@ pub(crate) fn register_in(
     application: &Application<'_>,
     url_schemes: &[&str],
     file_types: &[FileType<'_>],
-) -> Registered {
-    let mut registered = Registered::default();
+) -> RegistrationReport {
+    let mut registration_report = RegistrationReport::default();
     let mut declared = Vec::with_capacity(url_schemes.len() + file_types.len());
     // Offers withdrawn from keys of the other kind, which the shell hears about.
     let mut withdrawn = 0;
@@ -481,7 +486,7 @@ pub(crate) fn register_in(
             Ok(key) => key,
             Err(refusal) => {
                 tracing::warn!(%refusal, "a declared URL scheme is not registered");
-                registered.refused += 1;
+                registration_report.refused += 1;
                 continue;
             }
         };
@@ -494,7 +499,7 @@ pub(crate) fn register_in(
             None,
             &mut withdrawn,
         );
-        registered.count(outcome);
+        registration_report.count(outcome);
         declared.push(key);
     }
     let schemes = declared.len();
@@ -504,7 +509,7 @@ pub(crate) fn register_in(
             Ok(keys) => keys,
             Err(refusal) => {
                 tracing::warn!(%refusal, "a declared file type is not registered");
-                registered.refused += 1;
+                registration_report.refused += 1;
                 continue;
             }
         };
@@ -514,7 +519,7 @@ pub(crate) fn register_in(
         {
             let refusal = Refusal::SchemesKey(prog_id);
             tracing::warn!(%refusal, "a declared file type is not registered");
-            registered.refused += 1;
+            registration_report.refused += 1;
             continue;
         }
         let entries = file_type_entries(application, &extension, file_type.name);
@@ -543,70 +548,74 @@ pub(crate) fn register_in(
                 }
             },
         };
-        registered.count(outcome);
+        registration_report.count(outcome);
         declared.push(prog_id);
     }
-    let removed = remove_undeclared(classes, application.app_id, &declared);
-    registered.removed = removed.keys;
-    if changed || withdrawn > 0 || removed.withdrawn > 0 {
+    let removal_report = remove_undeclared(classes, application.app_id, &declared);
+    registration_report.removed = removal_report.keys;
+    if changed || withdrawn > 0 || removal_report.withdrawn > 0 {
         classes.announce();
     }
-    registered
+    registration_report
 }
 
 /// What deleting marked keys deleted.
 #[derive(Debug, Default, Clone, Copy)]
-struct Removed {
+struct RemovalReport {
     keys: usize,
     /// The `OpenWithProgids` values withdrawn, counted as each goes: the
     /// shell hears of a withdrawal whose key then fails to go too.
     withdrawn: usize,
 }
 
-/// Delete `marked`: a ProgID's `OpenWithProgids` value first, so a key that
+/// Delete `marked_key`: a ProgID's `OpenWithProgids` value first, so a key that
 /// goes is never left offered and a value that stays keeps its key for the
 /// next attempt.
 fn remove(
     classes: &mut impl Classes,
-    marked: &Marked,
-    removed: &mut Removed,
+    marked_key: &MarkedKey,
+    removal_report: &mut RemovalReport,
 ) -> std::io::Result<()> {
     // An extension the marker does not hold as written names no key this
     // application offered itself under.
-    if let Some(extension) = marked.file_type.as_deref().and_then(extension) {
-        classes.withdraw(&extension_key(&extension), &marked.name)?;
-        removed.withdrawn += 1;
+    if let Some(extension) = marked_key.file_type.as_deref().and_then(extension) {
+        classes.withdraw(&extension_key(&extension), &marked_key.name)?;
+        removal_report.withdrawn += 1;
     }
-    classes.delete(&marked.name)?;
-    removed.keys += 1;
+    classes.delete(&marked_key.name)?;
+    removal_report.keys += 1;
     Ok(())
 }
 
 /// Delete the keys marked with `app_id` that `declared` does not name: a
 /// scheme or a file type an earlier version declared stops opening this
 /// application.
-fn remove_undeclared(classes: &mut impl Classes, app_id: &str, declared: &[String]) -> Removed {
-    let mut removed = Removed::default();
-    let marked = match classes.marked_by(app_id) {
-        Ok(marked) => marked,
+fn remove_undeclared(
+    classes: &mut impl Classes,
+    app_id: &str,
+    declared: &[String],
+) -> RemovalReport {
+    let mut removal_report = RemovalReport::default();
+    let marked_keys = match classes.marked_by(app_id) {
+        Ok(marked_keys) => marked_keys,
         Err(error) => {
             tracing::warn!(%error, "the application's registered keys cannot be listed");
-            return removed;
+            return removal_report;
         }
     };
     // The registry's names compare without case, as `find` does, and a key
     // keeps the spelling it was created with.
-    let undeclared = marked.iter().filter(|marked| {
+    let undeclared = marked_keys.iter().filter(|marked_key| {
         !declared
             .iter()
-            .any(|declared| declared.eq_ignore_ascii_case(&marked.name))
+            .any(|declared| declared.eq_ignore_ascii_case(&marked_key.name))
     });
-    for marked in undeclared {
-        if let Err(error) = remove(classes, marked, &mut removed) {
-            tracing::warn!(%error, key = %marked.name, "a key no longer declared cannot be deleted");
+    for marked_key in undeclared {
+        if let Err(error) = remove(classes, marked_key, &mut removal_report) {
+            tracing::warn!(%error, key = %marked_key.name, "a key no longer declared cannot be deleted");
         }
     }
-    removed
+    removal_report
 }
 
 /// Delete every key of the user's classes marked with `app_id` and the
@@ -620,22 +629,22 @@ fn remove_undeclared(classes: &mut impl Classes, app_id: &str, declared: &[Strin
 /// listed, or one could not be deleted.
 pub(crate) fn unregister_in(classes: &mut impl Classes, app_id: &str) -> std::io::Result<usize> {
     let keys = classes.marked_by(app_id)?;
-    let mut removed = Removed::default();
+    let mut removal_report = RemovalReport::default();
     let mut first = None;
     for key in &keys {
-        if let Err(error) = remove(classes, key, &mut removed) {
+        if let Err(error) = remove(classes, key, &mut removal_report) {
             tracing::warn!(%error, key = %key.name, "a registered key cannot be deleted");
             first.get_or_insert(error);
         }
     }
-    if removed.withdrawn > 0 {
+    if removal_report.withdrawn > 0 {
         classes.announce();
     }
     if let Err(error) = classes.delete(&format!("AppUserModelId\\{app_id}")) {
         tracing::warn!(%error, "the application's name in its notifications cannot be deleted");
         first.get_or_insert(error);
     }
-    first.map_or(Ok(removed.keys), Err)
+    first.map_or(Ok(removal_report.keys), Err)
 }
 
 /// Register `url_schemes` and `file_types` in the user's classes for the
@@ -651,10 +660,10 @@ pub fn register(
     display_name: &str,
     url_schemes: &[&str],
     file_types: &[FileType<'_>],
-) -> Registered {
-    let refused = Registered {
+) -> RegistrationReport {
+    let refused = RegistrationReport {
         refused: url_schemes.len() + file_types.len(),
-        ..Registered::default()
+        ..RegistrationReport::default()
     };
     let executable = match std::env::current_exe() {
         Ok(executable) => executable,
@@ -710,9 +719,9 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::{
-        Application, Claim, Classes, Entry, FILE_TYPE, FileType, Found, MARKER, Marked, Refusal,
-        Registered, Wrote, file_type_entries, file_type_key, register_in, scheme_entries,
-        scheme_key, unregister_in,
+        Application, Claim, Classes, Entry, FILE_TYPE, FileType, MARKER, MarkedKey, Refusal,
+        RegistrationReport, RegistryValue, Wrote, file_type_entries, file_type_key, register_in,
+        scheme_entries, scheme_key, unregister_in,
     };
 
     /// The user's classes and the machine's, as maps of key to values, whose
@@ -752,20 +761,20 @@ mod tests {
     }
 
     impl Classes for Map {
-        fn find(&self, name: &str) -> std::io::Result<Found> {
+        fn find(&self, name: &str) -> std::io::Result<RegistryValue> {
             let entries = Self::spelled(&self.user, name)
                 .map(|key| &self.user[&key])
                 .or_else(|| Self::spelled(&self.machine, name).map(|key| &self.machine[&key]));
             let Some(entries) = entries else {
-                return Ok(Found::Absent);
+                return Ok(RegistryValue::Absent);
             };
             Ok(match Self::value(entries, "", MARKER) {
-                Some(app_id) => Found::Marked {
+                Some(app_id) => RegistryValue::Marked {
                     app_id,
                     command: Self::value(entries, "shell\\open\\command", ""),
                     file_type: Self::value(entries, "", FILE_TYPE),
                 },
-                None => Found::Unmarked,
+                None => RegistryValue::Unmarked,
             })
         }
 
@@ -806,12 +815,12 @@ mod tests {
             Ok(())
         }
 
-        fn marked_by(&self, app_id: &str) -> std::io::Result<Vec<Marked>> {
+        fn marked_by(&self, app_id: &str) -> std::io::Result<Vec<MarkedKey>> {
             Ok(self
                 .user
                 .iter()
                 .filter(|(_, entries)| Self::value(entries, "", MARKER).as_deref() == Some(app_id))
-                .map(|(name, entries)| Marked {
+                .map(|(name, entries)| MarkedKey {
                     name: name.clone(),
                     file_type: Self::value(entries, "", FILE_TYPE),
                 })
@@ -868,12 +877,12 @@ mod tests {
     #[test]
     fn an_absent_scheme_is_written_once() {
         let mut classes = Map::default();
-        let registered = register_in(&mut classes, &NOTES, &["Notes"], &[]);
+        let registration_report = register_in(&mut classes, &NOTES, &["Notes"], &[]);
         assert_eq!(
-            registered,
-            Registered {
+            registration_report,
+            RegistrationReport {
                 written: 1,
-                ..Registered::default()
+                ..RegistrationReport::default()
             }
         );
         assert_eq!(
@@ -894,9 +903,9 @@ mod tests {
         let again = register_in(&mut classes, &NOTES, &["notes"], &[]);
         assert_eq!(
             again,
-            Registered {
+            RegistrationReport {
                 current: 1,
-                ..Registered::default()
+                ..RegistrationReport::default()
             }
         );
     }
@@ -926,23 +935,23 @@ mod tests {
             .machine
             .insert("machine".to_owned(), foreign.clone());
         classes.user.insert("other".to_owned(), other.clone());
-        let registered = register_in(
+        let registration_report = register_in(
             &mut classes,
             &NOTES,
             &["notes", "foreign", "machine", "other"],
             &[],
         );
         assert_eq!(
-            registered,
-            Registered {
+            registration_report,
+            RegistrationReport {
                 written: 1,
                 refused: 3,
-                ..Registered::default()
+                ..RegistrationReport::default()
             }
         );
         assert_eq!(
             classes.find("notes").expect("found"),
-            Found::Marked {
+            RegistryValue::Marked {
                 app_id: "com.example.notes".to_owned(),
                 command: Some(NOTES.command()),
                 file_type: None,
@@ -988,13 +997,14 @@ mod tests {
         assert_eq!(scheme_key("x-notes+v1.2").as_deref(), Ok("x-notes+v1.2"));
 
         let mut classes = Map::default();
-        let registered = register_in(&mut classes, &NOTES, &["https", "notes\\x", "notes"], &[]);
+        let registration_report =
+            register_in(&mut classes, &NOTES, &["https", "notes\\x", "notes"], &[]);
         assert_eq!(
-            registered,
-            Registered {
+            registration_report,
+            RegistrationReport {
                 written: 1,
                 refused: 2,
-                ..Registered::default()
+                ..RegistrationReport::default()
             }
         );
         assert_eq!(classes.user.keys().collect::<Vec<_>>(), ["notes"]);
@@ -1003,12 +1013,12 @@ mod tests {
             refuse_writes: true,
             ..Map::default()
         };
-        let registered = register_in(&mut refusing, &NOTES, &["notes", "jot"], &[]);
+        let registration_report = register_in(&mut refusing, &NOTES, &["notes", "jot"], &[]);
         assert_eq!(
-            registered,
-            Registered {
+            registration_report,
+            RegistrationReport {
                 refused: 2,
-                ..Registered::default()
+                ..RegistrationReport::default()
             }
         );
     }
@@ -1023,18 +1033,18 @@ mod tests {
             stop_after: Some(1),
             ..Map::default()
         };
-        let registered = register_in(&mut classes, &NOTES, &["notes"], &[]);
+        let registration_report = register_in(&mut classes, &NOTES, &["notes"], &[]);
         assert_eq!(
-            registered,
-            Registered {
+            registration_report,
+            RegistrationReport {
                 refused: 1,
-                ..Registered::default()
+                ..RegistrationReport::default()
             }
         );
         assert!(classes.user.is_empty(), "a created key goes with its write");
         classes.stop_after = None;
-        let registered = register_in(&mut classes, &NOTES, &["notes"], &[]);
-        assert_eq!(registered.written, 1);
+        let registration_report = register_in(&mut classes, &NOTES, &["notes"], &[]);
+        assert_eq!(registration_report.written, 1);
 
         let moved = Application {
             executable: r"D:\Moved\notes.exe",
@@ -1045,16 +1055,16 @@ mod tests {
         assert!(
             matches!(
                 classes.find("notes").expect("found"),
-                Found::Marked { ref app_id, .. } if app_id == "com.example.notes"
+                RegistryValue::Marked { ref app_id, .. } if app_id == "com.example.notes"
             ),
             "the stopped rewrite leaves the application's marker"
         );
         classes.stop_after = None;
-        let registered = register_in(&mut classes, &moved, &["notes"], &[]);
-        assert_eq!(registered.written, 1);
+        let registration_report = register_in(&mut classes, &moved, &["notes"], &[]);
+        assert_eq!(registration_report.written, 1);
         assert_eq!(
             classes.find("notes").expect("found"),
-            Found::Marked {
+            RegistryValue::Marked {
                 app_id: "com.example.notes".to_owned(),
                 command: Some(moved.command()),
                 file_type: None,
@@ -1075,12 +1085,12 @@ mod tests {
             appears: Some(("notes", other.clone())),
             ..Map::default()
         };
-        let registered = register_in(&mut classes, &NOTES, &["notes"], &[]);
+        let registration_report = register_in(&mut classes, &NOTES, &["notes"], &[]);
         assert_eq!(
-            registered,
-            Registered {
+            registration_report,
+            RegistrationReport {
                 refused: 1,
-                ..Registered::default()
+                ..RegistrationReport::default()
             }
         );
         assert_eq!(classes.user["notes"], other);
@@ -1095,12 +1105,12 @@ mod tests {
         let _ = register_in(&mut classes, &NOTES, &["jot"], &[]);
         let values = classes.user.remove("jot").expect("written");
         classes.user.insert("Jot".to_owned(), values);
-        let registered = register_in(&mut classes, &NOTES, &["jot"], &[]);
+        let registration_report = register_in(&mut classes, &NOTES, &["jot"], &[]);
         assert_eq!(
-            registered,
-            Registered {
+            registration_report,
+            RegistrationReport {
                 current: 1,
-                ..Registered::default()
+                ..RegistrationReport::default()
             }
         );
         assert!(classes.user.contains_key("Jot"));
@@ -1121,13 +1131,13 @@ mod tests {
             "foreign".to_owned(),
             vec![entry("shell\\open\\command", "", "x")],
         );
-        let registered = register_in(&mut classes, &NOTES, &["Notes"], &[]);
+        let registration_report = register_in(&mut classes, &NOTES, &["Notes"], &[]);
         assert_eq!(
-            registered,
-            Registered {
+            registration_report,
+            RegistrationReport {
                 current: 1,
                 removed: 1,
-                ..Registered::default()
+                ..RegistrationReport::default()
             }
         );
         assert_eq!(
@@ -1199,12 +1209,12 @@ mod tests {
     #[test]
     fn a_file_type_is_written_and_offered_once() {
         let mut classes = Map::default();
-        let registered = register_in(&mut classes, &NOTES, &[], &[NOTE]);
+        let registration_report = register_in(&mut classes, &NOTES, &[], &[NOTE]);
         assert_eq!(
-            registered,
-            Registered {
+            registration_report,
+            RegistrationReport {
                 written: 1,
-                ..Registered::default()
+                ..RegistrationReport::default()
             }
         );
         assert_eq!(
@@ -1228,9 +1238,9 @@ mod tests {
         let again = register_in(&mut classes, &NOTES, &[], &[NOTE]);
         assert_eq!(
             again,
-            Registered {
+            RegistrationReport {
                 current: 1,
-                ..Registered::default()
+                ..RegistrationReport::default()
             }
         );
         assert_eq!(classes.announced, 1, "nothing changed");
@@ -1266,7 +1276,7 @@ mod tests {
         classes
             .user
             .insert("com.example.notes.jot".to_owned(), foreign.clone());
-        let registered = register_in(
+        let registration_report = register_in(
             &mut classes,
             &NOTES,
             &["com.example.notes.txt"],
@@ -1278,11 +1288,11 @@ mod tests {
             ],
         );
         assert_eq!(
-            registered,
-            Registered {
+            registration_report,
+            RegistrationReport {
                 written: 2,
                 refused: 3,
-                ..Registered::default()
+                ..RegistrationReport::default()
             },
             "the scheme and `note` are written"
         );
@@ -1297,15 +1307,15 @@ mod tests {
             refuse_offers: true,
             ..Map::default()
         };
-        let registered = register_in(&mut refusing, &NOTES, &[], &[NOTE, JOT]);
-        assert_eq!(registered.refused, 2);
+        let registration_report = register_in(&mut refusing, &NOTES, &[], &[NOTE, JOT]);
+        assert_eq!(registration_report.refused, 2);
         refusing.refuse_offers = false;
-        let registered = register_in(&mut refusing, &NOTES, &[], &[NOTE, JOT]);
+        let registration_report = register_in(&mut refusing, &NOTES, &[], &[NOTE, JOT]);
         assert_eq!(
-            registered,
-            Registered {
+            registration_report,
+            RegistrationReport {
                 current: 2,
-                ..Registered::default()
+                ..RegistrationReport::default()
             }
         );
         assert_eq!(
@@ -1324,13 +1334,13 @@ mod tests {
         let mut classes = Map::default();
         let _ = register_in(&mut classes, &NOTES, &["notes"], &[NOTE, JOT]);
         let announced = classes.announced;
-        let registered = register_in(&mut classes, &NOTES, &["notes"], &[NOTE]);
+        let registration_report = register_in(&mut classes, &NOTES, &["notes"], &[NOTE]);
         assert_eq!(
-            registered,
-            Registered {
+            registration_report,
+            RegistrationReport {
                 current: 2,
                 removed: 1,
-                ..Registered::default()
+                ..RegistrationReport::default()
             }
         );
         assert!(!classes.user.contains_key("com.example.notes.jot"));
@@ -1344,15 +1354,15 @@ mod tests {
 
         let _ = register_in(&mut classes, &NOTES, &[], &[NOTE, JOT]);
         classes.refuse_withdraw = true;
-        let registered = register_in(&mut classes, &NOTES, &[], &[NOTE]);
-        assert_eq!(registered.removed, 0);
+        let registration_report = register_in(&mut classes, &NOTES, &[], &[NOTE]);
+        assert_eq!(registration_report.removed, 0);
         assert!(
             classes.user.contains_key("com.example.notes.jot"),
             "a ProgID still offered is kept"
         );
         classes.refuse_withdraw = false;
-        let registered = register_in(&mut classes, &NOTES, &[], &[NOTE]);
-        assert_eq!(registered.removed, 1);
+        let registration_report = register_in(&mut classes, &NOTES, &[], &[NOTE]);
+        assert_eq!(registration_report.removed, 1);
         assert_eq!(classes.offered[".jot"], Vec::<String>::new());
 
         // The offer goes and the key stays: the shell still hears that the
@@ -1360,8 +1370,8 @@ mod tests {
         let _ = register_in(&mut classes, &NOTES, &[], &[NOTE, JOT]);
         classes.refuse_delete = Some("com.example.notes.jot");
         let announced = classes.announced;
-        let registered = register_in(&mut classes, &NOTES, &[], &[NOTE]);
-        assert_eq!(registered.removed, 0);
+        let registration_report = register_in(&mut classes, &NOTES, &[], &[NOTE]);
+        assert_eq!(registration_report.removed, 0);
         assert_eq!(classes.offered[".jot"], Vec::<String>::new());
         assert_eq!(
             classes.announced,
@@ -1380,12 +1390,12 @@ mod tests {
         let _ = register_in(&mut classes, &NOTES, &[prog_id], &[]);
         assert_eq!(classes.user[prog_id], scheme_entries(&NOTES));
 
-        let registered = register_in(&mut classes, &NOTES, &[], &[NOTE]);
+        let registration_report = register_in(&mut classes, &NOTES, &[], &[NOTE]);
         assert_eq!(
-            registered,
-            Registered {
+            registration_report,
+            RegistrationReport {
                 written: 1,
-                ..Registered::default()
+                ..RegistrationReport::default()
             },
             "a scheme's key is no current ProgID"
         );
@@ -1397,12 +1407,12 @@ mod tests {
         assert_eq!(classes.offered[".note"], [prog_id]);
 
         let announced = classes.announced;
-        let registered = register_in(&mut classes, &NOTES, &[prog_id], &[]);
+        let registration_report = register_in(&mut classes, &NOTES, &[prog_id], &[]);
         assert_eq!(
-            registered,
-            Registered {
+            registration_report,
+            RegistrationReport {
                 written: 1,
-                ..Registered::default()
+                ..RegistrationReport::default()
             },
             "a ProgID is no current scheme's key"
         );

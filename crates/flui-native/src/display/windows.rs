@@ -222,6 +222,7 @@ pub(crate) mod sample {
         };
 
         /// Each pixel geometry DirectWrite gives, to the stripes it means.
+        #[test]
         fn pixel_geometries_map_to_the_stripes_of_an_upright_display() {
             use SubpixelOrder::{Bgr, Rgb};
             for (geometry, upright, stripes) in [
@@ -250,6 +251,7 @@ pub(crate) mod sample {
         }
 
         /// Each colour report Windows gives, to the display colour it means.
+        #[test]
         fn dxgi_colour_reports_map_to_the_display_colour() {
             assert_eq!(
                 display_color(Some(output(DXGI_SRGB, 270.0, Some(1000)))),
@@ -288,6 +290,7 @@ pub(crate) mod sample {
 
         /// An HDR output whose peak or white level is missing or broken keeps
         /// its range and publishes no headroom, never a NaN or an infinity.
+        #[test]
         fn an_hdr_output_without_a_usable_peak_has_no_headroom() {
             for (peak, level) in [
                 (0.0, Some(1000)),
@@ -346,6 +349,7 @@ pub(crate) mod sample {
             display_period(Some((numerator, denominator)), || 0)
         }
 
+        #[test]
         fn windows_zero_or_one_hz_is_unknown() {
             assert_eq!(mode_frequency_only(0), None);
             assert_eq!(mode_frequency_only(1), None, "1 Hz is the hardware default");
@@ -360,6 +364,7 @@ pub(crate) mod sample {
             assert_eq!(mode_frequency_only(u32::MAX), None, "beyond 1000 Hz");
         }
 
+        #[test]
         fn rational_refresh_converts_exactly() {
             let ntsc = path_rate_only(60_000, 1001).expect("59.94 Hz");
             assert!(
@@ -391,6 +396,7 @@ pub(crate) mod sample {
             );
         }
 
+        #[test]
         fn nearest_monitor_resolves_by_native_key() {
             let registry = DisplayRegistry::new();
             let mint = |key: &DisplayKey| registry.mint(key).ok();
@@ -421,6 +427,7 @@ pub(crate) mod sample {
             );
         }
 
+        #[test]
         fn a_monitor_missing_from_the_sample_is_unknown_not_the_primary() {
             let registry = DisplayRegistry::new();
             let sample = [SampledMonitor {
@@ -438,43 +445,6 @@ pub(crate) mod sample {
             assert_eq!(misses.get(), 1, "a miss asks for one fresh sample");
             let empty = resolve_display(0x4_0001, &[], || (), |key| registry.mint(key).ok());
             assert_eq!(empty, None);
-        }
-
-        #[test]
-        fn os_display_classification() {
-            crate::table_test::run_table(
-                "os_display_classification",
-                &[
-                    (
-                        "windows_zero_or_one_hz_is_unknown",
-                        windows_zero_or_one_hz_is_unknown as fn(),
-                    ),
-                    (
-                        "rational_refresh_converts_exactly",
-                        rational_refresh_converts_exactly as fn(),
-                    ),
-                    (
-                        "nearest_monitor_resolves_by_native_key",
-                        nearest_monitor_resolves_by_native_key as fn(),
-                    ),
-                    (
-                        "a_monitor_missing_from_the_sample_is_unknown_not_the_primary",
-                        a_monitor_missing_from_the_sample_is_unknown_not_the_primary as fn(),
-                    ),
-                    (
-                        "pixel_geometries_map_to_the_stripes_of_an_upright_display",
-                        pixel_geometries_map_to_the_stripes_of_an_upright_display as fn(),
-                    ),
-                    (
-                        "dxgi_colour_reports_map_to_the_display_colour",
-                        dxgi_colour_reports_map_to_the_display_colour as fn(),
-                    ),
-                    (
-                        "an_hdr_output_without_a_usable_peak_has_no_headroom",
-                        an_hdr_output_without_a_usable_peak_has_no_headroom as fn(),
-                    ),
-                ],
-            );
         }
     }
 }
@@ -1186,6 +1156,7 @@ pub(crate) mod source {
             None
         }
 
+        #[test]
         fn a_reused_gdi_name_on_another_output_gets_a_new_id() {
             let registry = DisplayRegistry::new();
             // The monitor on DISPLAY2 is unplugged and another output takes the
@@ -1201,6 +1172,7 @@ pub(crate) mod source {
             );
         }
 
+        #[test]
         fn the_same_output_keeps_its_id_across_samples() {
             let registry = DisplayRegistry::new();
             let paths = [path(r"\\.\DISPLAY1", 7, 4352), path(DISPLAY2, 7, 4353)];
@@ -1215,6 +1187,7 @@ pub(crate) mod source {
             assert_eq!(first, sample(), "resampling changed an id");
         }
 
+        #[test]
         fn a_monitor_without_a_config_path_uses_its_interface_path() {
             let registry = DisplayRegistry::new();
             let other_output = [path(r"\\.\DISPLAY1", 7, 4352)];
@@ -1242,27 +1215,6 @@ pub(crate) mod source {
                     adapter_luid: 1,
                     target_id: 2
                 })
-            );
-        }
-
-        #[test]
-        fn monitor_key_table() {
-            crate::table_test::run_table(
-                "monitor_key_table",
-                &[
-                    (
-                        "a_reused_gdi_name_on_another_output_gets_a_new_id",
-                        a_reused_gdi_name_on_another_output_gets_a_new_id as fn(),
-                    ),
-                    (
-                        "the_same_output_keeps_its_id_across_samples",
-                        the_same_output_keeps_its_id_across_samples as fn(),
-                    ),
-                    (
-                        "a_monitor_without_a_config_path_uses_its_interface_path",
-                        a_monitor_without_a_config_path_uses_its_interface_path as fn(),
-                    ),
-                ],
             );
         }
 

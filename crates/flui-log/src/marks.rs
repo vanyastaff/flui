@@ -19,7 +19,7 @@
 
 use std::fmt;
 
-use flui_foundation::trail::{MARK_TARGET, Place, Ran, Trail, mark_text};
+use flui_foundation::trail::{MARK_TARGET, Place, Trail, TrailStep, mark_text};
 use tracing::field::{Field, Visit};
 use tracing::level_filters::LevelFilter;
 use tracing::{Event, Subscriber};
@@ -59,11 +59,11 @@ pub fn trail() -> Option<Trail> {
 
 impl<S: Subscriber> Layer<S> for Marks {
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
-        let mut said = Said::default();
-        event.record(&mut said);
+        let mut mark_text = MarkText::default();
+        event.record(&mut mark_text);
         let metadata = event.metadata();
         // An event a program writes to the target itself has its place in its own metadata.
-        let place = said.place.or_else(|| {
+        let place = mark_text.place.or_else(|| {
             Some(Place {
                 file: metadata.file()?.into(),
                 line: metadata.line()?,
@@ -71,19 +71,19 @@ impl<S: Subscriber> Layer<S> for Marks {
             })
         });
         // The values were written out above, so no code of the application runs in the trail.
-        let text = said.text.into();
-        self.trail.add(None, place, Ran::Mark { text });
+        let text = mark_text.text.into();
+        self.trail.add(None, place, TrailStep::Mark { text });
     }
 }
 
 /// What a mark's event says.
 #[derive(Default)]
-struct Said {
+struct MarkText {
     text: String,
     place: Option<Place>,
 }
 
-impl Visit for Said {
+impl Visit for MarkText {
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
         match field.name() {
             "message" => self.text = mark_text(format_args!("{value:?}")),
@@ -95,7 +95,7 @@ impl Visit for Said {
 
 #[cfg(test)]
 mod tests {
-    use flui_foundation::trail::{Query, Ran};
+    use flui_foundation::trail::{Query, TrailStep};
     use tracing_subscriber::Layer as _;
     use tracing_subscriber::filter::LevelFilter;
     use tracing_subscriber::layer::SubscriberExt as _;
@@ -112,8 +112,8 @@ mod tests {
         });
         let entries = reading.entries.into_iter();
         entries
-            .map(|entry| match entry.ran {
-                Ran::Mark { text } => (entry.place.map(|place| place.line), text.to_string()),
+            .map(|entry| match entry.trail_step {
+                TrailStep::Mark { text } => (entry.place.map(|place| place.line), text.to_string()),
                 other => panic!("a mark, not {other:?}"),
             })
             .collect()

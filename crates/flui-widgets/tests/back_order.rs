@@ -66,7 +66,7 @@ type Captured<R> = Rc<RefCell<Option<RouterHandle<R>>>>;
 
 /// What the pages of the application saw, and how they are built.
 #[derive(Default)]
-struct Seen {
+struct PageLog {
     router: Captured<AppRoute>,
     /// The innermost page built last.
     page: RefCell<Option<PageHandle>>,
@@ -78,7 +78,7 @@ struct Seen {
     refuses: bool,
 }
 
-impl Seen {
+impl PageLog {
     /// The paths on the stack, then the depth of each inner Router.
     fn state(&self) -> String {
         let router = self.router.borrow();
@@ -118,34 +118,34 @@ fn steps(captured: &Captured<StepRoute>) -> BoxedView {
     SizedBox::new(100.0, 100.0).child(router).boxed()
 }
 
-fn panes(seen: &Rc<Seen>) -> BoxedView {
-    let seen = Rc::clone(seen);
+fn panes(page_log: &Rc<PageLog>) -> BoxedView {
+    let page_log = Rc::clone(page_log);
     Outlet::new(move |_: &PaneRoute, ctx: &dyn BuildContext| {
-        *seen.page.borrow_mut() = PageHandle::of(ctx);
+        *page_log.page.borrow_mut() = PageHandle::of(ctx);
         SizedBox::new(100.0, 100.0).boxed()
     })
     .boxed()
 }
 
-fn application(seen: &Rc<Seen>, stack: &[&str]) -> WidgetsApp {
-    let seen = Rc::clone(seen);
+fn application(page_log: &Rc<PageLog>, stack: &[&str]) -> WidgetsApp {
+    let page_log = Rc::clone(page_log);
     let stack = stack.iter().map(|it| at(it)).collect();
     let page = move |route: &AppRoute, ctx: &dyn BuildContext| {
-        *seen.router.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+        *page_log.router.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
         match route {
             AppRoute::Home => SizedBox::new(100.0, 100.0).boxed(),
-            AppRoute::Flow => Row::new(seen.steps()).boxed(),
+            AppRoute::Flow => Row::new(page_log.steps()).boxed(),
             AppRoute::Settings(_) => {
-                let mut chrome = seen.steps();
-                let panes = SizedBox::new(100.0, 100.0).child(panes(&seen));
+                let mut chrome = page_log.steps();
+                let panes = SizedBox::new(100.0, 100.0).child(panes(&page_log));
                 chrome.push(panes.boxed());
                 PopScope::new(Row::new(chrome))
-                    .can_pop(!seen.refuses)
+                    .can_pop(!page_log.refuses)
                     .boxed()
             }
             AppRoute::Tabs(_) => {
-                let seen = Rc::clone(&seen);
-                Outlet::new(move |_: &TabRoute, _: &dyn BuildContext| panes(&seen)).boxed()
+                let page_log = Rc::clone(&page_log);
+                Outlet::new(move |_: &TabRoute, _: &dyn BuildContext| panes(&page_log)).boxed()
             }
         }
     };
@@ -183,16 +183,16 @@ struct Case {
     name: &'static str,
     stack: &'static [&'static str],
     /// What is done before the first Back.
-    then: fn(&Seen),
-    seen: fn() -> Seen,
+    then: fn(&PageLog),
+    page_log: fn() -> PageLog,
     /// The state after each Back in turn.
     leaves: &'static [&'static str],
 }
 
-fn with_steps(count: usize) -> Seen {
-    Seen {
+fn with_steps(count: usize) -> PageLog {
+    PageLog {
         steps: (0..count).map(|_| Captured::default()).collect(),
-        ..Seen::default()
+        ..PageLog::default()
     }
 }
 
@@ -201,39 +201,39 @@ const CASES: [Case; 8] = [
         name: "two levels",
         stack: &["/", "/settings", "/settings/more"],
         then: |_| {},
-        seen: Seen::default,
+        page_log: PageLog::default,
         leaves: &["/ /settings []", "/ []"],
     },
     Case {
         name: "a branch",
         stack: &["/", "/tabs/feed", "/tabs/feed/more"],
-        then: |seen| {
-            let router = seen.router.borrow().clone().expect("the router");
+        then: |page_log| {
+            let router = page_log.router.borrow().clone().expect("the router");
             for location in ["/tabs/search", "/tabs/search/more"] {
                 router.push(at(location)).expect("a push");
             }
         },
-        seen: Seen::default,
+        page_log: PageLog::default,
         leaves: &["/ /tabs/search []", "/ []"],
     },
     Case {
         name: "a popup",
         stack: &["/", "/settings", "/settings/more"],
-        then: |seen| {
-            let page = seen.page.borrow().clone().expect("the page");
+        then: |page_log| {
+            let page = page_log.page.borrow().clone().expect("the page");
             let popup = PopupRoute::<()>::new(|_, _, _| SizedBox::new(10.0, 10.0).boxed());
             drop(page.push_popup(popup).expect("a popup"));
         },
-        seen: Seen::default,
+        page_log: PageLog::default,
         leaves: &["/ /settings /settings/more []", "/ /settings []", "/ []"],
     },
     Case {
         name: "a shell that refuses",
         stack: &["/", "/settings", "/settings/more"],
         then: |_| {},
-        seen: || Seen {
+        page_log: || PageLog {
             refuses: true,
-            ..Seen::default()
+            ..PageLog::default()
         },
         leaves: &["/ /settings []", "/ /settings []"],
     },
@@ -241,14 +241,14 @@ const CASES: [Case; 8] = [
         name: "a Router in the top page",
         stack: &["/", "/flow"],
         then: |_| {},
-        seen: || with_steps(1),
+        page_log: || with_steps(1),
         leaves: &["/ /flow [1]", "/ [1]"],
     },
     Case {
         name: "a Router in the shell's chrome",
         stack: &["/", "/settings", "/settings/more"],
         then: |_| {},
-        seen: || with_steps(1),
+        page_log: || with_steps(1),
         // Nothing holds the focus, and the `Outlet` is mounted after the chrome.
         leaves: &["/ /settings [2]", "/ /settings [1]", "/ [1]"],
     },
@@ -256,7 +256,7 @@ const CASES: [Case; 8] = [
         name: "two Routers with no focus",
         stack: &["/", "/flow"],
         then: |_| {},
-        seen: || with_steps(2),
+        page_log: || with_steps(2),
         // The one mounted last comes first.
         leaves: &["/ /flow [2, 1]", "/ /flow [1, 1]", "/ [1, 1]"],
     },
@@ -264,7 +264,7 @@ const CASES: [Case; 8] = [
         name: "a hidden Router",
         stack: &["/", "/flow"],
         then: |_| {},
-        seen: || Seen {
+        page_log: || PageLog {
             hidden: true,
             ..with_steps(1)
         },
@@ -276,15 +276,20 @@ const CASES: [Case; 8] = [
 fn back_pops_the_innermost_entry_first() {
     for case in &CASES {
         for (way, back) in WAYS {
-            let seen = Rc::new((case.seen)());
-            let mut t = open(application(&seen, case.stack));
-            (case.then)(&seen);
+            let page_log = Rc::new((case.page_log)());
+            let mut t = open(application(&page_log, case.stack));
+            (case.then)(&page_log);
             settle(&mut t);
             for (index, leaves) in case.leaves.iter().enumerate() {
                 back(&mut t);
                 settle(&mut t);
                 let name = case.name;
-                assert_eq!(seen.state(), *leaves, "{name}, {way}, Back {}", index + 1);
+                assert_eq!(
+                    page_log.state(),
+                    *leaves,
+                    "{name}, {way}, Back {}",
+                    index + 1
+                );
             }
             t.finish();
         }
@@ -295,13 +300,16 @@ fn back_pops_the_innermost_entry_first() {
 /// holds the focus, and on the run's last page; the window answers for it.
 #[test]
 fn back_asks_a_local_router_in_the_shells_chrome() {
-    let seen = Rc::new(with_steps(1));
-    let mut t = open(application(&seen, &["/settings", "/settings/more"]));
-    let step = seen.steps[0].borrow().clone().expect("the chrome's Router");
+    let page_log = Rc::new(with_steps(1));
+    let mut t = open(application(&page_log, &["/settings", "/settings/more"]));
+    let step = page_log.steps[0]
+        .borrow()
+        .clone()
+        .expect("the chrome's Router");
     // The page it pushes takes the focus.
     step.push(StepRoute::Second).expect("a push");
     settle(&mut t);
-    assert_eq!(seen.state(), "/settings /settings/more [3]");
+    assert_eq!(page_log.state(), "/settings /settings/more [3]");
     for leaves in [
         "/settings /settings/more [2]",
         "/settings /settings/more [1]",
@@ -310,60 +318,60 @@ fn back_asks_a_local_router_in_the_shells_chrome() {
         assert!(t.platform().handles_back());
         assert!(t.platform().system_back());
         settle(&mut t);
-        assert_eq!(seen.state(), leaves);
+        assert_eq!(page_log.state(), leaves);
     }
     assert!(!t.platform().handles_back());
     assert!(!t.platform().system_back(), "nothing is left");
     t.finish();
 
-    let seen = Rc::new(with_steps(1));
-    let mut t = open(application(&seen, &["/settings"]));
+    let page_log = Rc::new(with_steps(1));
+    let mut t = open(application(&page_log, &["/settings"]));
     assert!(t.platform().handles_back(), "the run is on its last page");
     assert!(t.platform().system_back());
     settle(&mut t);
-    assert_eq!(seen.state(), "/settings [1]");
+    assert_eq!(page_log.state(), "/settings [1]");
     t.finish();
 
     // The focus goes before the latest activation: a tap in the chrome moves
     // no focus out of the run's page.
-    let seen = Rc::new(with_steps(1));
-    let mut t = open(application(&seen, &["/settings"]));
-    let router = seen.router.borrow().clone().expect("the router");
+    let page_log = Rc::new(with_steps(1));
+    let mut t = open(application(&page_log, &["/settings"]));
+    let router = page_log.router.borrow().clone().expect("the router");
     router.push(at("/settings/more")).expect("a push");
     settle(&mut t);
     t.perform(&tap_at(LogicalPoint::new(50.0, 200.0)));
     settle(&mut t);
     assert!(t.platform().system_back());
     settle(&mut t);
-    assert_eq!(seen.state(), "/settings [2]");
+    assert_eq!(page_log.state(), "/settings [2]");
     t.finish();
 }
 
 /// The Router activated last has nothing to pop, and the one beside it has.
 #[test]
 fn handles_back_while_a_sibling_local_router_can_pop() {
-    let seen = Rc::new(with_steps(2));
-    let mut t = open(application(&seen, &["/flow"]));
+    let page_log = Rc::new(with_steps(2));
+    let mut t = open(application(&page_log, &["/flow"]));
     assert!(t.platform().system_back());
     settle(&mut t);
-    assert_eq!(seen.state(), "/flow [2, 1]");
+    assert_eq!(page_log.state(), "/flow [2, 1]");
     assert!(t.platform().handles_back());
     assert!(t.platform().system_back());
     settle(&mut t);
-    assert_eq!(seen.state(), "/flow [1, 1]");
+    assert_eq!(page_log.state(), "/flow [1, 1]");
     assert!(!t.platform().handles_back());
     t.finish();
 }
 
 /// Its child, under a global key.
 #[derive(Clone, StatelessView)]
-struct Kept {
+struct KeyedChild {
     #[view(key)]
     key: flui_view::GlobalKey<()>,
     child: BoxedView,
 }
 
-impl StatelessView for Kept {
+impl StatelessView for KeyedChild {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
         self.child.clone()
     }
@@ -388,7 +396,7 @@ fn a_router_moved_out_of_a_page_takes_no_back_until_it_returns() {
             AnimatedBuilder::new(toggle, move || {
                 if outside.get() == here {
                     let (key, child) = (key.clone(), steps(&captured));
-                    Kept { key, child }.boxed()
+                    KeyedChild { key, child }.boxed()
                 } else {
                     SizedBox::new(10.0, 10.0).boxed()
                 }

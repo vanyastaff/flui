@@ -18,7 +18,7 @@ use flui_platform::{
     ClipboardAsk, ClipboardEntryId, ClipboardError, ClipboardFormat, ClipboardPayloadRead,
     ClipboardRead, ClipboardWrite, ClipboardWritten, Concealment, ExpiryClearing,
     capability::Resolver,
-    transfer::data::{TransferLimits, TransferPayload},
+    transfer::{TransferLimits, TransferPayload},
 };
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;

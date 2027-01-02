@@ -18,7 +18,7 @@ use std::task::{Poll, Waker};
 
 use flui_foundation::MonotonicClock;
 use flui_protocol::framing::Frame;
-use flui_runtime::agent::{Refused, Service, Session, Status};
+use flui_runtime::agent::{AcceptRefusal, Service, Session, Status};
 use web_time::Instant;
 
 /// The script's end of a connection, as the conversation writes to it: the page line and the
@@ -61,7 +61,7 @@ impl Conversation {
     pub(super) fn accept(
         service: &Service,
         clock: Rc<dyn MonotonicClock>,
-    ) -> Result<Rc<Self>, Refused> {
+    ) -> Result<Rc<Self>, AcceptRefusal> {
         let session = service.accept(clock.now())?;
         Ok(Rc::new(Self {
             session: RefCell::new(Some(session)),

@@ -17,7 +17,7 @@ use flui_foundation::geometry::Matrix4;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_painting::styling::OpaqueColor;
 use flui_platform::native_view::{FramePlaces, NativeViewPlacement, NativeViewPlaces};
-use flui_platform::{LayerSurface, SurfaceLayers};
+use flui_platform::{CompositionSurface, SurfaceLayers};
 use windows::Win32::Foundation::{HANDLE, HWND};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::DirectComposition::{
@@ -259,7 +259,7 @@ pub(super) struct WindowLayers {
 }
 
 impl SurfaceLayers for WindowLayers {
-    fn add(&mut self) -> Option<LayerSurface> {
+    fn add(&mut self) -> Option<CompositionSurface> {
         let access = (COMPOSITIONOBJECT_READ | COMPOSITIONOBJECT_WRITE).cast_unsigned();
         // SAFETY: no security attributes: the handle is not inherited.
         let made = unsafe { DCompositionCreateSurfaceHandle(access, None) };
@@ -269,10 +269,10 @@ impl SurfaceLayers for WindowLayers {
                 tracing::warn!(%error, "DirectComposition made no surface for a window's layer");
             })
             .ok()
-            .map(LayerSurface::from_composition)
+            .map(CompositionSurface::from_composition)
     }
 
-    fn show(&mut self, layer: &LayerSurface) -> bool {
+    fn show(&mut self, layer: &CompositionSurface) -> bool {
         // Another thread's, so a handle of its own.
         let Ok(surface) = layer.as_handle().try_clone_to_owned() else {
             return false;
@@ -301,21 +301,21 @@ struct Stage {
     /// The visuals of the views that stand, under the chain.
     views: IDCompositionVisual,
     /// The window's hold on the tree: it shows nothing of it once this is released.
-    shown: Option<Shown>,
-    held: Vec<HeldView>,
+    shown_view: Option<ShownView>,
+    held: Vec<LayeredView>,
     /// The views that stand, back to front.
     standing: Vec<NativeViewId>,
     /// What is under each view, from the first one on.
     backing: Option<Backing>,
 }
 
-struct Shown {
+struct ShownView {
     target: IDCompositionTarget,
     /// Shows the layer of the frame, as large as its swap chain and cut at the window's edge.
     chain: IDCompositionVisual,
 }
 
-struct HeldView {
+struct LayeredView {
     id: NativeViewId,
     /// In device pixels, cut to what the frame shows of the view.
     cut: IDCompositionVisual,
@@ -340,7 +340,7 @@ impl Stage {
             Ok(Self {
                 views: device.CreateVisual()?,
                 device,
-                shown: None,
+                shown_view: None,
                 held: Vec::new(),
                 standing: Vec::new(),
                 backing: None,
@@ -358,18 +358,18 @@ impl Stage {
             root.AddVisual(&chain, false, None)?;
             root.AddVisual(&self.views, false, &chain)?;
             target.SetRoot(&root)?;
-            self.shown = Some(Shown { target, chain });
+            self.shown_view = Some(ShownView { target, chain });
         }
         Ok(())
     }
 
     fn close(&mut self) -> windows::core::Result<()> {
-        let Some(shown) = self.shown.take() else {
+        let Some(shown_view) = self.shown_view.take() else {
             return Ok(());
         };
         // SAFETY: calls on objects of this tree. The views leave it, for the next one to take.
         unsafe {
-            shown.target.SetRoot(None)?;
+            shown_view.target.SetRoot(None)?;
         }
         self.place(FramePlaces::default())?;
         self.commit()
@@ -385,12 +385,12 @@ impl Stage {
         // the call that reads it.
         let content =
             unsafe { (self.device).CreateSurfaceFromHandle(HANDLE(surface.as_raw_handle()))? };
-        let shown = self
-            .shown
+        let shown_view = self
+            .shown_view
             .as_ref()
             .ok_or_else(windows::core::Error::empty)?;
         // SAFETY: a call on objects of this tree. Nothing changes on the screen before the commit.
-        unsafe { shown.chain.SetContent(&content)? };
+        unsafe { shown_view.chain.SetContent(&content)? };
         if let Some(frame) = frame {
             self.place(frame)?;
         }
@@ -432,7 +432,7 @@ impl Stage {
             placed.AddVisual(&stretch, false, None)?;
             placed.AddVisual(&container.visual(), true, &stretch)?;
             cut.AddVisual(&placed, false, None)?;
-            let held = HeldView {
+            let held = LayeredView {
                 id,
                 cut,
                 placed,
@@ -497,12 +497,12 @@ impl Stage {
         Ok(())
     }
 
-    fn held(&self, id: NativeViewId) -> Option<&HeldView> {
+    fn held(&self, id: NativeViewId) -> Option<&LayeredView> {
         self.held.iter().find(|held| held.id == id)
     }
 }
 
-impl HeldView {
+impl LayeredView {
     fn lay_on(&self, backing: &Backing) -> windows::core::Result<()> {
         // SAFETY: calls on a visual and a surface of one device.
         unsafe {
@@ -551,7 +551,7 @@ fn in_the_plane(transform: &Matrix4) -> Matrix3x2 {
 #[cfg(test)]
 mod tests {
     use flui_foundation::geometry::Matrix4;
-    use flui_platform::{LayerSurface, WindowOptions};
+    use flui_platform::{CompositionSurface, WindowOptions};
     use flui_testing::{
         window_commands::AdmitAndApply as _, window_handler::RecordingWindowHandler,
     };
@@ -611,7 +611,7 @@ mod tests {
             assert!(layers.show(&first));
             let program = std::env::current_exe().expect("this test's program");
             let file = std::fs::File::open(program).expect("it opens for reading");
-            assert!(!layers.show(&LayerSurface::from_composition(file.into())));
+            assert!(!layers.show(&CompositionSurface::from_composition(file.into())));
         }
         window.close_now();
         assert!(target.layers().is_none(), "the window is closed");

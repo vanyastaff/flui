@@ -49,9 +49,10 @@ impl ControllerDiagnostics {
         }
     }
 
-    /// The controller span, for parenting its warnings.
-    pub(super) fn span(&self) -> Option<tracing::Span> {
-        self.trace.span().cloned()
+    /// The shared controller trace handle, cloned so callers can read its
+    /// span after releasing the controller state borrow.
+    pub(super) fn trace(&self) -> Rc<ControllerTrace> {
+        Rc::clone(&self.trace)
     }
 
     /// Seed the actual constructed state before any public command can change it.

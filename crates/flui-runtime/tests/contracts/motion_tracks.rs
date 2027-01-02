@@ -2,7 +2,6 @@
 //! a pointer finds them after it.
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -11,18 +10,19 @@ use std::time::Duration;
 
 use flui_animation::SpringDescription;
 use flui_foundation::geometry::Offset;
-use flui_foundation::{FrameEpoch, ManualClock, MonotonicClock, PresentationAddress};
+use flui_foundation::{ManualClock, MonotonicClock, PresentationAddress};
 use flui_interaction::events::{PointerEvent, PointerKind, make_down_event, make_move_event};
 use flui_interaction::pointer::HitTestBehavior;
-use flui_layer::{ScenePublication, SceneVersionId, TrackCadence, TrackTime};
+use flui_layer::{SceneVersionId, TrackCadence, TrackTime};
 use flui_objects::TranslationFraction;
 use flui_platform::{FrameRequest, RefreshPeriod};
 use flui_protocol::wait::{ClearedBy, UnsettledReason};
 use flui_runtime::pump::SampledClock;
-use flui_runtime::settledness::Unsettled;
+use flui_runtime::settledness::UnsettledCauses;
 use flui_runtime::sink::{
-    FrameSettlement, FrameSink, Settled, SubmitVerdict, TracksDrawn, TracksRedraw,
+    FrameSettlement, SettleOutcome, SubmitVerdict, TracksDrawn, TracksRedraw,
 };
+use flui_runtime::testing::ScriptedSink;
 use flui_runtime::ui_runtime::{DEFAULT_REFRESH_PERIOD, TurnDue, UiRuntime};
 use flui_view::prelude::*;
 use flui_view::{LifecycleContext, RebuildHandle, RebuildReason};
@@ -30,27 +30,9 @@ use flui_widgets::{
     AnimatedSlide, Listener, MotionBuilder, MouseRegion, Positioned, SizedBox, Stack,
 };
 
-/// The cadence each scene was published with, and what the sink answers of the tracks in each
-/// frame.
-pub(super) struct Cadences(pub(super) Vec<Option<TrackCadence>>, pub(super) TracksDrawn);
-
-impl FrameSink for Cadences {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (400, 80)
-    }
-
-    fn submit(
-        &mut self,
-        _epoch: flui_foundation::FrameEpoch,
-        publication: ScenePublication,
-    ) -> SubmitVerdict {
-        self.0.push(publication.cadence);
-        SubmitVerdict::Presented
-    }
-
-    fn draw_tracks(&mut self, _at: TrackTime) -> TracksDrawn {
-        self.1
-    }
+/// A sink of a small window.
+pub(super) fn small() -> ScriptedSink {
+    ScriptedSink::always_presents().with_size(400, 80)
 }
 
 /// A box of 20 by 20 at the top left that slides to `offset` widths from there, counts the
@@ -68,7 +50,7 @@ pub(super) struct Slid {
 impl Slid {
     /// The box in a runtime on `host`'s time that ran the first frame, and the frame in which
     /// it begins to slide, a refresh later.
-    pub(super) fn sliding(&self, host: &ManualClock, sink: &mut Cadences) -> UiRuntime {
+    pub(super) fn sliding(&self, host: &ManualClock, sink: &mut ScriptedSink) -> UiRuntime {
         let asked = Arc::clone(&self.asked);
         let mut runtime = crate::owner_publication::runtime_with_wake_on(
             Arc::new(move || asked.store(true, Ordering::Relaxed)),
@@ -142,7 +124,7 @@ fn a_frame_states_when_its_tracks_are_seen() {
         .attach_root_widget(&SizedBox::new(20.0, 20.0))
         .expect("the root attaches");
     let id = runtime.presentation_id();
-    let mut sink = Cadences(Vec::new(), TracksDrawn::OnCadence);
+    let mut sink = small();
     let start = host.now();
     let at = |refreshes: u32| start + REFRESH * refreshes;
     let time = |instant| TrackTime::from_nanos(crate::event_at(&host, instant).as_nanos());
@@ -161,7 +143,7 @@ fn a_frame_states_when_its_tracks_are_seen() {
         let _ = runtime.pump(&mut started, &mut sink);
         let cadence = TrackCadence::try_new(time(at(follows)), REFRESH).expect("a cadence");
         let expected = seen.map_or(cadence, |seen| cadence.seen_at(time(at(seen))));
-        assert_eq!(sink.0.pop(), Some(Some(expected)), "{seen:?}");
+        assert_eq!(sink.cadences.pop(), Some(Some(expected)), "{seen:?}");
     }
 }
 
@@ -207,17 +189,17 @@ fn a_frame_states_when_its_tracks_are_seen() {
 #[test]
 fn another_interval_restates_the_cadence() {
     let host = ManualClock::new();
-    let mut sink = Cadences(Vec::new(), TracksDrawn::OnCadence);
+    let mut sink = small();
     let slid = Slid::default();
     let mut runtime = slid.sliding(&host, &mut sink);
     let period = |micros| RefreshPeriod::try_from(Duration::from_micros(micros)).expect("a period");
     let mut frame = |told: fn(FrameRequest, RefreshPeriod) -> FrameRequest, micros, after| {
         host.advance(after);
-        sink.0.clear();
+        sink.cadences.clear();
         let request = FrameRequest::new(crate::event_at(&host, host.now()));
         runtime.note_frame_request(runtime.presentation_id(), told(request, period(micros)));
         let _ = runtime.pump(&mut host.clone(), &mut sink);
-        let stated = sink.0.iter().flatten().map(TrackCadence::interval);
+        let stated = sink.cadences.iter().flatten().map(TrackCadence::interval);
         stated.collect::<Vec<Duration>>()
     };
     let each = FrameRequest::interval;
@@ -248,12 +230,12 @@ fn another_interval_restates_the_cadence() {
 #[test]
 fn a_track_on_its_way_keeps_the_application_unsettled() {
     let host = ManualClock::new();
-    let mut sink = Cadences(Vec::new(), TracksDrawn::OnCadence);
+    let mut sink = small();
     let runtime = Slid::default().sliding(&host, &mut sink);
     let tickers = || {
-        let mut unsettled = Unsettled::new(host.now());
-        runtime.unsettled(&mut unsettled);
-        let tickers = unsettled
+        let mut unsettled_causes = UnsettledCauses::new(host.now());
+        runtime.unsettled(&mut unsettled_causes);
+        let tickers = unsettled_causes
             .causes()
             .filter(|cause| cause.reason == UnsettledReason::Ticker);
         tickers.cloned().collect::<Vec<_>>()
@@ -284,13 +266,17 @@ fn a_track_on_its_way_keeps_the_application_unsettled() {
 #[test]
 fn a_track_is_on_its_way_until_the_tick_that_shows_it_at_rest() {
     let host = ManualClock::new();
-    let mut sink = Cadences(Vec::new(), TracksDrawn::OnCadence);
+    let mut sink = small();
     let runtime = Slid::default().sliding(&host, &mut sink);
-    let cadence = sink.0.pop().flatten().expect("the slide states a cadence");
+    let cadence = sink
+        .cadences
+        .pop()
+        .flatten()
+        .expect("the slide states a cadence");
     let moves = || {
-        let mut unsettled = Unsettled::new(host.now());
-        runtime.unsettled(&mut unsettled);
-        unsettled
+        let mut unsettled_causes = UnsettledCauses::new(host.now());
+        runtime.unsettled(&mut unsettled_causes);
+        unsettled_causes
             .causes()
             .any(|cause| cause.reason == UnsettledReason::Ticker)
     };
@@ -323,12 +309,12 @@ fn a_track_is_on_its_way_until_the_tick_that_shows_it_at_rest() {
 #[test]
 fn tracks_on_their_way_ask_for_the_frame_that_tells_of_saved_energy() {
     let host = ManualClock::new();
-    let mut sink = Cadences(Vec::new(), TracksDrawn::OnCadence);
+    let mut sink = small();
     let slid = Slid::default();
     let runtime = slid.sliding(&host, &mut sink);
     let saves = |saves| {
         slid.asked.store(false, Ordering::Relaxed);
-        runtime.apply_system_preferences_for_test(
+        runtime.probe().apply_system_preferences(
             flui_platform::SystemPreferences::default().with_energy_saver(saves),
         );
         slid.asked.load(Ordering::Relaxed)
@@ -355,13 +341,13 @@ fn another_smoothing_of_text_asks_for_a_frame() {
     use flui_platform::TextSmoothing;
 
     let host = ManualClock::new();
-    let mut sink = Cadences(Vec::new(), TracksDrawn::OnCadence);
+    let mut sink = small();
     let slid = Slid::default();
     let runtime = slid.sliding(&host, &mut sink);
     host.advance(Duration::from_secs(5));
     let asks = |preferences| {
         slid.asked.store(false, Ordering::Relaxed);
-        runtime.apply_system_preferences_for_test(preferences);
+        runtime.probe().apply_system_preferences(preferences);
         slid.asked.load(Ordering::Relaxed)
     };
     let untold = flui_platform::SystemPreferences::default;
@@ -382,15 +368,15 @@ fn another_smoothing_of_text_asks_for_a_frame() {
 /// the box.
 /// ```diff
 /// src/presentation/tracks.rs
-/// -        if redrawn || matches!(self.tracks_shown.get(), TracksShown::On(_)) {
-/// -            self.tracks_shown.set(TracksShown::At(at));
+/// -        if redrawn || matches!(self.track_times.shown.get(), TracksShown::On(_)) {
+/// -            self.track_times.shown.set(TracksShown::At(at));
 /// -        }
 /// ```
 /// Red-check: take the tracks to stand at the time of a frame that could not draw them again,
 /// and the fourth row misses.
 /// ```diff
 /// src/presentation/tracks.rs
-/// -        if redrawn || matches!(self.tracks_shown.get(), TracksShown::On(_)) {
+/// -        if redrawn || matches!(self.track_times.shown.get(), TracksShown::On(_)) {
 /// +        if true {
 /// ```
 /// Red-check: answer `Unchanged` as a present, and the third row says so.
@@ -420,7 +406,8 @@ fn a_press_finds_the_tracks_where_the_last_frame_drew_them() {
     ] {
         let host = ManualClock::new();
         let root = Slid::default();
-        let mut sink = Cadences(Vec::new(), tracks);
+        let mut sink = small();
+        sink.tracks = tracks;
         let mut runtime = root.sliding(&host, &mut sink);
         let wants_next = matches!(tracks, TracksDrawn::InFrame { .. });
         let asked = root.asked.load(Ordering::Relaxed);
@@ -429,7 +416,7 @@ fn a_press_finds_the_tracks_where_the_last_frame_drew_them() {
         // The owner stands still for most of the spring.
         host.advance(LONG);
         if let Some(second) = second {
-            sink.1 = second;
+            sink.tracks = second;
             let presented = runtime.pump(&mut host.clone(), &mut sink).presented();
             assert_eq!(presented, second == again(Presented), "{second:?}");
         }
@@ -475,13 +462,11 @@ fn a_press_finds_the_tracks_where_the_last_frame_drew_them() {
 fn a_hover_ends_in_the_frame_that_moves_the_box_away() {
     let host = ManualClock::new();
     let root = Slid::default();
-    let mut sink = Cadences(
-        Vec::new(),
-        TracksDrawn::InFrame {
-            redraw: TracksRedraw::Presented,
-            moving: true,
-        },
-    );
+    let mut sink = small();
+    sink.tracks = TracksDrawn::InFrame {
+        redraw: TracksRedraw::Presented,
+        moving: true,
+    };
     let mut runtime = root.sliding(&host, &mut sink);
     let over = make_move_event(Offset::new(10.0, 10.0), PointerKind::Mouse);
     let over = flui_platform::PlatformInput::Pointer(over.expect("a finite position"));
@@ -490,50 +475,56 @@ fn a_hover_ends_in_the_frame_that_moves_the_box_away() {
     assert!(root.hovered.get(), "the box begins under the mouse");
 
     host.advance(Duration::from_millis(800));
-    let scenes = sink.0.len();
+    let scenes = sink.cadences.len();
     let _ = runtime.pump(&mut host.clone(), &mut sink);
-    assert_eq!(sink.0.len(), scenes, "the frame has no scene of its own");
+    assert_eq!(
+        sink.cadences.len(),
+        scenes,
+        "the frame has no scene of its own"
+    );
     assert!(!root.hovered.get(), "the box slid away");
 }
 
-/// A sink that holds the frames of a host whose frames alone move the tracks, up to two, until the
-/// test settles each: its epoch, its scene and the time it shows the tracks at.
-#[derive(Default)]
-struct HeldFrames(VecDeque<(FrameEpoch, SceneVersionId, TrackTime)>);
+/// The sink of a host whose frames alone move the tracks: it holds up to two, until the test settles
+/// each.
+struct HeldFrames {
+    sink: ScriptedSink,
+    settled: usize,
+}
 
 impl HeldFrames {
-    /// Settles the frame submitted first with `verdict`, and answers what it was.
+    fn new() -> Self {
+        let two = NonZeroUsize::new(2).expect("two frames");
+        Self {
+            sink: ScriptedSink::always(SubmitVerdict::Queued)
+                .holding(two)
+                .with_size(400, 80),
+            settled: 0,
+        }
+    }
+
+    fn held(&self) -> usize {
+        self.sink.epochs.len() - self.settled
+    }
+
+    /// Settles the frame submitted first with `verdict`, and answers its scene and the time it
+    /// shows the tracks at.
     fn settle(
         &mut self,
         runtime: &mut UiRuntime,
         verdict: SubmitVerdict,
     ) -> (SceneVersionId, TrackTime) {
-        let (epoch, scene, at) = self.0.pop_front().expect("a frame is held");
+        assert_ne!(self.held(), 0, "a frame is held");
+        let (frame, sink) = (self.settled, &self.sink);
         let address = PresentationAddress {
             ui_runtime_id: runtime.id(),
             presentation_id: runtime.presentation_id(),
         };
-        let settled = runtime.settle_frame(FrameSettlement::new(address, epoch, verdict));
-        assert_eq!(settled, Settled::Applied);
-        (scene, at)
-    }
-}
-
-impl FrameSink for HeldFrames {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (400, 80)
-    }
-
-    fn in_flight_limit(&mut self) -> NonZeroUsize {
-        const { NonZeroUsize::new(2).expect("two frames") }
-    }
-
-    fn submit(&mut self, epoch: FrameEpoch, publication: ScenePublication) -> SubmitVerdict {
-        let at = publication
-            .cadence
-            .map_or(TrackTime::REST, |cadence| cadence.anchor());
-        self.0.push_back((epoch, publication.scene.id(), at));
-        SubmitVerdict::Queued
+        let settlement = FrameSettlement::new(address, sink.epochs[frame], verdict);
+        assert_eq!(runtime.settle_frame(settlement), SettleOutcome::Applied);
+        self.settled += 1;
+        let at = sink.cadences[frame].map_or(TrackTime::REST, |cadence| cadence.anchor());
+        (sink.scenes[frame], at)
     }
 }
 
@@ -548,8 +539,8 @@ fn boxes(host: &ManualClock) -> (UiRuntime, HeldFrames, [Slid; 2]) {
     runtime
         .attach_root_widget(&Stack::new((boxes[0].clone(), boxes[1].clone())))
         .expect("the root attaches");
-    let mut sink = HeldFrames::default();
-    let _ = runtime.pump(&mut host.clone(), &mut sink);
+    let mut sink = HeldFrames::new();
+    let _ = runtime.pump(&mut host.clone(), &mut sink.sink);
     sink.settle(&mut runtime, SubmitVerdict::Presented);
     (runtime, sink, boxes)
 }
@@ -569,18 +560,18 @@ fn frames_that_alone_move_the_tracks_publish_the_scene_at_each_later_time() {
     let host = ManualClock::new();
     let (mut runtime, mut sink, [slid, resting]) = boxes(&host);
     slide(&slid);
-    let _ = runtime.pump(&mut host.clone(), &mut sink);
+    let _ = runtime.pump(&mut host.clone(), &mut sink.sink);
     let (scene, began) = sink.settle(&mut runtime, SubmitVerdict::Presented);
-    let _ = runtime.pump(&mut host.clone(), &mut sink);
-    assert!(sink.0.is_empty(), "no time has passed");
-    let mut half = Unsettled::new(host.now());
+    let _ = runtime.pump(&mut host.clone(), &mut sink.sink);
+    assert!(sink.held() == 0, "no time has passed");
+    let mut half = UnsettledCauses::new(host.now());
     assert_eq!(runtime.turn_due(&mut half), TurnDue::Frame);
 
     for _ in 0..3 {
         host.advance(DEFAULT_REFRESH_PERIOD);
-        let _ = runtime.pump(&mut host.clone(), &mut sink);
+        let _ = runtime.pump(&mut host.clone(), &mut sink.sink);
     }
-    assert_eq!(sink.0.len(), 2, "no more than the sink holds");
+    assert_eq!(sink.held(), 2, "no more than the sink holds");
     assert_eq!(runtime.turn_due(&mut half), TurnDue::Nothing);
     let waits = half.causes().any(|cause| {
         cause.reason == UnsettledReason::Ticker && cause.cleared_by == ClearedBy::Outside
@@ -595,9 +586,9 @@ fn frames_that_alone_move_the_tracks_publish_the_scene_at_each_later_time() {
 
     host.advance(Duration::from_secs(5));
     for _ in 0..2 {
-        let _ = runtime.pump(&mut host.clone(), &mut sink);
+        let _ = runtime.pump(&mut host.clone(), &mut sink.sink);
         assert_eq!(
-            sink.0.len(),
+            sink.held(),
             1,
             "the frame that shows it at rest is the last"
         );
@@ -615,18 +606,18 @@ fn a_box_at_rest_is_told_while_another_still_slides() {
     let host = ManualClock::new();
     let (mut runtime, mut sink, [first, second]) = boxes(&host);
     slide(&first);
-    let _ = runtime.pump(&mut host.clone(), &mut sink);
+    let _ = runtime.pump(&mut host.clone(), &mut sink.sink);
     sink.settle(&mut runtime, SubmitVerdict::Presented);
     // Nearly all of the spring of the first.
     host.advance(Duration::from_millis(1000));
     slide(&second);
-    let _ = runtime.pump(&mut host.clone(), &mut sink);
+    let _ = runtime.pump(&mut host.clone(), &mut sink.sink);
     let (both, _) = sink.settle(&mut runtime, SubmitVerdict::Presented);
     let mut painted = Vec::new();
-    let mut half = Unsettled::new(host.now());
+    let mut half = UnsettledCauses::new(host.now());
     while runtime.turn_due(&mut half) == TurnDue::Frame {
         host.advance(Duration::from_millis(100));
-        let _ = runtime.pump(&mut host.clone(), &mut sink);
+        let _ = runtime.pump(&mut host.clone(), &mut sink.sink);
         let (scene, _) = sink.settle(&mut runtime, SubmitVerdict::Presented);
         if scene != *painted.last().unwrap_or(&both) {
             painted.push(scene);
@@ -642,10 +633,10 @@ fn a_refused_scene_is_not_published_again_for_its_tracks() {
     let host = ManualClock::new();
     let (mut runtime, mut sink, [slid, _]) = boxes(&host);
     slide(&slid);
-    let _ = runtime.pump(&mut host.clone(), &mut sink);
+    let _ = runtime.pump(&mut host.clone(), &mut sink.sink);
     sink.settle(&mut runtime, SubmitVerdict::Refused);
     host.advance(DEFAULT_REFRESH_PERIOD);
-    let mut half = Unsettled::new(host.now());
+    let mut half = UnsettledCauses::new(host.now());
     assert_eq!(runtime.turn_due(&mut half), TurnDue::Nothing, "{half:?}");
 }
 
@@ -663,14 +654,14 @@ fn a_refused_frame_leaves_the_tracks_of_the_one_after_it() {
     let host = ManualClock::new();
     let (mut runtime, mut sink, [slid, _]) = boxes(&host);
     slide(&slid);
-    let _ = runtime.pump(&mut host.clone(), &mut sink);
+    let _ = runtime.pump(&mut host.clone(), &mut sink.sink);
     host.advance(DEFAULT_REFRESH_PERIOD);
-    let _ = runtime.pump(&mut host.clone(), &mut sink);
-    assert_eq!(sink.0.len(), 2, "two frames of the slide");
+    let _ = runtime.pump(&mut host.clone(), &mut sink.sink);
+    assert_eq!(sink.held(), 2, "two frames of the slide");
     sink.settle(&mut runtime, SubmitVerdict::Refused);
     sink.settle(&mut runtime, SubmitVerdict::Presented);
     host.advance(DEFAULT_REFRESH_PERIOD);
-    let mut half = Unsettled::new(host.now());
+    let mut half = UnsettledCauses::new(host.now());
     assert_eq!(runtime.turn_due(&mut half), TurnDue::Frame, "{half:?}");
 }
 
@@ -690,24 +681,21 @@ fn a_frame_moves_the_tracks_to_its_own_time() {
     let (mut runtime, mut sink, [slid, _]) = boxes(&host);
     let mut frame = SampledClock(host.now());
     slide(&slid);
-    let _ = runtime.pump(&mut frame, &mut sink);
+    let _ = runtime.pump(&mut frame, &mut sink.sink);
     sink.settle(&mut runtime, SubmitVerdict::Presented);
     host.advance(Duration::from_millis(1));
-    let _ = runtime.pump(&mut frame, &mut sink);
-    assert!(sink.0.is_empty(), "the same picture");
+    let _ = runtime.pump(&mut frame, &mut sink.sink);
+    assert!(sink.held() == 0, "the same picture");
     frame.0 += DEFAULT_REFRESH_PERIOD;
-    let _ = runtime.pump(&mut frame, &mut sink);
-    assert_eq!(sink.0.len(), 1, "a frame ahead of the clock");
+    let _ = runtime.pump(&mut frame, &mut sink.sink);
+    assert_eq!(sink.held(), 1, "a frame ahead of the clock");
 }
 
 /// What a runtime will not dispatch it does not take: the application the window stands over goes
 /// on with it.
 #[test]
 fn a_runtime_that_hears_no_pointer_takes_none() {
-    let (host, mut sink) = (
-        ManualClock::new(),
-        Cadences(Vec::new(), TracksDrawn::OnCadence),
-    );
+    let (host, mut sink) = (ManualClock::new(), small());
     let runtime = Slid::default().sliding(&host, &mut sink);
     let address = runtime.presentation_id();
     let press = make_down_event(Offset::new(10.0, 10.0), PointerKind::Mouse).expect("finite");

@@ -11,8 +11,8 @@
   `forward`, `reverse` and `fling`.
 - **`flui-animation`**: `IntTween::with_rounding` is `IntTween::rounding` and
   `CurvedAnimation::with_reverse_curve` is `CurvedAnimation::reverse_curve`.
-- **`flui-animation`**: `AnimatedValue::with_debug_label(label, initial, motion, vsync)` is
-  `AnimatedValue::builder(initial, motion).debug_label(label).build_on(vsync)`, the shape
+- **`flui-animation`**: `AnimatedValue::with_debug_label(label, initial, motion, animation_registry)` is
+  `AnimatedValue::builder(initial, motion).debug_label(label).build_on(animation_registry)`, the shape
   `AnimationController::builder` has.
 - **`flui-animation`**: `AnimationStatus` is exhaustive: a `match` over its four phases needs no
   `_` arm.

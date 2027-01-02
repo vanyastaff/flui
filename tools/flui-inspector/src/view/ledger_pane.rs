@@ -96,7 +96,7 @@ impl Table {
 
 /// What a person left the tables at, for as long as the pane of the time line is there.
 #[derive(Clone)]
-pub(super) struct Kept {
+pub(super) struct TableViewState {
     /// The column that each table is sorted by.
     slowest_by: Signal<By>,
     heaviest_by: Signal<By>,
@@ -108,7 +108,7 @@ pub(super) struct Kept {
     openings: TreeSliverController<Way>,
 }
 
-impl Kept {
+impl TableViewState {
     pub(super) fn new(ctx: &dyn LifecycleContext) -> Self {
         Self {
             slowest_by: ctx.signal(By::Longest),
@@ -150,7 +150,7 @@ pub(super) struct Ledger {
     /// The bar that is chosen on the chart.
     pub(super) chosen: Option<Mark>,
     pub(super) hands: Hands,
-    pub(super) kept: Kept,
+    pub(super) table_view_state: TableViewState,
 }
 
 impl PartialEq for Ledger {
@@ -208,8 +208,11 @@ impl LedgerState {
                 Rows::Heaviest(Rc::new(spent), heaviest.into())
             }
             Table::Calls => {
-                let calls = Rc::new(Calls::of(&view.extent, &mut view.kept.ways.borrow_mut()));
-                view.kept.calls.replace(Some(Rc::clone(&calls)));
+                let calls = Rc::new(Calls::of(
+                    &view.extent,
+                    &mut view.table_view_state.ways.borrow_mut(),
+                ));
+                view.table_view_state.calls.replace(Some(Rc::clone(&calls)));
                 Rows::Calls(calls)
             }
             Table::Events => {
@@ -227,7 +230,7 @@ impl ViewState<Ledger> for LedgerState {
     fn build(&self, view: &Ledger, ctx: &dyn BuildContext) -> impl IntoView {
         let colors = Theme::of(ctx).color_scheme;
         let table = *view.table.value();
-        let sorted = view.kept.sorted(table);
+        let sorted = view.table_view_state.sorted(table);
         let by = sorted.map_or(By::Total, |sorted| sorted.get(ctx));
         let mut split = None;
         let mut told = view.extent.told();
@@ -426,7 +429,7 @@ impl Ledger {
         let most_us = calls.longest_us();
         let (of_row, of_name) = (Rc::clone(&calls), Rc::clone(&calls));
         let (of_mark, extent, chosen) = (Rc::clone(&calls), self.extent.clone(), self.chosen);
-        let openings = self.kept.openings.clone();
+        let openings = self.table_view_state.openings.clone();
         let (view, named) = (self.clone(), self.sheet.clone());
         let row = move |row: &TreeRow<Way>| {
             let Some(node) = of_row.node(row.node) else {

@@ -513,15 +513,17 @@ pub(super) fn pointer_reading(
             POINTER_FLAG_THIRDBUTTON,
         },
         WindowsAndMessaging::{
-            PEN_FLAG_ERASER, PEN_MASK_PRESSURE, PEN_MASK_ROTATION, PEN_MASK_TILT_X,
-            PEN_MASK_TILT_Y, PT_MOUSE, PT_TOUCHPAD, TOUCH_MASK_CONTACTAREA, TOUCH_MASK_PRESSURE,
-            WM_POINTERDOWN, WM_POINTERENTER, WM_POINTERLEAVE, WM_POINTERUP,
+            PEN_FLAG_BARREL, PEN_FLAG_ERASER, PEN_FLAG_INVERTED, PEN_MASK_PRESSURE,
+            PEN_MASK_ROTATION, PEN_MASK_TILT_X, PEN_MASK_TILT_Y, PT_MOUSE, PT_TOUCHPAD,
+            TOUCH_MASK_CONTACTAREA, TOUCH_MASK_PRESSURE, WM_POINTERDOWN, WM_POINTERENTER,
+            WM_POINTERLEAVE, WM_POINTERUP,
         },
     };
     let native = packet.info();
     let screen = packet.screen_position();
     let flags = native.pointerFlags.0;
     let mut sensors = RawSensors::default();
+    let mut pen_barrel = false;
     let kind = match packet {
         PointerPacket::Pen(pen, _) => {
             if pen.penMask & PEN_MASK_PRESSURE != 0 {
@@ -538,8 +540,9 @@ pub(super) fn pointer_reading(
                     y: f64::from(pen.tiltY),
                 });
             }
+            pen_barrel = pen.penFlags & PEN_FLAG_BARREL != 0;
             PointerKind::Pen {
-                tool: if pen.penFlags & PEN_FLAG_ERASER != 0 {
+                tool: if pen.penFlags & (PEN_FLAG_ERASER | PEN_FLAG_INVERTED) != 0 {
                     PenTool::Eraser
                 } else {
                     PenTool::Tip
@@ -577,6 +580,9 @@ pub(super) fn pointer_reading(
         if flags & flag.0 != 0 {
             buttons = buttons.with(button);
         }
+    }
+    if pen_barrel {
+        buttons = buttons.with(PointerButton::SECONDARY);
     }
     let change = button_change(native.ButtonChangeType);
     // A DOWN or UP that names no button is the primary's.

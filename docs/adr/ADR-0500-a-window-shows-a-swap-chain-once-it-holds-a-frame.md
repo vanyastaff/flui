@@ -86,13 +86,13 @@ pub trait SurfaceTarget {
 
 pub trait SurfaceLayers: Send {
     /// A layer the window does not show yet, and what its swap chain is made on.
-    fn add(&mut self) -> Option<LayerSurface>;
+    fn add(&mut self) -> Option<CompositionSurface>;
     /// The window shows `layer`, one of its own, and no longer the one before, in one step.
-    fn show(&mut self, layer: &LayerSurface) -> bool;
+    fn show(&mut self, layer: &CompositionSurface) -> bool;
 }
 ```
 
-`LayerSurface` owns a DirectComposition surface handle on Windows and has no value elsewhere, so the
+`CompositionSurface` owns a DirectComposition surface handle on Windows and has no value elsewhere, so the
 engine's code for layers is unreachable there by type. The Win32 host keeps the window's visual tree
 on a thread of its own: its COM interfaces are not `Send`, the slot that holds the layers is, and the
 thread sleeps but for the moment a layer is shown or a frame moves a native view, whose visuals are in the

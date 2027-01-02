@@ -50,7 +50,7 @@ pub(crate) enum ServicePass {
 /// What a service did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use = "a host that did work is laid out again"]
-pub(crate) enum Served {
+pub(crate) enum ServiceResult {
     /// A child was built, evicted, moved or left to rebuild, the object recorded a key as
     /// declined, or the pinned keys changed: the host lays out again.
     Worked {
@@ -82,7 +82,7 @@ pub(crate) trait ChildManager {
         tree: &mut ElementTree,
         owner: &mut ElementOwner<'_>,
         pipeline: &PipelineCell,
-    ) -> Served;
+    ) -> ServiceResult;
 
     /// After a service that panicked: gives the keys it took and did not build back to the
     /// demand, and hands the object the keys it had declined. It runs no user code.

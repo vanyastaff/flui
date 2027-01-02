@@ -15,7 +15,7 @@
 //! - `check`: a scenario panics, before it asserts its budget, when its counts
 //!   differ from its file in a way that fails (below).
 //! - `bless`: a scenario rewrites its file from this run once its body has run
-//!   to its end. A hold returns a [`Held`] the scenario keeps to the end of
+//!   to its end. A hold returns a [`BaselineHold`] the scenario keeps to the end of
 //!   its body, and a panic before then (a broken budget) writes nothing.
 //!
 //! A file holds the lines of two runs, which build the scenarios two ways
@@ -169,7 +169,7 @@ impl Baselines {
     /// `FLUI_PERF_BASELINE` says, and writes the file this run would bless to
     /// `FLUI_PERF_OUT` when that is set and the run compares or blesses.
     /// Called before a scenario asserts its budget, so a check that fails
-    /// reports every counter; the returned [`Held`] is kept to the end of the
+    /// reports every counter; the returned [`BaselineHold`] is kept to the end of the
     /// test, so a bless waits for it.
     ///
     /// # Panics
@@ -177,7 +177,7 @@ impl Baselines {
     /// When `scenario` is not one of this target's scenarios, a counter is
     /// reported twice or is named `instructions`, the mode variable names no
     /// mode, or a check fails.
-    pub fn hold(&self, scenario: &str, counts: &[(&str, u64)]) -> Held {
+    pub fn hold(&self, scenario: &str, counts: &[(&str, u64)]) -> BaselineHold {
         self.hold_counted(scenario, counts, None)
     }
 
@@ -191,7 +191,7 @@ impl Baselines {
     ///
     /// As [`hold`](Self::hold), and when instructions are counted and the run
     /// under callgrind does not start, fails, or collects nothing.
-    pub fn hold_measured(&self, scenario: &str, work: &[(&str, u64)], cost: &Cost) -> Held {
+    pub fn hold_measured(&self, scenario: &str, work: &[(&str, u64)], cost: &Cost) -> BaselineHold {
         let heap = cost.heap();
         let mut counts = work.to_vec();
         counts.extend([
@@ -222,13 +222,16 @@ impl Baselines {
         &self,
         small: (&str, &[(&str, u64)], &Cost),
         large: (&str, &[(&str, u64)], &Cost),
-    ) -> [Held; 2] {
-        let held = [
+    ) -> [BaselineHold; 2] {
+        let baseline_holds = [
             self.hold_measured(small.0, small.1, small.2),
             self.hold_measured(large.0, large.1, large.2),
         ];
-        assert_flat(&Scaled::new(small, &held[0]), &Scaled::new(large, &held[1]));
-        held
+        assert_flat(
+            &ScalingSide::new(small, &baseline_holds[0]),
+            &ScalingSide::new(large, &baseline_holds[1]),
+        );
+        baseline_holds
     }
 
     /// Asserts that the directory holds a parsing file for each scenario and
@@ -277,7 +280,12 @@ impl Baselines {
 
     /// [`hold`](Self::hold) of `counts` and, when the run counts
     /// instructions, of `window`'s.
-    fn hold_counted(&self, scenario: &str, counts: &[(&str, u64)], window: Option<&Cost>) -> Held {
+    fn hold_counted(
+        &self,
+        scenario: &str,
+        counts: &[(&str, u64)],
+        window: Option<&Cost>,
+    ) -> BaselineHold {
         assert!(
             self.scenarios.contains(&scenario),
             "scenario {scenario} holds a baseline file but is not one of {:?}",
@@ -285,7 +293,7 @@ impl Baselines {
         );
         // The run under callgrind only counts; its parent holds the count.
         if instructions::is_child() {
-            return Held::inert();
+            return BaselineHold::inert();
         }
         let counted: Counts = counts
             .iter()
@@ -313,9 +321,9 @@ impl Baselines {
         } else {
             (Kind::Counts, counted)
         };
-        let mut held = self.hold_in(mode, kind, records.as_deref(), scenario, &run);
-        held.instructions = run.get(INSTRUCTIONS).copied();
-        held
+        let mut baseline_hold = self.hold_in(mode, kind, records.as_deref(), scenario, &run);
+        baseline_hold.instructions = run.get(INSTRUCTIONS).copied();
+        baseline_hold
     }
 
     /// Holds what a run of `kind` counted of `scenario` (`run`, only
@@ -328,9 +336,9 @@ impl Baselines {
         records: Option<&Path>,
         scenario: &str,
         run: &Counts,
-    ) -> Held {
+    ) -> BaselineHold {
         let Some(mode) = mode else {
-            return Held::inert();
+            return BaselineHold::inert();
         };
         let path = self.dir.join(format!("{scenario}.toml"));
         let file = read_file(&path, scenario);
@@ -352,7 +360,7 @@ impl Baselines {
             record(records, scenario, &written());
         }
         match mode {
-            Mode::Bless => Held {
+            Mode::Bless => BaselineHold {
                 bless: Some((path, written())),
                 instructions: None,
             },
@@ -377,7 +385,7 @@ impl Baselines {
                     "{scenario} differs from {}:\n{report}a change that was meant is blessed by {bless}",
                     path.display(),
                 );
-                Held::inert()
+                BaselineHold::inert()
             }
         }
     }
@@ -386,15 +394,18 @@ impl Baselines {
 /// One tree's side of a [`Baselines::hold_scaling`]: what its window did and
 /// cost.
 #[derive(Debug, Clone)]
-struct Scaled<'a> {
+struct ScalingSide<'a> {
     scenario: &'a str,
     work: Counts,
     heap: HeapCounts,
     instructions: Option<u64>,
 }
 
-impl<'a> Scaled<'a> {
-    fn new((scenario, work, cost): (&'a str, &[(&str, u64)], &Cost), held: &Held) -> Self {
+impl<'a> ScalingSide<'a> {
+    fn new(
+        (scenario, work, cost): (&'a str, &[(&str, u64)], &Cost),
+        baseline_hold: &BaselineHold,
+    ) -> Self {
         Self {
             scenario,
             work: work
@@ -402,7 +413,7 @@ impl<'a> Scaled<'a> {
                 .map(|(name, value)| ((*name).to_owned(), *value))
                 .collect(),
             heap: cost.heap(),
-            instructions: held.instructions,
+            instructions: baseline_hold.instructions,
         }
     }
 }
@@ -410,7 +421,7 @@ impl<'a> Scaled<'a> {
 /// Asserts that the large tree's window did and costs what the small one's
 /// does: the same work counters, the same heap counts, and, when both counted
 /// instructions, at most [`SCALING_ALLOWANCE_PERCENT`] more of them.
-fn assert_flat(small: &Scaled<'_>, large: &Scaled<'_>) {
+fn assert_flat(small: &ScalingSide<'_>, large: &ScalingSide<'_>) {
     // Every work counter is compared for equality, a name that reads as a
     // cost included: on a flat change neither tree may do more or less.
     let differing: Vec<String> = small
@@ -511,14 +522,14 @@ fn render(scenario: &str, counts: &Counts) -> String {
 /// written.
 #[must_use = "a bless writes the file when this drops without a panic; bind it to the end of the test"]
 #[derive(Debug)]
-pub struct Held {
+pub struct BaselineHold {
     /// The file and the text a bless writes to it.
     bless: Option<(PathBuf, String)>,
     /// The instructions this hold counted of its window, when it counted.
     instructions: Option<u64>,
 }
 
-impl Held {
+impl BaselineHold {
     /// A hold that writes nothing.
     fn inert() -> Self {
         Self {
@@ -537,7 +548,7 @@ impl Held {
     }
 }
 
-impl Drop for Held {
+impl Drop for BaselineHold {
     fn drop(&mut self) {
         if let Some((path, text)) = self.bless.take()
             && !std::thread::panicking()
@@ -944,7 +955,7 @@ mod tests {
     }
 
     /// Runs `body` on a thread of its own and returns whether it panicked: a
-    /// [`Held`] it drops during that panic sees `std::thread::panicking()`.
+    /// [`BaselineHold`] it drops during that panic sees `std::thread::panicking()`.
     fn panics(body: impl FnOnce() + Send + 'static) -> bool {
         std::thread::spawn(body).join().is_err()
     }
@@ -954,7 +965,7 @@ mod tests {
     /// instructions counted it compares the heap alone.
     #[test]
     fn a_scaling_hold_fails_a_large_tree_that_costs_more() {
-        let side = |scenario, allocations, instructions| Scaled {
+        let side = |scenario, allocations, instructions| ScalingSide {
             scenario,
             work: counts(&[("nodes_laid_out", 40)]),
             heap: HeapCounts {
@@ -982,7 +993,7 @@ mod tests {
     /// to equality as well.
     #[test]
     fn a_scaling_hold_fails_two_trees_that_did_other_work() {
-        let side = |scenario, work: &[(&str, u64)]| Scaled {
+        let side = |scenario, work: &[(&str, u64)]| ScalingSide {
             scenario,
             work: counts(work),
             heap: HeapCounts::default(),

@@ -296,7 +296,7 @@ position agree at every rest, which `the_tabs_and_their_pages_are_where_the_mode
 random steps. A tap on the selected tab brings back pages a finger sent elsewhere
 (`TabController::go_to`); `animate_to` and `set_index` of the selected index change nothing, since
 an application may repeat them during a drag. The owned value runs on
-the `VsyncScope` clock that a `TabBar` or `DefaultTabController` binds, so
+the `AnimationRegistryScope` clock that a `TabBar` or `DefaultTabController` binds, so
 reduced motion settles it on the next frame; a drag is direct manipulation and
 follows the finger under reduced motion too. A controller has one position
 source, so it drives at most one mounted `TabBarView`: a second view on it is
@@ -557,7 +557,7 @@ One function resolves every painted and build field of the style against the con
 into locals, and only a whole resolve is committed; it runs in the controller's listener and in
 `build`, which follows every change of the view or of a dependency. Each holds the source's
 `Resolving` mark over the resolve and the commit, so a resolver or a reader of the record that
-writes the controller re-enters the listener as `Followed::Busy`, which changes nothing, and the
+writes the controller re-enters the listener as `ListenerOutcome::Busy`, which changes nothing, and the
 running resolve reads the controller again: up to `RESOLVE_ROUNDS` resolves, after which the
 listener commits nothing and schedules a rebuild. A reader that moves the states during the
 listener's commit also schedules one; `build` reads the states again after its commit and
@@ -565,7 +565,7 @@ resolves and commits again when they moved, up to `RESOLVE_ROUNDS` commits, and 
 since a rebuild asked during a build joins the same drain. A write the controller takes while a
 control under it disposes (`WidgetStatesController::is_disposing`, held over the whole of
 `InteractiveNode`'s dispose, a cancelled contact included) runs no resolver: the listener returns
-`Followed::Deferred` and schedules a rebuild, which a button being removed never runs. A hover or
+`ListenerOutcome::Deferred` and schedules a rebuild, which a button being removed never runs. A hover or
 a press builds nothing beyond `InkWell`'s attach and detach of its painter. The listener schedules a rebuild only when the padding, a size,
 the shape, the text style or `Disabled` resolves otherwise than at the last build, when the
 states moved as above, or when a resolver panics; it schedules before a panicking reader's panic
@@ -766,8 +766,7 @@ In `tests/snack_bar.rs`,
 original ordinary completion panic, the next accepted bar's mounted entrance
 and eventual Timeout on virtual frames, then a fresh show/remove operation.
 
-The private `a_panicking_completion_does_not_lock_future_queue_operations`
-family separately injects completion, entrance-listener and scaffold-delivery
+The private `scaffold_messenger::tests` separately injects completion, entrance-listener and scaffold-delivery
 failures, individually and in chronological competition. Lifecycle-acquired
 rebuild probes have distinct mounted owner inboxes so each fanout wake is
 observable. Their private map registration is a delivery fault seam, not

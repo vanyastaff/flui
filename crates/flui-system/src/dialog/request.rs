@@ -6,7 +6,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use flui_platform::transfer::data::TransferLimits;
+use flui_platform::transfer::TransferLimits;
 
 use crate::grant::Grant;
 

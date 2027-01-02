@@ -10,7 +10,7 @@ shows!(HoldOrientation);
 #[derive(Clone, StatefulView)]
 struct Turning;
 
-struct Asked(Signal<usize>);
+struct TurningState(Signal<usize>);
 
 const ASKED: [(Option<ScreenOrientation>, &str); 4] = [
     (None, "The screen turns with the phone"),
@@ -20,14 +20,14 @@ const ASKED: [(Option<ScreenOrientation>, &str); 4] = [
 ];
 
 impl StatefulView for Turning {
-    type State = Asked;
+    type State = TurningState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        Asked(ctx.signal(0))
+        TurningState(ctx.signal(0))
     }
 }
 
-impl ViewState<Turning> for Asked {
+impl ViewState<Turning> for TurningState {
     fn build(&self, _view: &Turning, ctx: &dyn BuildContext) -> impl IntoView {
         let asked = self.0;
         let (orientation, line) = ASKED[asked.get(ctx) % ASKED.len()];

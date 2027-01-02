@@ -26,7 +26,7 @@ All types re-export flat from the crate root: `flui_objects::RenderPadding`.
 - **Edge cases are tested.** Each object handles its edge cases (layout math, hit-test
   order) behind a Rust-shaped API.
 - **Harness-tested.** Every exported object appears in the render-object
-  test catalog (`RENDER_OBJECT_TYPES`) with a `harness_*` row in a family table test exercising the
+  test catalog (`RENDER_OBJECT_TYPES`) with a `harness_*` test exercising the
   real pipeline — the catalog completeness is CI-enforced.
 - **Authoring-surface proof.** Every object in the catalog compiles from outside
   `flui-rendering`, which proves the engine's custom-object authoring API is complete.

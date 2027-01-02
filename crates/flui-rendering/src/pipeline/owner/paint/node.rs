@@ -3,8 +3,11 @@
 //! ([`PipelineOwner::record_node`]). The walk that paints a subtree and the one that
 //! only measures it take every node through both, so the two agree on what it draws.
 
+use std::rc::Rc;
+
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Offset, Point, Rect};
+use flui_foundation::work_track::{OpenWork, SubjectKey, WorkKind, WorkTrack};
 
 use super::super::{PaintPanicSite, PipelineOwner};
 use super::caught::PassPaint;
@@ -13,22 +16,24 @@ use super::effect_layers::own_effect_layers;
 use super::own_reach::OwnReach;
 use super::reach::Reach;
 use super::{PaintInputs, PaintSite};
+use crate::constraints::SliverGeometry;
+use crate::context::FragmentOp;
 use crate::storage::RenderNode;
 
 /// What a walk does with a node it reached.
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Entered {
+pub(super) enum NodeStep {
     /// Nothing is recorded: the node draws nothing, or what it would draw is not known.
     Passed(Reach),
     /// Its box is filled: its paint panicked.
     Hole,
     /// It records its fragment.
-    Records(Owed),
+    Records(NodeChanges),
 }
 
 /// What happened to a node since it was last painted.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Owed {
+pub(super) struct NodeChanges {
     /// Whether it owed paint, for itself or for a node below it.
     pub(super) paint: bool,
     /// Whether the node itself changed: a layout of it, a paint mark of it, a
@@ -47,7 +52,7 @@ pub(super) enum RecordedFor {
 
 /// The fragment a node recorded, in the pass's buffer of operations.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Recorded {
+pub(super) struct RecordedFragment {
     pub(super) start: usize,
     pub(super) end: usize,
     /// What the walk reads of the node's own effects.
@@ -69,7 +74,7 @@ impl PipelineOwner {
         node_id: RenderId,
         render_node: &RenderNode,
         inputs: &PaintInputs<'_>,
-    ) -> Entered {
+    ) -> NodeStep {
         // Reached, whatever happens below: the early returns for skip-paint,
         // pending layout and invisible slivers are all decisions the descent
         // MADE about this node, not evidence it never got here.
@@ -82,15 +87,15 @@ impl PipelineOwner {
             composer.work.visited.insert(node_id);
         }
 
-        let is_repaint_boundary = render_node.is_repaint_boundary();
+        let is_repaint_boundary = render_node.is_repaint_boundary_flag();
 
-        // Boundary status has two readers, and they must not disagree: paint, here, asks the
-        // trait; the scheduler's marks and `laid_out`'s read the flag, set once at insert. An
+        // Boundary status has two readers, and they must not disagree: paint, here, reads the
+        // flag set once at insert; in debug builds we assert it matches the trait answer. An
         // object whose answer varied would paint a boundary layer and store a capture that no
         // mark reaches, and the next frame would graft it over new geometry (issue #995).
         debug_assert_eq!(
+            render_node.is_repaint_boundary(),
             is_repaint_boundary,
-            render_node.is_repaint_boundary_flag(),
             "BUG: repaint-boundary flag and trait answer disagree for {node_id:?} -- \
              the flag is insert-time configuration and is not re-synced, so a \
              render object whose is_repaint_boundary() varies at runtime silently \
@@ -150,11 +155,12 @@ impl PipelineOwner {
         // Layout runs before paint in the pipeline, so this guards descendant-error and partial-frame
         // paths where a poisoned layout left the flag set.
         if render_node.needs_layout() {
-            return Entered::Passed(Reach::Pinned);
+            return NodeStep::Passed(Reach::Pinned);
         }
 
-        // Sliver visibility cull: a sliver with zero paint extent
-        // (`!visible`) paints nothing and splices no children. The gate lives here, in
+        // Sliver visibility cull: a sliver with zero paint extent and none in the cache
+        // paints nothing and splices no children. One laid out past the edge is reached only where it
+        // may come into view ([`Sight::PastTheEdge`]). The gate lives here, in
         // the driver, next to the sliver hit-test extent gate, so sliver
         // objects no longer cache `geometry` just to short-circuit their
         // own `paint`. Box nodes (`geometry_sliver() == None`) are never
@@ -162,8 +168,11 @@ impl PipelineOwner {
         // skip above.
         // A sliver becomes visible only through a layout, which the walk
         // reads from its flags.
-        if render_node.geometry_sliver().is_some_and(|g| !g.visible) {
-            return Entered::Passed(Reach::Nothing);
+        if render_node
+            .geometry_sliver()
+            .is_some_and(|geometry| !geometry.visible && !is_past_the_edge(&geometry))
+        {
+            return NodeStep::Passed(Reach::Nothing);
         }
 
         // A node whose paint panicked is painted again only for an
@@ -191,7 +200,7 @@ impl PipelineOwner {
             }
         };
         if hole {
-            return Entered::Hole;
+            return NodeStep::Hole;
         }
         // Fully transparent subtree: skip recording entirely. Children
         // keep whatever dirty flags they carry; the residue scan in
@@ -210,16 +219,16 @@ impl PipelineOwner {
                 if self.paint_poison.contains(node_id) {
                     composer.work.caught.recover(node_id);
                 }
-                return Entered::Passed(Reach::Nothing);
+                return NodeStep::Passed(Reach::Nothing);
             }
             Ok(false) => {}
             Err(panic) => {
                 let (kind, site) = (render_node.kind(), PaintPanicSite::Paint);
                 composer.work.caught.catch(self, node_id, kind, site, panic);
-                return Entered::Hole;
+                return NodeStep::Hole;
             }
         }
-        Entered::Records(Owed {
+        NodeStep::Records(NodeChanges {
             paint: owes_paint,
             own: own_invalidation,
         })
@@ -243,8 +252,13 @@ impl PipelineOwner {
         render_node: &RenderNode,
         site: PaintSite,
         recorded_for: RecordedFor,
-    ) -> Option<Recorded> {
+    ) -> Option<RecordedFragment> {
         let children = render_node.children().len();
+        // Most nodes of a page place their children and draw nothing: their picture is known before
+        // a call, so none is made.
+        if render_node.only_holds_children() {
+            return Some(self.hold_children(composer, render_node, site, recorded_for));
+        }
         // Record the node's fragment. paint_raw sees ONLY the recorder and
         // the node's text source (sans-IO): no tree access, no layer access,
         // no recursion.
@@ -299,15 +313,11 @@ impl PipelineOwner {
             crate::pipeline::RatioLender::new(self.device_pixel_ratio.get(), &self.ratio_readers),
         )
         .source(node_id);
-        // A paint that only measures is no work of the frame, and writes no event (ADR-0603 §2).
-        let work_track = (recorded_for != RecordedFor::Measure)
-            .then(|| self.work_track.upgrade())
-            .flatten();
-        let work = work_track.as_deref().map(|track| {
-            use flui_foundation::work_track::{SubjectKey, WorkKind};
-            let subject = track.subject(SubjectKey::Kind(kind), kind, None);
-            track.open(WorkKind::Paint, subject)
-        });
+        let work = if recorded_for == RecordedFor::Measure {
+            None
+        } else {
+            open_paint_work(composer.work_track.as_deref(), kind)
+        };
         let painted = flui_foundation::panic::catch(|| {
             let inside = site.inside(render_node);
             let anchor = inside.anchor.map(|frame| frame.at(inside.origin));
@@ -365,13 +375,46 @@ impl PipelineOwner {
              from state read at paint time instead of re-marking",
         );
 
-        Some(Recorded {
+        Some(RecordedFragment {
             start,
             end,
             own,
             read_anchor,
             inside,
         })
+    }
+
+    /// The fragment of a node that draws nothing itself: its children, where the layout put them.
+    fn hold_children(
+        &self,
+        composer: &mut FragmentComposer<'_, '_, '_>,
+        render_node: &RenderNode,
+        site: PaintSite,
+        recorded_for: RecordedFor,
+    ) -> RecordedFragment {
+        let track = self.paint_track(recorded_for);
+        drop(open_paint_work(track.as_deref(), render_node.kind()));
+        let ops = composer.work.recorder.0.ops_mut();
+        let start = ops.len();
+        let children = render_node.children().len();
+        if children > 0 {
+            ops.push(FragmentOp::Children(0..children));
+        }
+        RecordedFragment {
+            start,
+            end: ops.len(),
+            own: OwnReach::Ink,
+            read_anchor: false,
+            inside: site,
+        }
+    }
+
+    /// Where the paint of a node writes its event. A paint that only measures is no work of the frame,
+    /// and writes none (ADR-0603 §2).
+    fn paint_track(&self, recorded_for: RecordedFor) -> Option<Rc<WorkTrack>> {
+        (recorded_for != RecordedFor::Measure)
+            .then(|| self.work_track.upgrade())
+            .flatten()
     }
 
     /// Where `parent` shows the child in a slot, painted at the offset given with it or at its own:
@@ -382,21 +425,22 @@ impl PipelineOwner {
         parent: &RenderNode,
         (slot, offset): (usize, Option<Offset>),
     ) -> Option<Rect> {
-        let (_, child) = self.shown_child(parent_id, parent, slot)?;
+        let Sight::InView(_, child) = self.sight_of_child(parent_id, parent, slot) else {
+            return None;
+        };
         let at = offset.unwrap_or_else(|| child.offset());
         let there = Rect::from_origin_size(Point::ZERO, child.laid_out_size()?);
         Some(there.translate_offset(at))
     }
 
-    /// The child in `slot` of `parent` as a paint of it shows it, or `None` when there is
-    /// none to show: the child left the tree, stands where the parent's last layout did
-    /// not put it, or is a sliver out of view.
-    pub(super) fn shown_child(
+    /// Where the child in `slot` of `parent` is for a paint of it: out of sight when it left the
+    /// tree, stands where the parent's last layout did not put it, or is a sliver out of view.
+    pub(super) fn sight_of_child(
         &self,
         parent_id: RenderId,
         parent: &RenderNode,
         slot: usize,
-    ) -> Option<(RenderId, &RenderNode)> {
+    ) -> Sight<'_> {
         let children = parent.children();
         let Some(&child_id) = children.get(slot) else {
             debug_assert!(
@@ -406,9 +450,11 @@ impl PipelineOwner {
                  tree changed during paint",
                 children.len(),
             );
-            return None;
+            return Sight::Nowhere;
         };
-        let child = self.render_tree.get(child_id)?;
+        let Some(child) = self.render_tree.get(child_id) else {
+            return Sight::Nowhere;
+        };
         // A child this pass did not lay out is skipped. Its committed
         // offset describes a pass that no longer holds (a lazy
         // sliver's out-of-band resident is the case that makes it
@@ -419,12 +465,33 @@ impl PipelineOwner {
         // Hit-test and semantics read the same stamp: see
         // `RenderState::placed_generation`.
         if !child.was_placed_by(parent_id, parent.layout_generation()) {
-            return None;
+            return Sight::Nowhere;
         }
-        let out_of_view = child
-            .as_sliver()
-            .and_then(|entry| entry.state().geometry())
-            .is_some_and(|geometry| !geometry.visible);
-        (!out_of_view).then_some((child_id, child))
+        match child.as_sliver().and_then(|entry| entry.state().geometry()) {
+            Some(geometry) if is_past_the_edge(&geometry) => Sight::PastTheEdge(child_id, child),
+            Some(geometry) if !geometry.visible => Sight::Nowhere,
+            _ => Sight::InView(child_id, child),
+        }
     }
+}
+
+/// Opens the event of the paint of one `kind`, which is written when it drops.
+fn open_paint_work<'t>(track: Option<&'t WorkTrack>, kind: &'static str) -> Option<OpenWork<'t>> {
+    let track = track?;
+    let subject = track.subject(SubjectKey::Kind(kind), kind, None);
+    Some(track.open(WorkKind::Paint, subject))
+}
+
+/// Whether a sliver is laid out where its viewport does not show it, in the cache past an edge.
+fn is_past_the_edge(geometry: &SliverGeometry) -> bool {
+    !geometry.visible && geometry.paint_extent == 0.0 && geometry.cache_extent > 0.0
+}
+
+/// Where a child is for the paint of its parent.
+pub(super) enum Sight<'a> {
+    InView(RenderId, &'a RenderNode),
+    /// A sliver laid out past the edge of its viewport: a track that scrolls the space may bring it
+    /// into view, and the clips say how far.
+    PastTheEdge(RenderId, &'a RenderNode),
+    Nowhere,
 }

@@ -19,9 +19,8 @@ use flui_objects::RenderDecoratedBox;
 use flui_painting::styling::Color;
 use flui_rendering::delegates::SliverGridDelegateWithFixedCrossAxisCount;
 use flui_rendering::layout::Mounted;
-use flui_testing::fixture::Constrain;
-use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved, WindowSpec};
-use flui_testing::widgets::SharedSignal;
+use flui_testing::fixture::{Constrain, SharedSignal};
+use flui_testing::scenario::{Headless, TestWindow, Tester, UnobservedWindow, WindowSpec};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::prelude::*;
@@ -73,29 +72,29 @@ type Lives = Rc<RefCell<BTreeMap<u16, u8>>>;
 
 /// A row that remembers which of its lives it is in.
 #[derive(Clone, StatefulView)]
-struct Told {
+struct LivedRow {
     row: Row,
     #[view(key)]
     key: ValueKey<u16>,
     lives: Lives,
 }
 
-struct ToldState {
+struct LivedRowState {
     life: u8,
 }
 
-impl StatefulView for Told {
-    type State = ToldState;
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> ToldState {
+impl StatefulView for LivedRow {
+    type State = LivedRowState;
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> LivedRowState {
         let mut lives = self.lives.borrow_mut();
         let life = lives.entry(self.row.name).or_default();
         *life = life.wrapping_add(1);
-        ToldState { life: *life }
+        LivedRowState { life: *life }
     }
 }
 
-impl ViewState<Told> for ToldState {
-    fn build(&self, view: &Told, _ctx: &dyn BuildContext) -> impl IntoView {
+impl ViewState<LivedRow> for LivedRowState {
+    fn build(&self, view: &LivedRow, _ctx: &dyn BuildContext) -> impl IntoView {
         SizedBox::new(WIDTH, f64::from(view.row.extent))
             .child(ColoredBox::new(color_of(view.row.name, self.life)))
     }
@@ -196,28 +195,28 @@ impl ItemExtentDelegate for Extents {
 
 /// The list over what it is given now.
 #[derive(Clone, StatefulView)]
-struct Listed {
+struct ModelList {
     given: SharedSignal<Given>,
     controller: ScrollController,
     lives: Lives,
     shape: Shape,
 }
 
-struct ListedState {
+struct ModelListState {
     given: Signal<Given>,
 }
 
-impl StatefulView for Listed {
-    type State = ListedState;
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> ListedState {
-        ListedState {
+impl StatefulView for ModelList {
+    type State = ModelListState;
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> ModelListState {
+        ModelListState {
             given: self.given.bind(ctx),
         }
     }
 }
 
-impl ViewState<Listed> for ListedState {
-    fn build(&self, view: &Listed, ctx: &dyn BuildContext) -> impl IntoView {
+impl ViewState<ModelList> for ModelListState {
+    fn build(&self, view: &ModelList, ctx: &dyn BuildContext) -> impl IntoView {
         let given = self.given.get(ctx);
         let rows = given.rows;
         let lives = Rc::clone(&view.lives);
@@ -227,7 +226,7 @@ impl ViewState<Listed> for ListedState {
             let builder = Rc::clone(&rows);
             let builder = move |index: usize| {
                 builder.get(index).map(|&row| -> BoxedView {
-                    Told {
+                    LivedRow {
                         row,
                         key: ValueKey::new(row.name),
                         lives: Rc::clone(&lives),
@@ -372,7 +371,7 @@ impl Reached {
 
 /// A row as the frame shows it.
 #[derive(Clone, Copy, Debug)]
-struct Shown {
+struct RowSnapshot {
     index: usize,
     name: u16,
     life: u8,
@@ -400,13 +399,13 @@ impl Scroll {
 }
 
 struct Run<'a> {
-    tester: Tester<Headless<Unobserved>>,
+    tester: Tester<Headless<UnobservedWindow>>,
     given: SharedSignal<Given>,
     model: Given,
     controller: ScrollController,
     next: u16,
     shape: Shape,
-    shown: Vec<Shown>,
+    row_snapshots: Vec<RowSnapshot>,
     reached: &'a Reached,
 }
 
@@ -422,7 +421,7 @@ impl<'a> Run<'a> {
         let model = Given { rows, viewport };
         let given = SharedSignal::new(model.clone());
         let controller = ScrollController::new();
-        let view = Listed {
+        let view = ModelList {
             given: given.clone(),
             controller: controller.clone(),
             lives: Lives::default(),
@@ -436,7 +435,7 @@ impl<'a> Run<'a> {
             model,
             controller,
             shape,
-            shown: Vec::new(),
+            row_snapshots: Vec::new(),
             reached,
         }
     }
@@ -508,7 +507,7 @@ impl<'a> Run<'a> {
     }
 
     /// The rows the frame shows, from the top.
-    fn read(&mut self) -> Vec<Shown> {
+    fn read(&mut self) -> Vec<RowSnapshot> {
         let viewport = f64::from(self.model.viewport);
         let boxes = self
             .tester
@@ -520,7 +519,7 @@ impl<'a> Run<'a> {
                     .expect("a row is colored")
                     .to_rgba8()
             });
-        let mut shown: Vec<Shown> = boxes
+        let mut row_snapshots: Vec<RowSnapshot> = boxes
             .into_iter()
             .filter_map(|(at, color)| {
                 let origin = at
@@ -542,7 +541,7 @@ impl<'a> Run<'a> {
                 } else {
                     origin.1
                 };
-                (top + height > NEAR && top < viewport - NEAR).then_some(Shown {
+                (top + height > NEAR && top < viewport - NEAR).then_some(RowSnapshot {
                     index,
                     name,
                     life,
@@ -553,18 +552,18 @@ impl<'a> Run<'a> {
             .collect();
         if self.shape.sticky {
             // A stuck header lies over the rows of its section.
-            shown.sort_by_key(|row| row.index);
+            row_snapshots.sort_by_key(|row| row.index);
         } else {
-            shown.sort_by(|a, b| a.top.total_cmp(&b.top));
+            row_snapshots.sort_by(|a, b| a.top.total_cmp(&b.top));
         }
-        shown
+        row_snapshots
     }
 
-    /// Takes the header that stands away from its own place out of `shown`, after holding it to
-    /// where a header sticks: at the top, or as far above it as the next section pushes it.
-    fn unstick(&self, shown: &mut Vec<Shown>) -> Option<Shown> {
-        let extent = |row: &Shown| f64::from(self.model.rows[row.index].extent);
-        if let [header] = shown.as_mut_slice() {
+    /// Takes the header that stands away from its own place out of `row_snapshots`, after holding
+    /// it to where a header sticks: at the top, or as far above it as the next section pushes it.
+    fn unstick(&self, row_snapshots: &mut Vec<RowSnapshot>) -> Option<RowSnapshot> {
+        let extent = |row: &RowSnapshot| f64::from(self.model.rows[row.index].extent);
+        if let [header] = row_snapshots.as_mut_slice() {
             assert!(
                 header.index.is_multiple_of(SECTION),
                 "{header:?} fills the viewport with no header over it"
@@ -574,10 +573,10 @@ impl<'a> Run<'a> {
                 && self.controller.pixels() > NEAR;
             return header.stuck.then_some(*header);
         }
-        let (header, next) = (*shown.first()?, *shown.get(1)?);
+        let (header, next) = (*row_snapshots.first()?, *row_snapshots.get(1)?);
         assert!(
             header.index.is_multiple_of(SECTION),
-            "the section at the top has no header in {shown:?}"
+            "the section at the top has no header in {row_snapshots:?}"
         );
         let own = (next.index == header.index + 1).then(|| next.top - extent(&header));
         if let Some(own) = own
@@ -585,22 +584,22 @@ impl<'a> Run<'a> {
         {
             assert!(
                 (own - header.top).abs() < NEAR,
-                "{header:?} is away from its own place in sight in {shown:?}"
+                "{header:?} is away from its own place in sight in {row_snapshots:?}"
             );
             return None;
         }
 
-        shown.remove(0);
+        row_snapshots.remove(0);
         assert_eq!(
             next.index / SECTION * SECTION,
             header.index,
-            "the header of another section stands over {shown:?}"
+            "the header of another section stands over {row_snapshots:?}"
         );
         // The end of the section pushes the header off. Out of sight it is where the list guesses.
         let section = header.index + SECTION;
         let last = section.min(self.model.rows.len()) - 1;
         let highest = own.unwrap_or(f64::NEG_INFINITY);
-        let room = shown
+        let room = row_snapshots
             .iter()
             .find(|row| row.index == last)
             .map(|last| last.top + extent(last) - extent(&header));
@@ -611,14 +610,14 @@ impl<'a> Run<'a> {
         };
         assert!(
             holds,
-            "{header:?} with {room:?} to its section's end over {shown:?}"
+            "{header:?} with {room:?} to its section's end over {row_snapshots:?}"
         );
         if let Some(own) = own
             && own + extent(&header) > NEAR
         {
-            shown.insert(0, Shown { top: own, ..header });
+            row_snapshots.insert(0, RowSnapshot { top: own, ..header });
         }
-        Some(Shown {
+        Some(RowSnapshot {
             stuck: true,
             ..header
         })
@@ -626,22 +625,22 @@ impl<'a> Run<'a> {
 
     fn at_rest(&mut self, step: &Step, scroll: Option<Scroll>) {
         self.tester.settle();
-        let mut shown = self.read();
+        let mut row_snapshots = self.read();
         let stuck = self
             .shape
             .sticky
-            .then(|| self.unstick(&mut shown))
+            .then(|| self.unstick(&mut row_snapshots))
             .flatten();
         // A lone header may stand in its own place.
-        self.reached
-            .stuck
-            .reach_if(stuck.is_some_and(|header| shown.iter().any(|row| row.name != header.name)));
-        let mut all = shown.clone();
+        self.reached.stuck.reach_if(
+            stuck.is_some_and(|header| row_snapshots.iter().any(|row| row.name != header.name)),
+        );
+        let mut all = row_snapshots.clone();
         if let Some(header) = stuck {
             all.retain(|row| row.name != header.name);
             all.push(header);
         }
-        let before = std::mem::replace(&mut self.shown, all.clone());
+        let before = std::mem::replace(&mut self.row_snapshots, all.clone());
         let (pixels, end) = (
             self.controller.pixels(),
             self.controller.max_scroll_extent(),
@@ -650,7 +649,7 @@ impl<'a> Run<'a> {
         let whole = self.extent();
         let told = || {
             format!(
-                "after {step:?} at {pixels} of {end} in {viewport}: {shown:?} of {:?}",
+                "after {step:?} at {pixels} of {end} in {viewport}: {row_snapshots:?} of {:?}",
                 self.model.rows
             )
         };
@@ -660,13 +659,13 @@ impl<'a> Run<'a> {
             "the offset is out of its range {}",
             told()
         );
-        let Some((first, last)) = shown.first().zip(shown.last()) else {
+        let Some((first, last)) = row_snapshots.first().zip(row_snapshots.last()) else {
             assert!(self.model.rows.is_empty(), "nothing is shown {}", told());
             self.reached.emptied.reach_if(!before.is_empty());
             return;
         };
-        let bottom = |row: &Shown| row.top + f64::from(self.model.rows[row.index].extent);
-        for pair in shown.windows(2) {
+        let bottom = |row: &RowSnapshot| row.top + f64::from(self.model.rows[row.index].extent);
+        for pair in row_snapshots.windows(2) {
             assert_eq!(
                 pair[0].index + 1,
                 pair[1].index,
@@ -682,7 +681,7 @@ impl<'a> Run<'a> {
         if whole <= viewport {
             self.reached.short.reach();
             assert_eq!(
-                shown.len(),
+                row_snapshots.len(),
                 self.model.rows.len(),
                 "a row of a short list is not shown {}",
                 told()

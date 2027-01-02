@@ -819,6 +819,51 @@ pub trait BuildContextExt: BuildContext {
             .model_owned_by(self.element_id(), value)
     }
 
+    /// Create a value worked out from signals, model fields and other computed
+    /// values, owned by **this element** (ADR-0640). It is worked out when it is
+    /// read and again only after one of those it read changed, and its readers
+    /// are rebuilt only when the result differs by `PartialEq`. Call it from
+    /// `StatefulView::create_state` (or `init_state`) and hold the `Copy`
+    /// handle in the state.
+    ///
+    /// ```rust,ignore
+    /// let can_save = ctx.computed(move |s| !name.with(s, String::is_empty) && age.get(s) >= 18);
+    /// ```
+    ///
+    /// The closure reads what the handles it captures hold, through its
+    /// argument. It writes nothing, and anything else that changes without a
+    /// signal (a cell, the clock) is not noticed.
+    ///
+    /// # Panics
+    ///
+    /// As [`signal`](Self::signal).
+    #[must_use]
+    fn computed<T: PartialEq + 'static>(
+        &self,
+        compute: impl Fn(&crate::ComputeScope<'_>) -> T + 'static,
+    ) -> crate::ReadSignal<T> {
+        self.graph(sealed::CrateToken::new())
+            .computed_owned_by(self.element_id(), compute)
+    }
+
+    /// Create the selection of one key among many, owned by **this element**
+    /// (ADR-0640 §4). A row asks `selected.is(ctx, &its_key)` in `build` and a
+    /// callback calls `selected.select(ctx, key)`: the rows whose answer did not
+    /// change are almost all left alone, however many there are. Call it from
+    /// `StatefulView::create_state` (or `init_state`).
+    ///
+    /// # Panics
+    ///
+    /// As [`signal`](Self::signal).
+    #[must_use]
+    fn selected_key<K: std::hash::Hash + Eq + 'static>(
+        &self,
+        selected: Option<K>,
+    ) -> crate::SelectedKey<K> {
+        self.graph(sealed::CrateToken::new())
+            .selected_key_owned_by(self.element_id(), selected)
+    }
+
     /// [`depend_on`](Self::depend_on) at **field** granularity: `f` receives the
     /// one field `field` names, and the element depends on that field alone:
     /// `field` is one of the `FIELD_*` constants an [`Observable`](crate::Observable) data type

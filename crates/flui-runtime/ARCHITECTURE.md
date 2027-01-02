@@ -313,17 +313,17 @@ host.
   `DevicePixelRatio`) after the surface resize, in the same contained step, so
   a resize that panics leaves the ratio as it was. The ratio has one store, an
   `Rc<Cell<DevicePixelRatio>>` that the `PipelineOwner`, its pipeline cell and
-  the presentation's `VsyncDriver` share: paint and the scroll physics read it
+  the presentation's `AnimationRegistryDriver` share: paint and the scroll physics read it
   through the cell without borrowing the owner, and a spring on a length rests
   against it through the registry (ADR-0415 §3). Assembly hands the cell's
-  store to the driver (`VsyncDriver::share_device_pixel_ratio`) once both
+  store to the driver (`AnimationRegistryDriver::share_device_pixel_ratio`) once both
   exist, then writes the window's ratio, or `DevicePixelRatio::ONE` when it
   reports none, through `PresentationState::set_device_pixel_ratio`, which
   writes only the owner (`PipelineOwner::set_device_pixel_ratio`, which also
   republishes semantics); any writer of the owner's ratio reaches the
   registry. `MediaQueryData::device_pixel_ratio` is the media query's
   published copy for widgets, started at assembly's ratio and refreshed by the
-  metrics dispatch. `the_pipeline_and_the_vsync_share_the_presentation_ratio`
+  metrics dispatch. `the_pipeline_and_the_registry_share_the_presentation_ratio`
   holds the pipeline, the registry and the media query together after
   assembly, after a metrics change and after a resize that panics, and
   `resize_and_surface_restore_reach_the_product_frame` reads the new ratio
@@ -361,8 +361,8 @@ host.
   frame's async tasks) → the pipeline and the submit through
   the sink → end frame (both post-frame queues, the UI runtime's owner-local lane
   included). Its clock is read once: that timestamp is the scheduler's
-  frame time projected through each presentation's motion clock before `Vsync`
-  controllers tick (see "`Vsync` controllers tick at the
+  frame time projected through each presentation's motion clock before `AnimationRegistry`
+  controllers tick (see "`AnimationRegistry` controllers tick at the
   frame's timestamp" below).
   Scheduler execution runs through `DriveFrame::drive_frame` (`flui_scheduler::__runtime`, imported by the runtime as `DriveFrame as _`). A wake while
   frames are disabled, or are asked for and do not come
@@ -382,7 +382,7 @@ host.
   state (`UiRuntime::owner_frame`, which returns `OwnerFrame`) is `testing` only,
   so a host has no way to
   draw a frame, or end one, except the pump. Tests of the draw step alone
-  reach it through `render_frame_for_test` and `draw_frame`, both under
+  reach it through `RuntimeProbe::render_frame` and `draw_frame`, both under
   `testing`. `trybuild_ui::ui_tests` checks the private draw-step diagnostic
   from a host caller and compiles a valid pump caller. It also rejects moving
   a clone from `RenderingBinding::root_pipeline_owner` to another thread while
@@ -420,7 +420,7 @@ host.
 - **The test driver shares the transaction, not the production host.**
   `flui-testing` sits above this crate: its `HeadlessHost` drives
   `UiRuntime::pump` directly with its manual clock and headless sink, and its
-  widget harness runs every frame through it. It neither constructs
+  scenario tester runs every frame through it. It neither constructs
   `OwnerHost` nor reproduces native event-loop routing; owner-turn behavior
   is tested in this crate's own host tests.
 - **A UI runtime reads time from one `ClockSource`.** `UiRuntime::try_new` takes the
@@ -474,8 +474,8 @@ host.
   `SemanticsHost::ensure_semantics`,
   `ExecutionServices::with_limits`/`owns_default_pools`/`default_pools_started`,
   the announce/event delivery, the UI runtime's
-  `for_test` constructors and `*_for_test` probes such as
-  `text_context_for_test`, the `testing` doubles),
+  `for_test` constructors, what `UiRuntime::probe` answers and the other
+  items of `flui_runtime::testing`),
   compile only under `cfg(test)` or the `testing` feature, which only
   dev edges and the headless test driver `flui-testing` enable (it is a
   test-only crate, reached by applications through dev edges or the facade's
@@ -564,7 +564,7 @@ retained maximum and the next contact's changed minimum. Its raw-velocity
 source inverse produces an excessive coast instead of the positive bounded
 motion required by the admitted profile.
 
-Two private rows join `frame_pacing_and_pump_matrix` because its required
+Two private tests stand in `ui_runtime::tests` because its required
 failure boundaries are unreachable through the current public runtime
 baseline and the non-reentrant owner lease. The default touch ratios are one;
 `checked_geometry_refusal_acknowledges_the_query_and_keeps_safe_admission`
@@ -869,8 +869,8 @@ until the raster side shows it or a later version of its lineage, as a refused w
 record of what is owed: it keeps a frame until a host takes it, so a frame withheld before the
 host took it leaves it for the next, a texture frame that arrives with a tree change rides that
 change's frame, and a frame after the host took it publishes nothing. The `Texture` widget
-neither rebuilds nor repaints for a frame. Pinned by the `external_textures` rows of
-`frame_pacing_and_pump_matrix` (`a_fed_frame_republishes_the_held_version`,
+neither rebuilds nor repaints for a frame. Pinned by the `external_textures` tests of
+`ui_runtime::tests` (`a_fed_frame_republishes_the_held_version`,
 `a_texture_frame_not_taken_is_published_again`, `a_hidden_texture_repaints_nothing`,
 `a_frame_fed_during_a_submit_is_still_owed`, `a_refused_window_costs_no_texture_frame`,
 `a_shown_refused_version_takes_texture_frames_again`,
@@ -983,7 +983,7 @@ the death settles `Failed`); their layer reads wait for a later scene. A frame i
 undrawn (`Skipped`) leaves alone: one queued before it may still be drawn, so its record stays. The
 version it held is offered again at once, with no streak and no backoff; one painted from an older
 tree owes nothing while a pending frame or an armed retry shows the current one. A settlement no record
-matches is `Settled::Stale` (ADR-0305 §4). The frame's
+matches is `SettleOutcome::Stale` (ADR-0305 §4). The frame's
 telemetry is recorded against the `FrameTelemetryCut` taken at submit: its own frame id and only
 the inputs stamped before it; a frame that fails inline meanwhile takes only the inputs stamped
 since (`FrameTelemetryCut::after`).
@@ -1009,7 +1009,7 @@ still pending. Pinned by
 `a_failed_frame_takes_the_inputs_stamped_since_the_queued_frame` and
 `a_failed_frame_leaves_a_queued_frames_inputs_to_its_settlement`.
 
-### `Vsync` controllers tick at the frame's timestamp
+### `AnimationRegistry` controllers tick at the frame's timestamp
 
 Playback/debug progression is [ADR-0176](../../docs/adr/ADR-0176-presentation-animation-playback.md).
 Host/application Normal/Preserve policy and rebasing are
@@ -1018,7 +1018,7 @@ feedback consumer is [ADR-0192](../../docs/adr/ADR-0192-accessible-loading-motio
 Registry ownership/topology and notification custody retain their separate
 animation/foundation authorities; clock projection does not create a second driver.
 
-The UI runtime's `Vsync` registry ticks at the timestamp the
+The UI runtime's `AnimationRegistry` ticks at the timestamp the
 pump's `FrameClockSource` returned (`raw_frame_time` reads it for the
 frame's duration, relative to the UI runtime's start), so a controller advances by
 frame time, not by whenever the tick happened to read the wall clock. A frame
@@ -1080,10 +1080,10 @@ owners in two presentations, stops through the public runtime entry and pumps
 past both deadlines. Source evaluation and displayed values stay held; removing
 the stop entry's lifecycle commit fails the same scenario.
 
-### `Vsync` ticks with the pipeline, after the frame's tasks
+### `AnimationRegistry` ticks with the pipeline, after the frame's tasks
 
 Scheduler tickers are retired under ADR-0175, and the scheduler keeps no frame-callback lane
-(ADR-0368). A frame polls its ready async tasks first; the UI runtime's `Vsync` registry is then
+(ADR-0368). A frame polls its ready async tasks first; the UI runtime's `AnimationRegistry` is then
 ticked by `draw_frame_entered` before a new presentation segment, ahead of that segment's build.
 A controller's listener that spawns a task therefore sees it polled at the next frame's begin, not
 this one's. The registry is separate from the animation registry, so a controller has no second
@@ -1288,7 +1288,7 @@ lowered by `input_lowering` into the events a window takes (`input_lowering::low
 the whole sequence, adding only what the window cannot deliver: a key that is no W3C name nor
 text, a composition caret outside its text). The same module holds the held
 input that steps each lowered input into the `PlatformInput` a platform would deliver
-(`Held::step`): one event for a pointer, wheel or key input, and for a trackpad step the events of
+(`PressedInput::step`): one event for a pointer, wheel or key input, and for a trackpad step the events of
 the two streams a platform reports a trackpad as (ADR-0217 §4), a `PanZoom` of the cumulative
 pinch and rotation and a precise `Scroll` with a phase for a pan, each stream started by the
 first step of its kind and ended with the gesture; a step outside a gesture, a gesture begun
@@ -1303,7 +1303,7 @@ trackpad step of one source while another source's gesture is under way fails at
 (`invalid_argument`), and a pointer's cancel, which withdraws the device's streams in the window,
 takes the gesture back ahead of itself (`AgentDevice::take_back`). A release takes it back when a
 source of its lease began it and
-counts it in `Released::gestures`. The gesture is the device's side of it: a window that ends
+counts it in `ReleasedInput::gestures`. The gesture is the device's side of it: a window that ends
 its own record first (a latch idle past its time, focus lost, a pause) leaves it under way.
 The other player of the held input beside the agent,
 `input_lowering::host_input`, plays a sequence whole,
@@ -1333,7 +1333,7 @@ keys pressed) is kept under its `LeaseId`, and the scroll or trackpad gesture un
 window's one `AgentDevice`. A release cancels the lease's contacts and lifts its keys, the latest
 to go down first, and ahead of them takes the device's gesture back, each stream the window was
 told of cancelled, in two cases: a source of this lease began it, which the release counts in
-`Released::gestures` (a lease that opened a wheel's gesture and pressed nothing answers
+`ReleasedInput::gestures` (a lease that opened a wheel's gesture and pressed nothing answers
 `pointers: 0, gestures: 1`), or the release cancels a contact, since that cancel withdraws the
 gesture in the window, and then a gesture `host_input` began is taken back and counted by neither.
 A lease's end is served in the order the inbox gives (above): a call asked through the lease was
@@ -1346,7 +1346,7 @@ full, whenever an event of the sequence reached the window: none in full include
 tick that stopped may have sent inputs ahead of the one that stopped it
 (`Injection::stopped_by`). A failure with nothing sent is the failure alone. What the ticks
 before it pressed or began stays held after an `input.inject`, until a release, and an act lets
-go of what it pressed since it started (`Held::let_go_since`). A window that closes
+go of what it pressed since it started (`PressedInput::let_go_since`). A window that closes
 answers its queued input `gone`. Pinned by `tests/contracts/agent_input.rs`, `agent_service.rs` and
 `input_lowering.rs`.
 
@@ -1398,7 +1398,7 @@ answers `timeout` with the ticks played. An act's input is a gesture whole: when
 last tick, its deadline passed or a tick failed, what it pressed and still holds is let go at once
 as `input.release_actions` lets go (the contacts it put down cancelled, its keys up, the latest first), a
 button it pressed on a contact the lease already held down released with the contact left down,
-and what the lease held before it started stays held, button by button (`Held::let_go_since`),
+and what the lease held before it started stays held, button by button (`PressedInput::let_go_since`),
 but for the scroll or trackpad gesture under way when a contact is cancelled, taken back ahead of
 the cancel, so
 the lease's next gesture
@@ -1458,7 +1458,7 @@ once more, so no scroll goes out after the answer; a read of more than 4096 desc
 refused, never taken for the whole. The conversation asks every window it calls through one
 lease in its role, opened on the window's first call (`Leases` in `agent/dispatch.rs`), and
 counts a gesture's act timeout and the time its input plays in the reply's deadline
-(`Routed::holds_for`). Pinned by `tests/contracts/agent_gestures.rs` and
+(`RouteTarget::holds_for`). Pinned by `tests/contracts/agent_gestures.rs` and
 `tests/contracts/agent_gesture_unwinding.rs`.
 
 `element.perform_action` is held the same way until its element is there, for its own timeout, and then
@@ -1565,7 +1565,7 @@ only from the list of what keeps the application from being idle (ADR-0400 §3, 
 no host's answer can be made from a half it does not see. A condition that counts frames asks
 for a redraw while it is parked, because an idle window presents none. The deadline is on the
 presentation's clock (a manual clock expires it deterministically) and is a wake of the list
-(`Unsettled::wake_at`), so a window that draws nothing still times out; a timeout is an answer,
+(`UnsettledCauses::wake_at`), so a window that draws nothing still times out; a timeout is an answer,
 ending `unsatisfied` with the last observation and the causes. The window closing answers `gone`,
 unless the close is what the wait held out for: its `window.closed`, or the input that closed it.
 A tree that cannot be read keeps its waits parked for the frame that mends it, and
@@ -1576,8 +1576,8 @@ that kind after the wait began (see Events). Pinned by `src/ui_runtime/tests/age
 `tests/contracts/settledness.rs` and `crates/flui-semantics/tests/wait.rs`.
 
 **Settledness** (ADR-0400 §3). The host that runs the runtime's turns owns one list
-(`flui_runtime::settledness::Unsettled`): after each turn and its own steps it gathers the
-runtime's half (`UiRuntime::unsettled`) and its own, its loop wakes at `Unsettled::wake`, a settle
+(`flui_runtime::settledness::UnsettledCauses`): after each turn and its own steps it gathers the
+runtime's half (`UiRuntime::unsettled`) and its own, its loop wakes at `UnsettledCauses::wake`, a settle
 ends when the list names no cause, and, while an agent's wait is parked
 (`UiRuntime::awaits_settled_answer`), it hands the list to `UiRuntime::answer_settled`
 (`HostHalf::Complete`); a turn nobody waits on gathers nothing. A cause is added through the
@@ -1811,15 +1811,15 @@ lock, which the close takes too, so nothing is admitted for a closed window. The
 wake runs after the guard retires, including a full-inbox debt retry. A wake
 may therefore re-enter close without deadlocking the admission fence; the
 already admitted command keeps its place in the inbox. The bounded child rows
-in `agent_port_admission_matrix` exercise both public reads and actions, then
+in `ui_runtime::tests::agent_admission` exercise both public reads and actions, then
 verify that later calls answer `gone`. The windows hold the presentation's semantics handle strongly instead of the presentation, so the
 cost lasts exactly as long as the hook keeps a window: a hook that does not serve is handed none,
 and one that detaches or panics drops its windows, and collection stops on the next frame. `flui-app`'s runners
 and `flui_testing::host::HeadlessDevAgent` drive the hooks through `dev_agent::DevAgentHost`, one per
 loop; the conversation over it is `agent::Service`'s (ADR-0288), which `flui-app`'s driver agent
 (ADR-0239) drives over its endpoint. Pinned by
-`an_agent_for_a_closed_presentation_answers_gone`, `dev_agent_host_contains_its_hook` and
-`flui-app`'s `the_driver_agent_contains_every_failure`.
+`an_agent_for_a_closed_presentation_answers_gone`, `dev_agent::tests` and
+`flui-app`'s `served::tests`.
 
 ### A window under a dialog is asked, not pressed
 
@@ -1854,7 +1854,7 @@ renderer first). Writing the containment once below both keeps the tested path a
 path the same code. The devtools server cannot name the runtime (an official package depends on
 `flui-sdk` and the contract crates only), so the hook trait is `flui-view`'s and reaches it
 through the SDK; the runtime holds no transport. Flutter has no counterpart: its service
-extensions are the VM's. Pinned by `dev_agent_host_contains_its_hook` (`src/dev_agent/tests.rs`).
+extensions are the VM's. Pinned by `dev_agent::tests` (`src/dev_agent/tests.rs`).
 
 ### The runtime reaches the agent only through the side a vended window installs
 
@@ -1918,7 +1918,7 @@ the one place all of them reach (ADR-0288). It is always compiled: a feature cou
 `debug_assertions`, and an app that starts no agent creates no service, so it pays nothing at run
 time (`flui-app`'s `an_app_launched_without_an_endpoint_starts_no_agent`). Pinned by
 `tests/contracts/agent_service.rs`, `tests/contracts/agent_withdrawal.rs` and `flui-app`'s
-`the_driver_agent_contains_every_failure`.
+`served::tests`.
 
 ### A font change reaches a UI runtime through its owner turn, on its next frame
 
@@ -1933,7 +1933,7 @@ queued behind that task. Bytes registered before are refused at that door
 
 **Why.** The collection is shared by every UI runtime, but a UI runtime's state is touched only on its
 owner turn. A notice that only wakes is idempotent: a second notice, or a pipeline that already
-applied the change, lays nothing out. Pinned by `font_registration_matrix`
+applied the change, lays nothing out. Pinned by `ui_runtime::tests::font_registration`
 (`src/ui_runtime/tests/font_registration.rs`).
 
 ### Incarnation exhaustion cannot reissue a stale address
@@ -1941,7 +1941,7 @@ applied the change, lays nothing out. Pinned by `font_registration_matrix`
 The incarnation counter issues every nonzero `u32` generation once, then keeps
 zero as a permanent exhaustion sentinel. Catching an exhaustion panic cannot
 restart identity allocation. `exhausted_incarnations_never_alias_previous_ui_runtimes`
-in `ui_runtime_and_presentation_isolation_matrix` exercises the production allocator
+in `ui_runtime::tests` exercises the production allocator
 with a local counter at its terminal boundary; exhausting the actual global
 source is impractical and would invalidate unrelated UI runtime tests.
 
@@ -1991,7 +1991,7 @@ the banner.
 **Why.** The banner is the development tools', not the application's: an observer may report it
 (ADR-0288 §8, ADR-0395), so it lives where nothing of the application reads it, beside the overlay
 that already draws over every frame, and a test that drives the app passes the same with it
-shown. Pinned by `build_overlay_matrix` (`src/ui_runtime/tests/build_overlay.rs`, its
+shown. Pinned by `ui_runtime::tests::build_overlay` (`src/ui_runtime/tests/build_overlay.rs`, its
 `a_tap_on_the_banner_reaches_the_app_under_it` included), `build_overlay`'s unit tests and
 `presentation_scene`'s `an_unshapeable_banner_holds_still` and
 `a_banner_only_frame_keeps_the_readout` and
@@ -2005,7 +2005,7 @@ stay in the same list, including tasks admitted by another producer before the
 lock is acquired. Removed slots contain no future, so their retirement invokes
 no user destructor under that mutex. Taking a snapshot and replacing the list
 would discard concurrent admission. `compaction_preserves_concurrently_admitted_future_and_next_work`
-in `execution_lane_matrix` uses a private before-lock seam to admit a real public
+in `execution::tests` uses a private before-lock seam to admit a real public
 spawn exactly at that boundary, then proves both that task and the next task run.
 
 ### Refused first-frame counter operations preserve existing deferrals
@@ -2015,7 +2015,7 @@ before mutation. Catching that refusal therefore leaves later valid operations
 usable. `unmatched_first_frame_release_preserves_the_next_deferral`
 in `flui-testing`'s `tests/first_frame_deferral.rs` proves the gate withholds and then
 releases after recovery; the production frame's use of it is
-`deferred_painted_frame_waits_for_the_later_present_to_commit`. `the_first_frame_gate_counts_deferrals` in `renderer_binding.rs`
+`deferred_painted_frame_waits_for_the_later_present_to_commit`. `renderer_binding::tests` in `renderer_binding.rs`
 also contains the terminal-count row; only its initial count is injected
 privately because the public boundary requires billions of calls to reach.
 
@@ -2037,7 +2037,7 @@ neither can replace the presentation's original failure or stop sibling frames.
 A failed callback's owning envelope is destroyed under its own boundary, as a
 successful one is, and a panic from its destructor is discarded (ADR-0281 §3).
 
-`frame_failure_containment_matrix` isolates aggregate payload and callback-capture
+`ui_runtime::tests` isolates aggregate payload and callback-capture
 cases in subprocesses: producer alone, handler alone, diagnostics alone, competing
 failures, and failed-handler retirement during UI runtime teardown. Each case asserts
 one segment report, no partial submission and the next automatic retry presenting.
@@ -2160,7 +2160,7 @@ drawn last, and its settlement tells the render objects whose tracks rest there.
 
 The raster side's report that a scene's tracks came to rest reaches the tree through
 `UiRuntime::settle_tracks(address, at)`, which a host calls in its owner turn: an address of
-another runtime or of a closed presentation is `Settled::Stale`, otherwise the presentation's
+another runtime or of a closed presentation is `SettleOutcome::Stale`, otherwise the presentation's
 root pipeline tells each render object whose track rests at `at`
 (`PipelineOwner::settle_tracks`). A track still moving at `at` is not told, so a late report or
 one for an older frame tells nothing wrong. flui-widgets' `motion_tracks` contract and
@@ -2225,7 +2225,7 @@ presentation wants of its display's refresh rate and publishes the change; the h
 turns it into a window request.
 
 **Choice:** a presentation is `FrameRateDemand::Active` while an animation runs
-(`vsync` has a running controller, the motion clock is not paused, frames are
+(the animation registry has a running controller, the motion clock is not paused, frames are
 enabled and the presentation is shown) or a pointer is down, and `Idle` after
 neither has held for 250 ms (`FRAME_RATE_HOLD`). The demand is read live at the end
 of every runtime work item, next to the text-sizing frontiers: the clock's

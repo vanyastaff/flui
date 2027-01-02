@@ -35,21 +35,21 @@ enum Section {
 
 /// The router, and the scopes that heard their page leave.
 #[derive(Default)]
-struct Left {
+struct LeaveLog {
     router: RefCell<Option<RouterHandle<Site>>>,
     heard: RefCell<Vec<String>>,
     /// Run once by the next scope that hears, after it is recorded.
     does: RefCell<Option<Box<dyn FnOnce()>>>,
 }
 
-impl Left {
+impl LeaveLog {
     fn hears(self: &Rc<Self>, name: String, child: impl IntoView) -> BoxedView {
-        let left = Rc::clone(self);
+        let leave_log = Rc::clone(self);
         PopScope::new(child)
             .on_pop_invoked(move |_ctx, pop| {
                 assert_eq!(pop.outcome(), PopOutcome::Popped);
-                left.heard.borrow_mut().push(name.clone());
-                let does = left.does.borrow_mut().take();
+                leave_log.heard.borrow_mut().push(name.clone());
+                let does = leave_log.does.borrow_mut().take();
                 if let Some(does) = does {
                     does();
                 }
@@ -58,20 +58,20 @@ impl Left {
     }
 
     fn tab(self: &Rc<Self>, name: String) -> BoxedView {
-        let left = Rc::clone(self);
+        let leave_log = Rc::clone(self);
         let shell = name.clone();
         let outlet = Outlet::new(move |route: &PageRoute, _: &dyn BuildContext| {
             let name = format!("{name}{}", route.to_path());
-            left.hears(name, SizedBox::new(10.0, 10.0))
+            leave_log.hears(name, SizedBox::new(10.0, 10.0))
         });
         self.hears(shell, outlet)
     }
 
     fn sections(self: &Rc<Self>, name: String, keeps: bool) -> BoxedView {
-        let (left, under) = (Rc::clone(self), name.clone());
+        let (leave_log, under) = (Rc::clone(self), name.clone());
         let page = move |section: &Section, _: &dyn BuildContext| match section {
-            Section::New(_) => left.tab(format!("{under}/new")),
-            Section::Sale(_) => left.tab(format!("{under}/sale")),
+            Section::New(_) => leave_log.tab(format!("{under}/new")),
+            Section::Sale(_) => leave_log.tab(format!("{under}/sale")),
         };
         let shown = if keeps {
             Branches::new(page).boxed()
@@ -82,12 +82,12 @@ impl Left {
     }
 
     fn tabs(self: &Rc<Self>, keeps: bool) -> BoxedView {
-        let left = Rc::clone(self);
+        let leave_log = Rc::clone(self);
         let page = move |tab: &Tab, _: &dyn BuildContext| match tab {
-            Tab::One(_) => left.tab("one".to_owned()),
-            Tab::Two(_) => left.tab("two".to_owned()),
-            Tab::User { user, .. } => left.tab(format!("user/{user}")),
-            Tab::Deep { deep, .. } => left.sections(format!("deep/{deep}"), keeps),
+            Tab::One(_) => leave_log.tab("one".to_owned()),
+            Tab::Two(_) => leave_log.tab("two".to_owned()),
+            Tab::User { user, .. } => leave_log.tab(format!("user/{user}")),
+            Tab::Deep { deep, .. } => leave_log.sections(format!("deep/{deep}"), keeps),
         };
         let shown = if keeps {
             Branches::new(page).boxed()
@@ -102,15 +102,15 @@ impl Left {
 /// and a guard that refuses `/tabs/user/3` once `closed` says so.
 struct Opened {
     t: Tester,
-    left: Rc<Left>,
+    leave_log: Rc<LeaveLog>,
     closed: Rc<Cell<bool>>,
 }
 
 impl Opened {
     fn new(keeps: bool) -> Self {
-        let left = Rc::new(Left::default());
+        let leave_log = Rc::new(LeaveLog::default());
         let closed = Rc::new(Cell::new(false));
-        let (built, shut) = (Rc::clone(&left), Rc::clone(&closed));
+        let (built, shut) = (Rc::clone(&leave_log), Rc::clone(&closed));
         let router = Router::new(Site::Home, move |route: &Site, ctx: &dyn BuildContext| {
             *built.router.borrow_mut() = Router::<Site>::of(ctx).ok();
             match route {
@@ -129,11 +129,15 @@ impl Opened {
         });
         let mut t = Tester::mount(router);
         t.pump_for(FRAME);
-        Self { t, left, closed }
+        Self {
+            t,
+            leave_log,
+            closed,
+        }
     }
 
     fn router(&self) -> RouterHandle<Site> {
-        let router = self.left.router.borrow().clone();
+        let router = self.leave_log.router.borrow().clone();
         router.expect("a page was built")
     }
 
@@ -158,14 +162,14 @@ impl Opened {
         for location in stack {
             app.push(location);
         }
-        app.left.heard.borrow_mut().clear();
+        app.leave_log.heard.borrow_mut().clear();
         app
     }
 
     /// The scopes `edit` told, in order, before a frame ran.
     fn told_by(&self, edit: impl FnOnce(&RouterHandle<Site>)) -> Vec<String> {
         edit(&self.router());
-        self.left.heard.take()
+        self.leave_log.heard.take()
     }
 
     fn stack(&self) -> Vec<String> {
@@ -180,7 +184,7 @@ fn a_go_that_takes_a_branched_run_off_tells_the_branch_shown() {
         let mut app = Opened::new(keeps);
         app.go("/tabs/one/item/1");
         app.go("/tabs/two/item/2");
-        app.left.heard.borrow_mut().clear();
+        app.leave_log.heard.borrow_mut().clear();
         let heard = app.told_by(|router| assert_eq!(router.go("/"), Ok(())));
         // The branch parked is dropped, not popped.
         assert_eq!(heard, ["two/item/2", "two/", "two", "tabs"], "{keeps}");
@@ -250,7 +254,7 @@ fn a_go_that_takes_a_slot_off_tells_its_pages_and_its_shell() {
             assert_eq!(heard, expected, "{case}, with `Branches`: {keeps}");
             assert_eq!(app.stack().last().map(String::as_str), Some(to), "{case}");
             app.settle();
-            assert!(app.left.heard.take().is_empty(), "{case}: told once");
+            assert!(app.leave_log.heard.take().is_empty(), "{case}: told once");
             app.t.finish();
         }
     }
@@ -278,7 +282,7 @@ fn a_scope_of_a_slot_may_navigate_as_it_hears_and_a_panic_there_keeps_the_rest()
     let of_three = ["user/3/item/1", "user/3/", "user/3"];
     let app = Opened::on(stack, true);
     let router = app.router();
-    *app.left.does.borrow_mut() = Some(Box::new(move || {
+    *app.leave_log.does.borrow_mut() = Some(Box::new(move || {
         assert_eq!(router.go("/"), Ok(()));
     }));
     let heard = app.told_by(|router| assert_eq!(router.go("/tabs/user/7"), Ok(())));
@@ -289,7 +293,7 @@ fn a_scope_of_a_slot_may_navigate_as_it_hears_and_a_panic_there_keeps_the_rest()
     app.t.finish();
 
     let app = Opened::on(stack, true);
-    *app.left.does.borrow_mut() = Some(Box::new(|| panic!("a scope fails")));
+    *app.leave_log.does.borrow_mut() = Some(Box::new(|| panic!("a scope fails")));
     let heard = app.told_by(|router| {
         let went = flui_foundation::panic::catch(|| router.go("/tabs/user/7"));
         assert!(went.is_err(), "the panic of the scope is resumed");
@@ -311,7 +315,7 @@ fn a_scope_of_a_slot_may_navigate_as_it_hears_and_a_panic_there_keeps_the_rest()
 #[test]
 fn a_page_above_that_panics_as_it_leaves_keeps_nothing_from_a_slot() {
     let mut app = Opened::on(&["/tabs/user/7", "/tabs/user/3", "/other"], true);
-    *app.left.does.borrow_mut() = Some(Box::new(|| panic!("a scope fails")));
+    *app.leave_log.does.borrow_mut() = Some(Box::new(|| panic!("a scope fails")));
     let heard = app.told_by(|router| {
         let went = flui_foundation::panic::catch(|| router.go("/tabs/user/7"));
         assert!(went.is_err(), "the panic of the scope is resumed");
@@ -319,6 +323,6 @@ fn a_page_above_that_panics_as_it_leaves_keeps_nothing_from_a_slot() {
     assert_eq!(heard, ["other", "user/3/", "user/3"]);
     app.settle();
     app.go("/");
-    assert_eq!(app.left.heard.take(), ["user/7/", "user/7", "tabs"]);
+    assert_eq!(app.leave_log.heard.take(), ["user/7/", "user/7", "tabs"]);
     app.t.finish();
 }

@@ -548,7 +548,7 @@ Failure paths:
   `a_device_rebuild_reseeds_the_pipeline_cache_for_the_same_adapter`,
   `pipelines::store::tests::restart_reseeds_matching_adapter_and_starts_cold_on_mismatch_or_invalidation`,
   and in `crates/flui-app/src/app/runner/raster_host/tests.rs`:
-  `fragment_programs_configured_and_registered_via_app_handle_reach_the_backend_ahead_of_frames`;
+  `registered_fragment_programs_reach_the_backend_before_frames`;
   and over a scripted window on wgpu's no-op backend:
   `a_window_is_ordered_its_working_formats_key_space_and_its_presentation_pipelines`,
   `warming_a_window_decides_no_operations_outcome` (a panic in the warm-up, and a configure

@@ -43,17 +43,17 @@ impl TreeKind {
     }
 
     /// Which of its nodes are listed where of the widgets the ones `widgets` are.
-    pub(crate) const fn listed(self, widgets: Listed) -> Listed {
+    pub(crate) const fn listed(self, widgets: ListedNodes) -> ListedNodes {
         match self {
             Self::Widgets => widgets,
-            Self::Render | Self::Layers | Self::Semantics => Listed::All,
+            Self::Render | Self::Layers | Self::Semantics => ListedNodes::All,
         }
     }
 }
 
 /// Which nodes of a tree are listed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum Listed {
+pub(crate) enum ListedNodes {
     /// Every node.
     All,
     /// The widgets the application's own code made.
@@ -149,7 +149,7 @@ pub(crate) struct Item {
 
 /// An item and where it stands in its tree.
 #[derive(Debug, PartialEq)]
-struct Placed {
+struct PlacedItem {
     item: Item,
     parent: Option<usize>,
     /// The index one past its last descendant.
@@ -160,7 +160,7 @@ struct Placed {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Tree {
     stage: Stage,
-    nodes: Vec<Placed>,
+    nodes: Vec<PlacedItem>,
     index: FxHashMap<Handle, usize>,
     /// The item that names a render object, the first in preorder where several do.
     by_render: FxHashMap<InspectHandle, usize>,
@@ -193,7 +193,7 @@ impl Tree {
 
     /// The items in preorder.
     pub(crate) fn items(&self) -> impl ExactSizeIterator<Item = &Item> {
-        self.nodes.iter().map(|placed| &placed.item)
+        self.nodes.iter().map(|placed_item| &placed_item.item)
     }
 
     /// The item at `index` in preorder.
@@ -225,12 +225,12 @@ impl Tree {
         std::iter::successors(Some(index), |&at| self.parent(at))
     }
 
-    /// The item `listed` that shows where the item at `index` is: that one itself, or the closest
-    /// listed one above it.
-    fn nearest(&self, index: usize, listed: Listed) -> Option<&Item> {
+    /// The item `listed_nodes` that shows where the item at `index` is: that one itself, or the
+    /// closest listed one above it.
+    fn nearest(&self, index: usize, listed_nodes: ListedNodes) -> Option<&Item> {
         self.upwards(index)
             .map(|at| self.item(at))
-            .find(|item| listed == Listed::All || item.is_own)
+            .find(|item| listed_nodes == ListedNodes::All || item.is_own)
     }
 
     /// The tree of `nodes`, given in preorder with their depths, of `stage`.
@@ -249,7 +249,7 @@ impl Tree {
             {
                 tree.by_render.entry(render.clone()).or_insert(at);
             }
-            tree.nodes.push(Placed {
+            tree.nodes.push(PlacedItem {
                 item,
                 parent: open.last().copied(),
                 end: at + 1,
@@ -630,7 +630,12 @@ impl Forest {
 
     /// The item of the tree `kind`, as it is listed, that shows where `node` is. Of the widgets the
     /// ones `widgets` are listed; the other trees are listed whole.
-    pub(crate) fn listed(&self, node: &Pick, kind: TreeKind, widgets: Listed) -> Option<&Item> {
+    pub(crate) fn listed(
+        &self,
+        node: &Pick,
+        kind: TreeKind,
+        widgets: ListedNodes,
+    ) -> Option<&Item> {
         let at = self.counterpart(node, kind)?;
         self.tree(kind)?.nearest(at, kind.listed(widgets))
     }
@@ -643,7 +648,7 @@ impl Forest {
         &self,
         point: LogicalPoint,
         kind: TreeKind,
-        widgets: Listed,
+        widgets: ListedNodes,
     ) -> Vec<Pick> {
         let Some(tree) = self.tree(kind) else {
             return Vec::new();

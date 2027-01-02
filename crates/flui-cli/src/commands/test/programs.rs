@@ -26,8 +26,8 @@ use super::built_of::Artifacts;
 use super::harness_args::HarnessArgs;
 use super::harness_report::Target;
 use super::host_runner;
-use crate::build::util::cargo::metadata_failed;
-use crate::build::util::environment::rust_host_triple;
+use crate::build::toolchain::cargo::metadata_failed;
+use crate::build::toolchain::environment::rust_host_triple;
 use crate::compiler_stand_in;
 use crate::error::{CliError, CliResult, ResultExt};
 use crate::interrupt::Stop;
@@ -81,7 +81,7 @@ struct Start {
 
 /// A test of a program.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Listed {
+pub(super) struct ProgramTest {
     /// The test's path in its program.
     pub(super) name: String,
     /// The run leaves it out, as its attribute asks.
@@ -91,7 +91,7 @@ pub(super) struct Listed {
 /// The tests of a program a run asked for.
 #[derive(Debug, Default)]
 pub(super) struct Listing {
-    pub(super) tests: Vec<Listed>,
+    pub(super) tests: Vec<ProgramTest>,
     /// How many were left out.
     pub(super) filtered_out: u64,
 }
@@ -171,7 +171,7 @@ impl Program {
         Ok(Listing {
             tests: chosen
                 .into_iter()
-                .map(|name| Listed {
+                .map(|name| ProgramTest {
                     is_ignored: ignored.contains(&name),
                     name,
                 })

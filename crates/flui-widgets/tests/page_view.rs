@@ -207,7 +207,7 @@ fn a_page_view_settles_onto_its_page_through_the_channel() {
 
     use flui_widgets::{NestedScroll, ScrollCause, ScrollEndReason};
 
-    use crate::nested_scroll::{Probe, Seen};
+    use crate::nested_scroll::{Probe, ScrollEvent};
 
     for device in [PointerDevice::Touch, PointerDevice::Pen] {
         let controller = PageController::new();
@@ -218,8 +218,8 @@ fn a_page_view_settles_onto_its_page_through_the_channel() {
         let released_at = Rc::new(Cell::new(f64::NAN));
         {
             let (released_at, controller) = (Rc::clone(&released_at), controller.clone());
-            probe.set_observe(move |seen| {
-                if matches!(seen, Seen::Released(_)) {
+            probe.set_observe(move |scroll_event| {
+                if matches!(scroll_event, ScrollEvent::Released(_)) {
                     released_at.set(controller.position().extents_snapshot().pixels);
                 }
             });
@@ -237,7 +237,7 @@ fn a_page_view_settles_onto_its_page_through_the_channel() {
             started.len(),
             1,
             "{device:?}: one sequence: {:?}",
-            probe.seen()
+            probe.scroll_events()
         );
         let sequence = started[0];
         assert_eq!(
@@ -250,15 +250,15 @@ fn a_page_view_settles_onto_its_page_through_the_channel() {
             released > 0.0 && released < landed - 1.0,
             "{device:?}: the drag left the pager short of the page, at {released}"
         );
-        let seen = probe.seen();
-        let lift = seen
+        let scroll_events = probe.scroll_events();
+        let lift = scroll_events
             .iter()
-            .position(|seen| matches!(seen, Seen::Released(_)))
+            .position(|scroll_event| matches!(scroll_event, ScrollEvent::Released(_)))
             .expect("the contact was released");
-        let settle_steps: Vec<_> = seen[lift..]
+        let settle_steps: Vec<_> = scroll_events[lift..]
             .iter()
-            .filter_map(|seen| match seen {
-                Seen::Pre(step) => Some(*step),
+            .filter_map(|scroll_event| match scroll_event {
+                ScrollEvent::Pre(step) => Some(*step),
                 _ => None,
             })
             .collect();

@@ -7,6 +7,7 @@ use std::sync::Arc;
 use super::key::{FaceKey, GlyphKey, VariationId};
 use super::svg::{SvgGlyphEntry, SvgGlyphs};
 use crate::display_list::ShapedRun;
+use crate::drawn_face::{DrawnGlyphs, table};
 use crate::error::RegisterFaceError;
 use crate::styling::Color;
 
@@ -28,8 +29,19 @@ pub struct RunKey {
 impl RunKey {
     /// Whether the face draws colour glyphs from vectors, which place their
     /// paint at the key's subpixel offset: a bitmap strike does not.
-    pub(crate) const fn has_vector_color(self) -> bool {
+    #[inline]
+    #[must_use]
+    pub const fn has_vector_color(self) -> bool {
         self.has_colr || self.has_svg
+    }
+
+    /// Whether this run's face carries any colour glyph table (`COLR`, `SVG `, or bitmaps).
+    ///
+    /// When `false`, no glyph in the run is a colour glyph.
+    #[inline]
+    #[must_use]
+    pub const fn has_color(self) -> bool {
+        self.has_colr || self.has_svg || self.has_bitmaps
     }
 
     /// The registered face key for this run.
@@ -60,6 +72,10 @@ pub struct FontRegistry {
     /// probability and no process-wide counter is needed.
     identity: u64,
     faces: FxHashMap<FaceKey, Face>,
+    /// The first file of each drawn face, by the number all its files have, and that file for each later one:
+    /// a glyph keeps its key as its face grows.
+    drawn: FxHashMap<u64, FaceKey>,
+    grown_from: FxHashMap<FaceKey, FaceKey>,
     owned_sources: bool,
     /// Interned coordinate sets; a [`VariationId`] is an index into this.
     variations: Vec<Box<[i16]>>,
@@ -97,6 +113,8 @@ pub(super) struct Face {
     has_svg: bool,
     /// Whether this face contains embedded colour bitmap strikes (`CBDT`/`sbix`/`EBDT`).
     has_bitmaps: bool,
+    /// Whether its glyphs are the host's to draw (ADR-0644).
+    is_drawn: bool,
     /// Whether a glyph's colour paint (`COLR`, else `SVG `) reads the
     /// foreground, per glyph asked about: at most one entry per glyph id of
     /// the face.
@@ -135,6 +153,15 @@ impl Face {
         self.has_bitmaps
     }
 
+    /// The glyphs of a face the host draws; `None` for a face that has its own.
+    pub(super) fn drawn_glyphs(&self) -> Option<DrawnGlyphs<'_>> {
+        if !self.is_drawn {
+            return None;
+        }
+        let font = skrifa::FontRef::from_index(self.bytes.as_ref(), self.index).ok()?;
+        DrawnGlyphs::read(font.table_data(skrifa::Tag::new(&table::TAG))?.as_bytes())
+    }
+
     /// Whether this face draws any glyph in colour: from `COLR`, `SVG ` or a
     /// bitmap strike.
     const fn has_color(&self) -> bool {
@@ -153,6 +180,8 @@ impl Default for FontRegistry {
             // per registry, from state std already keeps.
             identity: RandomState::new().build_hasher().finish(),
             faces: FxHashMap::default(),
+            drawn: FxHashMap::default(),
+            grown_from: FxHashMap::default(),
             owned_sources: false,
             variations: Vec::new(),
             variation_ids: std::collections::HashMap::new(),
@@ -198,6 +227,9 @@ impl FontRegistry {
         face: FaceKey,
         bytes: FontBytes,
     ) -> Result<(), RegisterFaceError> {
+        if self.grown_from.contains_key(&face) {
+            return Ok(());
+        }
         if let Some(held) = self.faces.get(&face) {
             let (held, new) = (held.bytes.as_ref(), (*bytes).as_ref());
             let same = (held.as_ptr() == new.as_ptr() && held.len() == new.len()) || held == new;
@@ -220,6 +252,20 @@ impl FontRegistry {
         let has_colr = skrifa::raw::TableProvider::colr(&font).is_ok();
         let has_svg = skrifa::raw::TableProvider::svg(&font).is_ok();
         let has_bitmaps = !skrifa::MetadataProvider::bitmap_strikes(&font).is_empty();
+        let drawn = font.table_data(skrifa::Tag::new(&table::TAG));
+        let drawn = drawn.and_then(|data| DrawnGlyphs::read(data.as_bytes()));
+        let is_drawn = drawn.is_some();
+        if let Some(drawn) = drawn {
+            let first = *self.drawn.entry(drawn.lineage()).or_insert(face);
+            if let Some(held) = self.faces.get_mut(&first) {
+                let count = held.drawn_glyphs().map_or(0, |held| held.count());
+                if drawn.count() > count {
+                    (held.bytes, held.index) = (bytes, face.index);
+                }
+                self.grown_from.insert(face, first);
+                return Ok(());
+            }
+        }
         let cache_id = [self.identity, self.faces.len() as u64 + 1];
         self.faces.insert(
             face,
@@ -230,6 +276,7 @@ impl FontRegistry {
                 has_colr,
                 has_svg,
                 has_bitmaps,
+                is_drawn,
                 paints_foreground: FxHashMap::default(),
                 color_glyphs: FxHashMap::default(),
             },
@@ -248,13 +295,23 @@ impl FontRegistry {
     pub fn prepare_run(&mut self, run: &ShapedRun<'_>) -> Result<RunKey, RegisterFaceError> {
         let face = run.face();
         let key = face.key();
-        if !self.faces.contains_key(&key) {
+        let key = self.first_of(key);
+        let (key, has_colr, has_svg, has_bitmaps) = if let Some(registered) = self.faces.get(&key) {
+            (
+                key,
+                registered.has_colr(),
+                registered.has_svg(),
+                registered.has_bitmaps(),
+            )
+        } else {
             self.register_face(key, face.blob().bytes().clone())?;
-        }
-        let (has_colr, has_svg, has_bitmaps) =
-            self.faces.get(&key).map_or((false, false, false), |f| {
-                (f.has_colr(), f.has_svg(), f.has_bitmaps())
-            });
+            let key = self.first_of(key);
+            let (has_colr, has_svg, has_bitmaps) =
+                self.faces.get(&key).map_or((false, false, false), |f| {
+                    (f.has_colr(), f.has_svg(), f.has_bitmaps())
+                });
+            (key, has_colr, has_svg, has_bitmaps)
+        };
         Ok(RunKey {
             face: key,
             variation: self.intern_variation(run.coords()),
@@ -332,13 +389,18 @@ impl FontRegistry {
     /// [`FontRasterizer::color_image`](super::FontRasterizer::color_image).
     #[must_use]
     pub fn is_color_glyph(&mut self, face: FaceKey, glyph_id: u16) -> bool {
-        let face_key = face;
+        let face_key = self.first_of(face);
         let Self {
             faces, svg_glyphs, ..
         } = self;
         let Some(face) = faces.get_mut(&face_key) else {
             return false;
         };
+        if let Some(drawn) = face.drawn_glyphs() {
+            let mut room = [0; 4];
+            let glyph = drawn.glyph(glyph_id, &mut room);
+            return glyph.is_some_and(|glyph| glyph.in_colour);
+        }
         if !face.has_color() {
             return false;
         }
@@ -377,7 +439,7 @@ impl FontRegistry {
     /// Whether `face` is registered.
     #[must_use]
     pub fn contains_face(&self, face: FaceKey) -> bool {
-        self.faces.contains_key(&face)
+        self.faces.contains_key(&self.first_of(face))
     }
 
     /// How many faces are registered.
@@ -417,8 +479,14 @@ impl FontRegistry {
         self.variations.get(id.index()).map(|coords| &**coords)
     }
 
+    /// The key the glyphs of `face` have: its own, or where it is a later file of a drawn face that of the
+    /// first.
+    fn first_of(&self, face: FaceKey) -> FaceKey {
+        self.grown_from.get(&face).copied().unwrap_or(face)
+    }
+
     pub(super) fn face(&self, face: FaceKey) -> Option<&Face> {
-        self.faces.get(&face)
+        self.faces.get(&self.first_of(face))
     }
 }
 

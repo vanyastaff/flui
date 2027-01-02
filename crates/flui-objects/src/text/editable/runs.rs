@@ -13,7 +13,7 @@ use super::field_text::LaidLines;
 use crate::text::runs::text_block;
 
 /// What is kept with the lines of a block that an edit elsewhere leaves alone.
-struct Described {
+struct BlockDescription {
     /// The width and the height of the caret, which an empty line's run is as large as.
     caret: (f64, Option<f64>),
     block: TextBlock,
@@ -54,7 +54,7 @@ impl RenderEditable {
     /// the caret has changed.
     fn describe_lines(&self, laid: &LaidLines<'_>) -> Result<TextBlock, TextRunError> {
         let caret = (self.caret_width, self.caret_height);
-        if let Some(kept) = laid.memo.and_then(LinesMemo::get::<Described>)
+        if let Some(kept) = laid.memo.and_then(LinesMemo::get::<BlockDescription>)
             && kept.caret == caret
         {
             return Ok(kept.block.clone());
@@ -75,7 +75,7 @@ impl RenderEditable {
         )?;
         if let Some(memo) = laid.memo {
             let block = block.clone();
-            memo.keep(Arc::new(Described { caret, block }));
+            memo.keep(Arc::new(BlockDescription { caret, block }));
         }
         Ok(block)
     }

@@ -34,8 +34,8 @@ use serde_json::Value;
 use super::app_process::AppProcesses;
 use super::explorer::{Explorer, Searches};
 use super::serving::{
-    Answer, Answering, Answers, Call, GREETING_WAIT, MAX_CLIENTS, Served, Taken, busy, handed_on,
-    refused,
+    Answer, Answering, Answers, Call, CallDisposition, GREETING_WAIT, MAX_CLIENTS, ServedEndpoint,
+    busy, handed_on, refused,
 };
 use crate::error::{CliResult, ResultExt as _};
 
@@ -68,7 +68,7 @@ impl ReloadRequest {
 pub(crate) struct RunEndpoint {
     /// Dropped before the endpoint, whose last turns answer the requests not taken.
     requests: Receiver<ReloadRequest>,
-    served: Served,
+    served_endpoint: ServedEndpoint,
 }
 
 impl RunEndpoint {
@@ -97,19 +97,22 @@ impl RunEndpoint {
         // One reload waits for each client, and the loop holds at most this many untaken: one that its
         // client withdrew counts until the loop looks, and one past them is refused `busy`.
         let (handed, requests) = mpsc::sync_channel(MAX_CLIENTS);
-        let run = Run {
+        let run = RunStatus {
             epoch,
             handed,
             processes,
             explorer: searches.map(Explorer::new),
         };
-        let served = Served::start("run", token, greeting_wait, run)?;
-        Ok(Self { requests, served })
+        let served_endpoint = ServedEndpoint::start("run", token, greeting_wait, run)?;
+        Ok(Self {
+            requests,
+            served_endpoint,
+        })
     }
 
     /// Where the endpoint is served.
     pub(crate) fn address(&self) -> &str {
-        self.served.address()
+        self.served_endpoint.address()
     }
 
     /// The next reload a client asked for, without waiting, past those whose clients withdrew them or
@@ -125,7 +128,7 @@ impl RunEndpoint {
 }
 
 /// What the endpoint answers of the run.
-struct Run {
+struct RunStatus {
     /// This `flui run`'s own run, not the app's: the endpoint outlives the processes it starts.
     epoch: Epoch,
     /// Where the reloads go.
@@ -136,7 +139,7 @@ struct Run {
     explorer: Option<Explorer>,
 }
 
-impl Answers for Run {
+impl Answers for RunStatus {
     const MOST_UNWRITTEN: usize = 1 << 20;
 
     fn epoch(&self) -> Epoch {
@@ -149,8 +152,8 @@ impl Answers for Run {
         HelloReply::new(PROTOCOL_VERSION, self.epoch).capabilities(capabilities)
     }
 
-    fn take(&mut self, call: Call, role: ClientRole, is_waiting: bool) -> Taken {
-        let taken = match call.method.as_str() {
+    fn take(&mut self, call: Call, role: ClientRole, is_waiting: bool) -> CallDisposition {
+        let call_disposition = match call.method.as_str() {
             AppProcess::NAME => return self.process_state(&call.params).into(),
             AppCheck::NAME => {
                 self.search::<AppCheck>(&call.params, role, is_waiting, Explorer::check)
@@ -161,11 +164,11 @@ impl Answers for Run {
             AppReload::NAME => self.reload(call.params, role, is_waiting),
             other => Err(self.not_here(other, role)),
         };
-        taken.unwrap_or_else(Taken::from)
+        call_disposition.unwrap_or_else(CallDisposition::from)
     }
 }
 
-impl Run {
+impl RunStatus {
     /// The methods `role` may call here, by wire name, as the table lists them.
     fn methods(&self, role: ClientRole) -> Vec<&'static str> {
         let mut methods = Vec::new();
@@ -211,8 +214,8 @@ impl Run {
         params: &Value,
         role: ClientRole,
         is_waiting: bool,
-        begin: impl FnOnce(&mut Explorer, M::Params) -> Result<Taken, ErrorObject>,
-    ) -> Result<Taken, ErrorObject> {
+        begin: impl FnOnce(&mut Explorer, M::Params) -> Result<CallDisposition, ErrorObject>,
+    ) -> Result<CallDisposition, ErrorObject> {
         if !role.may_call(M::EFFECT) {
             return Err(refused(
                 ErrorCode::NotDriver,
@@ -246,7 +249,7 @@ impl Run {
         params: Value,
         role: ClientRole,
         is_waiting: bool,
-    ) -> Result<Taken, ErrorObject> {
+    ) -> Result<CallDisposition, ErrorObject> {
         if !role.may_call(AppReload::EFFECT) {
             return Err(refused(
                 ErrorCode::NotDriver,
@@ -267,7 +270,7 @@ impl Run {
             answer,
         };
         match self.handed.try_send(handing) {
-            Ok(()) => Ok(Taken::HandedOn(awaited)),
+            Ok(()) => Ok(CallDisposition::HandedOn(awaited)),
             Err(TrySendError::Full(_)) => {
                 Err(busy("the run has as many reloads waiting as it takes"))
             }
@@ -328,7 +331,7 @@ mod tests {
     use flui_protocol::error::ErrorCode;
     use flui_protocol::explore::{ExploreParams, ExploreReport, FoundFailure};
     use flui_protocol::overlay::Diagnostics;
-    use flui_protocol::reload::{ReloadReport, ReloadTier, Reloaded};
+    use flui_protocol::reload::{ReloadReply, ReloadReport, ReloadTier};
     use flui_protocol::session::ClientRole;
     use interprocess::local_socket::Stream;
     use interprocess::local_socket::traits::Stream as _;
@@ -415,7 +418,7 @@ mod tests {
         });
         let request = taken(&endpoint);
         assert_eq!(request.at_least(), Some(ReloadTier::Restart));
-        let report = ReloadReport::new(Reloaded::applied(ReloadTier::ProcessRestart), 12);
+        let report = ReloadReport::new(ReloadReply::applied(ReloadTier::ProcessRestart), 12);
         request.answer(&report);
         let answered = client.join().expect("the client").expect("answered");
         assert_eq!(answered, serde_json::to_value(&report).unwrap());
@@ -808,7 +811,10 @@ mod tests {
             "the second never reached the loop"
         );
 
-        first.answer(&ReloadReport::new(Reloaded::Failed(Diagnostics::new()), 3));
+        first.answer(&ReloadReport::new(
+            ReloadReply::Failed(Diagnostics::new()),
+            3,
+        ));
         let answered: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
         assert_eq!(answered["id"], 1);
         assert!(

@@ -1892,6 +1892,10 @@ impl ClosingApp for RunnerApp {
             .all(|open| id(open) != id(&self.windows[window]))
     }
 
+    fn marks_unsaved_work(&self, window: usize) -> bool {
+        self.windows[window].marks_unsaved_work()
+    }
+
     fn request_quit(&mut self) {
         self.handle.request_quit().expect("the quit is accepted");
     }

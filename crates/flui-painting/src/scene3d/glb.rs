@@ -35,7 +35,7 @@ use buffers::Buffers;
 use files::Files;
 pub use files::{ModelFile3d, NeededFile3d};
 use json::{JsonObject, JsonValue};
-use nodes::Placed;
+use nodes::PlacedNodes;
 use std::ops::Range;
 
 const GLB_MAGIC: u32 = 0x4654_6C67; // "glTF"
@@ -167,7 +167,7 @@ impl Model3d {
 /// The model of the container `bytes`, with the animations `animations` reads from it.
 fn read(
     bytes: &[u8],
-    animations: impl FnOnce(&JsonObject, &Buffers<'_>, &Placed) -> Result<Vec<Motion>, GlbError>,
+    animations: impl FnOnce(&JsonObject, &Buffers<'_>, &PlacedNodes) -> Result<Vec<Motion>, GlbError>,
 ) -> Result<Model3d, GlbError> {
     let (json, binary) = chunks(bytes)?;
     let root = read_root(&bytes[json])?;
@@ -188,24 +188,24 @@ fn read_root(json: &[u8]) -> Result<JsonObject, GlbError> {
 fn read_model(
     root: &JsonObject,
     files: Files<'_>,
-    animations: impl FnOnce(&JsonObject, &Buffers<'_>, &Placed) -> Result<Vec<Motion>, GlbError>,
+    animations: impl FnOnce(&JsonObject, &Buffers<'_>, &PlacedNodes) -> Result<Vec<Motion>, GlbError>,
 ) -> Result<Model3d, GlbError> {
     let mut buffers = Buffers::read(root, files)?;
     let materials = materials::read_materials(root, &buffers)?;
     let meshes = meshes::read_meshes(root, &mut buffers, &materials)?;
-    let placed = nodes::place(root, &meshes)?;
-    let skins = skins::read_skins(root, &buffers, &placed)?;
-    let motions = animations(root, &buffers, &placed)?;
-    if placed.held.is_empty() {
+    let placed_nodes = nodes::place(root, &meshes)?;
+    let skins = skins::read_skins(root, &buffers, &placed_nodes)?;
+    let motions = animations(root, &buffers, &placed_nodes)?;
+    if placed_nodes.instance_motions.is_empty() {
         return Err(GlbError::EmptyScene);
     }
     let parts = ModelParts {
-        scene: placed.scene,
-        nodes: placed.nodes,
-        held: placed.held,
+        scene: placed_nodes.scene,
+        nodes: placed_nodes.nodes,
+        instance_motions: placed_nodes.instance_motions,
         skins,
-        weights: placed.weights,
-        lights: placed.lights,
+        weights: placed_nodes.weights,
+        lights: placed_nodes.lights,
         motions,
     };
     Model3d::try_new(parts).ok_or(GlbError::MalformedChunk)

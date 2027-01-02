@@ -28,7 +28,7 @@ use super::{
     Invalidation, TextBaseline, TextMeasurement, TextMeasurementError, TextPainter,
     TextResolvedSize, TextSizing,
 };
-use crate::parley_text::{Dropped, InlineBoxSpec, ParagraphLayout, ParagraphSpec};
+use crate::parley_text::{InlineBoxSpec, ParagraphLayout, ParagraphSpec, ReusableShaping};
 use crate::text_layout::{FontsKey, TextContext, TextLayoutError};
 use crate::typography::{
     Hyphens, InlineSpan, SharedText, TextAlign, TextIndent, TextLanguage, TextOverflow, TextSpan,
@@ -72,14 +72,14 @@ pub struct LongTextPainter {
     text_sizing: Option<TextSizing>,
     font_weight_adjustment: i32,
     blocks: Blocks,
-    laid: Laid,
+    layout_validity: LayoutValidity,
     /// A layout an edit dropped, whose buffers the next layout builds into.
     spare: Option<ParagraphLayout>,
 }
 
 /// What the blocks' layouts are good for.
 #[derive(Debug, Default)]
-enum Laid {
+enum LayoutValidity {
     /// Nothing: what shapes them has changed, or a layout ended half way.
     #[default]
     No,
@@ -98,7 +98,7 @@ struct LaidAs {
     sizing: Policy,
     /// The language they were shaped in where the style names none.
     language: Option<TextLanguage>,
-    resolved: Resolved,
+    resolved_style: ResolvedStyle,
     /// The width their lines are broken at.
     max_width: Option<f32>,
 }
@@ -116,7 +116,7 @@ impl LaidAs {
 
 /// The text's style under one sizing authority.
 #[derive(Debug)]
-struct Resolved {
+struct ResolvedStyle {
     /// The style a block is shaped with, in the colour it was resolved in: a recolour leaves it
     /// and every block as they are, and the blocks are painted in the painter's own.
     style: Option<TextStyle>,
@@ -144,7 +144,7 @@ impl LongTextPainter {
             language: None,
             text_sizing: None,
             font_weight_adjustment: 0,
-            laid: Laid::No,
+            layout_validity: LayoutValidity::No,
             spare: None,
         }
     }
@@ -203,7 +203,7 @@ impl LongTextPainter {
     /// changed: whether the queries, which panic without it, may be asked.
     #[must_use]
     pub fn has_layout(&self) -> bool {
-        matches!(self.laid, Laid::Whole(..))
+        matches!(self.layout_validity, LayoutValidity::Whole(..))
     }
 
     // ===== Setters =====
@@ -222,7 +222,7 @@ impl LongTextPainter {
         }
         // The blocks are read and laid out from again only once they are cut to
         // the new text: there is no layout until then.
-        let laid = std::mem::take(&mut self.laid);
+        let layout_validity = std::mem::take(&mut self.layout_validity);
         self.placeholders.clear();
         self.placeholders.extend_from_slice(placeholders);
         if let Some(edit) = edit {
@@ -233,9 +233,11 @@ impl LongTextPainter {
                 self.spare = Some(dropped);
             }
         }
-        self.laid = match laid {
-            Laid::Whole(with, _) | Laid::InPart(with) => Laid::InPart(with),
-            Laid::No => Laid::No,
+        self.layout_validity = match layout_validity {
+            LayoutValidity::Whole(with, _) | LayoutValidity::InPart(with) => {
+                LayoutValidity::InPart(with)
+            }
+            LayoutValidity::No => LayoutValidity::No,
         };
         Invalidation::Layout
     }
@@ -253,7 +255,7 @@ impl LongTextPainter {
             self.blocks.repaint();
             return Invalidation::Paint;
         }
-        self.laid = Laid::No;
+        self.layout_validity = LayoutValidity::No;
         Invalidation::Layout
     }
 
@@ -263,7 +265,7 @@ impl LongTextPainter {
             return Invalidation::None;
         }
         self.text_align = align;
-        self.laid = Laid::No;
+        self.layout_validity = LayoutValidity::No;
         Invalidation::Layout
     }
 
@@ -273,7 +275,7 @@ impl LongTextPainter {
             return Invalidation::None;
         }
         self.language = language;
-        self.laid = Laid::No;
+        self.layout_validity = LayoutValidity::No;
         Invalidation::Layout
     }
 
@@ -283,7 +285,7 @@ impl LongTextPainter {
             return Invalidation::None;
         }
         self.text_direction = direction;
-        self.laid = Laid::No;
+        self.layout_validity = LayoutValidity::No;
         Invalidation::Layout
     }
 
@@ -295,7 +297,7 @@ impl LongTextPainter {
         if !changed {
             return Invalidation::None;
         }
-        self.laid = Laid::No;
+        self.layout_validity = LayoutValidity::No;
         Invalidation::Layout
     }
 
@@ -305,7 +307,7 @@ impl LongTextPainter {
             return Invalidation::None;
         }
         self.font_weight_adjustment = adjustment;
-        self.laid = Laid::No;
+        self.layout_validity = LayoutValidity::No;
         Invalidation::Layout
     }
 
@@ -332,24 +334,24 @@ impl LongTextPainter {
         let fonts = TextPainter::font_key(measurement.context);
         // Taken for the time of the layout: where it ends early, by an error or a
         // panic, the blocks are in no state to be read.
-        let laid_as = match std::mem::take(&mut self.laid) {
-            Laid::Whole(with, _) | Laid::InPart(with) => Some(with),
-            Laid::No => None,
+        let laid_as = match std::mem::take(&mut self.layout_validity) {
+            LayoutValidity::Whole(with, _) | LayoutValidity::InPart(with) => Some(with),
+            LayoutValidity::No => None,
         }
         .filter(|with| with.stands_for(&fonts, &sizing, language));
         let kept = laid_as.is_some();
         let boxes = boxes_at(&self.text, &self.placeholders, measurement.placeholders)?;
         let (least, most) = shaping_widths(min_width, max_width)?;
         let mut laid_as = if let Some(with) = laid_as {
-            sizing.retain_resolved(&with.resolved.answers);
+            sizing.retain_resolved(&with.resolved_style.answers);
             with
         } else {
-            let resolved = self.resolve(measurement.context, &sizing)?;
+            let resolved_style = self.resolve(measurement.context, &sizing)?;
             LaidAs {
                 fonts,
                 sizing: sizing.0,
                 language,
-                resolved,
+                resolved_style,
                 max_width: most,
             }
         };
@@ -357,7 +359,7 @@ impl LongTextPainter {
         let context = &mut *measurement.context;
         let mut shaper = Shaper {
             text: &self.text,
-            resolved: &laid_as.resolved,
+            resolved_style: &laid_as.resolved_style,
             text_align: self.text_align,
             text_direction: self.text_direction,
             language,
@@ -404,7 +406,7 @@ impl LongTextPainter {
             text_width(f64::from(box_width), min_width),
             self.blocks.all()[last].bottom(),
         );
-        self.laid = Laid::Whole(laid_as, size);
+        self.layout_validity = LayoutValidity::Whole(laid_as, size);
         Ok(())
     }
 
@@ -422,11 +424,11 @@ impl LongTextPainter {
         &self,
         context: &mut TextContext,
         sizing: &TextSizing,
-    ) -> Result<Resolved, TextMeasurementError> {
+    ) -> Result<ResolvedStyle, TextMeasurementError> {
         let root = InlineSpan::from(TextSpan::styled("", self.style.clone()));
         let resolved = prepare(&root, Boxes::new(), sizing, context.spare_spans())?;
         context.keep_spans(resolved.spans);
-        Ok(Resolved {
+        Ok(ResolvedStyle {
             style: resolved.default_style,
             font_size: resolved.font_size,
             answers: leased(resolved.answers),
@@ -449,16 +451,16 @@ impl LongTextPainter {
         let sizing = measurement.sizing.selected(self.text_sizing.as_ref());
         let language = self.language.or(measurement.default_language);
         let fonts = TextPainter::font_key(measurement.context);
-        let kept = match &self.laid {
-            Laid::Whole(with, _) | Laid::InPart(with) => {
+        let kept = match &self.layout_validity {
+            LayoutValidity::Whole(with, _) | LayoutValidity::InPart(with) => {
                 Some(with).filter(|with| with.stands_for(&fonts, &sizing, language))
             }
-            Laid::No => None,
+            LayoutValidity::No => None,
         };
         let fresh;
-        let resolved = if let Some(with) = kept {
-            sizing.retain_resolved(&with.resolved.answers);
-            &with.resolved
+        let resolved_style = if let Some(with) = kept {
+            sizing.retain_resolved(&with.resolved_style.answers);
+            &with.resolved_style
         } else {
             fresh = self.resolve(measurement.context, &sizing)?;
             &fresh
@@ -469,7 +471,7 @@ impl LongTextPainter {
         let widths = widths.unwrap_or((0.0, None));
         let mut shaper = Shaper {
             text: &self.text,
-            resolved,
+            resolved_style,
             text_align: self.text_align,
             text_direction: self.text_direction,
             language,
@@ -566,7 +568,7 @@ fn first_baseline(layout: &ParagraphLayout, baseline: TextBaseline) -> f64 {
 /// Lays blocks of one text out, all as the same settings say.
 struct Shaper<'a> {
     text: &'a str,
-    resolved: &'a Resolved,
+    resolved_style: &'a ResolvedStyle,
     text_align: TextAlign,
     text_direction: TextDirection,
     language: Option<TextLanguage>,
@@ -636,8 +638,8 @@ impl Shaper<'_> {
             &ParagraphSpec {
                 spans: &span,
                 inline_boxes: &self.own_boxes,
-                default_style: self.resolved.style.as_ref(),
-                font_size: self.resolved.font_size,
+                default_style: self.resolved_style.style.as_ref(),
+                font_size: self.resolved_style.font_size,
                 font_weight_adjustment: self.font_weight_adjustment,
                 max_width,
                 min_width,
@@ -653,9 +655,9 @@ impl Shaper<'_> {
                 indent: TextIndent::None,
                 max_height: None,
             },
-            before.map(Dropped::Shaping).or_else(|| {
+            before.map(ReusableShaping::Shaping).or_else(|| {
                 let room = self.room.take()?;
-                Some(Dropped::Buffers(room.into_buffers()))
+                Some(ReusableShaping::Buffers(room.into_buffers()))
             }),
         )
     }

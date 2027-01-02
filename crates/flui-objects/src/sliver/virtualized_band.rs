@@ -22,7 +22,7 @@ use std::ops::Range;
 
 use super::item_extent::{ExtentAnswers, ItemExtentDimensions, asked_extent};
 use super::key_slots::KeySlots;
-use super::placement::Placed;
+use super::placement::PlacedChild;
 use super::sliver_grid::{MAX_UNBOUNDED_WINDOW_CHILDREN, UNBOUNDED_SENTINEL_WINDOW};
 
 use flui_foundation::Variable;
@@ -713,7 +713,7 @@ pub(super) struct WalkedBand {
 /// - `extents`: where an item's extent comes from ([`BandExtents`]).
 /// - `on_absent(logical_i)`: names an in-band index that has **no** attached
 ///   child, which the lists want built.
-/// - `placed`: cleared, then filled with every in-band child this pass
+/// - `placed_children`: cleared, then filled with every in-band child this pass
 ///   positioned, in slot order and at its undisplaced content position, for
 ///   a placement track and for the caller's shown record.
 ///
@@ -738,7 +738,7 @@ pub(super) fn walk_virtualizer_band(
     ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
     extents: &BandExtents<'_>,
     on_absent: &mut impl FnMut(usize) -> ChildLayout,
-    placed: &mut Vec<Placed>,
+    placed_children: &mut Vec<PlacedChild>,
 ) -> flui_rendering::RenderResult<WalkedBand> {
     // ── 1. Sync virtualizer count ──────────────────────────────────────────
     virtualizer.set_count(*item_count);
@@ -980,7 +980,7 @@ pub(super) fn walk_virtualizer_band(
     // Run after geometry is known so `child_paint_offset` clips in the same
     // pass, computing `virtualizer.offset_of` once per in-band slot with no
     // intermediate `slot_to_logical` allocation.
-    placed.clear();
+    placed_children.clear();
     for slot in 0..ctx.child_count() {
         let Some(logical_i) = ctx.child_parent_data(slot).map(|pd| pd.index) else {
             continue;
@@ -995,7 +995,7 @@ pub(super) fn walk_virtualizer_band(
         let item_extent = stored_extent(virtualizer, logical_i);
         let paint_offset = child_paint_offset(constraints, &geometry, layout_offset, item_extent);
         ctx.position_child(slot, paint_offset);
-        placed.push(Placed {
+        placed_children.push(PlacedChild {
             slot,
             logical: logical_i,
             main: layout_offset,

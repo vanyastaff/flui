@@ -216,13 +216,13 @@ impl Collect {
         let mut calls = Calls::default();
         calls.visit_block(block);
         let kept_calls = if kept {
-            let mut handed = Handed(Vec::new());
-            handed.visit_block(block);
-            handed.0
+            let mut expression_names = ExpressionNames(Vec::new());
+            expression_names.visit_block(block);
+            expression_names.0
         } else {
-            let mut stored = Stored { calls: Vec::new() };
-            stored.visit_block(block);
-            stored.calls
+            let mut returned_names = ReturnedNames { calls: Vec::new() };
+            returned_names.visit_block(block);
+            returned_names.calls
         };
         let digest = Sha256::digest(block.to_token_stream().to_string().as_bytes()).into();
         self.bodies.push(Body {
@@ -356,19 +356,19 @@ impl<'ast> Visit<'ast> for Calls {
 
 /// The names a body hands a kept value: everything a kept body hands on, and what a method hands
 /// a field of `self`.
-struct Stored {
+struct ReturnedNames {
     calls: Vec<Call>,
 }
 
-impl Stored {
+impl ReturnedNames {
     fn handed(&mut self, expr: &syn::Expr) {
-        let mut handed = Handed(Vec::new());
-        handed.visit_expr(expr);
-        self.calls.extend(handed.0);
+        let mut expression_names = ExpressionNames(Vec::new());
+        expression_names.visit_expr(expr);
+        self.calls.extend(expression_names.0);
     }
 }
 
-impl<'ast> Visit<'ast> for Stored {
+impl<'ast> Visit<'ast> for ReturnedNames {
     fn visit_expr_assign(&mut self, assign: &'ast syn::ExprAssign) {
         if is_rooted_at_self_field(&assign.left) {
             self.handed(&assign.right);
@@ -399,9 +399,9 @@ impl<'ast> Visit<'ast> for Stored {
 /// The names what an expression hands on follows: the body of each closure and `async` block in
 /// it, and each path it gives as a value (`Self::tick`, `helper`). A path it calls runs now and
 /// is not handed on.
-struct Handed(Vec<Call>);
+struct ExpressionNames(Vec<Call>);
 
-impl<'ast> Visit<'ast> for Handed {
+impl<'ast> Visit<'ast> for ExpressionNames {
     fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {
         let mut calls = Calls::default();
         calls.visit_expr(&closure.body);

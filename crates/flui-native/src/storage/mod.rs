@@ -232,7 +232,7 @@ impl DataStore {
         &self,
         name: &flui_platform::StorageName,
         limit: u64,
-    ) -> Result<flui_platform::Stored, flui_platform::StorageError> {
+    ) -> Result<flui_platform::StoredValue, flui_platform::StorageError> {
         match &self.backing {
             Backing::Files(store) => store.read(name, limit),
             Backing::Memory(store) => store.read(name, limit),
@@ -286,7 +286,7 @@ impl DataStore {
         &self,
         name: &flui_platform::StorageName,
         limit: u64,
-    ) -> Result<flui_platform::Stored, flui_platform::StorageError> {
+    ) -> Result<flui_platform::StoredValue, flui_platform::StorageError> {
         match &self.backing {
             Backing::Files(store) => store.read(name, limit).await,
             Backing::Memory(store) => store.read(name, limit),
@@ -372,7 +372,7 @@ mod tests {
         ));
         let name = StorageName::from_static("notes");
         let read = |store: Arc<DataStore>| {
-            std::thread::spawn(move || store.read(&name, 64).map(|stored| stored.bytes))
+            std::thread::spawn(move || store.read(&name, 64).map(|stored_value| stored_value.bytes))
         };
         let first = read(Arc::clone(&store));
         found_started.recv().expect("the first call finds");

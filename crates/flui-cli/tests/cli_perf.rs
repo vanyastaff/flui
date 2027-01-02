@@ -4,9 +4,12 @@
 use std::fs;
 use std::path::Path;
 
-use assert_cmd::cargo::cargo_bin_cmd;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+#[cfg(unix)]
+use crate::harness::flui_process;
+use crate::harness::{flui, write_file};
 
 /// The methods the app of a span serves.
 #[cfg(unix)]
@@ -28,10 +31,8 @@ fn record(run: u64, scenario: &str, p90: f64) -> Value {
 
 /// Writes `records` as `dir/<name>/frame-times.jsonl`, one run's artifact.
 fn write_run(dir: &Path, name: &str, records: &[Value]) {
-    let run = dir.join(name);
-    fs::create_dir_all(&run).expect("run directory");
     let lines: Vec<String> = records.iter().map(Value::to_string).collect();
-    fs::write(run.join("frame-times.jsonl"), lines.join("\n")).expect("records file");
+    write_file(dir.join(name).join("frame-times.jsonl"), lines.join("\n"));
 }
 
 #[test]
@@ -67,7 +68,7 @@ fn a_scenario_slower_than_its_history_warns_and_the_command_succeeds() {
     fs::write(&tonight, lines.join("\n")).expect("tonight's records");
     let summary = dir.path().join("summary.md");
 
-    let output = cargo_bin_cmd!("flui")
+    let output = flui()
         .args(["perf", "trend", "--github", "--history"])
         .arg(&history)
         .arg("--summary")
@@ -136,7 +137,7 @@ const MAX_FILE_BYTES: usize = 1 << 20;
 
 /// `flui perf trend` over `tonight` with an empty history, its summary appended to `summary`.
 fn trend(dir: &Path, tonight: &Path, summary: &Path) -> std::process::Output {
-    cargo_bin_cmd!("flui")
+    flui()
         .args(["perf", "trend", "--history"])
         .arg(dir.join("no-history"))
         .arg("--summary")
@@ -221,15 +222,13 @@ fn the_history_reads_each_runs_records_files_and_no_others() {
         "nested",
         &[record(21, "app_start", 100.0)],
     );
-    fs::create_dir_all(history.join("run-22")).expect("run directory");
-    fs::write(
+    write_file(
         history.join("run-22/notes.txt"),
         record(22, "app_start", 100.0).to_string(),
-    )
-    .expect("notes");
+    );
     let tonight = dir.path().join("tonight.jsonl");
     fs::write(&tonight, record(30, "app_start", 6.0).to_string()).expect("tonight's records");
-    let output = cargo_bin_cmd!("flui")
+    let output = flui()
         .args(["perf", "trend", "--history"])
         .arg(&history)
         .arg(&tonight)
@@ -253,7 +252,7 @@ fn the_history_reads_each_runs_records_files_and_no_others() {
             &[record(run, "app_start", 5.0)],
         );
     }
-    let output = cargo_bin_cmd!("flui")
+    let output = flui()
         .args(["perf", "trend", "--history"])
         .arg(&history)
         .arg(&tonight)
@@ -269,7 +268,7 @@ fn the_history_reads_each_runs_records_files_and_no_others() {
     );
 
     // A history that exists but cannot be listed is named, not taken for an empty one.
-    let output = cargo_bin_cmd!("flui")
+    let output = flui()
         .args(["perf", "trend", "--history"])
         .arg(&tonight)
         .arg(&tonight)
@@ -290,14 +289,14 @@ fn the_history_reads_each_runs_records_files_and_no_others() {
 #[test]
 fn a_recorded_span_is_a_records_line_the_trend_reads() {
     use std::os::unix::net::UnixListener;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     use super::peer::{Peer, TOKEN};
 
     let dir = TempDir::new().expect("temp dir");
     let listener = UnixListener::bind(dir.path().join("agent.sock")).expect("bind");
     let records = dir.path().join("frame-times.jsonl");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_flui"))
+    let mut child = flui_process()
         .current_dir(dir.path())
         .env("FLUI_AGENT_ENDPOINT", dir.path().join("agent.sock"))
         .env("FLUI_AGENT_TOKEN", TOKEN)
@@ -388,7 +387,7 @@ fn a_recorded_span_is_a_records_line_the_trend_reads() {
         "the report is the app's, unchanged"
     );
 
-    let output = cargo_bin_cmd!("flui")
+    let output = flui()
         .args(["perf", "trend", "--history"])
         .arg(dir.path().join("no-history"))
         .arg(&records)
@@ -410,13 +409,13 @@ fn a_recorded_span_is_a_records_line_the_trend_reads() {
 #[cfg(unix)]
 fn perf_views(args: &[&str], asked: u32, views: &Value) -> std::process::Output {
     use std::os::unix::net::UnixListener;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     use super::peer::{Peer, TOKEN};
 
     let dir = TempDir::new().expect("temp dir");
     let listener = UnixListener::bind(dir.path().join("agent.sock")).expect("bind");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_flui"))
+    let mut child = flui_process()
         .current_dir(dir.path())
         .env("FLUI_AGENT_ENDPOINT", dir.path().join("agent.sock"))
         .env("FLUI_AGENT_TOKEN", TOKEN)
@@ -510,7 +509,7 @@ fn the_views_that_built_are_printed() {
 fn record_command(dir: &Path, records: &Path) -> std::process::Command {
     use std::process::Stdio;
 
-    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_flui"));
+    let mut command = flui_process();
     command
         .current_dir(dir)
         .env("FLUI_AGENT_ENDPOINT", dir.join("agent.sock"))

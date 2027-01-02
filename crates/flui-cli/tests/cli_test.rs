@@ -2,21 +2,19 @@
 
 use std::path::Path;
 
-use assert_cmd::cargo::cargo_bin_cmd;
 use tempfile::TempDir;
+
+use crate::harness::{flui, ndjson_events, write_file};
 
 /// A package with no dependencies whose one test prints the two capture variables it was run with.
 fn package_that_prints_its_capture_variables() -> TempDir {
     let dir = TempDir::new().expect("a scratch directory");
-    std::fs::write(
+    write_file(
         dir.path().join("Cargo.toml"),
         "[package]\nname = \"captures\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
-    )
-    .expect("a manifest");
-    std::fs::create_dir_all(dir.path().join("src")).expect("a source directory");
-    std::fs::write(dir.path().join("src/lib.rs"), "").expect("a library");
-    std::fs::create_dir_all(dir.path().join("tests")).expect("a tests directory");
-    std::fs::write(
+    );
+    write_file(dir.path().join("src/lib.rs"), "");
+    write_file(
         dir.path().join("tests/variables.rs"),
         r#"#[test]
 fn prints_the_capture_variables() {
@@ -24,15 +22,15 @@ fn prints_the_capture_variables() {
     println!("EVERY={:?}", std::env::var_os("FLUI_TEST_CAPTURE_EVERY"));
 }
 "#,
-    )
-    .expect("a test");
+    );
     dir
 }
 
 /// What `flui test` with `args` printed in `package`, run with `capture` as the caller's root.
 fn run(package: &Path, args: &[&str], capture: Option<&str>) -> String {
-    let mut flui = cargo_bin_cmd!("flui");
-    flui.current_dir(package)
+    let mut command = flui();
+    command
+        .current_dir(package)
         .arg("test")
         .args(args)
         .args(["--", "--nocapture"])
@@ -41,9 +39,9 @@ fn run(package: &Path, args: &[&str], capture: Option<&str>) -> String {
         // On one thread libtest prints a test's name on the line its output starts on.
         .env_remove("RUST_TEST_THREADS");
     if let Some(root) = capture {
-        flui.env("FLUI_TEST_CAPTURE", root);
+        command.env("FLUI_TEST_CAPTURE", root);
     }
-    let output = flui.output().expect("flui runs");
+    let output = command.output().expect("flui runs");
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     assert!(
         output.status.success(),
@@ -97,7 +95,7 @@ fn flui_test_names_the_capture_root_and_capture_every_step() {
 #[test]
 fn capture_without_a_filter_is_refused() {
     let package = TempDir::new().expect("a scratch directory");
-    cargo_bin_cmd!("flui")
+    flui()
         .current_dir(package.path())
         .args(["test", "--capture"])
         .assert()
@@ -108,30 +106,25 @@ fn capture_without_a_filter_is_refused() {
 /// A package with no dependencies whose library holds `tests`.
 fn package_with(name: &str, tests: &str) -> TempDir {
     let dir = TempDir::new().expect("a scratch directory");
-    std::fs::write(
+    write_file(
         dir.path().join("Cargo.toml"),
         format!(
             "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n"
         ),
-    )
-    .expect("a manifest");
-    std::fs::create_dir_all(dir.path().join("src")).expect("a source directory");
-    std::fs::write(dir.path().join("src/lib.rs"), tests).expect("a library");
+    );
+    write_file(dir.path().join("src/lib.rs"), tests);
     dir
 }
 
 /// The events of `flui --json test` in `package`, what it wrote to standard error, and its exit
 /// code.
 fn events(package: &Path) -> (Vec<serde_json::Value>, String, Option<i32>) {
-    let output = cargo_bin_cmd!("flui")
+    let output = flui()
         .current_dir(package)
         .args(["--json", "test"])
         .output()
         .expect("flui runs");
-    let events = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap_or_else(|_| panic!("an event: {line}")))
-        .collect::<Vec<serde_json::Value>>();
+    let events = ndjson_events(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     (events, stderr, output.status.code())
 }
@@ -267,13 +260,11 @@ fn a_machine_reader_learns_the_failure_a_report_was_cut_short_in() {
     let mut written = std::fs::read_to_string(&manifest).expect("a manifest");
     written.push_str("\n[[test]]\nname = \"short\"\nharness = false\n");
     std::fs::write(&manifest, written).expect("the manifest is written again");
-    std::fs::create_dir_all(package.path().join("tests")).expect("a test directory");
-    std::fs::write(
+    write_file(
         package.path().join("tests/short.rs"),
         "fn main() {\n    println!(\"---- one stdout ----\\nthe last line\");\n    \
          std::process::exit(101);\n}\n",
-    )
-    .expect("a test program");
+    );
     let (events, stderr, code) = events(package.path());
     assert_eq!(code, Some(4), "{stderr}");
     let [failure] = of(&events, "test.failure")[..] else {

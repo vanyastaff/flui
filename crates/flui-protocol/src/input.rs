@@ -607,12 +607,12 @@ impl InputParams {
 
 /// How a gesture is performed; every field has the session's default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[cfg_attr(
-    feature = "serde",
-    derive(serde::Serialize, serde::Deserialize),
-    serde(deny_unknown_fields)
+    feature = "schemars",
+    derive(schemars::JsonSchema),
+    schemars(deny_unknown_fields)
 )]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct GestureOptions {
     /// Which input path. A caller of the driver names it, or leaves it to the session's policy;
@@ -699,6 +699,74 @@ impl GestureOptions {
     #[must_use]
     pub fn effective_timeout_ms(&self) -> u64 {
         self.named_timeout_ms().unwrap_or(Self::DEFAULT_TIMEOUT_MS)
+    }
+}
+
+/// Rejects unknown fields even when [`GestureOptions`] is deserialized through
+/// `#[serde(flatten)]` (where serde's derived `deny_unknown_fields` is skipped
+/// by `FlatMapDeserializer`).
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for GestureOptions {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = GestureOptions;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("gesture options")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                const FIELDS: &[&str] = &["via", "force", "timeout_ms", "snapshot"];
+                let mut via: Option<Option<InputPolicy>> = None;
+                let mut force: Option<bool> = None;
+                let mut timeout_ms: Option<Option<u64>> = None;
+                let mut snapshot: Option<Snapshot> = None;
+
+                while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                    match key.as_ref() {
+                        "via" => {
+                            if via.is_some() {
+                                return Err(serde::de::Error::duplicate_field("via"));
+                            }
+                            via = Some(map.next_value()?);
+                        }
+                        "force" => {
+                            if force.is_some() {
+                                return Err(serde::de::Error::duplicate_field("force"));
+                            }
+                            force = Some(map.next_value()?);
+                        }
+                        "timeout_ms" => {
+                            if timeout_ms.is_some() {
+                                return Err(serde::de::Error::duplicate_field("timeout_ms"));
+                            }
+                            timeout_ms = Some(map.next_value()?);
+                        }
+                        "snapshot" => {
+                            if snapshot.is_some() {
+                                return Err(serde::de::Error::duplicate_field("snapshot"));
+                            }
+                            snapshot = Some(map.next_value()?);
+                        }
+                        other => return Err(serde::de::Error::unknown_field(other, FIELDS)),
+                    }
+                }
+
+                Ok(GestureOptions {
+                    via: via.flatten(),
+                    force: force.unwrap_or(false),
+                    timeout_ms: timeout_ms.flatten(),
+                    snapshot: snapshot.unwrap_or_default(),
+                })
+            }
+        }
+
+        deserializer.deserialize_map(Visitor)
     }
 }
 
@@ -1407,7 +1475,9 @@ impl Journal {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
-pub struct Released {
+// The name in the published schema, which a client may have read already.
+#[cfg_attr(feature = "schemars", schemars(rename = "Released"))]
+pub struct ReleasedInput {
     /// Pointer contacts cancelled.
     pub pointers: u32,
     /// Scroll or trackpad gestures taken back: one at most, since the agent's device carries one

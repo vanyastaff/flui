@@ -5,7 +5,9 @@
 use std::time::Duration;
 
 use flui_driver::coordinates::{DevicePoint, WindowGeometry, to_device};
-use flui_driver::lane::macos::activity::{self, LANE_TAG, Motion, Observed, TapEvent, Watcher};
+use flui_driver::lane::macos::activity::{
+    self, LANE_TAG, Motion, ObservedTapEvent, TapEvent, Watcher,
+};
 use flui_driver::lane::macos::front::{self, Ahead, Front};
 use flui_driver::lane::macos::held::{HeldKeys, KeyInput, Keystroke, TEXT_KEY};
 use flui_driver::lane::macos::keys::{self, KeyCode, KeyName, Modifier, TextStroke};
@@ -20,7 +22,7 @@ use flui_driver::lane::macos::screen::{self, PointRect, WindowInfo};
 use flui_driver::lane::macos::version::MacosVersion;
 use flui_driver::lane::macos::{self, callback, frame};
 use flui_driver::lane::windows;
-use flui_driver::lane::{Delivered, SendFailure, release_outcome};
+use flui_driver::lane::{DeliveryCount, SendFailure, release_outcome};
 use flui_driver::pixels::Image;
 use flui_driver::projection::Projection;
 use flui_driver::protocol::error::{ErrorCode, HandleKind};
@@ -700,7 +702,7 @@ fn chord(names: &[&str]) -> Vec<KeyInput> {
 fn post_all(keys: &mut HeldKeys, inputs: &[KeyInput]) {
     for input in inputs {
         for stroke in keys.plan(input) {
-            keys.deliver(stroke, &mut Delivered::default(), |_, _| Ok(()))
+            keys.deliver(stroke, &mut DeliveryCount::default(), |_, _| Ok(()))
                 .expect("every stroke is posted");
         }
     }
@@ -982,7 +984,7 @@ fn text_lets_a_repeated_key_up_the_way_its_repeats_went() {
     // The key a run posted in part left down, repeated since: the next run's own release goes to the app alone.
     let mut keys = HeldKeys::new();
     let run = keys.plan(&KeyInput::Text("ab".into()));
-    let half = keys.deliver(run[0], &mut Delivered::default(), |_, _| {
+    let half = keys.deliver(run[0], &mut DeliveryCount::default(), |_, _| {
         Err(SendFailure::partly_sent(no_event()))
     });
     assert!(half.is_err());
@@ -1002,14 +1004,14 @@ fn every_event_carries_the_modifiers_the_lane_holds() {
     let command = Keystroke::Press(keys::COMMAND, None);
     assert_eq!(keys.flags_after(command), Modifier::Command.flag());
     let mut posted = Vec::new();
-    keys.deliver(command, &mut Delivered::default(), |stroke, flags| {
+    keys.deliver(command, &mut DeliveryCount::default(), |stroke, flags| {
         posted.push((stroke, flags));
         Ok(())
     })
     .expect("posted");
     keys.deliver(
         Keystroke::Press(KeyCode(0x00), Some('a')),
-        &mut Delivered::default(),
+        &mut DeliveryCount::default(),
         |stroke, flags| {
             posted.push((stroke, flags));
             Ok(())
@@ -1019,7 +1021,7 @@ fn every_event_carries_the_modifiers_the_lane_holds() {
     assert_eq!(keys.flags(), Modifier::Command.flag());
     let text = keys.plan(&KeyInput::Text("x".into()));
     for stroke in text {
-        keys.deliver(stroke, &mut Delivered::default(), |stroke, flags| {
+        keys.deliver(stroke, &mut DeliveryCount::default(), |stroke, flags| {
             posted.push((stroke, flags));
             Ok(())
         })
@@ -1040,7 +1042,7 @@ fn a_key_is_held_only_once_its_event_was_posted() {
     let mut keys = HeldKeys::new();
     let refused = keys.deliver(
         Keystroke::Press(keys::CONTROL, None),
-        &mut Delivered::default(),
+        &mut DeliveryCount::default(),
         |_, _| {
             Err(SendFailure::from(Error::Lane {
                 lane: "macos".into(),
@@ -1053,7 +1055,7 @@ fn a_key_is_held_only_once_its_event_was_posted() {
     assert!(keys.held().is_empty(), "a press never posted is not held");
     keys.deliver(
         Keystroke::Press(keys::CONTROL, None),
-        &mut Delivered::default(),
+        &mut DeliveryCount::default(),
         |_, _| Ok(()),
     )
     .expect("posted");
@@ -1116,26 +1118,44 @@ const OWN_STATE: i64 = 603_570_492;
 #[test]
 fn only_events_with_all_three_marks_of_the_lanes_source_are_its_own() {
     let own = 4242;
-    let rows: &[(Observed, Option<&str>)] = &[
-        (Observed::new(Motion::Move, OWN_STATE, LANE_TAG, 4242), None),
-        (Observed::new(Motion::Key, OWN_STATE, LANE_TAG, 4242), None),
+    let rows: &[(ObservedTapEvent, Option<&str>)] = &[
+        (
+            ObservedTapEvent::new(Motion::Move, OWN_STATE, LANE_TAG, 4242),
+            None,
+        ),
+        (
+            ObservedTapEvent::new(Motion::Key, OWN_STATE, LANE_TAG, 4242),
+            None,
+        ),
         // The hardware's own state: a hand on the mouse or the keyboard.
-        (Observed::new(Motion::Move, 1, 0, 0), Some("a mouse move")),
-        (Observed::new(Motion::Key, 1, 0, 0), Some("a key press")),
-        (Observed::new(Motion::Scroll, 1, 0, 0), Some("a scroll")),
-        (Observed::new(Motion::Tablet, 1, 0, 0), Some("a pen")),
+        (
+            ObservedTapEvent::new(Motion::Move, 1, 0, 0),
+            Some("a mouse move"),
+        ),
+        (
+            ObservedTapEvent::new(Motion::Key, 1, 0, 0),
+            Some("a key press"),
+        ),
+        (
+            ObservedTapEvent::new(Motion::Scroll, 1, 0, 0),
+            Some("a scroll"),
+        ),
+        (
+            ObservedTapEvent::new(Motion::Tablet, 1, 0, 0),
+            Some("a pen"),
+        ),
         // Another program posting from a private source, untagged or under another process.
         (
-            Observed::new(Motion::Button, OWN_STATE, 0, 4242),
+            ObservedTapEvent::new(Motion::Button, OWN_STATE, 0, 4242),
             Some("a mouse button"),
         ),
         (
-            Observed::new(Motion::Button, OWN_STATE, LANE_TAG, 7),
+            ObservedTapEvent::new(Motion::Button, OWN_STATE, LANE_TAG, 7),
             Some("a mouse button"),
         ),
         // The tag on a source sharing the session's state.
         (
-            Observed::new(Motion::Move, 0, LANE_TAG, 4242),
+            ObservedTapEvent::new(Motion::Move, 0, LANE_TAG, 4242),
             Some("a mouse move"),
         ),
     ];
@@ -1155,7 +1175,7 @@ fn a_move_with_a_button_down_is_a_drag_and_a_press_lands_where_the_pointer_went(
     let post = |pointer: &mut Pointer, step: Step| -> Vec<MouseEvent> {
         let events = pointer.plan(step).expect("a step the lane posts");
         pointer
-            .deliver(&events, &mut Delivered::default(), |_| Ok(()))
+            .deliver(&events, &mut DeliveryCount::default(), |_| Ok(()))
             .expect("every event posted");
         events
     };
@@ -1276,7 +1296,7 @@ fn input_the_app_would_not_read_as_itself_is_refused_before_any_event() {
         })
         .expect("a mouse move");
     placed
-        .deliver(&moved, &mut Delivered::default(), |_| Ok(()))
+        .deliver(&moved, &mut DeliveryCount::default(), |_| Ok(()))
         .expect("posted");
     assert_eq!(
         capability(placed.plan(Step::Up {
@@ -1295,24 +1315,24 @@ fn input_the_app_would_not_read_as_itself_is_refused_before_any_event() {
 /// the next whole run's release of the same key), and a stroke never posted is not said.
 #[test]
 fn every_input_that_was_posted_is_said_to_the_run() {
-    let said = |delivered: &Delivered| delivered.effect(1).is_some();
+    let said = |delivery_count: &DeliveryCount| delivery_count.effect(1).is_some();
     let no_event = || flui_driver::Error::Lane {
         lane: "macos".into(),
         unavailable: false,
         message: "no event".into(),
     };
     let control = Keystroke::Press(keys::CONTROL, None);
-    let mut delivered = Delivered::default();
+    let mut delivery_count = DeliveryCount::default();
     HeldKeys::new()
-        .deliver(control, &mut delivered, |_, _| Ok(()))
+        .deliver(control, &mut delivery_count, |_, _| Ok(()))
         .expect("posted");
-    assert!(said(&delivered));
-    let mut delivered = Delivered::default();
-    let refused = HeldKeys::new().deliver(control, &mut delivered, |_, _| {
+    assert!(said(&delivery_count));
+    let mut delivery_count = DeliveryCount::default();
+    let refused = HeldKeys::new().deliver(control, &mut delivery_count, |_, _| {
         Err(SendFailure::from(no_event()))
     });
     assert!(refused.is_err());
-    assert!(!said(&delivered));
+    assert!(!said(&delivery_count));
     // A text run posted in part leaves its key down, which the release lets go of.
     let mut keys = HeldKeys::new();
     let run = keys
@@ -1320,12 +1340,12 @@ fn every_input_that_was_posted_is_said_to_the_run() {
         .into_iter()
         .find(|stroke| matches!(stroke, Keystroke::Text(_)))
         .expect("a text run");
-    let mut delivered = Delivered::default();
-    let half = keys.deliver(run, &mut delivered, |_, _| {
+    let mut delivery_count = DeliveryCount::default();
+    let half = keys.deliver(run, &mut delivery_count, |_, _| {
         Err(SendFailure::partly_sent(no_event()))
     });
     assert!(half.is_err());
-    assert!(said(&delivered));
+    assert!(said(&delivery_count));
     assert_eq!(keys.held(), [TEXT_KEY.0], "the run's press is down");
     let mut released = Vec::new();
     keys.release_all(|stroke, _| {
@@ -1338,15 +1358,15 @@ fn every_input_that_was_posted_is_said_to_the_run() {
     // A run posted in part, then a whole run, whose release lets the same key up: nothing stays
     // held, so a lone modifier tap after it counts as one.
     let mut keys = HeldKeys::new();
-    let _ = keys.deliver(run, &mut Delivered::default(), |_, _| {
+    let _ = keys.deliver(run, &mut DeliveryCount::default(), |_, _| {
         Err(SendFailure::partly_sent(no_event()))
     });
-    keys.deliver(run, &mut Delivered::default(), |_, _| Ok(()))
+    keys.deliver(run, &mut DeliveryCount::default(), |_, _| Ok(()))
         .expect("the whole run is posted");
     assert_eq!(keys.held(), [] as [u16; 0], "the whole run let the key up");
     // A run refused whole leaves nothing down.
     let mut keys = HeldKeys::new();
-    let refused = keys.deliver(run, &mut Delivered::default(), |_, _| {
+    let refused = keys.deliver(run, &mut DeliveryCount::default(), |_, _| {
         Err(SendFailure::from(no_event()))
     });
     assert!(refused.is_err());
@@ -1359,11 +1379,11 @@ fn every_input_that_was_posted_is_said_to_the_run() {
             to: at(3.5, 3.5),
         })
         .expect("a move");
-    let mut delivered = Delivered::default();
+    let mut delivery_count = DeliveryCount::default();
     pointer
-        .deliver(&moved, &mut delivered, |_| Ok(()))
+        .deliver(&moved, &mut delivery_count, |_| Ok(()))
         .expect("posted");
-    assert!(!said(&delivered), "a move acts on nothing");
+    assert!(!said(&delivery_count), "a move acts on nothing");
     let down = pointer
         .plan(Step::Down {
             device: PointerDevice::Mouse,
@@ -1371,11 +1391,11 @@ fn every_input_that_was_posted_is_said_to_the_run() {
             at: at(3.5, 3.5),
         })
         .expect("a press");
-    let mut delivered = Delivered::default();
+    let mut delivery_count = DeliveryCount::default();
     pointer
-        .deliver(&down, &mut delivered, |_| Ok(()))
+        .deliver(&down, &mut delivery_count, |_| Ok(()))
         .expect("posted");
-    assert!(said(&delivered));
+    assert!(said(&delivery_count));
 }
 
 #[test]
@@ -1395,7 +1415,7 @@ fn a_pointer_change_is_held_only_once_its_event_was_posted() {
         })
         .expect("a move");
     pointer
-        .deliver(&moved, &mut Delivered::default(), |_| Ok(()))
+        .deliver(&moved, &mut DeliveryCount::default(), |_| Ok(()))
         .expect("posted");
     let down = pointer
         .plan(Step::Down {
@@ -1406,12 +1426,12 @@ fn a_pointer_change_is_held_only_once_its_event_was_posted() {
         .expect("a press");
     assert!(
         pointer
-            .deliver(&down, &mut Delivered::default(), failing)
+            .deliver(&down, &mut DeliveryCount::default(), failing)
             .is_err()
     );
     assert_eq!(pointer.buttons(), 0, "a press never posted is not held");
     pointer
-        .deliver(&down, &mut Delivered::default(), |_| Ok(()))
+        .deliver(&down, &mut DeliveryCount::default(), |_| Ok(()))
         .expect("posted");
     assert_eq!(pointer.buttons(), 0b1);
     let failed = pointer.release_all(failing);
@@ -1494,7 +1514,7 @@ fn a_release_without_accessibility_is_refused_and_names_what_stays_held() {
     let mut keys = HeldKeys::new();
     keys.deliver(
         Keystroke::Press(keys::COMMAND, None),
-        &mut Delivered::default(),
+        &mut DeliveryCount::default(),
         |_, _| Ok(()),
     )
     .expect("posted");
@@ -1527,7 +1547,7 @@ fn a_release_without_accessibility_is_refused_and_names_what_stays_held() {
     ] {
         let events = pointer.plan(step).expect("a mouse step");
         pointer
-            .deliver(&events, &mut Delivered::default(), |_| Ok(()))
+            .deliver(&events, &mut DeliveryCount::default(), |_| Ok(()))
             .expect("posted");
     }
     let refused = pointer.release_all(|_| post_without(false));
@@ -1563,8 +1583,8 @@ fn a_callback_that_panics_answers_its_failure() {
 #[test]
 fn a_guard_that_stopped_watching_ends_the_run_as_cannot_verify() {
     let own = 4242;
-    let ours = Observed::new(Motion::Move, OWN_STATE, LANE_TAG, 4242);
-    let hand = Observed::new(Motion::Key, 1, 0, 0);
+    let ours = ObservedTapEvent::new(Motion::Move, OWN_STATE, LANE_TAG, 4242);
+    let hand = ObservedTapEvent::new(Motion::Key, 1, 0, 0);
     assert_eq!(
         activity::tap_report(|| TapEvent::Disabled, own),
         Some(activity::STOPPED_WATCHING)
@@ -2083,7 +2103,7 @@ fn the_release_of_everything_keeps_what_it_released_apart_from_what_failed() {
     ] {
         let events = pointer.plan(step).expect("a plan");
         pointer
-            .deliver(&events, &mut Delivered::default(), |_| Ok(()))
+            .deliver(&events, &mut DeliveryCount::default(), |_| Ok(()))
             .expect("posted");
     }
     let mut mouse_flags = Vec::new();
@@ -2167,7 +2187,7 @@ fn a_panicking_part_of_the_release_still_lets_the_other_go() {
         ] {
             let events = pointer.plan(step).expect("a plan");
             pointer
-                .deliver(&events, &mut Delivered::default(), |_| Ok(()))
+                .deliver(&events, &mut DeliveryCount::default(), |_| Ok(()))
                 .expect("posted");
         }
         let mut mouse_tried = false;
@@ -2235,7 +2255,7 @@ fn each_mouse_button_is_pressed_once_and_released_where_the_pointer_is() {
             [MouseKind::Down(quartz)]
         );
         pointer
-            .deliver(&pressed, &mut Delivered::default(), |_| Ok(()))
+            .deliver(&pressed, &mut DeliveryCount::default(), |_| Ok(()))
             .expect("posted");
         assert_eq!(
             capability(pointer.plan(down(button))),
@@ -2264,7 +2284,7 @@ fn each_mouse_button_is_pressed_once_and_released_where_the_pointer_is() {
     for button in [PointerButton::Primary, PointerButton::Secondary] {
         let pressed = pointer.plan(down(button)).expect("a press");
         pointer
-            .deliver(&pressed, &mut Delivered::default(), |_| Ok(()))
+            .deliver(&pressed, &mut DeliveryCount::default(), |_| Ok(()))
             .expect("posted");
     }
     let failed = pointer.release_all(|event| match event.kind {

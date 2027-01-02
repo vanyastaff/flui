@@ -28,7 +28,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::{
-    Animation, AnimationController, DrivenController, MotionPolicy, Vsync, VsyncUpdate, curves,
+    Animation, AnimationController, AnimationRegistry, AnimationRegistryUpdate, DrivenController,
+    MotionPolicy, curves,
 };
 use flui_animation::{Curve, Interval};
 use flui_foundation::geometry::{Axis, Size};
@@ -44,15 +45,15 @@ use flui_view::{
 use flui_view::{KeepAliveHandle, KeepAliveLease};
 
 use super::row::{
-    ContactOrigin, OutWatch, RowGeometry, Stop, UncoverWatch, Uncovered, nothing_behind,
+    ContactOrigin, OutWatch, RowGeometry, Stop, UncoverWatch, UncoveredEdge, nothing_behind,
 };
 use crate::interaction::{CommandHandle, ContactAdmission, GestureAlternatives};
 use crate::scroll::{
     AnchoredDrag, AnchoredDragController, DraggableAnchors, ScrollMetrics, SnapPolicy,
 };
 use crate::{ClipRect, Listener, Positioned, SizedBox, Stack};
+use flui_view::environment::AnimationRegistryScope;
 use flui_view::environment::MediaQuery;
-use flui_view::environment::VsyncScope;
 use flui_view::handler::{event_callback, value_callback};
 
 /// The release speed, logical px/s, from which a release is a fling: below
@@ -707,7 +708,7 @@ impl Collapse {
     fn start(
         &self,
         duration: Duration,
-        vsync: Option<&Vsync>,
+        animation_registry: Option<&AnimationRegistry>,
         rebuild: &RebuildHandle,
         size: Size,
         events: &Rc<DismissEvents>,
@@ -719,7 +720,7 @@ impl Collapse {
         self.size_prior.set(Some(size));
         let controller = AnimationController::builder(duration)
             .debug_label("Dismissible.resize")
-            .build_on(vsync);
+            .build_on(animation_registry);
         let observed = controller.controller().clone();
         let weak = Rc::downgrade(collapse);
         let events = Rc::downgrade(events);
@@ -789,7 +790,7 @@ pub struct DismissibleState {
     watch: OutWatch,
     uncover: UncoverWatch,
     collapse: Rc<Collapse>,
-    vsync: Rc<RefCell<Option<Vsync>>>,
+    animation_registry: Rc<RefCell<Option<AnimationRegistry>>>,
     motion: Rc<Cell<Option<MotionPolicy>>>,
 }
 
@@ -833,7 +834,7 @@ impl StatefulView for Dismissible {
                 events.moved();
             }
         }));
-        let (geometry, config, collapse, vsync) = (
+        let (geometry, config, collapse, animation_registry) = (
             Rc::default(),
             Rc::new(RefCell::new(config)),
             Rc::default(),
@@ -846,7 +847,7 @@ impl StatefulView for Dismissible {
             Rc::clone(&collapse),
             Rc::clone(&geometry),
             Rc::clone(&config),
-            Rc::clone(&vsync),
+            Rc::clone(&animation_registry),
             rebuild,
         );
         let watch = OutWatch::new(&controller, ctx.post_frame_handle(), rest_out);
@@ -861,7 +862,7 @@ impl StatefulView for Dismissible {
             watch,
             uncover,
             collapse,
-            vsync,
+            animation_registry,
             motion: Rc::default(),
         }
     }
@@ -908,7 +909,7 @@ impl DismissibleState {
         collapse: Rc<Collapse>,
         geometry: Rc<RowGeometry>,
         config: Rc<RefCell<DismissConfig>>,
-        vsync: Rc<RefCell<Option<Vsync>>>,
+        animation_registry: Rc<RefCell<Option<AnimationRegistry>>>,
         rebuild: RebuildHandle,
     ) -> Rc<dyn Fn(Stop)> {
         Rc::new(move |stop| {
@@ -928,8 +929,15 @@ impl DismissibleState {
             collapse.dismissed.set(Some(side));
             match (resize, geometry.size()) {
                 (Some(duration), Some(size)) => {
-                    let vsync = vsync.borrow().clone();
-                    collapse.start(duration, vsync.as_ref(), &rebuild, size, &events, &collapse);
+                    let animation_registry = animation_registry.borrow().clone();
+                    collapse.start(
+                        duration,
+                        animation_registry.as_ref(),
+                        &rebuild,
+                        size,
+                        &events,
+                        &collapse,
+                    );
                     rebuild.schedule(flui_view::RebuildReason::AnimationTick);
                 }
                 _ => events.dispatch(DismissEvent::Dismissed(side)),
@@ -964,10 +972,11 @@ impl ViewState<Dismissible> for DismissibleState {
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
         self.geometry.acquire(ctx);
-        let vsync = VsyncScope::maybe_of(ctx);
-        let outgoing = self.vsync.replace(vsync.clone());
+        let animation_registry = AnimationRegistryScope::maybe_of(ctx);
+        let outgoing = self.animation_registry.replace(animation_registry.clone());
         drop(outgoing);
-        if let Err(error) = rebind_collapse(&self.collapse.controller, vsync.as_ref()) {
+        if let Err(error) = rebind_collapse(&self.collapse.controller, animation_registry.as_ref())
+        {
             tracing::error!(%error, "Dismissible lost its frame registry");
         }
     }
@@ -1055,9 +1064,9 @@ impl DismissibleState {
             .boxed();
         // Mounted while the card is away from rest, rebuilt when it crosses
         // to the other side; the slide itself rebuilds nothing.
-        let background = match Uncovered::at(controller.offset()) {
-            Some(Uncovered::Leading) => view.background.clone(),
-            Some(Uncovered::Trailing) => view
+        let background = match UncoveredEdge::at(controller.offset()) {
+            Some(UncoveredEdge::Leading) => view.background.clone(),
+            Some(UncoveredEdge::Trailing) => view
                 .secondary_background
                 .clone()
                 .or_else(|| view.background.clone()),
@@ -1087,12 +1096,12 @@ impl DismissibleState {
 /// callout.
 fn rebind_collapse(
     slot: &RefCell<Option<DrivenController>>,
-    vsync: Option<&Vsync>,
-) -> Result<(), flui_animation::VsyncRegistrationError> {
+    animation_registry: Option<&AnimationRegistry>,
+) -> Result<(), flui_animation::AnimationRegistrationError> {
     let mut collapse = slot.borrow_mut().take();
-    let publication = VsyncUpdate::prepare(|update| {
+    let publication = AnimationRegistryUpdate::prepare(|update| {
         if let Some(owner) = collapse.as_mut() {
-            update.rebind_controller(owner, vsync);
+            update.rebind_controller(owner, animation_registry);
         }
     });
     // Binding preparation invokes no animation hooks. Restore the active owner and release
@@ -1130,7 +1139,7 @@ fn resize_collapse_view(
 #[cfg(test)]
 mod tests {
     use super::rebind_collapse;
-    use flui_animation::__runtime::VsyncDriver;
+    use flui_animation::__runtime::AnimationRegistryDriver;
     use flui_animation::{Animation, AnimationController, MotionClock};
     use std::{
         cell::{Cell, RefCell},
@@ -1143,10 +1152,10 @@ mod tests {
     #[test]
     fn collapse_owner_storage_is_committed_before_migration_callouts() {
         for fails in [false, true] {
-            let old_driver = VsyncDriver::new();
-            let old = old_driver.vsync().clone();
-            let next_driver = VsyncDriver::new();
-            let next = next_driver.vsync().clone();
+            let old_driver = AnimationRegistryDriver::new();
+            let old = old_driver.registry().clone();
+            let next_driver = AnimationRegistryDriver::new();
+            let next = next_driver.registry().clone();
             let resize = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&old));
             let run = resize.controller().forward().expect("start collapse");
             let slot = Rc::new(RefCell::new(Some(resize)));

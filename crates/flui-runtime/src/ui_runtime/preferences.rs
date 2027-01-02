@@ -613,36 +613,11 @@ impl UiRuntime {
         }
         first_failure.resume();
     }
-
-    /// Apply `values` as this runtime's next system-preference revision, as
-    /// a host's preference source delivers one, for a headless host with no
-    /// preference source of its own.
-    #[cfg(feature = "testing")]
-    #[doc(hidden)]
-    pub fn apply_system_preferences_for_test(&self, values: SystemPreferences) {
-        let snapshot = {
-            let current = self.preferences.borrow();
-            SystemPreferencesSnapshot {
-                origin: current
-                    .as_ref()
-                    .map_or_else(|| Rc::new(()), |current| Rc::clone(&current.origin)),
-                // A saturated revision would equal the current one and be
-                // dropped as stale; running out is a broken test, not a value.
-                revision: current.as_ref().map_or(1, |current| {
-                    current
-                        .revision
-                        .checked_add(1)
-                        .expect("BUG: test preference revisions exhausted")
-                }),
-                values: Arc::new(values),
-            }
-        };
-        self.apply_preferences(snapshot);
-    }
 }
 
+#[test]
 #[cfg(test)]
-pub(crate) fn checked_geometry_refusal_acknowledges_the_query_and_keeps_safe_admission() {
+fn checked_geometry_refusal_acknowledges_the_query_and_keeps_safe_admission() {
     use flui_foundation::geometry::Offset;
     use flui_interaction::gesture::GestureSettings;
     use flui_interaction::{

@@ -119,24 +119,24 @@ fn cells(width: f64, name: &str) -> TableRow {
 }
 
 #[derive(Clone, StatefulView)]
-struct Shown {
+struct TablePage {
     page: Rc<Page>,
     controller: ScrollController,
 }
 
-struct ShownState;
+struct TablePageState;
 
-impl StatefulView for Shown {
-    type State = ShownState;
+impl StatefulView for TablePage {
+    type State = TablePageState;
 
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> ShownState {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> TablePageState {
         self.page.rebuild.replace(Some(ctx.rebuild_handle()));
-        ShownState
+        TablePageState
     }
 }
 
-impl ViewState<Shown> for ShownState {
-    fn build(&self, view: &Shown, _ctx: &dyn BuildContext) -> impl IntoView {
+impl ViewState<TablePage> for TablePageState {
+    fn build(&self, view: &TablePage, _ctx: &dyn BuildContext) -> impl IntoView {
         let page = Rc::clone(&view.page);
         let rows = page.rows.borrow().clone();
         let table = SliverTable::new(
@@ -193,7 +193,7 @@ impl ViewState<Shown> for ShownState {
 fn shown(page: Page) -> (Tester, Rc<Page>, ScrollController) {
     let page = Rc::new(page);
     let controller = ScrollController::new();
-    let view = Shown {
+    let view = TablePage {
         page: Rc::clone(&page),
         controller: controller.clone(),
     };
@@ -355,7 +355,7 @@ fn a_content_row_is_as_tall_as_its_tallest_cell() {
 #[test]
 fn a_resize_builds_no_row() {
     let page = Rc::new(Page::long(1_000));
-    let view = Shown {
+    let view = TablePage {
         page: Rc::clone(&page),
         controller: ScrollController::new(),
     };
@@ -575,7 +575,7 @@ fn a_replaced_value_that_panics_leaves_no_column_open() {
     }
 
     let page = Rc::new(Page::long(100));
-    let mut t = Tester::mount(Constrain::tight(Size::new(400.0, 400.0)).child(Shown {
+    let mut t = Tester::mount(Constrain::tight(Size::new(400.0, 400.0)).child(TablePage {
         page: Rc::clone(&page),
         controller: ScrollController::new(),
     }));

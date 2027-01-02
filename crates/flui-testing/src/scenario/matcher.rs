@@ -10,7 +10,7 @@
 
 use flui_protocol::locator::{Locator, StateFilter, TextMatch};
 use flui_protocol::wait::{Condition, Expectation};
-use flui_protocol::wire::Checked;
+use flui_protocol::wire::CheckedState;
 
 use super::find::{Find, Quantity};
 
@@ -130,7 +130,7 @@ pub fn state(state: StateFilter) -> Matcher {
 #[must_use]
 pub fn checked() -> Matcher {
     let mut filter = StateFilter::default();
-    filter.checked = Some(Checked::True);
+    filter.checked = Some(CheckedState::True);
     state(filter)
 }
 

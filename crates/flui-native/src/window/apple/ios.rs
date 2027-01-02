@@ -1475,7 +1475,7 @@ impl FluiView {
 
     /// Takes the keyboard notification `note`, a `notice`, starting now from
     /// where the keyboard's inset is, and samples the metrics that publish
-    /// it when it changes the note that stood. `keyboard::Heard::kept`
+    /// it when it changes the note that stood. `keyboard::KeyboardNotification::kept`
     /// decides that: a notification that says nothing new of where the
     /// keyboard ends up (no end frame, UIKit's zero frame while the user
     /// drags a floating keyboard, a later notice of a move already under
@@ -1512,7 +1512,7 @@ impl FluiView {
         let curve = number(curve_key).map_or(isize::MAX, |curve| curve.integerValue());
         let start = flui_platform::EventTime::now();
         let from = self.ivars().metrics.borrow().keyboard.at(start);
-        let heard = keyboard::Heard {
+        let keyboard_notification = keyboard::KeyboardNotification {
             notice,
             end,
             change: keyboard::Change {
@@ -1523,7 +1523,7 @@ impl FluiView {
             },
         };
         let standing = self.ivars().keyboard.get();
-        let kept = heard.kept(standing);
+        let kept = keyboard_notification.kept(standing);
         if kept == standing {
             return;
         }

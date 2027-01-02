@@ -6,32 +6,23 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-use assert_cmd::Command;
-use assert_cmd::cargo::cargo_bin_cmd;
 use predicates::prelude::*;
 use tempfile::TempDir;
 
-fn flui() -> Command {
-    cargo_bin_cmd!("flui")
-}
-
-fn write(path: &Path, text: &str) {
-    fs::create_dir_all(path.parent().expect("a parent")).expect("a directory");
-    fs::write(path, text).expect("a file");
-}
+use crate::harness::{flui, write_file};
 
 /// A package `name` at `version` in `root/name`, shipping `skills/<dir>/SKILL.md` for each
 /// skill named.
 fn package(root: &Path, name: &str, version: &str, skills: &[&str]) {
-    write(
-        &root.join(name).join("Cargo.toml"),
-        &format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\nedition = \"2021\"\n"),
+    write_file(
+        root.join(name).join("Cargo.toml"),
+        format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\nedition = \"2021\"\n"),
     );
-    write(&root.join(name).join("src/lib.rs"), "");
+    write_file(root.join(name).join("src/lib.rs"), "");
     for skill in skills {
-        write(
-            &root.join(name).join("skills").join(skill).join("SKILL.md"),
-            &format!(
+        write_file(
+            root.join(name).join("skills").join(skill).join("SKILL.md"),
+            format!(
                 "---\nname: {skill}\ndescription: Use {name}. Use when asked.\n---\n# {skill}\n"
             ),
         );
@@ -51,8 +42,8 @@ fn app(root: &Path, dependencies: &[&str]) {
         writeln!(manifest, "{dependency} = {{ path = \"../{dependency}\" }}").expect("a String");
         writeln!(library, "use {} as _;", dependency.replace('-', "_")).expect("a String");
     }
-    write(&root.join("app/Cargo.toml"), &manifest);
-    write(&root.join("app/src/lib.rs"), &library);
+    write_file(root.join("app/Cargo.toml"), &manifest);
+    write_file(root.join("app/src/lib.rs"), &library);
 }
 
 /// A FLUI package's skills are copied where the application's agent reads them, one not named
@@ -64,8 +55,8 @@ fn app(root: &Path, dependencies: &[&str]) {
 fn the_skills_of_flui_dependencies_reach_the_app_and_follow_their_versions() {
     let root = TempDir::new().expect("temp dir");
     package(root.path(), "flui-demo", "0.1.0", &["flui-demo", "forms"]);
-    write(
-        &root.path().join("flui-demo/skills/forms/reference.md"),
+    write_file(
+        root.path().join("flui-demo/skills/forms/reference.md"),
         "# Fields\n",
     );
     package(root.path(), "plain", "0.1.0", &["plain"]);
@@ -74,15 +65,15 @@ fn the_skills_of_flui_dependencies_reach_the_app_and_follow_their_versions() {
     package(root.path(), "widgets", "0.1.0", &["tables"]);
     let widgets = root.path().join("widgets/Cargo.toml");
     let manifest = fs::read_to_string(&widgets).expect("a manifest");
-    write(
+    write_file(
         &widgets,
-        &format!("{manifest}\n[dependencies]\nflui-sdk = {{ path = \"../flui-sdk\" }}\n"),
+        format!("{manifest}\n[dependencies]\nflui-sdk = {{ path = \"../flui-sdk\" }}\n"),
     );
     app(root.path(), &["flui-demo", "plain", "widgets"]);
     let app_dir = root.path().join("app");
     let skills = app_dir.join(".agents/skills");
-    write(
-        &skills.join("mine/SKILL.md"),
+    write_file(
+        skills.join("mine/SKILL.md"),
         "---\nname: mine\ndescription: The app's own.\n---\n",
     );
 
@@ -186,7 +177,7 @@ fn the_apps_own_skill_keeps_its_directory() {
     app(root.path(), &["flui-demo"]);
     let app_dir = root.path().join("app");
     let own = "---\nname: flui-demo\ndescription: The app's own.\n---\n";
-    write(&app_dir.join(".agents/skills/flui-demo/SKILL.md"), own);
+    write_file(app_dir.join(".agents/skills/flui-demo/SKILL.md"), own);
     flui()
         .current_dir(&app_dir)
         .args(["--json", "skills", "sync"])

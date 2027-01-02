@@ -14,6 +14,7 @@
   restored presentation wakes a frame only when it has frame work
 - **Related:** [ADR-0237](ADR-0237-window-state-and-host-notices.md) (Android's three signals),
   [ADR-0123](ADR-0123-exceptional-presentation-close.md) (terminal close)
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 - **Sources:** Flutter 3.50.0, `flutter/flutter@ab2912035e`
   [`packages/flutter/lib/src/services/binding.dart:296-342`](https://github.com/flutter/flutter/blob/ab2912035e/packages/flutter/lib/src/services/binding.dart#L296-L342)
   (the initial state and the generated transitions)
@@ -138,12 +139,12 @@ panic cannot skip removal.
 
 ### Confirmation
 
-- flui-runtime's `lifecycle_derivation_matrix` pins the derivation truth table, checks for every
+- flui-runtime's `lifecycle_state::tests` pins the derivation truth table, checks for every
   pair of states that the ladder moves one state of activity at a time straight from its start to
   its target, and pins exact ladders up, down, into and out of `Detached`.
-- flui-testing's `tester::hiding_the_window_hides_the_application_and_showing_it_resumes` pins
+- flui-testing's `application_run::hiding_the_window_hides_the_application_and_showing_it_resumes` pins
   `[Inactive, Hidden]` for a subscriber of a mounted window, and
-  `tester::opening_a_second_window_makes_the_first_inactive` pins the headless host's snapshot of
+  `application_run::opening_a_second_window_makes_the_first_inactive` pins the headless host's snapshot of
   an installed window, and `headless_host::opening_a_window_cancels_the_keys_the_focused_one_held`
   pins the focus transfer that forgets the held keys of the window that loses the focus.
 - flui-runtime's `owner_input` table: `a_runtime_starts_in_its_window_lifecycle` pins the seeded

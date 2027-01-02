@@ -888,7 +888,9 @@ fn a_dropped_hit_path_lends_its_storage_to_the_next_two() {
     let (queued, refresh) = walk_twice();
     assert_eq!(allocations(), 0, "both walks fill kept storage");
     assert_eq!((queued.len(), refresh.len()), (48, 48));
-    let deepest = queued.path()[0].transform.expect("add sets the transform");
+    let deepest = queued.path()[0]
+        .transform()
+        .expect("add sets the transform");
     assert_eq!(
         deepest.transform_point(48.0, 96.0),
         (0.0, 0.0),
@@ -927,8 +929,10 @@ fn a_hit_path_of_unusual_depth_does_not_keep_its_memory() {
     }
     let held = HeapCounts::now().live_bytes;
     drop(deep);
+    let min_freed =
+        u64::try_from(1_000 * std::mem::size_of::<HitTestEntry>()).expect("entry bytes fit u64");
     assert!(
-        held - HeapCounts::now().live_bytes > 200_000,
+        held - HeapCounts::now().live_bytes >= min_freed,
         "the storage of a thousand entries is freed"
     );
 }
@@ -1015,4 +1019,258 @@ fn metadata_is_one_value_with_its_clones() {
     assert!(constant.ptr_eq(&HitMetadata::constant(&LEFT)));
     assert!(!constant.ptr_eq(&HitMetadata::constant(&RIGHT)));
     assert!(!HitMetadata::constant(&First).ptr_eq(&HitMetadata::constant(&Second)));
+}
+
+#[test]
+fn ephemeral_hit_test_dispatch_allocates_no_heap_after_setup() {
+    use flui_interaction::pointer::HitTestResult;
+
+    let lane = InteractionLane::try_new().expect("lane");
+    let handle = lane.dispatch_handle();
+    let deliveries = Rc::new(Cell::new(0_u32));
+    let event = make_move_event(Offset::ZERO, PointerKind::Mouse).expect("valid sample");
+
+    lane.enter(|| {
+        let mut result = HitTestResult::new();
+        for index in 0..4 {
+            let deliveries = Rc::clone(&deliveries);
+            let target = handle
+                .register_pointer(move |_| deliveries.set(deliveries.get() + 1))
+                .expect("register target");
+            result.add(HitTestEntry::new(RenderId::new(index + 1)).pointer_target(target));
+        }
+
+        // Warm once.
+        result.dispatch(&event);
+        assert_eq!(deliveries.get(), 4);
+
+        reset_allocations();
+        result.dispatch(&event);
+        assert_eq!(
+            allocations(),
+            0,
+            "ephemeral HitTestResult::dispatch with <= 8 pointer targets must allocate 0 heap blocks"
+        );
+        assert_eq!(deliveries.get(), 8);
+    });
+}
+
+#[test]
+fn hover_interleaved_flush_allocates_no_heap_after_setup() {
+    use flui_interaction::binding::GestureBinding;
+    use flui_interaction::ids::RegionId;
+    use flui_interaction::pointer::{HitTestResult, MouseRegionCallbacks, MouseTrackerAnnotation};
+
+    let lane = InteractionLane::try_new().expect("lane");
+    let handle = lane.dispatch_handle();
+    let binding = GestureBinding::new();
+    let pointer_hits = Rc::new(Cell::new(0_u32));
+    let hover_hits = Rc::new(Cell::new(0_u32));
+
+    let mut path = HitTestResult::new();
+    lane.enter(|| {
+        let p_cb = Rc::clone(&pointer_hits);
+        let p_target = handle
+            .register_pointer(move |_| p_cb.set(p_cb.get() + 1))
+            .expect("pointer target");
+        let h_cb = Rc::clone(&hover_hits);
+        let m_target = handle
+            .register_mouse_region(MouseRegionCallbacks {
+                on_hover: Some(Rc::new(move |_, _| h_cb.set(h_cb.get() + 1))),
+                ..MouseRegionCallbacks::default()
+            })
+            .expect("mouse target");
+        path.add(HitTestEntry::new(RenderId::new(1)).pointer_target(p_target));
+        path.add(
+            HitTestEntry::new(RenderId::new(2))
+                .mouse_annotation(MouseTrackerAnnotation::new(RegionId::new(1), m_target)),
+        );
+    });
+
+    let mut hover = make_move_event(Offset::new(10.0, 10.0), PointerKind::Mouse).expect("sample");
+    if let PointerEvent::Move(update) = &mut hover {
+        update.buttons = flui_platform::input::pointer::PointerButtons::NONE;
+    }
+
+    lane.enter(|| {
+        // Warm once (also enters the mouse region and warms MoveCoalescer map).
+        binding.handle_pointer_event(&hover, |_| path.clone());
+        binding.flush_pending_moves();
+        assert_eq!(pointer_hits.get(), 1);
+        assert_eq!(hover_hits.get(), 1);
+
+        // Queue a second hover move and measure ONLY flush_pending_moves (which runs
+        // dispatch_hover_interleaved).
+        binding.handle_pointer_event(&hover, |_| path.clone());
+        reset_allocations();
+        binding.flush_pending_moves();
+        assert_eq!(
+            allocations(),
+            0,
+            "dispatch_hover_interleaved via flush_pending_moves with <= 8 targets must allocate 0 heap blocks"
+        );
+        assert_eq!(pointer_hits.get(), 2);
+        assert_eq!(hover_hits.get(), 2);
+    });
+}
+
+#[test]
+fn resampler_steady_enqueue_and_sample_allocates_no_heap() {
+    use flui_interaction::pointer::PointerEventResampler;
+    use flui_platform::input::pointer::{
+        PointerButton, PointerButtons, PointerPress, PointerSource,
+    };
+    use web_time::{Duration, Instant};
+
+    let pointer = PointerSource::new(
+        flui_platform::input::pointer::PointerId::new(core::num::NonZeroU64::MIN),
+        PointerKind::Mouse,
+    )
+    .with_device(DeviceId::try_from(9_u64).expect("device"));
+    let buttons = PointerButtons::only(PointerButton::PRIMARY);
+    let resampler = PointerEventResampler::new(pointer.id);
+    let base = Instant::now();
+
+    let down = PointerEvent::Down(PointerPress::new(
+        pointer,
+        PointerButton::PRIMARY,
+        buttons,
+        route_sample(0, 0.0, 0.0),
+    ));
+    let mv = |ms: u64| {
+        PointerEvent::Move(PointerMove::new(
+            pointer,
+            buttons,
+            route_sample(ms * 1_000_000, ms as f64, 0.0),
+        ))
+    };
+
+    // Warm queue and output pool.
+    resampler.add_event_at(down, base);
+    resampler.add_event_at(mv(1), base + Duration::from_millis(1));
+    resampler.add_event_at(mv(2), base + Duration::from_millis(2));
+    resampler.sample(
+        base + Duration::from_millis(2),
+        base + Duration::from_millis(4),
+        |_| {},
+    );
+
+    let batch: Vec<_> = (3..=10).map(mv).collect();
+    let mut delivered = 0_usize;
+    reset_allocations();
+    for (idx, packet) in batch.into_iter().enumerate() {
+        let ms = (idx as u64) + 3;
+        resampler.add_event_at(packet, base + Duration::from_millis(ms));
+        resampler.sample(
+            base + Duration::from_millis(ms),
+            base + Duration::from_millis(ms + 2),
+            |_| delivered += 1,
+        );
+    }
+    assert_eq!(
+        allocations(),
+        0,
+        "steady-state resampler enqueue and sample must not allocate after warm-up"
+    );
+    assert!(delivered > 0);
+}
+
+#[test]
+fn move_coalescer_in_place_coalesce_and_queued_state_consistency() {
+    use flui_interaction::binding::GestureBinding;
+    use flui_interaction::pointer::HitTestResult;
+    use flui_platform::input::pointer::{
+        PointerButton, PointerButtons, PointerPress, PointerSource,
+    };
+
+    let binding = GestureBinding::new();
+    let pointer = PointerSource::new(
+        flui_platform::input::pointer::PointerId::new(core::num::NonZeroU64::MIN),
+        PointerKind::Mouse,
+    )
+    .with_device(DeviceId::try_from(11_u64).expect("device"));
+    let buttons = PointerButtons::only(PointerButton::PRIMARY);
+    let delivered = Rc::new(Cell::new(0_usize));
+    let delivered_cb = Rc::clone(&delivered);
+    binding
+        .pointer_router()
+        .add_global_handler(Rc::new(move |event| {
+            if matches!(event, PointerEvent::Move(_)) {
+                delivered_cb.set(delivered_cb.get() + 1);
+            }
+        }));
+
+    let down = PointerEvent::Down(PointerPress::new(
+        pointer,
+        PointerButton::PRIMARY,
+        buttons,
+        route_sample(0, 0.0, 0.0),
+    ));
+    binding.handle_pointer_event(&down, |_| HitTestResult::new());
+    assert!(!binding.has_pending_motion());
+    assert_eq!(binding.pending_move_count(), 0);
+
+    // Two matching contact moves coalesce in-place into a single queued slot.
+    let m1 = PointerEvent::Move(PointerMove::new(
+        pointer,
+        buttons,
+        route_sample(1_000_000, 1.0, 0.0),
+    ));
+    let m2 = PointerEvent::Move(PointerMove::new(
+        pointer,
+        buttons,
+        route_sample(2_000_000, 2.0, 0.0),
+    ));
+    binding.handle_pointer_event(&m1, |_| HitTestResult::new());
+    assert!(binding.has_pending_motion());
+    assert_eq!(binding.pending_move_count(), 1);
+    binding.handle_pointer_event(&m2, |_| HitTestResult::new());
+    assert!(binding.has_pending_motion());
+    assert_eq!(binding.pending_move_count(), 1);
+    assert_eq!(delivered.get(), 0);
+
+    // Flushing clears queued state and delivers the coalesced move.
+    binding.flush_pending_moves();
+    assert!(!binding.has_pending_motion());
+    assert_eq!(binding.pending_move_count(), 0);
+    assert_eq!(delivered.get(), 1);
+
+    // Pausing clears any queued move cleanly.
+    let m4 = PointerEvent::Move(PointerMove::new(
+        pointer,
+        buttons,
+        route_sample(3_000_000, 3.0, 0.0),
+    ));
+    binding.handle_pointer_event(&m4, |_| HitTestResult::new());
+    assert!(binding.has_pending_motion());
+    assert_eq!(binding.pending_move_count(), 1);
+    binding.handle_lifecycle_pause();
+    assert!(!binding.has_pending_motion());
+    assert_eq!(binding.pending_move_count(), 0);
+
+    // PointerSource mismatch on queued hover moves (different device on the
+    // same pointer id) dispatches the prior hover move immediately and keeps
+    // the newer hover move queued.
+    let h1 = PointerEvent::Move(PointerMove::new(
+        pointer,
+        PointerButtons::NONE,
+        route_sample(4_000_000, 4.0, 0.0),
+    ));
+    let other_device = pointer.with_device(DeviceId::try_from(12_u64).expect("device"));
+    let h2 = PointerEvent::Move(PointerMove::new(
+        other_device,
+        PointerButtons::NONE,
+        route_sample(5_000_000, 5.0, 0.0),
+    ));
+    binding.handle_pointer_event(&h1, |_| HitTestResult::new());
+    assert!(binding.has_pending_motion());
+    assert_eq!(binding.pending_move_count(), 1);
+    binding.handle_pointer_event(&h2, |_| HitTestResult::new());
+    assert_eq!(delivered.get(), 2);
+    assert!(binding.has_pending_motion());
+    assert_eq!(binding.pending_move_count(), 1);
+    binding.flush_pending_moves();
+    assert!(!binding.has_pending_motion());
+    assert_eq!(binding.pending_move_count(), 0);
+    assert_eq!(delivered.get(), 3);
 }

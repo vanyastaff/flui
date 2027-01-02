@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-11-04)
 - **Date:** 2026-11-04
-- **Revised:** 2027-01-01: Confirmation names `crates/flui-runtime/tests/contracts/drag_drop.rs` directly.
+- **Revised:** 2027-01-01: Confirmation names `crates/flui-runtime/tests/contracts/drag_drop.rs` directly; 2027-01-01: the tests are named by the module that holds them.
 - **Superseded-by:** [ADR-0337](ADR-0337-a-clipboard-write-answers-and-win32-serves-the-clipboard-off-the-owner-thread.md)
   for §6 in part (the write's shape: a write answers through a resolver, and `NativeClipboard`
   has no `write_text`)
@@ -115,7 +115,7 @@ in `flui-native`'s drag model, ADR-0151 §7), inside its one `DragTransport`, an
 
 ### §3. The vocabulary
 
-Plain data in `flui_platform::transfer::data`, with no lock guard in a public signature. It is
+Plain data in `flui_platform::transfer`, with no lock guard in a public signature. It is
 the vocabulary of every transfer, the clipboard's later read included (§7):
 
 - `Mime`: type, subtype and parameter names lowercased, parameter values kept byte for byte
@@ -135,7 +135,7 @@ the vocabulary of every transfer, the clipboard's later read included (§7):
 ### §4. The transport trait
 
 ```rust
-// flui_platform::transfer::data
+// flui_platform::transfer
 pub trait DragTransport: Send + Sync {
     fn request(
         &self,
@@ -340,7 +340,7 @@ impl ClipboardWrite {
 - Bad, because rich clipboard formats stay absent until a widget needs them.
 - Neutral, because `DataTransferSource` and `NullDataTransferSource` are renamed
   `DragTransport` and `NullDragTransport`; `OwnerPlatform::data_transfer()` and the
-  `flui_platform::transfer::data` module keep their names, since the vocabulary is shared.
+  `flui_platform::transfer` module keep their names, since the vocabulary is shared.
 
 ### Confirmation
 
@@ -353,7 +353,7 @@ impl ClipboardWrite {
   when another appears.
 - The transport's tests: `mock_source_drives_all_seven_stages_through_the_async_driver`
   (`flui-app`, §1 and §4), `a_retired_offer_never_aliases_the_next` (`flui-native`'s offer
-  table, §2), `a_drop_takes_one_action_the_source_permits` and `headless_drag_contracts`
+  table, §2), `a_drop_takes_one_action_the_source_permits` and `tests/headless_drag.rs`
   (`flui-native`, the headless host's transport), `drop_reaches_only_last_accepting_target` and
   `concurrent_sessions_are_independent` (`flui-interaction`), and
   `crates/flui-runtime/tests/contracts/drag_drop.rs` (§5),

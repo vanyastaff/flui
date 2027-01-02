@@ -16,7 +16,7 @@ use std::task::{Context, Poll, Waker};
 use flui_foundation::DataTransferId;
 use flui_foundation::geometry::Point;
 use flui_native::testing::data_transfer;
-use flui_platform::transfer::data::{
+use flui_platform::transfer::{
     DragTransport, DropConclusion, DropFeedback, RepresentationIndex, TransferActions,
     TransferError, TransferFormat, TransferLimits, TransferPayload,
 };
@@ -29,7 +29,7 @@ use objc2_app_kit::{NSDragOperation, NSPasteboard, NSPasteboardWriting, NSView, 
 use objc2_foundation::{NSArray, NSObject, NSPoint, NSString, NSURL};
 
 use super::cases::{AppKitFixture, ns_view_of, run_until};
-use super::popups::{Shown, on_page, panel_of, view_of};
+use super::popups::{PopupWindow, on_page, panel_of, view_of};
 
 struct DragIvars {
     window: RefCell<Retained<NSWindow>>,
@@ -183,8 +183,8 @@ fn read(
 }
 
 pub(super) fn a_drop_is_answered_by_the_target_and_read_after_it() {
-    let shown = Shown::open();
-    let fixture = &shown.0;
+    let popup_window = PopupWindow::open();
+    let fixture = &popup_window.0;
     let window = &fixture.ns_window;
     let view = ns_view_of(&*fixture.window);
     assert!(takes_files(&view));
@@ -268,11 +268,11 @@ pub(super) fn a_drop_is_answered_by_the_target_and_read_after_it() {
 
 /// A drag over a menu past the window's edge is the window's, where the menu's page is.
 pub(super) fn a_drag_over_a_menu_is_its_windows() {
-    let shown = Shown::open();
-    let fixture = &shown.0;
+    let popup_window = PopupWindow::open();
+    let fixture = &popup_window.0;
     let window = &fixture.ns_window;
     let content = ns_view_of(&*fixture.window);
-    let surface = shown.show(7);
+    let surface = popup_window.show(7);
     let menu = view_of(&surface);
     assert!(takes_files(&menu));
     let panel = panel_of(&menu);
@@ -305,7 +305,7 @@ pub(super) fn a_drag_over_a_menu_is_its_windows() {
     );
 
     // The menu goes from under the drag.
-    shown.close(7);
+    popup_window.close(7);
     let on_the_menu = offer.id();
     let ended = || {
         let calls = fixture.handler.calls();

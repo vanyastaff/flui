@@ -12,7 +12,7 @@ use crate::device::{
 };
 use crate::{
     device::{
-        built_once::Found,
+        built_once::ObjectOrigin,
         pipeline_descriptor::{PipelineDescriptor, Stage},
         pipeline_table::{GroupLayout, PipelineLayout, PipelineTable},
         shader::Shader,
@@ -96,12 +96,16 @@ impl PipelineSource {
         }
     }
 
-    /// Lets go of what naga read of the engine's own shaders, which nothing asks for between two
+    /// Lets go of what naga read of the engine's own shaders, and of the bytecode inflated of them,
+    /// which nothing asks for between two
     /// pipelines that are not there yet.
     #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
     pub(crate) fn forget_parsed(&self) {
         for shader in self.table.shaders().asked_for() {
             shader.forget_parsed();
+        }
+        if let Some(KeptCode::Bytecode(bytecode)) = &self.kept {
+            bytecode.forget_inflated();
         }
     }
 
@@ -194,15 +198,16 @@ impl<'a> PipelineDevice<'a> {
         descriptor: &PipelineDescriptor<'_>,
     ) -> wgpu::RenderPipeline {
         let request = self.request(descriptor.label);
-        let (pipeline, found) = self.source.table.render_pipeline(layout, descriptor, || {
-            #[cfg(all(test, feature = "testing"))]
-            self.source
-                .table
-                .watch
-                .begins(self.device, descriptor.label);
-            request.create(layout, descriptor)
-        });
-        request.answered(found);
+        let (pipeline, object_origin) =
+            self.source.table.render_pipeline(layout, descriptor, || {
+                #[cfg(all(test, feature = "testing"))]
+                self.source
+                    .table
+                    .watch
+                    .on_build_started(self.device, descriptor.label);
+                request.create(layout, descriptor)
+            });
+        request.answered(object_origin);
         pipeline
     }
 
@@ -230,7 +235,7 @@ impl<'a> PipelineDevice<'a> {
         let module_of = |stage: Stage<'_>| {
             let made = stage.shader.module(self.device);
             #[cfg(all(test, feature = "testing"))]
-            if made.1 == Found::Built {
+            if made.1 == ObjectOrigin::Built {
                 self.source.table.watch.compiled(&stage.shader.wgsl());
             }
             made.0
@@ -356,7 +361,7 @@ impl PipelineRequest<'_> {
             Err(why) => {
                 #[cfg(all(test, feature = "testing"))]
                 if matches!(why, LeftToWgpu::NotWritten(_)) {
-                    gpu.source.table.watch.has_no_hlsl(descriptor.label);
+                    gpu.source.table.watch.record_missing_hlsl(descriptor.label);
                 }
                 why
             }
@@ -382,8 +387,8 @@ impl PipelineRequest<'_> {
     /// frame, or the warm-up, took to have it, and why, where wgpu compiled what the engine
     /// keeps. It runs once the pipeline is there and its place is let go: a subscriber is an
     /// application's code. A create that unwinds (wgpu's error handler) is not counted.
-    pub(crate) fn answered(self, found: Found) {
-        if found == Found::Ready {
+    pub(crate) fn answered(self, object_origin: ObjectOrigin) {
+        if object_origin == ObjectOrigin::Ready {
             return;
         }
         let Self { gpu, label, .. } = self;
@@ -399,7 +404,7 @@ impl PipelineRequest<'_> {
         tracing::debug!(
             label,
             counted = gpu.demanded.is_some(),
-            awaited = found == Found::Awaited,
+            awaited = object_origin == ObjectOrigin::Awaited,
             took = ?self.started.elapsed(),
             "a render pipeline was not ready"
         );
@@ -641,7 +646,7 @@ mod tests {
         std::thread::sleep(BEFORE);
         std::thread::scope(|threads| {
             threads.spawn(|| {
-                pulse.is_of_this_thread();
+                pulse.bind_to_this_thread();
                 build_over_two_targets([wgpu::BlendState::REPLACE; 2]);
             });
         });

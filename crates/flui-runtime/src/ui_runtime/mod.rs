@@ -31,7 +31,7 @@ pub use text_preparation::{TextSizingSettlement, TextSizingWork};
 mod presentation_factory;
 pub use presentation_factory::{AssemblyRefusal, PresentationFactory, RefusedAssembly};
 mod presentation_lifecycle;
-pub use freeing::{FreeBudget, Freed};
+pub use freeing::{FreeBudget, FreeingProgress};
 use presentation_lifecycle::HostLifecycle;
 pub use presentation_lifecycle::SettledCloses;
 
@@ -141,6 +141,8 @@ mod late_fault;
 mod navigation;
 pub(crate) mod popups;
 mod presentations;
+#[cfg(any(test, feature = "testing"))]
+pub(crate) mod probe;
 mod pump;
 mod recording;
 mod sampling;
@@ -155,7 +157,7 @@ pub(crate) use agent::{DevAgentSlot, PendingActRead};
 pub(crate) use agent_events::{EventHub, FrameCut, SettledFrame, WINDOW_EVENTS};
 pub(crate) use agent_held::{HeldAct, HeldActs};
 pub(crate) use agent_input::injected_pointers;
-pub(crate) use agent_input::{Abandoned as AbandonedInput, AgentInput};
+pub(crate) use agent_input::{AbandonedJob as AbandonedInput, AgentInput};
 pub(crate) use agent_inspect::{PendingLayerRead, StagedLayerRead, deliver_each};
 pub(crate) use agent_perf::FrameFact;
 pub use agent_record::{NativeForms, NativeLines};
@@ -275,7 +277,7 @@ pub struct UiRuntime {
     /// times are UI runtime-relative.
     /// `raw_frame_time()` = `start.elapsed()`, stored once here so
     /// every frame this UI runtime produces shares one monotonically-increasing
-    /// origin instead of drifting between the Vsync tick and elsewhere.
+    /// origin instead of drifting between the AnimationRegistry tick and elsewhere.
     start: web_time::Instant,
     /// Where this UI runtime reads time (ADR-0083 §4): its frame-time origin
     /// above, every presentation's gesture arena and [`FrameClock`] produce
@@ -284,7 +286,7 @@ pub struct UiRuntime {
     /// [`FrameClock`]: flui_scheduler::FrameClock
     clock: flui_scheduler::ClockSource,
     /// The timestamp of the frame [`Self::pump`] is running, published for
-    /// the frame's duration so `raw_frame_time` (the `Vsync` tick) reads the frame
+    /// the frame's duration so `raw_frame_time` (the `AnimationRegistry` tick) reads the frame
     /// clock instead of the wall clock. `None` outside a pump; a drop guard
     /// clears it, so a panic unwinding out of the frame does too.
     frame_time: Cell<Option<web_time::Instant>>,
@@ -312,7 +314,7 @@ pub struct UiRuntime {
     /// an idle event loop wakes up. In production this is `AppRuntime`'s
     /// `frame_wake_callback()`; retained here (not just cloned into
     /// [`UiCommandSender`]) so this UI runtime's own frame methods can wake the
-    /// loop directly (the vsync/gesture-deadline continuation and the
+    /// loop directly (the registry/gesture-deadline continuation and the
     /// render-retry path all need this).
     wake: Arc<dyn Fn() + Send + Sync>,
     /// The host's turn of the owner that carries no frame

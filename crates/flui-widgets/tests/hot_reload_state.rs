@@ -1,22 +1,15 @@
-//! Hot-reload state preservation: `perform_reassemble` re-runs every `build()`
-//! while `StatefulView` state stays in the element tree.
-//!
-//! # Contract
-//!
-//! A reassemble rebuilds every element in place. The property that makes hot
-//! reload useful — and the one this test pins — is that the *state object*
-//! survives: the same `ElementId`, the same render id, no second
-//! `create_state`, and the mutated value still readable after the rebuild.
-//!
-//! This drives the headless frame driver's `perform_reassemble`/`reassemble_render_tree` pair — the same two
-//! calls production `Presentation::reassemble` makes.
+//! Hot reload keeps the state: every `build` runs again and every element is updated in place, the
+//! `StatefulView` state with what it holds (`Presentation::reassemble`).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::common::{lay_out, loose, size};
-use flui_widgets::SizedBox;
+use crate::common::box_widths;
+use flui_protocol::inspect::{InspectLevel, InspectNode};
+use flui_protocol::tree::Preorder;
+use flui_testing::scenario::Tester;
 use flui_widgets::prelude::*;
+use flui_widgets::{Center, SizedBox};
 
 /// A stateful box whose side length and build count are observable.
 ///
@@ -61,70 +54,37 @@ pub(crate) fn perform_reassemble_rebuilds_in_place_and_preserves_state() {
     let builds = Arc::new(AtomicU32::new(0));
     let creates = Arc::new(AtomicU32::new(0));
 
-    let mut laid = lay_out(
-        Counter {
-            side: Arc::clone(&side),
-            builds: Arc::clone(&builds),
-            creates: Arc::clone(&creates),
-        },
-        loose(1000.0),
-    );
+    let mut t = Tester::mount(Center::new().child(Counter {
+        side: Arc::clone(&side),
+        builds: Arc::clone(&builds),
+        creates: Arc::clone(&creates),
+    }));
+    assert_eq!(box_widths(&mut t), [40.0]);
+    let built = builds.load(Ordering::Relaxed);
+    assert_eq!(creates.load(Ordering::Relaxed), 1);
+    let mounted = t.inspect_widget_tree(InspectLevel::Summary).nodes;
 
-    assert_eq!(laid.size(laid.root()), size(40.0, 40.0));
-    let creates_after_mount = creates.load(Ordering::Relaxed);
-    let builds_after_mount = builds.load(Ordering::Relaxed);
-    let root_before = laid.root();
-    let element_before = laid.current_root();
-
-    // Mutate the state's backing value as a tap handler would, without asking
-    // the framework to rebuild yet — a reload must pick this up.
+    // What the state draws changes as new code would change it: nothing asks for a build.
     side.store(140, Ordering::Relaxed);
+    t.pump();
+    assert_eq!(box_widths(&mut t), [40.0], "no frame sees it by itself");
 
-    // The hot-reload entry point: mark every element AND every render object
-    // dirty, then pump one frame. This is exactly what
-    // `Presentation::reassemble` calls.
-    laid.perform_reassemble();
-    laid.reassemble_render_tree();
-    // `tick()` drives a frame WITHOUT self-marking the root dirty (unlike
-    // `pump()`), so the rebuild below can only happen because
-    // `perform_reassemble` marked the elements dirty — the property under test.
-    laid.tick();
-
-    // 1. Every build re-ran — the reload reached the view.
+    t.platform().hot_reload();
+    t.pump();
     assert!(
-        builds.load(Ordering::Relaxed) > builds_after_mount,
-        "perform_reassemble must re-run StatefulView::build",
+        builds.load(Ordering::Relaxed) > built,
+        "every build runs again"
     );
-
-    // 2. No state object was created: the SAME state survived the reload.
+    assert_eq!(box_widths(&mut t), [140.0], "and shows the state as it is");
+    assert_eq!(creates.load(Ordering::Relaxed), 1, "the state is kept");
+    let ids = |nodes: &Preorder<InspectNode>| {
+        nodes.iter().map(|node| node.id.clone()).collect::<Vec<_>>()
+    };
+    let reloaded = t.inspect_widget_tree(InspectLevel::Summary).nodes;
     assert_eq!(
-        creates.load(Ordering::Relaxed),
-        creates_after_mount,
-        "perform_reassemble must preserve State — create_state must not run again",
+        ids(&reloaded),
+        ids(&mounted),
+        "every element is updated in place"
     );
-
-    // 3. The element and render object kept identity (updated in place, not
-    //    remounted) — the property "state ptr stable" reduces to.
-    assert_eq!(
-        laid.current_root(),
-        element_before,
-        "the logical render root must keep its id across a reassemble",
-    );
-    assert_eq!(
-        laid.root(),
-        root_before,
-        "the element id must be stable across a reassemble"
-    );
-    assert_eq!(
-        laid.render_node_count(),
-        1,
-        "the box must be updated in place, not remounted",
-    );
-
-    // 4. The state's mutation is observable through the rebuilt tree.
-    assert_eq!(
-        laid.size(laid.root()),
-        size(140.0, 140.0),
-        "the rebuilt view must reflect the state value mutated before the reload",
-    );
+    t.finish();
 }

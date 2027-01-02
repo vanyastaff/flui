@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 use flui_foundation::durable::{sync_file, sync_folder};
 use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::{
-    CopiedAside, StorageError, StorageName, Stored, StoredVersion, StoredVersionBuilder,
+    CopiedAside, StorageError, StorageName, StoredValue, StoredVersion, StoredVersionBuilder,
     Unsupported, UnsupportedReason, WriteMode,
 };
 
@@ -126,10 +126,10 @@ impl FileStore {
     /// length. [`StorageError::Busy`] while another
     /// process holds the file; [`StorageError::Inaccessible`] when it cannot
     /// be read (no permission, a directory in its place).
-    pub fn read(&self, name: &StorageName, limit: u64) -> Result<Stored, StorageError> {
+    pub fn read(&self, name: &StorageName, limit: u64) -> Result<StoredValue, StorageError> {
         let target = self.root_of(name).dir.join(name.as_str());
         let Some((value, len)) = open_value(&target)? else {
-            return Ok(Stored {
+            return Ok(StoredValue {
                 bytes: None,
                 version: StoredVersion::ABSENT,
             });
@@ -148,7 +148,7 @@ impl FileStore {
         if len > limit {
             return Err(StorageError::TooLarge { len, limit });
         }
-        Ok(Stored {
+        Ok(StoredValue {
             version: StoredVersion::of_bytes(&bytes),
             bytes: Some(bytes),
         })
@@ -533,7 +533,7 @@ fn sweep_staged_files(root: &Path) -> bool {
 fn remove_leftover(path: &Path) -> io::Result<()> {
     // Before the lock too: the lock of a file made just now is its writer's to
     // take.
-    has_age_of_leftover(&fs::symlink_metadata(path)?)?;
+    check_stale(&fs::symlink_metadata(path)?)?;
     let file = File::options().read(true).write(true).open(path)?;
     // Held until the file is gone. Without locks nothing tells a killed writer
     // from a slow one, and the age is by the clock of another machine.
@@ -541,13 +541,13 @@ fn remove_leftover(path: &Path) -> io::Result<()> {
         TryLockError::WouldBlock => ErrorKind::ResourceBusy.into(),
         TryLockError::Error(error) => error,
     })?;
-    has_age_of_leftover(&file.metadata()?)?;
+    check_stale(&file.metadata()?)?;
     fs::remove_file(path)
 }
 
 /// Refuse a staged file last written less than [`STALE_STAGED_AGE`] ago. A time
 /// in the future is no age.
-fn has_age_of_leftover(staged: &fs::Metadata) -> io::Result<()> {
+fn check_stale(staged: &fs::Metadata) -> io::Result<()> {
     match staged.modified()?.elapsed() {
         Ok(age) if age > STALE_STAGED_AGE => Ok(()),
         _ => Err(ErrorKind::ResourceBusy.into()),
@@ -630,7 +630,6 @@ mod tests {
 
     use super::{FileStore, STAGED_PREFIX, STALE_STAGED_AGE, Step};
     use crate::storage::DataDirs;
-    use crate::table_test::run_table;
 
     const NOTES: StorageName = StorageName::from_static("notes");
     const OLD: &[u8] = b"flui-document notes 1 1\n{\"titles\":[\"old\"]}";
@@ -881,78 +880,50 @@ mod tests {
         );
 
         let next_run = FileStore::new(dirs_in(&dir));
-        let stored = next_run.read(&NOTES, 1024).expect("the value reads");
+        let stored_value = next_run.read(&NOTES, 1024).expect("the value reads");
         assert_eq!(
-            stored.bytes.as_deref(),
+            stored_value.bytes.as_deref(),
             expected,
             "after stopping at {step:?}"
         );
         next_run
-            .write(&NOTES, b"after", WriteMode::IfUnchanged(stored.version))
+            .write(
+                &NOTES,
+                b"after",
+                WriteMode::IfUnchanged(stored_value.version),
+            )
             .expect("a based write after the interruption succeeds");
     }
 
+    #[test]
     fn interrupted_after_the_lock_keeps_the_old_value() {
         interrupt(Step::VersionChecked, true, Some(OLD));
     }
 
+    #[test]
     fn interrupted_with_an_empty_staged_file_keeps_the_old_value() {
         interrupt(Step::Staged, true, Some(OLD));
     }
 
+    #[test]
     fn interrupted_half_written_keeps_the_old_value() {
         interrupt(Step::HalfWritten, true, Some(OLD));
     }
 
+    #[test]
     fn interrupted_after_the_flush_keeps_the_old_value() {
         interrupt(Step::Flushed, true, Some(OLD));
         interrupt(Step::Unnamed, true, Some(OLD));
     }
 
+    #[test]
     fn interrupted_after_the_replace_reads_the_new_value() {
         interrupt(Step::Replaced, true, Some(NEW));
     }
 
+    #[test]
     fn interrupted_first_write_reads_as_absent() {
         interrupt(Step::HalfWritten, false, None);
-    }
-
-    /// A process killed at any step of a write leaves the old whole value
-    /// or the new whole value, never a mix, and the next write proceeds.
-    ///
-    /// Limit: `sync_all` matters only on power loss, which no test here can
-    /// cause; a killed process loses nothing the kernel already holds.
-    #[test]
-    fn file_store_interruption_matrix() {
-        run_table(
-            "file_store_interruption_matrix",
-            &[
-                (
-                    "interrupted_after_the_lock_keeps_the_old_value",
-                    interrupted_after_the_lock_keeps_the_old_value,
-                ),
-                (
-                    "interrupted_with_an_empty_staged_file_keeps_the_old_value",
-                    interrupted_with_an_empty_staged_file_keeps_the_old_value,
-                ),
-                (
-                    "interrupted_half_written_keeps_the_old_value",
-                    interrupted_half_written_keeps_the_old_value,
-                ),
-                (
-                    "interrupted_after_the_flush_keeps_the_old_value",
-                    interrupted_after_the_flush_keeps_the_old_value,
-                ),
-                (
-                    "interrupted_after_the_replace_reads_the_new_value",
-                    interrupted_after_the_replace_reads_the_new_value,
-                ),
-                (
-                    "interrupted_first_write_reads_as_absent",
-                    interrupted_first_write_reads_as_absent,
-                ),
-            ],
-        );
     }
 
     /// Two stores on one directory, in two threads, both write from the
@@ -1026,9 +997,9 @@ mod tests {
         } else {
             b"second"
         };
-        let stored = FileStore::new(dirs_in(&dir))
+        let stored_value = FileStore::new(dirs_in(&dir))
             .read(&NOTES, 1024)
             .expect("the value reads");
-        assert_eq!(stored.bytes.as_deref(), Some(winner));
+        assert_eq!(stored_value.bytes.as_deref(), Some(winner));
     }
 }

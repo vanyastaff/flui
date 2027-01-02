@@ -15,7 +15,7 @@
 - **`flui-testing`**: `Tester::semantics_action` and `Tester::set_value` (with their `try_`
   forms) ask an element for an action by name, as assistive technology does, with no pointer
   and no key.
-- **`flui-testing`**: `Tester::audit` and `Settled::audit` judge the frame shown by the
+- **`flui-testing`**: `Tester::audit` and `StillFrame::audit` judge the frame shown by the
   accessibility rules a test names and return the window's report. A finding, or a rule that
   did not run, is `TestError::AuditFailed` with the report.
 - **`flui-protocol`**: protocol 0.40. A wheel's scroll action (`WheelAction::Scroll`) gains
@@ -38,7 +38,7 @@
   gesture back ahead of itself; `input.release` and the end of the lease whose source began it
   take it back as cancelled; and a host with no lease refuses a sequence that leaves one open
   (`LeftHeld`, which counts `gestures` beside `pointers` and `keys`).
-- **`flui-protocol`**: `Released` has the field `gestures`, the scroll or trackpad gestures a
+- **`flui-protocol`**: `ReleasedInput` has the field `gestures`, the scroll or trackpad gestures a
   release took back, left out of the wire when it is zero.
 - **`flui-protocol`**: `WheelAction::Scroll` and `PlannedInput::Scroll` have the fields
   `precision` and `phase`, which a struct literal now names.

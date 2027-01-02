@@ -58,11 +58,11 @@ pub(crate) fn read_inherited(
         None => read(provided.value),
         Some(asked) => {
             /// Records what the read asked for when it returns or unwinds.
-            struct Asked<'a, F: Fn(crate::view::FieldSet)> {
+            struct FieldRecorder<'a, F: Fn(crate::view::FieldSet)> {
                 asked: &'a std::cell::Cell<crate::view::FieldSet>,
                 record: F,
             }
-            impl<F: Fn(crate::view::FieldSet)> Drop for Asked<'_, F> {
+            impl<F: Fn(crate::view::FieldSet)> Drop for FieldRecorder<'_, F> {
                 fn drop(&mut self) {
                     let asked = self.asked.get();
                     if !asked.is_empty() {
@@ -70,7 +70,7 @@ pub(crate) fn read_inherited(
                     }
                 }
             }
-            let _asked = Asked { asked, record };
+            let _asked = FieldRecorder { asked, record };
             read(provided.value);
         }
     }
@@ -124,9 +124,9 @@ pub(crate) struct BuildCapabilities<'b> {
     pub(crate) pipeline_owner: Option<flui_rendering::pipeline::PipelineCell>,
     /// The presentation's keep-alive table, so an item can take a hold on the
     /// lazy sliver child it lives inside from `init_state`.
-    pub(crate) keep_alive: crate::owner::KeepAliveHolds,
+    pub(crate) keep_alive: &'b crate::owner::KeepAliveHolds,
     /// The presentation's unmount hooks, for `on_unmount` from `init_state`.
-    pub(crate) unmount_hooks: crate::owner::UnmountHooks,
+    pub(crate) unmount_hooks: &'b crate::owner::UnmountHooks,
     /// The owner's reactive graph with the building element as its reader:
     /// the sink every signal read in this build subscribes through.
     pub(crate) reads: ElementReads<'b>,
@@ -136,11 +136,11 @@ pub(crate) struct LiveBuildContext<'b> {
     element_id: ElementId,
     depth: usize,
     tree: &'b ElementTree,
-    /// Owned rebuild capability for `element_id`, minted by `make_build_ctx`
-    /// from the element's own core. Cloned out by
-    /// [`LifecycleContext::rebuild_handle`]; the build itself never schedules —
-    /// `build` sees this context as a `BuildContext`, which cannot hand it out.
-    rebuild: crate::RebuildHandle,
+    /// Borrowed scheduler for minting a [`crate::RebuildHandle`] on demand in
+    /// [`LifecycleContext::rebuild_handle`]. `build` sees this context as a
+    /// `BuildContext`, which cannot acquire one, so borrowing avoids an atomic
+    /// `Arc` clone/drop on every element build.
+    external_scheduler: &'b crate::owner::ExternalBuildScheduler,
     /// What the binding and the element's core handed this context.
     capabilities: BuildCapabilities<'b>,
 }
@@ -152,14 +152,14 @@ impl<'b> LiveBuildContext<'b> {
         element_id: ElementId,
         depth: usize,
         tree: &'b ElementTree,
-        rebuild: crate::RebuildHandle,
+        external_scheduler: &'b crate::owner::ExternalBuildScheduler,
         capabilities: BuildCapabilities<'b>,
     ) -> Self {
         Self {
             element_id,
             depth,
             tree,
-            rebuild,
+            external_scheduler,
             capabilities,
         }
     }
@@ -416,7 +416,7 @@ impl BuildContext for LiveBuildContext<'_> {
 
 impl LifecycleContext for LiveBuildContext<'_> {
     fn rebuild_handle(&self) -> crate::RebuildHandle {
-        self.rebuild.clone()
+        crate::RebuildHandle::new(self.external_scheduler.clone(), self.element_id)
     }
     fn writer_source(&self) -> crate::WriterSource {
         crate::WriterSource::new(self.capabilities.reads.graph().clone())

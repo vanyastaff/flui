@@ -1,0 +1,17 @@
+error[E0308]: mismatched types
+ --> tests/ui/thread_boundary/animation_registry_scope_maybe_of_in_build_does_not_compile.rs:5:46
+  |
+5 |     let _ = AnimationRegistryScope::maybe_of(ctx);
+  |             -------------------------------- ^^^ expected trait `LifecycleContext`, found trait `BuildContext`
+  |             |
+  |             arguments to this function are incorrect
+  |
+  = note: expected reference `&dyn LifecycleContext`
+             found reference `&dyn BuildContext`
+note: associated function defined here
+ --> crates/flui-view/src/environment/animation_registry_scope.rs
+  |
+  | impl AnimationRegistryScope {
+...
+  |     pub fn maybe_of(ctx: &dyn LifecycleContext) -> Option<AnimationRegistry> {
+  |            ^^^^^^^^

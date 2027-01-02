@@ -21,7 +21,7 @@ use flui_sdk::geometry::{Point, Rect};
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::{Alignment, DrawOp, TrackTime};
 use flui_sdk::platform::{MotionPreference, SystemPreferences};
-use flui_sdk::view::environment::VsyncScope;
+use flui_sdk::view::environment::AnimationRegistryScope;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
     Align, ColoredBox, GestureDetector, OverflowBox, Row, SizedBox, Text, WidgetState,
@@ -694,7 +694,7 @@ fn a_primary_release_under_another_button_ends_the_press() {
 /// layer, as under reduced motion.
 #[test]
 fn a_well_without_a_frame_clock_shows_the_pressed_layer() {
-    let mut t = mount(VsyncScope::detached(tinted(well())));
+    let mut t = mount(AnimationRegistryScope::detached(tinted(well())));
     down(&mut t, 50.0, 20.0);
     t.pump();
     assert_eq!(waves(&mut t), [], "no wave without a clock");

@@ -19,11 +19,11 @@ use flui_view::{
 
 /// A render view that shows `datum`: its box asks for that many pixels of width.
 #[derive(Clone)]
-pub(crate) struct Shown {
+pub(crate) struct WidthBox {
     pub(crate) datum: usize,
 }
 
-impl RenderView for Shown {
+impl RenderView for WidthBox {
     type Protocol = BoxProtocol;
     type RenderObject = RenderSizedBox;
 
@@ -40,7 +40,7 @@ impl RenderView for Shown {
     }
 }
 
-impl View for Shown {
+impl View for WidthBox {
     fn create_element(self: Rc<Self>) -> ElementKind {
         ElementKind::render_variable(self)
     }
@@ -50,8 +50,9 @@ impl View for Shown {
 pub(crate) fn datum_at(page: &LazyPage, child: ElementId) -> usize {
     let id = page.render_id(child).expect("the row has a render object");
     page.pipeline.with(|pipeline| {
-        let shown: &RenderSizedBox = pipeline.render_object(id).expect("the row is a `Shown`");
-        shown.width().expect("a row asks for a width") as usize
+        let width_box: &RenderSizedBox =
+            pipeline.render_object(id).expect("the row is a `WidthBox`");
+        width_box.width().expect("a row asks for a width") as usize
     })
 }
 
@@ -86,7 +87,7 @@ pub(crate) enum RowKey {
     Global(GlobalKey<RowState>),
 }
 
-/// A component over the [`Shown`] of its datum.
+/// A component over the [`WidthBox`] of its datum.
 #[derive(Clone, Default)]
 pub(crate) struct Row {
     pub(crate) datum: usize,
@@ -112,7 +113,7 @@ impl StatefulView for Row {
 
 impl ViewState<Row> for RowState {
     fn build(&self, view: &Row, _ctx: &dyn BuildContext) -> impl IntoView {
-        Shown { datum: view.datum }.boxed()
+        WidthBox { datum: view.datum }.boxed()
     }
 }
 
@@ -157,19 +158,19 @@ impl Calls {
         self.indices.take()
     }
 
-    /// A builder of a [`Shown`] at every index `holds` accepts, recorded here.
+    /// A builder of a [`WidthBox`] at every index `holds` accepts, recorded here.
     pub(crate) fn builder(&self, holds: impl Fn(usize) -> bool + 'static) -> ItemBuilder<usize> {
         let calls = self.clone();
         Rc::new(move |index| {
             calls.indices.borrow_mut().push(index);
-            holds(index).then(|| Shown { datum: index }.boxed())
+            holds(index).then(|| WidthBox { datum: index }.boxed())
         })
     }
 }
 
 /// The [`BoxedView`] at every index, for a list whose rows a test tells by index alone.
 pub(crate) fn numbered() -> ItemBuilder<usize> {
-    Rc::new(|index| -> Option<BoxedView> { Some(Shown { datum: index }.boxed()) })
+    Rc::new(|index| -> Option<BoxedView> { Some(WidthBox { datum: index }.boxed()) })
 }
 
 /// A sliver over the box `child`.

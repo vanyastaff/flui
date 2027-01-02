@@ -21,8 +21,8 @@ use flui_interaction::pointer::HitTestBehavior;
 use flui_painting::styling::Color;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::PointerDevice;
+use flui_testing::fixture::SharedSignal;
 use flui_testing::scenario::{FRAME, HeldPointer, TestWindow, Tester, WindowSpec};
-use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::prelude::*;
@@ -67,7 +67,7 @@ struct Slots {
 
 /// What a detector told.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Told {
+enum DetectorEvent {
     /// The detector was built with these slots, or its tree was taken away.
     Built(Option<Slots>),
     TapDown(PointerId),
@@ -91,7 +91,7 @@ enum Told {
 
 /// The gesture a detector took.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Taken {
+enum GestureKind {
     Tap,
     LongPress,
     DoubleTap,
@@ -100,23 +100,23 @@ enum Taken {
     Pair,
 }
 
-impl Told {
+impl DetectorEvent {
     /// The gesture this says the detector took, if it does.
-    fn taken(self) -> Option<Taken> {
+    fn kind(self) -> Option<GestureKind> {
         Some(match self {
-            Self::Tap => Taken::Tap,
-            Self::LongPress => Taken::LongPress,
-            Self::DoubleTap => Taken::DoubleTap,
-            Self::DragStart => Taken::Drag,
-            Self::ScaleStart => Taken::Scale,
-            Self::Pair => Taken::Pair,
+            Self::Tap => GestureKind::Tap,
+            Self::LongPress => GestureKind::LongPress,
+            Self::DoubleTap => GestureKind::DoubleTap,
+            Self::DragStart => GestureKind::Drag,
+            Self::ScaleStart => GestureKind::Scale,
+            Self::Pair => GestureKind::Pair,
             _ => return None,
         })
     }
 }
 
 /// Everything told, with the detector that told it.
-type Log = Rc<RefCell<Vec<(usize, Told)>>>;
+type Log = Rc<RefCell<Vec<(usize, DetectorEvent)>>>;
 
 /// The slots of the detectors, or none while the tree is without them.
 type Given = Option<[Slots; DEEP]>;
@@ -145,11 +145,13 @@ impl ViewState<Nest> for NestState {
         let mut child: BoxedView = ColoredBox::new(Color::RED).boxed();
         let Some(given) = self.given.get(ctx) else {
             let mut log = view.log.borrow_mut();
-            log.extend((0..DEEP).map(|at| (at, Told::Built(None))));
+            log.extend((0..DEEP).map(|at| (at, DetectorEvent::Built(None))));
             return child;
         };
         for (at, slots) in given.into_iter().enumerate().rev() {
-            view.log.borrow_mut().push((at, Told::Built(Some(slots))));
+            view.log
+                .borrow_mut()
+                .push((at, DetectorEvent::Built(Some(slots))));
             child = detector(at, slots, &view.log, child).boxed();
             if at > 0 {
                 child = Padding::all(INSET).child(child).boxed();
@@ -160,9 +162,9 @@ impl ViewState<Nest> for NestState {
 }
 
 fn detector(at: usize, slots: Slots, log: &Log, child: BoxedView) -> GestureDetector {
-    let tell = |told: Told| {
+    let tell = |detector_event: DetectorEvent| {
         let log = Rc::clone(log);
-        move |_: &mut EventContext<'_>| log.borrow_mut().push((at, told))
+        move |_: &mut EventContext<'_>| log.borrow_mut().push((at, detector_event))
     };
     macro_rules! tell {
         ($told:expr) => {{
@@ -182,18 +184,20 @@ fn detector(at: usize, slots: Slots, log: &Log, child: BoxedView) -> GestureDete
         .essential_gestures("the gestures are what the test is about");
     if slots.tap {
         detector = detector
-            .on_tap(tell(Told::Tap))
-            .on_tap_down(tell!(|it: TapDownDetails| Told::TapDown(it.pointer)))
-            .on_tap_up(tell!(|it: TapUpDetails| Told::TapUp(it.pointer)))
-            .on_tap_cancel(tell!(|it: TapDetails| Told::TapCancel(it.pointer)));
+            .on_tap(tell(DetectorEvent::Tap))
+            .on_tap_down(tell!(|it: TapDownDetails| DetectorEvent::TapDown(
+                it.pointer
+            )))
+            .on_tap_up(tell!(|it: TapUpDetails| DetectorEvent::TapUp(it.pointer)))
+            .on_tap_cancel(tell!(|it: TapDetails| DetectorEvent::TapCancel(it.pointer)));
     }
     if slots.long_press {
-        detector = detector.on_long_press(tell(Told::LongPress));
+        detector = detector.on_long_press(tell(DetectorEvent::LongPress));
     }
     if slots.double_tap {
         detector = detector
-            .on_double_tap(tell(Told::DoubleTap))
-            .on_double_tap_down(tell!(|_| Told::DoubleTapDown));
+            .on_double_tap(tell(DetectorEvent::DoubleTap))
+            .on_double_tap_down(tell!(|_| DetectorEvent::DoubleTapDown));
     }
     if let Some(way) = slots.drag {
         let strategy = if slots.carries {
@@ -208,24 +212,26 @@ fn detector(at: usize, slots: Slots, log: &Log, child: BoxedView) -> GestureDete
         };
         detector = detector.drag(
             slot.pointer_strategy(strategy)
-                .on_down(tell!(|_| Told::DragDown))
-                .on_start(tell!(|_| Told::DragStart))
-                .on_update(tell!(|_| Told::DragUpdate))
-                .on_end(tell!(|it: DragEndDetails| Told::DragEnd(it.reason)))
-                .on_cancel(tell(Told::DragCancel)),
+                .on_down(tell!(|_| DetectorEvent::DragDown))
+                .on_start(tell!(|_| DetectorEvent::DragStart))
+                .on_update(tell!(|_| DetectorEvent::DragUpdate))
+                .on_end(tell!(|it: DragEndDetails| DetectorEvent::DragEnd(
+                    it.reason
+                )))
+                .on_cancel(tell(DetectorEvent::DragCancel)),
         );
     }
     if slots.scale {
         detector = detector.transform(
             TransformSlot::new()
-                .on_start(tell!(|_| Told::ScaleStart))
-                .on_update(tell!(|_| Told::ScaleUpdate))
-                .on_end(tell!(|_| Told::ScaleEnd))
-                .on_cancel(tell(Told::ScaleCancel)),
+                .on_start(tell!(|_| DetectorEvent::ScaleStart))
+                .on_update(tell!(|_| DetectorEvent::ScaleUpdate))
+                .on_end(tell!(|_| DetectorEvent::ScaleEnd))
+                .on_cancel(tell(DetectorEvent::ScaleCancel)),
         );
     }
     if slots.pair {
-        detector = detector.on_multi_tap(MultiTapCount::TWO, tell!(|_| Told::Pair));
+        detector = detector.on_multi_tap(MultiTapCount::TWO, tell!(|_| DetectorEvent::Pair));
     }
     detector.child(child)
 }
@@ -256,21 +262,21 @@ enum Drag {
 
 impl UnderWay {
     /// Take what the detector told next, or say what is wrong with it.
-    fn take(&mut self, told: Told) -> Result<(), &'static str> {
+    fn take(&mut self, detector_event: DetectorEvent) -> Result<(), &'static str> {
         let holds = |held: bool, wrong: &'static str| if held { Ok(()) } else { Err(wrong) };
         let lifted = std::mem::take(&mut self.lifted);
         holds(
-            !lifted || told == Told::Tap,
+            !lifted || detector_event == DetectorEvent::Tap,
             "a tap up came without its tap",
         )?;
-        match told {
+        match detector_event {
             // The tree without the detectors: what is under way ends in the callbacks it began in,
             // and nothing new begins.
-            Told::Built(None) => {
+            DetectorEvent::Built(None) => {
                 self.slots = Slots::default();
                 Ok(())
             }
-            Told::Built(Some(slots)) => {
+            DetectorEvent::Built(Some(slots)) => {
                 if !slots.tap {
                     self.pressed.clear();
                 }
@@ -282,30 +288,32 @@ impl UnderWay {
                 self.slots = slots;
                 Ok(())
             }
-            Told::TapDown(pointer) => {
+            DetectorEvent::TapDown(pointer) => {
                 self.pressed.push(pointer);
                 holds(self.slots.tap, "a cleared tap was told a down")
             }
-            Told::TapUp(pointer) => {
+            DetectorEvent::TapUp(pointer) => {
                 self.lifted = true;
                 holds(self.slots.tap, "a cleared tap was told an up")?;
                 holds(self.end(pointer), "a contact that was not pressed went up")
             }
-            Told::TapCancel(pointer) => holds(
+            DetectorEvent::TapCancel(pointer) => holds(
                 self.end(pointer),
                 "a contact that was not pressed was cancelled",
             ),
-            Told::Tap => holds(lifted, "a tap came without its up"),
-            Told::LongPress => holds(self.slots.long_press, "a cleared long press was told"),
-            Told::DoubleTapDown => {
+            DetectorEvent::Tap => holds(lifted, "a tap came without its up"),
+            DetectorEvent::LongPress => {
+                holds(self.slots.long_press, "a cleared long press was told")
+            }
+            DetectorEvent::DoubleTapDown => {
                 self.second_down = true;
                 holds(self.slots.double_tap, "a cleared double tap was told")
             }
-            Told::DoubleTap => {
+            DetectorEvent::DoubleTap => {
                 let down = std::mem::take(&mut self.second_down) && self.slots.double_tap;
                 holds(down, "a double tap came without its down, or its slot")
             }
-            Told::DragDown => {
+            DetectorEvent::DragDown => {
                 // A drag that may go on with another finger is told of each, and ends once.
                 let joins = self.slots.carries && self.drag != Drag::Idle;
                 let may = self.slots.drag.is_some() && (joins || self.drag == Drag::Idle);
@@ -314,31 +322,35 @@ impl UnderWay {
                 }
                 holds(may, "a drag went down in a drag, or without its slot")
             }
-            Told::DragStart => {
+            DetectorEvent::DragStart => {
                 let down = self.drag == Drag::Down;
                 self.drag = Drag::Started;
                 holds(down, "a drag started without its down")
             }
-            Told::DragUpdate => holds(self.drag == Drag::Started, "a drag not started moved"),
-            Told::DragEnd(_) => {
+            DetectorEvent::DragUpdate => {
+                holds(self.drag == Drag::Started, "a drag not started moved")
+            }
+            DetectorEvent::DragEnd(_) => {
                 let started = self.drag == Drag::Started;
                 self.drag = Drag::Idle;
                 holds(started, "a drag not started ended")
             }
-            Told::DragCancel => {
+            DetectorEvent::DragCancel => {
                 let down = self.drag == Drag::Down;
                 self.drag = Drag::Idle;
                 holds(down, "a drag was cancelled that was not only down")
             }
-            Told::ScaleStart => {
+            DetectorEvent::ScaleStart => {
                 let idle = !self.scale && self.slots.scale;
                 self.scale = true;
                 holds(idle, "a scale started in a scale, or without its slot")
             }
-            Told::ScaleUpdate => holds(self.scale, "a scale not started moved"),
-            Told::ScaleEnd => holds(std::mem::take(&mut self.scale), "a scale not started ended"),
-            Told::Pair => holds(self.slots.pair, "a cleared tap of two was told"),
-            Told::ScaleCancel => holds(
+            DetectorEvent::ScaleUpdate => holds(self.scale, "a scale not started moved"),
+            DetectorEvent::ScaleEnd => {
+                holds(std::mem::take(&mut self.scale), "a scale not started ended")
+            }
+            DetectorEvent::Pair => holds(self.slots.pair, "a cleared tap of two was told"),
+            DetectorEvent::ScaleCancel => holds(
                 std::mem::take(&mut self.scale),
                 "a scale not started was cancelled",
             ),
@@ -522,17 +534,17 @@ impl<'a> Run<'a> {
     }
 
     /// Hold what was told since the last call to what the callbacks promise.
-    fn read(&mut self, step: &Step) -> Vec<(usize, Told)> {
+    fn read(&mut self, step: &Step) -> Vec<(usize, DetectorEvent)> {
         let log = self.log.borrow();
         let new = log[self.read..].to_vec();
-        for (offset, &(at, told)) in new.iter().enumerate() {
-            let taken = self.under_way[at].take(told);
-            self.reached
-                .scaled
-                .reach_if(told == Told::ScaleStart && !matches!(step, Step::Plain(..)));
+        for (offset, &(at, detector_event)) in new.iter().enumerate() {
+            let taken = self.under_way[at].take(detector_event);
+            self.reached.scaled.reach_if(
+                detector_event == DetectorEvent::ScaleStart && !matches!(step, Step::Plain(..)),
+            );
             self.reached
                 .lost
-                .reach_if(matches!(told, Told::TapCancel(_)));
+                .reach_if(matches!(detector_event, DetectorEvent::TapCancel(_)));
             if let Err(wrong) = taken {
                 panic!(
                     "{wrong}: detector {at} at {step:?}, told {:?}, after {:?}, slots {:?}",
@@ -629,24 +641,24 @@ impl<'a> Run<'a> {
 
     /// The detectors that take `plain`, in the order they tell of it: of those under the pointer,
     /// the innermost that has the slot. None where the model does not know.
-    fn takers(&self, depth: usize, plain: Plain) -> Option<Vec<(usize, Taken)>> {
+    fn takers(&self, depth: usize, plain: Plain) -> Option<Vec<(usize, GestureKind)>> {
         let hit = if self.away {
             &[][..]
         } else {
             &self.slots[..=depth]
         };
         let innermost = |has: &dyn Fn(&Slots) -> bool| hit.iter().rposition(has);
-        let tap = innermost(&|it| it.tap).map(|at| (at, Taken::Tap));
-        let double_tap = innermost(&|it| it.double_tap).map(|at| (at, Taken::DoubleTap));
-        let long_press = innermost(&|it| it.long_press).map(|at| (at, Taken::LongPress));
-        let pair = innermost(&|it| it.pair).map(|at| (at, Taken::Pair));
+        let tap = innermost(&|it| it.tap).map(|at| (at, GestureKind::Tap));
+        let double_tap = innermost(&|it| it.double_tap).map(|at| (at, GestureKind::DoubleTap));
+        let long_press = innermost(&|it| it.long_press).map(|at| (at, GestureKind::LongPress));
+        let pair = innermost(&|it| it.pair).map(|at| (at, GestureKind::Pair));
         // An axis takes a stroke along it from a free pan, whichever is within the other.
         let stroke = |along: Way| {
             innermost(&|it| it.drag == Some(along))
                 .or_else(|| innermost(&|it| it.drag == Some(Way::Free)))
-                .map(|at| (at, Taken::Drag))
+                .map(|at| (at, GestureKind::Drag))
         };
-        let twice = |one: (usize, Taken)| vec![one, one];
+        let twice = |one: (usize, GestureKind)| vec![one, one];
         Some(match plain {
             Plain::Tap => Vec::from_iter(tap),
             Plain::TwoTaps => double_tap
@@ -663,7 +675,9 @@ impl<'a> Run<'a> {
             Plain::Pair => Vec::from_iter(pair.or(tap)),
             // Each finger of a pinch may drag by itself.
             Plain::Pinch if hit.iter().any(|it| it.drag.is_some()) => return None,
-            Plain::Pinch => Vec::from_iter(innermost(&|it| it.scale).map(|at| (at, Taken::Scale))),
+            Plain::Pinch => {
+                Vec::from_iter(innermost(&|it| it.scale).map(|at| (at, GestureKind::Scale)))
+            }
         })
     }
 
@@ -718,25 +732,25 @@ impl<'a> Run<'a> {
             one
         });
         self.tester.pump_for(REST);
-        let told = self.read(step);
-        let taken: Vec<(usize, Taken)> = told
+        let detector_events = self.read(step);
+        let kinds: Vec<(usize, GestureKind)> = detector_events
             .iter()
-            .filter_map(|&(at, told)| Some((at, told.taken()?)))
+            .filter_map(|&(at, detector_event)| Some((at, detector_event.kind()?)))
             .collect();
         if let Some(expected) = expected {
             assert_eq!(
-                taken, expected,
-                "{plain:?} in detector {depth} of {:?}, a mouse: {mouse}, told {told:?}",
+                kinds, expected,
+                "{plain:?} in detector {depth} of {:?}, a mouse: {mouse}, told {detector_events:?}",
                 self.slots
             );
-            for (_, taken) in taken {
+            for (_, taken) in kinds {
                 match taken {
-                    Taken::Tap => self.reached.tapped.reach(),
-                    Taken::LongPress => self.reached.pressed.reach(),
-                    Taken::DoubleTap => self.reached.doubled.reach(),
-                    Taken::Drag => self.reached.dragged.reach(),
-                    Taken::Scale => self.reached.pinched.reach(),
-                    Taken::Pair => self.reached.paired.reach(),
+                    GestureKind::Tap => self.reached.tapped.reach(),
+                    GestureKind::LongPress => self.reached.pressed.reach(),
+                    GestureKind::DoubleTap => self.reached.doubled.reach(),
+                    GestureKind::Drag => self.reached.dragged.reach(),
+                    GestureKind::Scale => self.reached.pinched.reach(),
+                    GestureKind::Pair => self.reached.paired.reach(),
                 }
             }
         }
@@ -816,7 +830,10 @@ fn waiting_tap(reached: &Reached) -> Run<'_> {
 }
 
 fn told_a_tap(run: &Run<'_>) -> bool {
-    run.log.borrow().iter().any(|&(_, told)| told == Told::Tap)
+    run.log
+        .borrow()
+        .iter()
+        .any(|&(_, detector_event)| detector_event == DetectorEvent::Tap)
 }
 
 #[test]

@@ -18,7 +18,7 @@ use crate::build::apple_opening::ApplePlatform;
 use crate::build::error::{BuildError, BuildResult};
 use crate::build::platform::{AppBundle, BuilderContext};
 use crate::build::staging::{RunTool, ToolRunner};
-use crate::build::util::cargo;
+use crate::build::toolchain::cargo;
 use crate::declarations::{Build, Declarations};
 
 /// The most bytes a provisioning profile file is read with. A profile is
@@ -173,12 +173,12 @@ struct Profile {
     bytes: Vec<u8>,
     /// What it states and the certificate checked against it, read on a
     /// host that signs; `None` in a dry run on a host that cannot decode it.
-    decoded: Option<Decoded>,
+    decoded: Option<DecodedProfile>,
 }
 
 /// A decoded profile and the certificate that signs with it.
 #[derive(Debug, Clone, PartialEq)]
-struct Decoded {
+struct DecodedProfile {
     profile: ProvisioningProfile,
     /// The upper-case SHA-1 of the certificate that signs: the hash
     /// `identity` names, or the one the keychain holds under its common
@@ -351,7 +351,7 @@ impl Plan {
             });
         }
         needs_host(request)?;
-        let decoded = if request.host_signs {
+        let decoded_profile = if request.host_signs {
             let plist = (request.decode)(&bytes).map_err(|reason| Error::Undecodable {
                 path: source.clone(),
                 reason,
@@ -363,7 +363,7 @@ impl Plan {
                         refusal,
                     }
                 })?;
-            Some(Decoded {
+            Some(DecodedProfile {
                 profile,
                 certificate: signing_certificate(&identity, request.list_identities)?,
             })
@@ -379,7 +379,7 @@ impl Plan {
                     team,
                     source,
                     bytes,
-                    decoded,
+                    decoded: decoded_profile,
                 })),
             },
         };
@@ -399,7 +399,7 @@ impl Plan {
             } => profile
                 .decoded
                 .as_ref()
-                .map(|decoded| decoded.profile.app_id_prefix()),
+                .map(|decoded_profile| decoded_profile.profile.app_id_prefix()),
             _ => None,
         }
     }
@@ -512,10 +512,10 @@ impl Plan {
             profile
                 .decoded
                 .as_ref()
-                .map_or((profile.team.as_str(), None), |decoded| {
+                .map_or((profile.team.as_str(), None), |decoded_profile| {
                     (
-                        decoded.profile.app_id_prefix(),
-                        decoded.profile.get_task_allow(platform),
+                        decoded_profile.profile.app_id_prefix(),
+                        decoded_profile.profile.get_task_allow(platform),
                     )
                 });
         Some(Entitlements::new(
@@ -548,15 +548,15 @@ impl Plan {
         else {
             return Ok(());
         };
-        let Some(decoded) = &profile.decoded else {
+        let Some(decoded_profile) = &profile.decoded else {
             return Ok(());
         };
-        decoded
+        decoded_profile
             .profile
             .check(
                 self.platform.apple(),
                 &profile.team,
-                &decoded.certificate,
+                &decoded_profile.certificate,
                 &entitlements,
                 self.clock.now(),
             )

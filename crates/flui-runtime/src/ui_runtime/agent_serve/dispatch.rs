@@ -1,7 +1,7 @@
 //! The one place that runs a window method: the row of the protocol's table a call is, run with
 //! the hold its words name (ADR-0421 §3).
 //!
-//! Only this module makes a [`Dispatching`], and [`Held::of`] takes one, so a handler has the hold
+//! Only this module makes a [`Dispatching`], and [`LeaseHold::of`] takes one, so a handler has the hold
 //! of its row and cannot make itself another.
 
 use std::cell::RefCell;
@@ -17,10 +17,10 @@ use flui_view::__runtime::{LeaseId, Reply, TakenCall, WindowCall};
 use super::{Annotate, Annotations, Answer, PanicAnswer, Serve, ServeContext};
 use crate::ui_runtime::UiRuntime;
 use crate::ui_runtime::agent::{self, AgentError, ReplySender, send_reply};
-use crate::ui_runtime::agent_lease::{Held, Kind, hold};
+use crate::ui_runtime::agent_lease::{Kind, LeaseHold, hold};
 use crate::ui_runtime::commands::DrainReport;
 
-/// What makes a [`Held`]: only the dispatch of a row has one.
+/// What makes a [`LeaseHold`]: only the dispatch of a row has one.
 pub(in crate::ui_runtime) struct Dispatching(());
 
 /// The kind of hold a row's words name.
@@ -120,7 +120,7 @@ impl UiRuntime {
         let reply = ReplySender::new(reply, window, agent::issued_of(state), |_, _| {});
         let annotations = Annotations {
             presentation: state,
-            held: Held::of(&Dispatching(()), state, lease),
+            held: LeaseHold::of(&Dispatching(()), state, lease),
         };
         let annotated = catch(|| M::annotate(annotations, params));
         match annotated {
@@ -192,7 +192,7 @@ impl UiRuntime {
             issued,
             if_panics: PanicAnswer(RefCell::new(AgentError::Panicked)),
             caught: FirstPanic::new(),
-            held: Held::of(&Dispatching(()), state, lease),
+            held: LeaseHold::of(&Dispatching(()), state, lease),
             lease,
             role,
             wake_after: false,

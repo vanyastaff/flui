@@ -1,10 +1,10 @@
-error[E0599]: no method named `register` found for struct `Vsync` in the current scope
+error[E0599]: no method named `register` found for struct `AnimationRegistry` in the current scope
  --> crates/flui-animation/tests/compile_fail/registering_a_bare_controller_does_not_compile.rs:8:25
   |
 8 |     let seat = registry.register(controller.clone());
-  |                         ^^^^^^^^ method not found in `Vsync`
+  |                         ^^^^^^^^ method not found in `AnimationRegistry`
 
-error[E0599]: no method named `try_register` found for struct `Vsync` in the current scope
+error[E0599]: no method named `try_register` found for struct `AnimationRegistry` in the current scope
  --> crates/flui-animation/tests/compile_fail/registering_a_bare_controller_does_not_compile.rs:9:22
   |
 9 |     let _ = registry.try_register(&controller);
@@ -24,7 +24,7 @@ error[E0624]: method `unregister` is private
 10 |     registry.unregister(&seat);
    |              ^^^^^^^^^^ private method
    |
-  ::: crates/flui-animation/src/vsync.rs
+  ::: crates/flui-animation/src/animation_registry.rs
    |
-   |     pub(crate) fn unregister(&self, id: &VsyncRegistration) {
-   |     ------------------------------------------------------- private method defined here
+   |     pub(crate) fn unregister(&self, id: &AnimationRegistration) {
+   |     ----------------------------------------------------------- private method defined here

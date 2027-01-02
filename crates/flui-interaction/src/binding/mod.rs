@@ -1029,7 +1029,7 @@ impl GestureBinding {
     ///
     /// Use this when you already have a hit test result or want to
     /// manually control hit testing.
-    pub fn handle_pointer_event_with_result(&self, event: &PointerEvent, result: &HitTestResult) {
+    pub fn handle_hit_tested_pointer_event(&self, event: &PointerEvent, result: &HitTestResult) {
         self.handle_pointer_event(event, |_| result.clone());
     }
 
@@ -1478,7 +1478,9 @@ impl GestureBinding {
         };
         failure.invoke(|| self.pointer_router.close_with_mode(router_mode));
         for (_, route) in routes {
-            route.resampler.clear();
+            if let Some(resampler) = route.resampler.as_ref() {
+                resampler.clear();
+            }
             if let Some(token) = route.token.as_ref() {
                 token.retire_route_for_close(&mut failure);
             }
@@ -1935,7 +1937,9 @@ impl GestureBinding {
                             tap.latch_motion(Offset::new(at.x, at.y));
                         }
                     }
-                    if self.is_resampling_enabled() {
+                    if self.is_resampling_enabled()
+                        && let Some(resampler) = resampler
+                    {
                         resampler.add_event_with_arrival(event.clone(), self.clock.now());
                     } else {
                         // A contact queues under the surface that admitted it.
@@ -1988,8 +1992,9 @@ impl GestureBinding {
                     let pressed = !pointer_move.buttons.is_empty()
                         || pointer_move.pointer.kind == PointerKind::Touch;
                     let tracked = MouseTracker::tracks(event);
+                    let skipped_hit_test = pressed && (!tracked || self.is_hover_frozen());
                     let mut retired = FirstPanic::new();
-                    let fresh_hit_test = if pressed && !tracked {
+                    let fresh_hit_test = if skipped_hit_test {
                         keep_first(
                             &mut retired,
                             caught(|| drop(hit_test)),
@@ -2007,8 +2012,10 @@ impl GestureBinding {
                     // Resolve what the path means to hover while it is
                     // borrowed, then queue the path itself: the tracker's
                     // callbacks may queue a newer move, which this one must
-                    // not replace.
-                    let hover = tracked.then(|| MouseTracker::resolve_motion(&fresh_hit_test));
+                    // not replace. Re-check `is_hover_frozen()` after `hit_test`
+                    // so a reentrant unfreeze during `hit_test` still applies.
+                    let hover = (tracked && !skipped_hit_test && !self.is_hover_frozen())
+                        .then(|| MouseTracker::resolve_motion(&fresh_hit_test));
                     let (hit_test, kind) = if pressed {
                         fresh_hit_test.retire_metadata(&mut retired);
                         (HitTestResult::default(), PointerMotionKind::Contact)
@@ -2048,6 +2055,15 @@ impl GestureBinding {
                                 .apply_motion_on(surface, event, kind, hover);
                         });
                         keep_first(&mut retired, delivered, "hover tracking");
+                    } else if tracked {
+                        // Hover unfroze reentrantly after `hover` resolution was
+                        // skipped: still record `last_position` and clear
+                        // `refreshed_at` so the next refresh re-probes.
+                        keep_first(
+                            &mut retired,
+                            caught(|| self.mouse_tracker.follow_frozen_on(surface, event)),
+                            "reentrant unfrozen hover tracking",
+                        );
                     }
                     retired.resume();
                 }
@@ -2182,6 +2198,7 @@ impl GestureBinding {
                         keep_first(&mut first_panic, delivered, "button pending Move dispatch");
                     }
                     if self.is_resampling_enabled()
+                        && let Some(resampler) = resampler
                         && let Some(time) = crate::events::event_time(event)
                     {
                         resampler.flush_through(time, |movement| {
@@ -2853,97 +2870,46 @@ impl GestureBinding {
         }
     }
 
-    fn queue_pending_move(&self, key: MoveKey, mut pending: PendingMove) {
+    fn queue_pending_move(&self, key: MoveKey, pending: PendingMove) {
         let pointer_id = key.1;
         let generation = self.moves.allocate_generation();
-        let mut previous = self.moves.remove(key);
-        let mismatch = match (&mut previous, &mut pending) {
-            (
-                Some(PendingMoveState {
-                    pending:
-                        Some(PendingMove::Contact {
-                            event: previous,
-                            sequence: old,
-                        }),
-                    ..
-                }),
-                PendingMove::Contact {
-                    event: latest,
-                    sequence: new,
-                },
-            ) if old == new => match (previous, latest) {
-                (PointerEvent::Move(older), PointerEvent::Move(newer)) => {
-                    newer.try_coalesce_from(older).is_err()
-                }
-                _ => false,
-            },
-            (
-                Some(PendingMoveState {
-                    pending:
-                        Some(PendingMove::Hover {
-                            event: previous, ..
-                        }),
-                    ..
-                }),
-                PendingMove::Hover { event: latest, .. },
-            ) => match (previous, latest) {
-                (PointerEvent::Move(older), PointerEvent::Move(newer)) => {
-                    newer.try_coalesce_from(older).is_err()
-                }
-                _ => false,
-            },
-            _ => false,
-        };
-        if mismatch {
-            let prior = previous
-                .take()
-                .expect("BUG: a coalescing refusal has an older dispatch");
-            // Both packets are accepted. Publish the newer delivery debt before
-            // running the older packet's callbacks; reentry may replace or
-            // cancel it, and no later insertion may resurrect that old debt.
-            let replaced = self
-                .moves
-                .insert(key, PendingMoveState::queued(generation, pending));
-            let mut first_panic = match catch(|| match prior.pending.as_ref() {
-                Some(PendingMove::Contact { event, sequence })
-                    if self.contacts.is_current(pointer_id, *sequence) =>
-                {
-                    self.dispatch_on_cached_route(pointer_id, event)
-                }
-                Some(PendingMove::Hover { event, hit_test }) => {
-                    if self.is_hover_frozen() {
-                        self.dispatch_ephemeral(event, hit_test)
-                    } else {
-                        self.dispatch_ephemeral_with_hover_interleaved(event, hit_test)
+        // Commit or coalesce in one map lookup and retire any displaced
+        // ownership outside the map borrow.
+        match self.moves.coalesce_or_replace(key, generation, pending) {
+            move_coalescer::CoalesceOutcome::Coalesced(old) => drop(old),
+            move_coalescer::CoalesceOutcome::Replaced(previous) => drop(previous),
+            move_coalescer::CoalesceOutcome::Mismatch { prior } => {
+                // Both packets are accepted. The newer delivery debt is
+                // already published before running the older packet's
+                // callbacks; reentry may replace or cancel it, and no later
+                // insertion may resurrect that old debt.
+                let mut first_panic = match catch(|| match prior.pending.as_ref() {
+                    Some(PendingMove::Contact { event, sequence })
+                        if self.contacts.is_current(pointer_id, *sequence) =>
+                    {
+                        self.dispatch_on_cached_route(pointer_id, event)
                     }
-                }
-                _ => FirstPanic::new(),
-            }) {
-                Ok(failure) => failure,
-                Err(panic) => FirstPanic::from(panic),
-            };
-            let retired = caught(|| drop(prior));
-            keep_first(
-                &mut first_panic,
-                retired,
-                "older metadata packet retirement",
-            );
-            let retired = caught(|| drop(replaced));
-            keep_first(
-                &mut first_panic,
-                retired,
-                "replaced metadata packet retirement",
-            );
-            first_panic.resume();
-            return;
+                    Some(PendingMove::Hover { event, hit_test }) => {
+                        if self.is_hover_frozen() {
+                            self.dispatch_ephemeral(event, hit_test)
+                        } else {
+                            self.dispatch_ephemeral_with_hover_interleaved(event, hit_test)
+                        }
+                    }
+                    _ => FirstPanic::new(),
+                }) {
+                    Ok(failure) => failure,
+                    Err(panic) => FirstPanic::from(panic),
+                };
+                let retired = caught(|| drop(prior));
+                keep_first(
+                    &mut first_panic,
+                    retired,
+                    "older metadata packet retirement",
+                );
+                first_panic.resume();
+            }
         }
-        let replaced = self
-            .moves
-            .insert(key, PendingMoveState::queued(generation, pending));
-        // Commit the accepted replacement before retiring outgoing ownership,
-        // and never retire a route or payload while holding a map guard.
-        drop(previous);
-        drop(replaced);
     }
 
     /// End `pointer_id`'s sequence because a newer contact takes its place.
@@ -2990,7 +2956,9 @@ impl GestureBinding {
             tap.tell(&mut first_panic);
         }
         if let Some(cached) = cached {
-            cached.resampler.clear();
+            if let Some(resampler) = cached.resampler.as_ref() {
+                resampler.clear();
+            }
             let release = Self::release_route_capturing_panic(cached.token.clone());
             keep_first(&mut first_panic, release, "abandoned pointer route release");
             let dropped = caught(|| drop(cached));
@@ -3016,11 +2984,11 @@ impl GestureBinding {
             pending_moves,
             arena,
         } = detached;
-        if let Some(cached) = cached.as_ref() {
+        if let Some(resampler) = cached.as_ref().and_then(|c| c.resampler.as_ref()) {
             // The detached contact no longer owns a prepared delivery prefix.
             // Keep queued source samples for the terminal flush, but cancel
             // output already claimed by an outer, reentrant frame/input drive.
-            cached.resampler.cancel_prepared_events();
+            resampler.cancel_prepared_events();
         }
         let mut first_panic = FirstPanic::new();
         let note_close_failure = |first: &FirstPanic| {
@@ -3064,12 +3032,13 @@ impl GestureBinding {
         }
 
         if let Some(cached) = cached.as_ref()
-            && cached.resampler.is_tracked()
+            && let Some(resampler) = cached.resampler.as_ref()
+            && resampler.is_tracked()
         {
             if self.close.withholds_delivery() {
-                cached.resampler.clear();
+                resampler.clear();
             } else {
-                cached.resampler.stop(|event| {
+                resampler.stop(|event| {
                     if self.close.withholds_delivery() {
                         return;
                     }
@@ -3269,7 +3238,9 @@ impl GestureBinding {
         }
 
         for (_, cached) in cached_routes {
-            cached.resampler.clear();
+            if let Some(resampler) = cached.resampler.as_ref() {
+                resampler.clear();
+            }
             let route_cleanup = Self::release_route_capturing_panic(cached.token.clone());
             keep_first(
                 &mut first_panic,

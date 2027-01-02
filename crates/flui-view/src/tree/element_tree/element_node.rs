@@ -44,26 +44,6 @@ pub struct ElementNode {
     slot: u32,
     /// The build pass this element last built in.
     pub(crate) last_build: LastBuild,
-    /// The `GlobalKey` registered for this element, if any.
-    ///
-    /// Set at mount time by `ElementTree::insert` /
-    /// `::mount_root_with_pipeline_owner` when the view's
-    /// `View::key()` returns a key whose `ViewKey::is_global_key()` is
-    /// `true`. Read at end-of-frame `BuildOwner::finalize_tree` to
-    /// unregister the entry from `BuildOwner::global_keys`.
-    ///
-    /// Stored by value rather than as a hash: the registry it unregisters
-    /// from resolves by key *identity* (`ViewKey::key_eq`), using the hash
-    /// only to pick a bucket, so a hash alone could unregister the wrong
-    /// entry whenever two distinct keys collide.
-    ///
-    /// Kept as a side channel on the node because the `View` value is owned by
-    /// `ElementCore` and not available at the dispatch boundary used for
-    /// finalization.
-    ///
-    /// Boxed twice: few elements have one, and the pointer to a trait object is two words in every
-    /// node.
-    pub(crate) registered_global_key: Option<Box<Box<dyn ViewKey>>>,
     /// This node's slab-id-based child list — the single, authoritative
     /// element child graph.
     ///
@@ -93,19 +73,14 @@ pub struct ElementNode {
     ///
     /// Built top-down at [`insert`](super::ElementTree::insert) /
     /// [`mount_root_with_pipeline_owner`](super::ElementTree::mount_root_with_pipeline_owner):
-    /// a non-provider aliases its parent's map by refcount (`Arc::clone`); a
-    /// provider stores
-    /// `parent_map + (view_type_id → self)` so nested same-type providers
-    /// shadow nearest-wins. Recomputed for a re-taken subtree on GlobalKey
-    /// reparent. Like `parent`/`depth`/`child_ids` it is a node field, so it
-    /// survives the `build_scope` take/put window and a building element can
-    /// read its own scope while its `element` slot is a hole.
-    ///
-    /// The map is keyed on the published `TypeId` and is a plain
-    /// `Arc<FxHashMap>` with copy-on-insert-at-providers rather than a persistent
-    /// HAMT — provider counts in a UI scope are tiny, so the per-provider
-    /// O(k) clone is effectively O(1) and avoids a new dependency. A node
-    /// outside every provider holds no map ([`InheritedScope::EMPTY`]).
+    /// a non-provider aliases its parent's scope (`Rc::clone`); a provider pushes
+    /// one [`Layer`](super::inherited_scope) with its own published types and a
+    /// shared pointer to the scope above, with lazy folded tables every `STRIDE`
+    /// provider layers. Recomputed for a re-taken subtree on GlobalKey reparent.
+    /// Like `parent`/`depth`/`child_ids` it is a node field, so it survives the
+    /// `build_scope` take/put window and a building element can read its own scope
+    /// while its `element` slot is a hole. A node outside every provider holds
+    /// no allocation ([`InheritedScope::EMPTY`]).
     pub(crate) inherited: InheritedScope,
 }
 
@@ -123,7 +98,6 @@ impl ElementNode {
             child_slots: 0,
             slot: narrow_slot(slot),
             last_build: LastBuild::default(),
-            registered_global_key: None,
             child_ids: SmallVec::new(),
             // Empty until the tree sets the real scope against the parent's
             // map (insert / mount_root_*), mirroring how `depth` is
@@ -236,20 +210,6 @@ impl ElementNode {
     /// The hash of [`Self::key`], or `None` for a keyless view.
     pub fn key_hash(&self) -> Option<u64> {
         self.key().map(ViewKey::key_hash)
-    }
-
-    /// The `GlobalKey` registered for this element (if any).
-    pub fn registered_global_key(&self) -> Option<&dyn ViewKey> {
-        self.registered_global_key.as_deref().map(|key| &**key)
-    }
-
-    /// Hash of the `GlobalKey` registered for this element (if any).
-    ///
-    /// A derived convenience over [`Self::registered_global_key`] for
-    /// tracing and tests. Never an identity: the registry that owns the
-    /// registration resolves by `ViewKey::key_eq`.
-    pub fn registered_global_key_hash(&self) -> Option<u64> {
-        self.registered_global_key.as_ref().map(|k| k.key_hash())
     }
 
     /// Borrow this node's parallel, id-based child list.

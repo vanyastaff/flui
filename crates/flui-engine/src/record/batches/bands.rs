@@ -14,7 +14,7 @@ use flui_painting::{
 };
 
 use super::{
-    super::state_stack::{Fitted, GpuStateStack},
+    super::state_stack::{GpuStateStack, GridRect},
     DrawBatcher, RecordTarget,
 };
 
@@ -183,7 +183,7 @@ pub(super) fn grid_scale(state: &GpuStateStack) -> [f64; 2] {
 
 /// The sides of the fitted ring `outer` less `inner`, `[left, top, right,
 /// bottom]` in local units, on a grid of device `scale`.
-pub(super) fn fitted_local_insets(scale: [f64; 2], outer: &Fitted, inner: &Fitted) -> [f64; 4] {
+pub(super) fn fitted_local_insets(scale: [f64; 2], outer: &GridRect, inner: &GridRect) -> [f64; 4] {
     let (outer, inner) = (outer.device(), inner.device());
     [
         (inner.left() - outer.left()) / scale[0],

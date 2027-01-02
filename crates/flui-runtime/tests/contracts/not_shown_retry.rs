@@ -2,64 +2,19 @@
 //! the scene already holds, with nothing painted (ADR-0304 §7), unless that version is no longer
 //! what the screen should show: then the retry repaints in full and publishes a new one.
 
-use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::time::Duration;
 
-use flui_foundation::{FrameEpoch, PresentationAddress};
-use flui_layer::SceneVersionId;
+use flui_foundation::PresentationAddress;
 use flui_painting::styling::Color;
-use flui_runtime::sink::{FrameSettlement, FrameSink, SubmitVerdict};
+use flui_runtime::sink::{FrameSettlement, SubmitVerdict};
+use flui_runtime::testing::ScriptedSink;
 use flui_runtime::ui_runtime::UiRuntime;
 use flui_testing::host::UnshownFrame;
-use flui_testing::widgets::{lay_out, tight};
+use flui_testing::scenario::{Headless, Tester, UnobservedWindow, WindowSpec};
 use flui_widgets::{ColoredBox, SizedBox};
 
-/// A sink that answers the verdicts of its script in turn, then presents, and keeps the version
-/// and epoch of every frame it was handed.
-struct Scripted {
-    size: (u32, u32),
-    limit: NonZeroUsize,
-    script: VecDeque<SubmitVerdict>,
-    frames: Vec<(FrameEpoch, SceneVersionId)>,
-}
-
-impl Scripted {
-    fn new(script: impl IntoIterator<Item = SubmitVerdict>) -> Self {
-        Self {
-            size: (400, 400),
-            limit: NonZeroUsize::MIN,
-            script: script.into_iter().collect(),
-            frames: Vec::new(),
-        }
-    }
-
-    fn versions(&self) -> Vec<SceneVersionId> {
-        self.frames.iter().map(|&(_, version)| version).collect()
-    }
-}
-
-impl FrameSink for Scripted {
-    fn surface_size(&mut self) -> (u32, u32) {
-        self.size
-    }
-
-    fn in_flight_limit(&mut self) -> NonZeroUsize {
-        self.limit
-    }
-
-    fn submit(
-        &mut self,
-        epoch: FrameEpoch,
-        publication: flui_layer::ScenePublication,
-    ) -> SubmitVerdict {
-        self.frames.push((epoch, publication.scene.id()));
-        self.script.pop_front().unwrap_or(SubmitVerdict::Presented)
-    }
-}
-
-fn host_turn(runtime: &mut UiRuntime, sink: &mut Scripted) {
+fn host_turn(runtime: &mut UiRuntime, sink: &mut ScriptedSink) {
     let _ = runtime.pump(
         &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
         sink,
@@ -91,38 +46,31 @@ fn a_frame_not_shown_is_retried_from_the_held_version() {
     let tree = |rgb: (u8, u8, u8)| {
         SizedBox::new(40.0, 20.0).child(ColoredBox::new(Color::rgb(rgb.0, rgb.1, rgb.2)))
     };
-    let mut laid = lay_out(tree((10, 20, 30)), tight(200.0, 100.0));
-    let shown = laid.painted_frame_count();
+    let mut t = Tester::mount_unobserved(tree((10, 20, 30)), WindowSpec::new(200, 100));
+    let drawn = |t: &mut Tester<Headless<UnobservedWindow>>| format!("{:?}", t.frame().draw_list());
+    let shown = drawn(&mut t);
 
-    laid.leave_unshown(1, UnshownFrame::Withdrawn);
-    laid.pump_widget(tree((200, 40, 40)));
+    t.platform().leave_unshown(1, UnshownFrame::Withdrawn);
+    t.replace_root(tree((200, 40, 40)));
     assert_eq!(
-        laid.painted_frame_count(),
+        drawn(&mut t),
         shown,
         "the frame of the changed tree is withheld"
     );
 
-    let retry = laid.pump_report(Duration::from_millis(16));
+    t.pump();
+    let retry = t.frame().report().pipeline;
     assert_eq!(
-        laid.painted_frame_count(),
-        shown + 1,
-        "the retry shows the withheld frame"
-    );
-    assert_eq!(
-        (retry.pipeline.nodes_painted, retry.pipeline.scene_ops),
+        (retry.nodes_painted, retry.scene_ops),
         (0, 0),
         "the retry paints nothing and applies no patch: {retry:?}"
     );
-    let reference = lay_out(tree((200, 40, 40)), tight(200.0, 100.0));
-    assert!(
-        !reference.draw_ops().is_empty(),
-        "the tree draws something to compare"
-    );
-    assert_eq!(
-        format!("{:?}", laid.draw_ops()),
-        format!("{:?}", reference.draw_ops()),
-        "the retry shows the changed tree"
-    );
+    let mut reference = Tester::mount_unobserved(tree((200, 40, 40)), WindowSpec::new(200, 100));
+    let changed = drawn(&mut reference);
+    assert_ne!(changed, shown, "the two trees draw differently");
+    assert_eq!(drawn(&mut t), changed, "the retry shows the changed tree");
+    t.finish();
+    reference.finish();
 }
 
 /// The retry republishes the withheld version only while it is what the screen should show. A
@@ -149,13 +97,14 @@ fn a_not_shown_retry_repaints_when_the_held_version_is_stale() {
         let mut runtime = mounted();
         let (withheld, retried) = if matches!(between, Between::NewerVersion) {
             // Two frames in flight: the older one is withheld once the newer one is queued.
-            let mut sink = Scripted::new([SubmitVerdict::Queued, SubmitVerdict::Queued]);
-            sink.limit = NonZeroUsize::new(2).expect("BUG: two is not zero");
+            let mut sink = ScriptedSink::answering([SubmitVerdict::Queued, SubmitVerdict::Queued])
+                .holding(NonZeroUsize::new(2).expect("BUG: two is not zero"))
+                .with_size(400, 400);
             host_turn(&mut runtime, &mut sink);
             runtime.mark_primary_needs_full_repaint();
             host_turn(&mut runtime, &mut sink);
-            let [(older, withheld), (_, newer)] = sink.frames[..] else {
-                panic!("{between:?}: two frames were queued: {:?}", sink.versions());
+            let (&[older, _], &[withheld, newer]) = (&sink.epochs[..], &sink.scenes[..]) else {
+                panic!("{between:?}: two frames were queued: {:?}", sink.scenes);
             };
             assert_ne!(
                 withheld, newer,
@@ -167,24 +116,26 @@ fn a_not_shown_retry_repaints_when_the_held_version_is_stale() {
                 SubmitVerdict::NotShown,
             ));
             host_turn(&mut runtime, &mut sink);
-            let retried = *sink.versions().last().expect("a frame was submitted");
+            let retried = *sink.scenes.last().expect("a frame was submitted");
             assert_ne!(
                 retried, newer,
                 "{between:?}: the retry draws the newest tree, not the queued version again"
             );
             (withheld, retried)
         } else {
-            let mut sink = Scripted::new([SubmitVerdict::NotShown]);
+            let mut sink = ScriptedSink::answering([SubmitVerdict::NotShown])
+                .holding(NonZeroUsize::MIN)
+                .with_size(400, 400);
             host_turn(&mut runtime, &mut sink);
             match between {
                 Between::Resize => sink.size = (300, 200),
                 Between::Nothing | Between::NewerVersion => {}
             }
             host_turn(&mut runtime, &mut sink);
-            let [withheld, retried] = sink.versions()[..] else {
+            let [withheld, retried] = sink.scenes[..] else {
                 panic!(
                     "{between:?}: the withheld frame and its retry: {:?}",
-                    sink.versions()
+                    sink.scenes
                 );
             };
             (withheld, retried)

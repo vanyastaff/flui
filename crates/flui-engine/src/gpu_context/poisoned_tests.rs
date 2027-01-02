@@ -16,7 +16,7 @@ use flui_foundation::{
     panic::{CaughtPanic, FirstPanic, discard_payload, payload_text},
 };
 use flui_layer::{
-    BoundaryContent, Chunk, ClipRRectLayer, ContentBuilder, DamageRegion, Effect, FullReason,
+    BoundaryContent, Chunk, ClipRRectLayer, ContentBuilder, DamageRegion, EffectLayer, FullReason,
     OpacityLayer, Scene, SceneOp, SceneOwner, SceneSnapshot, SurfaceKey, TextureUpdates,
     TransformLayer,
 };
@@ -53,7 +53,7 @@ pub(super) const MISSING: TextureId = TextureId::new(99_999);
 #[derive(Clone)]
 enum Piece {
     List(Arc<Chunk>),
-    Effect(Effect, Vec<Self>),
+    Effect(EffectLayer, Vec<Self>),
 }
 
 impl Piece {
@@ -74,7 +74,7 @@ impl Piece {
 }
 
 fn transform(matrix: Matrix4, pieces: Vec<Piece>) -> Piece {
-    Piece::Effect(Effect::from(TransformLayer::at_rest(matrix)), pieces)
+    Piece::Effect(EffectLayer::from(TransformLayer::at_rest(matrix)), pieces)
 }
 
 fn moved(by: f64, pieces: Vec<Piece>) -> Piece {
@@ -82,14 +82,14 @@ fn moved(by: f64, pieces: Vec<Piece>) -> Piece {
 }
 
 fn half_shown(pieces: Vec<Piece>) -> Piece {
-    Piece::Effect(Effect::from(OpacityLayer::new(0.5)), pieces)
+    Piece::Effect(EffectLayer::from(OpacityLayer::new(0.5)), pieces)
 }
 
 /// `pieces` under a rounded clip of the whole surface.
 fn rounded(clip: Clip, pieces: Vec<Piece>) -> Piece {
     let surface = Rect::from_xywh(0.0, 0.0, 64.0, 64.0);
     let shape = RRect::from_rect_circular(surface, 4.0);
-    Piece::Effect(Effect::from(ClipRRectLayer::new(shape, clip)), pieces)
+    Piece::Effect(EffectLayer::from(ClipRRectLayer::new(shape, clip)), pieces)
 }
 
 /// The square a list of render object `owner` fills: four in a row.
@@ -159,7 +159,7 @@ pub(super) fn textured(owner: usize, textures: &[TextureId]) -> DisplayList {
 
 /// What a frame came to.
 #[derive(Debug)]
-struct Drawn {
+struct FrameOutcome {
     status: FrameStatus,
     counters: Option<RasterCounters>,
     /// What the panic of the slot's failure said.
@@ -170,7 +170,7 @@ struct Drawn {
     owed: bool,
 }
 
-impl Drawn {
+impl FrameOutcome {
     /// The kinds of what the frame left out: how many entries, and why the first.
     fn without(&self) -> (u64, Option<LayerFault>) {
         let counters = self.counters.as_ref().expect("a shown frame counts");
@@ -237,7 +237,7 @@ impl Stage {
     }
 
     /// Makes `pieces` the scene, over a black ground, and draws a frame of what changed.
-    fn show(&mut self, pieces: &[Piece]) -> Drawn {
+    fn show(&mut self, pieces: &[Piece]) -> FrameOutcome {
         let ground = filled(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), Color::BLACK);
         let ground = self.list(900, ground);
         let surface = SurfaceKey::new((SIDE, SIDE), self.generation);
@@ -250,11 +250,11 @@ impl Stage {
     }
 
     /// Draws the scene once more, whole.
-    fn again(&mut self) -> Drawn {
+    fn again(&mut self) -> FrameOutcome {
         self.draw(DamageRegion::Full(FullReason::FirstFrame))
     }
 
-    fn draw(&mut self, damage: DamageRegion) -> Drawn {
+    fn draw(&mut self, damage: DamageRegion) -> FrameOutcome {
         let (slot, version) = (self.slot, self.scene.current().clone());
         let drawn = version.id();
         let stamp = FrameStamp::new(self.address, FrameEpoch::ZERO, self.generation);
@@ -270,7 +270,7 @@ impl Stage {
         if outcome.status == FrameStatus::Presented {
             let _released = self.scene.completed(Some(drawn));
         }
-        Drawn {
+        FrameOutcome {
             status: outcome.status,
             counters: outcome.counters,
             failed: match self.sender.take_failure(slot) {
@@ -486,7 +486,7 @@ fn a_panic_beside_a_held_list_is_the_frames() {
 /// ```
 #[test]
 fn a_held_list_is_tried_when_what_it_is_recorded_from_changes() {
-    type Change = fn(&mut Stage, &Piece) -> Drawn;
+    type Change = fn(&mut Stage, &Piece) -> FrameOutcome;
     const LATER: TextureId = TextureId::new(77_001);
 
     let changes: [(&str, Change, usize); 11] = [
@@ -780,8 +780,8 @@ fn lists_that_are_whole_again_are_drawn_by_one_frame() {
 /// Red-check: hold the payload of a place that is held already and each frame is told of.
 /// ```diff
 /// src/gpu_context/poisoned.rs
-/// -            Poisoned::Again(_) => Some(unwound),
-/// +            Poisoned::Again(_) => record.left_out_panic.hold(unwound),
+/// -            PoisonOutcome::Again(_) => Some(unwound),
+/// +            PoisonOutcome::Again(_) => record.left_out_panic.hold(unwound),
 /// ```
 #[test]
 fn a_list_that_panics_in_every_version_is_reported_once() {
@@ -795,10 +795,18 @@ fn a_list_that_panics_in_every_version_is_reported_once() {
     tracing::subscriber::with_default(subscriber, || {
         for frame in 0..4 {
             let list = stage.broken(1);
-            let drawn = stage.show(&[list]);
-            assert_eq!(drawn.status, FrameStatus::Presented, "frame {frame}");
-            assert_eq!(drawn.left_out.is_some(), frame == 0, "frame {frame}");
-            assert!(!drawn.owed, "frame {frame}");
+            let frame_outcome = stage.show(&[list]);
+            assert_eq!(
+                frame_outcome.status,
+                FrameStatus::Presented,
+                "frame {frame}"
+            );
+            assert_eq!(
+                frame_outcome.left_out.is_some(),
+                frame == 0,
+                "frame {frame}"
+            );
+            assert!(!frame_outcome.owed, "frame {frame}");
         }
     });
     let counts = [&panics, &held, &again].map(|count| count.load(Relaxed));
@@ -940,10 +948,10 @@ fn a_rebuilt_device_is_asked_for_a_held_list_again() {
             .slot_status(slot)
             .expect("the slot is attached");
         stage.generation = status.required_generation;
-        let drawn = stage.again();
-        assert_eq!(drawn.status, FrameStatus::Presented);
+        let frame_outcome = stage.again();
+        assert_eq!(frame_outcome.status, FrameStatus::Presented);
         assert!(
-            drawn.left_out.is_some(),
+            frame_outcome.left_out.is_some(),
             "a panic on the new device is told of"
         );
         assert_eq!(panics.load(Relaxed), 2);

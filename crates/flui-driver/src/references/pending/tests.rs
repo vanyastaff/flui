@@ -4,7 +4,7 @@
 use flui_foundation::testing::references::HoldOutcome;
 
 use super::*;
-use crate::testing::references::{Drawn, Scene, as_test};
+use crate::testing::references::{ReferenceCase, Scene, as_test};
 
 fn text(file: &Path) -> String {
     std::fs::read_to_string(file).unwrap_or_else(|error| panic!("{}: {error}", file.display()))
@@ -19,7 +19,7 @@ fn what_a_hold_leaves_is_read_whole() {
     scene.differs_beside(
         "cart::empty",
         &reference,
-        Drawn::MOVED,
+        ReferenceCase::MOVED,
         &[(&beside, b"[adapter]")],
     );
     let change = scene.only();
@@ -47,8 +47,8 @@ fn taking_a_change_writes_its_bytes_over_that_file_alone() {
     let scene = Scene::new();
     let cart = scene.write("tests/cart.jsonl", "old");
     let menu = scene.write("tests/menu.jsonl", "old");
-    scene.differs("cart", &cart, Drawn::MOVED);
-    scene.differs("menu", &menu, Drawn::MOVED);
+    scene.differs("cart", &cart, ReferenceCase::MOVED);
+    scene.differs("menu", &menu, ReferenceCase::MOVED);
     let waiting = scene.waiting();
     assert_eq!(waiting.len(), 2);
     scene.pending().take(&waiting[0]).expect("taken");
@@ -79,9 +79,9 @@ fn taking_a_change_writes_its_bytes_over_that_file_alone() {
 fn the_first_layout_of_a_project_is_taken_into_a_directory_it_makes() {
     let scene = Scene::new();
     let reference = scene.file("tests/layouts/first.jsonl");
-    let first = Drawn {
+    let first = ReferenceCase {
         before: None,
-        ..Drawn::MOVED
+        ..ReferenceCase::MOVED
     };
     scene.differs("first", &reference, first);
     let change = scene.only();
@@ -151,9 +151,9 @@ fn a_change_of_what_the_hold_read_is_out_of_date() {
         if let Some(before) = before {
             scene.write("a/ref.png", before);
         }
-        let drawn = Drawn {
+        let drawn = ReferenceCase {
             before,
-            ..Drawn::MOVED
+            ..ReferenceCase::MOVED
         };
         scene.differs_beside("golden", &reference, drawn, &[(&beside, b"named")]);
         let change = scene.only();
@@ -175,11 +175,11 @@ fn a_change_of_what_the_hold_read_is_out_of_date() {
 fn a_change_a_later_run_replaced_is_neither_taken_nor_refused() {
     let scene = Scene::new();
     let reference = scene.write("ref.jsonl", "old");
-    scene.differs("a", &reference, Drawn::MOVED);
+    scene.differs("a", &reference, ReferenceCase::MOVED);
     let seen = scene.only();
-    let later = Drawn {
+    let later = ReferenceCase {
         now: "newer",
-        ..Drawn::MOVED
+        ..ReferenceCase::MOVED
     };
     scene.differs("a", &reference, later);
     for done in [scene.pending().take(&seen), scene.pending().refuse(&seen)] {
@@ -196,10 +196,10 @@ fn each_test_that_holds_a_file_has_its_own_change() {
     let scene = Scene::new();
     let reference = scene.write("ref.jsonl", "old");
     let hold = |test: &str, before, now| {
-        let drawn = Drawn {
+        let drawn = ReferenceCase {
             before: Some(before),
             now,
-            ..Drawn::MOVED
+            ..ReferenceCase::MOVED
         };
         scene.differs(test, &reference, drawn);
     };
@@ -236,14 +236,14 @@ fn what_waits_for_a_file_outside_the_workspace_is_counted_and_not_shown() {
     let outside = scene.path("other/ref.jsonl");
     std::fs::create_dir_all(scene.path("other")).expect("another workspace");
     std::fs::write(&outside, "old").expect("a file");
-    scene.differs("a", &outside, Drawn::MOVED);
+    scene.differs("a", &outside, ReferenceCase::MOVED);
     let step_back = scene.path("app").join("../other/more.jsonl");
-    scene.differs("b", &step_back, Drawn::MOVED);
+    scene.differs("b", &step_back, ReferenceCase::MOVED);
     let mut away = 2;
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(scene.path("other"), scene.file("link")).expect("a link");
-        scene.differs("c", &scene.file("link/linked.jsonl"), Drawn::MOVED);
+        scene.differs("c", &scene.file("link/linked.jsonl"), ReferenceCase::MOVED);
         away += 1;
     }
     let changes = scene.pending().changes().expect("the store reads");
@@ -257,11 +257,11 @@ fn what_waits_for_a_file_outside_the_workspace_is_counted_and_not_shown() {
 fn a_directory_that_became_a_link_out_is_not_written_through() {
     let scene = Scene::new();
     let reference = scene.write("layouts/ref.jsonl", "old");
-    scene.differs("a", &reference, Drawn::MOVED);
+    scene.differs("a", &reference, ReferenceCase::MOVED);
     let first = scene.file("layouts/more/first.jsonl");
-    let unseen = Drawn {
+    let unseen = ReferenceCase {
         before: None,
-        ..Drawn::MOVED
+        ..ReferenceCase::MOVED
     };
     scene.differs("b", &first, unseen);
     let waiting = scene.waiting();
@@ -298,7 +298,7 @@ fn a_candidate_that_is_not_what_the_test_left_is_not_taken() {
     for (case, meddle) in cases {
         let scene = Scene::new();
         let reference = scene.write("ref.jsonl", "old");
-        scene.differs("a", &reference, Drawn::MOVED);
+        scene.differs("a", &reference, ReferenceCase::MOVED);
         let change = scene.only();
         meddle(&change.candidate());
         let why = scene.pending().take(&change);
@@ -313,9 +313,9 @@ fn a_candidate_that_is_not_what_the_test_left_is_not_taken() {
 fn a_file_that_cannot_be_written_leaves_the_change_as_it_was() {
     let scene = Scene::new();
     let reference = scene.file("layouts/first.jsonl");
-    let first = Drawn {
+    let first = ReferenceCase {
         before: None,
-        ..Drawn::MOVED
+        ..ReferenceCase::MOVED
     };
     scene.differs("a", &reference, first);
     let change = scene.only();
@@ -336,8 +336,8 @@ fn a_file_that_cannot_be_written_leaves_the_change_as_it_was() {
 fn a_record_no_hold_writes_is_not_read() {
     let scene = Scene::new();
     let reference = scene.write("ref.jsonl", "old");
-    scene.differs("a", &reference, Drawn::MOVED);
-    let slot = scene.only().held[0].slot.clone();
+    scene.differs("a", &reference, ReferenceCase::MOVED);
+    let slot = scene.only().pending_places[0].slot.clone();
     let record = text(&slot.join("change"));
     let shown = reference.display().to_string();
     let id = scene.only().id().to_string();
@@ -401,11 +401,16 @@ fn what_changes_while_a_change_is_taken_stops_it() {
     let reference = scene.write("a/ref.png", "old");
     let beside = scene.write("a/goldens.toml", "named");
     let first = scene.file("a/first.jsonl");
-    let unseen = Drawn {
+    let unseen = ReferenceCase {
         before: None,
-        ..Drawn::MOVED
+        ..ReferenceCase::MOVED
     };
-    scene.differs_beside("a", &reference, Drawn::MOVED, &[(&beside, b"named")]);
+    scene.differs_beside(
+        "a",
+        &reference,
+        ReferenceCase::MOVED,
+        &[(&beside, b"named")],
+    );
     scene.differs("b", &first, unseen);
     let waiting = scene.waiting();
     let [new, moved] = &waiting[..] else {
@@ -466,9 +471,9 @@ fn no_directory_is_made_and_nothing_staged_through_a_link_out() {
     ] {
         let scene = Scene::new();
         scene.write("layouts/other.jsonl", "old");
-        let unseen = Drawn {
+        let unseen = ReferenceCase {
             before: None,
-            ..Drawn::MOVED
+            ..ReferenceCase::MOVED
         };
         scene.differs("a", &scene.file(name), unseen);
         let why = scene.pending().take_by(&scene.only(), |step| {
@@ -503,13 +508,17 @@ fn age(path: &Path, hours: u64) {
 fn what_no_one_can_want_is_cleared_and_no_other_change() {
     let scene = Scene::new();
     let in_store = |name: &str| store(&scene.path("target")).join(name);
-    let unseen = Drawn {
+    let unseen = ReferenceCase {
         before: None,
-        ..Drawn::MOVED
+        ..ReferenceCase::MOVED
     };
     // Of a test that is gone: its directory too.
     scene.write("gone/renamed.jsonl", "old");
-    scene.differs("renamed", &scene.file("gone/renamed.jsonl"), Drawn::MOVED);
+    scene.differs(
+        "renamed",
+        &scene.file("gone/renamed.jsonl"),
+        ReferenceCase::MOVED,
+    );
     std::fs::remove_dir_all(scene.file("gone")).expect("removed");
     for directory in ["temporary", "unmounted", "other"] {
         std::fs::create_dir_all(scene.path(directory)).expect("a directory");
@@ -582,14 +591,16 @@ fn a_slot_whose_change_was_taken_away_is_neither_shown_nor_kept() {
     for void in void {
         let scene = Scene::new();
         let reference = scene.write("ref.jsonl", "old");
-        scene.differs("a", &reference, Drawn::MOVED);
-        let slot = scene.only().held[0].slot.clone();
+        scene.differs("a", &reference, ReferenceCase::MOVED);
+        let slot = scene.only().pending_places[0].slot.clone();
         void(&slot.join("change"));
         let changes = scene.pending().changes().expect("the store reads");
         let counts = (changes.waiting.len(), changes.unreadable.len());
         assert_eq!(counts, (0, 0), "{changes:?}");
         // One that a hold leaves while the slot is cleared stays.
-        remove_void(&slot, || scene.differs("a", &reference, Drawn::MOVED));
+        remove_void(&slot, || {
+            scene.differs("a", &reference, ReferenceCase::MOVED);
+        });
         assert_eq!(scene.only().reference(), reference);
         void(&slot.join("change"));
         scene.pending().clear().expect("the store reads");
@@ -603,8 +614,12 @@ fn a_slot_whose_change_was_taken_away_is_neither_shown_nor_kept() {
 #[test]
 fn what_waits_for_a_file_of_cargos_directory_is_not_of_the_workspace() {
     let scene = Scene::new();
-    scene.differs("a", &scene.write("target/tmp/a.jsonl", "old"), Drawn::MOVED);
-    scene.differs("b", &scene.write("own.jsonl", "old"), Drawn::MOVED);
+    scene.differs(
+        "a",
+        &scene.write("target/tmp/a.jsonl", "old"),
+        ReferenceCase::MOVED,
+    );
+    scene.differs("b", &scene.write("own.jsonl", "old"), ReferenceCase::MOVED);
     for (target, elsewhere) in [("app/target", 1), ("app", 0), ("", 0)] {
         let mut pending = Pending::try_of(&scene.path(target), &scene.path("app"));
         let pending = pending.as_mut().expect("the workspace");

@@ -27,6 +27,7 @@ fn run_raising(handler: Rc<dyn AppHandler>) -> Result<(), flui_native::PlatformE
 /// A run from inside a handler, as a test does, installs its own owner and
 /// sets its own routes; the outer run's exit policy, wake deadline and quit
 /// still answer with the outer routes once it returns.
+#[test]
 fn a_nested_run_leaves_the_outer_runs_routes() {
     let kept: Rc<RefCell<Option<OwnerPlatform>>> = Rc::default();
     let quits = Rc::new(Cell::new(0));
@@ -62,6 +63,7 @@ fn a_nested_run_leaves_the_outer_runs_routes() {
 /// A bootstrap that fails before it sets a route answers with no route of the
 /// run around it: the exit is left to the host, no deadline is asked for,
 /// and its quit reaches nothing.
+#[test]
 fn a_failed_bootstrap_answers_with_no_other_runs_routes() {
     let kept: Rc<RefCell<Option<OwnerPlatform>>> = Rc::default();
     let failed: Rc<RefCell<Option<Rc<dyn AppHandler>>>> = Rc::default();
@@ -96,6 +98,7 @@ fn a_failed_bootstrap_answers_with_no_other_runs_routes() {
 
 /// A runner that routes no exit policy leaves the exit to the host, as a run
 /// with no handler does.
+#[test]
 fn a_run_that_routes_no_exit_leaves_it_to_the_host() {
     let kept: Rc<RefCell<Option<OwnerPlatform>>> = Rc::default();
     let handler = app_handler({
@@ -112,6 +115,7 @@ fn a_run_that_routes_no_exit_leaves_it_to_the_host() {
 
 /// The desktop's bell reaches the capability providers of a run, and there is
 /// none to ring once the run is torn down.
+#[test]
 fn the_desktops_bell_reaches_the_providers_of_its_run() {
     use flui_platform::capability::{
         Bell, CompletionSource, OwnerPoster, PendingCompletions, ProviderContext, RuntimeLocals,
@@ -141,43 +145,6 @@ fn the_desktops_bell_reaches_the_providers_of_its_run() {
     assert!(bell().is_none(), "a bell of a run that ended");
 }
 
-#[test]
-fn app_handler_routes() {
-    crate::table_test::run_table(
-        "app handler routes",
-        &[
-            (
-                "a nested run leaves the outer run's routes",
-                a_nested_run_leaves_the_outer_runs_routes as fn(),
-            ),
-            (
-                "a failed bootstrap answers with no other run's routes",
-                a_failed_bootstrap_answers_with_no_other_runs_routes as fn(),
-            ),
-            (
-                "the desktop's bell reaches the providers of its run",
-                the_desktops_bell_reaches_the_providers_of_its_run as fn(),
-            ),
-            (
-                "a run that routes no exit leaves it to the host",
-                a_run_that_routes_no_exit_leaves_it_to_the_host as fn(),
-            ),
-            (
-                "a bootstrap that fails refuses what launched the application",
-                a_bootstrap_that_fails_refuses_what_launched_the_application as fn(),
-            ),
-            (
-                "a bootstrap that panics refuses what launched the application",
-                a_bootstrap_that_panics_refuses_what_launched_the_application as fn(),
-            ),
-            (
-                "a bootstrap panic that is not text is held as its description",
-                a_bootstrap_panic_that_is_not_text_is_held_as_its_description as fn(),
-            ),
-        ],
-    );
-}
-
 /// How a headless run whose bootstrap ends with `bootstrap` ends and what it
 /// logs, when a link and two files launched it; the application hears no
 /// file.
@@ -187,7 +154,7 @@ fn launch_refused_by(
     Result<(), flui_native::PlatformError>,
     flui_testing::log_capture::CapturedLog,
 ) {
-    use flui_platform::{Launch, OpenTarget, Opened, OpenedFile};
+    use flui_platform::{Launch, OpenTarget, OpenedFile, OpenedItems};
 
     flui_testing::log_capture::disarm_interest_cache();
     let heard = Rc::new(Cell::new(0_usize));
@@ -201,7 +168,7 @@ fn launch_refused_by(
     };
     let platform = HeadlessPlatform::new();
     platform.host_events().open(
-        Opened::bounded(
+        OpenedItems::bounded(
             ["myapp:///note/3".to_owned()],
             ["/a.note", "/b.note"].map(OpenedFile::new),
             OpenTarget::Application,
@@ -235,12 +202,14 @@ fn assert_launch_refused(log: &flui_testing::log_capture::CapturedLog) {
     );
 }
 
+#[test]
 fn a_bootstrap_that_fails_refuses_what_launched_the_application() {
     let (ran, log) = launch_refused_by(|_| Err("the window could not open".into()));
     assert!(ran.is_err(), "the run fails with its bootstrap");
     assert_launch_refused(&log);
 }
 
+#[test]
 fn a_bootstrap_that_panics_refuses_what_launched_the_application() {
     const BOOTSTRAP_PANIC: &str = "the bootstrap panics";
     let (_, log) = launch_refused_by(|_| panic!("{BOOTSTRAP_PANIC}"));
@@ -255,6 +224,7 @@ fn a_bootstrap_that_panics_refuses_what_launched_the_application() {
 
 /// The terminal slot keeps text: a payload that is not text is held as its description, the
 /// payload itself discarded (ADR-0281 §2).
+#[test]
 fn a_bootstrap_panic_that_is_not_text_is_held_as_its_description() {
     let (_, log) = launch_refused_by(|_| std::panic::panic_any(7_u32));
     let held = crate::app::runner::terminal::take_terminal()
@@ -334,7 +304,8 @@ mod handler_containment {
         );
     }
 
-    fn window_input() {
+    #[test]
+    fn panic_in_window_input() {
         let routed = Routed::open();
         // The capability snapshot held since the window opened is handed over
         // when the route is set, outside any platform call.
@@ -358,6 +329,7 @@ mod handler_containment {
         ids.next().expect("an id")
     }
 
+    #[test]
     fn window_popup_input() {
         let routed = Routed::open();
         routed.routes.route_input(|popup, _| {
@@ -369,6 +341,7 @@ mod handler_containment {
         assert_held();
     }
 
+    #[test]
     fn window_state_changed() {
         let routed = Routed::open();
         routed
@@ -379,6 +352,7 @@ mod handler_containment {
     }
 
     /// A failed frame is answered `Failed` and is not terminal (ADR-0258 §4).
+    #[test]
     fn window_frame_requested() {
         let routed = Routed::open();
         routed
@@ -391,6 +365,7 @@ mod handler_containment {
         );
     }
 
+    #[test]
     fn window_close_requested() {
         let routed = Routed::open();
         routed
@@ -403,7 +378,8 @@ mod handler_containment {
         assert_held();
     }
 
-    fn window_closed() {
+    #[test]
+    fn panic_as_a_window_closes() {
         let routed = Routed::open();
         routed
             .routes
@@ -413,6 +389,7 @@ mod handler_containment {
         assert_held();
     }
 
+    #[test]
     fn window_surface_changed() {
         let routed = Routed::open();
         routed
@@ -424,6 +401,7 @@ mod handler_containment {
         assert_held();
     }
 
+    #[test]
     fn window_back_requested() {
         let routed = Routed::open();
         routed
@@ -433,6 +411,7 @@ mod handler_containment {
         assert_held();
     }
 
+    #[test]
     fn window_location_requested() {
         let routed = Routed::open();
         routed
@@ -442,6 +421,7 @@ mod handler_containment {
         assert_held();
     }
 
+    #[test]
     fn window_back_gesture() {
         let routed = Routed::open();
         routed
@@ -472,6 +452,7 @@ mod handler_containment {
         assert_held();
     }
 
+    #[test]
     fn app_quit_requested() {
         app_method(
             || route_quit(|| panic!("{APPLICATION_PANIC}")),
@@ -479,13 +460,15 @@ mod handler_containment {
         );
     }
 
-    fn app_reopen() {
+    #[test]
+    fn panic_in_the_reopen_callback() {
         app_method(
             || super::super::route_reopen(|| panic!("{APPLICATION_PANIC}")),
             AppHandler::reopen,
         );
     }
 
+    #[test]
     fn app_exit_policy() {
         app_method(
             || route_exit_policy(|| panic!("{APPLICATION_PANIC}")),
@@ -499,6 +482,7 @@ mod handler_containment {
         );
     }
 
+    #[test]
     fn app_wake_deadline() {
         app_method(
             || route_wake_deadline(|| panic!("{APPLICATION_PANIC}")),
@@ -506,6 +490,7 @@ mod handler_containment {
         );
     }
 
+    #[test]
     fn app_turn_deadline() {
         app_method(
             || super::super::route_turn_deadline(|| panic!("{APPLICATION_PANIC}")),
@@ -513,6 +498,7 @@ mod handler_containment {
         );
     }
 
+    #[test]
     fn app_quit_asked() {
         app_method(
             || super::super::route_quit_asked(|| panic!("{APPLICATION_PANIC}")),
@@ -528,7 +514,8 @@ mod handler_containment {
         );
     }
 
-    fn app_opened() {
+    #[test]
+    fn panic_in_the_open_files_callback() {
         let kept: Rc<RefCell<Option<OwnerPlatform>>> = Rc::default();
         let settings = crate::app::runner::OpenSettings {
             on_open_files: Some(Rc::new(|_, _| panic!("{APPLICATION_PANIC}"))),
@@ -546,18 +533,19 @@ mod handler_containment {
     }
 
     fn open_a_file(handler: &dyn AppHandler, owner: &OwnerPlatform) {
-        use flui_platform::{Launch, OpenTarget, Opened, OpenedFile};
+        use flui_platform::{Launch, OpenTarget, OpenedFile, OpenedItems};
 
-        let (opened, _) = Opened::bounded(
+        let (opened_items, _) = OpenedItems::bounded(
             std::iter::empty::<String>(),
             [OpenedFile::new("/a.note")],
             OpenTarget::Application,
             Launch::Running,
         );
-        handler.opened(owner, opened);
+        handler.opened(owner, opened_items);
     }
 
-    fn app_ready() {
+    #[test]
+    fn panic_in_the_bootstrap() {
         let handler = app_handler(|_| panic!("{APPLICATION_PANIC}"));
         run(handler).expect("a bootstrap that panicked returns from the run");
         assert_held();
@@ -584,6 +572,7 @@ mod handler_containment {
         then();
     }
 
+    #[test]
     fn routing_window_input() {
         jammed_window_method(
             |handler| {
@@ -595,6 +584,7 @@ mod handler_containment {
         );
     }
 
+    #[test]
     fn routing_window_popup_input() {
         jammed_window_method(
             |handler| {
@@ -605,18 +595,23 @@ mod handler_containment {
         );
     }
 
+    #[test]
     fn routing_window_state_changed() {
         jammed_window_method(|handler| handler.state_changed(), assert_routing_held);
     }
 
     /// A failed frame is answered `Failed` and is not terminal (ADR-0258 §4).
+    #[test]
     fn routing_window_frame_requested() {
         jammed_window_method(
             |handler| {
                 let outcome = handler.frame_requested(flui_platform::FrameRequest::new(
                     flui_platform::EventTime::from_nanos(1),
                 ));
-                assert!(matches!(outcome, flui_platform::FrameOutcome::Failed));
+                assert!(matches!(
+                    outcome,
+                    flui_platform::FrameRequestOutcome::Failed
+                ));
             },
             || {
                 assert!(
@@ -627,6 +622,7 @@ mod handler_containment {
         );
     }
 
+    #[test]
     fn routing_window_close_requested() {
         jammed_window_method(
             |handler| {
@@ -642,10 +638,12 @@ mod handler_containment {
         );
     }
 
+    #[test]
     fn routing_window_closed() {
         jammed_window_method(|handler| handler.closed(), assert_routing_held);
     }
 
+    #[test]
     fn routing_window_surface_changed() {
         jammed_window_method(
             |handler| {
@@ -655,10 +653,12 @@ mod handler_containment {
         );
     }
 
+    #[test]
     fn routing_window_back_requested() {
         jammed_window_method(|handler| handler.back_requested(), assert_routing_held);
     }
 
+    #[test]
     fn routing_window_location_requested() {
         jammed_window_method(
             |handler| handler.location_requested("/note/1".to_owned()),
@@ -666,6 +666,7 @@ mod handler_containment {
         );
     }
 
+    #[test]
     fn routing_window_back_gesture() {
         jammed_window_method(
             |handler| handler.back_gesture(flui_platform::BackGestureEvent::Cancelled),
@@ -699,6 +700,7 @@ mod handler_containment {
         assert_routing_held();
     }
 
+    #[test]
     fn routing_app_ready() {
         let kept: Rc<RefCell<Option<OwnerPlatform>>> = Rc::default();
         let handler = runner_handler(&kept);
@@ -709,14 +711,17 @@ mod handler_containment {
         assert_routing_held();
     }
 
+    #[test]
     fn routing_app_quit_requested() {
         jammed_app_method(AppHandler::quit_requested);
     }
 
+    #[test]
     fn routing_app_reopen() {
         jammed_app_method(AppHandler::reopen);
     }
 
+    #[test]
     fn routing_app_exit_policy() {
         jammed_app_method(|handler, owner| {
             assert_eq!(
@@ -727,126 +732,39 @@ mod handler_containment {
         });
     }
 
+    #[test]
     fn routing_app_wake_deadline() {
         jammed_app_method(|handler, owner| assert_eq!(handler.wake_deadline(owner), None));
     }
 
+    #[test]
     fn routing_app_turn_deadline() {
         jammed_app_method(|handler, owner| assert_eq!(handler.turn_deadline(owner), None));
     }
 
+    #[test]
     fn routing_app_quit_asked() {
         jammed_app_method(assert_quit_refused);
     }
 
+    #[test]
     fn routing_app_opened() {
         jammed_app_method(open_a_file);
     }
 
     /// A question that failed takes nothing of the launch it is about.
+    #[test]
     fn routing_app_refused_links() {
         jammed_app_method(|handler, owner| {
-            use flui_platform::{Launch, OpenTarget, Opened};
+            use flui_platform::{Launch, OpenTarget, OpenedItems};
 
-            let (opened, _) = Opened::bounded(
+            let (opened_items, _) = OpenedItems::bounded(
                 ["notes:///note/3".to_owned()],
                 [],
                 OpenTarget::Application,
                 Launch::Running,
             );
-            assert_eq!(handler.refused_links(owner, &opened), None);
+            assert_eq!(handler.refused_links(owner, &opened_items), None);
         });
-    }
-
-    /// ADR-0258 §4: application code that panics inside a handler method never
-    /// unwinds out of the platform's call (the call point's `or_resume`, which on
-    /// Win32, AppKit and UIKit is an abort), nor does a panic of the routing of
-    /// `flui-app` itself. One row for each per method of `AppHandler` and
-    /// `WindowHandler` that a route of the run answers: a session end and a host
-    /// notice go to the UI runtimes, whose dispatch contains each step. A row
-    /// fails when the panic leaves the method.
-    #[test]
-    fn an_application_panic_never_leaves_a_handler() {
-        crate::table_test::run_table(
-            "an application panic never leaves a handler",
-            &[
-                ("AppHandler::ready", app_ready as fn()),
-                ("AppHandler::quit_requested", app_quit_requested),
-                ("AppHandler::reopen", app_reopen),
-                ("AppHandler::exit_policy", app_exit_policy),
-                ("AppHandler::wake_deadline", app_wake_deadline),
-                ("AppHandler::turn_deadline", app_turn_deadline),
-                ("AppHandler::quit_asked", app_quit_asked),
-                ("AppHandler::opened", app_opened),
-                ("WindowHandler::input", window_input),
-                ("WindowHandler::popup_input", window_popup_input),
-                ("WindowHandler::state_changed", window_state_changed),
-                ("WindowHandler::frame_requested", window_frame_requested),
-                ("WindowHandler::close_requested", window_close_requested),
-                ("WindowHandler::closed", window_closed),
-                ("WindowHandler::surface_changed", window_surface_changed),
-                ("WindowHandler::back_requested", window_back_requested),
-                (
-                    "WindowHandler::location_requested",
-                    window_location_requested,
-                ),
-                ("WindowHandler::back_gesture", window_back_gesture),
-                ("routing: AppHandler::ready", routing_app_ready),
-                (
-                    "routing: AppHandler::quit_requested",
-                    routing_app_quit_requested,
-                ),
-                ("routing: AppHandler::reopen", routing_app_reopen),
-                ("routing: AppHandler::exit_policy", routing_app_exit_policy),
-                (
-                    "routing: AppHandler::wake_deadline",
-                    routing_app_wake_deadline,
-                ),
-                (
-                    "routing: AppHandler::turn_deadline",
-                    routing_app_turn_deadline,
-                ),
-                ("routing: AppHandler::quit_asked", routing_app_quit_asked),
-                ("routing: AppHandler::opened", routing_app_opened),
-                (
-                    "routing: AppHandler::refused_links",
-                    routing_app_refused_links,
-                ),
-                ("routing: WindowHandler::input", routing_window_input),
-                (
-                    "routing: WindowHandler::popup_input",
-                    routing_window_popup_input,
-                ),
-                (
-                    "routing: WindowHandler::state_changed",
-                    routing_window_state_changed,
-                ),
-                (
-                    "routing: WindowHandler::frame_requested",
-                    routing_window_frame_requested,
-                ),
-                (
-                    "routing: WindowHandler::close_requested",
-                    routing_window_close_requested,
-                ),
-                ("routing: WindowHandler::closed", routing_window_closed),
-                (
-                    "routing: WindowHandler::surface_changed",
-                    routing_window_surface_changed,
-                ),
-                (
-                    "routing: WindowHandler::back_requested",
-                    routing_window_back_requested,
-                ),
-                (
-                    "routing: WindowHandler::location_requested",
-                    routing_window_location_requested,
-                ),
-                (
-                    "routing: WindowHandler::back_gesture",
-                    routing_window_back_gesture,
-                ),
-            ],
-        );
     }
 }

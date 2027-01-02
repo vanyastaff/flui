@@ -17,7 +17,7 @@ use filters::Filter;
 pub(super) const EXTENSIONS: [&str; 2] = ["KHR_meshopt_compression", "EXT_meshopt_compression"];
 
 /// The elements of a view as the file packs them.
-pub(super) struct Packed {
+pub(super) struct PackedElements {
     /// The buffer that holds them.
     buffer: usize,
     offset: usize,
@@ -36,7 +36,7 @@ enum Codec {
     Indices,
 }
 
-impl Packed {
+impl PackedElements {
     /// How `view` is packed, and `None` for one that is not.
     pub(super) fn read(view: &JsonObject) -> Result<Option<Self>, GlbError> {
         let stated = EXTENSIONS.iter().find_map(|name| extension(view, name));

@@ -63,6 +63,7 @@ pub mod rows;
 pub mod scenario;
 #[cfg(any(unix, windows))]
 pub mod session;
+pub mod spare;
 pub mod steps;
 #[cfg(all(feature = "testing", any(unix, windows)))]
 pub mod testing;
@@ -76,7 +77,7 @@ pub use connection::call_repeats;
 #[cfg(any(unix, windows))]
 pub use connection::socket::{Endpoint, local_name};
 pub use driver::Driver;
-pub use error::{Awaited, Error, Result};
+pub use error::{AwaitedCondition, Error, Result};
 pub use explore::Explore;
 pub use flui_protocol::act::ActParams;
 pub use flui_protocol::arguments::{ArgumentValue, ArgumentValues, CommandCall};

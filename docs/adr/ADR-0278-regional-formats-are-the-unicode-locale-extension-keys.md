@@ -14,7 +14,7 @@
   [ADR-0215](ADR-0215-input-recording-and-backend-conformance.md) (recordings mirror every
   preference field), [ADR-0271](ADR-0271-the-host-feed-asks-the-platform-which-faces-fall-back.md)
   (the font fallback follows the first preferred locale)
-- **Revised:** 2026-12-28 (§1's outline gains the numeric region, `number_region` and `Copy`, and the consequence that nothing formats a number names the catalogs that do (ADR-0550); the decisions stand); 2027-01-01 (Confirmation names `tests/parts.rs` and `tests/contracts/owner_metrics.rs` directly)
+- **Revised:** 2026-12-28 (§1's outline gains the numeric region, `number_region` and `Copy`, and the consequence that nothing formats a number names the catalogs that do (ADR-0550); the decisions stand); 2027-01-01 (Confirmation names `tests/parts.rs` and `tests/contracts/owner_metrics.rs` directly); 2027-01-01: the tests are named by the module that holds them.
 
 ## Context and problem statement
 
@@ -131,7 +131,7 @@ to. A field a host does not answer stays empty.
 
 ### Confirmation
 
-- `regional_formats_join_the_locale_a_formatter_takes` (flui-platform, `preferences_contract`)
+- `regional_formats_join_the_locale_a_formatter_takes` (flui-platform, `tests/preferences.rs`)
   covers key order, extension order, private use, an app's own keyword kept, and tags left as
   they are.
 - `regional_values_read_back_their_unicode_names` (same table) covers every variant's name read
@@ -145,7 +145,7 @@ to. A field a host does not answer stays empty.
   `preference_rows_keep_their_json_spelling` (flui-testing), and
   `platform_recordings_replay_on_the_headless_host` (flui-native), carry the formats through
   both recordings.
-- `regional_reads_contract` (flui-native, `preferences::regional`) reads Windows' first-day,
+- `regional::tests` (flui-native, `preferences::regional`) reads Windows' first-day,
   measurement and native-digit codes, the hour letter of a time pattern outside its literals,
   the calendar weekday numbers of Foundation, Android and `Intl`, Foundation's measurement names
   and `numbers` keyword, GNOME's clock format and the POSIX category locales, and gives a region

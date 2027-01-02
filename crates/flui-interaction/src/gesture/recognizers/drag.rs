@@ -587,9 +587,11 @@ impl DragGestureRecognizer {
                 primary_delta: self.primary_delta(delta),
                 kind: snapshot.kind,
             });
-            let crossed = snapshot
-                .measured_travel(dispatch)
-                .any(|travel| self.exceeds_slop(snapshot.kind, &snapshot.settings, travel));
+            let needs_slop = !self.started.get() && !state.past_slop;
+            let crossed = needs_slop
+                && snapshot
+                    .measured_travel(dispatch)
+                    .any(|travel| self.exceeds_slop(snapshot.kind, &snapshot.settings, travel));
             state.past_slop |= crossed;
             // The ownership table decides on the displacement accumulated
             // since Down, in root space so every competitor measures alike.

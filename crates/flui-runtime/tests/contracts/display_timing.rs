@@ -17,18 +17,17 @@ use flui_runtime::owner::{
 };
 
 use crate::HostInputExt as _;
-use crate::motion_tracks::{Cadences, Slid};
+use crate::motion_tracks::{Slid, small};
 use flui_runtime::presentation::PresentationWindow;
 use flui_runtime::pump::SampledClock;
-use flui_runtime::sink::TracksDrawn;
-use flui_runtime::testing::ScriptedHost;
+use flui_runtime::testing::{ScriptedHost, ScriptedSink};
 use flui_runtime::ui_runtime::{DEFAULT_REFRESH_PERIOD, RuntimeHostServices, UiRuntime};
 
 /// An owner whose frames pump the runtime at the instant the test chose.
 struct Effects {
     frame_at: Cell<Option<web_time::Instant>>,
     /// The cadence of each scene its frames submitted.
-    submitted: RefCell<Cadences>,
+    submitted: RefCell<ScriptedSink>,
 }
 
 impl Effects {
@@ -78,7 +77,7 @@ fn rig_of(runtime: UiRuntime) -> Rig {
     let window = owner.presentation_dispatcher(address).expect("window");
     let effects = Rc::new(Effects {
         frame_at: Cell::new(None),
-        submitted: RefCell::new(Cadences(Vec::new(), TracksDrawn::OnCadence)),
+        submitted: RefCell::new(small()),
     });
     Rig {
         owner,
@@ -259,6 +258,116 @@ fn frame_aligned_resampling_window_follows_the_display_period() {
     );
 }
 
+#[test]
+fn frame_aligned_resampling_lookback_scales_at_120hz() {
+    use flui_foundation::geometry::Offset;
+    use flui_interaction::events::{
+        PointerEventExt as _, PointerKind, make_down_event_for_id, make_move_event_for_id,
+    };
+    use flui_interaction::ids::{InputSurface, PointerId};
+    use flui_platform::input::pointer::{PointerEvent, PointerMove};
+    use flui_platform::{EventTime, PlatformInput};
+
+    let clock = ManualClock::new();
+    let runtime = UiRuntime::try_new(
+        crate::owner_publication::window(),
+        1.0,
+        RuntimeHostServices::new(
+            Arc::new(|| {}),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            &flui_painting::FontCollection::new(),
+            flui_scheduler::ClockSource::Manual(clock.clone()),
+        ),
+    )
+    .expect("runtime");
+    let rig = rig_of(runtime);
+    rig.deliver(Some(rig.display(1, Some(8_333))));
+
+    let pid = PointerId::new(std::num::NonZeroU64::new(1).expect("nonzero"));
+    let seen_x = Rc::new(RefCell::new(Vec::<f64>::new()));
+    let seen_cb = Rc::clone(&seen_x);
+    rig.read(move |runtime, _| {
+        runtime
+            .gestures()
+            .set_resampling_enabled(true)
+            .expect("enable resampling");
+        runtime.gestures().pointer_router().add_route(
+            pid,
+            Rc::new(move |event: &PointerEvent| {
+                if let PointerEvent::Move(_) = event
+                    && let Some(pos) = event.position()
+                {
+                    seen_cb.borrow_mut().push(pos.dx);
+                }
+            }),
+        );
+    });
+
+    let timed = |mut event: PointerEvent, ms: u64| -> PointerEvent {
+        let time = EventTime::from_nanos(ms * 1_000_000);
+        match &mut event {
+            PointerEvent::Down(down) => down.sample.time = time,
+            PointerEvent::Move(movement) => {
+                let mut sample = *movement.current();
+                sample.time = time;
+                *movement = PointerMove::new(movement.pointer, movement.buttons, sample);
+            }
+            _ => {}
+        }
+        event
+    };
+
+    let down = timed(
+        make_down_event_for_id(pid, Offset::new(0.0, 0.0), PointerKind::Touch).expect("down"),
+        1,
+    );
+    let _ = rig.owner.dispatch_input_on(
+        rig.address,
+        InputSurface::Window,
+        PlatformInput::Pointer(down),
+        &rig.host,
+    );
+
+    clock.advance(Duration::from_millis(10));
+    let m1 = timed(
+        make_move_event_for_id(pid, Offset::new(10.0, 0.0), PointerKind::Touch).expect("m1"),
+        10,
+    );
+    let _ = rig.owner.dispatch_input_on(
+        rig.address,
+        InputSurface::Window,
+        PlatformInput::Pointer(m1),
+        &rig.host,
+    );
+
+    clock.advance(Duration::from_millis(30));
+    let m2 = timed(
+        make_move_event_for_id(pid, Offset::new(40.0, 0.0), PointerKind::Touch).expect("m2"),
+        40,
+    );
+    let _ = rig.owner.dispatch_input_on(
+        rig.address,
+        InputSurface::Window,
+        PlatformInput::Pointer(m2),
+        &rig.host,
+    );
+
+    // Pump at t = 50 ms on a 120 Hz display: scaled lookback is ~21.67 ms
+    // (sample at ~28.33 ms -> x ~= 28.33), whereas a fixed 38 ms lookback
+    // would sample at 12 ms -> x ~= 12.0.
+    clock.advance(Duration::from_millis(10));
+    rig.frame(
+        flui_platform::FrameRequest::new(EventTime::from_nanos(50 * 1_000_000)),
+        clock.now(),
+    );
+
+    let samples = seen_x.borrow();
+    assert!(
+        samples.iter().any(|&x| (25.0..=32.0).contains(&x)),
+        "120 Hz frame-aligned resampling should sample near ~28.3 ms (21.7 ms lookback), got {samples:?}"
+    );
+}
+
 /// A host that shows each frame for several refreshes says so with the request: the runtime
 /// goes by that until a request says nothing, or the window is on another display.
 #[test]
@@ -297,9 +406,9 @@ fn an_interval_the_host_told_stands_before_the_display_period() {
 /// request, and it submits none.
 /// ```diff
 /// src/ui_runtime/display.rs
-/// -        presentation.pace.moves_to(display);
+/// -        presentation.pace.set_display(display);
 /// -        Self::restate_track_interval(presentation);
-/// +        presentation.pace.moves_to(display);
+/// +        presentation.pace.set_display(display);
 /// @@
 /// -            Self::sample_pointers_each(presentation, interval_of(presentation));
 /// -        }
@@ -310,14 +419,14 @@ fn an_interval_the_host_told_stands_before_the_display_period() {
 #[test]
 fn a_moving_track_is_told_of_another_display() {
     let host = ManualClock::new();
-    let mut before = Cadences(Vec::new(), TracksDrawn::OnCadence);
+    let mut before = small();
     let rig = rig_of(Slid::default().sliding(&host, &mut before));
     let frame = || {
         host.advance(DEFAULT_REFRESH_PERIOD);
         let request = flui_platform::FrameRequest::new(crate::event_at(&host, host.now()));
         rig.frame(request, host.now());
         let mut submitted = rig.effects.submitted.borrow_mut();
-        let stated = submitted.0.drain(..).flatten();
+        let stated = submitted.cadences.drain(..).flatten();
         stated.map(|cadence| cadence.interval()).collect::<Vec<_>>()
     };
     assert_eq!(frame(), []);

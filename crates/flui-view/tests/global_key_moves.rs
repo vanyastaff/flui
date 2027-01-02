@@ -44,7 +44,7 @@ fn row(children: Vec<BoxedView>) -> BoxedView {
 /// A component with a `GlobalKey` that counts its states and builds and shows `shown`.
 #[derive(Clone)]
 struct Place {
-    key: GlobalKey<Made>,
+    key: GlobalKey<EmptyState>,
     states: Rc<Cell<u32>>,
     builds: Rc<Cell<u32>>,
     shown: Shown,
@@ -62,18 +62,18 @@ impl Place {
 }
 
 /// The state of a [`Place`] and of a [`Page`].
-struct Made;
+struct EmptyState;
 
 impl StatefulView for Place {
-    type State = Made;
+    type State = EmptyState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Made {
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> EmptyState {
         self.states.set(self.states.get() + 1);
-        Made
+        EmptyState
     }
 }
 
-impl ViewState<Place> for Made {
+impl ViewState<Place> for EmptyState {
     fn build(&self, view: &Place, _ctx: &dyn BuildContext) -> impl IntoView {
         view.builds.set(view.builds.get() + 1);
         view.shown.borrow().clone()
@@ -209,15 +209,15 @@ struct Page {
 }
 
 impl StatefulView for Page {
-    type State = Made;
+    type State = EmptyState;
 
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Made {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> EmptyState {
         assert!(self.handle.set(ctx.rebuild_handle()).is_ok(), "one state");
-        Made
+        EmptyState
     }
 }
 
-impl ViewState<Page> for Made {
+impl ViewState<Page> for EmptyState {
     fn build(&self, view: &Page, _ctx: &dyn BuildContext) -> impl IntoView {
         view.shown.borrow().clone()
     }

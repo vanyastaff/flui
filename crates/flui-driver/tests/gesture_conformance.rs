@@ -3,7 +3,7 @@
 //! injection, read back from the window's input journal; through the driver's OS lowering
 //! (`steps::os_events`), wherever both paths carry the event; and through the conformance rows
 //! `flui_runtime::input_lowering::host_input` lowers it into, played on a headless host with no
-//! agent as `Tester<Headless<Unobserved>>::perform` plays them and read back from the host's
+//! agent as `Tester<Headless<UnobservedWindow>>::perform` plays them and read back from the host's
 //! input tap.
 //!
 //! What the paths cannot be compared on: the instants (the journal keeps the runtime's clock, the
@@ -229,9 +229,9 @@ fn routed_of(input: &PlatformInput) -> Vec<Routed> {
 /// The events a headless host with no agent applied for the conformance rows `sequence` lowers
 /// into (`input_lowering::host_input`), played by a loop of this file: the clock advanced to each
 /// row's offset from now, a platform row dispatched to the window and a frame row pumped. The
-/// host's own player, `HeadlessHost::play`, which `Tester<Headless<Unobserved>>::perform` runs,
-/// is crate-private; `flui-testing`'s `a_gesture_taps_alike_with_and_without_an_agent` pins it
-/// against the agent. The host's input tap records each input the runtime applied.
+/// host's own player, `HeadlessHost::play`, which `Tester<Headless<UnobservedWindow>>::perform`
+/// runs, is crate-private; `flui-testing`'s `a_gesture_taps_alike_with_and_without_an_agent` pins
+/// it against the agent. The host's input tap records each input the runtime applied.
 fn through_the_rows(sequence: &ActionSequence) -> Vec<Routed> {
     let probe = Probe::default();
     // The window the headless driver's app opens: 800 by 600, with text input.
@@ -279,7 +279,7 @@ fn through_the_rows(sequence: &ActionSequence) -> Vec<Routed> {
 /// agent's injection, the OS lowering and the conformance rows played on a host with no agent:
 /// a table whose row fails when any path diverges from the agent's.
 #[test]
-fn each_gesture_kind_routes_the_same_events_through_the_agent_the_os_lowering_and_the_host_rows() {
+fn each_gesture_gives_the_same_events_on_every_route() {
     let point = LogicalPoint::new(200.0, 150.0);
     let aim = Aim::new(point, Some(LogicalRect::new(150.0, 100.0, 100.0, 100.0)));
     let cases: [(&str, ActionSequence); 9] = [

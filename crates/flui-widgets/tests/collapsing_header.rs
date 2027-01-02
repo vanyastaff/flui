@@ -24,7 +24,7 @@ use flui_widgets::{
     ViewportFraction,
 };
 
-use crate::nested_scroll::{DEVICES, Device, Probe, Seen, at, remainder_preset, seq, show};
+use crate::nested_scroll::{DEVICES, Device, Probe, ScrollEvent, at, remainder_preset, seq, show};
 use flui_protocol::wire::ActionName;
 use flui_testing::scenario::{Tester, find};
 
@@ -493,7 +493,7 @@ pub(crate) fn collapsing_header_inherits_the_fling_across_its_collapse() {
             started.len(),
             1,
             "{device:?}: one sequence: {:?}",
-            screen.probe.seen()
+            screen.probe.scroll_events()
         );
         let steps = screen.probe.steps();
         assert!(
@@ -532,9 +532,9 @@ pub(crate) fn collapsing_header_inherits_the_fling_across_its_collapse() {
         assert!(
             !screen
                 .probe
-                .seen()
+                .scroll_events()
                 .iter()
-                .any(|seen| matches!(seen, Seen::Fling(_))),
+                .any(|scroll_event| matches!(scroll_event, ScrollEvent::Fling(_))),
             "{device:?}: the header took the residual before anything above it"
         );
         assert_eq!(
@@ -922,7 +922,7 @@ pub(crate) fn two_kept_alive_bodies_under_one_header_scroll_apart() {
             started.len(),
             4,
             "{device:?}: one sequence for each drag: {:?}",
-            probe.seen()
+            probe.scroll_events()
         );
         assert_eq!(
             probe.ended(),

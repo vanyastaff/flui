@@ -12,7 +12,7 @@ use super::*;
 /// inside its own invocation and asserts each one is free. Every callback
 /// family drains, clones or snapshots its queue before it runs user code (see
 /// `end_frame`, `dispatch_post_frame_callbacks`,
-/// `handle_app_lifecycle_state_change` and `request_frame_impl`); this oracle
+/// `handle_app_lifecycle_state_changed` and `request_frame_impl`); this oracle
 /// checks that at the call site.
 ///
 /// Exhaustive by construction: the state structs are destructured with no
@@ -119,6 +119,7 @@ fn assert_no_scheduler_lock_held(scheduler: &UpdateScheduler) {
 /// Also pins that the callback receives THIS frame's own timing, not merely
 /// that it runs unlocked: the id it is handed must match the one the
 /// pipeline read from `current_frame()`.
+#[test]
 fn post_frame_callback_runs_with_no_scheduler_lock_held() {
     let scheduler = UpdateScheduler::new();
     let probe = scheduler.clone();
@@ -160,6 +161,7 @@ fn post_frame_callback_runs_with_no_scheduler_lock_held() {
 /// This family was the only callback family in this file with no
 /// lock-discipline test, while `notify_frame_completion` is exactly where a
 /// lock-across-`wake()` regression would land.
+#[test]
 fn completion_waker_runs_with_no_scheduler_lock_held() {
     use flui_foundation::testing::CountingWaker;
 
@@ -198,22 +200,5 @@ fn completion_waker_runs_with_no_scheduler_lock_held() {
     assert!(
         ran.load(Ordering::Acquire),
         "the completion waker must actually have run"
-    );
-}
-
-#[test]
-fn callbacks_run_with_no_scheduler_lock_held() {
-    crate::table_test::run_table(
-        "callbacks_run_with_no_scheduler_lock_held",
-        &[
-            (
-                "post_frame_callback_runs_with_no_scheduler_lock_held",
-                post_frame_callback_runs_with_no_scheduler_lock_held as fn(),
-            ),
-            (
-                "completion_waker_runs_with_no_scheduler_lock_held",
-                completion_waker_runs_with_no_scheduler_lock_held as fn(),
-            ),
-        ],
     );
 }

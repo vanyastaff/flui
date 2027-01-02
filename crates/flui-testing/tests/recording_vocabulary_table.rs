@@ -193,7 +193,7 @@ const RECORDED: &[Recorded] = &[
     ),
     repo(
         "TransferFormat",
-        "crates/flui-platform/src/transfer/data.rs",
+        "crates/flui-platform/src/transfer/offer.rs",
         "TransferFormat",
     ),
     repo(

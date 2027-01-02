@@ -7,7 +7,6 @@ use std::sync::{
 use std::time::Duration;
 
 use flui_foundation::{ManualClock, MonotonicClock};
-use flui_runtime::sink::{FrameSink, SubmitVerdict};
 use flui_runtime::ui_runtime::{RuntimeHostServices, UiRuntime};
 use flui_view::{ErrorView, FrameworkError, prelude::*};
 
@@ -18,22 +17,6 @@ impl StatelessView for Panics {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
         assert!(!self.0, "error view contract build failure");
         flui_widgets::SizedBox::shrink()
-    }
-}
-
-struct DiscardSink;
-
-impl FrameSink for DiscardSink {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (800, 600)
-    }
-
-    fn submit(
-        &mut self,
-        _epoch: flui_foundation::FrameEpoch,
-        _scene: flui_layer::ScenePublication,
-    ) -> SubmitVerdict {
-        SubmitVerdict::Presented
     }
 }
 
@@ -55,7 +38,7 @@ fn frame(runtime: &mut UiRuntime, clock: &ManualClock) {
     clock.advance(Duration::from_millis(16));
     let _ = runtime.pump(
         &mut flui_runtime::pump::SampledClock(clock.now()),
-        &mut DiscardSink,
+        &mut flui_runtime::testing::ScriptedSink::always_presents(),
     );
 }
 

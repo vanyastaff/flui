@@ -24,7 +24,7 @@ const USAGE: &str = "usage: flui-inspector [--session FILE | --trace DIR | --pro
 
 /// What to look into.
 #[derive(Debug, Clone)]
-enum Shown {
+enum ShownSubject {
     /// The app this file names, or the one a client finds by itself.
     File(Option<PathBuf>),
     /// The app that standard input named.
@@ -38,14 +38,14 @@ enum Shown {
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
 fn main() -> ExitCode {
-    let shown = match shown(std::env::args_os().skip(1)) {
-        Ok(shown) => shown,
+    let shown_subject = match shown_subject(std::env::args_os().skip(1)) {
+        Ok(shown_subject) => shown_subject,
         Err(why) => {
             eprintln!("flui-inspector: {why}");
             return ExitCode::from(2);
         }
     };
-    match show(shown) {
+    match show(shown_subject) {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
             eprintln!("flui-inspector: {why}");
@@ -54,21 +54,21 @@ fn main() -> ExitCode {
     }
 }
 
-/// Shows `shown` in a window until that is closed.
-fn show(shown: Shown) -> Result<(), Error> {
-    let find: Box<dyn Fn() -> Result<Credentials, Error> + Send + Sync> = match shown {
-        Shown::Trace(dir) => {
+/// Shows `shown_subject` in a window until that is closed.
+fn show(shown_subject: ShownSubject) -> Result<(), Error> {
+    let find: Box<dyn Fn() -> Result<Credentials, Error> + Send + Sync> = match shown_subject {
+        ShownSubject::Trace(dir) => {
             let recording = Recording::open(&dir)?;
             let title = format!("{} - FLUI Inspector", recording.name());
             return run(&title, Player::new(recording));
         }
-        Shown::Profile(file) => {
+        ShownSubject::Profile(file) => {
             let name = file.file_name().unwrap_or(file.as_os_str());
             let title = format!("{} - FLUI Inspector", name.display());
             return run(&title, SavedTimeLine::open(&file)?);
         }
-        Shown::File(file) => Box::new(move || Ok(Credentials::find(file.as_deref())?)),
-        Shown::Told(app) => Box::new(move || Ok(app.clone())),
+        ShownSubject::File(file) => Box::new(move || Ok(Credentials::find(file.as_deref())?)),
+        ShownSubject::Told(app) => Box::new(move || Ok(app.clone())),
     };
     let inspector = Inspector::new(move || {
         let app = find()?;
@@ -89,20 +89,20 @@ fn run(title: &str, view: impl View + Clone + 'static) -> Result<(), Error> {
 }
 
 /// What the arguments `args` name.
-fn shown(mut args: impl Iterator<Item = OsString>) -> Result<Shown, Error> {
+fn shown_subject(mut args: impl Iterator<Item = OsString>) -> Result<ShownSubject, Error> {
     let Some(flag) = args.next() else {
-        return Ok(Shown::File(None));
+        return Ok(ShownSubject::File(None));
     };
     let (Some(named), None) = (args.next(), args.next()) else {
         return Err(USAGE.into());
     };
     match flag.to_str() {
-        Some("--session") if named == "-" => {
-            Ok(Shown::Told(serde_json::from_reader(io::stdin().lock())?))
-        }
-        Some("--session") => Ok(Shown::File(Some(named.into()))),
-        Some("--trace") => Ok(Shown::Trace(named.into())),
-        Some("--profile") => Ok(Shown::Profile(named.into())),
+        Some("--session") if named == "-" => Ok(ShownSubject::Told(serde_json::from_reader(
+            io::stdin().lock(),
+        )?)),
+        Some("--session") => Ok(ShownSubject::File(Some(named.into()))),
+        Some("--trace") => Ok(ShownSubject::Trace(named.into())),
+        Some("--profile") => Ok(ShownSubject::Profile(named.into())),
         _ => Err(USAGE.into()),
     }
 }

@@ -1,0 +1,3 @@
+### Changed
+
+- `flui-animation`: compute `SpringSimulation::analytic_sample` with a single propagator evaluation and sample `ComponentRun` segments in one pass; refine interior `Cubic::slope` with Newton steps instead of full-range bisection and add analytic `ThreePointCubic::slope`; scan idle controllers in-place in `AnimationRegistry::tick_all` and skip `tell_pace` allocations when no pace listeners exist; store `AnimationController` `frame_routes` inline with `SmallVec`, skip empty `RetiredSources` deliveries and redundant `device_pixel_ratio` walks for non-spring value motions, and remove duplicate `to_vector` checks in `Keyframes`.

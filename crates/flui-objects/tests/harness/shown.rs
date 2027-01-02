@@ -44,7 +44,7 @@ use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::__runtime::VsyncDriver;
+use flui_animation::__runtime::AnimationRegistryDriver;
 use flui_animation::{ConstantAnimation, MotionSpec, SharedCurve, SpringDescription, curves};
 use flui_foundation::geometry::{Axis, Offset, Point, RRect, Rect, RelativeRect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
@@ -764,26 +764,30 @@ fn hits_and_publishes_a_child_only_where_it_paints<T: 'static>(
     }
 }
 
-pub(super) fn harness_stack_hits_and_publishes_a_child_only_where_it_paints() {
+#[test]
+fn harness_stack_hits_and_publishes_a_child_only_where_it_paints() {
     hits_and_publishes_a_child_only_where_it_paints::<Mounted<RenderStack>>(STACK, || {
         stack(Clip::HardEdge, content(leaf_of(TARGET)))
     });
 }
 
-pub(super) fn harness_indexed_stack_hits_and_publishes_a_child_only_where_it_paints() {
+#[test]
+fn harness_indexed_stack_hits_and_publishes_a_child_only_where_it_paints() {
     hits_and_publishes_a_child_only_where_it_paints::<Mounted<RenderIndexedStack>>(
         INDEXED_STACK,
         || indexed_stack(Clip::HardEdge, content(leaf_of(TARGET))),
     );
 }
 
-pub(super) fn harness_wrap_hits_and_publishes_a_child_only_where_it_paints() {
+#[test]
+fn harness_wrap_hits_and_publishes_a_child_only_where_it_paints() {
     hits_and_publishes_a_child_only_where_it_paints::<Mounted<RenderWrap>>(WRAP, || {
         wrap(Clip::HardEdge, content(leaf_of(TARGET)))
     });
 }
 
-pub(super) fn harness_grid_hits_and_publishes_a_child_only_where_it_paints() {
+#[test]
+fn harness_grid_hits_and_publishes_a_child_only_where_it_paints() {
     hits_and_publishes_a_child_only_where_it_paints::<Mounted<RenderGrid>>(GRID, || {
         grid(Clip::HardEdge, content(leaf_of(TARGET)))
     });
@@ -791,33 +795,38 @@ pub(super) fn harness_grid_hits_and_publishes_a_child_only_where_it_paints() {
 
 /// The wrap that stops shows `target` in its first run, and the early exit
 /// takes every child away, its indicator too.
-pub(super) fn harness_wrap_that_stops_hits_and_publishes_a_child_only_where_it_paints() {
+#[test]
+fn harness_wrap_that_stops_hits_and_publishes_a_child_only_where_it_paints() {
     hits_and_publishes_a_child_only_where_it_paints::<Mounted<RenderWrap>>(WRAP_THAT_STOPS, || {
         wrap_that_stops(Clip::HardEdge, content(leaf_of(TARGET)))
     });
 }
 
-pub(super) fn harness_fitted_box_hits_and_publishes_a_child_only_where_it_paints() {
+#[test]
+fn harness_fitted_box_hits_and_publishes_a_child_only_where_it_paints() {
     hits_and_publishes_a_child_only_where_it_paints::<Mounted<RenderFittedBox>>(FITTED_BOX, || {
         fitted_box(Clip::HardEdge, content(leaf_of(TARGET)))
     });
 }
 
-pub(super) fn harness_animated_size_hits_and_publishes_a_child_only_where_it_paints() {
+#[test]
+fn harness_animated_size_hits_and_publishes_a_child_only_where_it_paints() {
     hits_and_publishes_a_child_only_where_it_paints::<Mounted<RenderAnimatedSize>>(
         ANIMATED_SIZE,
         || animated_size(Clip::HardEdge, content(leaf_of(TARGET))),
     );
 }
 
-pub(super) fn harness_constraints_transform_box_hits_and_publishes_a_child_only_where_it_paints() {
+#[test]
+fn harness_constraints_transform_box_hits_and_publishes_a_child_only_where_it_paints() {
     hits_and_publishes_a_child_only_where_it_paints::<Mounted<RenderConstraintsTransformBox>>(
         CONSTRAINTS_TRANSFORM_BOX,
         || constraints_transform_box(Clip::HardEdge, content(leaf_of(TARGET))),
     );
 }
 
-pub(super) fn harness_animated_inset_hits_and_publishes_a_child_only_where_it_paints() {
+#[test]
+fn harness_animated_inset_hits_and_publishes_a_child_only_where_it_paints() {
     hits_and_publishes_a_child_only_where_it_paints::<Mounted<RenderAnimatedInset>>(
         ANIMATED_INSET,
         || animated_inset(Clip::HardEdge, content(leaf_of(TARGET))),
@@ -881,7 +890,8 @@ fn first_that_fits() -> TreeNode {
         .child(seen_child("last", leaf_of(Rect::from_ltrb(0.0, 0.0, 20.0, 20.0))).label(after))
 }
 
-pub(super) fn harness_first_that_fits_hits_and_publishes_a_child_only_where_it_paints() {
+#[test]
+fn harness_first_that_fits_hits_and_publishes_a_child_only_where_it_paints() {
     hits_and_publishes_a_child_only_where_it_paints::<RenderFirstThatFits>(
         FirstThatFitsKeeper,
         first_that_fits,
@@ -961,7 +971,8 @@ impl Keeper for ParagraphKeeper {
     }
 }
 
-pub(super) fn harness_paragraph_hits_and_publishes_a_child_only_where_it_paints() {
+#[test]
+fn harness_paragraph_hits_and_publishes_a_child_only_where_it_paints() {
     hits_and_publishes_a_child_only_where_it_paints::<RenderParagraph>(
         ParagraphKeeper,
         paragraph_over_children,
@@ -1041,7 +1052,8 @@ impl Keeper for FieldKeeper {
     }
 }
 
-pub(super) fn harness_editable_hits_and_publishes_a_child_only_where_it_paints() {
+#[test]
+fn harness_editable_hits_and_publishes_a_child_only_where_it_paints() {
     hits_and_publishes_a_child_only_where_it_paints::<RenderEditable>(
         FieldKeeper,
         field_over_children,
@@ -1088,7 +1100,8 @@ impl Keeper for SingleChildViewportKeeper {
     }
 }
 
-pub(super) fn harness_single_child_viewport_hits_and_publishes_a_child_only_where_it_paints() {
+#[test]
+fn harness_single_child_viewport_hits_and_publishes_a_child_only_where_it_paints() {
     hits_and_publishes_a_child_only_where_it_paints::<RenderSingleChildViewport>(
         SingleChildViewportKeeper,
         || {
@@ -1163,7 +1176,8 @@ fn toolbar_items() -> TreeNode {
     )
 }
 
-pub(super) fn harness_toolbar_items_hits_and_publishes_a_child_only_where_it_paints() {
+#[test]
+fn harness_toolbar_items_hits_and_publishes_a_child_only_where_it_paints() {
     hits_and_publishes_a_child_only_where_it_paints::<RenderToolbarItems>(
         ToolbarItemsKeeper,
         toolbar_items,
@@ -1225,7 +1239,8 @@ fn toolbar_pages() -> TreeNode {
     tight_box(toolbar.child(seen_child("target", wide(60.0)).label(next)))
 }
 
-pub(super) fn harness_toolbar_pages_hits_and_publishes_a_child_only_where_it_paints() {
+#[test]
+fn harness_toolbar_pages_hits_and_publishes_a_child_only_where_it_paints() {
     hits_and_publishes_a_child_only_where_it_paints::<RenderToolbarPages>(
         ToolbarPagesKeeper,
         toolbar_pages,
@@ -1511,45 +1526,52 @@ impl Keeper for LazySliverKeeper {
     }
 }
 
-pub(super) fn harness_sliver_list_hits_and_publishes_a_child_only_where_it_paints() {
+#[test]
+fn harness_sliver_list_hits_and_publishes_a_child_only_where_it_paints() {
     hits_and_publishes_a_child_only_where_it_paints::<RenderSliverList>(SLIVER_LIST, || {
         SLIVER_LIST.shows()
     });
 }
 
-pub(super) fn harness_varied_extent_list_hits_and_publishes_a_child_only_where_it_paints() {
+#[test]
+fn harness_varied_extent_list_hits_and_publishes_a_child_only_where_it_paints() {
     hits_and_publishes_a_child_only_where_it_paints::<RenderSliverVariedExtentList>(
         VARIED_EXTENT_LIST,
         || VARIED_EXTENT_LIST.shows(),
     );
 }
 
-pub(super) fn harness_tree_sliver_hits_and_publishes_a_child_only_where_it_paints() {
+#[test]
+fn harness_tree_sliver_hits_and_publishes_a_child_only_where_it_paints() {
     hits_and_publishes_a_child_only_where_it_paints::<RenderTreeSliver>(TREE_SLIVER, || {
         TREE_SLIVER.shows()
     });
 }
 
-pub(super) fn harness_sliver_fixed_extent_list_hits_and_publishes_a_child_only_where_it_paints() {
+#[test]
+fn harness_sliver_fixed_extent_list_hits_and_publishes_a_child_only_where_it_paints() {
     hits_and_publishes_a_child_only_where_it_paints::<RenderSliverFixedExtentList>(
         SLIVER_FIXED_EXTENT_LIST,
         || SLIVER_FIXED_EXTENT_LIST.shows(),
     );
 }
 
-pub(super) fn harness_sliver_wheel_hits_and_publishes_a_child_only_where_it_paints() {
+#[test]
+fn harness_sliver_wheel_hits_and_publishes_a_child_only_where_it_paints() {
     hits_and_publishes_a_child_only_where_it_paints::<RenderSliverWheel>(SLIVER_WHEEL, || {
         SLIVER_WHEEL.shows()
     });
 }
 
-pub(super) fn harness_sliver_grid_hits_and_publishes_a_child_only_where_it_paints() {
+#[test]
+fn harness_sliver_grid_hits_and_publishes_a_child_only_where_it_paints() {
     hits_and_publishes_a_child_only_where_it_paints::<RenderSliverGrid>(SLIVER_GRID, || {
         SLIVER_GRID.shows()
     });
 }
 
-pub(super) fn harness_sliver_carousel_hits_and_publishes_a_child_only_where_it_paints() {
+#[test]
+fn harness_sliver_carousel_hits_and_publishes_a_child_only_where_it_paints() {
     hits_and_publishes_a_child_only_where_it_paints::<RenderSliverCarousel>(
         SLIVER_CAROUSEL,
         || SLIVER_CAROUSEL.shows(),
@@ -1620,7 +1642,8 @@ impl Keeper for ResizingHeaderKeeper {
     }
 }
 
-pub(super) fn harness_resizing_header_hits_and_publishes_a_child_only_where_it_paints() {
+#[test]
+fn harness_resizing_header_hits_and_publishes_a_child_only_where_it_paints() {
     hits_and_publishes_a_child_only_where_it_paints::<RenderSliverResizingHeader>(
         ResizingHeaderKeeper,
         ResizingHeaderKeeper::shows,
@@ -1730,7 +1753,8 @@ impl Keeper for SliverClipKeeper {
     }
 }
 
-pub(super) fn harness_sliver_clip_hits_and_publishes_a_child_only_where_it_paints() {
+#[test]
+fn harness_sliver_clip_hits_and_publishes_a_child_only_where_it_paints() {
     hits_and_publishes_a_child_only_where_it_paints::<Mounted<RenderSliverClip<RRect>>>(
         SliverClipKeeper,
         SliverClipKeeper::shows,
@@ -1742,7 +1766,8 @@ pub(super) fn harness_sliver_clip_hits_and_publishes_a_child_only_where_it_paint
 /// the viewport, is hit exactly inside its mask. A reversed growth comes from
 /// a center sliver after the carousel and an anchor at the viewport's far
 /// edge, which puts the carousel's item at the other end.
-pub(super) fn harness_a_sliver_part_is_hit_where_it_is_painted() {
+#[test]
+fn harness_a_sliver_part_is_hit_where_it_is_painted() {
     for axis in [
         AxisDirection::TopToBottom,
         AxisDirection::BottomToTop,
@@ -1848,7 +1873,8 @@ pub(super) fn harness_a_sliver_part_is_hit_where_it_is_painted() {
 /// 2 and 1 put item 0 on the large keyline, items 1 and 2 on the small ones
 /// and items 3 and 4 on the end anchor: slot order would paint the largest
 /// first.
-pub(super) fn harness_a_carousel_paints_its_largest_mask_last() {
+#[test]
+fn harness_a_carousel_paints_its_largest_mask_last() {
     const LABELS: [&str; 6] = ["item0", "item1", "item2", "item3", "item4", "item5"];
     let items: Vec<TreeNode> = LABELS
         .iter()
@@ -1919,7 +1945,8 @@ impl SliverGridDelegate for PanickingDelegate {
 /// A later pass that skips the poisoned grid serves the viewport the grid's
 /// last committed geometry: the sliver after it keeps its place, and the band
 /// the grid keeps shows nothing until the grid lays out again.
-pub(super) fn harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails() {
+#[test]
+fn harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails() {
     for sliver in LAZY_SLIVERS {
         let name = sliver.name;
         let armed = Rc::new(Cell::new(None));
@@ -2065,7 +2092,8 @@ pub(super) fn harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails() {
 /// retriable failure), the pass that poisons it and any later pass serving its
 /// stand-in lay the sliver out and paint it, keeping its other children shown:
 /// `target` is painted, hit where it is painted and published.
-pub(super) fn harness_a_lazy_sliver_keeps_showing_past_a_poisoned_child() {
+#[test]
+fn harness_a_lazy_sliver_keeps_showing_past_a_poisoned_child() {
     for sliver in LAZY_SLIVERS {
         let name = sliver.name;
         let armed = Rc::new(Cell::new(None));
@@ -2183,7 +2211,8 @@ pub(super) fn harness_a_lazy_sliver_keeps_showing_past_a_poisoned_child() {
 /// pipeline keeps the box unsettled: paint skips it, and hit testing, `shows`
 /// and semantics reach neither the failed probe nor the committed fallback
 /// alternative until the probe poisons or recovers.
-pub(super) fn harness_first_that_fits_hides_an_unsettled_probe_until_it_settles() {
+#[test]
+fn harness_first_that_fits_hides_an_unsettled_probe_until_it_settles() {
     let armed = Rc::new(Cell::new(None));
     let first = box_node(FailsWhenArmed {
         failure: Rc::clone(&armed),
@@ -2265,7 +2294,8 @@ pub(super) fn harness_first_that_fits_hides_an_unsettled_probe_until_it_settles(
 /// viewport, 24 px between items) gives the item on it no extent. The item is
 /// not published, no clip is reported for it, and the `shown` fact does not
 /// count it.
-pub(super) fn harness_a_carousel_item_with_an_empty_mask_is_not_shown() {
+#[test]
+fn harness_a_carousel_item_with_an_empty_mask_is_not_shown() {
     const LABELS: [&str; 5] = ["item0", "item1", "item2", "item3", "item4"];
     let frames = CarouselItemFrames::new();
     let layout = CarouselLayout::hero(Alignment::CENTER).expect("a valid alignment");
@@ -2353,7 +2383,8 @@ impl SliverGridDelegate for OverlappingTiles {
 /// both orders of their logical indices; a list and a fixed-extent list,
 /// whose items do not overlap, are attached out of order to show their paint
 /// order alone.
-pub(super) fn harness_overlapping_parts_are_hit_in_reverse_paint_order() {
+#[test]
+fn harness_overlapping_parts_are_hit_in_reverse_paint_order() {
     for attached in [[0_usize, 1], [1, 0]] {
         let tile = |index: usize| {
             let leaf = if index == 0 {
@@ -2556,7 +2587,8 @@ fn publishes_its_pinned_child_without_painting_it(sliver: LazySliver) {
 /// a small leaf at their top left, so at the point only the record keeps the
 /// pinned row from the hit. Only the list sizes a child by the child's own
 /// extent, so only its pinned child can grow over the window.
-pub(super) fn harness_a_pinned_child_under_the_point_is_not_hit() {
+#[test]
+fn harness_a_pinned_child_under_the_point_is_not_hit() {
     const SCROLLED: f64 = 1000.0;
     const COUNT: usize = 40;
     let row = |height: f64| {
@@ -2623,31 +2655,38 @@ pub(super) fn harness_a_pinned_child_under_the_point_is_not_hit() {
     );
 }
 
-pub(super) fn harness_sliver_wheel_publishes_its_pinned_child_without_painting_it() {
+#[test]
+fn harness_sliver_wheel_publishes_its_pinned_child_without_painting_it() {
     publishes_its_pinned_child_without_painting_it(LazySliver::Wheel);
 }
 
-pub(super) fn harness_sliver_list_publishes_its_pinned_child_without_painting_it() {
+#[test]
+fn harness_sliver_list_publishes_its_pinned_child_without_painting_it() {
     publishes_its_pinned_child_without_painting_it(LazySliver::List);
 }
 
-pub(super) fn harness_varied_extent_list_publishes_its_pinned_child_without_painting_it() {
+#[test]
+fn harness_varied_extent_list_publishes_its_pinned_child_without_painting_it() {
     publishes_its_pinned_child_without_painting_it(LazySliver::VariedExtentList);
 }
 
-pub(super) fn harness_tree_sliver_publishes_its_pinned_child_without_painting_it() {
+#[test]
+fn harness_tree_sliver_publishes_its_pinned_child_without_painting_it() {
     publishes_its_pinned_child_without_painting_it(LazySliver::Tree);
 }
 
-pub(super) fn harness_sliver_fixed_extent_list_publishes_its_pinned_child_without_painting_it() {
+#[test]
+fn harness_sliver_fixed_extent_list_publishes_its_pinned_child_without_painting_it() {
     publishes_its_pinned_child_without_painting_it(LazySliver::FixedExtentList);
 }
 
-pub(super) fn harness_sliver_grid_publishes_its_pinned_child_without_painting_it() {
+#[test]
+fn harness_sliver_grid_publishes_its_pinned_child_without_painting_it() {
     publishes_its_pinned_child_without_painting_it(LazySliver::Grid);
 }
 
-pub(super) fn harness_sliver_carousel_publishes_its_pinned_child_without_painting_it() {
+#[test]
+fn harness_sliver_carousel_publishes_its_pinned_child_without_painting_it() {
     publishes_its_pinned_child_without_painting_it(LazySliver::Carousel);
 }
 
@@ -2716,31 +2755,38 @@ fn cuts_semantics_and_regions_at_the_overflow_clip(object: OverflowBox) {
     );
 }
 
-pub(super) fn harness_stack_cuts_semantics_and_regions_at_its_overflow_clip() {
+#[test]
+fn harness_stack_cuts_semantics_and_regions_at_its_overflow_clip() {
     cuts_semantics_and_regions_at_the_overflow_clip(STACK);
 }
 
-pub(super) fn harness_indexed_stack_cuts_semantics_and_regions_at_its_overflow_clip() {
+#[test]
+fn harness_indexed_stack_cuts_semantics_and_regions_at_its_overflow_clip() {
     cuts_semantics_and_regions_at_the_overflow_clip(INDEXED_STACK);
 }
 
-pub(super) fn harness_wrap_cuts_semantics_and_regions_at_its_overflow_clip() {
+#[test]
+fn harness_wrap_cuts_semantics_and_regions_at_its_overflow_clip() {
     cuts_semantics_and_regions_at_the_overflow_clip(WRAP);
 }
 
-pub(super) fn harness_fitted_box_cuts_semantics_and_regions_at_its_overflow_clip() {
+#[test]
+fn harness_fitted_box_cuts_semantics_and_regions_at_its_overflow_clip() {
     cuts_semantics_and_regions_at_the_overflow_clip(FITTED_BOX);
 }
 
-pub(super) fn harness_animated_size_cuts_semantics_and_regions_at_its_overflow_clip() {
+#[test]
+fn harness_animated_size_cuts_semantics_and_regions_at_its_overflow_clip() {
     cuts_semantics_and_regions_at_the_overflow_clip(ANIMATED_SIZE);
 }
 
-pub(super) fn harness_constraints_transform_box_cuts_semantics_and_regions_at_its_overflow_clip() {
+#[test]
+fn harness_constraints_transform_box_cuts_semantics_and_regions_at_its_overflow_clip() {
     cuts_semantics_and_regions_at_the_overflow_clip(CONSTRAINTS_TRANSFORM_BOX);
 }
 
-pub(super) fn harness_animated_inset_cuts_semantics_and_regions_at_its_overflow_clip() {
+#[test]
+fn harness_animated_inset_cuts_semantics_and_regions_at_its_overflow_clip() {
     cuts_semantics_and_regions_at_the_overflow_clip(ANIMATED_INSET);
 }
 
@@ -2748,7 +2794,8 @@ pub(super) fn harness_animated_inset_cuts_semantics_and_regions_at_its_overflow_
 /// its overflow publishes, alone and under a scrollable, the semantics and
 /// regions the same box publishes unclipped under a `RenderClipRect` of its
 /// size, with one child partly outside and one wholly outside.
-pub(super) fn harness_overflow_clip_publishes_what_a_clip_rect_publishes() {
+#[test]
+fn harness_overflow_clip_publishes_what_a_clip_rect_publishes() {
     for object in OVERFLOW_BOXES {
         let name = object.name;
         for host in HOSTS {
@@ -2857,7 +2904,8 @@ impl RenderBox for FailsWhenArmed {
 /// failed pass moved children, so no earlier answer is true of them. A child
 /// whose own layout panics hands the box a stand-in size, which says nothing
 /// of where the child is drawn, so that pass counts as failed too.
-pub(super) fn harness_an_overflow_box_clips_after_a_layout_that_fails() {
+#[test]
+fn harness_an_overflow_box_clips_after_a_layout_that_fails() {
     for object in OVERFLOW_BOXES {
         let name = object.name;
         for failure in [Failure::Refuses, Failure::PanicsInLayout] {
@@ -2929,7 +2977,8 @@ pub(super) fn harness_an_overflow_box_clips_after_a_layout_that_fails() {
 /// poisoned in the next, which serves its stand-in again. With the failing
 /// child displayed instead, the same passes keep the box clipping, which
 /// shows that the walk did report them.
-pub(super) fn harness_an_indexed_stack_answers_through_a_hidden_child_that_fails() {
+#[test]
+fn harness_an_indexed_stack_answers_through_a_hidden_child_that_fails() {
     let inside = || StackParentData::new().with_left(20.0).with_top(20.0);
     for positioned in [false, true] {
         for shown in [1, 0] {
@@ -2996,7 +3045,8 @@ pub(super) fn harness_an_indexed_stack_answers_through_a_hidden_child_that_fails
 /// A layout that returns early answers like one that runs to the end: an
 /// overflowing box that loses its child, and an indexed stack whose index
 /// becomes none, no longer clip.
-pub(super) fn harness_an_overflow_answer_is_cleared_by_a_layout_that_returns_early() {
+#[test]
+fn harness_an_overflow_answer_is_cleared_by_a_layout_that_returns_early() {
     for object in OVERFLOW_BOXES {
         let name = object.name;
         let mut run = mount(
@@ -3041,7 +3091,8 @@ fn assert_fits(run: &FrameRun, object: OverflowBox, case: &str) {
 /// computes a source a rounding error short of the child. A child placed from
 /// the far edge can also land a rounding error before the near edge, which
 /// reaches the left and top operands.
-pub(super) fn harness_a_child_that_fits_exactly_does_not_clip() {
+#[test]
+fn harness_a_child_that_fits_exactly_does_not_clip() {
     let edge: f64 = 101.11;
     let child_extent: f64 = 16.9;
     assert!(
@@ -3176,8 +3227,8 @@ pub(super) fn harness_a_child_that_fits_exactly_does_not_clip() {
     // An animated size whose motion refuses the resize keeps showing the first
     // child's size while the child shrinks; aligned bottom-right, the child
     // then sits at `edge - child`.
-    let driver = VsyncDriver::new();
-    let refusing = SizeMotion::new(Some(driver.vsync()));
+    let driver = AnimationRegistryDriver::new();
+    let refusing = SizeMotion::new(Some(driver.registry()));
     let mut run = mount(
         Host::Alone,
         box_node(Mounted::new(RenderConstrainedBox::new(
@@ -3272,7 +3323,8 @@ pub(super) fn harness_a_child_that_fits_exactly_does_not_clip() {
 /// When nothing overflows, a box reports no clip and pushes none. Under
 /// `Clip::None` a box that overflows reports no clip either, and a fitted box
 /// over an empty child, which paints nothing, does not overflow.
-pub(super) fn harness_no_overflow_reports_no_clip() {
+#[test]
+fn harness_no_overflow_reports_no_clip() {
     for object in OVERFLOW_BOXES {
         let name = object.name;
         let run = mount(
@@ -3348,7 +3400,8 @@ pub(super) fn harness_no_overflow_reports_no_clip() {
 
 /// A box no layout has reached clips: its record starts where a layout
 /// that failed leaves it.
-pub(super) fn harness_an_overflow_box_clips_before_its_first_layout() {
+#[test]
+fn harness_an_overflow_box_clips_before_its_first_layout() {
     let size = BOX.size();
     let clip = Some(BOX);
     let stack = Mounted::new(RenderStack::new().with_clip_behavior(Clip::HardEdge));
@@ -3516,7 +3569,8 @@ fn assert_clips(run: &FrameRun, object: OverflowBox, case: &str) {
 /// reached by the table rows, whose content is taller than the box; its
 /// main-axis operand is reached by no layout (`RenderWrap::lay_out` says
 /// why), so no row holds it.
-pub(super) fn harness_an_overflow_by_one_operand_alone_clips() {
+#[test]
+fn harness_an_overflow_by_one_operand_alone_clips() {
     let leaf = || leaf_of(Rect::from_ltrb(0.0, 0.0, 50.0, 50.0));
     for side in SIDES {
         let run = mount(
@@ -3681,11 +3735,12 @@ pub(super) fn harness_an_overflow_by_one_operand_alone_clips() {
 /// child, and a tight parent snaps the box while the child, laid out at the
 /// box's size, is aligned in it rather than left at an offset kept from a
 /// larger child.
-pub(super) fn harness_an_animated_size_answers_from_where_its_child_lies() {
+#[test]
+fn harness_an_animated_size_answers_from_where_its_child_lies() {
     // A motion that refuses every resize: the shown size stays at the first child's 100×100 while
     // the child grows.
-    let driver = VsyncDriver::new();
-    let refusing = SizeMotion::new(Some(driver.vsync()));
+    let driver = AnimationRegistryDriver::new();
+    let refusing = SizeMotion::new(Some(driver.registry()));
     let mut run = mount(
         Host::Alone,
         box_node(Mounted::new(RenderConstrainedBox::new(
@@ -3723,7 +3778,7 @@ pub(super) fn harness_an_animated_size_answers_from_where_its_child_lies() {
     );
     run.pump();
     assert_eq!(
-        (driver.vsync().has_running(), run.box_geometry(id)),
+        (driver.registry().has_running(), run.box_geometry(id)),
         (false, BOX.size()),
         "precondition: the resize is refused, so no run starts and the size stays"
     );
@@ -3827,7 +3882,8 @@ fn served_baseline(run: &FrameRun) -> f64 {
 /// An animated size serves the baseline of the child its last layout laid
 /// out: the tight path records the child it lays out at the box's size, and
 /// a box whose child is gone serves none.
-pub(super) fn harness_an_animated_size_serves_the_baseline_of_the_child_it_laid_out() {
+#[test]
+fn harness_an_animated_size_serves_the_baseline_of_the_child_it_laid_out() {
     // A 200×200 child at the top left of the 100×100 shown size: its
     // baseline is 190.
     let mut run = mount(
@@ -3897,7 +3953,8 @@ pub(super) fn harness_an_animated_size_serves_the_baseline_of_the_child_it_laid_
 /// The animated size and the animated inset are built without a child: with
 /// one, each would hand it the infinite height, and the child's own size would
 /// fail first, degrading the pass before the box's refusal is reached.
-pub(super) fn harness_an_overflow_box_clips_after_a_size_the_walk_refuses() {
+#[test]
+fn harness_an_overflow_box_clips_after_a_size_the_walk_refuses() {
     fn fitting() -> TreeNode {
         leaf_of(Rect::from_ltrb(0.0, 0.0, 50.0, 50.0)).label("leaf")
     }
@@ -4026,7 +4083,8 @@ pub(super) fn harness_an_overflow_box_clips_after_a_size_the_walk_refuses() {
 /// full, but a pointer reaches it only inside the box: a hit test is bounded
 /// by each ancestor's box, clipped or not. A parent sized to hold what must
 /// be hit is the remedy.
-pub(super) fn harness_an_unclipped_overflow_is_painted_and_published_but_hit_only_inside_the_box() {
+#[test]
+fn harness_an_unclipped_overflow_is_painted_and_published_but_hit_only_inside_the_box() {
     for object in OVERFLOW_BOXES {
         let name = object.name;
         let run = mount(
@@ -4415,7 +4473,7 @@ fn harness_animated_size_does_not_move_toward_a_failed_child_stand_in() {
     let _ = run.try_pump();
 
     assert!(
-        !driver.vsync().has_running(),
+        !driver.registry().has_running(),
         "a failed child layout must not retarget the state machine"
     );
     assert_eq!(

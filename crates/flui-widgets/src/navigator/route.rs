@@ -602,8 +602,9 @@ impl<R: Route> ErasedRoute for RouteRecord<R> {
     }
 }
 
+#[test]
 #[cfg(test)]
-pub(super) fn route_identity_exhaustion_preserves_history_authority() {
+fn route_identity_exhaustion_preserves_history_authority() {
     use super::history::RouteHistory;
     use super::overlay_route::SimpleRoute;
     use flui_view::ViewExt;

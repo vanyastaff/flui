@@ -24,7 +24,7 @@ use flui_platform::WindowFocus;
 
 /// What one message tells a window of its thread's input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Told {
+pub(crate) enum InputChange {
     /// `WM_ACTIVATE`: it is the thread's active window, or no longer.
     Active(bool),
     /// `WM_SETFOCUS` or `WM_KILLFOCUS`: it has the thread's focus, or no
@@ -57,12 +57,12 @@ impl Standing {
     /// The standing after a message told `told` while another window was in
     /// front of the desktop, or (`behind` false) this one or none.
     #[must_use]
-    pub(crate) fn after(mut self, told: Told, behind: bool) -> Self {
+    pub(crate) fn after(mut self, told: InputChange, behind: bool) -> Self {
         self.behind = behind;
         match told {
-            Told::Active(active) => self.active = active,
-            Told::Focus(focus) => self.focus = focus,
-            Told::Title => {}
+            InputChange::Active(active) => self.active = active,
+            InputChange::Focus(focus) => self.focus = focus,
+            InputChange::Title => {}
         }
         self
     }
@@ -83,10 +83,10 @@ impl Standing {
     /// the window had no keyboard: which window is in front is known only as
     /// of the last message, and what is held in the window sees no release.
     #[must_use]
-    pub(crate) fn heard(self, before: Self, told: Told) -> Option<Keyboard> {
+    pub(crate) fn heard(self, before: Self, told: InputChange) -> Option<Keyboard> {
         match (before.focus().is_focused(), self.focus().is_focused()) {
             (true, false) => Some(Keyboard::Lost),
-            _ if told == Told::Focus(false) => Some(Keyboard::Lost),
+            _ if told == InputChange::Focus(false) => Some(Keyboard::Lost),
             (false, true) => Some(Keyboard::Gained),
             _ => None,
         }
@@ -97,16 +97,16 @@ impl Standing {
 mod tests {
     use flui_platform::WindowFocus::{self, Active, Focused, Inactive};
 
+    use super::InputChange::{self, Focus, Title};
     use super::Keyboard::{self, Gained, Lost};
     use super::Standing;
-    use super::Told::{self, Focus, Title};
 
     /// Which window is in front as a message comes.
     const OTHER: bool = true;
     const OURS: bool = false;
 
     /// What a window stands at after each message.
-    fn stands(messages: &[(Told, bool)]) -> Vec<WindowFocus> {
+    fn stands(messages: &[(InputChange, bool)]) -> Vec<WindowFocus> {
         messages
             .iter()
             .scan(Standing::default(), |standing, &(told, behind)| {
@@ -132,7 +132,7 @@ mod tests {
                 "a window opens in front",
                 &[
                     (Title, OURS),
-                    (Told::Active(true), OURS),
+                    (InputChange::Active(true), OURS),
                     (Focus(true), OURS),
                 ] as &[_],
                 &[Inactive, Active, Focused] as &[_],
@@ -141,7 +141,7 @@ mod tests {
                 "a window opens behind another, and a press on its title brings it to the front",
                 &[
                     (Title, OTHER),
-                    (Told::Active(true), OTHER),
+                    (InputChange::Active(true), OTHER),
                     (Focus(true), OTHER),
                     (Title, OURS),
                 ],
@@ -150,13 +150,13 @@ mod tests {
             (
                 "the user leaves for another window and comes back",
                 &[
-                    (Told::Active(true), OURS),
+                    (InputChange::Active(true), OURS),
                     (Focus(true), OURS),
                     (Title, OTHER),
-                    (Told::Active(false), OTHER),
+                    (InputChange::Active(false), OTHER),
                     (Focus(false), OTHER),
                     (Title, OURS),
-                    (Told::Active(true), OURS),
+                    (InputChange::Active(true), OURS),
                     (Focus(true), OURS),
                 ],
                 &[
@@ -178,7 +178,7 @@ mod tests {
     /// ```
     #[test]
     fn a_change_of_the_keyboard_is_heard_whichever_message_tells() {
-        let hears = |messages: &[(Told, bool)]| -> Vec<Option<Keyboard>> {
+        let hears = |messages: &[(InputChange, bool)]| -> Vec<Option<Keyboard>> {
             messages
                 .iter()
                 .scan(Standing::default(), |standing, &(told, behind)| {
@@ -191,7 +191,7 @@ mod tests {
             (
                 "a window opens behind another, comes to the front and is left with its thread's focus",
                 &[
-                    (Told::Active(true), OTHER),
+                    (InputChange::Active(true), OTHER),
                     (Focus(true), OTHER),
                     (Title, OURS),
                     (Title, OTHER),
@@ -202,10 +202,10 @@ mod tests {
             (
                 "the user leaves for another window",
                 &[
-                    (Told::Active(true), OURS),
+                    (InputChange::Active(true), OURS),
                     (Focus(true), OURS),
                     (Title, OTHER),
-                    (Told::Active(false), OTHER),
+                    (InputChange::Active(false), OTHER),
                     (Focus(false), OTHER),
                 ],
                 &[None, Some(Gained), Some(Lost), None, Some(Lost)],
@@ -213,7 +213,7 @@ mod tests {
             (
                 "a child window takes the focus and gives it back",
                 &[
-                    (Told::Active(true), OURS),
+                    (InputChange::Active(true), OURS),
                     (Focus(true), OURS),
                     (Focus(false), OURS),
                     (Focus(true), OURS),
@@ -233,14 +233,14 @@ mod tests {
     #[test]
     fn a_title_that_flashes_moves_no_keyboard() {
         let behind = [
-            (Told::Active(true), OTHER),
+            (InputChange::Active(true), OTHER),
             (Focus(true), OTHER),
             (Title, OTHER),
             (Title, OTHER),
         ];
         assert_eq!(stands(&behind), [Inactive; 4]);
         let in_front = [
-            (Told::Active(true), OURS),
+            (InputChange::Active(true), OURS),
             (Focus(true), OURS),
             (Title, OURS),
         ];

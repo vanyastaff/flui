@@ -52,8 +52,8 @@ use flui_platform::{EventTime, PlatformInput};
 use flui_protocol::snapshot::TreeSnapshot;
 use flui_protocol::{
     act::ActOutcome, act::Effect, act::EffectKind, act::JournalSpan, input::ActionSequence,
-    input::InputPath, input::PointerDevice, input::Released, snapshot::Snapshot, tree::ElementId,
-    tree::ElementRef,
+    input::InputPath, input::PointerDevice, input::ReleasedInput, snapshot::Snapshot,
+    tree::ElementId, tree::ElementRef,
 };
 use flui_view::__runtime::LeaseId;
 use smallvec::SmallVec;
@@ -67,7 +67,7 @@ use super::agent_surfaces::{AgentSurfaces, Aim, Reported};
 use super::agent_trail::ActTrail;
 use super::input::InputOrigin;
 use crate::input_lowering::{
-    self, AgentDevice, Held, Input, Script, Source, Step, Tick, modifiers_of, sample,
+    self, AgentDevice, Input, PressedInput, Script, Source, Step, Tick, modifiers_of, sample,
 };
 use crate::presentation::PresentationState;
 
@@ -104,7 +104,7 @@ pub(crate) fn injected_pointers() -> Vec<PointerDevice> {
 /// What a window's driver lease holds, and the injections and releases it is running.
 #[derive(Default)]
 pub(crate) struct AgentInput {
-    leases: BTreeMap<LeaseId, Held>,
+    leases: BTreeMap<LeaseId, PressedInput>,
     /// Run in order, the front one at each frame boundary.
     jobs: VecDeque<Job>,
     /// The agent's one device in the window, which its leases share: the pointer ids it has
@@ -129,7 +129,7 @@ fn is_kept_key(input: &Input, kept: Option<&HeldMark>) -> bool {
 
 /// What only a lease does with the input it holds: let go of it all, mark it as an act starts,
 /// and let go of what the act pressed since.
-impl Held {
+impl PressedInput {
     /// Let go of everything held, stamped `time`: the scroll or trackpad gesture `device` has
     /// under way taken back, then each contact cancelled, the latest first, then each key up,
     /// the latest first. The input, and how many contacts, gestures and keys it let go.
@@ -137,9 +137,13 @@ impl Held {
     /// The gesture is taken back when a source of this lease began it, and whoever began it
     /// when a contact is cancelled here, since that cancel withdraws it in the window; only one
     /// this lease began is counted.
-    fn let_go(self, device: &mut AgentDevice, time: EventTime) -> (Vec<PlatformInput>, Released) {
+    fn let_go(
+        self,
+        device: &mut AgentDevice,
+        time: EventTime,
+    ) -> (Vec<PlatformInput>, ReleasedInput) {
         let mut batch = Vec::new();
-        let mut released = Released::default();
+        let mut released_input = ReleasedInput::default();
         let own = device.gesture_is_of(&self);
         let cancels = self
             .pointers
@@ -148,13 +152,13 @@ impl Held {
         if own || cancels {
             device.take_back(time, &mut batch);
         }
-        released.gestures = u32::from(own);
+        released_input.gestures = u32::from(own);
         for contact in self.pointers.iter().rev() {
             if contact.buttons != PointerButtons::NONE {
                 batch.push(PlatformInput::Pointer(PointerEvent::Cancel(
                     PointerCancel::new(contact.info(), time, CancelReason::Platform),
                 )));
-                released.pointers = released.pointers.saturating_add(1);
+                released_input.pointers = released_input.pointers.saturating_add(1);
             }
         }
         let mut keys = self.keys;
@@ -163,9 +167,9 @@ impl Held {
                 KeyEvent::new(KeyState::Up, key, Code::Unidentified, time)
                     .with_modifiers(modifiers_of(&keys)),
             ));
-            released.keys = released.keys.saturating_add(1);
+            released_input.keys = released_input.keys.saturating_add(1);
         }
-        (batch, released)
+        (batch, released_input)
     }
 
     /// What it holds now of an act's input with `sources`, taken as that input starts: the
@@ -244,7 +248,8 @@ impl Held {
         }
         let scrolls = device.gesture_is_from(self, sources);
         if cancelled || scrolls {
-            // A cancelled contact's own cancel takes the device's gesture back too ([`Held::step`]).
+            // A cancelled contact's own cancel takes the device's gesture back too
+            // ([`PressedInput::step`]).
             let mut ahead = Vec::new();
             device.take_back(time, &mut ahead);
             ahead.append(&mut batch);
@@ -267,7 +272,7 @@ impl Held {
 }
 
 /// What a lease held as an act's input started: the buttons each contact of that input's sources
-/// held, by source, and the keys held. See [`Held::let_go_since`].
+/// held, by source, and the keys held. See [`PressedInput::let_go_since`].
 struct HeldMark {
     pressed: Vec<(String, PointerButtons)>,
     keys: Vec<Key>,
@@ -277,7 +282,7 @@ enum Job {
     Inject(Box<Injection>),
     Release {
         lease: LeaseId,
-        reply: ReplySender<Released>,
+        reply: ReplySender<ReleasedInput>,
     },
 }
 
@@ -315,8 +320,8 @@ struct Injection {
     /// ([`Script::plays_within`]); `None` for `input.inject`. See [`Injection::expiry`].
     deadline: Option<(Instant, Duration)>,
     /// What its lease held as its first tick started, for an act's input: what it let go of if it
-    /// stops before its last tick ([`Held::let_go_since`]). `None` before it starts, and always
-    /// for `input.inject`.
+    /// stops before its last tick ([`PressedInput::let_go_since`]). `None` before it starts, and
+    /// always for `input.inject`.
     held_before: Option<HeldMark>,
     /// Whether an event of it reached the window: a tick that stops part of the way has sent the
     /// inputs ahead of the one that stopped it, so the ticks that went out in full do not say
@@ -373,7 +378,7 @@ impl Injection {
     /// let go, stamped `time`; nothing for `input.inject`, whose held input stays with its lease.
     fn let_go_pressed(
         &self,
-        held: &mut Held,
+        held: &mut PressedInput,
         device: &mut AgentDevice,
         time: EventTime,
     ) -> Vec<PlatformInput> {
@@ -431,7 +436,7 @@ pub(super) struct Injecting {
 }
 
 /// An injection taken off the queue before it ended.
-struct Stopped {
+struct StoppedInjection {
     /// It, whose answer is dropped unsent once the queue is let go.
     injection: Box<Injection>,
     /// What lets go of what it pressed.
@@ -563,7 +568,7 @@ impl AgentInput {
     /// Take injection `id` off the queue wherever it stands, with the input that lets go of what it
     /// pressed, stamped `time` ([`Injection::let_go_pressed`]): nothing else of it goes out. `None`
     /// for one that is no longer queued.
-    fn stop(&mut self, id: InjectionId, time: EventTime) -> Option<Stopped> {
+    fn stop(&mut self, id: InjectionId, time: EventTime) -> Option<StoppedInjection> {
         let at = self.jobs.iter().position(|job| match job {
             Job::Inject(injection) => injection.id == id.0,
             Job::Release { .. } => false,
@@ -575,7 +580,7 @@ impl AgentInput {
             Some(held) => injection.let_go_pressed(held, &mut self.device, time),
             None => Vec::new(),
         };
-        Some(Stopped { injection, batch })
+        Some(StoppedInjection { injection, batch })
     }
 
     /// Queue `input.release_actions` through `through`, behind the work already queued.
@@ -586,8 +591,8 @@ impl AgentInput {
     fn release(
         &mut self,
         through: InputThrough,
-        reply: ReplySender<Released>,
-    ) -> Result<(), ReplySender<Released>> {
+        reply: ReplySender<ReleasedInput>,
+    ) -> Result<(), ReplySender<ReleasedInput>> {
         if self.jobs.len() >= MAX_QUEUED {
             return Err(reply);
         }
@@ -611,9 +616,9 @@ impl AgentInput {
     }
 
     /// The window closed: every queued job, to be answered that it is gone.
-    pub(crate) fn abandon(&mut self) -> Vec<Abandoned> {
+    pub(crate) fn abandon(&mut self) -> Vec<AbandonedJob> {
         self.leases.clear();
-        self.jobs.drain(..).map(Abandoned::from).collect()
+        self.jobs.drain(..).map(AbandonedJob::from).collect()
     }
 
     /// Injection `id`'s tick went out as `sent` says, if the injection is still under way.
@@ -664,10 +669,10 @@ impl AgentInput {
                 let Some(Job::Release { reply, .. }) = jobs.pop_front() else {
                     unreachable!("BUG: the front job is a release");
                 };
-                let (batch, released) = leases
+                let (batch, released_input) = leases
                     .remove(&lease)
                     .map_or_else(Default::default, |held| held.let_go(device, stamp(now)));
-                return Turn::Released(batch, released, reply);
+                return Turn::Released(batch, released_input, reply);
             }
         };
         let held = leases.entry(injection.lease).or_default();
@@ -749,7 +754,11 @@ impl AgentInput {
     /// The lease went: what it holds is let go, stamped `time`, and its queued work, a
     /// half-played injection included, is taken off the queue to be answered that the lease was
     /// released.
-    fn forget(&mut self, lease: LeaseId, time: EventTime) -> (Vec<PlatformInput>, Vec<Abandoned>) {
+    fn forget(
+        &mut self,
+        lease: LeaseId,
+        time: EventTime,
+    ) -> (Vec<PlatformInput>, Vec<AbandonedJob>) {
         let (dropped, kept): (VecDeque<Job>, VecDeque<Job>) = std::mem::take(&mut self.jobs)
             .into_iter()
             .partition(|job| job.lease() == lease);
@@ -758,7 +767,7 @@ impl AgentInput {
             .leases
             .remove(&lease)
             .map_or_default(|held| held.let_go(&mut self.device, time).0);
-        (batch, dropped.into_iter().map(Abandoned::from).collect())
+        (batch, dropped.into_iter().map(AbandonedJob::from).collect())
     }
 
     /// What lease `lease` holds, as `session.holds` names it (ADR-0421 §6): the sources with a
@@ -769,7 +778,7 @@ impl AgentInput {
         let Some(held) = self.leases.get(&lease) else {
             return HeldInput::default();
         };
-        let Held { pointers, keys } = held;
+        let PressedInput { pointers, keys } = held;
         HeldInput {
             pointers: pointers
                 .iter()
@@ -797,12 +806,12 @@ pub(super) struct HeldInput {
 }
 
 /// A queued job that will not run, to be answered why.
-pub(crate) enum Abandoned {
+pub(crate) enum AbandonedJob {
     Inject(ReplySender<ActOutcome>),
-    Release(ReplySender<Released>),
+    Release(ReplySender<ReleasedInput>),
 }
 
-impl From<Job> for Abandoned {
+impl From<Job> for AbandonedJob {
     fn from(job: Job) -> Self {
         match job {
             Job::Inject(injection) => Self::Inject(injection.reply),
@@ -811,7 +820,7 @@ impl From<Job> for Abandoned {
     }
 }
 
-impl Abandoned {
+impl AbandonedJob {
     /// Answer that the window has gone.
     pub(crate) fn answer(self) {
         self.refuse(|| AgentError::PresentationGone);
@@ -837,7 +846,11 @@ enum Turn {
     /// Input injection `id` sends; the window waits for its next frame boundary.
     Sent(Vec<PlatformInput>, u64),
     /// A release let its lease's input go: send it, answer, and take the next job.
-    Released(Vec<PlatformInput>, Released, ReplySender<Released>),
+    Released(
+        Vec<PlatformInput>,
+        ReleasedInput,
+        ReplySender<ReleasedInput>,
+    ),
     /// The injection played its last tick: send its input, and answer once a frame has passed.
     Played(Vec<PlatformInput>, Box<Injection>),
     /// The injection cannot go on: send what it made, answer its failure
@@ -897,8 +910,8 @@ impl UiRuntime {
         caught: &mut FirstPanic,
     ) -> bool {
         let time = self.event_time_at(flui_foundation::MonotonicClock::now(&self.clock));
-        let stopped = state.agent_input.borrow_mut().stop(id, time);
-        let Some(Stopped { injection, batch }) = stopped else {
+        let stopped_injection = state.agent_input.borrow_mut().stop(id, time);
+        let Some(StoppedInjection { injection, batch }) = stopped_injection else {
             return true;
         };
         caught.absorb(self.send_agent_input(state, batch).panic);
@@ -911,7 +924,7 @@ impl UiRuntime {
         &self,
         state: &PresentationState,
         through: InputThrough,
-        reply: ReplySender<Released>,
+        reply: ReplySender<ReleasedInput>,
     ) {
         self.request_redraw_for(state);
         let queued = state.agent_input.borrow_mut().release(through, reply);
@@ -1000,12 +1013,12 @@ impl UiRuntime {
                     sent.resume();
                     return;
                 }
-                Turn::Released(batch, released, reply) => {
+                Turn::Released(batch, released_input, reply) => {
                     // Answered after its input went out, a panic in a handler included: the
                     // input was let go.
                     let mut sent = self.send_agent_input(state, batch);
                     sent.panic
-                        .contain(|| send_reply(&reply, None, Ok(released)));
+                        .contain(|| send_reply(&reply, None, Ok(released_input)));
                     sent.resume();
                 }
                 Turn::Played(batch, injection) => {
@@ -1108,7 +1121,7 @@ impl UiRuntime {
         // An answer wakes its asker, user code: they go after the input is let go, and before a
         // panic continues.
         sent.panic
-            .absorb(super::deliver_each(dropped, Abandoned::lease_ended));
+            .absorb(super::deliver_each(dropped, AbandonedJob::lease_ended));
         sent.panic.absorb(super::deliver_each(
             held,
             super::agent_held::HeldAct::lease_ended,

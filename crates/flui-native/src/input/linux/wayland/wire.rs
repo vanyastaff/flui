@@ -303,6 +303,8 @@ pub enum ToolWire {
     },
     /// Its pressure, `0` to `65535`.
     Pressure(u32),
+    /// Its hover distance above the surface, `0` to `65535`.
+    Distance(u32),
     /// Its tilt in degrees.
     Tilt {
         /// Toward positive x.
@@ -513,14 +515,14 @@ pub struct SeatWire {
     clippy::exhaustive_enums,
     reason = "an input goes to one window or to every window"
 )]
-pub enum Routed {
+pub enum InputRoute {
     /// To the window of a surface.
     To(NativeSurface, PlatformInput),
     /// To every window: a device came or went.
     Everywhere(PlatformInput),
 }
 
-impl Routed {
+impl InputRoute {
     /// Where `input`, from a reading of `surface`, goes: a device the reading
     /// brought (a touchpad's, at its first pinch) is every window's to hear
     /// of.
@@ -706,7 +708,7 @@ pub struct SeatAssembly {
 }
 
 /// The output of one wire event.
-type Out = SmallVec<[Routed; 2]>;
+type Out = SmallVec<[InputRoute; 2]>;
 
 impl SeatAssembly {
     /// An assembly stamping readings on `clock`, whose pointers' cursors take
@@ -730,7 +732,7 @@ impl SeatAssembly {
     }
 
     /// Points on `surface` count from `corner` of it, in its logical pixels, until it goes.
-    pub fn starts_at(&mut self, surface: NativeSurface, corner: (f64, f64)) {
+    pub fn set_surface_origin(&mut self, surface: NativeSurface, corner: (f64, f64)) {
         self.corners.retain(|(held, _)| *held != surface);
         self.corners.push((surface, corner));
     }
@@ -759,7 +761,7 @@ impl SeatAssembly {
 
     /// The input `wire` assembles into, each for its window or for every
     /// window.
-    pub fn assemble(&mut self, wire: SeatWire) -> Vec<Routed> {
+    pub fn assemble(&mut self, wire: SeatWire) -> Vec<InputRoute> {
         let time = wire.time;
         let out = match wire.event {
             SeatEvent::DeviceAdded { device, kind, seat } => {
@@ -867,7 +869,7 @@ impl SeatAssembly {
         out.extend(
             inputs
                 .into_iter()
-                .map(|input| Routed::from_surface(surface, input)),
+                .map(|input| InputRoute::from_surface(surface, input)),
         );
     }
 
@@ -895,7 +897,7 @@ impl SeatAssembly {
         self.contacts
             .add_device(device, kind, time)
             .map(|added| {
-                Routed::Everywhere(PlatformInput::Pointer(PointerEvent::DeviceAdded(added)))
+                InputRoute::Everywhere(PlatformInput::Pointer(PointerEvent::DeviceAdded(added)))
             })
             .into_iter()
             .collect()
@@ -914,10 +916,10 @@ impl SeatAssembly {
         let (ended, removed) = self.contacts.remove_device(device, time);
         let mut out: Out = ended
             .into_iter()
-            .map(|(surface, input)| Routed::To(surface, input))
+            .map(|(surface, input)| InputRoute::To(surface, input))
             .collect();
         out.extend(removed.map(|removed| {
-            Routed::Everywhere(PlatformInput::Pointer(PointerEvent::DeviceRemoved(removed)))
+            InputRoute::Everywhere(PlatformInput::Pointer(PointerEvent::DeviceRemoved(removed)))
         }));
         out
     }
@@ -1101,7 +1103,7 @@ impl SeatAssembly {
                             delta,
                             MotionAcceleration::None,
                         )
-                        .map(|input| Routed::from_surface(surface, input)),
+                        .map(|input| InputRoute::from_surface(surface, input)),
                 );
             }
         }
@@ -1207,7 +1209,7 @@ impl SeatAssembly {
             modifiers: self.modifiers_of(device),
         };
         if let Some(input) = self.contacts.scroll(&reading) {
-            out.push(Routed::To(surface, input));
+            out.push(InputRoute::To(surface, input));
         }
     }
 
@@ -1341,7 +1343,7 @@ impl SeatAssembly {
             out.extend(
                 framed(frame)
                     .into_iter()
-                    .map(|input| Routed::from_surface(surface, input)),
+                    .map(|input| InputRoute::from_surface(surface, input)),
             );
         }
     }
@@ -1383,6 +1385,17 @@ impl SeatAssembly {
             }
             ToolWire::Pressure(pressure) => {
                 state.sensors.pressure = Some(f64::from(pressure) / 65_535.0);
+                frame.moved = true;
+            }
+            ToolWire::Distance(distance) => {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "16-bit tablet distance normalized to [0, 1]"
+                )]
+                {
+                    state.sensors.hover_distance =
+                        Some((f64::from(distance.min(65_535)) / 65_535.0) as f32);
+                }
                 frame.moved = true;
             }
             ToolWire::Tilt { x, y } => {
@@ -1437,7 +1450,7 @@ impl SeatAssembly {
                 .on(surface)
                 .from_device(device)
                 .with_modifiers(self.modifiers_of(device))
-                .with_sensors(sensors)
+                .with_sensors(sensors.normalize_driver_readings())
         };
         // Each press with the serial it was reported by.
         let mut readings: SmallVec<[(NativeReading, Option<u32>); 6]> = SmallVec::new();

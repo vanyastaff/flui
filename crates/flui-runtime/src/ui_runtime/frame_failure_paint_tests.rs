@@ -49,7 +49,7 @@ impl flui_rendering::traits::RenderBox for PanicsInPaint {
 
 /// What a handler saw of one report.
 #[derive(Debug, PartialEq)]
-enum Seen {
+enum FailureReport {
     Paint {
         render_object: &'static str,
         site: PaintPanicSite,
@@ -62,14 +62,14 @@ enum Seen {
 }
 
 /// A runtime whose pipeline root paints a panic, with a handler that keeps what it sees.
-fn mount(detail: FrameFailureDetail) -> (UiRuntime, Rc<RefCell<Vec<Seen>>>) {
+fn mount(detail: FrameFailureDetail) -> (UiRuntime, Rc<RefCell<Vec<FailureReport>>>) {
     let ui_runtime = UiRuntime::for_test();
     ui_runtime.set_frame_failure_detail(detail);
     ui_runtime
         .attach_root_widget(&SizedBox::new(10.0, 10.0))
         .expect("root attaches");
-    let seen = Rc::new(RefCell::new(Vec::new()));
-    let sink = Rc::clone(&seen);
+    let failure_reports = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&failure_reports);
     ui_runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
         sink.borrow_mut().push(match &report.kind {
             FrameFailureKind::PaintPanic {
@@ -77,25 +77,25 @@ fn mount(detail: FrameFailureDetail) -> (UiRuntime, Rc<RefCell<Vec<Seen>>>) {
                 site,
                 message,
                 ..
-            } => Seen::Paint {
+            } => FailureReport::Paint {
                 render_object,
                 site: *site,
                 message: message.clone(),
                 disposition: report.disposition,
                 consecutive: report.consecutive_failures,
             },
-            FrameFailureKind::SegmentPanic { phase, .. } => Seen::Segment(*phase),
-            other => Seen::Other(format!("{other:?}")),
+            FrameFailureKind::SegmentPanic { phase, .. } => FailureReport::Segment(*phase),
+            other => FailureReport::Other(format!("{other:?}")),
         });
     })));
-    ui_runtime.pipeline_for_test().with_mut(|owner| {
+    ui_runtime.probe().pipeline().with_mut(|owner| {
         let root = owner.insert(Box::new(PanicsInPaint)
             as Box<
                 dyn flui_rendering::traits::RenderObject<flui_rendering::protocol::BoxProtocol>,
             >);
         owner.set_root_id(Some(root));
     });
-    (ui_runtime, seen)
+    (ui_runtime, failure_reports)
 }
 
 fn quietly<R>(f: impl FnOnce() -> R) -> R {
@@ -108,7 +108,8 @@ fn quietly<R>(f: impl FnOnce() -> R) -> R {
 
 /// The frame of a paint panic is presented, and its one report is `Contained`, leaves the
 /// streak of dropped frames where it was, and keeps the panic's text under `Verbatim` only.
-pub(crate) fn a_paint_panic_report_keeps_its_text_under_verbatim_only() {
+#[test]
+fn a_paint_panic_report_keeps_its_text_under_verbatim_only() {
     for (detail, message) in [
         (
             FrameFailureDetail::Verbatim,
@@ -116,15 +117,15 @@ pub(crate) fn a_paint_panic_report_keeps_its_text_under_verbatim_only() {
         ),
         (FrameFailureDetail::Redacted, PanicText::Redacted),
     ] {
-        let (ui_runtime, seen) = mount(detail);
+        let (ui_runtime, failure_reports) = mount(detail);
         let mut backend = ScriptedSink::always_presents();
         assert!(
             quietly(|| ui_runtime.render_frame(&mut backend)),
             "{detail:?}: the frame of a contained paint panic is presented"
         );
         assert_eq!(
-            *seen.borrow(),
-            [Seen::Paint {
+            *failure_reports.borrow(),
+            [FailureReport::Paint {
                 render_object: "PanicsInPaint",
                 site: PaintPanicSite::Paint,
                 message,
@@ -140,8 +141,9 @@ pub(crate) fn a_paint_panic_report_keeps_its_text_under_verbatim_only() {
 /// report, drained after the whole attempt, is delivered once before it. The retry paints the
 /// node again, since the runtime marks the root for it, and the repeated panic of the same streak
 /// reports nothing.
-pub(crate) fn a_paint_panic_is_reported_when_the_frame_unwinds_after_paint() {
-    let (ui_runtime, seen) = mount(FrameFailureDetail::Verbatim);
+#[test]
+fn a_paint_panic_is_reported_when_the_frame_unwinds_after_paint() {
+    let (ui_runtime, failure_reports) = mount(FrameFailureDetail::Verbatim);
     let armed = Rc::new(std::cell::Cell::new(true));
     let probe = Rc::clone(&armed);
     ui_runtime.presentations.primary().set_segment_probe(
@@ -159,21 +161,21 @@ pub(crate) fn a_paint_panic_is_reported_when_the_frame_unwinds_after_paint() {
         "the Scene panic drops the frame"
     );
     assert_eq!(
-        *seen.borrow(),
+        *failure_reports.borrow(),
         [
-            Seen::Paint {
+            FailureReport::Paint {
                 render_object: "PanicsInPaint",
                 site: PaintPanicSite::Paint,
                 message: PanicText::Verbatim(PANIC_TEXT.into()),
                 disposition: FailureDisposition::Contained,
                 consecutive: 0,
             },
-            Seen::Segment(SegmentPhase::Scene),
+            FailureReport::Segment(SegmentPhase::Scene),
         ],
     );
 
     assert!(
-        ui_runtime.wait_out_failure_retry_for_test(),
+        ui_runtime.probe().wait_out_failure_retry(),
         "the dropped frame arms its retry"
     );
     assert!(
@@ -181,10 +183,10 @@ pub(crate) fn a_paint_panic_is_reported_when_the_frame_unwinds_after_paint() {
         "the retry presents"
     );
     assert_eq!(
-        seen.borrow().len(),
+        failure_reports.borrow().len(),
         2,
         "the retry reports no second paint panic: {:?}",
-        seen.borrow()
+        failure_reports.borrow()
     );
 }
 
@@ -221,7 +223,8 @@ impl flui_rendering::traits::RenderBox for TinyPanics {
 /// A frame in which more render objects panic than a take returns reports the first
 /// `PAINT_PANIC_REPORT_BOUND`, the last of them carrying the count of the rest and none of the
 /// others carrying one.
-pub(crate) fn a_frame_past_the_report_bound_counts_the_rest_on_its_last_report() {
+#[test]
+fn a_frame_past_the_report_bound_counts_the_rest_on_its_last_report() {
     use flui_rendering::pipeline::PAINT_PANIC_REPORT_BOUND;
     let panicking = 20_u32;
     let ui_runtime = UiRuntime::for_test();
@@ -235,7 +238,7 @@ pub(crate) fn a_frame_past_the_report_bound_counts_the_rest_on_its_last_report()
             sink.borrow_mut().push(*unreported);
         }
     })));
-    ui_runtime.pipeline_for_test().with_mut(|owner| {
+    ui_runtime.probe().pipeline().with_mut(|owner| {
         let mut column =
             flui_rendering::testing::box_node(Mounted::new(flui_objects::RenderFlex::column()));
         for _ in 0..panicking {
@@ -254,10 +257,6 @@ pub(crate) fn a_frame_past_the_report_bound_counts_the_rest_on_its_last_report()
 
 /// A paint panic's report names the line the paint panicked at under `Verbatim`, in a debug
 /// build whose process records where panics are raised, and no line under `Redacted` (ADR-0537).
-///
-/// A test of its own, outside `frame_failure_containment_matrix`: the matrix runs its cases in one
-/// process, and a case there that restores an older panic hook ends the recording for every later
-/// one (ADR-0537, "Known limits").
 #[test]
 fn a_paint_panic_report_names_its_line_under_verbatim_only() {
     flui_foundation::panic::location::install_hook();

@@ -3,7 +3,7 @@
 
 use super::agent_held::Frameless;
 use super::{DrainReport, UiRuntime};
-use crate::pump::{FrameClockSource, FrameOutcome};
+use crate::pump::{FrameClockSource, PumpOutcome};
 use crate::sink::FrameSink;
 use flui_foundation::panic::{CaughtPanic, FirstPanic, catch};
 
@@ -23,8 +23,9 @@ struct FrameTimeGuard<'a> {
 /// Native callback reentry cannot be expressed through the safe public
 /// `pump(&mut self)` interface. This case reaches the same internal producer,
 /// while observing public text-store grants and animation progress.
+#[test]
 #[cfg(test)]
-pub(super) fn rejected_nested_pump_preserves_outer_commits_and_animation_time() {
+fn rejected_nested_pump_preserves_outer_commits_and_animation_time() {
     use flui_animation::{Animation as _, AnimationController};
     use flui_interaction::testing::InMemoryTextStore;
     use flui_platform::text::store::{
@@ -45,8 +46,8 @@ pub(super) fn rejected_nested_pump_preserves_outer_commits_and_animation_time() 
         .text_input_handle()
         .attach(flui_interaction::text_input::TextInputClient::new(erased))
         .expect("text store attaches");
-    let owner =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&runtime.vsync()));
+    let owner = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&runtime.animation_registry()));
     let controller = owner.controller();
     controller.forward().expect("animation starts");
 
@@ -208,7 +209,7 @@ impl UiRuntime {
     /// destructor asks for counts in both.
     ///
     /// The clock is read once. That instant is the scheduler's frame
-    /// timestamp and the time the UI runtime's `Vsync` controllers tick at
+    /// timestamp and the time the UI runtime's `AnimationRegistry` controllers tick at
     /// (`raw_frame_time` reads it for the frame's duration), projected through
     /// each presentation's motion clock. Scheduler tickers are retired;
     /// complete owner execution is described by ADR-0175/0182.
@@ -218,7 +219,7 @@ impl UiRuntime {
         &mut self,
         clock: &mut dyn FrameClockSource,
         sink: &mut dyn FrameSink,
-    ) -> FrameOutcome {
+    ) -> PumpOutcome {
         self.pump_entered(clock, sink)
     }
 
@@ -226,7 +227,7 @@ impl UiRuntime {
         &self,
         clock: &mut dyn FrameClockSource,
         sink: &mut dyn FrameSink,
-    ) -> FrameOutcome {
+    ) -> PumpOutcome {
         // Records a tap admitted reentrantly wait for this owner turn.
         self.begin_recorded_input();
         self.deliver_input_records();
@@ -272,7 +273,7 @@ impl UiRuntime {
                     },
                     || ui_runtime.render_frame(sink),
                 );
-                FrameOutcome::new(presented)
+                PumpOutcome::new(presented)
             })
         });
         let admitted = frame_time.is_some();

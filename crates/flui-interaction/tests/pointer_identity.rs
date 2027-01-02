@@ -100,8 +100,8 @@ fn foreign_device_does_not_consume_the_captured_contact(edge: ForeignEdge) {
             PointerButtons::only(PointerButton::PRIMARY),
             sample(20, 20.0),
         ));
-        binding.handle_pointer_event_with_result(&started, &path);
-        binding.handle_pointer_event_with_result(&movement, &HitTestResult::new());
+        binding.handle_hit_tested_pointer_event(&started, &path);
+        binding.handle_hit_tested_pointer_event(&movement, &HitTestResult::new());
         assert!(
             binding.has_pending_motion(),
             "own Move was accepted for the next frame"
@@ -112,12 +112,12 @@ fn foreign_device_does_not_consume_the_captured_contact(edge: ForeignEdge) {
         let active_after_foreign = binding.active_pointer_count();
         let pending_after_foreign = binding.has_pending_motion();
         let finished = up(own, 40);
-        binding.handle_pointer_event_with_result(&finished, &HitTestResult::new());
+        binding.handle_hit_tested_pointer_event(&finished, &HitTestResult::new());
         // Also exercise the next independent contact after the valid terminal.
         let recovered_down = down(own, 50);
         let recovered_up = up(own, 60);
-        binding.handle_pointer_event_with_result(&recovered_down, &path);
-        binding.handle_pointer_event_with_result(&recovered_up, &HitTestResult::new());
+        binding.handle_hit_tested_pointer_event(&recovered_down, &path);
+        binding.handle_hit_tested_pointer_event(&recovered_up, &HitTestResult::new());
         assert_eq!(
             active_after_foreign, 1,
             "foreign edge cannot detach the own contact"
@@ -186,14 +186,14 @@ fn metadata_change_preserves_contact_and_measured_samples(changed: PointerSource
         let mut path = HitTestResult::new();
         path.add(HitTestEntry::new(RenderId::new(1)).pointer_target(target));
         let started = down(own, 10);
-        binding.handle_pointer_event_with_result(&started, &path);
-        binding.handle_pointer_event_with_result(&first, &HitTestResult::new());
-        binding.handle_pointer_event_with_result(&latest, &HitTestResult::new());
+        binding.handle_hit_tested_pointer_event(&started, &path);
+        binding.handle_hit_tested_pointer_event(&first, &HitTestResult::new());
+        binding.handle_hit_tested_pointer_event(&latest, &HitTestResult::new());
         // Different metadata must be delivered as separate packets, because
         // the coalesced samples have no field for the earlier tool/role.
         binding.flush_pending_moves();
         let finished = up(changed, 50);
-        binding.handle_pointer_event_with_result(&finished, &HitTestResult::new());
+        binding.handle_hit_tested_pointer_event(&finished, &HitTestResult::new());
         assert_eq!(*seen.borrow(), [started, first, latest, finished]);
         assert_eq!(binding.active_pointer_count(), 0);
     });
@@ -246,16 +246,16 @@ fn metadata_boundary_failure_preserves_the_newer_delivery_debt() {
         let started = down(own, 10);
         let older = PointerEvent::Move(PointerMove::new(own, PointerButtons::only(PointerButton::PRIMARY), sample(20, 20.0)));
         let newer = PointerEvent::Move(PointerMove::new(changed, PointerButtons::only(PointerButton::PRIMARY), sample(30, 30.0)));
-        binding.handle_pointer_event_with_result(&started, &path);
-        binding.handle_pointer_event_with_result(&older, &HitTestResult::new());
+        binding.handle_hit_tested_pointer_event(&started, &path);
+        binding.handle_hit_tested_pointer_event(&older, &HitTestResult::new());
         let failure = flui_foundation::panic::catch(|| {
-            binding.handle_pointer_event_with_result(&newer, &HitTestResult::new());
+            binding.handle_hit_tested_pointer_event(&newer, &HitTestResult::new());
         }).expect_err("crossing metadata delivers the earlier packet");
         assert_eq!(failure.payload().downcast_ref::<&str>(), Some(&"older metadata packet first failure"));
         assert!(binding.has_pending_motion(), "newer accepted packet survives first callback failure");
         binding.flush_pending_moves();
         let finished = up(changed, 40);
-        binding.handle_pointer_event_with_result(&finished, &HitTestResult::new());
+        binding.handle_hit_tested_pointer_event(&finished, &HitTestResult::new());
         assert_eq!(*seen.borrow(), [started, older, newer, finished]);
         assert_eq!(binding.active_pointer_count(), 0);
     });
@@ -292,7 +292,7 @@ fn metadata_boundary_reentry_does_not_restore_a_stale_newer_packet() {
             .register_pointer(move |dispatch| {
                 log.borrow_mut().push(("original", dispatch.local.clone()));
                 if matches!(dispatch.local, PointerEvent::Move(_)) {
-                    nested.handle_pointer_event_with_result(&reentrant_down, &replacement_path);
+                    nested.handle_hit_tested_pointer_event(&reentrant_down, &replacement_path);
                 }
             })
             .expect("pointer target");
@@ -309,9 +309,9 @@ fn metadata_boundary_reentry_does_not_restore_a_stale_newer_packet() {
             PointerButtons::only(PointerButton::PRIMARY),
             sample(30, 30.0),
         ));
-        binding.handle_pointer_event_with_result(&started, &path);
-        binding.handle_pointer_event_with_result(&older, &HitTestResult::new());
-        binding.handle_pointer_event_with_result(&newer, &HitTestResult::new());
+        binding.handle_hit_tested_pointer_event(&started, &path);
+        binding.handle_hit_tested_pointer_event(&older, &HitTestResult::new());
+        binding.handle_hit_tested_pointer_event(&newer, &HitTestResult::new());
         // The reentrant Down supersedes the original contact: it hears the
         // packet it was owed and one cancellation, never the replacement's.
         let superseded = PointerEvent::Cancel(PointerCancel::new(
@@ -335,7 +335,7 @@ fn metadata_boundary_reentry_does_not_restore_a_stale_newer_packet() {
             "replacement must not receive the stale original metadata packet"
         );
         let finished = up(own, 70);
-        binding.handle_pointer_event_with_result(&finished, &HitTestResult::new());
+        binding.handle_hit_tested_pointer_event(&finished, &HitTestResult::new());
         assert_eq!(
             *seen.borrow(),
             [
@@ -378,8 +378,8 @@ fn lifecycle_cancel_preserves_the_latest_tool_role_and_time() {
             PointerButtons::only(PointerButton::PRIMARY),
             sample(40, 40.0),
         ));
-        binding.handle_pointer_event_with_result(&started, &path);
-        binding.handle_pointer_event_with_result(&latest, &HitTestResult::new());
+        binding.handle_hit_tested_pointer_event(&started, &path);
+        binding.handle_hit_tested_pointer_event(&latest, &HitTestResult::new());
         binding.cancel_active_pointers();
         let cancelled = PointerEvent::Cancel(PointerCancel::new(
             changed,

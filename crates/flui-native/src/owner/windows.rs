@@ -73,7 +73,7 @@ use flui_foundation::PopupId;
 use flui_foundation::geometry::Point;
 use flui_platform::CursorError;
 use flui_platform::text::store::TextStoreHost;
-use flui_platform::transfer::data::DragTransport;
+use flui_platform::transfer::DragTransport;
 use flui_platform::transfer::drag::PlatformDragSource;
 use smallvec::SmallVec;
 use windows::{
@@ -106,7 +106,7 @@ use crate::{
 };
 use broadcast::Subscriber;
 use com_apartment::ComApartment;
-use deadline_wait::{DeadlineWait, Woken};
+use deadline_wait::{DeadlineWait, WakeReason};
 use flui_platform::{DisplayId, DisplaySnapshot};
 pub(crate) use modal_loop::ModalLoops;
 use room::{HeldPaint, HeldPaintList, HeldPaints, woke_after};
@@ -1456,8 +1456,8 @@ impl WindowsLoop {
             // `wake`, `wait` and `held` own the handles waited on and outlive every
             // native wait, including reentrant shutdown.
             let began = web_time::Instant::now();
-            let woken = wait.wait(wake.handle(), &signals, next_deadline);
-            if let Ok(Woken::Signal(place)) = woken {
+            let wake_reason = wait.wait(wake.handle(), &signals, next_deadline);
+            if let Ok(WakeReason::Signal(place)) = wake_reason {
                 let woke = woke_after(began);
                 awaiting[place].took();
                 awaiting.iter().for_each(|paint| paint.woke(woke));
@@ -1468,11 +1468,11 @@ impl WindowsLoop {
                 }
             }
             paints.release();
-            match woken {
-                Ok(Woken::Owner) => self.owner_control.drive_fallback(),
+            match wake_reason {
+                Ok(WakeReason::Owner) => self.owner_control.drive_fallback(),
                 // The next turn takes the message, the paint that has room, or
                 // the deadline once it is due.
-                Ok(Woken::Signal(_) | Woken::Message | Woken::Deadline) => {}
+                Ok(WakeReason::Signal(_) | WakeReason::Message | WakeReason::Deadline) => {}
                 Err(error) => {
                     return Err(PlatformError::EventLoop {
                         message: error.to_string(),

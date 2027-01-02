@@ -9,12 +9,13 @@ use std::{cell::Cell, rc::Rc};
 
 use flui_foundation::geometry::{Offset, Size};
 use flui_foundation::{ElementId, RenderId};
-use flui_objects::{RenderFlex, RenderSizedBox};
+use flui_objects::{RenderErrorBox, RenderFlex, RenderSizedBox};
 use flui_rendering::protocol::BoxProtocol;
-use flui_testing::widgets::{LaidOut, lay_out, tight};
+use flui_rendering::testing::frame::RenderGeometry;
+use flui_testing::scenario::{InspectLevel, Tester, WindowSpec};
 use flui_view::{
-    BoxedView, BuildContext, ErrorView, IntoView, LifecycleContext, RenderView, StatefulView, View,
-    ViewExt, ViewState,
+    BoxedView, BuildContext, IntoView, LifecycleContext, RenderView, StatefulView, View, ViewExt,
+    ViewState,
 };
 
 const CHILD_COUNT: usize = 10;
@@ -178,48 +179,69 @@ fn children_with_failure(failure: BoxedView) -> Vec<BoxedView> {
         .collect()
 }
 
-fn snapshot(laid: &LaidOut) -> DenseSnapshot {
-    let row = laid.find_by_render_type("RenderFlex");
-    let render_ids = laid.children(row);
-    assert_eq!(render_ids.len(), CHILD_COUNT, "render child count");
-    let geometries: Vec<(Size, Offset)> = render_ids
-        .iter()
-        .map(|id| (laid.size(*id), laid.offset(*id)))
-        .collect();
+/// The row's children, in order.
+fn snapshot(t: &mut Tester) -> DenseSnapshot {
+    let pipeline = t.platform().pipeline_owner();
+    let children = pipeline.with(|owner| {
+        let (_, row) = owner
+            .render_tree()
+            .iter()
+            .find(|(_, node)| {
+                node.downcast_render_object::<Mounted<RenderFlex>>()
+                    .is_some()
+            })
+            .expect("the row is mounted");
+        let children = row.children().iter();
+        children
+            .map(|&child| RenderGeometry::of(owner, child))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(children.len(), CHILD_COUNT, "render child count");
     DenseSnapshot {
-        render_ids,
-        geometries,
+        render_ids: children.iter().map(|child| child.render).collect(),
+        geometries: children
+            .iter()
+            .map(|child| (child.size.expect("a laid-out box"), child.offset))
+            .collect(),
     }
 }
 
-fn assert_no_stranded_build_work(laid: &mut LaidOut) {
-    laid.with_build_owner_mut(|owner| {
+fn assert_no_stranded_build_work(t: &mut Tester) {
+    t.platform().with_build_owner(|owner| {
         assert!(!owner.has_dirty_elements());
         assert_eq!(owner.dirty_count(), 0);
         assert_eq!(owner.pending_external_builds(), 0);
     });
 }
 
+/// The elements of each kind below the row.
+fn elements_of(t: &mut Tester, kind: &str) -> usize {
+    let elements = t.inspect_widget_tree(InspectLevel::Summary).nodes;
+    elements
+        .iter()
+        .filter(|element| element.kind == kind)
+        .count()
+}
+
 #[test]
-fn lifecycle_panic_containment_init_state_paints_exact_error_slot() {
-    let mut laid = lay_out(
+fn an_init_state_panic_paints_an_error_in_its_own_slot() {
+    let mut t = Tester::mount_in(
         DenseRow {
             children: healthy_children(),
         },
-        tight(300.0, 80.0),
+        WindowSpec::new(300, 80),
     );
-    assert!(laid.did_paint_last_frame(), "the healthy mount paints");
-    let initial = snapshot(&laid);
-    let initial_paint_count = laid.painted_frame_count();
-    let initial_layer_root = laid
+    let initial = snapshot(&mut t);
+    let initial_layer_root = t
+        .frame()
         .layer_tree()
-        .expect("the mount retained a layer tree")
+        .expect("the healthy mount paints")
         .root();
 
     let failed_id = Rc::new(Cell::new(None));
     let init_calls = Rc::new(Cell::new(0));
     let dispose_calls = Rc::new(Cell::new(0));
-    laid.pump_widget(DenseRow {
+    let failing = DenseRow {
         children: children_with_failure(
             PanicsInInitState {
                 failed_id: Rc::clone(&failed_id),
@@ -228,22 +250,19 @@ fn lifecycle_panic_containment_init_state_paints_exact_error_slot() {
             }
             .boxed(),
         ),
-    });
+    };
+    t.replace_root(failing);
 
-    assert!(
-        laid.did_paint_last_frame(),
-        "the recovery frame paints fresh output"
-    );
-    assert_eq!(laid.painted_frame_count(), initial_paint_count + 1);
     assert_eq!(
-        laid.layer_tree()
+        t.frame()
+            .layer_tree()
             .expect("recovery retains the committed layer tree")
             .root(),
         initial_layer_root,
         "the composited root remains retained across recovery"
     );
 
-    let recovered = snapshot(&laid);
+    let recovered = snapshot(&mut t);
     for slot in 0..CHILD_COUNT {
         if slot == FAILING_SLOT {
             continue;
@@ -256,8 +275,12 @@ fn lifecycle_panic_containment_init_state_paints_exact_error_slot() {
         initial.render_ids[FAILING_SLOT]
     );
     assert_eq!(
-        laid.find_by_render_type("RenderErrorBox"),
-        recovered.render_ids[FAILING_SLOT],
+        t.frame()
+            .render_all::<RenderErrorBox>()
+            .iter()
+            .map(|error| error.render)
+            .collect::<Vec<_>>(),
+        [recovered.render_ids[FAILING_SLOT]],
         "ErrorView materializes as RenderErrorBox in the failed slot"
     );
     let replacement_size = recovered.geometries[FAILING_SLOT].0;
@@ -265,11 +288,11 @@ fn lifecycle_panic_containment_init_state_paints_exact_error_slot() {
 
     failed_id.get().expect("init_state captured its element id");
     assert_eq!((init_calls.get(), dispose_calls.get()), (1, 0));
-    assert_eq!(laid.count_elements_by_view_type::<ErrorView>(), 1);
+    assert_eq!(elements_of(&mut t, "ErrorView"), 1);
     assert_eq!(
-        laid.count_elements_by_view_type::<PanicsInInitState>(),
+        elements_of(&mut t, "PanicsInInitState"),
         0,
         "the failed element is gone"
     );
-    assert_no_stranded_build_work(&mut laid);
+    assert_no_stranded_build_work(&mut t);
 }

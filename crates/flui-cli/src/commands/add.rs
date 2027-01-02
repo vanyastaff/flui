@@ -81,7 +81,7 @@ impl Target {
 
 /// The `add.done` event.
 #[derive(Debug, Serialize)]
-struct Added<'a> {
+struct AddDoneEvent<'a> {
     capability: &'a str,
     #[serde(rename = "crate")]
     crate_name: &'a str,
@@ -125,7 +125,7 @@ pub(crate) fn execute(name: &str) -> CliResult<()> {
     let snapshot = Snapshot::take(&[manifest.as_path(), lock.as_std_path()])?;
     let changed = !target.linked();
     let added = apply(&target, &manifest, &dir).and_then(|()| describe(&dir, &target));
-    let Described {
+    let CrateDescription {
         plugin,
         android,
         apple,
@@ -139,7 +139,7 @@ pub(crate) fn execute(name: &str) -> CliResult<()> {
         }
     };
     let snippet = format!(".plugin({}::{plugin}::default())", target.prefix());
-    report(&Added {
+    report(&AddDoneEvent {
         capability: name,
         crate_name: target.crate_name(),
         feature: match &target {
@@ -495,7 +495,7 @@ fn enable_feature(manifest: &str, key: &str, feature: &str) -> Result<String, St
 }
 
 /// What [`describe`] reads of the linked crate.
-struct Described {
+struct CrateDescription {
     plugin: PluginPath,
     /// Its declarations in the application's Android build.
     android: Declarations,
@@ -510,7 +510,7 @@ struct Described {
 /// graph resolves the crate through its own edges, so an application that
 /// links one version for Android and another for iOS reads each; the host's
 /// graph counts for the plugin of a crate only the desktop links.
-fn describe(dir: &Path, target: &Target) -> CliResult<Described> {
+fn describe(dir: &Path, target: &Target) -> CliResult<CrateDescription> {
     let crate_name = target.crate_name();
     let refused = |reason: String| CliError::InvalidConfig {
         file: format!("{crate_name}'s Cargo.toml"),
@@ -573,32 +573,37 @@ fn describe(dir: &Path, target: &Target) -> CliResult<Described> {
             "no build of the application, for Android, iOS or {host}, links `{crate_name}`"
         ))
     })?;
-    Ok(Described {
+    Ok(CrateDescription {
         plugin,
         android,
         apple,
     })
 }
 
-fn report(added: &Added<'_>) {
-    ui::emit("add.done", added);
-    let what = match added.feature {
-        Some(feature) => format!("`{feature}` ({})", added.crate_name),
-        None => format!("`{}`", added.crate_name),
+fn report(add_done_event: &AddDoneEvent<'_>) {
+    ui::emit("add.done", add_done_event);
+    let what = match add_done_event.feature {
+        Some(feature) => format!("`{feature}` ({})", add_done_event.crate_name),
+        None => format!("`{}`", add_done_event.crate_name),
     };
-    let _ = if added.changed {
+    let _ = if add_done_event.changed {
         ui::success(format!("Added {what}"))
     } else {
         ui::info(format!("{what} is already linked"))
     };
-    let mut body = format!("Register it on the application:\n  {}", added.snippet);
-    if !added.android_permissions.is_empty() || !added.apple_accessed_apis.is_empty() {
+    let mut body = format!(
+        "Register it on the application:\n  {}",
+        add_done_event.snippet
+    );
+    if !add_done_event.android_permissions.is_empty()
+        || !add_done_event.apple_accessed_apis.is_empty()
+    {
         body.push_str("\n\n`flui build` declares what it needs:");
-        for permission in &added.android_permissions {
+        for permission in &add_done_event.android_permissions {
             body.push_str("\n  Android: ");
             body.push_str(permission);
         }
-        for api in &added.apple_accessed_apis {
+        for api in &add_done_event.apple_accessed_apis {
             body.push_str("\n  Apple privacy: ");
             body.push_str(api.category);
             body.push(' ');

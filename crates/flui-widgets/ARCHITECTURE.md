@@ -46,7 +46,7 @@ that owns each name. The layers, bottom to top:
 
 1. `support`, `localization`, `widget_state`, `anchored_box`
 2. `layout`, `paint`, `clip`, `semantics`, `stack`, `wrap`, `physical_model`,
-   `container`, `value_listenable_builder`, `async_builders`, `observe`
+   `container`, `signal_builder`, `value_listenable_builder`, `async_builders`, `observe`
 3. `flex`, `image`, `transitions`, `overlay`, `magnifier`
 4. `animated`
 5. `motion`
@@ -72,7 +72,7 @@ into one module.
 
 `motion` sits in a layer of its own directly above `animated`: `Animate`
 composes the explicit transitions (`transitions`) and binds its progress to the
-ambient `VsyncScope` (`flui_view::environment`); nothing below names an effect, and the
+ambient `AnimationRegistryScope` (`flui_view::environment`); nothing below names an effect, and the
 widgets that will play a `Transition` per child (a switcher, a list) sit above
 it. `Shimmer` and `Skeleton` live in `motion` too: the shimmer effect and the
 placeholders share one band, and the shimmer binds its phase the same way.
@@ -334,7 +334,7 @@ different kinds of gap, not one undifferentiated "not yet":
 
 What of a `BoxDecoration` border lies inside the box is folded into the padding
 (`_paddingIncludingDecoration`): `RenderContainer` resolves the border at the ratio its
-`Cx::device_pixel_ratio` answers (`Border::resolve`, ADR-0425 §5) and adds `ResolvedBorder::insets` to its
+`LayoutContext::device_pixel_ratio` answers (`Border::resolve`, ADR-0425 §5) and adds `ResolvedBorder::insets` to its
 padding in its one body, for a layout and a question alike, so the child meets the inner
 edge of the band its paint draws at the same ratio, and a change of ratio lays it out again. A
 container whose decoration has no border reads no ratio
@@ -396,8 +396,9 @@ against the same margin with a real padding level added (the identical tap does
 NOT). `padding` is `Option<EdgeInsets>` on `ContainerStackCase` for the same
 reason it is on `RenderContainer` — a composed tree that always inserted a
 zero-inset `Padding` level would silently endorse the difference instead of
-detecting it. The hook `hit_child` states both gates, and the content box is the area the body
-aligned the child in (`Laid::place_in`, read by `Shown::child_area`).
+detecting it. The hook `hit_child` states both gates, and the content box is computed from
+the size, the margin, the padding and the border, at the pixel ratio the layout left
+(`#[keeps(DevicePixelRatio)]`).
 `harness_container_hits_its_child_across_its_inset_box` pins that one: padding with an alignment does
 not expose an overflowing child.
 
@@ -762,7 +763,7 @@ whatever icon view a destination holds.
 
 ### Grouped animation ownership
 
-Switcher transfers all current and outgoing controller seats in one Vsync update
+Switcher transfers all current and outgoing controller seats in one AnimationRegistry update
 before exposing migration to callbacks. `switching_entries_finish_migration_before_a_wake_failure`
 observes the committed registrations inside a failing wake and verifies disposal
 of the faulted lifecycle actor followed by a fresh working cross-fade.
@@ -814,7 +815,7 @@ withdrawal on unmount. `non_finite_container_targets_preserve_the_last_admitted_
 pins initial omission and delivery of previously admitted size goals after refusal.
 
 `AnimatedAlign` owns alignment and optional factor motion independently. Each
-property uses typed `AnimatedValue` components under the presentation's Vsync;
+property uses typed `AnimatedValue` components under the presentation's AnimationRegistry;
 one weakly connected notification channel dirties its inner `AnimatedBuilder`.
 Retargeting alignment does not restart a factor's run or extend its deadline.
 Present factors preserve their physical velocities; appearing and disappearing
@@ -845,7 +846,7 @@ motion and take only the builder.
 
 `AnimatedSize` moves during layout, so its owner lives in the view state, not
 the render object (ADR-0190): the state binds the `SizeMotion` to the
-ambient `VsyncScope` in `did_change_dependencies`, and the render object holds
+ambient `AnimationRegistryScope` in `did_change_dependencies`, and the render object holds
 a non-owning `SizeMotionHandle`, by which its layout proposes a run and the end of the
 frame's layout starts it (ADR-0521 §5). It moves on
 a critically damped spring unless told otherwise.
@@ -864,7 +865,7 @@ animation at the new target and states the whole run from the value shown, its v
 motion track (ADR-0439 §2): the raster side draws the track and the hit test reads it at the event's
 time, so the tree builds and paints nothing while the child moves. It asks for that at each new
 target: in a tree with no runtime, under a curve that is no single cubic, and where a run does not
-move with the frame clock (`Vsync::runs_in_real_time`: a muted subtree, reduced or scaled motion, a
+move with the frame clock (`AnimationRegistry::runs_in_real_time`: a muted subtree, reduced or scaled motion, a
 motion clock at another rate) the animation runs instead. Both follow the retarget rules above by one function
 (`flui_animation::__runtime::Underway::turn`), the shortened reversal and the deadline a curve-only
 change keeps included, and so does a run that passes from one to the other; an animation that takes
@@ -1797,7 +1798,7 @@ copies nothing, and an edit copies the text and the list once when another holde
 value. An application's content lives in the value and in the steps of the history that can bring it
 back, so nothing of the application's is keyed by the id. Its `Drop` is application code: what a write lets go
 of is kept in `Orphans` and dropped once no borrow of the controller or of the store is held. What the
-store told the platform (`Told`, `text/text_store.rs`) is text alone: a field that is not focused
+store told the platform (`PlatformText`, `text/text_store.rs`) is text alone: a field that is not focused
 reports nothing, and a value kept there would keep the contents of placeholders the field let go. The
 view the field hands its element (`EditableTextRenderView`) is text and offsets for the same reason:
 an element drops its last view inside its own update.
@@ -2616,14 +2617,14 @@ replacement position. Ordinary same-position rebuild retains the contact.
 `replacing_a_scroll_position_cancels_its_contact_and_recovers` checks Up/Cancel
 and fresh-contact recovery.
 
-The gesture inertia drivers in `Scrollable` and `InteractiveViewer` depend on the ambient `VsyncScope` during lifecycle hooks.
+The gesture inertia drivers in `Scrollable` and `InteractiveViewer` depend on the ambient `AnimationRegistryScope` during lifecycle hooks.
 Same registry identity preserves motion. `Scrollable` transfers an accepted
 trajectory between live registries without cancelling it. Losing its clock stops
 at the sampled position before rebinding, preventing unbound settlement from
 jumping the scroll position. Viewer clock replacement retires its old
 trajectory before rebinding its `DrivenController` owner.
 Admitted contacts keep their gesture profile. The public row
-`replacing_vsync_releases_old_seats_and_drives_fresh_contacts` observes retired
+`replacing_the_registry_releases_old_seats_and_drives_fresh_contacts` observes retired
 clock immobility and fresh motion on the new clock. Viewer stops at a boundary
 only when containment refuses proposed displacement; a repeated accepted frame
 sample preserves the trajectory. `a_repeated_frame_does_not_cancel_viewer_inertia`
@@ -2674,7 +2675,7 @@ before the target of a notch or the sequence changes, so one that panics or answ
 moves nothing.
 
 This is an authored local default. There is no wired `SystemPreferences` or
-duration-scale producer supplying this scroll policy. Ambient vsync remains
+duration-scale producer supplying this scroll policy. The ambient registry remains
 required for animated progress. Public rows
 `notched_wheel_accumulates_distance_and_eases_out_in_150ms`,
 `precise_and_unknown_wheels_interrupt_synthetic_motion_once`,
@@ -2745,7 +2746,7 @@ observes both reasons and a subsequent contact.
 
 `Scrollable` excludes measured velocity on cancellation. In-range cancellation
 ends activity and resets direction to idle; overscroll uses zero-impulse physics
-recovery, with the existing ambient-vsync requirement. Public rows
+recovery, with the existing ambient-registry requirement. Public rows
 `cancelling_an_in_range_scroll_ends_activity_without_coasting` and
 `cancelling_bouncing_overscroll_settles_without_release_velocity` advance virtual
 frames and then perform a new gesture.
@@ -3194,7 +3195,7 @@ keeps its own overscroll. The cause check is the contract's (participants
 decide by cause, ADR-0209 §2): no leaf offers a non-drag remainder past its
 start today, so it guards a future source rather than a present one.
 `released` decides once per contact: at least the threshold refreshes,
-anything less settles back over 200 ms on the ambient `VsyncScope` (at once
+anything less settles back over 200 ms on the ambient `AnimationRegistryScope` (at once
 without a clock); a sequence that ends without a
 release — cancelled, given to another gesture, preempted — settles back and
 refreshes nothing.
@@ -3260,7 +3261,7 @@ live, at the velocity of the release that ended the last one, unless that one en
 viewport of that length, so `PageSnap::new(ViewportFraction::FULL)` rests on either end. Settles share the
 scroll owner's snap spring (`settle_spring`, `snap_target`) and run on an unbounded
 controller whose value is the collapse offset; user input stops them; without a
-`VsyncScope` a settle jumps to where it would rest.
+`AnimationRegistryScope` a settle jumps to where it would rest.
 
 For assistive technology the header is a labelled `Banner` landmark. ARIA admits
 `aria-expanded` on controls only, so the banner has no expanded state: its `ScrollUp`
@@ -3575,7 +3576,7 @@ model runs while it holds itself (a `TreeNodeSource`, a node's `Eq`, `Hash` or `
   children before it changes any state, then edits the roster at once: an
   expansion inserts the node's visible descendants, a collapse keeps them until
   its block's animation settles. A second toggle while the block animates turns
-  its clock back from where it is. Without a duration, or without a `Vsync`
+  its clock back from where it is. Without a duration, or without an `AnimationRegistry`
   above the tree, a toggle changes the rows at once. Under the platform's
   reduced-motion policy it does too: a block's clock is an
   `AnimationController` of `AnimationBehavior::Normal`, which the motion clock
@@ -3606,12 +3607,12 @@ model runs while it holds itself (a `TreeNodeSource`, a node's `Eq`, `Hash` or `
   `build` and lifecycle hook runs through `commit_model`, a
   `flui_foundation::panic::commit` that queues the release of what the model
   retired before the change runs: the nodes, rows, animations and rosters the
-  model lets go of are kept by `Retired` (`retired.rs`) and released once the
+  model lets go of are kept by `RetiredModelValues` (`retired.rs`) and released once the
   borrow ends, whether the change returned or panicked, each on its own, so a
   `Drop` that panics finds the expansion, the roster and its edit number
   already in step, and the first panic resumes after every release. A value
   the model may still hand on (the rows and levels of a walk, a copy of the
-  rows, the node of a new animation) is held (`Held`), so a panic that unwinds
+  rows, the node of a new animation) is held (`RetiringValue`), so a panic that unwinds
   past it keeps it for that release and drops it nowhere else. A walk clones
   no node: it tells the nodes it met apart by their hash and their rows.
 - **Settling happens in `build`.** A clock that settles schedules a rebuild,
@@ -3836,7 +3837,7 @@ never shared with a later entry. `OverlayEntry::try_new` reports the refusal as
 
 ### The navigator owns its frame clock, route identities and retirement order
 
-The mounted navigator acquires its frame registry through `VsyncScope::maybe_of`
+The mounted navigator acquires its frame registry through `AnimationRegistryScope::maybe_of`
 during lifecycle initialization and dependency changes. Each transition peer
 publishes a weak callback to its route-owned `DrivenController`. The navigator
 commits the clock and snapshots those callbacks before invoking them, outside
@@ -4127,7 +4128,7 @@ scopes of the page: a `PopScope` that refuses ends the Back first. A
 `RouterHandle`.
 
 **Pinned by:** `a_scope_a_blocker_and_the_guard_refuse_in_that_order` and the
-blocker's cases of `tests/router_nextgen.rs`.
+cases of `tests/navigation_blocker.rs`.
 
 ### A nested route is a run of the one stack, shown by an `Outlet`
 
@@ -4578,7 +4579,7 @@ stays is not asked about.
 `admit_opening` runs it over what the Router opens with, in `create_state`. What
 it does not admit of a link or a restored stack is cut, or replaced by the
 floor once. When it does not admit the floor the stack is empty: the outer
-navigator shows one page recorded as `Shown::Blank`, which stands for no entry,
+navigator shows one page recorded as `PageContents::Blank`, which stands for no entry,
 so every read of the stack answers nothing, no pop moves it, and the first
 admitted edit replaces it. `RouterHandle::location` and `current` answer an
 `Option` for that state alone.
@@ -4708,10 +4709,11 @@ placeholder before retiring captures. Registry removal and outgoing retirement
 complete under one per-Hero first-failure context. A completed pop keeps its source
 frozen while mounted; unmount removes that authority even from retained handles.
 
-`a_retained_hero_handle_does_not_keep_its_presentation_alive` mounts a real Hero,
-unmounts it, mounts a replacement with the same tag and closes the presentation.
-It checks stale refusal, independent replacement identity and weak render-owner
-release. `unmount_releases_hero_configuration_despite_a_retained_handle` verifies
+`a_retained_hero_handle_answers_nothing_of_a_closed_window` mounts a real Hero,
+unmounts it, mounts a replacement with the same tag and closes the window. It
+checks the stale refusal and the replacement's own identity; that the handle
+does not keep the render owner is its type's word, a `WeakPipelineCell`.
+`unmount_releases_hero_configuration_despite_a_retained_handle` verifies
 capture destruction and reentry observe the withdrawn registration and inert
 handle. These cases use the existing ADR-0083 test-access registry seam, which
 is not exported to applications. The gesture completion case also measures the
@@ -4845,7 +4847,7 @@ detachment rejects the outgoing sample and a subsequent flight lands normally.
 Both use the existing ADR-0083 flight probe shared with the actual shuttle producer.
 The private `measured_hero_rectangles_must_fit_the_shuttle_domain` pins defensive
 manifest admission; ordinary measured boxes do not produce the overflowing fixture.
-`hero_geometry_capacity_refuses_without_reissuing_authority` seeds the private
+`hero_flight::tests` seeds the private
 terminal counter, verifies one final accepted read and permanent refusal, including
 a nested refusal that revokes the last pending publication.
 
@@ -4980,7 +4982,7 @@ and its tests import the types from there, and package authors reach them as
 the SDK's `flui_sdk::view::environment`. `flui_widgets` owns no presentation-data
 module: the `app` module provides the shell and `SafeArea`, not the source of
 inherited presentation data. The gesture arena and the shared frame registry
-(`GestureArenaScope`, `VsyncScope`) live there too, for the same reason: they
+(`GestureArenaScope`, `AnimationRegistryScope`) live there too, for the same reason: they
 are views the presentation installs, not catalog widgets. Field-specific
 dependency behavior is pinned by `a_size_only_change_rebuilds_size_and_whole_readers_only`.
 

@@ -4,7 +4,9 @@
 use std::cell::Cell;
 
 use flui_foundation::PresentationId;
-use flui_foundation::trail::{Query, Ran, TRAIL_TARGET, Trail, WindowTrail, is_framework_type};
+use flui_foundation::trail::{
+    Query, TRAIL_TARGET, Trail, TrailStep, WindowTrail, is_framework_type,
+};
 use flui_testing::log_capture::{capture, disarm_interest_cache};
 use flui_view::__runtime::BuildOwner;
 use flui_view::handler::Handler;
@@ -30,7 +32,7 @@ fn handlers(trail: &Trail) -> Vec<u32> {
     });
     let entries = reading.entries.iter();
     entries
-        .filter(|entry| matches!(entry.ran, Ran::Handler { .. }))
+        .filter(|entry| matches!(entry.trail_step, TrailStep::Handler { .. }))
         .map(|entry| entry.place.as_ref().expect("a place").line)
         .collect()
 }

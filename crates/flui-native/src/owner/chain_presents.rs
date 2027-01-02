@@ -34,12 +34,12 @@ impl ChainPresents {
     }
 
     /// The present of that `number` is being made.
-    pub(crate) fn makes(&mut self, number: u64) {
+    pub(crate) fn on_present_started(&mut self, number: u64) {
         self.made = number;
     }
 
     /// The system is done with the present of that `number`.
-    pub(crate) fn done(&mut self, number: u64) {
+    pub(crate) fn on_present_finished(&mut self, number: u64) {
         self.done = self.done.max(number);
     }
 

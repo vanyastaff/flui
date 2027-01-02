@@ -22,7 +22,7 @@ use crate::{
     frame::RedrawOwed,
     frame::protocol::FrameProtocol,
     surface::configuration::{
-        Configured, HeldChain, ModeOffer, Settling, SurfaceOffer, configure_falling,
+        HeldChain, ModeOffer, Settling, SurfaceOffer, SurfaceSettings, configure_falling,
         configure_in_scope, derive_surface_config,
     },
     surface::factory::PendingSurface,
@@ -76,7 +76,7 @@ pub(crate) struct SlotDevice<'a> {
 }
 
 /// What a configure of a slot's surface came to, for the slot to commit.
-struct Reconfigured {
+struct ReconfigureOutcome {
     config: wgpu::SurfaceConfiguration,
     swap: SwapChoice,
     /// The surface that took it, where it is a new one on a layer of the window
@@ -111,7 +111,7 @@ pub(crate) struct WindowSlot {
     size: Option<(u32, u32)>,
     /// The held surface's configuration; `None` while the slot has no size
     /// or no surface.
-    configured: Option<Configured>,
+    surface_settings: Option<SurfaceSettings>,
     color: ColorRequest,
     /// The order of the display's stripes, for text to take; `None` for grayscale text.
     subpixels: Option<SubpixelOrder>,
@@ -178,7 +178,7 @@ impl WindowSlot {
             layers_refused: false,
             target,
             size: None,
-            configured: None,
+            surface_settings: None,
             color,
             subpixels: None,
             latency: FrameLatency::default(),
@@ -206,7 +206,7 @@ impl WindowSlot {
         let mut slot = Self::unconfigured(surface, request);
         let extent = (config.width, config.height);
         slot.size = Some(extent);
-        slot.configured = Some(Configured {
+        slot.surface_settings = Some(SurfaceSettings {
             chain: HeldChain::new(
                 config,
                 ModeOffer {
@@ -296,8 +296,8 @@ impl WindowSlot {
     /// surface's texture, and no intermediate target comes between them.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn offering_copy_src(mut self) -> Self {
-        if let Some(configured) = self.configured.as_mut() {
-            configured.chain.config.usage |= wgpu::TextureUsages::COPY_SRC;
+        if let Some(surface_settings) = self.surface_settings.as_mut() {
+            surface_settings.chain.config.usage |= wgpu::TextureUsages::COPY_SRC;
         }
         self
     }
@@ -305,7 +305,7 @@ impl WindowSlot {
     /// Give the window's frames `size` device pixels, both sides positive and
     /// within the device's limit.
     ///
-    /// On layers most sizes of a drag configure nothing: [`Configured::chain_on_resize`]
+    /// On layers most sizes of a drag configure nothing: [`SurfaceSettings::chain_on_resize`]
     /// (ADR-0500).
     ///
     /// # Errors
@@ -318,30 +318,30 @@ impl WindowSlot {
         if width == 0 || height == 0 || width > max || height > max {
             return Err(Error::InvalidTargetSize { width, height });
         }
-        if self.size == Some(size) && self.configured.is_some() {
+        if self.size == Some(size) && self.surface_settings.is_some() {
             return Ok(());
         }
-        let Some(configured) = self.configured.as_ref() else {
+        let Some(surface_settings) = self.surface_settings.as_ref() else {
             self.size = Some(size);
             return self.configure(gpu);
         };
         let chain = if self.layers.is_some() {
-            configured.chain_on_resize(size, max)
+            surface_settings.chain_on_resize(size, max)
         } else {
             Some(size)
         };
         if let Some(chain) = chain {
-            let mut config = configured.chain.config.clone();
+            let mut config = surface_settings.chain.config.clone();
             (config.width, config.height) = chain;
-            let reconfigured = self.reconfigure(gpu, config, self.swap.clone());
-            self.commit(reconfigured);
+            let reconfigure_outcome = self.reconfigure(gpu, config, self.swap.clone());
+            self.commit(reconfigure_outcome);
         }
         // After the surface took it: a configure that unwinds leaves the slot at
         // its old size, so the retry configures again.
         self.size = Some(size);
-        if let Some(configured) = self.configured.as_mut() {
-            configured.extent = size;
-            configured.settling = Settling::from_now();
+        if let Some(surface_settings) = self.surface_settings.as_mut() {
+            surface_settings.extent = size;
+            surface_settings.settling = Settling::from_now();
         }
         self.frame.surface_changed();
         Ok(())
@@ -350,19 +350,19 @@ impl WindowSlot {
     /// Make the swap chain anew at the window's size once that size settled, so
     /// a chain made with room for a drag is not kept after it.
     fn fit_chain(&mut self, gpu: &SlotDevice<'_>) {
-        let Some(configured) = self.configured.as_ref() else {
+        let Some(surface_settings) = self.surface_settings.as_ref() else {
             return;
         };
         if self.layers.is_none()
-            || configured.chain.size() == configured.extent
-            || !configured.settling.is_over()
+            || surface_settings.chain.size() == surface_settings.extent
+            || !surface_settings.settling.is_over()
         {
             return;
         }
-        let mut config = configured.chain.config.clone();
-        (config.width, config.height) = configured.extent;
-        let reconfigured = self.reconfigure(gpu, config, self.swap.clone());
-        self.commit(reconfigured);
+        let mut config = surface_settings.chain.config.clone();
+        (config.width, config.height) = surface_settings.extent;
+        let reconfigure_outcome = self.reconfigure(gpu, config, self.swap.clone());
+        self.commit(reconfigure_outcome);
     }
 
     /// Configure the held surface with `config` under `swap`, or on layers a new
@@ -375,13 +375,13 @@ impl WindowSlot {
         gpu: &SlotDevice<'_>,
         config: wgpu::SurfaceConfiguration,
         swap: SwapChoice,
-    ) -> Reconfigured {
-        let unchanged = |config, swap| Reconfigured {
+    ) -> ReconfigureOutcome {
+        let unchanged = |config, swap| ReconfigureOutcome {
             config,
             swap,
             surface: None,
         };
-        if self.configured.is_none() || !self.lease.has_surface() {
+        if self.surface_settings.is_none() || !self.lease.has_surface() {
             return unchanged(config, swap);
         }
         #[cfg(all(test, feature = "testing"))]
@@ -394,9 +394,9 @@ impl WindowSlot {
             return unchanged(config, swap);
         }
         let added = self.layers.as_mut().and_then(LayeredChains::add);
-        let (Some(held), Some(configured)) = (
+        let (Some(held), Some(surface_settings)) = (
             added.as_ref().or_else(|| self.lease.surface()),
-            self.configured.as_ref(),
+            self.surface_settings.as_ref(),
         ) else {
             return unchanged(config, swap);
         };
@@ -405,11 +405,11 @@ impl WindowSlot {
             gpu.device,
             config,
             swap,
-            &configured.chain.modes,
+            &surface_settings.chain.modes,
             #[cfg(all(test, feature = "testing"))]
             self.doubles.configure_script.as_ref(),
         );
-        Reconfigured {
+        ReconfigureOutcome {
             config,
             swap,
             surface: added,
@@ -419,17 +419,17 @@ impl WindowSlot {
     /// Hold what a configure came to; the next frame repaints in full, since a
     /// reconfigured swapchain is a new one, which has made no present and may hold
     /// none of the pixels shown.
-    fn commit(&mut self, reconfigured: Reconfigured) {
-        let Reconfigured {
+    fn commit(&mut self, reconfigure_outcome: ReconfigureOutcome) {
+        let ReconfigureOutcome {
             config,
             swap,
             surface,
-        } = reconfigured;
+        } = reconfigure_outcome;
         self.present_through(surface);
         self.swap = swap;
-        if let Some(configured) = self.configured.as_mut() {
-            configured.chain.replaced_by(config);
-            configured.owed_configures.configured();
+        if let Some(surface_settings) = self.surface_settings.as_mut() {
+            surface_settings.chain.replaced_by(config);
+            surface_settings.owed_configures.configured();
         }
         self.frame.surface_changed();
     }
@@ -481,7 +481,7 @@ impl WindowSlot {
     /// next one repaints in full, and the window waits for nothing of the swap
     /// chain.
     fn unconfigure(&mut self) {
-        self.configured = None;
+        self.surface_settings = None;
         self.frame.release_target();
         self.frame.surface_changed();
         self.target.swap_chain_notify(None);
@@ -655,14 +655,14 @@ impl WindowSlot {
         display: DisplayColor,
     ) -> Result<()> {
         self.color.display = Some(display);
-        if let Some(configured) = self.configured.as_mut() {
-            if configured.color.request() == self.color {
+        if let Some(surface_settings) = self.surface_settings.as_mut() {
+            if surface_settings.color.request() == self.color {
                 return Ok(());
             }
             if self.color.requested == SurfaceColor::Srgb8
-                && configured.color.requested() == SurfaceColor::Srgb8
+                && surface_settings.color.requested() == SurfaceColor::Srgb8
             {
-                configured.color.set_display(Some(display));
+                surface_settings.color.set_display(Some(display));
                 return Ok(());
             }
         }
@@ -684,7 +684,7 @@ impl WindowSlot {
         }
         // A window that shows a material has the alpha already, and in 8 bits the format too.
         let is_fit = self.may_show_material && self.color.requested == SurfaceColor::Srgb8;
-        if before.is_some() == layer.is_some() || is_fit || self.configured.is_none() {
+        if before.is_some() == layer.is_some() || is_fit || self.surface_settings.is_none() {
             return Ok(());
         }
         self.configure(gpu)
@@ -701,38 +701,38 @@ impl WindowSlot {
     /// way to the display.
     pub(crate) fn stripes(&self) -> Option<SubpixelOrder> {
         let unmixed = self
-            .configured
+            .surface_settings
             .as_ref()
-            .is_some_and(Configured::shows_channels_unmixed);
+            .is_some_and(SurfaceSettings::shows_channels_unmixed);
         self.subpixels.filter(|_| unmixed)
     }
 
     /// The headroom over SDR white the held configuration samples images and
     /// tone-maps for; `None` while the slot is unconfigured.
     pub(crate) fn headroom(&self) -> Option<f32> {
-        self.configured
+        self.surface_settings
             .as_ref()
-            .map(|configured| configured.color.headroom())
+            .map(|surface_settings| surface_settings.color.headroom())
     }
 
     /// Hold `latency` frames ahead of the display from the next configuration,
     /// which happens now for a configured surface.
     pub(crate) fn set_frame_latency(&mut self, gpu: &SlotDevice<'_>, latency: FrameLatency) {
-        let Some(configured) = self.configured.as_ref() else {
+        let Some(surface_settings) = self.surface_settings.as_ref() else {
             self.latency = latency;
             return;
         };
-        if configured.chain.config.desired_maximum_frame_latency == latency.frames() {
+        if surface_settings.chain.config.desired_maximum_frame_latency == latency.frames() {
             self.latency = latency;
             return;
         }
-        let mut config = configured.chain.config.clone();
+        let mut config = surface_settings.chain.config.clone();
         config.desired_maximum_frame_latency = latency.frames();
-        let reconfigured = self.reconfigure(gpu, config, self.swap.clone());
+        let reconfigure_outcome = self.reconfigure(gpu, config, self.swap.clone());
         // Committed once the surface took it, as a resize is.
         self.latency = latency;
-        let mode = reconfigured.config.present_mode;
-        self.commit(reconfigured);
+        let mode = reconfigure_outcome.config.present_mode;
+        self.commit(reconfigure_outcome);
         // At once, not only with the next present: a change back before that one
         // would leave its host without word of what the chain gave meanwhile.
         if let Some(surface) = self.lease.surface().map(HeldSurface::surface) {
@@ -756,22 +756,22 @@ impl WindowSlot {
     pub(crate) fn set_swap_mode(&mut self, gpu: &SlotDevice<'_>, mode: SwapMode) {
         let mut swap = self.swap.clone();
         swap.set_requested(mode);
-        let Some(configured) = self.configured.as_ref() else {
+        let Some(surface_settings) = self.surface_settings.as_ref() else {
             self.swap = swap;
             return;
         };
         let resolved = swap.resolve(
-            configured.chain.modes.pacing,
-            &configured.chain.modes.offered,
+            surface_settings.chain.modes.pacing,
+            &surface_settings.chain.modes.offered,
         );
-        if resolved == configured.chain.config.present_mode {
+        if resolved == surface_settings.chain.config.present_mode {
             self.swap = swap;
             return;
         }
-        let mut config = configured.chain.config.clone();
+        let mut config = surface_settings.chain.config.clone();
         config.present_mode = resolved;
-        let reconfigured = self.reconfigure(gpu, config, swap);
-        self.commit(reconfigured);
+        let reconfigure_outcome = self.reconfigure(gpu, config, swap);
+        self.commit(reconfigure_outcome);
     }
 
     /// Draw `overlays` after composition on this window slot from now on
@@ -790,10 +790,10 @@ impl WindowSlot {
     /// slot holds no configured surface.
     pub(crate) fn present_grant(&self) -> Option<PresentGrant> {
         self.lease.surface()?;
-        let configured = self.configured.as_ref()?;
+        let surface_settings = self.surface_settings.as_ref()?;
         Some(self.swap.grant(
-            configured.chain.config.present_mode,
-            configured.chain.modes.pacing,
+            surface_settings.chain.config.present_mode,
+            surface_settings.chain.modes.pacing,
         ))
     }
 
@@ -807,16 +807,18 @@ impl WindowSlot {
     /// `None` while the slot has nothing to present into.
     pub(crate) fn target_format(&self) -> Option<(wgpu::TextureFormat, (u32, u32))> {
         self.lease.surface()?;
-        self.configured.as_ref().map(Configured::target)
+        self.surface_settings.as_ref().map(SurfaceSettings::target)
     }
 
     /// The formats the next frame draws in and presents to; `None` while the
     /// slot is not configured.
     pub(crate) fn formats(&self) -> Option<SlotFormats> {
-        self.configured.as_ref().map(|configured| SlotFormats {
-            working: configured.color.working_format(),
-            presented: configured.chain.config.format,
-        })
+        self.surface_settings
+            .as_ref()
+            .map(|surface_settings| SlotFormats {
+                working: surface_settings.color.working_format(),
+                presented: surface_settings.chain.config.format,
+            })
     }
 
     /// Marks bounds owed by newly registered external textures on this
@@ -933,7 +935,7 @@ impl WindowSlot {
         };
         self.present_through(added);
         self.swap = swap;
-        self.configured = Some(Configured {
+        self.surface_settings = Some(SurfaceSettings {
             chain: HeldChain::new(config, modes),
             extent: (width, height),
             settling: Settling::over(),
@@ -962,9 +964,9 @@ impl WindowSlot {
     /// Whether the held configuration's frames render into the retained
     /// target; an unconfigured slot's do not.
     fn needs_intermediate(&self) -> bool {
-        self.configured
+        self.surface_settings
             .as_ref()
-            .is_some_and(Configured::needs_intermediate)
+            .is_some_and(SurfaceSettings::needs_intermediate)
     }
 
     /// The damage each present since the last call was handed, in order.
@@ -1013,9 +1015,9 @@ impl WindowSlot {
 
     /// The alpha mode of the held configuration; `None` while unconfigured.
     pub(crate) fn configured_alpha_mode(&self) -> Option<wgpu::CompositeAlphaMode> {
-        self.configured
+        self.surface_settings
             .as_ref()
-            .map(|configured| configured.chain.config.alpha_mode)
+            .map(|surface_settings| surface_settings.chain.config.alpha_mode)
     }
 
     /// Pay the damage owed, as a presented frame does.
@@ -1031,9 +1033,9 @@ impl WindowSlot {
     /// The colour the held configuration delivers; `None` while the slot is
     /// unconfigured.
     pub(crate) fn granted_color(&self) -> Option<SurfaceColor> {
-        self.configured
+        self.surface_settings
             .as_ref()
-            .map(|configured| configured.color.granted())
+            .map(|surface_settings| surface_settings.color.granted())
     }
 
     /// [`Self::restore`] without the support check, which wgpu's no-op
@@ -1077,8 +1079,8 @@ impl WindowSlot {
 
     /// The present mode of the held configuration; `None` while unconfigured.
     pub(crate) fn configured_present_mode(&self) -> Option<wgpu::PresentMode> {
-        self.configured
+        self.surface_settings
             .as_ref()
-            .map(|configured| configured.chain.config.present_mode)
+            .map(|surface_settings| surface_settings.chain.config.present_mode)
     }
 }

@@ -301,12 +301,12 @@ impl FloatingHeaderState {
             _ => self.effective_scroll_offset,
         }
         .unwrap_or(0.0);
+        let comes_back = constraints.user_scroll_direction == ScrollDirection::Forward
+            || self.last_started_scroll_direction == Some(ScrollDirection::Forward);
         let effective = match self.last_actual_scroll_offset {
             Some(last_actual) if scroll_offset < last_actual || before < hidden_at => {
                 let delta = last_actual - scroll_offset;
-                let reveals = constraints.user_scroll_direction == ScrollDirection::Forward
-                    || self.last_started_scroll_direction == Some(ScrollDirection::Forward);
-                let (from, back) = if reveals {
+                let (from, back) = if comes_back {
                     (before.min(hidden_at), delta)
                 } else {
                     // A scroll toward the start that is not a reveal is noise: only hiding moves.
@@ -318,6 +318,7 @@ impl FloatingHeaderState {
         };
         FloatStep {
             effective,
+            comes_back,
             scroll_offset,
             snapped,
         }
@@ -337,7 +338,35 @@ impl FloatingHeaderState {
 pub(crate) struct FloatStep {
     /// The effective scroll offset of the layout that computed it.
     pub(crate) effective: f64,
+    /// Whether a scroll toward the start shows it again before its place in the content comes by.
+    pub(crate) comes_back: bool,
     scroll_offset: f64,
     /// The snap's value the step read.
     snapped: Option<f64>,
+}
+
+impl FloatStep {
+    #[cfg(test)]
+    pub(crate) fn at(effective: f64, comes_back: bool) -> Self {
+        Self {
+            effective,
+            comes_back,
+            scroll_offset: f64::INFINITY,
+            snapped: None,
+        }
+    }
+
+    /// Whether a scroll toward the start shows more of it at once, up to the whole of it, and it stays
+    /// then: it comes back, or it is no farther hidden than its place in the content is.
+    pub(crate) fn is_shown_from_its_place(&self) -> bool {
+        self.comes_back || self.effective >= self.scroll_offset
+    }
+
+    /// As it is for a header that is drawn no farther away than `extent`.
+    pub(crate) fn hidden_up_to(self, extent: f64) -> Self {
+        Self {
+            effective: self.effective.min(extent),
+            ..self
+        }
+    }
 }

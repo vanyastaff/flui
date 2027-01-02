@@ -122,7 +122,7 @@ pub enum ReloadReason {
 #[non_exhaustive]
 pub struct ReloadReport {
     /// What the reload came to.
-    pub outcome: Reloaded,
+    pub outcome: ReloadReply,
     /// From the moment the run took what started the reload (a save, a key, or a call as it
     /// reached the run, a build it waited behind included) to its outcome.
     pub elapsed_ms: u64,
@@ -145,7 +145,7 @@ pub struct ReloadReport {
 impl ReloadReport {
     /// `outcome`, reached `elapsed_ms` after the reload started, for no reason given.
     #[must_use]
-    pub const fn new(outcome: Reloaded, elapsed_ms: u64) -> Self {
+    pub const fn new(outcome: ReloadReply, elapsed_ms: u64) -> Self {
         Self {
             outcome,
             elapsed_ms,
@@ -226,7 +226,9 @@ pub enum ProcessFallback {
 )]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
-pub enum Reloaded {
+// The name in the published schema, which a client may have read already.
+#[cfg_attr(feature = "schemars", schemars(rename = "Reloaded"))]
+pub enum ReloadReply {
     /// The build succeeded and the tool applied it at `tier`.
     #[non_exhaustive]
     Applied {
@@ -264,7 +266,7 @@ pub enum Reloaded {
     Failed(Diagnostics),
 }
 
-impl Reloaded {
+impl ReloadReply {
     /// The build was applied at `tier`.
     #[must_use]
     pub const fn applied(tier: ReloadTier) -> Self {

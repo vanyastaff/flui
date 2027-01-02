@@ -33,7 +33,7 @@ declined. What bears on a replacement:
 | Fact | Evidence |
 |---|---|
 | The worker links its own copy of the framework: 27 MB, 0.64 s of a 0.92–1.04 s rebuild | run of 2026-11-23, generated hot-reload project, Linux x86_64, 4 cores |
-| Every user method is reached through an object the tree owns: an `Element<V, A, B>`, generic over the view type, boxed behind an `ElementBase` sub-trait in `ElementKind`. A render view's element holds a `RenderId`, and the boxed render object lives in the render tree | `crates/flui-view/src/element/unified.rs`, `crates/flui-view/src/element/kind.rs` |
+| Every user method is reached through an object the tree owns: an `Element<V, A, B>`, generic over the view type, boxed behind an `ElementBase` sub-trait in `ElementKind`. A render view's element holds a `RenderId`, and the boxed render object lives in the render tree | `crates/flui-view/src/element/typed_element.rs`, `crates/flui-view/src/element/kind.rs` |
 | A view makes its element in `View::create_element(self: Rc<Self>) -> ElementKind`, which the `StatelessView` and `StatefulView` derives and the `impl_*_view!` macros write | `crates/flui-view/src/view/view.rs`, `crates/flui-macros/src/lib.rs` |
 | `#[flui::main]` already writes a second entry where a platform needs one: Android's `android_main`, which hands its `AndroidApp` to the run the function starts | `crates/flui-macros/src/entry.rs`; `hand_android_entry` in `crates/flui-app/src/app/runner/mod.rs` |
 | A route keeps the closure that builds its page, and an element handed the view it already holds is not updated | `page_builder` in `crates/flui-widgets/src/navigator/page_route.rs`; ADR-0245 |

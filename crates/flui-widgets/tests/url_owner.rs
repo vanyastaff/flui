@@ -2164,22 +2164,15 @@ pub(crate) fn predictive_back_rechecks_nested_outlet_shell_veto_and_child_push_o
     assert!((shell_anim.value() - 1.0).abs() < 1e-4);
 }
 
-/// Predictive-back lifecycle contracts:
-/// 1. `user_gesture_in_progress` stays `true` until the post-release settle
-///    animation completes (preventing `ParallaxPageTransition` mid-flight curve snaps).
-/// 2. Scrubbing directly from `1.0` to `Progressed(1.0)` (`0.0`) clears
-///    `OverlayEntry::opaque` so the route underneath renders immediately.
-/// 3. Unmounting `BackRoot` A mid-gesture and mounting `BackRoot` B never falls
-///    back to popping `BackRoot` B on `Committed`.
+/// `user_gesture_in_progress` stays `true` until the release animation settles, and a
+/// scrub straight to the end clears `OverlayEntry::opaque`, so the route below paints.
 #[test]
-pub(crate) fn predictive_back_keeps_user_gesture_until_settle_clears_opaque_at_full_scrub_and_binds_owner()
- {
+pub(crate) fn back_gesture_holds_until_it_settles_and_shows_the_route_below() {
     use flui_platform::{BackGestureEdge, BackGestureEvent};
     use flui_widgets::__test_access::{
         NavigatorHandle, NavigatorProbe as _, OverlayEntryProbe as _,
     };
 
-    // --- 1 & 2: Settle curve guard + direct `Progressed(1.0)` opaque clearing ---
     let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
     let window = host.primary_window();
     let captured: Captured<AppRoute> = Captured::default();
@@ -2325,8 +2318,14 @@ pub(crate) fn predictive_back_keeps_user_gesture_until_settle_clears_opaque_at_f
     );
     assert_eq!(handle.pop(), Ok(true));
     settle(&mut host);
+}
 
-    // --- 3: Unmounting `BackRoot` A mid-gesture never pops newly mounted `BackRoot` B ---
+/// A back gesture committed after its router is unmounted does not pop the router
+/// mounted in its place.
+#[test]
+pub(crate) fn back_gesture_of_an_unmounted_router_does_not_pop_the_next_one() {
+    use flui_platform::{BackGestureEdge, BackGestureEvent};
+
     #[derive(Routable, Debug, Clone, PartialEq)]
     enum RouteB {
         #[route("/")]

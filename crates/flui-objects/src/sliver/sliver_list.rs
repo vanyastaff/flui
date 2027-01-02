@@ -47,12 +47,12 @@ use flui_rendering::{
 };
 
 use super::announced_set::AnnouncedSet;
-use super::answer_settlement::{AnswerSettlement, Settled};
+use super::answer_settlement::{AnswerSettlement, BandSettlement};
 use super::band_parts::{BandParts, add_correction};
 use super::item_effect::{ItemEffect, ItemEffects, ItemsLaidOut};
 use super::key_slots::KeySlots;
 use super::pinned::{PinnedChildren, PinnedPlace};
-use super::placement::{Placed, Placement, PlacementTrack};
+use super::placement::{PlacedChild, Placement, PlacementTrack};
 use super::sticky_rows::{StickyRows, replace_sticky_rows, sticky_obstruction_before};
 use super::virtualized_band::{
     BandExtents, WalkedBand, constraints_to_scroll_window, stored_extent, walk_virtualizer_band,
@@ -126,7 +126,7 @@ pub struct RenderSliverList {
     /// Animates the children of an animated list into their new positions.
     placement: PlacementTrack,
     /// The children the last pass positioned. Kept to reuse the allocation.
-    placed: Vec<Placed>,
+    placed_children: Vec<PlacedChild>,
     /// The pinned residents outside the band (`set_pinned`).
     pinned: PinnedChildren<usize>,
     /// The items the last layout keeps built, and the absent ones it wants.
@@ -164,7 +164,7 @@ impl RenderSliverList {
             shown: SliverParts::new(),
             warned_unbounded: None,
             placement: PlacementTrack::default(),
-            placed: Vec::new(),
+            placed_children: Vec::new(),
             pinned: PinnedChildren::default(),
             demand: LazyDemand::new(),
             sticky: None,
@@ -343,7 +343,7 @@ impl Clone for RenderSliverList {
             shown: self.shown.clone(),
             warned_unbounded: None,
             placement: self.placement.clone(),
-            placed: Vec::new(),
+            placed_children: Vec::new(),
             pinned: self.pinned.clone(),
             demand: LazyDemand::new(), // transient: stated by each pass
             sticky: self.sticky.clone(),
@@ -381,7 +381,8 @@ impl RenderSliverList {
         let constraints = *ctx.constraints();
         let window = constraints_to_scroll_window(&constraints);
         self.settlement.begin(&self.virtualizer, window.offset);
-        if let Settled::Alone(correction) = self.settlement.settle(&self.virtualizer, window.offset)
+        if let BandSettlement::Alone(correction) =
+            self.settlement.settle(&self.virtualizer, window.offset)
         {
             return Ok((SliverGeometry::scroll_offset_correction(correction), pass));
         }
@@ -410,7 +411,7 @@ impl RenderSliverList {
                 requested |= matches!(outcome, ChildLayout::Scheduled);
                 outcome
             },
-            &mut self.placed,
+            &mut self.placed_children,
         )?;
         if self.settlement.has_shown() {
             let moved = self.settlement.moved(&self.virtualizer);
@@ -423,17 +424,21 @@ impl RenderSliverList {
         // The stuck header's offset is the sticky rule's: it takes no part in placement,
         // and `BandParts` takes the placed children without it.
         if let Some((_, header)) = sticky {
-            self.placed.retain(|child| child.logical != header);
+            self.placed_children.retain(|child| child.logical != header);
         }
         if self.placement.is_active() {
             let settled = !requested && geometry.scroll_offset_correction.is_none();
-            self.placement
-                .place(&self.placed, settled, &constraints, |child, main, cross| {
+            self.placement.place(
+                &self.placed_children,
+                settled,
+                &constraints,
+                |child, main, cross| {
                     ctx.position_child(
                         child.slot,
                         grid_child_paint_offset(&constraints, &geometry, main, child.extent, cross),
                     );
-                });
+                },
+            );
         }
         let item_count = self.item_count;
         let pinned_constraints = constraints.as_box_constraints(0.0, f64::INFINITY, None);
@@ -447,7 +452,8 @@ impl RenderSliverList {
             },
             effects: &self.effects,
             band: band.clone(),
-            placed: &self.placed,
+            placed_child: &self.placed_children,
+            rows: self.sticky.as_deref(),
             sticky,
         }
         .lay_out(

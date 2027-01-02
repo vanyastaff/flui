@@ -63,7 +63,7 @@ struct EventsState<E> {
 /// One subscriber's place in an [`Events`] stream: the items sent since it
 /// subscribed that it has not asked for yet. Dropping it unsubscribes, and
 /// a completion still waiting on it ends
-/// [`ProviderDropped`](crate::capability::Abandoned::ProviderDropped).
+/// [`ProviderDropped`](crate::capability::AbandonedReason::ProviderDropped).
 pub struct EventSubscription<E> {
     subscriber: Rc<Subscriber<E>>,
 }

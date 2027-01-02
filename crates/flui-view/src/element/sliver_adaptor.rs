@@ -62,11 +62,11 @@ use flui_semantics::SetSize;
 use super::{
     Variable,
     behavior::{ElementBehavior, RenderBehavior, finish_render_build, should_build_render},
-    child_manager::{ChildManager, Served, ServicePass},
+    child_manager::{ChildManager, ServicePass, ServiceResult},
     generic::ElementCore,
     lazy_children::{ChildSource, LazyChildren, ServiceScope},
     lazy_render::{FindKey, ItemBuilder, LazyMultiBoxRender, ShowsItemEffect},
-    unified::Element,
+    typed_element::Element,
 };
 use crate::{
     BoxedView, ElementOwner,
@@ -653,7 +653,7 @@ impl<R: LazyMultiBoxRender> ChildManager for SliverAdaptorManager<R> {
         tree: &mut ElementTree,
         owner: &mut ElementOwner<'_>,
         pipeline: &PipelineCell,
-    ) -> Served {
+    ) -> ServiceResult {
         let at = self
             .at
             .expect("BUG: a registered child manager knows its host");
@@ -669,7 +669,7 @@ impl<R: LazyMultiBoxRender> ChildManager for SliverAdaptorManager<R> {
             RenderUpdateImpact::NONE
         });
         let Some(region) = region else {
-            return Served::Settled;
+            return ServiceResult::Settled;
         };
         // A host moved by a `GlobalKey` has attached its render object again since the last
         // service, and the earlier handle refuses every mark.
@@ -711,9 +711,9 @@ impl<R: LazyMultiBoxRender> ChildManager for SliverAdaptorManager<R> {
             declined | render_object.set_pinned(outcome.pinned)
         });
         if worked || !impact.is_none() {
-            Served::Worked { unbuilt }
+            ServiceResult::Worked { unbuilt }
         } else {
-            Served::Settled
+            ServiceResult::Settled
         }
     }
 
@@ -1574,7 +1574,7 @@ impl LazyMultiBoxRender for RenderSliverFixedExtentList {
     }
     type Config = FixedExtentConfig;
 
-    const KIND: &'static str = "SliverFixedExtentList";
+    const KIND: &'static str = "LazyFixedExtentList";
 
     fn create(config: &Self::Config, item_count: usize) -> Self {
         RenderSliverFixedExtentList::new(config.item_extent, item_count)
@@ -1602,9 +1602,9 @@ impl LazyMultiBoxRender for RenderSliverFixedExtentList {
 
 /// A lazily built list whose children all share one main-axis extent: the
 /// index math needs no measurement, so any offset is a multiplication.
-pub type SliverFixedExtentList = SliverMultiBoxAdaptor<RenderSliverFixedExtentList>;
+pub type LazyFixedExtentList = SliverMultiBoxAdaptor<RenderSliverFixedExtentList>;
 
-impl SliverFixedExtentList {
+impl LazyFixedExtentList {
     /// A fixed-extent list of `item_count` children built on demand.
     ///
     /// # Panics
@@ -1624,7 +1624,7 @@ impl SliverFixedExtentList {
     ///
     /// # Panics
     ///
-    /// Panics under the same condition as [`SliverFixedExtentList::new`].
+    /// Panics under the same condition as [`LazyFixedExtentList::new`].
     #[must_use]
     pub fn list(item_extent: f64, children: Vec<BoxedView>) -> Self {
         Self::over(item_extent, &StaticChildren::new(children))
@@ -1634,7 +1634,7 @@ impl SliverFixedExtentList {
     ///
     /// # Panics
     ///
-    /// Panics under the same condition as [`SliverFixedExtentList::new`].
+    /// Panics under the same condition as [`LazyFixedExtentList::new`].
     #[must_use]
     pub fn over(item_extent: f64, children: &Rc<StaticChildren>) -> Self {
         Self::new(item_extent, 0, Rc::new(|_| None)).over_static_children(children)

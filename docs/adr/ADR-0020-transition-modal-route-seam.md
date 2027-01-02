@@ -3,7 +3,7 @@
 - **Status:** Accepted (2026-07-09)
 - **Date:** 2026-07-09
 - **Superseded in part by:** ADR-0064 (push completion: `did_push` returns a `TickerFuture`
-  the navigator awaits); [ADR-0125](ADR-0125-vsync-registration-authority.md) (§1's
+  the navigator awaits); [ADR-0125](ADR-0125-animation-registration-authority.md) (§1's
   registration token identity and removal signatures); [ADR-0424](ADR-0424-a-tap-is-classified-against-the-regions-on-the-path-of-its-down-by-the-binding.md) (§6 for a route dismissed outside: its entry builds no barrier)
 - **Superseded-by:** [ADR-0550](ADR-0550-a-localized-string-is-a-message-of-a-typed-catalog-compiled-from-messageformat-2-sources.md)
   for §6's clause that names a barrier by a string of the `WidgetsLocalizations` above the
@@ -24,14 +24,14 @@ covered entries. Reference: `routes.dart` (`TransitionRoute`, `ModalRoute`, `Pop
 
 ## Decision
 
-### 1. The clock: the navigator owns a `Vsync`
+### 1. The clock: the navigator owns an `AnimationRegistry`
 
 Flutter's `vsync: navigator!` gives one clock per navigator, so an off-screen navigator
 freezes all its transitions. FLUI's `AnimationController` builds its own ticker, and
-`flui_animation::Vsync` is a registry a binding drives, not a `TickerProvider`. So
-`NavigatorState::init_state` resolves an ambient `VsyncScope` and route controllers register
+`flui_animation::AnimationRegistry` is a registry a binding drives, not a `TickerProvider`. So
+`NavigatorState::init_state` resolves an ambient `AnimationRegistryScope` and route controllers register
 with it; absent one, each controller keeps its own wall-clock ticker (as `AnimatedSize` does).
-`VsyncRegistration` has no `Drop`, so a route's `dispose` unregisters explicitly.
+`AnimationRegistration` has no `Drop`, so a route's `dispose` unregisters explicitly.
 
 ### 2. Routes reach the navigator through a queued `RouteBinding`
 

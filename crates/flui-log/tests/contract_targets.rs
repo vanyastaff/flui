@@ -11,9 +11,9 @@ use tracing_subscriber::layer::{Context, SubscriberExt as _};
 use tracing_subscriber::{Layer, Registry};
 
 #[derive(Clone, Default)]
-struct Seen(Arc<CrossThreadMutex<Vec<&'static str>>>);
+struct TargetLog(Arc<CrossThreadMutex<Vec<&'static str>>>);
 
-impl<S: tracing::Subscriber> Layer<S> for Seen {
+impl<S: tracing::Subscriber> Layer<S> for TargetLog {
     fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
         struct Nothing;
         impl Visit for Nothing {
@@ -31,8 +31,8 @@ fn admitted(directives: &str) -> Vec<&'static str> {
         .without_env_var()
         .targets()
         .expect("the directives parse");
-    let seen = Seen::default();
-    let subscriber = Registry::default().with(seen.clone().with_filter(filter));
+    let target_log = TargetLog::default();
+    let subscriber = Registry::default().with(target_log.clone().with_filter(filter));
     tracing::subscriber::with_default(subscriber, || {
         tracing::event!(target: "flui.frame", Level::TRACE, "x");
         tracing::event!(target: "flui.frame.submit", Level::TRACE, "x");
@@ -46,7 +46,7 @@ fn admitted(directives: &str) -> Vec<&'static str> {
         tracing::event!(target: "an_app", Level::TRACE, "x");
         tracing::event!(target: "flui_animation::controller", Level::TRACE, "x");
     });
-    let mut out = seen.0.lock().clone();
+    let mut out = target_log.0.lock().clone();
     out.sort_unstable();
     out
 }

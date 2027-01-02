@@ -67,7 +67,7 @@ use jni::objects::JObject;
 use jni::{Env, jni_sig, jni_str};
 
 use crate::accessibility::bridge::BridgeShared;
-use crate::accessibility::provided_tree::{Provided, ProvidedAdapter, ProvidedTree};
+use crate::accessibility::provided_tree::{AdapterWithHandlers, ProvidedAdapter, ProvidedTree};
 use crate::android_sdk::android::content::Context;
 use crate::android_sdk::android::view::View;
 use crate::android_sdk::android::view::accessibility::{
@@ -111,7 +111,7 @@ impl NodeProvider {
 
     /// Run `f` with the adapter, or answer `None` when a call on this thread
     /// is already inside it. Java main thread.
-    fn with<R>(&self, f: impl FnOnce(&mut Provided<Adapter>) -> R) -> Option<R> {
+    fn with<R>(&self, f: impl FnOnce(&mut AdapterWithHandlers<Adapter>) -> R) -> Option<R> {
         let answer = self.tree()?.with(f);
         if answer.is_err() {
             tracing::warn!(
@@ -128,7 +128,7 @@ impl NodeProvider {
         &self,
         env: &mut Env<'_>,
         host: &JObject<'_>,
-        f: impl FnOnce(&mut Provided<Adapter>) -> (Option<QueuedEvents>, R),
+        f: impl FnOnce(&mut AdapterWithHandlers<Adapter>) -> (Option<QueuedEvents>, R),
     ) -> Option<R> {
         let (events, answer) = self.with(f)?;
         raise(env, host, events);
@@ -153,10 +153,13 @@ impl NodeProvider {
 
     /// Hand the adapter one touch-exploration hover. Java main thread.
     fn hover(&self, env: &mut Env<'_>, host: &JObject<'_>, action: i32, x: f32, y: f32) {
-        self.raising(env, host, |provided| {
-            let events = provided
-                .adapter
-                .on_hover_event(&mut provided.activation, action, x, y);
+        self.raising(env, host, |adapter_with_handlers| {
+            let events = adapter_with_handlers.adapter.on_hover_event(
+                &mut adapter_with_handlers.activation,
+                action,
+                x,
+                y,
+            );
             (events, ())
         });
     }
@@ -241,13 +244,15 @@ impl ViewAccessibility for NodeProvider {
         virtual_view_id: i32,
     ) -> jni::errors::Result<JObject<'local>> {
         let info = self
-            .with(|provided| {
-                provided.adapter.create_accessibility_node_info(
-                    &mut provided.activation,
-                    env,
-                    host,
-                    virtual_view_id,
-                )
+            .with(|adapter_with_handlers| {
+                adapter_with_handlers
+                    .adapter
+                    .create_accessibility_node_info(
+                        &mut adapter_with_handlers.activation,
+                        env,
+                        host,
+                        virtual_view_id,
+                    )
             })
             .unwrap_or_else(|| Ok(JObject::null()))?;
         mark_clickable(env, info)
@@ -260,10 +265,13 @@ impl ViewAccessibility for NodeProvider {
         focus_type: i32,
     ) -> jni::errors::Result<JObject<'local>> {
         let info = self
-            .with(|provided| {
-                provided
-                    .adapter
-                    .find_focus(&mut provided.activation, env, host, focus_type)
+            .with(|adapter_with_handlers| {
+                adapter_with_handlers.adapter.find_focus(
+                    &mut adapter_with_handlers.activation,
+                    env,
+                    host,
+                    focus_type,
+                )
             })
             .unwrap_or_else(|| Ok(JObject::null()))?;
         mark_clickable(env, info)
@@ -283,11 +291,12 @@ impl ViewAccessibility for NodeProvider {
         };
         // Taken means answered `true`, with the events raised.
         Ok(self
-            .raising(env, host, |provided| {
-                let events =
-                    provided
-                        .adapter
-                        .perform_action(&mut provided.action, virtual_view_id, &action);
+            .raising(env, host, |adapter_with_handlers| {
+                let events = adapter_with_handlers.adapter.perform_action(
+                    &mut adapter_with_handlers.action,
+                    virtual_view_id,
+                    &action,
+                );
                 let taken = events.is_some();
                 (events, taken)
             })
@@ -365,7 +374,7 @@ impl PlatformAccessibility for AndroidAccessibility {
     fn publish(&self, update: &TreeUpdate) {
         // One published from inside the activation is its answer and goes no
         // further (`BridgeShared::publish`).
-        let Some(handed) = self.shared.publish(update) else {
+        let Some(offered_update) = self.shared.publish(update) else {
             return;
         };
         // An inactive adapter drops what it is handed, so nothing is copied
@@ -373,7 +382,7 @@ impl PlatformAccessibility for AndroidAccessibility {
         if self.detached.load(Ordering::Acquire) || !self.shared.is_active() {
             return;
         }
-        let update = handed.take();
+        let update = offered_update.take();
         let provider = Arc::clone(&self.provider);
         self.view.post(move |env, view| {
             provider.apply(env, view, update);

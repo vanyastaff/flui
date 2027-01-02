@@ -461,7 +461,7 @@ mod read {
         type Value = Event;
 
         fn deserialize<D: Deserializer<'de>>(self, params: D) -> Result<Event, D::Error> {
-            Event::deserialize(Tagged {
+            Event::deserialize(TaggedEvent {
                 kind: self.kind,
                 params,
             })
@@ -470,12 +470,12 @@ mod read {
 
     /// `{"event": kind, "params": …}` rebuilt for [`Event`]'s reader, the params read straight
     /// from the line's own deserializer.
-    struct Tagged<'a, P> {
+    struct TaggedEvent<'a, P> {
         kind: &'a str,
         params: P,
     }
 
-    impl<'de, P: Deserializer<'de>> Deserializer<'de> for Tagged<'_, P> {
+    impl<'de, P: Deserializer<'de>> Deserializer<'de> for TaggedEvent<'_, P> {
         type Error = P::Error;
 
         fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {

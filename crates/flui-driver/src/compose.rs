@@ -41,7 +41,7 @@ use flui_protocol::input::{
     SwipeParams, TapParams, TypeMode, TypeTextParams,
 };
 use flui_protocol::locator::{LocateParams, Locator, Matches, Pick, Target};
-use flui_protocol::method::{self, Addressed, Authority, Method};
+use flui_protocol::method::{self, Authority, Method, TargetsWindow};
 use flui_protocol::session::{Empty, Platform, WindowParams};
 use flui_protocol::snapshot::Snapshot;
 use flui_protocol::tree::{ElementRef, WindowId};
@@ -54,7 +54,7 @@ use serde_json::Value;
 
 use self::focus::{Focus, FocusBy};
 use crate::driver::Driver;
-use crate::error::{Awaited, Error, Result};
+use crate::error::{AwaitedCondition, Error, Result};
 
 mod os;
 
@@ -134,7 +134,7 @@ enum Player {
 }
 
 /// A gesture's parameters, whose options carry the path it takes.
-trait GestureParams: Serialize + Addressed + Clone {
+trait GestureParams: Serialize + TargetsWindow + Clone {
     fn options(&self) -> &GestureOptions;
     fn options_mut(&mut self) -> &mut GestureOptions;
 }
@@ -289,7 +289,7 @@ fn text_scale(driver: &mut Driver, params: &TextScaleParams) -> Result<AuditRepo
     audited.map_err(|error| match error {
         CallError::Failed(error) => Error::from_wire(error),
         CallError::Unanswered { may_have_run, .. } => Error::Timeout {
-            awaited: Awaited::Agent,
+            awaited: AwaitedCondition::Agent,
             effect: may_have_run.then(|| Effect::new(EffectKind::MayHaveRun)),
             message: "the app did not answer a call the audit makes".to_owned(),
             retry: Retry::Never,

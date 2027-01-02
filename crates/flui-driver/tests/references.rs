@@ -15,7 +15,7 @@ use flui_driver::protocol::references::{
     ChangeId, ReferenceChanges, ReferenceReading, ReferenceView, ReferencesOutcome,
 };
 use flui_driver::references::{Change, Pending, answer, page};
-use flui_driver::testing::references::{Drawn, Scene};
+use flui_driver::testing::references::{ReferenceCase, Scene};
 use flui_foundation::testing::references::Candidate;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -116,7 +116,7 @@ fn listed(client: &mut Client) -> Vec<String> {
 fn a_call_of_the_references_asks_for_no_app() {
     let scene = Scene::new();
     let layout = scene.write("tests/layouts/cart.jsonl", "a\nold\nc\n");
-    let drawn = Drawn {
+    let drawn = ReferenceCase {
         before: Some("a\nold\nc\n"),
         now: "a\nnew\nc\n",
         summary: "it moved 8 down",
@@ -147,7 +147,7 @@ fn a_call_of_the_references_asks_for_no_app() {
 fn a_model_takes_nothing_without_the_grant() {
     let scene = Scene::new();
     let file = scene.write("a.jsonl", "old");
-    scene.differs("a", &file, Drawn::MOVED);
+    scene.differs("a", &file, ReferenceCase::MOVED);
     let id = scene.only().id();
     let mut without = served(&scene, grant(Vec::new()), false);
     assert_eq!(listed(&mut without), ["list", "show"]);
@@ -202,7 +202,7 @@ fn a_model_takes_nothing_without_the_grant() {
 fn nothing_is_taken_under_ci() {
     let scene = Scene::new();
     let file = scene.write("a.jsonl", "old");
-    scene.differs("a", &file, Drawn::MOVED);
+    scene.differs("a", &file, ReferenceCase::MOVED);
     let change = scene.only();
     let ids = json!({ "ids": [change.id()] });
     let pending = || scene.pending().as_if_under_ci(true);
@@ -319,7 +319,7 @@ fn a_picture_past_the_bounds_is_told_and_not_shown() {
 fn an_id_that_is_none_makes_no_path() {
     let scene = Scene::new();
     let file = scene.write("a.jsonl", "old");
-    scene.differs("a", &file, Drawn::MOVED);
+    scene.differs("a", &file, ReferenceCase::MOVED);
     let slot = scene.only().candidate();
     let paths = [
         "../../../../etc/passwd",
@@ -357,7 +357,7 @@ fn each_change_of_a_call_is_answered_for_itself() {
     let names = ["a.jsonl", "b.jsonl", "c.jsonl"];
     let files = names.map(|name| scene.write(name, "old"));
     for file in &files {
-        scene.differs("a", file, Drawn::MOVED);
+        scene.differs("a", file, ReferenceCase::MOVED);
     }
     let ids: Vec<_> = scene.waiting().iter().map(Change::id).collect();
     std::fs::write(&files[0], "own").expect("edited");
@@ -403,15 +403,15 @@ fn a_list_is_cut_and_says_how_much_more_there_is() {
         let summary = if at == 0 {
             &*long
         } else {
-            Drawn::MOVED.summary
+            ReferenceCase::MOVED.summary
         };
-        let drawn = Drawn {
+        let drawn = ReferenceCase {
             summary,
-            ..Drawn::MOVED
+            ..ReferenceCase::MOVED
         };
         scene.differs("a", &file, drawn);
     }
-    scene.differs("a", &scene.write("target.txt", "old"), Drawn::MOVED);
+    scene.differs("a", &scene.write("target.txt", "old"), ReferenceCase::MOVED);
     let (list, _) = asked::<ReferenceChanges>(&scene, "references.list", json!({}));
     assert_eq!((list.changes.len(), list.omitted), (100, 4));
     let first = &list.changes[0].summary;
@@ -430,7 +430,7 @@ fn a_list_is_cut_and_says_how_much_more_there_is() {
 fn a_list_after_a_change_that_is_gone_is_from_the_first() {
     let scene = Scene::new();
     for name in ["a.jsonl", "b.jsonl", "c.jsonl"] {
-        scene.differs("a", &scene.write(name, "old"), Drawn::MOVED);
+        scene.differs("a", &scene.write(name, "old"), ReferenceCase::MOVED);
     }
     let ids: Vec<_> = scene.waiting().iter().map(Change::id).collect();
     let listed_after = |id: ChangeId| {
@@ -526,7 +526,7 @@ fn an_outcome_for_a_model_tells_of_every_change_within_its_bytes() {
     let files: Vec<_> = (0..120)
         .map(|at| {
             let file = scene.write(&name(at), "old");
-            scene.differs("a", &file, Drawn::MOVED);
+            scene.differs("a", &file, ReferenceCase::MOVED);
             file
         })
         .collect();
@@ -669,7 +669,7 @@ fn what_is_told_beside_no_lines_is_within_the_budget() {
 fn a_cancelled_call_takes_nothing() {
     let scene = Scene::new();
     let file = scene.write("a.jsonl", "old");
-    scene.differs("a", &file, Drawn::MOVED);
+    scene.differs("a", &file, ReferenceCase::MOVED);
     let id = scene.only().id();
     let mut client = served(&scene, grant(vec![Authority::References]), false);
     let (called, calls) = std::sync::mpsc::channel();

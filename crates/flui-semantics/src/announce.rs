@@ -165,7 +165,7 @@ pub(crate) struct PreparedAnnouncements {
     /// journaled once it is delivered, and the number below which every
     /// accepted message is in it. A message the full queue dropped while the
     /// update was out was still spoken, so it is journaled from here.
-    consumed: [Consumed; 2],
+    consumed_announcements: [ConsumedAnnouncements; 2],
     /// A polite message this publication alone carries, after the queued
     /// ones: it is journaled once delivered and never queued, so an attempt
     /// that fails leaves nothing to speak on the next one.
@@ -174,12 +174,12 @@ pub(crate) struct PreparedAnnouncements {
 
 /// One urgency's share of a [`PreparedAnnouncements`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Consumed {
+struct ConsumedAnnouncements {
     messages: Vec<Arc<str>>,
     below: u64,
 }
 
-impl Consumed {
+impl ConsumedAnnouncements {
     fn of(channel: &Channel) -> Self {
         Self {
             messages: channel
@@ -279,7 +279,10 @@ impl Announcements {
                 .assertive
                 .next_value(None)
                 .unwrap_or_else(|| queue.assertive.shown.clone()),
-            consumed: [Consumed::of(&queue.polite), Consumed::of(&queue.assertive)],
+            consumed_announcements: [
+                ConsumedAnnouncements::of(&queue.polite),
+                ConsumedAnnouncements::of(&queue.assertive),
+            ],
             transient: transient.map(str::to_owned),
         }
     }
@@ -296,28 +299,28 @@ impl Announcements {
             journal,
             ..
         } = &mut *queue;
-        for (urgency, channel, value, consumed) in [
+        for (urgency, channel, value, consumed_announcements) in [
             (
                 Urgency::Polite,
                 polite,
                 &delivered.polite,
-                &delivered.consumed[0],
+                &delivered.consumed_announcements[0],
             ),
             (
                 Urgency::Assertive,
                 assertive,
                 &delivered.assertive,
-                &delivered.consumed[1],
+                &delivered.consumed_announcements[1],
             ),
         ] {
             while channel
                 .pending
                 .front()
-                .is_some_and(|(seq, _)| *seq < consumed.below)
+                .is_some_and(|(seq, _)| *seq < consumed_announcements.below)
             {
                 channel.pending.pop_front();
             }
-            for message in &consumed.messages {
+            for message in &consumed_announcements.messages {
                 journal.record(urgency, message.to_string(), revision);
             }
             channel.shown.clone_from(value);
@@ -346,7 +349,7 @@ fn lock(queue: &CrossThreadMutex<Queue>) -> CrossThreadMutexGuard<'_, Queue> {
 }
 
 /// What [`enqueue`] did with a message.
-enum Enqueued {
+enum EnqueueOutcome {
     /// No one listens, so nothing was queued and no frame is owed.
     NotListening,
     /// Queued, or empty and not spoken; `dropped` when the full queue let
@@ -355,13 +358,13 @@ enum Enqueued {
 }
 
 /// Queues `message`.
-fn enqueue(queue: &CrossThreadMutex<Queue>, message: &str, urgency: Urgency) -> Enqueued {
+fn enqueue(queue: &CrossThreadMutex<Queue>, message: &str, urgency: Urgency) -> EnqueueOutcome {
     let mut queue = lock(queue);
     if !queue.listening {
-        return Enqueued::NotListening;
+        return EnqueueOutcome::NotListening;
     }
     let dropped = !message.is_empty() && queue.channel(urgency).push(message);
-    Enqueued::Queued { dropped }
+    EnqueueOutcome::Queued { dropped }
 }
 
 /// Speaks a message to the user through assistive technology, without a
@@ -445,7 +448,7 @@ impl Announcer {
         }
         // Queued first, so a frame that runs before the request returns
         // still finds the message.
-        let Enqueued::Queued { dropped } = enqueue(&queue, message, urgency) else {
+        let EnqueueOutcome::Queued { dropped } = enqueue(&queue, message, urgency) else {
             return Ok(());
         };
         drop(queue);

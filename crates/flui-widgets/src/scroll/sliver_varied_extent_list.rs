@@ -97,8 +97,8 @@ impl SliverVariedExtentList {
     }
 
     /// The lazy adaptor this list mounts.
-    pub(super) fn adaptor(&self) -> flui_view::element::SliverVariedExtentList {
-        let adaptor = flui_view::element::SliverVariedExtentList::new(
+    pub(super) fn adaptor(&self) -> flui_view::element::LazyVariedExtentList {
+        let adaptor = flui_view::element::LazyVariedExtentList::new(
             self.item_count,
             Rc::clone(&self.delegate),
             Rc::clone(&self.builder),

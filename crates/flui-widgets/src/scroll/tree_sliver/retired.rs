@@ -2,9 +2,9 @@
 //! a replaced roster) and the animations that hold them, whose `Drop` is code the tree does not
 //! own (ADR-0287).
 //!
-//! A value is [kept](Retired::keep) until the model's borrow ends, where
-//! [`Retired::release_into`] queued its release. A value the model may still hand on is
-//! [held](Retired::hold): a panic that unwinds past it keeps it instead of dropping it.
+//! A value is [kept](RetiredModelValues::keep) until the model's borrow ends, where
+//! [`RetiredModelValues::release_into`] queued its release. A value the model may still hand on is
+//! [held](RetiredModelValues::hold): a panic that unwinds past it keeps it instead of dropping it.
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -15,11 +15,11 @@ use flui_foundation::panic::{FirstPanic, Outbox};
 
 /// The values a model let go of and has not released yet.
 #[derive(Clone, Default)]
-pub(super) struct Retired {
+pub(super) struct RetiredModelValues {
     kept: Rc<RefCell<Vec<Box<dyn Any>>>>,
 }
 
-impl Retired {
+impl RetiredModelValues {
     /// Keeps `value` until the model is not borrowed.
     pub(super) fn keep(&self, value: impl Any) {
         self.kept.borrow_mut().push(Box::new(value));
@@ -27,10 +27,10 @@ impl Retired {
 
     /// `value`, kept when it is dropped: by a panic that unwinds past it, or at the end of its
     /// scope.
-    pub(super) fn hold<T: Any>(&self, value: T) -> Held<T> {
-        Held {
+    pub(super) fn hold<T: Any>(&self, value: T) -> RetiringValue<T> {
+        RetiringValue {
             value: Some(value),
-            retired: self.clone(),
+            retired_model_values: self.clone(),
         }
     }
 
@@ -42,8 +42,8 @@ impl Retired {
     }
 }
 
-/// Releases what a [`Retired`] keeps when it is dropped.
-struct Release(Retired);
+/// Releases what a [`RetiredModelValues`] keeps when it is dropped.
+struct Release(RetiredModelValues);
 
 impl Drop for Release {
     fn drop(&mut self) {
@@ -58,13 +58,13 @@ impl Drop for Release {
     }
 }
 
-/// A value its [`Retired`] keeps when it is dropped (see [`Retired::hold`]).
-pub(super) struct Held<T: Any> {
+/// A value its [`RetiredModelValues`] keeps when it is dropped (see [`RetiredModelValues::hold`]).
+pub(super) struct RetiringValue<T: Any> {
     value: Option<T>,
-    retired: Retired,
+    retired_model_values: RetiredModelValues,
 }
 
-impl<T: Any> Held<T> {
+impl<T: Any> RetiringValue<T> {
     /// The value, no longer held.
     pub(super) fn take(mut self) -> T {
         self.value
@@ -73,7 +73,7 @@ impl<T: Any> Held<T> {
     }
 }
 
-impl<T: Any> Deref for Held<T> {
+impl<T: Any> Deref for RetiringValue<T> {
     type Target = T;
 
     fn deref(&self) -> &T {
@@ -83,7 +83,7 @@ impl<T: Any> Deref for Held<T> {
     }
 }
 
-impl<T: Any> DerefMut for Held<T> {
+impl<T: Any> DerefMut for RetiringValue<T> {
     fn deref_mut(&mut self) -> &mut T {
         self.value
             .as_mut()
@@ -91,10 +91,10 @@ impl<T: Any> DerefMut for Held<T> {
     }
 }
 
-impl<T: Any> Drop for Held<T> {
+impl<T: Any> Drop for RetiringValue<T> {
     fn drop(&mut self) {
         if let Some(value) = self.value.take() {
-            self.retired.keep(value);
+            self.retired_model_values.keep(value);
         }
     }
 }

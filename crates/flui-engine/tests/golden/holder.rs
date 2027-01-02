@@ -12,7 +12,7 @@
 
 use flui_engine::HeadlessRenderer;
 use flui_foundation::testing::capability::Capability;
-use flui_painting::pixels::{GoldenFrame, GoldenRun, GoldenStore, Held};
+use flui_painting::pixels::{GoldenFrame, GoldenMatch, GoldenRun, GoldenStore};
 
 /// The reference images and the record that names their adapter.
 pub(crate) const STORE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/goldens");
@@ -29,7 +29,7 @@ pub(crate) fn renderer_or_skip() -> Option<HeadlessRenderer> {
     let renderer = Capability::Gpu.tried(made);
     if let Some(why) = why {
         match run().without_renderer(STORE.as_ref(), "the engine's goldens", &why) {
-            Ok(held) => eprintln!("skipping: {held:?}"),
+            Ok(golden_match) => eprintln!("skipping: {golden_match:?}"),
             Err(failure) => panic!("{failure}"),
         }
     }
@@ -62,9 +62,9 @@ pub(crate) fn hold_rgba(renderer: &HeadlessRenderer, name: &str, size: (u32, u32
     let run = run();
     let adapter = run.adapter(&info.name, &info.driver_info, info.backend.to_str());
     match run.hold(&store, &adapter, &frame) {
-        Ok(Held::Blessed(path)) => eprintln!("{name}: blessed {}", path.display()),
-        Ok(Held::Alike(report)) => eprintln!("{report}"),
-        Ok(Held::Skipped(report)) => eprintln!("skipping: {report}"),
+        Ok(GoldenMatch::Blessed(path)) => eprintln!("{name}: blessed {}", path.display()),
+        Ok(GoldenMatch::Alike(report)) => eprintln!("{report}"),
+        Ok(GoldenMatch::Skipped(report)) => eprintln!("skipping: {report}"),
         Ok(_) => {}
         Err(failure) => panic!("{failure}"),
     }

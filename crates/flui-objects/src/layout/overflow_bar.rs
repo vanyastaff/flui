@@ -6,7 +6,8 @@ use flui_foundation::geometry::{Axis, Offset, PRECISION_ERROR_TOLERANCE, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_rendering::RenderResult;
 use flui_rendering::layout::{
-    BoxLayout, Cx, End, Hooks, KidsOf, Laid, Limit, Line, Many, Render, RenderConfig, Room,
+    BoxLayout, End, Hooks, KidsOf, Laid, LayoutContext, Limit, Line, Many, Render, RenderConfig,
+    Room,
 };
 use flui_rendering::protocol::BoxProtocol;
 use smallvec::SmallVec;
@@ -225,7 +226,7 @@ impl BoxLayout for RenderOverflowBar {
         &self,
         room: Room,
         children: KidsOf<'_, Self>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         let own_room = room.loosen();
         let mut seats: Seats<'_> = SmallVec::with_capacity(children.len());

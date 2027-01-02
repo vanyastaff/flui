@@ -11,30 +11,7 @@ use flui_view::prelude::*;
 use super::{OnstagePlan, OverlayEntry, onstage_plan};
 use crate::SizedBox;
 
-/// The `skipCount` handed to the theater is the number of *covered but
-/// maintained* entries, and they are always the leading children — the property
-/// [`RenderTheater`](flui_objects::RenderTheater) relies on.
-///
-/// Asserted on [`onstage_plan`] directly: the element tree cannot observe
-/// `skip_count`, and `harness_theater_*` in `flui-objects` covers what the render
-/// object then does with it.
 #[test]
-fn overlay_build_plan_skips_covered_maintained_entries() {
-    crate::support::test_cases::run_cases(
-        "overlay_build_plan_skips_covered_maintained_entries",
-        &[
-            (
-                "covered_maintained_entry_build_plan",
-                covered_maintained_entry_build_plan as fn(),
-            ),
-            (
-                "overlay_entry_identity_exhaustion_preserves_existing_entries",
-                super::entry::overlay_entry_identity_exhaustion_preserves_existing_entries,
-            ),
-        ],
-    );
-}
-
 fn covered_maintained_entry_build_plan() {
     let plain = || OverlayEntry::new(|_ctx| SizedBox::new(10.0, 10.0).into_view().boxed());
     let opaque = || plain().with_opaque(true);

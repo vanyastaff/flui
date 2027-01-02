@@ -210,7 +210,7 @@ FLUI's with the label the application gives, and the element itself is kept from
 
 ### §7. The sound
 
-`VideoRules::heard`: `Heard::Alone` stops what other applications play, `Heard::Mixed` plays beside it, and a video that is muted is `Mixed` for as long as it is. On iOS the category of the audio session decides that, not the volume, and it is the whole
+`VideoRules::heard`: `AudioMixing::Alone` stops what other applications play, `AudioMixing::Mixed` plays beside it, and a video that is muted is `Mixed` for as long as it is. On iOS the category of the audio session decides that, not the volume, and it is the whole
 application's: `flui-video` holds one counted request over its videos, set before the first one starts and given back after the last, when what it stopped is told to go on. An application that chose a category itself keeps it, since its own sound may be playing in it. The contract says when, the crate how, and an interruption the session tells is a cause of §2.
 
 **The display** stays lit while a video that is not muted plays and is seen. `VideoView` asks for it as `KeepScreenOn` does; `AVPlayer`'s own switch for it is off, so that one place decides. A browser does it

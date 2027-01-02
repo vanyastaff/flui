@@ -27,7 +27,7 @@ use super::window::HeadlessWindow;
 use super::window_control::{install_window_control, register_close_requests};
 use super::{HeadlessHost, HeadlessWindowId, HostWindow};
 use crate::a11y::A11yTree;
-use crate::text_store_host::RecordingTextStoreHost;
+use flui_platform::testing::RecordingTextStoreHost;
 
 impl HeadlessHost {
     /// The recording text store backend of a particular presentation.
@@ -95,7 +95,8 @@ impl HeadlessHost {
         !self.is_open(window)
             || self
                 .ui_runtime()
-                .presentation_closing_for_test(window.0)
+                .probe()
+                .is_closing(window.0)
                 .unwrap_or(true)
     }
 
@@ -107,9 +108,8 @@ impl HeadlessHost {
     /// Whether the primary window presents a frame when its tree changes: its UI runtime is
     /// live and still hosts it, and it is shown, so its frame clock runs.
     pub(crate) fn primary_presents(&self) -> bool {
-        self.try_ui_runtime().is_some_and(|ui_runtime| {
-            ui_runtime.presentation_hidden_for_test(self.primary.id) == Some(false)
-        })
+        self.try_ui_runtime()
+            .is_some_and(|ui_runtime| ui_runtime.probe().is_hidden(self.primary.id) == Some(false))
     }
 
     /// Open `window` beside the existing ones, as a runner installs a
@@ -218,7 +218,8 @@ impl HeadlessHost {
         // Every window's widgets reach the host's window table, as on a
         // runner, whoever opened the window.
         self.ui_runtime()
-            .presentation_widgets_for_test(id)
+            .probe()
+            .widgets(id)
             .set_windows(self.windows());
         register_close_requests(
             &self.close_requests,
@@ -310,9 +311,7 @@ impl HeadlessHost {
             return;
         }
         runtime.enter(|runtime| {
-            runtime
-                .presentation_widgets_for_test(window.0)
-                .detach_root_widget();
+            runtime.probe().widgets(window.0).detach_root_widget();
         });
         runtime.request_redraw();
     }
@@ -729,7 +728,7 @@ impl HeadlessHost {
     /// text values reach the windows' new sequences from now on.
     pub fn set_system_preferences(&self, values: flui_platform::SystemPreferences) {
         self.ui_runtime()
-            .enter(|ui_runtime| ui_runtime.apply_system_preferences_for_test(values));
+            .enter(|ui_runtime| ui_runtime.probe().apply_system_preferences(values));
     }
 
     /// Report the primary window shown (`true`) or hidden, minimized or fully
@@ -1002,7 +1001,7 @@ impl HeadlessHost {
         let ui_runtime = &*ui_runtime;
         sink.track_textures(open.iter().filter_map(|window| {
             let registry = ui_runtime.texture_registry(window.id)?;
-            let totals = ui_runtime.presentation_scene_totals_for_test(window.id)?;
+            let totals = ui_runtime.probe().scene_totals(window.id)?;
             Some((totals.version.lineage(), registry))
         }));
     }

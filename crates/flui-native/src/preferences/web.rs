@@ -320,6 +320,7 @@ pub(crate) mod media {
             MediaMatches::from_fn(|feature| features.contains(&feature))
         }
 
+        #[test]
         fn queries_follow_the_feature_order() {
             for (index, feature) in MediaFeature::ALL.into_iter().enumerate() {
                 assert_eq!(feature as usize, index);
@@ -331,12 +332,14 @@ pub(crate) mod media {
             }
         }
 
+        #[test]
         fn unsupported_features_are_unobserved() {
             let none = matching(&[]);
             assert_eq!(none.motion(), None);
             assert_eq!(none.high_contrast(), None);
         }
 
+        #[test]
         fn each_known_value_maps_once() {
             use MediaFeature::*;
             for (features, motion, contrast) in [
@@ -362,24 +365,6 @@ pub(crate) mod media {
                 assert_eq!(matches.motion(), motion, "{features:?}");
                 assert_eq!(matches.high_contrast(), contrast, "{features:?}");
             }
-        }
-
-        #[test]
-        fn browser_media_contract() {
-            crate::table_test::run_table(
-                "browser_media_contract",
-                &[
-                    (
-                        "queries_follow_the_feature_order",
-                        queries_follow_the_feature_order as fn(),
-                    ),
-                    (
-                        "unsupported_features_are_unobserved",
-                        unsupported_features_are_unobserved,
-                    ),
-                    ("each_known_value_maps_once", each_known_value_maps_once),
-                ],
-            );
         }
     }
 }

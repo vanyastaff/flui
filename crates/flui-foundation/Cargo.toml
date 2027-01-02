@@ -58,6 +58,11 @@ flui-macros = { workspace = true }
 serde = { workspace = true, optional = true }
 dhat = { workspace = true, optional = true }
 
+# Segments of call stack for recursion the application decides the depth of (`ensure_stack`).
+# wasm32 has no stack switching: the code there recurses plainly.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+stacker = "0.1"
+
 # `durable`'s `fsync`, which `std` does not offer on Apple systems.
 [target.'cfg(target_vendor = "apple")'.dependencies]
 rustix = { workspace = true, features = ["fs"] }

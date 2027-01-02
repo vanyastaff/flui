@@ -1,5 +1,5 @@
 //! A frame and what it did: [`HeadlessHost::pump_reported`], the one count of a frame's work that
-//! a perf scenario's baseline holds, whichever harness ran the frame.
+//! a perf scenario's baseline holds, whichever of the host and the tester ran the frame.
 
 use std::time::Duration;
 
@@ -8,7 +8,7 @@ use crate::FrameReport;
 
 impl HeadlessHost {
     /// Run one frame `dt` after the last, as [`pump`](Self::pump) does, and report what it did:
-    /// the difference of the window's [totals](super::work_totals::WorkTotals) across the pump,
+    /// the difference of the window's running totals across the pump,
     /// so every build pass of the frame, its pipeline phases, its probes and what its scene patch
     /// cost: counts, which a perf scenario compares exactly against a checked-in baseline. A frame
     /// the pump settled carries its raster counters and GPU time when its sink reported them
@@ -21,7 +21,8 @@ impl HeadlessHost {
     /// # Panics
     ///
     /// As [`pump`](Self::pump) does.
-    pub(crate) fn pump_reported(&mut self, dt: Duration) -> FrameReport {
+    #[must_use = "the report is what this pump adds to `pump`"]
+    pub fn pump_reported(&mut self, dt: Duration) -> FrameReport {
         let mut report = FrameReport::default();
         self.pump_reported_into(dt, &mut report);
         report

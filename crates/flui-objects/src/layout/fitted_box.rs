@@ -6,7 +6,8 @@ use flui_painting::paint::Clip;
 use flui_painting::{Alignment, BoxFit};
 use flui_rendering::RenderResult;
 use flui_rendering::layout::{
-    BoxLayout, Cx, Hooks, Kept, KidsOf, One, Presented, Render, RenderConfig, Room, Shown,
+    BoxLayout, Hooks, Kept, KidsOf, LaidOutNode, LayoutContext, One, Presented, Render,
+    RenderConfig, Room,
 };
 use flui_rendering::protocol::BoxProtocol;
 
@@ -92,10 +93,10 @@ impl Default for RenderFittedBox {
 
 /// The part of the child that the fit shows, moved and scaled to where it shows it: one matrix
 /// for a child that is cropped and for one that is not.
-fn fitted(shown: &Shown<'_, RenderFittedBox>) -> Option<Presented> {
-    let RenderFittedBox { fit, alignment, .. } = *shown.node;
-    let size = shown.size;
-    let child = shown.child_rect()?.size();
+fn fitted(laid_out_node: &LaidOutNode<'_, RenderFittedBox>) -> Option<Presented> {
+    let RenderFittedBox { fit, alignment, .. } = *laid_out_node.node;
+    let size = laid_out_node.size;
+    let child = laid_out_node.child_rect()?.size();
     if child.is_empty() || size.is_empty() {
         return None;
     }
@@ -117,13 +118,17 @@ fn fitted(shown: &Shown<'_, RenderFittedBox>) -> Option<Presented> {
 
 /// Whether the fit leaves a part of the child out by more than a rounding error, or may: a
 /// covering fit of a child with the ratio of the box shows a part a rounding error short of all.
-fn crops(shown: &Shown<'_, RenderFittedBox>) -> bool {
-    !shown.is_sound()
-        || shown.child_rect().is_some_and(|child| {
+fn crops(laid_out_node: &LaidOutNode<'_, RenderFittedBox>) -> bool {
+    !laid_out_node.is_sound()
+        || laid_out_node.child_rect().is_some_and(|child| {
             let child = child.size();
-            let source = shown.node.fit.apply(child, shown.size).source;
+            let source = laid_out_node
+                .node
+                .fit
+                .apply(child, laid_out_node.size)
+                .source;
             !child.is_empty()
-                && !shown.size.is_empty()
+                && !laid_out_node.size.is_empty()
                 && (child.width - source.width > PRECISION_ERROR_TOLERANCE
                     || child.height - source.height > PRECISION_ERROR_TOLERANCE)
         })
@@ -143,9 +148,13 @@ impl Inspect for RenderFittedBox {
 
 impl Render for RenderFittedBox {
     type Children = One<BoxProtocol, Kept>;
-    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
-        .present(fitted)
-        .clip(|shown| clip_to_box(shown.size, shown.node.clip_behavior, crops(shown)));
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.present(fitted).clip(|laid_out_node| {
+        clip_to_box(
+            laid_out_node.size,
+            laid_out_node.node.clip_behavior,
+            crops(laid_out_node),
+        )
+    });
 }
 
 impl BoxLayout for RenderFittedBox {
@@ -153,7 +162,7 @@ impl BoxLayout for RenderFittedBox {
         &self,
         room: Room,
         child: KidsOf<'_, Self>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         let Some(child) = child else {
             return Ok(room.clamp(Size::ZERO));

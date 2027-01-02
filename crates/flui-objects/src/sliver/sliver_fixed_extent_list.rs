@@ -71,7 +71,7 @@ use super::announced_set::AnnouncedSet;
 use super::item_effect::{ItemEffect, ItemEffects, ItemsLaidOut};
 use super::key_slots::KeySlots;
 use super::pinned::{PinnedChildren, PinnedPlace};
-use super::placement::Placed;
+use super::placement::PlacedChild;
 use super::sliver_grid::{MAX_UNBOUNDED_WINDOW_CHILDREN, UNBOUNDED_SENTINEL_WINDOW};
 use crate::shown::{PartsBuilder, SliverParts};
 
@@ -594,7 +594,7 @@ impl RenderSliverFixedExtentList {
                     slot,
                     child_paint_offset(&constraints, &geometry, main, item_extent),
                 );
-                let item = Placed {
+                let item = PlacedChild {
                     slot,
                     logical: logical_index,
                     main,

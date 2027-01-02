@@ -13,10 +13,10 @@ use flui_painting::{LineMesh, WeakLineMesh};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use super::gpu_pages::{self, Held, PageGpu, PageUploads, Shelf, Span};
+use super::gpu_pages::{self, PageGpu, PageUploads, Shelf, ShelfContents, Span};
 use crate::resources::{
     generation::{Generation, GenerationMint},
-    memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
+    memory::{DrawTick, DroppedBytes, EvictionResult, HolderReport, MemoryClass, MemoryHolder},
     recency::{EntryId, RecencyList},
 };
 
@@ -25,7 +25,7 @@ const DRAWS_KEPT: u64 = 120;
 
 /// The points and triangles of a mesh on their way to the GPU or there.
 #[derive(Debug)]
-struct Placed {
+struct MeshUpload {
     mesh: WeakLineMesh,
     address: usize,
     span: Span,
@@ -47,7 +47,7 @@ pub(crate) struct LinePlace {
 /// The meshes on the GPU, from the least to the most recently drawn.
 #[derive(Debug)]
 pub(crate) struct LineCache {
-    recency: RecencyList<Placed>,
+    recency: RecencyList<MeshUpload>,
     by_address: FxHashMap<usize, EntryId>,
     points: Shelf,
     triangles: Shelf,
@@ -62,8 +62,8 @@ impl LineCache {
         Self {
             recency: RecencyList::new(),
             by_address: FxHashMap::default(),
-            points: Shelf::new(Held::Points),
-            triangles: Shelf::new(Held::Indices),
+            points: Shelf::new(ShelfContents::Points),
+            triangles: Shelf::new(ShelfContents::Indices),
             generations: GenerationMint::default(),
             now: DrawTick::from_count(0),
             dropped: DroppedBytes::default(),
@@ -75,11 +75,11 @@ impl LineCache {
     pub(crate) fn place(&mut self, mesh: &LineMesh) -> Option<LinePlace> {
         let address = mesh.address();
         if let Some(&slot) = self.by_address.get(&address) {
-            let placed = self.recency.touch(slot);
-            placed.last_used = self.now;
+            let mesh_upload = self.recency.touch(slot);
+            mesh_upload.last_used = self.now;
             return Some(LinePlace {
                 slot,
-                generation: placed.generation,
+                generation: mesh_upload.generation,
             });
         }
         let generation = self.generations.next().ok()?;
@@ -94,7 +94,7 @@ impl LineCache {
             }
             placed
         };
-        let slot = self.recency.push_newest(Placed {
+        let slot = self.recency.push_newest(MeshUpload {
             mesh: mesh.downgrade(),
             address,
             span,
@@ -111,9 +111,9 @@ impl LineCache {
     /// too. A mesh that has its own keeps it, so a recording of the whole lines stands.
     pub(crate) fn place_with_lengths(&mut self, mesh: &LineMesh) -> Option<LinePlace> {
         let place = self.place(mesh)?;
-        let placed = self.recency.touch(place.slot);
-        if placed.lengths.is_none() {
-            placed.lengths = Some((self.points).place(bytemuck::cast_slice(mesh.lengths()))?);
+        let mesh_upload = self.recency.touch(place.slot);
+        if mesh_upload.lengths.is_none() {
+            mesh_upload.lengths = Some((self.points).place(bytemuck::cast_slice(mesh.lengths()))?);
         }
         Some(place)
     }
@@ -123,7 +123,7 @@ impl LineCache {
     pub(crate) fn retain(&mut self, places: impl Iterator<Item = LinePlace> + Clone) -> bool {
         let holds = |place: LinePlace| {
             (self.recency.peek(place.slot))
-                .is_some_and(|placed| placed.generation == place.generation)
+                .is_some_and(|mesh_upload| mesh_upload.generation == place.generation)
         };
         if !places.clone().all(holds) {
             return false;
@@ -144,11 +144,11 @@ impl LineCache {
     pub(crate) fn prepare(&mut self, uploads: &mut PageUploads<'_>) -> crate::error::Result<u64> {
         let points =
             (self.points).prepare(uploads, "line mesh page bytes", |device, capacity| {
-                gpu_pages::buffer(device, Held::Points, capacity)
+                gpu_pages::buffer(device, ShelfContents::Points, capacity)
             })?;
         let resource = "area mesh page bytes";
         let triangles = (self.triangles).prepare(uploads, resource, |device, capacity| {
-            gpu_pages::buffer(device, Held::Indices, capacity)
+            gpu_pages::buffer(device, ShelfContents::Indices, capacity)
         })?;
         Ok(points + triangles)
     }
@@ -156,8 +156,8 @@ impl LineCache {
     /// The buffer that holds the points at `place` and which of its elements they are; `None` once
     /// the slot holds others or none, or before [`Self::prepare`].
     pub(crate) fn placed(&self, place: LinePlace) -> Option<(&wgpu::Buffer, Range<u32>)> {
-        let placed = self.at(place)?;
-        on_page(&self.points, placed.span)
+        let mesh_upload = self.at(place)?;
+        on_page(&self.points, mesh_upload.span)
     }
 
     /// [`Self::placed`] of the lengths along the lines, one for each point; `None` where no pattern was
@@ -172,25 +172,26 @@ impl LineCache {
         on_page(&self.triangles, self.at(place)?.triangles?)
     }
 
-    fn at(&self, place: LinePlace) -> Option<&Placed> {
-        (self.recency.peek(place.slot)).filter(|placed| placed.generation == place.generation)
+    fn at(&self, place: LinePlace) -> Option<&MeshUpload> {
+        (self.recency.peek(place.slot))
+            .filter(|mesh_upload| mesh_upload.generation == place.generation)
     }
 
     fn held(&self) -> u64 {
-        let entries = self.recency.len() * RecencyList::<Placed>::NODE_BYTES;
+        let entries = self.recency.len() * RecencyList::<MeshUpload>::NODE_BYTES;
         (self.points.bytes())
             .saturating_add(self.triangles.bytes())
             .saturating_add(entries as u64)
     }
 
     fn remove(&mut self, slot: EntryId) {
-        let placed = self.recency.remove(slot);
-        self.by_address.remove(&placed.address);
-        self.points.release(placed.span, &mut self.dropped);
-        if let Some(lengths) = placed.lengths {
+        let mesh_upload = self.recency.remove(slot);
+        self.by_address.remove(&mesh_upload.address);
+        self.points.release(mesh_upload.span, &mut self.dropped);
+        if let Some(lengths) = mesh_upload.lengths {
             self.points.release(lengths, &mut self.dropped);
         }
-        if let Some(triangles) = placed.triangles {
+        if let Some(triangles) = mesh_upload.triangles {
             self.triangles.release(triangles, &mut self.dropped);
         }
     }
@@ -218,8 +219,9 @@ impl MemoryHolder for LineCache {
         self.now = now;
         // A mesh nobody holds is drawn no more, wherever it stands among the others. There are as
         // many as an application has pictures of lines, not as many as they have segments.
-        let is_gone =
-            |slot: &EntryId| (self.recency.peek(*slot)).is_some_and(|placed| placed.mesh.is_gone());
+        let is_gone = |slot: &EntryId| {
+            (self.recency.peek(*slot)).is_some_and(|mesh_upload| mesh_upload.mesh.is_gone())
+        };
         let gone: SmallVec<[EntryId; 8]> = (self.by_address.values().copied())
             .filter(is_gone)
             .collect();
@@ -236,13 +238,14 @@ impl MemoryHolder for LineCache {
         (oldest < now).then_some(oldest)
     }
 
-    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted {
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> EvictionResult {
         if class != MemoryClass::Cache {
-            return Evicted::default();
+            return EvictionResult::default();
         }
         let held = self.held();
         while held.saturating_sub(self.held()) < need
-            && (self.recency.peek_oldest()).is_some_and(|placed| placed.last_used < before)
+            && (self.recency.peek_oldest())
+                .is_some_and(|mesh_upload| mesh_upload.last_used < before)
             && let Some(oldest) = self.recency.oldest()
         {
             self.remove(oldest);
@@ -251,7 +254,7 @@ impl MemoryHolder for LineCache {
             self.recency.release();
             self.by_address = FxHashMap::default();
         }
-        Evicted {
+        EvictionResult {
             bytes: held.saturating_sub(self.held()),
         }
     }

@@ -84,7 +84,7 @@ mod registry;
 mod service;
 mod session;
 
-pub use self::service::{Limits, Refused, Service, ServiceConfig};
+pub use self::service::{AcceptRefusal, Limits, Service, ServiceConfig};
 pub use self::session::{Session, Status};
 
 /// The protocol's name for `platform`, whose conventions a window follows; `None` for one the

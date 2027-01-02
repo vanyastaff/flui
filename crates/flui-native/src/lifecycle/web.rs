@@ -3,9 +3,10 @@
 //!
 //! `pagehide` is the last event a page is certain to get before the browser
 //! may discard it: closing the tab, navigating away, or moving the page into
-//! the back/forward cache. `beforeunload` and `unload` are not used for this —
+//! the back/forward cache. `beforeunload` and `unload` are not used for this:
 //! either one makes a page ineligible for that cache, and mobile browsers often
-//! never raise them. A page restored from that cache raises `pageshow` with
+//! never raise them (a window that holds unsaved work has the browser ask,
+//! `window::web::leaving`). A page restored from that cache raises `pageshow` with
 //! `persisted` set, and that undoes the ending.
 
 use std::cell::Cell;

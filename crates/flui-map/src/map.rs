@@ -50,7 +50,7 @@ pub struct Map(Rc<Shared>);
 struct Shared {
     scene: SceneController<Place>,
     /// How a view shows it: the last one that was laid out.
-    seen: Cell<Seen>,
+    seen: Cell<MoveContext>,
     camera: Signal<MapCamera>,
     live_camera: Signal<MapCamera>,
     writer: WriterSource,
@@ -59,13 +59,13 @@ struct Shared {
 
 /// What a map has to know of its view to go somewhere.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Seen {
+pub(crate) struct MoveContext {
     pub(crate) rules: MapRules,
     /// The person asked for less motion: the map is there at once.
     pub(crate) is_still: bool,
 }
 
-impl Seen {
+impl MoveContext {
     /// Before a view has shown it.
     const BY_NOBODY: Self = Self {
         rules: MapRules {
@@ -93,7 +93,7 @@ impl Map {
     pub fn new(ctx: &dyn LifecycleContext, camera: MapCamera) -> Self {
         let shared = Rc::new(Shared {
             scene: SceneController::new(Place::At(camera)),
-            seen: Cell::new(Seen::BY_NOBODY),
+            seen: Cell::new(MoveContext::BY_NOBODY),
             camera: ctx.signal(camera),
             live_camera: ctx.signal(camera),
             writer: ctx.writer_source(),
@@ -175,7 +175,7 @@ impl Map {
 
     /// A view shows the map so. Whether that is another way than before; [`Self::tell`] is owed
     /// then, once the frame is over.
-    pub(crate) fn seen(&self, seen: Seen) -> bool {
+    pub(crate) fn seen(&self, seen: MoveContext) -> bool {
         self.0.seen.replace(seen) != seen
     }
 

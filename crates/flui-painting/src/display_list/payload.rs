@@ -285,12 +285,13 @@ impl Payload for SpriteAtlas {}
 impl Payload for ColorFilter {}
 impl Payload for SpatialPlacement {}
 
-pub(crate) use private::StoredPayload;
+pub(crate) use private::{SpareColdPayloads, StoredPayload, recycle_cold};
 
 mod private {
-    use flui_foundation::reached::Reached;
+    use flui_foundation::reached::ReachedFlag;
+    use smallvec::SmallVec;
 
-    use super::super::recorded::{MarkedKind, Recorded};
+    use super::super::recorded::{MarkedKind, RecordedPayload};
 
     use super::{
         AreaMesh, BorderBand, ColorFilter, DrawnLines, ImageNineSlicePlacement,
@@ -298,81 +299,160 @@ mod private {
         SpatialPlacement, SpriteAtlas, TexturePlacement, VertexMesh,
     };
 
-    /// One entry of a list's payload buffer.
-    #[derive(Debug, Clone)]
-    pub enum StoredPayload {
-        Path(Recorded<Path>),
-        RRect(Recorded<RRect>),
-        RSuperellipse(Recorded<RSuperellipse>),
-        NestedRRects(Recorded<NestedRRects>),
-        BorderBand(Recorded<BorderBand>),
-        ImageRegion(Recorded<ImageRegionPlacement>),
-        ImageNineSlice(Recorded<ImageNineSlicePlacement>),
-        Texture(Recorded<TexturePlacement>),
-        Vertices(Recorded<VertexMesh>),
-        MeshGradient(Recorded<MeshGradient>),
-        Lines(Recorded<DrawnLines>),
-        Areas(Recorded<AreaMesh>),
-        Atlas(Recorded<SpriteAtlas>),
-        ColorFilter(Recorded<ColorFilter>),
-        Spatial(Recorded<SpatialPlacement>),
+    /// Recycled heap boxes for the three cold `>= 192 B` payload variants so
+    /// re-recording into a cleared or refilled [`DisplayList`](super::super::DisplayList)
+    /// allocates zero blocks on warm frames while keeping [`StoredPayload`] `<= 152 B`.
+    #[derive(Debug, Default)]
+    pub struct SpareColdPayloads {
+        nested_rrects: SmallVec<[Box<RecordedPayload<NestedRRects>>; 2]>,
+        border_bands: SmallVec<[Box<RecordedPayload<BorderBand>>; 2]>,
+        image_regions: SmallVec<[Box<RecordedPayload<ImageRegionPlacement>>; 2]>,
     }
 
-    impl StoredPayload {
-        /// Whether `self` is known to hold the same payload as `other`
-        /// without any work that allocates, so an op can name the entry
-        /// already stored instead of storing a copy.
-        pub fn known_equal(&self, other: &Self) -> bool {
-            match (self, other) {
-                (Self::Path(mine), Self::Path(theirs)) => mine.read().known_equal(theirs.read()),
-                (Self::RRect(mine), Self::RRect(theirs)) => mine.read() == theirs.read(),
-                (Self::RSuperellipse(mine), Self::RSuperellipse(theirs)) => {
-                    mine.read() == theirs.read()
-                }
-                (Self::NestedRRects(mine), Self::NestedRRects(theirs)) => {
-                    mine.read() == theirs.read()
-                }
-                (Self::BorderBand(mine), Self::BorderBand(theirs)) => mine.read() == theirs.read(),
-                (Self::ImageRegion(mine), Self::ImageRegion(theirs)) => {
-                    mine.read() == theirs.read()
-                }
-                (Self::ImageNineSlice(mine), Self::ImageNineSlice(theirs)) => {
-                    mine.read() == theirs.read()
-                }
-                (Self::Texture(mine), Self::Texture(theirs)) => mine.read() == theirs.read(),
-                (Self::ColorFilter(mine), Self::ColorFilter(theirs)) => {
-                    mine.read() == theirs.read()
-                }
-                (Self::MeshGradient(mine), Self::MeshGradient(theirs)) => {
-                    mine.read() == theirs.read()
-                }
-                (Self::Lines(mine), Self::Lines(theirs)) => mine.read() == theirs.read(),
-                (Self::Areas(mine), Self::Areas(theirs)) => mine.read() == theirs.read(),
-                (Self::Spatial(mine), Self::Spatial(theirs)) => mine.read() == theirs.read(),
-                _ => false,
+    impl Clone for SpareColdPayloads {
+        fn clone(&self) -> Self {
+            Self::default()
+        }
+    }
+
+    impl SpareColdPayloads {
+        pub fn is_empty(&self) -> bool {
+            self.nested_rrects.is_empty()
+                && self.border_bands.is_empty()
+                && self.image_regions.is_empty()
+        }
+
+        pub fn shrink_to(&mut self, room: usize) {
+            self.nested_rrects.truncate(room);
+            if self.nested_rrects.capacity() > room {
+                self.nested_rrects.shrink_to_fit();
+            }
+            self.border_bands.truncate(room);
+            if self.border_bands.capacity() > room {
+                self.border_bands.shrink_to_fit();
+            }
+            self.image_regions.truncate(room);
+            if self.image_regions.capacity() > room {
+                self.image_regions.shrink_to_fit();
             }
         }
+
+        pub fn take_room(&mut self, emptied: &mut Self) {
+            if self.nested_rrects.len() < emptied.nested_rrects.len() {
+                std::mem::swap(&mut self.nested_rrects, &mut emptied.nested_rrects);
+            }
+            if self.border_bands.len() < emptied.border_bands.len() {
+                std::mem::swap(&mut self.border_bands, &mut emptied.border_bands);
+            }
+            if self.image_regions.len() < emptied.image_regions.len() {
+                std::mem::swap(&mut self.image_regions, &mut emptied.image_regions);
+            }
+        }
+
+        pub fn absorb(&mut self, mut other: Self) {
+            self.nested_rrects.append(&mut other.nested_rrects);
+            self.border_bands.append(&mut other.border_bands);
+            self.image_regions.append(&mut other.image_regions);
+        }
+    }
+
+    /// Returns any boxed cold payload allocation to `spare` instead of freeing it;
+    /// drops all other payload kinds in place.
+    #[inline]
+    pub fn recycle_cold(spare: &mut Option<Box<SpareColdPayloads>>, entry: StoredPayload) {
+        match entry {
+            StoredPayload::NestedRRects(boxed) => {
+                spare.get_or_insert_default().nested_rrects.push(boxed);
+            }
+            StoredPayload::BorderBand(boxed) => {
+                spare.get_or_insert_default().border_bands.push(boxed);
+            }
+            StoredPayload::ImageRegion(boxed) => {
+                spare.get_or_insert_default().image_regions.push(boxed);
+            }
+            _ => drop(entry),
+        }
+    }
+
+    /// One entry of a list's payload buffer.
+    ///
+    /// Payloads larger than [`Path`] (`144 B`) and cold in typical UI scenes
+    /// (`NestedRRects` `192 B`, `BorderBand` `200 B`, `ImageRegionPlacement` `216 B`)
+    /// sit behind `Box` so every inline `RRect`, `RSuperellipse`, `Path`,
+    /// `ColorFilter` and `TexturePlacement` avoids `72 B` of dead tail padding.
+    #[derive(Debug, Clone)]
+    pub enum StoredPayload {
+        Path(RecordedPayload<Path>),
+        RRect(RecordedPayload<RRect>),
+        RSuperellipse(RecordedPayload<RSuperellipse>),
+        NestedRRects(Box<RecordedPayload<NestedRRects>>),
+        BorderBand(Box<RecordedPayload<BorderBand>>),
+        ImageRegion(Box<RecordedPayload<ImageRegionPlacement>>),
+        ImageNineSlice(RecordedPayload<ImageNineSlicePlacement>),
+        Texture(RecordedPayload<TexturePlacement>),
+        Vertices(RecordedPayload<VertexMesh>),
+        MeshGradient(RecordedPayload<MeshGradient>),
+        Lines(RecordedPayload<DrawnLines>),
+        Areas(RecordedPayload<AreaMesh>),
+        Atlas(RecordedPayload<SpriteAtlas>),
+        ColorFilter(RecordedPayload<ColorFilter>),
+        Spatial(RecordedPayload<SpatialPlacement>),
     }
 
     /// Moves a payload into and reads it out of a buffer entry.
     pub trait Sealed: MarkedKind + Sized {
-        fn into_stored(self) -> StoredPayload;
+        fn known_equal_stored(&self, stored: &StoredPayload) -> bool;
+        fn into_stored(self, spare: &mut Option<Box<SpareColdPayloads>>) -> StoredPayload;
         fn from_stored(stored: &StoredPayload) -> Option<&Self>;
     }
 
+    impl Sealed for Path {
+        fn known_equal_stored(&self, stored: &StoredPayload) -> bool {
+            matches!(stored, StoredPayload::Path(other) if self.known_equal(other.read()))
+        }
+
+        fn into_stored(self, _spare: &mut Option<Box<SpareColdPayloads>>) -> StoredPayload {
+            StoredPayload::Path(RecordedPayload::new(self))
+        }
+
+        #[inline]
+        fn from_stored(stored: &StoredPayload) -> Option<&Self> {
+            match stored {
+                StoredPayload::Path(payload) => Some(payload.read()),
+                _ => None,
+            }
+        }
+    }
+
+    impl MarkedKind for Path {
+        #[inline]
+        fn mark() -> &'static ReachedFlag {
+            static RECORDED: ReachedFlag = ReachedFlag::new();
+            &RECORDED
+        }
+    }
+
     macro_rules! payload_kinds {
-        ($($kind:ident => $entry:ident),* $(,)?) => {
+        (
+            eq_inline: { $($kind:ident => $entry:ident),* $(,)? },
+            neq_inline: { $($nkind:ident => $nentry:ident),* $(,)? },
+            boxed: { $($bkind:ident => ($bentry:ident, $field:ident)),* $(,)? } $(,)?
+        ) => {
             $(impl MarkedKind for $kind {
                 #[inline]
-                fn mark() -> &'static Reached {
-                    static RECORDED: Reached = Reached::new();
+                fn mark() -> &'static ReachedFlag {
+                    static RECORDED: ReachedFlag = ReachedFlag::new();
                     &RECORDED
                 }
             }
 
             impl Sealed for $kind {
-                fn into_stored(self) -> StoredPayload {
-                    StoredPayload::$entry(Recorded::new(self))
+                fn known_equal_stored(&self, stored: &StoredPayload) -> bool {
+                    matches!(stored, StoredPayload::$entry(other) if self == other.read())
+                }
+
+                fn into_stored(self, _spare: &mut Option<Box<SpareColdPayloads>>) -> StoredPayload {
+                    StoredPayload::$entry(RecordedPayload::new(self))
                 }
 
                 #[inline]
@@ -384,31 +464,100 @@ mod private {
                 }
             })*
 
+            $(impl MarkedKind for $nkind {
+                #[inline]
+                fn mark() -> &'static ReachedFlag {
+                    static RECORDED: ReachedFlag = ReachedFlag::new();
+                    &RECORDED
+                }
+            }
+
+            impl Sealed for $nkind {
+                fn known_equal_stored(&self, _stored: &StoredPayload) -> bool {
+                    false
+                }
+
+                fn into_stored(self, _spare: &mut Option<Box<SpareColdPayloads>>) -> StoredPayload {
+                    StoredPayload::$nentry(RecordedPayload::new(self))
+                }
+
+                #[inline]
+                fn from_stored(stored: &StoredPayload) -> Option<&Self> {
+                    match stored {
+                        StoredPayload::$nentry(payload) => Some(payload.read()),
+                        _ => None,
+                    }
+                }
+            })*
+
+            $(impl MarkedKind for $bkind {
+                #[inline]
+                fn mark() -> &'static ReachedFlag {
+                    static RECORDED: ReachedFlag = ReachedFlag::new();
+                    &RECORDED
+                }
+            }
+
+            impl Sealed for $bkind {
+                fn known_equal_stored(&self, stored: &StoredPayload) -> bool {
+                    matches!(stored, StoredPayload::$bentry(other) if self == other.read())
+                }
+
+                fn into_stored(self, spare: &mut Option<Box<SpareColdPayloads>>) -> StoredPayload {
+                    let wrapped = RecordedPayload::new(self);
+                    let boxed = if let Some(mut recycled) =
+                        spare.as_mut().and_then(|pool| pool.$field.pop())
+                    {
+                        *recycled = wrapped;
+                        recycled
+                    } else {
+                        Box::new(wrapped)
+                    };
+                    StoredPayload::$bentry(boxed)
+                }
+
+                #[inline]
+                fn from_stored(stored: &StoredPayload) -> Option<&Self> {
+                    match stored {
+                        StoredPayload::$bentry(payload) => Some(payload.read()),
+                        _ => None,
+                    }
+                }
+            })*
+
             impl StoredPayload {
                 /// Marks every kind as recorded.
                 pub fn mark_every_kind() {
+                    <Path as MarkedKind>::mark().mark();
                     $(<$kind as MarkedKind>::mark().mark();)*
+                    $(<$nkind as MarkedKind>::mark().mark();)*
+                    $(<$bkind as MarkedKind>::mark().mark();)*
                 }
             }
         };
     }
 
     payload_kinds! {
-        Path => Path,
-        RRect => RRect,
-        RSuperellipse => RSuperellipse,
-        NestedRRects => NestedRRects,
-        BorderBand => BorderBand,
-        ImageRegionPlacement => ImageRegion,
-        ImageNineSlicePlacement => ImageNineSlice,
-        TexturePlacement => Texture,
-        VertexMesh => Vertices,
-        MeshGradient => MeshGradient,
-        DrawnLines => Lines,
-        AreaMesh => Areas,
-        SpriteAtlas => Atlas,
-        ColorFilter => ColorFilter,
-        SpatialPlacement => Spatial,
+        eq_inline: {
+            RRect => RRect,
+            RSuperellipse => RSuperellipse,
+            ImageNineSlicePlacement => ImageNineSlice,
+            TexturePlacement => Texture,
+            MeshGradient => MeshGradient,
+            DrawnLines => Lines,
+            AreaMesh => Areas,
+            ColorFilter => ColorFilter,
+            SpatialPlacement => Spatial,
+        },
+        neq_inline: {
+            VertexMesh => Vertices,
+            SpriteAtlas => Atlas,
+        },
+        boxed: {
+            NestedRRects => (NestedRRects, nested_rrects),
+            BorderBand => (BorderBand, border_bands),
+            ImageRegionPlacement => (ImageRegion, image_regions),
+        },
     }
 }
 

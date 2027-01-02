@@ -8,7 +8,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use flui_platform::transfer::data::TransferActions;
+use flui_platform::transfer::TransferActions;
 use flui_platform::transfer::drag::{
     DragError, DragImage, OsDragParts, OsDragRequest, OsDragStart, PlatformDragSource,
 };
@@ -89,7 +89,7 @@ define_class!(
 
         /// The session takes the mouse: no view hears the release of the press that began it.
         #[unsafe(method(draggingSession:willBeginAtPoint:))]
-        fn begins(&self, _session: &NSDraggingSession, _at: NSPoint) {
+        fn on_session_started(&self, _session: &NSDraggingSession, _at: NSPoint) {
             os_entry("draggingSession:willBeginAtPoint:", (), AfterPanic::Answer(|()| ()), || {
                 if let Some(view) = self.parts().view.load() {
                     view.press_taken();

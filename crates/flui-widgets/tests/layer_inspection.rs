@@ -1,67 +1,12 @@
-//! The headless harness can report what a frame actually **composited**, not
-//! just what it built.
-//!
-//! Layers are produced by *paint*, so they answer questions the render tree
-//! structurally cannot: whether a widget forced a clip, a transform, or an
-//! opacity layer into the output, and how many. Upstream's widget tests lean on
-//! this constantly (`tester.layers`, and the `getLayers()` container-chain walk
-//! `fitted_box_test.dart` defines locally).
-//!
-//! The pipeline always produced the tree — the headless frame driver once simply
-//! dropped it on the floor, because headlessly there is no compositor to hand it
-//! to. These tests pin that it is kept and reachable.
+//! What a widget composites, read off the layers of the frame: the clip, the filter, its lens and its
+//! group, and the picture a magnifier casts its shadow with.
 
-use crate::common::{lay_out, loose, tight};
-use flui_foundation::geometry::Matrix4;
+use crate::common::{in_window, loosely};
+use flui_layer::Layer;
 use flui_painting::styling::Color;
-use flui_widgets::{ColoredBox, SizedBox, Transform};
-
-/// The structural form: [`LaidOut::layer_tree`] exposes parent/child shape, not
-/// just a flat list.
-///
-/// Upstream's `fitted_box_test.dart` needs exactly this — its local
-/// `getLayers()` walks a single-child *container chain* from the root and
-/// asserts `firstChild == lastChild` at every step, which a flattened list
-/// cannot express. This pins that the shape is reachable, so that helper is
-/// portable when the features it exercises land.
-#[test]
-pub(crate) fn the_composited_tree_exposes_parent_child_shape_not_just_a_flat_list() {
-    let mut laid = lay_out(
-        Transform::new(Matrix4::scaling(2.0, 2.0, 1.0))
-            .child(SizedBox::new(50.0, 50.0).child(ColoredBox::new(Color::rgb(10, 20, 30)))),
-        tight(200.0, 200.0),
-    );
-    laid.pump();
-
-    let tree = laid.layer_tree().expect("a pumped frame composites a tree");
-    let root = tree.root();
-    assert!(
-        tree.len() > 1,
-        "this tree composites more than the root alone; got {} layer(s)",
-        tree.len()
-    );
-    assert_eq!(
-        tree.parent(root),
-        None,
-        "the root layer must have no parent"
-    );
-
-    let children = tree
-        .children(root)
-        .expect("the root of a multi-layer tree has children");
-    assert!(
-        !children.is_empty(),
-        "the root must actually parent the layers below it — a flat list of the \
-         right length would not prove the tree is linked"
-    );
-    for &child in children {
-        assert_eq!(
-            tree.parent(child),
-            Some(root),
-            "every child's parent link must point back at the root"
-        );
-    }
-}
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::Tester;
+use flui_widgets::ColoredBox;
 
 /// `ClipRSuperellipse` composites a superellipse clip of its laid-out box,
 /// and a new border radius reaches that layer on update.
@@ -82,29 +27,26 @@ pub(crate) fn a_superellipse_clip_composites_and_updates_its_radius() {
             })
             .child(ColoredBox::new(Color::rgb(10, 20, 30)))
     };
-    let shapes = |laid: &crate::common::LaidOut| {
-        laid.layer_tree()
-            .expect("a pumped frame composites a tree")
-            .iter()
-            .filter_map(|(_, node)| match node.layer() {
-                flui_layer::Layer::ClipSuperellipse(layer) => Some(layer.clip_superellipse()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
+    let shapes = |t: &mut Tester| {
+        t.frame().read_layers(|layer| match layer {
+            Layer::ClipSuperellipse(layer) => Some(layer.clip_superellipse()),
+            _ => None,
+        })
     };
     let bounds = Rect::from_xywh(0.0, 0.0, 60.0, 40.0);
-    let mut laid = lay_out(clip(12.0), tight(60.0, 40.0));
-    laid.pump();
+    let mut t = in_window(clip(12.0), 60, 40);
+    t.pump();
     assert_eq!(
-        shapes(&laid),
+        shapes(&mut t),
         [RSuperellipse::from_rect_circular(bounds, 12.0)]
     );
 
-    laid.pump_widget(clip(4.0));
+    t.replace_root(clip(4.0));
     assert_eq!(
-        shapes(&laid),
+        shapes(&mut t),
         [RSuperellipse::from_rect_circular(bounds, 4.0)]
     );
+    t.finish();
 }
 
 /// The lens of a `BackdropFilter` is that of its layer, and goes where the widget lets go of it.
@@ -118,19 +60,19 @@ pub(crate) fn a_backdrop_filter_hands_its_lens_to_its_layer() {
         lens.map_or(filter.clone(), |lens| filter.lens(lens))
             .child(SizedBox::new(60.0, 10.0))
     };
-    let lens_of = |laid: &crate::common::LaidOut| {
-        let tree = laid.layer_tree().expect("a pumped frame composites a tree");
-        tree.iter().find_map(|(_, node)| match node.layer() {
-            flui_layer::Layer::BackdropFilter(layer) => Some(layer.lens().cloned()),
+    let lens_of = |t: &mut Tester| {
+        t.frame().read_layers(|layer| match layer {
+            Layer::BackdropFilter(layer) => Some(layer.lens().cloned()),
             _ => None,
         })
     };
     let lens = GlassLens::new(5.0).depth(FilterLength::new(9.0));
-    let mut laid = lay_out(glass(Some(lens)), tight(60.0, 10.0));
-    laid.pump();
-    assert_eq!(lens_of(&laid), Some(Some(lens.into())));
-    laid.pump_widget(glass(None));
-    assert_eq!(lens_of(&laid), Some(None));
+    let mut t = in_window(glass(Some(lens)), 60, 10);
+    t.pump();
+    assert_eq!(lens_of(&mut t), [Some(lens.into())]);
+    t.replace_root(glass(None));
+    assert_eq!(lens_of(&mut t), [None]);
+    t.finish();
 }
 
 /// Grouped filters under one `BackdropGroup` share its identity, which stays
@@ -162,20 +104,16 @@ pub(crate) fn backdrop_filters_in_one_group_share_a_stable_identity() {
             pane(true).boxed(),
         ])
     };
-    let groups = |laid: &crate::common::LaidOut| {
-        laid.layer_tree()
-            .expect("a pumped frame composites a tree")
-            .iter()
-            .filter_map(|(_, node)| match node.layer() {
-                flui_layer::Layer::BackdropFilter(layer) => Some(layer.group().cloned()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
+    let groups = |t: &mut Tester| {
+        t.frame().read_layers(|layer| match layer {
+            Layer::BackdropFilter(layer) => Some(layer.group().cloned()),
+            _ => None,
+        })
     };
 
-    let mut laid = lay_out(scene(4.0), tight(60.0, 100.0));
-    laid.pump();
-    let first = groups(&laid);
+    let mut t = in_window(scene(4.0), 60, 100);
+    t.pump();
+    let first = groups(&mut t);
     let shared = first[0].clone().expect("a grouped filter joins its group");
     assert_eq!(
         first,
@@ -188,43 +126,41 @@ pub(crate) fn backdrop_filters_in_one_group_share_a_stable_identity() {
         ]
     );
 
-    laid.pump_widget(scene(6.0));
+    t.replace_root(scene(6.0));
     assert_eq!(
-        groups(&laid),
+        groups(&mut t),
         first,
         "rebuilding keeps the group's identity"
     );
+    t.finish();
 }
 
 /// The inverse transform of the one backdrop transform filter in `laid`'s
 /// frame, with the filter's bounds, and the bounds of every clip layer.
 fn magnifier_layers(
-    laid: &crate::common::LaidOut,
+    t: &mut Tester,
 ) -> (
     [f64; 6],
     flui_foundation::geometry::Rect<f64>,
     Vec<flui_foundation::geometry::Rect<f64>>,
 ) {
-    use flui_layer::Layer;
     use flui_painting::paint::ImageFilter;
 
-    let tree = laid.layer_tree().expect("a pumped frame composites a tree");
-    let mut filters = Vec::new();
-    let mut clips = Vec::new();
-    for (_, node) in tree.iter() {
-        match node.layer() {
-            Layer::BackdropFilter(layer) => match layer.filter() {
-                ImageFilter::Transform { transform, .. } => {
-                    filters.push((transform.inverse_coefficients(), layer.bounds()));
-                }
-                other => panic!("a magnifier filters with a transform, not {other:?}"),
-            },
-            layer @ (Layer::ClipRect(_) | Layer::ClipRRect(_) | Layer::ClipPath(_)) => {
-                clips.push(layer.bounds().expect("a clip has bounds"));
+    let filters = t.frame().read_layers(|layer| match layer {
+        Layer::BackdropFilter(layer) => match layer.filter() {
+            ImageFilter::Transform { transform, .. } => {
+                Some((transform.inverse_coefficients(), layer.bounds()))
             }
-            _ => {}
+            other => panic!("a magnifier filters with a transform, not {other:?}"),
+        },
+        _ => None,
+    });
+    let clips = t.frame().read_layers(|layer| match layer {
+        Layer::ClipRect(_) | Layer::ClipRRect(_) | Layer::ClipPath(_) => {
+            Some(layer.bounds().expect("a clip has bounds"))
         }
-    }
+        _ => None,
+    });
     assert_eq!(filters.len(), 1, "one loupe: {filters:?}");
     let (inverse, bounds) = filters[0];
     (inverse, bounds, clips)
@@ -250,9 +186,9 @@ pub(crate) fn a_magnifier_shows_its_focal_point_at_its_centre_enlarged() {
         )
     };
 
-    let mut laid = lay_out(scene(MagnifierShape::Capsule), loose(200.0));
-    laid.pump();
-    let ([xx, yx, xy, yy, x0, y0], bounds, clips) = magnifier_layers(&laid);
+    let mut t = loosely(scene(MagnifierShape::Capsule), 200.0);
+    t.pump();
+    let ([xx, yx, xy, yy, x0, y0], bounds, clips) = magnifier_layers(&mut t);
     let shows = |x: f64, y: f64| (xx * x + xy * y + x0, yx * x + yy * y + y0);
     assert_eq!(bounds, Rect::from_xywh(30.0, 20.0, 80.0, 40.0));
     // The centre (70, 40) shows the point 30 above it; 10 to its right
@@ -261,8 +197,8 @@ pub(crate) fn a_magnifier_shows_its_focal_point_at_its_centre_enlarged() {
     assert_eq!(shows(80.0, 40.0), (75.0, 10.0));
     assert_eq!(clips, [Rect::from_xywh(30.0, 20.0, 80.0, 40.0)]);
 
-    laid.pump_widget(scene(MagnifierShape::Circle));
-    let (_, _, clips) = magnifier_layers(&laid);
+    t.replace_root(Constrain::loose(Size::new(200.0, 200.0)).child(scene(MagnifierShape::Circle)));
+    let (_, _, clips) = magnifier_layers(&mut t);
     assert_eq!(
         clips,
         [Rect::from_xywh(50.0, 20.0, 40.0, 40.0)],
@@ -270,18 +206,21 @@ pub(crate) fn a_magnifier_shows_its_focal_point_at_its_centre_enlarged() {
     );
 
     // A parent that gives it another size moves its centre, and the enlargement with it.
-    let mut narrow = lay_out(
+    t.finish();
+    let mut t = in_window(
         RawMagnifier::new(
             Size::new(80.0, 40.0),
             MagnifierScale::try_new(2.0).expect("a valid scale"),
         )
         .focal_offset(Offset::new(0.0, -30.0)),
-        tight(60.0, 40.0),
+        60,
+        40,
     );
-    narrow.pump();
-    let ([xx, _, _, yy, x0, y0], bounds, _) = magnifier_layers(&narrow);
+    t.pump();
+    let ([xx, _, _, yy, x0, y0], bounds, _) = magnifier_layers(&mut t);
     assert_eq!(bounds, Rect::from_xywh(0.0, 0.0, 60.0, 40.0));
     assert_eq!((xx * 30.0 + x0, yy * 20.0 + y0), (30.0, -10.0));
+    t.finish();
 }
 
 /// A magnifier's scale is finite and above zero.
@@ -329,8 +268,6 @@ pub(crate) fn a_magnifier_casts_its_shadow_around_its_glass() {
     use flui_painting::{BoxShadowSide, DrawOp};
     use flui_rendering::constraints::BoxConstraints;
     use flui_rendering::layout::Mounted;
-    use flui_testing::fixture::Constrain;
-    use flui_testing::scenario::Tester;
     use flui_widgets::{MagnifierDecoration, MagnifierScale, MagnifierShape, RawMagnifier};
 
     let free = BoxConstraints::loose(Size::new(200.0, 200.0));
@@ -461,8 +398,6 @@ pub(crate) fn a_round_magnifier_and_its_sharp_shadow_share_a_centre() {
     use flui_painting::DrawOp;
     use flui_painting::paint::ClipOp;
     use flui_painting::styling::BoxShadow;
-    use flui_testing::fixture::Constrain;
-    use flui_testing::scenario::Tester;
     use flui_widgets::{MagnifierDecoration, MagnifierScale, RawMagnifier};
 
     let ring = BoxShadow::new(Color::BLACK, Offset::ZERO, 0.0, 2.0);
@@ -516,7 +451,6 @@ pub(crate) fn a_rebuilt_magnifier_casts_its_new_shadow() {
     use flui_foundation::geometry::{Offset, Size};
     use flui_painting::DrawOp;
     use flui_painting::styling::BoxShadow;
-    use flui_testing::scenario::Tester;
     use flui_widgets::{Center, MagnifierDecoration, MagnifierScale, RawMagnifier};
 
     let casting = |shadow: Option<BoxShadow>| {

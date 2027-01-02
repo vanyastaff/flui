@@ -1,8 +1,8 @@
 ### Added
 
-- **`flui-layer`**: `Effect`, the layer a retained scene's content opens: any `Layer` but a
-  picture. `ContentBuilder::push_effect` takes `impl Into<Effect>`, so a picture effect no longer
-  compiles; `Effect::try_from(Layer)` hands a picture back as its error.
+- **`flui-layer`**: `EffectLayer`, the layer a retained scene's content opens: any `Layer` but a
+  picture. `ContentBuilder::push_effect` takes `impl Into<EffectLayer>`, so a picture effect no longer
+  compiles; `EffectLayer::try_from(Layer)` hands a picture back as its error.
 
 ### Changed
 

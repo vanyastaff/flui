@@ -153,7 +153,8 @@ impl HeadlessHost {
     #[must_use]
     pub fn collects_semantics(&self) -> bool {
         self.ui_runtime()
-            .presentation_collects_semantics_for_test(self.primary.id)
+            .probe()
+            .collects_semantics(self.primary.id)
             .expect("BUG: a headless ui_runtime's window stays resident while the ui_runtime lives")
     }
 

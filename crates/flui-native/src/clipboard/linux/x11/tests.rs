@@ -19,7 +19,7 @@ use flui_platform::capability::{
     Completion, CompletionSource, OwnerJob, OwnerPoster, OwnerRetired, OwnerScope,
     PendingCompletions, Resolver,
 };
-use flui_platform::transfer::data::{TransferLimits, TransferPayload};
+use flui_platform::transfer::{TransferLimits, TransferPayload};
 use flui_platform::{
     ClipboardAsk, ClipboardError, ClipboardExpiry, ClipboardFormat, ClipboardPayloadRead,
     ClipboardRead, ClipboardWrite,
@@ -1075,7 +1075,7 @@ fn a_window_that_takes_a_gone_requestors_id_hears_only_its_own_answer() {
 fn hold_in_a_command(
     owner: &X11Clipboard,
 ) -> (std::sync::mpsc::Sender<()>, Completion<ClipboardRead>) {
-    use super::command::{Command, Name, Owed, Reader};
+    use super::command::{Command, Name, PendingReply, Reader};
 
     let (entered, held) = std::sync::mpsc::channel::<()>();
     let (release, released) = std::sync::mpsc::channel::<()>();
@@ -1090,7 +1090,7 @@ fn hold_in_a_command(
     let (read, answer) = source.pending::<ClipboardRead>();
     owner.send(Command::Read(
         Name::Primary,
-        Reader::Text(Owed::new(answer)),
+        Reader::Text(PendingReply::new(answer)),
     ));
     held.recv_timeout(STEP)
         .expect("the thread answers the read");
@@ -1244,7 +1244,7 @@ fn every_requestor_owed_an_answer_as_the_thread_stops_is_told() {
 /// behind the owner thread's text, and the requestor still hears it.
 #[test]
 fn a_panic_in_the_thread_still_answers_what_it_decided() {
-    use super::command::{Command, Name, Owed, Reader};
+    use super::command::{Command, Name, PendingReply, Reader};
 
     let Some(_server) = server() else {
         return;
@@ -1270,7 +1270,7 @@ fn a_panic_in_the_thread_still_answers_what_it_decided() {
     let (_failed, answer) = failing.pending::<ClipboardRead>();
     owner.send(Command::Read(
         Name::Primary,
-        Reader::Text(Owed::new(answer)),
+        Reader::Text(PendingReply::new(answer)),
     ));
     drop(release);
     owner
@@ -1302,7 +1302,7 @@ fn the_thread_ends_in_time_while_another_client_holds_the_server() {
     use super::connection::REPLY_TIMEOUT;
 
     #[derive(Debug, Clone, Copy)]
-    enum Held {
+    enum OwnerPhase {
         /// The thread waits on nothing as the grab starts.
         Idle,
         /// The thread waits on the server's reply as the grab starts.
@@ -1318,11 +1318,11 @@ fn the_thread_ends_in_time_while_another_client_holds_the_server() {
     let margin = Duration::from_secs(1);
     let rows = [
         // The close's 300 ms, and the margin.
-        (Held::Idle, Duration::from_millis(300) + margin),
-        (Held::MidReply, REPLY_TIMEOUT + margin),
-        (Held::MidWrite, REPLY_TIMEOUT + margin),
+        (OwnerPhase::Idle, Duration::from_millis(300) + margin),
+        (OwnerPhase::MidReply, REPLY_TIMEOUT + margin),
+        (OwnerPhase::MidWrite, REPLY_TIMEOUT + margin),
     ];
-    for (held, bound) in rows {
+    for (owner_phase, bound) in rows {
         let owner = clipboard_on(&private.display);
         let asked = Rc::new(Cell::new(0));
         offer_primary_on(display, &owner, counted("selected", &asked));
@@ -1330,7 +1330,7 @@ fn the_thread_ends_in_time_while_another_client_holds_the_server() {
         let large = "x".repeat(250_000);
         write_unobserved(&owner, ClipboardWrite::text(large.clone()));
         assert_eq!(Answers::new().read(&owner).as_deref(), Some(large.as_str()));
-        let selection = if matches!(held, Held::MidWrite) {
+        let selection = if matches!(owner_phase, OwnerPhase::MidWrite) {
             "CLIPBOARD"
         } else {
             "PRIMARY"
@@ -1352,9 +1352,9 @@ fn the_thread_ends_in_time_while_another_client_holds_the_server() {
                 .reply()
                 .expect("the server answers");
         };
-        match held {
-            Held::Idle => hold(),
-            Held::MidReply | Held::MidWrite => {
+        match owner_phase {
+            OwnerPhase::Idle => hold(),
+            OwnerPhase::MidReply | OwnerPhase::MidWrite => {
                 // The request reaches the thread while it is held in a
                 // command, and the server is held before the thread checks
                 // the request's window or writes its answer.
@@ -1403,7 +1403,7 @@ fn the_thread_ends_in_time_while_another_client_holds_the_server() {
         holding.join().expect("the holder lets the server go");
         assert!(
             ended < bound,
-            "{held:?}: the clipboard ended after {ended:?}, past {bound:?}, waiting on a held server"
+            "{owner_phase:?}: the clipboard ended after {ended:?}, past {bound:?}, waiting on a held server"
         );
     }
 }
@@ -1416,7 +1416,7 @@ fn the_thread_ends_in_time_while_another_client_holds_the_server() {
 /// keep it going is the stream's own test.) The server is the case's own.
 #[test]
 fn a_write_breaks_the_connection_only_when_it_sends_nothing() {
-    use super::connection::{REPLY_TIMEOUT, Replied, connect, reply_within};
+    use super::connection::{REPLY_TIMEOUT, ReplyOutcome, connect, reply_within};
     use x11rb::wrapper::ConnectionExt as _;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1461,7 +1461,7 @@ fn a_write_breaks_the_connection_only_when_it_sends_nothing() {
         assert!(
             matches!(
                 reply_within(&connection, sync).expect("the connection holds"),
-                Replied::Reply(_)
+                ReplyOutcome::Reply(_)
             ),
             "{server:?}: the server answers before the write"
         );
@@ -1513,7 +1513,7 @@ fn a_write_breaks_the_connection_only_when_it_sends_nothing() {
                     u32::MAX,
                 )
                 .expect("the request is sent");
-            let Replied::Reply(reply) =
+            let ReplyOutcome::Reply(reply) =
                 reply_within(&connection, cookie).expect("the connection holds")
             else {
                 panic!("the server answers");
@@ -1541,7 +1541,7 @@ fn a_write_breaks_the_connection_only_when_it_sends_nothing() {
 /// close's bound. The server is the case's own.
 #[test]
 fn commands_queued_behind_a_held_server_wait_once_at_most() {
-    use super::command::{Command, Name, Owed, Reader};
+    use super::command::{Command, Name, PendingReply, Reader};
     use super::connection::REPLY_TIMEOUT;
 
     let Some(private) = PrivateServer::start() else {
@@ -1578,7 +1578,7 @@ fn commands_queued_behind_a_held_server_wait_once_at_most() {
                 let (read, answer) = settling.pending::<ClipboardRead>();
                 owner.send(Command::Read(
                     Name::Primary,
-                    Reader::Text(Owed::new(answer)),
+                    Reader::Text(PendingReply::new(answer)),
                 ));
                 read
             })
@@ -2167,17 +2167,17 @@ fn a_clipboard_whose_thread_ended_answers_gone() {
 /// as the thread ends, after its last drain) answers `Gone`.
 #[test]
 fn a_command_dropped_untaken_answers_gone() {
-    use super::command::{Command, Owed, Reader};
+    use super::command::{Command, PendingReply, Reader};
     let owner = crate::testing::clipboard::SettlingOwner::new();
     let (mut written, answer) = owner.pending::<flui_platform::ClipboardWritten>();
     drop(Command::Write(
         ClipboardWrite::text("late"),
-        Owed::new(answer),
+        PendingReply::new(answer),
     ));
     let (mut read, answer) = owner.pending::<ClipboardRead>();
     drop(Command::Read(
         super::command::Name::Clipboard,
-        Reader::Text(Owed::new(answer)),
+        Reader::Text(PendingReply::new(answer)),
     ));
     for (what, answer) in [
         (

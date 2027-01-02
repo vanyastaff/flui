@@ -55,7 +55,7 @@ enum Stage<V, H> {
 
 /// What [`ViewInstall::install`] did.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Installed<E> {
+pub(crate) enum InstallOutcome<E> {
     /// The view is in the window.
     Ready,
     /// Java refused it; the handle was kept when the window could not say
@@ -67,7 +67,7 @@ pub(crate) enum Installed<E> {
 
 /// What an exit that let go of a handle did with it.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Released {
+pub(crate) enum ReleaseOutcome {
     /// No view names it any more, and it was freed.
     Freed,
     /// A view may still name it, so it was kept.
@@ -100,14 +100,14 @@ impl<V: Clone + Send, H: Copy + Send> ViewInstall<V, H> {
     /// Install the view, unless the platform ended first. The state is
     /// committed before this returns, so the caller tells the owner and logs
     /// after it.
-    pub(crate) fn install<J>(&self, host: &J) -> Installed<J::Error>
+    pub(crate) fn install<J>(&self, host: &J) -> InstallOutcome<J::Error>
     where
         J: ViewHost<View = V, Handle = H>,
     {
         let handle = {
             let mut stage = self.stage.lock();
             if !matches!(*stage, Stage::Absent) {
-                return Installed::Detached;
+                return InstallOutcome::Detached;
             }
             let handle = host.mint();
             *stage = Stage::Installing(handle);
@@ -116,15 +116,15 @@ impl<V: Clone + Send, H: Copy + Send> ViewInstall<V, H> {
         match host.install(handle) {
             Ok(view) => {
                 *self.stage.lock() = Stage::Ready { view, handle };
-                Installed::Ready
+                InstallOutcome::Ready
             }
             Err(error) => {
                 // Java may have put a view in the window before it threw.
-                let released = release(host, handle);
+                let release_outcome = release(host, handle);
                 *self.stage.lock() = Stage::Absent;
-                Installed::Refused {
+                InstallOutcome::Refused {
                     error,
-                    handle_kept: released == Released::Kept,
+                    handle_kept: release_outcome == ReleaseOutcome::Kept,
                 }
             }
         }
@@ -134,7 +134,7 @@ impl<V: Clone + Send, H: Copy + Send> ViewInstall<V, H> {
     /// a view Java may have put in the window is taken out and the stage is
     /// `Absent` again. `None` when it had not stopped short: it finished, or
     /// never began.
-    pub(crate) fn stopped_short<J>(&self, host: &J) -> Option<Released>
+    pub(crate) fn stopped_short<J>(&self, host: &J) -> Option<ReleaseOutcome>
     where
         J: ViewHost<View = V, Handle = H>,
     {
@@ -151,7 +151,7 @@ impl<V: Clone + Send, H: Copy + Send> ViewInstall<V, H> {
 
     /// The platform ended: the view leaves the window, and its handle is
     /// freed once it names it no more. `None` when no view was in the window.
-    pub(crate) fn detach<J>(&self, host: &J) -> Option<Released>
+    pub(crate) fn detach<J>(&self, host: &J) -> Option<ReleaseOutcome>
     where
         J: ViewHost<View = V, Handle = H>,
     {
@@ -159,9 +159,9 @@ impl<V: Clone + Send, H: Copy + Send> ViewInstall<V, H> {
         match previous {
             Stage::Ready { view, handle } => Some(if host.detach(&view).is_ok() {
                 host.free(handle);
-                Released::Freed
+                ReleaseOutcome::Freed
             } else {
-                Released::Kept
+                ReleaseOutcome::Kept
             }),
             Stage::Installing(handle) => Some(release(host, handle)),
             Stage::Absent | Stage::Detached => None,
@@ -171,13 +171,13 @@ impl<V: Clone + Send, H: Copy + Send> ViewInstall<V, H> {
 
 /// Take out whatever view names `handle` and free it, or keep it when the
 /// window could not say.
-fn release<J: ViewHost>(host: &J, handle: J::Handle) -> Released {
+fn release<J: ViewHost>(host: &J, handle: J::Handle) -> ReleaseOutcome {
     match host.withdraw(handle) {
         Ok(_) => {
             host.free(handle);
-            Released::Freed
+            ReleaseOutcome::Freed
         }
-        Err(_) => Released::Kept,
+        Err(_) => ReleaseOutcome::Kept,
     }
 }
 
@@ -186,7 +186,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
-    use super::{Installed, Released, ViewHost, ViewInstall};
+    use super::{InstallOutcome, ReleaseOutcome, ViewHost, ViewInstall};
     use crate::owner::android::main_thread::{MainThreadWork, PostFailure};
 
     /// How the stand-in's `FluiView.install` behaves.
@@ -280,7 +280,10 @@ mod tests {
 
     /// The installation as the Android host posts it: the body installs,
     /// the report takes out what a stopped installation left.
-    fn posted(install: &Rc<ViewInstall<u32, u32>>, window: &Rc<Window>) -> Vec<Option<Released>> {
+    fn posted(
+        install: &Rc<ViewInstall<u32, u32>>,
+        window: &Rc<Window>,
+    ) -> Vec<Option<ReleaseOutcome>> {
         let reports = Rc::new(RefCell::new(Vec::new()));
         let (body_install, body_window) = (Rc::clone(install), Rc::clone(window));
         let (report_install, report_window, seen) =
@@ -310,7 +313,7 @@ mod tests {
         let install = Rc::new(ViewInstall::new());
         assert!(posted(&install, &window).is_empty(), "installed: no report");
         assert_eq!(install.view(), Some(1));
-        assert_eq!(install.detach(&*window), Some(Released::Freed));
+        assert_eq!(install.detach(&*window), Some(ReleaseOutcome::Freed));
         assert!(window.views.borrow().is_empty());
         assert_eq!(*window.freed.borrow(), [1]);
 
@@ -318,7 +321,7 @@ mod tests {
         let install = Rc::new(ViewInstall::new());
         assert_eq!(
             posted(&install, &window),
-            [Some(Released::Freed)],
+            [Some(ReleaseOutcome::Freed)],
             "a panic after Java added the view: the report takes it out"
         );
         assert!(
@@ -333,7 +336,7 @@ mod tests {
         let install = Rc::new(ViewInstall::new());
         assert_eq!(
             posted(&install, &window),
-            [Some(Released::Kept)],
+            [Some(ReleaseOutcome::Kept)],
             "a window that cannot be read keeps the handle"
         );
         assert!(window.freed.borrow().is_empty());
@@ -342,7 +345,7 @@ mod tests {
         let install = ViewInstall::new();
         assert_eq!(
             install.install(&*window),
-            Installed::Refused {
+            InstallOutcome::Refused {
                 error: "addView threw",
                 handle_kept: false,
             }
@@ -356,7 +359,7 @@ mod tests {
         let install = ViewInstall::new();
         assert!(matches!(
             install.install(&*window),
-            Installed::Refused {
+            InstallOutcome::Refused {
                 handle_kept: false,
                 ..
             }
@@ -371,15 +374,15 @@ mod tests {
     fn a_failed_detach_keeps_the_handle_and_a_late_installation_installs_nothing() {
         let window = Window::new(Java::Installs);
         let install = ViewInstall::new();
-        assert_eq!(install.install(&*window), Installed::Ready);
+        assert_eq!(install.install(&*window), InstallOutcome::Ready);
         window.detach_fails.set(true);
-        assert_eq!(install.detach(&*window), Some(Released::Kept));
+        assert_eq!(install.detach(&*window), Some(ReleaseOutcome::Kept));
         assert!(window.freed.borrow().is_empty());
 
         let window = Window::new(Java::Installs);
         let install = ViewInstall::<u32, u32>::new();
         assert_eq!(install.detach(&*window), None);
-        assert_eq!(install.install(&*window), Installed::Detached);
+        assert_eq!(install.install(&*window), InstallOutcome::Detached);
         assert!(window.views.borrow().is_empty());
     }
 }

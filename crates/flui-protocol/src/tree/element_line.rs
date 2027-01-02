@@ -8,7 +8,7 @@ use std::fmt::{self, Write as _};
 
 use super::{ElementId, Node, WindowId};
 use crate::arguments::ActionForm;
-use crate::session::{Qualified, RunMark};
+use crate::session::{QualifiedHandle, RunMark};
 use crate::wire::{ActionName, Role};
 
 /// The most bytes a line gives to each text of its element.
@@ -89,13 +89,13 @@ impl TextLimit {
 /// A handle as a line names it: with the run it is of where a front end writes the line, and
 /// alone where the app or a test does, whose reader is of that run too.
 #[derive(Clone, Copy)]
-pub(super) struct Named<H>(pub(super) H, pub(super) Option<RunMark>);
+pub(super) struct NamedHandle<H>(pub(super) H, pub(super) Option<RunMark>);
 
-impl<H: fmt::Display> fmt::Display for Named<H> {
+impl<H: fmt::Display> fmt::Display for NamedHandle<H> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self(handle, run) = self;
         match run {
-            Some(run) => Qualified::new(handle, *run).fmt(f),
+            Some(run) => QualifiedHandle::new(handle, *run).fmt(f),
             None => handle.fmt(f),
         }
     }
@@ -111,9 +111,9 @@ pub fn element_line(node: &Node, run: Option<RunMark>, limit: TextLimit) -> Stri
     if let Some(name) = &node.name {
         let _ = write!(out, " {}", quoted(name));
     }
-    let _ = write!(out, " [ref={}]", Named(node.id, run));
+    let _ = write!(out, " [ref={}]", NamedHandle(node.id, run));
     if let Some(w) = &node.window {
-        let _ = write!(out, " [window={}]", Named(w, run));
+        let _ = write!(out, " [window={}]", NamedHandle(w, run));
     }
     if node.role == Role::Unknown {
         let _ = write!(out, " [native={}]", quoted(&node.native_role));
@@ -209,7 +209,7 @@ pub fn line_of_run(line: &str, run: RunMark) -> Option<String> {
     let (handle, rest) = from_handle.split_once(']')?;
     let handle: ElementId = handle.parse().ok()?;
     let before = &line[..line.len() - from_handle.len()];
-    let mut written = format!("{before}{}]", Qualified::new(handle, run));
+    let mut written = format!("{before}{}]", QualifiedHandle::new(handle, run));
     // A root's window stands behind its handle.
     let window = rest
         .strip_prefix(" [window=")
@@ -217,7 +217,7 @@ pub fn line_of_run(line: &str, run: RunMark) -> Option<String> {
     let rest = match window {
         Some((window, rest)) => {
             let window: WindowId = window.parse().ok()?;
-            let _ = write!(written, " [window={}]", Qualified::new(window, run));
+            let _ = write!(written, " [window={}]", QualifiedHandle::new(window, run));
             rest
         }
         None => rest,

@@ -14,8 +14,8 @@ use std::{rc::Rc, sync::Arc, time::Instant};
 use flui_engine::{
     Error, GpuContext, HeadlessRenderer, RasterExecutor, RasterSender,
     executor::{
-        FrameOutcome, FrameStatus, RasterCommand, SendOutcome, SlotChange, SlotConfig, SlotFailure,
-        SlotId, SlotTarget,
+        FrameStatus, RasterCommand, RasterOutcome, SendOutcome, SlotChange, SlotConfig,
+        SlotFailure, SlotId, SlotTarget,
     },
 };
 use flui_foundation::testing::capability::Capability;
@@ -33,7 +33,7 @@ use flui_platform::{DisplayConnection, SurfaceTarget};
 use x11::{BLANK, Picture, UNWOUND, Window};
 
 /// A window the engine presents to, and the headless renderer its frames are compared with.
-struct Shown {
+struct PresentedWindow {
     executor: RasterExecutor<GpuContext>,
     sender: RasterSender,
     slot: SlotId,
@@ -44,7 +44,7 @@ struct Shown {
     window: Arc<Window>,
 }
 
-impl Shown {
+impl PresentedWindow {
     /// A window of `size` with a slot of the same size. `None` where the test may end without Xvfb
     /// or an adapter.
     fn open(size: (u16, u16)) -> Option<Self> {
@@ -72,7 +72,7 @@ impl Shown {
         };
         let attached = sender.send(attach).expect("the attach is accepted");
         assert_eq!(attached, SendOutcome::Unconfigured);
-        let mut shown = Self {
+        let mut presented_window = Self {
             executor,
             sender,
             slot,
@@ -82,8 +82,8 @@ impl Shown {
             headless,
             window,
         };
-        shown.size_slot(size);
-        Some(shown)
+        presented_window.size_slot(size);
+        Some(presented_window)
     }
 
     /// Tell the slot that its window is `size` now.
@@ -103,7 +103,7 @@ impl Shown {
     }
 
     /// Hand `scene` to the slot and run the executor's turn: what became of the frame.
-    fn frame(&mut self, scene: Scene, damage: DamageRegion) -> FrameOutcome {
+    fn frame(&mut self, scene: Scene, damage: DamageRegion) -> RasterOutcome {
         self.epoch = self.epoch.next();
         let stamp = FrameStamp::new(address(), self.epoch, self.generation);
         let snapshot = SceneSnapshot::new(stamp, damage, scene);
@@ -119,8 +119,9 @@ impl Shown {
         settled.remove(0)
     }
 
-    /// [`Shown::frame`] of `scene`, whose host panics once it is drawn and before it is presented.
-    fn frame_its_host_unwinds(&mut self, scene: Scene) -> FrameOutcome {
+    /// [`PresentedWindow::frame`] of `scene`, whose host panics once it is drawn and before it is
+    /// presented.
+    fn frame_its_host_unwinds(&mut self, scene: Scene) -> RasterOutcome {
         self.window.unwind_next_present();
         let settled = self.frame(scene, FIRST);
         let failure = self.sender.take_failure(self.slot);
@@ -196,27 +197,31 @@ fn scene(size: (u16, u16), step: u8) -> Scene {
 #[test]
 fn a_window_shows_each_frame_it_presents_after_it_is_told_of_it() {
     let size = (96, 64);
-    let Some(mut shown) = Shown::open(size) else {
+    let Some(mut presented_window) = PresentedWindow::open(size) else {
         return;
     };
-    shown.window.listen();
+    presented_window.window.listen();
     let mut before = Picture::all((96, 64), BLANK);
     for step in 0..5 {
         let scene = scene(size, step);
-        let picture = shown.capture(&scene);
+        let picture = presented_window.capture(&scene);
         let damage = if step == 0 { FIRST } else { moving(size) };
-        let settled = shown.frame(scene, damage);
+        let settled = presented_window.frame(scene, damage);
         assert_eq!(settled.status, FrameStatus::Presented, "{settled:?}");
         let counters = settled.counters.expect("a presented frame has counters");
         if step != 1 {
             assert_eq!(counters.region_passes, u64::from(step > 1), "frame {step}");
         }
-        shown.window.shows(&picture);
-        let announced = shown.window.take_announced();
+        presented_window.window.shows(&picture);
+        let announced = presented_window.window.take_announced();
         let [present] = &announced[..] else {
             panic!("frame {step} is announced once: {announced:?}");
         };
-        let stamp = FrameStamp::new(address(), shown.epoch, shown.generation);
+        let stamp = FrameStamp::new(
+            address(),
+            presented_window.epoch,
+            presented_window.generation,
+        );
         assert_eq!(present.frame, Some(stamp));
         assert_eq!(
             present.shown.first_difference(&before),
@@ -232,21 +237,21 @@ fn a_window_shows_each_frame_it_presents_after_it_is_told_of_it() {
 #[test]
 fn a_resized_window_shows_its_next_frame_at_the_new_size() {
     let mut size = (96, 64);
-    let Some(mut shown) = Shown::open(size) else {
+    let Some(mut presented_window) = PresentedWindow::open(size) else {
         return;
     };
     for next in [(150, 90), (64, 72)] {
-        let settled = shown.frame(scene(size, 0), FIRST);
+        let settled = presented_window.frame(scene(size, 0), FIRST);
         assert_eq!(settled.status, FrameStatus::Presented, "{settled:?}");
-        shown.window.resize(next);
-        let settled = shown.frame(scene(size, 1), moving(size));
+        presented_window.window.resize(next);
+        let settled = presented_window.frame(scene(size, 1), moving(size));
         assert_eq!(settled.status, FrameStatus::Presented, "{settled:?}");
-        shown.size_slot(next);
+        presented_window.size_slot(next);
         let scene = scene(next, 2);
-        let picture = shown.capture(&scene);
-        let settled = shown.frame(scene, FIRST);
+        let picture = presented_window.capture(&scene);
+        let settled = presented_window.frame(scene, FIRST);
         assert_eq!(settled.status, FrameStatus::Presented, "{settled:?}");
-        shown.window.shows(&picture);
+        presented_window.window.shows(&picture);
         size = next;
     }
 }
@@ -256,17 +261,19 @@ fn a_resized_window_shows_its_next_frame_at_the_new_size() {
 #[test]
 fn a_presented_frame_is_timed_on_the_gpu() {
     let size = (96, 64);
-    let Some(mut shown) = Shown::open(size) else {
+    let Some(mut presented_window) = PresentedWindow::open(size) else {
         return;
     };
     let started = Instant::now();
     let mut times = Vec::new();
     let mut presented = Vec::new();
     while times.is_empty() && presented.len() < 32 {
-        let settled = shown.frame(scene(size, 0), FIRST);
+        let settled = presented_window.frame(scene(size, 0), FIRST);
         assert_eq!(settled.status, FrameStatus::Presented, "{settled:?}");
         presented.push(settled.epoch);
-        shown.sender.drain_gpu_times(shown.slot, &mut times);
+        presented_window
+            .sender
+            .drain_gpu_times(presented_window.slot, &mut times);
     }
     let Some(first) = Capability::Gpu.tried(times.first().ok_or("the device times no frame"))
     else {
@@ -304,33 +311,33 @@ fn too_deep(size: (u16, u16)) -> Scene {
 #[test]
 fn a_window_is_presented_to_after_any_number_of_frames_that_failed() {
     let mut size = (96, 64);
-    let Some(mut shown) = Shown::open(size) else {
+    let Some(mut presented_window) = PresentedWindow::open(size) else {
         return;
     };
     for next in [size, (150, 90), (64, 72)] {
         if next != size {
-            shown.window.resize(next);
-            shown.size_slot(next);
+            presented_window.window.resize(next);
+            presented_window.size_slot(next);
             size = next;
         }
         let good = scene(size, 0);
-        let picture = shown.capture(&good);
-        let settled = shown.frame(good, FIRST);
+        let picture = presented_window.capture(&good);
+        let settled = presented_window.frame(good, FIRST);
         assert_eq!(settled.status, FrameStatus::Presented, "{settled:?}");
-        shown.window.shows(&picture);
+        presented_window.window.shows(&picture);
         for _ in 0..6 {
-            let settled = shown.frame(too_deep(size), FIRST);
+            let settled = presented_window.frame(too_deep(size), FIRST);
             assert_eq!(settled.status, FrameStatus::Failed, "{settled:?}");
-            let settled = shown.frame_its_host_unwinds(scene(size, 1));
+            let settled = presented_window.frame_its_host_unwinds(scene(size, 1));
             assert_eq!(settled.status, FrameStatus::Retry, "{settled:?}");
         }
-        shown.window.shows(&picture);
+        presented_window.window.shows(&picture);
         let good = scene(size, 2);
-        let picture = shown.capture(&good);
-        let settled = shown.frame(good, FIRST);
+        let picture = presented_window.capture(&good);
+        let settled = presented_window.frame(good, FIRST);
         assert_eq!(settled.status, FrameStatus::Presented, "{settled:?}");
-        shown.window.shows(&picture);
-        let settled = shown.frame(too_deep(size), FIRST);
+        presented_window.window.shows(&picture);
+        let settled = presented_window.frame(too_deep(size), FIRST);
         assert_eq!(settled.status, FrameStatus::Failed, "{settled:?}");
     }
 }

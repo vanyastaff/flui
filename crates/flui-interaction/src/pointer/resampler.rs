@@ -67,12 +67,38 @@ use crate::{
 };
 
 /// Recommended lookback from the presentation/frame time to the resample
-/// target: `sample_time = frame_time - DEFAULT_RESAMPLE_LOOKBACK`.
+/// target at 60 Hz: `sample_time = frame_time - DEFAULT_RESAMPLE_LOOKBACK`.
 ///
 /// 38 ms is two 60 Hz frames of worst-case input latency (33.3 ms) plus a
-/// 4.7 ms input-driver margin. On 120 Hz input/display pipelines a ~22 ms lookback is
-/// appropriate instead — pass your own offset to [`PointerEventResampler::sample`].
+/// 4.7 ms input-driver margin. For higher refresh rates, use
+/// [`resample_lookback_for`] with the display's frame period.
 pub const DEFAULT_RESAMPLE_LOOKBACK: Duration = Duration::from_millis(38);
+
+/// Minimum resample lookback clamp so high-refresh displays keep enough
+/// driver-delivery headroom for interpolation.
+const MIN_RESAMPLE_LOOKBACK: Duration = Duration::from_millis(10);
+
+/// Input-driver delivery margin added on top of two display periods.
+const RESAMPLE_DRIVER_MARGIN: Duration = Duration::from_millis(5);
+
+/// Compute the resample lookback appropriate for a display frame `period`:
+/// two display periods plus a 5 ms driver margin, clamped to
+/// `[10 ms, DEFAULT_RESAMPLE_LOOKBACK]`.
+///
+/// Yields 38 ms at 60 Hz, ~21.7 ms at 120 Hz, and ~13.3 ms at 240 Hz.
+#[must_use]
+pub fn resample_lookback_for(period: Duration) -> Duration {
+    let target = period
+        .saturating_mul(2)
+        .saturating_add(RESAMPLE_DRIVER_MARGIN);
+    if target < MIN_RESAMPLE_LOOKBACK {
+        MIN_RESAMPLE_LOOKBACK
+    } else if target > DEFAULT_RESAMPLE_LOOKBACK {
+        DEFAULT_RESAMPLE_LOOKBACK
+    } else {
+        target
+    }
+}
 
 /// Number of buffered events past which the queue makes room for each new
 /// one: adjacent moves are folded together, else the oldest event that is not
@@ -301,6 +327,25 @@ impl ResamplerInner {
         }
     }
 
+    fn ensure_output_capacity(&mut self, capacity: usize) {
+        // Steady-state fast path: no pending output batches and one idle pool
+        // slot, so skip the full `reclaim_output` + `reserve_output` scan.
+        if self.pending_output.is_empty()
+            && self.output_pool.len() == 1
+            && Rc::strong_count(&self.output_pool[0]) == 1
+        {
+            let batch = &self.output_pool[0];
+            if batch.borrow().capacity() < capacity {
+                batch.borrow_mut().reserve(capacity);
+            }
+            if self.pending_output.capacity() == 0 {
+                self.pending_output.reserve(1);
+            }
+            return;
+        }
+        let _ = self.reserve_output(capacity);
+    }
+
     /// Queue the event and return the diagnostic owed once the borrow is released.
     fn enqueue(&mut self, event: PointerEvent, stamp: Stamp) -> Option<PointerId> {
         match &event {
@@ -322,7 +367,7 @@ impl ResamplerInner {
             && !self.coalesce_one_move()
             && !self.drop_oldest_droppable();
         self.event_queue.push_back(BufferedEvent { event, stamp });
-        self.reserve_output(self.event_queue.len().saturating_add(1));
+        self.ensure_output_capacity(self.event_queue.len().saturating_add(1));
         overflow.then_some(self.pointer_id)
     }
 

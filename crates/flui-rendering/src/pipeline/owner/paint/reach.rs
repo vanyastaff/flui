@@ -17,15 +17,17 @@
 use flui_foundation::RenderId;
 use flui_foundation::generation::Count;
 use flui_foundation::geometry::{Offset, Point, Rect};
+use flui_layer::TransformTrack;
 use flui_painting::DamageExtent;
 use flui_painting::paint::Clip;
 use smallvec::SmallVec;
 
 use super::child_blocks::BlockCache;
+use super::node::Sight;
 use super::own_reach::OwnReach;
 use super::stretches::{Stretches, stands_at};
 use crate::context::FragmentScope;
-use crate::storage::RenderTree;
+use crate::storage::{RenderNode, RenderTree};
 use crate::traits::PaintClip;
 
 /// How far past its own rect a clip still shows ink, in the units of the content: one, the device
@@ -320,11 +322,13 @@ impl ScopeReach {
 /// operation.
 #[derive(Debug)]
 pub(super) struct FragmentReach {
-    drawn: Drawn,
+    drawn_reach: DrawnReach,
     measurable: bool,
+    /// See [`WalkReport::follows_scroll`].
+    follows_scroll: bool,
     cull: Cull,
     /// What was outside each open scope: what was drawn so far and the clips around it.
-    open: SmallVec<[(Drawn, Cull, ScopeReach); 4]>,
+    open: SmallVec<[(DrawnReach, Cull, ScopeReach); 4]>,
     own: OwnReach,
     /// The clips around the node, by which what its own effects show is judged.
     outside: Cull,
@@ -332,19 +336,20 @@ pub(super) struct FragmentReach {
 
 /// How far the parts of a fragment drawn so far reach, in the scope they were drawn in.
 #[derive(Clone, Copy, Debug)]
-struct Drawn {
+struct DrawnReach {
     /// All of them.
     all: Reach,
     /// Those that show where they were drawn: `None` while no part does.
     shown: Option<Reach>,
 }
 
-impl Drawn {
+impl DrawnReach {
     const NOTHING: Self = Self {
         all: Reach::Nothing,
         shown: None,
     };
 
+    #[inline]
     fn add(&mut self, part: Self) {
         self.all.add(part.all);
         if let Some(shown) = part.shown {
@@ -358,8 +363,9 @@ impl FragmentReach {
     /// effects are `own`.
     pub(super) fn new(outside: Cull, own: OwnReach) -> Self {
         Self {
-            drawn: Drawn::NOTHING,
+            drawn_reach: DrawnReach::NOTHING,
             measurable: true,
+            follows_scroll: false,
             cull: own.inside(outside),
             open: SmallVec::new(),
             own,
@@ -374,16 +380,45 @@ impl FragmentReach {
 
     /// Adds ink that reaches `reach`, drawn where the replay stands.
     pub(super) fn add(&mut self, reach: Reach) {
-        self.add_child(Walked::of(reach, self.cull));
+        self.add_child(WalkReport::of(reach, self.cull));
     }
 
-    /// Adds a child, of which a walk of it there learned `walked`.
-    pub(super) fn add_child(&mut self, walked: Walked) {
-        self.measurable &= walked.measurable;
-        self.drawn.add(Drawn {
-            all: walked.reach,
-            shown: walked.shown,
+    /// Adds a child, of which a walk of it there learned `report`.
+    pub(super) fn add_child(&mut self, report: WalkReport) {
+        self.measurable &= report.measurable;
+        if report.follows_scroll {
+            self.depends_on_scroll();
+        }
+        self.drawn_reach.add(DrawnReach {
+            all: report.reach,
+            shown: report.shown,
         });
+    }
+
+    /// The child a walk comes to, where it is to be drawn in a space that a track moves or not
+    /// (`is_scrolled`).
+    pub(super) fn in_sight<'a>(
+        &mut self,
+        child: Sight<'a>,
+        is_scrolled: bool,
+    ) -> Option<(RenderId, &'a RenderNode)> {
+        match child {
+            Sight::InView(id, node) => Some((id, node)),
+            Sight::PastTheEdge(id, node) => {
+                self.depends_on_scroll();
+                is_scrolled.then_some((id, node))
+            }
+            Sight::Nowhere => None,
+        }
+    }
+
+    /// Notes that what is drawn where the replay stands is another where a track scrolls the space: a
+    /// child keeps its place there, or comes in from past the edge. A space that the fragment itself
+    /// moves has its own scroll, or none.
+    pub(super) fn depends_on_scroll(&mut self) {
+        let in_move =
+            |(_, _, scope): &(DrawnReach, Cull, ScopeReach)| matches!(scope, ScopeReach::Moved(_));
+        self.follows_scroll |= !self.open.iter().any(in_move);
     }
 
     /// Notes that what was drawn where the replay stands is not what a measure of it draws.
@@ -408,13 +443,29 @@ impl FragmentReach {
         self.open(ScopeReach::Moved(by));
     }
 
+    /// Opens a scope that moves what is drawn in it by `by`, and on along `track`: what that brings
+    /// under the clips is shown.
+    pub(super) fn open_scroll(&mut self, by: Offset, track: Option<&TransformTrack>) {
+        self.open_move(by);
+        if let Cull::To(seen) = &mut self.cull
+            && let Some(offsets) = track.and_then(TransformTrack::scrolls_over)
+        {
+            *seen = Rect::from_ltrb(
+                seen.left() - offsets.right(),
+                seen.top() - offsets.bottom(),
+                seen.right() - offsets.left(),
+                seen.bottom() - offsets.top(),
+            );
+        }
+    }
+
     /// Whether the scope opened last is one of [`Self::open_move`].
     pub(super) fn is_in_move(&self) -> bool {
         matches!(self.open.last(), Some((_, _, ScopeReach::Moved(_))))
     }
 
     fn open(&mut self, scope: ScopeReach) {
-        let outside = std::mem::replace(&mut self.drawn, Drawn::NOTHING);
+        let outside = std::mem::replace(&mut self.drawn_reach, DrawnReach::NOTHING);
         self.open.push((outside, self.cull, scope));
         self.cull = scope.cull(self.cull);
     }
@@ -422,8 +473,8 @@ impl FragmentReach {
     /// Closes the scope opened last.
     pub(super) fn close(&mut self) {
         if let Some((outside, cull, scope)) = self.open.pop() {
-            let inside = std::mem::replace(&mut self.drawn, outside);
-            self.drawn.add(Drawn {
+            let inside = std::mem::replace(&mut self.drawn_reach, outside);
+            self.drawn_reach.add(DrawnReach {
                 all: scope.close(inside.all),
                 // A scope the scene reads shows though nothing is drawn in it.
                 shown: match scope {
@@ -445,13 +496,13 @@ impl FragmentReach {
 
     /// What the walk learned of the whole fragment. Where a paint that read its anchor draws
     /// follows the anchor and not the node.
-    pub(super) fn finish(&self, read_anchor: bool) -> Walked {
+    pub(super) fn finish(&self, read_anchor: bool) -> WalkReport {
         debug_assert!(
             self.open.is_empty(),
             "BUG: a fragment's scopes are balanced"
         );
         let cull = self.outside;
-        let Drawn { all, shown } = self.drawn;
+        let DrawnReach { all, shown } = self.drawn_reach;
         let (reach, shown) = match self.own {
             _ if read_anchor => (Reach::Pinned, Some(Reach::Pinned)),
             OwnReach::Ink => (all, shown),
@@ -471,17 +522,18 @@ impl FragmentReach {
                 (filled, shows.or(shown.map(Reach::filled)))
             }
         };
-        Walked {
+        WalkReport {
             reach,
             shown,
             measurable: self.measurable,
+            follows_scroll: self.follows_scroll,
         }
     }
 }
 
 /// What a walk of a subtree learned of it.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Walked {
+pub(super) struct WalkReport {
     /// How far its ink reaches: what every part of it drew, the parts the clips hide included.
     pub(super) reach: Reach,
     /// How far the parts of it reach that show through the clips it was walked under: some ink
@@ -498,15 +550,20 @@ pub(super) struct Walked {
     /// whose content has to be served to be bounded, the filled box of a node whose
     /// paint panicked, or a run whose painter read back what it drew.
     pub(super) measurable: bool,
+    /// Whether it holds a child that keeps its place while a track scrolls the space around the subtree
+    /// (ADR-0639 §4), whose layer follows that track, or a sliver past the edge that it may bring in:
+    /// the stretch of the subtree is then bound to the track.
+    pub(super) follows_scroll: bool,
 }
 
-impl Walked {
+impl WalkReport {
     /// What a walk of something that reaches `reach` as a whole learned under `cull`.
     pub(super) fn of(reach: Reach, cull: Cull) -> Self {
         Self {
             reach,
             shown: reach.shows_through(cull).then_some(reach),
             measurable: true,
+            follows_scroll: false,
         }
     }
 
@@ -521,7 +578,7 @@ impl Walked {
 
 /// What the last walk of a child learned of it.
 #[derive(Clone, Copy, Debug)]
-struct Learned {
+struct ChildReport {
     /// The child's count, whose slot is the place this stands at.
     count: Count,
     /// The pass that walked it.
@@ -538,14 +595,14 @@ struct Learned {
     paint_only: bool,
 }
 
-impl Learned {
+impl ChildReport {
     fn rect(&self) -> Option<[f32; 4]> {
         self.bounded.then_some(self.edges)
     }
 }
 
 // One slot for each render object up to the last walked child.
-const _: () = assert!(size_of::<Option<Learned>>() == 28);
+const _: () = assert!(size_of::<Option<ChildReport>>() == 28);
 
 /// What the last walk of each child learned, of the children of a parent with several.
 ///
@@ -556,7 +613,7 @@ const _: () = assert!(size_of::<Option<Learned>>() == 28);
 /// is its owner's, and every id it is asked of is one its own walk resolved (ADR-0565 §2).
 #[derive(Debug, Default)]
 pub(super) struct ReachCache {
-    learned: Vec<Option<Learned>>,
+    child_reports: Vec<Option<ChildReport>>,
     /// The pass being made: see [`Self::kept`].
     pass: u32,
     /// The unions of what is kept of neighbours, for the parents with many children.
@@ -577,7 +634,7 @@ impl ReachCache {
 
     /// Forgets every reach: the recordings they were read from are no longer the scene's.
     pub(in crate::pipeline::owner) fn clear(&mut self) {
-        self.learned.clear();
+        self.child_reports.clear();
         self.blocks.clear();
         self.stretches.clear();
     }
@@ -585,10 +642,10 @@ impl ReachCache {
     /// Forgets how far `child` reaches: something below it changed without a mark that
     /// reaches it, or it is painted where no reach of it is asked for.
     pub(super) fn forget(&mut self, child: RenderId) {
-        if let Some(Some(learned)) = self.learned.get_mut(child.index() as usize)
-            && learned.count == child.name().count()
+        if let Some(Some(child_report)) = self.child_reports.get_mut(child.index() as usize)
+            && child_report.count == child.name().count()
         {
-            learned.bounded = false;
+            child_report.bounded = false;
         }
     }
 
@@ -607,8 +664,13 @@ impl ReachCache {
     /// Keeps what a walk of `child` at `origin` learned, in place of what the last one did, and
     /// answers it with its reach as kept: widened to the `f32`s that hold it. A reach the cache does
     /// not hold is answered as it is.
-    pub(super) fn keep(&mut self, child: RenderId, origin: Offset, walked: Walked) -> Walked {
-        let rect = match walked.reach {
+    pub(super) fn keep(
+        &mut self,
+        child: RenderId,
+        origin: Offset,
+        report: WalkReport,
+    ) -> WalkReport {
+        let rect = match report.reach {
             Reach::Nothing => Some([1.0, 1.0, 0.0, 0.0]),
             Reach::Within(rect) => {
                 let local = rect.translate_offset(-origin);
@@ -631,39 +693,39 @@ impl ReachCache {
             Reach::Unbounded | Reach::Pinned => None,
         };
         let index = child.index() as usize;
-        if self.learned.len() <= index {
-            self.learned.resize(index + 1, None);
+        if self.child_reports.len() <= index {
+            self.child_reports.resize(index + 1, None);
         }
-        self.learned[index] = Some(Learned {
+        self.child_reports[index] = Some(ChildReport {
             count: child.name().count(),
             pass: self.pass,
             edges: rect.unwrap_or_default(),
             bounded: rect.is_some(),
-            paint_only: !walked.measurable || rect.is_none(),
+            paint_only: !report.measurable || rect.is_none(),
         });
-        Walked {
-            reach: rect.map_or(walked.reach, |rect| reach_at(rect, origin)),
-            ..walked
+        WalkReport {
+            reach: rect.map_or(report.reach, |rect| reach_at(rect, origin)),
+            ..report
         }
     }
 
-    fn learned(&self, child: RenderId) -> Option<&Learned> {
-        self.learned
+    fn child_report(&self, child: RenderId) -> Option<&ChildReport> {
+        self.child_reports
             .get(child.index() as usize)?
             .as_ref()
-            .filter(|learned| learned.count == child.name().count())
+            .filter(|child_report| child_report.count == child.name().count())
     }
 
     /// Whether what the last walk of `child` learned holds, as [`Self::kept`] reads it.
     pub(super) fn holds(&self, child: RenderId, owes: bool) -> bool {
         self.standing(child, owes)
-            .is_some_and(|learned| learned.bounded)
+            .is_some_and(|child_report| child_report.bounded)
     }
 
     /// What the last walk of `child` learned, while it holds.
-    fn standing(&self, child: RenderId, owes: bool) -> Option<&Learned> {
-        self.learned(child)
-            .filter(|learned| !owes || learned.pass == self.pass)
+    fn standing(&self, child: RenderId, owes: bool) -> Option<&ChildReport> {
+        self.child_report(child)
+            .filter(|child_report| !owes || child_report.pass == self.pass)
     }
 
     /// What a walk of `child` at `origin` under `cull` would learn, while what the last walk
@@ -676,19 +738,21 @@ impl ReachCache {
         owes: bool,
         origin: Offset,
         cull: Cull,
-    ) -> Option<Walked> {
-        let learned = self.standing(child, owes)?;
-        Some(Walked {
-            measurable: !learned.paint_only,
-            ..Walked::of(reach_at(learned.rect()?, origin), cull)
+    ) -> Option<WalkReport> {
+        let child_report = self.standing(child, owes)?;
+        Some(WalkReport {
+            measurable: !child_report.paint_only,
+            // It is asked of a child that is left out, which holds nothing.
+            follows_scroll: false,
+            ..WalkReport::of(reach_at(child_report.rect()?, origin), cull)
         })
     }
 
     /// Whether a measure of `child` is not worth its walk: the last walk found that only a
     /// paint tells how far it reaches.
     pub(super) fn is_paint_only(&self, child: RenderId) -> bool {
-        self.learned(child)
-            .is_some_and(|learned| learned.paint_only)
+        self.child_report(child)
+            .is_some_and(|child_report| child_report.paint_only)
     }
 }
 
@@ -715,7 +779,7 @@ mod tests {
         let turn = flui_layer::TransformLayer::at_rest(
             flui_foundation::geometry::Matrix4::rotation_z(0.5),
         );
-        OwnReach::of(&[flui_layer::Effect::from(turn)])
+        OwnReach::of(&[flui_layer::EffectLayer::from(turn)])
     }
 
     /// The clip `rect`, with no other clip around it.
@@ -726,7 +790,7 @@ mod tests {
     impl ReachCache {
         /// Keeps the reach a walk that no clip hides learned, and answers it as kept.
         fn keep_reach(&mut self, child: RenderId, origin: Offset, reach: Reach) -> Reach {
-            self.keep(child, origin, Walked::of(reach, Cull::Open))
+            self.keep(child, origin, WalkReport::of(reach, Cull::Open))
                 .reach
         }
 
@@ -784,12 +848,12 @@ mod tests {
         let ink = Reach::Within(rect(0.0, 0.0, 10.0, 10.0));
         for (cull, shows) in [(near, true), (far, false)] {
             for measurable in [true, false] {
-                let walked = Walked {
+                let report = WalkReport {
                     measurable,
-                    ..Walked::of(ink, cull)
+                    ..WalkReport::of(ink, cull)
                 };
-                assert_eq!(walked.shown, shows.then_some(ink));
-                let answered = cache.keep(child, Offset::ZERO, walked);
+                assert_eq!(report.shown, shows.then_some(ink));
+                let answered = cache.keep(child, Offset::ZERO, report);
                 assert_eq!(cache.is_paint_only(child), !measurable);
                 let kept = cache.kept(child, false, Offset::ZERO, cull);
                 assert_eq!(
@@ -938,7 +1002,7 @@ mod tests {
     }
 
     /// What a walk of a fragment that draws `parts` learns under `cull`.
-    fn walk_of(cull: Cull, parts: &[Reach]) -> Walked {
+    fn walk_of(cull: Cull, parts: &[Reach]) -> WalkReport {
         let mut fragment = FragmentReach::new(cull, OwnReach::Ink);
         for &part in parts {
             fragment.add(part);
@@ -951,15 +1015,15 @@ mod tests {
         let above = Reach::Within(rect(0.0, 0.0, 10.0, 10.0));
         let below = Reach::Within(rect(0.0, 90.0, 10.0, 100.0));
         let between = clip(rect(0.0, 40.0, 10.0, 60.0));
-        let walked = walk_of(between, &[above, below]);
-        assert!(!walked.reach.hidden_by(between));
+        let report = walk_of(between, &[above, below]);
+        assert!(!report.reach.hidden_by(between));
         assert_eq!(
-            walked.shown, None,
+            report.shown, None,
             "the box around the two lies in the clip, and neither part does"
         );
         let inside = Reach::Within(rect(0.0, 50.0, 10.0, 51.0));
-        let walked = walk_of(between, &[above, inside]);
-        assert_eq!(walked.shown, Some(inside), "the part above is not counted");
+        let report = walk_of(between, &[above, inside]);
+        assert_eq!(report.shown, Some(inside), "the part above is not counted");
         assert_eq!(walk_of(Cull::Open, &[above]).shown, Some(above));
         assert_eq!(walk_of(Cull::Open, &[Reach::Nothing]).shown, None);
         assert_eq!(
@@ -968,10 +1032,11 @@ mod tests {
         );
         // A child answers for itself: a boundary it slotted shows wherever its ink is.
         let mut fragment = FragmentReach::new(between, OwnReach::Ink);
-        let slotted = Walked {
+        let slotted = WalkReport {
             reach: above,
             shown: Some(above),
             measurable: false,
+            follows_scroll: false,
         };
         fragment.add_child(slotted);
         assert_eq!(fragment.finish(false), slotted);
@@ -991,10 +1056,10 @@ mod tests {
         fragment.add(ink);
         fragment.add(hidden);
         fragment.close();
-        let walked = fragment.finish(false);
-        assert_eq!(walked.reach, Reach::Within(rect(0.0, 0.0, 21.0, 70.0)));
+        let report = fragment.finish(false);
+        assert_eq!(report.reach, Reach::Within(rect(0.0, 0.0, 21.0, 70.0)));
         assert_eq!(
-            walked.shown,
+            report.shown,
             Some(Reach::Within(rect(0.0, 0.0, 21.0, 40.0))),
             "clipped as the whole is, and without the part the window hides"
         );
@@ -1005,10 +1070,11 @@ mod tests {
         // What draws nothing and stays, as a slotted boundary does, shows outside its scope too.
         let mut fragment = FragmentReach::new(Cull::Open, OwnReach::Ink);
         fragment.open_scope(&scope, Offset::ZERO);
-        fragment.add_child(Walked {
+        fragment.add_child(WalkReport {
             reach: Reach::Nothing,
             shown: Some(Reach::Nothing),
             measurable: false,
+            follows_scroll: false,
         });
         fragment.close();
         assert_eq!(fragment.finish(false).shown, Some(Reach::Nothing));
@@ -1068,9 +1134,9 @@ mod tests {
             assert_eq!(does, ScopeReach::Clipped(seen), "grown by the edge once");
             fragment.add(ink);
             fragment.close();
-            let walked = fragment.finish(false);
-            assert_eq!(walked.shown.is_some(), shows, "a clip at {origin:?}");
-            assert_eq!(walked.reach.hidden_by(window), !shows);
+            let report = fragment.finish(false);
+            assert_eq!(report.shown.is_some(), shows, "a clip at {origin:?}");
+            assert_eq!(report.reach.hidden_by(window), !shows);
         }
         // A scope the scene reads shows though nothing is drawn in it.
         let mut fragment = FragmentReach::new(Cull::Shut, OwnReach::Ink);
@@ -1085,20 +1151,20 @@ mod tests {
         fragment.close();
         assert_eq!(
             fragment.finish(false),
-            Walked::of(Reach::Pinned, Cull::Shut)
+            WalkReport::of(Reach::Pinned, Cull::Shut)
         );
     }
 
     #[test]
     fn a_fragment_reaches_as_far_as_the_class_of_its_own_effects_says() {
-        use flui_layer::{ColorFilterLayer, Effect, ImageFilterLayer};
+        use flui_layer::{ColorFilterLayer, EffectLayer, ImageFilterLayer};
         use flui_painting::paint::{BlendMode, ColorFilter, FilterLength, ImageFilter, TileMode};
         use flui_painting::styling::Color;
 
         const SIGMA: FilterLength = FilterLength::new(4.0);
         // Lengths of 20 and 20 are on the step of 64, and the kernel's pixel is two edges.
         const MARGIN: f64 = 66.0;
-        let own = |effect: Effect| OwnReach::of(&[effect]);
+        let own = |effect: EffectLayer| OwnReach::of(&[effect]);
         let blur = |filter| own(ImageFilterLayer::new(filter).into());
         let near = blur(ImageFilter::blur(SIGMA));
         let tiled = blur(ImageFilter::blur_with_tile_mode(
@@ -1160,10 +1226,10 @@ mod tests {
             };
             assert_eq!(fragment.cull(), open, "{name}: the clips inside it");
             fragment.add(inked);
-            let walked = fragment.finish(false);
-            assert_eq!((walked.reach, walked.shown), (reach, shown), "{name}");
+            let report = fragment.finish(false);
+            assert_eq!((report.reach, report.shown), (reach, shown), "{name}");
             assert_eq!(
-                walked.reach.hidden_by(window),
+                report.reach.hidden_by(window),
                 shown.is_none(),
                 "{name}, measured"
             );
@@ -1184,9 +1250,9 @@ mod tests {
 
         // What only a paint answers for is in the content, and stays there.
         let mut fragment = FragmentReach::new(window, near);
-        fragment.add_child(Walked::of(at(500.0), Cull::Open).painted_only());
-        let walked = fragment.finish(false);
-        assert_eq!((walked.reach, walked.shown), (anywhere, Some(anywhere)));
+        fragment.add_child(WalkReport::of(at(500.0), Cull::Open).painted_only());
+        let report = fragment.finish(false);
+        assert_eq!((report.reach, report.shown), (anywhere, Some(anywhere)));
     }
 
     #[test]
@@ -1206,10 +1272,10 @@ mod tests {
             let mut own = FragmentReach::new(outside, turned_by_itself());
             own.add(far);
             for fragment in [recorded, own] {
-                let walked = fragment.finish(false);
-                assert_eq!((walked.reach, walked.shown), (Reach::Unbounded, shown));
+                let report = fragment.finish(false);
+                assert_eq!((report.reach, report.shown), (Reach::Unbounded, shown));
                 assert_eq!(
-                    walked.reach.hidden_by(outside),
+                    report.reach.hidden_by(outside),
                     shown.is_none(),
                     "the reach a measure answers says the same"
                 );

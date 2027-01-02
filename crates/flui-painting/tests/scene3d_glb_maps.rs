@@ -326,8 +326,8 @@ fn a_vertex_stands_where_its_maps_are_read() {
 /// Red-check: a surface whose map is left out glows whole
 /// ```diff
 /// src/scene3d/glb/materials.rs
-/// -        Taken::LeftOut => material.emissive = [0.0; 3],
-/// +        Taken::LeftOut => {}
+/// -        MapLookup::LeftOut => material.emissive = [0.0; 3],
+/// +        MapLookup::LeftOut => {}
 /// ```
 #[test]
 fn the_maps_of_a_file_lie_at_two_pairs_of_coordinates() {
@@ -413,8 +413,8 @@ fn a_map_without_coordinates_shows_its_corner() {
 /// Red-check: a picture that could not be read is one left out
 /// ```diff
 /// src/scene3d/glb/materials.rs
-/// -            None => Taken::Nothing,
-/// +            None => Taken::LeftOut,
+/// -            None => MapLookup::Nothing,
+/// +            None => MapLookup::LeftOut,
 /// ```
 #[test]
 fn a_picture_that_could_not_be_read_leaves_its_factors() {

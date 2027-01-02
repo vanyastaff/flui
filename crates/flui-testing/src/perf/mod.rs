@@ -11,5 +11,5 @@ mod baseline;
 mod instructions;
 mod window;
 
-pub use baseline::{BLESS_COMMAND, Baselines, Held};
-pub use window::{Cost, MEASURED_STEPS, Measured, measure};
+pub use baseline::{BLESS_COMMAND, BaselineHold, Baselines};
+pub use window::{Cost, MEASURED_STEPS, WindowMeasure, measure};

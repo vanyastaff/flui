@@ -14,10 +14,10 @@
 use std::any::{Any, TypeId};
 use std::time::Duration;
 
-use flui_protocol::client::{CallError, ClockReading, Connection, EndChecks, Performed};
+use flui_protocol::client::{ActionReport, CallError, ClockReading, Connection, EndChecks};
 use flui_protocol::error::HandleKind;
 use flui_protocol::input::{ActionSequence, InputParams, InputPolicy};
-use flui_protocol::method::{Addressed, InputPerformActions, Method as _, WindowMethod};
+use flui_protocol::method::{InputPerformActions, Method as _, TargetsWindow, WindowMethod};
 use flui_protocol::report::{Check, UnpassedCheck};
 use flui_protocol::snapshot::Snapshot;
 use flui_protocol::tree::WindowId;
@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 
 use crate::compose;
 use crate::driver::Driver;
-use crate::error::{Awaited, Error, Result};
+use crate::error::{AwaitedCondition, Error, Result};
 
 impl Connection for Driver {
     fn window(&mut self) -> Result<WindowId, CallError> {
@@ -67,13 +67,13 @@ impl Connection for Driver {
         self.timeout
     }
 
-    fn perform(&mut self, actions: &ActionSequence) -> Result<Performed, CallError> {
+    fn perform(&mut self, actions: &ActionSequence) -> Result<ActionReport, CallError> {
         let window = self
             .connection_window()
             .map_err(|error| call_error(self, None, error))?;
         self.window(window)
             .perform(actions.clone())
-            .map(Performed::from)
+            .map(ActionReport::from)
             .map_err(|error| call_error(self, Some(window), error))
     }
 
@@ -145,7 +145,7 @@ impl Connection for Driver {
 /// timeout included, is answered as it stands.
 fn call_error(driver: &mut Driver, window: Option<WindowId>, error: Error) -> CallError {
     if let Error::Timeout {
-        awaited: Awaited::Agent | Awaited::App,
+        awaited: AwaitedCondition::Agent | AwaitedCondition::App,
         ..
     } = error
     {
@@ -249,9 +249,9 @@ pub fn call_by_name<C: Connection>(
                 "the connection drives window {driven}, and the call names window {window}"
             )));
         }
-        let performed = connection.perform(&actions)?;
+        let action_report = connection.perform(&actions)?;
         return answered(serde_json::to_value(json!({
-            "via": performed.via, "effect": performed.effect, "observed": performed.observed,
+            "via": action_report.via, "effect": action_report.effect, "observed": action_report.observed,
         })));
     }
     macro_rules! window_methods {

@@ -43,7 +43,7 @@ retire normally when superseded; opaque payloads retain ADR-0119's policy.
 
 The foundation `panic::PanicRecovery` owns the first failure and alone completes
 delivery. Its `RecoveryScope` lends that custody without owning a payload or a
-completion capability. Animation controller delivery and Vsync borrow it through their actual
+completion capability. Animation controller delivery and AnimationRegistry borrow it through their actual
 call paths. A notifier entered during an earlier frame failure inherits that
 custody. Channel-local delivery depth and a failure latch cover nested calls
 through independent handles to the same channel; no production ambient recovery

@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use flui_platform::video::{Heard, Stop};
+use flui_platform::video::{AudioMixing, Stop};
 use objc2::runtime::AnyObject;
 use objc2::sel;
 use objc2_av_foundation::{
@@ -27,11 +27,11 @@ use super::hearing::{Event, Hearing};
 /// an application that chose how it is heard keeps its choice.
 #[derive(Debug, Default)]
 pub(super) struct Sound {
-    wishes: RefCell<Vec<Rc<Cell<Option<Heard>>>>>,
+    wishes: RefCell<Vec<Rc<Cell<Option<AudioMixing>>>>>,
     /// What the session was told for them.
-    is: Cell<Option<Heard>>,
+    is: Cell<Option<AudioMixing>>,
     /// The category it was given by this, for them.
-    set: Cell<Option<Heard>>,
+    set: Cell<Option<AudioMixing>>,
     has_stopped_others: Cell<bool>,
 }
 
@@ -39,7 +39,7 @@ pub(super) struct Sound {
 #[derive(Debug)]
 pub(super) struct Wish {
     sound: Rc<Sound>,
-    wish: Rc<Cell<Option<Heard>>>,
+    wish: Rc<Cell<Option<AudioMixing>>>,
 }
 
 impl Wish {
@@ -53,9 +53,9 @@ impl Wish {
     }
 
     /// The video plays and is heard so, or does not play.
-    pub(super) fn is(&self, heard: Option<Heard>) {
-        if self.wish.replace(heard) != heard {
-            self.sound.follows();
+    pub(super) fn set_heard(&self, mixing: Option<AudioMixing>) {
+        if self.wish.replace(mixing) != mixing {
+            self.sound.update_session();
         }
     }
 
@@ -77,22 +77,22 @@ impl Wish {
 impl Drop for Wish {
     fn drop(&mut self) {
         (self.sound.wishes.borrow_mut()).retain(|wish| !Rc::ptr_eq(wish, &self.wish));
-        self.sound.follows();
+        self.sound.update_session();
     }
 }
 
 impl Sound {
     /// Has the session do what the videos want together: one that is heard alone counts for all.
-    fn follows(&self) {
+    fn update_session(&self) {
         let wishes = self.wishes.borrow();
-        let is_any = |heard| wishes.iter().any(|wish| wish.get() == Some(heard));
-        let heard = if is_any(Heard::Alone) {
-            Some(Heard::Alone)
+        let is_any = |mixing| wishes.iter().any(|wish| wish.get() == Some(mixing));
+        let mixing = if is_any(AudioMixing::Alone) {
+            Some(AudioMixing::Alone)
         } else {
-            is_any(Heard::Mixed).then_some(Heard::Mixed)
+            is_any(AudioMixing::Mixed).then_some(AudioMixing::Mixed)
         };
         drop(wishes);
-        if self.is.replace(heard) == heard {
+        if self.is.replace(mixing) == mixing {
             return;
         }
         // SAFETY: calls on the application's session from the main thread, with constants of the
@@ -110,19 +110,19 @@ impl Sound {
                 self.has_stopped_others.set(false);
                 return;
             }
-            self.set.set(heard);
-            if heard.is_none() && self.has_stopped_others.take() {
+            self.set.set(mixing);
+            if mixing.is_none() && self.has_stopped_others.take() {
                 // What it stopped goes on.
                 let _ = session.setActive_withOptions_error(
                     false,
                     AVAudioSessionSetActiveOptions::NotifyOthersOnDeactivation,
                 );
             }
-            let next = heard.map_or(Some(system), category);
+            let next = mixing.map_or(Some(system), category);
             if let Some(next) = next {
                 let _ = session.setCategory_error(next);
             }
-            if heard == Some(Heard::Alone) {
+            if mixing == Some(AudioMixing::Alone) {
                 self.has_stopped_others.set(true);
                 let _ = session.setActive_error(true);
             }
@@ -131,12 +131,12 @@ impl Sound {
 }
 
 /// How the system calls a sound that is heard so.
-fn category(heard: Heard) -> Option<&'static AVAudioSessionCategory> {
+fn category(mixing: AudioMixing) -> Option<&'static AVAudioSessionCategory> {
     // SAFETY: constants of the framework's.
     unsafe {
-        match heard {
-            Heard::Alone => AVAudioSessionCategoryPlayback,
-            Heard::Mixed => AVAudioSessionCategoryAmbient,
+        match mixing {
+            AudioMixing::Alone => AVAudioSessionCategoryPlayback,
+            AudioMixing::Mixed => AVAudioSessionCategoryAmbient,
         }
     }
 }

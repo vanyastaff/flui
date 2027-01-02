@@ -9,7 +9,7 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use flui_foundation::inspect::{Shared, ToValue, Value};
+use flui_foundation::inspect::{SharedObject, ToValue, Value};
 
 /// An opaque name for the node (or nodes) that declare it.
 ///
@@ -50,7 +50,7 @@ impl fmt::Debug for SemanticsAnchor {
 /// Which nodes name the same anchor, never the anchor's address.
 impl ToValue for SemanticsAnchor {
     fn to_value(&self) -> Value<'_> {
-        Value::Shared(Shared::arc("SemanticsAnchor", &self.0))
+        Value::Shared(SharedObject::arc("SemanticsAnchor", &self.0))
     }
 }
 

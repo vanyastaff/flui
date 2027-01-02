@@ -1,7 +1,7 @@
 //! Inherited presentation data and subtree-scoped presentation services:
 //! [`MediaQuery`]/[`MediaQueryData`], the gesture arena and its inherited
 //! input policy ([`GestureArenaScope`], [`GesturePolicy`]), the shared
-//! frame registry for implicitly-animated widgets ([`VsyncScope`]), and the
+//! frame registry for implicitly-animated widgets ([`AnimationRegistryScope`]), and the
 //! presentation's root focus scope ([`FocusTreeRoot`]); and the platform whose
 //! conventions the subtree follows ([`PlatformConvention`]).
 //!
@@ -27,16 +27,16 @@
 //! These require platform event plumbing (accessibility bridge, IME state)
 //! that lives above this layer.
 
+mod animation_registry_scope;
 mod floating_keyboard;
 mod focus_tree_root;
 mod gesture_arena_scope;
 mod media_query;
 mod platform_convention;
-mod vsync_scope;
 
+pub use animation_registry_scope::AnimationRegistryScope;
 pub use floating_keyboard::FloatingKeyboard;
 pub use focus_tree_root::{FocusTreeRoot, FocusTreeRootState};
 pub use gesture_arena_scope::{GestureArenaScope, GestureArenaScopeState, GesturePolicy};
 pub use media_query::{MediaQuery, MediaQueryData};
 pub use platform_convention::PlatformConvention;
-pub use vsync_scope::VsyncScope;

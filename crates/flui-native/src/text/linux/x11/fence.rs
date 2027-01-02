@@ -8,7 +8,7 @@ use std::num::NonZeroU64;
 use flui_foundation::{IdExhausted, IdMint};
 
 /// One focus asked of the input method, named again by its answer
-/// ([`Heard::Fenced`](super::bus::Heard::Fenced)). Minted by its window's
+/// ([`BusEvent::Fenced`](super::bus::BusEvent::Fenced)). Minted by its window's
 /// [`Fences`] and compared only with that window's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Fence(NonZeroU64);

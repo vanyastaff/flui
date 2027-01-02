@@ -167,7 +167,8 @@ fn along(alignment: Alignment, free: Size) -> Offset {
 /// `RenderPositionedBox.performLayout`: under bounded constraints and no
 /// factor the box takes `constraints.biggest`, and the child, laid out under
 /// the loosened constraints, sits at `alignment.alongOffset(size - child)`.
-pub(super) fn harness_align_places_its_child_at_each_of_nine_alignments() {
+#[test]
+fn harness_align_places_its_child_at_each_of_nine_alignments() {
     let mut mismatches = Mismatches::default();
     for (name, alignment) in NINE_ALIGNMENTS {
         let run = frame(
@@ -198,7 +199,8 @@ pub(super) fn harness_align_places_its_child_at_each_of_nine_alignments() {
 /// `RenderPositionedBox.performLayout`: an axis shrink-wraps when it has a
 /// factor or is unbounded, to `child · (factor ?? 1)`, and the result is
 /// `constraints.constrain`ed; an axis that does neither takes the maximum.
-pub(super) fn harness_align_factors_size_the_box_from_its_child() {
+#[test]
+fn harness_align_factors_size_the_box_from_its_child() {
     let mut mismatches = Mismatches::default();
     let cases: [(&str, RenderAlign, BoxConstraints, Size, Offset); 7] = [
         (
@@ -336,7 +338,8 @@ fn distributed(alignment: MainAxisAlignment, free: f64, count: usize) -> (f64, f
 /// position is `leading + Σ(previous extents) + i·(between + spacing)`
 /// from the start edge; right-to-left and upward flexes start at the far
 /// edge, so their position is `200 − that − extent`.
-pub(super) fn harness_flex_main_axis_alignment_distributes_free_space() {
+#[test]
+fn harness_flex_main_axis_alignment_distributes_free_space() {
     let mut mismatches = Mismatches::default();
     let extents = [20.0, 30.0, 30.0];
     for alignment in MAIN_AXIS_ALIGNMENTS {
@@ -420,7 +423,8 @@ pub(super) fn harness_flex_main_axis_alignment_distributes_free_space() {
 /// and the bottom for one read up, the left for a column read left-to-right
 /// and the right for one read right-to-left. Baseline places each child at
 /// `max(baseline) − its baseline`.
-pub(super) fn harness_flex_cross_axis_alignment_places_children_across() {
+#[test]
+fn harness_flex_cross_axis_alignment_places_children_across() {
     let mut mismatches = Mismatches::default();
     // Row 200×100, children 20×10, 30×20, 30×30 at x = 0, 20, 50.
     let xs = [0.0, 20.0, 50.0];
@@ -640,7 +644,8 @@ pub(super) fn harness_flex_cross_axis_alignment_places_children_across() {
 /// (`Σ extents + (n−1)·spacing`), which leaves no free space, so every
 /// alignment packs from the start. The cross extent is the largest child's,
 /// constrained, or the cross maximum for a stretched flex.
-pub(super) fn harness_flex_main_axis_size_decides_the_main_extent() {
+#[test]
+fn harness_flex_main_axis_size_decides_the_main_extent() {
     let mut mismatches = Mismatches::default();
     let cases: [(&str, RenderFlex, BoxConstraints, Size, [f64; 3]); 6] = [
         (
@@ -718,7 +723,8 @@ pub(super) fn harness_flex_main_axis_size_decides_the_main_extent() {
 /// `free · flex / Σflex`. A tight child takes its share exactly; a loose
 /// one takes at most its share, and the space it leaves is free space the
 /// main-axis alignment distributes.
-pub(super) fn harness_flex_factors_split_the_remaining_space() {
+#[test]
+fn harness_flex_factors_split_the_remaining_space() {
     let mut mismatches = Mismatches::default();
     let tight = |flex| Some(FlexParentData::flexible(flex).with_fit(FlexFit::Tight));
     let loose = |flex| Some(FlexParentData::flexible(flex).with_fit(FlexFit::Loose));
@@ -821,7 +827,8 @@ pub(super) fn harness_flex_factors_split_the_remaining_space() {
 /// unbounded main extent, subtract their main intrinsics plus spacing from a
 /// finite `main_extent`, and divide the remaining main extent across flexible
 /// children in proportion to their flex factors.
-pub(super) fn harness_flex_cross_intrinsics_allocate_remaining_main_extent_by_flex() {
+#[test]
+fn harness_flex_cross_intrinsics_allocate_remaining_main_extent_by_flex() {
     // Row at width 180, spacing 5 across 3 children (2 * 5 = 10 spacing):
     // - Child 0 (flex 1 of 3 -> allocated width 40): AreaLeaf area 1200 -> height 1200 / 40 = 30.
     // - Child 1 (inflexible): AreaLeaf max_width 50, area 1000 -> intrinsic width 50, height at 50 is 20
@@ -921,7 +928,8 @@ pub(super) fn harness_flex_cross_intrinsics_allocate_remaining_main_extent_by_fl
 /// under RTL and the bottom one under `VerticalDirection::Up`. Every alignment
 /// mirrors: a flipped child stands where the plain one does, measured from the
 /// other edge.
-pub(super) fn harness_flex_main_axis_alignment_mirrors_a_lone_child() {
+#[test]
+fn harness_flex_main_axis_alignment_mirrors_a_lone_child() {
     let mut mismatches = Mismatches::default();
     let free = 200.0 - 30.0;
     for (alignment, from_start) in [
@@ -989,7 +997,8 @@ pub(super) fn harness_flex_main_axis_alignment_mirrors_a_lone_child() {
 /// 6000 that would like 300 is 60 tall in a wrap of 100, not the 20 of its
 /// unwrapped width. A vertical wrap answers its width the same way. A wrap without
 /// children takes nothing.
-pub(super) fn harness_wrap_intrinsic_cross_extent_bounds_a_child_by_the_wrap() {
+#[test]
+fn harness_wrap_intrinsic_cross_extent_bounds_a_child_by_the_wrap() {
     let wide = || {
         box_node(AreaLeaf {
             min_width: 10.0,
@@ -1045,7 +1054,8 @@ pub(super) fn harness_wrap_intrinsic_cross_extent_bounds_a_child_by_the_wrap() {
 /// are treated as inflexible in Pass 1 and contribute zero to `total_flex`, and
 /// `i32::MAX` flex factors sum in `i64` without overflow across layout and
 /// intrinsics.
-pub(super) fn harness_flex_non_positive_flex_factor_lays_out_as_inflexible() {
+#[test]
+fn harness_flex_non_positive_flex_factor_lays_out_as_inflexible() {
     for non_positive in [
         FlexParentData::default(),
         FlexParentData::flexible(0),
@@ -1210,7 +1220,8 @@ impl RenderBox for ZeroAllocDryReference {
 /// allocations beyond `flui-rendering`'s query walk, and a 12-child row spills
 /// only the scratch buffers its alignment and query path require while keeping
 /// dry queries equal to live geometry and baselines.
-pub(super) fn harness_flex_perform_layout_allocates_nothing_up_to_eight_children() {
+#[test]
+fn harness_flex_perform_layout_allocates_nothing_up_to_eight_children() {
     use flui_foundation::testing::heap::CountingAllocator;
 
     assert!(
@@ -1395,7 +1406,8 @@ pub(super) fn harness_flex_perform_layout_allocates_nothing_up_to_eight_children
 
 /// `RenderStack.layoutNonPositionedChild` places a child at
 /// `alignment.alongOffset(size − child)`.
-pub(super) fn harness_stack_aligns_its_non_positioned_children() {
+#[test]
+fn harness_stack_aligns_its_non_positioned_children() {
     let mut mismatches = Mismatches::default();
     for (name, alignment) in NINE_ALIGNMENTS {
         let stack = over(
@@ -1434,7 +1446,8 @@ pub(super) fn harness_stack_aligns_its_non_positioned_children() {
 /// `max(min, child)` = 50×40; expand under `tight(biggest)` (200×150, and so
 /// the stack); passthrough under the constraints as they are, so the child
 /// is held to the minimum 50×40, which differs from loose.
-pub(super) fn harness_stack_fit_decides_its_non_positioned_constraints() {
+#[test]
+fn harness_stack_fit_decides_its_non_positioned_constraints() {
     let mut mismatches = Mismatches::default();
     let constraints = BoxConstraints::new(50.0, 200.0, 40.0, 150.0);
     let cases = [
@@ -1503,7 +1516,8 @@ pub(super) fn harness_stack_fit_decides_its_non_positioned_constraints() {
 /// `200 − left − right`, otherwise `width` does; likewise top, bottom and
 /// height. `x = left`, else `200 − right − child`, else the alignment's x;
 /// likewise y.
-pub(super) fn harness_stack_positioned_insets_place_and_size_children() {
+#[test]
+fn harness_stack_positioned_insets_place_and_size_children() {
     let mut mismatches = Mismatches::default();
     let p = StackParentData::new;
     let cases: [(&str, StackParentData, Alignment, (Offset, Size)); 12] = [
@@ -1673,7 +1687,8 @@ fn wrap_offsets(run: &FrameRun, vertical: bool) -> Vec<(f64, f64)> {
 /// spaceAround (free/2n, free/n), spaceEvenly (free/(n+1), free/(n+1)).
 /// Both directions place the same main offsets; the second run starts 30
 /// down (or across).
-pub(super) fn harness_wrap_alignment_distributes_each_run() {
+#[test]
+fn harness_wrap_alignment_distributes_each_run() {
     let mut mismatches = Mismatches::default();
     for alignment in WRAP_ALIGNMENTS {
         let first: [f64; 3] = match alignment {
@@ -1725,7 +1740,8 @@ pub(super) fn harness_wrap_alignment_distributes_each_run() {
 /// `200 − Σ run depths − (runs−1)·run_spacing`, over the two runs as
 /// `_distributeSpace` does, then adds `run_spacing` between them. Without
 /// run spacing the free space is 200 − 50 = 150; with 30 it is 120.
-pub(super) fn harness_wrap_run_alignment_distributes_the_runs() {
+#[test]
+fn harness_wrap_run_alignment_distributes_the_runs() {
     let mut mismatches = Mismatches::default();
     for alignment in WRAP_ALIGNMENTS {
         for run_spacing in [0.0, 30.0] {
@@ -1772,7 +1788,8 @@ pub(super) fn harness_wrap_run_alignment_distributes_the_runs() {
 /// `_getChildCrossAxisOffset` does: start 0, end `depth − child`, center
 /// `(depth − child)/2`. The first run is 30 deep (children 20, 30, 10), the
 /// second 20 deep at 30 (children 20, 10).
-pub(super) fn harness_wrap_cross_alignment_places_children_in_their_run() {
+#[test]
+fn harness_wrap_cross_alignment_places_children_in_their_run() {
     let mut mismatches = Mismatches::default();
     let cases = [
         (WrapCrossAlignment::Start, [0.0, 0.0, 0.0, 30.0, 30.0]),
@@ -1804,7 +1821,8 @@ pub(super) fn harness_wrap_cross_alignment_places_children_in_their_run() {
 /// `200 − 30`, the second at `170 − 20`, and start aligns a child to the
 /// run's far edge, `run + depth − child`. A vertical wrap flips its main
 /// axis for `Up` and its cross axis for right-to-left text.
-pub(super) fn harness_wrap_spacing_and_directions_place_children() {
+#[test]
+fn harness_wrap_spacing_and_directions_place_children() {
     let mut mismatches = Mismatches::default();
     let cases: [(&str, RenderWrap, bool, [(f64, f64); 5]); 6] = [
         (
@@ -1920,7 +1938,8 @@ const FITS: [BoxFit; 7] = [
 /// box, both placed by the alignment (centre here), and the child is painted
 /// scaled `destination/source` so the source lands on the destination. The
 /// expectation is where the child's two corners land.
-pub(super) fn harness_fitted_box_maps_its_child_for_each_fit() {
+#[test]
+fn harness_fitted_box_maps_its_child_for_each_fit() {
     let mut mismatches = Mismatches::default();
     for fit in FITS {
         let small: [(f64, f64); 2] = match fit {
@@ -1978,7 +1997,8 @@ pub(super) fn harness_fitted_box_maps_its_child_for_each_fit() {
 /// The alignment places both rectangles of `applyBoxFit`: the destination
 /// at `alignment.inscribe(destination, box)` and the source at
 /// `alignment.inscribe(source, child)`.
-pub(super) fn harness_fitted_box_alignment_places_the_fitted_child() {
+#[test]
+fn harness_fitted_box_alignment_places_the_fitted_child() {
     let mut mismatches = Mismatches::default();
     let cases: [(&str, BoxFit, Alignment, (f64, f64), [(f64, f64); 2]); 5] = [
         // destination 100×100 at the left
@@ -2053,7 +2073,8 @@ fn fraction(value: f64) -> FractionFactor {
 /// child's axis tight to `max · factor`; an axis without one passes the
 /// constraints through. The box takes `constraints.constrain(child)` and
 /// places the child at `alignment.alongOffset(size − child)`.
-pub(super) fn harness_fractionally_sized_box_sizes_and_aligns_its_child() {
+#[test]
+fn harness_fractionally_sized_box_sizes_and_aligns_its_child() {
     let mut mismatches = Mismatches::default();
     let cases: [(
         &str,
@@ -2129,7 +2150,8 @@ pub(super) fn harness_fractionally_sized_box_sizes_and_aligns_its_child() {
 /// with `turns` taken modulo 4 (Dart's `%` is never negative, so −1 is 3).
 /// A 60×40 child's corners under a quarter turn clockwise: its top-left goes
 /// to the box's top-right.
-pub(super) fn harness_rotated_box_turns_swap_size_and_rotate_its_child() {
+#[test]
+fn harness_rotated_box_turns_swap_size_and_rotate_its_child() {
     let mut mismatches = Mismatches::default();
     let cases: [(i32, Size, [(f64, f64); 2]); 6] = [
         (0, Size::new(60.0, 40.0), [(0.0, 0.0), (60.0, 40.0)]),
@@ -2190,7 +2212,8 @@ pub(super) fn harness_rotated_box_turns_swap_size_and_rotate_its_child() {
 /// vertical one, `unconstrained` for none). The box takes
 /// `constraints.constrain(child)` and places the child at
 /// `alignment.alongOffset(size − child)`, negative when it overflows.
-pub(super) fn harness_constraints_transform_box_drops_the_free_axes() {
+#[test]
+fn harness_constraints_transform_box_drops_the_free_axes() {
     let mut mismatches = Mismatches::default();
     let tight = BoxConstraints::tight(Size::new(100.0, 100.0));
     let cases: [(
@@ -2276,7 +2299,8 @@ pub(super) fn harness_constraints_transform_box_drops_the_free_axes() {
 /// `RenderConstrainedBox`: the child is laid out under
 /// `additional.enforce(constraints)`, the additional constraints clamped
 /// into the incoming ones, and the box takes the child's size.
-pub(super) fn harness_constrained_box_enforces_its_constraints_within_the_parents() {
+#[test]
+fn harness_constrained_box_enforces_its_constraints_within_the_parents() {
     let mut mismatches = Mismatches::default();
     let loose = BoxConstraints::loose(Size::new(200.0, 200.0));
     let cases: [(&str, BoxConstraints, BoxConstraints, (f64, f64), Size); 5] = [
@@ -2338,7 +2362,8 @@ pub(super) fn harness_constrained_box_enforces_its_constraints_within_the_parent
 /// `RenderLimitedBox._limitConstraints`: an unbounded axis gets the maximum
 /// `constraints.constrainWidth(limit)` (or height); a bounded axis is left
 /// as it is. The limit is a maximum only, so a smaller child keeps its size.
-pub(super) fn harness_limited_box_caps_only_its_unbounded_axes() {
+#[test]
+fn harness_limited_box_caps_only_its_unbounded_axes() {
     let mut mismatches = Mismatches::default();
     let cases: [(&str, RenderLimitedBox, BoxConstraints, (f64, f64), Size); 6] = [
         (
@@ -2399,7 +2424,8 @@ pub(super) fn harness_limited_box_caps_only_its_unbounded_axes() {
 
 /// The predicted baseline is asked under the limits the layout applies: a line centred in a box
 /// 50 high at most stands below 20 px of room, not at the top of an unbounded height.
-pub(super) fn harness_limited_box_predicts_the_baseline_it_lays_out() {
+#[test]
+fn harness_limited_box_predicts_the_baseline_it_lays_out() {
     let constraints = BoxConstraints::new(0.0, 200.0, 0.0, INF);
     let line = box_node(SizedBaselineProbe {
         box_size: Size::new(30.0, 10.0),
@@ -2425,7 +2451,8 @@ pub(super) fn harness_limited_box_predicts_the_baseline_it_lays_out() {
 /// width = max width (or, unbounded, height = max height and width =
 /// height·ratio), height = width/ratio, then each maximum and minimum is
 /// applied in turn, recomputing the other side, and the result constrained.
-pub(super) fn harness_aspect_ratio_solves_its_size_from_the_constraints() {
+#[test]
+fn harness_aspect_ratio_solves_its_size_from_the_constraints() {
     let mut mismatches = Mismatches::default();
     let cases: [(&str, f64, BoxConstraints, Size); 6] = [
         (
@@ -2485,7 +2512,8 @@ pub(super) fn harness_aspect_ratio_solves_its_size_from_the_constraints() {
 
 /// `RenderPadding`: the child is laid out under `constraints.deflate(padding)`
 /// and placed at `(left, top)`; the box takes `child + padding`, constrained.
-pub(super) fn harness_padding_insets_its_child_per_edge() {
+#[test]
+fn harness_padding_insets_its_child_per_edge() {
     let mut mismatches = Mismatches::default();
     let loose = BoxConstraints::loose(Size::new(200.0, 200.0));
     let cases: [(&str, RenderPadding, BoxConstraints, Size, (Offset, Size)); 5] = [
@@ -2548,7 +2576,8 @@ pub(super) fn harness_padding_insets_its_child_per_edge() {
 /// moves is paint and hit testing: the child's origin lands at the
 /// transformed point, a hit inside the moved child finds it, and a hit
 /// where the child no longer is finds nothing.
-pub(super) fn harness_transform_and_fractional_translation_move_only_paint() {
+#[test]
+fn harness_transform_and_fractional_translation_move_only_paint() {
     let mut mismatches = Mismatches::default();
     let cases: [(&str, TreeNode, (f64, f64), (f64, f64), (f64, f64)); 3] = [
         // translate(50, 10): origin at (50, 10); (60, 20) is child (10, 10)
@@ -2636,7 +2665,8 @@ fn list(direction: AxisDirection) -> RenderFlex {
 
 /// Each child is as wide as the list may be and takes what it needs along it. A list held longer than
 /// its children keeps them at the edge it begins at.
-pub(super) fn harness_flex_as_a_list_stacks_its_children_along_each_direction() {
+#[test]
+fn harness_flex_as_a_list_stacks_its_children_along_each_direction() {
     let mut mismatches = Mismatches::default();
     let vertical = BoxConstraints::new(0.0, 100.0, 0.0, INF);
     let horizontal = BoxConstraints::new(0.0, INF, 0.0, 50.0);
@@ -2851,7 +2881,8 @@ impl FlowDelegate for BottomRowFlow {
 /// child `i` is laid out under `delegate.getConstraintsForChild(i, c)` and
 /// left at the origin; where it shows is the transform `paintChildren` gives
 /// it, which reads the flow's size and the child's.
-pub(super) fn harness_flow_sizes_constrains_and_paints_by_its_delegate() {
+#[test]
+fn harness_flow_sizes_constrains_and_paints_by_its_delegate() {
     let mut mismatches = Mismatches::default();
     let cases: [(
         &str,
@@ -3173,7 +3204,8 @@ impl RenderBox for AreaLeaf {
 /// `constrain(Σ widths, Σ rows)`. Right-to-left puts column 0 at the right.
 /// A `max` or `min` folds its operands' widths and flex factors the same way,
 /// and a flex on either operand passes through when the other has none.
-pub(super) fn harness_table_resolves_each_column_width_kind() {
+#[test]
+fn harness_table_resolves_each_column_width_kind() {
     let mut mismatches = Mismatches::default();
     let at_most_300 = BoxConstraints::new(0.0, 300.0, 0.0, INF);
     let cases: [(
@@ -3393,7 +3425,8 @@ pub(super) fn harness_table_resolves_each_column_width_kind() {
 ///   20 and 20, then 10 and 10.
 /// - A fraction's floor is its share of the maximum, so it keeps its 80 when
 ///   the content column beside it gives up the deficit of 60.
-pub(super) fn harness_table_shrinks_columns_to_their_minimums_and_stacks_rows() {
+#[test]
+fn harness_table_shrinks_columns_to_their_minimums_and_stacks_rows() {
     struct Case {
         name: &'static str,
         table: RenderTable,
@@ -3648,7 +3681,8 @@ pub(super) fn harness_table_shrinks_columns_to_their_minimums_and_stacks_rows() 
 /// the row top, `middle` at `(rowHeight − h)/2`, `bottom` at
 /// `rowHeight − h`, `fill` laid out tight to the row height. A cell without
 /// its own alignment takes the table's default.
-pub(super) fn harness_table_aligns_cells_vertically_in_their_row() {
+#[test]
+fn harness_table_aligns_cells_vertically_in_their_row() {
     let mut mismatches = Mismatches::default();
     let cases: [(
         &str,
@@ -3727,7 +3761,8 @@ pub(super) fn harness_table_aligns_cells_vertically_in_their_row() {
 /// `height − baseline`, and the row is at least `before + after` tall; a
 /// baseline cell sits at `before − its baseline`. One with no baseline stands on that line with its
 /// bottom edge, where Flutter puts its top there and so draws it past the row (CSS 2.2 §17.5.3).
-pub(super) fn harness_table_lines_baseline_cells_up_and_grows_the_row_below() {
+#[test]
+fn harness_table_lines_baseline_cells_up_and_grows_the_row_below() {
     let mut mismatches = Mismatches::default();
     let baseline = |height, alphabetic| {
         box_node(SizedBaselineProbe {
@@ -3818,7 +3853,8 @@ pub(super) fn harness_table_lines_baseline_cells_up_and_grows_the_row_below() {
 /// width 50: `start` is `0` (left to right) or `50 − w` (right to left),
 /// `end` the reverse, `center` `(50 − w)/2`. The bar is
 /// `constrain(50, Σ heights + 2·5) = (50, 70)`.
-pub(super) fn harness_overflow_bar_places_its_column_for_each_alignment_and_direction() {
+#[test]
+fn harness_overflow_bar_places_its_column_for_each_alignment_and_direction() {
     let mut mismatches = Mismatches::default();
     let widths = [30.0, 40.0, 20.0];
     // y of a, b, c: down 0, 25, 40; up 50, 35, 0 (stacked c, b, a from the top)
@@ -4045,7 +4081,8 @@ impl RenderBox for ExpandingLeaf {
 /// `applyStep(x, s) = ceil(x / s) · s` and `tighten` clamps to the incoming
 /// range. The child's intrinsic size is 45×25 and it takes the biggest size
 /// it is allowed; the box is `constrain(child)`.
-pub(super) fn harness_intrinsic_width_steps_its_child_to_whole_steps() {
+#[test]
+fn harness_intrinsic_width_steps_its_child_to_whole_steps() {
     let mut mismatches = Mismatches::default();
     let loose = BoxConstraints::new(0.0, 200.0, 0.0, 200.0);
     let cases: [(&str, Option<f64>, Option<f64>, BoxConstraints, Size); 7] = [
@@ -4121,7 +4158,8 @@ pub(super) fn harness_intrinsic_width_steps_its_child_to_whole_steps() {
 /// tightened to `child.maxIntrinsicHeight(maxWidth)`, clamped to the
 /// incoming range; the width range passes through. The child's intrinsic
 /// size is 45×25 and it takes the biggest size it is allowed.
-pub(super) fn harness_intrinsic_height_forces_its_child_to_its_intrinsic_height() {
+#[test]
+fn harness_intrinsic_height_forces_its_child_to_its_intrinsic_height() {
     let mut mismatches = Mismatches::default();
     let cases: [(&str, BoxConstraints, Size); 4] = [
         // the height is forced to 25; the width range stays, so 200
@@ -4171,7 +4209,8 @@ pub(super) fn harness_intrinsic_height_forces_its_child_to_its_intrinsic_height(
 /// incoming constraints, and it sits at `alignment.alongOffset(size −
 /// child)`. Requested 60×40 over a 100×20 child under a loose 200: free
 /// `(−40, 20)`.
-pub(super) fn harness_sized_overflow_box_claims_its_size_and_aligns_an_overflowing_child() {
+#[test]
+fn harness_sized_overflow_box_claims_its_size_and_aligns_an_overflowing_child() {
     let mut mismatches = Mismatches::default();
     for (name, alignment) in NINE_ALIGNMENTS {
         let run = frame(
@@ -4249,7 +4288,8 @@ pub(super) fn harness_sized_overflow_box_claims_its_size_and_aligns_an_overflowi
 /// the box is `constraints.biggest` for `max` and `constraints.constrain(
 /// child)` for `deferToChild`; the child sits at `alignment.alongOffset(size
 /// − child)`. Incoming at most 100×100; the child is 150×30.
-pub(super) fn harness_constrained_overflow_box_fits_and_aligns_for_each_fit() {
+#[test]
+fn harness_constrained_overflow_box_fits_and_aligns_for_each_fit() {
     let mut mismatches = Mismatches::default();
     let at_most_100 = BoxConstraints::new(0.0, 100.0, 0.0, 100.0);
     let cases: [(
@@ -4359,7 +4399,8 @@ pub(super) fn harness_constrained_overflow_box_fits_and_aligns_for_each_fit() {
 /// child with no baseline of that kind counts its height; the box is
 /// `constraints.constrain(child width, top + child height)`. The child is
 /// 40×30 with its alphabetic baseline at 20.
-pub(super) fn harness_baseline_moves_its_child_baseline_to_the_offset() {
+#[test]
+fn harness_baseline_moves_its_child_baseline_to_the_offset() {
     let mut mismatches = Mismatches::default();
     let loose = BoxConstraints::loose(Size::new(200.0, 200.0));
     let cases: [(
@@ -4496,7 +4537,8 @@ impl SingleChildLayoutDelegate for RightCenterDelegate {
 /// `delegate.getConstraintsForChild(c)`, and it sits at
 /// `delegate.getPositionForChild(size, child.size)`, with the constrained
 /// size and the child's actual one. The child is 40×40.
-pub(super) fn harness_custom_single_child_layout_feeds_its_delegate_what_it_measured() {
+#[test]
+fn harness_custom_single_child_layout_feeds_its_delegate_what_it_measured() {
     let mut mismatches = Mismatches::default();
     let cases: [(&str, BoxConstraints, Size, (Offset, Size)); 3] = [
         (
@@ -4591,7 +4633,8 @@ fn with_layout_id(node: TreeNode, id: &str) -> TreeNode {
 
 /// A layout whose children carry the ids of the last one asks the heap for nothing, and one whose
 /// children traded their ids places each where its new id belongs.
-pub(super) fn harness_custom_multi_child_layout_keeps_its_ids_between_layouts() {
+#[test]
+fn harness_custom_multi_child_layout_keeps_its_ids_between_layouts() {
     let meter = flui_rendering::testing::BoxLayoutHeapMeter::default();
     let spent = Rc::clone(&meter.layout);
     let toolbar = over(
@@ -4667,7 +4710,8 @@ pub(super) fn harness_custom_multi_child_layout_keeps_its_ids_between_layouts() 
 }
 
 /// Two children of one id, and a child its delegate forgot, fail the layout.
-pub(super) fn harness_custom_multi_child_layout_refuses_a_repeated_and_a_forgotten_id() {
+#[test]
+fn harness_custom_multi_child_layout_refuses_a_repeated_and_a_forgotten_id() {
     for extra in ["header", "aside"] {
         let toolbar = over(
             box_node(RenderCustomMultiChildLayoutBox::new(Rc::new(
@@ -4695,7 +4739,8 @@ pub(super) fn harness_custom_multi_child_layout_refuses_a_repeated_and_a_forgott
 /// `performLayout` sees that size and reaches each child by its layout id,
 /// whatever its position among the children; `hasChild` answers for an id
 /// no child carries. The children are mounted body, footer, header.
-pub(super) fn harness_custom_multi_child_layout_reaches_children_by_id_in_any_order() {
+#[test]
+fn harness_custom_multi_child_layout_reaches_children_by_id_in_any_order() {
     let mut mismatches = Mismatches::default();
     let tight = BoxConstraints::tight(Size::new(200.0, 100.0));
     // header (200, 20) at 0; footer (10, 30) at 100 − 30;

@@ -536,3 +536,61 @@ fn a_path_without_anti_aliasing_keeps_whole_pixels_in_a_shader() {
         }
     }
 }
+
+/// Switching between incompatible `ShaderFill` pipeline layouts inside one
+/// `DrawRun::ShaderFill` must rebind group 1 (after a `Pen`/area draw whose
+/// layout has no group 1) and group 3 (`SHEET_GROUP`, after a non-tile fill or
+/// a switch between `Image` and `Program` tile fills).
+#[test]
+fn mixed_shader_fills_rebind_incompatible_texture_and_tile_sheet_groups() {
+    let Some(mut bench) = Bench::new("mixed shader fills") else {
+        return;
+    };
+    let image_shader = waves();
+    let program_shader = uv_program();
+    let image_paint = Paint::fill(Color::WHITE).with_shader(image_shader);
+    let program_paint = Paint::fill(Color::WHITE).with_shader(program_shader);
+
+    let mut area_builder = flui_painting::AreaMesh::builder();
+    area_builder
+        .area(&[vec![[56.0, 56.0], [72.0, 56.0], [72.0, 72.0], [56.0, 72.0]]])
+        .expect("a square area");
+    let area = area_builder.finish();
+
+    let shape = star(32.0, 32.0);
+
+    // 1) Image(Box) -> Area (no group 1) -> Image(Box) sharing the same group 1 bind group.
+    let (_, box_after_area) = bench.frame(|painter| {
+        painter.draw_rect(Rect::from_xywh(4.0, 4.0, 24.0, 24.0), &image_paint);
+        painter.draw_area_mesh(&area, Color::BLUE);
+        painter.draw_rect(Rect::from_xywh(96.0, 4.0, 24.0, 24.0), &image_paint);
+    });
+    let left_box = box_after_area[(16 * SIZE + 16) as usize];
+    let right_box = box_after_area[(16 * SIZE + 108) as usize];
+    assert_ne!(left_box[3], 0, "left image box must draw");
+    assert_ne!(right_box[3], 0, "right image box after area must draw");
+
+    // 2) Image(Tiles) -> Image(Box) (no group 3) -> Image(Tiles) sharing the same tile pages,
+    //    and Image(Tiles) -> Program(Tiles) sharing the same tile pages.
+    let (_, tiles_mixed) = bench.frame(|painter| {
+        painter.draw_path(&shape, &image_paint);
+        painter.draw_rect(Rect::from_xywh(4.0, 96.0, 20.0, 20.0), &image_paint);
+        painter.save();
+        painter.translate(Offset::new(64.0, 0.0));
+        painter.draw_path(&shape, &image_paint);
+        painter.restore();
+        painter.save();
+        painter.translate(Offset::new(64.0, 64.0));
+        painter.draw_path(&shape, &program_paint);
+        painter.restore();
+    });
+    let first_star = tiles_mixed[(32 * SIZE + 32) as usize];
+    let second_star = tiles_mixed[(32 * SIZE + 96) as usize];
+    let program_star = tiles_mixed[(96 * SIZE + 96) as usize];
+    assert_ne!(first_star[3], 0, "first tiled image star must draw");
+    assert_ne!(second_star[3], 0, "tiled image star after box must draw");
+    assert_ne!(
+        program_star[3], 0,
+        "tiled program star after tiled image star must draw"
+    );
+}

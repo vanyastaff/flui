@@ -18,9 +18,9 @@ use flui_protocol::window::ScreenshotParams;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::format::Shown;
+use super::format::WindowEvidence;
 use crate::driver::{Driver, received};
-use crate::error::{Awaited, Error, Result};
+use crate::error::{AwaitedCondition, Error, Result};
 use crate::pixels::Image;
 
 /// The longest the app has to answer each part of a look: a trace holds a session up by no more.
@@ -39,16 +39,16 @@ fn is_looked_at_after(method: &str) -> bool {
 
 /// Whether the app left a command unanswered, and what it did of it is not known.
 fn is_unanswered(error: &Error) -> bool {
-    matches!(error, Error::Timeout { awaited, .. } if *awaited == Awaited::Agent)
+    matches!(error, Error::Timeout { awaited, .. } if *awaited == AwaitedCondition::Agent)
 }
 
 impl Driver {
     /// What the window a command is about shows as the command is sent, `named` by it or not; `None`
     /// where that is what the trace's last look found.
-    pub(crate) fn look_before(&mut self, named: Option<WindowId>) -> Option<Shown> {
+    pub(crate) fn look_before(&mut self, named: Option<WindowId>) -> Option<WindowEvidence> {
         let last = self.tracing()?.showed_last();
         self.look_at_window(named)
-            .filter(|shown| Some(shown) != last.as_ref())
+            .filter(|window_evidence| Some(window_evidence) != last.as_ref())
     }
 
     /// What the window that `method` is about shows once it came to `outcome`, if that is looked at.
@@ -58,7 +58,7 @@ impl Driver {
         named: Option<WindowId>,
         method: &str,
         outcome: std::result::Result<&Value, &Error>,
-    ) -> Option<Shown> {
+    ) -> Option<WindowEvidence> {
         let window = match outcome {
             Ok(_) if !is_looked_at_after(method) => return None,
             Ok(answer) => named.or_else(|| self.tracing()?.window_answered_by(method, answer)),
@@ -77,18 +77,20 @@ impl Driver {
     }
 
     /// The window a command is about, of which nothing is known now.
-    fn look_missed(&mut self, named: Option<WindowId>) -> Option<Shown> {
+    fn look_missed(&mut self, named: Option<WindowId>) -> Option<WindowEvidence> {
         if !self.looks() {
             return None;
         }
         let trace = self.tracing()?;
-        let last = trace.showed_last().map(|shown| shown.window);
+        let last = trace
+            .showed_last()
+            .map(|window_evidence| window_evidence.window);
         let window = named.or(last).or(trace.window())?;
         Some(trace.keep_look(window, None, None))
     }
 
     /// The window a command is about, as it is now.
-    fn look_at_window(&mut self, named: Option<WindowId>) -> Option<Shown> {
+    fn look_at_window(&mut self, named: Option<WindowId>) -> Option<WindowEvidence> {
         if !self.looks() {
             return None;
         }

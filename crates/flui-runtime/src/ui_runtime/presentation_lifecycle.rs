@@ -373,6 +373,9 @@ impl UiRuntime {
                     drop(payload);
                 }
             }
+            closes
+                .unsaved_work
+                .extend(settled.unsaved_work.map(|held| (id, held)));
             closes.due.extend(settled.close.map(|reason| (id, reason)));
             closes
                 .declined
@@ -605,7 +608,7 @@ impl UiRuntime {
     pub(super) fn seed_runtime_lifecycle(&self) {
         self.seed_presentation_lifecycle(self.presentations.primary());
         self.scheduler()
-            .handle_app_lifecycle_state_change(self.aggregate_lifecycle());
+            .handle_app_lifecycle_state_changed(self.aggregate_lifecycle());
     }
 
     /// Commit the lifecycle `presentation` starts in, before anything can
@@ -893,7 +896,7 @@ impl UiRuntime {
                 // The scheduler's lifecycle handler runs contained so the rest run.
                 let ran_frames = self.scheduler().frames_enabled();
                 self.contain_lifecycle_step(&mut first_panic, || {
-                    self.scheduler().handle_app_lifecycle_state_change(step);
+                    self.scheduler().handle_app_lifecycle_state_changed(step);
                 });
                 if self.scheduler().frames_enabled() != ran_frames {
                     self.contain_lifecycle_step(&mut first_panic, || self.hand_over_work());
@@ -1003,6 +1006,16 @@ pub struct SettledCloses {
     /// The recorded closes the application resolved by keeping the
     /// presentation open (`PendingClose::stay_open`).
     pub declined: Vec<(PresentationId, flui_view::CloseReason)>,
+    /// The presentations that came to hold work, or hold none any more.
+    pub unsaved_work: Vec<(PresentationId, bool)>,
+}
+
+impl SettledCloses {
+    /// Whether the host has nothing to carry out.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.due.is_empty() && self.declined.is_empty() && self.unsaved_work.is_empty()
+    }
 }
 
 #[cfg(test)]
@@ -1014,6 +1027,7 @@ mod tests {
         rc::Rc,
     };
 
+    #[test]
     fn lifecycle_subscription_direct_drop_preserves_outer_unwind_and_invalidates_handle() {
         let retained = Rc::new(RefCell::new(None));
         let output = Rc::clone(&retained);
@@ -1047,10 +1061,11 @@ mod tests {
         (ui_runtime, a, b)
     }
 
+    #[test]
     fn window_execution_suspension_cancels_real_pointer_before_public_notification() {
         let (ui_runtime, _a, b) = two_presentations();
         ui_runtime
-            .attach_root_widget_to_for_test(b, &flui_widgets::SizedBox::new(10.0, 10.0))
+            .attach_root_widget_to(b, &flui_widgets::SizedBox::new(10.0, 10.0))
             .expect("root");
         let ui_runtime = Rc::new(ui_runtime);
         ui_runtime.enter(|ui_runtime| {
@@ -1128,6 +1143,7 @@ mod tests {
             .collect()
     }
 
+    #[test]
     fn host_notices_reach_every_presentation_in_arrival_order() {
         use flui_platform::{HostNotice, MemoryPressureLevel};
         let (ui_runtime, a, b) = two_presentations();
@@ -1167,6 +1183,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn a_notice_is_not_replayed_to_a_late_subscriber() {
         use flui_platform::HostNotice;
         let (ui_runtime, a, _b) = two_presentations();
@@ -1181,6 +1198,7 @@ mod tests {
         assert_eq!(count.get(), 1, "only what happens after registration");
     }
 
+    #[test]
     fn session_end_blocks_of_several_presentations_aggregate() {
         use flui_platform::{HostNotice, SessionEndBlock, SessionEndRequest};
         let (ui_runtime, a, b) = two_presentations();
@@ -1222,6 +1240,7 @@ mod tests {
         assert_eq!(released.get(), 1, "the last block released the session end");
     }
 
+    #[test]
     fn a_panicking_notice_subscriber_does_not_starve_the_others() {
         use flui_platform::HostNotice;
         let (ui_runtime, a, b) = two_presentations();
@@ -1245,31 +1264,6 @@ mod tests {
         assert!(reached.get(), "the other presentation still heard it");
     }
 
-    #[test]
-    fn host_notice_delivery() {
-        crate::table_test::run_table(
-            "host_notice_delivery",
-            &[
-                (
-                    "host_notices_reach_every_presentation_in_arrival_order",
-                    host_notices_reach_every_presentation_in_arrival_order as fn(),
-                ),
-                (
-                    "a_notice_is_not_replayed_to_a_late_subscriber",
-                    a_notice_is_not_replayed_to_a_late_subscriber as fn(),
-                ),
-                (
-                    "session_end_blocks_of_several_presentations_aggregate",
-                    session_end_blocks_of_several_presentations_aggregate as fn(),
-                ),
-                (
-                    "a_panicking_notice_subscriber_does_not_starve_the_others",
-                    a_panicking_notice_subscriber_does_not_starve_the_others as fn(),
-                ),
-            ],
-        );
-    }
-
     /// An accepted close commits the composition of the closing
     /// presentation's focused field, keeping its text, before the close guard
     /// and the save see the field (ADR-0142 item 4); asked again, or for a
@@ -1283,6 +1277,7 @@ mod tests {
     /// -            presentation.text_input().complete_composition();
     /// -        }
     /// ```
+    #[test]
     fn an_accepted_close_commits_the_preedit_before_the_guard() {
         use flui_interaction::testing::InMemoryTextStore;
         use flui_platform::text::store::{
@@ -1348,6 +1343,7 @@ mod tests {
     /// -            self.seed_terminal_lifecycle_recovery();
     /// -        }
     /// ```
+    #[test]
     fn a_failed_close_commit_withholds_the_detached_notice() {
         use flui_interaction::testing::InMemoryTextStore;
         use flui_platform::text::store::{
@@ -1386,7 +1382,8 @@ mod tests {
         let heard = Rc::new(RefCell::new(Vec::<AppLifecycleState>::new()));
         let heard_by_subscriber = Rc::clone(&heard);
         let (_, _subscription) = ui_runtime
-            .presentation_widgets_for_test(id)
+            .probe()
+            .widgets(id)
             .with_build_owner(flui_view::__runtime::BuildOwner::lifecycle_handle)
             .expect("presentation lifecycle handle")
             .subscribe(move |state| heard_by_subscriber.borrow_mut().push(state))
@@ -1399,33 +1396,6 @@ mod tests {
             !heard.borrow().contains(&AppLifecycleState::Detached),
             "no Detached after the failed commit: {:?}",
             heard.borrow()
-        );
-    }
-
-    #[test]
-    fn presentation_lifecycle_matrix() {
-        crate::table_test::run_table(
-            "presentation_lifecycle_matrix",
-            &[
-                (
-                    "lifecycle_subscription_direct_drop_preserves_outer_unwind_and_invalidates_handle",
-                    lifecycle_subscription_direct_drop_preserves_outer_unwind_and_invalidates_handle
-                        as fn(),
-                ),
-                (
-                    "window_execution_suspension_cancels_real_pointer_before_public_notification",
-                    window_execution_suspension_cancels_real_pointer_before_public_notification
-                        as fn(),
-                ),
-                (
-                    "an_accepted_close_commits_the_preedit_before_the_guard",
-                    an_accepted_close_commits_the_preedit_before_the_guard as fn(),
-                ),
-                (
-                    "a_failed_close_commit_withholds_the_detached_notice",
-                    a_failed_close_commit_withholds_the_detached_notice as fn(),
-                ),
-            ],
         );
     }
 }

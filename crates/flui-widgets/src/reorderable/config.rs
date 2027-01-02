@@ -19,7 +19,7 @@ use flui_view::{EventContext, EventOutcome};
 
 use crate::interaction::ControlPlacement;
 
-use super::types::{Reorder, ReorderHandles, ReorderPreview, ReorderableItem};
+use super::reorder::{Reorder, ReorderHandles, ReorderPreview, ReorderableItem};
 use flui_view::handler::value_callback;
 
 pub(super) type KeyFn = Rc<dyn Fn(usize) -> Rc<dyn ViewKey>>;

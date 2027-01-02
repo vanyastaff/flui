@@ -13,7 +13,7 @@ Citations below name symbols, not line numbers.
 |---|---|---|
 | `Layer` and its container behaviour | [`src/layer.rs`](src/layer.rs) `enum Layer` | Closed enum, 19 variants; no `Box<dyn Layer>` (decision 1). |
 | `PictureLayer` | [`src/layer/picture.rs`](src/layer/picture.rs) | `Arc<DisplayList>`; the leaf of hand-authored `LayerTree` scenes (`SceneBuilder`, `Scene::new`, hot-reload scene plugins, and `testing` oracles; production paint writes `Chunk`s into `BoundaryContent`). |
-| `Effect` | [`src/layer/effect.rs`](src/layer/effect.rs) | Every layer but a picture: what `ContentBuilder::push_effect` takes, so an effect of a content never draws; what a content draws is a `Chunk`. |
+| `EffectLayer` | [`src/layer/effect.rs`](src/layer/effect.rs) | Every layer but a picture: what `ContentBuilder::push_effect` takes, so an effect of a content never draws; what a content draws is a `Chunk`. |
 | `OffsetLayer` (and the `offset` field on `ImageFilterLayer`, `TransformLayer`, `OpacityLayer`) | `offset.rs`, and an `offset` field on `image_filter.rs`, `opacity.rs`, `leader.rs` | Translation is a per-variant field; the shared query is `Layer::local_translation` (decision 3). |
 | `ClipRectLayer`, `ClipRRectLayer`, `ClipSuperellipseLayer`, `ClipPathLayer` | `clip_rect.rs`, `clip_rrect.rs`, `clip_superellipse.rs`, `clip_path.rs` | `Clip::None` is accepted by all four and lowered as "no clip" by the engine. |
 | `ColorFilterLayer`, `ImageFilterLayer`, `ShaderMaskLayer`, `BackdropFilterLayer` | `color_filter.rs`, `image_filter.rs`, `shader_mask.rs`, `backdrop_filter.rs` | |
@@ -26,6 +26,7 @@ Citations below name symbols, not line numbers.
 | `CrossingLayer`, `PlanePart` | `crossing.rs` | Planes of a 3D space that go through each other: the engine draws each under it in parts, by their places, and every other reader meets it once and whole (ADR-0591 §4); written by `PaintContext::with_crossing`, which `RenderSpace3d` calls |
 | `OverPopupsLayer` | `over_popups.rs` | Its subtree is drawn in the window and again over the page of each popup it crosses (ADR-0536 §5); `SceneVersion::over_popup` places it there |
 | `MotionTrack`, `TransformTrack`, `TrackTime`, `TrackCadence` | [`src/track.rs`](src/track.rs), `src/track/spring.rs`, `src/track/bezier.rs` | An animation as a pure function of time, carried by `TransformLayer::tracked` and `OpacityLayer::tracked` (decision 10). |
+| `PathTrack`, `ScrollTrack`, `ScrollRange`, `StaysWithin` | `src/track/path.rs`, `src/track/scroll.rs` | The way a run goes on, in samples, and where the content of a viewport and what stays in its window stand along it ([ADR-0639](../../docs/adr/ADR-0639-a-run-of-a-scroll-states-the-way-ahead-of-it-and-the-raster-side-drives-it.md)). |
 | `SceneBuilder` push/pop, `build` to a `Scene` | [`src/compositor/builder.rs`](src/compositor/builder.rs) `SceneBuilder` | Hand-authored scenes only; the production frame is a scene patch (decision 5). |
 | `Scene` | [`src/scene.rs`](src/scene.rs) `Scene` | One `SceneVersion`; `Scene::new` converts a hand-built `LayerTree` (decision 6). |
 | Retained scene | [`src/scene/`](src/scene/) `SceneOwner`, `SceneVersion`, `BoundaryContent`, `SceneOp`, `WatchedLeaders` | A persistent version changed by typed patches (decision 9), which `flui-rendering`'s paint writes; what ADR-0304 still owes is its item of [`docs/gaps.md`](../../docs/gaps.md). |
@@ -53,7 +54,7 @@ the parts of a text range behind `Arc`, `Opacity` at 40 B with its optional trac
 `Transform` at 64 B storing 2D affine matrices inline in `[f64; 6]` and general 3D matrices behind
 `Arc<Matrix4>`) sit inline, so a sealed picture run, a boundary offset, a clip to a rectangle or a card, an
 opacity or a filter update or a 2D transform tick allocates nothing; the seven larger path clip, mask,
-backdrop, follower, annotation, surface and popup payloads sit behind `Arc` so `Layer` and `Effect` fit
+backdrop, follower, annotation, surface and popup payloads sit behind `Arc` so `Layer` and `EffectLayer` fit
 in one 64 B cache line on 64-bit targets and clone without heap allocation. Pinned by compile-time
 assertions and `layer::tests::layer_fits_in_one_cache_line_without_allocating_for_2d_transforms`.
 
@@ -167,7 +168,7 @@ ADR-0304 §5), merged as `Region::insert` merges, and the engine redraws it rect
 `ARCHITECTURE.md`). The performance overlay has no layer of its own: `flui-runtime`, beside the
 presentation that knows when a frame was composited, samples its numbers from the frame clock,
 records the readout through the UI runtime's `TextContext` and publishes it as one chunk under a
-clip at a scene node of its own (`performance_overlay_matrix`), so the engine replays shaped labels
+clip at a scene node of its own (`ui_runtime::tests::performance_overlay`), so the engine replays shaped labels
 and shapes nothing (ADR-0416 §4).
 
 ### 8. The stamp differ is the damage oracle — [ADR-0304 §4](../../docs/adr/ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
@@ -261,6 +262,13 @@ the block over more than sixteen such children at once. A refused
 update (an index that names no effect, or names one twice) hands the
 layers it was given to the owner, which drops them with what the next apply or completion releases,
 or when the next patch opens if neither comes first, as it does a discarded content.
+
+`SceneWriter::with_chunks`, the repaint of a few render objects that moved nothing
+([ADR-0642](../../docs/adr/ADR-0642-a-render-object-that-changed-is-painted-alone-and-its-chunks-are-replaced-in-place.md)),
+shares the stream too and keeps the redrawn chunks beside it, sorted by entry. `BoundaryContent::entries` is a view
+over both (`src/scene/content/entries.rs`), so nothing reads `stream.entries` for a chunk but the code that builds a
+stream. Every index of the stream is of the chunk a redrawn one replaced; `Chunk::is_indexed_as` is what makes that
+true, and a fact added to an index goes there. Damage pairs the redrawn entries (`BoundaryContent::changed_chunks`).
 
 `SceneOwner::apply` builds the patch on a copy of the version and keeps it only when every
 operation is valid: an id of another lineage, an unknown or stale id, a retired node a slot still
@@ -365,7 +373,7 @@ the acknowledged one as its base and the union of the log as its damage, full wi
 log holds sixteen entries; a seventeenth folds the two oldest under the newer id and lets go of the
 older contents, so a raster stall over-reports damage and never holds more than sixteen entries of
 buffers. An acknowledgement moves forward only and ignores another lineage or a version never
-applied. `apply` (in `Applied::released`), `completed` and `renew` return what they release as
+applied. `apply` (in `AppliedPatch::released`), `completed` and `renew` return what they release as
 `ReleasedContents`, which a caller holding the owner in a `RefCell` passes to an `Outbox`: a
 released annotation value's destructor is user code and finds the owner free. An apply keeps the
 version it replaced among two retiring ones and releases it once no other holder reads it (an
@@ -435,7 +443,9 @@ from `MonotonicClock::epoch()` as an input event's time is. A track holds no clo
 state, a `MotionTrack` is `Copy`, those of a blur and of a clip share what they hold, and `evaluate` is a closed form that allocates nothing. Its settle time is
 computed when it is built and stored: from `settles_at` on, `evaluate` answers the target with
 zero velocity exactly, so every reader agrees on when a track rests without a message.
-`TrackTime::REST` is the end of the timeline, where every track is at its target.
+`TrackTime::REST` is the end of the timeline, where every track is at its target. A `TransformTrack` may be a scroll
+(`TransformTrack::scrolled`, ADR-0639): samples of a run in place of a closed form, on whole device pixels, with no target. At `REST`
+it stands where the content was laid out, and past the end of its path where that led.
 
 `TransformLayer::tracked` and `OpacityLayer::tracked` carry a track. A tracked transform's stored
 matrix is its matrix at rest, so a reader that names no time (`transform()`, bounds, a follower's
@@ -513,7 +523,7 @@ overlay, by `flui-runtime`:
 
 An external texture is not a layer: `RenderTexture` (`flui-objects`) records a `DrawOp::Texture`
 into its picture (ADR-0233), the version indexes each chunk's texture draws, and a texture frame
-damages those users (`RasterBase::damage_for`, the one place a host asks for a frame's damage), while the host hands each frame's
+damages those users (`DamageBaseline::damage_for`, the one place a host asks for a frame's damage), while the host hands each frame's
 `TextureRegistry` updates to the backend before it renders. A frame is an `Image` or an
 `ExternalSurface` the producer lends (`external_surface.rs`, ADR-0444): the registry begins its
 `SurfaceAccess` when it takes the surface, each holder keeps a clone, and the producer's `ended`

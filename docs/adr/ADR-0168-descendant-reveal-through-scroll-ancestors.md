@@ -11,7 +11,7 @@
 - **Superseded-by:** [ADR-0483](ADR-0483-an-unchanged-subtree-keeps-its-semantics-nodes-and-a-move-is-its-containers-transform.md) §1, for the
   coordinate space of the reveal rectangle in "Addressability and geometry" only.
 - **Revised:** 2026-12-22: "Addressability and geometry" states the reveal rectangle in the node's
-  own space, no longer the root's.
+  own space, no longer the root's; 2027-01-01: the tests are named by the module that holds them.
 - **Related:** [ADR-0043](ADR-0043-presentation-bundled-trees-and-realm-globalkey-scope.md),
   [ADR-0054](ADR-0054-the-viewport-commits-one-result.md),
   [ADR-0127](ADR-0127-exceptional-path-retention.md)
@@ -110,7 +110,7 @@ Public widget rows `show_on_screen_reveals_offscreen_targets_on_both_axes_and_re
 `show_on_screen_sibling_reentry_delivers_last_target_without_stale_motion`
 exercise native AccessKit requests, publication, current owners and recovery.
 The lower public family
-`descendant_reveal_snapshots_preserve_identity_failure_and_recovery` covers stale
+`tests/incremental_flush.rs` covers stale
 membership, body failures, healthy capture retirement and single/competing
 retirement of uninvoked snapshots.
 

@@ -79,7 +79,7 @@ impl Offers {
 }
 
 /// A capability with a line in the table.
-pub(crate) trait Offered: Capability {
+pub(crate) trait OfferedCapability: Capability {
     /// Its line.
     const OFFERS: Offers;
 }
@@ -100,7 +100,7 @@ macro_rules! answer {
 
 macro_rules! offers {
     ($($capability:ident: $windows:tt $macos:tt $linux:tt $ios:tt $android:tt $web:tt;)+) => {
-        $(impl Offered for $capability {
+        $(impl OfferedCapability for $capability {
             const OFFERS: Offers = Offers {
                 windows: answer!($windows),
                 macos: answer!($macos),
@@ -114,7 +114,7 @@ macro_rules! offers {
         /// Every line, by the capability's name.
         #[cfg(all(test, not(target_arch = "wasm32")))]
         const TABLE: &[(&str, Offers)] = &[
-            $((<$capability as Capability>::NAME, <$capability as Offered>::OFFERS),)+
+            $((<$capability as Capability>::NAME, <$capability as OfferedCapability>::OFFERS),)+
         ];
     };
 }

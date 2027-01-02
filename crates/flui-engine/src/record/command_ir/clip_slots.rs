@@ -2,7 +2,7 @@
 
 use super::{DrawRun, DrawSegment};
 use crate::record::{
-    clip_chain::{ClipChain, ClipForm, Cut, what_cuts},
+    clip_chain::{ClipChain, ClipForm, ClipSubset, what_cuts},
     clip_slot::ClipSlot,
     ink::PixelBox,
 };
@@ -99,8 +99,8 @@ impl DrawSegment {
                 None => self.ink_of(&kind),
             };
             self.runs[at].ink = Some(ink);
-            let cut = what_cuts(&shapes, ink);
-            let by_draw = if is_told_by_draw && !matches!(cut, Cut::By(None)) {
+            let clip_subset = what_cuts(&shapes, ink);
+            let by_draw = if is_told_by_draw && !matches!(clip_subset, ClipSubset::By(None)) {
                 if drawn.is_empty() {
                     self.ink_of_each(&kind, drawn);
                 }
@@ -109,13 +109,13 @@ impl DrawSegment {
                 None
             };
             let form = by_draw.or_else(|| {
-                let (name, form) = match cut {
-                    Cut::By(None) => (SlotName::NONE, ClipForm::Scissor),
-                    Cut::By(Some(shape)) => {
+                let (name, form) = match clip_subset {
+                    ClipSubset::By(None) => (SlotName::NONE, ClipForm::Scissor),
+                    ClipSubset::By(Some(shape)) => {
                         let names = self.names_of(&kind, &shapes, |at| at == shape)?;
                         (names[shape], ClipForm::Slot)
                     }
-                    Cut::BySeveral => return None,
+                    ClipSubset::BySeveral => return None,
                 };
                 self.name_slots(&kind, |_| name);
                 Some(form)
@@ -140,9 +140,9 @@ impl DrawSegment {
         let mut cuts: SmallVec<[bool; 2]> = smallvec![false; shapes.len()];
         for &ink in drawn {
             match what_cuts(shapes, ink) {
-                Cut::By(None) => {}
-                Cut::By(Some(shape)) => cuts[shape] = true,
-                Cut::BySeveral => return None,
+                ClipSubset::By(None) => {}
+                ClipSubset::By(Some(shape)) => cuts[shape] = true,
+                ClipSubset::BySeveral => return None,
             }
         }
         // The box around the draws met an edge that none of them does.
@@ -152,8 +152,8 @@ impl DrawSegment {
         }
         let names = self.names_of(run, shapes, |shape| cuts[shape])?;
         self.name_slots(run, |at| match what_cuts(shapes, drawn[at]) {
-            Cut::By(Some(shape)) => names[shape],
-            Cut::By(None) | Cut::BySeveral => SlotName::NONE,
+            ClipSubset::By(Some(shape)) => names[shape],
+            ClipSubset::By(None) | ClipSubset::BySeveral => SlotName::NONE,
         });
         Some(ClipForm::Slot)
     }

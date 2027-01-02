@@ -13,7 +13,7 @@ use crate::owner::frame_hold::FrameHold;
 use crate::owner::frame_pace::FramePace;
 use crate::owner::frame_timing::{frame_request_now, frame_request_of};
 use crate::window::linux::x11::presented::PresentCount;
-use crate::window::linux::x11::resize_sync::{CounterWrites, Drawn};
+use crate::window::linux::x11::resize_sync::{CounterWrites, DrawnFrame};
 use crate::window::linux::x11::window_presents::OnItsWay;
 
 impl X11Window {
@@ -63,8 +63,8 @@ impl X11Window {
         let period =
             (self.display_snapshot()).and_then(|displays| self.cell.refresh_period(&displays));
         let pace = period.map(|period| FramePace::of(period, self.saves_energy()));
-        let begun = self.room_wait.borrow_mut().starts(pace, now);
-        self.presents.frame_starts(begun, now);
+        let begun = self.room_wait.borrow_mut().start_frame(pace, now);
+        self.presents.on_frame_started(begun, now);
         let request = frame_request_of(begun, frame_request_now);
         // A resize whose frame ended without a present waits for this one. The renderer told
         // of it before it asked the window for this one; where a renderer that is given up
@@ -80,13 +80,13 @@ impl X11Window {
         let mut failure = FirstPanic::new();
         failure.contain(|| self.delivery.dispatch_frame(request));
         self.presents.window_rests();
-        let drawn = self
+        let drawn_frame = self
             .presents
             .drawn_since(drawn, self.asked.since().is_some());
-        let ended = self
-            .resize_sync
-            .borrow_mut()
-            .frame_ends(repainted, drawn, Instant::now());
+        let ended =
+            self.resize_sync
+                .borrow_mut()
+                .frame_ends(repainted, drawn_frame, Instant::now());
         // A window the handler closed has nothing left to synchronise.
         if !self.closed.get() {
             self.write_counters(ended);
@@ -101,7 +101,7 @@ impl X11Window {
             return;
         };
         let became = self.presents.became_of(frame);
-        if became != Drawn::By(Some(OnItsWay::Frame(frame))) {
+        if became != DrawnFrame::By(Some(OnItsWay::Frame(frame))) {
             let writes = (self.resize_sync.borrow_mut()).frame_became(became, Instant::now());
             self.write_counters(writes);
         }
@@ -123,7 +123,7 @@ impl X11Window {
     }
 
     /// No completion will name the window's presents.
-    pub(super) fn presents_untold(&self) {
+    pub(super) fn stop_tracking_presents(&self) {
         let writes = self.resize_sync.borrow_mut().never_told();
         self.write_counters(writes);
     }

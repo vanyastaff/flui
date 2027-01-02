@@ -4,12 +4,12 @@ error[E0277]: `TabRoute` has a branch that is not a `#[nest]` variant
  6 |     Tabs(Nested<TabRoute>),
    |                 ^^^^^^^^ every variant of the child of `#[nest("/prefix", branches)]` is a `#[nest]`
    |
-help: the trait `flui_widgets::__derive::Branched` is not implemented for `TabRoute`
+help: the trait `flui_widgets::__derive::BranchedRoute` is not implemented for `TabRoute`
   --> tests/routable_ui/fail/branch_that_is_not_a_nest.rs:10:1
    |
 10 | enum TabRoute {
    | ^^^^^^^^^^^^^
-help: the trait `flui_widgets::__derive::Branched` is implemented for `AppRoute`
+help: the trait `flui_widgets::__derive::BranchedRoute` is implemented for `AppRoute`
   --> tests/routable_ui/fail/branch_that_is_not_a_nest.rs:3:10
    |
  3 | #[derive(Routable, Clone, PartialEq)]

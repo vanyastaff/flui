@@ -35,6 +35,7 @@ use crate::storage::RenderTree;
 
 use super::{
     dirty::{DirtyNode, DirtySets, PaintEntry, PaintKind},
+    layout_origins::{LayoutOrigins, MOST_ORIGINS},
     notifier::SharedNotifier,
 };
 
@@ -139,6 +140,9 @@ pub(super) struct DirtyTracker {
     /// Rejected layout retains its work until a live layout invalidation.
     blocked_layout: Option<RenderId>,
 
+    /// Where the marks behind the layout queue began.
+    layout_origins: LayoutOrigins,
+
     /// The layout batch buffer, lent out per `run_layout` pass and returned.
     layout_batch: Vec<DirtyNode>,
 
@@ -206,6 +210,7 @@ impl DirtyTracker {
             layout_walk_epoch: 1,
             is_asked_from_outside: false,
             blocked_layout: None,
+            layout_origins: LayoutOrigins::default(),
             layout_batch: Vec::new(),
             notifier,
         }
@@ -340,14 +345,18 @@ impl DirtyTracker {
             // we can release before stepping to the parent in the next
             // iteration.
             let step = {
-                // Read before `node` borrows the tree mutably.
-                let parent = tree.parent(current);
-                let Some(node) = tree.get_mut(current) else {
+                let Some((node, parent)) = tree.get_mut_with_parent(current) else {
                     // Stale reference (e.g. node removed mid-frame). Stop.
                     return false;
                 };
                 if current == id {
                     self.invalidate_layout_premise();
+                    // While the walks run, the boundary of the mark is in the batch after this one.
+                    if self.is_laying_out {
+                        self.layout_origins.give_up();
+                    } else {
+                        self.layout_origins.push(id);
+                    }
                 }
                 if epoch != 0 && node.links().layout_walk() == epoch {
                     #[cfg(debug_assertions)]
@@ -365,12 +374,14 @@ impl DirtyTracker {
                 // intrinsic queries). Each ancestor visited clears its own
                 // cache the same way, so the escalation chains exactly as
                 // far as the cached dependencies go and no further.
-                let had_cached_queries = node.clear_layout_cache();
+                // A node asked for an answer that was not kept, or laid out more
+                // than once by its parent, tells past its boundary the same way.
+                let is_past_boundary = node.clear_layout_cache() || node.tells_past_a_boundary();
                 if epoch != 0 {
                     node.links_mut().set_layout_walk(epoch);
                 }
                 let is_boundary =
-                    (node.is_relayout_boundary() && !had_cached_queries) || parent.is_none();
+                    (node.is_relayout_boundary() && !is_past_boundary) || parent.is_none();
                 let depth = node.depth() as usize;
                 (is_boundary, depth, parent)
             };
@@ -456,11 +467,15 @@ impl DirtyTracker {
     /// the paint walk that its own paint changed (ADR-0304 §2).
     pub(super) fn commit_needs_paint(&mut self, tree: &RenderTree, id: RenderId) -> bool {
         if let Some(node) = tree.get(id) {
-            node.mark_paint_changed();
+            // A node the last pass did not reach keeps the mark, and is listed again where its walk
+            // goes on below.
+            if !node.mark_paint_changed() || !node.needs_paint() {
+                self.list_paint_mark(id);
+            }
         }
         let mut current = id;
         loop {
-            let Some(node) = tree.get(current) else {
+            let Some((node, parent)) = tree.get_with_parent(current) else {
                 return false;
             };
 
@@ -472,7 +487,6 @@ impl DirtyTracker {
                 return false;
             }
             node.mark_paint_flag();
-            let parent = tree.parent(current);
             let owns_retained_layer =
                 node.is_repaint_boundary_flag() && node.was_repaint_boundary();
 
@@ -511,6 +525,7 @@ impl DirtyTracker {
     pub(super) fn commit_node_needing_layout(&mut self, node_id: RenderId, depth: usize) -> bool {
         self.is_asked_from_outside |= !self.is_laying_out;
         self.invalidate_layout_premise();
+        self.layout_origins.give_up();
         let resumed = self.blocked_layout.take().is_some();
         let target = if self.is_laying_out {
             &mut self.mid_layout_marks.needs_layout
@@ -522,6 +537,7 @@ impl DirtyTracker {
 
     /// Commits initial paint for `node_id` without firing `notify_visual_update`.
     pub(super) fn commit_initial_paint(&mut self, node_id: RenderId, depth: usize) -> bool {
+        self.list_paint_mark(node_id);
         self.enqueue_paint(node_id, depth, PaintKind::Repaint)
     }
 
@@ -537,9 +553,20 @@ impl DirtyTracker {
     /// retained layer, and by scheduler-level tests. Runtime invalidation goes
     /// through [`Self::mark_needs_paint`].
     pub(super) fn schedule_paint_boundary(&mut self, node_id: RenderId, depth: usize) {
+        self.list_paint_mark(node_id);
         if self.enqueue_paint(node_id, depth, PaintKind::Repaint) {
             self.notify_visual_update();
         }
+    }
+
+    /// Lists `id` as one whose mark queues paint, in the queue [`Self::enqueue_paint`] writes to.
+    fn list_paint_mark(&mut self, id: RenderId) {
+        let marks = if self.is_painting {
+            &mut self.mid_layout_marks
+        } else {
+            &mut self.dirty
+        };
+        marks.needs_paint.list_mark(id);
     }
 
     /// The ONE place a paint-queue entry is written.
@@ -605,7 +632,7 @@ impl DirtyTracker {
     /// Two cases refuse the shortcut:
     ///
     /// - **Paint wins.** A node already needing paint, or already carrying this
-    ///   flag, returns immediately. A repaint
+    ///   flag, gets no entry; one that needs paint is noted as changed itself. A repaint
     ///   rebuilds the layer from current properties anyway, so an update on top
     ///   of it would be redundant work; and letting the update mark run would
     ///   enqueue a second, weaker entry for a node the walk is going to repaint.
@@ -633,10 +660,18 @@ impl DirtyTracker {
         let Some(node) = tree.get(id) else {
             return false;
         };
-        if node.needs_paint() || node.needs_composited_layer_update() {
+        if node.needs_composited_layer_update() {
+            return false;
+        }
+        if node.needs_paint() {
+            // Perhaps for a change below it alone, which is painted without it (ADR-0642).
+            if !node.mark_paint_changed() {
+                self.list_paint_mark(id);
+            }
             return false;
         }
         node.mark_composited_layer_update_flag();
+        self.list_paint_mark(id);
 
         // Find the boundary whose retained output contains this node. Same
         // `owns_retained_layer` predicate `mark_needs_paint` stops at, for the
@@ -759,6 +794,7 @@ impl DirtyTracker {
     pub(super) fn evict(&mut self, removed_ids: &SlotSet<RenderId>) {
         self.forget_layout_walks();
         self.dirty.evict(removed_ids);
+        self.layout_origins.evict(removed_ids);
         self.mid_layout_marks.evict(removed_ids);
         if self
             .blocked_layout
@@ -774,6 +810,7 @@ impl DirtyTracker {
         self.dirty.clear();
         self.mid_layout_marks.clear();
         self.semantics_layouts.clear();
+        self.layout_origins = LayoutOrigins::default();
         self.blocked_layout = None;
     }
 
@@ -902,9 +939,16 @@ impl DirtyTracker {
                 DirtyNode::new(entry.id, usize::from(node.depth()))
             })
         }));
-        batch.sort_unstable_by_key(|entry| entry.depth);
+        if batch.len() > 1 {
+            batch.sort_unstable_by_key(|entry| entry.depth);
+        }
         self.layout_drained_total += batch.len() as u64;
         batch
+    }
+
+    /// Where the marks behind the next batch began; nothing where that is not known of all.
+    pub(super) fn take_layout_origins(&mut self) -> smallvec::SmallVec<[RenderId; MOST_ORIGINS]> {
+        self.layout_origins.take()
     }
 
     /// Returns a batch taken by [`Self::take_layout_batch_shallow_first`] so
@@ -916,6 +960,7 @@ impl DirtyTracker {
     /// Retains an aborted batch. Authored rejection waits for changed input;
     /// stale measurement remains runnable against input already accepted.
     pub(super) fn retain_layout_batch(&mut self, batch: &[DirtyNode], wait_for_input: bool) {
+        self.layout_origins.give_up();
         for &node in batch {
             self.dirty.needs_layout.push(node);
         }
@@ -977,6 +1022,28 @@ impl DirtyTracker {
         self.dirty
             .needs_paint
             .sort_deep_first(|id| tree.get(id).map(|node| usize::from(node.depth())));
+    }
+
+    /// Whether the repaint boundary `id` is queued, and not for composited-layer updates alone.
+    pub(super) fn is_queued_for_repaint(&self, id: RenderId) -> bool {
+        self.dirty.needs_paint.kind(id) == Some(&PaintKind::Repaint)
+    }
+
+    /// The queued repaint boundaries.
+    pub(super) fn queued_for_paint(&self) -> impl Iterator<Item = RenderId> {
+        self.dirty
+            .needs_paint
+            .as_slice()
+            .iter()
+            .map(|entry| entry.id)
+    }
+
+    /// The render objects whose marks queued the paint ([`PaintQueue::marked`]).
+    ///
+    /// [`PaintQueue::marked`]: super::dirty::PaintQueue::marked
+    #[inline]
+    pub(super) fn marked_for_paint(&self) -> Option<&[RenderId]> {
+        self.dirty.needs_paint.marked()
     }
 
     /// Clears the paint queue without processing it.
@@ -1053,41 +1120,10 @@ impl DirtyTracker {
 mod tests {
 
     // Scheduler routing matrix: mid-paint repaint survival and mid-phase layout marks.
-    #[test]
-    fn scheduler_routing_matrix() {
-        let cases: &[(&str, fn())] = &[
-            (
-                "a_repaint_raised_mid_paint_survives_a_boundary_already_queued_as_an_update",
-                a_repaint_raised_mid_paint_survives_a_boundary_already_queued_as_an_update,
-            ),
-            (
-                "mid_phase_layout_marks_route_to_side_queue_then_drain_back",
-                mid_phase_layout_marks_route_to_side_queue_then_drain_back,
-            ),
-            (
-                "exhausted_layout_premise_keeps_work_deliverable",
-                exhausted_layout_premise_keeps_work_deliverable,
-            ),
-            (
-                "eviction_drops_exactly_the_removed_nodes_whichever_side_is_smaller",
-                eviction_drops_exactly_the_removed_nodes_whichever_side_is_smaller,
-            ),
-            (
-                "released_room_keeps_queued_work_and_waits_out_a_running_phase",
-                released_room_keeps_queued_work_and_waits_out_a_running_phase,
-            ),
-        ];
-        for &(name, case) in cases {
-            if let Err(payload) = flui_foundation::panic::catch(case) {
-                eprintln!("matrix case `{name}` failed");
-                payload.raise();
-            }
-        }
-    }
-
     // A frame that marks many nodes leaves its queues that wide; a
     // release gives the room back, keeps what is still queued, and waits for
     // a running phase to finish iterating.
+    #[test]
     fn released_room_keeps_queued_work_and_waits_out_a_running_phase() {
         use flui_foundation::RenderId;
         let (mut tracker, tree) = super::DirtyTracker::new_test_pair();
@@ -1163,6 +1199,7 @@ mod tests {
     // A public consumer cannot reach the terminal counter in a finite test.
     // Only its initial stamp is seeded privately; real admission and transport
     // paths must continue delivering work while compatibility stays refused.
+    #[test]
     fn exhausted_layout_premise_keeps_work_deliverable() {
         let (mut tracker, tree) = super::DirtyTracker::new_test_pair();
         tracker.layout_stamp = super::LayoutStamp::Tracked(u64::MAX - 1);
@@ -1207,6 +1244,7 @@ mod tests {
     /// `&mut self` while the walk takes `&self` — so this drives the scheduler
     /// directly. `exit_phase` documents the window all the same, and this is
     /// what keeps the routing honest with that contract.
+    #[test]
     fn a_repaint_raised_mid_paint_survives_a_boundary_already_queued_as_an_update() {
         let mut tracker = DirtyTracker::new(SharedNotifier::default());
         let boundary = RenderId::new(7);
@@ -1233,8 +1271,8 @@ mod tests {
         assert_eq!(drained, 1, "the side queue's one entry must drain");
 
         assert_eq!(
-            tracker.dirty.needs_paint.kind_for_test(boundary),
-            Some(PaintKind::Repaint),
+            tracker.dirty.needs_paint.kind(boundary),
+            Some(&PaintKind::Repaint),
             "the repaint must reach the next frame's queue; upgrading the main \
              entry instead loses it to `clear_paint_queue`",
         );
@@ -1268,6 +1306,7 @@ mod tests {
     /// each one up when it removes fewer nodes than a set holds and by one
     /// walk otherwise; the nodes that stay stay queued, and a stale
     /// generation of a queued slot evicts nothing.
+    #[test]
     fn eviction_drops_exactly_the_removed_nodes_whichever_side_is_smaller() {
         let (mut tracker, _tree) = DirtyTracker::new_test_pair();
         let ids: Vec<RenderId> = (1..=40).map(RenderId::new).collect();
@@ -1302,10 +1341,7 @@ mod tests {
             .collect();
         assert_eq!(queued(&tracker), (kept.clone(), kept.clone()));
         for &id in &kept {
-            assert!(
-                tracker.dirty.needs_paint.kind_for_test(id).is_some(),
-                "{id:?}"
-            );
+            assert!(tracker.dirty.needs_paint.kind(id).is_some(), "{id:?}");
         }
 
         // A stale count of a queued slot names another node.
@@ -1334,6 +1370,7 @@ mod tests {
 
     /// Direct test of the mid-phase routing → drain integration using a
     /// DirtyTracker pair directly (no PipelineOwner needed for this path).
+    #[test]
     fn mid_phase_layout_marks_route_to_side_queue_then_drain_back() {
         let (mut tracker, _tree) = DirtyTracker::new_test_pair();
 

@@ -12,7 +12,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use flui_platform::capability::{CompletionSource, OwnerPoster, PendingCompletions};
-use flui_platform::transfer::data::{Mime, TransferPayload};
+use flui_platform::transfer::{Mime, TransferPayload};
 use flui_platform::{ClipboardWrite, ClipboardWritten};
 use x11rb::connection::Connection as _;
 use x11rb::protocol::Event;

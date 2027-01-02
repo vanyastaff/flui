@@ -1,8 +1,17 @@
-//! Views a test writes into the tree it mounts, so what the harness adds is what the test reads
+//! Views a test writes into the tree it mounts, so what the tester adds is what the test reads
 //! (ADR-0400 §4): a [`Tester`](crate::scenario::Tester) wraps its root in nothing that lays out,
 //! paints or publishes semantics.
 //!
 //! - [`Constrain`]: lays its child out under the box constraints the test names.
+//! - [`SharedSignal`]: a test-owned value held in a signal its reading view creates.
+//! - [`SignalProbe`]: a root that owns the signals an event callback writes, and records what it
+//!   read of them.
+
+mod shared_signal;
+mod signal_probe;
+
+pub use shared_signal::SharedSignal;
+pub use signal_probe::{ProbeRoot, ProbeRootState, ProbeSignals, SignalProbe};
 
 use flui_foundation::geometry::Size;
 use flui_painting::Alignment;

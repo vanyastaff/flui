@@ -30,8 +30,8 @@ use flui_platform::native_view::NativeViewEvent;
 use flui_platform::popup::{PopupEvent, PopupSurfaceChange};
 use flui_platform::transfer::drag::OsDragRequest;
 use flui_platform::{
-    CloseDecision, DispatchEventResult, FrameOutcome, FrameRequest, PlatformInput, SurfaceChange,
-    WindowHandler,
+    CloseDecision, DispatchEventResult, FrameRequest, FrameRequestOutcome, PlatformInput,
+    SurfaceChange, WindowHandler,
 };
 
 /// One call a [`RecordingWindowHandler`] received.
@@ -122,7 +122,7 @@ type Reaction<A, R> = Rc<dyn Fn(A) -> R>;
 struct Reactions {
     input: Option<Reaction<PlatformInput, DispatchEventResult>>,
     state_changed: Option<Reaction<(), ()>>,
-    frame_requested: Option<Reaction<FrameRequest, FrameOutcome>>,
+    frame_requested: Option<Reaction<FrameRequest, FrameRequestOutcome>>,
     close_requested: Option<Reaction<(), CloseDecision>>,
     closed: Option<Reaction<(), ()>>,
     surface_changed: Option<Reaction<SurfaceChange, ()>>,
@@ -224,18 +224,18 @@ impl RecordingWindowHandler {
         self.reactions.borrow_mut().state_changed = Some(Rc::new(move |()| reaction()));
     }
 
-    /// Run `reaction` on each later frame request, answering [`FrameOutcome::Produced`].
+    /// Run `reaction` on each later frame request, answering [`FrameRequestOutcome::Produced`].
     pub fn react_to_frame(&self, reaction: impl Fn(FrameRequest) + 'static) {
         self.reactions.borrow_mut().frame_requested = Some(Rc::new(move |request| {
             reaction(request);
-            FrameOutcome::Produced
+            FrameRequestOutcome::Produced
         }));
     }
 
-    /// Answer each later frame request with `reaction`'s [`FrameOutcome`].
+    /// Answer each later frame request with `reaction`'s [`FrameRequestOutcome`].
     pub fn react_to_frame_outcome(
         &self,
-        reaction: impl Fn(FrameRequest) -> FrameOutcome + 'static,
+        reaction: impl Fn(FrameRequest) -> FrameRequestOutcome + 'static,
     ) {
         self.reactions.borrow_mut().frame_requested = Some(Rc::new(reaction));
     }
@@ -340,11 +340,11 @@ impl WindowHandler for RecordingWindowHandler {
 
     /// A frame runs when the test gave a reaction to run it with; without
     /// one the request is declined.
-    fn frame_requested(&self, request: FrameRequest) -> FrameOutcome {
+    fn frame_requested(&self, request: FrameRequest) -> FrameRequestOutcome {
         self.record(HandlerCall::FrameRequested(request), |reactions| {
             &reactions.frame_requested
         })
-        .map_or(FrameOutcome::Declined, |reaction| reaction(request))
+        .map_or(FrameRequestOutcome::Declined, |reaction| reaction(request))
     }
 
     fn close_requested(&self) -> CloseDecision {

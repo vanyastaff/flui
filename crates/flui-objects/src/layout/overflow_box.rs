@@ -6,7 +6,9 @@ use flui_foundation::geometry::{Axis, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_painting::Alignment;
 use flui_rendering::RenderResult;
-use flui_rendering::layout::{BoxLayout, Cx, KidsOf, Limit, One, Render, RenderConfig, Room};
+use flui_rendering::layout::{
+    BoxLayout, KidsOf, LayoutContext, Limit, One, Render, RenderConfig, Room,
+};
 use flui_rendering::protocol::BoxProtocol;
 
 use super::shifted_box::aligned_offset;
@@ -137,7 +139,7 @@ impl BoxLayout for RenderConstrainedOverflowBox {
         &self,
         room: Room,
         child: KidsOf<'_, Self>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         let inside = self.width.replace(room, Axis::Horizontal);
         let inside = self.height.replace(inside, Axis::Vertical);
@@ -228,7 +230,7 @@ impl BoxLayout for RenderSizedOverflowBox {
         &self,
         room: Room,
         child: KidsOf<'_, Self>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         let size = room.clamp(self.requested_size);
         if let Some(child) = child {

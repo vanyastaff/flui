@@ -7,7 +7,9 @@ use draco_core::{DataType, DecodeLimits, Mesh, MeshDecoder, PointAttribute};
 
 use super::{
     GlbError,
-    buffers::{BYTE, Buffers, FLOAT, SHORT, UNSIGNED_BYTE, UNSIGNED_INT, UNSIGNED_SHORT, Unpacked},
+    buffers::{
+        BYTE, Buffers, FLOAT, SHORT, UNSIGNED_BYTE, UNSIGNED_INT, UNSIGNED_SHORT, UnpackedElements,
+    },
     json::{JsonObject, JsonValue, extension, whole_number},
 };
 
@@ -84,7 +86,7 @@ pub(super) fn unpack(
         *accessor = JsonValue::Num(buffers.add(elements, normalized)? as f64);
     }
     let corners = mesh.faces().iter().flatten();
-    let indices = Unpacked {
+    let indices = UnpackedElements {
         bytes: corners.flat_map(|point| point.0.to_le_bytes()).collect(),
         component_type: UNSIGNED_INT,
         components: 1,
@@ -99,7 +101,7 @@ pub(super) fn unpack(
 }
 
 /// The values of `attribute` for each vertex of `mesh`, and `None` for numbers no accessor has.
-fn elements(mesh: &Mesh, attribute: &PointAttribute) -> Option<Unpacked> {
+fn elements(mesh: &Mesh, attribute: &PointAttribute) -> Option<UnpackedElements> {
     let component_type = match attribute.data_type() {
         DataType::Int8 => BYTE,
         DataType::Uint8 => UNSIGNED_BYTE,
@@ -109,7 +111,7 @@ fn elements(mesh: &Mesh, attribute: &PointAttribute) -> Option<Unpacked> {
         DataType::Float32 => FLOAT,
         _ => return None,
     };
-    Some(Unpacked {
+    Some(UnpackedElements {
         bytes: attribute.read_packed_bytes(mesh.num_points()).ok()?,
         component_type,
         components: usize::from(attribute.num_components()),

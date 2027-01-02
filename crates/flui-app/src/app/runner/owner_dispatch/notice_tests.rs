@@ -81,12 +81,7 @@ fn open_test_window() -> Win {
     dispatch_platform_ui_runtime(
         dispatcher,
         RuntimeTask::TestCallback(Box::new(move |runtime| {
-            *out.borrow_mut() = Some(
-                runtime
-                    .presentation_widgets_for_test(id)
-                    .lifecycle_source()
-                    .handle(),
-            );
+            *out.borrow_mut() = Some(runtime.probe().widgets(id).lifecycle_source().handle());
         })),
     )
     .expect("read the presentation");
@@ -113,6 +108,7 @@ fn block_session_ends(win: &Win, held: &Held) -> flui_view::HostNoticeSubscripti
         .expect("an open presentation")
 }
 
+#[test]
 fn a_query_is_answered_after_the_subscribers_ran_and_the_release_reaches_the_platform() {
     let rig = boot();
     let win = open_test_window();
@@ -134,6 +130,7 @@ fn a_query_is_answered_after_the_subscribers_ran_and_the_release_reaches_the_pla
     );
 }
 
+#[test]
 fn a_query_with_nobody_blocking_proceeds_and_releases_nothing() {
     let rig = boot();
     let _win = open_test_window();
@@ -144,6 +141,7 @@ fn a_query_with_nobody_blocking_proceeds_and_releases_nothing() {
     assert_eq!(rig.events.session_end_releases(), 0);
 }
 
+#[test]
 fn a_query_that_arrives_while_the_owner_is_busy_proceeds_and_closes_the_book() {
     let rig = boot();
     let win = open_test_window();
@@ -185,6 +183,7 @@ fn a_query_that_arrives_while_the_owner_is_busy_proceeds_and_closes_the_book() {
     assert_eq!(rig.events.session_end_releases(), 0);
 }
 
+#[test]
 fn a_panicking_subscriber_still_gets_the_platform_answered_and_the_book_closed() {
     let rig = boot();
     let win = open_test_window();
@@ -226,6 +225,7 @@ impl ReclaimMemory for Counting {
     }
 }
 
+#[test]
 fn the_shared_memory_is_reclaimed_once_however_many_windows_there_are() {
     let rig = boot();
     let reclaimed = Arc::new(AtomicUsize::new(0));
@@ -268,35 +268,4 @@ fn the_shared_memory_is_reclaimed_once_however_many_windows_there_are() {
         "every window's subscriber heard it after the reclaim, never before"
     );
     drop(subscriptions);
-}
-
-#[test]
-fn host_notices() {
-    crate::table_test::run_table(
-        "host_notices",
-        &[
-            (
-                "a_query_is_answered_after_the_subscribers_ran_and_the_release_reaches_the_platform",
-                a_query_is_answered_after_the_subscribers_ran_and_the_release_reaches_the_platform
-                    as fn(),
-            ),
-            (
-                "a_query_with_nobody_blocking_proceeds_and_releases_nothing",
-                a_query_with_nobody_blocking_proceeds_and_releases_nothing as fn(),
-            ),
-            (
-                "a_query_that_arrives_while_the_owner_is_busy_proceeds_and_closes_the_book",
-                a_query_that_arrives_while_the_owner_is_busy_proceeds_and_closes_the_book as fn(),
-            ),
-            (
-                "a_panicking_subscriber_still_gets_the_platform_answered_and_the_book_closed",
-                a_panicking_subscriber_still_gets_the_platform_answered_and_the_book_closed
-                    as fn(),
-            ),
-            (
-                "the_shared_memory_is_reclaimed_once_however_many_windows_there_are",
-                the_shared_memory_is_reclaimed_once_however_many_windows_there_are as fn(),
-            ),
-        ],
-    );
 }

@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-10-04)
 - **Date:** 2026-10-04
-- **Revised:** 2027-01-01: Verification names `crates/flui-view/tests/lifecycle_panic_containment.rs` directly.
+- **Revised:** 2027-01-01: Verification names `crates/flui-view/tests/lifecycle_panic_containment.rs` directly; 2027-01-01: the tests are named by the module that holds them.
 - **Superseded-by:** [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md),
   only the sentence retaining a competing wake payload without running its destructor: the
   payload is discarded under containment (`discard_payload`).
@@ -62,7 +62,7 @@ the key and observe another completion. Bounded children contain counterfactual
 process aborts.
 
 The private `accepted_publication_guard_retains_incoming_after_caller_disposal`
-row in `future_builder_matrix` calls the same production writer with a sole
+test in `future_builder::tests` calls the same production writer with a sole
 caller-owned Arc. It distinguishes exceptional guard retention from independent
 scheduler ownership of a failed task. The eager public row is a separate builder
 contract and is not claimed as a guard-only oracle.

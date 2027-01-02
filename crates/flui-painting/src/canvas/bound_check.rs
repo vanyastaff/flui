@@ -3,7 +3,7 @@
 
 use flui_foundation::geometry::{Matrix4, Rect};
 
-use crate::display_list::{DrawCommand, DrawOp, Inked};
+use crate::display_list::{DrawCommand, DrawOp, InkedArea};
 
 /// How far ink may lie past its bound: more than a layout and a painter that add the same lengths
 /// in another order differ by, and far under a pixel.
@@ -41,18 +41,18 @@ pub(super) fn refuse_ink_outside<'list>(
             | DrawOp::ClipPath { .. } => hidden = true,
             _ if hidden => {}
             op => {
-                let inked = command.surely_inks();
-                let stays = match inked {
-                    Inked::Everywhere => false,
-                    Inked::Within(ink) if stands_upright(command.transform) => {
+                let inked_area = command.surely_inks();
+                let stays = match inked_area {
+                    InkedArea::Everywhere => false,
+                    InkedArea::Within(ink) if stands_upright(command.transform) => {
                         bound.contains_rect(&command.transform.transform_rect(&ink))
                     }
-                    Inked::Within(_) | Inked::Unknown => true,
+                    InkedArea::Within(_) | InkedArea::Unknown => true,
                 };
                 assert!(
                     stays,
                     "draw_within({stated:?}) draws outside its bounds: {op:?} inks \
-                     {inked:?} under {:?}",
+                     {inked_area:?} under {:?}",
                     command.transform
                 );
             }

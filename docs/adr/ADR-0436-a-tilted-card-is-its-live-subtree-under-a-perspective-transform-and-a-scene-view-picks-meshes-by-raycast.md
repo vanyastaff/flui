@@ -124,7 +124,7 @@ Transform3d::new()
     .rotation_z(radians)
     .perspective(distance_in_logical_px)
     .alignment(Alignment::CENTER)
-    .motion(Motion::AtRest)
+    .motion(TransformMotion::AtRest)
     .child(card)
 ```
 
@@ -137,7 +137,7 @@ so a positive `rotation_y` turns the right edge away and a positive `rotation_x`
 edge toward the viewer, as CSS `rotateY` and `rotateX` do. A distance that is not finite and
 positive sets no camera. `RenderTransform` conjugates the matrix by the pivot, carries it as a
 `TransformLayer` and inverts it for hit testing, so the painted matrix and the hit matrix are one
-value. A `Transform3d` driven by an animation states `Motion::Moving` through `motion`, as
+value. A `Transform3d` driven by an animation states `TransformMotion::Moving` through `motion`, as
 `Transform` does (ADR-0425 §2).
 
 **Back faces are visible.** A card turned past 90 degrees still paints and hit-tests, mirrored, as

@@ -60,7 +60,7 @@ use crate::error::{Error, Result};
 use crate::pixels::Image;
 use crate::steps::OsEvent;
 
-pub use self::delivered::{ActingInput, Delivered, OsInput, SendFailure};
+pub use self::delivered::{ActingInput, DeliveryCount, OsInput, SendFailure};
 
 /// Which positions a lane reproduces exactly: what replay and golden holds compare.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -265,18 +265,18 @@ pub trait Lane: Send {
     /// When the OS refused it.
     fn send(&mut self, event: &OsEvent) -> Result<()>;
 
-    /// Send `event` as [`Self::send`] does, saying in `delivered` each input of it that reached
-    /// the device: what [`send_guarded`] says of a run that fails part way. The default sends the
-    /// event as one input, said where it acts, which holds for a lane that sends each event as
-    /// one; a lane that sends an event as none or several (typed keystrokes, Android's commands)
-    /// says each input itself ([`Delivered::send`], [`Delivered::took_command`]), so an event cut
-    /// part way is partly sent.
+    /// Send `event` as [`Self::send`] does, saying in `delivery_count` each input of it that
+    /// reached the device: what [`send_guarded`] says of a run that fails part way. The default
+    /// sends the event as one input, said where it acts, which holds for a lane that sends each
+    /// event as one; a lane that sends an event as none or several (typed keystrokes, Android's
+    /// commands) says each input itself ([`DeliveryCount::send`], [`DeliveryCount::took_command`]),
+    /// so an event cut part way is partly sent.
     ///
     /// # Errors
     ///
     /// As [`Self::send`].
-    fn send_counted(&mut self, event: &OsEvent, delivered: &mut Delivered) -> Result<()> {
-        delivered
+    fn send_counted(&mut self, event: &OsEvent, delivery_count: &mut DeliveryCount) -> Result<()> {
+        delivery_count
             .send(event, || self.send(event))
             .map_err(Error::from)
     }
@@ -436,7 +436,7 @@ pub fn admit(lane: &mut dyn Lane) -> Result<()> {
 /// Whatever ends the run once an input of it reached the device ([`Lane::send_counted`]), a
 /// refusal, an interruption, a failed command or a release that fails after the last event, the
 /// run answers as [`Error::PartlySent`] around it, and no retry, which would send that input
-/// again. Its effect counts in events ([`Delivered`]): every event the lane took whole, a pause
+/// again. Its effect counts in events ([`DeliveryCount`]): every event the lane took whole, a pause
 /// waited out and a move included, and the failing event where part of it reached the device;
 /// a lane that counts its commands names them in the effect's detail. A failure that names an
 /// effect of its own and invites no retry (a command that timed out) stays as it is. A release
@@ -478,7 +478,7 @@ pub fn send_guarded(lane: &mut dyn Lane, events: &[OsEvent]) -> Result<()> {
     }
     drop(ending);
     panicked.resume();
-    let (Some((delivered, sent)), Some(released)) = (sent, released) else {
+    let (Some((delivery_count, sent)), Some(released)) = (sent, released) else {
         // A panic of the run's was discarded for one that is unwinding already.
         return Err(Error::Lane {
             lane: name,
@@ -487,7 +487,7 @@ pub fn send_guarded(lane: &mut dyn Lane, events: &[OsEvent]) -> Result<()> {
         });
     };
     // Once an input of the run reached the device, whatever ends it says how much went out.
-    let partly = |failure: Error| match delivered.effect(events.len()) {
+    let partly = |failure: Error| match delivery_count.effect(events.len()) {
         Some(effect) => failure.after_partly_sent(effect),
         None => failure,
     };
@@ -559,16 +559,16 @@ pub(crate) fn undisturbed(lane: &str, guard: Option<&mut dyn ActivityGuard>) -> 
 /// Send `events` one at a time, waiting its pauses out, and ask whether the run is [`undisturbed`] before each,
 /// in the middle of a pause and after the last, and the guard after one that failed: what the device
 /// took of them, and what ended the run.
-fn send_each(lane: &mut dyn Lane, name: &str, events: &[OsEvent]) -> (Delivered, Result<()>) {
+fn send_each(lane: &mut dyn Lane, name: &str, events: &[OsEvent]) -> (DeliveryCount, Result<()>) {
     let no_person = |lane: &mut dyn Lane| match lane.guard() {
         Some(guard) => uninterrupted(name, guard),
         None => Ok(()),
     };
     let undisturbed = |lane: &mut dyn Lane| undisturbed(name, lane.guard());
-    let mut delivered = Delivered::default();
+    let mut delivery_count = DeliveryCount::default();
     let mut send = |lane: &mut dyn Lane, event: &OsEvent| {
         undisturbed(&mut *lane)?;
-        delivered.begin_event();
+        delivery_count.begin_event();
         let sent = if let OsEvent::Pause(pause) = event {
             pacing::slices(*pause)
                 .try_for_each(|slice| {
@@ -582,20 +582,21 @@ fn send_each(lane: &mut dyn Lane, name: &str, events: &[OsEvent]) -> (Delivered,
                 })
                 .map(|()| lane.waited(*pause))
         } else {
-            lane.send_counted(event, &mut delivered).map_err(|failure| {
-                // What a person did during the event is why its checks failed: they moved the window
-                // or the mouse, or hold a key. An effect the failure names itself is said nowhere
-                // else, so it stays.
-                if failure.effect().is_none()
-                    && let Err(interruption) = no_person(&mut *lane)
-                {
-                    tracing::debug!("a person's input ended the run, after which: {failure}");
-                    return interruption;
-                }
-                failure
-            })
+            lane.send_counted(event, &mut delivery_count)
+                .map_err(|failure| {
+                    // What a person did during the event is why its checks failed: they moved the window
+                    // or the mouse, or hold a key. An effect the failure names itself is said nowhere
+                    // else, so it stays.
+                    if failure.effect().is_none()
+                        && let Err(interruption) = no_person(&mut *lane)
+                    {
+                        tracing::debug!("a person's input ended the run, after which: {failure}");
+                        return interruption;
+                    }
+                    failure
+                })
         };
-        delivered.end_event(sent.is_ok());
+        delivery_count.end_event(sent.is_ok());
         sent
     };
     // Input that came during the last event still ends the run: it may have changed what the
@@ -604,7 +605,7 @@ fn send_each(lane: &mut dyn Lane, name: &str, events: &[OsEvent]) -> (Delivered,
         .iter()
         .try_for_each(|event| send(&mut *lane, event))
         .and_then(|()| undisturbed(lane));
-    (delivered, sent)
+    (delivery_count, sent)
 }
 
 /// Release what `lane` holds where no caller may be left to retry (the worker ending, a job that

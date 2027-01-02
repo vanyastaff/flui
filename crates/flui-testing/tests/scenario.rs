@@ -13,7 +13,7 @@ use flui_platform::capability::scripted::{
     StreamItem, Track,
 };
 use flui_platform::capability::{
-    Abandoned, Capability, CapabilityRegistrar, Completion, CompletionSource, Plugin,
+    AbandonedReason, Capability, CapabilityRegistrar, Completion, CompletionSource, Plugin,
     ProviderContext,
 };
 use flui_platform::{Unsupported, UnsupportedReason};
@@ -137,7 +137,7 @@ impl Plugin for SimulatedCamera {
     }
 }
 
-type Slot<T> = Rc<RefCell<Option<Result<T, Abandoned>>>>;
+type Slot<T> = Rc<RefCell<Option<Result<T, AbandonedReason>>>>;
 
 fn land<T: 'static>(completion: Completion<T>) -> Slot<T> {
     let slot = Slot::<T>::default();
@@ -146,7 +146,7 @@ fn land<T: 'static>(completion: Completion<T>) -> Slot<T> {
     slot
 }
 
-fn taken<T>(slot: &Slot<T>) -> Option<Result<T, Abandoned>> {
+fn taken<T>(slot: &Slot<T>) -> Option<Result<T, AbandonedReason>> {
     slot.borrow_mut().take()
 }
 
@@ -223,7 +223,7 @@ fn a_request_nothing_answers_ends_its_completion_and_fails_the_run() {
     assert_eq!(taken(&answered), Some(Ok(Access::Granted)));
     assert_eq!(
         taken(&unexpected),
-        Some(Err(Abandoned::ProviderDropped)),
+        Some(Err(AbandonedReason::ProviderDropped)),
         "no default answer: the caller sees its request end"
     );
     let failures = scenario.verify().expect_err("one request was not scripted");
@@ -296,8 +296,11 @@ fn a_dropped_ticket_withdraws_a_waiting_request_and_the_run_owes_nothing_for_it(
     let scheduled = land(scheduled);
     drop(ticket);
     let _ = host.pump(Duration::ZERO);
-    assert_eq!(taken(&held), Some(Err(Abandoned::ProviderDropped)));
-    assert_eq!(taken(&scheduled), Some(Err(Abandoned::ProviderDropped)));
+    assert_eq!(taken(&held), Some(Err(AbandonedReason::ProviderDropped)));
+    assert_eq!(
+        taken(&scheduled),
+        Some(Err(AbandonedReason::ProviderDropped))
+    );
     assert_eq!(camera.captures.withdrawn(), 2);
     scenario
         .verify()
@@ -395,7 +398,7 @@ fn a_failure_repeated_after_verify_is_new() {
         let (mut host, camera, handle) = camera_on(&scenario);
         let first = land(handle.request_access());
         let _ = host.pump(Duration::ZERO);
-        assert_eq!(taken(&first), Some(Err(Abandoned::ProviderDropped)));
+        assert_eq!(taken(&first), Some(Err(AbandonedReason::ProviderDropped)));
         assert_eq!(
             scenario.verify().expect_err("unscripted").failures().len(),
             1
@@ -403,7 +406,7 @@ fn a_failure_repeated_after_verify_is_new() {
         // The same unscripted request again: equal by value, but new.
         let again = land(handle.request_access());
         let _ = host.pump(Duration::ZERO);
-        assert_eq!(taken(&again), Some(Err(Abandoned::ProviderDropped)));
+        assert_eq!(taken(&again), Some(Err(AbandonedReason::ProviderDropped)));
         drop(camera);
     });
     let payload = ended.expect_err("the repeat was never verified");
@@ -654,12 +657,12 @@ fn a_release_leaves_the_rest_in_the_script_while_it_answers_one() {
         let _ = host.pump(Duration::ZERO);
         let expected_first = match release {
             Release::Held => Some(Ok(Ok(vec![0]))),
-            Release::Abandon => Some(Err(Abandoned::ProviderDropped)),
+            Release::Abandon => Some(Err(AbandonedReason::ProviderDropped)),
         };
         assert_eq!(taken(&first), expected_first, "{release:?}");
         assert_eq!(
             taken(&second),
-            Some(Err(Abandoned::ProviderDropped)),
+            Some(Err(AbandonedReason::ProviderDropped)),
             "{release:?}"
         );
         scenario.verify().expect("nothing is owed");
@@ -729,7 +732,7 @@ fn a_ticket_dropped_during_a_drain_withdraws_its_request() {
     assert_eq!(taken(&first), Some(Ok(Ok(vec![0]))));
     assert_eq!(
         taken(&second),
-        Some(Err(Abandoned::ProviderDropped)),
+        Some(Err(AbandonedReason::ProviderDropped)),
         "withdrawn by its ticket, not answered"
     );
     assert_eq!(camera.captures.withdrawn(), 1);
@@ -925,7 +928,7 @@ fn a_release_counts_only_the_requests_it_answered() {
     camera.captures.answer_next(Answer::abandon());
     let hold = camera.captures.hold();
     let delayed = land(handle.capture(1));
-    let abandoned = land(handle.capture(2));
+    let abandoned_reasons = land(handle.capture(2));
     let unexpected = land(handle.capture(3));
     assert_eq!(
         hold.release(),
@@ -934,8 +937,14 @@ fn a_release_counts_only_the_requests_it_answered() {
     );
     let _ = host.pump(Duration::from_millis(10));
     assert_eq!(taken(&delayed), Some(Ok(Ok(vec![1]))));
-    assert_eq!(taken(&abandoned), Some(Err(Abandoned::ProviderDropped)));
-    assert_eq!(taken(&unexpected), Some(Err(Abandoned::ProviderDropped)));
+    assert_eq!(
+        taken(&abandoned_reasons),
+        Some(Err(AbandonedReason::ProviderDropped))
+    );
+    assert_eq!(
+        taken(&unexpected),
+        Some(Err(AbandonedReason::ProviderDropped))
+    );
     let failures = scenario.verify().expect_err("the third was unexpected");
     assert_eq!(
         failures.failures(),
@@ -1093,7 +1102,10 @@ fn a_request_withdrawn_while_its_release_answer_is_made_is_not_counted() {
     assert_eq!(script.withdrawn(), 1);
     assert_eq!(hold.release(), 0);
     let _ = host.pump(Duration::ZERO);
-    assert_eq!(taken(&withdrawn), Some(Err(Abandoned::ProviderDropped)));
+    assert_eq!(
+        taken(&withdrawn),
+        Some(Err(AbandonedReason::ProviderDropped))
+    );
     assert_eq!(taken(&next), Some(Ok(Bomb { armed: false })));
     scenario.verify().expect("a withdrawn request is not owed");
 
@@ -1127,7 +1139,10 @@ fn a_request_withdrawn_while_its_release_answer_is_made_is_not_counted() {
     assert_eq!(script.withdrawn(), 1, "withdrawn while its answer was made");
     assert_eq!(hold.release(), 0, "nothing is left held");
     let _ = host.pump(Duration::ZERO);
-    assert_eq!(taken(&withdrawn), Some(Err(Abandoned::ProviderDropped)));
+    assert_eq!(
+        taken(&withdrawn),
+        Some(Err(AbandonedReason::ProviderDropped))
+    );
     assert_eq!(
         taken(&next),
         Some(Ok(Bomb { armed: false })),
@@ -1486,7 +1501,7 @@ fn a_request_being_answered_stays_in_the_script() {
     let _ = host.pump(Duration::ZERO);
     assert_eq!(camera.captures.withdrawn(), 1, "the ticket found it");
     assert_eq!(camera.captures.held(), 0, "not kept for the test");
-    assert_eq!(taken(&held), Some(Err(Abandoned::ProviderDropped)));
+    assert_eq!(taken(&held), Some(Err(AbandonedReason::ProviderDropped)));
     let failures = scenario
         .verify()
         .expect_err("the matcher withdrew its request before it returned");
@@ -1793,7 +1808,7 @@ fn a_request_withdrawn_while_its_answer_is_made_gets_no_more_of_it() {
         );
         assert_eq!(
             taken(&withdrawn),
-            Some(Err(Abandoned::ProviderDropped)),
+            Some(Err(AbandonedReason::ProviderDropped)),
             "{withdrawer:?}"
         );
         assert_eq!(taken(&other), Some(Ok(Ok(vec![2]))), "{withdrawer:?}");
@@ -1851,7 +1866,10 @@ fn a_used_step_withdrawn_by_its_own_drop_runs_none_of_its_answer() {
         "the withdrawn request's answer is not computed"
     );
     assert_eq!(camera.captures.withdrawn(), 1);
-    assert_eq!(taken(&withdrawn), Some(Err(Abandoned::ProviderDropped)));
+    assert_eq!(
+        taken(&withdrawn),
+        Some(Err(AbandonedReason::ProviderDropped))
+    );
     assert_eq!(taken(&other), Some(Ok(Ok(vec![2]))));
     scenario.verify().expect("the step was used up");
 }
@@ -1892,7 +1910,7 @@ fn a_used_step_withdrawn_by_its_own_drop_schedules_none_of_its_answer() {
     assert_eq!(scenario.next_due(), None, "nothing is scheduled");
     let _ = host.pump(Duration::from_millis(10));
     assert_eq!(script.withdrawn(), 1);
-    assert_eq!(taken(&answer), Some(Err(Abandoned::ProviderDropped)));
+    assert_eq!(taken(&answer), Some(Err(AbandonedReason::ProviderDropped)));
     scenario.verify().expect("the step was used up");
 }
 
@@ -1955,7 +1973,7 @@ fn a_request_its_own_answer_withdraws_is_not_answered_or_counted() {
         assert_eq!(camera.captures.withdrawn(), 1, "{withdrawer:?}");
         assert_eq!(
             taken(&withdrawn),
-            Some(Err(Abandoned::ProviderDropped)),
+            Some(Err(AbandonedReason::ProviderDropped)),
             "{withdrawer:?}"
         );
         assert_eq!(taken(&other), Some(Ok(Ok(vec![2]))), "{withdrawer:?}");
@@ -1999,7 +2017,7 @@ fn a_request_whose_debug_withdraws_it_is_neither_unexpected_nor_scheduled() {
         );
         let _ = host.pump(Duration::from_millis(10));
         assert_eq!(script.withdrawn(), 1, "delayed step: {delayed_step}");
-        assert_eq!(taken(&answer), Some(Err(Abandoned::ProviderDropped)));
+        assert_eq!(taken(&answer), Some(Err(AbandonedReason::ProviderDropped)));
         scenario
             .verify()
             .expect("neither unexpected nor a change not reached");
@@ -2039,7 +2057,7 @@ fn a_scripts_observer_hears_every_answer_however_it_is_given() {
     let standing = land(handle.capture(3));
     let hold = camera.captures.hold();
     let released = land(handle.capture(4));
-    let abandoned = land(handle.capture(5));
+    let abandoned_reasons = land(handle.capture(5));
     assert!(camera.captures.release_oldest(Ok(vec![])));
     assert_eq!(camera.captures.abandon_held(), 1);
     assert_eq!(
@@ -2062,7 +2080,10 @@ fn a_scripts_observer_hears_every_answer_however_it_is_given() {
     for slot in [&stepped, &delayed, &standing, &released] {
         assert!(taken(slot).is_some(), "every answered request settled");
     }
-    assert_eq!(taken(&abandoned), Some(Err(Abandoned::ProviderDropped)));
+    assert_eq!(
+        taken(&abandoned_reasons),
+        Some(Err(AbandonedReason::ProviderDropped))
+    );
     scenario.verify().expect("every request was answered");
 }
 

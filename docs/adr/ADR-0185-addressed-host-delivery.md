@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-10-11)
 - **Date:** 2026-10-11
-- **Revised:** 2027-01-01: Evidence and limits names `crates/flui-runtime/tests/contracts/owner_delivery.rs` directly.
+- **Revised:** 2027-01-01: Evidence and limits names `crates/flui-runtime/tests/contracts/owner_delivery.rs` directly; 2027-01-01: the tests are named by the module that holds them.
 - **Related:** [ADR-0027](ADR-0027-owner-affine-ui-realms.md), [ADR-0039](ADR-0039-event-loop-affinity-capability.md), [ADR-0175](ADR-0175-owner-local-scheduling-and-animation.md), [ADR-0182](ADR-0182-complete-owner-execution.md).
 
 ## Decision
@@ -26,7 +26,7 @@ checks the original owner generation and current admission before publishing the
 service. Refused futures retire outside the app borrow. The completion channel
 is registered before the executor can synchronously run accepted work.
 
-`WindowRequest` observes installation of a shown main window. A window beyond
+`MainWindowReceipt` observes installation of a shown main window. A window beyond
 the first is opened through `Windows` (ADR-0446): `Windows::open` answers
 admission, and the returned `OpenWindow`'s state settles after native creation,
 publication, initialization and the first frame that builds its root, including
@@ -60,12 +60,12 @@ an explicit receipt.
 
 ## Evidence and limits
 
-`host_delivery_contract` exercises two headless windows, independent redraw debt,
+`runner::host_delivery_tests` exercises two headless windows, independent redraw debt,
 service factory reentry, owner replacement during factory invocation and
-unsupported storage admission. `installed_frame_driver_contract` checks deadline
+unsupported storage admission. `frame_driver::tests` checks deadline
 folding while an installed native driver is leased, eligibility changes and
 sibling retirement.
-`secondary_installation_contract` observes successful initialization, early close
+`secondary_window::tests` observes successful initialization, early close
 and initialization panic through the open's state. It also checks typed renderer and
 installer failure, cancellation after owner replacement, and shutdown of multiple
 pending windows when a receiver's waker panics. `crates/flui-runtime/tests/contracts/owner_delivery.rs` observes

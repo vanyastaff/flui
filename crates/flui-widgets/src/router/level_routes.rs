@@ -6,12 +6,12 @@ use std::cell::OnceCell;
 use std::rc::Rc;
 
 use super::level::RouteValue;
-use super::parked::{Parked, in_one_run};
+use super::parked::{ParkedEntries, in_one_run};
 use super::restore::{ParkedRun, RunStart, RunStarts, SavedLevel};
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterRetiredValues, RouterShared};
 use super::run::RunKey;
-use crate::support::retirement::RetiredValues;
+use crate::retirement::RetiredValues;
 
 /// The routes of a level, bottom to top, with what is parked in their runs, as
 /// a handle of any level reads it: see [`Restore`](super::Restore). Read whole before user code
@@ -45,10 +45,14 @@ impl LevelRoutes {
         self.routes.0.is_empty()
     }
 
-    /// `entries`, with what of `parked` is parked in their runs below the first
+    /// `entries`, with what of `parked_entries` is parked in their runs below the first
     /// `above`, each with what is parked inside it. Runs no user code.
-    fn of<R: Routable>(parked: &[Parked<R>], entries: &[RouterEntry<R>], above: usize) -> Self {
-        let place = |run: &Parked<R>| {
+    fn of<R: Routable>(
+        parked_entries: &[ParkedEntries<R>],
+        entries: &[RouterEntry<R>],
+        above: usize,
+    ) -> Self {
+        let place = |run: &ParkedEntries<R>| {
             let in_run =
                 |entry: &RouterEntry<R>| entry.runs.iter().position(|held| *held == run.branched);
             let places = entries.iter().map(in_run).enumerate();
@@ -57,7 +61,7 @@ impl LevelRoutes {
             (depth > above).then(|| ParkedRoutes {
                 at,
                 depth,
-                holds: Self::of(parked, &run.entries, depth),
+                holds: Self::of(parked_entries, &run.entries, depth),
             })
         };
         let change = |(below, pair): (usize, &[RouterEntry<R>])| {
@@ -69,7 +73,7 @@ impl LevelRoutes {
         Self {
             routes: RetiredValues(entries.iter().map(route).collect()),
             changes: entries.windows(2).enumerate().filter_map(change).collect(),
-            parked: parked.iter().filter_map(place).collect(),
+            parked: parked_entries.iter().filter_map(place).collect(),
         }
     }
 
@@ -119,7 +123,7 @@ impl<R: Routable> RouterShared<R> {
             Some(runs.iter().position(|held| *held == run)? + 1)
         });
         let above = above.unwrap_or(0);
-        let level = LevelRoutes::of(&self.parked.borrow(), &entries.0, above);
+        let level = LevelRoutes::of(&self.parked_entries.borrow(), &entries.0, above);
         (level, above)
     }
 }

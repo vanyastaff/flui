@@ -49,7 +49,7 @@ struct Toggle {
     handle: Rc<RefCell<Option<RebuildHandle>>>,
 }
 
-struct Shown;
+struct PluginView;
 
 impl StatelessView for Root {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
@@ -58,15 +58,15 @@ impl StatelessView for Root {
 }
 
 impl StatefulView for Toggle {
-    type State = Shown;
+    type State = PluginView;
 
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Shown {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> PluginView {
         *self.handle.borrow_mut() = Some(ctx.rebuild_handle());
-        Shown
+        PluginView
     }
 }
 
-impl ViewState<Toggle> for Shown {
+impl ViewState<Toggle> for PluginView {
     fn build(&self, view: &Toggle, _ctx: &dyn BuildContext) -> impl IntoView {
         view.shown
             .take()

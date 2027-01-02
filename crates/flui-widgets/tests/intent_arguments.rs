@@ -9,8 +9,8 @@ use std::str::FromStr;
 
 use flui_foundation::inspect::Inspect;
 use flui_protocol::error::ErrorCode;
+use flui_testing::fixture::SharedSignal;
 use flui_testing::scenario::{CommandCall, TestError, TestWindow, Tester, WindowSpec, find};
-use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
 use flui_widgets::arguments::{
     Argument, ArgumentForm, ArgumentReader, ArgumentValue, ArgumentValues, OpenField, arguments_of,

@@ -280,7 +280,7 @@ fn a_gradient_no_shader_could_read_is_refused_by_what_fails() {
         let mut state = GpuStateStack::new();
         state.concat(
             &Matrix4::scaling(scale, scale, 1.0),
-            flui_layer::Motion::AtRest,
+            flui_layer::TransformMotion::AtRest,
         );
         let name = format!("{shader:?} over {bounds:?}");
         let paint = Paint::fill(Color::WHITE).with_shader(shader);

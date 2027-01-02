@@ -20,8 +20,9 @@ use crate::animated::tracked_motion::TrackedMotion;
 ///
 /// The blur is a Gaussian, as strong along both axes, its standard deviation in this widget's
 /// units; it spills past the child's box, up to the nearest clip. At zero the child is drawn as it
-/// is. A new deviation starts from the one shown now, at its speed. An ambient `VsyncScope` drives
-/// the motion; an unbound presentation settles at its target synchronously.
+/// is. A new deviation starts from the one shown now, at its speed. An ambient
+/// `AnimationRegistryScope` drives the motion; an unbound presentation settles at its target
+/// synchronously.
 ///
 /// Under a [`spring`](MotionBuilder::spring), a cubic curve (the default) or a linear one the
 /// motion is stated once as a motion track that the raster side draws with no frame from this

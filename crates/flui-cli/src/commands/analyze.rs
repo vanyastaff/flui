@@ -145,7 +145,7 @@ fn report_dependency_skills(root: &Path) -> CliResult<bool> {
             return Ok(true);
         }
     };
-    let (shipped, mut findings) = dependency_skills::shipped(&metadata);
+    let (shipped, mut findings) = dependency_skills::dependency_skills(&metadata);
     let check = dependency_skills::check(root, &shipped);
     findings.extend(check.findings);
     for finding in &findings {

@@ -26,7 +26,7 @@ pub trait Memory: Default + PartialEq + Inspect + fmt::Debug + 'static {}
 
 impl<M: Default + PartialEq + Inspect + fmt::Debug + 'static> Memory for M {}
 
-/// The answer to a [proposal](Cx::propose).
+/// The answer to a [proposal](LayoutContext::propose).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_enums,
@@ -67,7 +67,7 @@ pub trait Gathers<M>: 'static {
 /// It is the same in a layout and in a question about a size, so a body answers both alike. What a
 /// question leaves is dropped.
 #[derive(Debug)]
-pub struct Cx<'p, T: Render> {
+pub struct LayoutContext<'p, T: Render> {
     memory: &'p MemoryOf<T>,
     outcome: &'p mut Outcome<T>,
     walk: &'p (dyn Walk + 'p),
@@ -75,7 +75,7 @@ pub struct Cx<'p, T: Render> {
 
 pub(super) type MemoryOf<T> = <<T as RenderConfig>::Recall as Recall>::Memory;
 
-impl<'p, T: Render> Cx<'p, T> {
+impl<'p, T: Render> LayoutContext<'p, T> {
     pub(super) const fn new(
         memory: &'p MemoryOf<T>,
         outcome: &'p mut Outcome<T>,
@@ -99,7 +99,7 @@ impl<'p, T: Render> Cx<'p, T> {
 }
 
 /// Of a configuration with `#[remembers(M)]`.
-impl<'p, T, M> Cx<'p, T>
+impl<'p, T, M> LayoutContext<'p, T>
 where
     T: Render + RenderConfig<Recall = Remembered<M>>,
     M: Memory,
@@ -147,7 +147,7 @@ where
 }
 
 /// Of a node in a render tree.
-impl<T: Render> Cx<'_, T> {
+impl<T: Render> LayoutContext<'_, T> {
     /// Gives `measured` to a record that several nodes are laid out by, once this layout has ended and
     /// before another begins. One that fails gives nothing, and neither does a question.
     ///
@@ -175,12 +175,12 @@ impl<T: Render> Cx<'_, T> {
 }
 
 /// Of a configuration with `#[keeps(G)]`.
-impl<T, G> Cx<'_, T>
+impl<T, G> LayoutContext<'_, T>
 where
     T: Render + RenderConfig<Left = Option<G>>,
 {
-    /// Leaves `left` for the hooks of the node, which read it by [`Shown::kept`](super::Shown::kept),
-    /// in place of what the run left before.
+    /// Leaves `left` for the hooks of the node, which read it by
+    /// [`LaidOutNode::kept`](super::LaidOutNode::kept), in place of what the run left before.
     ///
     /// It is shown with the size and the places of the same layout. One that fails leaves what is
     /// shown, and what a question leaves is dropped. After a layout that leaves nothing the hooks read

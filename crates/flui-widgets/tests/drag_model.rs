@@ -17,11 +17,11 @@ use std::rc::Rc;
 
 use flui_foundation::testing::goals::{Goal, Goals, cases};
 use flui_interaction::drag::{DragItem, DragOutcome};
-use flui_platform::transfer::data::TransferActions;
+use flui_platform::transfer::TransferActions;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::PointerDevice;
+use flui_testing::fixture::SharedSignal;
 use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find};
-use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::prelude::*;
@@ -85,7 +85,7 @@ impl Desk {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Told {
+enum DragEvent {
     Started(Item),
     /// The target, the item, and the action it was dropped with.
     Dropped(usize, Item, u8),
@@ -94,8 +94,8 @@ enum Told {
 }
 
 #[derive(Default)]
-struct Seen {
-    told: RefCell<Vec<Told>>,
+struct DragLog {
+    drag_events: RefCell<Vec<DragEvent>>,
     /// What each target last showed.
     shown: RefCell<[DropHover; TARGETS]>,
 }
@@ -103,7 +103,7 @@ struct Seen {
 #[derive(Clone, StatefulView)]
 struct Table {
     desk: SharedSignal<Desk>,
-    seen: Rc<Seen>,
+    drag_log: Rc<DragLog>,
 }
 
 struct TableState {
@@ -117,7 +117,7 @@ impl StatefulView for Table {
         let overlay = OverlayHandle::new();
         let view = Content {
             desk: self.desk.clone(),
-            seen: Rc::clone(&self.seen),
+            drag_log: Rc::clone(&self.drag_log),
         };
         let content = OverlayEntry::new(move |_| view.clone().into_view().boxed());
         overlay.insert(&content, &InsertPosition::Top);
@@ -137,7 +137,7 @@ impl ViewState<Table> for TableState {
 #[derive(Clone, StatefulView)]
 struct Content {
     desk: SharedSignal<Desk>,
-    seen: Rc<Seen>,
+    drag_log: Rc<DragLog>,
 }
 
 struct ContentState {
@@ -159,14 +159,17 @@ impl ViewState<Content> for ContentState {
         // One that is gone leaves another view in its place.
         let gone = || SizedBox::shrink().boxed();
         let target = |at: usize, inner: Option<BoxedView>| {
-            desk.target(at)
-                .map_or_else(gone, |takes| target(at, takes, &view.seen, inner).boxed())
+            desk.target(at).map_or_else(gone, |takes| {
+                target(at, takes, &view.drag_log, inner).boxed()
+            })
         };
         let (left, top, width, height) = TARGET[2];
         let inside = (left - TARGET[1].0, top - TARGET[1].1, width, height);
         let inner = placed(inside, target(2, None));
         let card = |at: usize| {
-            desk.cards[at].map_or_else(gone, |item| card((at, item), self.desk, &view.seen).boxed())
+            desk.cards[at].map_or_else(gone, |item| {
+                card((at, item), self.desk, &view.drag_log).boxed()
+            })
         };
         Stack::new(vec![
             placed(CARD[0], card(0)),
@@ -191,9 +194,9 @@ fn quiet() -> AlternativeKind {
     AlternativeKind::context_menu(|_, _| {})
 }
 
-fn card(item: Item, desk: Signal<Desk>, seen: &Rc<Seen>) -> Draggable {
+fn card(item: Item, desk: Signal<Desk>, drag_log: &Rc<DragLog>) -> Draggable {
     let (at, _) = item;
-    let (started, ended) = (Rc::clone(seen), Rc::clone(seen));
+    let (started, ended) = (Rc::clone(drag_log), Rc::clone(drag_log));
     let label = |what: &str| CommandAppearance::new(format!("{what} {at}"), SizedBox::shrink());
     let commands = DragCommands::new(label("Cut"))
         .copy(label("Copy"))
@@ -206,13 +209,21 @@ fn card(item: Item, desk: Signal<Desk>, seen: &Rc<Seen>) -> Draggable {
     .expect("the labels differ")
     .feedback(move || Text::new("feedback").into_view().boxed())
     .child_when_dragging(move || Text::new(format!("lifted {at}")).into_view().boxed())
-    .on_drag_started(move |_| started.told.borrow_mut().push(Told::Started(item)))
+    .on_drag_started(move |_| {
+        started
+            .drag_events
+            .borrow_mut()
+            .push(DragEvent::Started(item));
+    })
     .on_drag_end(move |ctx, outcome: DragOutcome| {
         let action = match outcome {
             DragOutcome::Dropped { action } => Some(action.bits()),
             DragOutcome::Cancelled => None,
         };
-        ended.told.borrow_mut().push(Told::Ended(item, action));
+        ended
+            .drag_events
+            .borrow_mut()
+            .push(DragEvent::Ended(item, action));
         // A card that was moved is gone from here, as an application would have it.
         if action == Some(TransferActions::MOVE.bits()) {
             let moved = desk.update(ctx, |desk| {
@@ -228,10 +239,10 @@ fn card(item: Item, desk: Signal<Desk>, seen: &Rc<Seen>) -> Draggable {
 fn target(
     at: usize,
     takes: TransferActions,
-    seen: &Rc<Seen>,
+    drag_log: &Rc<DragLog>,
     inner: Option<BoxedView>,
 ) -> DropTarget {
-    let (shown, dropped) = (Rc::clone(seen), Rc::clone(seen));
+    let (shown, dropped) = (Rc::clone(drag_log), Rc::clone(drag_log));
     let paste = CommandAppearance::new(format!("Paste {at}"), SizedBox::shrink());
     DropTarget::try_new(
         DropCommands::new(paste).alternative(quiet()),
@@ -246,8 +257,8 @@ fn target(
     .expect("the label says what it is")
     .on_drop(move |_, drag, _, action| {
         let item = *drag.value::<Item>().expect("a card carries its item");
-        let told = Told::Dropped(at, item, action.bits());
-        dropped.told.borrow_mut().push(told);
+        let drag_event = DragEvent::Dropped(at, item, action.bits());
+        dropped.drag_events.borrow_mut().push(drag_event);
     })
 }
 
@@ -348,7 +359,7 @@ struct Reached {
 struct Run<'a> {
     tester: Tester,
     signal: SharedSignal<Desk>,
-    seen: Rc<Seen>,
+    drag_log: Rc<DragLog>,
     read: usize,
     desk: Desk,
     /// What each finger that is down holds, and where it is.
@@ -390,10 +401,10 @@ impl<'a> Run<'a> {
             moves,
         };
         let signal = SharedSignal::new(desk.clone());
-        let seen = Rc::<Seen>::default();
+        let drag_log = Rc::<DragLog>::default();
         let view = Table {
             desk: signal.clone(),
-            seen: Rc::clone(&seen),
+            drag_log: Rc::clone(&drag_log),
         };
         let window = TestWindow::new(WindowSpec::new(400, 320));
         let mut tester = Tester::mount_in(view, window);
@@ -401,7 +412,7 @@ impl<'a> Run<'a> {
         Self {
             tester,
             signal,
-            seen,
+            drag_log,
             read: 0,
             desk,
             fingers: [None; FINGERS],
@@ -415,7 +426,7 @@ impl<'a> Run<'a> {
         }
     }
 
-    fn start(&mut self, card: usize) -> (u64, Told) {
+    fn start(&mut self, card: usize) -> (u64, DragEvent) {
         let item = (card, self.desk.cards[card].expect("the card is there"));
         self.next += 1;
         self.drags.insert(
@@ -427,7 +438,7 @@ impl<'a> Run<'a> {
         );
         let lifted = self.drags.values().filter(|drag| drag.item.0 == card);
         self.reached.twice.reach_if(lifted.count() > 1);
-        (self.next, Told::Started(item))
+        (self.next, DragEvent::Started(item))
     }
 
     /// The drag is over `under` now, and each answers.
@@ -449,7 +460,7 @@ impl<'a> Run<'a> {
     }
 
     /// The drag ends: dropped with the action on the target, or cancelled.
-    fn end(&mut self, id: u64, dropped: Option<(usize, TransferActions)>) -> Vec<Told> {
+    fn end(&mut self, id: u64, dropped: Option<(usize, TransferActions)>) -> Vec<DragEvent> {
         self.over(id, Vec::new());
         let item = self.drags.remove(&id).expect("it is under way").item;
         if self.held.is_some_and(|(held, _)| held == id) {
@@ -461,22 +472,22 @@ impl<'a> Run<'a> {
             }
         }
         let action = dropped.map(|(_, action)| action.bits());
-        let drop = dropped.map(|(at, action)| Told::Dropped(at, item, action.bits()));
+        let drop = dropped.map(|(at, action)| DragEvent::Dropped(at, item, action.bits()));
         self.reached
             .another
             .reach_if(self.desk.cards[item.0].is_some_and(|now| now != item.1));
-        let mut told = Vec::from_iter(drop);
-        told.push(Told::Ended(item, action));
+        let mut drag_events = Vec::from_iter(drop);
+        drag_events.push(DragEvent::Ended(item, action));
         let moved = dropped.is_some_and(|(_, action)| action == TransferActions::MOVE);
         if moved && self.desk.moves && self.desk.cards[item.0] == Some(item.1) {
             self.desk.cards[item.0] = None;
-            told.extend(self.card_left(item.0));
+            drag_events.extend(self.card_left(item.0));
         }
-        told
+        drag_events
     }
 
     /// The card is out of the tree, and with it every drag of it.
-    fn card_left(&mut self, at: usize) -> Vec<Told> {
+    fn card_left(&mut self, at: usize) -> Vec<DragEvent> {
         for (holds, _) in self.fingers.iter_mut().flatten() {
             if matches!(*holds, Holds::Card(card) if card == at) {
                 *holds = Holds::Nothing;
@@ -491,25 +502,25 @@ impl<'a> Run<'a> {
             .collect()
     }
 
-    fn go(&mut self, it: usize, to: (f64, f64)) -> Vec<Told> {
+    fn go(&mut self, it: usize, to: (f64, f64)) -> Vec<DragEvent> {
         let Some((holds, at)) = self.fingers[it].as_mut() else {
             return Vec::new();
         };
         *at = to;
-        let mut told = Vec::new();
+        let mut drag_events = Vec::new();
         if let Holds::Card(card) = *holds {
             let (id, started) = self.start(card);
             self.fingers[it] = Some((Holds::Drag(id), to));
-            told.push(started);
+            drag_events.push(started);
         }
         if let Some((Holds::Drag(id), _)) = self.fingers[it] {
             self.over(id, self.desk.under(to).collect());
         }
         finger(it).move_to(&mut self.tester, LogicalPoint::new(to.0, to.1));
-        told
+        drag_events
     }
 
-    fn lift(&mut self, it: usize) -> Vec<Told> {
+    fn lift(&mut self, it: usize) -> Vec<DragEvent> {
         let Some((holds, at)) = self.fingers[it].take() else {
             return Vec::new();
         };
@@ -552,7 +563,7 @@ impl<'a> Run<'a> {
         found.unwrap_or(it)
     }
 
-    fn follow(&mut self, step: &Step) -> Vec<Told> {
+    fn follow(&mut self, step: &Step) -> Vec<DragEvent> {
         match *step {
             Step::Press(it, card) => {
                 let it = self.next(it, false);
@@ -580,9 +591,9 @@ impl<'a> Run<'a> {
             Step::Go(it, to) => self.go(self.next(it, true), to),
             Step::Release(it, to) => {
                 let it = self.next(it, true);
-                let mut told = self.go(it, to);
-                told.extend(self.lift(it));
-                told
+                let mut drag_events = self.go(it, to);
+                drag_events.extend(self.lift(it));
+                drag_events
             }
             Step::Lift(it) => self.lift(self.next(it, true)),
             Step::Cancel(it) => {
@@ -599,11 +610,11 @@ impl<'a> Run<'a> {
             Step::Escape => {
                 self.tester.press_keys(&["Escape"]);
                 self.reached.escaped.reach_if(!self.drags.is_empty());
-                let mut told = Vec::new();
+                let mut drag_events = Vec::new();
                 while let Some(&id) = self.drags.keys().next() {
-                    told.extend(self.end(id, None));
+                    drag_events.extend(self.end(id, None));
                 }
-                told
+                drag_events
             }
             Step::Card(at) => {
                 self.items += 1;
@@ -654,13 +665,13 @@ impl<'a> Run<'a> {
                 assert!(done, "a card is {what}");
                 let (id, started) = self.start(card);
                 // The one that waited is told first.
-                let mut told = Vec::new();
+                let mut drag_events = Vec::new();
                 if let Some((before, _)) = self.held {
-                    told.extend(self.end(before, None));
+                    drag_events.extend(self.end(before, None));
                 }
                 self.held = Some((id, action));
-                told.push(started);
-                told
+                drag_events.push(started);
+                drag_events
             }
             Step::Paste(at) => {
                 let Some(takes) = self.desk.target(at) else {
@@ -691,21 +702,25 @@ impl<'a> Run<'a> {
     fn take(&mut self, step: &Step) {
         let mut expected = self.follow(step);
         self.tester.pump();
-        let mut told = self.seen.told.borrow()[self.read..].to_vec();
-        self.read += told.len();
+        let mut drag_events = self.drag_log.drag_events.borrow()[self.read..].to_vec();
+        self.read += drag_events.len();
         // Several end together, in no order that is promised; a drop comes before all the ends.
-        let dropped = |told: &[Told]| told.iter().position(|it| matches!(it, Told::Dropped(..)));
+        let dropped = |drag_events: &[DragEvent]| {
+            drag_events
+                .iter()
+                .position(|it| matches!(it, DragEvent::Dropped(..)))
+        };
         let from = match step {
             Step::Escape | Step::CardGone(_) => Some(0),
             _ => dropped(&expected).map(|at| at + 2),
         };
-        for told in [&mut told, &mut expected] {
-            if let Some(last) = from.and_then(|from| told.get_mut(from..)) {
+        for drag_events in [&mut drag_events, &mut expected] {
+            if let Some(last) = from.and_then(|from| drag_events.get_mut(from..)) {
                 last.sort_unstable();
             }
         }
-        assert_eq!(told, expected, "what was told at {step:?}");
-        let shown = *self.seen.shown.borrow();
+        assert_eq!(drag_events, expected, "what was told at {step:?}");
+        let shown = *self.drag_log.shown.borrow();
         for (at, shown) in shown.into_iter().enumerate() {
             if self.desk.target(at).is_none() {
                 continue;

@@ -42,7 +42,7 @@ pub(crate) enum Tab {
 
 /// What the app answered of the one that was chosen.
 #[derive(Debug, Clone)]
-pub(crate) enum Said {
+pub(crate) enum AppReply {
     /// All that the chosen node and those of its counterparts whose trees are read say about
     /// themselves; empty where nothing is chosen.
     OfNode(Rc<[Facts]>),
@@ -58,7 +58,7 @@ pub(crate) struct Desk {
     pub(crate) status: Signal<Status>,
     /// The name of the app.
     pub(crate) app: Signal<Arc<str>>,
-    pub(crate) said: Signal<Said>,
+    pub(crate) reply: Signal<AppReply>,
     /// The last frames of the window.
     pub(crate) strip: Signal<Option<Strip>>,
     /// Whether the panes follow the app's frames.
@@ -125,7 +125,7 @@ impl Desk {
             ),
             status: ctx.signal(status),
             app: ctx.signal("app".into()),
-            said: ctx.signal(Said::OfNode(Rc::new([]))),
+            reply: ctx.signal(AppReply::OfNode(Rc::new([]))),
             strip: ctx.signal(None),
             live: ctx.signal(true),
             is_held: ctx.signal(false),

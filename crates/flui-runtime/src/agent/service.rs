@@ -15,7 +15,7 @@ use flui_protocol::session::{AppDescription, Epoch};
 use flui_view::dev_agent::AgentWindow;
 use web_time::Instant;
 
-use super::description::Described;
+use super::description::ApplicationDescription;
 use super::process_events::ProcessEvents;
 use super::registry::{self, Registry};
 use super::session::Session;
@@ -106,14 +106,14 @@ impl fmt::Debug for ServiceConfig {
 /// Why [`Service::accept`] took no conversation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum Refused {
+pub enum AcceptRefusal {
     /// [`Limits::max_connections`] conversations are being served.
     Full,
     /// The service has stopped.
     Stopped,
 }
 
-impl fmt::Display for Refused {
+impl fmt::Display for AcceptRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Full => "the agent serves as many conversations as it takes",
@@ -122,7 +122,7 @@ impl fmt::Display for Refused {
     }
 }
 
-impl std::error::Error for Refused {}
+impl std::error::Error for AcceptRefusal {}
 
 /// One development agent: the windows it serves, and the conversations it holds about them.
 /// See the [module docs](super).
@@ -147,7 +147,7 @@ enum Seat {
 
 /// Why a driver's hello found the seat taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Taken {
+pub(super) enum SeatConflict {
     /// Another conversation drives the app.
     Held,
     /// The driver went and the app is ending.
@@ -165,7 +165,7 @@ pub(super) struct Shared {
     /// one conversation printed never names another's.
     pub(super) app_subscriptions: AtomicIdMint<NonZeroU32>,
     pub(super) limits: Limits,
-    pub(super) described: Described,
+    pub(super) description: ApplicationDescription,
     on_driver_gone: Option<Box<dyn Fn() + Send + Sync>>,
     pub(super) records_native: bool,
     pub(super) serves_window_screenshot: bool,
@@ -189,17 +189,17 @@ impl Shared {
     ///
     /// # Errors
     ///
-    /// [`Taken::Held`] while another conversation drives the app, and [`Taken::Ended`] once the
-    /// driver went and the app is ending.
-    pub(super) fn claim_driver(&self) -> Result<(), Taken> {
+    /// [`SeatConflict::Held`] while another conversation drives the app, and
+    /// [`SeatConflict::Ended`] once the driver went and the app is ending.
+    pub(super) fn claim_driver(&self) -> Result<(), SeatConflict> {
         let mut seat = self.driver.lock();
         match *seat {
             Seat::Free => {
                 *seat = Seat::Held;
                 Ok(())
             }
-            Seat::Held => Err(Taken::Held),
-            Seat::Ended => Err(Taken::Ended),
+            Seat::Held => Err(SeatConflict::Held),
+            Seat::Ended => Err(SeatConflict::Ended),
         }
     }
 
@@ -254,7 +254,7 @@ impl Service {
                 epoch,
                 app_subscriptions: AtomicIdMint::new(),
                 limits,
-                described: Described::new(app, config),
+                description: ApplicationDescription::new(app, config),
                 on_driver_gone,
                 records_native,
                 serves_window_screenshot,
@@ -274,7 +274,7 @@ impl Service {
     /// that hears `app.reloaded` asks `app.build` and `app.config` again, and each answers what stands
     /// then.
     pub fn describe(&self, app: AppDescription, config: Option<AppConfigReading>) {
-        self.shared.described.replace(app, config);
+        self.shared.description.replace(app, config);
     }
 
     /// Serve `window` to the conversations, those already open included. A stopped service
@@ -302,12 +302,12 @@ impl Service {
     ///
     /// # Errors
     ///
-    /// [`Refused::Full`] while [`Limits::max_connections`] conversations live, and
-    /// [`Refused::Stopped`] once the service has stopped. The transport closes the connection
+    /// [`AcceptRefusal::Full`] while [`Limits::max_connections`] conversations live, and
+    /// [`AcceptRefusal::Stopped`] once the service has stopped. The transport closes the connection
     /// unread.
-    pub fn accept(&self, now: Instant) -> Result<Session, Refused> {
+    pub fn accept(&self, now: Instant) -> Result<Session, AcceptRefusal> {
         if self.shared.is_stopped() {
-            return Err(Refused::Stopped);
+            return Err(AcceptRefusal::Stopped);
         }
         let max = self.shared.limits.max_connections;
         self.shared
@@ -315,7 +315,7 @@ impl Service {
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |live| {
                 (live < max).then_some(live + 1)
             })
-            .map_err(|_| Refused::Full)?;
+            .map_err(|_| AcceptRefusal::Full)?;
         let conversation = self.shared.next_conversation.fetch_add(1, Ordering::SeqCst);
         Ok(Session::new(Arc::clone(&self.shared), conversation, now))
     }
@@ -337,7 +337,7 @@ impl Service {
 impl fmt::Debug for Service {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Service")
-            .field("app", &self.shared.described.app())
+            .field("app", &self.shared.description.app())
             .field("limits", &self.shared.limits)
             .field("live", &self.shared.live.load(Ordering::SeqCst))
             .field("stopped", &self.shared.is_stopped())

@@ -2,14 +2,9 @@
 //!
 //! Tests that invalid inputs produce appropriate error messages and non-zero exit codes.
 
-use assert_cmd::Command;
-use assert_cmd::cargo::cargo_bin_cmd;
 use tempfile::TempDir;
 
-/// Get a command for the `flui` binary.
-fn flui() -> Command {
-    cargo_bin_cmd!("flui")
-}
+use crate::harness::flui;
 
 #[test]
 fn create_with_unknown_template_exits_with_usage_error() {
@@ -42,76 +37,43 @@ fn assert_invalid_project_name(name: &str) {
         .stderr(predicates::str::contains("invalid project name"));
 }
 
+#[test]
 fn an_empty_project_name_is_rejected() {
     assert_invalid_project_name("");
 }
+#[test]
 fn a_numeric_project_name_prefix_is_rejected() {
     assert_invalid_project_name("123app");
 }
+#[test]
 fn a_project_name_containing_space_is_rejected() {
     assert_invalid_project_name("my app");
 }
+#[test]
 fn a_project_name_containing_dot_is_rejected() {
     assert_invalid_project_name("my.app");
 }
+#[test]
 fn a_fn_project_name_is_rejected() {
     assert_invalid_project_name("fn");
 }
 /// Cargo builds no program named as a directory of its `target/`, and a crate named `flui` cannot
 /// depend on `flui`: the project would be created and never compile.
+#[test]
 fn a_project_name_that_could_never_build_is_rejected() {
     for name in ["build", "deps", "examples", "incremental", "flui"] {
         assert_invalid_project_name(name);
     }
 }
+#[test]
 fn a_struct_project_name_is_rejected() {
     assert_invalid_project_name("struct");
 }
+#[test]
 fn a_gen_project_name_is_rejected() {
     assert_invalid_project_name("gen");
 }
+#[test]
 fn a_try_project_name_is_rejected() {
     assert_invalid_project_name("try");
-}
-
-#[test]
-fn create_with_an_invalid_project_name_is_rejected() {
-    crate::test_cases::run_cases(&[
-        (
-            "an_empty_project_name_is_rejected",
-            an_empty_project_name_is_rejected,
-        ),
-        (
-            "a_numeric_project_name_prefix_is_rejected",
-            a_numeric_project_name_prefix_is_rejected,
-        ),
-        (
-            "a_project_name_containing_space_is_rejected",
-            a_project_name_containing_space_is_rejected,
-        ),
-        (
-            "a_project_name_containing_dot_is_rejected",
-            a_project_name_containing_dot_is_rejected,
-        ),
-        (
-            "a_fn_project_name_is_rejected",
-            a_fn_project_name_is_rejected,
-        ),
-        (
-            "a_project_name_that_could_never_build_is_rejected",
-            a_project_name_that_could_never_build_is_rejected,
-        ),
-        (
-            "a_struct_project_name_is_rejected",
-            a_struct_project_name_is_rejected,
-        ),
-        (
-            "a_gen_project_name_is_rejected",
-            a_gen_project_name_is_rejected,
-        ),
-        (
-            "a_try_project_name_is_rejected",
-            a_try_project_name_is_rejected,
-        ),
-    ]);
 }

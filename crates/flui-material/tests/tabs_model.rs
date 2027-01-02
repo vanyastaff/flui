@@ -82,7 +82,7 @@ fn steps() -> impl Strategy<Value = Vec<(Step, bool)>> {
 }
 
 /// The controller the tabs have now, what listens to it, and what it heard.
-struct Seen {
+struct TabsProbe {
     /// What each page holds the focus with.
     focus: [Rc<FocusNode>; MOST],
     controller: Option<TabController>,
@@ -90,7 +90,7 @@ struct Seen {
     told: Vec<(usize, usize)>,
 }
 
-type Watch = Rc<RefCell<Seen>>;
+type Watch = Rc<RefCell<TabsProbe>>;
 
 /// Takes the controller above it.
 #[derive(Clone, StatelessView)]
@@ -110,9 +110,9 @@ impl StatelessView for Watcher {
                     watch.borrow_mut().told.push(told);
                 }
             });
-            let mut seen = self.watch.borrow_mut();
-            seen.controller = Some(controller);
-            seen.listening = Some(listening);
+            let mut tabs_probe = self.watch.borrow_mut();
+            tabs_probe.controller = Some(controller);
+            tabs_probe.listening = Some(listening);
         }
         self.child.clone()
     }
@@ -149,7 +149,7 @@ struct Run<'a> {
 
 impl<'a> Run<'a> {
     fn open(tabs: usize, selected: usize, reached: &'a Reached) -> Self {
-        let watch = Rc::new(RefCell::new(Seen {
+        let watch = Rc::new(RefCell::new(TabsProbe {
             focus: std::array::from_fn(|_| FocusNode::new()),
             controller: None,
             listening: None,

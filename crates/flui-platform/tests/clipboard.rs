@@ -72,7 +72,7 @@ fn an_expiring_write_is_concealed_and_names_its_own_entry() {
 fn rich_clipboard_ask_and_write_carry_formats_and_limits() {
     use std::sync::Arc;
 
-    use flui_platform::transfer::data::{Mime, TransferLimits, TransferPayload};
+    use flui_platform::transfer::{Mime, TransferLimits, TransferPayload};
     use flui_platform::{ClipboardAsk, ClipboardFormat};
 
     let png = Mime::new("image/png");

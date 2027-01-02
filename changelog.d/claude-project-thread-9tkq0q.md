@@ -1,12 +1,12 @@
 ### Added
 
 - **`flui`**: the `golden` feature (not on wasm32): `flui::testing::golden::goldens!()` and
-  `Settled::golden(&goldens, name)` hold the frame a `Tester` settled on against
+  `StillFrame::golden(&goldens, name)` hold the frame a `Tester` settled on against
   `tests/goldens/<name>.png`, drawn by the engine's headless renderer in device pixels and
-  compared exactly on the adapter `goldens.toml` names; `Settled::screenshot` draws the same
+  compared exactly on the adapter `goldens.toml` names; `StillFrame::screenshot` draws the same
   frame for a page or a document with `Goldens::renderer` (`Screenshot::save_png`).
 - **`flui-testing`**: the `golden` feature: `golden::{Goldens, Screenshot}`,
-  `Settled::{golden, try_golden, screenshot, try_screenshot}`, and `TestError::Golden`, raised
+  `StillFrame::{golden, try_golden, screenshot, try_screenshot}`, and `TestError::Golden`, raised
   with the step's capture as every verb's failure is.
 - **`flui-layer`**: `testing::{Rasterize, RasterAdapter}`, the seam a golden draws a layer tree
   through; `flui-engine`'s `testing` feature implements it for `HeadlessRenderer`.

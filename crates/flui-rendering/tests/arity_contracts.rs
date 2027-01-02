@@ -82,7 +82,7 @@ impl RenderBox for OptionalFrame {
         if let Some(at) = self.custom_paint_offset {
             ctx.paint_child_at(at);
         } else if self.own_space {
-            ctx.paint_child_in_own_space();
+            ctx.paint_child_in_own_space(flui_layer::StaysWithin::ALWAYS);
         } else {
             ctx.paint_child();
         }
@@ -210,7 +210,7 @@ impl RenderBox for SplitPair {
     fn paint(&self, ctx: &mut PaintContext<'_, Exact<2>>) {
         ctx.paint_exact_child(Fin::<2>::at::<0>());
         ctx.paint_exact_child_at(Fin::<2>::at::<1>(), Offset::new(24.0, 0.0));
-        ctx.paint_exact_child_in_own_space(Fin::<2>::at::<0>());
+        ctx.paint_exact_child_in_own_space(Fin::<2>::at::<0>(), flui_layer::StaysWithin::ALWAYS);
     }
 }
 
@@ -332,7 +332,7 @@ fn at_least_and_range_arities_paint_through_multi_child_context() {
         fn paint(&self, ctx: &mut PaintContext<'_, AtLeast<1>>) {
             ctx.paint_child(0);
             ctx.paint_child_at(0, Offset::new(2.0, 0.0));
-            ctx.paint_child_in_own_space(0);
+            ctx.paint_child_in_own_space(0, flui_layer::StaysWithin::ALWAYS);
         }
     }
 

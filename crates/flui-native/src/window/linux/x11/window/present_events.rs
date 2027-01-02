@@ -14,11 +14,11 @@ use x11rb::protocol::present::{
 };
 use x11rb::protocol::xproto;
 
-use crate::owner::frame_hold::{Begun, FrameHold, RoomWait};
+use crate::owner::frame_hold::{FrameHold, FrameStart, RoomWait};
 use crate::owner::frame_timing::{PresentationReports, instant_of, rebased};
 use crate::owner::linux::monotonic;
 use crate::window::linux::x11::presented::{Answer, Completion, PresentCount};
-use crate::window::linux::x11::resize_sync::Drawn;
+use crate::window::linux::x11::resize_sync::DrawnFrame;
 use crate::window::linux::x11::window_presents::WindowPresents;
 
 /// The Present version a connection asks for: 1.0, whose completions carry
@@ -145,9 +145,9 @@ impl PresentEvents {
         presents.hold(wait, awaits, wanted, refreshed, now)
     }
 
-    /// A frame of the window has `begun` at `now`.
-    pub(super) fn frame_starts(&self, begun: Begun, now: Instant) {
-        self.presents.lock().frame_starts(begun, now);
+    /// A frame of the window has `frame_start` at `now`.
+    pub(super) fn on_frame_started(&self, frame_start: FrameStart, now: Instant) {
+        self.presents.lock().on_frame_started(frame_start, now);
     }
 
     /// The window's thread is done with the frame it started.
@@ -163,12 +163,12 @@ impl PresentEvents {
         xcb: &x11rb::xcb_ffi::XCBConnection,
         event: &CompleteNotifyEvent,
         mapped: bool,
-    ) -> Completed {
+    ) -> CompletionOutcome {
         let Some(selection) = self.selection else {
-            return Completed::Nothing;
+            return CompletionOutcome::Nothing;
         };
         if event.kind != CompleteKind::PIXMAP || event.event != selection {
-            return Completed::Nothing;
+            return CompletionOutcome::Nothing;
         }
         let now = monotonic();
         let completion = Completion {
@@ -184,19 +184,19 @@ impl PresentEvents {
                     self.reports
                         .report(FramePresented::new(shown.frame, rebased(now, shown.at)));
                 }
-                Completed::Taken {
+                CompletionOutcome::Taken {
                     present,
                     reported: frame.is_some(),
                 }
             }
-            Answer::Nothing => Completed::Nothing,
+            Answer::Nothing => CompletionOutcome::Nothing,
             Answer::Foreign => {
                 // Every present of such a driver would wake the loop for
                 // nothing.
                 let _: Result<(), _> = xcb
                     .present_select_input(selection, self.window, EventMask::NO_EVENT)
                     .map(x11rb::cookie::VoidCookie::ignore_error);
-                Completed::NamesNoFrame
+                CompletionOutcome::NamesNoFrame
             }
         }
     }
@@ -208,7 +208,7 @@ impl PresentEvents {
     }
 
     /// What became of the frame the window drew last ([`WindowPresents::became_of_last`]).
-    pub(super) fn became_of_last(&self) -> Drawn {
+    pub(super) fn became_of_last(&self) -> DrawnFrame {
         self.presents.lock().became_of_last()
     }
 
@@ -218,19 +218,19 @@ impl PresentEvents {
     }
 
     /// What the window drew in the frame it is done with ([`WindowPresents::drawn_since`]).
-    pub(super) fn drawn_since(&self, drawn: u64, asks: bool) -> Drawn {
+    pub(super) fn drawn_since(&self, drawn: u64, asks: bool) -> DrawnFrame {
         self.presents.lock().drawn_since(drawn, asks)
     }
 
     /// What became of `frame`, which was on its way ([`WindowPresents::became_of`]).
-    pub(super) fn became_of(&self, frame: FrameStamp) -> Drawn {
+    pub(super) fn became_of(&self, frame: FrameStamp) -> DrawnFrame {
         self.presents.lock().became_of(frame)
     }
 }
 
 /// What came of a completion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Completed {
+pub(super) enum CompletionOutcome {
     /// Nothing: it is of no present the window holds.
     Nothing,
     /// The window holds `present`.
