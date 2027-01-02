@@ -96,6 +96,8 @@ impl std::fmt::Debug for AutofillNotice {
 #[derive(Debug, Default)]
 pub(crate) struct AutofillSession {
     fields: Vec<VirtualField>,
+    /// The field the user is in, shown or not.
+    focused: Option<i32>,
     /// The field the system was told the user is in.
     entered: Option<i32>,
     /// The forms whose fields the user went into since the last commit.
@@ -134,6 +136,7 @@ impl AutofillSession {
         let focused = (forms.iter().flat_map(|form| &form.fields))
             .find(|field| field.focused)
             .and_then(|focused| self.fields.iter().find(|field| field.field == focused.id));
+        self.focused = focused.map(|field| field.id);
         let open = focused.filter(|field| field.place.is_some());
         if self.entered != open.map(|field| field.id)
             && let Some(left) = self.entered.take()
@@ -205,14 +208,17 @@ impl AutofillSession {
         }
         notices.push(AutofillNotice::Commit);
         self.visited.clear();
-        let user_in = (self.entered).and_then(|id| self.fields.iter().find(|field| field.id == id));
-        match user_in {
+        let entered = self.entered.take();
+        let focused = (self.focused).and_then(|id| self.fields.iter().find(|field| field.id == id));
+        match focused {
+            Some(field) if field.form == form.id => self.sent_from = Some(field.id),
             // The commit ended the session of the form the user is still in.
-            Some(field) if field.form != form.id => {
+            Some(field) if entered == Some(field.id) => {
+                self.entered = entered;
                 self.visited.push(field.form);
                 notices.push(AutofillNotice::Entered(field.id));
             }
-            _ => self.sent_from = self.entered.take(),
+            _ => {}
         }
         notices
     }
@@ -221,7 +227,10 @@ impl AutofillSession {
     /// form that was to be saved, and then how the window stands.
     pub(crate) fn tell_again(&self, mut missed: Vec<AutofillNotice>) -> Vec<AutofillNotice> {
         let saved = (missed.iter()).rposition(|notice| *notice == AutofillNotice::Commit);
-        missed.truncate(saved.map_or(0, |commit| commit + 1));
+        let after = missed.split_off(saved.map_or(0, |commit| commit + 1));
+        missed.extend(
+            (after.into_iter()).filter(|notice| matches!(notice, AutofillNotice::Exited(_))),
+        );
         missed.extend((self.fields.iter()).flat_map(|field| {
             [
                 AutofillNotice::Changed(field.id, field.text.clone()),

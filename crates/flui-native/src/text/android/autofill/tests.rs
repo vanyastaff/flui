@@ -146,7 +146,7 @@ fn a_form_that_leaves_is_saved_only_where_the_user_was_in_it() {
         AutofillNotice::Shown(name, false),
         AutofillNotice::Shown(password, false),
     ];
-    assert_eq!(page.session.show(&[], 2.0), hidden.clone());
+    assert_eq!(page.session.show(&[], 2.0), hidden);
     let sent = page.form.clone();
     assert_eq!(page.session.submit(&sent), []);
 
@@ -312,8 +312,13 @@ fn a_view_that_missed_a_post_is_told_the_form_to_save_and_how_the_window_stands(
     ];
     let again = page.session.tell_again(missed.clone());
     assert_eq!(again, [missed, stands.to_vec()].concat());
-    let entered = vec![AutofillNotice::Entered(name)];
-    assert_eq!(page.session.tell_again(entered), stands);
+    let moved = vec![
+        AutofillNotice::Exited(password),
+        AutofillNotice::Entered(name),
+    ];
+    let again = page.session.tell_again(moved);
+    assert_eq!(again[0], AutofillNotice::Exited(password));
+    assert_eq!(again[1..], stands);
 }
 
 #[test]
@@ -321,4 +326,18 @@ fn a_closed_window_saves_nothing_and_says_so_once() {
     let mut page = Page::new();
     assert_eq!(page.session.close(), [AutofillNotice::Cancel]);
     assert_eq!(page.session.close(), []);
+}
+
+#[test]
+fn a_form_sent_while_its_focused_field_is_out_of_view_is_not_asked_about_as_it_comes_back() {
+    let mut page = Page::new();
+    let name = page.id(NAME);
+    page.focus(Some(NAME));
+    page.show();
+    let shown = page.form.fields[NAME].shown.take();
+    page.show();
+    let sent = page.form.clone();
+    assert_eq!(page.session.submit(&sent), [AutofillNotice::Commit]);
+    page.form.fields[NAME].shown = shown;
+    assert_eq!(page.show(), [AutofillNotice::Shown(name, true)]);
 }

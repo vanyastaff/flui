@@ -135,8 +135,8 @@ ends with a commit, where the system offers to save what it was told.
   the input, which would select and drag its own text.
 - Bad, because Chromium offers to save only after a request of the page succeeded since the submission:
   an application that signs in with no request is offered nothing.
-- Bad, because on Android two forms of one window share a session: a commit of one ends the other's, which
-  is followed again once the user goes into it.
+- Bad, because on Android two forms of one window share a session: a commit of one ends the other's. A form
+  the user is in then starts a new one at once, whose list may cover the question whether to save the first.
 - Neutral, because the password is in the page while the field holds it, as on any page with a form.
 
 ### Confirmation
