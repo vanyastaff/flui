@@ -3,6 +3,7 @@
 //! require, with the word starts the caret steps between. Built the same way
 //! for a field and for selectable static text (ADR-0214 §2).
 
+use std::iter::Peekable;
 use std::ops::Range;
 
 use flui_foundation::TextDirection;
@@ -10,6 +11,7 @@ use flui_foundation::geometry::Rect;
 use flui_painting::text_boundaries::word_starts;
 use flui_painting::typography::{TextCharacter, TextLineLayout, TextLineRun};
 use flui_semantics::{MAX_RUN_CHARACTERS, TextBlock, TextRun, TextRunError, TextRunParts};
+use smallvec::SmallVec;
 
 /// The most bytes one character of a run may hold: AccessKit counts a
 /// character's length in a `u8`, so a longer cluster is published as pieces.
@@ -33,8 +35,9 @@ pub(crate) fn text_block(
     empty_rect: impl Fn(usize, &TextLineLayout) -> Rect,
     cuts: &[usize],
 ) -> Result<TextBlock, TextRunError> {
-    let words: Vec<usize> = word_starts(text).collect();
+    let mut words = word_starts(text).peekable();
     let mut runs = Vec::with_capacity(lines.len());
+    let mut piece_buf = Vec::new();
     for (line, layout) in lines.iter().enumerate() {
         if layout.runs.is_empty() {
             let start = layout.start;
@@ -44,15 +47,15 @@ pub(crate) fn text_block(
             ))?);
         }
         for run in &layout.runs {
-            let pieces = pieces(text, run);
-            for chunk in groups(&pieces, cuts) {
+            fill_pieces(text, run, &mut piece_buf);
+            for chunk in groups(&piece_buf, cuts) {
                 runs.push(text_run(
                     text,
                     chunk,
                     line,
                     run.direction,
                     (layout.top, layout.bottom),
-                    &words,
+                    &mut words,
                 )?);
             }
         }
@@ -63,8 +66,8 @@ pub(crate) fn text_block(
 /// `pieces` cut into runs
 /// of at most [`MAX_RUN_CHARACTERS`] characters and at every byte of `cuts`
 /// (sorted), so no run crosses one.
-fn groups<'a>(pieces: &'a [Piece], cuts: &[usize]) -> Vec<&'a [Piece]> {
-    let mut groups = Vec::new();
+fn groups<'a>(pieces: &'a [Piece], cuts: &[usize]) -> SmallVec<[&'a [Piece]; 4]> {
+    let mut groups = SmallVec::new();
     let mut from = 0;
     for (index, piece) in pieces.iter().enumerate() {
         let full = index - from == MAX_RUN_CHARACTERS;
@@ -80,13 +83,13 @@ fn groups<'a>(pieces: &'a [Piece], cuts: &[usize]) -> Vec<&'a [Piece]> {
     groups
 }
 /// The run of `pieces`, contiguous and in logical order, on `line`.
-fn text_run(
+fn text_run<I: Iterator<Item = usize>>(
     text: &str,
     pieces: &[Piece],
     line: usize,
     direction: TextDirection,
     (top, bottom): (f64, f64),
-    words: &[usize],
+    words: &mut Peekable<I>,
 ) -> Result<TextRun, TextRunError> {
     let start = pieces.first().map_or(0, |piece| piece.range.start);
     let end = pieces.last().map_or(start, |piece| piece.range.end);
@@ -101,6 +104,9 @@ fn text_run(
     let rect = Rect::from_ltrb(left, top, right, bottom);
     let text = &text[start..end];
     let mut parts = TextRunParts::new(text, start, line, direction, rect);
+    parts.character_lengths.reserve_exact(pieces.len());
+    parts.character_positions.reserve_exact(pieces.len());
+    parts.character_widths.reserve_exact(pieces.len());
     for (index, piece) in pieces.iter().enumerate() {
         parts.character_lengths.push(
             u8::try_from(piece.range.len()).expect("BUG: pieces are cut to at most u8::MAX bytes"),
@@ -120,7 +126,11 @@ fn text_run(
                 .character_widths
                 .push((piece.right - piece.left) as f32);
         }
-        if words.binary_search(&piece.range.start).is_ok() {
+        while words.peek().is_some_and(|&word| word < piece.range.start) {
+            words.next();
+        }
+        if words.peek() == Some(&piece.range.start) {
+            words.next();
             parts
                 .word_starts
                 .push(u8::try_from(index).expect("BUG: a run holds at most 256 characters"));
@@ -131,9 +141,10 @@ fn text_run(
 /// `run`'s characters as published: a cluster longer than
 /// [`MAX_CHARACTER_BYTES`] is cut at `char` boundaries into pieces that
 /// share its span in proportion to their bytes.
-fn pieces(text: &str, run: &TextLineRun) -> Vec<Piece> {
+fn fill_pieces(text: &str, run: &TextLineRun, pieces: &mut Vec<Piece>) {
+    pieces.clear();
+    pieces.reserve(run.characters.len());
     let rtl = run.direction == TextDirection::Rtl;
-    let mut pieces = Vec::with_capacity(run.characters.len());
     for character in &run.characters {
         let TextCharacter {
             range, left, right, ..
@@ -165,5 +176,57 @@ fn pieces(text: &str, run: &TextLineRun) -> Vec<Piece> {
             start = end;
         }
     }
-    pieces
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flui_foundation::geometry::Offset;
+    use flui_painting::{
+        FontCollection, TextContext, TextPainter,
+        typography::{TextSpan, TextStyle},
+    };
+    use flui_semantics::TextContent;
+
+    #[test]
+    fn streaming_word_starts_match_binary_search_across_bidi_and_cuts() {
+        let text = "Hello שלום world 👨‍👩‍👧‍👦 next";
+        let expected_words: Vec<usize> = word_starts(text).collect();
+
+        let fonts = FontCollection::new();
+        let mut text_ctx = TextContext::new(&fonts);
+        let mut painter = TextPainter::new()
+            .with_text(TextSpan::new(text).with_style(TextStyle::new().with_font_size(14.0)))
+            .with_text_direction(TextDirection::Ltr);
+        painter
+            .layout(&mut text_ctx, 0.0, 120.0)
+            .expect("valid layout");
+
+        let cut = text.find("שלום").expect("hebrew offset");
+        let block = text_block(
+            text,
+            painter.line_layouts(),
+            TextDirection::Ltr,
+            |_, _| Rect::ZERO,
+            &[cut],
+        )
+        .expect("valid text block");
+        let content = TextContent::of_blocks([(block, Offset::ZERO)]).expect("valid content");
+
+        let mut streamed_bytes = Vec::new();
+        for run in content.runs() {
+            let run_text = run.text();
+            let base = run.byte_range().start;
+            let lengths = run.character_lengths();
+            for &word_char_idx in run.word_starts() {
+                let byte_in_run: usize = lengths[..usize::from(word_char_idx)]
+                    .iter()
+                    .map(|&len| usize::from(len))
+                    .sum();
+                assert!(run_text.is_char_boundary(byte_in_run));
+                streamed_bytes.push(base + byte_in_run);
+            }
+        }
+        assert_eq!(streamed_bytes, expected_words);
+    }
 }

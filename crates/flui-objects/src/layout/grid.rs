@@ -216,6 +216,60 @@ struct Placement {
     rows: usize,
 }
 
+/// Exact sequential overlap finder, called straight on small grids (`<= INLINE_CELLS`
+/// with zero heap allocation) and as the exact `(first, second)` child-index
+/// tie-breaker once [`has_large_overlap`] detects a conflict on larger grids.
+fn first_child_order_overlap(named: &[(usize, Area)]) -> Option<(usize, usize)> {
+    for (idx, &(child, area)) in named.iter().enumerate() {
+        if let Some(&(other, _)) = named[..idx].iter().find(|(_, prev)| prev.overlaps(&area)) {
+            return Some((other, child));
+        }
+    }
+    None
+}
+
+/// `O(M log M)` 2D rectangle overlap sweep for `M > INLINE_CELLS`.
+///
+/// Sorts explicit cells by `(row, column)` and maintains the active spans
+/// crossing `area.row` as disjoint 1D column intervals in a `BTreeMap` plus a
+/// min-heap of `(row_end, column)` expirations, so both tall (`M x 1`) and wide
+/// (`1 x M`) valid grids validate in `O(M log M)` worst-case time.
+fn has_large_overlap(sorted_by_row: &[(usize, Area)]) -> bool {
+    use std::cmp::Reverse;
+    use std::collections::{BTreeMap, BinaryHeap};
+
+    let mut active_cols: BTreeMap<usize, Area> = BTreeMap::new();
+    let mut expirations: BinaryHeap<Reverse<(usize, usize)>> =
+        BinaryHeap::with_capacity(sorted_by_row.len());
+
+    for &(_, area) in sorted_by_row {
+        while let Some(&Reverse((end_row, col))) = expirations.peek() {
+            if end_row > area.row {
+                break;
+            }
+            expirations.pop();
+            active_cols.remove(&col);
+        }
+        if active_cols
+            .range(..=area.column)
+            .next_back()
+            .is_some_and(|(_, prev)| prev.column_end() > area.column)
+        {
+            return true;
+        }
+        if active_cols
+            .range(area.column..area.column_end())
+            .next()
+            .is_some()
+        {
+            return true;
+        }
+        active_cols.insert(area.column, area);
+        expirations.push(Reverse((area.row_end(), area.column)));
+    }
+    false
+}
+
 /// The children's areas for their parent data `specs`, on a grid that declares
 /// `declared_columns` and `declared_rows` tracks.
 fn place(
@@ -230,94 +284,158 @@ fn place(
     // The areas the children name, with their child, which no other area may overlap.
     let mut named: SmallVec<[(usize, Area); INLINE_CELLS]> = SmallVec::new();
     let mut columns = declared_columns;
+    let mut deferred_limit_err: Option<RenderError> = None;
+    let mut has_flow = false;
 
     for (child, spec) in specs.iter().enumerate() {
         if !spec.names_a_cell() {
+            has_flow = true;
             continue;
         }
-        let area = within_limit(Area {
+        let area = match within_limit(Area {
             column: spec.column.unwrap_or(0),
             row: spec.row.unwrap_or(0),
             columns: spec.column_span.get(),
             rows: spec.row_span.get(),
-        })?;
-        if let Some(&(other, _)) = named.iter().find(|(_, named)| named.overlaps(&area)) {
-            return Err(RenderError::OverlappingChildren {
-                render_object: "RenderGrid",
-                first: other,
-                second: child,
-            });
-        }
+        }) {
+            Ok(area) => area,
+            Err(err) => {
+                // Stop collecting before `child` so any overlap among `0..child`
+                // still reports ahead of this limit error, matching sequential order.
+                deferred_limit_err = Some(err);
+                break;
+            }
+        };
         columns = columns.max(area.column_end());
         named.push((child, area));
         areas[child] = Some(area);
     }
 
-    // The width the other children flow in: every one of their spans fits it. A span past the
-    // limit is refused here, so the cursor arithmetic below stays within `2 * MAX_GRID_TRACKS`.
-    for spec in specs.iter().filter(|spec| !spec.names_a_cell()) {
-        let span = spec.column_span.get();
-        if span > MAX_GRID_TRACKS {
-            return Err(past_the_limit());
+    if named.len() <= INLINE_CELLS {
+        if let Some((first, second)) = first_child_order_overlap(&named) {
+            return Err(RenderError::OverlappingChildren {
+                render_object: "RenderGrid",
+                first,
+                second,
+            });
         }
-        columns = columns.max(span);
+        if let Some(err) = deferred_limit_err {
+            return Err(err);
+        }
+        if has_flow && named.len() > 1 {
+            named.sort_short_by_key(|(_, area)| area.row);
+        }
+    } else {
+        let mut sorted = named.clone();
+        sorted.sort_short_by_key(|&(child, area)| (area.row, area.column, child));
+        if has_large_overlap(&sorted)
+            && let Some((first, second)) = first_child_order_overlap(&named)
+        {
+            return Err(RenderError::OverlappingChildren {
+                render_object: "RenderGrid",
+                first,
+                second,
+            });
+        }
+        if let Some(err) = deferred_limit_err {
+            return Err(err);
+        }
+        named = sorted;
     }
 
-    // The flowed areas that reach past the cursor's row. A flowed area that ends at or before
-    // that row lies behind the cursor and cannot block it, so it leaves this list when the
-    // cursor moves to a new row; a search for a free run reads the named areas and these only.
-    let mut open: SmallVec<[Area; INLINE_CELLS]> = SmallVec::new();
-    let (mut row, mut column) = (0_usize, 0_usize);
-    for (child, spec) in specs.iter().enumerate() {
-        if spec.names_a_cell() {
-            continue;
+    if has_flow {
+        // The width the other children flow in: every one of their spans fits it. A span past the
+        // limit is refused here, so the cursor arithmetic below stays within `2 * MAX_GRID_TRACKS`.
+        for spec in specs.iter().filter(|spec| !spec.names_a_cell()) {
+            let span = spec.column_span.get();
+            if span > MAX_GRID_TRACKS {
+                return Err(past_the_limit());
+            }
+            columns = columns.max(span);
         }
-        let (span_columns, span_rows) = (spec.column_span.get(), spec.row_span.get());
-        // Whether the cursor scanned its row from column 0, and the lowest end of the areas
-        // that blocked it there. A run the cursor skips lies inside the area that blocked it,
-        // so a row scanned from column 0 is blocked at every column by areas that reach the
-        // lowest of those ends: every row before it is blocked alike, and the cursor jumps to it
-        // rather than probing each.
-        let mut from_column_zero = column == 0;
-        let mut lowest_end: Option<usize> = None;
-        let area = loop {
-            if column + span_columns > columns {
-                row = match lowest_end {
-                    Some(end) if from_column_zero => end,
-                    _ => row + 1,
-                };
-                column = 0;
-                from_column_zero = true;
-                lowest_end = None;
-                open.retain(|area| area.row_end() > row);
+
+        // The areas (both flowed and explicit named ones starting at or before `row`)
+        // that reach past the cursor's row. Any area ending at or before `row` lies
+        // behind the cursor and leaves `open` when `row` advances; tall auto-flow
+        // candidates (`span_rows > 1`) also peek ahead in `named[named_cursor..]` only
+        // while `area.row < candidate.row_end()`.
+        let mut open: SmallVec<[Area; INLINE_CELLS]> = SmallVec::new();
+        let mut named_cursor = 0_usize;
+        let advance_named =
+            |row: usize, cursor: &mut usize, open: &mut SmallVec<[Area; INLINE_CELLS]>| {
+                while *cursor < named.len() && named[*cursor].1.row <= row {
+                    let area = named[*cursor].1;
+                    if area.row_end() > row {
+                        open.push(area);
+                    }
+                    *cursor += 1;
+                }
+            };
+        let (mut row, mut column) = (0_usize, 0_usize);
+        advance_named(row, &mut named_cursor, &mut open);
+        for (child, spec) in specs.iter().enumerate() {
+            if spec.names_a_cell() {
                 continue;
             }
-            let candidate = within_limit(Area {
-                column,
-                row,
-                columns: span_columns,
-                rows: span_rows,
-            })?;
-            let blocking = named
-                .iter()
-                .map(|(_, area)| area)
-                .chain(open.iter())
-                .find(|area| area.overlaps(&candidate));
-            match blocking {
-                // The blocking area ends past `column` and past `row`, since it overlaps a run
-                // starting there.
-                Some(blocking) => {
-                    column = blocking.column_end();
-                    lowest_end = Some(
-                        lowest_end.map_or(blocking.row_end(), |end| end.min(blocking.row_end())),
-                    );
+            let (span_columns, span_rows) = (spec.column_span.get(), spec.row_span.get());
+            // Whether the cursor scanned its row from column 0, and the lowest end of the areas
+            // that blocked it there. A run the cursor skips lies inside the area that blocked it,
+            // so a row scanned from column 0 is blocked at every column by areas that reach the
+            // lowest of those ends: every row before it is blocked alike, and the cursor jumps to it
+            // rather than probing each.
+            let mut from_column_zero = column == 0;
+            let mut lowest_end: Option<usize> = None;
+            let area = loop {
+                if column + span_columns > columns {
+                    row = match lowest_end {
+                        Some(end) if from_column_zero => end,
+                        _ => row + 1,
+                    };
+                    column = 0;
+                    from_column_zero = true;
+                    lowest_end = None;
+                    open.retain(|area| area.row_end() > row);
+                    advance_named(row, &mut named_cursor, &mut open);
+                    continue;
                 }
-                None => break candidate,
-            }
-        };
-        column = area.column_end();
-        open.push(area);
-        areas[child] = Some(area);
+                let candidate = within_limit(Area {
+                    column,
+                    row,
+                    columns: span_columns,
+                    rows: span_rows,
+                })?;
+                let candidate_end = candidate.row_end();
+                let blocking = open
+                    .iter()
+                    .find(|area| area.overlaps(&candidate))
+                    .or_else(|| {
+                        (span_rows > 1)
+                            .then(|| {
+                                named[named_cursor..]
+                                    .iter()
+                                    .map(|(_, area)| area)
+                                    .take_while(|area| area.row < candidate_end)
+                                    .find(|area| area.overlaps(&candidate))
+                            })
+                            .flatten()
+                    });
+                match blocking {
+                    // The blocking area ends past `column` and past `row`, since it overlaps a run
+                    // starting there.
+                    Some(blocking) => {
+                        column = blocking.column_end();
+                        lowest_end = Some(
+                            lowest_end
+                                .map_or(blocking.row_end(), |end| end.min(blocking.row_end())),
+                        );
+                    }
+                    None => break candidate,
+                }
+            };
+            column = area.column_end();
+            open.push(area);
+            areas[child] = Some(area);
+        }
     }
 
     let areas: SmallVec<[Area; INLINE_CELLS]> = areas
