@@ -24,8 +24,7 @@
 use flui_foundation::geometry::DevicePixelRatio;
 use flui_foundation::panic::{FailureClass, RecoveryScope};
 use flui_foundation::{BuildPhase, ChangeNotifier, ListenerCallback, Subscription};
-use smallvec::SmallVec;
-use std::collections::{BTreeMap, BTreeSet};
+use slab::Slab;
 use std::hash::{Hash, Hasher};
 use std::rc::{Rc, Weak};
 
@@ -54,6 +53,7 @@ pub use screen_time::ScreenTime;
 pub struct AnimationRegistration {
     owner: Weak<RefCell<AnimationRegistryInner>>,
     slot: u64,
+    key: usize,
 }
 
 impl PartialEq for AnimationRegistration {
@@ -68,7 +68,7 @@ impl AnimationRegistration {
     pub(crate) fn is_registered(&self) -> bool {
         self.owner
             .upgrade()
-            .is_some_and(|owner| owner.borrow().controllers.contains_key(&self.slot))
+            .is_some_and(|owner| owner.borrow().controller(self.slot, self.key).is_some())
     }
 
     pub(crate) fn activate_and_requires_sample(
@@ -79,8 +79,8 @@ impl AnimationRegistration {
             return false;
         };
         let mut inner = owner.borrow_mut();
-        if inner.controllers.contains_key(&self.slot) {
-            inner.active_slots.insert(self.slot);
+        if inner.controller(self.slot, self.key).is_some() {
+            inner.active_slots.insert(self.slot, self.key);
         }
         probe.needs_sample(inner.last_tick)
     }
@@ -111,7 +111,7 @@ impl AnimationRegistration {
         let live = {
             let mut inner = owner.borrow_mut();
             let active_tick = inner.active_tick;
-            if let Some(registered) = inner.controllers.get_mut(&self.slot) {
+            if let Some(registered) = inner.controller_mut(self.slot, self.key) {
                 // A run started while this registry is delivering a frame
                 // anchors to that frame's timestamp, so an already-visited
                 // controller (such as an enclosing scrollable accepting a
@@ -137,7 +137,7 @@ impl AnimationRegistration {
                         });
                     }
                 }
-                inner.active_slots.insert(self.slot);
+                inner.active_slots.insert(self.slot, self.key);
                 true
             } else {
                 inner.children.iter().any(|child| child.slot == self.slot)
@@ -186,6 +186,7 @@ pub enum AnimationRegistrationError {
 /// [`AnimationRegistryInner::controllers`] rather than carrying its own id, the map key
 /// *is* the identity.
 struct RegisteredController {
+    slot: u64,
     controller: AnimationController,
     anchor: RunAnchor,
     last_gen: u64,
@@ -322,18 +323,72 @@ struct RegisteredChild {
     child: AnimationRegistry,
 }
 
+/// Capacity-retaining sorted list of `(slot, slab_key)` pairs for controllers
+/// with an active or parked run.
+///
+/// Replaces `BTreeSet<u64>`: retains its buffer across `1 -> 0 -> 1` active
+/// transitions (zero heap churn), pairs each never-reused registration `slot`
+/// with its direct `O(1)` `Slab` index, and tracks an `epoch` so `tick_all`
+/// steps by `O(1)` slice indexing until a reentrant callback mutates the list.
+#[derive(Default)]
+pub(super) struct ActiveSlots {
+    slots: Vec<(u64, usize)>,
+    epoch: u64,
+}
+
+impl ActiveSlots {
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    pub(super) fn as_slice(&self) -> &[(u64, usize)] {
+        &self.slots
+    }
+
+    pub(super) fn insert(&mut self, slot: u64, key: usize) {
+        if self.slots.last().is_some_and(|&(last, _)| last < slot) {
+            self.slots.push((slot, key));
+            self.epoch = self.epoch.wrapping_add(1);
+            return;
+        }
+        if let Err(idx) = self.slots.binary_search_by_key(&slot, |&(s, _)| s) {
+            self.slots.insert(idx, (slot, key));
+            self.epoch = self.epoch.wrapping_add(1);
+        }
+    }
+
+    pub(super) fn remove(&mut self, slot: u64) {
+        if let Ok(idx) = self.slots.binary_search_by_key(&slot, |&(s, _)| s) {
+            self.slots.remove(idx);
+            self.epoch = self.epoch.wrapping_add(1);
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        if !self.slots.is_empty() {
+            self.slots.clear();
+            self.epoch = self.epoch.wrapping_add(1);
+        }
+    }
+}
+
 #[derive(Default)]
 struct AnimationRegistryInner {
     frame: u64,
-    /// Keyed by the registration id, which is also the registration
-    /// *order*: ids are `next_id` post-increments and are never reused, so
-    /// ascending key order is ascending registration order. `tick_all`'s
-    /// cursor walk relies on that order to replace a per-frame id snapshot.
-    controllers: BTreeMap<u64, RegisteredController>,
-    /// Subset of `controllers` keys that currently have an active or parked
-    /// run. Keeps `tick_all`, `has_running`, and `has_frame_demand` O(active)
-    /// instead of scanning every idle controller registered on this registry.
-    active_slots: BTreeSet<u64>,
+    /// Contiguous `Slab` of registered controllers; each entry carries its
+    /// never-reused `slot` (`next_id` post-increment) so recycled `Slab` keys
+    /// cannot alias withdrawn [`AnimationRegistration`] tokens.
+    controllers: Slab<RegisteredController>,
+    /// Sorted `(slot, slab_key)` subset of `controllers` that currently have an
+    /// active or parked run. Keeps `tick_all`, `has_running`, `has_frame_demand`,
+    /// and `gather_demands` `O(active)` with `O(1)` flat-array lookups.
+    active_slots: ActiveSlots,
     /// Nested registries — muting applies to a whole *subtree*'s controllers.
     /// Widgets take their `AnimationRegistry` from the ambient `AnimationRegistryScope`, so a
     /// subtree's registry is a child of the one above it and muting is
@@ -445,6 +500,29 @@ impl AnimationRegistryInner {
         let next = self.next_id.checked_add(1)?;
         Some(std::mem::replace(&mut self.next_id, next))
     }
+
+    #[inline]
+    pub(super) fn controller(&self, slot: u64, key: usize) -> Option<&RegisteredController> {
+        self.controllers.get(key).filter(|r| r.slot == slot)
+    }
+
+    #[inline]
+    pub(super) fn controller_mut(
+        &mut self,
+        slot: u64,
+        key: usize,
+    ) -> Option<&mut RegisteredController> {
+        self.controllers.get_mut(key).filter(|r| r.slot == slot)
+    }
+
+    #[inline]
+    fn remove_controller(&mut self, slot: u64, key: usize) -> Option<RegisteredController> {
+        if self.controllers.get(key).is_some_and(|r| r.slot == slot) {
+            Some(self.controllers.remove(key))
+        } else {
+            None
+        }
+    }
 }
 
 /// A shared, restart-aware controller registry driven once per frame.
@@ -536,21 +614,20 @@ impl AnimationRegistry {
         let id = inner
             .reserve_slot()
             .ok_or(AnimationRegistrationError::Exhausted)?;
-        inner.controllers.insert(
-            id,
-            RegisteredController {
-                controller: controller.clone(),
-                anchor,
-                last_gen,
-                last_tick: None,
-            },
-        );
+        let key = inner.controllers.insert(RegisteredController {
+            slot: id,
+            controller: controller.clone(),
+            anchor,
+            last_gen,
+            last_tick: None,
+        });
         if has_run {
-            inner.active_slots.insert(id);
+            inner.active_slots.insert(id, key);
         }
         let registration = AnimationRegistration {
             owner: Rc::downgrade(&self.inner),
             slot: id,
+            key,
         };
         drop(inner);
         self.clear_quiet_chain();
@@ -577,8 +654,8 @@ impl AnimationRegistry {
         }
         let removed = {
             let mut inner = self.inner.borrow_mut();
-            inner.active_slots.remove(&id.slot);
-            inner.controllers.remove(&id.slot)
+            inner.active_slots.remove(id.slot);
+            inner.remove_controller(id.slot, id.key)
         };
         // The last controller owner can retire user captures that reenter this
         // registry. Its registration is absent and the guard is released first.
@@ -632,6 +709,7 @@ impl AnimationRegistry {
         let registration = AnimationRegistration {
             owner: Rc::downgrade(&self.inner),
             slot,
+            key: usize::MAX,
         };
         drop(inner);
         child.invalidate_walks();
@@ -991,8 +1069,9 @@ impl AnimationRegistry {
         // outgoing ownership is invoked or retired while this borrow is held.
         inner
             .active_slots
+            .as_slice()
             .iter()
-            .filter_map(|id| inner.controllers.get(id))
+            .filter_map(|&(slot, key)| inner.controller(slot, key))
             .any(|registered| registered.controller.walk_probe().needs_sample(tick))
             || inner
                 .children
@@ -1049,8 +1128,9 @@ impl AnimationRegistry {
         // Recursive probes invoke no user code and retire no owned values.
         let running = inner
             .active_slots
+            .as_slice()
             .iter()
-            .filter_map(|id| inner.controllers.get(id))
+            .filter_map(|&(slot, key)| inner.controller(slot, key))
             .any(|registered| {
                 #[cfg(test)]
                 inner.running_probes.set(inner.running_probes.get() + 1);
@@ -1138,7 +1218,7 @@ impl AnimationRegistry {
                 .is_some_and(|previous| !Weak::ptr_eq(previous, authority))
             {
                 inner.last_tick = None;
-                for registered in inner.controllers.values_mut() {
+                for (_, registered) in &mut inner.controllers {
                     // Published elapsed may precede a failed source's dispatched
                     // tick. Resume the actual sample, as an individual rebind does.
                     registered.anchor = RunAnchor::resume(
@@ -1227,6 +1307,8 @@ impl AnimationRegistry {
         }
 
         let mut cursor = 0u64;
+        let mut idx = 0usize;
+        let mut seen_epoch = u64::MAX;
         loop {
             if !walk.has_live_parent() {
                 break;
@@ -1243,30 +1325,39 @@ impl AnimationRegistry {
                 if inner.muted {
                     RegistryWalkStep::Finished
                 } else {
-                    let mut next_step = RegistryWalkStep::Finished;
-                    let mut stale = SmallVec::<[u64; 8]>::new();
-                    let AnimationRegistryInner {
-                        controllers,
-                        active_slots,
-                        ..
-                    } = &mut *inner;
-                    for &id in active_slots.range(cursor..fence) {
-                        cursor = id + 1;
-                        if let Some(registered) = controllers.get_mut(&id) {
-                            match registered.step(tick, frame) {
-                                RegistryWalkStep::Idle => stale.push(id),
-                                RegistryWalkStep::NotRunning => {}
-                                candidate => {
-                                    next_step = candidate;
-                                    break;
-                                }
-                            }
-                        } else {
-                            stale.push(id);
-                        }
+                    if seen_epoch != inner.active_slots.epoch {
+                        idx = inner
+                            .active_slots
+                            .slots
+                            .partition_point(|&(id, _)| id < cursor);
+                        seen_epoch = inner.active_slots.epoch;
                     }
-                    for id in stale {
-                        active_slots.remove(&id);
+                    let mut next_step = RegistryWalkStep::Finished;
+                    while let Some(&(id, key)) = inner.active_slots.slots.get(idx) {
+                        if id >= fence {
+                            break;
+                        }
+                        cursor = id + 1;
+                        let outcome = inner
+                            .controller_mut(id, key)
+                            .map_or(RegistryWalkStep::Idle, |registered| {
+                                registered.step(tick, frame)
+                            });
+                        match outcome {
+                            RegistryWalkStep::Idle => {
+                                inner.active_slots.slots.remove(idx);
+                                inner.active_slots.epoch = inner.active_slots.epoch.wrapping_add(1);
+                                seen_epoch = inner.active_slots.epoch;
+                            }
+                            RegistryWalkStep::NotRunning => {
+                                idx += 1;
+                            }
+                            candidate => {
+                                idx += 1;
+                                next_step = candidate;
+                                break;
+                            }
+                        }
                     }
                     next_step
                 }

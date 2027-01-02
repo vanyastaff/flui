@@ -75,7 +75,10 @@ impl AnimationRegistry {
             return true;
         }
         let inner = self.inner.borrow();
-        for registered in inner.controllers.values() {
+        for &(slot, key) in inner.active_slots.as_slice() {
+            let Some(registered) = inner.controller(slot, key) else {
+                continue;
+            };
             if registered.controller.walk_probe().live_running {
                 let Some(demand) = registered.controller.tick_demand() else {
                     return false;

@@ -484,3 +484,63 @@ fn eased_animated_values_and_idle_controllers_allocate_nothing_per_frame() {
         spent.allocations, spent.allocated_bytes
     );
 }
+
+#[test]
+fn controller_build_and_active_slot_cycles_avoid_heap_churn() {
+    // Settle one-time thread-local / tracing callsite initialization on fresh Linux test threads.
+    drop(black_box(
+        AnimationController::builder(Duration::from_millis(100)).build(),
+    ));
+
+    // 1. Building an unlistened manual AnimationController allocates one shared Rc block
+    // (plus one ControllerDiagnostics record when the `diagnostics` feature is enabled).
+    let expected_build_allocs = 1 + u64::from(cfg!(feature = "diagnostics"));
+    let before = HeapCounts::now();
+    let standalone = black_box(AnimationController::builder(Duration::from_millis(100)).build());
+    let build_spent = HeapCounts::now().since(before);
+    assert_eq!(
+        build_spent.allocations, expected_build_allocs,
+        "AnimationController::build must allocate a single Rc<ControllerShared> (+ diagnostics when enabled), got {build_spent:?}"
+    );
+    drop(standalone);
+
+    // 2. Repeated 0 -> 1 -> 0 active_slots transitions reuse ActiveSlots capacity with zero
+    // registry allocations (only the 1 completion-future cell per forward/reverse run).
+    let driver = AnimationRegistryDriver::new();
+    let registry = driver.registry().clone();
+    let driven = AnimationController::builder(Duration::from_millis(100)).build_on(Some(&registry));
+    let mut clock = MotionClock::new();
+    let mut now = Duration::ZERO;
+
+    // Warm up ActiveSlots capacity with one forward + settle + prune cycle.
+    let _warm = driven.controller().forward().unwrap();
+    driver.tick_all(&clock.frame(now));
+    now += Duration::from_millis(150);
+    driver.tick_all(&clock.frame(now));
+    now += Duration::from_millis(16);
+    driver.tick_all(&clock.frame(now));
+
+    let before = HeapCounts::now();
+    for cycle in 0..20 {
+        let run = if cycle % 2 == 0 {
+            driven.controller().reverse().unwrap()
+        } else {
+            driven.controller().forward().unwrap()
+        };
+        now += Duration::from_millis(16);
+        driver.tick_all(&clock.frame(now));
+        now += Duration::from_millis(150);
+        driver.tick_all(&clock.frame(now));
+        assert!(run.is_complete());
+        // Prune the settled controller back to 0 active slots.
+        now += Duration::from_millis(16);
+        driver.tick_all(&clock.frame(now));
+    }
+    let spent = HeapCounts::now().since(before);
+    // Exactly 1 allocation per run (`CompletionCell` for `AnimationRunFuture`) * 20 runs = 20,
+    // with 0 BTreeSet root node churn on 0 -> 1 transitions.
+    assert_eq!(
+        spent.allocations, 20,
+        "20 start/settle/prune cycles must allocate only 1 future cell per run (0 registry churn), got {spent:?}"
+    );
+}

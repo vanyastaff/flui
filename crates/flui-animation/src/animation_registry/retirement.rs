@@ -1,6 +1,5 @@
 //! Terminal clock withdrawal precedes cancellation and opaque retirement.
 
-use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use super::{AnimationRegistration, AnimationRegistry, RegisteredChild, RegisteredController};
@@ -9,7 +8,7 @@ use crate::controller::ValuePublication;
 use flui_foundation::panic::RecoveryScope;
 
 struct OutgoingRegistry {
-    controllers: BTreeMap<u64, RegisteredController>,
+    controllers: Vec<(usize, RegisteredController)>,
     children: Vec<RegisteredChild>,
     requester: Option<Rc<dyn Fn()>>,
 }
@@ -58,9 +57,13 @@ impl AnimationRegistry {
                 return;
             }
             inner.closed = true;
+            inner.active_slots.clear();
+            let mut controllers: Vec<(usize, RegisteredController)> =
+                std::mem::take(&mut inner.controllers).into_iter().collect();
+            controllers.sort_unstable_by_key(|(_, r)| r.slot);
             (
                 Terminal::new(OutgoingRegistry {
-                    controllers: std::mem::take(&mut inner.controllers),
+                    controllers,
                     children: std::mem::take(&mut inner.children),
                     requester: inner.request_frame.take(),
                 }),
@@ -74,12 +77,13 @@ impl AnimationRegistry {
         {
             AnimationRegistry { inner: owner }.detach_child(&parent);
         }
-        for (slot, registered) in &outgoing.controllers {
+        for (key, registered) in &outgoing.controllers {
             registered
                 .controller
                 .remove_frame_route(&AnimationRegistration {
                     owner: Rc::downgrade(&self.inner),
-                    slot: *slot,
+                    slot: registered.slot,
+                    key: *key,
                 });
             if let Some(publication) = registered.controller.prepare_dispose() {
                 retirement.publications.push(Terminal::new(publication));
