@@ -123,7 +123,7 @@ fn a_child_keeps_its_state_between_two_that_change_their_type() {
 fn a_list_among_children_grows_without_taking_the_state_of_the_next() {
     let mut t = steps(
         |step| {
-            let rows = &["a", "b", "c"][..1 + step as usize];
+            let rows = &["a", "b", "c"][..=step as usize];
             Column::new((
                 rows.iter().map(|name| tile(name)).collect::<Vec<_>>(),
                 tile("foot"),
