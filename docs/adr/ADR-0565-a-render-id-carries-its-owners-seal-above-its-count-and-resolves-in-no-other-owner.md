@@ -2,8 +2,9 @@
 
 - **Status:** Accepted (2026-12-28)
 - **Date:** 2026-12-27
-- **Revised:** 2026-12-29: the local inbox keeps six mark bits, with the rerun mark of a layout
-  that asks for itself
+- **Revised:** 2027-01-01: the local inbox keeps six mark bits, with the rerun mark of a layout
+  that asks for itself; `NodeSlab` stores each slot's occupant as a 4-byte `Option<Count>` and
+  resolves through `SealedGenSlots::holds`
 - **Supersedes:** [ADR-0313](ADR-0313-a-generational-slot-never-mints-an-id-twice.md) §2 only
   (`GenSlots` as the one ledger, and a slot's first and last value: a sealed arena keeps a
   `SealedGenSlots`, mints from its lease's floor and closes a slot at `Count::LAST`), §3 only for
@@ -309,6 +310,8 @@ impl<T: SealedDomain> SealedGenSlots<T> {
     pub fn on(lease: SealLease<T>) -> Self;                     // from a test's own table
     pub fn mint_fresh(&mut self) -> Result<GenId<T>, SlotsExhausted>;  // a new slot at the
                                                                 // leased floor + 1; writes
+    pub fn holds(&self, occupant: Option<Count>, id: GenId<T>) -> bool; // an occupied header
+                                                                // against the id's seal and count
     pub fn carries(&self, id: GenId<T>) -> bool;                // the id against the count
                                                                 // this ledger stores
     pub fn count_of(&self, id: GenId<T>) -> u64;                // the id's count under this
@@ -347,8 +350,9 @@ impl PipelineOwner {
 ```
 
 - `NodeSlab` holds a `SealedGenSlots<Render>` where it holds a `GenSlots`, and a slot's header
-  holds its occupant's count as a `u32` where it holds an `Option<Generation>`, 0 while the slot
-  has no occupant. A resolve is `u64::from(slot.occupant) == ledger.count_of(id)`: integer
+  holds its occupant's count as a 4-byte `Option<Count>`, `None` while the slot has no occupant.
+  A resolve asks `ledger.holds(slot.occupant, id)`, which lowers `None` to 0 and compares
+  `u64::from(count.get()) == ledger.count_of(id)`: integer
   against integer, so an empty header equals no id. `count_of` XORs the id's word with the
   ledger's seal in its place and shifts it down by `SEALED_SLOT_BITS`: the XOR clears the
   ledger's own seal and leaves a bit above the count for any other, a fixture's seal 0 among

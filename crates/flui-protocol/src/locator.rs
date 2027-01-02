@@ -21,7 +21,12 @@ use crate::wire::{Checked, Role};
 #[cfg_attr(
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
-    serde(tag = "match", rename_all = "snake_case", remote = "Self")
+    serde(
+        tag = "match",
+        rename_all = "snake_case",
+        remote = "Self",
+        deny_unknown_fields
+    )
 )]
 #[cfg_attr(
     feature = "schemars",
@@ -109,6 +114,10 @@ impl<'de> serde::Deserialize<'de> for TextMatch {
 /// The schema of a [`TextMatch`] with the bare string it also reads: one more of the forms it is one of, so
 /// that what an older schema said of the others still stands.
 #[cfg(feature = "schemars")]
+#[expect(
+    clippy::expect_used,
+    reason = "schemars emits an internally tagged enum schema with a oneOf array"
+)]
 fn or_the_whole_text(schema: &mut schemars::Schema) {
     let text = schemars::json_schema!({
         "type": "string",
@@ -206,7 +215,11 @@ impl TextMatch {
 
 /// The states a locator or an expectation requires; a state left `None` is not compared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct StateFilter {
@@ -278,7 +291,11 @@ pub enum Pick {
 ///
 /// Built from one criterion and refined: `Locator::role(Role::Button).name("Increment")`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct Locator {
@@ -569,7 +586,7 @@ impl Locator {
 #[cfg_attr(
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
-    serde(rename_all = "snake_case")
+    serde(rename_all = "snake_case", deny_unknown_fields)
 )]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
@@ -601,7 +618,11 @@ impl From<Locator> for Target {
 
 /// `element.locate`: the elements a locator matches now.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct LocateParams {
@@ -684,7 +705,11 @@ impl Matches {
 
 /// `element.locator`: the element to find a locator for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct LocatorParams {

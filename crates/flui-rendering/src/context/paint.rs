@@ -50,7 +50,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
-use flui_foundation::{Arity, Optional, Single, Variable};
+use flui_foundation::{Arity, AtLeast, Exact, Fin, Optional, Single, Variable};
 use flui_layer::{
     ColorTrack, CrossingLayer, DecorationTrack, FollowerLayer, LayerFilter, LeaderLayer, LensTrack,
     MeshTrack, MotionTrack, PictureMotionLayer, TransformTrack,
@@ -1279,46 +1279,130 @@ impl PaintContext<'_, Optional> {
     pub fn has_child(&self) -> bool {
         self.child_count > 0
     }
+
+    /// Splices the optional child at its laid-out offset when attached.
+    pub fn paint_child(&mut self) {
+        if self.child_count > 0 {
+            self.rec.child(0, None);
+        }
+    }
+
+    /// Splices the optional child at a custom offset when attached.
+    pub fn paint_child_at(&mut self, offset: Offset) {
+        if self.child_count > 0 {
+            self.rec.child(0, Some(offset));
+        }
+    }
+
+    /// Splices the optional child at its laid-out offset in a space of its own when attached:
+    /// see [`PaintContext::<Single>::paint_child_in_own_space`](PaintContext::paint_child_in_own_space).
+    pub fn paint_child_in_own_space(&mut self) {
+        if self.child_count > 0 {
+            self.rec.child_in_own_space(0);
+        }
+    }
 }
 
-impl PaintContext<'_, Variable> {
-    /// Splices child `index` at its laid-out offset. Out-of-range
-    /// indices record nothing.
-    pub fn paint_child(&mut self, index: usize) {
+mod batch_paint {
+    use flui_foundation::{Arity, AtLeast, Exact, Variable};
+
+    pub trait Sealed: Arity {
+        fn bound(child_count: usize) -> usize {
+            child_count
+        }
+    }
+
+    impl Sealed for Variable {}
+    impl<const N: usize> Sealed for AtLeast<N> {}
+    impl<const MIN: usize, const MAX: usize> Sealed for flui_foundation::Range<MIN, MAX> {}
+    impl<const N: usize> Sealed for Exact<N> {
+        fn bound(child_count: usize) -> usize {
+            child_count.min(N)
+        }
+    }
+}
+
+/// Marker trait for arities whose children can be spliced in bulk via
+/// [`PaintContext::paint_children`] and [`PaintContext::paint_children_reverse`].
+pub trait BatchPaintArity: batch_paint::Sealed {}
+
+impl<T: batch_paint::Sealed> BatchPaintArity for T {}
+
+impl<A: BatchPaintArity> PaintContext<'_, A> {
+    /// Splices all attached children in order (first to last).
+    pub fn paint_children(&mut self) {
+        for index in 0..A::bound(self.child_count) {
+            self.rec.child(index, None);
+        }
+    }
+
+    /// Splices all attached children in reverse order (last to first).
+    pub fn paint_children_reverse(&mut self) {
+        for index in (0..A::bound(self.child_count)).rev() {
+            self.rec.child(index, None);
+        }
+    }
+}
+
+impl<const N: usize> PaintContext<'_, Exact<N>> {
+    /// Splices the bounded child slot `child` (`0..N`) at its laid-out offset.
+    pub fn paint_exact_child(&mut self, child: Fin<N>) {
+        let index = child.get();
         if index < self.child_count {
             self.rec.child(index, None);
         }
     }
 
-    /// Splices child `index` at a custom offset.
-    pub fn paint_child_at(&mut self, index: usize, offset: Offset) {
+    /// Splices the bounded child slot `child` (`0..N`) at a custom offset.
+    pub fn paint_exact_child_at(&mut self, child: Fin<N>, offset: Offset) {
+        let index = child.get();
         if index < self.child_count {
             self.rec.child(index, Some(offset));
         }
     }
 
-    /// Splices child `index` at its laid-out offset, in a space of its own: see
-    /// [`PaintContext::<Single>::paint_child_in_own_space`](PaintContext::paint_child_in_own_space).
-    pub fn paint_child_in_own_space(&mut self, index: usize) {
+    /// Splices the bounded child slot `child` (`0..N`) in a space of its own:
+    /// see [`PaintContext::<Single>::paint_child_in_own_space`](PaintContext::paint_child_in_own_space).
+    pub fn paint_exact_child_in_own_space(&mut self, child: Fin<N>) {
+        let index = child.get();
         if index < self.child_count {
             self.rec.child_in_own_space(index);
         }
     }
-
-    /// Splices all children in order (first to last).
-    pub fn paint_children(&mut self) {
-        for index in 0..self.child_count {
-            self.rec.child(index, None);
-        }
-    }
-
-    /// Splices all children in reverse order (last to first).
-    pub fn paint_children_reverse(&mut self) {
-        for index in (0..self.child_count).rev() {
-            self.rec.child(index, None);
-        }
-    }
 }
+
+macro_rules! impl_indexed_paint_context {
+    ([$($generics:tt)*] $arity:ty) => {
+        impl<$($generics)*> PaintContext<'_, $arity> {
+            /// Splices child `index` at its laid-out offset. Out-of-range
+            /// indices record nothing.
+            pub fn paint_child(&mut self, index: usize) {
+                if index < self.child_count {
+                    self.rec.child(index, None);
+                }
+            }
+
+            /// Splices child `index` at a custom offset.
+            pub fn paint_child_at(&mut self, index: usize, offset: Offset) {
+                if index < self.child_count {
+                    self.rec.child(index, Some(offset));
+                }
+            }
+
+            /// Splices child `index` at its laid-out offset, in a space of its own: see
+            /// [`PaintContext::<Single>::paint_child_in_own_space`](PaintContext::paint_child_in_own_space).
+            pub fn paint_child_in_own_space(&mut self, index: usize) {
+                if index < self.child_count {
+                    self.rec.child_in_own_space(index);
+                }
+            }
+        }
+    };
+}
+
+impl_indexed_paint_context!([] Variable);
+impl_indexed_paint_context!([const N: usize] AtLeast<N>);
+impl_indexed_paint_context!([const MIN: usize, const MAX: usize] flui_foundation::Range<MIN, MAX>);
 
 // ============================================================================
 // Tests

@@ -314,7 +314,7 @@ impl TaskStore {
         let Some(id) = self.next_task_id() else {
             // Capacity refusal is authoritative over rejected opaque destruction.
             flui_foundation::panic::drop_contained(future);
-            panic!("AsyncDriver task identities exhausted; refusing identity reuse");
+            panic!("BUG: AsyncDriver task identities exhausted; refusing identity reuse");
         };
         let flags = Arc::new(TaskFlags::new(true, true));
         let waker = self.new_waker(id, &flags);
@@ -338,7 +338,7 @@ impl TaskStore {
     fn spawn_eager(self: &Rc<Self>, mut future: BoxedTask) -> Option<TaskToken> {
         let Some(id) = self.next_task_id() else {
             flui_foundation::panic::drop_contained(future);
-            panic!("AsyncDriver task identities exhausted; refusing identity reuse");
+            panic!("BUG: AsyncDriver task identities exhausted; refusing identity reuse");
         };
         // Starts NOT ready and NOT admitted: we are about to poll it
         // ourselves. A wake landing during that poll only arms `ready`; once
@@ -1159,7 +1159,7 @@ mod tests {
                     .expect_err("exhausted driver must refuse both task admission paths");
                     assert_eq!(
                         refusal.payload().downcast_ref::<&str>().copied(),
-                        Some("AsyncDriver task identities exhausted; refusing identity reuse")
+                        Some("BUG: AsyncDriver task identities exhausted; refusing identity reuse")
                     );
                     assert_eq!(driver.pending_task_count(), 2);
                     assert_eq!(frame.pump_background(|| {}).expect("live owner turn"), 0);

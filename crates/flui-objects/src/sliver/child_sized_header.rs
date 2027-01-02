@@ -89,7 +89,7 @@ use flui_animation::AnimationController;
 use flui_foundation::geometry::{Axis, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_foundation::panic::Obligation;
-use flui_foundation::{Arity, Single, Variable};
+use flui_foundation::{NonLeafArity, Single, Variable};
 use flui_rendering::{
     RenderError, RenderResult, RenderUpdateImpact,
     constraints::{BoxConstraints, SliverConstraints, SliverGeometry, child_paint_offset},
@@ -298,7 +298,7 @@ fn pinned_geometry(
 
 /// The main-axis extent of box child `index` laid out under `box_constraints`, or `None` when
 /// the walk substituted a stand-in for its size, which still positions the child in this pass.
-fn measured_extent<A: Arity, P: ParentData + Default>(
+fn measured_extent<A: NonLeafArity, P: ParentData + Default>(
     ctx: &mut SliverLayoutContext<'_, A, P>,
     index: usize,
     box_constraints: BoxConstraints,

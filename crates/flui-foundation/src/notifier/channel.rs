@@ -444,27 +444,32 @@ impl<Arg> Notifier<Arg> {
         )
     }
 
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    fn report_disposed() {
+        #[cfg(debug_assertions)]
+        panic!("Notifier used after dispose: once dispose() is called the channel is unusable");
+        #[cfg_attr(
+            debug_assertions,
+            expect(
+                unreachable_code,
+                reason = "the `panic!` above diverges in debug builds; the release-only block is reachable"
+            )
+        )]
+        {
+            tracing::warn!(target: "flui.notifier", "Notifier used after dispose");
+        }
+    }
+
     /// Debug-panics if disposed; release degrades to `tracing::warn!` + no-op.
     /// Returns `true` if the caller should early-return (disposed in release).
     #[inline]
+    #[track_caller]
     fn check_disposed(&self) -> bool {
         if self.is_disposed() {
-            #[cfg(debug_assertions)]
-            panic!("Notifier used after dispose: once dispose() is called the channel is unusable");
-            // Unreachable in debug (the panic above diverges); reached only in
-            // release, where use-after-dispose degrades to a warn + no-op. The
-            // lint therefore only exists in debug builds — hence `cfg_attr`.
-            #[cfg_attr(
-                debug_assertions,
-                expect(
-                    unreachable_code,
-                    reason = "the `panic!` above diverges in debug builds; the release-only block is reachable"
-                )
-            )]
-            {
-                tracing::warn!(target: "flui.notifier", "Notifier used after dispose");
-                return true;
-            }
+            Self::report_disposed();
+            return true;
         }
         false
     }

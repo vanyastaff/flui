@@ -147,7 +147,7 @@ fn id_at(slot: usize) -> LayerId {
 /// The id every tree's root has: the first slot minted.
 const ROOT: LayerId = match LayerId::new_checked(1) {
     Some(id) => id,
-    None => unreachable!(),
+    None => panic!("BUG: root layer slot 1 is non-zero"),
 };
 
 impl Default for LayerTree {

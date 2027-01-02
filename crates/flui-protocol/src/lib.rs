@@ -92,6 +92,15 @@
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable
+    )
+)]
 
 #[macro_use]
 mod vocabulary;
@@ -136,6 +145,12 @@ pub mod semantics;
 pub mod session;
 pub mod snapshot;
 #[cfg(any(test, feature = "testing"))]
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "test support panics when a scripted pipe runs out of steps"
+)]
 pub mod testing;
 pub mod timeline;
 pub mod trail;

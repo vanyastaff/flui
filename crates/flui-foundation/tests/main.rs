@@ -115,3 +115,7 @@ mod raster_counters;
 
 #[path = "work_track.rs"]
 mod work_track;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "kani_citations.rs"]
+mod kani_citations;

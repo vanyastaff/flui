@@ -9,6 +9,8 @@ mod common;
 
 #[path = "animation_pipeline.rs"]
 mod animation_pipeline;
+#[path = "arity_contracts.rs"]
+mod arity_contracts;
 #[path = "attach_detach_lifecycle.rs"]
 mod attach_detach_lifecycle;
 #[path = "baseline_reads.rs"]

@@ -26,13 +26,12 @@ impl QuarterTurns {
     /// The value is normalized modulo 4, so negative and out-of-range
     /// counts wrap (e.g. `-1` becomes [`QuarterTurns::Three`]).
     #[must_use]
-    pub fn from_int(turns: i32) -> Self {
+    pub const fn from_int(turns: i32) -> Self {
         match turns.rem_euclid(4) {
             0 => QuarterTurns::Zero,
             1 => QuarterTurns::One,
             2 => QuarterTurns::Two,
-            3 => QuarterTurns::Three,
-            _ => unreachable!(),
+            _ => QuarterTurns::Three,
         }
     }
 

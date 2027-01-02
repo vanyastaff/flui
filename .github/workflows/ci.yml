@@ -1717,6 +1717,14 @@ jobs:
       # `storage::` module of the third.
       - name: cargo miri test (flui-foundation)
         run: cargo +nightly miri test -p flui-foundation --lib --locked
+      - name: cargo miri test (flui-foundation tree-borrows + preemption)
+        env:
+          MIRIFLAGS: -Zmiri-tree-borrows -Zmiri-preemption-rate=0.1
+        run: cargo +nightly miri test -p flui-foundation --lib --locked
+      - name: cargo miri test (flui-hot-reload code_range)
+        env:
+          MIRIFLAGS: -Zmiri-tree-borrows
+        run: cargo +nightly miri test -p flui-hot-reload --lib --locked image::code_range
       - name: cargo miri test (flui-log)
         run: cargo +nightly miri test -p flui-log --lib --locked
       - name: cargo miri test (rendering storage)

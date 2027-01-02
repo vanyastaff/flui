@@ -632,3 +632,33 @@ fn a_tagged_sealed_count_gives_back_its_count_and_its_tag() {
         id.sealed_count()
     );
 }
+
+/// `SealedGenSlots::holds` accepts an occupied header only when both seal and count match;
+/// an unoccupied header (`None`), a stale count, a fixture id and an id of another seal all miss.
+///
+/// Red-check: ignore the seal word when comparing the occupant's count.
+/// ```diff
+/// src/generation/sealed.rs
+/// -    (id_word ^ seal_word) >> SEALED_SLOT_BITS
+/// +    (id_word & ((1 << super::SEAL_SHIFT) - 1)) >> SEALED_SLOT_BITS
+/// ```
+#[test]
+fn holds_accepts_only_an_occupied_header_of_its_own_seal_and_count() {
+    static TABLE: SealPool<Render> = SealPool::new();
+    let mut a = ledger_on(&TABLE);
+    let mut b = ledger_on(&TABLE);
+    let minted = a.mint_fresh().expect("a fresh slot");
+    let foreign = b.mint_fresh().expect("a fresh slot on another seal");
+    let fixture = RenderId::fixture(minted.index(), minted.name().count());
+    let live_count = minted.name().count();
+    let next_count = live_count.next().expect("a second count");
+
+    assert!(a.holds(Some(live_count), minted));
+    assert!(!a.holds(None, minted), "a vacant or retired header misses");
+    assert!(!a.holds(Some(next_count), minted), "a stale count misses");
+    assert!(
+        !a.holds(Some(foreign.name().count()), foreign),
+        "another seal misses"
+    );
+    assert!(!a.holds(Some(live_count), fixture), "seal 0 misses");
+}

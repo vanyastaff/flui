@@ -1095,3 +1095,54 @@ fn a_sheared_transform_backdrop_reads_on_the_surface() {
     let region = differ.diff(&build(&ContentToken::mint(), &root), SURFACE);
     assert_eq!(partial(region), covering(78.0, 28.0, 222.0, 122.0));
 }
+
+/// Above `LINEAR_BOUNDARIES` (32), `LayerDiffer` promotes its boundary table to `SlotIndex`,
+/// isolates a single boundary's token change among 80 boundaries, and shrinks cleanly when the
+/// next screen returns to a handful of boundaries.
+#[test]
+fn large_boundary_scenes_promote_to_slot_index_and_recover_after_burst() {
+    let root = ContentToken::mint();
+    let tokens: Vec<ContentToken> = (0..80).map(|_| ContentToken::mint()).collect();
+
+    let build_many = |tokens: &[ContentToken]| {
+        let mut frame = Frame::new(1.0, &root);
+        let parent = frame.root();
+        for (i, token) in tokens.iter().enumerate() {
+            let x = (i % 10) as f64 * 20.0;
+            let y = (i / 10) as f64 * 20.0;
+            frame.boundary(
+                parent,
+                (i + 2) as u64,
+                token,
+                Offset::new(x, y),
+                Size::new(10.0, 10.0),
+            );
+        }
+        frame.scene()
+    };
+
+    let mut differ = LayerDiffer::default();
+    assert_eq!(
+        differ.diff(&build_many(&tokens), SURFACE),
+        DamageRegion::Full(FullReason::FirstFrame)
+    );
+    assert_eq!(differ.retained_boundaries(), 81);
+    assert_eq!(
+        differ.diff(&build_many(&tokens), SURFACE),
+        DamageRegion::Unchanged
+    );
+
+    let mut updated = tokens;
+    updated[45] = ContentToken::mint();
+    let region = differ.diff(&build_many(&updated), SURFACE);
+    assert_eq!(partial(region), covering(100.0, 80.0, 110.0, 90.0));
+
+    // Return to a 2-boundary scene after the 81-boundary burst.
+    let small = &updated[..1];
+    let _ = differ.diff(&build_many(small), SURFACE);
+    assert_eq!(differ.retained_boundaries(), 2);
+    assert_eq!(
+        differ.diff(&build_many(small), SURFACE),
+        DamageRegion::Unchanged
+    );
+}

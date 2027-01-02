@@ -114,3 +114,81 @@ fn a_locator_that_asks_of_other_elements_says_so() {
         assert_eq!(locator(asked).asks_of_one_element(), is_alone, "{said}");
     }
 }
+
+/// A misspelled field in a client filter or request parameter fails deserialization instead of
+/// dropping the criterion and acting on an unnarrowed match; server replies (`Node`) keep
+/// ignoring unknown fields from newer schemas.
+///
+/// Red-check: drop `deny_unknown_fields` on `Locator`, and `"label": "Cancel"` silently parses
+/// as an unnarrowed button locator.
+/// ```diff
+/// src/locator.rs
+///  #[derive(Debug, Clone, PartialEq, Eq, Default)]
+///  #[cfg_attr(
+///      feature = "serde",
+///      derive(serde::Serialize, serde::Deserialize),
+/// -    serde(deny_unknown_fields)
+///  )]
+///  #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+///  #[non_exhaustive]
+///  pub struct Locator {
+/// ```
+#[test]
+fn a_misspelled_criterion_in_a_locator_or_request_is_refused_while_replies_stay_open() {
+    use flui_protocol::act::ActParams;
+    use flui_protocol::events::EventFilter;
+    use flui_protocol::locator::{LocateParams, StateFilter, TextMatch};
+    use flui_protocol::tree::ReadQuery;
+    use flui_protocol::wait::WaitParams;
+
+    for bad_locator in [
+        json!({ "role": "button", "label": "Cancel", "pick": "first" }),
+        json!({ "role": "button", "id": "save" }),
+        json!({ "state": { "focus": true } }),
+        json!({ "name": { "match": "exact", "text": "Save", "case_insensitive": true } }),
+    ] {
+        assert!(
+            serde_json::from_value::<Locator>(bad_locator.clone()).is_err(),
+            "unexpectedly accepted {bad_locator}"
+        );
+    }
+
+    assert!(serde_json::from_value::<StateFilter>(json!({ "focus": true })).is_err());
+    assert!(
+        serde_json::from_value::<TextMatch>(
+            json!({ "match": "contains", "text": "ok", "ignoreCase": true })
+        )
+        .is_err()
+    );
+    assert!(serde_json::from_value::<LocateParams>(json!({ "locator": {}, "limit": 5 })).is_err());
+    assert!(serde_json::from_value::<ReadQuery>(json!({ "depth": 2 })).is_err());
+    assert!(
+        serde_json::from_value::<WaitParams>(
+            json!({ "window": "w1", "condition": "settled", "timeout": 1000 })
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<EventFilter>(
+            json!({ "event": "window.frame", "window_id": "w1" })
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<ActParams>(
+            json!({ "target": { "element": "w1/e1" }, "action": "click", "args": {} })
+        )
+        .is_err()
+    );
+
+    // Server replies stay forward-compatible with newer schemas.
+    let future_node = json!({
+        "id": "e4",
+        "role": "button",
+        "native_role": "Button",
+        "name": "Save",
+        "actions": [],
+        "future_schema_field": true
+    });
+    assert!(serde_json::from_value::<Node>(future_node).is_ok());
+}

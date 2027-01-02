@@ -239,20 +239,22 @@ unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         // Held across `INNER`, so the allocations DHAT makes inside it are not counted.
         let inner = InnerCall::enter();
-        if inner.is_some() {
+        // SAFETY: `layout` is the caller's own, forwarded unchanged.
+        let ptr = unsafe { INNER.alloc(layout) };
+        if inner.is_some() && !ptr.is_null() {
             count_block(layout.size() as u64);
         }
-        // SAFETY: `layout` is the caller's own, forwarded unchanged.
-        unsafe { INNER.alloc(layout) }
+        ptr
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         let inner = InnerCall::enter();
-        if inner.is_some() {
+        // SAFETY: `layout` is the caller's own, forwarded unchanged.
+        let ptr = unsafe { INNER.alloc_zeroed(layout) };
+        if inner.is_some() && !ptr.is_null() {
             count_block(layout.size() as u64);
         }
-        // SAFETY: `layout` is the caller's own, forwarded unchanged.
-        unsafe { INNER.alloc_zeroed(layout) }
+        ptr
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
