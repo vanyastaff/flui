@@ -5,8 +5,9 @@
 //! through [`TextInputHandle::offer_autofill`], and leaves as its
 //! [`AutofillOffer`] drops. At each commit anchor, which every frame and
 //! event ends with, the owner reads the offered fields and tells the
-//! window's [`AutofillHost`] when what they show is not what it was told
-//! last. A presentation that offers none reads nothing.
+//! window's [`AutofillHost`](flui_platform::text::autofill::AutofillHost)
+//! when what they show is not what it was told last. A presentation that
+//! offers none reads nothing.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
