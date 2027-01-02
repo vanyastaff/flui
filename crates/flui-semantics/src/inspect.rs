@@ -256,32 +256,23 @@ impl States {
 
 impl Collection {
     fn inspect(&self, out: &mut Fields<'_>) {
-        let Self {
-            position_in_set,
-            set_size,
-            level,
-            table,
-            cell,
-            row,
-            sort,
-            multiselectable,
-        } = self;
-        out.field("position_in_set", position_in_set)
+        out.field("position_in_set", &self.position_in_set())
             .default(&None::<usize>);
-        out.field("size_of_set", set_size).default(&None::<SetSize>);
-        out.field("level", &level.map(NonZeroU32::get))
+        out.field("size_of_set", &self.set_size())
+            .default(&None::<SetSize>);
+        out.field("level", &self.level().map(NonZeroU32::get))
             .default(&None::<u32>);
-        if let Some(table) = table {
+        if let Some(table) = self.table() {
             table.inspect(out);
         }
-        if let Some(cell) = cell {
+        if let Some(cell) = self.cell() {
             cell.inspect(out);
         }
-        out.field("row_index", &row.map(NonZeroUsize::get))
+        out.field("row_index", &self.row().map(NonZeroUsize::get))
             .default(&None::<usize>);
-        out.field("sort_direction", sort)
+        out.field("sort_direction", &self.sort())
             .default(&None::<SortDirection>);
-        out.field("multiselectable", multiselectable)
+        out.field("multiselectable", &self.multiselectable())
             .default(&None::<bool>);
     }
 }

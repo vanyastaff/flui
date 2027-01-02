@@ -1955,6 +1955,7 @@ dependencies = [
  "wgpu",
  "wgsl_bindgen",
  "x11rb",
+ "yazi",
 ]
 
 [[package]]

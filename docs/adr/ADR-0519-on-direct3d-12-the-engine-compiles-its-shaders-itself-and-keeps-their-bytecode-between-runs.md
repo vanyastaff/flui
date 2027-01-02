@@ -7,6 +7,9 @@
   option 11, not chosen there;
   [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md) §1's clause that nothing
   is kept between runs on a backend but Vulkan
+- **Superseded-by:** [ADR-0646](ADR-0646-the-engine-ships-the-direct3d-bytecode-of-its-own-shaders.md)
+  for the first launch only: its consequence that a first launch compiles as before, and the bytecode shipped with an
+  application that option 2 leaves unbuilt
 - **Related:**
   [ADR-0513](ADR-0513-a-pipeline-is-built-once-a-device-by-whoever-needs-it-first-and-found-in-one-table.md)
   §1 (the one place a pipeline is created) and §4 (when what is kept is saved);
@@ -37,7 +40,7 @@ The second row is the gradient's fragment shader: FXC takes about 170 ms for it,
 has. The whole key space of a window's format is ten seconds of processor time at each start, and the warm-up is done
 six to ten seconds after the process began.
 
-Scope: `flui-engine` (`device/bytecode.rs` and its two modules, `pipelines/store.rs`). How does the second launch
+Scope: `flui-engine` (`device/bytecode.rs`, its modules `hlsl` and `fxc`, `pipelines/store.rs`). How does the second launch
 of an application compile no shader, without ever drawing with another shader's code?
 
 Targets:

@@ -211,7 +211,7 @@ impl SemanticsAttributes {
     /// container, so the node is published as the list it stands for, and is
     /// held to what ARIA allows a list.
     pub(crate) fn effective_role(&self) -> SemanticsRole {
-        if self.role == SemanticsRole::None && self.collection.set_size.is_some() {
+        if self.role == SemanticsRole::None && self.collection.set_size().is_some() {
             SemanticsRole::List
         } else {
             self.role
@@ -248,7 +248,7 @@ mod tests {
     #[test]
     fn a_configuration_carries_no_room_for_what_few_nodes_declare() {
         assert!(
-            std::mem::size_of::<crate::SemanticsConfiguration>() <= 512,
+            std::mem::size_of::<crate::SemanticsConfiguration>() <= 336,
             "{} bytes",
             std::mem::size_of::<crate::SemanticsConfiguration>()
         );

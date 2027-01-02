@@ -3,8 +3,9 @@
 //! wgpu compiles a shader for Direct3D 12 with FXC, which takes from tens of milliseconds to a
 //! second each, and keeps nothing of it: every launch compiles every shader again. Here a stage
 //! is written as the HLSL wgpu would have given the compiler ([`hlsl`]), its bytecode is found
-//! by that text, and the pipeline is created from the bytecode. A stage nothing is kept of is
-//! compiled by the same compiler ([`fxc`]).
+//! by that text, and the pipeline is created from the bytecode. The engine's own shaders are
+//! compiled ahead and built into it ([`shipped`]); what is neither there nor kept is compiled by
+//! the same compiler ([`fxc`]).
 //!
 //! The text is the whole of what bytecode is made from, so a key never answers for another
 //! shader: a new version of the engine, of naga or of wgpu writes another text, or the same one.
@@ -13,6 +14,7 @@
 #[cfg(windows)]
 pub(crate) mod fxc;
 pub(crate) mod hlsl;
+pub(crate) mod shipped;
 
 use flui_foundation::ShortSort as _;
 use std::{
@@ -28,7 +30,10 @@ use flui_foundation::sync::CrossThreadMutex;
 use rustc_hash::FxHashMap;
 use siphasher::sip128::{Hasher128 as _, SipHasher24};
 
-use self::hlsl::{Group, Hlsl, NotWritten, ParsedStage};
+use self::{
+    hlsl::{Group, Hlsl, NotWritten, ParsedStage},
+    shipped::ShippedBytecode,
+};
 use crate::device::{
     built_once::{InternTable, ObjectOrigin},
     pipeline_descriptor::{PipelineDescriptor, Stage},
@@ -85,6 +90,12 @@ impl Compiler {
         Some(Self::new("the text itself", |hlsl| {
             Ok(hlsl.source.as_bytes().into())
         }))
+    }
+
+    /// The bytecode of `hlsl`, for the table the engine ships.
+    #[cfg(all(test, feature = "testing", windows))]
+    pub(crate) fn compile(&self, hlsl: &Hlsl) -> Result<Box<[u8]>, String> {
+        (self.compile)(hlsl)
     }
 
     pub(crate) fn name(&self) -> &str {
@@ -151,6 +162,10 @@ impl Code {
             refused: OnceLock::new(),
         })
     }
+
+    fn is_refused(&self) -> bool {
+        self.refused.get().is_some()
+    }
 }
 
 /// The bytecode of a pipeline's stages.
@@ -173,10 +188,12 @@ impl Stages {
         descriptor: &PipelineDescriptor<'_>,
     ) -> Modules {
         let module = |stage: Stage<'_>, code: &Code| {
-            // SAFETY: the bytes are what `Compiler` answered for this stage, in this run or, under
-            // the contract of `PipelineStore::load`, in the one that saved them. They read the
-            // registers wgpu's root signature gives the pipeline's layout (`hlsl::options`), and
-            // Direct3D refuses a container that does not match its own checksum.
+            // SAFETY: the bytes are bytecode of this stage's text: what `Compiler` answered in this
+            // run or, under the contract of `PipelineStore::load`, in the one that saved them, or
+            // what the same test that checks `shipped.bin` had Direct3D's compiler answer, found
+            // by the key of the text (ADR-0646). They read the registers wgpu's root signature
+            // gives the pipeline's layout (`hlsl::options`), and Direct3D refuses a container that
+            // does not match its own checksum.
             unsafe {
                 device.create_shader_module_passthrough(wgpu::ShaderModuleDescriptorPassthrough {
                     label: Some(stage.shader.label()),
@@ -199,10 +216,16 @@ impl Stages {
     }
 }
 
-/// The bytecode kept of the engine's shaders. A clone names the same.
+/// The bytecode there is of a device's stages. A clone names the same.
 #[derive(Clone, Debug)]
-pub(crate) struct Bytecode(Arc<StageBytecodeCache>);
+pub(crate) struct Bytecode {
+    /// What is built into the engine, and is never saved.
+    shipped: Arc<ShippedBytecode>,
+    run: Arc<StageBytecodeCache>,
+}
 
+/// What is kept between runs, of stages the engine ships no bytecode of.
+///
 /// A stage is in one of the two tables, and stays there: `stored_bytecodes` where an earlier run
 /// compiled it, `compiled` where this one did.
 #[derive(Debug)]
@@ -276,17 +299,35 @@ impl Bytecode {
     }
 
     fn with(compiler: Compiler, stored_bytecodes: FxHashMap<Key, StoredBytecode>) -> Self {
-        Self(Arc::new(StageBytecodeCache {
+        let run = StageBytecodeCache {
             compiler,
             stored_bytecodes: CrossThreadMutex::new(stored_bytecodes),
             compiled: InternTable::default(),
             unsaved: AtomicBool::new(false),
-        }))
+        };
+        Self {
+            shipped: Arc::default(),
+            run: Arc::new(run),
+        }
+    }
+
+    /// The same with `shipped` asked before what is kept between runs.
+    #[cfg(any(windows, test))]
+    pub(crate) fn shipping(self, shipped: ShippedBytecode) -> Self {
+        Self {
+            shipped: Arc::new(shipped),
+            ..self
+        }
+    }
+
+    /// Lets go of what only the creation of a pipeline reads, and is had again at once.
+    pub(super) fn forget_inflated(&self) {
+        self.shipped.forget_inflated();
     }
 
     /// What the bytecode is saved under ([`Compiler::name`]).
     pub(crate) fn compiler_name(&self) -> &str {
-        self.0.compiler.name()
+        self.run.compiler.name()
     }
 
     /// The bytecode of the stages of a pipeline of `descriptor` that binds `groups`.
@@ -321,10 +362,11 @@ impl Bytecode {
         })
     }
 
-    /// The bytecode of `hlsl`: what an earlier run or this one kept, or compiled now.
+    /// The bytecode of `hlsl`: what the engine ships, what an earlier run or this one kept, or
+    /// compiled now.
     fn code(&self, hlsl: &Hlsl) -> Result<Arc<Code>, LeftToWgpu> {
         let key = Key::of(hlsl);
-        let code = match self.left(key) {
+        let code = match self.shipped.code(key).or_else(|| self.left(key)) {
             Some(code) => code,
             None => self.compiled(key, hlsl).map_err(LeftToWgpu::NotCompiled)?,
         };
@@ -336,7 +378,7 @@ impl Bytecode {
 
     /// The bytecode an earlier run left of the stage of `key`, which this run uses from now on.
     fn left(&self, key: Key) -> Option<Arc<Code>> {
-        let mut table = self.0.stored_bytecodes.lock();
+        let mut table = self.run.stored_bytecodes.lock();
         let stored_bytecode = table.get_mut(&key)?;
         let before = std::mem::replace(&mut stored_bytecode.now, InThisRun::Used);
         let code = Arc::clone(&stored_bytecode.code);
@@ -349,7 +391,7 @@ impl Bytecode {
 
     /// The bytecode of `hlsl`, whose key is `key`, compiled the first time this run asks.
     fn compiled(&self, key: Key, hlsl: &Hlsl) -> Result<Arc<Code>, Arc<str>> {
-        let kept = &*self.0;
+        let kept = &*self.run;
         let (code, object_origin) = kept.compiled.get_or_build(key, || {
             (kept.compiler.compile)(hlsl)
                 .map(Code::new)
@@ -362,24 +404,28 @@ impl Bytecode {
         code
     }
 
-    /// What an earlier run left, and `compiler` for the rest.
-    #[cfg(all(test, feature = "testing", windows))]
+    /// What is shipped and what an earlier run left, and `compiler` for the rest.
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn compiled_by(&self, compiler: Compiler) -> Self {
-        Self::with(
-            compiler,
-            std::mem::take(&mut *self.0.stored_bytecodes.lock()),
-        )
+        Self {
+            shipped: Arc::clone(&self.shipped),
+            ..Self::with(
+                compiler,
+                std::mem::take(&mut *self.run.stored_bytecodes.lock()),
+            )
+        }
     }
 
     /// Whether the bytecode of `hlsl`, which there is, has to be compiled to be had.
     #[cfg(all(test, feature = "testing", not(windows)))]
     pub(crate) fn compiles(&self, hlsl: &Hlsl) -> bool {
-        let before = self.0.compiled.built().len();
+        let before = self.run.compiled.built().len();
         assert!(self.code(hlsl).is_ok());
-        self.0.compiled.built().len() > before
+        self.run.compiled.built().len() > before
     }
 
-    /// Has no pipeline created from `stages` again, in this run or a later one, for `reason`.
+    /// Has no pipeline created from `stages` again in this run, for `reason`, nor in a later one where
+    /// they are kept between runs. What the engine ships is offered to the device at each launch.
     pub(super) fn refuse(&self, stages: &Stages, reason: &Arc<str>) {
         for code in [Some(&stages.vertex), stages.fragment.as_ref()]
             .into_iter()
@@ -393,7 +439,7 @@ impl Bytecode {
 
     /// Has the next [`Self::unsaved_payload`] answer, whatever was saved before.
     pub(crate) fn save_again(&self) {
-        self.0.unsaved.store(true, Ordering::Release);
+        self.run.unsaved.store(true, Ordering::Release);
     }
 
     /// What to save for the next run, where what is saved no longer is that: since the last call
@@ -401,7 +447,7 @@ impl Bytecode {
     /// What the run used comes first, then what earlier runs left, the latest used first, as far
     /// as [`MAX_PAYLOAD_BYTES`] goes.
     pub(crate) fn unsaved_payload(&self) -> Option<Vec<u8>> {
-        let kept = &*self.0;
+        let kept = &*self.run;
         if !kept.unsaved.swap(false, Ordering::Acquire) {
             return None;
         }
@@ -422,9 +468,7 @@ impl Bytecode {
             (idle_runs, *key, Arc::clone(&stored_bytecode.code))
         }));
         drop(table);
-        entries.retain(|(idle_runs, _, code)| {
-            *idle_runs <= MAX_IDLE_RUNS && code.refused.get().is_none()
-        });
+        entries.retain(|(idle_runs, _, code)| *idle_runs <= MAX_IDLE_RUNS && !code.is_refused());
         entries.sort_short_by_key(|(idle_runs, key, _)| (*idle_runs, *key));
         let mut payload = Payload::default();
         for (idle_runs, key, code) in &entries {

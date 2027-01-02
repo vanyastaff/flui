@@ -1431,6 +1431,28 @@ impl SemanticsOwner {
 
     /// The field that publishes `run` as one of its text runs.
     fn field_of_run(&self, run: AccessibilityNodeId) -> Option<AccessibilityNodeId> {
+        // Render-backed nodes clear `DOMAIN_BIT`, and authored `SemanticsRegion` nodes own a
+        // live `SemanticsNode` in `stable_index`; published text runs always carry `DOMAIN_BIT`
+        // and never own a `SemanticsNode` in `stable_index`.
+        if (run.as_u64() & flui_foundation::generation::DOMAIN_BIT) == 0
+            || self.tree.is_accessibility_id_live(run.as_u64())
+        {
+            return None;
+        }
+        if let Some(published) = &self.published_state
+            && !self.tree.has_dirty_nodes()
+            && !self.tree.has_unchecked_edges()
+            && !self.tree.has_aliased_identities()
+        {
+            let root = self.tree.root()?;
+            return published.texts.iter().find_map(|(owner, content)| {
+                if !content.run_identities()?.any(|published| published == run) {
+                    return None;
+                }
+                let target = AccessibilityNodeId::from_u64(owner.0)?;
+                self.locate(root, target).ok().map(|_| target)
+            });
+        }
         self.tree.rooted_nodes()?.into_iter().find_map(|sid| {
             let node = self.tree.get(sid)?;
             let content = crate::accesskit_translation::published_text(node.config().attributes())?;
