@@ -64,6 +64,11 @@ impl RemovalScratch {
         self.render_members.clear();
         self.render_members.shrink_to(Self::KEPT_CAPACITY);
     }
+
+    /// Free every buffer under memory pressure.
+    pub(super) fn release_room(&mut self) {
+        *self = Self::default();
+    }
 }
 
 impl ElementTree {
@@ -230,7 +235,7 @@ impl ElementTree {
         // Soft-remove for keyed elements: push to inactive queue
         // without slab-removing. State stays intact for same-frame
         // remount.
-        if self.nodes[index].registered_global_key.is_some() {
+        if self.nodes[index].has_registered_global_key() {
             let depth = self.nodes[index].depth();
             let former_parent = self.nodes[index].parent;
             let mut relocation = RenderRelocation {
@@ -263,7 +268,7 @@ impl ElementTree {
 
             tracing::debug!(
                 element_id = ?id,
-                key = ?self.nodes[index].registered_global_key,
+                key = ?self.registered_global_key(id),
                 "ElementTree::remove soft-removed keyed element into inactive queue"
             );
             if let Err(caught) = detached {
@@ -400,7 +405,7 @@ impl ElementTree {
         let root_is_keyed = mode == SubtreeRemoval::DeactivateKeyed
             && self
                 .get(id)
-                .is_some_and(|node| node.registered_global_key().is_some());
+                .is_some_and(ElementNode::has_registered_global_key);
 
         if root_is_keyed {
             self.remove(id, owner);
@@ -432,7 +437,7 @@ impl ElementTree {
                     && node_id != id
                     && self
                         .get(node_id)
-                        .is_some_and(|node| node.registered_global_key().is_some())
+                        .is_some_and(ElementNode::has_registered_global_key)
                 {
                     keyed_descendants.push(node_id);
                     continue;
@@ -639,9 +644,9 @@ impl ElementTree {
         // waited in the inactive queue) stays with that element, and one this
         // element took from another that still stands goes back to it.
         let mut failure = FirstPanic::new();
-        if let Some(key) = self.nodes[index].registered_global_key.take() {
+        if let Some(key) = self.take_registered_global_key_at(index, id) {
             failure.contain(|| {
-                owner.unregister_global_key(&**key, id);
+                owner.unregister_global_key(&*key, id);
                 drop(key);
             });
         }

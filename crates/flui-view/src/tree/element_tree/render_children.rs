@@ -371,16 +371,26 @@ impl ElementTree {
         // moves children under itself, so no intermediate step closes a cycle.
         dirty_parents.sort_short_by_key(|&(depth, element_id, _)| (depth, element_id));
 
+        let (min_children, max_fanout) =
+            dirty_parents
+                .iter()
+                .fold((0_usize, 0_usize), |(sum, max), &(_, element_id, _)| {
+                    let fanout = self.get(element_id).map_or(0, |n| n.child_ids().len());
+                    (sum + fanout, max.max(fanout))
+                });
+        stack.reserve(max_fanout);
+
         // Allocate the fixed-size slice table before `flat_children` so
         // `flat_children` stays at the top of the bump cursor and can extend
         // in place inside the arena chunk.
-        let mut parent_slices: FrameVec<'_, (RenderId, usize, usize)> =
+        let mut parent_slices: FrameVec<'_, (RenderId, usize, usize, bool)> =
             Vec::with_capacity_in(dirty_parents.len(), arena);
-        let mut flat_children: FrameVec<'_, RenderId> = Vec::new_in(arena);
+        let mut flat_children: FrameVec<'_, RenderId> = Vec::with_capacity_in(min_children, arena);
         for &(_, render_element_id, render_parent_id) in &dirty_parents {
             let Some(parent_node) = self.get(render_element_id) else {
                 continue;
             };
+            let hosts_lazy = parent_node.element().hosts_lazy_children();
             visited += 1;
             let start = flat_children.len();
             stack.clear();
@@ -396,7 +406,7 @@ impl ElementTree {
                 }
                 stack.extend(node.child_ids().iter().rev().copied());
             }
-            parent_slices.push((render_parent_id, start, flat_children.len()));
+            parent_slices.push((render_parent_id, start, flat_children.len(), hosts_lazy));
         }
         drop(stack);
         drop(dirty_parents);
@@ -415,18 +425,22 @@ impl ElementTree {
                     }
                 }
 
-                for &(render_parent_id, start, end) in &parent_slices {
+                for &(render_parent_id, start, end, hosts_lazy) in &parent_slices {
                     if !edit.tree().contains(render_parent_id) {
                         continue;
                     }
-                    desired_children.clear();
-                    desired_children.extend_from_slice(&flat_children[start..end]);
-                    append_lazy_children(
-                        edit.tree(),
-                        render_parent_id,
-                        &mut desired_children,
-                    );
-                    let _ = edit.set_children(render_parent_id, &desired_children);
+                    if hosts_lazy {
+                        desired_children.clear();
+                        desired_children.extend_from_slice(&flat_children[start..end]);
+                        append_lazy_children(
+                            edit.tree(),
+                            render_parent_id,
+                            &mut desired_children,
+                        );
+                        let _ = edit.set_children(render_parent_id, &desired_children);
+                    } else {
+                        let _ = edit.set_children(render_parent_id, &flat_children[start..end]);
+                    }
                 }
 
                 #[cfg(debug_assertions)]
@@ -440,7 +454,7 @@ impl ElementTree {
                             );
                         }
                     }
-                    for &(render_parent_id, start, end) in &parent_slices {
+                    for &(render_parent_id, start, end, _) in &parent_slices {
                         if !edit.tree().contains(render_parent_id) {
                             continue;
                         }

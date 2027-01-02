@@ -331,8 +331,14 @@ impl ChildViews {
         Self(ChildViewsRepr::One(view.clone()))
     }
 
-    /// Appends `view`, shared with its holder.
-    pub(crate) fn push_shared(&mut self, view: &crate::BoxedView) {
+    /// Appends `view`, shared with its holder, taking `scratch` once a second
+    /// child arrives and sizing at least `expected`.
+    pub(crate) fn push_shared_with_scratch(
+        &mut self,
+        view: &crate::BoxedView,
+        scratch: &mut Vec<crate::BoxedView>,
+        expected: usize,
+    ) {
         let view = view.clone();
         let held = std::mem::replace(&mut self.0, ChildViewsRepr::Many(Vec::new()));
         self.0 = match held {
@@ -342,14 +348,32 @@ impl ChildViews {
                 ChildViewsRepr::Many(views)
             }
             ChildViewsRepr::One(first) => {
-                // The capacity a `Vec` of children starts with, so a third and
-                // fourth child grow nothing.
-                let mut views = Vec::with_capacity(4);
+                let mut views = std::mem::take(scratch);
+                views.clear();
+                // Eight slots fit common multi-child containers on first mount
+                // without a second allocation; a rebuild uses the previous slot count.
+                let min_cap = expected.max(8);
+                if views.capacity() < min_cap {
+                    views.reserve(min_cap);
+                }
                 views.push(first);
                 views.push(view);
                 ChildViewsRepr::Many(views)
             }
         };
+    }
+
+    /// Clears and returns an internal multi-child vector to `scratch` after a
+    /// reconcile has finished reading the views.
+    pub(crate) fn recycle_into(self, scratch: &mut Vec<crate::BoxedView>) {
+        const KEPT_CAPACITY: usize = 4_096;
+        if let ChildViewsRepr::Many(mut views) = self.0
+            && views.capacity() > scratch.capacity()
+        {
+            views.clear();
+            views.shrink_to(KEPT_CAPACITY);
+            *scratch = views;
+        }
     }
 
     /// How many child views are held.

@@ -29,12 +29,11 @@ pub struct ElementNode {
     pub(crate) kind: Option<ElementKind>,
     /// Parent Element ID (None for root).
     pub(crate) parent: Option<ElementId>,
-    /// Depth in the tree (root = 0). Private so every write goes through
-    /// [`Self::set_depth`], which also stamps the element.
-    ///
-    /// Narrower than the `usize` it is read as, so that `child_slots` fits
-    /// beside it.
-    depth: u32,
+    /// Depth in the tree (low 31 bits, root = 0) packed with the one-bit flag
+    /// indicating whether `ElementTree::registered_global_keys` holds an entry
+    /// for this node (bit 31). Keeping the rare `GlobalKey` payload in a side
+    /// map on `ElementTree` saves 8 bytes per `ElementNode`.
+    depth_and_flags: u32,
     /// How many children the last build declared, which is more than
     /// [`Self::child_ids`] lists once one of them was released
     /// ([`Self::release_child`]). Read only while the list holds a child: an
@@ -44,26 +43,6 @@ pub struct ElementNode {
     slot: u32,
     /// The build pass this element last built in.
     pub(crate) last_build: LastBuild,
-    /// The `GlobalKey` registered for this element, if any.
-    ///
-    /// Set at mount time by `ElementTree::insert` /
-    /// `::mount_root_with_pipeline_owner` when the view's
-    /// `View::key()` returns a key whose `ViewKey::is_global_key()` is
-    /// `true`. Read at end-of-frame `BuildOwner::finalize_tree` to
-    /// unregister the entry from `BuildOwner::global_keys`.
-    ///
-    /// Stored by value rather than as a hash: the registry it unregisters
-    /// from resolves by key *identity* (`ViewKey::key_eq`), using the hash
-    /// only to pick a bucket, so a hash alone could unregister the wrong
-    /// entry whenever two distinct keys collide.
-    ///
-    /// Kept as a side channel on the node because the `View` value is owned by
-    /// `ElementCore` and not available at the dispatch boundary used for
-    /// finalization.
-    ///
-    /// Boxed twice: few elements have one, and the pointer to a trait object is two words in every
-    /// node.
-    pub(crate) registered_global_key: Option<Box<Box<dyn ViewKey>>>,
     /// This node's slab-id-based child list — the single, authoritative
     /// element child graph.
     ///
@@ -109,21 +88,26 @@ pub struct ElementNode {
     pub(crate) inherited: InheritedScope,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<ElementNode>() == 80);
+
 fn narrow_slot(slot: usize) -> u32 {
     u32::try_from(slot).expect("BUG: an element has fewer than 2^32 children")
 }
 
 impl ElementNode {
+    const HAS_REGISTERED_GLOBAL_KEY: u32 = 1 << 31;
+    const DEPTH_MASK: u32 = !Self::HAS_REGISTERED_GLOBAL_KEY;
+
     /// Create a new ElementNode.
     pub fn new(kind: ElementKind, parent: Option<ElementId>, slot: usize) -> Self {
         let mut node = Self {
             kind: Some(kind),
             parent,
-            depth: 0,
+            depth_and_flags: 0,
             child_slots: 0,
             slot: narrow_slot(slot),
             last_build: LastBuild::default(),
-            registered_global_key: None,
             child_ids: SmallVec::new(),
             // Empty until the tree sets the real scope against the parent's
             // map (insert / mount_root_*), mirroring how `depth` is
@@ -141,7 +125,12 @@ impl ElementNode {
     /// The only writer of the depth. A node is only `&`-borrowed while its
     /// element is extracted for a build, so a write never meets that hole.
     pub(crate) fn set_depth(&mut self, depth: usize) {
-        self.depth = u32::try_from(depth).expect("BUG: a tree is shallower than 2^32 levels");
+        let narrowed = u32::try_from(depth).expect("BUG: a tree is shallower than 2^31 levels");
+        assert!(
+            narrowed <= Self::DEPTH_MASK,
+            "BUG: a tree is shallower than 2^31 levels"
+        );
+        self.depth_and_flags = (self.depth_and_flags & Self::HAS_REGISTERED_GLOBAL_KEY) | narrowed;
         debug_assert!(
             self.kind.is_some(),
             "BUG: ElementNode::set_depth during the build_scope take/put window"
@@ -210,7 +199,7 @@ impl ElementNode {
 
     /// Get the depth in the tree.
     pub fn depth(&self) -> usize {
-        self.depth as usize
+        (self.depth_and_flags & Self::DEPTH_MASK) as usize
     }
 
     /// Get the slot index.
@@ -238,18 +227,19 @@ impl ElementNode {
         self.key().map(ViewKey::key_hash)
     }
 
-    /// The `GlobalKey` registered for this element (if any).
-    pub fn registered_global_key(&self) -> Option<&dyn ViewKey> {
-        self.registered_global_key.as_deref().map(|key| &**key)
+    /// Whether this node has an entry in `ElementTree::registered_global_keys`.
+    #[inline]
+    pub(crate) fn has_registered_global_key(&self) -> bool {
+        self.depth_and_flags & Self::HAS_REGISTERED_GLOBAL_KEY != 0
     }
 
-    /// Hash of the `GlobalKey` registered for this element (if any).
-    ///
-    /// A derived convenience over [`Self::registered_global_key`] for
-    /// tracing and tests. Never an identity: the registry that owns the
-    /// registration resolves by `ViewKey::key_eq`.
-    pub fn registered_global_key_hash(&self) -> Option<u64> {
-        self.registered_global_key.as_ref().map(|k| k.key_hash())
+    #[inline]
+    pub(crate) fn set_has_registered_global_key(&mut self, has_key: bool) {
+        if has_key {
+            self.depth_and_flags |= Self::HAS_REGISTERED_GLOBAL_KEY;
+        } else {
+            self.depth_and_flags &= !Self::HAS_REGISTERED_GLOBAL_KEY;
+        }
     }
 
     /// Borrow this node's parallel, id-based child list.
@@ -357,7 +347,7 @@ impl std::fmt::Debug for ElementNode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ElementNode")
             .field("parent", &self.parent)
-            .field("depth", &self.depth)
+            .field("depth", &self.depth())
             .field("slot", &self.slot)
             .field(
                 "lifecycle",

@@ -82,6 +82,9 @@ impl BuildOwner {
 
         let mut caught = FirstPanic::new();
         let grown = caught.contain(|| self.grow(tree, &mut path, owed_frame));
+        // Release whatever temporary child-view vector the mount pass reused across inner parents so
+        // a settled tree keeps no idle mount buffer on the owner.
+        self.child_views_scratch = Vec::new();
         if grown.is_none() {
             // The child that did not mount, or whose build did not finish, if it is still there.
             let failed = path
@@ -104,7 +107,9 @@ impl BuildOwner {
         while let Some(parent) = path.elements.last_mut() {
             let slot = parent.next;
             let Some(view) = parent.views.get(slot) else {
-                path.elements.pop();
+                if let Some(done) = path.elements.pop() {
+                    done.views.recycle_into(&mut self.child_views_scratch);
+                }
                 continue;
             };
             let (parent_id, attaches_in_order) = (parent.id, parent.attaches_in_order);

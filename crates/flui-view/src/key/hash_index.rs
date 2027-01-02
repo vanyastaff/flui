@@ -13,28 +13,41 @@
 /// The first and last position of one hash's chain.
 #[derive(Clone, Copy, Debug)]
 struct Chain {
-    first: usize,
-    last: usize,
+    first: u32,
+    last: u32,
 }
 
-/// Where a position stands in the chains.
+/// Where a position stands in the chains, packed into four bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Link {
-    /// Not in the index.
-    Out,
-    /// The last position of its hash's chain.
-    Last,
-    /// Followed in its hash's chain by this position.
-    Next(usize),
-}
+struct Link(u32);
 
 impl Link {
-    fn next(self) -> Option<usize> {
-        match self {
-            Self::Next(position) => Some(position),
-            Self::Out | Self::Last => None,
-        }
+    /// Not in the index.
+    const OUT: Self = Self(u32::MAX);
+    /// The last position of its hash's chain.
+    const LAST: Self = Self(u32::MAX - 1);
+
+    fn next_at(position: u32) -> Self {
+        debug_assert!(
+            position < Self::LAST.0,
+            "BUG: a key index position fits below the sentinel values"
+        );
+        Self(position)
     }
+
+    fn next(self) -> Option<usize> {
+        (self.0 < Self::LAST.0).then_some(self.0 as usize)
+    }
+}
+
+fn narrow_position(position: usize) -> u32 {
+    let narrowed =
+        u32::try_from(position).expect("BUG: an element declares fewer than 2^32 children");
+    assert!(
+        narrowed < Link::LAST.0,
+        "BUG: a key index holds fewer than u32::MAX - 1 positions"
+    );
+    narrowed
 }
 
 /// Positions `0..len` bucketed by key hash, each bucket in insertion order.
@@ -53,6 +66,12 @@ pub(crate) struct KeyHashIndex {
     len: usize,
 }
 
+impl Default for KeyHashIndex {
+    fn default() -> Self {
+        Self::over(0)
+    }
+}
+
 impl KeyHashIndex {
     /// An empty index over positions `0..len`.
     #[expect(
@@ -67,6 +86,32 @@ impl KeyHashIndex {
         }
     }
 
+    /// Ready this index for a fresh pass over `0..len`, keeping its allocated
+    /// buckets and link buffer. A keyless pass leaves both empty and touches no
+    /// memory.
+    pub(crate) fn prepare(&mut self, len: usize) {
+        self.chains.clear();
+        self.links.clear();
+        self.len = len;
+    }
+
+    /// Empty the index after a pass, shrinking buffers above `kept_capacity` so
+    /// a single large list does not hold its peak forever.
+    pub(crate) fn reset(&mut self, kept_capacity: usize) {
+        self.chains.clear();
+        if self.chains.capacity() > kept_capacity {
+            self.chains.shrink_to(kept_capacity);
+        }
+        self.links.clear();
+        self.links.shrink_to(kept_capacity);
+        self.len = 0;
+    }
+
+    /// Free every buffer held by the index under memory pressure.
+    pub(crate) fn release_room(&mut self) {
+        *self = Self::over(0);
+    }
+
     /// Append `position` to the bucket of `hash`.
     ///
     /// # Panics
@@ -76,26 +121,27 @@ impl KeyHashIndex {
         if self.links.is_empty() {
             // A list that holds one key usually keys every child: room for
             // all of them up front, rather than a rehash at each doubling.
-            self.links = vec![Link::Out; self.len];
+            self.links.resize(self.len, Link::OUT);
             self.chains.reserve(self.len);
         }
+        let pos_u32 = narrow_position(position);
         let link = self
             .links
             .get_mut(position)
             .expect("BUG: a key index position lies inside the list it indexes");
-        assert_eq!(*link, Link::Out, "BUG: a position enters a key index once");
-        *link = Link::Last;
+        assert_eq!(*link, Link::OUT, "BUG: a position enters a key index once");
+        *link = Link::LAST;
         match self.chains.get_mut(&hash) {
             Some(chain) => {
-                self.links[chain.last] = Link::Next(position);
-                chain.last = position;
+                self.links[chain.last as usize] = Link::next_at(pos_u32);
+                chain.last = pos_u32;
             }
             None => {
                 self.chains.insert(
                     hash,
                     Chain {
-                        first: position,
-                        last: position,
+                        first: pos_u32,
+                        last: pos_u32,
                     },
                 );
             }
@@ -104,7 +150,7 @@ impl KeyHashIndex {
 
     /// The positions in the bucket of `hash`, in insertion order.
     pub(crate) fn candidates(&self, hash: u64) -> impl Iterator<Item = usize> + '_ {
-        let first = self.chains.get(&hash).map(|chain| chain.first);
+        let first = self.chains.get(&hash).map(|chain| chain.first as usize);
         std::iter::successors(first, |&position| self.links[position].next())
     }
 
@@ -119,12 +165,12 @@ impl KeyHashIndex {
         mut accepts: impl FnMut(usize) -> bool,
     ) -> Option<usize> {
         let chain = *self.chains.get(&hash)?;
-        let mut before = None;
-        let mut current = Some(chain.first);
+        let mut before: Option<usize> = None;
+        let mut current = Some(chain.first as usize);
         while let Some(position) = current {
             let after = self.links[position];
             if accepts(position) {
-                self.links[position] = Link::Out;
+                self.links[position] = Link::OUT;
                 match (before, after.next()) {
                     (None, None) => {
                         self.chains.remove(&hash);
@@ -133,7 +179,7 @@ impl KeyHashIndex {
                         self.chains.insert(
                             hash,
                             Chain {
-                                first: next,
+                                first: narrow_position(next),
                                 last: chain.last,
                             },
                         );
@@ -145,7 +191,7 @@ impl KeyHashIndex {
                                 hash,
                                 Chain {
                                     first: chain.first,
-                                    last: before,
+                                    last: narrow_position(before),
                                 },
                             );
                         }
@@ -206,5 +252,55 @@ mod tests {
         let mut index = KeyHashIndex::over(2);
         index.insert(1, 0);
         index.insert(2, 0);
+    }
+
+    /// Reusing an index across passes keeps its allocated buffers without
+    /// carrying chains over, shrinks buffers past the kept bound, and drops
+    /// every allocation on release.
+    #[test]
+    fn prepare_and_reset_reuse_room_until_released() {
+        let mut index = KeyHashIndex::default();
+        index.prepare(16);
+        assert_eq!(
+            index.links.capacity(),
+            0,
+            "a keyless pass allocates no links"
+        );
+        assert_eq!(
+            index.chains.capacity(),
+            0,
+            "a keyless pass allocates no chains"
+        );
+
+        index.prepare(32);
+        for pos in 0..32 {
+            index.insert((pos % 5) as u64, pos);
+        }
+        assert_eq!(bucket(&index, 2), [2, 7, 12, 17, 22, 27]);
+        assert_eq!(index.claim(2, |pos| pos == 12), Some(12));
+        let links_room = index.links.capacity();
+        let chains_room = index.chains.capacity();
+        assert!(links_room >= 32);
+        assert!(chains_room >= 32);
+
+        index.reset(64);
+        assert_eq!(bucket(&index, 2), Vec::<usize>::new());
+        assert_eq!(index.links.capacity(), links_room);
+        assert_eq!(index.chains.capacity(), chains_room);
+
+        index.prepare(32);
+        for pos in (0..32).rev() {
+            index.insert((pos % 5) as u64, pos);
+        }
+        assert_eq!(bucket(&index, 2), [27, 22, 17, 12, 7, 2]);
+        assert_eq!(index.links.capacity(), links_room);
+        assert_eq!(index.chains.capacity(), chains_room);
+
+        index.reset(4);
+        assert!(index.links.capacity() < links_room);
+
+        index.release_room();
+        assert_eq!(index.links.capacity(), 0);
+        assert_eq!(index.chains.capacity(), 0);
     }
 }

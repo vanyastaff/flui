@@ -393,7 +393,7 @@ element a panic stops before its build began stays in the queue
 child's slot empty until the parent is built again
 (`ElementNode::release_child`). The next reconcile sees the children at the
 slots the last build gave them, `None` where one left
-(`ElementTree::children_by_slot`), and an empty slot ends its positional scans
+(`ElementTree::collect_children_by_slot`), and an empty slot ends its positional scans
 as a child of another type does. A child is looked up by its slot, never by its
 position in the list (`ElementTree::child_index`).
 

@@ -67,6 +67,8 @@
 //! over the type-erased [`ElementBase`] accessors plus the typed
 //! [`View`] surface.
 
+use std::ops::{Deref, DerefMut};
+
 use smallvec::SmallVec;
 
 use flui_foundation::panic::FirstPanic;
@@ -81,6 +83,104 @@ use crate::view::{ElementBase, View};
 /// Children a reconcile keeps on the stack: most parents hold a handful, and
 /// a reconcile that fits allocates only the result it stores.
 const INLINE_CHILDREN: usize = 8;
+
+/// Reusable buffers [`reconcile_children_by_id`] takes from [`ElementTree`] so
+/// repeated reconciles of wide or keyed parents do not allocate fresh vectors
+/// and hash tables on each pass.
+#[derive(Debug, Default)]
+pub(super) struct ReconcileScratch {
+    unclaimed: Vec<Option<ElementId>>,
+    placed: Vec<ElementId>,
+    reasons: Vec<RebuildReason>,
+    keyed: KeyHashIndex,
+}
+
+impl ReconcileScratch {
+    /// Children a buffer keeps room for between reconciles.
+    const KEPT_CAPACITY: usize = 4_096;
+
+    /// Empty every buffer and cap peak retention to [`Self::KEPT_CAPACITY`].
+    fn reset(&mut self) {
+        self.unclaimed.clear();
+        self.unclaimed.shrink_to(Self::KEPT_CAPACITY);
+        self.placed.clear();
+        self.placed.shrink_to(Self::KEPT_CAPACITY);
+        self.reasons.clear();
+        self.reasons.shrink_to(Self::KEPT_CAPACITY);
+        self.keyed.reset(Self::KEPT_CAPACITY);
+    }
+
+    /// Release all retained heap capacity under memory pressure.
+    pub(super) fn release_room(&mut self) {
+        self.unclaimed = Vec::new();
+        self.placed = Vec::new();
+        self.reasons = Vec::new();
+        self.keyed.release_room();
+    }
+}
+
+/// A buffer that stays on the stack up to `N` items when no reusable heap
+/// vector is warm, and otherwise reuses the heap vector from [`ReconcileScratch`].
+pub(in crate::tree) enum ScratchBuf<T, const N: usize> {
+    Inline(SmallVec<[T; N]>),
+    Heap(Vec<T>),
+}
+
+impl<T, const N: usize> ScratchBuf<T, N> {
+    fn take(pool: &mut Vec<T>, needed: usize) -> Self {
+        if needed <= N && pool.capacity() == 0 {
+            Self::Inline(SmallVec::new())
+        } else {
+            let mut vec = std::mem::take(pool);
+            vec.clear();
+            vec.reserve(needed);
+            Self::Heap(vec)
+        }
+    }
+
+    pub(in crate::tree) fn push(&mut self, value: T) {
+        match self {
+            Self::Inline(inline) => inline.push(value),
+            Self::Heap(vec) => vec.push(value),
+        }
+    }
+
+    pub(in crate::tree) fn extend(&mut self, iter: impl IntoIterator<Item = T>) {
+        match self {
+            Self::Inline(inline) => inline.extend(iter),
+            Self::Heap(vec) => vec.extend(iter),
+        }
+    }
+
+    fn restore(self, pool: &mut Vec<T>) {
+        if let Self::Heap(mut vec) = self
+            && vec.capacity() > pool.capacity()
+        {
+            vec.clear();
+            *pool = vec;
+        }
+    }
+}
+
+impl<T, const N: usize> Deref for ScratchBuf<T, N> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        match self {
+            Self::Inline(inline) => inline.as_slice(),
+            Self::Heap(vec) => vec.as_slice(),
+        }
+    }
+}
+
+impl<T, const N: usize> DerefMut for ScratchBuf<T, N> {
+    fn deref_mut(&mut self) -> &mut [T] {
+        match self {
+            Self::Inline(inline) => inline.as_mut_slice(),
+            Self::Heap(vec) => vec.as_mut_slice(),
+        }
+    }
+}
 
 /// Reconcile the slab-resident children of `parent_id` against
 /// `new_views`, then write the resulting child-id list back onto the
@@ -144,13 +244,20 @@ pub(crate) fn reconcile_children_by_id(
         // panic: a caller may legitimately race a removed parent.)
         return;
     };
-    let old_ids: SmallVec<[ElementId; INLINE_CHILDREN]> =
-        SmallVec::from_slice(parent_node.child_ids());
+    let old_child_count = parent_node.child_ids().len();
+    let old_slots = parent_node.child_slots();
+    let new_len = new_views.len();
+    let mut scratch = tree.take_reconcile_scratch();
+    let mut unclaimed = ScratchBuf::take(&mut scratch.unclaimed, old_slots);
+    if let Some(parent_node) = tree.get(parent_id) {
+        tree.fill_children_by_slot(parent_node, &mut unclaimed);
+    }
     let mut pass = Pass {
         parent: parent_id,
-        unclaimed: tree.children_by_slot(parent_node),
-        placed: SmallVec::with_capacity(new_views.len()),
-        reasons: SmallVec::with_capacity(new_views.len()),
+        unclaimed,
+        placed: ScratchBuf::take(&mut scratch.placed, new_len),
+        reasons: ScratchBuf::take(&mut scratch.reasons, new_len),
+        keyed: std::mem::take(&mut scratch.keyed),
     };
 
     // ── Step 2: match, update, mount and remove.
@@ -160,6 +267,9 @@ pub(crate) fn reconcile_children_by_id(
     if failure.is_held() {
         // The note of the new order wakes the host of the window.
         failure.contain(|| pass.keep_what_is_left(tree));
+        pass.restore_scratch(&mut scratch);
+        scratch.reset();
+        tree.put_reconcile_scratch(scratch);
         failure.resume();
         return;
     }
@@ -176,10 +286,16 @@ pub(crate) fn reconcile_children_by_id(
     // removal cannot affect the parent, but a stale parent is handled
     // defensively): if it no longer resolves we drop the result rather
     // than panic.
+    let mut reordered = false;
     if let Some(parent_node) = tree.get_mut(parent_id) {
+        reordered = parent_node.child_ids().len() != old_child_count
+            || parent_node.child_ids() != &*pass.placed;
         parent_node.set_child_ids(&pass.placed);
     }
-    if old_ids != pass.placed {
+    pass.restore_scratch(&mut scratch);
+    scratch.reset();
+    tree.put_reconcile_scratch(scratch);
+    if reordered {
         // A retake installs its destination-local provisional order before
         // update/observer callbacks. Later keyed claims may still permute the
         // suffix, so the order is settled once the build is over.
@@ -214,16 +330,25 @@ struct Pass {
     /// the child at that slot is unclaimed; `None` once a new view claimed it,
     /// and from the start where the child left for another parent: an empty
     /// slot ends the scans of phases 1 and 2, as a child of another type does.
-    unclaimed: SmallVec<[Option<ElementId>; INLINE_CHILDREN]>,
+    unclaimed: ScratchBuf<Option<ElementId>, INLINE_CHILDREN>,
     /// The new children, front to back in new-view order.
-    placed: SmallVec<[ElementId; INLINE_CHILDREN]>,
+    placed: ScratchBuf<ElementId, INLINE_CHILDREN>,
     /// Why each child of `placed` is scheduled (same index), so fresh mounts
     /// and in-place updates remain distinguishable when the final depth-aware
     /// scheduling runs.
-    reasons: SmallVec<[RebuildReason; INLINE_CHILDREN]>,
+    reasons: ScratchBuf<RebuildReason, INLINE_CHILDREN>,
+    /// Reusable hash index for keyed middle matching.
+    keyed: KeyHashIndex,
 }
 
 impl Pass {
+    fn restore_scratch(self, scratch: &mut ReconcileScratch) {
+        self.unclaimed.restore(&mut scratch.unclaimed);
+        self.placed.restore(&mut scratch.placed);
+        self.reasons.restore(&mut scratch.reasons);
+        scratch.keyed = self.keyed;
+    }
+
     fn run(
         &mut self,
         tree: &mut ElementTree,
@@ -286,7 +411,7 @@ impl Pass {
         // claim by index in O(1): indexing the bucket by slot, not id, is what
         // keeps phase 4 linear rather than O(n*m). The index's positions are
         // offsets from `top`.
-        let mut old_keyed = KeyHashIndex::over(old_bottom - top);
+        self.keyed.prepare(old_bottom - top);
         batched_removals(batch.as_ref().filter(|_| top < old_bottom), || {
             for old_slot in top..old_bottom {
                 let Some(old_id) = self.unclaimed[old_slot] else {
@@ -295,7 +420,7 @@ impl Pass {
                 if let Some(hash) = key_hash_of(tree, old_id) {
                     // Keyed: defer the claim to phase 4. FIFO bucket order
                     // preserves first-wins across true duplicate keys.
-                    old_keyed.insert(hash, old_slot - top);
+                    self.keyed.insert(hash, old_slot - top);
                 } else {
                     // Keyless middle child with no positional match: remove.
                     self.remove(tree, old_slot, owner);
@@ -304,14 +429,14 @@ impl Pass {
         });
 
         // ── Phase 4: sync the new middle front-to-back. A keyed new view
-        // claims its old match from `old_keyed`; everything else inserts a
+        // claims its old match from `self.keyed`; everything else inserts a
         // fresh child.
         for new_slot in top..new_bottom {
             let new_view = view_at(new_views, new_slot);
             let claimed = claim_old_for_new(
                 tree,
                 new_view,
-                &mut old_keyed,
+                &mut self.keyed,
                 &self.unclaimed[top..old_bottom],
             );
             if let Some(offset) = claimed {
@@ -465,7 +590,7 @@ impl Pass {
     /// update is skipped. The child's own depth (`parent_depth + 1`, stamped by
     /// `insert`) orders the heap so parents drain before children.
     fn schedule_placed(&self, tree: &mut ElementTree, owner: &mut crate::ElementOwner<'_>) {
-        for (slot, (&id, &reason)) in self.placed.iter().zip(&self.reasons).enumerate() {
+        for (slot, (&id, &reason)) in self.placed.iter().zip(self.reasons.iter()).enumerate() {
             let Some(node) = tree.get_mut(id) else {
                 continue;
             };
@@ -599,7 +724,7 @@ fn claim_old_for_new(
 /// its `parent` edge left dangling at a freed slot.
 ///
 /// Two cases, branched on the top node's keyed-ness, peeked via
-/// `registered_global_key_hash` BEFORE touching anything:
+/// `ElementNode::has_registered_global_key` BEFORE touching anything:
 /// - **Keyed top** → soft-removes via `remove` into the inactive queue and
 ///   returns immediately, leaving the subtree intact in the slab.
 ///   [`BuildOwner::finalize_tree`](crate::owner::BuildOwner::finalize_tree) later

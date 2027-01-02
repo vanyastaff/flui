@@ -200,7 +200,7 @@ impl ElementTree {
         // that declared the key, and a root has none.
         if let Some(key) = global_key_of(view) {
             register_global_key_with_collision_check(self, owner, key, id);
-            self.nodes[slab_index].registered_global_key = Some(Box::new(key.clone_key()));
+            self.set_registered_global_key(id, key.clone_key());
         }
 
         // ADR-0040: a fresh root was minted and mounted.
@@ -412,10 +412,23 @@ impl ElementTree {
         inserted
     }
 
-    /// Make room for exactly `count` children of `parent`, which has none yet.
+    /// Make room for `count` children of `parent`, which has none yet, on both
+    /// the element node and its owned render object when it is a dense parent.
     pub(crate) fn reserve_children(&mut self, parent: ElementId, count: usize) {
-        if let Some(node) = self.get_mut(parent) {
+        let render_target = if let Some(node) = self.get_mut(parent) {
             node.reserve_children(count);
+            if count > 2 && !node.element().hosts_lazy_children() {
+                node.element()
+                    .render_id()
+                    .zip(node.element().pipeline_owner())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some((render_id, pipeline)) = render_target {
+            pipeline.with_mut(|owner| owner.reserve_render_children(render_id, count));
         }
     }
 
@@ -438,16 +451,17 @@ impl ElementTree {
     /// children before it are still here: a `GlobalKey` may take a child before
     /// or after its old parent is built again, and both orders match the
     /// children it leaves behind alike.
-    pub(in crate::tree) fn children_by_slot(
+    pub(in crate::tree) fn fill_children_by_slot(
         &self,
         parent: &ElementNode,
-    ) -> SmallVec<[Option<ElementId>; 8]> {
+        by_slot: &mut super::super::id_reconcile::ScratchBuf<Option<ElementId>, 8>,
+    ) {
         let children = parent.child_ids();
         let slots = parent.child_slots();
         if children.len() == slots {
-            return children.iter().copied().map(Some).collect();
+            by_slot.extend(children.iter().copied().map(Some));
+            return;
         }
-        let mut by_slot = SmallVec::with_capacity(slots);
         for &child in children {
             if let Some(node) = self.get(child) {
                 while by_slot.len() < node.slot() {
@@ -459,7 +473,6 @@ impl ElementTree {
         while by_slot.len() < slots {
             by_slot.push(None);
         }
-        by_slot
     }
 
     /// [`insert`](Self::insert)'s fallible core: a panic of the containment window comes back as
@@ -659,9 +672,7 @@ impl ElementTree {
         // for the frame boundary's duplicate check. The node holds its key
         // first, so that its removal unregisters whatever was registered.
         if let Some(key) = global_key_of(view) {
-            if let Some(node) = self.get_mut(id) {
-                node.registered_global_key = Some(Box::new(key.clone_key()));
-            }
+            self.set_registered_global_key(id, key.clone_key());
             register_global_key_with_collision_check(self, owner, key, id);
             owner.reserve_global_key(parent, id, key);
         }

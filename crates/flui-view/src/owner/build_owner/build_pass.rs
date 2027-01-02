@@ -659,6 +659,7 @@ impl BuildOwner {
                 }
                 raise(caught);
             }
+            views.recycle_into(&mut self.child_views_scratch);
         }
 
         if let (Some(queues), Some(memo)) = (self.build_scope_queues.as_mut(), scope_memo) {
@@ -711,6 +712,7 @@ impl BuildOwner {
         needs_did_change: bool,
         owed_frame: &mut bool,
     ) -> Result<BuiltViews, FirstPanic> {
+        let expected_child_views = tree.get(id).map_or(0, ElementNode::child_slots);
         let mut element = tree
             .take_element(id)
             .expect("BUG: an element about to build stands in its slot");
@@ -726,6 +728,7 @@ impl BuildOwner {
         let started = self.build_profiles.start();
         let views = caught.contain(|| {
             let mut owner = self.element_owner_in_pass(owed_frame);
+            owner.expected_child_views = expected_child_views;
             owner.build_view = Some(super::super::BuildHandle { tree: &*tree });
             owner.build_recovered = Some(&build_recovered);
             if needs_did_change {

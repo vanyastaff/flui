@@ -214,6 +214,12 @@ pub struct ElementOwner<'a> {
     #[cfg(any(flui_dev_reload, feature = "testing"))]
     pub(crate) kept_image: &'a mut super::KeptImage,
 
+    /// Reusable multi-child view buffer lent to `RenderBehavior::build_into_views`.
+    pub(crate) child_views_scratch: &'a mut Vec<crate::BoxedView>,
+
+    /// How many child slots the rebuilding element held on its previous build.
+    pub(crate) expected_child_views: usize,
+
     /// Set by `build_or_recover` when the element building through this owner
     /// had its `build` panic and an `ErrorView` substituted. Only the
     /// `drain_build_scope` owner carries a flag; the drain reads it to keep the

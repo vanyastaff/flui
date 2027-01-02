@@ -76,6 +76,12 @@ pub struct ElementTree {
     reconcile_state: Rc<ReconcileState>,
     /// The buffers `remove_subtree` walks into, reused across removals.
     removal_scratch: RemovalScratch,
+    /// The buffers `reconcile_children_by_id` matches into, reused across reconciles.
+    reconcile_scratch: super::id_reconcile::ReconcileScratch,
+    /// Registered `GlobalKey` values for the sparse subset of nodes carrying
+    /// [`ElementNode::has_registered_global_key`]; allocates nothing when no
+    /// `GlobalKey` is mounted.
+    registered_global_keys: rustc_hash::FxHashMap<ElementId, Box<dyn flui_foundation::ViewKey>>,
 }
 
 #[derive(Debug, Default)]
@@ -114,6 +120,57 @@ impl ElementTree {
             dirty_render_order: render_children::DirtyRenderOrder::default(),
             reconcile_state: Rc::new(ReconcileState::default()),
             removal_scratch: RemovalScratch::default(),
+            reconcile_scratch: super::id_reconcile::ReconcileScratch::default(),
+            registered_global_keys: rustc_hash::FxHashMap::default(),
+        }
+    }
+
+    /// Records the `GlobalKey` registered for `id`.
+    pub(crate) fn set_registered_global_key(
+        &mut self,
+        id: ElementId,
+        key: Box<dyn flui_foundation::ViewKey>,
+    ) {
+        if let Some(node) = self.get_mut(id) {
+            node.set_has_registered_global_key(true);
+            self.registered_global_keys.insert(id, key);
+        }
+    }
+
+    /// Takes the `GlobalKey` registered for `id` at `index`, if any.
+    pub(super) fn take_registered_global_key_at(
+        &mut self,
+        index: usize,
+        id: ElementId,
+    ) -> Option<Box<dyn flui_foundation::ViewKey>> {
+        if !self.nodes[index].has_registered_global_key() {
+            return None;
+        }
+        self.nodes[index].set_has_registered_global_key(false);
+        self.registered_global_keys.remove(&id)
+    }
+
+    /// The `GlobalKey` registered for `id`, if any.
+    pub fn registered_global_key(&self, id: ElementId) -> Option<&dyn flui_foundation::ViewKey> {
+        self.registered_global_keys.get(&id).map(AsRef::as_ref)
+    }
+
+    pub(super) fn take_reconcile_scratch(&mut self) -> super::id_reconcile::ReconcileScratch {
+        std::mem::take(&mut self.reconcile_scratch)
+    }
+
+    pub(super) fn put_reconcile_scratch(&mut self, scratch: super::id_reconcile::ReconcileScratch) {
+        self.reconcile_scratch = scratch;
+    }
+
+    /// Gives back retained scratch buffers under memory pressure.
+    pub(crate) fn release_room(&mut self) {
+        self.removal_scratch.release_room();
+        self.reconcile_scratch.release_room();
+        if self.registered_global_keys.is_empty() {
+            self.registered_global_keys = rustc_hash::FxHashMap::default();
+        } else {
+            self.registered_global_keys.shrink_to_fit();
         }
     }
 
@@ -600,10 +657,7 @@ mod tests {
             .set_child_ids(&[keyed]);
 
         assert!(
-            tree.get(keyed)
-                .expect("keyed child mounted")
-                .registered_global_key()
-                .is_some(),
+            tree.registered_global_key(keyed).is_some(),
             "precondition: the fixture's key must actually register",
         );
 

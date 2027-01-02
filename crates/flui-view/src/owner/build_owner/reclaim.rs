@@ -22,6 +22,7 @@ impl BuildOwner {
         self.dirty_elements.release_room();
         self.dirty_reasons.shrink_to_fit();
         self.reactive.release_room();
+        self.child_views_scratch = Vec::new();
     }
 
     /// The bytes the dirty queue and its reasons hold, used or not: the
