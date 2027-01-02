@@ -116,6 +116,28 @@ against static dispatch on the new implementation. Weak-member resolution
 must keep a strong fixture owner alive; measuring dead weak references would
 exercise withdrawal instead of arbitration.
 
+## Trace provenance and replay
+
+The readings of `contact_path_bench` and of `tests/followed_contacts.rs` are generated: a known
+motion, a fixed rate, a varied delay and noise. They are no recordings of a device. Before a recorded
+trace is treated as representative, its origin and the observations it has to give are kept outside the
+public repository:
+
+- Device and backend, capture revision, source timestamp unit/epoch, logical
+  coordinate conversion and any anonymization or sample reduction.
+- Source times and actual arrival times separately, plus frame targets and any
+  stalls. Source-time replay alone cannot reproduce delivery bursts caused by
+  delayed native dispatch; preserve arrival batching when testing that claim.
+- Pointer identity reuse, contact boundaries, coalesced/predicted histories and
+  terminal reasons. Keep observed readings separate from predictions.
+- An independent oracle: terminal count and order, retained measured
+  readings and known coordinates or motion.
+
+For mounted gesture, focus or teardown claims, use `GestureBinding` or the
+runtime/widget path: a benchmark of the path alone cannot establish those behaviors.
+Native message execution and physical input have separate acceptance boundaries
+in [ARCHITECTURE.md](ARCHITECTURE.md#native-input-evidence).
+
 ## Complete pinned measurement
 
 The matched measurement on 2026-10-08 used Windows 11 Pro 10.0.26200,

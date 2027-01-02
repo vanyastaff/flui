@@ -633,7 +633,7 @@ fn a_finger_that_turns_just_before_it_lifts_loses_no_way() {
 fn a_finger_ended_by_the_callback_of_another_ends_where_it_was_measured() {
     for moves_queued in [false, true] {
         let other = Rc::new(Published::default());
-        let ends: Rc<RefCell<Option<Box<dyn Fn()>>>> = Rc::default();
+        let ends = Action::default();
         let kept = RefCell::new(None);
         let rig = Rig::new(|binding, set| {
             let (other, ends) = (Rc::clone(&other), Rc::clone(&ends));
@@ -689,8 +689,11 @@ fn a_finger_ended_by_the_callback_of_another_ends_where_it_was_measured() {
     }
 }
 
+/// What a callback does, set once the test has all it needs.
+type Action = Rc<RefCell<Option<Box<dyn Fn()>>>>;
+
 /// Runs what it holds at its next update, once.
-struct EndsAnother(Rc<RefCell<Option<Box<dyn Fn()>>>>);
+struct EndsAnother(Action);
 
 impl MultiDragHandle for EndsAnother {
     fn update(&self, _: MultiDragUpdateDetails) {
