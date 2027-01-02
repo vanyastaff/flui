@@ -397,8 +397,8 @@ impl ChangeNotifier {
     /// The id-form twin is [`add_with_recovery`](Self::add_with_recovery),
     /// for owners that retire through their own recovery scope.
     pub fn listen_with_recovery(&self, relay: ListenerObserver) -> Subscription {
-        self.inner
-            .listen_with_recovery(Rc::new(move |&(), recovery| relay(recovery)))
+        let id = self.add_with_recovery(relay);
+        self.inner.subscription_for_id(id)
     }
 
     /// Checks if there are no listeners registered
@@ -421,8 +421,7 @@ impl Listenable for ChangeNotifier {
         self.inner.listen(listener)
     }
     fn listen_with_recovery(&self, relay: ListenerObserver) -> Subscription {
-        self.inner
-            .listen_with_recovery(Rc::new(move |&(), recovery| relay(recovery)))
+        ChangeNotifier::listen_with_recovery(self, relay)
     }
 }
 
@@ -434,8 +433,7 @@ impl ChangeNotifier {
         if self.check_disposed() {
             return self.inner.mint_id();
         }
-        self.inner
-            .add_with_recovery(Rc::new(move |&(), recovery| relay(recovery)))
+        self.inner.add_plain_with_recovery_unchecked(relay)
     }
 
     /// Withdraw every listener; a no-op on a disposed channel, whose table is

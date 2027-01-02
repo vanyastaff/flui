@@ -1735,3 +1735,64 @@ fn an_attributes_expression_names_the_authors_items_not_the_derives_locals() {
         ("0", "0.5", Some("0.25"))
     );
 }
+
+#[test]
+fn diffing_reordered_hundreds_of_children_pairs_every_id() {
+    let make_tree = |ids: Vec<u32>, moved_id: u32, moved_x: f64| {
+        let children = ids
+            .into_iter()
+            .map(|id| SnapshotNode {
+                id: RenderId::fixture(id, flui_foundation::generation::Count::FIRST).into(),
+                kind: "Row",
+                kind_args: Vec::new(),
+                facts: Vec::new(),
+                fields: Vec::new(),
+                rect: Some(Rect::from_xywh(
+                    if id == moved_id {
+                        moved_x
+                    } else {
+                        f64::from(id)
+                    },
+                    0.0,
+                    10.0,
+                    10.0,
+                )),
+                links: Links::default(),
+                children: Vec::new(),
+                omitted_children: 0,
+                debug_fields: 0,
+            })
+            .collect();
+        SnapshotNode {
+            id: RenderId::fixture(9999, flui_foundation::generation::Count::FIRST).into(),
+            kind: "Root",
+            kind_args: Vec::new(),
+            facts: Vec::new(),
+            fields: Vec::new(),
+            rect: None,
+            links: Links::default(),
+            children,
+            omitted_children: 0,
+            debug_fields: 0,
+        }
+    };
+
+    let before = make_tree((1..=200).collect(), 77, 77.0);
+    let after = make_tree((1..=200).rev().collect(), 77, 500.0);
+    let changes = diff(&before, &after, DiffOptions::default());
+    assert_eq!(
+        changes.len(),
+        1,
+        "only id 77 moved across 200 reordered children"
+    );
+    match &changes[0] {
+        Change::Moved { node, .. } => {
+            assert_eq!(
+                node.id,
+                RenderId::fixture(77, flui_foundation::generation::Count::FIRST).into()
+            );
+            assert_eq!(node.path, vec![200 - 77]);
+        }
+        other => panic!("expected Change::Moved, got {other:?}"),
+    }
+}

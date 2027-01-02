@@ -213,3 +213,50 @@ fn a_notifier_allocates_with_its_first_listener_and_a_plain_listener_none() {
     );
     drop((first, second));
 }
+
+/// Recovery-aware plain relays on `ChangeNotifier` and `SharedListenable` store the caller's
+/// `ListenerObserver` directly (`CallbackKind::PlainRelay`) without allocating an adapter closure.
+#[test]
+fn a_plain_relay_registers_without_allocating_an_adapter_closure() {
+    use flui_foundation::{ChangeNotifier, Listenable, ListenerObserver, SharedListenable};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let hosted = SharedListenable::new(Cell::new(0_u32));
+    let relay: ListenerObserver = Rc::new(|_| {});
+    let before = allocations();
+    let sub = black_box(hosted.listen_with_recovery(relay));
+    assert_eq!(
+        allocations() - before,
+        0,
+        "SharedListenable holds its first plain relay inline without an adapter allocation"
+    );
+    drop(sub);
+
+    let notifier = black_box(ChangeNotifier::new());
+    let r1: ListenerObserver = Rc::new(|_| {});
+    let r2: ListenerObserver = Rc::new(|_| {});
+    let r3: ListenerObserver = Rc::new(|_| {});
+    let before = allocations();
+    let s1 = black_box(notifier.listen_with_recovery(r1));
+    assert_eq!(
+        allocations() - before,
+        1,
+        "first relay allocates only ListenerStorage (no adapter Rc)"
+    );
+    let before = allocations();
+    let s2 = black_box(notifier.listen_with_recovery(r2));
+    assert_eq!(
+        allocations() - before,
+        1,
+        "second relay spills the inline slot (no adapter Rc)"
+    );
+    let before = allocations();
+    let id3 = black_box(notifier.add_with_recovery(r3));
+    assert!(
+        allocations() - before <= 1,
+        "add_with_recovery registers without an adapter closure"
+    );
+    drop(notifier.take_listener(id3));
+    drop((s1, s2));
+}

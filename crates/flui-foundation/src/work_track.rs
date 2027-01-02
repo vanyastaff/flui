@@ -198,6 +198,9 @@ struct Ring {
     /// Closed entries' events, oldest first, then the open segment's.
     events: VecDeque<WorkEvent>,
     closed_entries: VecDeque<ClosedEntry>,
+    /// Sum of `entry.events` across `closed_entries`, kept in `O(1)` so `end_segment` does not
+    /// scan `closed_entries` linearly.
+    closed_events: usize,
     /// The number the last closed entry took; 0 before the first.
     last_seq: u64,
     /// The number the last ended segment took.
@@ -211,8 +214,7 @@ struct Ring {
 impl Ring {
     /// How many events at the back of the ring belong to the open segment.
     fn open_events(&self) -> usize {
-        let closed: usize = self.closed_entries.iter().map(|entry| entry.events).sum();
-        self.events.len().saturating_sub(closed)
+        self.events.len().saturating_sub(self.closed_events)
     }
 
     fn push(&mut self, event: WorkEvent) {
@@ -221,6 +223,7 @@ impl Ring {
             if let Some(oldest) = self.closed_entries.pop_front() {
                 // The oldest entry goes whole, so that none is read in part.
                 self.events.drain(..oldest.events);
+                self.closed_events -= oldest.events;
             } else {
                 self.events.pop_front();
                 self.open_lost = self.open_lost.saturating_add(1);
@@ -252,6 +255,7 @@ impl WorkTrack {
                 capacity,
                 events: VecDeque::with_capacity(capacity),
                 closed_entries: VecDeque::new(),
+                closed_events: 0,
                 last_seq: 0,
                 last_segment: 0,
                 open_lost: 0,
@@ -343,6 +347,7 @@ impl WorkTrack {
             let is_last = open == 0;
             let seq = ring.last_seq.saturating_add(1);
             ring.last_seq = seq;
+            ring.closed_events += events;
             ring.closed_entries.push_back(ClosedEntry {
                 seq,
                 segment,
