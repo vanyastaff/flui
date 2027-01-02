@@ -963,9 +963,9 @@ impl RouteHistory {
         // route nothing touched — and name it twice, since
         // `report_removal_to_observer` is only cleared inside the arming.
         let replaced_id = if let Some(index) = target_index {
-            let armed = self.entries[index].arm_complete(result, true);
-            self.record_undelivered(armed.undelivered);
-            armed.armed.then(|| self.entries[index].id())
+            let arm_outcome = self.entries[index].arm_complete(result, true);
+            self.record_undelivered(arm_outcome.undelivered);
+            arm_outcome.armed.then(|| self.entries[index].id())
         } else {
             // No target: nothing was completed, so nothing is reported as replaced
             // and the caller's result reached no route.
@@ -1018,8 +1018,8 @@ impl RouteHistory {
                 && entry.state.is_present()
             {
                 // Removed routes complete with `None`.
-                let armed = entry.arm_complete(None, false);
-                displaced.extend(armed.undelivered);
+                let arm_outcome = entry.arm_complete(None, false);
+                displaced.extend(arm_outcome.undelivered);
             }
         }
         for result in displaced {
@@ -1055,8 +1055,8 @@ impl RouteHistory {
         let mut displaced = Vec::new();
         for entry in &mut self.entries[first_removed..] {
             if entry.state.is_present() {
-                let armed = entry.arm_complete(None, false);
-                displaced.extend(armed.undelivered);
+                let arm_outcome = entry.arm_complete(None, false);
+                displaced.extend(arm_outcome.undelivered);
             }
         }
         for result in displaced {
@@ -1121,8 +1121,8 @@ impl RouteHistory {
             self.record_undelivered(result);
             return false;
         };
-        let armed = self.entries[index].arm_pop(result);
-        self.record_undelivered(armed.undelivered);
+        let arm_outcome = self.entries[index].arm_pop(result);
+        self.record_undelivered(arm_outcome.undelivered);
         if self.entries[index].state == RouteLifecycle::Pop {
             self.flush(false);
         }
@@ -1142,8 +1142,8 @@ impl RouteHistory {
             self.record_undelivered(result);
             return false;
         };
-        let armed = self.entries[index].arm_complete(result, false);
-        self.record_undelivered(armed.undelivered);
+        let arm_outcome = self.entries[index].arm_complete(result, false);
+        self.record_undelivered(arm_outcome.undelivered);
         self.flush(false);
         true
     }

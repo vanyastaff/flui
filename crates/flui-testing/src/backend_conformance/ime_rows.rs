@@ -162,11 +162,11 @@ fn focused<B: BackendUnderTest>(
 ) -> Result<(Rc<InMemoryTextStore>, Rc<Cell<usize>>), RowOutcome> {
     let store = InMemoryTextStore::new(FIELD);
     let edits = Rc::new(Cell::new(0));
-    let counted = Rc::new(CountingStore {
+    let counting_store = Rc::new(CountingStore {
         store: Rc::clone(&store),
         edits: Rc::clone(&edits),
     });
-    match backend.focus_text_store(counted) {
+    match backend.focus_text_store(counting_store) {
         TextInputPath::Focused => Ok((store, edits)),
         TextInputPath::Gap(gap) => Err(RowOutcome::Gap(gap)),
         TextInputPath::None(why) => Err(RowOutcome::NotApplicable(why)),

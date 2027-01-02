@@ -163,12 +163,12 @@ pub(crate) struct MaximizedFrame {
 pub(crate) const fn app_title_bar_client(
     proposed: Edges,
     defaulted: Edges,
-    maximized: Option<MaximizedFrame>,
+    maximized_frame: Option<MaximizedFrame>,
 ) -> Edges {
     let Some(MaximizedFrame {
         frame_overhang,
         auto_hide,
-    }) = maximized
+    }) = maximized_frame
     else {
         return Edges {
             top: proposed.top,

@@ -115,8 +115,9 @@ impl PipelineOwner {
             NodeStep::Hole => return pinned,
             NodeStep::Records(_) => {}
         }
-        let recorded = self.record_node(composer, node_id, render_node, site, RecordedFor::Measure);
-        let Some(recorded) = recorded else {
+        let recorded_fragment =
+            self.record_node(composer, node_id, render_node, site, RecordedFor::Measure);
+        let Some(recorded_fragment) = recorded_fragment else {
             return pinned;
         };
         composer.note_measured();
@@ -128,7 +129,7 @@ impl PipelineOwner {
             own,
             read_anchor,
             inside,
-        } = recorded;
+        } = recorded_fragment;
         let around = inside.around;
         let mut standing = Standing::from(inside);
         // Where the fragment stood outside each moved space open now.

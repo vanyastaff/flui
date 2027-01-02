@@ -48,7 +48,7 @@ impl Driver {
     pub(crate) fn look_before(&mut self, named: Option<WindowId>) -> Option<WindowEvidence> {
         let last = self.tracing()?.showed_last();
         self.look_at_window(named)
-            .filter(|shown| Some(shown) != last.as_ref())
+            .filter(|window_evidence| Some(window_evidence) != last.as_ref())
     }
 
     /// What the window that `method` is about shows once it came to `outcome`, if that is looked at.
@@ -82,7 +82,9 @@ impl Driver {
             return None;
         }
         let trace = self.tracing()?;
-        let last = trace.showed_last().map(|shown| shown.window);
+        let last = trace
+            .showed_last()
+            .map(|window_evidence| window_evidence.window);
         let window = named.or(last).or(trace.window())?;
         Some(trace.keep_look(window, None, None))
     }

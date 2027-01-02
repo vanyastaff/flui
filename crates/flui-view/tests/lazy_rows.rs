@@ -50,8 +50,9 @@ impl View for WidthBox {
 pub(crate) fn datum_at(page: &LazyPage, child: ElementId) -> usize {
     let id = page.render_id(child).expect("the row has a render object");
     page.pipeline.with(|pipeline| {
-        let shown: &RenderSizedBox = pipeline.render_object(id).expect("the row is a `WidthBox`");
-        shown.width().expect("a row asks for a width") as usize
+        let width_box: &RenderSizedBox =
+            pipeline.render_object(id).expect("the row is a `WidthBox`");
+        width_box.width().expect("a row asks for a width") as usize
     })
 }
 

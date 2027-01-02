@@ -97,7 +97,7 @@ pub trait AppHandler: 'static {
     /// one the operating system gives at launch is heard right after `ready`
     /// returns; of those that wait for the handler at once, the first
     /// sixteen are kept and a later one is dropped with a warning.
-    fn opened(&self, owner: &OwnerPlatform, opened: OpenedItems);
+    fn opened(&self, owner: &OwnerPlatform, opened_items: OpenedItems);
 
     /// The links of `opened` the application does not open, and why, asked
     /// as a host that keeps one instance answers a later launch whose links
@@ -108,7 +108,11 @@ pub trait AppHandler: 'static {
     /// The answer opens nothing, waits for nothing and calls none of the
     /// application's callbacks: it can be asked while another of these
     /// methods runs, a handler inside a modal loop included.
-    fn refused_links(&self, owner: &OwnerPlatform, opened: &OpenedItems) -> Option<RefusedLinks>;
+    fn refused_links(
+        &self,
+        owner: &OwnerPlatform,
+        opened_items: &OpenedItems,
+    ) -> Option<RefusedLinks>;
 
     /// A phase of the user's session ending (log off, restart, shut down),
     /// possibly inside a nested native loop. The answer to

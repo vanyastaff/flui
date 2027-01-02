@@ -103,7 +103,7 @@ impl Span {
 /// processor does several channels at a time, and the columns of that sum once.
 pub(crate) struct Reduction<'a> {
     texels: &'a [u8],
-    stored: TexelStorage,
+    texel_storage: TexelStorage,
     mean: Mean,
     size: [u32; 2],
     sides: [u32; 2],
@@ -116,13 +116,13 @@ impl<'a> Reduction<'a> {
     /// Of an image of `size` texels to `sides`, no longer than its own.
     pub(crate) fn new(
         texels: &'a [u8],
-        (stored, mean): (TexelStorage, Mean),
+        (texel_storage, mean): (TexelStorage, Mean),
         size: [u32; 2],
         sides: [u32; 2],
     ) -> Self {
         Self {
             texels,
-            stored,
+            texel_storage,
             mean,
             size,
             sides,
@@ -135,7 +135,7 @@ impl<'a> Reduction<'a> {
 
     /// Writes the level into level zero of `texture`, whose sides are its own.
     pub(crate) fn write(mut self, queue: &wgpu::Queue, texture: &wgpu::Texture) {
-        write_in_bands(queue, texture, self.stored.bytes(), |row, band| {
+        write_in_bands(queue, texture, self.texel_storage.bytes(), |row, band| {
             self.append_row(row, band);
         });
     }
@@ -155,7 +155,7 @@ impl<'a> Reduction<'a> {
         let share = (1.0 / (covered[0] * covered[1] * self.whole())) as f32;
         for span in &self.columns {
             let mean = self.mean_of(span.sum(&self.rows).map(|channel| channel * share));
-            match self.stored {
+            match self.texel_storage {
                 TexelStorage::Rgba8 => band.extend(mean.map(code)),
                 TexelStorage::Rgba16Float => band.extend(
                     mean.map(|channel| half_float::encode(channel).to_le_bytes())
@@ -168,7 +168,7 @@ impl<'a> Reduction<'a> {
 
     /// What [`Self::add`] counts a channel of one as.
     fn whole(&self) -> f64 {
-        match (self.stored, self.mean) {
+        match (self.texel_storage, self.mean) {
             (TexelStorage::Rgba16Float, _) => 1.0,
             (TexelStorage::Rgba8, Mean::Premultiplied | Mean::Straight) => 255.0 * 255.0,
             (TexelStorage::Rgba8, Mean::Plain) | (TexelStorage::R8, _) => 255.0,
@@ -186,10 +186,10 @@ impl<'a> Reduction<'a> {
 
     /// Adds `share` of row `row` of the image to the sums.
     fn add(&mut self, row: usize, share: f32) {
-        let row_bytes = self.size[0] as usize * self.stored.bytes();
+        let row_bytes = self.size[0] as usize * self.texel_storage.bytes();
         let texels = &self.texels[row * row_bytes..][..row_bytes];
         let rows = self.rows.as_mut_slice();
-        match (self.stored, self.mean) {
+        match (self.texel_storage, self.mean) {
             (TexelStorage::Rgba8, Mean::Plain) => {
                 add_row(texels, share, rows, |texel: &[u8; 4]| texel.map(f32::from));
             }

@@ -275,7 +275,7 @@ impl<S> Headless<S> {
             size: window.content_size.get(),
             scale: window.metrics.map(WindowMetrics::scale),
             platform: host.window().platform(),
-            settled: host.unsettled().is_empty(),
+            settled: host.unsettled_causes().is_empty(),
             step: capture.header.step,
             frame: host.sink().submits(),
             renderer: CapturedRenderer::Absent,

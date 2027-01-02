@@ -102,7 +102,7 @@ static HEADLESS_WINDOW_IDS: CrossThreadMutex<WindowIdMint> =
 /// Public where it is defined, as the host's table names it, and nameable only
 /// inside the crate.
 pub struct HeadlessWindows {
-    tracked: RefCell<HeadlessDesktop>,
+    desktop: RefCell<HeadlessDesktop>,
     /// The windows deferred opens built, kept on the owner thread until they
     /// close, as a native host keeps the windows it opened: what the opener
     /// gets is their identity.
@@ -117,8 +117,8 @@ impl std::fmt::Debug for HeadlessWindows {
 
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut out = f.debug_struct("HeadlessWindows");
-        match self.tracked.try_borrow() {
-            Ok(tracked) => out.field("windows", &tracked.windows.len()),
+        match self.desktop.try_borrow() {
+            Ok(desktop) => out.field("windows", &desktop.windows.len()),
             Err(_) => out.field("windows", &format_args!("<borrowed>")),
         };
         out.finish_non_exhaustive()
@@ -165,7 +165,7 @@ impl HeadlessWindows {
     pub(crate) fn new(positions: WindowPositions<()>) -> Self {
         Self {
             deferred: RefCell::new(rustc_hash::FxHashMap::default()),
-            tracked: RefCell::new(HeadlessDesktop {
+            desktop: RefCell::new(HeadlessDesktop {
                 windows: Vec::new(),
                 placement: false,
                 capabilities: without_a_menu_bar(),
@@ -179,7 +179,7 @@ impl HeadlessWindows {
     /// Stops tracking window `id`.
     fn forget(&self, id: WindowId) {
         crate::owner::headless::unregister_window_frames(id);
-        self.tracked
+        self.desktop
             .borrow_mut()
             .windows
             .retain(|window| window.id != id);
@@ -190,7 +190,7 @@ impl HeadlessWindows {
 
 impl OpenWindows for HeadlessWindows {
     fn is_empty(&self) -> bool {
-        self.tracked.borrow_mut().windows.is_empty()
+        self.desktop.borrow_mut().windows.is_empty()
     }
 }
 
@@ -213,18 +213,18 @@ impl TrackedWindows for HeadlessWindows {
         let window_id = HEADLESS_WINDOW_IDS.lock().next()?;
         let handler = handler.take().expect("handler present once admitted");
         let (capabilities, limits, paced, placement, owner) = {
-            let tracked = self.tracked.borrow_mut();
+            let desktop = self.desktop.borrow_mut();
             let owner = options.owner.filter(|owner_id| {
-                tracked
+                desktop
                     .windows
                     .iter()
                     .any(|w| w.id() == *owner_id && !w.state.borrow().closed)
             });
             (
-                tracked.capabilities,
-                tracked.policy,
-                tracked.paced,
-                tracked.placement,
+                desktop.capabilities,
+                desktop.policy,
+                desktop.paced,
+                desktop.placement,
                 owner,
             )
         };
@@ -295,7 +295,7 @@ impl TrackedWindows for HeadlessWindows {
         }
         state.notices.mark_stale_on_wake(&window.window_state);
 
-        self.tracked.borrow_mut().windows.push(window.clone());
+        self.desktop.borrow_mut().windows.push(window.clone());
 
         Ok(Rc::new(window) as Rc<dyn HostWindow>)
     }
@@ -308,7 +308,7 @@ impl TrackedWindows for HeadlessWindows {
     }
 
     fn deliveries_of_all(&self) -> Vec<Rc<WindowDelivery>> {
-        self.tracked
+        self.desktop
             .borrow_mut()
             .windows
             .iter()
@@ -317,7 +317,7 @@ impl TrackedWindows for HeadlessWindows {
     }
 
     fn delivery_of(&self, id: WindowId) -> Option<Rc<WindowDelivery>> {
-        self.tracked
+        self.desktop
             .borrow_mut()
             .windows
             .iter()
@@ -340,7 +340,7 @@ impl<H: Host<Loop = HeadlessLoop, Window = HeadlessHostWindow>> HostPlatform<H> 
     /// [`WindowAt::Unknown`](flui_platform::WindowAt::Unknown), as on Wayland.
     #[must_use]
     pub fn with_window_placement(self) -> Self {
-        self.window_shared().tracked.borrow_mut().placement = true;
+        self.window_shared().desktop.borrow_mut().placement = true;
         self
     }
 
@@ -353,7 +353,7 @@ impl<H: Host<Loop = HeadlessLoop, Window = HeadlessHostWindow>> HostPlatform<H> 
     /// capability is `false` is refused as unsupported and changes nothing.
     #[must_use]
     pub fn with_window_capabilities(self, capabilities: WindowCapabilities) -> Self {
-        self.window_shared().tracked.borrow_mut().capabilities = without_native_views(capabilities);
+        self.window_shared().desktop.borrow_mut().capabilities = without_native_views(capabilities);
         self
     }
 
@@ -362,7 +362,7 @@ impl<H: Host<Loop = HeadlessLoop, Window = HeadlessHostWindow>> HostPlatform<H> 
     /// The default imposes nothing.
     #[must_use]
     pub fn with_window_policy(self, limits: HeadlessWindowPolicy) -> Self {
-        self.window_shared().tracked.borrow_mut().policy = limits;
+        self.window_shared().desktop.borrow_mut().policy = limits;
         self
     }
 
@@ -373,7 +373,7 @@ impl<H: Host<Loop = HeadlessLoop, Window = HeadlessHostWindow>> HostPlatform<H> 
     /// one, runs as many frames as an owner turn has room for.
     #[must_use]
     pub fn with_paced_frames(self) -> Self {
-        self.window_shared().tracked.borrow_mut().paced = true;
+        self.window_shared().desktop.borrow_mut().paced = true;
         self
     }
 
@@ -405,7 +405,7 @@ impl HeadlessOpenWindows {
     pub fn all(&self) -> Vec<HeadlessHostWindow> {
         self.windows
             .upgrade()
-            .map_or_default(|windows| windows.tracked.borrow_mut().windows.clone())
+            .map_or_default(|windows| windows.desktop.borrow_mut().windows.clone())
     }
 
     /// The screen refreshes at `vsync`, the time the frames show: each window that asked for a
@@ -422,8 +422,8 @@ impl HeadlessOpenWindows {
     #[must_use]
     pub fn get(&self, id: WindowId) -> Option<HeadlessHostWindow> {
         let windows = self.windows.upgrade()?;
-        let tracked = windows.tracked.borrow_mut();
-        tracked
+        let desktop = windows.desktop.borrow_mut();
+        desktop
             .windows
             .iter()
             .find(|window| window.id == id)
@@ -460,7 +460,7 @@ impl host::Window<HeadlessLoop> for HeadlessHostWindow {
     }
 
     fn capabilities(_: &HeadlessLoop, windows: &HeadlessWindows) -> WindowCapabilities {
-        windows.tracked.borrow_mut().capabilities
+        windows.desktop.borrow_mut().capabilities
     }
 
     fn frame_inset(
@@ -2219,11 +2219,11 @@ impl PlatformWindow for HeadlessHostWindow {
         };
         // The set's lock is released before any window's is taken.
         let windows = {
-            let tracked = tracked.tracked.borrow_mut();
-            if !tracked.placement {
+            let desktop = tracked.desktop.borrow_mut();
+            if !desktop.placement {
                 return WindowAt::Unknown;
             }
-            tracked.windows.clone()
+            desktop.windows.clone()
         };
         // A window on no display has no place on the desktop.
         let Some(frame) = self.current_display().as_ref().map(DesktopFrame::of) else {

@@ -131,9 +131,9 @@ impl WindowPresents {
     /// to the refresh, and numbers them its own way, still finds each on time. The renderer
     /// spaces those of a chain that waits for none itself. The longer interval of an energy saver
     /// is not kept here, as no host keeps it where it hears of no present (ADR-0518).
-    pub(crate) fn on_frame_started(&mut self, begun: FrameStart, now: Instant) {
-        self.turns.on_frame_started(begun.start, now);
-        let refresh = begun.pace.map_or(UNKNOWN_REFRESH, FramePace::refresh);
+    pub(crate) fn on_frame_started(&mut self, frame_start: FrameStart, now: Instant) {
+        self.turns.on_frame_started(frame_start.start, now);
+        let refresh = frame_start.pace.map_or(UNKNOWN_REFRESH, FramePace::refresh);
         self.next_after = Some(now + refresh * 9 / 10);
     }
 
@@ -149,7 +149,7 @@ impl WindowPresents {
         now: Instant,
     ) -> FrameHold {
         let chain = self.in_flight.chain().filter(|_| awaits);
-        let asked = StartQuery {
+        let start_query = StartQuery {
             chain: chain.map_or(ChainState::Unawaited, |chain| {
                 chain.state(self.turns.on_their_way())
             }),
@@ -160,7 +160,7 @@ impl WindowPresents {
             wanted: Some(wanted),
             drawn_between: self.turns.ticked(),
         };
-        let hold = wait.hold(asked, self.turns.frames_took(), now);
+        let hold = wait.hold(start_query, self.turns.frames_took(), now);
         if chain.is_some() {
             self.turns.frame_asked(hold, wait.due(), now);
             return hold;
@@ -473,8 +473,8 @@ mod tests {
 
         let mut window = Window::of(FrameLatency::Low);
         assert!(window.starts(ms(0)));
-        let begun = window.wait.start_frame(None, window.start);
-        window.presents.on_frame_started(begun, window.start);
+        let frame_start = window.wait.start_frame(None, window.start);
+        window.presents.on_frame_started(frame_start, window.start);
         window.presents.sent(frame(2));
         assert!(!window.ticks(ms(1)), "a frame is on its way");
         window.presents_frame(2);
@@ -496,8 +496,8 @@ mod tests {
 
         // A chain of two has room beside the frame, whose next may still be asked for.
         let mut deep = Window::of(FrameLatency::Balanced);
-        let begun = deep.wait.start_frame(None, deep.start);
-        deep.presents.on_frame_started(begun, deep.start);
+        let frame_start = deep.wait.start_frame(None, deep.start);
+        deep.presents.on_frame_started(frame_start, deep.start);
         deep.presents.sent(frame(2));
         deep.presents_frame(2);
         deep.presents.turns.window_rests();

@@ -242,7 +242,7 @@ pub struct Subject {
     name: Arc<str>,
     news: watch::Receiver<News>,
     timeline: Arc<watch::Sender<Timeline>>,
-    followed: Option<FollowedWindow>,
+    followed_window: Option<FollowedWindow>,
     /// The last scene read.
     last: Option<Scene>,
     /// The time line the app records for this conversation, and the window it is of.
@@ -315,7 +315,7 @@ impl Subject {
             name,
             news,
             timeline,
-            followed: None,
+            followed_window: None,
             last: None,
             recorded: None,
             told,
@@ -447,7 +447,9 @@ impl Subject {
         wanted: bool,
     ) -> Result<Option<Result<Sheet, Refusal>>, ReadError> {
         let run = Some(self.driver.hello().epoch);
-        let window = self.followed.map(|followed| followed.window);
+        let window = self
+            .followed_window
+            .map(|followed_window| followed_window.window);
         let wanted = window
             .filter(|_| wanted)
             .map(|window| Stage { run, window });
@@ -709,18 +711,18 @@ impl Subject {
     /// Has the app tell the frames of the window of `stage`, what they came from and its end, and
     /// nothing of another window; of its accessibility tree where `tree` is that one.
     fn follow(&mut self, stage: Stage, tree: TreeKind) -> flui_driver::Result<()> {
-        let followed = match self.followed {
-            Some(followed) if followed.window == stage.window => followed,
+        let followed_window = match self.followed_window {
+            Some(followed_window) if followed_window.window == stage.window => followed_window,
             before => {
-                self.followed = None;
+                self.followed_window = None;
                 if let Some(before) = before {
                     self.leave(before);
                 }
                 self.follow_frames(stage)?
             }
         };
-        self.followed = Some(followed);
-        let semantics = match (tree == TreeKind::Semantics, followed.semantics) {
+        self.followed_window = Some(followed_window);
+        let semantics = match (tree == TreeKind::Semantics, followed_window.semantics) {
             (true, None) => {
                 Some(self.subscribe(stage.window, &[EventName::WindowSnapshotChanged])?)
             }
@@ -730,9 +732,9 @@ impl Subject {
             }
             (_, kept) => kept,
         };
-        self.followed = Some(FollowedWindow {
+        self.followed_window = Some(FollowedWindow {
             semantics,
-            ..followed
+            ..followed_window
         });
         Ok(())
     }
@@ -767,13 +769,13 @@ impl Subject {
     }
 
     /// Has the app tell no more of the window that was `followed`.
-    fn leave(&mut self, followed: FollowedWindow) {
+    fn leave(&mut self, followed_window: FollowedWindow) {
         let FollowedWindow {
             window,
             frames,
             gestures,
             semantics,
-        } = followed;
+        } = followed_window;
         self.unsubscribe(frames);
         if let Some(semantics) = semantics {
             self.unsubscribe(semantics);

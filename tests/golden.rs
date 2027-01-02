@@ -61,9 +61,9 @@ fn a_held_frame_is_drawn_in_device_pixels_and_the_same_bytes_twice() {
         return;
     };
     let mut t = Tester::mount_in(card(), window());
-    let settled = t.settle();
-    let first = settled.screenshot(renderer);
-    let second = settled.screenshot(renderer);
+    let still_frame = t.settle();
+    let first = still_frame.screenshot(renderer);
+    let second = still_frame.screenshot(renderer);
     assert_eq!((first.width(), first.height()), (320, 200));
     assert!(first == second, "two draws of one held frame differ");
 
@@ -93,10 +93,10 @@ fn a_held_frame_is_drawn_in_device_pixels_and_the_same_bytes_twice() {
 fn a_held_frame_holds_its_golden() {
     let goldens = golden::goldens!();
     let mut t = Tester::mount_in(card(), window());
-    let held = t.settle().golden(&goldens, "facade_card");
+    let golden_match = t.settle().golden(&goldens, "facade_card");
     if required() && std::env::var_os("FLUI_BLESS").is_none() {
         assert_eq!(
-            held,
+            golden_match,
             GoldenMatch::Matches,
             "the run requires a verified golden"
         );

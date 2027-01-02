@@ -152,8 +152,13 @@ impl ViewWindow {
 
 /// Where `field` is, from the top left of FLUI's view: its corner and its size.
 #[track_caller]
-fn assert_stands(shown: &ViewWindow, field: &NSTextField, corner: Point<f64>, size: Size<f64>) {
-    let page = ns_view_of(&*shown.fixture.window);
+fn assert_stands(
+    view_window: &ViewWindow,
+    field: &NSTextField,
+    corner: Point<f64>,
+    size: Size<f64>,
+) {
+    let page = ns_view_of(&*view_window.fixture.window);
     let on_page = field.convertRect_toView(field.bounds(), Some(&page));
     let height = page.bounds().size.height;
     // FLUI's view counts from its bottom left corner.
@@ -185,9 +190,9 @@ fn red_behind(field: &NSTextField) -> f64 {
 }
 
 pub(super) fn a_view_stands_where_the_frame_has_it_and_takes_its_presses() {
-    let shown = ViewWindow::open();
+    let view_window = ViewWindow::open();
     assert!(
-        shown
+        view_window
             .fixture
             .window
             .surface_target()
@@ -196,10 +201,10 @@ pub(super) fn a_view_stands_where_the_frame_has_it_and_takes_its_presses() {
     );
     let told = |red| {
         let color = OpaqueColor::try_new(Color::rgb(red, 0, 0)).expect("opaque");
-        shown.fixture.window.set_uncovered_color(color);
+        view_window.fixture.window.set_uncovered_color(color);
     };
     told(51);
-    let (view, field) = shown.mount();
+    let (view, field) = view_window.mount();
     assert!(field.isHiddenOrHasHiddenAncestor(), "no frame shows it yet");
     assert!((red_behind(&field) - 0.2).abs() < 0.01, "in the window's");
     told(255);
@@ -208,10 +213,10 @@ pub(super) fn a_view_stands_where_the_frame_has_it_and_takes_its_presses() {
     // All of it but its left quarter, at half its height.
     let onto = Matrix4::translation(40.0, 30.0, 0.0) * Matrix4::scaling(1.0, 0.5, 1.0);
     let seen = Rect::from_ltrb(70.0, 30.0, 160.0, 50.0);
-    shown.frame(&[(view, onto, seen)]);
+    view_window.frame(&[(view, onto, seen)]);
     assert!(!field.isHiddenOrHasHiddenAncestor());
     assert_stands(
-        &shown,
+        &view_window,
         &field,
         Point::new(40.0, 30.0),
         Size::new(120.0, 20.0),
@@ -224,58 +229,58 @@ pub(super) fn a_view_stands_where_the_frame_has_it_and_takes_its_presses() {
         "a scale is no new size"
     );
 
-    assert!(shown.is_the_pages(100.0, 40.0), "no part is its own");
-    shown.presses(view, Rect::from_ltrb(70.0, 30.0, 120.0, 50.0));
-    assert!(shown.pressed(100.0, 40.0).isDescendantOf(&field));
+    assert!(view_window.is_the_pages(100.0, 40.0), "no part is its own");
+    view_window.presses(view, Rect::from_ltrb(70.0, 30.0, 120.0, 50.0));
+    assert!(view_window.pressed(100.0, 40.0).isDescendantOf(&field));
     for (x, y) in [(60.0, 40.0), (140.0, 40.0), (100.0, 60.0)] {
-        assert!(shown.is_the_pages(x, y), "({x}, {y})");
+        assert!(view_window.is_the_pages(x, y), "({x}, {y})");
     }
 
     // A backdrop holds the view as it was.
     command(
-        &shown.fixture,
+        &view_window.fixture,
         WindowCommand::SetMaterial(WindowMaterial::System),
     );
     assert_stands(
-        &shown,
+        &view_window,
         &field,
         Point::new(40.0, 30.0),
         Size::new(120.0, 20.0),
     );
-    assert!(shown.pressed(100.0, 40.0).isDescendantOf(&field));
+    assert!(view_window.pressed(100.0, 40.0).isDescendantOf(&field));
     command(
-        &shown.fixture,
+        &view_window.fixture,
         WindowCommand::SetMaterial(WindowMaterial::Opaque),
     );
 
     // The one placed last is over the other.
-    let (above, over) = shown.mount();
+    let (above, over) = view_window.mount();
     let at = |x: f64| Matrix4::translation(x, 30.0, 0.0);
     let whole = |x: f64| Rect::from_ltrb(x, 30.0, x + 120.0, 70.0);
-    shown.presses(view, whole(40.0));
+    view_window.presses(view, whole(40.0));
     let both = [
         (view, at(40.0), whole(40.0)),
         (above, at(60.0), whole(60.0)),
     ];
-    shown.frame(&both);
-    assert!(shown.pressed(100.0, 40.0).isDescendantOf(&over));
-    shown.frame(&[both[1], both[0]]);
-    assert!(shown.pressed(100.0, 40.0).isDescendantOf(&field));
+    view_window.frame(&both);
+    assert!(view_window.pressed(100.0, 40.0).isDescendantOf(&over));
+    view_window.frame(&[both[1], both[0]]);
+    assert!(view_window.pressed(100.0, 40.0).isDescendantOf(&field));
 
     // One the frame had out of sight, and one it has for the first time, under what stayed.
-    let (third, under) = shown.mount();
-    shown.frame(&[both[0]]);
+    let (third, under) = view_window.mount();
+    view_window.frame(&[both[0]]);
     for (below, field_below) in [(third, &under), (above, &over)] {
-        shown.presses(below, whole(60.0));
-        shown.frame(&[(below, at(60.0), whole(60.0)), both[0]]);
-        assert!(shown.pressed(100.0, 40.0).isDescendantOf(&field));
-        assert!(shown.pressed(170.0, 40.0).isDescendantOf(field_below));
+        view_window.presses(below, whole(60.0));
+        view_window.frame(&[(below, at(60.0), whole(60.0)), both[0]]);
+        assert!(view_window.pressed(100.0, 40.0).isDescendantOf(&field));
+        assert!(view_window.pressed(170.0, 40.0).isDescendantOf(field_below));
     }
-    shown.ask(NativeViewCommand::Unmount(third));
+    view_window.ask(NativeViewCommand::Unmount(third));
 
-    shown.frame(&[]);
+    view_window.frame(&[]);
     assert!(field.isHiddenOrHasHiddenAncestor());
-    shown.ask(NativeViewCommand::Unmount(view));
+    view_window.ask(NativeViewCommand::Unmount(view));
     assert!(run_until(|| field.window().is_none()), "it went");
     assert!(over.window().is_some());
 }
@@ -283,29 +288,29 @@ pub(super) fn a_view_stands_where_the_frame_has_it_and_takes_its_presses() {
 pub(super) fn the_keyboard_goes_to_a_view_and_comes_back() {
     use NativeViewEvent::{Focused, Leaves, Unfocused};
 
-    let shown = ViewWindow::open();
-    let page = ns_view_of(&*shown.fixture.window);
-    let window = &shown.fixture.ns_window;
+    let view_window = ViewWindow::open();
+    let page = ns_view_of(&*view_window.fixture.window);
+    let window = &view_window.fixture.ns_window;
     let has_the_page = || {
         let first = window.firstResponder();
         first.is_some_and(|first| std::ptr::addr_eq(&raw const *first, &raw const *page))
     };
-    let (view, field) = shown.mount();
+    let (view, field) = view_window.mount();
     let whole = Rect::from_ltrb(40.0, 30.0, 160.0, 70.0);
-    shown.frame(&[(view, Matrix4::translation(40.0, 30.0, 0.0), whole)]);
+    view_window.frame(&[(view, Matrix4::translation(40.0, 30.0, 0.0), whole)]);
     let heard = |events: &[NativeViewEvent]| {
         let of_the_keyboard = || {
-            let mut heard = shown.heard(view);
+            let mut heard = view_window.heard(view);
             heard.retain(|event| matches!(event, Focused | Unfocused | Leaves(_)));
             heard
         };
         run_until(|| of_the_keyboard().len() >= events.len());
         assert_eq!(of_the_keyboard(), events);
-        shown.fixture.handler.take_calls();
+        view_window.fixture.handler.take_calls();
     };
     assert!(has_the_page(), "the page has it from the start");
 
-    shown.ask(NativeViewCommand::Focus(view, FocusSide::Start));
+    view_window.ask(NativeViewCommand::Focus(view, FocusSide::Start));
     heard(&[Focused]);
     assert!(!has_the_page());
 
@@ -318,11 +323,11 @@ pub(super) fn the_keyboard_goes_to_a_view_and_comes_back() {
         }
         heard(&[Leaves(side)]);
         assert!(has_the_page(), "the page goes on from the view");
-        shown.ask(NativeViewCommand::Focus(view, FocusSide::Start));
+        view_window.ask(NativeViewCommand::Focus(view, FocusSide::Start));
         heard(&[Focused]);
     }
 
-    shown.ask(NativeViewCommand::Unfocus(view));
+    view_window.ask(NativeViewCommand::Unfocus(view));
     assert!(run_until(has_the_page));
     heard(&[]);
 
@@ -347,7 +352,7 @@ pub(super) fn the_keyboard_goes_to_a_view_and_comes_back() {
     // and not in the middle of the frame.
     assert!(window.makeFirstResponder(Some(&field)));
     heard(&[Focused]);
-    shown.frame(&[]);
+    view_window.frame(&[]);
     assert!(!has_the_page());
     assert!(run_until(has_the_page));
     assert!(field.isHiddenOrHasHiddenAncestor());
@@ -358,9 +363,9 @@ pub(super) fn the_keyboard_goes_to_a_view_and_comes_back() {
 /// last. The fields name no order of their own.
 pub(super) fn tab_goes_through_the_fields_of_a_view() {
     use NativeViewEvent::{Focused, Leaves};
-    let shown = ViewWindow::open();
-    let window = &shown.fixture.ns_window;
-    let (view, first) = shown.mount();
+    let view_window = ViewWindow::open();
+    let window = &view_window.fixture.ns_window;
+    let (view, first) = view_window.mount();
     // SAFETY: a plain query of a live view.
     #[expect(unsafe_code, reason = "a query of AppKit's with no safe wrapper")]
     let container = unsafe { first.superview() }.expect("the field is in its view");
@@ -375,17 +380,17 @@ pub(super) fn tab_goes_through_the_fields_of_a_view() {
     its_group.setHidden(true);
     let (last, _) = field();
     let whole = Rect::from_ltrb(40.0, 30.0, 160.0, 70.0);
-    shown.frame(&[(view, Matrix4::translation(40.0, 30.0, 0.0), whole)]);
+    view_window.frame(&[(view, Matrix4::translation(40.0, 30.0, 0.0), whole)]);
     let heard = |event: NativeViewEvent| {
-        run_until(|| shown.heard(view).contains(&event));
-        let mut heard = shown.heard(view);
+        run_until(|| view_window.heard(view).contains(&event));
+        let mut heard = view_window.heard(view);
         heard.retain(|event| matches!(event, Focused | Leaves(_)));
         assert_eq!(heard, [event]);
-        shown.fixture.handler.take_calls();
+        view_window.fixture.handler.take_calls();
     };
     let edits = |field: &NSTextField| field.currentEditor().is_some();
 
-    shown.ask(NativeViewCommand::Focus(view, FocusSide::Start));
+    view_window.ask(NativeViewCommand::Focus(view, FocusSide::Start));
     heard(Focused);
     assert!(edits(&first));
     window.selectKeyViewFollowingView(&first);
@@ -404,10 +409,10 @@ pub(super) fn tab_goes_through_the_fields_of_a_view() {
     reason = "messages of AppKit's accessibility with no safe wrapper"
 )]
 pub(super) fn a_view_is_shown_to_assistive_technologies_or_not() {
-    let shown = ViewWindow::open();
-    let (view, field) = shown.mount();
+    let view_window = ViewWindow::open();
+    let (view, field) = view_window.mount();
     let whole = Rect::from_ltrb(40.0, 30.0, 160.0, 70.0);
-    shown.frame(&[(view, Matrix4::translation(40.0, 30.0, 0.0), whole)]);
+    view_window.frame(&[(view, Matrix4::translation(40.0, 30.0, 0.0), whole)]);
     // SAFETY: plain queries of live views.
     let cut = unsafe {
         field
@@ -425,7 +430,7 @@ pub(super) fn a_view_is_shown_to_assistive_technologies_or_not() {
     };
     let is_hit = || {
         let at = field.convertPoint_toView(NSPoint::new(10.0, 10.0), None);
-        let at = shown.fixture.ns_window.convertPointToScreen(at);
+        let at = view_window.fixture.ns_window.convertPointToScreen(at);
         // SAFETY: a method of every view's, which takes a point of the screen.
         let hit: Option<Retained<AnyObject>> =
             unsafe { msg_send![&*cut, accessibilityHitTest: at] };
@@ -433,7 +438,7 @@ pub(super) fn a_view_is_shown_to_assistive_technologies_or_not() {
     };
     assert!(is_found() && is_hit());
     for does in [false, true] {
-        shown.ask(NativeViewCommand::ShowToReaders(view, does));
+        view_window.ask(NativeViewCommand::ShowToReaders(view, does));
         assert!(run_until(|| is_found() == does), "found: {does}");
         assert_eq!(is_hit(), does, "under the pointer: {does}");
     }
@@ -445,28 +450,28 @@ pub(super) fn a_view_shows_its_own_cursor() {
     use flui_platform::CursorIcon;
     use objc2_app_kit::{NSCursor, NSEventType};
 
-    let shown = ViewWindow::open();
-    let (view, _field) = shown.mount();
-    let page = ns_view_of(&*shown.fixture.window);
-    let window = &shown.fixture.ns_window;
+    let view_window = ViewWindow::open();
+    let (view, _field) = view_window.mount();
+    let page = ns_view_of(&*view_window.fixture.window);
+    let window = &view_window.fixture.ns_window;
     let whole = Rect::from_ltrb(40.0, 30.0, 160.0, 70.0);
-    shown.frame(&[(view, Matrix4::translation(40.0, 30.0, 0.0), whole)]);
+    view_window.frame(&[(view, Matrix4::translation(40.0, 30.0, 0.0), whole)]);
     let goes_in = || {
-        shown.presses(view, whole);
+        view_window.presses(view, whole);
         let at = NSPoint::new(100.0, page.bounds().size.height - 50.0);
         page.mouseMoved(&popups::mouse(NSEventType::MouseMoved, window, at));
         // What the view does as the mouse comes to it.
         NSCursor::crosshairCursor().set();
     };
     let asks = |icon: CursorIcon| {
-        (shown.fixture.window.set_cursor(&icon.into())).expect("AppKit has it");
+        (view_window.fixture.window.set_cursor(&icon.into())).expect("AppKit has it");
         NSCursor::currentCursor()
     };
 
     assert_eq!(asks(CursorIcon::Default), NSCursor::arrowCursor());
     goes_in();
     assert_eq!(asks(CursorIcon::Text), NSCursor::crosshairCursor());
-    (shown.fixture.window.set_input_regions(&[])).expect("AppKit tells whose a press is");
+    (view_window.fixture.window.set_input_regions(&[])).expect("AppKit tells whose a press is");
     assert_eq!(NSCursor::currentCursor(), NSCursor::IBeamCursor());
 
     goes_in();
@@ -476,8 +481,8 @@ pub(super) fn a_view_shows_its_own_cursor() {
 
     // The mouse goes from a menu to the view, which hears of it before the menu does.
     goes_in();
-    let shown = popups::PopupWindow(shown.fixture);
-    let menu = popups::view_of(&shown.show(7));
+    let popup_window = popups::PopupWindow(view_window.fixture);
+    let menu = popups::view_of(&popup_window.show(7));
     let panel = popups::panel_of(&menu);
     NSCursor::crosshairCursor().set();
     menu.mouseExited(&popups::crossing(NSEventType::MouseExited, &panel));

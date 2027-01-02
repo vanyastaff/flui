@@ -79,7 +79,7 @@ pub(crate) struct Policy {
     /// Quiet / normal / verbose.
     pub(crate) verbosity: Verbosity,
     /// Why prompts and hot-keys may not be used, whatever the mode.
-    pub(crate) unattended: Option<NoPromptReason>,
+    pub(crate) no_prompt_reason: Option<NoPromptReason>,
 }
 
 static POLICY: OnceLock<Policy> = OnceLock::new();
@@ -96,11 +96,12 @@ pub(crate) fn install(
     non_interactive: bool,
 ) {
     apply_color(color);
-    let unattended = unattended_environment().or(non_interactive.then_some(NoPromptReason::Told));
+    let no_prompt_reason =
+        unattended_environment().or(non_interactive.then_some(NoPromptReason::Told));
     let _ = POLICY.set(Policy {
         mode,
         verbosity,
-        unattended,
+        no_prompt_reason,
     });
 }
 
@@ -110,7 +111,7 @@ pub(crate) fn policy() -> Policy {
     POLICY.get().copied().unwrap_or(Policy {
         mode: OutputMode::Human,
         verbosity: Verbosity::Normal,
-        unattended: unattended_environment(),
+        no_prompt_reason: unattended_environment(),
     })
 }
 
@@ -151,7 +152,7 @@ impl Display for NoPromptReason {
 
 /// `true` when the CLI may prompt or read hot-keys: nothing is [`unattended`].
 pub(crate) fn is_interactive() -> bool {
-    unattended().is_none()
+    no_prompt_reason().is_none()
 }
 
 /// Why the CLI may not prompt, `None` where it may.
@@ -159,10 +160,10 @@ pub(crate) fn is_interactive() -> bool {
 /// Prompting requires a terminal on stdin and stderr, no `CI` variable (any value,
 /// the convention every CI vendor follows), no `FLUI_NON_INTERACTIVE`, no
 /// `--non-interactive`, and human mode — a JSON consumer is a program.
-pub(crate) fn unattended() -> Option<NoPromptReason> {
+pub(crate) fn no_prompt_reason() -> Option<NoPromptReason> {
     let policy = policy();
     let by_mode = (policy.mode == OutputMode::Json).then_some(NoPromptReason::Json);
-    policy.unattended.or(by_mode)
+    policy.no_prompt_reason.or(by_mode)
 }
 
 fn unattended_environment() -> Option<NoPromptReason> {

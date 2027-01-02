@@ -512,7 +512,7 @@ mod tests {
         }
     }
 
-    fn seen(log: &Rc<RefCell<Vec<BuildSnapshot>>>) -> Vec<BuildSnapshot> {
+    fn build_snapshots(log: &Rc<RefCell<Vec<BuildSnapshot>>>) -> Vec<BuildSnapshot> {
         log.borrow().clone()
     }
 
@@ -581,7 +581,7 @@ mod tests {
             recording_builder(Rc::clone(&log)),
         );
         let mut harness = Harness::mount(&view);
-        let builds_before = seen(&log).len();
+        let builds_before = build_snapshots(&log).len();
 
         // Disposing bumps the generation and cancels the token.
         harness
@@ -592,7 +592,7 @@ mod tests {
         harness.frame();
 
         assert_eq!(
-            seen(&log).len(),
+            build_snapshots(&log).len(),
             builds_before,
             "a disposed FutureBuilder must not rebuild"
         );

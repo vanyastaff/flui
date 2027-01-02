@@ -59,11 +59,11 @@ pub fn trail() -> Option<Trail> {
 
 impl<S: Subscriber> Layer<S> for Marks {
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
-        let mut said = MarkText::default();
-        event.record(&mut said);
+        let mut mark_text = MarkText::default();
+        event.record(&mut mark_text);
         let metadata = event.metadata();
         // An event a program writes to the target itself has its place in its own metadata.
-        let place = said.place.or_else(|| {
+        let place = mark_text.place.or_else(|| {
             Some(Place {
                 file: metadata.file()?.into(),
                 line: metadata.line()?,
@@ -71,7 +71,7 @@ impl<S: Subscriber> Layer<S> for Marks {
             })
         });
         // The values were written out above, so no code of the application runs in the trail.
-        let text = said.text.into();
+        let text = mark_text.text.into();
         self.trail.add(None, place, TrailStep::Mark { text });
     }
 }
@@ -112,7 +112,7 @@ mod tests {
         });
         let entries = reading.entries.into_iter();
         entries
-            .map(|entry| match entry.ran {
+            .map(|entry| match entry.trail_step {
                 TrailStep::Mark { text } => (entry.place.map(|place| place.line), text.to_string()),
                 other => panic!("a mark, not {other:?}"),
             })

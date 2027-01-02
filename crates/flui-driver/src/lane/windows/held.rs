@@ -221,11 +221,11 @@ impl HeldKeys {
     pub fn deliver(
         &mut self,
         stroke: Keystroke,
-        delivered: &mut DeliveryCount,
+        delivery_count: &mut DeliveryCount,
         send: impl FnOnce() -> std::result::Result<(), SendFailure>,
         confirm: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
-        if let Err(failure) = delivered.send(&stroke, send) {
+        if let Err(failure) = delivery_count.send(&stroke, send) {
             if failure.is_partly_sent() {
                 self.record_part(stroke);
             }
@@ -378,11 +378,11 @@ impl HeldButtons {
         &mut self,
         button: u8,
         pressed: bool,
-        delivered: &mut DeliveryCount,
+        delivery_count: &mut DeliveryCount,
         send: impl FnOnce() -> std::result::Result<(), SendFailure>,
         confirm: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
-        delivered.send(&ActingInput, send)?;
+        delivery_count.send(&ActingInput, send)?;
         self.apply(button, pressed);
         confirm()
     }

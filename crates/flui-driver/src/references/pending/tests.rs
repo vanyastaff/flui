@@ -337,7 +337,7 @@ fn a_record_no_hold_writes_is_not_read() {
     let scene = Scene::new();
     let reference = scene.write("ref.jsonl", "old");
     scene.differs("a", &reference, ReferenceCase::MOVED);
-    let slot = scene.only().held[0].slot.clone();
+    let slot = scene.only().pending_places[0].slot.clone();
     let record = text(&slot.join("change"));
     let shown = reference.display().to_string();
     let id = scene.only().id().to_string();
@@ -592,7 +592,7 @@ fn a_slot_whose_change_was_taken_away_is_neither_shown_nor_kept() {
         let scene = Scene::new();
         let reference = scene.write("ref.jsonl", "old");
         scene.differs("a", &reference, ReferenceCase::MOVED);
-        let slot = scene.only().held[0].slot.clone();
+        let slot = scene.only().pending_places[0].slot.clone();
         void(&slot.join("change"));
         let changes = scene.pending().changes().expect("the store reads");
         let counts = (changes.waiting.len(), changes.unreadable.len());

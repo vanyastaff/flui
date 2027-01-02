@@ -292,9 +292,9 @@ fn opened_reports_waiting_for_ready_are_bounded() {
     let links = (0..=MAX_PENDING_OPENED)
         .map(|n| link(&format!("myapp:///note/{n}"), Launch::Cold))
         .collect::<Vec<_>>();
-    for opened in &links {
+    for opened_items in &links {
         assert!(matches!(
-            delivery.opened(opened.clone()),
+            delivery.opened(opened_items.clone()),
             CallOutcome::Vacant
         ));
     }
@@ -318,7 +318,7 @@ fn opened_reports_waiting_for_ready_are_bounded() {
     // report of what launched the application.
     let first = links[..MAX_PENDING_OPENED]
         .iter()
-        .flat_map(|opened| opened.urls.iter().cloned())
+        .flat_map(|opened_items| opened_items.urls.iter().cloned())
         .collect::<Vec<_>>();
     assert_eq!(
         app.opens(),
@@ -337,13 +337,13 @@ fn opened_reports_waiting_for_ready_are_bounded() {
     // handler hears it.
     let answered_after = std::cell::Cell::new(None);
     let admitted = link("myapp:///admitted", Launch::Running);
-    let called = run
+    let call_outcome = run
         .delivery
         .try_opened(admitted.clone(), || {
             answered_after.set(Some(app.opens().len()));
         })
         .expect("room for the launch");
-    assert!(matches!(called, CallOutcome::Returned(())));
+    assert!(matches!(call_outcome, CallOutcome::Returned(())));
     assert_eq!(
         answered_after.get(),
         Some(app.opens().len() - 1),
@@ -372,9 +372,9 @@ fn ready_takes_what_launched_the_application() {
         link("myapp:///later", Launch::Running),
         link("myapp:///note/3", Launch::Cold),
     ];
-    for opened in &reports {
+    for opened_items in &reports {
         assert!(matches!(
-            delivery.opened(opened.clone()),
+            delivery.opened(opened_items.clone()),
             CallOutcome::Vacant
         ));
     }
@@ -419,9 +419,9 @@ fn a_launch_too_large_to_join_keeps_the_rest_queued() {
         )
     };
     let reports = [batch(0), batch(40), batch(80)];
-    for opened in &reports {
+    for opened_items in &reports {
         assert!(matches!(
-            delivery.opened(opened.clone()),
+            delivery.opened(opened_items.clone()),
             CallOutcome::Vacant
         ));
     }
@@ -448,15 +448,15 @@ fn a_failed_bootstrap_keeps_the_reports() {
         fn quit_asked(&self, owner: &OwnerPlatform) -> QuitAnswer {
             self.0.quit_asked(owner)
         }
-        fn opened(&self, owner: &OwnerPlatform, opened: OpenedItems) {
-            self.0.opened(owner, opened);
+        fn opened(&self, owner: &OwnerPlatform, opened_items: OpenedItems) {
+            self.0.opened(owner, opened_items);
         }
         fn refused_links(
             &self,
             owner: &OwnerPlatform,
-            opened: &OpenedItems,
+            opened_items: &OpenedItems,
         ) -> Option<RefusedLinks> {
-            self.0.refused_links(owner, opened)
+            self.0.refused_links(owner, opened_items)
         }
         fn reopen(&self, owner: &OwnerPlatform) {
             self.0.reopen(owner);

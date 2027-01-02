@@ -181,10 +181,10 @@ impl StatelessView for PerfApp {
 type Bench = Tester<Headless<UnobservedWindow>>;
 
 /// What the steps of a window did, and what they cost.
-fn work(measured: &WindowMeasure) -> (FrameReport, Cost) {
-    let report = measured.report();
+fn work(window_measure: &WindowMeasure) -> (FrameReport, Cost) {
+    let report = window_measure.report();
     let report = report.expect("the tester's window has a host at both ends");
-    (report.clone(), measured.cost())
+    (report.clone(), window_measure.cost())
 }
 
 /// The window of `t` collects semantics from its next frame.
@@ -425,8 +425,8 @@ fn perf_a_row_that_only_moved_costs_the_semantics_walk_no_allocation() {
             tick();
         }
         let ((), cost) = measure(|| (0..FRAMES).for_each(|_| tick()));
-        let held = baseline::baselines().hold_measured(scenario, &[], &cost);
-        (cost.heap(), held)
+        let baseline_hold = baseline::baselines().hold_measured(scenario, &[], &cost);
+        (cost.heap(), baseline_hold)
     });
     let [(column, _column_held), (list, _list_held)] = pages
         .collect::<Vec<_>>()
@@ -788,18 +788,18 @@ fn label_change_cost(buttons: usize, warm: bool) -> (FrameReport, Cost) {
             t.pump();
         }
     }
-    let measured = t.measure(|t| {
+    let window_measure = t.measure(|t| {
         for text in texts {
             label.set(text);
             t.pump();
         }
     });
     t.finish();
-    let work = measured
+    let work = window_measure
         .report()
         .expect("the tester's window has a host at both ends")
         .clone();
-    (work, measured.cost())
+    (work, window_measure.cost())
 }
 
 /// A label change does and costs the same over 500 rows as over 5 000: equal
@@ -2097,7 +2097,7 @@ fn hover_cost(rows: usize) -> (u64, usize, FrameReport, Cost) {
         hover_row(&mut t, row);
     }
     let before = HOVER_BUILDS.with(std::cell::Cell::get);
-    let measured = t.measure(|t| {
+    let window_measure = t.measure(|t| {
         for step in 0..HOVER_MOVES {
             hover_row(t, 3 + step);
         }
@@ -2113,11 +2113,11 @@ fn hover_cost(rows: usize) -> (u64, usize, FrameReport, Cost) {
         )
         .count();
     t.finish();
-    let work = measured
+    let work = window_measure
         .report()
         .expect("the tester's window has a host at both ends")
         .clone();
-    (rebuilt, shown_hovered, work, measured.cost())
+    (rebuilt, shown_hovered, work, window_measure.cost())
 }
 
 /// The mouse moves down a lazy list one row at a time: each move rebuilds the
@@ -2326,7 +2326,7 @@ fn spinner_cost(rows: usize, row_holds: RowHolds, among: bool) -> (FrameReport, 
     };
     let before = reports();
     let mut total = FrameReport::default();
-    let measured = t.measure(|t| {
+    let window_measure = t.measure(|t| {
         for _ in 0..SPINNER_FRAMES {
             t.pump();
             total += t.frame().report();
@@ -2351,7 +2351,7 @@ fn spinner_cost(rows: usize, row_holds: RowHolds, among: bool) -> (FrameReport, 
         );
     }
     t.finish();
-    (total, measured.cost())
+    (total, window_measure.cost())
 }
 
 /// A spinner turning over a screen of labelled rows costs the same over
@@ -2572,7 +2572,7 @@ fn scroll_cost(listened: bool) -> (u32, Cost) {
         notch(&mut t);
     }
     let before = heard.get();
-    let measured = t.measure(|t| {
+    let window_measure = t.measure(|t| {
         for step in 1..=LISTENED_STEPS {
             scroll
                 .jump_to(f64::from(step) * 7.0)
@@ -2583,7 +2583,7 @@ fn scroll_cost(listened: bool) -> (u32, Cost) {
     });
     let during = heard.get() - before;
     t.finish();
-    (during, measured.cost())
+    (during, window_measure.cost())
 }
 
 /// A scroll step with a listener attached asks the heap for what the same step asks without

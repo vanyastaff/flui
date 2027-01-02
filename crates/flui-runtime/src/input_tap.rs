@@ -291,12 +291,12 @@ impl TapState {
         }
         let batch = std::mem::take(&mut *self.queue.borrow_mut());
         *self.in_flight.borrow_mut() = batch;
-        while let Some(admitted) = self.next_in_flight() {
+        while let Some(admitted_row) = self.next_in_flight() {
             let mut after = None;
             while let Some(registration) = self.registration_after(after) {
                 after = Some(registration.generation);
-                if registration.wants(admitted.number) {
-                    self.offer(&registration, &admitted);
+                if registration.wants(admitted_row.number) {
+                    self.offer(&registration, &admitted_row);
                 }
                 self.retire(registration);
             }
@@ -347,7 +347,7 @@ impl TapState {
     /// not started) and rows admitted for a later pass. The other
     /// registrations are still offered them.
     fn skip_undelivered(&self, registration: &Registration) {
-        let wanted = |admitted: &&AdmittedRow| registration.wants(admitted.number);
+        let wanted = |admitted_row: &&AdmittedRow| registration.wants(admitted_row.number);
         let ahead = self.in_flight.borrow().iter().filter(wanted).count()
             + self.queue.borrow().iter().filter(wanted).count();
         let running = self.offering.get().is_some_and(|offering| {
@@ -365,9 +365,9 @@ impl TapState {
     /// Offer `admitted` to `registration`, after the gap it still owes; a
     /// panic loses the row for that registration alone and sends the loss as
     /// a `Gap` right away.
-    fn offer(&self, registration: &Registration, admitted: &AdmittedRow) {
+    fn offer(&self, registration: &Registration, admitted_row: &AdmittedRow) {
         let mut offering = Offering {
-            row: admitted.number,
+            row: admitted_row.number,
             generation: registration.generation,
             row_call: false,
         };
@@ -375,7 +375,7 @@ impl TapState {
         self.deliver_pending_gap(registration);
         offering.row_call = true;
         self.offering.set(Some(offering));
-        if self.call(registration, &admitted.record, TapFailureSite::Row) == Some(false) {
+        if self.call(registration, &admitted_row.record, TapFailureSite::Row) == Some(false) {
             registration.lose(1);
             self.deliver_pending_gap(registration);
         }
@@ -383,7 +383,7 @@ impl TapState {
             registration
                 .unoffered
                 .get()
-                .max(admitted.number.saturating_add(1)),
+                .max(admitted_row.number.saturating_add(1)),
         );
     }
 
@@ -395,9 +395,9 @@ impl TapState {
             return;
         }
         let batch = std::mem::take(&mut *self.queue.borrow_mut());
-        for admitted in &batch {
-            if registration.wants(admitted.number) {
-                self.offer(registration, admitted);
+        for admitted_row in &batch {
+            if registration.wants(admitted_row.number) {
+                self.offer(registration, admitted_row);
             }
         }
         self.offering.set(None);

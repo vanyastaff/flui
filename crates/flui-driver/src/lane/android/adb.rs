@@ -123,7 +123,7 @@ impl AdbReply {
     /// failure only when it printed a status (`CommandOutput::Status`): data (a window dump, an
     /// image) may hold any text.
     #[must_use]
-    pub fn failure(&self, printed: CommandOutput) -> Option<String> {
+    pub fn failure(&self, output: CommandOutput) -> Option<String> {
         let said = |text: &str| {
             text.lines()
                 .map(str::trim)
@@ -134,7 +134,7 @@ impl AdbReply {
                 })
                 .map(str::to_owned)
         };
-        let reason = said(&self.stderr).or_else(|| match printed {
+        let reason = said(&self.stderr).or_else(|| match output {
             CommandOutput::Status => said(&self.text()),
             CommandOutput::Data => None,
         });
@@ -419,7 +419,7 @@ impl Adb for HostAdb {
         limit: usize,
         timeout: Duration,
     ) -> std::result::Result<AdbReply, RunFailure> {
-        let finished = tool::run(self.command(command), limit, timeout, "adb").map_err(
+        let tool_output = tool::run(self.command(command), limit, timeout, "adb").map_err(
             |failure| match failure {
                 tool::Failure::Start(error) => RunFailure::NotStarted(self.started(&error)),
                 tool::Failure::Kept(error) | tool::Failure::Io(error) => {
@@ -433,9 +433,9 @@ impl Adb for HostAdb {
             },
         )?;
         Ok(AdbReply {
-            exit: finished.exit,
-            stdout: finished.stdout,
-            stderr: finished.stderr,
+            exit: tool_output.exit,
+            stdout: tool_output.stdout,
+            stderr: tool_output.stderr,
         })
     }
 

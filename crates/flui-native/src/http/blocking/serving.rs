@@ -151,7 +151,7 @@ impl<S: Stack> Service<S> {
         self: &Arc<Self>,
         request: HttpRequest,
         serving: Serving,
-        asked: Option<Revalidation>,
+        revalidation: Option<Revalidation>,
     ) -> MovedJob {
         let origin = Arc::from(request.url.origin());
         serving.0.put_back(request);
@@ -159,7 +159,7 @@ impl<S: Stack> Service<S> {
         MovedJob {
             origin,
             is_awaited: !serving.0.is_unread(),
-            job: Box::new(move |place| service.serve(serving, asked, place)),
+            job: Box::new(move |place| service.serve(serving, revalidation, place)),
         }
     }
 
@@ -202,13 +202,13 @@ impl<S: Stack> Service<S> {
             }
         };
 
-        let asked = Revalidation {
+        let revalidation = Revalidation {
             name,
             head,
             digest,
             renewal,
         };
-        Some(self.ask(request, serving, Some(asked)))
+        Some(self.ask(request, serving, Some(revalidation)))
     }
 
     /// Runs the exchange's request to its end: answers its head, then queues its
@@ -217,19 +217,19 @@ impl<S: Stack> Service<S> {
     fn serve(
         self: &Arc<Self>,
         serving: Serving,
-        mut asked: Option<Revalidation>,
+        mut revalidation: Option<Revalidation>,
         place: &Place<'_>,
     ) -> Option<MovedJob> {
         let exchange = &*serving.0;
         // Nobody waits for a request that is gone since it was queued.
         let mut request = exchange.take_request()?;
-        let answered = loop {
+        let caller_answer = loop {
             let from = request.url.clone();
-            match self.hop(&mut request, asked.as_ref(), exchange, place) {
-                Ok(Hop::Answered(answered)) => break answered,
+            match self.hop(&mut request, revalidation.as_ref(), exchange, place) {
+                Ok(Hop::Answered(caller_answer)) => break caller_answer,
                 Ok(Hop::Redirected) => {
                     // What was kept of the address it left answers nothing at the next.
-                    asked = None;
+                    revalidation = None;
                     exchange.drop_the_reserve();
                     if self.first_of(&request) != from.origin() {
                         return Some(self.go_on(request, serving));
@@ -250,19 +250,19 @@ impl<S: Stack> Service<S> {
                 status,
                 mut headers,
             },
-            offered,
+            coding_offer,
             times,
-        } = answered;
-        if let Some(asked) = asked.take_if(|_| status.as_u16() == 304) {
+        } = caller_answer;
+        if let Some(revalidation) = revalidation.take_if(|_| status.as_u16() == 304) {
             // Its body is none; read to its end the connection serves again.
             let mut wire = wire;
             let _ = wire.read();
             let kept = self.kept.as_ref()?;
-            let renewed = asked.head.renewed(&request, &headers, times);
+            let renewed = revalidation.head.renewed(&request, &headers, times);
             let grown = if let Some(head) = &renewed {
-                kept.renew(asked.name, head, asked.digest)
+                kept.renew(revalidation.name, head, revalidation.digest)
             } else {
-                kept.remove(asked.name);
+                kept.remove(revalidation.name);
                 None
             };
             exchange.answer_by_the_reserve(renewed.map(|head| head.headers));
@@ -274,7 +274,7 @@ impl<S: Stack> Service<S> {
         }
         exchange.drop_the_reserve();
         let mut body = if request.has_body(status) {
-            Body::of(wire, &mut headers, offered)
+            Body::of(wire, &mut headers, coding_offer)
         } else {
             // The head describes the body a `GET` would answer.
             Body::AsRead(wire)
@@ -295,13 +295,13 @@ impl<S: Stack> Service<S> {
                 body: Vec::new(),
                 longest: usize::try_from(request.body_limit)
                     .map_or(kept.longest(), |limit| limit.min(kept.longest())),
-                replaces: asked.is_some(),
-                renewal: asked.and_then(|asked| asked.renewal),
+                replaces: revalidation.is_some(),
+                renewal: revalidation.and_then(|revalidation| revalidation.renewal),
             }),
             (Some(kept), None) => {
-                if let Some(asked) = asked.filter(|_| status == StatusCode::OK) {
+                if let Some(revalidation) = revalidation.filter(|_| status == StatusCode::OK) {
                     // The server gives another answer, and this one is not to be kept.
-                    kept.remove(asked.name);
+                    kept.remove(revalidation.name);
                 }
                 None
             }
@@ -341,16 +341,16 @@ impl<S: Stack> Service<S> {
     fn hop<'a>(
         &self,
         request: &mut HttpRequest,
-        asked: Option<&Revalidation>,
+        revalidation: Option<&Revalidation>,
         exchange: &'a Exchange,
         place: &Place<'_>,
     ) -> Result<Hop<'a>, HttpError> {
-        let offered = coding::offer(request, S::DECODES);
+        let coding_offer = coding::offer(request, S::DECODES);
         name_the_body(request);
 
-        let mut connection = if let Some(asked) = asked {
+        let mut connection = if let Some(revalidation) = revalidation {
             let mut question = request.clone();
-            asked.head.ask_whether_it_holds(&mut question);
+            revalidation.head.ask_whether_it_holds(&mut question);
             self.stack.open(&question)?
         } else {
             self.stack.open(request)?
@@ -382,7 +382,7 @@ impl<S: Stack> Service<S> {
             return Ok(Hop::Answered(CallerAnswer {
                 wire,
                 head,
-                offered,
+                coding_offer,
                 times: AnswerTimes {
                     asked: sent,
                     answered: arrived,
@@ -426,7 +426,7 @@ struct CallerAnswer<'a> {
     wire: Wire<'a>,
     head: Head,
     /// What the request offered.
-    offered: CodingOffer,
+    coding_offer: CodingOffer,
     times: AnswerTimes,
 }
 

@@ -532,10 +532,10 @@ impl ViewState<NumberText> for NumberTextState {
 #[test]
 fn a_frames_report_counts_that_frame_alone() {
     let number = SharedSignal::new(0);
-    let shown = NumberText {
+    let number_text = NumberText {
         number: number.clone(),
     };
-    let mut t = Tester::mount_unobserved(shown, TestWindow::default());
+    let mut t = Tester::mount_unobserved(number_text, TestWindow::default());
     t.pump();
 
     number.set(1);
@@ -560,10 +560,11 @@ fn a_frames_report_counts_that_frame_alone() {
 fn host_report() -> FrameReport {
     let number = SharedSignal::new(0);
     let mut host = HeadlessHost::new(HeadlessWindow::new(800, 600));
-    let shown = NumberText {
+    let number_text = NumberText {
         number: number.clone(),
     };
-    host.attach(&shown).expect("a fresh window takes a root");
+    host.attach(&number_text)
+        .expect("a fresh window takes a root");
     for _ in 0..2 {
         let _outcome = host.pump(FRAME);
     }

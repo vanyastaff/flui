@@ -197,11 +197,11 @@ impl Doc {
     fn admit_breaks(
         &mut self,
         lines: FieldLines,
-        replaced: &mut ReplacedRanges,
+        replaced_ranges: &mut ReplacedRanges,
         since: &mut ReplacedRanges,
     ) {
         // The last first, so the places before it are still the ones the session wrote at.
-        let written: Vec<_> = replaced.written().rev().collect();
+        let written: Vec<_> = replaced_ranges.written().rev().collect();
         for range in written {
             let written = &self.text.as_str()[range.clone()];
             let Cow::Owned(kept) = admitted(written, lines) else {
@@ -222,7 +222,7 @@ impl Doc {
             }
             (self.anchor, self.caret) = (anchor, caret);
             since.record(&range, kept.len());
-            replaced.record(&range, kept.len());
+            replaced_ranges.record(&range, kept.len());
             // A replace of all that was written could take out a placeholder between two breaks.
             self.text.rewrite(range, |text| admitted(text, lines));
         }
@@ -261,11 +261,11 @@ impl Doc {
         &mut self,
         range: Utf16Range,
         text: &str,
-        replaced: &mut ReplacedRanges,
+        replaced_ranges: &mut ReplacedRanges,
     ) -> Result<TextChange, TextStoreError> {
         let bytes = utf16::byte_range(self.text.as_str(), range)?;
         self.text.replace_text(bytes.clone(), text);
-        replaced.record(&bytes, text.len());
+        replaced_ranges.record(&bytes, text.len());
         let end = bytes.start + text.len();
         self.anchor = end;
         self.caret = end;
@@ -367,11 +367,11 @@ impl Drop for EditableTextStore {
         calls.retire(observer);
         for PendingSessionWork {
             controller,
-            written,
+            written_session,
         } in owed
         {
             calls.retire(controller);
-            if let Some(WrittenSession { change }) = written {
+            if let Some(WrittenSession { change }) = written_session {
                 calls.retire(change);
             }
         }
@@ -610,11 +610,11 @@ impl EditableTextStore {
             let composition_changed = old.composing != now.composing || old.origin != now.origin;
             (changed, moved, composition_changed)
         };
-        let told = (moved || composition_changed).then(|| PlatformText::of(&now));
+        let platform_text = (moved || composition_changed).then(|| PlatformText::of(&now));
         // The value goes before the observer hears: application code that clears the field then
         // would leave this the last to hold its contents, to drop outside `calls`.
         Orphans::retire_value(now.text, calls);
-        let Some(now) = told else {
+        let Some(now) = platform_text else {
             return;
         };
         let observer = self.observer.borrow().clone();
@@ -696,7 +696,7 @@ impl EditableTextStore {
                     store: self,
                     doc,
                     ledger,
-                    replaced: ReplacedRanges::default(),
+                    replaced_ranges: ReplacedRanges::default(),
                     since: ReplacedRanges::default(),
                 };
                 body(&session);
@@ -709,25 +709,25 @@ impl EditableTextStore {
                     store: self,
                     doc: original.clone(),
                     ledger: original.ledger(),
-                    replaced: ReplacedRanges::default(),
+                    replaced_ranges: ReplacedRanges::default(),
                     since,
                 };
                 body(&mut session);
                 let Session {
                     mut doc,
                     ledger,
-                    mut replaced,
+                    mut replaced_ranges,
                     since,
                     ..
                 } = session;
                 doc.origin = ledger.origin(doc.text.as_str()).unwrap_or_default();
-                doc.text = replaced.apply(&original.text, doc.text);
-                let written = self.write_back(
+                doc.text = replaced_ranges.apply(&original.text, doc.text);
+                let written_session = self.write_back(
                     &controller,
                     generation,
                     doc,
                     since,
-                    &mut replaced,
+                    &mut replaced_ranges,
                     &original,
                 );
                 // Every content the session held is one of `original`'s, so this is where its
@@ -735,7 +735,7 @@ impl EditableTextStore {
                 self.orphans.borrow_mut().let_go(original.text);
                 self.owed.borrow_mut().push(PendingSessionWork {
                     controller,
-                    written,
+                    written_session,
                 });
             }
         }
@@ -758,7 +758,7 @@ impl EditableTextStore {
         generation: EditGeneration,
         mut doc: Doc,
         mut since: ReplacedRanges,
-        replaced: &mut ReplacedRanges,
+        replaced_ranges: &mut ReplacedRanges,
         original: &Doc,
     ) -> Option<WrittenSession> {
         // A grant that unmounted the field (its owner code detached the
@@ -769,7 +769,7 @@ impl EditableTextStore {
         // A break written over a break of the field leaves the document as it was, and may still go.
         let as_it_was = doc == *original;
         let breaks = |range: Range<usize>| doc.text.as_str()[range].contains(['\n', '\r']);
-        let breaks = replaced.written().any(breaks);
+        let breaks = replaced_ranges.written().any(breaks);
         if as_it_was && !breaks {
             return None;
         }
@@ -777,7 +777,7 @@ impl EditableTextStore {
         // field did not take, as of any other change it did not make.
         let reported = PlatformText::of(&doc);
         if breaks {
-            doc.admit_breaks(self.lines.get(), replaced, &mut since);
+            doc.admit_breaks(self.lines.get(), replaced_ranges, &mut since);
         }
         if as_it_was && doc == *original {
             return None;
@@ -801,7 +801,7 @@ impl EditableTextStore {
             // Only the composition changed: the caret stands where it stood.
             selection = held;
         } else if doc.anchor == caret {
-            selection.affinity = match replaced.beside(caret) {
+            selection.affinity = match replaced_ranges.beside(caret) {
                 Beside::Written => edited(true),
                 Beside::Changed => edited(false),
                 // The keyboard corrected the word at another place of it than the caret's.
@@ -851,10 +851,10 @@ impl EditableTextStore {
         let orphans = std::mem::take(&mut *self.orphans.borrow_mut());
         for PendingSessionWork {
             controller,
-            written,
+            written_session,
         } in owed
         {
-            if let Some(WrittenSession { change }) = written {
+            if let Some(WrittenSession { change }) = written_session {
                 if let Some((committed, on_changed)) = change {
                     if self.alive.get() {
                         self.edits.deliver(on_changed, committed.as_str(), calls);
@@ -961,7 +961,7 @@ impl EditableTextStore {
 /// wrote there, unless it was dropped.
 struct PendingSessionWork {
     controller: TextEditingController,
-    written: Option<WrittenSession>,
+    written_session: Option<WrittenSession>,
 }
 
 /// What a session written back owes besides the controller's listeners, fixed
@@ -1123,7 +1123,7 @@ struct Session<'a> {
     /// What the composition stands for as the session edits it.
     ledger: CompositionLedger,
     /// What the session wrote, by place, for the value it leaves.
-    replaced: ReplacedRanges,
+    replaced_ranges: ReplacedRanges,
     /// [`ControllerInner::since`](controller::ControllerInner::since) and what the session wrote.
     since: ReplacedRanges,
 }
@@ -1478,7 +1478,7 @@ impl TextStoreEdit for Session<'_> {
         let bytes = utf16::byte_range(self.doc.text.as_str(), range)?;
         self.since.record(&bytes, text.len());
         self.ledger.replace(self.doc.text.as_str(), bytes, text);
-        self.doc.replace(range, text, &mut self.replaced)
+        self.doc.replace(range, text, &mut self.replaced_ranges)
     }
 
     fn insert_at_selection(&mut self, text: &str) -> Result<TextChange, TextStoreError> {

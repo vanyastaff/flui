@@ -54,7 +54,7 @@ fn once_each(asked: &[Tile]) -> bool {
 /// Red-check: a view loads for itself.
 /// ```diff
 /// src/loader.rs
-/// -            .find(|there| there.source.has_the_tiles_of(source) && there.wanted == wanted)
+/// -            .find(|there| there.source.has_the_tiles_of(source) && there.format == format)
 /// +            .find(|_| false)
 /// ```
 #[test]
@@ -86,7 +86,7 @@ fn a_page_that_comes_back_has_its_map() {
     world.map().jump_to(camera(0.0, 0.1, 2.0));
     world.t.pump();
     world.t.pump();
-    assert_eq!(world.seen().len(), 0);
+    assert_eq!(world.tile_pictures().len(), 0);
     shown.set([true, false]);
     world.map().jump_to(camera(0.0, 0.0, 2.0));
     world.t.pump();
@@ -116,11 +116,11 @@ fn a_map_gives_back_what_it_does_not_show() {
     let _ = there_and_back(&mut world);
     let asked = there_and_back(&mut world);
     assert_eq!(world.asked().len(), asked, "all was kept");
-    let before = world.seen();
+    let before = world.tile_pictures();
     let notice = SystemNotice::MemoryPressure(MemoryPressureLevel::Moderate);
     world.t.platform().notify(notice);
     world.until_quiet();
-    assert_eq!(world.seen(), before, "what is shown stays");
+    assert_eq!(world.tile_pictures(), before, "what is shown stays");
     assert_eq!(world.asked().len(), asked, "and is not asked for again");
     let _ = there_and_back(&mut world);
     assert!(world.asked().len() > asked, "the rest was given back");

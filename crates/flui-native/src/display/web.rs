@@ -2230,7 +2230,7 @@ mod events {
         permission: RefCell<Option<(JsValue, Option<Listener>)>>,
         /// The `ScreenDetails` object being followed and the screen it named as
         /// current when last looked at.
-        followed: RefCell<Option<FollowedScreen>>,
+        followed_screen: RefCell<Option<FollowedScreen>>,
         /// The listeners on the `ScreenDetails` object.
         details: RefCell<Vec<Listener>>,
         /// The listeners on each listed screen: its size or pixel ratio changed.
@@ -2263,7 +2263,7 @@ mod events {
                 signal,
                 active: Rc::clone(active),
                 permission: RefCell::new(None),
-                followed: RefCell::new(None),
+                followed_screen: RefCell::new(None),
                 details: RefCell::new(Vec::new()),
                 screens: RefCell::new(Vec::new()),
                 generation: Cell::new(0),
@@ -2308,7 +2308,7 @@ mod events {
                 self.set_details(None);
                 return;
             }
-            if self.followed.borrow().is_none() {
+            if self.followed_screen.borrow().is_none() {
                 let Some(details) = self.get_screen_details().await else {
                     return;
                 };
@@ -2371,7 +2371,7 @@ mod events {
 
         /// Follow the screen list and the screen the window is on.
         fn watch_details(&self, this: &Rc<Self>, details: &JsValue) {
-            *self.followed.borrow_mut() = Some(FollowedScreen {
+            *self.followed_screen.borrow_mut() = Some(FollowedScreen {
                 details: details.clone(),
                 current: get(details, "currentScreen"),
             });
@@ -2405,10 +2405,10 @@ mod events {
         /// pixel ratio without the list changing is otherwise never seen.
         fn watch_screens(&self) {
             let listed = self
-                .followed
+                .followed_screen
                 .borrow()
                 .as_ref()
-                .and_then(|followed| get(&followed.details, "screens"))
+                .and_then(|followed_screen| get(&followed_screen.details, "screens"))
                 .map_or_default(|screens| js_sys::Array::from(&screens).to_vec());
             let listeners: Vec<Listener> = listed
                 .iter()
@@ -2448,17 +2448,17 @@ mod events {
         /// metrics changed and the cadence it was measured at still holds.
         fn current_screen_changed(&self) {
             let moved = {
-                let mut followed = self.followed.borrow_mut();
-                let Some(followed) = followed.as_mut() else {
+                let mut followed_screen = self.followed_screen.borrow_mut();
+                let Some(followed_screen) = followed_screen.as_mut() else {
                     return;
                 };
-                let now = get(&followed.details, "currentScreen");
-                let moved = match (&followed.current, &now) {
+                let now = get(&followed_screen.details, "currentScreen");
+                let moved = match (&followed_screen.current, &now) {
                     (Some(before), Some(now)) => !js_sys::Object::is(before, now),
                     (None, None) => false,
                     _ => true,
                 };
-                followed.current = now;
+                followed_screen.current = now;
                 moved
             };
             if let Some(displays) = self.displays.upgrade() {
@@ -2482,7 +2482,7 @@ mod events {
                 let old = (
                     std::mem::take(&mut *self.details.borrow_mut()),
                     std::mem::take(&mut *self.screens.borrow_mut()),
-                    self.followed.borrow_mut().take(),
+                    self.followed_screen.borrow_mut().take(),
                 );
                 drop(old);
             }

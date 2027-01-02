@@ -11,7 +11,7 @@ use flui_painting::paint::{BlendMode, FilterQuality};
 /// How a draw filters its image: its [`FilterQuality`] over the levels its texture has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ImageSampling {
-    minified: MinifyFilter,
+    minify_filter: MinifyFilter,
     /// `FilterQuality::High`: the Mitchell cubic of level zero where the draw magnifies
     /// along both axes (ADR-0457 §1).
     cubic: bool,
@@ -33,7 +33,7 @@ impl ImageSampling {
     /// The sampling of a draw at `quality` over a texture of `levels` levels, `None` where
     /// it has level zero alone.
     pub(crate) fn new(quality: FilterQuality, levels: Option<u32>) -> Self {
-        let minified = match (quality, levels) {
+        let minify_filter = match (quality, levels) {
             (FilterQuality::None, _) => MinifyFilter::Nearest,
             (FilterQuality::Medium | FilterQuality::High, Some(levels)) => {
                 MinifyFilter::Trilinear { levels }
@@ -41,7 +41,7 @@ impl ImageSampling {
             _ => MinifyFilter::Bilinear,
         };
         Self {
-            minified,
+            minify_filter,
             cubic: quality == FilterQuality::High,
         }
     }
@@ -317,7 +317,7 @@ impl TexelRead {
                 ..level_zero
             };
         }
-        let levels = match sampling.minified {
+        let levels = match sampling.minify_filter {
             MinifyFilter::Nearest => {
                 return Self {
                     bits: KERNEL_NEAREST << READ_KERNEL_SHIFT,

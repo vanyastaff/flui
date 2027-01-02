@@ -38,7 +38,7 @@ struct CompiledShader {
     module: BuiltOnce<wgpu::ShaderModule>,
     /// What naga read of the text, where a stage of it was asked for as bytecode.
     #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
-    parsed: BuiltOnce<Result<Arc<ParsedShader>, NotWritten>>,
+    parsed_shader: BuiltOnce<Result<Arc<ParsedShader>, NotWritten>>,
 }
 
 impl PartialEq for Shader {
@@ -69,7 +69,7 @@ impl Shader {
             text,
             module: BuiltOnce::default(),
             #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
-            parsed: BuiltOnce::default(),
+            parsed_shader: BuiltOnce::default(),
         }))
     }
 
@@ -90,24 +90,24 @@ impl Shader {
 
     /// What naga reads of the text, once for every stage and pipeline.
     #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
-    pub(super) fn parsed(&self) -> Result<Arc<ParsedShader>, NotWritten> {
-        let (parsed, _) = self
+    pub(super) fn parsed_shader(&self) -> Result<Arc<ParsedShader>, NotWritten> {
+        let (parsed_shader, _) = self
             .0
-            .parsed
+            .parsed_shader
             .get_or_build(|| ParsedShader::read(&self.wgsl()).map(Arc::new));
-        parsed
+        parsed_shader
     }
 
     /// Lets go of what naga read, some 0.3 MiB: a stage asked for after that reads it again.
     #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
     pub(crate) fn forget_parsed(&self) {
-        self.0.parsed.forget();
+        self.0.parsed_shader.forget();
     }
 
     /// Whether what naga read is there.
     #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
     pub(crate) fn is_parsed(&self) -> bool {
-        self.0.parsed.get().is_some()
+        self.0.parsed_shader.get().is_some()
     }
 
     /// The module of the shader on `device`, the one it is a shader of, and how it was found:

@@ -525,11 +525,11 @@ impl HeldInput {
         &mut self,
         stroke: Keystroke,
         keymap: &Keymap,
-        delivered: &mut DeliveryCount,
+        delivery_count: &mut DeliveryCount,
         send: impl FnOnce() -> crate::Result<()>,
         echo: impl FnOnce() -> crate::Result<()>,
     ) -> crate::Result<()> {
-        delivered.send(&stroke, send)?;
+        delivery_count.send(&stroke, send)?;
         self.record(stroke, keymap);
         if matches!(stroke, Keystroke::Press(_) | Keystroke::Release(_)) {
             echo()?;
@@ -669,11 +669,11 @@ impl HeldButtons {
         &mut self,
         button: u8,
         pressed: bool,
-        delivered: &mut DeliveryCount,
+        delivery_count: &mut DeliveryCount,
         send: impl FnOnce() -> crate::Result<()>,
         echo: impl FnOnce() -> crate::Result<()>,
     ) -> crate::Result<()> {
-        delivered.send(&ActingInput, send)?;
+        delivery_count.send(&ActingInput, send)?;
         if pressed {
             self.0 |= Self::bit(button);
         } else {

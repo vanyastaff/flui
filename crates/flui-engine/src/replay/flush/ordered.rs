@@ -760,8 +760,8 @@ mod gradient_ramp_tests {
         // Next draw that does not touch the ramp allows the ledger to evict it.
         ledger.advance_tick();
         ramp.begin_draw(ledger.tick());
-        let evicted = evict_to(&mut ledger, &mut [&mut ramp], 0);
-        assert_eq!(evicted.bytes, ramp_bytes(32));
+        let eviction_result = evict_to(&mut ledger, &mut [&mut ramp], 0);
+        assert_eq!(eviction_result.bytes, ramp_bytes(32));
         let done = SubmissionSerial::default();
         ledger.sweep(done, done);
         assert_eq!(ledger.measure(&mut [&mut ramp]).transient, 0);

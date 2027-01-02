@@ -240,8 +240,8 @@ mod tests {
         }
     }
 
-    fn posted<W: Send>(admitted: PostOutcome<W>) -> super::Slot<W> {
-        match admitted {
+    fn posted<W: Send>(post_outcome: PostOutcome<W>) -> super::Slot<W> {
+        match post_outcome {
             PostOutcome::Posted(slot) => slot,
             PostOutcome::Deferred => panic!("expected room"),
         }

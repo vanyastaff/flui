@@ -102,7 +102,7 @@ pub(super) struct Tip {
     pub(super) link: LayerLink,
     pub(super) target: SubtreeAnchor,
     pub(super) site: RefCell<Option<Site>>,
-    pub(super) said: RefCell<TipText>,
+    pub(super) tip_text: RefCell<TipText>,
     reasons: Cell<Reasons>,
     /// The reasons that held when the user sent the tip away or pressed the view. Each counts again
     /// once it has ended.
@@ -115,24 +115,24 @@ pub(super) struct Tip {
     /// Whether this one has the pointer, and the focus, of the tip around it.
     taken: Cell<[bool; 2]>,
     wait: RefCell<Option<(Then, TaskToken)>>,
-    shown: RefCell<Option<ShownTip>>,
+    shown_tip: RefCell<Option<ShownTip>>,
 }
 
 impl Tip {
-    pub(super) fn new(said: TipText) -> Rc<Self> {
+    pub(super) fn new(tip_text: TipText) -> Rc<Self> {
         Rc::new_cyclic(|this| Self {
             this: Weak::clone(this),
             link: LayerLink::new(),
             target: SubtreeAnchor::new(),
             site: RefCell::new(None),
-            said: RefCell::new(said),
+            tip_text: RefCell::new(tip_text),
             reasons: Cell::default(),
             dismissed: Cell::default(),
             around: RefCell::new(Weak::new()),
             covered: Default::default(),
             taken: Cell::default(),
             wait: RefCell::new(None),
-            shown: RefCell::new(None),
+            shown_tip: RefCell::new(None),
         })
     }
 
@@ -169,7 +169,10 @@ impl Tip {
     /// Takes the pointer and the focus over from the view around, or gives them back: a tip that
     /// says nothing leaves them to it. `change` tells the view around of each that changed hands.
     fn take_over(&self, change: impl Fn(&Self, usize, bool)) {
-        let (reasons, speaks) = (self.reasons.get(), !self.said.borrow().message.is_empty());
+        let (reasons, speaks) = (
+            self.reasons.get(),
+            !self.tip_text.borrow().message.is_empty(),
+        );
         let now = [reasons.hovered && speaks, reasons.focused && speaks];
         let before = self.taken.replace(now);
         let Some(around) = self.around() else {
@@ -225,13 +228,13 @@ impl Tip {
     /// Shows the tip after a wait if it is wanted and does not show: never in the build that runs.
     fn wait_to_show(&self) {
         if self.is_wanted() && !self.is_shown() {
-            let delay = self.said.borrow().hover_delay.max(WAY_TO_THE_TIP);
+            let delay = self.tip_text.borrow().hover_delay.max(WAY_TO_THE_TIP);
             self.after(delay, Then::Show);
         }
     }
 
     fn is_wanted(&self) -> bool {
-        self.own_reasons() != Reasons::default() && !self.said.borrow().message.is_empty()
+        self.own_reasons() != Reasons::default() && !self.tip_text.borrow().message.is_empty()
     }
 
     /// The reasons that count: not dismissed, nor taken over by a view inside this one.
@@ -250,7 +253,7 @@ impl Tip {
             (true, true) | (false, false) => drop(self.wait.take()),
             (true, false) => {
                 if !reasons.at_once() && !self.reads_along() {
-                    let delay = self.said.borrow().hover_delay;
+                    let delay = self.tip_text.borrow().hover_delay;
                     self.after(delay, Then::Show);
                 } else if !self.show() {
                     // The focus may come before the first layout.
@@ -262,7 +265,7 @@ impl Tip {
                 if ended.focused {
                     self.hide();
                 } else if ended.held {
-                    let time = self.said.borrow().reading_time;
+                    let time = self.tip_text.borrow().reading_time;
                     self.after(time, Then::Hide);
                 } else {
                     self.after(WAY_TO_THE_TIP, Then::Hide);
@@ -272,7 +275,7 @@ impl Tip {
     }
 
     pub(super) fn is_shown(&self) -> bool {
-        self.shown.borrow().is_some()
+        self.shown_tip.borrow().is_some()
     }
 
     /// Whether another tip is open or has just closed.
@@ -333,7 +336,7 @@ impl Tip {
         }) else {
             return true;
         };
-        let Some(placed) = self.place() else {
+        let Some(placement) = self.place() else {
             return false;
         };
         let mut failure = FirstPanic::new();
@@ -341,7 +344,7 @@ impl Tip {
             failure.contain(|| open.give_way());
         }
         let tip = Weak::clone(&self.this);
-        let entry = OverlayEntry::new(move |ctx| layer::shown(&tip, placed, ctx));
+        let entry = OverlayEntry::new(move |ctx| layer::shown(&tip, placement, ctx));
         let tip = Weak::clone(&self.this);
         let escape = focus.register_global_key_handler(Rc::new(move |event| {
             let is_escape = matches!(event.state, KeyState::Down(_))
@@ -355,7 +358,7 @@ impl Tip {
                 _ => KeyEventResult::Ignored,
             }
         }));
-        drop(self.shown.replace(Some(ShownTip {
+        drop(self.shown_tip.replace(Some(ShownTip {
             overlay: overlay.clone(),
             entry: entry.clone(),
             _escape: escape.ok(),
@@ -400,7 +403,7 @@ impl Tip {
 
     fn hide(&self) {
         drop(self.wait.take());
-        let Some(shown) = self.shown.take() else {
+        let Some(shown_tip) = self.shown_tip.take() else {
             return;
         };
         // Its layer goes without an exit event.
@@ -410,14 +413,14 @@ impl Tip {
         self.forget_ended();
         let now = (self.site.borrow().as_ref())
             .and_then(|site| site.clock.as_ref().map(|(_, timer)| timer.now()));
-        shown.overlay.tips().closed(&self.this, now);
-        shown.entry.remove();
+        shown_tip.overlay.tips().closed(&self.this, now);
+        shown_tip.entry.remove();
     }
 
     /// The view was built anew: what shows says what it says now.
-    pub(super) fn say(&self, said: TipText) {
-        let is_silent = said.message.is_empty();
-        drop(self.said.replace(said));
+    pub(super) fn say(&self, tip_text: TipText) {
+        let is_silent = tip_text.message.is_empty();
+        drop(self.tip_text.replace(tip_text));
         // The view around is in the middle of a build too.
         self.take_over(|around, axis, takes| {
             if takes {
@@ -428,8 +431,8 @@ impl Tip {
         });
         if is_silent {
             self.hide();
-        } else if let Some(shown) = &*self.shown.borrow() {
-            shown.entry.mark_needs_build();
+        } else if let Some(shown_tip) = &*self.shown_tip.borrow() {
+            shown_tip.entry.mark_needs_build();
         } else {
             self.wait_to_show();
         }
@@ -451,8 +454,8 @@ impl Tip {
 
     /// What the tip shows.
     pub(super) fn content(&self, ctx: &dyn BuildContext) -> BoxedView {
-        let said = self.said.borrow().clone();
-        (said.look)(&said.message, ctx)
+        let tip_text = self.tip_text.borrow().clone();
+        (tip_text.look)(&tip_text.message, ctx)
     }
 }
 

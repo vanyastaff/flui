@@ -304,7 +304,7 @@ fn adopting_a_probed_device_drops_every_window_surface() {
 /// src/surface/slot.rs
 /// +        self.size = Some(size);
 ///          if let Some(chain) = chain {
-///              let mut config = configured.chain.config.clone();
+///              let mut config = surface_settings.chain.config.clone();
 /// ```
 #[test]
 fn a_resize_whose_configure_panics_leaves_the_old_size() {
@@ -350,7 +350,7 @@ fn a_resize_whose_configure_panics_leaves_the_old_size() {
 /// unchanged frame after a latency change is skipped.
 /// ```diff
 /// src/surface/slot.rs
-///              configured.owed_configures.configured();
+///              surface_settings.owed_configures.configured();
 ///          }
 /// -        self.frame.surface_changed();
 /// ```
@@ -385,7 +385,7 @@ fn a_latency_change_repaints_the_next_frame() {
 /// without configuring, and the slot never takes up the display's range.
 /// ```diff
 /// src/surface/slot.rs
-///                  configured.color.set_display(Some(display));
+///                  surface_settings.color.set_display(Some(display));
 ///                  return Ok(());
 ///              }
 ///          }

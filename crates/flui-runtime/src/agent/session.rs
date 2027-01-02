@@ -105,7 +105,7 @@ pub struct Session {
     withdrawn: Vec<Withdrawn>,
     /// The answer of the running request, held until every line its window's lease stream held
     /// when it came has gone out.
-    answered: Option<Result<RequestAnswer, ErrorObject>>,
+    request_answer: Option<Result<RequestAnswer, ErrorObject>>,
     /// The payloads its answers carried.
     payloads: Payloads,
     /// Its subscriptions to the app's events, each a cursor on the service's log.
@@ -135,7 +135,7 @@ impl Session {
             waiting: VecDeque::new(),
             running: None,
             withdrawn: Vec::new(),
-            answered: None,
+            request_answer: None,
             payloads: Payloads::default(),
             app_subscriptions: AppSubscriptions::default(),
             leases: Leases::default(),
@@ -243,7 +243,7 @@ impl Session {
                 return;
             }
             if self.running.is_none() {
-                let Some(admitted) = self.waiting.pop_front() else {
+                let Some(admitted_request) = self.waiting.pop_front() else {
                     return;
                 };
                 let role = self
@@ -254,7 +254,7 @@ impl Session {
                     role,
                     &mut self.app_subscriptions,
                     &mut self.leases,
-                    admitted,
+                    admitted_request,
                     now,
                 ));
             }
@@ -262,7 +262,7 @@ impl Session {
                 .running
                 .as_mut()
                 .expect("BUG: a request runs once one was started");
-            if self.answered.is_none() {
+            if self.request_answer.is_none() {
                 let Some(outcome) = running.poll(&mut self.leases, &mut self.payloads, now, waker)
                 else {
                     if running.tells_queued() {
@@ -273,7 +273,7 @@ impl Session {
                     }
                     return;
                 };
-                self.answered = Some(outcome);
+                self.request_answer = Some(outcome);
             }
             // What the window wrote before it answered goes out first: a recording's `end` row
             // precedes the answer to the `recording.stop` that wrote it.
@@ -292,7 +292,7 @@ impl Session {
                 .take()
                 .expect("BUG: the request just answered is the one running");
             let outcome = self
-                .answered
+                .request_answer
                 .take()
                 .expect("BUG: the request answered before its lines went out");
             let elapsed_ms =
@@ -418,7 +418,7 @@ impl Session {
                 .collect();
         }
         let welcome = HelloReply::new(PROTOCOL_VERSION, self.shared.epoch)
-            .app(self.shared.described.app())
+            .app(self.shared.description.app())
             .capabilities(capabilities);
         let Some(bytes) = encode(&Line::hello(welcome)) else {
             self.close();
@@ -428,9 +428,9 @@ impl Session {
         // answered, so the client never holds a conversation it may not act on. The seat is the
         // last thing taken, so a conversation that holds it is always answered.
         if hello.role.is_driver()
-            && let Err(taken) = self.shared.claim_driver()
+            && let Err(seat_conflict) = self.shared.claim_driver()
         {
-            let error = match taken {
+            let error = match seat_conflict {
                 SeatConflict::Ended => ErrorObject::new(
                     ErrorCode::ShuttingDown,
                     "the app's driver went and the app is ending",
@@ -469,7 +469,7 @@ impl Session {
         if let Some(running) = &mut self.running
             && running.id == *id
             && !running.is_cancelled()
-            && self.answered.is_none()
+            && self.request_answer.is_none()
         {
             running.cancel();
         } else if let Some(turn) = self.waiting.iter().position(|waiting| waiting.id == *id)
@@ -619,7 +619,7 @@ impl Session {
             running.withdraw(&mut self.leases);
         }
         self.withdrawn.clear();
-        self.answered = None;
+        self.request_answer = None;
         self.app_subscriptions = AppSubscriptions::default();
         self.leases.end_all();
     }

@@ -74,8 +74,8 @@ fn a_value_read_in_a_callback_still_wakes_its_elements() {
     let (mut window, signals, writer) = window();
     let count = signals.signal(1_u32);
     let double = signals.computed(move |s| count.get(s) * 2);
-    let shown = CountingText::new(move |ctx| double.get(ctx).to_string());
-    window.replace_root(shown.clone());
+    let counting_text = CountingText::new(move |ctx| double.get(ctx).to_string());
+    window.replace_root(counting_text.clone());
     window.pump();
 
     writer
@@ -84,7 +84,7 @@ fn a_value_read_in_a_callback_still_wakes_its_elements() {
     assert_eq!(double.peek(&signals, |double| *double), Ok(4));
     window.pump();
 
-    assert_eq!(shown.builds.get(), 2);
+    assert_eq!(counting_text.builds.get(), 2);
     window.finish();
 }
 
@@ -122,8 +122,8 @@ fn a_value_that_fails_shows_the_error_view_until_its_source_is_good_again() {
         counted.set(counted.get() + 1);
         12 / divisor.get(s)
     });
-    let shown = CountingText::new(move |ctx| share.get(ctx).to_string());
-    window.replace_root(shown.clone());
+    let counting_text = CountingText::new(move |ctx| share.get(ctx).to_string());
+    window.replace_root(counting_text.clone());
     window.pump();
 
     let mut frame = |value: u32| {
@@ -132,7 +132,7 @@ fn a_value_that_fails_shows_the_error_view_until_its_source_is_good_again() {
             .expect("the signal is live");
         window.pump();
         window.pump();
-        (runs.get(), shown.builds.get())
+        (runs.get(), counting_text.builds.get())
     };
     // The drain runs it, then the reader's build runs it again and raises the panic there.
     assert_eq!(frame(0), (3, 2));
@@ -260,17 +260,17 @@ fn an_element_whose_first_read_failed_shows_the_value_once_it_is_good() {
     let (mut window, signals, writer) = window();
     let divisor = signals.signal(0_u32);
     let share = signals.computed(move |s| 12 / divisor.get(s));
-    let shown = CountingText::new(move |ctx| share.get(ctx).to_string());
-    window.replace_root(shown.clone());
+    let counting_text = CountingText::new(move |ctx| share.get(ctx).to_string());
+    window.replace_root(counting_text.clone());
     window.pump();
-    assert_eq!(shown.builds.get(), 1);
+    assert_eq!(counting_text.builds.get(), 1);
 
     writer
         .write(|ctx| divisor.set(ctx, 4))
         .expect("the signal is live");
     window.pump();
 
-    assert_eq!(shown.builds.get(), 2);
+    assert_eq!(counting_text.builds.get(), 2);
     window.finish();
 }
 

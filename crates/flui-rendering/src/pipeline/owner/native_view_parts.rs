@@ -61,7 +61,7 @@ impl PipelineOwner {
 
     /// Cuts out of the place what is painted after the view: at each ancestor, the children painted
     /// after the one the view is in.
-    fn cut_what_lies_over(&self, place: &ViewsPlace, cut: &mut NativeViewClip) -> Option<()> {
+    fn cut_what_lies_over(&self, place: &ViewsPlace, clip: &mut NativeViewClip) -> Option<()> {
         let &(root, _) = place.path.first()?;
         let mut placement = self.root_placement(root)?;
         let below = place.path.iter().skip(1).map(|&(ancestor, _)| ancestor);
@@ -71,7 +71,7 @@ impl PipelineOwner {
                 .skip_while(|&at| at != slot)
                 .skip(1)
             {
-                self.cut_child(ancestor, over, placement, None, cut);
+                self.cut_child(ancestor, over, placement, None, clip);
             }
             let parent = self.render_tree.get(ancestor)?;
             let child = self.render_tree.get(on_path)?;
@@ -100,10 +100,10 @@ impl PipelineOwner {
         slot: usize,
         placement: PresentedPlacement,
         within: Option<&BoxHit>,
-        cut: &mut NativeViewClip,
+        clip: &mut NativeViewClip,
     ) {
         ensure_stack(|| {
-            let _ = self.cut_child_impl(parent, slot, placement, within, cut);
+            let _ = self.cut_child_impl(parent, slot, placement, within, clip);
         });
     }
 
@@ -113,10 +113,10 @@ impl PipelineOwner {
         id: RenderId,
         placed: PresentedPlacement,
         within: Option<&BoxHit>,
-        cut: &mut NativeViewClip,
+        clip: &mut NativeViewClip,
     ) {
         for inner in self.painted_slots(id) {
-            self.cut_child(id, inner, placed, within, cut);
+            self.cut_child(id, inner, placed, within, clip);
         }
     }
 
@@ -126,7 +126,7 @@ impl PipelineOwner {
         slot: usize,
         placement: PresentedPlacement,
         within: Option<&BoxHit>,
-        cut: &mut NativeViewClip,
+        clip: &mut NativeViewClip,
     ) -> Option<()> {
         let parent = self.render_tree.get(parent_id)?;
         let id = *parent.children().get(slot)?;
@@ -138,8 +138,8 @@ impl PipelineOwner {
         let placed =
             self.child_placement((parent_id, parent), slot, (id, node), placement, None)?;
         let reaches =
-            |cut: &NativeViewClip, seen: &Rect| cut.parts.iter().any(|part| overlaps(part, seen));
-        if !reaches(cut, &placed.clip) {
+            |clip: &NativeViewClip, seen: &Rect| clip.parts.iter().any(|part| overlaps(part, seen));
+        if !reaches(clip, &placed.clip) {
             return None;
         }
         // Where the hit test asks the children outside the node's box too, as a transform has it,
@@ -149,40 +149,40 @@ impl PipelineOwner {
         // One that reaches the horizon of a perspective may be anywhere in its clip.
         let bounds = map_rect(&placed.transform, own_box).unwrap_or(placed.clip);
         let seen = bounds.intersect(&placed.clip);
-        let Some(seen) = seen.filter(|seen| !seen.is_empty() && reaches(cut, seen)) else {
+        let Some(seen) = seen.filter(|seen| !seen.is_empty() && reaches(clip, seen)) else {
             if !stays_in_size {
-                self.cut_children(id, placed, None, cut);
+                self.cut_children(id, placed, None, clip);
             }
             return None;
         };
-        let asked = match within {
+        let box_hit = match within {
             Some(within) if within.of == seen => within.clone(),
             _ => {
-                cut.asked += 1;
-                if cut.asked > ASKED {
+                clip.asked += 1;
+                if clip.asked > ASKED {
                     // Nothing more is asked, so what may reach past the box takes its clip.
-                    cut.subtract(if stays_in_size { &seen } else { &placed.clip });
+                    clip.subtract(if stays_in_size { &seen } else { &placed.clip });
                     return None;
                 }
                 BoxHit {
                     of: seen,
-                    is_taken: Points::of(seen).map(|point| !self.finds(cut.view, point)),
+                    is_taken: Points::of(seen).map(|point| !self.finds(clip.view, point)),
                 }
             }
         };
-        let [center, top, right, bottom, left, ..] = asked.is_taken;
+        let [center, top, right, bottom, left, ..] = box_hit.is_taken;
         if center && top && right && bottom && left {
-            cut.subtract(&seen);
+            clip.subtract(&seen);
             if stays_in_size {
                 return None;
             }
         }
-        self.cut_children(id, placed, Some(&asked), cut);
+        self.cut_children(id, placed, Some(&box_hit), clip);
         // A point none of its children explains is its own.
-        let points = Points::of(seen).into_iter().zip(asked.is_taken);
-        let mut unexplained = points.filter(|(point, is_taken)| *is_taken && cut.is_left(*point));
+        let points = Points::of(seen).into_iter().zip(box_hit.is_taken);
+        let mut unexplained = points.filter(|(point, is_taken)| *is_taken && clip.is_left(*point));
         if unexplained.next().is_some() {
-            cut.subtract(&seen);
+            clip.subtract(&seen);
         }
         None
     }

@@ -810,13 +810,13 @@ struct PageLog {
 #[derive(Clone, StatefulView)]
 #[view(always_rebuild)]
 struct Content {
-    seen: Rc<PageLog>,
+    page_log: Rc<PageLog>,
     kind: Kind,
     route: Place,
 }
 
 struct ContentState {
-    seen: Rc<PageLog>,
+    page_log: Rc<PageLog>,
     number: usize,
     holds: Rc<Cell<bool>>,
 }
@@ -825,10 +825,10 @@ impl StatefulView for Content {
     type State = ContentState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> ContentState {
-        let number = self.seen.count.get();
-        self.seen.count.set(number + 1);
+        let number = self.page_log.count.get();
+        self.page_log.count.set(number + 1);
         let router = Router::<Place>::of(ctx).expect("a Router is above");
-        self.seen.router.borrow_mut().get_or_insert(router);
+        self.page_log.router.borrow_mut().get_or_insert(router);
         let holds = Rc::new(Cell::new(false));
         let mounted = Mounted {
             kind: self.kind,
@@ -838,9 +838,9 @@ impl StatefulView for Content {
             run: Router::<Paper>::of(ctx).ok(),
             holds: Rc::clone(&holds),
         };
-        self.seen.mounted.borrow_mut().insert(number, mounted);
+        self.page_log.mounted.borrow_mut().insert(number, mounted);
         ContentState {
-            seen: Rc::clone(&self.seen),
+            page_log: Rc::clone(&self.page_log),
             number,
             holds,
         }
@@ -849,15 +849,15 @@ impl StatefulView for Content {
 
 impl ViewState<Content> for ContentState {
     fn build(&self, view: &Content, _ctx: &dyn BuildContext) -> impl IntoView {
-        let mut mounted = self.seen.mounted.borrow_mut();
+        let mut mounted = self.page_log.mounted.borrow_mut();
         let this = mounted.get_mut(&self.number).expect("this is mounted");
         this.route = view.route.clone();
         let content = match (view.kind, view.route.desk_of()) {
             (Kind::Shell, Some(desk)) => {
-                let (seen, number) = (Rc::clone(&self.seen), self.number);
+                let (page_log, number) = (Rc::clone(&self.page_log), self.number);
                 Outlet::new(move |paper: &Paper, _ctx: &dyn BuildContext| {
                     Content {
-                        seen: Rc::clone(&seen),
+                        page_log: Rc::clone(&page_log),
                         kind: Kind::Inner(number),
                         route: Place::desk(desk, paper.clone()),
                     }
@@ -867,7 +867,11 @@ impl ViewState<Content> for ContentState {
             }
             _ => SizedBox::new(10.0, 10.0).boxed(),
         };
-        let (holds, seen, number) = (Rc::clone(&self.holds), Rc::clone(&self.seen), self.number);
+        let (holds, page_log, number) = (
+            Rc::clone(&self.holds),
+            Rc::clone(&self.page_log),
+            self.number,
+        );
         NavigationBlocker::<Place>::new(content)
             .when_fn(move |_| {
                 if holds.get() {
@@ -878,13 +882,13 @@ impl ViewState<Content> for ContentState {
             })
             .on_blocked(move |_ctx, blocked| {
                 let (from, to) = (blocked.from().cloned(), blocked.to().cloned());
-                let mut told = seen.blocked.borrow_mut();
+                let mut told = page_log.blocked.borrow_mut();
                 told.push((number, from, to, blocked.cause()));
             })
     }
 
     fn dispose(&mut self) {
-        self.seen.mounted.borrow_mut().remove(&self.number);
+        self.page_log.mounted.borrow_mut().remove(&self.number);
     }
 }
 
@@ -923,14 +927,14 @@ impl ViewState<OpenPage> for OpenPageState {
 }
 
 fn application(
-    seen: &Rc<PageLog>,
+    page_log: &Rc<PageLog>,
     opens: Restore<Place>,
     rules: Rc<RefCell<Rules>>,
 ) -> impl View + use<> {
-    let seen = Rc::clone(seen);
+    let page_log = Rc::clone(page_log);
     let page = move |route: &Place, _ctx: &dyn BuildContext| {
         Content {
-            seen: Rc::clone(&seen),
+            page_log: Rc::clone(&page_log),
             kind: route.desk_of().map_or(Kind::Page, |_| Kind::Shell),
             route: route.clone(),
         }
@@ -948,7 +952,7 @@ fn application(
 /// A mounted application, and which of the model's entries and runs its pages were found to be.
 struct App {
     t: Tester,
-    seen: Rc<PageLog>,
+    page_log: Rc<PageLog>,
     router: RouterHandle<Place>,
     known: BTreeMap<Id, usize>,
     /// The handle and the page of what was found, those of what left since included.
@@ -964,10 +968,10 @@ struct App {
 impl App {
     /// `None` where the guard allows nothing to open, and no page is there to find the Router from.
     fn open(opens: Restore<Place>, model: &Model) -> Option<Self> {
-        let seen = Rc::new(PageLog::default());
-        let mut t = Tester::mount(application(&seen, opens, Rc::clone(&model.rules)));
+        let page_log = Rc::new(PageLog::default());
+        let mut t = Tester::mount(application(&page_log, opens, Rc::clone(&model.rules)));
         t.pump_for(FRAME * 10);
-        let router = seen.router.borrow().clone();
+        let router = page_log.router.borrow().clone();
         assert_eq!(router.is_none(), model.stack.is_empty(), "nothing opened");
         let router = router?;
         let told = Rc::new(Cell::new(0));
@@ -977,7 +981,7 @@ impl App {
         }));
         Some(Self {
             t,
-            seen,
+            page_log,
             router,
             known: BTreeMap::new(),
             runs: Vec::new(),
@@ -1001,7 +1005,7 @@ impl App {
         self.t.pump_for(FRAME * 10);
         self.is_told(model);
 
-        let mounted = self.seen.mounted.borrow();
+        let mounted = self.page_log.mounted.borrow();
         let on_stack = |id| {
             let mut entries = model.stack.iter();
             entries.any(|entry| entry.id == id || entry.run == Some(id))
@@ -1054,7 +1058,7 @@ impl App {
         let left: Vec<_> = new.iter().map(|number| &mounted[number].route).collect();
         assert!(left.is_empty(), "{left:?} are still mounted");
         assert_eq!(
-            self.seen
+            self.page_log
                 .popups
                 .borrow()
                 .iter()
@@ -1077,7 +1081,7 @@ impl App {
 
     /// The parts of the model that hold at once.
     fn agrees_with(&self, model: &mut Model) {
-        let told = self.seen.blocked.take();
+        let told = self.page_log.blocked.take();
         let expected: BTreeSet<_> = std::mem::take(&mut model.blocked)
             .into_iter()
             .map(|(page, from, to, cause)| (self.known[&page], from, to, cause))
@@ -1291,7 +1295,7 @@ fn follow(opens: &[Place], rules: Rules, steps: &[Step], reached: &Reached) {
                     continue;
                 };
                 let id = model.id();
-                let result = page.push_popup(popup(&app.seen.popups, id));
+                let result = page.push_popup(popup(&app.page_log.popups, id));
                 assert!(result.is_ok(), "a page on the stack opens a popup");
                 model.popups.extend(model.on_top().map(|top| (top, id)));
             }
@@ -1356,11 +1360,11 @@ fn follow(opens: &[Place], rules: Rules, steps: &[Step], reached: &Reached) {
             Step::Reopen => {
                 let saved = app.router.save();
                 app.rest(&model);
-                let (router, seen) = (app.router.clone(), Rc::clone(&app.seen));
+                let (router, page_log) = (app.router.clone(), Rc::clone(&app.page_log));
                 let results = std::mem::take(&mut app.asked);
                 drop(app);
                 assert!(
-                    seen.mounted.borrow().is_empty(),
+                    page_log.mounted.borrow().is_empty(),
                     "a page outlived its Router"
                 );
                 assert_eq!(router.push(Place::Home), Err(RouterError::Disposed));
@@ -1382,7 +1386,7 @@ fn follow(opens: &[Place], rules: Rules, steps: &[Step], reached: &Reached) {
                 let Some(&(id, number)) = chosen(*part, &on_stack) else {
                     continue;
                 };
-                app.seen.mounted.borrow()[&number].holds.set(*holds);
+                app.page_log.mounted.borrow()[&number].holds.set(*holds);
                 if *holds {
                     model.holds.insert(id);
                 } else {

@@ -106,7 +106,7 @@ struct Point {
 struct Pointer {
     device: PointerDevice,
     at: Point,
-    pressed: Vec<PressedContact>,
+    pressed_contacts: Vec<PressedContact>,
     /// The number of its contact, while it touches.
     contact: Option<u32>,
     click: Option<Click>,
@@ -162,7 +162,12 @@ impl Devices {
         self.pointers
             .iter()
             .filter(|(_, pointer)| pointer.contact.is_some())
-            .flat_map(|(id, pointer)| pointer.pressed.iter().map(|it| button_held(id, *it)))
+            .flat_map(|(id, pointer)| {
+                pointer
+                    .pressed_contacts
+                    .iter()
+                    .map(|it| button_held(id, *it))
+            })
     }
 
     /// Begins a sequence: its first press is a first click.
@@ -273,16 +278,19 @@ impl Devices {
                 .collect();
             return vec![self.touch("touchMove", &points)];
         }
-        let pressed = self.pointers.get(id).map_or(&[][..], |it| &*it.pressed);
-        let button = pressed
+        let pressed_contacts = self
+            .pointers
+            .get(id)
+            .map_or(&[][..], |it| &*it.pressed_contacts);
+        let button = pressed_contacts
             .first()
-            .and_then(|pressed| button_name(pressed.button).ok())
+            .and_then(|pressed_contact| button_name(pressed_contact.button).ok())
             .unwrap_or("none");
         vec![self.mouse(
             "mouseMoved",
             device,
             at,
-            json!({ "button": button, "buttons": mask(pressed) }),
+            json!({ "button": button, "buttons": mask(pressed_contacts) }),
         )]
     }
 
@@ -305,12 +313,12 @@ impl Devices {
                 .collect();
             return Ok(vec![self.touch("touchStart", &points)]);
         }
-        let mut pressed = self
+        let mut pressed_contacts = self
             .pointers
             .get(id)
-            .map_or_else(Vec::new, |pointer| pointer.pressed.clone());
+            .map_or_else(Vec::new, |pointer| pointer.pressed_contacts.clone());
         let clicks = self.clicks(id, button, at);
-        pressed.push(PressedContact {
+        pressed_contacts.push(PressedContact {
             button,
             clicks,
             is_certain: true,
@@ -319,7 +327,7 @@ impl Devices {
             "mousePressed",
             device,
             at,
-            json!({ "button": name, "buttons": mask(&pressed), "clickCount": clicks }),
+            json!({ "button": name, "buttons": mask(&pressed_contacts), "clickCount": clicks }),
         )])
     }
 
@@ -343,11 +351,15 @@ impl Devices {
                 .into_iter()
                 .collect());
         }
-        let Some(lifted) = pointer.pressed.iter().find(|held| held.button == button) else {
+        let Some(lifted) = pointer
+            .pressed_contacts
+            .iter()
+            .find(|held| held.button == button)
+        else {
             return Ok(Vec::new());
         };
         let left: Vec<PressedContact> = pointer
-            .pressed
+            .pressed_contacts
             .iter()
             .filter(|held| held.button != button)
             .copied()
@@ -374,7 +386,7 @@ impl Devices {
                 ),
             ));
         }
-        let typed = keys::typed(text).map_err(|control| {
+        let cluster_inputs = keys::typed(text).map_err(|control| {
             Error::not_supported(
                 "os_text_control_character",
                 format!(
@@ -383,9 +395,9 @@ impl Devices {
                 ),
             )
         })?;
-        Ok(typed
+        Ok(cluster_inputs
             .into_iter()
-            .flat_map(|typed| match typed {
+            .flat_map(|cluster_input| match cluster_input {
                 ClusterInput::Key(key) => {
                     let modifiers = self.modifiers_with(&key);
                     vec![key_down(&key, modifiers, false), key_up(&key, modifiers)]
@@ -499,8 +511,8 @@ impl Devices {
         match event {
             OsEvent::KeyUp(_) | OsEvent::PointerUp { .. } => {}
             OsEvent::Text(text) => {
-                for typed in keys::typed(text).unwrap_or_default() {
-                    if let ClusterInput::Key(key) = typed {
+                for cluster_input in keys::typed(text).unwrap_or_default() {
+                    if let ClusterInput::Key(key) = cluster_input {
                         self.hold(key, "a key typing the text", false);
                     }
                 }
@@ -536,8 +548,10 @@ impl Devices {
                         when,
                         count: clicks,
                     });
-                    pointer.pressed.retain(|held| held.button != *button);
-                    pointer.pressed.push(PressedContact {
+                    pointer
+                        .pressed_contacts
+                        .retain(|held| held.button != *button);
+                    pointer.pressed_contacts.push(PressedContact {
                         button: *button,
                         clicks,
                         is_certain,
@@ -554,7 +568,9 @@ impl Devices {
                     self.pointer(pointer, *device, css(*at, ratio));
                 }
                 if let Some(pointer) = self.pointers.get_mut(pointer) {
-                    pointer.pressed.retain(|held| held.button != *button);
+                    pointer
+                        .pressed_contacts
+                        .retain(|held| held.button != *button);
                     pointer.contact = None;
                 }
             }
@@ -590,7 +606,7 @@ impl Devices {
             .or_insert_with(|| Pointer {
                 device,
                 at,
-                pressed: Vec::new(),
+                pressed_contacts: Vec::new(),
                 contact: None,
                 click: None,
             });
@@ -628,14 +644,14 @@ impl Devices {
             left.keys.pop();
         }
         for (id, pointer) in &self.pointers {
-            let mut pressed = pointer.pressed.clone();
+            let mut pressed_contacts = pointer.pressed_contacts.clone();
             while pointer.contact.is_none()
-                && let Some(last) = pressed.pop()
+                && let Some(last) = pressed_contacts.pop()
             {
                 let Ok(button) = button_name(last.button) else {
                     continue;
                 };
-                let state = json!({ "button": button, "buttons": mask(&pressed), "clickCount": last.clicks });
+                let state = json!({ "button": button, "buttons": mask(&pressed_contacts), "clickCount": last.clicks });
                 releases.push(Release {
                     what: vec![button_held(id, last)],
                     command: left.mouse("mouseReleased", pointer.device, pointer.at, state),
@@ -664,14 +680,16 @@ impl Devices {
             Holding::Key(key) => self.keys.retain(|held| !held.key.is_same(key)),
             Holding::Button(id, button) => {
                 if let Some(pointer) = self.pointers.get_mut(id) {
-                    pointer.pressed.retain(|held| held.button != *button);
+                    pointer
+                        .pressed_contacts
+                        .retain(|held| held.button != *button);
                 }
             }
             Holding::Contacts => {
                 self.is_touched = false;
                 for pointer in self.pointers.values_mut() {
                     if pointer.contact.take().is_some() {
-                        pointer.pressed.clear();
+                        pointer.pressed_contacts.clear();
                     }
                 }
             }
@@ -690,10 +708,10 @@ impl Devices {
     }
 }
 
-fn button_held(id: &str, pressed: PressedContact) -> String {
+fn button_held(id: &str, pressed_contact: PressedContact) -> String {
     held_name(
-        &format!("{id} {}", pressed.button.name()),
-        pressed.is_certain,
+        &format!("{id} {}", pressed_contact.button.name()),
+        pressed_contact.is_certain,
     )
 }
 
@@ -772,8 +790,8 @@ fn touch_point(number: u32, at: Point) -> Value {
 }
 
 /// The buttons down, as `MouseEvent.buttons` counts them.
-fn mask(pressed: &[PressedContact]) -> u8 {
-    pressed.iter().fold(0, |mask, held| {
+fn mask(pressed_contacts: &[PressedContact]) -> u8 {
+    pressed_contacts.iter().fold(0, |mask, held| {
         mask | match held.button {
             PointerButton::Primary => 1,
             PointerButton::Secondary => 2,

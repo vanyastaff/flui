@@ -147,15 +147,15 @@ fn trim_evicts_image_textures_by_level() {
 ///
 /// ```diff
 /// src/painter/memory.rs
-/// -            let evicted = evict_to(ledger, holders, budget);
-/// +            let evicted = evict_to(ledger, &mut holders[11..12], budget);
+/// -            let eviction_result = evict_to(ledger, holders, budget);
+/// +            let eviction_result = evict_to(ledger, &mut holders[11..12], budget);
 /// ```
 ///
 /// ```diff
 /// src/painter/memory.rs
-/// -            let evicted = evict_to(ledger, holders, budget);
+/// -            let eviction_result = evict_to(ledger, holders, budget);
 /// +            let _ = budget;
-/// +            let evicted = evict_class(ledger, holders, MemoryClass::Cache);
+/// +            let eviction_result = evict_class(ledger, holders, MemoryClass::Cache);
 /// ```
 #[test]
 fn the_chunk_hold_evicts_earlier_draws_across_holders_and_keeps_the_frames_paths() {
@@ -294,7 +294,7 @@ fn the_chunk_hold_evicts_earlier_draws_across_holders_and_keeps_the_frames_paths
 /// ```diff
 /// src/painter/memory.rs
 /// -            note_overrun(ledger, holders);
-///              evicted
+///              eviction_result
 /// ```
 #[test]
 fn a_frame_of_ten_thousand_distinct_paths_reports_what_it_held_past_the_budget() {

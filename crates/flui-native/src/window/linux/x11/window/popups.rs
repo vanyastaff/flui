@@ -116,15 +116,15 @@ impl PopupHost for X11Window {
         self.popup_visual().is_some()
     }
 
-    fn open_popup(&self, show: &PopupShow, placed: PopupPosition) -> Option<(HeldPopup, bool)> {
-        let place = place_of(placed)?;
-        let native = PopupWindow::open(self, self.popup_visual(), place, placed.page).ok()?;
+    fn open_popup(&self, show: &PopupShow, position: PopupPosition) -> Option<(HeldPopup, bool)> {
+        let place = place_of(position)?;
+        let native = PopupWindow::open(self, self.popup_visual(), place, position.page).ok()?;
         let taken_away = Rc::new(Cell::new(None));
         let heard = LoopPopup {
             window: self.window_ref(),
             id: show.id,
             xid: native.xid.get(),
-            page: placed.page,
+            page: position.page,
             taken_away: Rc::clone(&taken_away),
         };
         // The menu ends the hold of the pointer a window has, this one or another.
@@ -144,13 +144,13 @@ impl PopupHost for X11Window {
         Some((HeldPopup { window, taken_away }, stays))
     }
 
-    fn move_popup(&self, popup: &HeldPopup, placed: PopupPosition) -> bool {
-        let Some(place) = place_of(placed) else {
+    fn move_popup(&self, popup: &HeldPopup, position: PopupPosition) -> bool {
+        let Some(place) = place_of(position) else {
             return false;
         };
-        popup.window.place(place, placed.page);
+        popup.window.place(place, position.page);
         let xid = popup.window.xid.get();
-        self.input.popup_placed(xid, placed.page);
+        self.input.popup_placed(xid, position.page);
         true
     }
 
@@ -180,8 +180,8 @@ impl PopupHost for X11Window {
 type Place = ((i16, i16), (u16, u16));
 
 /// The place of `placed`; `None` past the numbers X11 holds.
-fn place_of(placed: PopupPosition) -> Option<Place> {
-    let Bounds { origin, size } = placed.surface;
+fn place_of(position: PopupPosition) -> Option<Place> {
+    let Bounds { origin, size } = position.surface;
     let at = (origin.x.try_into().ok()?, origin.y.try_into().ok()?);
     Some((
         at,

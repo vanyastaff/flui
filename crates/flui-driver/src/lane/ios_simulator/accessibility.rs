@@ -131,7 +131,7 @@ pub struct HostScreen {
     pub children_unread: Option<WalkCutoff>,
     /// The most lasting cut the read met anywhere, if any: what a reader of the whole read acts
     /// on (a press's retry, `Tree::truncated`).
-    pub cut: Option<WalkCutoff>,
+    pub cutoff: Option<WalkCutoff>,
 }
 
 impl HostScreen {
@@ -142,7 +142,7 @@ impl HostScreen {
             frame,
             elements,
             children_unread: None,
-            cut: None,
+            cutoff: None,
         }
     }
 }
@@ -482,7 +482,7 @@ pub struct ScreenWalk<E> {
     /// Why the screen's own children were left unread, if they were.
     pub children_unread: Option<WalkCutoff>,
     /// The most lasting cut the walk met anywhere, if any.
-    pub cut: Option<WalkCutoff>,
+    pub cutoff: Option<WalkCutoff>,
     /// Whether any of the walk's cuts was an element gone ([`WalkCutoff::is_gone`]), read from the
     /// same records as `cut`: what a source that answers a gone element as a refusal is asked
     /// about.
@@ -501,7 +501,7 @@ impl<E> ScreenWalk<E> {
                 .collect::<Vec<ScreenElement>>(),
         );
         screen.children_unread = self.children_unread;
-        screen.cut = self.cut;
+        screen.cutoff = self.cutoff;
         screen
     }
 }
@@ -513,14 +513,14 @@ pub struct ChildList<E> {
     pub children: Vec<E>,
     /// What left the list short of the parent's children, if anything: [`WalkCutoff::ListGone`] for
     /// the parent gone, [`WalkCutoff::Bound`] for a child there past the bound.
-    pub cut: Option<WalkCutoff>,
+    pub cutoff: Option<WalkCutoff>,
 }
 
 impl<E> ChildList<E> {
     /// Whether the list is short of the parent's children.
     #[must_use]
     pub const fn is_cut(&self) -> bool {
-        self.cut.is_some()
+        self.cutoff.is_some()
     }
 }
 
@@ -541,7 +541,7 @@ pub fn list_children<E>(
     let mut children = Vec::new();
     loop {
         let index = children.len();
-        let cut = match child_at(index) {
+        let cutoff = match child_at(index) {
             Ok(Some(child)) if index < bound => {
                 children.push(child);
                 continue;
@@ -551,7 +551,7 @@ pub fn list_children<E>(
             Ok(None) => None,
             Err(error) => return Err(error),
         };
-        return Ok(ChildList { children, cut });
+        return Ok(ChildList { children, cutoff });
     }
 }
 
@@ -577,14 +577,14 @@ pub fn walk_screen<S: ScreenSource>(
 ) -> std::result::Result<ScreenWalk<S::Element>, ProviderError> {
     let mut walk = ScreenWalker {
         visited: 0,
-        cut: None,
+        cutoff: None,
         met_gone: false,
     };
     let level = walk.children_of(source, screen, 0)?;
     Ok(ScreenWalk {
         elements: level.children,
         children_unread: level.unread,
-        cut: walk.cut,
+        cutoff: walk.cutoff,
         met_gone: walk.met_gone,
     })
 }
@@ -593,7 +593,7 @@ pub fn walk_screen<S: ScreenSource>(
 struct ScreenWalker {
     visited: usize,
     /// The most lasting cut met.
-    cut: Option<WalkCutoff>,
+    cutoff: Option<WalkCutoff>,
     /// Whether any cut met was an element gone.
     met_gone: bool,
 }
@@ -609,7 +609,7 @@ impl ScreenWalker {
     /// marks the level and the walk together.
     fn cut(&mut self, level: &mut Option<WalkCutoff>, cause: WalkCutoff) {
         *level = WalkCutoff::with(*level, cause);
-        self.cut = WalkCutoff::with(self.cut, cause);
+        self.cutoff = WalkCutoff::with(self.cutoff, cause);
         self.met_gone |= cause.is_gone();
     }
 
@@ -626,8 +626,8 @@ impl ScreenWalker {
         )?;
         self.visited += listed.children.len();
         let mut unread = None;
-        if let Some(cut) = listed.cut {
-            self.cut(&mut unread, cut);
+        if let Some(cutoff) = listed.cutoff {
+            self.cut(&mut unread, cutoff);
         }
         let mut children = Vec::with_capacity(listed.children.len());
         for handle in listed.children {
@@ -645,8 +645,8 @@ impl ScreenWalker {
                 // Past the depth only whether a child is there is asked: one there, or the
                 // element gone before it said, leaves its children unread.
                 let probe = list_children(|index| source.child_at(&handle, index), 0)?;
-                if let Some(cut) = probe.cut {
-                    self.cut(&mut element.children_unread, cut);
+                if let Some(cutoff) = probe.cutoff {
+                    self.cut(&mut element.children_unread, cutoff);
                 }
                 Vec::new()
             } else {

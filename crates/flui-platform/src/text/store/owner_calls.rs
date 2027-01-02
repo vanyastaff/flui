@@ -204,8 +204,8 @@ impl OwnerCalls {
                 Some(value)
             }
             Err(payload) => {
-                let parked = if held { None } else { gate.take_parked() };
-                self.keep_in_order(payload, parked, unwinding);
+                let held_failure = if held { None } else { gate.take_parked() };
+                self.keep_in_order(payload, held_failure, unwinding);
                 None
             }
         }
@@ -225,16 +225,16 @@ impl OwnerCalls {
     fn keep_in_order(
         &mut self,
         payload: Box<dyn Any + Send>,
-        parked: Option<HeldFailure>,
+        held_failure: Option<HeldFailure>,
         unwinding: bool,
     ) {
-        match parked {
-            Some(parked) if parked.while_unwinding && !unwinding => {
+        match held_failure {
+            Some(held_failure) if held_failure.while_unwinding && !unwinding => {
                 self.keep(payload);
-                self.keep(parked.payload);
+                self.keep(held_failure.payload);
             }
-            Some(parked) => {
-                self.keep(parked.payload);
+            Some(held_failure) => {
+                self.keep(held_failure.payload);
                 self.keep(payload);
             }
             None => self.keep(payload),
@@ -257,8 +257,8 @@ impl OwnerCalls {
         match caught(call) {
             Ok(value) => Some(value),
             Err(payload) => {
-                let parked = gate.and_then(CommitGate::take_parked);
-                self.keep_in_order(payload, parked, unwinding);
+                let held_failure = gate.and_then(CommitGate::take_parked);
+                self.keep_in_order(payload, held_failure, unwinding);
                 None
             }
         }

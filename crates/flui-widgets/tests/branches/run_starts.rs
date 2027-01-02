@@ -9,7 +9,7 @@ use super::*;
 impl App {
     /// Take the page that stands between two runs off the stack.
     fn dismiss_between(&mut self) {
-        let page = self.seen.between.take().expect("the page was built");
+        let page = self.page_log.between.take().expect("the page was built");
         assert_eq!(page.dismiss(), Ok(true));
         self.settle();
     }
@@ -80,9 +80,9 @@ fn two_runs_side_by_side_in_a_parked_run_restore_as_two() {
         (1, 3)
     );
     // A handle of a run counts the depth from its own level.
-    let library = app.seen.library.borrow().clone().expect("the handle");
+    let library = app.page_log.library.borrow().clone().expect("the handle");
     assert_eq!(library.save().run_starts(), start(1));
-    let tabs = app.seen.tabs.borrow().clone().expect("the handle");
+    let tabs = app.page_log.tabs.borrow().clone().expect("the handle");
     assert_eq!(tabs.save().run_starts(), start(2));
 
     app.push("/search");
@@ -281,7 +281,7 @@ fn a_run_of_another_variant_is_saved_without_a_start() {
 #[test]
 fn a_handle_of_a_run_that_left_saves_its_last_route() {
     let mut app = App::open(&["/about", "/search"]);
-    let tabs = app.seen.tabs.borrow().clone().expect("the handle");
+    let tabs = app.page_log.tabs.borrow().clone().expect("the handle");
     assert_eq!(app.router().pop(), Ok(true));
     app.settle();
     let saved = tabs.save();

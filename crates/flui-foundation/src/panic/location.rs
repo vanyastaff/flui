@@ -147,11 +147,11 @@ pub(crate) fn claim(mark: Mark, payload: &(dyn Any + Send)) -> LocationSlot {
 /// this thread, so the next catch claims it.
 #[cfg_attr(not(debug_assertions), inline)]
 #[cfg_attr(debug_assertions, cold, inline(never))]
-pub(crate) fn record_resume(located: &LocationSlot, payload: &(dyn Any + Send)) {
+pub(crate) fn record_resume(location: &LocationSlot, payload: &(dyn Any + Send)) {
     #[cfg(debug_assertions)]
-    imp::record_resume(located.get().cloned(), payload);
+    imp::record_resume(location.get().cloned(), payload);
     #[cfg(not(debug_assertions))]
-    let _ = (located, payload);
+    let _ = (location, payload);
 }
 
 /// Record that `payload` leaves its holder as a bare box, which keeps no

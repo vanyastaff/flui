@@ -117,7 +117,7 @@ impl TextLeaders {
     }
 
     pub(super) fn iter(&self) -> impl Iterator<Item = &TextLeader> {
-        self.0.iter().map(|measured| &measured.leader)
+        self.0.iter().map(|measured_leader| &measured_leader.leader)
     }
 
     /// Publishes `leaders` in place of the ones held, and answers whether they are others. One that
@@ -150,8 +150,8 @@ impl TextLeaders {
 
     /// The text is laid out again: each place is measured at the next paint.
     pub(super) fn laid_out(&mut self) {
-        for measured in &mut self.0 {
-            measured.forget();
+        for measured_leader in &mut self.0 {
+            measured_leader.forget();
         }
     }
 
@@ -164,13 +164,16 @@ impl TextLeaders {
         text: impl FnOnce() -> T,
     ) {
         let text = LazyCell::new(text);
-        for measured in &self.0 {
-            let Some(place) = measured.place(|| LazyCell::force(&text)) else {
+        for measured_leader in &self.0 {
+            let Some(place) = measured_leader.place(|| LazyCell::force(&text)) else {
                 continue;
             };
-            let leader =
-                LeaderLayer::with_offset(measured.leader.link, place.size, place.origin + scroll)
-                    .with_parts(Arc::clone(&place.parts));
+            let leader = LeaderLayer::with_offset(
+                measured_leader.leader.link,
+                place.size,
+                place.origin + scroll,
+            )
+            .with_parts(Arc::clone(&place.parts));
             ctx.publish_leader(leader);
         }
     }

@@ -231,13 +231,13 @@ fn accept_loop(listener: &TcpListener, shared: &Arc<Shared>) {
         // a connection is refused with a 503 on its own thread, at most
         // `MAX_REFUSALS` at once; past those it is closed at once, so a client
         // that opens connections without end gets no thread for each.
-        let (held, work): (ConnectionSlot, fn(&mut TcpStream, &Shared)) =
-            if let Some(held) = ConnectionSlot::take(shared, Count::Connections) {
-                (held, |stream, shared| {
+        let (connection_slot, work): (ConnectionSlot, fn(&mut TcpStream, &Shared)) =
+            if let Some(connection_slot) = ConnectionSlot::take(shared, Count::Connections) {
+                (connection_slot, |stream, shared| {
                     let _ = serve_connection(stream, shared);
                 })
-            } else if let Some(held) = ConnectionSlot::take(shared, Count::Refusals) {
-                (held, |stream, _| {
+            } else if let Some(connection_slot) = ConnectionSlot::take(shared, Count::Refusals) {
+                (connection_slot, |stream, _| {
                     let busy = Response::text("503 Service Unavailable", "too many connections\n");
                     refuse(stream, busy, Instant::now() + REFUSAL);
                 })
@@ -249,11 +249,11 @@ fn accept_loop(listener: &TcpListener, shared: &Arc<Shared>) {
             .name("flui-dev-server-conn".into())
             .spawn(move || {
                 let mut stream = stream;
-                work(&mut stream, &held.shared);
+                work(&mut stream, &connection_slot.shared);
                 // The place is given back before the socket closes: a client
                 // that has read its answer to the close finds it free when it
                 // connects again.
-                drop(held);
+                drop(connection_slot);
                 drop(stream);
             });
     }

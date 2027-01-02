@@ -188,11 +188,11 @@ impl TextureUpdates {
         let mut left_frames = FxHashSet::<TextureId>::default();
         let mut left_surfaces = FxHashSet::<TextureId>::default();
         for (id, pending) in newer {
-            let held = match &index {
+            let texture_entry_slot = match &index {
                 Some(index) => index.get(&id).copied(),
                 None => self.find(id),
             };
-            match (held, pending) {
+            match (texture_entry_slot, pending) {
                 (Some(TextureEntrySlot::Frame(at)), Pending::Image(image)) => {
                     let older = std::mem::replace(&mut self.frames[at].1, image);
                     replaced.push(Pending::Image(older));

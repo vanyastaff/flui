@@ -291,9 +291,9 @@ impl Tests {
     /// # Errors
     ///
     /// The first of what kept one back.
-    fn write(self, found: &[FoundDefect], launch: &str) -> CliResult<()> {
+    fn write(self, found_defects: &[FoundDefect], launch: &str) -> CliResult<()> {
         let mut kept_back = Ok(());
-        for ((file, name), found) in self.0.into_iter().zip(found) {
+        for ((file, name), found) in self.0.into_iter().zip(found_defects) {
             kept_back = kept_back.and(written(&file, &name, found, launch));
         }
         kept_back
@@ -334,8 +334,8 @@ fn tested_package(file: &Path) -> Option<PathBuf> {
 }
 
 /// Writes the test `name` of `found` to `file`, and says so.
-fn written(file: &Path, name: &str, found: &FoundDefect, launch: &str) -> CliResult<()> {
-    let source = found
+fn written(file: &Path, name: &str, found_defect: &FoundDefect, launch: &str) -> CliResult<()> {
+    let source = found_defect
         .to_test(&CodegenOptions::new(name, launch))
         .map_err(|error| CliError::Usage(printable(&error)))?;
     write_new(file, &source)?;

@@ -121,14 +121,14 @@ impl crate::host::WindowAccessibility for WebAccessibility {
 
 impl PlatformAccessibility for WebAccessibility {
     fn publish(&self, update: &TreeUpdate) {
-        let Some(handed) = self.shared.publish(update) else {
+        let Some(offered_update) = self.shared.publish(update) else {
             return;
         };
         if !self.shared.is_active() {
             return;
         }
         if let Some(page) = self.page() {
-            page.submit(Work::Publish(handed.take()));
+            page.submit(Work::Publish(offered_update.take()));
         }
     }
 
@@ -536,10 +536,10 @@ impl Page {
         let applied = self.tree.borrow_mut().mirror.apply(update);
         let ops = match applied {
             Ok(ops) => ops,
-            Err(refused) => {
-                tracing::warn!(%refused, "an accessibility update was not mirrored");
+            Err(mirror_error) => {
+                tracing::warn!(%mirror_error, "an accessibility update was not mirrored");
                 // The whole tree stands on its own; a subtree never will.
-                if refused != MirrorError::Subtree && !self.asked_again.replace(true) {
+                if mirror_error != MirrorError::Subtree && !self.asked_again.replace(true) {
                     self.shared.notify_activation(true);
                 }
                 return;

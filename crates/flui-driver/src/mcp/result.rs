@@ -67,7 +67,7 @@ pub(super) fn of(row: &Row, answer: Result<Answer, ErrorObject>, budget: Budget)
 /// `session_holds`.
 pub(super) fn say(result: &mut Value, news: News, lists_holds: bool) {
     let News {
-        lost,
+        session_loss,
         kept_in,
         trace_failed,
         let_go: _,
@@ -83,8 +83,8 @@ pub(super) fn say(result: &mut Value, news: News, lists_holds: bool) {
         let said = format!("The trace kept until now ended before the calls did: {why}");
         content.insert(0, text(said));
     }
-    if let Some(lost) = lost {
-        content.insert(0, text(said_of(lost, lists_holds)));
+    if let Some(session_loss) = session_loss {
+        content.insert(0, text(said_of(session_loss, lists_holds)));
         result["_meta"] = json!({ CONNECTION: "replaced" });
     }
 }
@@ -127,10 +127,10 @@ fn text(text: impl Into<String>) -> Value {
 
 /// What a model is told once after its connection broke: true with no record of what it held,
 /// since the app lets go of a lease that ends (ADR-0421 §2).
-fn said_of(lost: SessionLoss, lists_holds: bool) -> String {
+fn said_of(session_loss: SessionLoss, lists_holds: bool) -> String {
     let holds: Vec<&str> = Hold::ALL.iter().map(|hold| hold.name()).collect();
     let holds = holds.join(", ");
-    let mut said = match lost {
+    let mut said = match session_loss {
         SessionLoss::Connection => format!(
             "The connection to the app broke and was replaced. The app released everything the \
              earlier one held ({holds}). It is the same app: handles read before are still good."

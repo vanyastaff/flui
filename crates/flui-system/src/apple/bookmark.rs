@@ -52,11 +52,11 @@ impl WaitFlag {
         run: impl FnOnce(Box<dyn FnOnce() -> T + Send>),
         work: impl FnOnce(&Self) -> T + Send + 'static,
     ) -> ResolveHold {
-        let waited = Self(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+        let wait_flag = Self(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
             true,
         )));
-        let hold = WaitedHold(waited.clone());
-        run(Box::new(move || work(&waited)));
+        let hold = WaitedHold(wait_flag.clone());
+        run(Box::new(move || work(&wait_flag)));
         ResolveHold::new(hold)
     }
 
@@ -158,7 +158,7 @@ mod foundation {
     /// access is held, a fresher bookmark when Foundation called it stale.
     /// No scope is started once nobody waits (`waited`). Off the main thread
     /// only.
-    fn resolve(payload: &[u8], waited: &WaitFlag) -> GrantResult {
+    fn resolve(payload: &[u8], wait_flag: &WaitFlag) -> GrantResult {
         let data = NSData::with_bytes(payload);
         let mut stale = Bool::NO;
         // SAFETY: `stale` outlives the call, which writes it once.
@@ -175,7 +175,7 @@ mod foundation {
         let file = url_path(&url)
             .and_then(PickedFile::try_new)
             .ok_or(malformed)?;
-        let started = waited.start_scope(|| {
+        let started = wait_flag.start_scope(|| {
             // SAFETY: a method of a URL that takes nothing; a start that
             // succeeded is stopped once, when its scope drops.
             unsafe { url.startAccessingSecurityScopedResource() }
@@ -234,7 +234,7 @@ mod foundation {
             // hold keeps the scope from being started for nobody.
             WaitFlag::hold(
                 |work| self.queue.dispatch(answer, busy, work),
-                move |waited| resolve(grant.payload(), waited),
+                move |wait_flag| resolve(grant.payload(), wait_flag),
             )
         }
     }
@@ -256,8 +256,8 @@ mod tests {
         let asking = std::sync::Arc::clone(&asked);
         let hold = WaitFlag::hold(
             |work| *queued.borrow_mut() = Some(work),
-            move |waited: &WaitFlag| {
-                waited.start_scope(|| {
+            move |wait_flag: &WaitFlag| {
+                wait_flag.start_scope(|| {
                     asking.store(true, std::sync::atomic::Ordering::Relaxed);
                     true
                 })

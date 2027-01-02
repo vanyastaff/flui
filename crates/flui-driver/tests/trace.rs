@@ -458,7 +458,7 @@ fn evidence_is_kept_once_and_past_the_budget_becomes_a_gap() {
     // lists them, and a replay that skipped a command did not match.
     let replayed = trace::replay(&trace, &mut counter()).expect("the replay runs");
     assert_eq!(replayed.divergence, None, "{replayed:?}");
-    assert_eq!(replayed.skipped.len(), 2);
+    assert_eq!(replayed.skipped_commands.len(), 2);
     assert!(!replayed.matched());
     assert!(
         trace.evidence("evidence/../trace.jsonl").is_err(),
@@ -1711,7 +1711,10 @@ fn an_app_launch_row_is_skipped_by_a_replay_and_written_as_no_call_by_codegen() 
     assert_eq!(replayed.replayed, 0, "{replayed:?}");
     assert_eq!(replayed.refused, None, "{replayed:?}");
     assert_eq!(replayed.divergence, None, "{replayed:?}");
-    let skipped = replayed.skipped.first().expect("the launch row is skipped");
+    let skipped = replayed
+        .skipped_commands
+        .first()
+        .expect("the launch row is skipped");
     assert_eq!((skipped.seq, skipped.method.as_str()), (1, "app.launch"));
     assert!(
         skipped.reason.contains("begins or ends a session"),
@@ -1833,7 +1836,7 @@ fn a_trace_of_the_apps_own_captures_replays() {
     let (_agent, mut same) = attach(1.0);
     let replayed = trace::replay(&trace, &mut same).expect("the replay runs");
     assert_eq!(replayed.divergence, None, "{replayed:?}");
-    assert_eq!(replayed.skipped.len(), 2, "{replayed:?}");
+    assert_eq!(replayed.skipped_commands.len(), 2, "{replayed:?}");
     let (_agent, mut rescaled) = attach(2.0);
     let replayed = trace::replay(&trace, &mut rescaled).expect("the replay runs");
     assert_eq!(

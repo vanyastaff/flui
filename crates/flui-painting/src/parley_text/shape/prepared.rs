@@ -188,7 +188,7 @@ impl PreparedStyles {
             placed: OnceLock::new(),
             // Until a narrower box has ended its lines.
             stable_widths: StableWidths::around(width.max(advance), advance, f32::INFINITY),
-            counted: None,
+            counted_lines: None,
             read: AtomicBool::new(false),
         };
         if advance > width {

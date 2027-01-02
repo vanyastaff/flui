@@ -87,7 +87,7 @@ enum MapDraw {
     Ends,
 }
 
-fn drawn(world: &mut World) -> Vec<MapDraw> {
+fn map_draws(world: &mut World) -> Vec<MapDraw> {
     let commands = world.t.frame().shown_commands();
     (commands.iter())
         .filter_map(|shown| {
@@ -131,7 +131,7 @@ fn first_point(mesh: &LineMesh) -> [f32; 2] {
 fn until_streets(world: &mut World, count: usize) {
     world.until("the streets are here", |world| {
         let lines = |it: &MapDraw| matches!(it, MapDraw::Lines(..));
-        drawn(world).into_iter().filter(lines).count() == count
+        map_draws(world).into_iter().filter(lines).count() == count
     });
 }
 
@@ -147,21 +147,21 @@ fn each_layer_lies_over_all_tiles() {
     // Half a level nearer than the size the tiles of level 1 are made for.
     let mut world = world(server(), camera(0.0, 0.0, 2.5), || style(STREET));
     until_streets(&mut world, 8);
-    let drawn = drawn(&mut world);
+    let map_draws = map_draws(&mut world);
     let side = 512.0 * 0.5_f64.exp2();
     let corners = [(-1.0, -1.0), (0.0, -1.0), (-1.0, 0.0), (0.0, 0.0)];
-    assert_eq!(drawn.len(), 16, "{drawn:#?}");
+    assert_eq!(map_draws.len(), 16, "{map_draws:#?}");
     for (at, (column, row)) in corners.into_iter().enumerate() {
         let (left, top) = (256.0 + column * side, 256.0 + row * side);
-        let MapDraw::Ground(place, GROUND) = drawn[at] else {
-            panic!("{:?} is no ground", drawn[at]);
+        let MapDraw::Ground(place, GROUND) = map_draws[at] else {
+            panic!("{:?} is no ground", map_draws[at]);
         };
         assert!(
             near(place, Rect::from_ltwh(left, top, side, side)),
             "{place:?}"
         );
-        let MapDraw::Areas(place, WATER) = drawn[4 + at] else {
-            panic!("{:?} is no water", drawn[4 + at]);
+        let MapDraw::Areas(place, WATER) = map_draws[4 + at] else {
+            panic!("{:?} is no water", map_draws[4 + at]);
         };
         let half = side / 2.0;
         assert!(
@@ -169,8 +169,8 @@ fn each_layer_lies_over_all_tiles() {
             "{place:?}"
         );
         for (layer, width, color) in [(8, 9.0, EDGE), (12, 6.0, STREET)] {
-            let MapDraw::Lines(begins, is_wide, is, _) = drawn[layer + at] else {
-                panic!("{:?} is no street", drawn[layer + at]);
+            let MapDraw::Lines(begins, is_wide, is, _) = map_draws[layer + at] else {
+                panic!("{:?} is no street", map_draws[layer + at]);
             };
             let away = (begins.x - left).hypot(begins.y - (top + side * 0.75));
             assert!(away < 0.01, "{begins:?} of {left}, {top}");
@@ -185,7 +185,7 @@ fn each_layer_lies_over_all_tiles() {
 /// Red-check: another colour is another source.
 /// ```diff
 /// src/sheet.rs
-/// -            && *self.loader.wanted() == wanted(source, ratio)
+/// -            && *self.loader.format() == format(source, ratio)
 /// +            && self.style.borrow().as_ref() == source.style()
 /// ```
 #[test]
@@ -198,18 +198,18 @@ fn another_colour_draws_the_same_shapes() {
     until_streets(&mut world, 8);
     world.until_quiet();
     let asked = world.server.requests().len();
-    let before = drawn(&mut world);
+    let before = map_draws(&mut world);
     color.set(Color::RED);
     // The page reads where the map is, and is built again.
     world.map().jump_to(camera(0.0, 0.001, 2.0));
     world.t.pump();
-    let after = drawn(&mut world);
-    let meshes = |drawn: &[MapDraw], of: Color| -> Vec<usize> {
+    let after = map_draws(&mut world);
+    let meshes = |map_draws: &[MapDraw], of: Color| -> Vec<usize> {
         let address = |it: &MapDraw| match it {
             MapDraw::Lines(.., color, address) if *color == of => Some(*address),
             _ => None,
         };
-        drawn.iter().filter_map(address).collect()
+        map_draws.iter().filter_map(address).collect()
     };
     assert_eq!(meshes(&before, STREET).len(), 4);
     assert_eq!(meshes(&after, Color::RED), meshes(&before, STREET));
@@ -274,9 +274,9 @@ fn a_translucent_layer_is_one_group() {
     let faint = STREET.with_alpha(0x80);
     let mut world = world(server(), camera(0.0, 0.0, 2.0), move || style(faint));
     until_streets(&mut world, 8);
-    let drawn = drawn(&mut world);
-    let group = drawn.iter().position(|it| *it == MapDraw::Group);
-    let group = &drawn[group.expect("a group")..];
+    let map_draws = map_draws(&mut world);
+    let group = map_draws.iter().position(|it| *it == MapDraw::Group);
+    let group = &map_draws[group.expect("a group")..];
     assert_eq!(group.len(), 6, "{group:#?}");
     assert_eq!(group[5], MapDraw::Ends);
     assert!((group[1..5].iter()).all(|it| matches!(it, MapDraw::Lines(.., STREET, _))));
@@ -291,8 +291,8 @@ fn a_tile_above_lies_under_those_that_are_here() {
     server.respond(address((2, 1, 1)), ScriptedResponse::ok(broken));
     let mut world = world(server, camera(0.0, 0.0, 3.0), || style(STREET));
     until_streets(&mut world, 8);
-    let drawn = drawn(&mut world);
-    let grounds: Vec<_> = (drawn.iter().enumerate())
+    let map_draws = map_draws(&mut world);
+    let grounds: Vec<_> = (map_draws.iter().enumerate())
         .filter_map(|(at, it)| match it {
             MapDraw::Ground(place, _) => Some((at, place.width().round())),
             _ => None,
@@ -308,7 +308,7 @@ fn lines(world: &mut World) -> Vec<(Color, f64)> {
         MapDraw::Lines(_, width, color, _) => Some((color, width)),
         _ => None,
     };
-    drawn(world).into_iter().filter_map(line).collect()
+    map_draws(world).into_iter().filter_map(line).collect()
 }
 
 /// A layer that begins between two zooms of one level of tiles is there from it on, and a dense display
@@ -362,7 +362,7 @@ fn other_rules_draw_other_shapes() {
     });
     world.until("the water is here", |world| {
         let water = |it: &MapDraw| matches!(it, MapDraw::Areas(..));
-        drawn(world).iter().filter(|it| water(it)).count() == 4
+        map_draws(world).iter().filter(|it| water(it)).count() == 4
     });
     assert_eq!(lines(&mut world), []);
     kind.set("primary");
@@ -451,9 +451,9 @@ fn the_streets_of_openstreetmap_are_drawn() {
     });
     world.until("the areas are here", |world| {
         let areas = |it: &MapDraw| matches!(it, MapDraw::Areas(..));
-        drawn(world).iter().filter(|it| areas(it)).count() == 6 * 4
+        map_draws(world).iter().filter(|it| areas(it)).count() == 6 * 4
     });
-    let mut colors: Vec<_> = (drawn(&mut world).into_iter())
+    let mut colors: Vec<_> = (map_draws(&mut world).into_iter())
         .filter_map(|it| match it {
             MapDraw::Areas(_, color) | MapDraw::Lines(_, _, color, _) => Some(color),
             _ => None,

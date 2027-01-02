@@ -356,14 +356,14 @@ impl TryConvert<rec::HostInput> for HostInput {
                 // A report recorded without its frame names none, and is no report.
                 presented: presented.and_then(|presented| {
                     let frame = presented.frame?;
-                    let shown = ShownFrame::new(
+                    let shown_frame = ShownFrame::new(
                         FrameEpoch::from_raw(frame.epoch),
                         SurfaceGeneration::from_raw(frame.surface),
                         EventTime::from_nanos(presented.at),
                     );
                     Some(match presented.refresh.and_then(cadence) {
-                        Some(refresh) => shown.refresh(refresh),
-                        None => shown,
+                        Some(refresh) => shown_frame.refresh(refresh),
+                        None => shown_frame,
                     })
                 }),
             },

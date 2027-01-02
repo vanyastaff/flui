@@ -275,8 +275,8 @@ pub trait Lane: Send {
     /// # Errors
     ///
     /// As [`Self::send`].
-    fn send_counted(&mut self, event: &OsEvent, delivered: &mut DeliveryCount) -> Result<()> {
-        delivered
+    fn send_counted(&mut self, event: &OsEvent, delivery_count: &mut DeliveryCount) -> Result<()> {
+        delivery_count
             .send(event, || self.send(event))
             .map_err(Error::from)
     }
@@ -478,7 +478,7 @@ pub fn send_guarded(lane: &mut dyn Lane, events: &[OsEvent]) -> Result<()> {
     }
     drop(ending);
     panicked.resume();
-    let (Some((delivered, sent)), Some(released)) = (sent, released) else {
+    let (Some((delivery_count, sent)), Some(released)) = (sent, released) else {
         // A panic of the run's was discarded for one that is unwinding already.
         return Err(Error::Lane {
             lane: name,
@@ -487,7 +487,7 @@ pub fn send_guarded(lane: &mut dyn Lane, events: &[OsEvent]) -> Result<()> {
         });
     };
     // Once an input of the run reached the device, whatever ends it says how much went out.
-    let partly = |failure: Error| match delivered.effect(events.len()) {
+    let partly = |failure: Error| match delivery_count.effect(events.len()) {
         Some(effect) => failure.after_partly_sent(effect),
         None => failure,
     };
@@ -565,10 +565,10 @@ fn send_each(lane: &mut dyn Lane, name: &str, events: &[OsEvent]) -> (DeliveryCo
         None => Ok(()),
     };
     let undisturbed = |lane: &mut dyn Lane| undisturbed(name, lane.guard());
-    let mut delivered = DeliveryCount::default();
+    let mut delivery_count = DeliveryCount::default();
     let mut send = |lane: &mut dyn Lane, event: &OsEvent| {
         undisturbed(&mut *lane)?;
-        delivered.begin_event();
+        delivery_count.begin_event();
         let sent = if let OsEvent::Pause(pause) = event {
             pacing::slices(*pause)
                 .try_for_each(|slice| {
@@ -582,20 +582,21 @@ fn send_each(lane: &mut dyn Lane, name: &str, events: &[OsEvent]) -> (DeliveryCo
                 })
                 .map(|()| lane.waited(*pause))
         } else {
-            lane.send_counted(event, &mut delivered).map_err(|failure| {
-                // What a person did during the event is why its checks failed: they moved the window
-                // or the mouse, or hold a key. An effect the failure names itself is said nowhere
-                // else, so it stays.
-                if failure.effect().is_none()
-                    && let Err(interruption) = no_person(&mut *lane)
-                {
-                    tracing::debug!("a person's input ended the run, after which: {failure}");
-                    return interruption;
-                }
-                failure
-            })
+            lane.send_counted(event, &mut delivery_count)
+                .map_err(|failure| {
+                    // What a person did during the event is why its checks failed: they moved the window
+                    // or the mouse, or hold a key. An effect the failure names itself is said nowhere
+                    // else, so it stays.
+                    if failure.effect().is_none()
+                        && let Err(interruption) = no_person(&mut *lane)
+                    {
+                        tracing::debug!("a person's input ended the run, after which: {failure}");
+                        return interruption;
+                    }
+                    failure
+                })
         };
-        delivered.end_event(sent.is_ok());
+        delivery_count.end_event(sent.is_ok());
         sent
     };
     // Input that came during the last event still ends the run: it may have changed what the
@@ -604,7 +605,7 @@ fn send_each(lane: &mut dyn Lane, name: &str, events: &[OsEvent]) -> (DeliveryCo
         .iter()
         .try_for_each(|event| send(&mut *lane, event))
         .and_then(|()| undisturbed(lane));
-    (delivered, sent)
+    (delivery_count, sent)
 }
 
 /// Release what `lane` holds where no caller may be left to retry (the worker ending, a job that

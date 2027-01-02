@@ -236,7 +236,13 @@ impl DrawSegment {
             } else if let Some(named) = ResidentMeshBatch::named_by(&mut run) {
                 resident.follow(self, at, named, ink, &mut joins);
             }
-            match rebased_run(&run, bases, tess.absorbed, resident.absorbed, at.kept) {
+            match rebased_run(
+                &run,
+                bases,
+                tess.absorbed,
+                resident.absorbed,
+                at.kept_glyph_counts,
+            ) {
                 None if run.is_of_glyphs() => {
                     joins = Joins::AfterCull;
                 }
@@ -286,10 +292,10 @@ fn rebased_run(
     bases: ArenaBases,
     absorbed: usize,
     resident_absorbed: usize,
-    kept: Option<KeptGlyphCounts<'_>>,
+    kept_glyph_counts: Option<KeptGlyphCounts<'_>>,
 ) -> Option<DrawRun> {
-    let range = kept
-        .and_then(|kept| kept.of(run))
+    let range = kept_glyph_counts
+        .and_then(|kept_glyph_counts| kept_glyph_counts.of(run))
         .unwrap_or_else(|| run.range());
     if range.is_empty() {
         return None;

@@ -159,7 +159,7 @@ fn run_until_idle(
     clock: &ManualClock,
     mounted: (UiRuntime, HostParts, Leased),
 ) -> (UiRuntime, HostParts, Leased) {
-    let (mut runtime, held, window) = mounted;
+    let (mut runtime, host_parts, window) = mounted;
     // Run turns at each wake until nothing is listed, as a host's loop does.
     let mut half = UnsettledCauses::new(clock.now());
     for _ in 0..16 {
@@ -182,7 +182,7 @@ fn run_until_idle(
         "a still root leaves the runtime idle within a few frames: {:?}",
         half.causes().collect::<Vec<_>>()
     );
-    (runtime, held, window)
+    (runtime, host_parts, window)
 }
 
 fn wait_until(window: &Leased, condition: Condition, timeout_ms: u64) -> AgentAnswer<WaitOutcome> {
@@ -969,12 +969,12 @@ fn a_settlement_answers_settled_waits_behind_its_own_first_failure() {
         // The settlement comes past the wait's deadline.
         clock.advance(Duration::from_millis(20));
         armed.store(row.settlement_fails, Ordering::SeqCst);
-        let settled = flui_foundation::panic::catch(|| {
+        let settle_outcome = flui_foundation::panic::catch(|| {
             runtime.settle_frame(FrameSettlement::new(address, epoch, row.verdict))
         });
         armed.store(false, Ordering::SeqCst);
 
-        match settled {
+        match settle_outcome {
             Ok(applied) => {
                 assert!(
                     !row.settlement_fails,

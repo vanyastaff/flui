@@ -451,7 +451,7 @@ fn hold_on_both_sizes(
     let [small_rows, large_rows] = SCALING_ROWS;
     let (small_work, small_window, small) = cost(small_rows);
     let (large_work, large_window, large) = cost(large_rows);
-    let held = baselines().hold_scaling(
+    let baseline_holds = baselines().hold_scaling(
         (small_name, &small_window.counters(), &small),
         (large_name, &large_window.counters(), &large),
     );
@@ -459,7 +459,7 @@ fn hold_on_both_sizes(
         small_work, large_work,
         "the change does the same work over {small_rows} rows as over {large_rows}"
     );
-    (held, small_work)
+    (baseline_holds, small_work)
 }
 
 /// One row's signal changes: that row rebuilds and updates its leaf, and

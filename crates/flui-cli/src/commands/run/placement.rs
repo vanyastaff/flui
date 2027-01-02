@@ -200,7 +200,7 @@ impl Placer {
     pub(crate) fn place(
         &self,
         sources: Shapes,
-        changed: &[NonSourceChange],
+        non_source_changes: &[NonSourceChange],
         requested: Option<Tier>,
     ) -> PendingEdit {
         let mut placement = Placement {
@@ -238,7 +238,7 @@ impl Placer {
                 (None, None) => {}
             }
         }
-        for change in self.held.iter().chain(changed) {
+        for change in self.held.iter().chain(non_source_changes) {
             match change {
                 NonSourceChange::Read { path } => {
                     raise(Tier::Restart, Reason::Unplaced { file: path.clone() });
@@ -272,14 +272,17 @@ impl Placer {
     ///
     /// The session staged more builds, or more restarts, than a version can
     /// count.
-    pub(crate) fn stage(&mut self, placed: PendingEdit) -> Result<Version, VersionsExhausted> {
+    pub(crate) fn stage(
+        &mut self,
+        pending_edit: PendingEdit,
+    ) -> Result<Version, VersionsExhausted> {
         let version = match self.last {
             None => Version {
                 layout: 1,
                 revision: 1,
             },
             Some(last) => Version {
-                layout: if placed.placement.tier == Tier::Restart {
+                layout: if pending_edit.placement.tier == Tier::Restart {
                     last.layout.checked_add(1).ok_or(VersionsExhausted)?
                 } else {
                     last.layout
@@ -287,7 +290,7 @@ impl Placer {
                 revision: last.revision.checked_add(1).ok_or(VersionsExhausted)?,
             },
         };
-        self.staged = placed.shapes;
+        self.staged = pending_edit.shapes;
         self.held.clear();
         self.last = Some(version);
         Ok(version)
@@ -297,8 +300,8 @@ impl Placer {
     /// crate's sources, so the build that next succeeds is placed with them:
     /// the sources themselves are compared whole, the other files only by
     /// the saves that named them.
-    pub(crate) fn hold(&mut self, changed: Vec<NonSourceChange>) {
-        for change in changed {
+    pub(crate) fn hold(&mut self, non_source_changes: Vec<NonSourceChange>) {
+        for change in non_source_changes {
             if !self.held.contains(&change) {
                 self.held.push(change);
             }
@@ -408,7 +411,7 @@ declare_items!(Counter);
     fn place(edit: &Edit) -> Placement {
         let placer = Placer::new(counter_shapes(COUNTER));
         let body = || counter_shapes(&COUNTER.replacen("+= 1", "+= 2", 1));
-        let placed = match edit {
+        let pending_edit = match edit {
             Edit::Source(from, to) => {
                 assert!(COUNTER.contains(from), "the row edits the counter: {from}");
                 placer.place(counter_shapes(&COUNTER.replacen(from, to, 1)), &[], None)
@@ -435,7 +438,7 @@ declare_items!(Counter);
             ),
             Edit::Requested(tier) => placer.place(body(), &[], Some(*tier)),
         };
-        placed.placement
+        pending_edit.placement
     }
 
     /// Each kind of edit ADR-0393 §2 places, against the counter above. Fails
@@ -611,12 +614,16 @@ declare_items!(Counter);
                 item: "struct Counter".to_owned(),
             }
         );
-        let placed = Placer::new(counter_shapes(COUNTER)).place(
+        let pending_edit = Placer::new(counter_shapes(COUNTER)).place(
             counter_shapes(&COUNTER.replacen("count: u32,", "count: u64,", 1)),
             &[],
             Some(Tier::Reassemble),
         );
-        assert_eq!(placed.placement.tier, Tier::Restart, "never a lower tier");
+        assert_eq!(
+            pending_edit.placement.tier,
+            Tier::Restart,
+            "never a lower tier"
+        );
     }
 
     /// A restart-tier build gets a new layout, a reassemble and a process

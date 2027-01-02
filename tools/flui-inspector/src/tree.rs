@@ -193,7 +193,7 @@ impl Tree {
 
     /// The items in preorder.
     pub(crate) fn items(&self) -> impl ExactSizeIterator<Item = &Item> {
-        self.nodes.iter().map(|placed| &placed.item)
+        self.nodes.iter().map(|placed_item| &placed_item.item)
     }
 
     /// The item at `index` in preorder.
@@ -227,10 +227,10 @@ impl Tree {
 
     /// The item `listed` that shows where the item at `index` is: that one itself, or the closest
     /// listed one above it.
-    fn nearest(&self, index: usize, listed: ListedNodes) -> Option<&Item> {
+    fn nearest(&self, index: usize, listed_nodes: ListedNodes) -> Option<&Item> {
         self.upwards(index)
             .map(|at| self.item(at))
-            .find(|item| listed == ListedNodes::All || item.is_own)
+            .find(|item| listed_nodes == ListedNodes::All || item.is_own)
     }
 
     /// The tree of `nodes`, given in preorder with their depths, of `stage`.

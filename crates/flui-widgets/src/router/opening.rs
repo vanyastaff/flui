@@ -189,7 +189,7 @@ impl<R: Routable> RouterShared<R> {
                 continue;
             };
             self.runs.borrow_mut().extend(started);
-            self.parked.borrow_mut().push(ParkedEntries {
+            self.parked_entries.borrow_mut().push(ParkedEntries {
                 branched,
                 branch,
                 entries: entries.iter().map(|(_, entry)| entry.clone()).collect(),

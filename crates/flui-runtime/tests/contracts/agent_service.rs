@@ -360,7 +360,7 @@ fn the_tools_of_one_development_session_attach_at_once() {
     ] {
         let mut session = service
             .accept(now)
-            .unwrap_or_else(|refused| panic!("{tool} finds no place: {refused:?}"));
+            .unwrap_or_else(|accept_refusal| panic!("{tool} finds no place: {accept_refusal:?}"));
         session.receive(&hello_as(TOKEN, Some("observer")), now);
         session.poll(now, &waker);
         assert_eq!(transmitted(&mut session).len(), 1, "{tool} is greeted");

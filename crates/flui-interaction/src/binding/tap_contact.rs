@@ -303,7 +303,7 @@ impl TapContact {
         if self.is_ended() {
             return None;
         }
-        let committed = match end {
+        let committed_tap = match end {
             TapEnd::Up { at } => {
                 if let Some(at) = at {
                     self.latch_motion(at);
@@ -314,7 +314,7 @@ impl TapContact {
             }
             TapEnd::Cancel => CommittedTap::Cancel,
         };
-        self.end.set(Some(committed));
+        self.end.set(Some(committed_tap));
         (!self.delivering.get()).then(|| OwedTap(Rc::clone(self)))
     }
 

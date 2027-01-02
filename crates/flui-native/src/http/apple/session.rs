@@ -336,7 +336,7 @@ define_class!(
                     let Some(transfer) = self.ivars().get(task) else {
                         return;
                     };
-                    transfer.completed(|reached| error.map(|error| failure(error, reached)));
+                    transfer.completed(|stage| error.map(|error| failure(error, stage)));
                 },
             );
         }
@@ -452,20 +452,17 @@ fn measured(metrics: &NSURLSessionTaskMetrics) -> TransferMetrics {
     // macOS 10.15, and FLUI runs on x86_64 macOS from 10.13
     // (`version::floor`), where reading it raises an exception no Rust code
     // catches.
-    let reached = if last.responseStartDate().is_some() {
+    let stage = if last.responseStartDate().is_some() {
         ResponseStage::Response
     } else {
         ResponseStage::Nothing
     };
-    TransferMetrics {
-        multiplexed,
-        reached,
-    }
+    TransferMetrics { multiplexed, stage }
 }
 
 /// The [`HttpError`] an `NSError` stands for, for a task that got as far as
 /// `reached`: by its code in `NSURLErrorDomain`, else a failed connection.
-fn failure(error: &NSError, reached: ResponseStage) -> HttpError {
+fn failure(error: &NSError, stage: ResponseStage) -> HttpError {
     let detail = error.localizedDescription().to_string();
     if error.domain().to_string() != "NSURLErrorDomain" {
         return HttpError::Connect { detail };
@@ -481,7 +478,7 @@ fn failure(error: &NSError, reached: ResponseStage) -> HttpError {
         // NSURLErrorNetworkConnectionLost once a byte of the response
         // arrived: the connection ended inside the response, which the
         // contract calls a broken response.
-        -1005 if reached == ResponseStage::Response => HttpError::Protocol { detail },
+        -1005 if stage == ResponseStage::Response => HttpError::Protocol { detail },
         // The secure connection failed, a server certificate is bad,
         // untrusted, expired or not yet valid, or a client certificate was
         // refused or required.

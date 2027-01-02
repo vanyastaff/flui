@@ -63,7 +63,7 @@ fn check(
         "app_check".to_owned(),
         checked.lasted,
         &checked.explored,
-        checked.shown,
+        checked.step_report,
     );
     if let Some(earlier) = &earlier {
         report.hold_against(earlier);

@@ -511,7 +511,7 @@ impl SeatText for SeatTexts {
     /// Apply one recorded event to the client of the window its text input
     /// is in, with no cell borrowed.
     fn deliver(&self, wire: TextWire) {
-        let routed = (|| {
+        let routed_event = (|| {
             let mut objects = self.objects.borrow_mut();
             let TextWire { input, event } = wire;
             let event = match event {
@@ -548,7 +548,7 @@ impl SeatText for SeatTexts {
             let client = objects.window(held.window?)?.client()?;
             Some(RoutedEvent::Event(client, wire, event))
         })();
-        match routed {
+        match routed_event {
             Some(RoutedEvent::Enter(client, wire)) => client.entered(wire),
             Some(RoutedEvent::Leave(left)) => left.deliver(),
             Some(RoutedEvent::Event(client, wire, event)) => match event {

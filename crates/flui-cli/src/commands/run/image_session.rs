@@ -234,7 +234,7 @@ impl ImageSession {
         });
         let dev = match built? {
             Ok(dev) => dev,
-            Err(unserved) => return Ok(Some(unserved)),
+            Err(image_unavailable) => return Ok(Some(image_unavailable)),
         };
         // A process runs copies of the launcher and the dylib, staged now: a build after a change
         // of dependencies, this run's or another's, then writes files no process maps, which
@@ -346,8 +346,8 @@ impl ImageSession {
             }
             Err(errors) => (Err(errors), BTreeSet::new()),
         };
-        if let Some(recorded) = CompileCommand::take(&record) {
-            self.compile = Some(recorded);
+        if let Some(compile_command) = CompileCommand::take(&record) {
+            self.compile = Some(compile_command);
         }
         let built = built?;
         self.read = read;
@@ -376,7 +376,7 @@ impl ImageSession {
         let built = if dev {
             match self.build_dev() {
                 Ok(None) => self.build_image(false),
-                Ok(Some(unserved)) => Ok(Image::Unserved(unserved)),
+                Ok(Some(image_unavailable)) => Ok(Image::Unserved(image_unavailable)),
                 Err(errors) => Err(errors),
             }
         } else {
@@ -490,12 +490,12 @@ impl ImageSession {
     /// the version the placement mints, which it returns.
     fn publish(
         &mut self,
-        placed: placement::PendingEdit,
+        pending_edit: placement::PendingEdit,
         staged: &StagedExecutable,
     ) -> CliResult<placement::Version> {
         let version = self
             .placer
-            .stage(placed)
+            .stage(pending_edit)
             .map_err(|exhausted| CliError::RunFailed {
                 details: exhausted.to_string(),
             })?;
@@ -545,13 +545,13 @@ impl ImageSession {
     /// Replaces the process with one on the image `staged`, placed as `placed`, for `reason`.
     fn replace_process(
         &mut self,
-        placed: placement::PendingEdit,
+        pending_edit: placement::PendingEdit,
         staged: &StagedExecutable,
         reason: Option<ReloadReason>,
         child: &mut Option<AppChild>,
     ) -> CliResult<Reload> {
         stop_and_report(child);
-        self.publish(placed, staged)?;
+        self.publish(pending_edit, staged)?;
         self.spawn(staged, child)?;
         Ok(Reload::placed(
             ReloadReply::applied(ReloadTier::ProcessRestart),
@@ -669,8 +669,8 @@ impl ImageSession {
             Ok(Image::Staged(staged)) => staged,
             Ok(Image::Unserved(why)) => return self.fall_back(why, child),
             Err(errors) => {
-                let placed = self.placer.place(sources, &changes, requested);
-                let reason = placed_reason(&placed.placement, paths);
+                let pending_edit = self.placer.place(sources, &changes, requested);
+                let reason = placed_reason(&pending_edit.placement, paths);
                 self.placer.hold(changes);
                 if child.is_some() {
                     ui::warning(
@@ -686,45 +686,50 @@ impl ImageSession {
             }
         };
         self.warn_statics(&sources)?;
-        let placed = self.placer.place(sources, &changes, requested);
-        let reason = placed_reason(&placed.placement, paths);
-        if placed.placement.tier == placement::Tier::ProcessRestart {
-            return self.replace_process(placed, &staged, reason, child);
+        let pending_edit = self.placer.place(sources, &changes, requested);
+        let reason = placed_reason(&pending_edit.placement, paths);
+        if pending_edit.placement.tier == placement::Tier::ProcessRestart {
+            return self.replace_process(pending_edit, &staged, reason, child);
         }
         let alive = matches!(child.as_mut().map(|app| app.try_wait()), Some(Ok(None)));
         if !alive {
-            return self.replace_process(placed, &staged, Some(ReloadReason::NotRunning), child);
+            return self.replace_process(
+                pending_edit,
+                &staged,
+                Some(ReloadReason::NotRunning),
+                child,
+            );
         }
         if !self.mapped.contains(&staged) && self.mapped.len() >= self.image_limit {
             ui::step(format!(
                 "The application mapped {} images, which it never unmaps: restarting its process",
                 self.mapped.len()
             ))?;
-            return self.replace_process(placed, &staged, reason, child);
+            return self.replace_process(pending_edit, &staged, reason, child);
         }
         // Subscribed before the image is published: a subscription hears only later outcomes.
         let watched = self.outcomes.watched();
-        let tier = if placed.placement.tier == placement::Tier::Restart {
+        let tier = if pending_edit.placement.tier == placement::Tier::Restart {
             ReloadTier::Restart
         } else {
             ReloadTier::Reassemble
         };
-        let kept = kept_code::reported(&placed.kept, reported_path);
-        let version = self.publish(placed, &staged)?;
-        let settled = if watched {
+        let kept = kept_code::reported(&pending_edit.kept, reported_path);
+        let version = self.publish(pending_edit, &staged)?;
+        let reload_disposition = if watched {
             ui::step("Image rebuilt — waiting for the running application to load it")?;
             self.outcomes.settle(version)
         } else {
             None
         };
-        let Some(settled) = settled else {
+        let Some(reload_disposition) = reload_disposition else {
             ui::success("Image rebuilt — the running application is loading it")?;
             return Ok(Reload::placed(
                 ReloadReply::applied(tier).kept(kept),
                 reason,
             ));
         };
-        settled_reload(settled, kept, reason, |why| {
+        settled_reload(reload_disposition, kept, reason, |why| {
             ui::warning(format!(
                 "The application did not load the image: {} — restarting it",
                 describe_fallback(why)
@@ -739,20 +744,20 @@ impl ImageSession {
 /// applied, or a process restart `restart` runs, whose report names why the app did not apply
 /// the build. The bodies `kept` and the edit's `reason` go with either.
 fn settled_reload(
-    settled: ReloadDisposition,
+    reload_disposition: ReloadDisposition,
     kept: Vec<KeptBody>,
     reason: Option<ReloadReason>,
     restart: impl FnOnce(&ProcessFallback) -> CliResult<()>,
 ) -> CliResult<Reload> {
-    match settled {
-        ReloadDisposition::Applied(reloaded) => {
+    match reload_disposition {
+        ReloadDisposition::Applied(reload_reply) => {
             ui::success("The running application loaded the image")?;
-            Ok(Reload::placed(reloaded.kept(kept), reason))
+            Ok(Reload::placed(reload_reply.kept(kept), reason))
         }
         ReloadDisposition::RestartProcess(why) => {
             restart(&why)?;
-            let reloaded = ReloadReply::applied(ReloadTier::ProcessRestart).kept(kept);
-            Ok(Reload::placed(reloaded, reason).fell_back(why))
+            let reload_reply = ReloadReply::applied(ReloadTier::ProcessRestart).kept(kept);
+            Ok(Reload::placed(reload_reply, reason).fell_back(why))
         }
     }
 }

@@ -82,7 +82,7 @@ impl MemberNumbers {
 /// decisions they reported since the last admission, and the members' numbers.
 #[derive(Default)]
 pub(crate) struct DecisionRecorder {
-    observed: Rc<RefCell<Vec<PendingDecision>>>,
+    pending_decisions: Rc<RefCell<Vec<PendingDecision>>>,
     members: Rc<RefCell<MemberNumbers>>,
     observers: RefCell<Vec<(PresentationId, ObserverHandle)>>,
 }
@@ -152,7 +152,7 @@ impl UiRuntime {
         // Unregistering runs no observer: the borrow is already released.
         drop(outgoing);
         if !recording {
-            recorder.observed.borrow_mut().clear();
+            recorder.pending_decisions.borrow_mut().clear();
             *recorder.members.borrow_mut() = MemberNumbers::default();
             return;
         }
@@ -167,7 +167,7 @@ impl UiRuntime {
                 continue;
             }
             let window = presentation.window_id();
-            let observed = Rc::clone(&recorder.observed);
+            let pending_decisions = Rc::clone(&recorder.pending_decisions);
             let members = Rc::clone(&recorder.members);
             let registration =
                 presentation
@@ -216,7 +216,7 @@ impl UiRuntime {
                             );
                             return;
                         };
-                        observed.borrow_mut().push(PendingDecision {
+                        pending_decisions.borrow_mut().push(PendingDecision {
                             window,
                             t,
                             decision,
@@ -316,37 +316,38 @@ impl UiRuntime {
     /// each stamped with the time its arena committed it, however much later
     /// the report is admitted.
     pub(crate) fn admit_decisions(&self) {
-        let observed = std::mem::take(&mut *self.decision_recorder.observed.borrow_mut());
-        for observed in observed {
+        let pending_decisions =
+            std::mem::take(&mut *self.decision_recorder.pending_decisions.borrow_mut());
+        for pending_decision in pending_decisions {
             let sequence = |contest: Option<GestureContest>| {
                 contest
                     .and_then(GestureContest::sequence)
                     .map(RecordedSequence::from)
             };
-            let record = match observed.decision {
+            let record = match pending_decision.decision {
                 ObservedDecision::Verdict {
                     contest,
                     disposition,
                 } => InputRecord::Decision(
                     DecisionRow::new(
-                        observed.window,
+                        pending_decision.window,
                         contest.pointer(),
-                        observed.t,
+                        pending_decision.t,
                         disposition,
-                        observed.member,
+                        pending_decision.member,
                     )
                     .in_sequence(sequence(Some(contest)))
-                    .with_member_type(observed.member_type),
+                    .with_member_type(pending_decision.member_type),
                 ),
                 ObservedDecision::Deadline { contest } => InputRecord::Deadline(
                     DeadlineRow::new(
-                        observed.window,
+                        pending_decision.window,
                         contest.map(GestureContest::pointer),
-                        observed.t,
-                        observed.member,
+                        pending_decision.t,
+                        pending_decision.member,
                     )
                     .in_sequence(sequence(contest))
-                    .with_member_type(observed.member_type),
+                    .with_member_type(pending_decision.member_type),
                 ),
             };
             self.input_taps.admit(record);

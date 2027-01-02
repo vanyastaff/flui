@@ -408,12 +408,12 @@ mod lane {
             &mut self,
             target: Target,
             input: &KeyInput,
-            delivered: &mut DeliveryCount,
+            delivery_count: &mut DeliveryCount,
         ) -> Result<()> {
             let pid = self.pid;
             for stroke in self.keys.plan(input) {
                 self.checked(target, None)?;
-                self.keys.deliver(stroke, delivered, |stroke, flags| {
+                self.keys.deliver(stroke, delivery_count, |stroke, flags| {
                     quartz::keystroke(pid, stroke, flags)
                 })?;
                 if matches!(stroke, Keystroke::Repeat(..)) {
@@ -470,7 +470,7 @@ mod lane {
             &mut self,
             target: Target,
             event: &OsEvent,
-            delivered: &mut DeliveryCount,
+            delivery_count: &mut DeliveryCount,
         ) -> Result<()> {
             if let OsEvent::Scroll {
                 at,
@@ -492,7 +492,7 @@ mod lane {
                 let (vertical, horizontal) = wheel.turn(*delta_x, *delta_y, target.scale)?;
                 if vertical != 0 || horizontal != 0 {
                     let flags = self.keys.flags();
-                    delivered.send(&ActingInput, || {
+                    delivery_count.send(&ActingInput, || {
                         quartz::scroll(point, vertical, horizontal, flags)
                     })?;
                 }
@@ -513,7 +513,7 @@ mod lane {
             }
             let flags = self.keys.flags();
             self.pointer
-                .deliver(&events, delivered, |event| quartz::mouse(event, flags))
+                .deliver(&events, delivery_count, |event| quartz::mouse(event, flags))
         }
 
         /// Refuse a call that needs `permission` when the system has not granted it.
@@ -645,7 +645,11 @@ mod lane {
         /// A key event or text is a keystroke or several, a press, a release and a turn of the
         /// wheel one input each, each said once it was posted, so an event cut part way is
         /// partly sent.
-        fn send_counted(&mut self, event: &OsEvent, delivered: &mut DeliveryCount) -> Result<()> {
+        fn send_counted(
+            &mut self,
+            event: &OsEvent,
+            delivery_count: &mut DeliveryCount,
+        ) -> Result<()> {
             // `send_guarded` refuses it first; a caller that sends directly hears the same.
             if matches!(event, OsEvent::Composition(_)) {
                 return Err(crate::lane::no_composition(self.name()));
@@ -658,9 +662,9 @@ mod lane {
             // Whatever comes next, a mouse event too, would drop a repeat still unread.
             repeat_read(self.repeated.take());
             if let Some(input) = Self::key_input(event)? {
-                return self.type_keys(target, &input, delivered);
+                return self.type_keys(target, &input, delivery_count);
             }
-            self.pointer(target, event, delivered)
+            self.pointer(target, event, delivery_count)
         }
 
         fn release_all(&mut self) -> Result<()> {

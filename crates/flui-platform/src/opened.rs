@@ -72,13 +72,13 @@ impl OpenedItems {
             .filter(|url| admit(url.len() > MAX_OPENED_URL_LEN))
             .collect();
         let files: Vec<OpenedFile> = files.into_iter().filter(|_| admit(false)).collect();
-        let opened = Self {
+        let opened_items = Self {
             urls,
             files,
             target,
             launch,
         };
-        (opened, overflow)
+        (opened_items, overflow)
     }
 
     /// Whether it carries neither a URL nor a file.

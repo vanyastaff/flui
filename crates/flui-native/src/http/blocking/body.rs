@@ -22,15 +22,15 @@ impl<'a> Body<'a> {
     /// The body of the response `headers` head, which then describe what the
     /// reader sees. A body in a coding nobody offered stays as it is, its
     /// headers with it.
-    pub(super) fn of(mut wire: Wire<'a>, headers: &mut Headers, offered: CodingOffer) -> Self {
+    pub(super) fn of(mut wire: Wire<'a>, headers: &mut Headers, coding_offer: CodingOffer) -> Self {
         let length = sent_length(headers);
-        if offered == CodingOffer::BySystem && describe_by_system(headers) {
+        if coding_offer == CodingOffer::BySystem && describe_by_system(headers) {
             // Decoded, it is longer than what was sent.
             return Self::AsRead(wire);
         }
         wire.left = length;
         #[cfg(any(target_os = "windows", target_os = "android", ureq_host, test))]
-        if offered == CodingOffer::Gzip && coding_of(headers) == Coding::Gzip {
+        if coding_offer == CodingOffer::Gzip && coding_of(headers) == Coding::Gzip {
             describe_decoded(headers);
             return Self::Gunzip(Box::new(gunzip::Gunzip::new(wire)));
         }
@@ -156,21 +156,21 @@ mod gunzip {
         pub(super) fn read(&mut self) -> Result<Option<Vec<u8>>, HttpError> {
             loop {
                 match std::mem::replace(self, Self::End) {
-                    Self::Start(mut coded) => {
-                        if coded.peek(1)?.is_empty() {
+                    Self::Start(mut encoded_body) => {
+                        if encoded_body.peek(1)?.is_empty() {
                             return Ok(None);
                         }
-                        *self = Self::Member(Box::new(GzDecoder::new(coded)));
+                        *self = Self::Member(Box::new(GzDecoder::new(encoded_body)));
                     }
                     Self::Member(mut decoder) => {
                         let mut chunk = vec![0; CHUNK];
                         match decoder.read(&mut chunk) {
                             Ok(0) => {
-                                let mut coded = decoder.into_inner();
-                                if coded.peek(MAGIC.len())? != MAGIC {
+                                let mut encoded_body = decoder.into_inner();
+                                if encoded_body.peek(MAGIC.len())? != MAGIC {
                                     return Ok(None);
                                 }
-                                *self = Self::Member(Box::new(GzDecoder::new(coded)));
+                                *self = Self::Member(Box::new(GzDecoder::new(encoded_body)));
                             }
                             Ok(read) => {
                                 decoder.get_mut().quiet = 0;

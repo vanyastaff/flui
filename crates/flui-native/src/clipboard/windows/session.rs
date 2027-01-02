@@ -74,7 +74,7 @@ pub(super) struct ClipboardTurn<'thread> {
     session: ClipboardSession,
     expiring: &'thread mut ExpiringRecord<Stamp>,
     /// The write that landed in this session, stamped once it is closed.
-    landed: Option<CommittedWrite>,
+    committed_write: Option<CommittedWrite>,
 }
 
 impl<'thread> ClipboardTurn<'thread> {
@@ -87,7 +87,7 @@ impl<'thread> ClipboardTurn<'thread> {
         Some(Self {
             session,
             expiring,
-            landed: None,
+            committed_write: None,
         })
     }
 
@@ -96,8 +96,8 @@ impl<'thread> ClipboardTurn<'thread> {
     pub(super) fn close(self) {
         let owner = self.session.owner;
         drop(self.session);
-        if let Some(landed) = self.landed {
-            landed.stamp(owner, self.expiring);
+        if let Some(committed_write) = self.committed_write {
+            committed_write.stamp(owner, self.expiring);
         }
     }
 }
@@ -140,7 +140,7 @@ impl ServedClipboard for ClipboardTurn<'_> {
         // A write that failed before `EmptyClipboard` left the clipboard as it
         // was; one that failed after moved the sequence number, which the
         // recorded entry then misses.
-        self.landed = Some(CommittedWrite(entry));
+        self.committed_write = Some(CommittedWrite(entry));
         Ok(())
     }
 
@@ -372,7 +372,7 @@ impl ClipboardSession {
         formats.push(PreparedFormat::utf16(TEXT, &text)?);
         drop(text);
         for payload in extra {
-            let prepared = match payload {
+            let prepared_format = match payload {
                 TransferPayload::Text(text) => PreparedFormat::utf16(TEXT, &text)?,
                 TransferPayload::Html(markup) => PreparedFormat::html(&markup)?,
                 TransferPayload::Custom { mime, bytes } if is_html(&mime) => {
@@ -388,7 +388,7 @@ impl ClipboardSession {
                     list
                 }
             };
-            formats.push(prepared);
+            formats.push(prepared_format);
         }
 
         // SAFETY: `self` holds the clipboard open on this thread.
@@ -396,10 +396,10 @@ impl ClipboardSession {
             tracing::error!(%error, "failed to empty the clipboard for a write");
             return Err(ClipboardError::Unavailable);
         }
-        for prepared in formats {
-            let format = prepared.format;
+        for prepared_format in formats {
+            let format = prepared_format.format;
             // SAFETY: the clipboard is open on this thread and emptied above.
-            if !unsafe { prepared.hand_over() } {
+            if !unsafe { prepared_format.hand_over() } {
                 tracing::error!(format, "Win32 refused a clipboard format after emptying it");
                 return Err(ClipboardError::Unavailable);
             }
@@ -607,7 +607,7 @@ impl PreparedFormat {
                 tracing::error!(%error, "failed to allocate a clipboard format's memory");
                 ClipboardError::Unavailable
             })?;
-            let prepared = Self { format, global };
+            let prepared_format = Self { format, global };
             let ptr = GlobalLock(global);
             if ptr.is_null() {
                 tracing::error!("failed to lock a clipboard format's memory");
@@ -615,7 +615,7 @@ impl PreparedFormat {
             }
             fill(std::slice::from_raw_parts_mut(ptr.cast::<u8>(), len));
             let _ = GlobalUnlock(global);
-            Ok(prepared)
+            Ok(prepared_format)
         }
     }
 

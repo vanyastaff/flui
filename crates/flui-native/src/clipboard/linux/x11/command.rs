@@ -159,7 +159,7 @@ impl Reader {
     pub(super) fn settle(self, found: Found) {
         match self {
             Self::Text(answer) => {
-                let text = found.map(|held| match held {
+                let text = found.map(|selection_reply| match selection_reply {
                     Some(SelectionReply::Text(text)) => Some(text),
                     Some(SelectionReply::Payload(_)) | None => None,
                 });

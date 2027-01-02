@@ -165,7 +165,7 @@ pub(super) struct Shared {
     /// one conversation printed never names another's.
     pub(super) app_subscriptions: AtomicIdMint<NonZeroU32>,
     pub(super) limits: Limits,
-    pub(super) described: ApplicationDescription,
+    pub(super) description: ApplicationDescription,
     on_driver_gone: Option<Box<dyn Fn() + Send + Sync>>,
     pub(super) records_native: bool,
     pub(super) serves_window_screenshot: bool,
@@ -254,7 +254,7 @@ impl Service {
                 epoch,
                 app_subscriptions: AtomicIdMint::new(),
                 limits,
-                described: ApplicationDescription::new(app, config),
+                description: ApplicationDescription::new(app, config),
                 on_driver_gone,
                 records_native,
                 serves_window_screenshot,
@@ -274,7 +274,7 @@ impl Service {
     /// that hears `app.reloaded` asks `app.build` and `app.config` again, and each answers what stands
     /// then.
     pub fn describe(&self, app: AppDescription, config: Option<AppConfigReading>) {
-        self.shared.described.replace(app, config);
+        self.shared.description.replace(app, config);
     }
 
     /// Serve `window` to the conversations, those already open included. A stopped service
@@ -337,7 +337,7 @@ impl Service {
 impl fmt::Debug for Service {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Service")
-            .field("app", &self.shared.described.app())
+            .field("app", &self.shared.description.app())
             .field("limits", &self.shared.limits)
             .field("live", &self.shared.live.load(Ordering::SeqCst))
             .field("stopped", &self.shared.is_stopped())

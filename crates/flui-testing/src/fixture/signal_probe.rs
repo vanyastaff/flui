@@ -51,13 +51,13 @@ type Builder = Rc<dyn Fn(ProbeSignals) -> BoxedView>;
 #[derive(Clone)]
 pub struct SignalProbe {
     builder: Builder,
-    seen: Rc<ProbeReadings>,
+    probe_readings: Rc<ProbeReadings>,
 }
 
 impl std::fmt::Debug for SignalProbe {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SignalProbe")
-            .field("reads", &self.seen.reads.borrow())
+            .field("reads", &self.probe_readings.reads.borrow())
             .finish_non_exhaustive()
     }
 }
@@ -71,7 +71,7 @@ impl SignalProbe {
     {
         Self {
             builder: Rc::new(move |signals| builder(signals).into_view().boxed()),
-            seen: Rc::new(ProbeReadings::default()),
+            probe_readings: Rc::new(ProbeReadings::default()),
         }
     }
 
@@ -93,7 +93,7 @@ impl SignalProbe {
     ///
     /// Before the probe has built once.
     pub fn value(&self) -> Result<u32, SignalError> {
-        let count = self.seen.count.borrow();
+        let count = self.probe_readings.count.borrow();
         let (signal, writer) = count.as_ref().expect("the probe built before it is read");
         writer.write(|ctx| signal.peek(ctx, |v| *v))
     }
@@ -102,7 +102,7 @@ impl SignalProbe {
     /// build, so a write that rebuilt the reader adds exactly one.
     #[must_use]
     pub fn reads(&self) -> Vec<u32> {
-        self.seen.reads.borrow().clone()
+        self.probe_readings.reads.borrow().clone()
     }
 
     /// Run `f` with an [`EventContext`] opened from the probe's writer source,
@@ -115,7 +115,7 @@ impl SignalProbe {
     /// Before the probe has built once.
     pub fn write<R>(&self, f: impl FnOnce(&mut EventContext<'_>) -> R) -> R {
         let writer = self
-            .seen
+            .probe_readings
             .writer
             .borrow()
             .clone()
@@ -164,12 +164,14 @@ impl StatefulView for ProbeRoot {
 
 impl ViewState<ProbeRoot> for ProbeRootState {
     fn build(&self, view: &ProbeRoot, ctx: &dyn BuildContext) -> impl IntoView {
-        let seen = &view.probe.seen;
-        let previous = seen.count.replace(Some((self.count, self.writer.clone())));
+        let probe_readings = &view.probe.probe_readings;
+        let previous = probe_readings
+            .count
+            .replace(Some((self.count, self.writer.clone())));
         drop(previous);
-        let previous = seen.writer.replace(Some(self.writer.clone()));
+        let previous = probe_readings.writer.replace(Some(self.writer.clone()));
         drop(previous);
-        seen.reads.borrow_mut().push(self.count.get(ctx));
+        probe_readings.reads.borrow_mut().push(self.count.get(ctx));
         (view.probe.builder)(ProbeSignals {
             count: self.count,
             released: self.released,

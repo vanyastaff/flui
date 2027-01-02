@@ -627,8 +627,8 @@ fn a_released_buffer_is_drawn_into_again() {
     use std::cell::RefCell;
 
     let marks: RefCell<Vec<BufferLease>> = RefCell::default();
-    let make = |lent: &BufferLease| {
-        marks.borrow_mut().push(lent.clone());
+    let make = |buffer_lease: &BufferLease| {
+        marks.borrow_mut().push(buffer_lease.clone());
         Some(marks.borrow().len())
     };
     let destroyed: RefCell<Vec<usize>> = RefCell::default();

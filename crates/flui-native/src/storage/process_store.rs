@@ -28,7 +28,7 @@ pub(super) struct ProcessStore {
     /// [`super::process_store()`], or a test's stand-in.
     find: FindStore,
     /// What a find answered, kept for good: read with no lock.
-    found: OnceLock<FindResult>,
+    find_result: OnceLock<FindResult>,
     /// Whether a find runs, and which.
     state: CrossThreadMutex<FindState>,
     /// Signalled when a find ends, for the calls that wait for it.
@@ -68,7 +68,7 @@ enum FindState {
 /// One find, and how it ended once it has.
 #[derive(Debug, Default)]
 struct Find {
-    ended: OnceLock<FindEnd>,
+    end: OnceLock<FindEnd>,
 }
 
 /// How a find ended.
@@ -87,7 +87,7 @@ impl std::fmt::Debug for ProcessStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ProcessStore")
             .field("app", &self.app)
-            .field("found", &self.found)
+            .field("found", &self.find_result)
             .field("state", &self.state)
             .finish_non_exhaustive()
     }
@@ -103,7 +103,7 @@ struct Finding<'a> {
 
 impl Drop for Finding<'_> {
     fn drop(&mut self) {
-        let _ = self.find.ended.set(FindEnd::Panicked);
+        let _ = self.find.end.set(FindEnd::Panicked);
         let mut state = self.store.lock();
         if matches!(&*state, FindState::Running(running) if Arc::ptr_eq(running, &self.find)) {
             *state = FindState::Idle;
@@ -119,7 +119,7 @@ impl ProcessStore {
         Self {
             app,
             find,
-            found: OnceLock::new(),
+            find_result: OnceLock::new(),
             state: CrossThreadMutex::new(FindState::Idle),
             ended: CrossThreadCondvar::new(),
         }
@@ -138,28 +138,28 @@ impl ProcessStore {
     /// call finds again. A platform that names no data folder refuses every
     /// call.
     pub(super) fn store(&self) -> Result<Arc<FileStore>, StorageError> {
-        if let Some(found) = self.found.get() {
-            return found.answer();
+        if let Some(find_result) = self.find_result.get() {
+            return find_result.answer();
         }
         let mut state = self.lock();
         loop {
-            if let Some(found) = self.found.get() {
-                return found.answer();
+            if let Some(find_result) = self.find_result.get() {
+                return find_result.answer();
             }
             if let FindState::Running(running) = &*state {
                 let find = Arc::clone(running);
-                while find.ended.get().is_none() {
+                while find.end.get().is_none() {
                     self.ended.wait(&mut state);
                 }
                 // The outcome of the find this call waited for, whatever a
                 // later find has answered since.
-                match find.ended.get() {
+                match find.end.get() {
                     Some(FindEnd::Failed(kind)) => {
                         return Err(StorageError::Inaccessible { kind: *kind });
                     }
                     Some(FindEnd::Answered) => {
-                        if let Some(found) = self.found.get() {
-                            return found.answer();
+                        if let Some(find_result) = self.find_result.get() {
+                            return find_result.answer();
                         }
                     }
                     // It panicked: look again.
@@ -176,15 +176,15 @@ impl ProcessStore {
             };
             let answer = match (self.find)(&self.app) {
                 Ok(found) => {
-                    let found = found.map_or(FindResult::NoDataFolder, |store| {
+                    let find_result = found.map_or(FindResult::NoDataFolder, |store| {
                         FindResult::Store(Arc::new(store))
                     });
-                    let answer = self.found.get_or_init(|| found).answer();
-                    let _ = find.ended.set(FindEnd::Answered);
+                    let answer = self.find_result.get_or_init(|| find_result).answer();
+                    let _ = find.end.set(FindEnd::Answered);
                     answer
                 }
                 Err(error) => {
-                    let _ = find.ended.set(FindEnd::Failed(error.kind()));
+                    let _ = find.end.set(FindEnd::Failed(error.kind()));
                     Err(StorageError::Inaccessible { kind: error.kind() })
                 }
             };
@@ -396,14 +396,14 @@ mod tests {
             // before the waiter takes the lock again.
             let mut state = store.lock();
             let _ = first
-                .ended
+                .end
                 .set(FindEnd::Failed(std::io::ErrorKind::PermissionDenied));
             let later = Arc::new(Find::default());
             *state = FindState::Running(Arc::clone(&later));
             let _ = store
-                .found
+                .find_result
                 .set(FindResult::Store(Arc::new(FileStore::new(dirs))));
-            let _ = later.ended.set(FindEnd::Answered);
+            let _ = later.end.set(FindEnd::Answered);
             *state = FindState::Idle;
         }
         store.ended.notify_all();

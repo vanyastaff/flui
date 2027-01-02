@@ -2220,7 +2220,7 @@ struct LookupLog {
 /// none, or through the `Option` alone.
 #[derive(Clone)]
 struct Asker {
-    asked: LookupLog,
+    lookup_log: LookupLog,
     option_alone: bool,
 }
 
@@ -2230,7 +2230,7 @@ impl StatefulView for Asker {
     type State = AskerState;
 
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> AskerState {
-        AskerState(self.asked.clone())
+        AskerState(self.lookup_log.clone())
     }
 }
 
@@ -2261,7 +2261,7 @@ impl View for Asker {
 
     /// The same probe is the same view: a parent's rebuild does not build it.
     fn should_skip_rebuild(&self, prev: &Self) -> bool {
-        Rc::ptr_eq(&self.asked.builds, &prev.asked.builds)
+        Rc::ptr_eq(&self.lookup_log.builds, &prev.lookup_log.builds)
     }
 }
 
@@ -2302,12 +2302,12 @@ fn a_lookup_that_reads_no_field_is_woken_when_what_it_finds_moves() {
     let option = LookupLog::default();
     let readers = Group(vec![
         Asker {
-            asked: closure.clone(),
+            lookup_log: closure.clone(),
             option_alone: false,
         }
         .boxed(),
         Asker {
-            asked: option.clone(),
+            lookup_log: option.clone(),
             option_alone: true,
         }
         .boxed(),
@@ -2324,16 +2324,26 @@ fn a_lookup_that_reads_no_field_is_woken_when_what_it_finds_moves() {
         }
         .boxed()
     };
-    let seen = |asked: &LookupLog| (asked.found.get(), asked.builds.get(), asked.changes.get());
+    let seen = |lookup_log: &LookupLog| {
+        (
+            lookup_log.found.get(),
+            lookup_log.builds.get(),
+            lookup_log.changes.get(),
+        )
+    };
     let frames = Frames::mount(&view(0, None));
-    for asked in [&closure, &option] {
-        assert_eq!(seen(asked), (Some(true), 1, 0), "both found the provider");
+    for lookup_log in [&closure, &option] {
+        assert_eq!(
+            seen(lookup_log),
+            (Some(true), 1, 0),
+            "both found the provider"
+        );
     }
 
     frames.update(&view(1, None));
-    for asked in [&closure, &option] {
+    for lookup_log in [&closure, &option] {
         assert_eq!(
-            seen(asked),
+            seen(lookup_log),
             (Some(true), 1, 0),
             "a field change wakes neither"
         );
@@ -2344,9 +2354,9 @@ fn a_lookup_that_reads_no_field_is_woken_when_what_it_finds_moves() {
         second: 2,
     };
     frames.update(&view(1, Some(between)));
-    for asked in [&closure, &option] {
+    for lookup_log in [&closure, &option] {
         assert_eq!(
-            seen(asked),
+            seen(lookup_log),
             (Some(true), 2, 1),
             "an element between them that starts publishing the type wakes both"
         );

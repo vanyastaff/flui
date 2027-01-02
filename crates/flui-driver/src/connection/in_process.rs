@@ -126,11 +126,18 @@ impl InProcess {
         connection.send(ToApp::Line(super::hello_line(&token, ClientRole::Driver)?))?;
         let mut hello = None;
         let mut refused = None;
-        connection.run(0, &mut PendingReply::default(), |heard| match heard {
-            AppFrame::Hello(reply) => hello = Some(reply),
-            AppFrame::Answer(Err(error)) => refused = Some(error),
-            AppFrame::Answer(Ok(_)) | AppFrame::Queued | AppFrame::Event(_) | AppFrame::Other => {}
-        })?;
+        connection.run(
+            0,
+            &mut PendingReply::default(),
+            |app_frame| match app_frame {
+                AppFrame::Hello(reply) => hello = Some(reply),
+                AppFrame::Answer(Err(error)) => refused = Some(error),
+                AppFrame::Answer(Ok(_))
+                | AppFrame::Queued
+                | AppFrame::Event(_)
+                | AppFrame::Other => {}
+            },
+        )?;
         if let Some(error) = refused.or_else(|| connection.gone()) {
             return Err(error);
         }
@@ -171,8 +178,8 @@ impl InProcess {
     fn run(
         &mut self,
         frames: u32,
-        awaited: &mut PendingReply,
-        mut heard: impl FnMut(AppFrame),
+        pending_reply: &mut PendingReply,
+        mut app_frame: impl FnMut(AppFrame),
     ) -> Result<()> {
         self.send(ToApp::Run { frames })?;
         self.elapsed = self
@@ -180,9 +187,9 @@ impl InProcess {
             .saturating_add(self.frame.saturating_mul(frames));
         loop {
             match self.from_app.recv() {
-                Ok(FromApp::Frame(frame)) => match awaited.hear(frame)? {
+                Ok(FromApp::Frame(frame)) => match pending_reply.hear(frame)? {
                     AppFrame::Event(event) => self.events.push(event),
-                    other => heard(other),
+                    other => app_frame(other),
                 },
                 Ok(FromApp::Ran) => return Ok(()),
                 Ok(FromApp::Ended(end)) => {
@@ -212,7 +219,7 @@ impl Transport for InProcess {
     fn call(&mut self, mut call: Call) -> Result<Reply> {
         let (id, line) = self.requests.line(&call)?;
         let mut queued = call.queued.take();
-        let mut awaited = PendingReply::answer_to(id);
+        let mut pending_reply = PendingReply::answer_to(id);
         self.send(ToApp::Line(line))?;
         let mut waited = Duration::ZERO;
         let mut frames = 0;
@@ -220,7 +227,7 @@ impl Transport for InProcess {
         loop {
             let mut answer = None;
             let mut broken = None;
-            self.run(frames, &mut awaited, |heard| match heard {
+            self.run(frames, &mut pending_reply, |app_frame| match app_frame {
                 AppFrame::Answer(outcome) => answer = Some(outcome),
                 AppFrame::Queued => {
                     if let Some(queued) = queued.take() {

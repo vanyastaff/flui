@@ -131,14 +131,14 @@ pub(super) struct ElementAction(u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct Move {
     pub(super) on: Kind,
-    pub(super) deed: ElementAction,
+    pub(super) action: ElementAction,
 }
 
 impl Move {
     /// `operation` on this kind of element, whatever it is given.
     pub(super) fn whatever_given(self, operation: Operation<'_>) -> Self {
         Self {
-            deed: ElementAction::of(&operation),
+            action: ElementAction::of(&operation),
             ..self
         }
     }
@@ -202,12 +202,12 @@ pub(super) enum OfferedAction {
     Command {
         nth: usize,
         called: Option<String>,
-        given: Option<SampleArgument>,
+        argument: Option<SampleArgument>,
     },
     /// This action of one of its elements, with arguments. Without any it is the tap.
     Action {
         action: ActionName,
-        given: SampleArgument,
+        argument: SampleArgument,
     },
     /// A key chord to whatever holds the focus.
     Press(&'static str),
@@ -429,13 +429,17 @@ pub(super) fn read(tree: &Tree, mix: &Mix, left_alone: Option<&LeftAlone>) -> Wi
                 let weight = share(mix.command, node.commands.len());
                 let tries = tries_of(node, (ActionName::Command, Some(label)));
                 let (filled, tried) = shares(weight, tries.len());
-                let offered = |given| {
+                let offered = |argument| {
                     let called = called.clone();
-                    OfferedAction::Command { nth, called, given }
+                    OfferedAction::Command {
+                        nth,
+                        called,
+                        argument,
+                    }
                 };
                 offers.join(on, offered(None), filled);
-                for given in tries {
-                    offers.join(on, offered(Some(given)), tried);
+                for argument in tries {
+                    offers.join(on, offered(Some(argument)), tried);
                 }
             }
         }
@@ -479,9 +483,9 @@ fn offer(offers: &mut Offers, node: &Node, on: On, parent: Option<Role>, is_leaf
     if let Some(press) = node.forms.iter().find(|form| form.command.is_none()) {
         let tries = tries_of(node, (press.action, None));
         let (_, weight) = shares(f64::from(mix.command), tries.len());
-        for given in tries {
+        for argument in tries {
             let action = press.action;
-            offers.join(on, OfferedAction::Action { action, given }, weight);
+            offers.join(on, OfferedAction::Action { action, argument }, weight);
         }
     }
     let is_field = matches!(node.role, Role::TextInput | Role::PasswordInput);
@@ -674,7 +678,7 @@ impl Offers {
     fn join(&mut self, on: On, act: OfferedAction, weight: f64) {
         let of = Move {
             on: on.kind,
-            deed: ElementAction::of(&act),
+            action: ElementAction::of(&act),
         };
         let Self { list, at } = self;
         let place = *at.entry(of).or_insert_with(|| {
@@ -713,7 +717,7 @@ mod tests {
         node
     }
 
-    fn shown(tree: Preorder<Node>) -> WindowView {
+    fn window_view(tree: Preorder<Node>) -> WindowView {
         let mut tree = Tree::new(tree, false);
         for (node, slot) in tree.nodes.iter_mut().zip(1..) {
             node.id = format!("e{slot}").parse().expect("a handle");
@@ -722,8 +726,8 @@ mod tests {
     }
 
     /// The moves `shown` offers by a tap, each with how many elements it may be done on.
-    fn taps(shown: &WindowView) -> Vec<(super::Move, usize)> {
-        let taps = shown
+    fn taps(window_view: &WindowView) -> Vec<(super::Move, usize)> {
+        let taps = window_view
             .offers
             .iter()
             .filter(|offer| offer.act == OfferedAction::Gesture(Gesture::Tap));
@@ -743,7 +747,7 @@ mod tests {
             Preorder::under(node(Role::ListItem, task), [row])
         });
         let list = Preorder::under(node(Role::List, "Tasks"), rows);
-        shown(Preorder::under(node(Role::Window, ""), [list]))
+        window_view(Preorder::under(node(Role::Window, ""), [list]))
     }
 
     /// A row a list built beyond the edge of the window is a change of its state and of nothing a person sees;
@@ -757,7 +761,7 @@ mod tests {
                 Preorder::leaf(row)
             });
             let list = Preorder::under(node(Role::List, "Tasks"), rows);
-            shown(Preorder::under(node(Role::Window, ""), [list]))
+            window_view(Preorder::under(node(Role::Window, ""), [list]))
         };
         let (one, built, seen) = (rows(&[0]), rows(&[0, 300]), rows(&[0, 10]));
         assert_ne!(one.place(), built.place());
@@ -791,8 +795,8 @@ mod tests {
             node.commands = commands.iter().map(|&label| label.to_owned()).collect();
             Preorder::leaf(node)
         };
-        let offered = |shown: WindowView| -> Vec<usize> {
-            let offers = shown.offers.into_iter();
+        let offered = |window_view: WindowView| -> Vec<usize> {
+            let offers = window_view.offers.into_iter();
             let commands =
                 offers.filter(|offer| matches!(offer.act, OfferedAction::Command { .. }));
             commands.map(|offer| offer.elements.len()).collect()
@@ -801,7 +805,10 @@ mod tests {
         let rows = [["Archive Ann", "Mute Ann"], ["Archive Bo", "Mute Bo"]];
         let rows = rows.map(|commands| with(Role::ListItem, &commands));
         let list = Preorder::under(node(Role::List, ""), rows);
-        assert_eq!(offered(shown(Preorder::under(window(), [list]))), [2, 2]);
+        assert_eq!(
+            offered(window_view(Preorder::under(window(), [list]))),
+            [2, 2]
+        );
 
         let leaves = |name: &str| {
             let leaves =
@@ -810,17 +817,20 @@ mod tests {
         };
         let list = Preorder::under(node(Role::List, ""), ["Ann", "Bo"].map(leaves));
         assert_eq!(
-            offered(shown(Preorder::under(window(), [list]))),
+            offered(window_view(Preorder::under(window(), [list]))),
             [2, 2],
             "what one text of a row offers is not what the next does"
         );
 
         let groups = ["Undo", "Redo", "Undo"].map(|label| with(Role::Group, &[label]));
-        assert_eq!(offered(shown(Preorder::under(window(), groups))), [2, 1]);
+        assert_eq!(
+            offered(window_view(Preorder::under(window(), groups))),
+            [2, 1]
+        );
 
         let twice = with(Role::Group, &["Mute", "Pin", "Mute"]);
         assert_eq!(
-            offered(shown(Preorder::under(window(), [twice]))),
+            offered(window_view(Preorder::under(window(), [twice]))),
             [1],
             "neither of the two is offered"
         );
@@ -837,7 +847,7 @@ mod tests {
             let rows = rows
                 .iter()
                 .map(|cells| Preorder::under(node(Role::Row, ""), cells.map(cell)));
-            shown(Preorder::under(node(Role::Table, ""), rows))
+            window_view(Preorder::under(node(Role::Table, ""), rows))
         };
         let taps = taps(&table(&[["Ann", "Call Ann"], ["Bo", "Call Bo"]]));
         assert_eq!(taps.iter().map(|(_, on)| *on).collect::<Vec<_>>(), [2, 2]);
@@ -847,7 +857,7 @@ mod tests {
                 .iter()
                 .map(|leaf| Preorder::leaf(node(Role::TreeItem, leaf)));
             let branch = Preorder::under(node(Role::TreeItem, "src"), leaves);
-            shown(Preorder::under(node(Role::Tree, ""), [branch]))
+            window_view(Preorder::under(node(Role::Tree, ""), [branch]))
         };
         assert_eq!(branch(&["a.rs"]).screen, branch(&["b.rs", "c.rs"]).screen);
     }
@@ -857,7 +867,7 @@ mod tests {
     fn a_button_is_told_by_its_name_less_the_numbers() {
         let of = |name: &str| {
             let button = Preorder::leaf(node(Role::Button, name));
-            shown(Preorder::under(node(Role::Window, ""), [button])).screen
+            window_view(Preorder::under(node(Role::Window, ""), [button])).screen
         };
         assert_eq!(of("Inbox (3)"), of("Inbox (12)"));
         assert_ne!(of("Save"), of("Quit"));

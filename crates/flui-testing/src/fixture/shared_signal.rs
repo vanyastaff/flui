@@ -32,7 +32,7 @@ struct Shared<T: 'static> {
     /// What `bind` seeds a signal with when no live signal holds the value:
     /// the first value, then the one the test last wrote.
     initial: RefCell<T>,
-    bound: RefCell<Option<BoundSignal<T>>>,
+    bound_signal: RefCell<Option<BoundSignal<T>>>,
 }
 
 /// A test-owned value held in a signal its reading view creates.
@@ -51,7 +51,7 @@ impl<T: 'static> Clone for SharedSignal<T> {
 impl<T: std::fmt::Debug + 'static> std::fmt::Debug for SharedSignal<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SharedSignal")
-            .field("bound", &self.shared.bound.borrow().is_some())
+            .field("bound", &self.shared.bound_signal.borrow().is_some())
             .finish_non_exhaustive()
     }
 }
@@ -63,7 +63,7 @@ impl<T: Clone + 'static> SharedSignal<T> {
         Self {
             shared: Rc::new(Shared {
                 initial: RefCell::new(initial),
-                bound: RefCell::new(None),
+                bound_signal: RefCell::new(None),
             }),
         }
     }
@@ -79,7 +79,7 @@ impl<T: Clone + 'static> SharedSignal<T> {
     #[must_use = "the state holds the signal it reads"]
     pub fn bind(&self, ctx: &dyn LifecycleContext) -> Signal<T> {
         let signal = ctx.signal(self.shared.initial.borrow().clone());
-        *self.shared.bound.borrow_mut() = Some(BoundSignal {
+        *self.shared.bound_signal.borrow_mut() = Some(BoundSignal {
             signal,
             writer: ctx.writer_source(),
         });
@@ -88,11 +88,11 @@ impl<T: Clone + 'static> SharedSignal<T> {
 
     /// Read outside any frame, without depending on the value.
     pub fn peek<R>(&self, mut f: impl FnMut(&T) -> R) -> R {
-        let bound = self.shared.bound.borrow();
-        match bound.as_ref() {
-            Some(bound) => bound
+        let bound_signal = self.shared.bound_signal.borrow();
+        match bound_signal.as_ref() {
+            Some(bound_signal) => bound_signal
                 .writer
-                .write(|ctx| bound.signal.peek(ctx, &mut f))
+                .write(|ctx| bound_signal.signal.peek(ctx, &mut f))
                 .expect("the bound signal is alive while its view is mounted"),
             None => f(&self.shared.initial.borrow()),
         }
@@ -107,14 +107,14 @@ impl<T: Clone + 'static> SharedSignal<T> {
     /// Update the value: before `bind`, this changes the seed; after `bind`, it writes the signal,
     /// schedules the readers, and keeps the value as the seed of a later `bind`.
     pub fn update<R>(&self, mut f: impl FnMut(&mut T) -> R) -> R {
-        let bound = self.shared.bound.borrow();
-        match bound.as_ref() {
-            Some(bound) => {
-                let out = bound
+        let bound_signal = self.shared.bound_signal.borrow();
+        match bound_signal.as_ref() {
+            Some(bound_signal) => {
+                let out = bound_signal
                     .writer
-                    .write(|ctx| bound.signal.update(ctx, &mut f))
+                    .write(|ctx| bound_signal.signal.update(ctx, &mut f))
                     .expect("the bound signal is alive while its view is mounted");
-                self.keep_seed(bound);
+                self.keep_seed(bound_signal);
                 out
             }
             None => f(&mut self.shared.initial.borrow_mut()),
@@ -135,13 +135,13 @@ impl<T: Clone + 'static> SharedSignal<T> {
     where
         T: PartialEq,
     {
-        let bound = self.shared.bound.borrow();
-        if let Some(bound) = bound.as_ref() {
-            let changed = bound
+        let bound_signal = self.shared.bound_signal.borrow();
+        if let Some(bound_signal) = bound_signal.as_ref() {
+            let changed = bound_signal
                 .writer
-                .write(|ctx| bound.signal.set_if_changed(ctx, value))
+                .write(|ctx| bound_signal.signal.set_if_changed(ctx, value))
                 .expect("the bound signal is alive while its view is mounted");
-            self.keep_seed(bound);
+            self.keep_seed(bound_signal);
             return changed;
         }
         let mut initial = self.shared.initial.borrow_mut();
@@ -154,8 +154,11 @@ impl<T: Clone + 'static> SharedSignal<T> {
 
     /// Keep the seed of a later `bind` at the value the test last wrote: the
     /// earlier element is gone by the time a remount binds.
-    fn keep_seed(&self, bound: &BoundSignal<T>) {
-        if let Ok(value) = bound.writer.write(|ctx| bound.signal.peek(ctx, T::clone)) {
+    fn keep_seed(&self, bound_signal: &BoundSignal<T>) {
+        if let Ok(value) = bound_signal
+            .writer
+            .write(|ctx| bound_signal.signal.peek(ctx, T::clone))
+        {
             *self.shared.initial.borrow_mut() = value;
         }
     }

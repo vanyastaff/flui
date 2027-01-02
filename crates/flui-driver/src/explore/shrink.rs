@@ -83,14 +83,14 @@ pub(super) struct Shrunk<T, E> {
 pub(super) fn shrink<T: Shrink, E>(
     list: Vec<T>,
     guess: Option<Vec<T>>,
-    allowed: impl Into<ShrinkBudget>,
+    shrink_budget: impl Into<ShrinkBudget>,
     fails: impl FnMut(&[T]) -> Result<Option<Failing>, Stop<E>>,
 ) -> Shrunk<T, E> {
-    let allowed = allowed.into();
+    let shrink_budget = shrink_budget.into();
     let mut search = Search {
         list,
         idle: Vec::new(),
-        left: allowed,
+        left: shrink_budget,
         fails,
     };
     let (is_minimal, broke) = match search.run(guess) {
@@ -100,7 +100,7 @@ pub(super) fn shrink<T: Shrink, E>(
     };
     Shrunk {
         list: search.list,
-        runs: allowed.runs - search.left.runs,
+        runs: shrink_budget.runs - search.left.runs,
         is_minimal,
         broke,
     }

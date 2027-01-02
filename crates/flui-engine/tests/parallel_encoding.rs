@@ -313,8 +313,8 @@ fn a_frame_without_a_scene_records_into_one_buffer() {
         return;
     };
     let mut painter = painter(&gpu);
-    let drawn = draw(&gpu, &mut painter, &hybrid(&[], 256, 4));
-    assert_eq!(drawn.command_buffers, 1);
+    let encoded_frame = draw(&gpu, &mut painter, &hybrid(&[], 256, 4));
+    assert_eq!(encoded_frame.command_buffers, 1);
     assert_eq!(painter.worker_recordings(), 0);
 }
 

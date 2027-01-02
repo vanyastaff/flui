@@ -405,7 +405,7 @@ struct Run<'a> {
     controller: ScrollController,
     next: u16,
     shape: Shape,
-    shown: Vec<RowSnapshot>,
+    row_snapshots: Vec<RowSnapshot>,
     reached: &'a Reached,
 }
 
@@ -435,7 +435,7 @@ impl<'a> Run<'a> {
             model,
             controller,
             shape,
-            shown: Vec::new(),
+            row_snapshots: Vec::new(),
             reached,
         }
     }
@@ -519,7 +519,7 @@ impl<'a> Run<'a> {
                     .expect("a row is colored")
                     .to_rgba8()
             });
-        let mut shown: Vec<RowSnapshot> = boxes
+        let mut row_snapshots: Vec<RowSnapshot> = boxes
             .into_iter()
             .filter_map(|(at, color)| {
                 let origin = at
@@ -552,18 +552,18 @@ impl<'a> Run<'a> {
             .collect();
         if self.shape.sticky {
             // A stuck header lies over the rows of its section.
-            shown.sort_by_key(|row| row.index);
+            row_snapshots.sort_by_key(|row| row.index);
         } else {
-            shown.sort_by(|a, b| a.top.total_cmp(&b.top));
+            row_snapshots.sort_by(|a, b| a.top.total_cmp(&b.top));
         }
-        shown
+        row_snapshots
     }
 
     /// Takes the header that stands away from its own place out of `shown`, after holding it to
     /// where a header sticks: at the top, or as far above it as the next section pushes it.
-    fn unstick(&self, shown: &mut Vec<RowSnapshot>) -> Option<RowSnapshot> {
+    fn unstick(&self, row_snapshots: &mut Vec<RowSnapshot>) -> Option<RowSnapshot> {
         let extent = |row: &RowSnapshot| f64::from(self.model.rows[row.index].extent);
-        if let [header] = shown.as_mut_slice() {
+        if let [header] = row_snapshots.as_mut_slice() {
             assert!(
                 header.index.is_multiple_of(SECTION),
                 "{header:?} fills the viewport with no header over it"
@@ -573,10 +573,10 @@ impl<'a> Run<'a> {
                 && self.controller.pixels() > NEAR;
             return header.stuck.then_some(*header);
         }
-        let (header, next) = (*shown.first()?, *shown.get(1)?);
+        let (header, next) = (*row_snapshots.first()?, *row_snapshots.get(1)?);
         assert!(
             header.index.is_multiple_of(SECTION),
-            "the section at the top has no header in {shown:?}"
+            "the section at the top has no header in {row_snapshots:?}"
         );
         let own = (next.index == header.index + 1).then(|| next.top - extent(&header));
         if let Some(own) = own
@@ -584,22 +584,22 @@ impl<'a> Run<'a> {
         {
             assert!(
                 (own - header.top).abs() < NEAR,
-                "{header:?} is away from its own place in sight in {shown:?}"
+                "{header:?} is away from its own place in sight in {row_snapshots:?}"
             );
             return None;
         }
 
-        shown.remove(0);
+        row_snapshots.remove(0);
         assert_eq!(
             next.index / SECTION * SECTION,
             header.index,
-            "the header of another section stands over {shown:?}"
+            "the header of another section stands over {row_snapshots:?}"
         );
         // The end of the section pushes the header off. Out of sight it is where the list guesses.
         let section = header.index + SECTION;
         let last = section.min(self.model.rows.len()) - 1;
         let highest = own.unwrap_or(f64::NEG_INFINITY);
-        let room = shown
+        let room = row_snapshots
             .iter()
             .find(|row| row.index == last)
             .map(|last| last.top + extent(last) - extent(&header));
@@ -610,12 +610,12 @@ impl<'a> Run<'a> {
         };
         assert!(
             holds,
-            "{header:?} with {room:?} to its section's end over {shown:?}"
+            "{header:?} with {room:?} to its section's end over {row_snapshots:?}"
         );
         if let Some(own) = own
             && own + extent(&header) > NEAR
         {
-            shown.insert(0, RowSnapshot { top: own, ..header });
+            row_snapshots.insert(0, RowSnapshot { top: own, ..header });
         }
         Some(RowSnapshot {
             stuck: true,
@@ -625,22 +625,22 @@ impl<'a> Run<'a> {
 
     fn at_rest(&mut self, step: &Step, scroll: Option<Scroll>) {
         self.tester.settle();
-        let mut shown = self.read();
+        let mut row_snapshots = self.read();
         let stuck = self
             .shape
             .sticky
-            .then(|| self.unstick(&mut shown))
+            .then(|| self.unstick(&mut row_snapshots))
             .flatten();
         // A lone header may stand in its own place.
-        self.reached
-            .stuck
-            .reach_if(stuck.is_some_and(|header| shown.iter().any(|row| row.name != header.name)));
-        let mut all = shown.clone();
+        self.reached.stuck.reach_if(
+            stuck.is_some_and(|header| row_snapshots.iter().any(|row| row.name != header.name)),
+        );
+        let mut all = row_snapshots.clone();
         if let Some(header) = stuck {
             all.retain(|row| row.name != header.name);
             all.push(header);
         }
-        let before = std::mem::replace(&mut self.shown, all.clone());
+        let before = std::mem::replace(&mut self.row_snapshots, all.clone());
         let (pixels, end) = (
             self.controller.pixels(),
             self.controller.max_scroll_extent(),
@@ -649,7 +649,7 @@ impl<'a> Run<'a> {
         let whole = self.extent();
         let told = || {
             format!(
-                "after {step:?} at {pixels} of {end} in {viewport}: {shown:?} of {:?}",
+                "after {step:?} at {pixels} of {end} in {viewport}: {row_snapshots:?} of {:?}",
                 self.model.rows
             )
         };
@@ -659,13 +659,13 @@ impl<'a> Run<'a> {
             "the offset is out of its range {}",
             told()
         );
-        let Some((first, last)) = shown.first().zip(shown.last()) else {
+        let Some((first, last)) = row_snapshots.first().zip(row_snapshots.last()) else {
             assert!(self.model.rows.is_empty(), "nothing is shown {}", told());
             self.reached.emptied.reach_if(!before.is_empty());
             return;
         };
         let bottom = |row: &RowSnapshot| row.top + f64::from(self.model.rows[row.index].extent);
-        for pair in shown.windows(2) {
+        for pair in row_snapshots.windows(2) {
             assert_eq!(
                 pair[0].index + 1,
                 pair[1].index,
@@ -681,7 +681,7 @@ impl<'a> Run<'a> {
         if whole <= viewport {
             self.reached.short.reach();
             assert_eq!(
-                shown.len(),
+                row_snapshots.len(),
                 self.model.rows.len(),
                 "a row of a short list is not shown {}",
                 told()

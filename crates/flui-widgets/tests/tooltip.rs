@@ -36,12 +36,12 @@ struct OpenTips(Rc<RefCell<Vec<Tip>>>);
 #[derive(Clone, StatefulView)]
 struct Probe {
     message: String,
-    shown: OpenTips,
+    open_tips: OpenTips,
 }
 
 struct ProbeState {
     message: String,
-    shown: OpenTips,
+    open_tips: OpenTips,
     rect: Rc<Cell<Option<Rect>>>,
 }
 
@@ -51,10 +51,10 @@ impl StatefulView for Probe {
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> ProbeState {
         let rect = Rc::new(Cell::new(None));
         let entry = (self.message.clone(), Rc::clone(&rect));
-        self.shown.0.borrow_mut().push(entry);
+        self.open_tips.0.borrow_mut().push(entry);
         ProbeState {
             message: self.message.clone(),
-            shown: self.shown.clone(),
+            open_tips: self.open_tips.clone(),
             rect,
         }
     }
@@ -75,17 +75,17 @@ impl ViewState<Probe> for ProbeState {
     }
 
     fn dispose(&mut self) {
-        let mut shown = self.shown.0.borrow_mut();
+        let mut shown = self.open_tips.0.borrow_mut();
         shown.retain(|(message, rect)| *message != self.message || !Rc::ptr_eq(rect, &self.rect));
     }
 }
 
 impl OpenTips {
     fn tip(&self, message: &str, child: impl IntoView) -> RawTooltip {
-        let shown = self.clone();
+        let open_tips = self.clone();
         RawTooltip::new(message, child).look(move |message, _ctx| Probe {
             message: message.to_owned(),
-            shown: shown.clone(),
+            open_tips: open_tips.clone(),
         })
     }
 
@@ -112,7 +112,7 @@ fn button() -> BoxedView {
 
 struct Scene {
     t: Tester,
-    shown: OpenTips,
+    open_tips: OpenTips,
     mouse: HeldPointer,
 }
 
@@ -129,12 +129,12 @@ fn ms(ms: u64) -> Duration {
 impl Scene {
     /// `content` in a window of 400 by 300.
     fn new<V: IntoView>(content: impl FnOnce(&OpenTips) -> V) -> Self {
-        let shown = OpenTips::default();
-        let app = WidgetsApp::new(content(&shown));
+        let open_tips = OpenTips::default();
+        let app = WidgetsApp::new(content(&open_tips));
         let window = TestWindow::new(WindowSpec::new(400, 300));
         let mut scene = Self {
             t: Tester::mount_in(app, window),
-            shown,
+            open_tips,
             mouse: HeldPointer::mouse(),
         };
         scene.wait(ms(32));
@@ -143,10 +143,10 @@ impl Scene {
 
     /// Two buttons in a row from the corner, "Cut" and "Copy".
     fn toolbar() -> Self {
-        Self::new(|shown| {
+        Self::new(|open_tips| {
             Align::new(Alignment::TOP_LEFT).child(Row::new((
-                shown.tip("Cut", button()),
-                shown.tip("Copy", button()),
+                open_tips.tip("Cut", button()),
+                open_tips.tip("Copy", button()),
             )))
         })
     }
@@ -171,7 +171,7 @@ impl Scene {
     }
 
     fn words(&self) -> Vec<String> {
-        self.shown.words()
+        self.open_tips.words()
     }
 }
 
@@ -198,7 +198,7 @@ fn a_tip_shows_under_a_view_the_pointer_rests_on() {
     assert_eq!(scene.words(), NONE, "the pointer may be passing");
     scene.wait(ms(150));
     assert_eq!(scene.words(), ["Cut"]);
-    let tip = scene.shown.rect();
+    let tip = scene.open_tips.rect();
     assert_eq!(tip.top(), 48.0, "8 px under the view");
     assert!(tip.left() >= 8.0, "inside the window: {tip:?}");
 
@@ -227,7 +227,7 @@ fn the_pointer_may_rest_on_the_tip() {
     let mut scene = Scene::toolbar();
     scene.point(50.0, 20.0);
     scene.wait(ms(550));
-    let tip = scene.shown.rect();
+    let tip = scene.open_tips.rect();
     scene.point(50.0, 44.0);
     scene.point(tip.left() + 20.0, tip.top() + 10.0);
     scene.wait(ms(1000));
@@ -307,8 +307,8 @@ fn the_keyboard_brings_the_tip_up() {
 fn escape_takes_the_tip_and_nothing_else() {
     let dismissed = Rc::new(Cell::new(0));
     let count = Rc::clone(&dismissed);
-    let mut scene = Scene::new(|shown| {
-        Actions::new(shown.tip("Cut", button())).action(CallbackAction::new(
+    let mut scene = Scene::new(|open_tips| {
+        Actions::new(open_tips.tip("Cut", button())).action(CallbackAction::new(
             move |_ctx, _: &DismissIntent| count.set(count.get() + 1),
         ))
     });
@@ -373,7 +373,7 @@ fn a_press_elsewhere_takes_the_tip_away() {
 /// Red-check: it goes with the finger.
 /// ```diff
 /// src/tooltip/tip.rs
-/// -                    let time = self.said.borrow().reading_time;
+/// -                    let time = self.tip_text.borrow().reading_time;
 /// +                    let time = WAY_TO_THE_TIP;
 /// ```
 #[test]
@@ -400,9 +400,12 @@ fn a_finger_that_rests_brings_the_tip_up() {
 /// ```
 #[test]
 fn the_tip_of_the_inner_view_shows() {
-    let mut scene = Scene::new(|shown| {
-        let row = Row::new((SizedBox::new(100.0, 40.0), shown.tip("Delete", button())));
-        Align::new(Alignment::TOP_LEFT).child(shown.tip("Letter from Anna", row))
+    let mut scene = Scene::new(|open_tips| {
+        let row = Row::new((
+            SizedBox::new(100.0, 40.0),
+            open_tips.tip("Delete", button()),
+        ));
+        Align::new(Alignment::TOP_LEFT).child(open_tips.tip("Letter from Anna", row))
     });
     scene.point(150.0, 20.0);
     scene.wait(ms(550));
@@ -421,27 +424,30 @@ fn the_tip_of_the_inner_view_shows() {
 /// Red-check: it keeps the pointer.
 /// ```diff
 /// src/tooltip/tip.rs
-/// -        let (reasons, speaks) = (self.reasons.get(), !self.said.borrow().message.is_empty());
+/// -        let (reasons, speaks) = (
+/// -            self.reasons.get(),
+/// -            !self.tip_text.borrow().message.is_empty(),
+/// -        );
 /// +        let (reasons, speaks) = (self.reasons.get(), true);
 /// ```
 #[test]
 fn a_silent_inner_tip_leaves_the_pointer_to_the_one_around() {
-    let app = |shown: &OpenTips, inner: &str| {
-        let row = Row::new((SizedBox::new(100.0, 40.0), shown.tip(inner, button())));
-        let around = shown.tip("Letter from Anna", row);
+    let app = |open_tips: &OpenTips, inner: &str| {
+        let row = Row::new((SizedBox::new(100.0, 40.0), open_tips.tip(inner, button())));
+        let around = open_tips.tip("Letter from Anna", row);
         WidgetsApp::new(Align::new(Alignment::TOP_LEFT).child(around))
     };
     let mut scene = Scene::toolbar();
-    let shown = scene.shown.clone();
-    scene.t.replace_root(app(&shown, ""));
+    let open_tips = scene.open_tips.clone();
+    scene.t.replace_root(app(&open_tips, ""));
     scene.point(150.0, 20.0);
     scene.wait(ms(550));
     assert_eq!(scene.words(), ["Letter from Anna"]);
 
-    scene.t.replace_root(app(&shown, "Delete"));
+    scene.t.replace_root(app(&open_tips, "Delete"));
     scene.wait(ms(1000));
     assert_eq!(scene.words(), ["Delete"]);
-    scene.t.replace_root(app(&shown, ""));
+    scene.t.replace_root(app(&open_tips, ""));
     scene.wait(ms(1000));
     assert_eq!(scene.words(), ["Letter from Anna"]);
     scene.t.finish();
@@ -457,21 +463,21 @@ fn a_silent_inner_tip_leaves_the_pointer_to_the_one_around() {
 /// ```
 #[test]
 fn a_tip_stands_by_its_view() {
-    let mut scene = Scene::new(|shown| {
+    let mut scene = Scene::new(|open_tips| {
         SingleChildScrollView::new().child(Column::new((
             SizedBox::new(400.0, 250.0),
-            shown.tip("Cut", button()),
+            open_tips.tip("Cut", button()),
             SizedBox::new(400.0, 1000.0),
         )))
     });
     scene.point(200.0, 270.0);
     scene.wait(ms(550));
-    assert_eq!(scene.shown.rect().bottom(), 242.0, "8 px over the view");
+    assert_eq!(scene.open_tips.rect().bottom(), 242.0, "8 px over the view");
 
     let turned = Wheel::at(at(200.0, 270.0)).scroll(0.0, 10.0);
     scene.t.perform(&Gesture::new().wheel(turned).build());
     scene.wait(ms(32));
-    assert_eq!(scene.shown.rect().bottom(), 232.0);
+    assert_eq!(scene.open_tips.rect().bottom(), 232.0);
     scene.t.finish();
 }
 
@@ -480,8 +486,8 @@ fn a_tip_stands_by_its_view() {
 /// Red-check: the tip outlives it.
 /// ```diff
 /// src/tooltip/tip.rs
-/// -        shown.entry.remove();
-/// +        shown.entry.mark_needs_build();
+/// -        shown_tip.entry.remove();
+/// +        shown_tip.entry.mark_needs_build();
 /// ```
 #[test]
 fn a_view_that_goes_takes_its_tip_along() {
@@ -534,11 +540,11 @@ fn lay(content: impl IntoView) -> Tester {
 /// ```
 #[test]
 fn a_tip_names_an_icon() {
-    let shown = OpenTips::default();
+    let open_tips = OpenTips::default();
     let mut t = lay(Column::new((
-        shown.tip("Cut", button()),
-        shown.tip("Paste", RawButton::new(SizedBox::new(20.0, 20.0))),
-        shown.tip("Online", SizedBox::new(20.0, 20.0)),
+        open_tips.tip("Cut", button()),
+        open_tips.tip("Paste", RawButton::new(SizedBox::new(20.0, 20.0))),
+        open_tips.tip("Online", SizedBox::new(20.0, 20.0)),
         Semantics::new()
             .role(SemanticsRole::Button)
             .label("")
@@ -569,16 +575,16 @@ fn a_tip_names_an_icon() {
         t.pump_for(FRAME);
     };
     act(&mut t, off, Action::ShowTooltip);
-    assert_eq!(shown.words(), ["Paste"], "of a button that is off too");
+    assert_eq!(open_tips.words(), ["Paste"], "of a button that is off too");
     act(&mut t, on, Action::ShowTooltip);
-    assert_eq!(shown.words(), ["Cut"]);
+    assert_eq!(open_tips.words(), ["Cut"]);
     act(&mut t, on, Action::HideTooltip);
-    assert_eq!(shown.words(), NONE);
+    assert_eq!(open_tips.words(), NONE);
     act(&mut t, on, Action::ShowTooltip);
     for _ in 0..100 {
         t.pump_for(FRAME);
     }
-    assert_eq!(shown.words(), NONE, "it goes by itself");
+    assert_eq!(open_tips.words(), NONE, "it goes by itself");
     t.finish();
 }
 
@@ -599,7 +605,7 @@ fn a_tooltip_with_no_words_does_nothing() {
         RawButton::new(SizedBox::new(100.0, 40.0))
             .on_pressed(move |_ctx| count.set(count.get() + 1)),
     );
-    let mut scene = Scene::new(|shown| shown.tip("", button));
+    let mut scene = Scene::new(|open_tips| open_tips.tip("", button));
     let finger = HeldPointer::touch();
     finger.press(&mut scene.t, at(50.0, 20.0));
     scene.wait(ms(700));
@@ -656,8 +662,8 @@ fn a_dismissed_reason_does_not_come_back_with_another() {
 /// Red-check: the tip is not built anew.
 /// ```diff
 /// src/tooltip/tip.rs
-/// -            shown.entry.mark_needs_build();
-/// +            let _ = shown;
+/// -            shown_tip.entry.mark_needs_build();
+/// +            let _ = shown_tip;
 /// ```
 #[test]
 fn a_tip_says_what_it_says_now() {
@@ -702,15 +708,15 @@ fn a_tip_says_what_it_says_now() {
 /// ```
 #[test]
 fn a_tip_that_gave_way_does_not_come_back() {
-    let shown = OpenTips::default();
+    let open_tips = OpenTips::default();
     let app = || {
         WidgetsApp::new(Align::new(Alignment::TOP_LEFT).child(Row::new((
-            shown.tip("Cut", button()),
-            shown.tip("Copy", button()),
+            open_tips.tip("Cut", button()),
+            open_tips.tip("Copy", button()),
         ))))
     };
     let mut scene = Scene::toolbar();
-    scene.shown = shown.clone();
+    scene.open_tips = open_tips.clone();
     scene.t.replace_root(app());
     scene.press("Tab");
     scene.point(150.0, 20.0);

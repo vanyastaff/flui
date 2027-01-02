@@ -111,10 +111,10 @@ pub(super) enum Readiness {
 /// Where `aimed` stands in `ctx`'s window now, against `checks`.
 pub(super) fn readiness(
     ctx: &mut AttemptContext<'_>,
-    aimed: &GestureTarget,
+    target: &GestureTarget,
     checks: Checks,
 ) -> Readiness {
-    let (element, located) = match aimed {
+    let (element, located) = match target {
         GestureTarget::Point(at) => return Readiness::Ready(None, Some(Aim::new(*at, None))),
         GestureTarget::Element(element) => (*element, false),
         GestureTarget::Locator(locator) => match agent::resolve(ctx.state, ctx.window, locator) {
@@ -184,8 +184,8 @@ pub(super) fn readiness(
 }
 
 /// The element `aimed` names in `ctx`'s window now, asked nothing but whether the tree has it.
-fn named(ctx: &AttemptContext<'_>, aimed: &GestureTarget) -> Readiness {
-    match aimed {
+fn named(ctx: &AttemptContext<'_>, target: &GestureTarget) -> Readiness {
+    match target {
         GestureTarget::Point(at) => Readiness::Ready(None, Some(Aim::new(*at, None))),
         GestureTarget::Element(element) => Readiness::Ready(Some(*element), None),
         GestureTarget::Locator(locator) => match agent::resolve(ctx.state, ctx.window, locator) {
@@ -328,14 +328,14 @@ const LONG_PRESS_MARGIN_MS: u64 = 300;
 /// asks for a press past [`Defaults::LONGEST_LONG_PRESS_MS`], the longest the reply bound counts.
 fn window_defaults(
     settings: &WindowGestures,
-    composed: &ComposedGesture,
+    composed_gesture: &ComposedGesture,
 ) -> Result<Defaults, AgentError> {
     let timeout = settings.touch.long_press_timeout();
     let long_press_ms = u64::try_from(timeout.as_millis())
         .unwrap_or(u64::MAX)
         .saturating_add(LONG_PRESS_MARGIN_MS);
     let longest = Defaults::LONGEST_LONG_PRESS_MS;
-    if matches!(composed, ComposedGesture::LongPress(None)) && long_press_ms > longest {
+    if matches!(composed_gesture, ComposedGesture::LongPress(None)) && long_press_ms > longest {
         return Err(AgentError::UnplayableInput(format!(
             "this window's long-press timeout needs a press of {long_press_ms} ms, past the \
              {longest} ms a long press naming no duration may hold: name its duration"
@@ -406,13 +406,13 @@ impl GestureAct {
                 };
                 semantic_act(ctx, reply, element, asked, snapshot)
             }
-            Perform::Input(composed, through) => {
+            Perform::Input(composed_gesture, through) => {
                 // Pointer input needs a point to land on.
                 let Some(aim) = aim else {
                     return not_yet(ctx, reply, no_point());
                 };
                 let settings = WindowGestures::of(ctx.state);
-                match composed
+                match composed_gesture
                     .sequence(aim, to, &settings)
                     .and_then(|sequence| agent_input::lower(&sequence))
                 {
@@ -555,7 +555,7 @@ pub(super) fn focus_by_action(
         element: element.element,
     });
     let request = ActionRequest::new(element.element, ActionName::Focus);
-    let served = agent::act(
+    let serve_outcome = agent::act(
         ctx.state,
         ctx.window,
         &request,
@@ -564,7 +564,7 @@ pub(super) fn focus_by_action(
         ctx.if_panics,
     )?;
     Ok(!matches!(
-        served,
+        serve_outcome,
         ServeOutcome::Answered(outcome) if outcome.effect.kind == EffectKind::Declined
     ))
 }
@@ -638,7 +638,7 @@ struct GestureRequest<'p> {
 /// Hold the gesture `asked` in `ctx`'s window.
 fn hold_gesture<K>(
     ctx: &mut ServeContext<'_, ActOutcome, K>,
-    asked: GestureRequest<'_>,
+    gesture_request: GestureRequest<'_>,
 ) -> Answer<ActOutcome> {
     let GestureRequest {
         target,
@@ -646,7 +646,7 @@ fn hold_gesture<K>(
         options,
         perform,
         checks,
-    } = asked;
+    } = gesture_request;
     let target = match GestureTarget::try_new(target, ctx.window) {
         Ok(target) => target,
         Err(error) => return Answer::Now(Err(error)),
@@ -684,7 +684,7 @@ fn hold_input(
     target: &Target,
     to: Option<&Target>,
     options: &GestureOptions,
-    composed: ComposedGesture,
+    composed_gesture: ComposedGesture,
 ) -> Answer<ActOutcome> {
     if let Err(error) = takes_semantic_path(options, Forms::Synthetic) {
         return Answer::Now(Err(error));
@@ -695,7 +695,7 @@ fn hold_input(
             target,
             to,
             options,
-            perform: Perform::Input(composed, ctx.held.through()),
+            perform: Perform::Input(composed_gesture, ctx.held.through()),
             checks: Checks::All,
         },
     )
@@ -761,8 +761,8 @@ impl Serve for method::ElementDoubleTap {
         ctx: &mut ServeContext<'_, ActOutcome, hold::Input>,
         params: TapParams,
     ) -> Answer<ActOutcome> {
-        let composed = ComposedGesture::DoubleTap(params.button);
-        hold_input(ctx, &params.target, None, &params.options, composed)
+        let composed_gesture = ComposedGesture::DoubleTap(params.button);
+        hold_input(ctx, &params.target, None, &params.options, composed_gesture)
     }
 }
 
@@ -775,8 +775,8 @@ impl Serve for method::ElementLongPress {
         ctx: &mut ServeContext<'_, ActOutcome, hold::Input>,
         params: LongPressParams,
     ) -> Answer<ActOutcome> {
-        let composed = ComposedGesture::LongPress(params.duration_ms);
-        hold_input(ctx, &params.target, None, &params.options, composed)
+        let composed_gesture = ComposedGesture::LongPress(params.duration_ms);
+        hold_input(ctx, &params.target, None, &params.options, composed_gesture)
     }
 }
 
@@ -805,13 +805,13 @@ fn serve_stroke(
     params: &SwipeParams,
     fling: bool,
 ) -> Answer<ActOutcome> {
-    let composed = ComposedGesture::Swipe {
+    let composed_gesture = ComposedGesture::Swipe {
         direction: params.direction,
         distance: params.distance,
         velocity: params.velocity,
         fling,
     };
-    hold_input(ctx, &params.target, None, &params.options, composed)
+    hold_input(ctx, &params.target, None, &params.options, composed_gesture)
 }
 
 impl Serve for method::ElementSwipe {
@@ -849,8 +849,8 @@ impl Serve for method::ElementPinch {
         ctx: &mut ServeContext<'_, ActOutcome, hold::Input>,
         params: PinchParams,
     ) -> Answer<ActOutcome> {
-        let composed = ComposedGesture::Pinch(params.scale);
-        hold_input(ctx, &params.target, None, &params.options, composed)
+        let composed_gesture = ComposedGesture::Pinch(params.scale);
+        hold_input(ctx, &params.target, None, &params.options, composed_gesture)
     }
 }
 

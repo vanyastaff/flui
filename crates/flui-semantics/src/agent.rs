@@ -1057,22 +1057,22 @@ impl SemanticsOwner {
             .and_then(|root| self.tree().get(root))
             .is_some_and(|root| root.config().is_focused());
         let now = self.tree_stamp();
-        let wanted = if self.is_delivered() {
+        let tree_request = if self.is_delivered() {
             TreeRequest::Delivered
         } else {
             TreeRequest::Now
         };
         let trees = self.agent_trees();
-        if let KeptTreeMatch::Nothing = trees.read(wanted, &now) {
+        if let KeptTreeMatch::Nothing = trees.read(tree_request, &now) {
             if self.tree().root().is_none() {
                 return Err(NoTreeReason::NoTree);
             }
             // A tree that cannot be published (a cycle, two nodes under one identity) is no tree
             // that has yet to come.
             let built = self.to_accesskit_tree_update(None).and_then(kept::whole);
-            trees.keep(wanted, &now, built);
+            trees.keep(tree_request, &now, built);
         }
-        match trees.read(wanted, &now) {
+        match trees.read(tree_request, &now) {
             KeptTreeMatch::Tree(tree) => Ok(read(tree.state(), root_claims_focus)),
             KeptTreeMatch::Malformed => Err(NoTreeReason::Malformed),
             KeptTreeMatch::Nothing => unreachable!("BUG: what was built is kept"),
@@ -1185,7 +1185,7 @@ impl SemanticsOwner {
         request: &ActionRequest,
     ) -> Result<SemanticsActionRequest, WireActionError> {
         let element = request.element;
-        let asked = ActionRequestFields::by(request)?;
+        let action_request_fields = ActionRequestFields::by(request)?;
         let checked = self.with_published(|state, root_claims_focus| {
             let node = state
                 .node_by_tree_local_id(NodeId(element.as_u64()), TreeId::ROOT)
@@ -1208,7 +1208,7 @@ impl SemanticsOwner {
                 element,
                 action: request.action,
             };
-            match asked {
+            match action_request_fields {
                 ActionRequestFields::Command(label, arguments) => {
                     command_labelled(&node, element, label).map(|id| ActionCall::CustomAction {
                         id,

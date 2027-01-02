@@ -186,7 +186,7 @@ mod tests {
             }
             let mut ready = openings.take_ready();
             assert_eq!(ready.len(), 1, "every document has an outcome");
-            ready.remove(0).opened
+            ready.remove(0).opened_items
         }
     }
 
@@ -199,11 +199,15 @@ mod tests {
         use crate::owner::opened::reports_in;
 
         let long = format!("notes:///{}", "a".repeat(flui_platform::MAX_OPENED_URL_LEN));
-        let mut opened = None;
+        let mut opened_items = None;
         let reports = reports_in(|| {
-            opened = Some(opening(&["cold", "android.intent.action.VIEW", &long]).opened(|_| None));
+            opened_items =
+                Some(opening(&["cold", "android.intent.action.VIEW", &long]).opened(|_| None));
         });
-        assert!(opened.expect("opened").is_empty(), "nothing left to open");
+        assert!(
+            opened_items.expect("opened").is_empty(),
+            "nothing left to open"
+        );
         assert_eq!(reports, 1, "the dropped link is reported once");
 
         let mut fields = vec!["running", "android.intent.action.SEND_MULTIPLE"];
@@ -211,10 +215,11 @@ mod tests {
             .map(|n| format!("content://com.example.notes/doc/{n}"))
             .collect();
         fields.extend(documents.iter().map(String::as_str));
-        let mut opened = None;
-        let reports =
-            reports_in(|| opened = Some(opening(&fields).opened(|uri| Some(OpenedFile::new(uri)))));
-        assert_eq!(opened.expect("opened").files.len(), MAX_OPENED_ITEMS);
+        let mut opened_items = None;
+        let reports = reports_in(|| {
+            opened_items = Some(opening(&fields).opened(|uri| Some(OpenedFile::new(uri))))
+        });
+        assert_eq!(opened_items.expect("opened").files.len(), MAX_OPENED_ITEMS);
         assert_eq!(reports, 1, "the document past the room is reported once");
 
         // An over-long link takes no room: beside 62 kept links both
@@ -223,9 +228,9 @@ mod tests {
             .map(|n| format!("notes:///note/{n}"))
             .collect();
         links.push(long);
-        let mut opened = None;
+        let mut opened_items = None;
         let reports = reports_in(|| {
-            opened = Some(
+            opened_items = Some(
                 Opening {
                     links,
                     documents: vec![Document::Content("content://notes/doc/1".to_owned()); 2],
@@ -234,9 +239,9 @@ mod tests {
                 .opened(|uri| Some(OpenedFile::new(uri))),
             );
         });
-        let opened = opened.expect("opened");
+        let opened_items = opened_items.expect("opened");
         assert_eq!(
-            (opened.urls.len(), opened.files.len()),
+            (opened_items.urls.len(), opened_items.files.len()),
             (MAX_OPENED_ITEMS - 2, 2),
             "no document dropped while a slot is free"
         );
@@ -327,7 +332,7 @@ mod tests {
     #[test]
     fn a_provider_document_opens_through_the_resolver_or_is_left_out() {
         let mut asked = Vec::new();
-        let opened = Opening {
+        let opened_items = Opening {
             links: vec!["notes:///note/3".to_owned()],
             documents: vec![
                 Document::Content("content://notes/doc/1".to_owned()),
@@ -340,16 +345,16 @@ mod tests {
             asked.push(uri.to_owned());
             (!uri.ends_with("refused")).then(|| OpenedFile::new("/proc/self/fd/40"))
         });
-        assert_eq!(opened.urls, ["notes:///note/3"]);
+        assert_eq!(opened_items.urls, ["notes:///note/3"]);
         assert_eq!(
-            opened.files,
+            opened_items.files,
             [
                 OpenedFile::new("/proc/self/fd/40"),
                 OpenedFile::new("/sdcard/a.note")
             ]
         );
-        assert_eq!(opened.target, OpenTarget::Application);
-        assert_eq!(opened.launch, Launch::Running);
+        assert_eq!(opened_items.target, OpenTarget::Application);
+        assert_eq!(opened_items.launch, Launch::Running);
         assert_eq!(
             asked,
             ["content://notes/doc/1", "content://notes/doc/refused"]

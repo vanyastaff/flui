@@ -34,7 +34,7 @@ pub(crate) struct Popups<N> {
     #[cfg(any(windows, target_os = "macos"))]
     pressed_outside: RefCell<Vec<PopupId>>,
     /// In the order they opened.
-    shown: RefCell<Vec<ShownPopup<N>>>,
+    shown_popups: RefCell<Vec<ShownPopup<N>>>,
 }
 
 impl<N> Default for Popups<N> {
@@ -43,7 +43,7 @@ impl<N> Default for Popups<N> {
             asked: RefCell::default(),
             #[cfg(any(windows, target_os = "macos"))]
             pressed_outside: RefCell::default(),
-            shown: RefCell::default(),
+            shown_popups: RefCell::default(),
         }
     }
 }
@@ -54,7 +54,7 @@ struct ShownPopup<N> {
     native: N,
     /// The room around the page, in device pixels.
     shadow: i32,
-    placed: PopupPosition,
+    position: PopupPosition,
     /// The size of `placed` and the scale, as the renderer was told of them.
     told: Option<(Size<i32>, DevicePixelRatio)>,
 }
@@ -62,13 +62,13 @@ struct ShownPopup<N> {
 impl<N: Clone> Popups<N> {
     /// Whether the window system has any.
     pub(crate) fn is_shown(&self) -> bool {
-        !self.shown.borrow().is_empty()
+        !self.shown_popups.borrow().is_empty()
     }
 
     /// The popup whose native one `is` says it is, copied out of the borrow.
     #[cfg(windows)]
     pub(crate) fn find(&self, is: impl Fn(&N) -> bool) -> Option<(PopupId, N)> {
-        let shown = self.shown.borrow();
+        let shown = self.shown_popups.borrow();
         let found = shown.iter().find(|shown| is(&shown.native))?;
         Some((found.id, found.native.clone()))
     }
@@ -86,7 +86,7 @@ impl<N: Clone> Popups<N> {
     /// What the window system has.
     #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn natives(&self) -> Vec<N> {
-        let shown = self.shown.borrow();
+        let shown = self.shown_popups.borrow();
         shown.iter().map(|shown| shown.native.clone()).collect()
     }
 }
@@ -165,10 +165,11 @@ pub(crate) trait PopupHost {
     /// The popup of `show`, on the screen at `placed` and heard by the input, and whether it
     /// stays: one that may not take the input goes again. `None` for one the window system does
     /// not make.
-    fn open_popup(&self, show: &PopupShow, placed: PopupPosition) -> Option<(Self::Native, bool)>;
+    fn open_popup(&self, show: &PopupShow, position: PopupPosition)
+    -> Option<(Self::Native, bool)>;
 
     /// Bring `popup` to `placed`; `false` for a place the window system has none of.
-    fn move_popup(&self, popup: &Self::Native, placed: PopupPosition) -> bool;
+    fn move_popup(&self, popup: &Self::Native, position: PopupPosition) -> bool;
 
     /// Why the window system or the user took `popup` away since the last turn.
     fn taken_away(&self, popup: &Self::Native) -> Option<PopupDismissal>;
@@ -242,7 +243,7 @@ fn leave(host: &impl PopupHost, failure: &mut FirstPanic) {
         host.popups().asked.borrow_mut().leave();
     }
     loop {
-        let on_top = (host.popups().shown.borrow().last()).map(|shown| shown.id);
+        let on_top = (host.popups().shown_popups.borrow().last()).map(|shown_popup| shown_popup.id);
         let Some(popup) = on_top else {
             return;
         };
@@ -292,8 +293,14 @@ fn dismiss_pressed_outside(host: &impl PopupHost, failure: &mut FirstPanic) {
 /// or the scale changed.
 fn dismiss_taken_away<H: PopupHost>(host: &H, failure: &mut FirstPanic) {
     let room = (host.content()).and_then(|(_, scale)| shadow(host, scale));
-    let shown: Vec<(PopupId, H::Native, bool)> = (host.popups().shown.borrow().iter().rev())
-        .map(|shown| (shown.id, shown.native.clone(), room != Some(shown.shadow)))
+    let shown: Vec<(PopupId, H::Native, bool)> = (host.popups().shown_popups.borrow().iter().rev())
+        .map(|shown_popup| {
+            (
+                shown_popup.id,
+                shown_popup.native.clone(),
+                room != Some(shown_popup.shadow),
+            )
+        })
         .collect();
     for (popup, native, outdated) in shown {
         let why = (host.taken_away(&native)).or(outdated.then_some(PopupDismissal::System));
@@ -312,18 +319,27 @@ fn show<H: PopupHost>(host: &H, failure: &mut FirstPanic) {
     let asked = host.popups().asked.borrow().as_slice().to_vec();
     let mut refused = Vec::new();
     for asked in &asked {
-        let held = (host.popups().shown.borrow().iter())
-            .find(|shown| shown.id == asked.id)
-            .map(|shown| (shown.native.clone(), shown.shadow, shown.placed));
+        let held = (host.popups().shown_popups.borrow().iter())
+            .find(|shown_popup| shown_popup.id == asked.id)
+            .map(|shown_popup| {
+                (
+                    shown_popup.native.clone(),
+                    shown_popup.shadow,
+                    shown_popup.position,
+                )
+            });
         let stays = match held {
             Some((native, shadow, before)) => {
                 match PopupPosition::of(&asked.page, content, scale, shadow) {
-                    Some(placed) if placed == before => true,
-                    Some(placed) => {
-                        let moved = host.move_popup(&native, placed);
-                        let mut shown = host.popups().shown.borrow_mut();
-                        if let Some(shown) = shown.iter_mut().find(|shown| shown.id == asked.id) {
-                            shown.placed = placed;
+                    Some(position) if position == before => true,
+                    Some(position) => {
+                        let moved = host.move_popup(&native, position);
+                        let mut shown_popups = host.popups().shown_popups.borrow_mut();
+                        if let Some(shown_popup) = shown_popups
+                            .iter_mut()
+                            .find(|shown_popup| shown_popup.id == asked.id)
+                        {
+                            shown_popup.position = position;
                         }
                         moved
                     }
@@ -350,26 +366,26 @@ fn open<H: PopupHost>(
     scale: DevicePixelRatio,
     failure: &mut FirstPanic,
 ) -> bool {
-    let placed = shadow(host, scale).and_then(|shadow| {
+    let position = shadow(host, scale).and_then(|shadow| {
         Some((
             shadow,
             PopupPosition::of(&show.page, content, scale, shadow)?,
         ))
     });
-    let Some((shadow, placed)) = placed else {
+    let Some((shadow, position)) = position else {
         return false;
     };
     // What hears of it on the way, of another window too, may panic.
     let mut opened = None;
-    failure.contain(|| opened = host.open_popup(show, placed));
+    failure.contain(|| opened = host.open_popup(show, position));
     let Some((native, stays)) = opened else {
         return false;
     };
-    host.popups().shown.borrow_mut().push(ShownPopup {
+    host.popups().shown_popups.borrow_mut().push(ShownPopup {
         id: show.id,
         native,
         shadow,
-        placed,
+        position,
         told: None,
     });
     stays
@@ -379,19 +395,27 @@ fn tell_surfaces<H: PopupHost>(host: &H, scale: DevicePixelRatio, failure: &mut 
     loop {
         // One at a time: what hears of one may close the window, and the rest with it.
         let news = {
-            let mut shown = host.popups().shown.borrow_mut();
-            let fresh = |shown: &ShownPopup<H::Native>| Some((shown.placed.surface.size, scale));
-            let news = (shown.iter_mut()).find(|shown| shown.told != fresh(shown));
-            news.map(|shown| {
-                shown.told = fresh(shown);
-                (shown.id, shown.native.clone(), shown.shadow, shown.placed)
+            let mut shown_popups = host.popups().shown_popups.borrow_mut();
+            let fresh = |shown_popup: &ShownPopup<H::Native>| {
+                Some((shown_popup.position.surface.size, scale))
+            };
+            let news = (shown_popups.iter_mut())
+                .find(|shown_popup| shown_popup.told != fresh(shown_popup));
+            news.map(|shown_popup| {
+                shown_popup.told = fresh(shown_popup);
+                (
+                    shown_popup.id,
+                    shown_popup.native.clone(),
+                    shown_popup.shadow,
+                    shown_popup.position,
+                )
             })
         };
-        let Some((popup, native, shadow, placed)) = news else {
+        let Some((popup, native, shadow, position)) = news else {
             return;
         };
         let corner = scale.to_logical(f64::from(shadow));
-        let surface = PopupSurface::new(host.popup_target(&native), placed.surface.size, scale)
+        let surface = PopupSurface::new(host.popup_target(&native), position.surface.size, scale)
             .corner(Point::new(corner, corner));
         let change = PopupSurfaceChange::Shown(surface);
         failure.contain(|| host.delivery().dispatch_popup_surface(popup, change));
@@ -403,9 +427,9 @@ fn take_unasked(host: &impl PopupHost, failure: &mut FirstPanic) {
     loop {
         let unasked = {
             let asked = host.popups().asked.borrow();
-            let shown = host.popups().shown.borrow();
+            let shown_popups = host.popups().shown_popups.borrow();
             let wanted = |id| asked.as_slice().iter().any(|show| show.id == id);
-            let mut on_top = shown.iter().rev().map(|shown| shown.id);
+            let mut on_top = shown_popups.iter().rev().map(|shown_popup| shown_popup.id);
             on_top.find(|id| !wanted(*id))
         };
         let Some(popup) = unasked else {
@@ -418,9 +442,11 @@ fn take_unasked(host: &impl PopupHost, failure: &mut FirstPanic) {
 /// Popup `id` leaves the screen and lets go of what it held, and the renderer of its surface.
 fn take(host: &impl PopupHost, id: PopupId, failure: &mut FirstPanic) {
     let taken = {
-        let mut shown = host.popups().shown.borrow_mut();
-        let at = shown.iter().position(|shown| shown.id == id);
-        at.map(|at| shown.remove(at))
+        let mut shown_popups = host.popups().shown_popups.borrow_mut();
+        let at = shown_popups
+            .iter()
+            .position(|shown_popup| shown_popup.id == id);
+        at.map(|at| shown_popups.remove(at))
     };
     let Some(taken) = taken else {
         return;

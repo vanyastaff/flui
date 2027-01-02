@@ -28,12 +28,12 @@ pub(super) struct TipPlacement {
 }
 
 /// The layer of `tip`, nothing once its view is gone.
-pub(super) fn shown(tip: &Weak<Tip>, placed: TipPlacement, ctx: &dyn BuildContext) -> BoxedView {
+pub(super) fn shown(tip: &Weak<Tip>, placement: TipPlacement, ctx: &dyn BuildContext) -> BoxedView {
     let Some(live) = tip.upgrade() else {
         return SizedBox::shrink().boxed();
     };
-    let direction = live.said.borrow().direction;
-    let TipPlacement { view, room } = placed;
+    let direction = live.tip_text.borrow().direction;
+    let TipPlacement { view, room } = placement;
     let layout = AnchoredLayout::new(
         PopupPlacement::new(PlacementSide::Below)
             .fallback(PlacementSide::Above)

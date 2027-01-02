@@ -1362,8 +1362,8 @@ impl<C: Connection> Tester<C> {
     ///
     /// As [`Self::try_emulate`] fails.
     #[track_caller]
-    pub fn emulate(&mut self, emulated: EmulatedSettings) {
-        let result = self.try_emulate(emulated);
+    pub fn emulate(&mut self, emulated_settings: EmulatedSettings) {
+        let result = self.try_emulate(emulated_settings);
         self.raised(result);
     }
 
@@ -1374,10 +1374,10 @@ impl<C: Connection> Tester<C> {
     /// [`TestError::Agent`] for a value the protocol refuses, while a recording of the application's
     /// input runs, and when the window cannot answer: nothing is set then.
     #[track_caller]
-    pub fn try_emulate(&mut self, emulated: EmulatedSettings) -> Result<(), TestError> {
+    pub fn try_emulate(&mut self, emulated_settings: EmulatedSettings) -> Result<(), TestError> {
         let step = self.step("emulate", Location::caller());
         let _running = self.report.guard(step.verb, step.caller);
-        (emulated.to_wire())
+        (emulated_settings.to_wire())
             .map_err(invalid_argument)
             .and_then(|set| {
                 let params = EmulationParams::new(self.window, set);

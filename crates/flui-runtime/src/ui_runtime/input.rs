@@ -522,19 +522,19 @@ impl UiRuntime {
         }
         let keyboard = matches!(input, PlatformInput::Keyboard(_));
         let recorded = input.clone();
-        let applied =
+        let input_result =
             catch(|| self.apply_platform_input(presentation_id, target, input, true, origin));
-        let (outcome, sequence) = match &applied {
+        let (outcome, sequence) = match &input_result {
             // Its row waits for the dispatch; the rows of input the hold
             // discarded go out now.
-            Ok(applied) if applied.held => {
+            Ok(input_result) if input_result.held => {
                 self.deliver_input_records();
-                return applied.handled;
+                return input_result.handled;
             }
-            Ok(applied) if keyboard && !applied.handled => {
-                (crate::owner::InputOutcome::Unhandled, applied.sequence)
+            Ok(input_result) if keyboard && !input_result.handled => {
+                (crate::owner::InputOutcome::Unhandled, input_result.sequence)
             }
-            Ok(applied) => (crate::owner::InputOutcome::Handled, applied.sequence),
+            Ok(input_result) => (crate::owner::InputOutcome::Handled, input_result.sequence),
             Err(_) => (crate::owner::InputOutcome::Handled, None),
         };
         self.record_dispatched(
@@ -544,7 +544,7 @@ impl UiRuntime {
             outcome,
             sequence,
         );
-        applied.map_or_else(|caught| caught.raise(), |applied| applied.handled)
+        input_result.map_or_else(|caught| caught.raise(), |input_result| input_result.handled)
     }
 
     /// Where `input`, stamped for `presentation_id` and reported by `surface`
@@ -624,10 +624,10 @@ impl UiRuntime {
         } else if is_discrete_press(&input) && presentation.retry_failure_early() {
             asked.contain(|| self.request_redraw_for(presentation));
         }
-        let applied = asked
+        let input_result = asked
             .contain(|| self.apply_admitted_input(target, presentation, input, recording, origin));
         asked.resume();
-        applied.expect("BUG: an input that did not panic was applied")
+        input_result.expect("BUG: an input that did not panic was applied")
     }
 
     /// The rest of [`Self::apply_platform_input`] for an input `presentation` takes.
@@ -796,11 +796,11 @@ impl UiRuntime {
             )
         });
         let (journalled_before, mut first) = journal.unwrap_or_else(|| (0, FirstPanic::new()));
-        let applied = first.contain(|| {
+        let input_result = first.contain(|| {
             self.route_platform_input(target, presentation, input, recording, journalled_before)
         });
         first.resume();
-        applied.expect("BUG: input whose routing panicked resumed the panic")
+        input_result.expect("BUG: input whose routing panicked resumed the panic")
     }
 
     /// Route `input`, which `presentation` accepts, at `target`.
@@ -886,7 +886,7 @@ impl UiRuntime {
                     // Without a committed tree the events wait one by one,
                     // each with its own row: what is held is replayed in
                     // order once the tree commits.
-                    let mut applied = InputResult::default();
+                    let mut input_result = InputResult::default();
                     for event in frame.into_events() {
                         let held = self.route_platform_input(
                             target,
@@ -895,10 +895,10 @@ impl UiRuntime {
                             recording,
                             journalled_before,
                         );
-                        applied.held |= held.held;
-                        applied.handled |= held.handled;
+                        input_result.held |= held.held;
+                        input_result.handled |= held.handled;
                     }
-                    return applied;
+                    return input_result;
                 }
                 let mut sequence = None;
                 let mut first_panic = FirstPanic::new();
@@ -1406,14 +1406,14 @@ impl UiRuntime {
         if !self.begin_recorded_input() {
             return self.apply_accessibility(presentation_id, request).handled;
         }
-        let applied = catch(|| self.apply_accessibility(presentation_id, request));
+        let input_result = catch(|| self.apply_accessibility(presentation_id, request));
         // A request no handler ran for is recorded as unhandled, as a key is,
         // so a replay tells a dropped action from one that ran.
-        let (outcome, sequence) = match &applied {
-            Ok(applied) if !applied.handled => {
-                (crate::owner::InputOutcome::Unhandled, applied.sequence)
+        let (outcome, sequence) = match &input_result {
+            Ok(input_result) if !input_result.handled => {
+                (crate::owner::InputOutcome::Unhandled, input_result.sequence)
             }
-            Ok(applied) => (crate::owner::InputOutcome::Handled, applied.sequence),
+            Ok(input_result) => (crate::owner::InputOutcome::Handled, input_result.sequence),
             Err(_) => (crate::owner::InputOutcome::Handled, None),
         };
         self.record_dispatched(
@@ -1423,7 +1423,7 @@ impl UiRuntime {
             outcome,
             sequence,
         );
-        applied.map_or_else(|caught| caught.raise(), |applied| applied.handled)
+        input_result.map_or_else(|caught| caught.raise(), |input_result| input_result.handled)
     }
 
     /// Move the assistive technology's cursor in `presentation_id`, as its
@@ -1486,9 +1486,9 @@ impl UiRuntime {
         if presentation.frozen_picture().note_act() {
             asked.contain(|| self.wake_frame());
         }
-        let applied = asked.contain(|| Self::perform_accessibility(presentation, request));
+        let input_result = asked.contain(|| Self::perform_accessibility(presentation, request));
         asked.resume();
-        applied.expect("BUG: an action that did not panic was applied")
+        input_result.expect("BUG: an action that did not panic was applied")
     }
 
     fn perform_accessibility(

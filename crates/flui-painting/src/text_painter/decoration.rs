@@ -101,7 +101,7 @@ impl RuledStretch {
         let stretches = layout.decorated_stretches(decorate);
         // The lines that leave the glyphs free, each with the stretch it is of and the ink found
         // in its way.
-        let mut crossed: Vec<CrossedLine> = Vec::new();
+        let mut crossed_lines: Vec<CrossedLine> = Vec::new();
         for (index, stretch) in stretches.iter().enumerate() {
             if stretch.value.skip_ink == TextDecorationSkipInk::None {
                 continue;
@@ -111,13 +111,13 @@ impl RuledStretch {
                 (TextDecorationLines::OVERLINE, Kind::Over),
             ] {
                 if stretch.value.lines.contains(lines) {
-                    crossed.push(CrossedLine::by(stretch, index, kind));
+                    crossed_lines.push(CrossedLine::by(stretch, index, kind));
                 }
             }
         }
         for every_script in [false, true] {
             let asks = |line: &&mut CrossedLine| line.every_script == every_script;
-            let mut asking: Vec<&mut CrossedLine> = crossed.iter_mut().filter(asks).collect();
+            let mut asking: Vec<&mut CrossedLine> = crossed_lines.iter_mut().filter(asks).collect();
             if asking.is_empty() {
                 continue;
             }
@@ -128,7 +128,7 @@ impl RuledStretch {
                 |index, ink| asking[index].ink.push(ink),
             );
         }
-        let mut ruled: Vec<Self> = stretches
+        let mut ruled_stretches: Vec<Self> = stretches
             .into_iter()
             .map(|stretch| {
                 let whole: Runs = smallvec![[stretch.left, stretch.right]];
@@ -139,15 +139,15 @@ impl RuledStretch {
                 }
             })
             .collect();
-        for line in crossed {
-            let of = &mut ruled[line.stretch];
+        for line in crossed_lines {
+            let of = &mut ruled_stretches[line.stretch];
             let runs = match line.kind {
                 Kind::Over => &mut of.over,
                 Kind::Under | Kind::Through => &mut of.under,
             };
             *runs = line.runs();
         }
-        ruled
+        ruled_stretches
     }
 
     /// Whether it is drawn in `color` because the text it runs along or its decoration names it.
@@ -335,7 +335,7 @@ const MIN_PATTERN_RESOLUTION: f64 = 16.0;
 /// its top-left at `offset`.
 pub(super) fn draw(
     canvas: &mut Canvas,
-    ruled: &[RuledStretch],
+    ruled_stretches: &[RuledStretch],
     fills: &Fills<'_>,
     offset: Offset<f64>,
     pass: Pass,
@@ -347,10 +347,10 @@ pub(super) fn draw(
         ],
         Pass::OverGlyphs => &[(TextDecorationLines::LINE_THROUGH, Kind::Through)],
     };
-    for ruled in ruled {
+    for ruled_stretch in ruled_stretches {
         for &(line, kind) in lines {
-            if ruled.stretch.value.lines.contains(line) {
-                draw_line(canvas, ruled, fills, kind, offset);
+            if ruled_stretch.stretch.value.lines.contains(line) {
+                draw_line(canvas, ruled_stretch, fills, kind, offset);
             }
         }
     }
@@ -400,14 +400,15 @@ struct Along {
 
 fn draw_line(
     canvas: &mut Canvas,
-    ruled: &RuledStretch,
+    ruled_stretch: &RuledStretch,
     fills: &Fills<'_>,
     kind: Kind,
     offset: Offset<f64>,
 ) {
-    let stretch = &ruled.stretch;
-    let drawn = stretch.value;
-    let LinePlacement { top, thickness } = kind.scaled(kind.of(&stretch.metrics), drawn.scale);
+    let stretch = &ruled_stretch.stretch;
+    let drawn_decoration = stretch.value;
+    let LinePlacement { top, thickness } =
+        kind.scaled(kind.of(&stretch.metrics), drawn_decoration.scale);
     let line = Along {
         left: stretch.left + offset.dx,
         right: stretch.right + offset.dx,
@@ -427,12 +428,12 @@ fn draw_line(
     }
     let whole = [[stretch.left, stretch.right]];
     let runs: &[[f64; 2]] = match kind {
-        Kind::Under => &ruled.under,
-        Kind::Over => &ruled.over,
+        Kind::Under => &ruled_stretch.under,
+        Kind::Over => &ruled_stretch.over,
         Kind::Through => &whole,
     };
     let runs = runs.iter().map(|run| run.map(|x| x + offset.dx));
-    let Some(fill) = fills.paint(drawn.fill) else {
+    let Some(fill) = fills.paint(drawn_decoration.fill) else {
         return;
     };
     let bars = |canvas: &mut Canvas, top: f64| {
@@ -445,7 +446,7 @@ fn draw_line(
             canvas.draw_path(path, fill);
         }
     };
-    match drawn.style {
+    match drawn_decoration.style {
         TextDecorationStyle::Double => {
             let second = match kind {
                 Kind::Under => top + 2.0 * thickness,

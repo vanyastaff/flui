@@ -778,8 +778,8 @@ mod tests {
             "unrelated IO work runs while the stores' calls wait"
         );
         for read in reads {
-            let stored = pollster::block_on(read).expect("answered once the stall ended");
-            assert_eq!(stored.bytes.as_deref(), Some(&b"kept"[..]));
+            let stored_value = pollster::block_on(read).expect("answered once the stall ended");
+            assert_eq!(stored_value.bytes.as_deref(), Some(&b"kept"[..]));
         }
         assert_eq!(
             one_finds.load(Ordering::Relaxed),

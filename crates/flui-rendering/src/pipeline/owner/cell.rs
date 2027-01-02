@@ -72,7 +72,7 @@ struct PipelineSlot {
     /// The render objects that left the tree and wait to be freed (ADR-0541). Outside `owner`, so
     /// that a destructor finds neither borrowed, and before it, so that a dropped slot destroys
     /// them while the text context they measured through is still held.
-    retired: RefCell<RetiredStack<RemovedNode>>,
+    retired_stack: RefCell<RetiredStack<RemovedNode>>,
     owner: RefCell<PipelineOwner>,
     layout_available: Cell<bool>,
     /// The owner's live leader watches, registered here without a checkout.
@@ -130,7 +130,7 @@ impl PipelineCell {
         let leader_watches = Rc::clone(&owner.leader_watches);
         let device_pixel_ratio = Rc::clone(&owner.device_pixel_ratio);
         Self(Rc::new(PipelineSlot {
-            retired: RefCell::new(RetiredStack::new()),
+            retired_stack: RefCell::new(RetiredStack::new()),
             owner: RefCell::new(owner),
             leader_watches,
             layout_available: Cell::new(true),
@@ -487,7 +487,7 @@ impl PipelineCell {
     /// back, and resumes the first panic of the removal.
     fn retire(&self, removed: RemovedNodes) {
         let RemovedNodes { mut nodes, failure } = removed;
-        self.0.retired.borrow_mut().append(&mut nodes);
+        self.0.retired_stack.borrow_mut().append(&mut nodes);
         if nodes.capacity() > 0 {
             self.with_mut(|owner| owner.keep_removal_room(nodes));
         }
@@ -497,7 +497,7 @@ impl PipelineCell {
     /// How many render objects left the tree and wait for [`free_retired`](Self::free_retired).
     #[must_use]
     pub fn retired_count(&self) -> usize {
-        self.0.retired.borrow().len()
+        self.0.retired_stack.borrow().len()
     }
 
     /// Frees up to `count` of the render objects that left the tree, the one that left last
@@ -521,7 +521,7 @@ impl PipelineCell {
             if self.0.owner.try_borrow_mut().is_err() {
                 break;
             }
-            let Some(node) = self.0.retired.borrow_mut().take_newest() else {
+            let Some(node) = self.0.retired_stack.borrow_mut().take_newest() else {
                 break;
             };
             freed += 1;

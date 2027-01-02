@@ -364,10 +364,10 @@ fn unlike(report: &ReplayReport) -> Option<String> {
             "the trace has no answer to command {seq}, so the replay stopped there"
         ));
     }
-    if let Some(skipped) = report.skipped.first() {
+    if let Some(skipped) = report.skipped_commands.first() {
         return Some(format!(
             "{} commands were not sent, the first `{}`: {}",
-            report.skipped.len(),
+            report.skipped_commands.len(),
             skipped.method,
             skipped.reason
         ));

@@ -209,10 +209,18 @@ flui_view::impl_stateful_render_view!(StatefulRender);
 type MakeView = fn(DropProbe) -> BoxedView;
 
 const KINDS: [(&str, MakeView, bool); 4] = [
-    ("stateless", |held| Stateless(held).boxed(), false),
-    ("stateful", |held| Stateful(held).boxed(), true),
-    ("animated", |held| Animated(held).boxed(), true),
-    ("stateful render", |held| StatefulRender(held).boxed(), true),
+    (
+        "stateless",
+        |drop_probe| Stateless(drop_probe).boxed(),
+        false,
+    ),
+    ("stateful", |drop_probe| Stateful(drop_probe).boxed(), true),
+    ("animated", |drop_probe| Animated(drop_probe).boxed(), true),
+    (
+        "stateful render",
+        |drop_probe| StatefulRender(drop_probe).boxed(),
+        true,
+    ),
 ];
 
 /// Mounts and builds the view that `make` gives, and removes it: what the log says while the
@@ -292,7 +300,7 @@ struct Shade {
 #[derive(Clone)]
 struct Shaded {
     shade: Rc<Shade>,
-    _held: DropProbe,
+    _drop_probe: DropProbe,
     child: BoxedView,
 }
 
@@ -334,10 +342,10 @@ impl StatelessView for ReadsTone {
 fn an_inherited_element_keeps_its_data_in_the_view_it_drops_with() {
     let read = Rc::new(Cell::new(None));
     let child = ReadsTone(Rc::clone(&read)).boxed();
-    let removed = remove_view(false, |held| {
+    let removed = remove_view(false, |drop_probe| {
         Shaded {
             shade: Rc::new(Shade { tone: 7 }),
-            _held: held,
+            _drop_probe: drop_probe,
             child,
         }
         .boxed()

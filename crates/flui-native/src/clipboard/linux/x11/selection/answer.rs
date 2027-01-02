@@ -120,7 +120,7 @@ impl Selections {
     /// the time `event` names.
     fn owned_since(&self, event: &SelectionRequestEvent) -> Option<Name> {
         let name = self.named(event.selection)?;
-        let owned = self.selection(name).owned.as_ref()?;
+        let owned = self.selection(name).ownership.as_ref()?;
         let current = event.owner == self.window
             && (event.time == CURRENT_TIME || not_before(event.time, owned.time));
         current.then_some(name)
@@ -131,7 +131,7 @@ impl Selections {
         const REFUSED: TargetConversion = TargetConversion::Now(Verdict::Refused);
         let chunk = self.chunk;
         let (_, _, atoms, selection) = self.split(name);
-        let Some(owned) = &selection.owned else {
+        let Some(owned) = &selection.ownership else {
             return REFUSED;
         };
         let concealed = matches!(&owned.content, Content::Text(encodings) if encodings.concealed);

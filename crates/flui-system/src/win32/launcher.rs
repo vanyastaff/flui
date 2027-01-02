@@ -596,7 +596,7 @@ mod tests {
     #[test]
     fn a_trash_called_off_is_refused_and_shell_codes_name_their_errors() {
         let aborted = FakeShell {
-            trashed: Ok(TrashOutcome::Aborted),
+            trash_outcome: Ok(TrashOutcome::Aborted),
             ..FakeShell::holding(r"C:\unused")
         };
         assert_eq!(

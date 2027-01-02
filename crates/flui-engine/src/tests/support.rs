@@ -664,14 +664,14 @@ impl tracing::Subscriber for PanicAtEvent {
                 }
             }
         }
-        let mut read = EventVisitor::default();
-        event.record(&mut read);
+        let mut event_visitor = EventVisitor::default();
+        event.record(&mut event_visitor);
         for (name, count) in &self.counted {
-            if *name == read.name {
+            if *name == event_visitor.name {
                 count.fetch_add(1, Relaxed);
             }
         }
-        if !read.message.contains(self.marker) {
+        if !event_visitor.message.contains(self.marker) {
             return;
         }
         match &self.panics {

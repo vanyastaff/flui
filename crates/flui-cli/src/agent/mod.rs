@@ -144,7 +144,7 @@ pub(crate) struct Session {
     /// a page's app defines its export as.
     app_endpoint: String,
     /// What keeps the endpoint; removed on drop.
-    _held: EndpointLock,
+    _endpoint_lock: EndpointLock,
     /// The session file `flui mcp` reads; none for an [unlisted](Self::create_unlisted) one.
     file: Option<PathBuf>,
     /// The feature a build without debug assertions needs to keep the agent.
@@ -196,7 +196,7 @@ impl Session {
         Ok(Self {
             credentials,
             app_endpoint: endpoint,
-            _held: EndpointLock::Directory { _dir: dir },
+            _endpoint_lock: EndpointLock::Directory { _dir: dir },
             file: None,
             driver_feature: None,
             processes: None,
@@ -227,7 +227,7 @@ impl Session {
         Ok(Self {
             credentials,
             app_endpoint: format!("@{socket}"),
-            _held: EndpointLock::Forward { _forward: forward },
+            _endpoint_lock: EndpointLock::Forward { _forward: forward },
             file: Some(file),
             driver_feature: None,
             processes: None,

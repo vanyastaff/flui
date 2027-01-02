@@ -177,7 +177,7 @@ impl SwapChainRoom {
         if matches!(chain, ChainState::Holds { presents: 0, .. }) {
             kept.shown = ShownWait::default();
         }
-        let asked = StartQuery {
+        let start_query = StartQuery {
             chain,
             refreshed: kept.refreshed,
             left: kept.woke.take(),
@@ -185,7 +185,7 @@ impl SwapChainRoom {
             wanted,
             drawn_between: kept.count.turns.ticked(),
         };
-        let hold = wait.hold(asked, kept.count.turns.frames_took(), now);
+        let hold = wait.hold(start_query, kept.count.turns.frames_took(), now);
         if chain == ChainState::Unawaited {
             return hold;
         }
@@ -314,10 +314,10 @@ impl SwapChainRoom {
     }
 
     /// A frame has `begun` at `now` ([`CountedRoom::on_frame_started`]).
-    pub(crate) fn on_frame_started(&self, begun: FrameStart, now: Instant) {
+    pub(crate) fn on_frame_started(&self, frame_start: FrameStart, now: Instant) {
         let mut kept = self.0.lock();
-        kept.period = begun.pace.map(FramePace::refresh);
-        kept.count.on_frame_started(begun, now);
+        kept.period = frame_start.pace.map(FramePace::refresh);
+        kept.count.on_frame_started(frame_start, now);
     }
 
     /// How long before `now` the display last began a refresh and how long after it begins the
@@ -644,14 +644,14 @@ mod tests {
         let period = Duration::from_millis(10);
         let pace = Some(FramePace::of(period, false));
         room.chain(Some(StandInChain::new(Low).told(Low)));
-        let begun = FrameStart {
+        let frame_start = FrameStart {
             overrun: false,
             start: None,
             pace,
             paced: false,
         };
         let now = Instant::now();
-        room.on_frame_started(begun, now);
+        room.on_frame_started(frame_start, now);
         assert_eq!(room.beside_refreshes(now), None, "nothing told yet");
         room.showed(Some(now));
         let beside = Some((Duration::from_millis(4), Duration::from_millis(6)));

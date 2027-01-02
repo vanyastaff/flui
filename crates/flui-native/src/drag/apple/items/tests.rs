@@ -6,7 +6,7 @@ use flui_platform::transfer::{
     Mime, TransferError, TransferFormat, TransferLimits, TransferPayload,
 };
 
-use super::{Arrivals, OfferedRepresentation, offered, parts_of, payload};
+use super::{Arrivals, OfferedRepresentation, offered_representations, parts_of, payload};
 
 /// `TransferError` is not compared, so both sides are, as they are written out.
 #[track_caller]
@@ -43,7 +43,7 @@ fn the_items_offer_each_format_once_and_every_link() {
     ];
     let link = |item| (item, "public.url".to_owned());
     assert_eq!(
-        offered(&items),
+        offered_representations(&items),
         [
             OfferedRepresentation {
                 format: TransferFormat::UriList,

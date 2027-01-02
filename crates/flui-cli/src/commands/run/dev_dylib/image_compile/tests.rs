@@ -31,7 +31,7 @@ fn the_image_compile_is_recorded_without_the_builds_own_variables() {
         ("RUSTC_WRAPPER", "flui"),
         (RECORD_VARIABLE, "record.json"),
     ]);
-    let recorded = CompileCommand::of(
+    let compile_command = CompileCommand::of(
         OsStr::new("rustc"),
         &image,
         PathBuf::from("/app"),
@@ -39,10 +39,10 @@ fn the_image_compile_is_recorded_without_the_builds_own_variables() {
     )
     .expect("the image's compile is recorded");
     assert_eq!(
-        recorded.env,
+        compile_command.env,
         vec![("CARGO_PKG_NAME".to_owned(), "app".to_owned())]
     );
-    assert_eq!(recorded.directory(), Path::new("/app"));
+    assert_eq!(compile_command.directory(), Path::new("/app"));
 
     let dependency = args(&["--crate-name", "member", "--cfg", "flui_dev_reload"]);
     assert_eq!(

@@ -158,21 +158,21 @@ mod tests {
             "static A: u8 = 0;\nfn f() { static A: u8 = 1; }\n",
         );
         sources.insert(PathBuf::from("home.rs"), "fn broken( { static B: u8 = 0;");
-        let mut warned = ReportedStatics::default();
+        let mut reported_statics = ReportedStatics::default();
         let names = |found: Vec<super::Static>| -> Vec<String> {
             found.into_iter().map(|found| found.name).collect()
         };
         assert_eq!(
-            names(warned.new_in(&sources)),
+            names(reported_statics.new_in(&sources)),
             ["A"],
             "one warning for one name"
         );
-        assert!(warned.new_in(&sources).is_empty(), "warned once");
+        assert!(reported_statics.new_in(&sources).is_empty(), "warned once");
         sources.insert(
             PathBuf::from("home.rs"),
             "thread_local! { static B: u8 = 0; }\n",
         );
-        let found = warned.new_in(&sources);
+        let found = reported_statics.new_in(&sources);
         assert_eq!(
             warning(&found, |path| path.display().to_string()).as_deref(),
             Some("Each reload starts these statics of the reloaded library over: `B` (home.rs)"),

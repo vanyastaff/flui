@@ -117,7 +117,7 @@ fn button(cell: &PageCell) -> bool {
 #[derive(Clone, StatelessView)]
 #[view(always_rebuild)]
 struct Bar {
-    seen: Rc<PageLog>,
+    page_log: Rc<PageLog>,
     page: PageOf,
 }
 
@@ -125,16 +125,20 @@ impl StatelessView for Bar {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         let page = PageHandle::of(ctx).expect("a page of a Router");
         let can_pop = page.can_pop();
-        *(self.page)(&self.seen).borrow_mut() = Some((page, can_pop));
-        let cell: *const PageCell = (self.page)(&self.seen);
-        let top = [&raw const self.seen.privacy, &raw const self.seen.note].contains(&cell);
-        let index = std::ptr::eq(cell, &raw const self.seen.index);
-        let seen = Rc::clone(&self.seen);
+        *(self.page)(&self.page_log).borrow_mut() = Some((page, can_pop));
+        let cell: *const PageCell = (self.page)(&self.page_log);
+        let top = [
+            &raw const self.page_log.privacy,
+            &raw const self.page_log.note,
+        ]
+        .contains(&cell);
+        let index = std::ptr::eq(cell, &raw const self.page_log.index);
+        let page_log = Rc::clone(&self.page_log);
         PopScope::new(SizedBox::new(10.0, 10.0))
-            .can_pop(!(index && self.seen.index_refuses.get()))
+            .can_pop(!(index && self.page_log.index_refuses.get()))
             .on_pop_invoked(move |_ctx, pop| {
                 let left = (top && pop.outcome() == PopOutcome::Popped)
-                    .then(|| seen.on_leave.take())
+                    .then(|| page_log.on_leave.take())
                     .flatten();
                 if let Some(left) = left {
                     left();
@@ -154,8 +158,8 @@ impl App {
     }
 }
 
-fn router(stack: Vec<AppRoute>, seen: &Rc<PageLog>) -> Router<AppRoute> {
-    let pages = Rc::clone(seen);
+fn router(stack: Vec<AppRoute>, page_log: &Rc<PageLog>) -> Router<AppRoute> {
+    let pages = Rc::clone(page_log);
     Router::new(
         AppRoute::Home,
         move |route: &AppRoute, ctx: &dyn BuildContext| {
@@ -165,28 +169,28 @@ fn router(stack: Vec<AppRoute>, seen: &Rc<PageLog>) -> Router<AppRoute> {
             }
             if let AppRoute::Note { id } = *route {
                 return Bar {
-                    seen: Rc::clone(&pages),
+                    page_log: Rc::clone(&pages),
                     page: match id {
-                        0 => |seen| &seen.index,
-                        1 => |seen| &seen.privacy,
-                        _ => |seen| &seen.note,
+                        0 => |page_log| &page_log.index,
+                        1 => |page_log| &page_log.privacy,
+                        _ => |page_log| &page_log.note,
                     },
                 }
                 .boxed();
             }
             let bar = Bar {
-                seen: Rc::clone(&pages),
-                page: |seen| &seen.shell,
+                page_log: Rc::clone(&pages),
+                page: |page_log| &page_log.shell,
             };
             let mut children = vec![bar.boxed()];
             if !pages.no_outlet.get() {
-                let seen = Rc::clone(&pages);
+                let page_log = Rc::clone(&pages);
                 let outlet = Outlet::new(move |pane: &PaneRoute, _ctx: &dyn BuildContext| {
                     Bar {
-                        seen: Rc::clone(&seen),
+                        page_log: Rc::clone(&page_log),
                         page: match pane {
-                            PaneRoute::Index => |seen| &seen.index,
-                            PaneRoute::Privacy => |seen| &seen.privacy,
+                            PaneRoute::Index => |page_log| &page_log.index,
+                            PaneRoute::Privacy => |page_log| &page_log.privacy,
                         },
                     }
                     .boxed()
@@ -211,8 +215,8 @@ fn router(stack: Vec<AppRoute>, seen: &Rc<PageLog>) -> Router<AppRoute> {
     .restore(Restore::new(stack))
 }
 
-fn open(stack: Vec<AppRoute>, seen: &Rc<PageLog>) -> App {
-    let router = router(stack, seen);
+fn open(stack: Vec<AppRoute>, page_log: &Rc<PageLog>) -> App {
+    let router = router(stack, page_log);
     let window = TestWindow::new(WindowSpec::new(200, 200));
     let t = Tester::mount_in(router, window);
     let mut app = App { t };
@@ -228,26 +232,33 @@ fn settle(app: &mut App) {
 
 #[test]
 fn the_runs_bottom_page_can_pop_when_back_would_pop_the_shell() {
-    let seen = Rc::new(PageLog::default());
-    let _app = open(vec![AppRoute::Home, index(), privacy()], &seen);
-    assert!(button(&seen.shell) && button(&seen.index) && button(&seen.privacy));
+    let page_log = Rc::new(PageLog::default());
+    let _app = open(vec![AppRoute::Home, index(), privacy()], &page_log);
+    assert!(button(&page_log.shell) && button(&page_log.index) && button(&page_log.privacy));
 
     // The run alone: its bottom page and its shell have nothing below them,
     // until an entry joins the run.
-    let seen = Rc::new(PageLog::default());
-    let mut app = open(vec![index()], &seen);
-    assert!(!button(&seen.shell) && !button(&seen.index));
-    assert_eq!(page(&seen.index).pop(), Ok(false), "the last page stays");
-    assert!(!page(&seen.shell).maybe_pop());
-    assert_eq!(seen.router().push(privacy()), Ok(()));
+    let page_log = Rc::new(PageLog::default());
+    let mut app = open(vec![index()], &page_log);
+    assert!(!button(&page_log.shell) && !button(&page_log.index));
+    assert_eq!(
+        page(&page_log.index).pop(),
+        Ok(false),
+        "the last page stays"
+    );
+    assert!(!page(&page_log.shell).maybe_pop());
+    assert_eq!(page_log.router().push(privacy()), Ok(()));
     settle(&mut app);
-    assert!(button(&seen.shell), "the shell goes back to Index");
-    assert!(button(&seen.privacy) && !page(&seen.index).can_pop());
-    assert!(!page(&seen.index).maybe_pop(), "another page is above it");
-    assert_eq!(page(&seen.shell).pop(), Ok(true));
+    assert!(button(&page_log.shell), "the shell goes back to Index");
+    assert!(button(&page_log.privacy) && !page(&page_log.index).can_pop());
+    assert!(
+        !page(&page_log.index).maybe_pop(),
+        "another page is above it"
+    );
+    assert_eq!(page(&page_log.shell).pop(), Ok(true));
     settle(&mut app);
-    assert_eq!(seen.stack(), [index()]);
-    assert!(!button(&seen.shell), "nothing is left to go back to");
+    assert_eq!(page_log.stack(), [index()]);
+    assert!(!button(&page_log.shell), "nothing is left to go back to");
 }
 
 /// A way to go back from the page `page` names, taking one entry.
@@ -258,83 +269,83 @@ fn each_way_back_takes_one_entry_and_the_shell_with_the_last() {
     let ways: [(&str, Back); 5] = [
         ("the page pops", |_, top, _| page(top).pop() == Ok(true)),
         ("its back button", |_, top, _| page(top).maybe_pop()),
-        ("the shell pops", |seen, _, _| {
-            page(&seen.shell).pop() == Ok(true)
+        ("the shell pops", |page_log, _, _| {
+            page(&page_log.shell).pop() == Ok(true)
         }),
-        ("the shell's back button", |seen, _, _| {
-            page(&seen.shell).maybe_pop()
+        ("the shell's back button", |page_log, _, _| {
+            page(&page_log.shell).maybe_pop()
         }),
         ("a system Back", |_, _, app| app.back()),
     ];
     for (name, back) in ways {
-        let seen = Rc::new(PageLog::default());
-        let mut app = open(vec![AppRoute::Home, index(), privacy()], &seen);
-        let shell = page(&seen.shell);
-        assert!(back(&seen, &seen.privacy, &mut app), "{name}");
+        let page_log = Rc::new(PageLog::default());
+        let mut app = open(vec![AppRoute::Home, index(), privacy()], &page_log);
+        let shell = page(&page_log.shell);
+        assert!(back(&page_log, &page_log.privacy, &mut app), "{name}");
         settle(&mut app);
-        assert_eq!(seen.stack(), [AppRoute::Home, index()], "{name}");
-        assert_eq!(page(&seen.shell), shell, "{name}: the shell stays");
+        assert_eq!(page_log.stack(), [AppRoute::Home, index()], "{name}");
+        assert_eq!(page(&page_log.shell), shell, "{name}: the shell stays");
         assert!(shell.is_current(), "{name}");
-        assert_eq!(seen.asked.get(), 0, "{name}: the shell's scope");
-        assert!(back(&seen, &seen.index, &mut app), "{name}");
+        assert_eq!(page_log.asked.get(), 0, "{name}: the shell's scope");
+        assert!(back(&page_log, &page_log.index, &mut app), "{name}");
         settle(&mut app);
-        assert_eq!(seen.stack(), [AppRoute::Home], "{name}");
-        assert_eq!(seen.asked.get(), 1, "{name}: the shell's scope");
+        assert_eq!(page_log.stack(), [AppRoute::Home], "{name}");
+        assert_eq!(page_log.asked.get(), 1, "{name}: the shell's scope");
     }
 }
 
 #[test]
 fn a_scope_of_the_shell_refuses_the_back_that_would_take_the_shell() {
-    let seen = Rc::new(PageLog::default());
-    seen.refuses.set(true);
-    let mut app = open(vec![AppRoute::Home, index(), privacy()], &seen);
-    assert!(page(&seen.privacy).maybe_pop());
+    let page_log = Rc::new(PageLog::default());
+    page_log.refuses.set(true);
+    let mut app = open(vec![AppRoute::Home, index(), privacy()], &page_log);
+    assert!(page(&page_log.privacy).maybe_pop());
     settle(&mut app);
-    assert_eq!(seen.stack(), [AppRoute::Home, index()]);
-    assert!(page(&seen.index).maybe_pop(), "refused, so handled");
+    assert_eq!(page_log.stack(), [AppRoute::Home, index()]);
+    assert!(page(&page_log.index).maybe_pop(), "refused, so handled");
     settle(&mut app);
-    assert_eq!(seen.stack(), [AppRoute::Home, index()]);
-    assert_eq!(seen.asked.get(), 1);
+    assert_eq!(page_log.stack(), [AppRoute::Home, index()]);
+    assert_eq!(page_log.asked.get(), 1);
 }
 
 #[test]
 fn a_result_of_the_run_is_delivered_by_a_pop_of_its_page_and_of_its_shell() {
-    let seen = Rc::new(PageLog::default());
-    let mut app = open(vec![AppRoute::Home], &seen);
-    let router = seen.router();
+    let page_log = Rc::new(PageLog::default());
+    let mut app = open(vec![AppRoute::Home], &page_log);
+    let router = page_log.router();
     let first = router.push_for_result::<u8>(index()).expect("a push");
     settle(&mut app);
     let second = router.push_for_result::<i32>(privacy()).expect("a push");
     settle(&mut app);
-    assert_eq!(page(&seen.shell).pop_with(1), Ok(true));
-    assert_eq!(page(&seen.index).pop_with(2_u8), Ok(true));
+    assert_eq!(page(&page_log.shell).pop_with(1), Ok(true));
+    assert_eq!(page(&page_log.index).pop_with(2_u8), Ok(true));
     settle(&mut app);
     assert_eq!(second.try_take(), Some(Some(1)));
     assert_eq!(first.try_take(), Some(Some(2)));
-    assert_eq!(seen.stack(), [AppRoute::Home]);
+    assert_eq!(page_log.stack(), [AppRoute::Home]);
 }
 
 #[test]
 fn an_entry_no_outlet_placed_goes_back_alone() {
     let ways: [(&str, Back); 3] = [
-        ("the shell pops", |seen, _, _| {
-            page(&seen.shell).pop() == Ok(true)
+        ("the shell pops", |page_log, _, _| {
+            page(&page_log.shell).pop() == Ok(true)
         }),
-        ("its back button", |seen, _, _| {
-            page(&seen.shell).maybe_pop()
+        ("its back button", |page_log, _, _| {
+            page(&page_log.shell).maybe_pop()
         }),
         ("a system Back", |_, _, app| app.back()),
     ];
     for (name, back) in ways {
-        let seen = Rc::new(PageLog::default());
-        seen.no_outlet.set(true);
-        let mut app = open(vec![AppRoute::Home, index(), privacy()], &seen);
-        assert!(back(&seen, &seen.shell, &mut app), "{name}");
+        let page_log = Rc::new(PageLog::default());
+        page_log.no_outlet.set(true);
+        let mut app = open(vec![AppRoute::Home, index(), privacy()], &page_log);
+        assert!(back(&page_log, &page_log.shell, &mut app), "{name}");
         settle(&mut app);
-        assert_eq!(seen.stack(), [AppRoute::Home, index()], "{name}");
-        assert!(back(&seen, &seen.shell, &mut app), "{name}");
+        assert_eq!(page_log.stack(), [AppRoute::Home, index()], "{name}");
+        assert!(back(&page_log, &page_log.shell, &mut app), "{name}");
         settle(&mut app);
-        assert_eq!(seen.stack(), [AppRoute::Home], "{name}");
+        assert_eq!(page_log.stack(), [AppRoute::Home], "{name}");
     }
 }
 
@@ -347,9 +358,9 @@ fn a_swipe_takes_one_entry_wherever_it_starts() {
         (false, vec![AppRoute::Home, index()]),
         (true, vec![AppRoute::Home, index(), privacy()]),
     ] {
-        let seen = Rc::new(PageLog::default());
-        seen.own_transitions.set(own);
-        let app = PageTransitions::new(router(vec![AppRoute::Home, index(), privacy()], &seen))
+        let page_log = Rc::new(PageLog::default());
+        page_log.own_transitions.set(own);
+        let app = PageTransitions::new(router(vec![AppRoute::Home, index(), privacy()], &page_log))
             .page(Rc::new(ParallaxPageTransition::new()));
         let mut t = Tester::mount(app);
         let settle = |t: &mut Tester| {
@@ -358,7 +369,7 @@ fn a_swipe_takes_one_entry_wherever_it_starts() {
             }
         };
         settle(&mut t);
-        let shell = page(&seen.shell);
+        let shell = page(&page_log.shell);
         let swipe = Gesture::new()
             .pointer(
                 Pointer::touch(LogicalPoint::new(4.0, 200.0))
@@ -369,15 +380,15 @@ fn a_swipe_takes_one_entry_wherever_it_starts() {
             .build();
         t.perform(&swipe);
         settle(&mut t);
-        assert_eq!(seen.stack(), after_first, "own transitions: {own}");
+        assert_eq!(page_log.stack(), after_first, "own transitions: {own}");
         assert!(shell.is_current(), "own transitions: {own}");
         if own {
-            assert_eq!(page(&seen.privacy).pop(), Ok(true));
+            assert_eq!(page(&page_log.privacy).pop(), Ok(true));
             settle(&mut t);
         }
         t.perform(&swipe);
         settle(&mut t);
-        assert_eq!(seen.stack(), [AppRoute::Home], "own transitions: {own}");
+        assert_eq!(page_log.stack(), [AppRoute::Home], "own transitions: {own}");
     }
 }
 
@@ -392,11 +403,11 @@ fn a_page_pops_from_the_scope_of_the_page_that_leaves_above_it() {
         vec![AppRoute::Home, index(), privacy()],
     ] {
         for asks in [false, true] {
-            let seen = Rc::new(PageLog::default());
-            let mut app = open(stack.clone(), &seen);
-            let below = page(&seen.index);
+            let page_log = Rc::new(PageLog::default());
+            let mut app = open(stack.clone(), &page_log);
+            let below = page(&page_log.index);
             let popped = Rc::new(Cell::new(false));
-            *seen.on_leave.borrow_mut() = Some(Box::new({
+            *page_log.on_leave.borrow_mut() = Some(Box::new({
                 let popped = Rc::clone(&popped);
                 move || {
                     popped.set(if asks {
@@ -406,10 +417,14 @@ fn a_page_pops_from_the_scope_of_the_page_that_leaves_above_it() {
                     });
                 }
             }));
-            assert_eq!(page(&seen.privacy).pop(), Ok(true));
+            assert_eq!(page(&page_log.privacy).pop(), Ok(true));
             settle(&mut app);
             assert!(popped.get(), "{stack:?}, asks: {asks}");
-            assert_eq!(seen.stack(), [AppRoute::Home], "{stack:?}, asks: {asks}");
+            assert_eq!(
+                page_log.stack(),
+                [AppRoute::Home],
+                "{stack:?}, asks: {asks}"
+            );
         }
     }
 }
@@ -421,21 +436,21 @@ type SeenPop = fn(&PageLog) -> bool;
 /// from the scope of `Privacy` as it pops with 1: what `Index` and `Privacy`
 /// resolve to, and what `below` answered.
 fn popped_below_a_page_that_leaves(below: fn(&PageLog) -> bool) -> (Option<u8>, Option<i32>, bool) {
-    let seen = Rc::new(PageLog::default());
-    let mut app = open(vec![AppRoute::Home], &seen);
-    let router = seen.router();
+    let page_log = Rc::new(PageLog::default());
+    let mut app = open(vec![AppRoute::Home], &page_log);
+    let router = page_log.router();
     let first = router.push_for_result::<u8>(index()).expect("a push");
     settle(&mut app);
     let second = router.push_for_result::<i32>(privacy()).expect("a push");
     settle(&mut app);
     let popped = Rc::new(Cell::new(false));
-    *seen.on_leave.borrow_mut() = Some(Box::new({
-        let (seen, popped) = (Rc::clone(&seen), Rc::clone(&popped));
-        move || popped.set(below(&seen))
+    *page_log.on_leave.borrow_mut() = Some(Box::new({
+        let (page_log, popped) = (Rc::clone(&page_log), Rc::clone(&popped));
+        move || popped.set(below(&page_log))
     }));
     assert_eq!(router.pop_with(1), Ok(true));
     settle(&mut app);
-    assert_eq!(seen.stack(), [AppRoute::Home]);
+    assert_eq!(page_log.stack(), [AppRoute::Home]);
     let first = first.try_take().expect("Index has left");
     let second = second.try_take().expect("Privacy has left");
     (first, second, popped.get())
@@ -443,16 +458,16 @@ fn popped_below_a_page_that_leaves(below: fn(&PageLog) -> bool) -> (Option<u8>, 
 
 #[test]
 fn a_scope_that_pops_again_does_not_lose_the_result() {
-    let resolved = popped_below_a_page_that_leaves(|seen| seen.router().pop() == Ok(true));
+    let resolved = popped_below_a_page_that_leaves(|page_log| page_log.router().pop() == Ok(true));
     assert_eq!(resolved, (None, Some(1), true));
 }
 
 #[test]
 fn a_shell_pops_with_a_value_of_the_entry_below_the_one_that_leaves() {
     let ways: [SeenPop; 3] = [
-        |seen| page(&seen.shell).pop_with(5_u8) == Ok(true),
-        |seen| page(&seen.index).pop_with(5_u8) == Ok(true),
-        |seen| seen.router().pop_with(5_u8) == Ok(true),
+        |page_log| page(&page_log.shell).pop_with(5_u8) == Ok(true),
+        |page_log| page(&page_log.index).pop_with(5_u8) == Ok(true),
+        |page_log| page_log.router().pop_with(5_u8) == Ok(true),
     ];
     for way in ways {
         let resolved = popped_below_a_page_that_leaves(way);
@@ -463,72 +478,76 @@ fn a_shell_pops_with_a_value_of_the_entry_below_the_one_that_leaves() {
 #[test]
 fn a_run_pops_one_entry_from_the_scope_of_the_page_that_leaves_above_it() {
     let ways: [(&str, SeenPop); 4] = [
-        ("its top page pops", |seen| {
-            page(&seen.privacy).pop() == Ok(true)
+        ("its top page pops", |page_log| {
+            page(&page_log.privacy).pop() == Ok(true)
         }),
-        ("that page's back button", |seen| {
-            page(&seen.privacy).maybe_pop()
+        ("that page's back button", |page_log| {
+            page(&page_log.privacy).maybe_pop()
         }),
-        ("its shell pops", |seen| page(&seen.shell).pop() == Ok(true)),
-        ("the Router pops", |seen| seen.router().pop() == Ok(true)),
+        ("its shell pops", |page_log| {
+            page(&page_log.shell).pop() == Ok(true)
+        }),
+        ("the Router pops", |page_log| {
+            page_log.router().pop() == Ok(true)
+        }),
     ];
     for (name, way) in ways {
-        let seen = Rc::new(PageLog::default());
+        let page_log = Rc::new(PageLog::default());
         let note = AppRoute::Note { id: 2 };
-        let mut app = open(vec![AppRoute::Home, index(), privacy(), note], &seen);
+        let mut app = open(vec![AppRoute::Home, index(), privacy(), note], &page_log);
         let popped = Rc::new(Cell::new(false));
-        *seen.on_leave.borrow_mut() = Some(Box::new({
-            let (seen, popped) = (Rc::clone(&seen), Rc::clone(&popped));
-            move || popped.set(way(&seen))
+        *page_log.on_leave.borrow_mut() = Some(Box::new({
+            let (page_log, popped) = (Rc::clone(&page_log), Rc::clone(&popped));
+            move || popped.set(way(&page_log))
         }));
-        assert_eq!(page(&seen.note).pop(), Ok(true));
+        assert_eq!(page(&page_log.note).pop(), Ok(true));
         settle(&mut app);
         assert!(popped.get(), "{name}");
-        assert_eq!(seen.stack(), [AppRoute::Home, index()], "{name}");
+        assert_eq!(page_log.stack(), [AppRoute::Home, index()], "{name}");
     }
 }
 
 #[test]
 fn a_back_asks_the_scope_of_a_page_whose_outlet_is_hidden() {
     for below in [vec![AppRoute::Home], vec![]] {
-        let seen = Rc::new(PageLog::default());
-        seen.hidden_outlet.set(true);
-        seen.index_refuses.set(true);
+        let page_log = Rc::new(PageLog::default());
+        page_log.hidden_outlet.set(true);
+        page_log.index_refuses.set(true);
         let stack = [below, vec![index()]].concat();
-        let mut app = open(stack.clone(), &seen);
+        let mut app = open(stack.clone(), &page_log);
         assert!(app.t.platform().handles_back());
         assert!(app.back(), "refused, so handled");
         settle(&mut app);
-        assert_eq!(seen.stack(), stack);
+        assert_eq!(page_log.stack(), stack);
     }
 }
 
 #[test]
 fn a_run_whose_outlet_is_hidden_goes_back_one_entry_at_a_time() {
-    let seen = Rc::new(PageLog::default());
-    seen.hidden_outlet.set(true);
-    let mut app = open(vec![AppRoute::Home, index(), privacy()], &seen);
+    let page_log = Rc::new(PageLog::default());
+    page_log.hidden_outlet.set(true);
+    let mut app = open(vec![AppRoute::Home, index(), privacy()], &page_log);
     assert!(app.back());
     settle(&mut app);
-    assert_eq!(seen.stack(), [AppRoute::Home, index()]);
+    assert_eq!(page_log.stack(), [AppRoute::Home, index()]);
     assert!(app.t.platform().handles_back());
     assert!(app.back());
     settle(&mut app);
-    assert_eq!(seen.stack(), [AppRoute::Home]);
+    assert_eq!(page_log.stack(), [AppRoute::Home]);
 }
 
 #[test]
 fn the_window_handles_a_back_while_a_run_that_is_the_whole_stack_has_two_entries() {
     for hidden in [false, true] {
-        let seen = Rc::new(PageLog::default());
-        seen.no_outlet.set(!hidden);
-        seen.hidden_outlet.set(hidden);
-        let mut app = open(vec![index(), privacy()], &seen);
+        let page_log = Rc::new(PageLog::default());
+        page_log.no_outlet.set(!hidden);
+        page_log.hidden_outlet.set(hidden);
+        let mut app = open(vec![index(), privacy()], &page_log);
         let handles = |app: &mut App| app.t.platform().handles_back();
         assert!(handles(&mut app), "hidden: {hidden}");
         assert!(app.back(), "hidden: {hidden}");
         settle(&mut app);
-        assert_eq!(seen.stack(), [index()], "hidden: {hidden}");
+        assert_eq!(page_log.stack(), [index()], "hidden: {hidden}");
         assert!(!handles(&mut app), "hidden: {hidden}");
         assert!(!app.back(), "hidden: {hidden}: the last entry stays");
     }
@@ -536,10 +555,10 @@ fn the_window_handles_a_back_while_a_run_that_is_the_whole_stack_has_two_entries
 
 /// `stack` under transitions whose pages a swipe takes back, the `Outlet`'s
 /// own pages apart, so a swipe reaches the shell.
-fn open_swiped(stack: Vec<AppRoute>, seen: &Rc<PageLog>) -> Tester {
-    seen.own_transitions.set(true);
+fn open_swiped(stack: Vec<AppRoute>, page_log: &Rc<PageLog>) -> Tester {
+    page_log.own_transitions.set(true);
     let app =
-        PageTransitions::new(router(stack, seen)).page(Rc::new(ParallaxPageTransition::new()));
+        PageTransitions::new(router(stack, page_log)).page(Rc::new(ParallaxPageTransition::new()));
     let mut t = Tester::mount(app);
     settle_tester(&mut t);
     t
@@ -557,9 +576,9 @@ fn a_swipe_over_a_shell_whose_last_page_refuses_takes_nothing() {
         (true, vec![AppRoute::Home, index()]),
         (false, vec![AppRoute::Home]),
     ] {
-        let seen = Rc::new(PageLog::default());
-        seen.index_refuses.set(refuses);
-        let mut t = open_swiped(vec![AppRoute::Home, index()], &seen);
+        let page_log = Rc::new(PageLog::default());
+        page_log.index_refuses.set(refuses);
+        let mut t = open_swiped(vec![AppRoute::Home, index()], &page_log);
         let finger = HeldPointer::touch();
         finger.press(&mut t, LogicalPoint::new(4.0, 200.0));
         for step in 1..=7 {
@@ -567,7 +586,7 @@ fn a_swipe_over_a_shell_whose_last_page_refuses_takes_nothing() {
         }
         finger.release(&mut t);
         settle_tester(&mut t);
-        assert_eq!(seen.stack(), left, "refuses: {refuses}");
+        assert_eq!(page_log.stack(), left, "refuses: {refuses}");
     }
 }
 
@@ -575,12 +594,12 @@ fn a_swipe_over_a_shell_whose_last_page_refuses_takes_nothing() {
 fn a_swipe_whose_shell_gains_an_entry_settles_back() {
     let at = |step: u32| LogicalPoint::new(f64::from(step) * 100.0 + 4.0, 200.0);
     for flung in [false, true] {
-        let seen = Rc::new(PageLog::default());
-        let mut t = open_swiped(vec![AppRoute::Home, index()], &seen);
+        let page_log = Rc::new(PageLog::default());
+        let mut t = open_swiped(vec![AppRoute::Home, index()], &page_log);
         let finger = HeldPointer::touch();
         finger.press(&mut t, at(0));
         finger.sweep(&mut t, &[at(1), at(2), at(3)]);
-        assert_eq!(seen.router().push(privacy()), Ok(()));
+        assert_eq!(page_log.router().push(privacy()), Ok(()));
         t.pump_for(FRAME);
         if flung {
             finger.flick(&mut t, &[at(4), at(5), at(6), at(7)]);
@@ -591,14 +610,14 @@ fn a_swipe_whose_shell_gains_an_entry_settles_back() {
         }
         settle_tester(&mut t);
         let stack = [AppRoute::Home, index(), privacy()];
-        assert_eq!(seen.stack(), stack, "flung: {flung}");
-        assert_eq!(page(&seen.privacy).pop(), Ok(true), "flung: {flung}");
+        assert_eq!(page_log.stack(), stack, "flung: {flung}");
+        assert_eq!(page(&page_log.privacy).pop(), Ok(true), "flung: {flung}");
         settle_tester(&mut t);
         // A swipe starts only on a page that is fully back in place.
         finger.press(&mut t, at(0));
         finger.flick(&mut t, &[at(2), at(4), at(6), at(7)]);
         settle_tester(&mut t);
-        assert_eq!(seen.stack(), [AppRoute::Home], "flung: {flung}");
+        assert_eq!(page_log.stack(), [AppRoute::Home], "flung: {flung}");
     }
 }
 
@@ -698,33 +717,35 @@ fn an_entry_of_the_shells_own_history_waits_for_the_runs_last_page() {
 #[test]
 fn an_edit_ends_the_go_a_panic_cut_short_on_the_outer_pages() {
     let edits: [(&str, Back); 4] = [
-        ("pop", |seen, _, _| seen.router().pop() == Ok(false)),
+        ("pop", |page_log, _, _| page_log.router().pop() == Ok(false)),
         // It takes the pages the user still sees.
         ("a system Back", |_, _, app| app.back()),
-        ("the same go", |seen, _, _| seen.router().go("/") == Ok(())),
-        ("push", |seen, _, app| {
-            assert_eq!(seen.router().push(AppRoute::Note { id: 0 }), Ok(()));
+        ("the same go", |page_log, _, _| {
+            page_log.router().go("/") == Ok(())
+        }),
+        ("push", |page_log, _, app| {
+            assert_eq!(page_log.router().push(AppRoute::Note { id: 0 }), Ok(()));
             settle(app);
-            assert!(page(&seen.index).is_current());
-            assert_eq!(page(&seen.privacy).pop(), Err(PageError::Gone));
-            seen.router().pop() == Ok(true)
+            assert!(page(&page_log.index).is_current());
+            assert_eq!(page(&page_log.privacy).pop(), Err(PageError::Gone));
+            page_log.router().pop() == Ok(true)
         }),
     ];
     for (name, edit) in edits {
-        let seen = Rc::new(PageLog::default());
+        let page_log = Rc::new(PageLog::default());
         let notes = [1, 2].map(|id| AppRoute::Note { id });
         let mut stack = vec![AppRoute::Home];
         stack.extend(notes);
-        let mut app = open(stack, &seen);
-        *seen.on_leave.borrow_mut() = Some(Box::new(|| panic!("the page fails")));
-        let router = seen.router();
+        let mut app = open(stack, &page_log);
+        *page_log.on_leave.borrow_mut() = Some(Box::new(|| panic!("the page fails")));
+        let router = page_log.router();
         let gone = flui_foundation::panic::catch(|| router.go("/"));
         assert!(gone.is_err(), "{name}: the page's panic reaches the caller");
-        assert_eq!(seen.stack(), [AppRoute::Home], "{name}");
-        assert!(edit(&seen, &seen.index, &mut app), "{name}");
+        assert_eq!(page_log.stack(), [AppRoute::Home], "{name}");
+        assert!(edit(&page_log, &page_log.index, &mut app), "{name}");
         settle(&mut app);
-        assert_eq!(seen.stack(), [AppRoute::Home], "{name}");
-        for cell in [&seen.privacy, &seen.note] {
+        assert_eq!(page_log.stack(), [AppRoute::Home], "{name}");
+        for cell in [&page_log.privacy, &page_log.note] {
             assert_eq!(
                 page(cell).pop(),
                 Err(PageError::Gone),
@@ -775,19 +796,22 @@ fn an_edit_from_the_scope_of_a_page_a_go_takes_off_is_kept() {
         ),
     ];
     for (name, stack, location, edit, after) in cases {
-        let seen = Rc::new(PageLog::default());
-        let mut app = open(stack, &seen);
-        let router = seen.router();
-        *seen.on_leave.borrow_mut() = Some(Box::new({
+        let page_log = Rc::new(PageLog::default());
+        let mut app = open(stack, &page_log);
+        let router = page_log.router();
+        *page_log.on_leave.borrow_mut() = Some(Box::new({
             let router = router.clone();
             move || edit(&router)
         }));
         assert_eq!(router.go(location), Ok(()), "{name}");
-        assert!(seen.on_leave.borrow().is_none(), "{name}: the scope ran");
-        settle(&mut app);
-        assert_eq!(seen.stack(), after, "{name}");
         assert!(
-            page(&seen.index).is_current(),
+            page_log.on_leave.borrow().is_none(),
+            "{name}: the scope ran"
+        );
+        settle(&mut app);
+        assert_eq!(page_log.stack(), after, "{name}");
+        assert!(
+            page(&page_log.index).is_current(),
             "{name}: the last edit shows"
         );
     }
@@ -800,20 +824,27 @@ fn a_back_on_a_page_a_panic_left_takes_that_page_alone() {
         ("its back button", |_, top, _| page(top).maybe_pop()),
     ];
     for (name, back) in ways {
-        let seen = Rc::new(PageLog::default());
+        let page_log = Rc::new(PageLog::default());
         let mut stack = vec![AppRoute::Home];
         stack.extend([0, 1, 2].map(|id| AppRoute::Note { id }));
-        let mut app = open(stack, &seen);
-        *seen.on_leave.borrow_mut() = Some(Box::new(|| panic!("the page fails")));
-        let router = seen.router();
+        let mut app = open(stack, &page_log);
+        *page_log.on_leave.borrow_mut() = Some(Box::new(|| panic!("the page fails")));
+        let router = page_log.router();
         let gone = flui_foundation::panic::catch(|| router.go("/note/0"));
         assert!(gone.is_err(), "{name}: the page's panic reaches the caller");
-        assert!(back(&seen, &seen.privacy, &mut app), "{name}: handled");
+        assert!(
+            back(&page_log, &page_log.privacy, &mut app),
+            "{name}: handled"
+        );
         settle(&mut app);
-        assert_eq!(page(&seen.privacy).pop(), Err(PageError::Gone), "{name}");
-        assert!(page(&seen.index).is_current(), "{name}");
         assert_eq!(
-            seen.stack(),
+            page(&page_log.privacy).pop(),
+            Err(PageError::Gone),
+            "{name}"
+        );
+        assert!(page(&page_log.index).is_current(), "{name}");
+        assert_eq!(
+            page_log.stack(),
             [AppRoute::Home, AppRoute::Note { id: 0 }],
             "{name}"
         );

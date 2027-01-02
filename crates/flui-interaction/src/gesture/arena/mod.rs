@@ -213,9 +213,11 @@ impl AdmittedSuccessor {
     /// Which of one hold's successors its contact goes to: the earliest live one that
     /// asked for it, or else the earliest live one.
     fn chosen<'a>(successors: impl Iterator<Item = &'a Self> + Clone) -> Option<&'a Self> {
-        let mut live = successors.filter(|carried| carried.member.strong_count() != 0);
+        let mut live =
+            successors.filter(|admitted_successor| admitted_successor.member.strong_count() != 0);
         let first = live.clone().next();
-        live.find(|carried| carried.requested).or(first)
+        live.find(|admitted_successor| admitted_successor.requested)
+            .or(first)
     }
 }
 
@@ -645,7 +647,10 @@ impl GestureArenaEntry {
         let Some(member) = self.member.upgrade() else {
             return;
         };
-        if let Some(mut verdicts) = self.arena.vote_carried(vote, |carried| self.names(carried)) {
+        if let Some(mut verdicts) = self
+            .arena
+            .vote_carried(vote, |admitted_successor| self.names(admitted_successor))
+        {
             if let Some(excluded) = excluded {
                 verdicts.retain(|(member, ..)| !Weak::ptr_eq(member, excluded));
             }
@@ -667,8 +672,9 @@ impl GestureArenaEntry {
     }
 
     /// Whether `carried` is this entry's member, kept admitted from this entry's contest.
-    fn names(&self, carried: &AdmittedSuccessor) -> bool {
-        carried.contest == self.contest && Weak::ptr_eq(&carried.member, &self.member)
+    fn names(&self, admitted_successor: &AdmittedSuccessor) -> bool {
+        admitted_successor.contest == self.contest
+            && Weak::ptr_eq(&admitted_successor.member, &self.member)
     }
 
     /// Claim the contact for a moving member that crossed its slop, with the
@@ -1031,7 +1037,7 @@ pub struct GestureArena {
 struct ArenaShared {
     /// Successors their hold's win kept admitted, until hand-off or the end
     /// of their contact.
-    carried: RefCell<SmallVec<[AdmittedSuccessor; 2]>>,
+    admitted_successors: RefCell<SmallVec<[AdmittedSuccessor; 2]>>,
     owner_closed: Cell<bool>,
     close_mode: CloseTombstone,
     /// Active exact-generation slots, visited in ascending pointer order.
@@ -1249,14 +1255,14 @@ impl GestureArena {
     /// `reason`.
     fn record_carried(
         &self,
-        carried: &AdmittedSuccessor,
+        admitted_successor: &AdmittedSuccessor,
         disposition: GestureDisposition,
         reason: RejectionReason,
     ) {
         self.shared.observers.record(|| {
             GestureObservation::verdict(
-                carried.contest,
-                ObservedMember::new(carried.member.clone()),
+                admitted_successor.contest,
+                ObservedMember::new(admitted_successor.member.clone()),
                 self.shared.observers.now(self.shared.recovery.preserving()),
                 disposition,
                 reason,
@@ -1582,7 +1588,7 @@ impl GestureArena {
         self.remove_exact_slot(pointer, slot);
         self.record_verdicts(slot, &pending, RejectionReason::Unresolved);
         self.shared
-            .carried
+            .admitted_successors
             .borrow_mut()
             .extend(carried.into_iter().map(|carried| AdmittedSuccessor {
                 node: carried.node,
@@ -1603,28 +1609,32 @@ impl GestureArena {
             return false;
         }
         let mut successors: SmallVec<[AdmittedSuccessor; 2]> = SmallVec::new();
-        self.shared.carried.borrow_mut().retain(|carried| {
-            let mine = carried.contest.pointer() == pointer && carried.is_successor_of(node);
-            if mine {
-                successors.push(carried.clone());
-            }
-            !mine
-        });
+        self.shared
+            .admitted_successors
+            .borrow_mut()
+            .retain(|admitted_successor| {
+                let mine = admitted_successor.contest.pointer() == pointer
+                    && admitted_successor.is_successor_of(node);
+                if mine {
+                    successors.push(admitted_successor.clone());
+                }
+                !mine
+            });
         let Some(chosen) = AdmittedSuccessor::chosen(successors.iter()).cloned() else {
             return false;
         };
         let mut verdicts = CarriedVerdicts::new();
-        for carried in successors {
-            if !Weak::ptr_eq(&carried.member, &chosen.member) {
+        for admitted_successor in successors {
+            if !Weak::ptr_eq(&admitted_successor.member, &chosen.member) {
                 self.record_carried(
-                    &carried,
+                    &admitted_successor,
                     GestureDisposition::Rejected,
                     RejectionReason::Defeated,
                 );
                 verdicts.push((
-                    carried.member,
+                    admitted_successor.member,
                     GestureDisposition::Rejected,
-                    carried.contest,
+                    admitted_successor.contest,
                 ));
             }
         }
@@ -1652,12 +1662,12 @@ impl GestureArena {
         vote: Vote,
         named: impl Fn(&AdmittedSuccessor) -> bool,
     ) -> Option<CarriedVerdicts> {
-        let mut carried = self.shared.carried.borrow_mut();
-        let index = carried.iter().position(named)?;
+        let mut admitted_successors = self.shared.admitted_successors.borrow_mut();
+        let index = admitted_successors.iter().position(named)?;
         if vote != Vote::Reject {
-            carried[index].requested = true;
-            let successor = carried[index].clone();
-            drop(carried);
+            admitted_successors[index].requested = true;
+            let successor = admitted_successors[index].clone();
+            drop(admitted_successors);
             self.shared
                 .observers
                 .record(|| GestureObservation::Claimed {
@@ -1666,8 +1676,8 @@ impl GestureArena {
                 });
             return Some(CarriedVerdicts::new());
         }
-        let refused = carried.remove(index);
-        drop(carried);
+        let refused = admitted_successors.remove(index);
+        drop(admitted_successors);
         self.record_carried(
             &refused,
             GestureDisposition::Rejected,
@@ -1685,23 +1695,27 @@ impl GestureArena {
     /// its end.
     fn take_carried(&self, ended: impl Fn(&AdmittedSuccessor) -> bool) -> CarriedVerdicts {
         let taken: SmallVec<[AdmittedSuccessor; 2]> = {
-            let mut carried = self.shared.carried.borrow_mut();
-            let taken = carried.iter().filter(|c| ended(c)).cloned().collect();
-            carried.retain(|c| !ended(c));
+            let mut admitted_successors = self.shared.admitted_successors.borrow_mut();
+            let taken = admitted_successors
+                .iter()
+                .filter(|c| ended(c))
+                .cloned()
+                .collect();
+            admitted_successors.retain(|c| !ended(c));
             taken
         };
         taken
             .into_iter()
-            .map(|carried| {
+            .map(|admitted_successor| {
                 self.record_carried(
-                    &carried,
+                    &admitted_successor,
                     GestureDisposition::Rejected,
                     RejectionReason::Unresolved,
                 );
                 (
-                    carried.member,
+                    admitted_successor.member,
                     GestureDisposition::Rejected,
-                    carried.contest,
+                    admitted_successor.contest,
                 )
             })
             .collect()
@@ -1734,7 +1748,7 @@ impl GestureArena {
             pan_claim: None,
             settings: GestureSettingsProvider::default(),
             shared: Rc::new(ArenaShared {
-                carried: RefCell::new(SmallVec::new()),
+                admitted_successors: RefCell::new(SmallVec::new()),
                 entries: RefCell::new(BTreeMap::new()),
                 retained: RefCell::new(BTreeMap::new()),
                 deferred: RefCell::new(deferred),
@@ -2274,8 +2288,9 @@ impl GestureArena {
         vote: Vote,
     ) {
         let identity = Rc::downgrade(&member);
-        let verdicts = self.vote_carried(vote, |carried| {
-            carried.contest.pointer() == pointer && Weak::ptr_eq(&carried.member, &identity)
+        let verdicts = self.vote_carried(vote, |admitted_successor| {
+            admitted_successor.contest.pointer() == pointer
+                && Weak::ptr_eq(&admitted_successor.member, &identity)
         });
         self.run_owned_recovery(|scope| {
             self.deliver_without_candidate(member, verdicts.unwrap_or_default(), scope);
@@ -2415,7 +2430,9 @@ impl GestureArena {
             self.sweep_slot(&slot);
         } else {
             // A resolved contact ends: successors its hold carried never won.
-            self.deliver(self.take_carried(|carried| carried.contest.pointer() == pointer));
+            self.deliver(self.take_carried(|admitted_successor| {
+                admitted_successor.contest.pointer() == pointer
+            }));
         }
     }
 
@@ -2433,7 +2450,8 @@ impl GestureArena {
                 // A resolved contest may still carry `Sequenced` successors
                 // for its hold: sweeping that contest ends only its own.
                 let contest = slot.contest();
-                let carried = self.take_carried(|carried| carried.contest == contest);
+                let carried =
+                    self.take_carried(|admitted_successor| admitted_successor.contest == contest);
                 if !carried.is_empty() {
                     pending = Some((PendingNotifications::new(), carried));
                 }
@@ -2503,7 +2521,8 @@ impl GestureArena {
 
         DetachedArenaBatch {
             slots,
-            carried: self.take_carried(|carried| carried.contest.pointer() == pointer),
+            carried: self
+                .take_carried(|admitted_successor| admitted_successor.contest.pointer() == pointer),
             deadlines: Rc::clone(&self.shared.deadlines),
             recovery: Rc::clone(&self.shared.recovery),
             observers: Rc::clone(&self.shared.observers),
@@ -2538,7 +2557,8 @@ impl GestureArena {
 
         DetachedArenaBatch {
             slots,
-            carried: self.take_carried(|carried| carried.contest.pointer() == pointer),
+            carried: self
+                .take_carried(|admitted_successor| admitted_successor.contest.pointer() == pointer),
             deadlines: Rc::clone(&self.shared.deadlines),
             recovery: Rc::clone(&self.shared.recovery),
             observers: Rc::clone(&self.shared.observers),
@@ -2656,10 +2676,10 @@ impl GestureArena {
         // A contact whose hold won has no contest left, only the successors it carries.
         pointers.extend(
             self.shared
-                .carried
+                .admitted_successors
                 .borrow()
                 .iter()
-                .map(|carried| carried.contest.pointer()),
+                .map(|admitted_successor| admitted_successor.contest.pointer()),
         );
         pointers.sort_short();
         pointers.dedup();
@@ -2729,10 +2749,10 @@ impl GestureArena {
         );
         pointers.extend(
             self.shared
-                .carried
+                .admitted_successors
                 .borrow()
                 .iter()
-                .map(|carried| carried.contest.pointer()),
+                .map(|admitted_successor| admitted_successor.contest.pointer()),
         );
         pointers.sort_short();
         pointers.dedup();

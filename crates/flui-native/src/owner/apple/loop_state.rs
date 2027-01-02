@@ -459,15 +459,15 @@ mod tests {
                     self.queued_inside.set(Some(queued));
                 }
             }
-            fn opened(&self, owner: &OwnerPlatform, opened: OpenedItems) {
-                self.log.opened(owner, opened);
+            fn opened(&self, owner: &OwnerPlatform, opened_items: OpenedItems) {
+                self.log.opened(owner, opened_items);
             }
             fn refused_links(
                 &self,
                 owner: &OwnerPlatform,
-                opened: &OpenedItems,
+                opened_items: &OpenedItems,
             ) -> Option<RefusedLinks> {
-                self.log.refused_links(owner, opened)
+                self.log.refused_links(owner, opened_items)
             }
             fn session_end(
                 &self,

@@ -603,7 +603,7 @@ impl<R: Routable> RouterState<R> {
             navigator: navigator.downgrade(),
             stack: RefCell::new(Vec::new()),
             pages: RefCell::new(FxHashMap::default()),
-            parked: RefCell::new(Vec::new()),
+            parked_entries: RefCell::new(Vec::new()),
             runs: RefCell::new(FxHashMap::default()),
             left_inside: RefCell::new(Vec::new()),
             results: RefCell::new(Vec::new()),
@@ -751,13 +751,13 @@ impl<R: Routable> RouterState<R> {
                 .as_ref()
                 .is_some_and(|below| entry.shared_depth(below) > 0);
             let page = (!continues).then(|| {
-                let shown = entry.page_at(0);
-                let page = self.shared.level_page(None, shown, &entry.route);
-                (shown, page)
+                let page_contents = entry.page_at(0);
+                let page = self.shared.level_page(None, page_contents, &entry.route);
+                (page_contents, page)
             });
-            if let Some((shown, page)) = page {
+            if let Some((page_contents, page)) = page {
                 let id = self.navigator.seed_page(page);
-                self.shared.pages.borrow_mut().insert(id, shown);
+                self.shared.pages.borrow_mut().insert(id, page_contents);
             }
             self.shared.stack.borrow_mut().push(entry.clone());
             opened.push((at, entry));
@@ -972,7 +972,7 @@ pub(super) struct RouterShared<R: Routable> {
     /// commits.
     pub(super) pages: RefCell<FxHashMap<RouteId, PageContents>>,
     /// The entries of the branches a branched run of the stack does not show.
-    pub(super) parked: RefCell<Vec<ParkedEntries<R>>>,
+    pub(super) parked_entries: RefCell<Vec<ParkedEntries<R>>>,
     /// The runs the stack and the parked entries hold, each with the `Outlet`
     /// registered for it.
     pub(super) runs: RefCell<FxHashMap<RunKey, RunRecord>>,
@@ -1235,8 +1235,12 @@ impl<R: Routable> Drop for RouterShared<R> {
     fn drop(&mut self) {
         self.mounted.set(false);
         let stack = RetiredValues(std::mem::take(self.stack.get_mut()));
-        let parked = std::mem::take(self.parked.get_mut()).into_iter();
-        let parked = RetiredValues(parked.flat_map(|run| run.entries).collect::<Vec<_>>());
+        let parked_entries = std::mem::take(self.parked_entries.get_mut()).into_iter();
+        let parked = RetiredValues(
+            parked_entries
+                .flat_map(|run| run.entries)
+                .collect::<Vec<_>>(),
+        );
         let runs = RetiredValues(
             std::mem::take(self.runs.get_mut())
                 .into_values()
@@ -1324,18 +1328,22 @@ impl<R: Routable> RouterShared<R> {
         else {
             return;
         };
-        let (Ok(mut signal_told), Ok(stack), Ok(parked)) = (
+        let (Ok(mut signal_told), Ok(stack), Ok(parked_entries)) = (
             self.signal_told.try_borrow_mut(),
             self.stack.try_borrow(),
-            self.parked.try_borrow(),
+            self.parked_entries.try_borrow(),
         ) else {
             return;
         };
-        if signal_told.iter().copied().eq(all_keys(&stack, &parked)) {
+        if signal_told
+            .iter()
+            .copied()
+            .eq(all_keys(&stack, &parked_entries))
+        {
             return;
         }
-        let now: Vec<(EntryKey, u64)> = all_keys(&stack, &parked).collect();
-        drop((stack, parked));
+        let now: Vec<(EntryKey, u64)> = all_keys(&stack, &parked_entries).collect();
+        drop((stack, parked_entries));
         *signal_told = now;
         drop(signal_told);
         let next = self.stack_signal_rev.get().wrapping_add(1);
@@ -1545,7 +1553,7 @@ impl<R: Routable> RouterShared<R> {
     }
 
     fn stands_for_top_for_blocker(&self, route: RouteId) -> bool {
-        let Some(shown) = self.pages.borrow().get(&route).copied() else {
+        let Some(page_contents) = self.pages.borrow().get(&route).copied() else {
             return true;
         };
         let stack = self.stack.borrow();
@@ -1554,7 +1562,7 @@ impl<R: Routable> RouterShared<R> {
         };
         stack
             .iter()
-            .rposition(|entry| shown.stands_for(entry))
+            .rposition(|entry| page_contents.stands_for(entry))
             .is_some_and(|last| last == top_idx)
     }
 
@@ -1604,20 +1612,20 @@ impl<R: Routable> RouterShared<R> {
     /// entry; a shell forgets every entry of its run.
     pub(super) fn forget(&self, id: RouteId) {
         let _told = self.announce_on_exit();
-        let Some(shown) = self.pages.borrow_mut().remove(&id) else {
+        let Some(page_contents) = self.pages.borrow_mut().remove(&id) else {
             return;
         };
         let (retired, reshelled, within) = {
             let mut stack = self.stack.borrow_mut();
-            let mut parked = self.parked.borrow_mut();
+            let mut parked_entries = self.parked_entries.borrow_mut();
             let mut reshelled: SmallVec<[Option<RunKey>; 3]> = SmallVec::new();
-            for entry in stack.iter().filter(|e| !shown.stands_for(e)) {
+            for entry in stack.iter().filter(|e| !page_contents.stands_for(e)) {
                 let mut level = None;
                 for &run in &entry.runs {
                     let old_bottom = stack.iter().find(|e| e.runs.contains(&run)).map(|e| e.key);
                     let new_bottom = stack
                         .iter()
-                        .filter(|e| !shown.stands_for(e))
+                        .filter(|e| !page_contents.stands_for(e))
                         .find(|e| e.runs.contains(&run))
                         .map(|e| e.key);
                     if old_bottom.is_some()
@@ -1631,11 +1639,11 @@ impl<R: Routable> RouterShared<R> {
             }
             let mut left: Vec<RouterEntry<R>> = Vec::new();
             for entries in std::iter::once(&mut *stack)
-                .chain(parked.iter_mut().map(|branch| &mut branch.entries))
+                .chain(parked_entries.iter_mut().map(|branch| &mut branch.entries))
             {
-                left.extend(entries.extract_if(.., |entry| shown.stands_for(entry)));
+                left.extend(entries.extract_if(.., |entry| page_contents.stands_for(entry)));
             }
-            parked.retain(|branch| !branch.entries.is_empty());
+            parked_entries.retain(|branch| !branch.entries.is_empty());
             let mut within = RunPath::new();
             for run in left.iter().flat_map(|entry| &entry.runs) {
                 if !within.contains(run) {
@@ -1666,8 +1674,8 @@ impl<R: Routable> RouterShared<R> {
     /// The keys (and revisions) of the entries, those of the branches not
     /// shown after the stack's.
     fn entry_keys(&self) -> Vec<(EntryKey, u64)> {
-        let (stack, parked) = (self.stack.borrow(), self.parked.borrow());
-        all_keys(&stack, &parked).collect()
+        let (stack, parked_entries) = (self.stack.borrow(), self.parked_entries.borrow());
+        all_keys(&stack, &parked_entries).collect()
     }
 
     /// An observer that keeps this router's stack in step with the pops of
@@ -1697,17 +1705,17 @@ impl<R: Routable> RouterShared<R> {
         if announcer.queued.get() {
             return;
         }
-        let (Ok(told), Ok(stack), Ok(parked)) = (
+        let (Ok(told), Ok(stack), Ok(parked_entries)) = (
             announcer.told.try_borrow(),
             self.stack.try_borrow(),
-            self.parked.try_borrow(),
+            self.parked_entries.try_borrow(),
         ) else {
             return;
         };
-        if told.iter().copied().eq(all_keys(&stack, &parked)) {
+        if told.iter().copied().eq(all_keys(&stack, &parked_entries)) {
             return;
         }
-        drop((told, stack, parked));
+        drop((told, stack, parked_entries));
         let Some(driver) = announcer
             .driver
             .try_borrow()
@@ -1802,12 +1810,12 @@ impl Drop for SuppressNavBlocker<'_> {
 /// The keys (and revisions) of `stack`, bottom to top, then those of `parked`.
 fn all_keys<'a, R>(
     stack: &'a [RouterEntry<R>],
-    parked: &'a [ParkedEntries<R>],
+    parked_entries: &'a [ParkedEntries<R>],
 ) -> impl Iterator<Item = (EntryKey, u64)> + 'a {
-    let parked = parked.iter().flat_map(|run| &run.entries);
+    let parked_entries = parked_entries.iter().flat_map(|run| &run.entries);
     stack
         .iter()
-        .chain(parked)
+        .chain(parked_entries)
         .map(|entry| (entry.key, entry.revision))
 }
 

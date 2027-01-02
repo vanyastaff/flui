@@ -35,7 +35,7 @@ fn tapped(ui_runtime: &UiRuntime) -> (Rows, crate::InputTapHandle) {
             let InputRecord::Input(row) = record else {
                 return;
             };
-            let seen = match &row.input {
+            let tap_event = match &row.input {
                 HostInput::Platform(PlatformInput::Keyboard(key)) => {
                     TapEvent::Key(key.code, row.outcome)
                 }
@@ -45,7 +45,7 @@ fn tapped(ui_runtime: &UiRuntime) -> (Rows, crate::InputTapHandle) {
                 }
                 _ => return,
             };
-            log.borrow_mut().push(seen);
+            log.borrow_mut().push(tap_event);
         })
         .expect("a fresh runtime has registrations to give");
     (rows, handle)

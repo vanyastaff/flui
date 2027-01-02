@@ -150,7 +150,11 @@ fn the_dylib_holds_every_dependency_of_the_reloadable_crates() {
         plan.reloadable,
         BTreeSet::from([id(&metadata, "app"), id(&metadata, "member")])
     );
-    let held: Vec<&str> = plan.held.iter().map(|held| held.key.as_str()).collect();
+    let held: Vec<&str> = plan
+        .dylib_dependencies
+        .iter()
+        .map(|held| held.key.as_str())
+        .collect();
     assert_eq!(held, ["dep", "flui", "leaf"]);
     assert_eq!(
         plan.reload,

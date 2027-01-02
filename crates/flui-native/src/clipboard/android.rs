@@ -208,7 +208,7 @@ fn clipboard_manager<'local>(
 /// What `read` found, or [`ClipboardError::Unavailable`] and a line in the log
 /// where the call failed.
 #[cfg(target_os = "android")]
-fn held<T>(read: Result<CountedRead<T>, String>, limit: u64) -> ClipReply<T> {
+fn clip_reply<T>(read: Result<CountedRead<T>, String>, limit: u64) -> ClipReply<T> {
     match read {
         Ok(CountedRead::Whole(whole)) => ClipReply::Whole(whole),
         Ok(CountedRead::Stopped(None)) => ClipReply::Absent,
@@ -238,15 +238,15 @@ fn utf8(bytes: ClipReply<Vec<u8>>) -> ClipReply<String> {
 #[cfg(target_os = "android")]
 impl PrimaryClip for JavaClip {
     fn text(&self, limit: u64) -> ClipReply<String> {
-        utf8(held(Self::text(self, false, limit), limit))
+        utf8(clip_reply(Self::text(self, false, limit), limit))
     }
 
     fn html(&self, limit: u64) -> ClipReply<String> {
-        utf8(held(Self::text(self, true, limit), limit))
+        utf8(clip_reply(Self::text(self, true, limit), limit))
     }
 
     fn uris(&self, limit: u64) -> ClipReply<Vec<String>> {
-        held(Self::uris(self, limit), limit)
+        clip_reply(Self::uris(self, limit), limit)
     }
 
     fn content(&self) -> Content {
@@ -260,7 +260,7 @@ impl PrimaryClip for JavaClip {
     }
 
     fn bytes(&self, mime: &Mime, limit: u64) -> ClipReply<Vec<u8>> {
-        held(Self::bytes(self, mime.as_str(), limit), limit)
+        clip_reply(Self::bytes(self, mime.as_str(), limit), limit)
     }
 
     fn cancel(&self) {
@@ -298,9 +298,9 @@ impl SystemClipboard {
                 tracing::warn!(target: "flui_native::android", %error, "FluiClips cannot be asked");
                 ClipboardError::Unavailable
             })?;
-            let served =
+            let served_copies =
                 served.map(|(folder, authority)| ServedCopies::new(folder.into(), authority));
-            let _ = self.copies.set(served);
+            let _ = self.copies.set(served_copies);
         }
         Ok(self.copies.get_mut().and_then(Option::as_mut))
     }

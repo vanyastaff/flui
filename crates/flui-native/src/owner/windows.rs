@@ -1456,8 +1456,8 @@ impl WindowsLoop {
             // `wake`, `wait` and `held` own the handles waited on and outlive every
             // native wait, including reentrant shutdown.
             let began = web_time::Instant::now();
-            let woken = wait.wait(wake.handle(), &signals, next_deadline);
-            if let Ok(WakeReason::Signal(place)) = woken {
+            let wake_reason = wait.wait(wake.handle(), &signals, next_deadline);
+            if let Ok(WakeReason::Signal(place)) = wake_reason {
                 let woke = woke_after(began);
                 awaiting[place].took();
                 awaiting.iter().for_each(|paint| paint.woke(woke));
@@ -1468,7 +1468,7 @@ impl WindowsLoop {
                 }
             }
             paints.release();
-            match woken {
+            match wake_reason {
                 Ok(WakeReason::Owner) => self.owner_control.drive_fallback(),
                 // The next turn takes the message, the paint that has room, or
                 // the deadline once it is due.

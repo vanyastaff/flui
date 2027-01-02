@@ -469,15 +469,17 @@ where
 
         // One snapshot per build: the closures the sliver keeps read these,
         // never the roster.
-        let (keys, shown): (Vec<K>, Vec<Rc<BuilderEntry<T>>>) = self
+        let (keys, builder_entries): (Vec<K>, Vec<Rc<BuilderEntry<T>>>) = self
             .roster
             .borrow()
             .iter()
-            .map(|entry| (entry.key.clone(), Rc::clone(&entry.shown)))
+            .map(|entry| (entry.key.clone(), Rc::clone(&entry.builder_entry)))
             .unzip();
-        let count = shown.len();
-        let slots: Rc<[Rc<PlacementSlot>]> =
-            shown.iter().map(|shown| Rc::clone(&shown.slot)).collect();
+        let count = builder_entries.len();
+        let slots: Rc<[Rc<PlacementSlot>]> = builder_entries
+            .iter()
+            .map(|builder_entry| Rc::clone(&builder_entry.slot))
+            .collect();
         #[expect(
             clippy::disallowed_types,
             reason = "keys are the application's item keys"
@@ -494,8 +496,8 @@ where
             entrance_open: Rc::clone(&self.entrance_open),
         };
         let builder: Rc<dyn Fn(usize) -> Option<BoxedView>> = Rc::new(move |position| {
-            let shown = shown.get(position)?;
-            Some(item.build(&keys[position], shown))
+            let builder_entry = builder_entries.get(position)?;
+            Some(item.build(&keys[position], builder_entry))
         });
         let find = move |key: &dyn ViewKey| {
             (key as &dyn std::any::Any)
@@ -548,16 +550,16 @@ struct ItemView {
 }
 
 impl ItemView {
-    fn build<T, K>(&self, key: &K, shown: &BuilderEntry<T>) -> BoxedView
+    fn build<T, K>(&self, key: &K, builder_entry: &BuilderEntry<T>) -> BoxedView
     where
         K: Clone + Eq + Hash + fmt::Debug + 'static,
     {
-        let mut child = Animate::transition(self.transition.clone(), shown.view())
-            .trigger(Trigger::Controller(Rc::clone(&shown.progress)))
+        let mut child = Animate::transition(self.transition.clone(), builder_entry.view())
+            .trigger(Trigger::Controller(Rc::clone(&builder_entry.progress)))
             .boxed();
         if let Some((effects, stagger)) = &self.entrance {
-            let (index, count) = shown.entrance.unwrap_or((0, 1));
-            let trigger = if self.entrance_open.get() && shown.entrance.is_some() {
+            let (index, count) = builder_entry.entrance.unwrap_or((0, 1));
+            let trigger = if self.entrance_open.get() && builder_entry.entrance.is_some() {
                 Trigger::OnMount
             } else {
                 Trigger::Target(1.0)

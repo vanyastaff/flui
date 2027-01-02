@@ -320,13 +320,13 @@ fn a_reparented_text_leaves_its_anchor_no_frame_without_a_place() {
     let reports = Reports::default();
     let key = GlobalKey::<KeyedTextState>::new();
     let view = |second: bool| {
-        let kept = KeyedText {
+        let keyed_text = KeyedText {
             key: key.clone(),
             text: Text::new(WORDS).anchor(&word, BETA),
         };
         let slot = |held: bool| {
             Padding::all(5.0).child(if held {
-                kept.clone().boxed()
+                keyed_text.clone().boxed()
             } else {
                 SizedBox::shrink().boxed()
             })

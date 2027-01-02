@@ -94,8 +94,8 @@ struct ShownIcon {
 /// call of the shell or of a feed, which wakes the application's code.
 pub(super) struct Shelf<S, W: Send> {
     shell: S,
-    wanted: Arc<WantedIcons<W>>,
-    shown: RefCell<BTreeMap<IconNumber, ShownIcon>>,
+    wanted_icons: Arc<WantedIcons<W>>,
+    shown_icons: RefCell<BTreeMap<IconNumber, ShownIcon>>,
     look: Cell<Look>,
     /// The icon whose menu is open.
     open: Cell<Option<IconNumber>>,
@@ -117,12 +117,12 @@ const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LAST_WAIT: Duration = Duration::from_secs(32);
 
 impl<S: Shell, W: Copy + Send> Shelf<S, W> {
-    pub(super) fn new(shell: S, wanted: Arc<WantedIcons<W>>) -> Self {
+    pub(super) fn new(shell: S, wanted_icons: Arc<WantedIcons<W>>) -> Self {
         let look = Cell::new(shell.look());
         Self {
             shell,
-            wanted,
-            shown: RefCell::default(),
+            wanted_icons,
+            shown_icons: RefCell::default(),
             look,
             open: Cell::new(None),
             next: Cell::new(None),
@@ -138,12 +138,12 @@ impl<S: Shell, W: Copy + Send> Shelf<S, W> {
 
     /// Show what the application wants.
     pub(super) fn follow(&self) -> Next {
-        let shown = (self.shown.borrow().iter())
-            .map(|(number, shown)| (*number, shown.revision))
+        let shown = (self.shown_icons.borrow().iter())
+            .map(|(number, shown_icon)| (*number, shown_icon.revision))
             .collect();
-        let difference = self.wanted.differs_from(&shown);
+        let difference = self.wanted_icons.differs_from(&shown);
         for number in difference.gone {
-            let before = self.shown.borrow_mut().remove(&number);
+            let before = self.shown_icons.borrow_mut().remove(&number);
             drop(before);
             self.shell.remove(number);
             if self.open.get() == Some(number) {
@@ -153,8 +153,8 @@ impl<S: Shell, W: Copy + Send> Shelf<S, W> {
         for (number, icon) in difference.drawn {
             let feed = icon.feed.clone();
             let (before, was_there) = {
-                let mut shown = self.shown.borrow_mut();
-                let before = shown.remove(&number);
+                let mut shown_icons = self.shown_icons.borrow_mut();
+                let before = shown_icons.remove(&number);
                 // An icon shown under the number of one just taken away is on the
                 // area already, and hears where it is for the first time.
                 let was_there = before.as_ref().is_some_and(ShownIcon::is_there);
@@ -167,7 +167,7 @@ impl<S: Shell, W: Copy + Send> Shelf<S, W> {
                     feed: icon.feed,
                     presence,
                 };
-                shown.insert(number, now);
+                shown_icons.insert(number, now);
                 (before, was_there)
             };
             // The menu of an icon taken away is not the new one's.
@@ -209,7 +209,8 @@ impl<S: Shell, W: Copy + Send> Shelf<S, W> {
     pub(super) fn try_again(&self) {
         self.is_waiting.set(false);
         for number in self.numbers() {
-            let is_there = (self.shown.borrow().get(&number)).is_some_and(ShownIcon::is_there);
+            let is_there =
+                (self.shown_icons.borrow().get(&number)).is_some_and(ShownIcon::is_there);
             if !is_there {
                 self.draw(number, false);
             }
@@ -226,9 +227,9 @@ impl<S: Shell, W: Copy + Send> Shelf<S, W> {
             return;
         }
         self.pressed.set(Some((number, now)));
-        let default = self.shown.borrow().get(&number).map(|shown| {
-            let command = shown.drawing.menu.default_command();
-            (command, shown.feed.clone())
+        let default = self.shown_icons.borrow().get(&number).map(|shown_icon| {
+            let command = shown_icon.drawing.menu.default_command();
+            (command, shown_icon.feed.clone())
         });
         match default {
             Some((Some(command), feed)) => {
@@ -255,8 +256,8 @@ impl<S: Shell, W: Copy + Send> Shelf<S, W> {
     }
 
     fn open_menu(&self, number: IconNumber, at: Point) {
-        let drawn = (self.shown.borrow().get(&number))
-            .map(|shown| (shown.drawing.menu.clone(), shown.feed.clone()));
+        let drawn = (self.shown_icons.borrow().get(&number))
+            .map(|shown_icon| (shown_icon.drawing.menu.clone(), shown_icon.feed.clone()));
         let Some((menu, feed)) = drawn else {
             return;
         };
@@ -269,16 +270,16 @@ impl<S: Shell, W: Copy + Send> Shelf<S, W> {
     }
 
     fn numbers(&self) -> Vec<IconNumber> {
-        self.shown.borrow().keys().copied().collect()
+        self.shown_icons.borrow().keys().copied().collect()
     }
 
     /// Draw the icon `number` as it is shown now, and tell the application where it
     /// is once that changed.
     fn draw(&self, number: IconNumber, is_there: bool) {
-        let drawn = (self.shown.borrow().get(&number)).map(|shown| {
+        let drawn = (self.shown_icons.borrow().get(&number)).map(|shown_icon| {
             (
-                shown.drawing.picture.clone(),
-                Arc::clone(&shown.drawing.text),
+                shown_icon.drawing.picture.clone(),
+                Arc::clone(&shown_icon.drawing.text),
             )
         });
         let Some((picture, text)) = drawn else {
@@ -299,9 +300,9 @@ impl<S: Shell, W: Copy + Send> Shelf<S, W> {
         } else {
             Presence::Absent
         };
-        let feed = (self.shown.borrow_mut().get_mut(&number)).and_then(|shown| {
-            let before = shown.presence.replace(presence);
-            (before != Some(presence)).then(|| shown.feed.clone())
+        let feed = (self.shown_icons.borrow_mut().get_mut(&number)).and_then(|shown_icon| {
+            let before = shown_icon.presence.replace(presence);
+            (before != Some(presence)).then(|| shown_icon.feed.clone())
         });
         if is_there {
             self.wait.set(FIRST_WAIT);

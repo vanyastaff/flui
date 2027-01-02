@@ -107,7 +107,7 @@ impl DeadlineWait {
             }
             Some((remaining, None)) => timeout_milliseconds(remaining),
         };
-        woken(
+        wake_reason(
             wait_for(&handles, timeout, QS_ALLINPUT),
             handles.len(),
             signals,
@@ -173,7 +173,7 @@ pub(crate) fn wait_running_messages(signal: HANDLE, timeout: Duration) -> bool {
         timeout_milliseconds(timeout),
         QUEUE_STATUS_FLAGS(QS_ALLINPUT.0 & !QS_INPUT.0),
     );
-    match woken(outcome, 1, 0) {
+    match wake_reason(outcome, 1, 0) {
         Ok(WakeReason::Owner | WakeReason::Signal(_)) => return true,
         Ok(WakeReason::Message) => {}
         Ok(WakeReason::Deadline) => return false,
@@ -237,7 +237,11 @@ pub(crate) fn serve_sent_messages() {
 /// What `outcome` says of a wait on `handles` handles, of which `signals` follow
 /// the wake and any other is the timer: the index of the one that ended it,
 /// their number for a message, or the timeout.
-fn woken(outcome: WAIT_EVENT, handles: usize, signals: usize) -> windows::core::Result<WakeReason> {
+fn wake_reason(
+    outcome: WAIT_EVENT,
+    handles: usize,
+    signals: usize,
+) -> windows::core::Result<WakeReason> {
     if outcome == WAIT_FAILED {
         return Err(windows::core::Error::from_thread());
     }
@@ -314,10 +318,10 @@ mod tests {
         let mut late: Vec<Duration> = (0..101)
             .map(|_| {
                 let deadline = web_time::Instant::now() + Duration::from_micros(3_200);
-                let woken = wait
+                let wake_reason = wait
                     .wait(wake.handle(), &[], Some(deadline))
                     .expect("a wait");
-                assert_eq!(woken, WakeReason::Deadline);
+                assert_eq!(wake_reason, WakeReason::Deadline);
                 web_time::Instant::now().saturating_duration_since(deadline)
             })
             .collect();

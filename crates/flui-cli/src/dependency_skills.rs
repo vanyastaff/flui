@@ -78,7 +78,7 @@ impl fmt::Display for DependencySkill {
 /// The skills the FLUI dependencies in `metadata` ship, by directory under [`SYNC_DIR`]. Two
 /// skills that would take one directory keep the first, by package and skill name, and the
 /// second is a finding.
-pub(crate) fn shipped(metadata: &Metadata) -> (Vec<DependencySkill>, Vec<Finding>) {
+pub(crate) fn dependency_skills(metadata: &Metadata) -> (Vec<DependencySkill>, Vec<Finding>) {
     let members: BTreeSet<_> = metadata.workspace_members.iter().collect();
     let mut packages: Vec<&Package> = metadata
         .packages
@@ -102,7 +102,7 @@ pub(crate) fn shipped(metadata: &Metadata) -> (Vec<DependencySkill>, Vec<Finding
             } else {
                 format!("{name}-{skill}")
             };
-            let shipped = DependencySkill {
+            let dependency_skill = DependencySkill {
                 package: name.to_owned(),
                 version: package.version.to_string(),
                 source: source.clone(),
@@ -114,7 +114,7 @@ pub(crate) fn shipped(metadata: &Metadata) -> (Vec<DependencySkill>, Vec<Finding
                     message: format!("would be copied to `{dir}`, which {first} already takes"),
                 });
             } else {
-                by_dir.insert(dir, shipped);
+                by_dir.insert(dir, dependency_skill);
             }
         }
     }
@@ -292,10 +292,13 @@ pub(crate) struct Sync {
 
 /// Copies every skill in `shipped` into `root`'s [`SYNC_DIR`] and removes the copies no skill
 /// in it names.
-pub(crate) fn sync(root: &Path, shipped: &[DependencySkill]) -> Sync {
+pub(crate) fn sync(root: &Path, dependency_skills: &[DependencySkill]) -> Sync {
     let target = root.join(SYNC_DIR);
     let mut done = Sync::default();
-    let wanted: BTreeSet<&str> = shipped.iter().map(|skill| skill.dir.as_str()).collect();
+    let wanted: BTreeSet<&str> = dependency_skills
+        .iter()
+        .map(|skill| skill.dir.as_str())
+        .collect();
     for dir in copies(&target) {
         let name = dir.file_name().and_then(|name| name.to_str()).unwrap_or("");
         if wanted.contains(name) {
@@ -309,7 +312,7 @@ pub(crate) fn sync(root: &Path, shipped: &[DependencySkill]) -> Sync {
             }),
         }
     }
-    for skill in shipped {
+    for skill in dependency_skills {
         let dir = target.join(&skill.dir);
         if dir.exists() && !dir.join(MARKER).is_file() {
             done.refused.push(Finding {
@@ -354,10 +357,13 @@ pub(crate) struct Check {
 }
 
 /// Compares the copies in `root`'s [`SYNC_DIR`] with `shipped`.
-pub(crate) fn check(root: &Path, shipped: &[DependencySkill]) -> Check {
+pub(crate) fn check(root: &Path, dependency_skills: &[DependencySkill]) -> Check {
     let target = root.join(SYNC_DIR);
     let mut found = Check::default();
-    let wanted: BTreeSet<&str> = shipped.iter().map(|skill| skill.dir.as_str()).collect();
+    let wanted: BTreeSet<&str> = dependency_skills
+        .iter()
+        .map(|skill| skill.dir.as_str())
+        .collect();
     for dir in copies(&target) {
         let name = dir.file_name().and_then(|name| name.to_str()).unwrap_or("");
         if !wanted.contains(name) {
@@ -372,7 +378,7 @@ pub(crate) fn check(root: &Path, shipped: &[DependencySkill]) -> Check {
             });
         }
     }
-    for skill in shipped {
+    for skill in dependency_skills {
         let dir = target.join(&skill.dir);
         if !dir.join(MARKER).is_file() {
             if !dir.exists() {

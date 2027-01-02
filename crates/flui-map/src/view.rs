@@ -304,7 +304,7 @@ impl ViewState<MapView> for MapViewState {
             .unwrap_or(1.0);
         let is_still = MediaQuery::motion_of(ctx)
             .is_some_and(|motion| motion == flui_sdk::animation::MotionPolicy::Reduce);
-        let laid = MapSizer {
+        let map_sizer = MapSizer {
             view: view.clone(),
             services: self.services.clone(),
             sheet: Rc::clone(&self.sheet),
@@ -314,7 +314,7 @@ impl ViewState<MapView> for MapViewState {
             is_still,
             sizing: MediaQuery::text_sizing_of(ctx).unwrap_or_else(TextSizing::fixed),
         };
-        let map = LayoutBuilder::new(move |_, constraints| laid.build(constraints.biggest()));
+        let map = LayoutBuilder::new(move |_, constraints| map_sizer.build(constraints.biggest()));
         // The words are a node beside the map's, which is one control of one value.
         let mut parts = vec![Semantics::new().label(&*view.label).child(map).boxed()];
         if view.has_words {
@@ -441,15 +441,15 @@ impl MapSizer {
     fn sheet(&self, look: Look) -> Option<Rc<Sheet>> {
         let services = self.services.as_ref()?;
         let view = &self.view;
-        if let Some(shown) = &*self.sheet.borrow()
-            && shown.map.is(&view.map)
-            && shown.sheet.serves(&view.source, look.ratio)
+        if let Some(visible_tiles) = &*self.sheet.borrow()
+            && visible_tiles.map.is(&view.map)
+            && visible_tiles.sheet.serves(&view.source, look.ratio)
         {
-            shown.sheet.restyle(view.source.style());
-            shown.sheet.over.draw(&view.shapes);
-            shown.sheet.words.size_by(self.sizing.clone());
-            shown.sheet.look(look);
-            return Some(Rc::clone(&shown.sheet));
+            visible_tiles.sheet.restyle(view.source.style());
+            visible_tiles.sheet.over.draw(&view.shapes);
+            visible_tiles.sheet.words.size_by(self.sizing.clone());
+            visible_tiles.sheet.look(look);
+            return Some(Rc::clone(&visible_tiles.sheet));
         }
         let (clock, post_frame) = (self.clock.clone(), self.post_frame.clone());
         let sheet = Sheet::new(

@@ -53,8 +53,8 @@ impl Wish {
     }
 
     /// The video plays and is heard so, or does not play.
-    pub(super) fn set_heard(&self, heard: Option<AudioMixing>) {
-        if self.wish.replace(heard) != heard {
+    pub(super) fn set_heard(&self, mixing: Option<AudioMixing>) {
+        if self.wish.replace(mixing) != mixing {
             self.sound.update_session();
         }
     }
@@ -85,14 +85,14 @@ impl Sound {
     /// Has the session do what the videos want together: one that is heard alone counts for all.
     fn update_session(&self) {
         let wishes = self.wishes.borrow();
-        let is_any = |heard| wishes.iter().any(|wish| wish.get() == Some(heard));
-        let heard = if is_any(AudioMixing::Alone) {
+        let is_any = |mixing| wishes.iter().any(|wish| wish.get() == Some(mixing));
+        let mixing = if is_any(AudioMixing::Alone) {
             Some(AudioMixing::Alone)
         } else {
             is_any(AudioMixing::Mixed).then_some(AudioMixing::Mixed)
         };
         drop(wishes);
-        if self.is.replace(heard) == heard {
+        if self.is.replace(mixing) == mixing {
             return;
         }
         // SAFETY: calls on the application's session from the main thread, with constants of the
@@ -110,19 +110,19 @@ impl Sound {
                 self.has_stopped_others.set(false);
                 return;
             }
-            self.set.set(heard);
-            if heard.is_none() && self.has_stopped_others.take() {
+            self.set.set(mixing);
+            if mixing.is_none() && self.has_stopped_others.take() {
                 // What it stopped goes on.
                 let _ = session.setActive_withOptions_error(
                     false,
                     AVAudioSessionSetActiveOptions::NotifyOthersOnDeactivation,
                 );
             }
-            let next = heard.map_or(Some(system), category);
+            let next = mixing.map_or(Some(system), category);
             if let Some(next) = next {
                 let _ = session.setCategory_error(next);
             }
-            if heard == Some(AudioMixing::Alone) {
+            if mixing == Some(AudioMixing::Alone) {
                 self.has_stopped_others.set(true);
                 let _ = session.setActive_error(true);
             }
@@ -131,10 +131,10 @@ impl Sound {
 }
 
 /// How the system calls a sound that is heard so.
-fn category(heard: AudioMixing) -> Option<&'static AVAudioSessionCategory> {
+fn category(mixing: AudioMixing) -> Option<&'static AVAudioSessionCategory> {
     // SAFETY: constants of the framework's.
     unsafe {
-        match heard {
+        match mixing {
             AudioMixing::Alone => AVAudioSessionCategoryPlayback,
             AudioMixing::Mixed => AVAudioSessionCategoryAmbient,
         }

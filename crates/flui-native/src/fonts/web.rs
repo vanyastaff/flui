@@ -49,9 +49,9 @@ impl HostGlyphs for BrowserGlyphs {
         with_canvas(|canvas| {
             let in_colour = may_be_in_colour(glyph) && canvas.is_in_colour(glyph)?;
             canvas.choose(glyph.style, MEASURED_AT);
-            let placed = canvas.place(glyph)?;
+            let glyph_context = canvas.place(glyph)?;
             #[expect(clippy::cast_possible_truncation, reason = "a few hundred pixels")]
-            let width = placed.advance as f32;
+            let width = glyph_context.advance as f32;
             Some(HostGlyphMetrics::new(width / MEASURED_AT, in_colour))
         })
     }
@@ -219,9 +219,9 @@ impl GlyphCanvas {
     /// Whether the browser draws `glyph` in colours of its own.
     fn is_in_colour(&mut self, glyph: &HostGlyph<'_>) -> Option<bool> {
         const ASKED_AT: f32 = 32.0;
-        let drawn = self.pixels_of(glyph, "#f0f", ASKED_AT, 0.0, 0);
-        let drawn = drawn?;
-        let (texels, _) = drawn.pixels.as_chunks::<4>();
+        let glyph_bitmap = self.pixels_of(glyph, "#f0f", ASKED_AT, 0.0, 0);
+        let glyph_bitmap = glyph_bitmap?;
+        let (texels, _) = glyph_bitmap.pixels.as_chunks::<4>();
         let is_another = |[red, green, blue, alpha]: &[u8; 4]| {
             *alpha > 200 && (*red < 200 || *green > 55 || *blue < 200)
         };
@@ -261,11 +261,11 @@ impl GlyphCanvas {
         skew_degrees: i8,
     ) -> Option<GlyphBitmap> {
         self.choose(glyph.style, size);
-        let placed = self.place(glyph)?;
-        let around = self.context.measure_text(&placed.text).ok()?;
+        let glyph_context = self.place(glyph)?;
+        let around = self.context.measure_text(&glyph_context.text).ok()?;
         // From the pen of the glyph: the ink reaches left and right of it, and above and below the line.
-        let mut left = -around.actual_bounding_box_left() - placed.before;
-        let mut right = around.actual_bounding_box_right() - placed.before;
+        let mut left = -around.actual_bounding_box_left() - glyph_context.before;
+        let mut right = around.actual_bounding_box_right() - glyph_context.before;
         let above = around.actual_bounding_box_ascent().ceil() + 1.0;
         let below = around.actual_bounding_box_descent().ceil() + 1.0;
         let joins = (glyph.joins_before || glyph.joins_after)
@@ -277,7 +277,7 @@ impl GlyphCanvas {
             left = left.max(-f64::from(size)).min(-OVERLAP);
         }
         if glyph.joins_before {
-            let end = placed.advance;
+            let end = glyph_context.advance;
             right = right.min(end + f64::from(size)).max(end + OVERLAP);
         }
         let slant = f64::from(skew_degrees).to_radians().tan();
@@ -294,18 +294,19 @@ impl GlyphCanvas {
         context.clear_rect(0.0, 0.0, f64::from(width), f64::from(height));
         context.save();
         let placing = context.transform(1.0, 0.0, -slant, 1.0, offset - left, above);
-        let drawn = placing.and_then(|()| context.fill_text(&placed.text, -placed.before, 0.0));
+        let drawn = placing
+            .and_then(|()| context.fill_text(&glyph_context.text, -glyph_context.before, 0.0));
         if let Some(stroke) = joins {
             // The strokes beside the letter are no part of it. Only the band they lie in is emptied: the
             // marks over and under the letter may be wider than it is.
             let over = stroke.actual_bounding_box_ascent().ceil() + 1.0;
             let under = stroke.actual_bounding_box_descent().ceil() + 1.0;
-            let far = 4.0 * f64::from(size) + placed.before;
+            let far = 4.0 * f64::from(size) + glyph_context.before;
             if glyph.joins_after {
                 context.clear_rect(-far, -over, far - OVERLAP, over + under);
             }
             if glyph.joins_before {
-                context.clear_rect(placed.advance + OVERLAP, -over, far, over + under);
+                context.clear_rect(glyph_context.advance + OVERLAP, -over, far, over + under);
             }
         }
         context.restore();

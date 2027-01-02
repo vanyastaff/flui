@@ -90,7 +90,7 @@ pub(crate) struct Look {
     pub(crate) tree: Signal<TreeKind>,
     /// Which widgets are listed; the other trees are listed whole.
     pub(crate) widgets: Signal<ListedNodes>,
-    pub(crate) chosen: Signal<Option<ChosenItem>>,
+    pub(crate) chosen_item: Signal<Option<ChosenItem>>,
     /// How often a person chose: what they did after one choice is not taken for what they did
     /// after another, even where both chose the same.
     pub(crate) choices: Signal<u64>,
@@ -111,14 +111,14 @@ impl Look {
     pub(crate) fn at(
         ctx: &dyn LifecycleContext,
         tree: TreeKind,
-        chosen: Option<ChosenItem>,
+        chosen_item: Option<ChosenItem>,
         absent: &'static str,
     ) -> Self {
         Self {
             scene: ctx.signal(SceneNow::Absent(absent)),
             tree: ctx.signal(tree),
             widgets: ctx.signal(ListedNodes::Own),
-            chosen: ctx.signal(chosen),
+            chosen_item: ctx.signal(chosen_item),
             choices: ctx.signal(0),
             pointed: ctx.signal(None),
             asked: Rc::new(Notify::new()),
@@ -141,9 +141,9 @@ impl Look {
     pub(crate) fn choose(
         &self,
         ctx: &mut EventContext<'_>,
-        chosen: Option<ChosenItem>,
+        chosen_item: Option<ChosenItem>,
     ) -> Result<(), SignalError> {
-        self.chosen.set_if_changed(ctx, chosen)?;
+        self.chosen_item.set_if_changed(ctx, chosen_item)?;
         let choices = self.choices.peek(ctx, |choices| *choices)?;
         self.choices.set(ctx, choices + 1)?;
         self.asked.notify_one();
@@ -169,7 +169,7 @@ impl Look {
 
     /// The node that is chosen, for a view that shows where it is.
     pub(crate) fn chosen_node(&self, ctx: &dyn BuildContext) -> Option<Pick> {
-        match self.chosen.get(ctx)? {
+        match self.chosen_item.get(ctx)? {
             ChosenItem::Node(node) => Some(node),
             ChosenItem::Frame(_) => None,
         }

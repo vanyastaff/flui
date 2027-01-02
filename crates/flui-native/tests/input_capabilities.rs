@@ -37,7 +37,7 @@ enum HandlerEvent {
     Key,
 }
 
-fn seen(input: &PlatformInput) -> HandlerEvent {
+fn handler_event(input: &PlatformInput) -> HandlerEvent {
     match input {
         PlatformInput::Capabilities(capabilities) => {
             HandlerEvent::Capabilities(capabilities.present())
@@ -95,7 +95,7 @@ fn mock(window: &Rc<dyn HostWindow>) -> &HeadlessHostWindow {
 
 /// Every input `handler` heard, in a comparable shape.
 fn heard(handler: &RecordingWindowHandler) -> Vec<HandlerEvent> {
-    handler.inputs().iter().map(seen).collect()
+    handler.inputs().iter().map(handler_event).collect()
 }
 
 fn pen_down() -> PlatformInput {
@@ -284,7 +284,7 @@ fn a_native_event_during_a_callback_is_queued_not_dropped() {
     let (sink, answer) = (Arc::clone(&log), Arc::clone(&nested));
     let reentry = Rc::downgrade(&window);
     handler.react_to_input(move |input| {
-        let kind = seen(&input);
+        let kind = handler_event(&input);
         sink.lock().push(format!("enter {kind:?}"));
         if kind == HandlerEvent::Down
             && let Some(window) = reentry.upgrade()
@@ -320,7 +320,7 @@ fn a_reentrant_event_needing_an_answer_is_unhandled_and_delivered_once() {
     let (sink, answered) = (Arc::clone(&log), Arc::clone(&answer));
     let reentry = Rc::downgrade(&window);
     handler.react_to_input(move |input| {
-        let kind = seen(&input);
+        let kind = handler_event(&input);
         sink.lock().push(kind.clone());
         if kind == HandlerEvent::Down
             && let Some(window) = reentry.upgrade()

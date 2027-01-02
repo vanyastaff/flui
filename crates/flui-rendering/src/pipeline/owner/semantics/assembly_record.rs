@@ -22,12 +22,15 @@ pub struct SemanticsAssembly {
 }
 
 impl SemanticsAssembly {
-    pub(super) fn of(assembled: &AssembledSemantics<'_>, regions: &AssemblyRegions<'_>) -> Self {
+    pub(super) fn of(
+        assembled_semantics: &AssembledSemantics<'_>,
+        regions: &AssemblyRegions<'_>,
+    ) -> Self {
         // A built tree is as deep as the render tree that formed it, so the walk has a stack of
         // its own.
         let mut built = 0;
         let mut pending = Vec::new_in(regions.arena);
-        pending.extend(assembled.roots());
+        pending.extend(assembled_semantics.roots());
         while let Some(node) = pending.pop() {
             built += 1;
             pending.extend(node.children.iter().filter_map(|child| match child {

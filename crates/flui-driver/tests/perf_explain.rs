@@ -250,37 +250,37 @@ impl ScriptedPerf {
 
 /// An app whose journals are a [`ScriptedPerf`], and the driver of it.
 struct Scripted {
-    told: Arc<CrossThreadMutex<ScriptedPerf>>,
+    perf: Arc<CrossThreadMutex<ScriptedPerf>>,
     driver: Driver,
     _agent: ScriptedAgent,
 }
 
-fn script(told: &Arc<CrossThreadMutex<ScriptedPerf>>) -> ScriptedAgent {
-    let told = Arc::clone(told);
+fn script(perf: &Arc<CrossThreadMutex<ScriptedPerf>>) -> ScriptedAgent {
+    let perf = Arc::clone(perf);
     let methods = ["window.list", "perf.start", "perf.read", "perf.stop"];
     let script = move |method: &str, params: &Value| {
-        let mut told = told.lock();
-        answer(&mut told, method, params)
+        let mut perf = perf.lock();
+        answer(&mut perf, method, params)
     };
     ScriptedAgent::start(&methods, Box::new(script)).expect("it binds its endpoint")
 }
 
-fn answer(told: &mut ScriptedPerf, method: &str, params: &Value) -> Reply {
+fn answer(perf: &mut ScriptedPerf, method: &str, params: &Value) -> Reply {
     match method {
         "window.list" => Reply::Result(json!({ "windows": ["w1"] })),
-        "perf.start" if told.has_span => refuse("the client has a span on the window"),
+        "perf.start" if perf.has_span => refuse("the client has a span on the window"),
         "perf.start" => {
-            told.has_span = params["timeline"] == true;
+            perf.has_span = params["timeline"] == true;
             Reply::Result(json!({}))
         }
-        "perf.read" if !told.has_span => refuse("the client has no span with a time line"),
+        "perf.read" if !perf.has_span => refuse("the client has no span with a time line"),
         "perf.read" => {
             let asked = serde_json::from_value(params.clone()).expect("a read's parameters");
-            Reply::Result(serde_json::to_value(told.read(&asked)).expect("an answer"))
+            Reply::Result(serde_json::to_value(perf.read(&asked)).expect("an answer"))
         }
         "perf.stop" => {
-            let reads = std::mem::take(&mut told.reads);
-            *told = ScriptedPerf {
+            let reads = std::mem::take(&mut perf.reads);
+            *perf = ScriptedPerf {
                 reads,
                 ..ScriptedPerf::default()
             };
@@ -299,16 +299,16 @@ fn refuse(why: &str) -> Reply {
 
 impl Scripted {
     /// An app in a span with a time line that tells `told`.
-    fn telling(told: ScriptedPerf) -> Self {
-        let told = Arc::new(CrossThreadMutex::new(ScriptedPerf {
+    fn telling(perf: ScriptedPerf) -> Self {
+        let perf = Arc::new(CrossThreadMutex::new(ScriptedPerf {
             has_span: true,
-            ..told
+            ..perf
         }));
-        let agent = script(&told);
+        let agent = script(&perf);
         let driver = Driver::attach(&agent.endpoint(), agent.token(), Duration::from_secs(20))
             .expect("the driver attaches");
         Self {
-            told,
+            perf,
             driver,
             _agent: agent,
         }
@@ -324,7 +324,7 @@ impl Scripted {
 
     /// What each read of the work since the last call asked to come after.
     fn reads_of_work(&self) -> Vec<Option<u64>> {
-        let reads = std::mem::take(&mut self.told.lock().reads);
+        let reads = std::mem::take(&mut self.perf.lock().reads);
         let of_work = |(journal, since)| (journal == TimelineJournal::Work).then_some(since);
         reads.into_iter().filter_map(of_work).collect()
     }
@@ -340,13 +340,13 @@ fn asked() -> PerfExplainParams {
 
 /// Three frames, and a run between them that presented nothing: a list of rows, the second frame the slowest.
 fn three_frames() -> ScriptedPerf {
-    let mut told = ScriptedPerf::default();
-    told.name("frame", None);
-    told.name("app::list::Row", Some("src/list.rs:41:9"));
-    told.name("app::Home", Some("src/lib.rs:12:5"));
-    told.name("RenderText", None);
-    told.name("semantics", None);
-    told.name("scene", None);
+    let mut perf = ScriptedPerf::default();
+    perf.name("frame", None);
+    perf.name("app::list::Row", Some("src/list.rs:41:9"));
+    perf.name("app::Home", Some("src/lib.rs:12:5"));
+    perf.name("RenderText", None);
+    perf.name("semantics", None);
+    perf.name("scene", None);
     let (build, layout, paint) = (WorkKind::Build, WorkKind::Layout, WorkKind::Paint);
     let work = |row, text| {
         [
@@ -358,24 +358,24 @@ fn three_frames() -> ScriptedPerf {
             (WorkKind::Scene, 6, 20.0),
         ]
     };
-    told.segment(1000, &work(3000.0, 700.0), true);
-    told.segment(17_000, &work(14_000.0, 900.0), true);
-    told.segment(34_000, &work(400.0, 0.0), false);
-    told.segment(51_000, &work(2000.0, 5000.0), true);
-    told
+    perf.segment(1000, &work(3000.0, 700.0), true);
+    perf.segment(17_000, &work(14_000.0, 900.0), true);
+    perf.segment(34_000, &work(400.0, 0.0), false);
+    perf.segment(51_000, &work(2000.0, 5000.0), true);
+    perf
 }
 
 /// Every number is the sum of what the breakdowns of the segments hold.
 #[test]
 fn the_sums_are_those_of_the_breakdowns() {
-    let mut told = three_frames();
+    let mut perf = three_frames();
     let mut line = TimeLine::of(window());
     for journal in [
         TimelineJournal::Work,
         TimelineJournal::Frames,
         TimelineJournal::Subjects,
     ] {
-        line.take(journal, told.read(&TimelineParams::new(window(), journal)));
+        line.take(journal, perf.read(&TimelineParams::new(window(), journal)));
     }
     let (presented, idle): (Vec<_>, Vec<_>) =
         line.segments().partition(|segment| segment.epoch.is_some());
@@ -494,9 +494,9 @@ fn the_steps_of_the_engine_are_named_where_it_took_the_longest() {
     assert_eq!(quick.steps, of_all);
     assert!(quick.slowest.iter().all(|frame| frame.steps.is_empty()));
 
-    let mut told = three_frames();
+    let mut perf = three_frames();
     let mut takes = |epoch, kind, spans: &[(&str, u64)]| {
-        let mut facts = told.frames.iter_mut();
+        let mut facts = perf.frames.iter_mut();
         let fact = facts.find(|fact| fact.epoch == epoch && fact.kind == kind);
         fact.expect("a frame of it").spans = spans
             .iter()
@@ -512,7 +512,7 @@ fn the_steps_of_the_engine_are_named_where_it_took_the_longest() {
     ];
     takes(1, FrameFactKind::Steps, &slow);
     takes(4, FrameFactKind::Passes, &[("\u{1b}[31mblur", 20_000)]);
-    let said = Scripted::telling(told).explained(asked());
+    let said = Scripted::telling(perf).explained(asked());
     assert_eq!(
         (said.slowest[0].frame, said.slowest[1].frame),
         (Some(101), Some(104))
@@ -594,7 +594,7 @@ fn a_second_call_answers_for_all_and_reads_what_is_new() {
     );
     assert_eq!(app.explained(asked()), first);
     assert_eq!(app.reads_of_work(), [Some(4)]);
-    app.told
+    app.perf
         .lock()
         .segment(68_000, &[(WorkKind::Build, 2, 100.0)], true);
     assert_eq!(app.explained(asked()).frames, 4);
@@ -628,7 +628,7 @@ fn a_new_span_begins_a_new_time_line() {
     );
 
     app.driver.call::<PerfStart>(again).expect("a span begins");
-    app.told
+    app.perf
         .lock()
         .segment(100_000, &[(WorkKind::Build, 2, 100.0)], true);
     assert_eq!(app.explained(asked()).frames, 1);
@@ -637,7 +637,7 @@ fn a_new_span_begins_a_new_time_line() {
 /// What makes the numbers untrustworthy is said, each where it is so.
 #[test]
 fn what_the_numbers_are_not_good_for_is_said() {
-    let cautions = |told| Scripted::telling(told).explained(asked()).cautions;
+    let cautions = |perf| Scripted::telling(perf).explained(asked()).cautions;
     let says = |cautions: &[String], what: &str| {
         assert!(
             cautions.iter().any(|caution| caution.contains(what)),
@@ -689,10 +689,10 @@ fn what_the_numbers_are_not_good_for_is_said() {
 /// is said. One between two submits that were read did present nothing.
 #[test]
 fn a_run_whose_facts_are_lost_is_not_counted_as_idle() {
-    let mut told = three_frames();
-    told.frames.drain(..8);
-    told.lost_facts = 8;
-    let mut app = Scripted::telling(told);
+    let mut perf = three_frames();
+    perf.frames.drain(..8);
+    perf.lost_facts = 8;
+    let mut app = Scripted::telling(perf);
     let said = app.explained(asked());
     assert_eq!((said.frames, said.presented_nothing), (1, 0), "{said:?}");
     let caution = "Whether 3 runs of work presented a frame is unknown";
@@ -703,25 +703,25 @@ fn a_run_whose_facts_are_lost_is_not_counted_as_idle() {
     );
 
     // What came after the loss was all read.
-    let mut told = app.told.lock();
-    told.segment(68_000, &[(WorkKind::Build, 2, 100.0)], false);
-    told.segment(85_000, &[(WorkKind::Build, 2, 100.0)], false);
-    drop(told);
+    let mut perf = app.perf.lock();
+    perf.segment(68_000, &[(WorkKind::Build, 2, 100.0)], false);
+    perf.segment(85_000, &[(WorkKind::Build, 2, 100.0)], false);
+    drop(perf);
     let said = app.explained(asked().since_frame(104));
     assert_eq!((said.frames, said.presented_nothing), (0, 2), "{said:?}");
 
-    let mut told = app.told.lock();
-    told.lost_facts = 3;
-    told.segment(102_000, &[(WorkKind::Build, 2, 100.0)], true);
-    drop(told);
+    let mut perf = app.perf.lock();
+    perf.lost_facts = 3;
+    perf.segment(102_000, &[(WorkKind::Build, 2, 100.0)], true);
+    drop(perf);
     let said = app.explained(asked().since_frame(104));
     assert_eq!((said.frames, said.presented_nothing), (1, 0), "{said:?}");
 
     // Nothing after the loss says which run it was of.
-    let mut told = app.told.lock();
-    told.lost_facts = 2;
-    told.segment(119_000, &[(WorkKind::Build, 2, 100.0)], false);
-    drop(told);
+    let mut perf = app.perf.lock();
+    perf.lost_facts = 2;
+    perf.segment(119_000, &[(WorkKind::Build, 2, 100.0)], false);
+    drop(perf);
     let said = app.explained(asked().since_frame(107));
     assert_eq!((said.frames, said.presented_nothing), (0, 0), "{said:?}");
 }
@@ -729,9 +729,9 @@ fn a_run_whose_facts_are_lost_is_not_counted_as_idle() {
 /// An app that records faster than it is read is told of as far as it was, and that there is more.
 #[test]
 fn what_is_left_unread_is_said() {
-    let mut told = three_frames();
-    told.to_come = usize::MAX;
-    let mut app = Scripted::telling(told);
+    let mut perf = three_frames();
+    perf.to_come = usize::MAX;
+    let mut app = Scripted::telling(perf);
     let said = app.explained(asked());
     let more = "More was recorded than was read";
     let says_so =
@@ -744,7 +744,7 @@ fn what_is_left_unread_is_said() {
     );
     let read = app.reads_of_work().len();
 
-    app.told.lock().to_come = 0;
+    app.perf.lock().to_come = 0;
     let said = app.explained(asked());
     assert!(!says_so(&said), "{:?}", said.cautions);
     assert!(
@@ -756,9 +756,9 @@ fn what_is_left_unread_is_said() {
 /// One call reads on where one read of the journals did not come to their end.
 #[test]
 fn a_long_time_line_is_read_in_one_call() {
-    let mut told = three_frames();
-    told.to_come = 100;
-    let said = Scripted::telling(told).explained(asked());
+    let mut perf = three_frames();
+    perf.to_come = 100;
+    let said = Scripted::telling(perf).explained(asked());
     assert_eq!((said.frames, said.presented_nothing), (3, 101), "{said:?}");
 }
 
@@ -771,7 +771,7 @@ fn a_span_begun_right_after_another_is_told_of_alone() {
     let mut again = PerfStartParams::new(window());
     again.timeline = Some(true);
     app.driver.call::<PerfStart>(again).expect("a span begins");
-    app.told
+    app.perf
         .lock()
         .segment(100_000, &[(WorkKind::Build, 2, 100.0)], true);
     let said = app.explained(asked());
@@ -781,15 +781,15 @@ fn a_span_begun_right_after_another_is_told_of_alone() {
 /// Numbers no clock gives are summed to the largest there is.
 #[test]
 fn numbers_past_every_clock_are_explained() {
-    let mut told = three_frames();
-    told.dropped = u64::MAX;
-    told.lost_facts = u64::MAX;
-    for fact in &mut told.frames {
+    let mut perf = three_frames();
+    perf.dropped = u64::MAX;
+    perf.lost_facts = u64::MAX;
+    for fact in &mut perf.frames {
         if fact.kind == FrameFactKind::Steps {
             fact.spans = vec![TimedSpan::new("encode", u64::MAX, u64::MAX); 2];
         }
     }
-    let said = Scripted::telling(told).explained(asked());
+    let said = Scripted::telling(perf).explained(asked());
     assert_eq!(said.steps[0].times, 6);
     assert!(said.steps[0].ms >= 1e16, "{said:?}");
 }
@@ -797,12 +797,12 @@ fn numbers_past_every_clock_are_explained() {
 /// Passes that were not timed make the time of the GPU too low, which is said of the frames it is of.
 #[test]
 fn a_frame_whose_passes_were_not_all_timed_is_counted() {
-    let mut told = three_frames();
+    let mut perf = three_frames();
     let passes = |fact: &&mut FrameFact| fact.kind == FrameFactKind::Passes;
-    for (fact, is_complete) in told.frames.iter_mut().filter(passes).zip([false, true]) {
+    for (fact, is_complete) in perf.frames.iter_mut().filter(passes).zip([false, true]) {
         fact.complete = Some(is_complete);
     }
-    let said = Scripted::telling(told).explained(asked());
+    let said = Scripted::telling(perf).explained(asked());
     let caution = "The GPU time of 1 frame is too low";
     assert!(
         said.cautions.iter().any(|said| said.starts_with(caution)),
@@ -814,22 +814,22 @@ fn a_frame_whose_passes_were_not_all_timed_is_counted() {
 /// A name is cut only once its modules went, which come first and can be longer than the room there is.
 #[test]
 fn a_type_deep_in_modules_keeps_its_own_name() {
-    let mut told = three_frames();
+    let mut perf = three_frames();
     let modules = "a_module_of_the_application::".repeat(20);
-    told.subjects[1].name = format!("{modules}Row<{modules}Item>");
-    let said = Scripted::telling(told).explained(asked());
+    perf.subjects[1].name = format!("{modules}Row<{modules}Item>");
+    let said = Scripted::telling(perf).explained(asked());
     assert_eq!(said.heaviest[0].name, "Row<Item>");
 }
 
 /// Ten seconds of a screen that is busy in each of its frames, under names as long as an app can make them.
 #[test]
 fn ten_busy_seconds_are_explained_in_few_bytes() {
-    let mut told = ScriptedPerf::default();
-    told.name("frame", None);
+    let mut perf = ScriptedPerf::default();
+    perf.name("frame", None);
     for subject in 2..=60 {
         let module = format!("a_module_of_the_application_{subject}::").repeat(12);
         let place = format!("{}src/screen.rs:{subject}:9", "a/deep/folder/".repeat(20));
-        told.name(format!("\u{1b}[31mRow<{module}{subject}>"), Some(&place));
+        perf.name(format!("\u{1b}[31mRow<{module}{subject}>"), Some(&place));
     }
     for frame in 0..600_u64 {
         let work: Vec<_> = (0..400_u64)
@@ -838,9 +838,9 @@ fn ten_busy_seconds_are_explained_in_few_bytes() {
                 (kind, 2 + (at + frame) % 59, 10.0 + (at % 7) as f64)
             })
             .collect();
-        told.segment(frame * 16_667, &work, true);
+        perf.segment(frame * 16_667, &work, true);
     }
-    let mut app = Scripted::telling(told);
+    let mut app = Scripted::telling(perf);
     let said = app.explained(asked());
     assert_eq!(said.frames, 600);
     assert_eq!((said.heaviest.len(), said.slowest.len()), (10, 5));
@@ -860,12 +860,12 @@ fn ten_busy_seconds_are_explained_in_few_bytes() {
 /// A model finds the way there in what the server lists, and reads lines.
 #[test]
 fn a_model_reads_the_explanation_as_lines() {
-    let told = Arc::new(CrossThreadMutex::new(three_frames()));
+    let perf = Arc::new(CrossThreadMutex::new(three_frames()));
     let grant = Grant {
         tiers: vec![Tier::Perf],
         ..Grant::default()
     };
-    let mut client = Client::start(grant, vec![script(&told)]);
+    let mut client = Client::start(grant, vec![script(&perf)]);
     let tools = client.tools();
     let described = |name: &str| {
         let tool = tools.iter().find(|tool| tool["name"] == name);

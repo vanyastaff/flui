@@ -79,7 +79,7 @@ pub struct EmbeddedUi {
     /// The generation of `fonts` the interface was last told of.
     fonts_seen: u64,
     /// Kept from turn to turn, so an interface at rest asks nothing of the heap.
-    unsettled: UnsettledCauses,
+    unsettled_causes: UnsettledCauses,
     /// Whose each contact is that has not ended.
     landings: Landings,
 }
@@ -177,7 +177,7 @@ impl EmbeddedUi {
             wake,
             fonts_seen: fonts.generation(),
             fonts,
-            unsettled: UnsettledCauses::new(now),
+            unsettled_causes: UnsettledCauses::new(now),
             landings: Landings::default(),
         })
     }
@@ -215,7 +215,7 @@ impl EmbeddedUi {
             self.runtime.fonts_changed();
         }
         let asked = self.runtime.drain_owner_inbox();
-        let due = match self.runtime.turn_due(&mut self.unsettled) {
+        let due = match self.runtime.turn_due(&mut self.unsettled_causes) {
             // A redraw asked for by name, with nothing behind it the list could count.
             TurnDue::Nothing if asked && self.runtime.runs_frames() => TurnDue::Frame,
             due => due,
@@ -228,11 +228,11 @@ impl EmbeddedUi {
             }
             TurnDue::Nothing => None,
         };
-        let _ = self.runtime.turn_due(&mut self.unsettled);
-        let next = match self.unsettled.wake() {
+        let _ = self.runtime.turn_due(&mut self.unsettled_causes);
+        let next = match self.unsettled_causes.wake() {
             // One that a callback of this turn dropped.
             _ if self.link.has_ended() || self.painter_has_word() => NextTurn::Now,
-            Some(at) if at <= self.unsettled.at() => NextTurn::Now,
+            Some(at) if at <= self.unsettled_causes.at() => NextTurn::Now,
             Some(at) => NextTurn::At(at),
             None => NextTurn::WhenWoken,
         };

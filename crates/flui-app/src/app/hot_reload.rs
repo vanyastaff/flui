@@ -298,7 +298,11 @@ impl CodeReload {
 
     /// The restart `due` composed the application (§4 step 4): later versions
     /// of its layout reassemble, and `unapplied` and its raise are reported.
-    pub(crate) fn restarted(&self, due: DueRestart, unapplied: UnappliedConfiguration) {
+    pub(crate) fn restarted(
+        &self,
+        due: DueRestart,
+        unapplied_configuration: UnappliedConfiguration,
+    ) {
         let Some(reload) = &self.reload else {
             return;
         };
@@ -312,7 +316,7 @@ impl CodeReload {
         reload.report_settled();
         reload.report(&ReloadOutcome::restarted(
             due.version,
-            unapplied,
+            unapplied_configuration,
             due.raised,
         ));
     }

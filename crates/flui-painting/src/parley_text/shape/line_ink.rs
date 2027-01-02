@@ -92,21 +92,21 @@ impl ParagraphLayout {
                 hyphen: None,
             })
         };
-        let mut placed: PlacedGlyphs = SmallVec::new();
+        let mut placements: PlacedGlyphs = SmallVec::new();
         let across = shown.start - shown.line.origin().0;
-        let ellipsis_at = shown.place_glyphs(across, place, &mut placed);
-        let mut placed = placed.as_slice();
+        let ellipsis_at = shown.place_glyphs(across, place, &mut placements);
+        let mut placements = placements.as_slice();
         for run in shown.line.glyph_runs() {
-            let (of_run, rest) = placed.split_at(run.glyph_count());
-            placed = rest;
+            let (of_run, rest) = placements.split_at(run.glyph_count());
+            placements = rest;
             let glyphs = run.positioned_glyphs().zip(of_run);
             let baseline = run.baseline();
             each(
                 &run,
                 shown.line.origin().1,
-                &mut glyphs.flat_map(|(glyph, placed)| {
-                    let placed = placed.iter();
-                    placed.flat_map(move |placed| placed.shown(glyph, baseline))
+                &mut glyphs.flat_map(|(glyph, placement)| {
+                    let placements = placement.iter();
+                    placements.flat_map(move |placement| placement.shown(glyph, baseline))
                 }),
             );
         }

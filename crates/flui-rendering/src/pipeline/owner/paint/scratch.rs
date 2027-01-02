@@ -75,7 +75,7 @@ impl PaintScratch {
         recycle_set(&mut composer.retiring.found);
         recycle_vec(&mut composer.retiring.boundaries);
         recycle_map(&mut composer.records);
-        recycle_map(&mut composer.placed);
+        recycle_map(&mut composer.slot_placements);
         recycle_vec(&mut composer.stale);
         recycle_vec(&mut composer.orphans);
         recycle_vec(&mut composer.own_effects);
@@ -109,17 +109,17 @@ impl PaintScratch {
     pub(super) fn recycle_staged(
         &mut self,
         mut records: FxHashMap<RenderId, Option<RefreshOutcome>>,
-        mut placed: FxHashMap<RenderId, SlotPlacement>,
+        mut slot_placements: FxHashMap<RenderId, SlotPlacement>,
         mut stale: Vec<RenderId>,
         mut orphans: Vec<Orphan>,
     ) {
         recycle_map(&mut records);
-        recycle_map(&mut placed);
+        recycle_map(&mut slot_placements);
         recycle_vec(&mut stale);
         recycle_vec(&mut orphans);
         let composer = &mut self.composer;
         composer.records = records;
-        composer.placed = placed;
+        composer.slot_placements = slot_placements;
         composer.stale = stale;
         composer.orphans = orphans;
     }
@@ -288,7 +288,7 @@ pub(super) struct ComposerScratch {
     pub(super) retiring: Retiring,
     /// A staged patch's maps, handed back by `scene_applied`.
     pub(super) records: FxHashMap<RenderId, Option<RefreshOutcome>>,
-    pub(super) placed: FxHashMap<RenderId, SlotPlacement>,
+    pub(super) slot_placements: FxHashMap<RenderId, SlotPlacement>,
     pub(super) stale: Vec<RenderId>,
     /// The orphan list the owner held before the last applied patch
     /// replaced it, emptied, for the next pass to collect into.
@@ -416,7 +416,7 @@ impl ComposerScratch {
         self.republished.clear();
         self.retiring.clear();
         self.records.clear();
-        self.placed.clear();
+        self.slot_placements.clear();
         self.stale.clear();
         self.recorder.0.reset();
         self.own_effects.clear();

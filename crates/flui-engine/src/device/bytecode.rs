@@ -208,7 +208,7 @@ pub(crate) struct Bytecode(Arc<StageBytecodeCache>);
 #[derive(Debug)]
 struct StageBytecodeCache {
     compiler: Compiler,
-    left: CrossThreadMutex<FxHashMap<Key, StoredBytecode>>,
+    stored_bytecodes: CrossThreadMutex<FxHashMap<Key, StoredBytecode>>,
     /// Each compiled by one thread while the others wait; one the compiler refused is not tried
     /// again.
     compiled: InternTable<Key, Result<Arc<Code>, Arc<str>>>,
@@ -249,7 +249,7 @@ impl Bytecode {
         compiler: Compiler,
         payload: &[u8],
     ) -> Result<Self, MalformedPayload> {
-        let mut left = FxHashMap::default();
+        let mut stored_bytecodes = FxHashMap::default();
         let mut rest = payload;
         while !rest.is_empty() {
             let (key, after) = rest
@@ -262,7 +262,7 @@ impl Bytecode {
             if bytes.is_empty() {
                 return Err(MalformedPayload);
             }
-            left.insert(
+            stored_bytecodes.insert(
                 Key(*key),
                 StoredBytecode {
                     code: Code::new(bytes.into()),
@@ -272,13 +272,13 @@ impl Bytecode {
             );
             rest = after;
         }
-        Ok(Self::with(compiler, left))
+        Ok(Self::with(compiler, stored_bytecodes))
     }
 
-    fn with(compiler: Compiler, left: FxHashMap<Key, StoredBytecode>) -> Self {
+    fn with(compiler: Compiler, stored_bytecodes: FxHashMap<Key, StoredBytecode>) -> Self {
         Self(Arc::new(StageBytecodeCache {
             compiler,
-            left: CrossThreadMutex::new(left),
+            stored_bytecodes: CrossThreadMutex::new(stored_bytecodes),
             compiled: InternTable::default(),
             unsaved: AtomicBool::new(false),
         }))
@@ -296,17 +296,17 @@ impl Bytecode {
         descriptor: &PipelineDescriptor<'_>,
     ) -> Result<Stages, LeftToWgpu> {
         let multisampled = descriptor.multisample.count > 1;
-        let vertex_shader = descriptor.vertex.shader.parsed()?;
+        let vertex_shader = descriptor.vertex.shader.parsed_shader()?;
         let vertex = ParsedStage {
-            parsed: &vertex_shader,
+            parsed_shader: &vertex_shader,
             stage: descriptor.vertex,
         };
         let fragment_shader = descriptor
             .fragment
-            .map(|(stage, _)| Ok::<_, NotWritten>((stage.shader.parsed()?, stage)))
+            .map(|(stage, _)| Ok::<_, NotWritten>((stage.shader.parsed_shader()?, stage)))
             .transpose()?;
         let fragment = fragment_shader.as_ref().map(|(parsed, stage)| ParsedStage {
-            parsed,
+            parsed_shader: parsed,
             stage: *stage,
         });
         let vertex = hlsl::vertex(groups, vertex, fragment, multisampled)?;
@@ -336,10 +336,10 @@ impl Bytecode {
 
     /// The bytecode an earlier run left of the stage of `key`, which this run uses from now on.
     fn left(&self, key: Key) -> Option<Arc<Code>> {
-        let mut table = self.0.left.lock();
-        let left = table.get_mut(&key)?;
-        let before = std::mem::replace(&mut left.now, InThisRun::Used);
-        let code = Arc::clone(&left.code);
+        let mut table = self.0.stored_bytecodes.lock();
+        let stored_bytecode = table.get_mut(&key)?;
+        let before = std::mem::replace(&mut stored_bytecode.now, InThisRun::Used);
+        let code = Arc::clone(&stored_bytecode.code);
         drop(table);
         if before == InThisRun::SavedAsIdle {
             self.save_again();
@@ -350,12 +350,12 @@ impl Bytecode {
     /// The bytecode of `hlsl`, whose key is `key`, compiled the first time this run asks.
     fn compiled(&self, key: Key, hlsl: &Hlsl) -> Result<Arc<Code>, Arc<str>> {
         let kept = &*self.0;
-        let (code, found) = kept.compiled.get_or_build(key, || {
+        let (code, object_origin) = kept.compiled.get_or_build(key, || {
             (kept.compiler.compile)(hlsl)
                 .map(Code::new)
                 .map_err(Arc::from)
         });
-        if found == ObjectOrigin::Built && code.is_ok() {
+        if object_origin == ObjectOrigin::Built && code.is_ok() {
             // Once the table has it: a save on another thread that sees this finds the code there.
             self.save_again();
         }
@@ -365,7 +365,10 @@ impl Bytecode {
     /// What an earlier run left, and `compiler` for the rest.
     #[cfg(all(test, feature = "testing", windows))]
     pub(crate) fn compiled_by(&self, compiler: Compiler) -> Self {
-        Self::with(compiler, std::mem::take(&mut *self.0.left.lock()))
+        Self::with(
+            compiler,
+            std::mem::take(&mut *self.0.stored_bytecodes.lock()),
+        )
     }
 
     /// Whether the bytecode of `hlsl`, which there is, has to be compiled to be had.
@@ -408,15 +411,15 @@ impl Bytecode {
             .into_iter()
             .filter_map(|(key, code)| Some((0, key, code.ok()?)))
             .collect();
-        let mut table = kept.left.lock();
-        entries.extend(table.iter_mut().map(|(key, left)| {
-            let idle_runs = if left.now == InThisRun::Used {
+        let mut table = kept.stored_bytecodes.lock();
+        entries.extend(table.iter_mut().map(|(key, stored_bytecode)| {
+            let idle_runs = if stored_bytecode.now == InThisRun::Used {
                 0
             } else {
-                left.now = InThisRun::SavedAsIdle;
-                left.idle_runs.saturating_add(1)
+                stored_bytecode.now = InThisRun::SavedAsIdle;
+                stored_bytecode.idle_runs.saturating_add(1)
             };
-            (idle_runs, *key, Arc::clone(&left.code))
+            (idle_runs, *key, Arc::clone(&stored_bytecode.code))
         }));
         drop(table);
         entries.retain(|(idle_runs, _, code)| {

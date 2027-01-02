@@ -324,15 +324,15 @@ impl<B: RasterBackend> RasterExecutor<B> {
             shared,
             rebuilds: fault_rebuilds,
         };
-        let (drawn, after) = draw(backend, slot, state, |backend, id| {
+        let (draw_result, after) = draw(backend, slot, state, |backend, id| {
             let outcome =
                 backend.render(id, tracked.frame.stamp, &tracked.frame.scene, damage, at)?;
             // A tick settles nothing, so no record takes its counters.
             Ok((outcome, None))
         });
-        let rendered = drawn.painted();
+        let rendered = draw_result.painted();
         let unshown = !matches!(
-            drawn,
+            draw_result,
             DrawResult::Shown {
                 outcome: PresentOutcome::Presented,
                 ..
@@ -343,25 +343,26 @@ impl<B: RasterBackend> RasterExecutor<B> {
             shared.ask_backend(&mut caught, || backend.tick_not_presented(slot.id));
         }
         // The draw's own failure is held first, a later backend call's after it.
-        let mut ticked = Self::settle_tick(slot, tracked, drawn, at, rendered, first);
-        ticked.told |= after.is_some() || caught.is_held() || slot.inbox.lock().left_out.is_held();
+        let mut tick_result = Self::settle_tick(slot, tracked, draw_result, at, rendered, first);
+        tick_result.told |=
+            after.is_some() || caught.is_held() || slot.inbox.lock().left_out.is_held();
         if let Some(payload) = after {
             hold(&slot.inbox, SlotFailure::Panicked(payload), first);
         }
         hold_panic(&slot.inbox, caught, first);
-        ticked
+        tick_result
     }
 
     /// What a tick's draw did to its slot and its tracked scene.
     fn settle_tick(
         slot: &mut ExecutorSlot,
         tracked: TrackedScene,
-        drawn: DrawResult,
+        draw_result: DrawResult,
         at: TrackTime,
         rendered: bool,
         first: &mut FirstPanic,
     ) -> TickResult {
-        let ended = match drawn {
+        let ended = match draw_result {
             DrawResult::Shown {
                 outcome,
                 owes_redraw,

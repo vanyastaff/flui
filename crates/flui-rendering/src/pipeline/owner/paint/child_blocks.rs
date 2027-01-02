@@ -72,7 +72,7 @@ pub(super) struct ChildBlocks {
 pub(super) enum BlockLook {
     /// The clips hide all of it: what a walk of its children would learn together, once each is
     /// known to hold the reach kept of it when `ask` is set.
-    Hidden { walked: WalkReport, ask: bool },
+    Hidden { report: WalkReport, ask: bool },
     /// Its children are looked at one by one.
     Each,
 }
@@ -118,7 +118,7 @@ impl ChildBlocks {
             return BlockLook::Each;
         }
         BlockLook::Hidden {
-            walked: WalkReport {
+            report: WalkReport {
                 reach,
                 shown: None,
                 measurable: block.measurable,
@@ -157,12 +157,12 @@ impl ChildBlocks {
 
     /// Adds `walked`, what the walk learned of the child in `slot` it just came to and the reach
     /// cache keeps.
-    pub(super) fn learn(&mut self, slot: usize, walked: WalkReport) {
+    pub(super) fn learn(&mut self, slot: usize, report: WalkReport) {
         let Some((block, next)) = &mut self.walking else {
             return;
         };
-        block.reach.add(walked.reach);
-        block.measurable &= walked.measurable;
+        block.reach.add(report.reach);
+        block.measurable &= report.measurable;
         *next += 1;
         if *next == self.children || next.is_multiple_of(BLOCK) {
             let whole = *block;
@@ -318,12 +318,12 @@ mod tests {
     fn the_blocks_a_clip_hides_answer_for_their_children_together() {
         let blocks = painted(40).take(parent(), 40, EDITS, 1).expect("blocks");
         assert_eq!(hidden(&blocks, Offset::ZERO), [(16, false), (32, false)]);
-        let BlockLook::Hidden { walked, .. } = blocks.look(32, Offset::ZERO, WINDOW) else {
+        let BlockLook::Hidden { report, .. } = blocks.look(32, Offset::ZERO, WINDOW) else {
             panic!("the last block lies below the window");
         };
         let ink = Rect::from_min_max(Point::new(0.0, 640.0), Point::new(100.0, 800.0));
         assert_eq!(
-            walked,
+            report,
             WalkReport {
                 reach: Reach::Within(ink),
                 shown: None,
@@ -443,10 +443,10 @@ mod tests {
             blocks.come_to(slot, Offset::ZERO);
             blocks.learn(slot, row(top(slot)).painted_only());
         }
-        let BlockLook::Hidden { walked, .. } = blocks.look(16, Offset::ZERO, WINDOW) else {
+        let BlockLook::Hidden { report, .. } = blocks.look(16, Offset::ZERO, WINDOW) else {
             panic!("every child is known again");
         };
-        assert!(!walked.measurable, "no measure answers for its children");
+        assert!(!report.measurable, "no measure answers for its children");
     }
 
     /// A block of children that draw nothing is stepped over wherever its parent stands.

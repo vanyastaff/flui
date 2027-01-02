@@ -289,7 +289,7 @@ impl WatchedPress {
 }
 
 struct PressHostState {
-    watched: Rc<WatchedPress>,
+    watched_press: Rc<WatchedPress>,
     rebuild: RebuildHandle,
     /// The listener on the action's signal.
     changes: Option<Subscription>,
@@ -300,16 +300,16 @@ struct PressHostState {
 impl PressHostState {
     /// Listen to the action now above the control, in place of the one before it.
     fn watch(&mut self) {
-        let (operation, chain) = self.watched.bound();
+        let (operation, chain) = self.watched_press.bound();
         let changes = operation.changes_in(chain.as_ref()).map(|changes| {
-            let watched = Rc::downgrade(&self.watched);
+            let watched_press = Rc::downgrade(&self.watched_press);
             let rebuild = self.rebuild.clone();
             changes.listen(Rc::new(move || {
-                let Some(watched) = watched.upgrade() else {
+                let Some(watched_press) = watched_press.upgrade() else {
                     return;
                 };
-                let now = watched.ask();
-                if now.is_some() && now != watched.built_as.get() {
+                let now = watched_press.ask();
+                if now.is_some() && now != watched_press.built_as.get() {
                     rebuild.schedule(RebuildReason::StateChange);
                 }
             }))
@@ -318,7 +318,10 @@ impl PressHostState {
     }
 
     fn read_chain(&mut self, ctx: &dyn LifecycleContext) {
-        let outgoing = self.watched.chain.replace(EnclosingActions::depend_on(ctx));
+        let outgoing = self
+            .watched_press
+            .chain
+            .replace(EnclosingActions::depend_on(ctx));
         self.watch();
         drop(outgoing);
     }
@@ -329,7 +332,7 @@ impl StatefulView for PressHost {
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         PressHostState {
-            watched: Rc::new(WatchedPress {
+            watched_press: Rc::new(WatchedPress {
                 operation: RefCell::new(self.operation.clone()),
                 chain: RefCell::new(None),
                 built_as: Cell::new(None),
@@ -352,7 +355,7 @@ impl ViewState<PressHost> for PressHostState {
     }
 
     fn did_update_view(&mut self, _old: &PressHost, new: &PressHost) {
-        let outgoing = self.watched.operation.replace(new.operation.clone());
+        let outgoing = self.watched_press.operation.replace(new.operation.clone());
         // Another intent may be bound to another action.
         if outgoing.as_any().type_id() != new.operation.as_any().type_id() {
             self.told_unbound.set(false);
@@ -361,11 +364,11 @@ impl ViewState<PressHost> for PressHostState {
     }
 
     fn build(&self, view: &PressHost, ctx: &dyn BuildContext) -> impl IntoView {
-        let (operation, chain) = self.watched.bound();
+        let (operation, chain) = self.watched_press.bound();
         // Kept once the control stands: a build that fails, in the action or in the control, leaves no answer to
         // compare the next one with.
-        self.watched.built_as.set(None);
-        let availability = self.watched.ask();
+        self.watched_press.built_as.set(None);
+        let availability = self.watched_press.ask();
         if cfg!(debug_assertions)
             && availability == Some(Availability::Unbound)
             && !self.told_unbound.replace(true)
@@ -375,7 +378,7 @@ impl ViewState<PressHost> for PressHostState {
         let is_on = availability == Some(Availability::On);
         let press = is_on.then(|| BoundPress::performing(operation, chain));
         let built = (view.build)(press, ctx);
-        self.watched.built_as.set(availability);
+        self.watched_press.built_as.set(availability);
         built
     }
 

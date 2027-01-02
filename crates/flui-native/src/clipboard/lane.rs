@@ -173,10 +173,16 @@ impl Task {
     /// Answer `error` in place of doing the task.
     pub(crate) fn refuse(self, error: ClipboardError) {
         match self {
-            Self::ReadText(mut owed) => owed.give(ClipboardRead::refused(error)),
-            Self::Read(_, mut owed) => owed.give(ClipboardPayloadRead::refused(error)),
-            Self::Write(_, mut owed) => owed.give(ClipboardWritten::refused(error)),
-            Self::ClearExpired(_, mut owed) => owed.give(ExpiredClear::refused(error)),
+            Self::ReadText(mut pending_reply) => pending_reply.give(ClipboardRead::refused(error)),
+            Self::Read(_, mut pending_reply) => {
+                pending_reply.give(ClipboardPayloadRead::refused(error))
+            }
+            Self::Write(_, mut pending_reply) => {
+                pending_reply.give(ClipboardWritten::refused(error))
+            }
+            Self::ClearExpired(_, mut pending_reply) => {
+                pending_reply.give(ExpiredClear::refused(error))
+            }
             #[cfg(all(windows, test))]
             Self::Look(_) => {}
         }
@@ -186,18 +192,19 @@ impl Task {
     /// answer is then `Unavailable`.
     fn run(self, clipboard: &mut dyn ServedClipboard, failure: &mut FirstPanic) -> FinishedTask {
         match self {
-            Self::ReadText(owed) => {
-                FinishedTask::ReadText(owed, found(failure, || clipboard.read_text()))
+            Self::ReadText(pending_reply) => {
+                FinishedTask::ReadText(pending_reply, found(failure, || clipboard.read_text()))
             }
-            Self::Read(ask, owed) => {
-                FinishedTask::Read(owed, found(failure, || clipboard.read(&ask)))
+            Self::Read(ask, pending_reply) => {
+                FinishedTask::Read(pending_reply, found(failure, || clipboard.read(&ask)))
             }
-            Self::Write(write, owed) => {
-                FinishedTask::Written(owed, found(failure, || clipboard.write(write)))
+            Self::Write(write, pending_reply) => {
+                FinishedTask::Written(pending_reply, found(failure, || clipboard.write(write)))
             }
-            Self::ClearExpired(entry, owed) => {
-                FinishedTask::Cleared(owed, found(failure, || clipboard.clear_expired(entry)))
-            }
+            Self::ClearExpired(entry, pending_reply) => FinishedTask::Cleared(
+                pending_reply,
+                found(failure, || clipboard.clear_expired(entry)),
+            ),
             #[cfg(all(windows, test))]
             Self::Look(look) => {
                 failure.contain(look);
@@ -230,16 +237,16 @@ impl FinishedTask {
     /// application's may run here, and its panic is `failure`'s.
     pub(crate) fn hand_over(self, failure: &mut FirstPanic) {
         failure.contain(|| match self {
-            Self::ReadText(mut owed, read) => owed.give(read),
-            Self::Read(mut owed, PayloadRead::Found(read)) => owed.give(read),
+            Self::ReadText(mut pending_reply, read) => pending_reply.give(read),
+            Self::Read(mut pending_reply, PayloadRead::Found(read)) => pending_reply.give(read),
             #[cfg(any(target_os = "android", test))]
-            Self::Read(owed, PayloadRead::Elsewhere(reader)) => {
+            Self::Read(pending_reply, PayloadRead::Elsewhere(reader)) => {
                 // A reader that ended answers `Gone` as the send hands back
                 // what is owed.
-                drop(reader.send(owed));
+                drop(reader.send(pending_reply));
             }
-            Self::Written(mut owed, written) => owed.give(written),
-            Self::Cleared(mut owed, cleared) => owed.give(cleared),
+            Self::Written(mut pending_reply, written) => pending_reply.give(written),
+            Self::Cleared(mut pending_reply, cleared) => pending_reply.give(cleared),
             #[cfg(all(windows, test))]
             Self::Nobody => {}
         });
@@ -386,8 +393,8 @@ pub(crate) fn clear_before_exit(within: Duration, submit: impl FnOnce(Task)) -> 
 /// time.
 #[cfg(any(target_os = "macos", all(test, not(target_arch = "wasm32"))))]
 pub(crate) fn read_and_wait(ask: ClipboardAsk, submit: impl FnOnce(Task)) -> ClipboardPayloadRead {
-    let (owed, answered) = PendingReply::to_waiter();
-    submit(Task::Read(ask, owed));
+    let (pending_reply, answered) = PendingReply::to_waiter();
+    submit(Task::Read(ask, pending_reply));
     answered.recv().unwrap_or(Err(ClipboardError::Gone))
 }
 

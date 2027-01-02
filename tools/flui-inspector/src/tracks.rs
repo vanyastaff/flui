@@ -241,7 +241,7 @@ impl Tracks {
 
     /// The input numbered `seq`.
     pub(crate) fn input(&self, seq: u64) -> Option<&AnsweredInput> {
-        let numbered = |answered: &AnsweredInput| answered.input.seq;
+        let numbered = |answered_input: &AnsweredInput| answered_input.input.seq;
         let at = self.inputs.binary_search_by_key(&seq, numbered).ok()?;
         self.inputs.get(at)
     }
@@ -251,7 +251,7 @@ impl Tracks {
     /// person waits on.
     pub(crate) fn inputs_drawn(
         &self,
-        shown: &VisiblePart,
+        visible_part: &VisiblePart,
         width: f64,
     ) -> Vec<(&AnsweredInput, f64, f64)> {
         let mut drawn = Vec::new();
@@ -259,7 +259,7 @@ impl Tracks {
             let inputs = self.inputs.iter();
             let inputs = inputs.filter(|one| (one.input.kind == InputKind::PointerMove) == is_move);
             let bars = inputs.map(|one| (one, one.began_us(), one.began_us() + one.drawn_us()));
-            drawn.extend(bars_drawn(bars, shown, width));
+            drawn.extend(bars_drawn(bars, visible_part, width));
         }
         drawn
     }
@@ -286,23 +286,23 @@ impl Tracks {
     pub(crate) fn levels_drawn(
         &self,
         memory: Memory,
-        shown: &VisiblePart,
+        visible_part: &VisiblePart,
         width: f64,
         until_us: f64,
     ) -> Vec<(f64, f64, Level)> {
         let levels = self.levels(memory);
-        let first = levels.partition_point(|level| level.from_us <= shown.us_at(0.0));
+        let first = levels.partition_point(|level| level.from_us <= visible_part.us_at(0.0));
         let first = first.saturating_sub(1);
         let mut drawn = Vec::new();
         // Where the levels that are too short for a pixel of their own began, and the most of them.
         let mut short: Option<(f64, Level)> = None;
         for (place, &level) in levels.iter().enumerate().skip(first) {
-            let mut left = shown.x_of(level.from_us).max(0.0);
+            let mut left = visible_part.x_of(level.from_us).max(0.0);
             if left > width {
                 break;
             }
             let next = levels.get(place + 1).map(|next| next.from_us);
-            let right = shown.x_of(next.unwrap_or(until_us)).min(width);
+            let right = visible_part.x_of(next.unwrap_or(until_us)).min(width);
             if right - left < 1.0 {
                 let (from, most) = short.unwrap_or((left, level));
                 let most = if most.bytes < level.bytes {
@@ -365,13 +365,13 @@ impl FrameDrawTime {
 /// in the pixel the one before it began in and goes on no longer adds nothing a person could see.
 pub(crate) fn bars_drawn<T>(
     bars: impl Iterator<Item = (T, f64, f64)>,
-    shown: &VisiblePart,
+    visible_part: &VisiblePart,
     width: f64,
 ) -> impl Iterator<Item = (T, f64, f64)> {
     let mut last = (f64::NEG_INFINITY, f64::NEG_INFINITY);
     bars.filter_map(move |(bar, from, to)| {
-        let left = shown.x_of(from);
-        let right = shown.x_of(to).max(left + 1.0);
+        let left = visible_part.x_of(from);
+        let right = visible_part.x_of(to).max(left + 1.0);
         let is_seen = left >= last.0 + 0.5 || right > last.1 + 0.5;
         if right < 0.0 || left > width || !is_seen {
             return None;
@@ -525,9 +525,9 @@ mod tests {
     }
 
     /// What is said of `what`, in the row that it is drawn in.
-    fn told(sheet: &Sheet, shown: &VisiblePart, x: f64, track: Track) -> Option<String> {
+    fn told(sheet: &Sheet, visible_part: &VisiblePart, x: f64, track: Track) -> Option<String> {
         let y = sheet.top_of_track(track).expect("a row") + 2.0;
-        let told = sheet.told_of(sheet.mark_at(shown, x, y)?)?;
+        let told = sheet.told_of(sheet.mark_at(visible_part, x, y)?)?;
         Some(format!("{}: {}; {}", told.what, told.value, told.of))
     }
 

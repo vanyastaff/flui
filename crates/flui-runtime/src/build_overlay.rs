@@ -64,7 +64,7 @@ pub(crate) struct BuildBanner {
     shown: RefCell<Option<Report>>,
     /// The banner last laid out for the shown report, with the surface and the bounds it kept
     /// clear of: a frame for the same surface draws it again as it is. A report clears it.
-    laid: RefCell<Option<LaidOutBanner>>,
+    laid_out_banner: RefCell<Option<LaidOutBanner>>,
 }
 
 /// A build state this build of the runtime does not know, which [`BuildBanner::report`]
@@ -114,7 +114,7 @@ impl BuildBanner {
         }
         // The replaced report and its layout are strings: their drops run no code of the
         // application's.
-        drop(self.laid.take());
+        drop(self.laid_out_banner.take());
         drop(self.shown.replace(report));
         Ok(true)
     }
@@ -122,7 +122,7 @@ impl BuildBanner {
     /// Clears the shown report, as the end of the lease whose report it is does; whether one
     /// was shown.
     pub(crate) fn clear(&self) -> bool {
-        drop(self.laid.take());
+        drop(self.laid_out_banner.take());
         self.shown.take().is_some()
     }
 
@@ -139,19 +139,18 @@ impl BuildBanner {
         let shown = self.shown.borrow();
         let report = shown.as_ref()?;
         let surface = Extent::of(surface);
-        let mut laid = self.laid.borrow_mut();
-        if let Some(laid) = laid
-            .as_ref()
-            .filter(|laid| laid.surface == surface && laid.avoid == avoid)
-        {
-            return laid.banner.clone();
+        let mut laid_out_banner = self.laid_out_banner.borrow_mut();
+        if let Some(laid_out_banner) = laid_out_banner.as_ref().filter(|laid_out_banner| {
+            laid_out_banner.surface == surface && laid_out_banner.avoid == avoid
+        }) {
+            return laid_out_banner.banner.clone();
         }
         let banner = match report {
             Report::Building => Banner::chip(surface, avoid),
             Report::Failed { header, lines } => Banner::panel(surface, avoid, header, lines),
         };
         // The layout replaced is strings: its drop runs no code of the application's.
-        drop(laid.replace(LaidOutBanner {
+        drop(laid_out_banner.replace(LaidOutBanner {
             surface,
             avoid,
             banner: banner.clone(),

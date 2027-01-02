@@ -97,7 +97,7 @@ pub struct KeptAnswers {
 
 #[derive(Default)]
 struct State {
-    taken: FolderUsage,
+    folder_usage: FolderUsage,
     /// The answers being renewed behind one that went first.
     #[expect(
         clippy::disallowed_types,
@@ -240,9 +240,9 @@ impl KeptAnswers {
             self.era.fetch_add(1, Ordering::SeqCst);
         }
         let removed = self.folder().map_or(Ok(()), remove_all);
-        let taken = &mut self.state.lock().taken;
-        if let FolderUsage::Known(_) = taken {
-            *taken = FolderUsage::Unknown;
+        let folder_usage = &mut self.state.lock().folder_usage;
+        if let FolderUsage::Known(_) = folder_usage {
+            *folder_usage = FolderUsage::Unknown;
         }
         removed
     }
@@ -264,8 +264,8 @@ impl KeptAnswers {
             return;
         };
         {
-            let taken = &mut self.state.lock().taken;
-            match taken {
+            let folder_usage = &mut self.state.lock().folder_usage;
+            match folder_usage {
                 FolderUsage::BeingListed(since) => {
                     *since = since.saturating_add(written);
                     return;
@@ -275,14 +275,14 @@ impl KeptAnswers {
                     return;
                 }
                 FolderUsage::Unknown | FolderUsage::Known(_) => {
-                    *taken = FolderUsage::BeingListed(0);
+                    *folder_usage = FolderUsage::BeingListed(0);
                 }
             }
         }
         // Outside the lock, and by one thread: the others leave their bytes.
         let listed = entries(folder).map(|entries| make_room(entries, self.limit));
         let mut state = self.state.lock();
-        state.taken = match (listed, state.taken) {
+        state.folder_usage = match (listed, state.folder_usage) {
             // What came while it was listed may be counted twice, never not at all.
             (Ok(taken), FolderUsage::BeingListed(since)) => {
                 FolderUsage::Known(taken.saturating_add(since))

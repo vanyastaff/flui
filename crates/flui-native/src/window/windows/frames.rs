@@ -126,7 +126,7 @@ impl FrameRoom {
         if presents {
             return self.chain.holds(&mut wait, wanted, now);
         }
-        let asked = StartQuery {
+        let start_query = StartQuery {
             chain: ChainState::Unawaited,
             refreshed: None,
             left: None,
@@ -134,29 +134,29 @@ impl FrameRoom {
             wanted,
             drawn_between: false,
         };
-        wait.hold(asked, [], now)
+        wait.hold(start_query, [], now)
     }
 
     /// A frame starts at `now` in a window of that `pace`: with room in the chain, or without
     /// once its grace is over.
     fn on_frame_started(&self, now: Instant, pace: Option<FramePace>) {
-        let begun = self.wait.borrow_mut().start_frame(pace, now);
-        self.started.set(Some(begun));
-        self.chain.on_frame_started(begun, now);
+        let frame_start = self.wait.borrow_mut().start_frame(pace, now);
+        self.started.set(Some(frame_start));
+        self.chain.on_frame_started(frame_start, now);
     }
 }
 
 /// The request of a frame that starts now as `begun` says, where that knows its refresh; with the
 /// compositor's last and next one, where the desktop window manager reports them, and the event
 /// clock's reading otherwise.
-fn frame_request(begun: Option<FrameStart>) -> FrameRequest {
+fn frame_request(frame_start: Option<FrameStart>) -> FrameRequest {
     let otherwise = || {
         compositor_refresh().map_or_else(crate::frame_request_now, |timing| {
             crate::frame_request_timed(timing.since_refresh, Some(timing.until_refresh))
         })
     };
-    match begun {
-        Some(begun) => frame_request_of(begun, otherwise),
+    match frame_start {
+        Some(frame_start) => frame_request_of(frame_start, otherwise),
         None => otherwise(),
     }
 }

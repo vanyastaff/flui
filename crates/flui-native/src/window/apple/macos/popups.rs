@@ -192,15 +192,15 @@ impl PopupHost for MacOSWindow {
     fn open_popup(
         &self,
         show: &PopupShow,
-        placed: PopupPosition,
+        position: PopupPosition,
     ) -> Option<(Rc<PopupPanel>, bool)> {
         // Before there is a panel to forget: what hears of it may close this window, or panic.
         self.free_the_pointer();
         if !self.is_on_screen() {
             return None;
         }
-        let frame = self.popup_frame(placed.surface)?;
-        let popup = PopupPanel::try_new(self, show.id, frame, placed.page)?;
+        let frame = self.popup_frame(position.surface)?;
+        let popup = PopupPanel::try_new(self, show.id, frame, position.page)?;
         popup.panel.setSharingType(self.ns_window.sharingType());
         if self.popups.elsewhere.borrow().is_none() {
             let listening = PressesElsewhere::listen(self.redraw().window());
@@ -217,12 +217,12 @@ impl PopupHost for MacOSWindow {
         Some((Rc::new(popup), true))
     }
 
-    fn move_popup(&self, popup: &Rc<PopupPanel>, placed: PopupPosition) -> bool {
-        let Some(frame) = self.popup_frame(placed.surface) else {
+    fn move_popup(&self, popup: &Rc<PopupPanel>, position: PopupPosition) -> bool {
+        let Some(frame) = self.popup_frame(position.surface) else {
             return false;
         };
         popup.panel.setFrame_display(frame, false);
-        popup.view.place(self.page_in_points(placed.page));
+        popup.view.place(self.page_in_points(position.page));
         true
     }
 

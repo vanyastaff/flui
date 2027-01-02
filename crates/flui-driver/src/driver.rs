@@ -1604,14 +1604,14 @@ impl Driver {
     /// and is ended if it has not, and its exit code is answered. An attached app is never ended.
     #[must_use]
     pub fn close(mut self) -> CloseReply {
-        let mut closed = CloseReply::default();
+        let mut close_reply = CloseReply::default();
         let process = self.process.take();
         drop(self);
         if let Some(mut process) = process {
-            closed.exit = process.exit_code();
+            close_reply.exit = process.exit_code();
             process.end();
         }
-        closed
+        close_reply
     }
 
     /// Whether the session launched its app, which therefore ends with it.

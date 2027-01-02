@@ -229,11 +229,11 @@ impl CanvasKeys for KeyRoute {
         if !self.accepting.get() {
             return;
         }
-        let followed = match (&self.lost_under_command, &input) {
+        let key_effect = match (&self.lost_under_command, &input) {
             (Some(lost), PlatformInput::Keyboard(key)) => lost.borrow_mut().follow(key),
             _ => KeyEffect::After(Vec::new()),
         };
-        let KeyEffect::After(owed) = followed else {
+        let KeyEffect::After(owed) = key_effect else {
             return;
         };
         for release in owed {

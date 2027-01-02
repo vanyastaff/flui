@@ -31,7 +31,7 @@ pub(crate) struct OpenedPath {
     /// The open file, whose descriptor is what is handed on.
     pub(crate) file: std::fs::File,
     /// What the descriptor holds.
-    pub(crate) held: PathContents,
+    pub(crate) path_contents: PathContents,
     /// The name the descriptor ends at, links resolved.
     pub(crate) final_name: std::path::PathBuf,
 }
@@ -83,7 +83,7 @@ pub(crate) fn examine(file: std::fs::File) -> std::io::Result<OpenedPath> {
     let final_name = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
     let metadata = file.metadata()?;
     let kind = metadata.file_type();
-    let held = if metadata.nlink() == 0 {
+    let path_contents = if metadata.nlink() == 0 {
         PathContents::Unlinked
     } else if kind.is_file() {
         PathContents::File
@@ -94,7 +94,7 @@ pub(crate) fn examine(file: std::fs::File) -> std::io::Result<OpenedPath> {
     };
     Ok(OpenedPath {
         file,
-        held,
+        path_contents,
         final_name,
     })
 }
@@ -113,15 +113,21 @@ mod tests {
         std::fs::write(&script, b"#!/bin/sh\n").expect("written");
         let file = std::fs::File::open(&script).expect("opened");
         std::fs::remove_file(&script).expect("unlinked");
-        let opened = examine(file).expect("examined");
-        assert_eq!(opened.held, PathContents::Unlinked);
+        let opened_path = examine(file).expect("examined");
+        assert_eq!(opened_path.path_contents, PathContents::Unlinked);
         assert!(
-            opened.final_name.to_string_lossy().ends_with("(deleted)"),
+            opened_path
+                .final_name
+                .to_string_lossy()
+                .ends_with("(deleted)"),
             "{}",
-            opened.final_name.display()
+            opened_path.final_name.display()
         );
         let document = folder.path().join("report.pdf");
         std::fs::write(&document, b"%PDF").expect("written");
-        assert_eq!(open(&document).expect("opened").held, PathContents::File);
+        assert_eq!(
+            open(&document).expect("opened").path_contents,
+            PathContents::File
+        );
     }
 }

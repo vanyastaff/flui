@@ -59,7 +59,7 @@ impl<N: Clone + Eq + Hash + 'static> Expansion<N> {
         node: &N,
         expanded: bool,
         starts_expanded: bool,
-        retired: &RetiredModelValues,
+        retired_model_values: &RetiredModelValues,
     ) {
         let hash = self.hasher.hash_one(node);
         let at = self
@@ -75,7 +75,7 @@ impl<N: Clone + Eq + Hash + 'static> Expansion<N> {
             }
             (Some(at), false) => {
                 if let Some(bucket) = self.decided.get_mut(&hash) {
-                    retired.keep(bucket.swap_remove(at));
+                    retired_model_values.keep(bucket.swap_remove(at));
                     if bucket.is_empty() {
                         self.decided.remove(&hash);
                     }
@@ -91,8 +91,9 @@ impl<N: Clone + Eq + Hash + 'static> Expansion<N> {
 
     /// A copy of the decisions as they are, for the rows a build hands out. A node's `Clone`
     /// that panics leaves the nodes copied so far kept by `retired`.
-    pub(super) fn snapshot(&self, retired: &RetiredModelValues) -> Self {
-        let mut copy = retired.hold(FxHashMap::<u64, SmallVec<[(N, bool); 1]>>::default());
+    pub(super) fn snapshot(&self, retired_model_values: &RetiredModelValues) -> Self {
+        let mut copy =
+            retired_model_values.hold(FxHashMap::<u64, SmallVec<[(N, bool); 1]>>::default());
         for (&hash, bucket) in &self.decided {
             for (node, expanded) in bucket {
                 let kept = node.clone();

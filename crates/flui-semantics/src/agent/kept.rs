@@ -89,8 +89,8 @@ pub(crate) enum KeptTreeMatch<'k> {
 
 impl KeptTree {
     /// What is kept of `wanted`, with the owner in the state `now`.
-    pub(crate) fn read(&self, wanted: TreeRequest, now: &Stamp) -> KeptTreeMatch<'_> {
-        if wanted == TreeRequest::Delivered
+    pub(crate) fn read(&self, tree_request: TreeRequest, now: &Stamp) -> KeptTreeMatch<'_> {
+        if tree_request == TreeRequest::Delivered
             && let Ok(tree) = Ref::filter_map(self.delivered.borrow(), Option::as_ref)
         {
             self.read.set(true);
@@ -111,9 +111,9 @@ impl KeptTree {
 
     /// Keeps `tree`, built whole for `wanted` with the owner in the state `now`; `None` where the
     /// contract refused it.
-    pub(crate) fn keep(&self, wanted: TreeRequest, now: &Stamp, tree: Option<Tree>) {
+    pub(crate) fn keep(&self, tree_request: TreeRequest, now: &Stamp, tree: Option<Tree>) {
         let kept = tree.map(|tree| Box::new(tree) as Box<dyn Follows>);
-        match (wanted, kept) {
+        match (tree_request, kept) {
             (TreeRequest::Delivered, Some(kept)) => {
                 self.delivered.replace(Some(kept));
             }

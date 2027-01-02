@@ -34,7 +34,7 @@ pub struct Arguments {
     /// As the app reads them.
     params: Value,
     /// `None` when they name no handle, so any run may answer.
-    meant: Option<TargetRun>,
+    target_run: Option<TargetRun>,
     change: Change,
     repeats: bool,
 }
@@ -56,8 +56,8 @@ impl Arguments {
     ///
     /// `stale`, with a handle that is of another run.
     pub fn for_run(&self, run: Option<RunMark>) -> Result<Value, ErrorObject> {
-        match &self.meant {
-            Some(meant) if Some(meant.run) != run => Err(meant.refusal()),
+        match &self.target_run {
+            Some(target_run) if Some(target_run.run) != run => Err(target_run.refusal()),
             _ => Ok(self.params.clone()),
         }
     }
@@ -107,7 +107,7 @@ impl Row {
     /// Why `params` are not the method's, or name no one run: a handle with no mark, handles of two
     /// runs, or a place of a run they do not name.
     pub fn read(&self, mut params: Value) -> Result<Arguments, String> {
-        let mut meant: Option<TargetRun> = None;
+        let mut target_run: Option<TargetRun> = None;
         for place in WireSchema::of_the_protocol().handles(self.name, false, &params) {
             let Some(Value::String(place)) = params.pointer_mut(&place) else {
                 continue;
@@ -122,19 +122,19 @@ impl Row {
                 QualifiedHandle::read(&handle).map_err(|why| format!("`{handle}`: {why}"))?;
             read.handle.clone_into(place);
             let run = read.run;
-            match &meant {
-                Some(meant) if meant.run != run => {
+            match &target_run {
+                Some(target_run) if target_run.run != run => {
                     return Err(format!(
                         "`{}` and `{handle}` are of two runs of the app: read the window again, \
                          and name both as it does",
-                        meant.handle
+                        target_run.handle
                     ));
                 }
                 Some(_) => {}
-                None => meant = Some(TargetRun { run, handle, kind }),
+                None => target_run = Some(TargetRun { run, handle, kind }),
             }
         }
-        if meant.is_none()
+        if target_run.is_none()
             && let Some(place) = self.place_of_a_run(&params)
         {
             return Err(format!(
@@ -161,7 +161,7 @@ impl Row {
         let repeats = call_repeats(self.name, &named);
         Ok(Arguments {
             params,
-            meant,
+            target_run,
             change,
             repeats,
         })

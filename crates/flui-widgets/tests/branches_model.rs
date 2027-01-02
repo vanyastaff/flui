@@ -395,18 +395,18 @@ impl ViewState<Content> for ContentState {
     }
 }
 
-fn application(seen: &Rc<MountedPages>, opens: Restore<Place>) -> impl View + use<> {
-    let seen = Rc::clone(seen);
+fn application(mounted_pages: &Rc<MountedPages>, opens: Restore<Place>) -> impl View + use<> {
+    let mounted_pages = Rc::clone(mounted_pages);
     let page = move |route: &Place, _: &dyn BuildContext| {
         if *route == Place::About {
-            return Content(Rc::clone(&seen), Place::About).boxed();
+            return Content(Rc::clone(&mounted_pages), Place::About).boxed();
         }
-        let seen = Rc::clone(&seen);
+        let mounted_pages = Rc::clone(&mounted_pages);
         Branches::new(move |tab: &Tab, _| {
             let tab = Place::Tabs(Nested::new(tab.clone())).tab_of();
-            let (seen, tab) = (Rc::clone(&seen), tab.expect("a tab"));
+            let (mounted_pages, tab) = (Rc::clone(&mounted_pages), tab.expect("a tab"));
             let page = move |page: &Page, _: &dyn BuildContext| {
-                Content(Rc::clone(&seen), Place::tab(tab, page.clone())).boxed()
+                Content(Rc::clone(&mounted_pages), Place::tab(tab, page.clone())).boxed()
             };
             Outlet::new(page).boxed()
         })
@@ -417,7 +417,7 @@ fn application(seen: &Rc<MountedPages>, opens: Restore<Place>) -> impl View + us
 
 struct App {
     t: Tester,
-    seen: Rc<MountedPages>,
+    mounted_pages: Rc<MountedPages>,
     router: RouterHandle<Place>,
     /// The page each entry was found to be on.
     known: BTreeMap<Id, usize>,
@@ -426,13 +426,17 @@ struct App {
 
 impl App {
     fn open(opens: Restore<Place>) -> Self {
-        let seen = Rc::new(MountedPages::default());
-        let mut t = Tester::mount(application(&seen, opens));
+        let mounted_pages = Rc::new(MountedPages::default());
+        let mut t = Tester::mount(application(&mounted_pages, opens));
         t.pump_for(FRAME * 10);
-        let router = seen.router.borrow().clone().expect("a page is shown");
+        let router = mounted_pages
+            .router
+            .borrow()
+            .clone()
+            .expect("a page is shown");
         Self {
             t,
-            seen,
+            mounted_pages,
             router,
             known: BTreeMap::new(),
             asked: Vec::new(),
@@ -442,7 +446,7 @@ impl App {
     fn rest(&mut self, model: &Model, reached: &Reached) {
         self.t.pump_for(FRAME * 10);
         self.known.retain(|id, _| model.lives(*id));
-        let pages = self.seen.pages.borrow();
+        let pages = self.mounted_pages.pages.borrow();
         for (id, number) in &self.known {
             assert!(pages.contains_key(number), "the page of {id} left");
         }

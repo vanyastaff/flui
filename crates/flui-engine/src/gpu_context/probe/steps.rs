@@ -154,13 +154,13 @@ impl DriverStep {
                         display: probe.display,
                     }));
                 }
-                Err(refused) => probe.walk.refused(attempt, refused),
+                Err(attempt_refusal) => probe.walk.refused(attempt, attempt_refusal),
             }
         }
         while let Some(attempt) = probe.walk.next_attempt() {
             match Candidates::list(attempt, &probe.display).await {
                 Ok(listed) => return Ok(DriverAnswer::Adapters(SurfaceStep { probe, listed })),
-                Err(refused) => probe.walk.refused(attempt, refused),
+                Err(attempt_refusal) => probe.walk.refused(attempt, attempt_refusal),
             }
         }
         super::log_answer(probe.started, None);
@@ -307,7 +307,7 @@ impl SurfaceStep {
         mut self,
         target: &Arc<dyn WindowTarget>,
     ) -> (DriverStep, Option<wgpu::Surface<'static>>) {
-        let refused = match super::surface_on(&self.listed.instance, target) {
+        let attempt_refusal = match super::surface_on(&self.listed.instance, target) {
             Ok(surface) => {
                 self.listed
                     .adapters
@@ -320,9 +320,11 @@ impl SurfaceStep {
                     "no adapter presents to the window",
                 )
             }
-            Err(refused) => refused,
+            Err(attempt_refusal) => attempt_refusal,
         };
-        self.probe.walk.refused(self.listed.attempt, refused);
+        self.probe
+            .walk
+            .refused(self.listed.attempt, attempt_refusal);
         let next = DriverStep {
             probe: self.probe,
             chosen: None,
@@ -383,7 +385,7 @@ impl Candidates {
         for adapter in self.adapters {
             match super::device_of(&self.instance, adapter, self.attempt).await {
                 Ok(device) => return Ok(device),
-                Err(refused) => last = refused,
+                Err(attempt_refusal) => last = attempt_refusal,
             }
         }
         Err(last)

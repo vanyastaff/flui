@@ -93,9 +93,9 @@ impl EchoCount {
 
     /// What `observed` was, for people, when it is not the lane's own; `None` for the lane's own,
     /// which it counts.
-    pub fn foreign(&mut self, observed: RawGuardEvent) -> Option<&'static str> {
-        if !observed.from_xtest {
-            return Some(observed.kind.description());
+    pub fn foreign(&mut self, raw_guard_event: RawGuardEvent) -> Option<&'static str> {
+        if !raw_guard_event.from_xtest {
+            return Some(raw_guard_event.kind.description());
         }
         if self.seen >= self.sent {
             return Some("input another program faked through XTEST");

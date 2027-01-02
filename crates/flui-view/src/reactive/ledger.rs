@@ -262,7 +262,7 @@ pub(super) struct Ledger {
     dirty: Vec<SourceAt>,
     /// Inline for the few sources most readers name, so that the first rebuild of a graph, which is
     /// its first half that needs it, asks nothing of the heap.
-    touched: smallvec::SmallVec<[EdgeSnapshot; 8]>,
+    edge_snapshots: smallvec::SmallVec<[EdgeSnapshot; 8]>,
     half: Option<Half>,
     /// The walks of a reader's list that set hints, and the relinks of one, counted for the unit
     /// tests that hold a build in the order of its last to neither.
@@ -281,7 +281,7 @@ impl Default for Ledger {
             free: EdgeAt::END,
             elements: Vec::new(),
             dirty: Vec::new(),
-            touched: smallvec::SmallVec::new(),
+            edge_snapshots: smallvec::SmallVec::new(),
             half: None,
             #[cfg(test)]
             walks: 0,
@@ -539,8 +539,8 @@ impl Ledger {
         if completed {
             self.end_completed(half);
         } else {
-            for touched in &self.touched {
-                let Some(position) = touched.edge.position() else {
+            for edge_snapshot in &self.edge_snapshots {
+                let Some(position) = edge_snapshot.edge.position() else {
                     continue;
                 };
                 let edge = &mut self.edges[position];
@@ -548,16 +548,16 @@ impl Ledger {
                     continue;
                 }
                 edge.in_half = false;
-                edge.build |= touched.build;
-                if touched.looked {
+                edge.build |= edge_snapshot.build;
+                if edge_snapshot.looked {
                     edge.looked.set(Lookups::BUILD, true);
                 }
-                if !touched.build.is_empty() || touched.looked {
-                    edge.seen = touched.seen;
+                if !edge_snapshot.build.is_empty() || edge_snapshot.looked {
+                    edge.seen = edge_snapshot.seen;
                 }
             }
         }
-        self.touched.clear();
+        self.edge_snapshots.clear();
     }
 
     fn end_completed(&mut self, half: Half) {
@@ -602,26 +602,26 @@ impl Ledger {
             }
             let mut read_first = EdgeAt::END;
             let mut read_last = EdgeAt::END;
-            for touched in &self.touched {
-                let Some(position) = touched.edge.position() else {
+            for edge_snapshot in &self.edge_snapshots {
+                let Some(position) = edge_snapshot.edge.position() else {
                     continue;
                 };
                 if !self.edges[position].in_half {
                     continue;
                 }
                 match read_last.position() {
-                    Some(last) => self.edges[last].next_of_reader = touched.edge,
-                    None => read_first = touched.edge,
+                    Some(last) => self.edges[last].next_of_reader = edge_snapshot.edge,
+                    None => read_first = edge_snapshot.edge,
                 }
-                read_last = touched.edge;
+                read_last = edge_snapshot.edge;
             }
             if let Some(last) = read_last.position() {
                 self.edges[last].next_of_reader = kept_first;
                 first = read_first;
             }
         }
-        for touched in &self.touched {
-            if let Some(position) = touched.edge.position() {
+        for edge_snapshot in &self.edge_snapshots {
+            if let Some(position) = edge_snapshot.edge.position() {
                 self.edges[position].in_half = false;
             }
         }
@@ -811,7 +811,7 @@ impl Ledger {
                         edge.looked.set(Lookups::BUILD, true);
                     }
                 } else {
-                    self.touched.push(EdgeSnapshot {
+                    self.edge_snapshots.push(EdgeSnapshot {
                         edge: at,
                         build: edge.build,
                         seen: edge.seen,
@@ -1076,7 +1076,7 @@ impl Ledger {
         self.owned.shrink_to_fit();
         self.elements.shrink_to_fit();
         self.dirty.shrink_to_fit();
-        self.touched.shrink_to_fit();
+        self.edge_snapshots.shrink_to_fit();
         found_open
     }
 

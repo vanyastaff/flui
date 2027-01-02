@@ -69,7 +69,7 @@ pub(super) struct PaintedPart {
     pub(super) child: RenderId,
     /// Where it was painted.
     pub(super) spot: Spot,
-    pub(super) walked: WalkReport,
+    pub(super) report: WalkReport,
     /// The paint.
     pub(super) serial: PaintSerial,
 }
@@ -81,7 +81,7 @@ pub(super) struct DrawnPart {
     pub(super) content: Arc<BoundaryContent>,
     pub(super) effect_slots: Vec<(RenderId, EffectSlots)>,
     pub(super) spot: Spot,
-    pub(super) walked: WalkReport,
+    pub(super) report: WalkReport,
     pub(super) serial: PaintSerial,
     /// What was marked again after it, to be cleared where it is taken over.
     marked_again: SmallVec<[MarkedAgain; 1]>,
@@ -99,14 +99,14 @@ impl DrawnPart {
         let PaintedPart {
             child: _,
             spot,
-            walked,
+            report,
             serial,
         } = painted;
         Self {
             content,
             effect_slots,
             spot,
-            walked,
+            report,
             serial,
             marked_again: SmallVec::new(),
             reached_every_change: true,
@@ -414,7 +414,7 @@ impl PipelineOwner {
         }
         let part = composer.work.drawn_parts.remove(&child)?;
         let spot = Spot::from(site);
-        if !part.spot.records_alike(&spot, part.walked.reach, false) {
+        if !part.spot.records_alike(&spot, part.report.reach, false) {
             composer.discard_part(part);
             return None;
         }
@@ -423,9 +423,9 @@ impl PipelineOwner {
         }
         #[cfg(any(test, feature = "testing"))]
         (self.probes).part_taken_over(!part.reached_every_change);
-        let walked = part.walked;
+        let report = part.report;
         composer.splice_part(child, spot, site.around, part);
-        Some(walked)
+        Some(report)
     }
 
     /// What the boundary `id` was last published with, or the frame's content for a root that is no
@@ -549,18 +549,18 @@ impl PipelineOwner {
         let id = published.effect_slots.is_some().then_some(part.boundary);
         composer.begin_boundary(id, Some(published.content), serial);
         composer.look_from(from);
-        let walked = self.paint_subtree(composer, part.child, site, inputs);
+        let report = self.paint_subtree(composer, part.child, site, inputs);
         let drawn = PaintedPart {
             child: part.child,
             spot,
-            walked,
+            report,
             serial,
         };
         let same = composer.end_part(self, published, from, stretch.len, served, drawn);
         if !same {
             return PartPaint::Differs;
         }
-        if walked != stretch.walked {
+        if report != stretch.report {
             return PartPaint::ReachesElsewhere;
         }
         composer

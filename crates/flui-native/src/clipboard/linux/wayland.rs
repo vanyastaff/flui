@@ -191,7 +191,7 @@ struct Shared {
 #[derive(Default)]
 struct State {
     /// The text the application owns each seat's selection with.
-    owned: Owners<WlSeat, OwnedSelection>,
+    owned_selection: Owners<WlSeat, OwnedSelection>,
     /// The plain-text reads of other clients' selections under way.
     reads: SelectionReads,
     /// The reads by format of other clients' selections under way.
@@ -215,12 +215,12 @@ type PayloadReads = Reads<(ObjectId, PayloadForm, TransferLimits), Resolver<Clip
 /// and `read` takes from the pipe on a thread named `thread`. Past the most
 /// that wait, the read is refused at once.
 fn read_offer<T: Clone + Send + 'static>(
-    admitted: ReadStart<Resolver<Result<T, ClipboardError>>>,
+    read_start: ReadStart<Resolver<Result<T, ClipboardError>>>,
     thread: &str,
     receive: impl FnOnce(BorrowedFd<'_>),
     read: impl FnOnce(OwnedFd) -> Result<T, ClipboardError> + Send + 'static,
 ) {
-    match admitted {
+    match read_start {
         // A read that joined waits on the one under way.
         ReadStart::Joined => {}
         ReadStart::Started(end) => reads::start(end, thread, receive, read),
@@ -245,7 +245,7 @@ impl DeviceListener for Shared {
     /// Text kept in this process gives way to the first selection that
     /// arrives (see [`Owners`]).
     fn selection_arrived(&self) {
-        let replaced = self.state.borrow_mut().owned.take_kept();
+        let replaced = self.state.borrow_mut().owned_selection.take_kept();
         replaced.into_iter().for_each(OwnedSelection::release);
     }
 }
@@ -444,9 +444,11 @@ impl WaylandClipboard for SeatClipboard {
             released: true,
             ..State::default()
         };
-        let State { owned, .. } = std::mem::replace(&mut *self.shared.state.borrow_mut(), released);
+        let State {
+            owned_selection, ..
+        } = std::mem::replace(&mut *self.shared.state.borrow_mut(), released);
         // A read under way ends on its own thread, which holds its readers.
-        owned
+        owned_selection
             .into_items()
             .into_iter()
             .for_each(OwnedSelection::release);
@@ -510,14 +512,14 @@ impl NativeClipboard for SeatClipboard {
         // The seat read: the last input's, or else the first holding a
         // selection.
         let selection = self.devices.selection(last_seat.as_ref());
-        let read = {
+        let read_action = {
             let state = self.shared.state.borrow();
             if state.released {
                 ReadAction::Now(Err(ClipboardError::Gone))
             } else {
                 let seat = selection.as_ref().map(|selection| &selection.seat);
-                if let Some(owned) = state.owned.read(seat) {
-                    ReadAction::Owned(Arc::clone(&owned.text))
+                if let Some(owned_selection) = state.owned_selection.read(seat) {
+                    ReadAction::Owned(Arc::clone(&owned_selection.text))
                 } else {
                     selection
                         .as_ref()
@@ -530,12 +532,12 @@ impl NativeClipboard for SeatClipboard {
                 }
             }
         };
-        match read {
+        match read_action {
             // A retired owner has nobody left to answer.
             ReadAction::Now(text) => drop(answer.resolve(text)),
             ReadAction::Owned(text) => drop(answer.resolve(owned_text(&text))),
             ReadAction::Offer(offer, form, mime) => {
-                let admitted = self
+                let read_start = self
                     .shared
                     .state
                     .borrow_mut()
@@ -544,7 +546,7 @@ impl NativeClipboard for SeatClipboard {
                 // The type as the owner offered it: an owner may match what
                 // it is asked for exactly.
                 read_offer(
-                    admitted,
+                    read_start,
                     "flui-wayland-clipboard",
                     |pipe| offer.receive(mime, pipe),
                     move |pipe| read_text_as(form, pipe),
@@ -567,8 +569,11 @@ impl NativeClipboard for SeatClipboard {
                 RichRead::Now(Err(ClipboardError::Gone))
             } else {
                 let seat = selection.as_ref().map(|selection| &selection.seat);
-                if let Some(owned) = state.owned.read(seat) {
-                    RichRead::Owned(Arc::clone(&owned.text), Arc::clone(&owned.extra))
+                if let Some(owned_selection) = state.owned_selection.read(seat) {
+                    RichRead::Owned(
+                        Arc::clone(&owned_selection.text),
+                        Arc::clone(&owned_selection.extra),
+                    )
                 } else {
                     selection
                         .as_ref()
@@ -592,14 +597,14 @@ impl NativeClipboard for SeatClipboard {
             }
             RichRead::Offer(offer, form, mime) => {
                 let limits = ask.limits();
-                let admitted = self
+                let read_start = self
                     .shared
                     .state
                     .borrow_mut()
                     .payload_reads
                     .admit((offer.id(), form.clone(), limits), answer);
                 read_offer(
-                    admitted,
+                    read_start,
                     "flui-wayland-clipboard-payload",
                     |pipe| offer.receive(mime, pipe),
                     move |pipe| form.read(pipe, limits),
@@ -633,17 +638,24 @@ impl NativeClipboard for SeatClipboard {
             let mut state = self.shared.state.borrow_mut();
             if state.released {
                 (None, ExpiredClear::Failed(ClipboardError::Gone))
-            } else if state.owned.read(None).is_some_and(|kept| kept.holds(entry)) {
-                (state.owned.take_kept(), ExpiredClear::Cleared)
+            } else if state
+                .owned_selection
+                .read(None)
+                .is_some_and(|kept| kept.holds(entry))
+            {
+                (state.owned_selection.take_kept(), ExpiredClear::Cleared)
             } else {
-                match state.owned.remove(|owned| owned.holds(entry)) {
-                    Some(owned) => (Some(owned), ExpiredClear::Cleared),
+                match state
+                    .owned_selection
+                    .remove(|owned_selection| owned_selection.holds(entry))
+                {
+                    Some(owned_selection) => (Some(owned_selection), ExpiredClear::Cleared),
                     None => (None, ExpiredClear::NotHeld),
                 }
             }
         };
-        if let Some(owned) = released {
-            owned.release();
+        if let Some(owned_selection) = released {
+            owned_selection.release();
         }
         // A retired owner has nobody left to answer.
         let _ = answer.resolve(cleared);
@@ -678,12 +690,12 @@ impl NativeClipboard for SeatClipboard {
             if state.released {
                 (Vec::new(), Err(ClipboardError::Gone))
             } else {
-                let owned = &mut state.owned;
+                let owned_selection = &mut state.owned_selection;
                 let input = last.as_ref();
                 // The seat's selection set under this input's serial, which a
                 // write may change in place when offered MIME sets match.
                 let mut held = input.and_then(|input| {
-                    owned
+                    owned_selection
                         .get_mut(&input.seat)
                         .filter(|held| held.serial == Some(input.serial) && held.source.is_some())
                 });
@@ -716,7 +728,8 @@ impl NativeClipboard for SeatClipboard {
                     // No system clipboard on this seat: the text is kept for the
                     // application, never offered later.
                     (WriteEffect::KeepForApplication, _) => {
-                        let previous = owned.keep(OwnedSelection::kept(text, extra, entry));
+                        let previous =
+                            owned_selection.keep(OwnedSelection::kept(text, extra, entry));
                         (
                             previous.into_iter().collect::<Vec<OwnedSelection>>(),
                             Err(ClipboardError::ApplicationOnly),
@@ -727,7 +740,7 @@ impl NativeClipboard for SeatClipboard {
                             held.replace(Arc::clone(&text), Arc::clone(&extra), concealed, entry);
                         }
                         (
-                            owned
+                            owned_selection
                                 .take_kept()
                                 .into_iter()
                                 .collect::<Vec<OwnedSelection>>(),
@@ -749,7 +762,7 @@ impl NativeClipboard for SeatClipboard {
                             }
                         }
                         (
-                            owned
+                            owned_selection
                                 .take_kept()
                                 .into_iter()
                                 .collect::<Vec<OwnedSelection>>(),
@@ -760,7 +773,7 @@ impl NativeClipboard for SeatClipboard {
                     // seat keeps the source it reads.
                     (WriteEffect::SetFresh, Some(source)) => {
                         let input = input.expect("BUG: a new source is set only under an input");
-                        let previous = owned
+                        let previous = owned_selection
                             .set(
                                 input.seat.clone(),
                                 OwnedSelection::seated(text, extra, entry, source, input.serial),
@@ -999,13 +1012,13 @@ impl Dispatch<WlDataSource, SourceData> for WaylandState {
                 let bytes = {
                     let mut state = clipboard.shared.state.borrow_mut();
                     state
-                        .owned
-                        .find_mut(|owned| owned.holds_source(source))
-                        .and_then(|owned| {
-                            owned
+                        .owned_selection
+                        .find_mut(|owned_selection| owned_selection.holds_source(source))
+                        .and_then(|owned_selection| {
+                            owned_selection
                                 .source
                                 .iter_mut()
-                                .chain(&mut owned.superseded)
+                                .chain(&mut owned_selection.superseded)
                                 .find(|held| held.source == *source)
                                 .and_then(|held| held.content.answer(&mime_type))
                         })
@@ -1032,7 +1045,10 @@ impl Dispatch<WlDataSource, SourceData> for WaylandState {
                     let mut state = clipboard.shared.state.borrow_mut();
                     // A superseded source cancelled: the compositor took
                     // the one set over it, which goes on.
-                    if let Some(held) = state.owned.find_mut(|owned| owned.supersedes(source)) {
+                    if let Some(held) = state
+                        .owned_selection
+                        .find_mut(|owned_selection| owned_selection.supersedes(source))
+                    {
                         let at = held
                             .superseded
                             .iter()
@@ -1041,8 +1057,8 @@ impl Dispatch<WlDataSource, SourceData> for WaylandState {
                     } else {
                         // Only this source's seat lost its selection, and the
                         // sources it superseded go with it.
-                        let lost = state.owned.remove(|owned| {
-                            owned
+                        let lost = state.owned_selection.remove(|owned_selection| {
+                            owned_selection
                                 .source
                                 .as_ref()
                                 .is_some_and(|held| held.source == *source)
@@ -1086,8 +1102,8 @@ impl Dispatch<WlCallback, SelectionCheck> for WaylandState {
         let settled = (|| {
             let mut state = clipboard.shared.state.borrow_mut();
             let held = state
-                .owned
-                .find_mut(|owned| owned.supersedes(&check.superseded))?;
+                .owned_selection
+                .find_mut(|owned_selection| owned_selection.supersedes(&check.superseded))?;
             let at = held
                 .superseded
                 .iter()

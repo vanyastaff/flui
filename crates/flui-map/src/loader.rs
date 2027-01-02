@@ -85,16 +85,16 @@ impl Depot {
     pub(crate) fn view(
         self: &Rc<Self>,
         source: &TileSource,
-        wanted: TileFormat,
+        format: TileFormat,
         services: &Services,
         came: impl Fn() + 'static,
     ) -> Viewer {
         let mut loaders = self.loaders.borrow_mut();
         let there = (loaders.iter())
-            .find(|there| there.source.has_the_tiles_of(source) && there.wanted == wanted)
+            .find(|there| there.source.has_the_tiles_of(source) && there.format == format)
             .cloned();
         let loader = there.unwrap_or_else(|| {
-            let loader = Rc::new(Loader::new(source.clone(), wanted, services));
+            let loader = Rc::new(Loader::new(source.clone(), format, services));
             loaders.push(Rc::clone(&loader));
             loader
         });
@@ -180,8 +180,8 @@ impl Viewer {
         &self.loader.source
     }
 
-    pub(crate) fn wanted(&self) -> &TileFormat {
-        &self.loader.wanted
+    pub(crate) fn format(&self) -> &TileFormat {
+        &self.loader.format
     }
 
     pub(crate) fn tiles(&self) -> &RefCell<Tiles> {
@@ -258,7 +258,7 @@ struct Watch {
 /// The tiles of one source, those that are here and those on their way.
 pub(crate) struct Loader {
     source: TileSource,
-    wanted: TileFormat,
+    format: TileFormat,
     timer: TimerHandle,
     turns: Rc<Turns>,
     /// Nothing where there is no client: a map of what is here, which is nothing.
@@ -340,11 +340,11 @@ impl Services {
 
 impl Loader {
     /// Loads with the services of the runtime, which are the same for each of its windows.
-    fn new(source: TileSource, wanted: TileFormat, services: &Services) -> Self {
+    fn new(source: TileSource, format: TileFormat, services: &Services) -> Self {
         let means = services.http.clone().zip(services.driver.clone());
         Self {
             source,
-            wanted,
+            format,
             timer: services.timer.clone(),
             turns: Rc::default(),
             means: means.map(|(http, driver)| Means {
@@ -479,7 +479,7 @@ impl Loader {
         means: &Means,
         tile: Tile,
     ) -> std::pin::Pin<Box<dyn Future<Output = Result<Content, Failure>>>> {
-        match &self.wanted {
+        match &self.format {
             TileFormat::Pictures { dense } => {
                 let picture = self.picture(means, tile, *dense);
                 Box::pin(async move { Ok(Content::Picture(picture.await?)) })

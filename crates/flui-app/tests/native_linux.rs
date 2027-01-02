@@ -168,13 +168,13 @@ fn an_app_whose_window_is_never_drawn_still_quits() {
         ("VK_ICD_FILENAMES", lavapipe),
     ]);
     let _in_time = try_eventually(CHILD_BUDGET, || {
-        (compositor.heard().frames >= 3).then_some(())
+        (compositor.client_activity().frames >= 3).then_some(())
     });
     // The child quits once its input closes.
     drop(child.stdin.take());
     let output = finish_child(child, Duration::from_secs(45));
     assert_host(&output, "Wayland");
-    let heard = compositor.heard();
+    let heard = compositor.client_activity();
     assert!(
         heard.frames >= 3 && heard.withheld >= heard.frames,
         "the window drew frame after frame, none of them shown and each with its frame \
@@ -232,10 +232,10 @@ fn an_idle_window_draws_no_frame_and_sleeps() {
     eventually(
         "the window draws its first frame",
         Duration::from_secs(10),
-        || (compositor.heard().frames > 0).then_some(()),
+        || (compositor.client_activity().frames > 0).then_some(()),
     );
     assert_eq!(
-        compositor.heard().frames,
+        compositor.client_activity().frames,
         1,
         "the window draws its first frame"
     );
@@ -264,7 +264,7 @@ fn an_idle_window_draws_no_frame_and_sleeps() {
     let woke = ThreadSwitches::of(child.id()).since(&before);
     let wakeups: u64 = woke.iter().map(|sleeps| sleeps.count).sum();
     let by_thread: Vec<String> = woke.iter().map(ThreadSleeps::to_string).collect();
-    let heard = compositor.heard();
+    let heard = compositor.client_activity();
     // The child quits once its input closes.
     drop(child.stdin.take());
     let mut output = finish_child(child, CHILD_BUDGET);
@@ -325,9 +325,9 @@ fn a_timer_goes_on_in_a_suspended_wayland_window() {
     let mut went_on = true;
     let quiet = (0..6).any(|_| {
         lines.take_written();
-        let before = compositor.heard().frames;
+        let before = compositor.client_activity().frames;
         went_on = went_on && (0..5).all(|_| lines.wait_for(TICK_LINE, Duration::from_secs(5)));
-        went_on && compositor.heard().frames == before
+        went_on && compositor.client_activity().frames == before
     });
     drop(child.stdin.take());
     let mut output = finish_child(child, CHILD_BUDGET);
@@ -368,11 +368,11 @@ fn a_wayland_window_hidden_and_shown_draws_again() {
     ]);
     let mut lines = OutputLines::follow(&mut child);
     let hid = lines.wait_for(HIDDEN_LINE, Duration::from_secs(30));
-    let hidden = compositor.heard();
+    let hidden = compositor.client_activity();
     // What was shown by the limit is judged below, beside what the child wrote.
     let mut shown = hidden.clone();
     let _in_time = try_eventually(Duration::from_secs(10), || {
-        shown = compositor.heard();
+        shown = compositor.client_activity();
         (shown.toplevels == 2 && shown.frames > hidden.frames).then_some(())
     });
     drop(child.stdin.take());
@@ -466,7 +466,7 @@ fn a_drivers_process_runs_beside_the_running_instance() {
 /// Red-check: let the runner refuse no link as it is asked, and the later process ends well.
 /// ```diff
 /// src/app/runner/host.rs
-/// -                .map(|routing| routing.refused_links(opened))
+/// -                .map(|routing| routing.refused_links(opened_items))
 /// +                .map(|_| flui_native::RefusedLinks::default())
 /// ```
 #[test]

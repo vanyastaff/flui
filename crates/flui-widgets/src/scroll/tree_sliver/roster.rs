@@ -187,15 +187,15 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Roster<N> {
     ///
     /// A `Clone` that panics leaves the rows as they were, and the copies made so far kept by
     /// `retired`.
-    pub(super) fn unshare(&mut self, retired: &RetiredModelValues) {
+    pub(super) fn unshare(&mut self, retired_model_values: &RetiredModelValues) {
         if let Some(current) = self.current.take() {
             // The last holder of a revision drops the nodes of its index.
-            retired.keep(current);
+            retired_model_values.keep(current);
         }
         if Rc::get_mut(&mut self.rows).is_some() {
             return;
         }
-        let mut copy = retired.hold(Vec::with_capacity(self.rows.len()));
+        let mut copy = retired_model_values.hold(Vec::with_capacity(self.rows.len()));
         for row in self.rows.iter() {
             copy.push(row.clone());
         }
@@ -215,14 +215,14 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Roster<N> {
         &mut self,
         removed: Range<usize>,
         inserted: Vec<Row<N>>,
-        retired: &RetiredModelValues,
+        retired_model_values: &RetiredModelValues,
     ) -> Vec<Row<N>> {
         let edit = RosterEdit::new(removed.start, removed.len(), inserted.len());
         if edit.removed == 0 && edit.inserted == 0 {
             return Vec::new();
         }
-        let inserted = retired.hold(inserted);
-        self.unshare(retired);
+        let inserted = retired_model_values.hold(inserted);
+        self.unshare(retired_model_values);
         let gone: Vec<Row<N>> = Rc::make_mut(&mut self.rows)
             .splice(removed, inserted.take())
             .collect();

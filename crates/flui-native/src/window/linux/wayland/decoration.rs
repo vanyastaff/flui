@@ -70,7 +70,7 @@ impl Decoration {
     /// window where the frame is left to it and it wants one, which a
     /// compositor without `xdg-decoration` does from the start; nobody
     /// while a compositor that offers frames has not answered yet.
-    pub(crate) const fn drawn(self) -> CurrentDrawer {
+    pub(crate) const fn drawer(self) -> CurrentDrawer {
         match self.told {
             Some(FrameDrawer::Compositor) => CurrentDrawer::Compositor,
             Some(FrameDrawer::Client) if self.requested && self.draws_own => CurrentDrawer::Client,
@@ -88,7 +88,7 @@ impl Decoration {
         allow(dead_code, reason = "read by the Wayland host's window alone")
     )]
     pub(crate) const fn app_margins(self, app_title_bar: bool) -> bool {
-        app_title_bar && self.draws_own && matches!(self.drawn(), CurrentDrawer::Nobody)
+        app_title_bar && self.draws_own && matches!(self.drawer(), CurrentDrawer::Nobody)
     }
 
     /// Why the window cannot take a title bar of the application's, or
@@ -109,7 +109,7 @@ impl Decoration {
 
     /// Whether the window has a frame, whoever draws it.
     pub(crate) const fn decorated(self) -> bool {
-        !matches!(self.drawn(), CurrentDrawer::Nobody)
+        !matches!(self.drawer(), CurrentDrawer::Nobody)
     }
 
     /// Why the window's frame cannot be turned on and off, or `None`
@@ -212,7 +212,7 @@ mod tests {
                 None,
             ),
         ] {
-            assert_eq!(decoration.drawn(), drawn, "{case}");
+            assert_eq!(decoration.drawer(), drawn, "{case}");
             assert_eq!(decoration.decorated(), drawn != Nobody, "{case}");
             assert_eq!(decoration.absence(), absence, "{case}");
         }
@@ -240,13 +240,13 @@ mod tests {
         };
         let overruled = Some(CapabilityAbsence::NOT_ON_THIS_DEVICE);
         let bare = none(false, true, None, false);
-        assert_eq!(bare.drawn(), CurrentDrawer::Nobody);
+        assert_eq!(bare.drawer(), CurrentDrawer::Nobody);
         assert_eq!(bare.absence(), overruled);
         let left = none(true, true, Some(FrameDrawer::Client), true);
-        assert_eq!(left.drawn(), CurrentDrawer::Nobody);
+        assert_eq!(left.drawer(), CurrentDrawer::Nobody);
         assert_eq!(left.absence(), overruled);
         let drawn = none(true, true, Some(FrameDrawer::Compositor), true);
-        assert_eq!(drawn.drawn(), CurrentDrawer::Compositor);
+        assert_eq!(drawn.drawer(), CurrentDrawer::Compositor);
         assert_eq!(drawn.absence(), None);
     }
 }

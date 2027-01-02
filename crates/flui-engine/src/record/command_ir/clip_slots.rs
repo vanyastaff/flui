@@ -99,8 +99,8 @@ impl DrawSegment {
                 None => self.ink_of(&kind),
             };
             self.runs[at].ink = Some(ink);
-            let cut = what_cuts(&shapes, ink);
-            let by_draw = if is_told_by_draw && !matches!(cut, ClipSubset::By(None)) {
+            let clip_subset = what_cuts(&shapes, ink);
+            let by_draw = if is_told_by_draw && !matches!(clip_subset, ClipSubset::By(None)) {
                 if drawn.is_empty() {
                     self.ink_of_each(&kind, drawn);
                 }
@@ -109,7 +109,7 @@ impl DrawSegment {
                 None
             };
             let form = by_draw.or_else(|| {
-                let (name, form) = match cut {
+                let (name, form) = match clip_subset {
                     ClipSubset::By(None) => (SlotName::NONE, ClipForm::Scissor),
                     ClipSubset::By(Some(shape)) => {
                         let names = self.names_of(&kind, &shapes, |at| at == shape)?;

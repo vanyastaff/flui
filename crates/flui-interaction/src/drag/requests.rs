@@ -29,7 +29,7 @@ pub(crate) struct Requests {
 
 #[derive(Default)]
 struct Log {
-    awaited: Slab<PendingRequest>,
+    pending_request: Slab<PendingRequest>,
     /// What each receiver has to show for the requests that ended: at most one entry per receiver
     /// and [`Outcome`].
     ended: Vec<(LocalPayloadId, Outcome)>,
@@ -39,7 +39,7 @@ struct Log {
 #[derive(Clone, Copy)]
 struct PendingRequest {
     by: LocalPayloadId,
-    asked: RequestOrigin,
+    origin: RequestOrigin,
     /// Its payload is in memory, so a drop does not wait for the receiver to read it.
     in_memory: bool,
 }
@@ -184,9 +184,9 @@ impl Requests {
     pub(crate) fn replaced(&self, by: LocalPayloadId) {
         let mut log = self.log.lock();
         log.ended.retain(|(asker, _)| *asker != by);
-        for (_, request) in &mut log.awaited {
+        for (_, request) in &mut log.pending_request {
             if request.by == by {
-                request.asked = RequestOrigin::Formerly;
+                request.origin = RequestOrigin::Formerly;
             }
         }
     }
@@ -195,7 +195,7 @@ impl Requests {
     pub(crate) fn awaited(self: &Arc<Self>, by: LocalPayloadId) -> Pending {
         let mut log = self.log.lock();
         let request = log.asked_by(by);
-        let key = log.awaited.insert(request);
+        let key = log.pending_request.insert(request);
         Pending {
             requests: Arc::clone(self),
             key,
@@ -211,28 +211,30 @@ impl Log {
 
     /// A request `by` makes now.
     fn asked_by(&self, by: LocalPayloadId) -> PendingRequest {
-        let asked = if self.is_taking(by) {
+        let origin = if self.is_taking(by) {
             RequestOrigin::AtDrop
         } else {
             RequestOrigin::Hovering
         };
         PendingRequest {
             by,
-            asked,
+            origin,
             in_memory: false,
         }
     }
 
     /// Whether a drop waits for a request.
     fn is_waiting(&self) -> bool {
-        self.awaited.iter().any(|(_, request)| !request.in_memory)
+        self.pending_request
+            .iter()
+            .any(|(_, request)| !request.in_memory)
     }
 
     /// A request ended as `answer` says. One that ended before the drop is not held against the
     /// receiver's other data: it took the drop knowing.
     fn end(&mut self, request: PendingRequest, answer: Answer) {
         let hovering = self.drop == DropStage::Hovering;
-        let outcome = match (answer, request.asked) {
+        let outcome = match (answer, request.origin) {
             (Answer::Given, RequestOrigin::AtDrop) => Outcome::Given { at_drop: true },
             (Answer::Given, RequestOrigin::Hovering) => Outcome::Given { at_drop: false },
             (Answer::Given, RequestOrigin::Formerly) => return,
@@ -269,11 +271,14 @@ impl Log {
         let asked_again = has(Outcome::Given { at_drop: true });
         // One in memory that the receiver holds is its to read.
         let holds = |request: &PendingRequest| {
-            request.by == taker && request.asked == RequestOrigin::Hovering
+            request.by == taker && request.origin == RequestOrigin::Hovering
         };
         let has_data = asked_again
             || has(Outcome::Given { at_drop: false })
-            || self.awaited.iter().any(|(_, request)| holds(request));
+            || self
+                .pending_request
+                .iter()
+                .any(|(_, request)| holds(request));
         let failed = has(Outcome::Lacking)
             || (has(Outcome::Unread) && !asked_again)
             || (has(Outcome::Empty) && !has_data);
@@ -305,9 +310,9 @@ impl Pending {
     pub(crate) fn in_memory(self) -> Option<Self> {
         let hovering = {
             let mut log = self.requests.log.lock();
-            let request = &mut log.awaited[self.key];
+            let request = &mut log.pending_request[self.key];
             request.in_memory = true;
-            request.asked == RequestOrigin::Hovering
+            request.origin == RequestOrigin::Hovering
         };
         if hovering {
             return Some(self);
@@ -321,7 +326,7 @@ impl Drop for Pending {
     fn drop(&mut self) {
         let last = {
             let mut log = self.requests.log.lock();
-            let request = log.awaited.remove(self.key);
+            let request = log.pending_request.remove(self.key);
             log.end(request, self.answer);
             !log.is_waiting()
         };

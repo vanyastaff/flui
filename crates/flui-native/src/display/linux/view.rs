@@ -212,18 +212,21 @@ mod tests {
             view(Identity::Fresh { slot: 1 }, "a"),
             view(Identity::Fresh { slot: 2 }, "a"),
         ];
-        let resolved = fresh.resolve(&views, mint_with(&registry));
-        assert_eq!(resolved.displays.len(), 2);
-        assert_ne!(resolved.displays[0].id, resolved.displays[1].id);
+        let resolved_displays = fresh.resolve(&views, mint_with(&registry));
+        assert_eq!(resolved_displays.displays.len(), 2);
+        assert_ne!(
+            resolved_displays.displays[0].id,
+            resolved_displays.displays[1].id
+        );
     }
 
     #[test]
     fn an_output_without_an_id_is_left_out() {
         let mut fresh = FreshIds::default();
         let views = [view(Identity::Fresh { slot: 1 }, "a")];
-        let resolved = fresh.resolve(&views, |_| None);
-        assert_eq!(resolved.displays, []);
-        assert_eq!(resolved.natives, []);
+        let resolved_displays = fresh.resolve(&views, |_| None);
+        assert_eq!(resolved_displays.displays, []);
+        assert_eq!(resolved_displays.natives, []);
     }
 
     #[test]

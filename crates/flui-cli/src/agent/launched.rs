@@ -105,10 +105,10 @@ impl LaunchedRun {
         };
         let stdout = run.child.stdout.take().expect("BUG: it is piped");
         let stderr = run.child.stderr.take().expect("BUG: it is piped");
-        let (heard, events) = mpsc::sync_channel(4);
+        let (run_outcome, events) = mpsc::sync_channel(4);
         thread::Builder::new()
             .name("flui-launched-run".to_owned())
-            .spawn(move || hear(BufReader::new(stdout), &heard))
+            .spawn(move || hear(BufReader::new(stdout), &run_outcome))
             .map_err(not_started)?;
         let written = thread::Builder::new()
             .name("flui-launched-log".to_owned())
@@ -235,7 +235,7 @@ enum NotStarted {
 
 /// Reads the run's events to their end, so that it never waits for its reader, and tells of those a
 /// launch waits for. What is no event, a build tool's own line perhaps, is passed by.
-fn hear(events: impl io::BufRead, heard: &SyncSender<RunOutcome>) {
+fn hear(events: impl io::BufRead, run_outcome: &SyncSender<RunOutcome>) {
     let mut events = events;
     let mut line = Vec::new();
     let mut is_whole = true;
@@ -256,7 +256,7 @@ fn hear(events: impl io::BufRead, heard: &SyncSender<RunOutcome>) {
             .and_then(read)
         {
             // Once it started nobody listens.
-            let _ = heard.try_send(event);
+            let _ = run_outcome.try_send(event);
         }
     }
 }
@@ -392,14 +392,17 @@ mod tests {
             started.as_bytes(),
         ]
         .concat();
-        let (heard, events) = mpsc::sync_channel(4);
-        hear(written.as_slice(), &heard);
+        let (run_outcome, events) = mpsc::sync_channel(4);
+        hear(written.as_slice(), &run_outcome);
         assert_eq!(
             events.try_recv().ok(),
             None,
             "it is the end of the long line"
         );
-        hear([&written, started.as_bytes()].concat().as_slice(), &heard);
+        hear(
+            [&written, started.as_bytes()].concat().as_slice(),
+            &run_outcome,
+        );
         assert_eq!(events.try_recv(), Ok(RunOutcome::Started));
     }
 

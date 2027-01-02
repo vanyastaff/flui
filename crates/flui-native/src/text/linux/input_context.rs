@@ -420,19 +420,38 @@ pub(crate) struct SentSurroundingText {
 /// after the selection the text input client deletes. `None` where the span
 /// does not reach the selection on both sides (it lies wholly before or
 /// after it), which the client's deletion cannot state.
-pub(crate) fn deletion(told: &SentSurroundingText, offset: i32, chars: u32) -> Option<(u32, u32)> {
-    let cursor = i64::from(chars_before(&told.text, told.cursor));
+pub(crate) fn deletion(
+    sent_surrounding_text: &SentSurroundingText,
+    offset: i32,
+    chars: u32,
+) -> Option<(u32, u32)> {
+    let cursor = i64::from(chars_before(
+        &sent_surrounding_text.text,
+        sent_surrounding_text.cursor,
+    ));
     let start = cursor.checked_add(i64::from(offset))?;
     let end = start.checked_add(i64::from(chars))?;
-    let (low, high) = (told.cursor.min(told.anchor), told.cursor.max(told.anchor));
+    let (low, high) = (
+        sent_surrounding_text
+            .cursor
+            .min(sent_surrounding_text.anchor),
+        sent_surrounding_text
+            .cursor
+            .max(sent_surrounding_text.anchor),
+    );
     let (low_chars, high_chars) = (
-        i64::from(chars_before(&told.text, low)),
-        i64::from(chars_before(&told.text, high)),
+        i64::from(chars_before(&sent_surrounding_text.text, low)),
+        i64::from(chars_before(&sent_surrounding_text.text, high)),
     );
     if start < 0 || start > low_chars || end < high_chars {
         return None;
     }
-    let at = |chars: i64| byte_of_char(&told.text, u32::try_from(chars).unwrap_or(u32::MAX));
+    let at = |chars: i64| {
+        byte_of_char(
+            &sent_surrounding_text.text,
+            u32::try_from(chars).unwrap_or(u32::MAX),
+        )
+    };
     let before = low - at(start);
     let after = at(end).saturating_sub(high);
     Some((

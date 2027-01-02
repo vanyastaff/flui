@@ -880,14 +880,18 @@ mod tests {
         );
 
         let next_run = FileStore::new(dirs_in(&dir));
-        let stored = next_run.read(&NOTES, 1024).expect("the value reads");
+        let stored_value = next_run.read(&NOTES, 1024).expect("the value reads");
         assert_eq!(
-            stored.bytes.as_deref(),
+            stored_value.bytes.as_deref(),
             expected,
             "after stopping at {step:?}"
         );
         next_run
-            .write(&NOTES, b"after", WriteMode::IfUnchanged(stored.version))
+            .write(
+                &NOTES,
+                b"after",
+                WriteMode::IfUnchanged(stored_value.version),
+            )
             .expect("a based write after the interruption succeeds");
     }
 
@@ -993,9 +997,9 @@ mod tests {
         } else {
             b"second"
         };
-        let stored = FileStore::new(dirs_in(&dir))
+        let stored_value = FileStore::new(dirs_in(&dir))
             .read(&NOTES, 1024)
             .expect("the value reads");
-        assert_eq!(stored.bytes.as_deref(), Some(winner));
+        assert_eq!(stored_value.bytes.as_deref(), Some(winner));
     }
 }

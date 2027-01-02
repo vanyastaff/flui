@@ -324,9 +324,9 @@ impl RenderSliverClip<RRect> {
 
 /// The shape over the last layout, moved by its overlap; `None` before a layout and where the
 /// shape is not finite.
-fn shape<S: SliverClipGeometry>(shown: &LaidOutNode<'_, RenderSliverClip<S>>) -> Option<S> {
-    let node = shown.node;
-    let laid = shown.laid()?;
+fn shape<S: SliverClipGeometry>(laid_out_node: &LaidOutNode<'_, RenderSliverClip<S>>) -> Option<S> {
+    let node = laid_out_node.node;
+    let laid = laid_out_node.laid()?;
     let whole = S::over(
         MaxPaintRect::of(&laid.constraints, &laid.geometry).rect(),
         node.corners,
@@ -342,10 +342,10 @@ impl<S: SliverClipGeometry> Render for RenderSliverClip<S> {
     type Children = Through<Kept>;
 
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
-        .clip_in_paint(|shown| {
-            let behavior = shown.node.clip_behavior;
+        .clip_in_paint(|laid_out_node| {
+            let behavior = laid_out_node.node.clip_behavior;
             // Without a shape nothing is left of the child.
-            Some(shape(shown).map_or(
+            Some(shape(laid_out_node).map_or(
                 PaintClip::Rect {
                     rect: Rect::ZERO,
                     behavior,
@@ -353,7 +353,9 @@ impl<S: SliverClipGeometry> Render for RenderSliverClip<S> {
                 |shape| shape.to_paint_clip(behavior),
             ))
         })
-        .visits(|shown, _| shown.node.clip_behavior == Clip::None || shape(shown).is_some())
+        .visits(|laid_out_node, _| {
+            laid_out_node.node.clip_behavior == Clip::None || shape(laid_out_node).is_some()
+        })
         // Its edge stays at the one of the viewport, or at a header over it, while the content moves
         // on: rows that come back in from there are past it.
         .moves_along(|clip, constraints, child| {
@@ -372,8 +374,8 @@ impl<S: SliverClipGeometry> Render for RenderSliverClip<S> {
                 kept_place::moves_outside(constraints, begins, ends)
             }
         })
-        .inspect(|shown, out| {
-            out.field("clip", &shape(shown).map(|shape| shape.bounds()));
+        .inspect(|laid_out_node, out| {
+            out.field("clip", &shape(laid_out_node).map(|shape| shape.bounds()));
         });
 }
 

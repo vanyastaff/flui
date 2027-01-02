@@ -285,19 +285,19 @@ impl AppHandler for AppLog {
         self.heard(AppCall::Reopen, owner);
     }
 
-    fn opened(&self, owner: &OwnerPlatform, opened: OpenedItems) {
+    fn opened(&self, owner: &OwnerPlatform, opened_items: OpenedItems) {
         let call = AppCall::Opened {
-            urls: opened.urls.len(),
-            files: opened.files.len(),
-            launch: opened.launch,
+            urls: opened_items.urls.len(),
+            files: opened_items.files.len(),
+            launch: opened_items.launch,
         };
-        self.opens.borrow_mut().push(opened);
+        self.opens.borrow_mut().push(opened_items);
         self.heard(call, owner);
     }
 
-    fn refused_links(&self, _: &OwnerPlatform, opened: &OpenedItems) -> Option<RefusedLinks> {
+    fn refused_links(&self, _: &OwnerPlatform, opened_items: &OpenedItems) -> Option<RefusedLinks> {
         let answer = self.refused_links.borrow().clone();
-        answer(opened)
+        answer(opened_items)
     }
 
     fn session_end(&self, owner: &OwnerPlatform, phase: SessionEndPhase) -> SessionEndAnswer {

@@ -144,11 +144,13 @@ impl TilePages {
     ) -> crate::error::Result<u64> {
         let sheet = |device: &wgpu::Device, capacity| sheet(device, sheet_layout, capacity);
         let mut uploaded = self.pieces.prepare(uploads, PAGE_BYTES, sheet)?;
-        for (held, shelf) in [
+        for (shelf_contents, shelf) in [
             (ShelfContents::Vertices, &mut self.vertices),
             (ShelfContents::Indices, &mut self.indices),
         ] {
-            let make = |device: &wgpu::Device, capacity| gpu_pages::buffer(device, held, capacity);
+            let make = |device: &wgpu::Device, capacity| {
+                gpu_pages::buffer(device, shelf_contents, capacity)
+            };
             uploaded += shelf.prepare(uploads, PAGE_BYTES, make)?;
         }
         Ok(uploaded)
@@ -166,7 +168,7 @@ impl TilePages {
         let mut uploaded =
             self.pieces
                 .prepare_span(placement.pieces, uploads, PAGE_BYTES, sheet)?;
-        for (held, shelf, span) in [
+        for (shelf_contents, shelf, span) in [
             (
                 ShelfContents::Vertices,
                 &mut self.vertices,
@@ -174,7 +176,9 @@ impl TilePages {
             ),
             (ShelfContents::Indices, &mut self.indices, placement.indices),
         ] {
-            let make = |device: &wgpu::Device, capacity| gpu_pages::buffer(device, held, capacity);
+            let make = |device: &wgpu::Device, capacity| {
+                gpu_pages::buffer(device, shelf_contents, capacity)
+            };
             uploaded += shelf.prepare_span(span, uploads, PAGE_BYTES, make)?;
         }
         Ok(uploaded)

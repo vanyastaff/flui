@@ -582,13 +582,13 @@ mod tests {
         assert_eq!(jobs(), 0, "a value handed back settles nothing");
 
         let (held, heard) = source.pending::<u32>();
-        let resolved = heard.try_resolve(8).expect("the completion is held");
+        let resolved_value = heard.try_resolve(8).expect("the completion is held");
         assert_eq!(
-            format!("{resolved:?}"),
+            format!("{resolved_value:?}"),
             "ResolvedValue { settles: true, .. }"
         );
         assert_eq!(jobs(), 0, "settling waits for the drop");
-        drop(resolved);
+        drop(resolved_value);
         assert_eq!(jobs(), 1, "the drop posts one settle job");
         drop(held);
     }

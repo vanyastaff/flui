@@ -407,8 +407,8 @@ impl Session {
             }
             Command::Send(context, request) => {
                 let Some(held) = self.contexts.get_mut(&context) else {
-                    if let Some(heard) = BusEvent::unanswered(context, &request) {
-                        self.inbox.post(heard);
+                    if let Some(bus_event) = BusEvent::unanswered(context, &request) {
+                        self.inbox.post(bus_event);
                     }
                     return true;
                 };
@@ -886,8 +886,8 @@ impl Session {
                 self.ics.remove(&ic);
             }
             for request in held.waiting {
-                if let Some(heard) = BusEvent::unanswered(context, &request) {
-                    self.inbox.post(heard);
+                if let Some(bus_event) = BusEvent::unanswered(context, &request) {
+                    self.inbox.post(bus_event);
                 }
             }
             for (_, entry) in held.syncs {

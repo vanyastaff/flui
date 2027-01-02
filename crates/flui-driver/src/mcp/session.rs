@@ -59,7 +59,7 @@ pub(super) type Outcome = Result<Answer, ErrorObject>;
 /// What happened to the connections that the model has to hear.
 #[derive(Debug, Default)]
 pub(super) struct News {
-    pub(super) lost: Option<SessionLoss>,
+    pub(super) session_loss: Option<SessionLoss>,
     /// The directory of the trace a new connection has.
     pub(super) kept_in: Option<PathBuf>,
     /// Why a trace ended before the calls it was of.
@@ -72,9 +72,10 @@ impl News {
     /// Adds what happened `later`, a loss never made smaller.
     pub(super) fn add(&mut self, later: Self) {
         if later.let_go {
-            self.lost.take_if(|lost| *lost == SessionLoss::Connection);
+            self.session_loss
+                .take_if(|session_loss| *session_loss == SessionLoss::Connection);
         }
-        self.lost = self.lost.max(later.lost);
+        self.session_loss = self.session_loss.max(later.session_loss);
         if later.trace_failed.is_some() {
             // The directory told of before is of that trace.
             self.kept_in = None;
@@ -279,9 +280,9 @@ impl<H: Host> Session<H> {
             Err(why) => Err(why),
         };
         let news = News {
-            lost: self
+            session_loss: self
                 .news
-                .lost
+                .session_loss
                 .take_if(|_| matches!(connection, Ok(Some(_)))),
             kept_in: None,
             trace_failed: None,
@@ -361,7 +362,7 @@ impl<H: Host> Session<H> {
         // Another connection says what went with this one. What became of its trace is the model's to
         // hear either way: a call that ended the app is the last in it.
         let news = News {
-            lost: self.news.lost.take_if(|_| is_open),
+            session_loss: self.news.session_loss.take_if(|_| is_open),
             kept_in: self.news.kept_in.take(),
             trace_failed: self.news.trace_failed.take(),
             let_go: false,
@@ -412,10 +413,10 @@ impl<H: Host> Session<H> {
         }
         if let_go {
             // The handles of a run before went with it, and the model asked for the new one.
-            self.news.lost = None;
+            self.news.session_loss = None;
         }
         let news = News {
-            lost: self.news.lost.take(),
+            session_loss: self.news.session_loss.take(),
             kept_in: self.news.kept_in.take(),
             trace_failed: self.news.trace_failed.take(),
             let_go,
@@ -577,8 +578,8 @@ impl<H: Host> Session<H> {
             self.close(role);
         }
         self.news
-            .lost
-            .take_if(|lost| *lost == SessionLoss::Connection);
+            .session_loss
+            .take_if(|session_loss| *session_loss == SessionLoss::Connection);
         self.host.end_launched();
         let answer = serde_json::to_value(CloseReply::default())
             .map(|value| Answer {
@@ -588,7 +589,7 @@ impl<H: Host> Session<H> {
             })
             .map_err(|error| ErrorObject::new(ErrorCode::Platform, error.to_string()));
         let news = News {
-            lost: None,
+            session_loss: None,
             kept_in: self.news.kept_in.take(),
             trace_failed: self.news.trace_failed.take(),
             let_go: true,
@@ -766,7 +767,7 @@ impl<H: Host> Session<H> {
     /// Lets the connection of `role` go, which broke, and keeps that a result has to say so.
     fn lose(&mut self, role: ClientRole) {
         self.close(role);
-        self.news.lost = self.news.lost.max(Some(SessionLoss::Connection));
+        self.news.session_loss = self.news.session_loss.max(Some(SessionLoss::Connection));
     }
 
     /// Whether the connection of `role` is open, letting one that broke go.
@@ -867,7 +868,7 @@ impl<H: Host> Session<H> {
                         for role in ROLES {
                             self.close(role);
                         }
-                        self.news.lost = Some(SessionLoss::App);
+                        self.news.session_loss = Some(SessionLoss::App);
                     }
                     return Ok((connection, trace));
                 }

@@ -96,7 +96,7 @@ pub(crate) enum PeerEvent {
 pub(crate) struct Peer {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
-    heard: mpsc::Receiver<PeerEvent>,
+    peer_event: mpsc::Receiver<PeerEvent>,
     /// Everything heard so far, in order.
     log: std::cell::RefCell<Vec<PeerEvent>>,
 }
@@ -106,7 +106,7 @@ impl Peer {
     /// compositor shows it.
     pub(crate) fn open(role: Role) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
-        let (tell, heard) = mpsc::channel();
+        let (tell, peer_event) = mpsc::channel();
         let (shown, is_shown) = mpsc::channel();
         let thread = std::thread::spawn({
             let stop = Arc::clone(&stop);
@@ -118,15 +118,15 @@ impl Peer {
         Self {
             stop,
             thread: Some(thread),
-            heard,
+            peer_event,
             log: std::cell::RefCell::default(),
         }
     }
 
     /// Everything the peer heard so far, in order.
-    pub(crate) fn heard(&self) -> Vec<PeerEvent> {
+    pub(crate) fn peer_events(&self) -> Vec<PeerEvent> {
         let mut log = self.log.borrow_mut();
-        log.extend(self.heard.try_iter());
+        log.extend(self.peer_event.try_iter());
         log.clone()
     }
 }
@@ -483,7 +483,7 @@ impl Dispatch<WlDataSource, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let heard = match event {
+        let peer_event = match event {
             wl_data_source::Event::Target { mime_type } => PeerEvent::Target(mime_type),
             wl_data_source::Event::Action {
                 dnd_action: WEnum::Value(action),
@@ -521,7 +521,7 @@ impl Dispatch<WlDataSource, ()> for State {
             }
             _ => return,
         };
-        let _ = state.tell.send(heard);
+        let _ = state.tell.send(peer_event);
     }
 }
 delegate_noop!(State: ignore WlSeat);

@@ -95,13 +95,13 @@ fn keep_on_top(window: &dyn HostWindow) {
 fn open(
     owner: &OwnerPlatform,
     title: &str,
-    drawn: &FrameCounter,
+    frame_counter: &FrameCounter,
     on_frame: impl Fn() + 'static,
 ) -> Rc<dyn HostWindow> {
     let handler = RecordingWindowHandler::new();
-    let drawn = drawn.clone();
+    let frame_counter = frame_counter.clone();
     handler.react_to_frame(move |_| {
-        drawn.0.fetch_add(1, Ordering::SeqCst);
+        frame_counter.0.fetch_add(1, Ordering::SeqCst);
         on_frame();
     });
     let window = owner
@@ -117,12 +117,12 @@ fn open(
 /// then do `after`. It asked for its first.
 fn open_presenting(
     owner: &OwnerPlatform,
-    drawn: &FrameCounter,
+    frame_counter: &FrameCounter,
     chain: &StandInChain,
     after: impl Fn(&dyn RedrawRequester) + 'static,
 ) -> Rc<dyn HostWindow> {
     let told = chain.told(FrameLatency::Low);
-    open_drawing(owner, drawn, told, move |target, redraw| {
+    open_drawing(owner, frame_counter, told, move |target, redraw| {
         target.pre_present_notify(None, SwapChainStatistics::None);
         after(redraw);
     })
@@ -132,13 +132,13 @@ fn open_presenting(
 /// It asked for its first.
 fn open_drawing(
     owner: &OwnerPlatform,
-    drawn: &FrameCounter,
+    frame_counter: &FrameCounter,
     told: NewSwapChain,
     frame: impl Fn(&dyn SurfaceTarget, &dyn RedrawRequester) + 'static,
 ) -> Rc<dyn HostWindow> {
     type Presenter = (Arc<dyn SurfaceTarget>, Arc<dyn RedrawRequester>);
     let presenting = Rc::new(Cell::new(None::<Presenter>));
-    let window = open(owner, "presenting", drawn, {
+    let window = open(owner, "presenting", frame_counter, {
         let presenting = Rc::clone(&presenting);
         move || {
             let Some((target, redraw)) = presenting.take() else {
@@ -159,10 +159,10 @@ fn open_drawing(
 /// A window that animates: each frame asks for the next one.
 fn open_animated(
     owner: &OwnerPlatform,
-    drawn: &FrameCounter,
+    frame_counter: &FrameCounter,
     chain: &StandInChain,
 ) -> Rc<dyn HostWindow> {
-    open_presenting(owner, drawn, chain, RedrawRequester::request_redraw)
+    open_presenting(owner, frame_counter, chain, RedrawRequester::request_redraw)
 }
 
 /// Runs a platform whose application `ready` starts, with `display` on a thread
@@ -210,14 +210,14 @@ fn run<T: Send + 'static>(
 /// ```
 #[test]
 fn a_frame_on_its_way_to_a_present_keeps_its_room() {
-    let (drawn, sent) = (FrameCounter::default(), FrameCounter::default());
+    let (frame_counter, sent) = (FrameCounter::default(), FrameCounter::default());
     let chain = StandInChain::new(FrameLatency::Balanced);
     run(
         {
             let sent = sent.clone();
             move |_, owner| {
                 let told = chain.told(FrameLatency::Balanced);
-                let window = open_drawing(owner, &drawn, told, move |target, redraw| {
+                let window = open_drawing(owner, &frame_counter, told, move |target, redraw| {
                     target.frame_sent_notify(frame(sent.count() + 1));
                     sent.0.fetch_add(1, Ordering::SeqCst);
                     redraw.request_redraw();
@@ -263,14 +263,14 @@ fn a_frame_on_its_way_to_a_present_keeps_its_room() {
 /// ```
 #[test]
 fn frames_that_fit_a_refresh_start_with_an_empty_chain() {
-    let (drawn, presented) = (FrameCounter::default(), FrameCounter::default());
+    let (frame_counter, presented) = (FrameCounter::default(), FrameCounter::default());
     let chain = StandInChain::new(FrameLatency::Balanced);
     run(
         {
             let presented = presented.clone();
             move |_, owner| {
                 let told = chain.told(FrameLatency::Balanced);
-                let window = open_drawing(owner, &drawn, told, move |target, redraw| {
+                let window = open_drawing(owner, &frame_counter, told, move |target, redraw| {
                     target.pre_present_notify(None, SwapChainStatistics::None);
                     presented.0.fetch_add(1, Ordering::SeqCst);
                     redraw.request_redraw();
@@ -333,20 +333,20 @@ fn a_window_starts_its_frames_as_late_as_what_they_take_allows() {
 fn a_window_is_gone_with_its_loop() {
     use windows::Win32::UI::WindowsAndMessaging::IsWindow;
 
-    let drawn = FrameCounter::default();
+    let frame_counter = FrameCounter::default();
     let handle = Arc::new(AtomicUsize::new(0));
     run(
         {
-            let (drawn, handle) = (drawn.clone(), Arc::clone(&handle));
+            let (frame_counter, handle) = (frame_counter.clone(), Arc::clone(&handle));
             move |_, owner| {
                 let chain = StandInChain::new(FrameLatency::Balanced);
-                let window = open_animated(owner, &drawn, &chain);
+                let window = open_animated(owner, &frame_counter, &chain);
                 handle.store(hwnd_of(window.as_ref()).0 as usize, Ordering::SeqCst);
                 chain
             }
         },
         move |_chain| {
-            drawn.wait_for(1);
+            frame_counter.wait_for(1);
         },
     );
     let hwnd = HWND(handle.load(Ordering::SeqCst) as *mut _);
@@ -359,7 +359,7 @@ fn a_window_is_gone_with_its_loop() {
 /// before taught it, and the refresh period of its display: a window without work of its own,
 /// whose GPU takes half a refresh for each frame where it is `timed`.
 fn typical_start(timed: bool) -> (Duration, Option<Duration>) {
-    let (drawn, presented) = (FrameCounter::default(), FrameCounter::default());
+    let (frame_counter, presented) = (FrameCounter::default(), FrameCounter::default());
     let chain = StandInChain::new(FrameLatency::Balanced);
     // When the last frame began, which the window's thread says itself: this one may wake late.
     let begun = Arc::new(CrossThreadMutex::new(Instant::now()));
@@ -371,7 +371,7 @@ fn typical_start(timed: bool) -> (Duration, Option<Duration>) {
                 let told = chain.told(FrameLatency::Balanced);
                 let period = Rc::new(Cell::new(None));
                 let gpu = Rc::clone(&period);
-                let window = open_drawing(owner, &drawn, told, move |target, redraw| {
+                let window = open_drawing(owner, &frame_counter, told, move |target, redraw| {
                     *begun.lock() = Instant::now();
                     let frame = frame(presented.count() + 1);
                     target.frame_sent_notify(frame);
@@ -496,13 +496,13 @@ fn a_chains_own_statistics_tell_when_a_refresh_began() {
 /// ```
 #[test]
 fn the_loop_holds_a_paint_back_for_its_swap_chain() {
-    let (drawn, others) = (FrameCounter::default(), FrameCounter::default());
+    let (frame_counter, others) = (FrameCounter::default(), FrameCounter::default());
     let chain = StandInChain::new(FrameLatency::Low);
     run(
         {
-            let (drawn, others) = (drawn.clone(), others.clone());
+            let (frame_counter, others) = (frame_counter.clone(), others.clone());
             move |_, owner| {
-                open_animated(owner, &drawn, &chain);
+                open_animated(owner, &frame_counter, &chain);
                 let other = open(owner, "other", &others, || {});
                 let requester = other.redraw_requester();
                 (chain, requester)
@@ -510,19 +510,22 @@ fn the_loop_holds_a_paint_back_for_its_swap_chain() {
         },
         move |(chain, other): (StandInChain, Arc<dyn RedrawRequester>)| {
             // The window's own first frame may precede the chain's.
-            drawn.wait_for(1);
+            frame_counter.wait_for(1);
             hold_for(PROMPT / 2);
-            let first = drawn.count();
+            let first = frame_counter.count();
             for frame in first..first + 3 {
                 let before = others.count();
                 other.request_redraw();
                 assert!(others.wait_for(before + 1) < PROMPT, "the other window");
                 hold_for(Duration::from_millis(50));
-                assert_eq!(drawn.count(), frame, "the chain is full");
+                assert_eq!(frame_counter.count(), frame, "the chain is full");
                 chain.on_present_left();
-                assert!(drawn.wait_for(frame + 1) < PROMPT, "the present left");
+                assert!(
+                    frame_counter.wait_for(frame + 1) < PROMPT,
+                    "the present left"
+                );
             }
-            let waited = drawn.wait_for(first + 4);
+            let waited = frame_counter.wait_for(first + 4);
             assert!(
                 (PROMPT..HOLD_GRACE * 2).contains(&waited),
                 "a chain that shows nothing held the frame for {waited:?}"
@@ -558,12 +561,13 @@ fn a_loop_of_the_applications_paints_what_was_held_back() {
         "a request to close, sent",
         "the query of a deadline",
     ];
-    let (drawn, nested) = (FrameCounter::default(), FrameCounter::default());
+    let (frame_counter, nested) = (FrameCounter::default(), FrameCounter::default());
     let asked = Arc::new(AtomicUsize::new(0));
     let chain = StandInChain::new(FrameLatency::Low);
     // Counts the loop as it starts, and again once it drew the window.
     let run_loop = {
-        let (drawn, nested, asked) = (drawn.clone(), nested.clone(), Arc::clone(&asked));
+        let (frame_counter, nested, asked) =
+            (frame_counter.clone(), nested.clone(), Arc::clone(&asked));
         move |place: usize| {
             if asked
                 .compare_exchange(place, 0, Ordering::SeqCst, Ordering::SeqCst)
@@ -572,18 +576,18 @@ fn a_loop_of_the_applications_paints_what_was_held_back() {
                 return;
             }
             nested.0.fetch_add(1, Ordering::SeqCst);
-            let (before, started) = (drawn.count(), Instant::now());
-            while drawn.count() == before && started.elapsed() < PROMPT {
+            let (before, started) = (frame_counter.count(), Instant::now());
+            while frame_counter.count() == before && started.elapsed() < PROMPT {
                 dispatch_next();
             }
-            if drawn.count() > before {
+            if frame_counter.count() > before {
                 nested.0.fetch_add(1, Ordering::SeqCst);
             }
         }
     };
     run(
         {
-            let drawn = drawn.clone();
+            let frame_counter = frame_counter.clone();
             move |log, owner| {
                 let nesting = |title, place| {
                     let handler = RecordingWindowHandler::new();
@@ -600,7 +604,7 @@ fn a_loop_of_the_applications_paints_what_was_held_back() {
                         .expect("at once")
                 };
                 let earlier = nesting("earlier", 1).redraw_requester();
-                let animated = address(open_animated(owner, &drawn, &chain).as_ref());
+                let animated = address(open_animated(owner, &frame_counter, &chain).as_ref());
                 let later = nesting("later", 2);
                 log.answer_deadline_with(move || {
                     run_loop(4);
@@ -616,10 +620,10 @@ fn a_loop_of_the_applications_paints_what_was_held_back() {
             usize,
             usize,
         )| {
-            drawn.wait_for(1);
+            frame_counter.wait_for(1);
             for (place, name) in PLACES.iter().enumerate() {
                 hold_for(PROMPT / 2);
-                let before = drawn.count();
+                let before = frame_counter.count();
                 asked.store(place + 1, Ordering::SeqCst);
                 match redraws.get(place) {
                     Some(redraw) => redraw.request_redraw(),
@@ -628,10 +632,10 @@ fn a_loop_of_the_applications_paints_what_was_held_back() {
                 }
                 nested.wait_for(place * 2 + 1);
                 hold_for(Duration::from_millis(50));
-                assert_eq!(drawn.count(), before, "{name}: the chain is full");
+                assert_eq!(frame_counter.count(), before, "{name}: the chain is full");
                 assert!(answers_a_sent_message(animated), "{name}: it waits deaf");
                 chain.on_present_left();
-                assert!(drawn.wait_for(before + 1) < PROMPT, "{name}");
+                assert!(frame_counter.wait_for(before + 1) < PROMPT, "{name}");
                 assert!(
                     nested.wait_for(place * 2 + 2) < PROMPT,
                     "{name}: drawn by the loop inside"
@@ -693,11 +697,11 @@ fn no_other_code_runs_while_the_loop_hides_a_paint() {
         unsafe { CallNextHookEx(None, code, removed, message) }
     }
 
-    let drawn = FrameCounter::default();
+    let frame_counter = FrameCounter::default();
     let chain = StandInChain::new(FrameLatency::Low);
     run(
         move |_, owner| {
-            open_animated(owner, &drawn, &chain);
+            open_animated(owner, &frame_counter, &chain);
             let handler = RecordingWindowHandler::new();
             handler.react_to_close_request(|| {
                 look(&SENT);
@@ -756,7 +760,7 @@ fn no_other_code_runs_while_the_loop_hides_a_paint() {
 #[test]
 fn a_full_chain_leaves_another_loop_its_input() {
     let platform = WindowsPlatform::try_new().expect("native platform");
-    let (drawn, chain) = (
+    let (frame_counter, chain) = (
         FrameCounter::default(),
         StandInChain::new(FrameLatency::Low),
     );
@@ -769,14 +773,14 @@ fn a_full_chain_leaves_another_loop_its_input() {
     target.swap_chain_notify(Some(chain.told(FrameLatency::Low)));
     target.pre_present_notify(None, SwapChainStatistics::None);
     handler.react_to_frame({
-        let drawn = drawn.clone();
+        let frame_counter = frame_counter.clone();
         move |_| {
-            drawn.0.fetch_add(1, Ordering::SeqCst);
+            frame_counter.0.fetch_add(1, Ordering::SeqCst);
         }
     });
     window.redraw_requester().request_redraw();
     let (started, mut slowest) = (Instant::now(), Duration::ZERO);
-    while drawn.count() == 0 {
+    while frame_counter.count() == 0 {
         assert!(started.elapsed() < HOLD_GRACE * 10, "it never drew");
         let turn = Instant::now();
         dispatch_next();
@@ -818,7 +822,7 @@ fn a_full_chain_leaves_another_loop_its_input() {
 fn what_ends_without_a_present_ends_the_wait_for_its_room() {
     const FRAMES: usize = 10;
     let platform = WindowsPlatform::try_new().expect("native platform");
-    let (drawn, chain) = (
+    let (frame_counter, chain) = (
         FrameCounter::default(),
         StandInChain::new(FrameLatency::Low),
     );
@@ -828,9 +832,9 @@ fn what_ends_without_a_present_ends_the_wait_for_its_room() {
         .expect("a window opens");
     keep_on_top(window.as_ref());
     handler.react_to_frame({
-        let drawn = drawn.clone();
+        let frame_counter = frame_counter.clone();
         move |_| {
-            drawn.0.fetch_add(1, Ordering::SeqCst);
+            frame_counter.0.fetch_add(1, Ordering::SeqCst);
         }
     });
     let (target, redraw) = (window.surface_target(), window.redraw_requester());
@@ -843,7 +847,7 @@ fn what_ends_without_a_present_ends_the_wait_for_its_room() {
         } else {
             target.frame_sent_notify(frame(number));
         }
-        let before = drawn.count();
+        let before = frame_counter.count();
         redraw.request_redraw();
         let target = Arc::clone(&target);
         let ended = std::thread::spawn(move || {
@@ -855,7 +859,7 @@ fn what_ends_without_a_present_ends_the_wait_for_its_room() {
             }
             Instant::now()
         });
-        while drawn.count() == before {
+        while frame_counter.count() == before {
             dispatch_next();
         }
         waited += Instant::now().duration_since(ended.join().expect("it ends the frame"));
@@ -884,31 +888,31 @@ fn what_ends_without_a_present_ends_the_wait_for_its_room() {
 #[test]
 fn a_deadline_is_met_after_the_present_before_it_left() {
     const LATER: Duration = Duration::from_millis(150);
-    let drawn = FrameCounter::default();
+    let frame_counter = FrameCounter::default();
     let chain = StandInChain::new(FrameLatency::Low);
     run(
         {
-            let drawn = drawn.clone();
+            let frame_counter = frame_counter.clone();
             move |log, owner| {
                 let due = Rc::new(Cell::new(None));
                 log.answer_deadline_with({
                     let due = Rc::clone(&due);
                     move || due.get()
                 });
-                open_presenting(owner, &drawn, &chain, move |_| {
+                open_presenting(owner, &frame_counter, &chain, move |_| {
                     due.set(Some(web_time::Instant::now() + LATER));
                 });
                 chain
             }
         },
         move |chain| {
-            drawn.wait_for(1);
+            frame_counter.wait_for(1);
             hold_for(PROMPT / 2);
             // The present of the frame before leaves while the loop sleeps.
             for _deadline in 0..3 {
-                let before = drawn.count();
+                let before = frame_counter.count();
                 chain.on_present_left();
-                let waited = drawn.wait_for(before + 1);
+                let waited = frame_counter.wait_for(before + 1);
                 assert!(waited < PROMPT, "the deadline came after {waited:?}");
                 hold_for(LATER / 5);
             }
@@ -928,31 +932,31 @@ fn a_deadline_is_met_after_the_present_before_it_left() {
 /// ```
 #[test]
 fn a_moving_deadline_sleeps_while_the_window_waits_for_its_chain() {
-    let drawn = FrameCounter::default();
+    let frame_counter = FrameCounter::default();
     let asked = Arc::new(AtomicUsize::new(0));
     let chain = StandInChain::new(FrameLatency::Low);
     run(
         {
-            let (drawn, asked) = (drawn.clone(), Arc::clone(&asked));
+            let (frame_counter, asked) = (frame_counter.clone(), Arc::clone(&asked));
             move |log, owner| {
                 log.answer_deadline_with(move || {
                     asked.fetch_add(1, Ordering::SeqCst);
                     Some(web_time::Instant::now() + Duration::from_millis(1))
                 });
-                open_animated(owner, &drawn, &chain);
+                open_animated(owner, &frame_counter, &chain);
                 chain
             }
         },
         move |chain| {
-            drawn.wait_for(1);
+            frame_counter.wait_for(1);
             hold_for(PROMPT / 2);
-            let (first, before) = (drawn.count(), asked.load(Ordering::SeqCst));
+            let (first, before) = (frame_counter.count(), asked.load(Ordering::SeqCst));
             hold_for(PROMPT / 2);
-            assert_eq!(drawn.count(), first, "the chain is full");
+            assert_eq!(frame_counter.count(), first, "the chain is full");
             let asked = asked.load(Ordering::SeqCst) - before;
             assert!(asked <= 5, "the loop woke {asked} times");
             chain.on_present_left();
-            assert!(drawn.wait_for(first + 1) < PROMPT);
+            assert!(frame_counter.wait_for(first + 1) < PROMPT);
         },
     );
 }
@@ -973,7 +977,7 @@ fn a_moving_deadline_sleeps_while_the_window_waits_for_its_chain() {
 #[test]
 fn a_live_resize_waits_for_its_chain_in_its_own_message() {
     let platform = WindowsPlatform::try_new().expect("native platform");
-    let (drawn, chain) = (
+    let (frame_counter, chain) = (
         FrameCounter::default(),
         StandInChain::new(FrameLatency::Low),
     );
@@ -986,9 +990,9 @@ fn a_live_resize_waits_for_its_chain_in_its_own_message() {
     target.swap_chain_notify(Some(chain.told(FrameLatency::Low)));
     let in_step = Rc::new(Cell::new(false));
     handler.react_to_frame({
-        let (drawn, in_step) = (drawn.clone(), Rc::clone(&in_step));
+        let (frame_counter, in_step) = (frame_counter.clone(), Rc::clone(&in_step));
         move |request| {
-            drawn.0.fetch_add(1, Ordering::SeqCst);
+            frame_counter.0.fetch_add(1, Ordering::SeqCst);
             in_step.set(request.resize_step);
             target.pre_present_notify(None, SwapChainStatistics::None);
         }
@@ -1001,7 +1005,7 @@ fn a_live_resize_waits_for_its_chain_in_its_own_message() {
     };
     send(hwnd, WM_ENTERSIZEMOVE, 0, 0);
     assert!(resize(400) < PROMPT, "the chain has room");
-    assert_eq!(drawn.count(), 1);
+    assert_eq!(frame_counter.count(), 1);
     std::thread::scope(|scope| {
         scope.spawn(|| {
             hold_for(Duration::from_millis(15));
@@ -1009,15 +1013,15 @@ fn a_live_resize_waits_for_its_chain_in_its_own_message() {
         });
         let step = resize(410);
         assert!(step < PROMPT, "the step took {step:?}");
-        assert_eq!(drawn.count(), 2, "in its own message");
+        assert_eq!(frame_counter.count(), 2, "in its own message");
         assert!(in_step.get(), "and says so");
     });
     let step = resize(420);
     assert!(step < PROMPT, "a step without room took {step:?}");
-    assert_eq!(drawn.count(), 2, "the chain is full");
+    assert_eq!(frame_counter.count(), 2, "the chain is full");
     chain.on_present_left();
     let started = Instant::now();
-    while drawn.count() == 2 {
+    while frame_counter.count() == 2 {
         assert!(started.elapsed() < PROMPT, "the last size is never drawn");
         dispatch_next();
     }
@@ -1055,7 +1059,7 @@ fn a_step_of_a_live_resize_ends_with_its_frame_shown() {
         let shown = AtomicBool::new(false);
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                window.drawn.wait_for(frame);
+                window.frame_counter.wait_for(frame);
                 hold_for(PROMPT / 25);
                 shown.store(true, Ordering::SeqCst);
                 window.chain.on_present_left();
@@ -1065,18 +1069,18 @@ fn a_step_of_a_live_resize_ends_with_its_frame_shown() {
         })
     };
     let ended_shown = (0..20).filter(|step| {
-        let before = window.drawn.count();
+        let before = window.frame_counter.count();
         shown_in(before + 1, &|| {
             window.step(400 + 10 * step);
-            assert_eq!(window.drawn.count(), before + 1, "one frame a step");
+            assert_eq!(window.frame_counter.count(), before + 1, "one frame a step");
         })
     });
     assert_eq!(ended_shown.take(3).count(), 3, "steps that ended shown");
 
     let paint = || {
-        let (before, started) = (window.drawn.count(), Instant::now());
+        let (before, started) = (window.frame_counter.count(), Instant::now());
         window.shown.redraw_requester().request_redraw();
-        while window.drawn.count() == before {
+        while window.frame_counter.count() == before {
             assert!(started.elapsed() < PROMPT, "the paint never came");
             dispatch_next();
         }
@@ -1093,7 +1097,7 @@ fn a_step_of_a_live_resize_ends_with_its_frame_shown() {
     let next_size_waits = (0..20).any(|_| {
         window.sizing(window.width());
         paint();
-        shown_in(window.drawn.count(), &|| {
+        shown_in(window.frame_counter.count(), &|| {
             window.sizing(window.width());
         })
     });
@@ -1132,7 +1136,7 @@ fn a_display_that_does_not_answer_holds_no_two_steps_in_a_row() {
     });
     let quickest = after_silence.min().expect("three rounds");
     assert!(quickest < SLICE, "the step after took {quickest:?}");
-    assert_eq!(window.drawn.count(), 6, "one frame a step");
+    assert_eq!(window.frame_counter.count(), 6, "one frame a step");
     window.close();
 }
 
@@ -1270,22 +1274,30 @@ fn a_size_the_window_does_not_take_is_drawn_ahead_once() {
     let window = ResizedWindow::open();
     let own = client_width(hwnd_of(window.shown.as_ref()));
     window.sizing(400);
-    assert_eq!(window.drawn.count(), 1);
+    assert_eq!(window.frame_counter.count(), 1);
     assert_ne!(told_width(window.shown.as_ref()), own);
     window.takes_paint();
     for (width, paints) in [(410, true), (420, false)] {
         window.sizing(width);
         assert_eq!(told_width(window.shown.as_ref()), own);
-        assert_eq!(window.drawn.count(), 1, "a proposal draws nothing now");
+        assert_eq!(
+            window.frame_counter.count(),
+            1,
+            "a proposal draws nothing now"
+        );
         assert_eq!(window.takes_paint(), paints, "its own size, once");
     }
     window.step(430);
-    assert_eq!(window.drawn.count(), 2, "the size it took is drawn");
+    assert_eq!(window.frame_counter.count(), 2, "the size it took is drawn");
     window.chain.on_present_left();
     window.drags_again();
     let own = client_width(hwnd_of(window.shown.as_ref()));
     window.sizing(440);
-    assert_eq!(window.drawn.count(), 3, "another drag may give its sizes");
+    assert_eq!(
+        window.frame_counter.count(),
+        3,
+        "another drag may give its sizes"
+    );
     window.takes_paint();
     window.drags_again();
     assert_eq!(told_width(window.shown.as_ref()), own);
@@ -1335,11 +1347,15 @@ fn a_drag_that_shows_an_outline_is_drawn_when_it_ends() {
     window.next_size(Some(NextSize::of_drag(false)));
     for width in [400, 410] {
         window.sizing(width);
-        assert_eq!(window.drawn.count(), 0);
+        assert_eq!(window.frame_counter.count(), 0);
         assert_eq!(told_width(window.shown.as_ref()), own);
     }
     window.step(420);
-    assert_eq!(window.drawn.count(), 1, "the size it has at the end");
+    assert_eq!(
+        window.frame_counter.count(),
+        1,
+        "the size it has at the end"
+    );
     window.close();
 }
 
@@ -1423,9 +1439,9 @@ fn a_proportion_at_the_least_size_is_drawn_ahead_too() {
         shown.admit_and_apply(command).expect("a window takes it");
     }
     let draws_a_step = |width| {
-        let before = window.drawn.count();
+        let before = window.frame_counter.count();
         window.step(width);
-        assert_eq!(window.drawn.count(), before + 1, "one frame a step");
+        assert_eq!(window.frame_counter.count(), before + 1, "one frame a step");
         assert_eq!(window.next_size(None), NextSize::Unknown, "{width}, taken");
         window.chain.on_present_left();
         window.width()
@@ -1471,7 +1487,7 @@ const SLICE: Duration = Duration::from_millis(50);
 struct ResizedWindow {
     shown: Rc<dyn HostWindow>,
     handler: Rc<RecordingWindowHandler>,
-    drawn: FrameCounter,
+    frame_counter: FrameCounter,
     chain: StandInChain,
     platform: WindowsPlatform,
 }
@@ -1479,7 +1495,7 @@ struct ResizedWindow {
 impl ResizedWindow {
     fn open() -> Self {
         let platform = WindowsPlatform::try_new().expect("native platform");
-        let (drawn, chain) = (
+        let (frame_counter, chain) = (
             FrameCounter::default(),
             StandInChain::new(FrameLatency::Balanced),
         );
@@ -1491,16 +1507,16 @@ impl ResizedWindow {
         let target = shown.surface_target();
         target.swap_chain_notify(Some(chain.told(FrameLatency::Balanced)));
         handler.react_to_frame({
-            let drawn = drawn.clone();
+            let frame_counter = frame_counter.clone();
             move |_| {
                 target.pre_present_notify(None, SwapChainStatistics::None);
-                drawn.0.fetch_add(1, Ordering::SeqCst);
+                frame_counter.0.fetch_add(1, Ordering::SeqCst);
             }
         });
         let window = Self {
             shown,
             handler,
-            drawn,
+            frame_counter,
             chain,
             platform,
         };
@@ -1600,7 +1616,7 @@ impl ResizedWindow {
 #[test]
 fn a_minimized_window_waits_for_no_room() {
     let platform = WindowsPlatform::try_new().expect("native platform");
-    let (drawn, chain) = (
+    let (frame_counter, chain) = (
         FrameCounter::default(),
         StandInChain::new(FrameLatency::Low),
     );
@@ -1612,25 +1628,29 @@ fn a_minimized_window_waits_for_no_room() {
     let target = window.surface_target();
     target.swap_chain_notify(Some(chain.told(FrameLatency::Low)));
     handler.react_to_frame({
-        let drawn = drawn.clone();
+        let frame_counter = frame_counter.clone();
         move |_| {
-            if drawn.0.fetch_add(1, Ordering::SeqCst) == 0 {
+            if frame_counter.0.fetch_add(1, Ordering::SeqCst) == 0 {
                 target.pre_present_notify(None, SwapChainStatistics::None);
             }
         }
     });
     let hwnd = hwnd_of(window.as_ref());
     send(hwnd, WM_PAINT, 0, 0);
-    assert_eq!(drawn.count(), 1, "the chain has room");
+    assert_eq!(frame_counter.count(), 1, "the chain has room");
     send(hwnd, WM_PAINT, 0, 0);
-    assert_eq!(drawn.count(), 1, "the chain is full");
+    assert_eq!(frame_counter.count(), 1, "the chain is full");
     window
         .admit_and_apply(WindowCommand::SetMode(WindowMode::Minimized))
         .expect("a window is minimized");
     assert!(!window.state().is_seen(), "the window shows nothing");
-    let before = drawn.count();
+    let before = frame_counter.count();
     send(hwnd, WM_PAINT, 0, 0);
-    assert_eq!(drawn.count(), before + 1, "its frame started at once");
+    assert_eq!(
+        frame_counter.count(),
+        before + 1,
+        "its frame started at once"
+    );
     window.close_for_cleanup();
 }
 

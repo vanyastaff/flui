@@ -253,11 +253,11 @@ impl HeldKeys {
     pub fn deliver(
         &mut self,
         stroke: Keystroke,
-        delivered: &mut DeliveryCount,
+        delivery_count: &mut DeliveryCount,
         post: impl FnOnce(Keystroke, u64) -> std::result::Result<(), SendFailure>,
     ) -> Result<()> {
         let flags = self.flags_after(stroke);
-        if let Err(failure) = delivered.send(&stroke, || post(stroke, flags)) {
+        if let Err(failure) = delivery_count.send(&stroke, || post(stroke, flags)) {
             if failure.is_partly_sent() {
                 self.record_part(stroke);
             }

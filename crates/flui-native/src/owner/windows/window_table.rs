@@ -57,7 +57,7 @@ impl<T> WindowTable<T> {
             .windows
             .borrow_mut()
             .insert(window.identity(), WindowEntry { window, value });
-        replaced.map(|kept| kept.value)
+        replaced.map(|window_entry| window_entry.value)
     }
 
     /// What `read` makes of `window`'s value, while the table keeps one for
@@ -66,8 +66,8 @@ impl<T> WindowTable<T> {
         self.windows
             .borrow()
             .get(&window.identity())
-            .filter(|kept| kept.window == window)
-            .map(|kept| read(&kept.value))
+            .filter(|window_entry| window_entry.window == window)
+            .map(|window_entry| read(&window_entry.value))
     }
 
     /// What `update` makes of `window`'s value, changing it in place.
@@ -79,8 +79,8 @@ impl<T> WindowTable<T> {
         self.windows
             .borrow_mut()
             .get_mut(&window.identity())
-            .filter(|kept| kept.window == window)
-            .map(|kept| update(&mut kept.value))
+            .filter(|window_entry| window_entry.window == window)
+            .map(|window_entry| update(&mut window_entry.value))
     }
 
     /// Whether the table keeps a value for no window.
@@ -93,15 +93,15 @@ impl<T> WindowTable<T> {
         self.windows
             .borrow()
             .values()
-            .find(|kept| kept.window.hwnd() == hwnd)
-            .map(|kept| kept.window)
+            .find(|window_entry| window_entry.window.hwnd() == hwnd)
+            .map(|window_entry| window_entry.window)
     }
 
     /// Take out the value kept for the window `identity` names, for the
     /// caller to end with the table released.
     pub(crate) fn take(&self, identity: WindowIdentity) -> Option<(WindowRef, T)> {
-        let kept = self.windows.borrow_mut().remove(&identity)?;
-        Some((kept.window, kept.value))
+        let window_entry = self.windows.borrow_mut().remove(&identity)?;
+        Some((window_entry.window, window_entry.value))
     }
 
     /// At a window's last message: take out what is left of the window `hwnd`

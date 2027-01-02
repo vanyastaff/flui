@@ -360,7 +360,7 @@ fn hold_on_both_sizes(
     let [small_rows, large_rows] = SCALING_ROWS;
     let (small_work, small) = change_cost(small_rows, change);
     let (large_work, large) = change_cost(large_rows, change);
-    let held = baselines().hold_scaling(
+    let baseline_holds = baselines().hold_scaling(
         (small_name, &work(small_work), &small),
         (large_name, &work(large_work), &large),
     );
@@ -370,7 +370,7 @@ fn hold_on_both_sizes(
         small_work, large_work,
         "a change of one bar does the same work over {small_rows} rows as over {large_rows}"
     );
-    (held, small_work)
+    (baseline_holds, small_work)
 }
 
 /// A bar's width changes: its row, a relayout boundary, lays it out again

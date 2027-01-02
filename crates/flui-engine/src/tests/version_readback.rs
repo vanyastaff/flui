@@ -847,7 +847,7 @@ fn full_frame(
         "{:?}",
         capture.last_plan()
     );
-    drawn(capture)
+    frame_readback(capture)
 }
 
 /// How many of the pixels of `a` and `b` differ.
@@ -951,7 +951,7 @@ struct FrameReadback {
     pixels: Vec<u8>,
 }
 
-fn drawn(capture: &RetainedCapture) -> FrameReadback {
+fn frame_readback(capture: &RetainedCapture) -> FrameReadback {
     FrameReadback {
         counters: capture.counters(),
         ir: capture

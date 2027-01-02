@@ -29,7 +29,7 @@ pub(crate) fn renderer_or_skip() -> Option<HeadlessRenderer> {
     let renderer = Capability::Gpu.tried(made);
     if let Some(why) = why {
         match run().without_renderer(STORE.as_ref(), "the engine's goldens", &why) {
-            Ok(held) => eprintln!("skipping: {held:?}"),
+            Ok(golden_match) => eprintln!("skipping: {golden_match:?}"),
             Err(failure) => panic!("{failure}"),
         }
     }

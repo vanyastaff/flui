@@ -748,7 +748,7 @@ mod input {
         /// Whether this browser has `EditContext`, decided when the window
         /// opens.
         edit_context: bool,
-        attached: RefCell<Option<AttachedField>>,
+        attached_field: RefCell<Option<AttachedField>>,
         /// The requests made while the host is inside a call into a store.
         queue: HostQueue<MirrorHostOp>,
         retired: Cell<bool>,
@@ -860,7 +860,7 @@ mod input {
                 keys: Rc::clone(&window.keys),
                 field: Rc::clone(&window.field),
                 edit_context: has_edit_context(),
-                attached: RefCell::new(None),
+                attached_field: RefCell::new(None),
                 queue: HostQueue::new(),
                 retired: Cell::new(false),
                 resync_queued: RefCell::default(),
@@ -996,10 +996,10 @@ mod input {
             let tap = self.taps.get().and_then(|taps| taps.checked_add(1));
             self.taps.set(tap);
             let served = self
-                .attached
+                .attached_field
                 .borrow()
                 .as_ref()
-                .map(|attached| Rc::clone(&attached.surface));
+                .map(|attached_field| Rc::clone(&attached_field.surface));
             match served.as_deref() {
                 Some(Surface::Editor {
                     element,
@@ -1049,10 +1049,10 @@ mod input {
         /// listener, for the window's life ([`Self::gesture_listeners`]).
         fn forward_canvas_focus(&self) {
             let served = self
-                .attached
+                .attached_field
                 .borrow()
                 .as_ref()
-                .map(|attached| Rc::clone(&attached.surface));
+                .map(|attached_field| Rc::clone(&attached_field.surface));
             let target = match served.as_deref() {
                 Some(Surface::Editor {
                     element,
@@ -1158,11 +1158,12 @@ mod input {
         /// moves to the field it names, or back to the canvas, once the
         /// current task ends, as the host may be changing its elements now.
         fn field_changed(&self) {
-            let found = self
-                .attached
-                .borrow()
-                .as_ref()
-                .map(|attached| (Rc::clone(&attached.store), Rc::clone(&attached.surface)));
+            let found = self.attached_field.borrow().as_ref().map(|attached_field| {
+                (
+                    Rc::clone(&attached_field.store),
+                    Rc::clone(&attached_field.surface),
+                )
+            });
             let Some((store, surface)) = found else {
                 return;
             };
@@ -1256,12 +1257,12 @@ mod input {
 
         /// Take the served field's surface down.
         fn detach(&self) {
-            let attached = self.attached.borrow_mut().take();
+            let attached_field = self.attached_field.borrow_mut().take();
             let Some(AttachedField {
                 store,
                 surface,
                 _listeners: listeners,
-            }) = attached
+            }) = attached_field
             else {
                 return;
             };
@@ -1340,7 +1341,7 @@ mod input {
             if !hidden {
                 self.unfocus_hidden();
             }
-            let attached = match field {
+            let attached_field = match field {
                 Some(field) => self.attach_editor(&store, &text, selection, field, false),
                 None if self.edit_context => self.attach_context(&store, &text, selection),
                 None => self.hidden_element().and_then(|element| {
@@ -1349,13 +1350,13 @@ mod input {
                     self.attach_editor(&store, &text, selection, element, true)
                 }),
             };
-            match attached {
-                Ok(attached) => {
+            match attached_field {
+                Ok(attached_field) => {
                     let observer: Rc<dyn TextStoreObserver> = Rc::new(SurfaceObserver {
                         input: self.this.clone(),
-                        surface: Rc::downgrade(&attached.surface),
+                        surface: Rc::downgrade(&attached_field.surface),
                     });
-                    *self.attached.borrow_mut() = Some(attached);
+                    *self.attached_field.borrow_mut() = Some(attached_field);
                     contain_owner_callback(|| store.set_observer(Some(observer)));
                     self.push_bounds();
                 }
@@ -1451,8 +1452,10 @@ mod input {
         fn refresh_input_hints(&self, surface: &Surface) {
             // The store is user code and may call back into the host: ask it with
             // no borrow of the attachment held.
-            let store = match self.attached.try_borrow() {
-                Ok(attached) => attached.as_ref().map(|attached| Rc::clone(&attached.store)),
+            let store = match self.attached_field.try_borrow() {
+                Ok(attached_field) => attached_field
+                    .as_ref()
+                    .map(|attached_field| Rc::clone(&attached_field.store)),
                 Err(_) => None,
             };
             let Some(store) = store else {
@@ -1643,10 +1646,10 @@ mod input {
         /// and the selection.
         fn read_editor(&self, composing: bool) {
             let surface = self
-                .attached
+                .attached_field
                 .borrow()
                 .as_ref()
-                .map(|attached| Rc::clone(&attached.surface));
+                .map(|attached_field| Rc::clone(&attached_field.surface));
             let Some(surface) = surface else {
                 return;
             };
@@ -1728,10 +1731,17 @@ mod input {
                     return;
                 };
                 let current = !self.retired.get()
-                    && self.attached.borrow().as_ref().is_some_and(|attached| {
-                        Rc::ptr_eq(&attached.store, &store)
-                            && std::ptr::eq::<Surface>(Rc::as_ref(&attached.surface), surface)
-                    });
+                    && self
+                        .attached_field
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|attached_field| {
+                            Rc::ptr_eq(&attached_field.store, &store)
+                                && std::ptr::eq::<Surface>(
+                                    Rc::as_ref(&attached_field.surface),
+                                    surface,
+                                )
+                        });
                 if current && !composing {
                     self.end_browser_composition();
                 }
@@ -1782,11 +1792,12 @@ mod input {
         /// Tell the surface where the field and its selection are, so the input
         /// method's window sits beside the caret.
         fn push_bounds(&self) {
-            let found = self
-                .attached
-                .borrow()
-                .as_ref()
-                .map(|attached| (Rc::clone(&attached.store), Rc::clone(&attached.surface)));
+            let found = self.attached_field.borrow().as_ref().map(|attached_field| {
+                (
+                    Rc::clone(&attached_field.store),
+                    Rc::clone(&attached_field.surface),
+                )
+            });
             let Some((store, surface)) = found else {
                 return;
             };
@@ -1840,11 +1851,12 @@ mod input {
         /// The bounds of each character of `start..end`, which the input method
         /// asked for.
         fn push_character_bounds(&self, start: u32, end: u32) {
-            let found = self
-                .attached
-                .borrow()
-                .as_ref()
-                .map(|attached| (Rc::clone(&attached.store), Rc::clone(&attached.surface)));
+            let found = self.attached_field.borrow().as_ref().map(|attached_field| {
+                (
+                    Rc::clone(&attached_field.store),
+                    Rc::clone(&attached_field.surface),
+                )
+            });
             let Some((store, surface)) = found else {
                 return;
             };
@@ -1918,10 +1930,10 @@ mod input {
             }
             self.keys.set_composing(false);
             let surface = self
-                .attached
+                .attached_field
                 .borrow()
                 .as_ref()
-                .map(|attached| Rc::clone(&attached.surface));
+                .map(|attached_field| Rc::clone(&attached_field.surface));
             match surface.as_deref() {
                 Some(Surface::Context(context)) => {
                     let element: &web_sys::HtmlElement = self.canvas.unchecked_ref();
@@ -2014,10 +2026,10 @@ mod input {
         }
 
         fn focused(&self) -> Option<Rc<dyn TextStore>> {
-            self.attached
+            self.attached_field
                 .borrow()
                 .as_ref()
-                .map(|attached| Rc::clone(&attached.store))
+                .map(|attached_field| Rc::clone(&attached_field.store))
         }
 
         fn leave(&self) {

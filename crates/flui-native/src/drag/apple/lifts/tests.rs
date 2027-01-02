@@ -143,12 +143,12 @@ fn each_hook_is_called_at_most_once_and_the_end_always() {
         }
         signal(&lifts, 1, Signal::Retire);
         for log in logs {
-            let heard = log.borrow();
+            let source_events = log.borrow();
             let shape = matches!(
-                heard[..],
+                source_events[..],
                 [SourceEvent::Ended(_)] | [SourceEvent::Began, SourceEvent::Ended(_)]
             );
-            assert!(shape, "{signals:?}: {heard:?}");
+            assert!(shape, "{signals:?}: {source_events:?}");
         }
     }
 }

@@ -342,16 +342,16 @@ const PAGE: Size<f64> = Size::new(100.0, 80.0);
 /// goes from the page once a frame without it is on the screen.
 #[wasm_bindgen_test]
 async fn a_view_stands_where_the_frame_on_the_screen_has_it() {
-    let shown = ViewWindow::on(fresh_canvas);
+    let view_window = ViewWindow::on(fresh_canvas);
     assert_eq!(
         stage_elements(),
         0,
         "a window with no view has a page as it was"
     );
-    let map = shown.mount("map", PAGE).await;
+    let map = view_window.mount("map", PAGE).await;
     assert!(!is_seen("map"));
 
-    shown.frame(&[(
+    view_window.frame(&[(
         map,
         PAGE,
         at(20.0, 10.0),
@@ -362,18 +362,18 @@ async fn a_view_stands_where_the_frame_on_the_screen_has_it() {
 
     // Scrolled half out under a bar, twice as large.
     let scrolled = at(20.0, -40.0) * Matrix4::scaling(2.0, 2.0, 1.0);
-    shown.frame(&[(
+    view_window.frame(&[(
         map,
         PAGE,
         scrolled,
         Rect::from_ltrb(20.0, 30.0, 220.0, 120.0),
     )]);
     assert_stands("map", [20.0, -40.0, 200.0, 160.0]);
-    shown.presses(map, &[Rect::from_ltrb(0.0, 0.0, 300.0, 200.0)]);
+    view_window.presses(map, &[Rect::from_ltrb(0.0, 0.0, 300.0, 200.0)]);
     assert_eq!(pressed(25.0, 35.0), "map");
     assert_ne!(pressed(25.0, 25.0), "map", "the bar is over it");
 
-    let layer = shown.canvas.window.surface_target();
+    let layer = view_window.canvas.window.surface_target();
     layer.native_views_of_frame(NativeViewsOfFrame::placed(&[]));
     layer.native_views_settled(false);
     assert!(
@@ -381,10 +381,10 @@ async fn a_view_stands_where_the_frame_on_the_screen_has_it() {
         "a frame that was not presented changes nothing"
     );
 
-    shown.ask(NativeViewCommand::Unmount(map));
+    view_window.ask(NativeViewCommand::Unmount(map));
     wait(20).await;
     assert_eq!(loads("map"), 1, "the frame on the screen still shows it");
-    shown.frame(&[]);
+    view_window.frame(&[]);
     assert!(until(|| loads("map") == -1).await, "it is out of the page");
 }
 
@@ -392,9 +392,9 @@ async fn a_view_stands_where_the_frame_on_the_screen_has_it() {
 /// hears it as it hears one on the canvas.
 #[wasm_bindgen_test]
 async fn a_press_goes_to_the_view_in_its_parts_and_to_the_window_elsewhere() {
-    let shown = ViewWindow::on(page_canvas);
-    let map = shown.mount("map", PAGE).await;
-    shown.frame(&[(
+    let view_window = ViewWindow::on(page_canvas);
+    let map = view_window.mount("map", PAGE).await;
+    view_window.frame(&[(
         map,
         PAGE,
         at(20.0, 10.0),
@@ -406,7 +406,7 @@ async fn a_press_goes_to_the_view_in_its_parts_and_to_the_window_elsewhere() {
         "no part is its own yet"
     );
     // A button of the application's lies over the middle.
-    shown.presses(
+    view_window.presses(
         map,
         &[
             Rect::from_ltrb(20.0, 10.0, 120.0, 40.0),
@@ -423,13 +423,13 @@ async fn a_press_goes_to_the_view_in_its_parts_and_to_the_window_elsewhere() {
         assert_eq!(pressed(60.0, y), whose, "at {y}");
     }
     for does in [false, true] {
-        shown.ask(NativeViewCommand::ShowToReaders(map, does));
+        view_window.ask(NativeViewCommand::ShowToReaders(map, does));
         assert!(until(|| is_read("map") == does).await, "read: {does}");
     }
 
-    shown.canvas.handler.take_calls();
+    view_window.canvas.handler.take_calls();
     press_and_lift(60.0, 50.0);
-    let positions: Vec<_> = (shown.canvas.handler.take_calls().into_iter())
+    let positions: Vec<_> = (view_window.canvas.handler.take_calls().into_iter())
         .filter_map(|call| match call {
             HandlerCall::Input(PlatformInput::Pointer(PointerEvent::Down(press))) => Some((
                 "down",
@@ -446,7 +446,7 @@ async fn a_press_goes_to_the_view_in_its_parts_and_to_the_window_elsewhere() {
         .collect();
     assert_eq!(positions, [("down", 60.0, 50.0), ("up", 60.0, 50.0)]);
 
-    shown
+    view_window
         .canvas
         .window
         .set_cursor(&Cursor::Icon(CursorIcon::Pointer))
@@ -457,10 +457,10 @@ async fn a_press_goes_to_the_view_in_its_parts_and_to_the_window_elsewhere() {
 /// Two views change places with no page loaded anew, as a move in the document would have it.
 #[wasm_bindgen_test]
 async fn views_stand_over_each_other_as_the_frame_paints_them() {
-    let shown = ViewWindow::on(fresh_canvas);
+    let view_window = ViewWindow::on(fresh_canvas);
     let (map, film) = (
-        shown.mount("map", PAGE).await,
-        shown.mount("film", PAGE).await,
+        view_window.mount("map", PAGE).await,
+        view_window.mount("film", PAGE).await,
     );
     let place = |view| {
         (
@@ -470,9 +470,9 @@ async fn views_stand_over_each_other_as_the_frame_paints_them() {
             Rect::from_ltrb(0.0, 0.0, 100.0, 80.0),
         )
     };
-    shown.presses(map, &[Rect::from_ltrb(0.0, 0.0, 100.0, 80.0)]);
+    view_window.presses(map, &[Rect::from_ltrb(0.0, 0.0, 100.0, 80.0)]);
     for (order, over) in [([map, film], "film"), ([film, map], "map")] {
-        shown.frame(&order.map(place));
+        view_window.frame(&order.map(place));
         assert_eq!(pressed(50.0, 40.0), over);
     }
     assert_eq!((loads("map"), loads("film")), (1, 1));
@@ -486,22 +486,22 @@ async fn a_page_that_lays_its_canvas_out_anew_has_the_views_with_it() {
         page_canvas();
         move_the_page_around();
     }
-    let shown = ViewWindow::on(held_canvas);
+    let view_window = ViewWindow::on(held_canvas);
     let before = canvas_attributes();
-    let map = shown.mount("map", PAGE).await;
+    let map = view_window.mount("map", PAGE).await;
     let place = (
         map,
         PAGE,
         at(20.0, 10.0),
         Rect::from_ltrb(20.0, 10.0, 120.0, 90.0),
     );
-    shown.frame(&[place]);
+    view_window.frame(&[place]);
     // By the page's half.
     assert_stands("map", [10.0, 5.0, 50.0, 40.0]);
     push_the_canvas_down();
-    shown.frame(&[place]);
+    view_window.frame(&[place]);
     assert_stands("map", [10.0, 5.0, 50.0, 40.0]);
-    shown.presses(map, &[Rect::from_ltrb(20.0, 10.0, 120.0, 90.0)]);
+    view_window.presses(map, &[Rect::from_ltrb(20.0, 10.0, 120.0, 90.0)]);
     assert_eq!(pressed(30.0, 20.0), "map");
 
     assert_ne!(
@@ -509,13 +509,13 @@ async fn a_page_that_lays_its_canvas_out_anew_has_the_views_with_it() {
         before,
         "the canvas lies over the views"
     );
-    shown.ask(NativeViewCommand::Unmount(map));
-    shown.frame(&[]);
+    view_window.ask(NativeViewCommand::Unmount(map));
+    view_window.frame(&[]);
     assert!(until(|| stage_elements() == 0).await, "with the last view");
     assert_eq!(canvas_attributes(), before);
-    shown.mount("map", PAGE).await;
+    view_window.mount("map", PAGE).await;
     assert_eq!(stage_elements(), 2, "and back with the next");
-    drop(shown);
+    drop(view_window);
     assert_eq!(stage_elements(), 0);
     let_the_page_go();
 }
@@ -524,10 +524,10 @@ async fn a_page_that_lays_its_canvas_out_anew_has_the_views_with_it() {
 /// the page is back, and then lies over the views as in any page.
 #[wasm_bindgen_test]
 async fn a_view_that_comes_while_the_canvas_fills_the_screen_lies_under_it_after() {
-    let shown = ViewWindow::on(page_canvas);
+    let view_window = ViewWindow::on(page_canvas);
     lay_the_canvas_over_the_screen(true);
     fill_the_screen(true);
-    shown.mount("map", PAGE).await;
+    view_window.mount("map", PAGE).await;
     let filled = canvas_takes();
     lay_the_canvas_over_the_screen(false);
     fill_the_screen(false);
@@ -540,18 +540,18 @@ async fn a_view_that_comes_while_the_canvas_fills_the_screen_lies_under_it_after
 /// pointer stays for the release, and goes with it.
 #[wasm_bindgen_test]
 async fn a_press_under_way_outlives_the_last_view() {
-    let shown = ViewWindow::on(fresh_canvas);
-    let map = shown.mount("map", PAGE).await;
-    shown.frame(&[]);
-    shown.canvas.handler.take_calls();
+    let view_window = ViewWindow::on(fresh_canvas);
+    let map = view_window.mount("map", PAGE).await;
+    view_window.frame(&[]);
+    view_window.canvas.handler.take_calls();
     press_on(60.0, 50.0);
-    shown.ask(NativeViewCommand::Unmount(map));
-    shown.frame(&[]);
+    view_window.ask(NativeViewCommand::Unmount(map));
+    view_window.frame(&[]);
     assert!(until(|| loads("map") == -1).await, "the view is gone");
     assert_eq!(stage_elements(), 2);
     lift(60.0, 50.0);
     assert!(until(|| stage_elements() == 0).await);
-    let is_lifted = shown.canvas.handler.take_calls().iter().any(|call| {
+    let is_lifted = view_window.canvas.handler.take_calls().iter().any(|call| {
         matches!(
             call,
             HandlerCall::Input(PlatformInput::Pointer(PointerEvent::Up(_)))
@@ -564,12 +564,12 @@ async fn a_press_under_way_outlives_the_last_view() {
 /// the pane in the page.
 #[wasm_bindgen_test]
 async fn a_press_that_ended_unheard_keeps_no_pane() {
-    let shown = ViewWindow::on(fresh_canvas);
-    let map = shown.mount("map", PAGE).await;
-    shown.frame(&[]);
+    let view_window = ViewWindow::on(fresh_canvas);
+    let map = view_window.mount("map", PAGE).await;
+    view_window.frame(&[]);
     press_on(60.0, 50.0);
-    shown.ask(NativeViewCommand::Unmount(map));
-    shown.frame(&[]);
+    view_window.ask(NativeViewCommand::Unmount(map));
+    view_window.frame(&[]);
     assert!(until(|| loads("map") == -1).await, "the view is gone");
     assert_eq!(stage_elements(), 2);
     hover(60.0, 50.0);
@@ -581,9 +581,9 @@ async fn a_press_that_ended_unheard_keeps_no_pane() {
 #[wasm_bindgen_test]
 async fn a_tap_on_the_pane_focuses_the_editor_in_its_handler() {
     let _hidden = super::EditContextHidden::hide();
-    let shown = ViewWindow::on(fresh_canvas);
-    let _map = shown.mount("map", PAGE).await;
-    shown.frame(&[]);
+    let view_window = ViewWindow::on(fresh_canvas);
+    let _map = view_window.mount("map", PAGE).await;
+    view_window.frame(&[]);
     super::blur_all();
     tap_at(60.0, 50.0);
     assert_eq!(super::page_focus(), "editor");
@@ -592,9 +592,9 @@ async fn a_tap_on_the_pane_focuses_the_editor_in_its_handler() {
 /// A canvas that grows has the pane over all of it before the next frame.
 #[wasm_bindgen_test]
 async fn the_pane_grows_with_the_canvas() {
-    let shown = ViewWindow::on(page_canvas);
-    let _map = shown.mount("map", PAGE).await;
-    shown.frame(&[]);
+    let view_window = ViewWindow::on(page_canvas);
+    let _map = view_window.mount("map", PAGE).await;
+    view_window.frame(&[]);
     assert_ne!(pressed(60.0, 230.0), "flui-pointer");
     grow_the_canvas();
     assert!(until(|| pressed(60.0, 230.0) == "flui-pointer").await);
@@ -604,9 +604,9 @@ async fn the_pane_grows_with_the_canvas() {
 /// it into sight, not the browser, which would take the view off its hole.
 #[wasm_bindgen_test]
 async fn a_field_below_the_cut_keeps_the_view_on_its_hole() {
-    let shown = ViewWindow::on(fresh_canvas);
-    let form = shown.mount_of("form", fields("form"), PAGE).await;
-    shown.frame(&[(
+    let view_window = ViewWindow::on(fresh_canvas);
+    let form = view_window.mount_of("form", fields("form"), PAGE).await;
+    view_window.frame(&[(
         form,
         PAGE,
         at(20.0, 10.0),
@@ -621,16 +621,16 @@ async fn a_field_below_the_cut_keeps_the_view_on_its_hole() {
 /// of, and the window is told of each.
 #[wasm_bindgen_test]
 async fn the_focus_goes_from_one_view_to_another() {
-    let shown = ViewWindow::on(fresh_canvas);
+    let view_window = ViewWindow::on(fresh_canvas);
     let (form, search) = (
-        shown.mount_of("form", fields("form"), PAGE).await,
-        shown.mount_of("search", fields("search"), PAGE).await,
+        view_window.mount_of("form", fields("form"), PAGE).await,
+        view_window.mount_of("search", fields("search"), PAGE).await,
     );
     let place = Rect::from_ltrb(0.0, 0.0, 100.0, 80.0);
-    shown.frame(&[form, search].map(|view| (view, PAGE, at(0.0, 0.0), place)));
+    view_window.frame(&[form, search].map(|view| (view, PAGE, at(0.0, 0.0), place)));
     assert!(focus_pane());
     let has_it = |view| {
-        let heard = shown.heard(view).into_iter();
+        let heard = view_window.heard(view).into_iter();
         let word = |event| match event {
             NativeViewEvent::Focused => Some(true),
             NativeViewEvent::Unfocused => Some(false),
@@ -652,10 +652,10 @@ async fn the_focus_goes_from_one_view_to_another() {
 /// A canvas of the page's own that fills the screen is all the browser shows: no view is placed.
 #[wasm_bindgen_test]
 async fn a_page_canvas_alone_on_the_screen_covers_the_views() {
-    let shown = ViewWindow::on(page_canvas);
-    shown.mount("map", PAGE).await;
+    let view_window = ViewWindow::on(page_canvas);
+    view_window.mount("map", PAGE).await;
     let is_covered = || {
-        let target = shown.canvas.window.surface_target();
+        let target = view_window.canvas.window.surface_target();
         target.native_view_layer().map(|layer| layer.is_covered)
     };
     assert_eq!((is_covered(), canvas_takes()), (Some(false), "none".into()));
@@ -674,9 +674,9 @@ async fn a_page_canvas_alone_on_the_screen_covers_the_views() {
 /// canvas by a press on the window.
 #[wasm_bindgen_test]
 async fn the_focus_goes_into_a_view_and_comes_back() {
-    let shown = ViewWindow::on(fresh_canvas);
-    let map = shown.mount("map", PAGE).await;
-    shown.frame(&[(
+    let view_window = ViewWindow::on(fresh_canvas);
+    let map = view_window.mount("map", PAGE).await;
+    view_window.frame(&[(
         map,
         PAGE,
         at(0.0, 0.0),
@@ -684,11 +684,11 @@ async fn the_focus_goes_into_a_view_and_comes_back() {
     )]);
     assert!(focus_pane(), "a press on the window focuses the canvas");
     wait(20).await;
-    shown.canvas.active.borrow_mut().clear();
+    view_window.canvas.active.borrow_mut().clear();
 
     assert!(focus_in_the_frame("map"));
     let focused = || {
-        let heard = shown.heard(map);
+        let heard = view_window.heard(map);
         heard
             .iter()
             .filter(|event| **event == NativeViewEvent::Focused)
@@ -699,7 +699,7 @@ async fn the_focus_goes_into_a_view_and_comes_back() {
     wait(20).await;
     assert_eq!(focused(), 1);
     assert_eq!(
-        *shown.canvas.active.borrow(),
+        *view_window.canvas.active.borrow(),
         [false; 0],
         "the window kept the focus"
     );
@@ -709,16 +709,16 @@ async fn the_focus_goes_into_a_view_and_comes_back() {
 /// takes the focus back by its own word. Around a view without the focus Tab finds nothing.
 #[wasm_bindgen_test]
 async fn the_focus_leaves_a_view_for_the_window() {
-    let shown = ViewWindow::on(fresh_canvas);
+    let view_window = ViewWindow::on(fresh_canvas);
     let views = [
-        shown.mount("map", PAGE).await,
-        shown.mount("film", PAGE).await,
+        view_window.mount("map", PAGE).await,
+        view_window.mount("film", PAGE).await,
     ];
     let place = Rect::from_ltrb(0.0, 0.0, 100.0, 80.0);
-    shown.frame(&views.map(|view| (view, PAGE, at(0.0, 0.0), place)));
+    view_window.frame(&views.map(|view| (view, PAGE, at(0.0, 0.0), place)));
     assert!(focus_pane());
     let left = |view| {
-        let heard = shown.heard(view).into_iter();
+        let heard = view_window.heard(view).into_iter();
         heard
             .filter(|event| matches!(event, NativeViewEvent::Leaves(_)))
             .collect::<Vec<_>>()
@@ -738,9 +738,9 @@ async fn the_focus_leaves_a_view_for_the_window() {
     assert_eq!(left(views[1]), []);
 
     assert!(focus_in_the_frame("film"));
-    shown.ask(NativeViewCommand::Unfocus(views[0]));
+    view_window.ask(NativeViewCommand::Unfocus(views[0]));
     wait(20).await;
     assert!(!has_the_canvas_focus(), "the other view has it");
-    shown.ask(NativeViewCommand::Unfocus(views[1]));
+    view_window.ask(NativeViewCommand::Unfocus(views[1]));
     assert!(until(has_the_canvas_focus).await);
 }

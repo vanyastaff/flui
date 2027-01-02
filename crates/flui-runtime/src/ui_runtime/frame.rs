@@ -795,8 +795,8 @@ impl UiRuntime {
         // Phase 4: apply the patch and publish the version.
         presentation.enter_segment_phase(SegmentPhase::Scene);
         presentation.tell_time_line(FrameFact::SceneBegan);
-        let produced = scene.apply(target);
-        let outcome = match produced {
+        let patch_outcome = scene.apply(target);
+        let outcome = match patch_outcome {
             crate::presentation_scene::PatchOutcome::Applied { version, released } => {
                 // The pipeline's probes, input regions, leader watches and
                 // follower hit-testing read the applied version.

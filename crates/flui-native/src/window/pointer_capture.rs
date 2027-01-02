@@ -119,7 +119,7 @@ pub(crate) struct CaptureStep<W> {
 #[derive(Debug, Clone)]
 pub(crate) struct CaptureOwner<W> {
     wanted: Option<W>,
-    held: CaptureHold<W>,
+    capture_hold: CaptureHold<W>,
     /// The answer the owner waits for; no call is made while it waits.
     pending: Option<Pending<W>>,
     /// Whether the Activity window has the focus, as `FluiView` last said;
@@ -131,7 +131,7 @@ impl<W> Default for CaptureOwner<W> {
     fn default() -> Self {
         Self {
             wanted: None,
-            held: CaptureHold::Free,
+            capture_hold: CaptureHold::Free,
             pending: None,
             focused: true,
         }
@@ -143,7 +143,7 @@ impl<W: Copy + Eq> CaptureOwner<W> {
     /// publishes the lock (the steps report each change of it).
     #[cfg(test)]
     pub(crate) fn holder(&self) -> Option<W> {
-        self.held.holder()
+        self.capture_hold.holder()
     }
 
     /// `window` asks for the mouse. While the Activity window is unfocused
@@ -153,7 +153,7 @@ impl<W: Copy + Eq> CaptureOwner<W> {
         if self.focused {
             self.wanted = Some(window);
         }
-        self.settle(self.held)
+        self.settle(self.capture_hold)
     }
 
     /// `window` lets go (its release command, or its retirement); a window
@@ -162,7 +162,7 @@ impl<W: Copy + Eq> CaptureOwner<W> {
         if self.wanted == Some(window) {
             self.wanted = None;
         }
-        self.settle(self.held)
+        self.settle(self.capture_hold)
     }
 
     /// The system answered (`onPointerCaptureChange`): the capture is held or
@@ -172,9 +172,9 @@ impl<W: Copy + Eq> CaptureOwner<W> {
     /// capture the system ends on its own, ends what the windows wanted too,
     /// so nothing takes the mouse again unasked.
     pub(crate) fn answered(&mut self, has_capture: bool) -> CaptureStep<W> {
-        let before = self.held;
+        let before = self.capture_hold;
         let pending = self.pending.take();
-        self.held = match (has_capture, pending) {
+        self.capture_hold = match (has_capture, pending) {
             (true, Some(Pending::Call(CaptureCall::Request(window))))
                 if self.wanted == Some(window) =>
             {
@@ -205,7 +205,7 @@ impl<W: Copy + Eq> CaptureOwner<W> {
     /// wait it finds is forgotten, so a `false` that never came cannot hold
     /// the owner for good.
     pub(crate) fn focus_changed(&mut self, focused: bool) -> CaptureStep<W> {
-        let before = self.held;
+        let before = self.capture_hold;
         if self.focused == focused {
             return self.settle(before);
         }
@@ -236,7 +236,7 @@ impl<W: Copy + Eq> CaptureOwner<W> {
         let call = if self.pending.is_some() || !self.focused {
             None
         } else {
-            match (self.wanted, self.held) {
+            match (self.wanted, self.capture_hold) {
                 (Some(window), CaptureHold::Free) => Some(CaptureCall::Request(window)),
                 (Some(window), CaptureHold::For(holder)) if holder == window => None,
                 (None, CaptureHold::Free) => None,
@@ -246,7 +246,7 @@ impl<W: Copy + Eq> CaptureOwner<W> {
         if let Some(call) = call {
             self.pending = Some(Pending::Call(call));
         }
-        let (was, now) = (before.holder(), self.held.holder());
+        let (was, now) = (before.holder(), self.capture_hold.holder());
         let changed = if was == now {
             [None, None]
         } else {

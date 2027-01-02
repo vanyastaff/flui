@@ -1547,7 +1547,7 @@ fn a_break_an_input_method_writes_beside_a_chip_leaves_the_chip() {
 /// Red-check: take a refused line break for written text.
 /// ```diff
 /// src/text/text_store.rs
-/// -replaced.record(&range, kept.len());
+/// -            replaced_ranges.record(&range, kept.len());
 /// +
 /// ```
 #[test]

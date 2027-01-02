@@ -46,7 +46,7 @@ pub struct MenuTable<C> {
     /// Every entry of the menu drawn last, each submenu ahead of its entries.
     shown: Vec<DrawnEntry<C>>,
     /// The commands no longer in the menu, the last to leave at the back.
-    retired: VecDeque<RetiredCommand<C>>,
+    retired_commands: VecDeque<RetiredCommand<C>>,
     /// The ids in the picture that is open, in order, each with whether the user
     /// can choose it there. Those stay known.
     open: Vec<(MenuEntryId, bool)>,
@@ -101,7 +101,7 @@ impl<C> Default for MenuTable<C> {
     fn default() -> Self {
         Self {
             shown: Vec::new(),
-            retired: VecDeque::new(),
+            retired_commands: VecDeque::new(),
             open: Vec::new(),
             replaced: Vec::new(),
             given: None,
@@ -142,15 +142,15 @@ impl<C: Clone + Eq> MenuTable<C> {
         // of it runs until the table is whole.
         self.given = given;
         let mut dropped = Vec::new();
-        for (known, is_kept) in std::mem::replace(&mut self.shown, shown)
+        for (drawn_entry, is_kept) in std::mem::replace(&mut self.shown, shown)
             .into_iter()
             .zip(kept)
         {
-            match known.what {
+            match drawn_entry.what {
                 What::Command { command, .. } if is_kept => {
-                    let is_first = !self.replaced.iter().any(|(id, _)| *id == known.id);
-                    if is_first && offered(&self.open, known.id).is_some() {
-                        self.replaced.push((known.id, command));
+                    let is_first = !self.replaced.iter().any(|(id, _)| *id == drawn_entry.id);
+                    if is_first && offered(&self.open, drawn_entry.id).is_some() {
+                        self.replaced.push((drawn_entry.id, command));
                     } else {
                         dropped.push(command);
                     }
@@ -158,8 +158,8 @@ impl<C: Clone + Eq> MenuTable<C> {
                 What::Command {
                     command,
                     is_enabled,
-                } => self.retired.push_back(RetiredCommand {
-                    id: known.id,
+                } => self.retired_commands.push_back(RetiredCommand {
+                    id: drawn_entry.id,
                     command,
                     is_enabled,
                 }),
@@ -210,8 +210,8 @@ impl<C: Clone + Eq> MenuTable<C> {
         {
             return MenuChoice::Command(command.clone());
         }
-        if let Some(known) = self.shown.iter().find(|known| known.id == id) {
-            return match &known.what {
+        if let Some(drawn_entry) = self.shown.iter().find(|drawn_entry| drawn_entry.id == id) {
+            return match &drawn_entry.what {
                 What::Command {
                     command,
                     is_enabled,
@@ -221,7 +221,11 @@ impl<C: Clone + Eq> MenuTable<C> {
                 }
             };
         }
-        if let Some(known) = self.retired.iter().find(|retired| retired.id == id) {
+        if let Some(known) = self
+            .retired_commands
+            .iter()
+            .find(|retired_command| retired_command.id == id)
+        {
             return if known.is_enabled || self.is_offered(id) {
                 MenuChoice::Command(known.command.clone())
             } else {
@@ -247,25 +251,25 @@ impl<C: Clone + Eq> MenuTable<C> {
         let open = &self.open;
         let is_open = |id| offered(open, id).is_some();
         let mut spare = self
-            .retired
+            .retired_commands
             .iter()
-            .filter(|retired| !is_open(retired.id))
+            .filter(|retired_command| !is_open(retired_command.id))
             .count()
             .saturating_sub(Self::REMEMBERED);
         if spare == 0 {
             return Vec::new();
         }
         let mut forgotten = Vec::with_capacity(spare);
-        let mut kept = VecDeque::with_capacity(self.retired.len() - spare);
-        for retired in std::mem::take(&mut self.retired) {
-            if spare > 0 && !is_open(retired.id) {
+        let mut kept = VecDeque::with_capacity(self.retired_commands.len() - spare);
+        for retired_command in std::mem::take(&mut self.retired_commands) {
+            if spare > 0 && !is_open(retired_command.id) {
                 spare -= 1;
-                forgotten.push(retired.command);
+                forgotten.push(retired_command.command);
             } else {
-                kept.push_back(retired);
+                kept.push_back(retired_command);
             }
         }
-        self.retired = kept;
+        self.retired_commands = kept;
         forgotten
     }
 }

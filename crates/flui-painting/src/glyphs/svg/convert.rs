@@ -325,7 +325,7 @@ impl<'a> Properties<'a> {
         &self,
         parent: &InheritedPresentation<'a>,
     ) -> Converted<(InheritedPresentation<'a>, Local<'a>)> {
-        let mut inherited = parent.clone();
+        let mut inherited_presentation = parent.clone();
         let mut local = Local {
             transform: Affine2d::IDENTITY,
             opacity: 1.0,
@@ -342,17 +342,17 @@ impl<'a> Properties<'a> {
                 continue;
             }
             match name {
-                "fill" => inherited.fill = paint(value)?,
-                "stroke" => inherited.stroke = paint(value)?,
-                "fill-opacity" => inherited.fill_opacity = opacity(value)?,
-                "stroke-opacity" => inherited.stroke_opacity = opacity(value)?,
+                "fill" => inherited_presentation.fill = paint(value)?,
+                "stroke" => inherited_presentation.stroke = paint(value)?,
+                "fill-opacity" => inherited_presentation.fill_opacity = opacity(value)?,
+                "stroke-opacity" => inherited_presentation.stroke_opacity = opacity(value)?,
                 "opacity" => local.opacity = opacity(value)?,
-                "fill-rule" => inherited.fill_rule = fill_rule(value)?,
-                "clip-rule" => inherited.clip_rule = fill_rule(value)?,
-                "stroke-width" => inherited.stroke_width = length(value)?,
-                "stroke-miterlimit" => inherited.miter_limit = number(value)?.max(1.0),
+                "fill-rule" => inherited_presentation.fill_rule = fill_rule(value)?,
+                "clip-rule" => inherited_presentation.clip_rule = fill_rule(value)?,
+                "stroke-width" => inherited_presentation.stroke_width = length(value)?,
+                "stroke-miterlimit" => inherited_presentation.miter_limit = number(value)?.max(1.0),
                 "stroke-linejoin" => {
-                    inherited.join = match value {
+                    inherited_presentation.join = match value {
                         "miter" => zeno::Join::Miter,
                         "round" => zeno::Join::Round,
                         "bevel" => zeno::Join::Bevel,
@@ -360,7 +360,7 @@ impl<'a> Properties<'a> {
                     };
                 }
                 "stroke-linecap" => {
-                    inherited.cap = match value {
+                    inherited_presentation.cap = match value {
                         "butt" => zeno::Cap::Butt,
                         "round" => zeno::Cap::Round,
                         "square" => zeno::Cap::Square,
@@ -376,7 +376,7 @@ impl<'a> Properties<'a> {
                 _ => return Err(unsupported(SvgFeature::Attribute)),
             }
         }
-        Ok((inherited, local))
+        Ok((inherited_presentation, local))
     }
 }
 
@@ -499,14 +499,14 @@ impl<'a, 'input> Converter<'a, 'input> {
         parent: &InheritedPresentation<'a>,
         geometry: &[&str],
     ) -> Converted<()> {
-        let (inherited, local) = properties(node, geometry)?.apply(parent)?;
+        let (inherited_presentation, local) = properties(node, geometry)?.apply(parent)?;
         if local.hidden || local.opacity <= 0.0 {
             return Ok(());
         }
         let to_glyph = finite_affine(to_glyph.then(local.transform))?;
         self.scoped(local, to_glyph, None, |this| {
             for child in node.children() {
-                this.element(child, to_glyph, &inherited)?;
+                this.element(child, to_glyph, &inherited_presentation)?;
             }
             Ok(())
         })
@@ -575,7 +575,8 @@ impl<'a, 'input> Converter<'a, 'input> {
         to_glyph: Affine2d,
         parent: &InheritedPresentation<'a>,
     ) -> Converted<()> {
-        let (inherited, local) = properties(node, &["x", "y", "width", "height"])?.apply(parent)?;
+        let (inherited_presentation, local) =
+            properties(node, &["x", "y", "width", "height"])?.apply(parent)?;
         if local.hidden || local.opacity <= 0.0 {
             return Ok(());
         }
@@ -592,7 +593,7 @@ impl<'a, 'input> Converter<'a, 'input> {
         )?;
         self.scoped(local, to_glyph, None, |this| {
             this.enter_reference(target)?;
-            this.element(target, to_glyph, &inherited)?;
+            this.element(target, to_glyph, &inherited_presentation)?;
             this.references.pop();
             Ok(())
         })
@@ -605,7 +606,8 @@ impl<'a, 'input> Converter<'a, 'input> {
         to_glyph: Affine2d,
         parent: &InheritedPresentation<'a>,
     ) -> Converted<()> {
-        let (inherited, local) = properties(node, shape_geometry(node))?.apply(parent)?;
+        let (inherited_presentation, local) =
+            properties(node, shape_geometry(node))?.apply(parent)?;
         if local.hidden || local.opacity <= 0.0 {
             return Ok(());
         }
@@ -614,8 +616,9 @@ impl<'a, 'input> Converter<'a, 'input> {
         };
         let to_glyph = finite_affine(to_glyph.then(local.transform))?;
         let bbox = tight_bounds(&path);
-        let fill = !matches!(inherited.fill, PaintSpec::None);
-        let stroke = !matches!(inherited.stroke, PaintSpec::None) && inherited.stroke_width > 0.0;
+        let fill = !matches!(inherited_presentation.fill, PaintSpec::None);
+        let stroke = !matches!(inherited_presentation.stroke, PaintSpec::None)
+            && inherited_presentation.stroke_width > 0.0;
         // One paint takes the element's opacity itself; a fill and a stroke
         // that overlap are composited as one group.
         let fold = !(fill && stroke);
@@ -628,19 +631,33 @@ impl<'a, 'input> Converter<'a, 'input> {
         };
         self.scoped(scope, to_glyph, bbox, |this| {
             if fill {
-                let pen = SvgPen::Fill(inherited.fill_rule);
-                let opacity = inherited.fill_opacity * paint_opacity;
-                this.draw(&path, to_glyph, pen, inherited.fill, opacity, bbox)?;
+                let pen = SvgPen::Fill(inherited_presentation.fill_rule);
+                let opacity = inherited_presentation.fill_opacity * paint_opacity;
+                this.draw(
+                    &path,
+                    to_glyph,
+                    pen,
+                    inherited_presentation.fill,
+                    opacity,
+                    bbox,
+                )?;
             }
             if stroke {
                 let pen = SvgPen::Stroke {
-                    width: inherited.stroke_width,
-                    join: inherited.join,
-                    cap: inherited.cap,
-                    miter_limit: inherited.miter_limit,
+                    width: inherited_presentation.stroke_width,
+                    join: inherited_presentation.join,
+                    cap: inherited_presentation.cap,
+                    miter_limit: inherited_presentation.miter_limit,
                 };
-                let opacity = inherited.stroke_opacity * paint_opacity;
-                this.draw(&path, to_glyph, pen, inherited.stroke, opacity, bbox)?;
+                let opacity = inherited_presentation.stroke_opacity * paint_opacity;
+                this.draw(
+                    &path,
+                    to_glyph,
+                    pen,
+                    inherited_presentation.stroke,
+                    opacity,
+                    bbox,
+                )?;
             }
             Ok(())
         })
@@ -735,7 +752,7 @@ impl<'a, 'input> Converter<'a, 'input> {
         if !is_svg(clip, "clipPath") {
             return Err(unsupported(SvgFeature::Element));
         }
-        let (inherited, local) =
+        let (inherited_presentation, local) =
             properties(clip, &["clipPathUnits"])?.apply(&InheritedPresentation::default())?;
         if local.clip.is_some() || local.opacity < 1.0 {
             return Err(unsupported(SvgFeature::Attribute));
@@ -765,8 +782,8 @@ impl<'a, 'input> Converter<'a, 'input> {
             }
             self.clip_shapes += 1;
             let (shape_node, to_shape, child_inherited) = if name == "use" {
-                let (used, used_local) =
-                    properties(child, &["x", "y", "width", "height"])?.apply(&inherited)?;
+                let (used, used_local) = properties(child, &["x", "y", "width", "height"])?
+                    .apply(&inherited_presentation)?;
                 if used_local.hidden {
                     continue;
                 }
@@ -784,7 +801,7 @@ impl<'a, 'input> Converter<'a, 'input> {
                     .then(Affine2d::scale_translate(1.0, 1.0, x, y));
                 (target, placed, used)
             } else if is_shape(child) {
-                (child, clip_space, inherited.clone())
+                (child, clip_space, inherited_presentation.clone())
             } else {
                 return Err(unsupported(SvgFeature::Element));
             };

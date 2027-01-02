@@ -358,8 +358,8 @@ impl Sheet {
     }
 
     /// Where the top of `row` of the owners' work is drawn.
-    pub(crate) fn top_of(&self, row: usize, shown: &VisiblePart) -> f64 {
-        self.owners_top() + row as f64 * ROW - shown.top
+    pub(crate) fn top_of(&self, row: usize, visible_part: &VisiblePart) -> f64 {
+        self.owners_top() + row as f64 * ROW - visible_part.top
     }
 
     /// How many rows the owners' work takes.
@@ -384,13 +384,13 @@ impl Sheet {
 
     /// What is drawn at `x`, `y` of a chart that shows `shown`. Of bars that lie over each other
     /// the shortest, since a short one is drawn over a long one.
-    pub(crate) fn mark_at(&self, shown: &VisiblePart, x: f64, y: f64) -> Option<Mark> {
+    pub(crate) fn mark_at(&self, visible_part: &VisiblePart, x: f64, y: f64) -> Option<Mark> {
         if y < AXIS {
             return None;
         }
-        let us = shown.us_at(x);
+        let us = visible_part.us_at(x);
         // A bar is drawn a pixel wide at the least.
-        let reach = shown.us_per_px;
+        let reach = visible_part.us_per_px;
         let is_here = |began: f64, spent: f64| began <= us && us <= began + spent.max(reach);
         let mut found: Option<(f64, MarkTarget)> = None;
         let mut offer = |spent: f64, what: MarkTarget| {
@@ -400,19 +400,19 @@ impl Sheet {
         };
         match self.track_at(y) {
             Some(Track::Input) => {
-                let drawn = self.tracks.inputs_drawn(shown, x);
+                let drawn = self.tracks.inputs_drawn(visible_part, x);
                 let over = drawn
                     .iter()
                     .rfind(|(_, left, right)| *left <= x && x <= *right);
-                let (answered, ..) = over?;
-                let seq = answered.input.seq;
+                let (answered_input, ..) = over?;
+                let seq = answered_input.input.seq;
                 offer(0.0, MarkTarget::Input { seq });
             }
             Some(Track::Memory(memory)) => {
                 let until_us = self.span_us()?.1;
                 let drawn = self
                     .tracks
-                    .levels_drawn(memory, shown, f64::INFINITY, until_us);
+                    .levels_drawn(memory, visible_part, f64::INFINITY, until_us);
                 let here = drawn
                     .iter()
                     .rfind(|(left, right, _)| *left <= x && x <= *right);
@@ -438,7 +438,7 @@ impl Sheet {
                 }
             }
             None => {
-                let row = ((y - self.owners_top() + shown.top) / ROW) as usize;
+                let row = ((y - self.owners_top() + visible_part.top) / ROW) as usize;
                 for segment in self.between(us - reach, us + reach) {
                     for (bar, one) in segment.bars.iter().enumerate() {
                         if row_of(one) == row && is_here(one.began_us as f64, one.spent_us) {
@@ -485,12 +485,16 @@ impl Sheet {
 
     /// Where `mark` is drawn: the time it began, for how long, and the top of its row; `None` once
     /// it is kept no longer, or where its row is moved under those over the owners' work.
-    pub(crate) fn place_of(&self, mark: Mark, shown: &VisiblePart) -> Option<(f64, f64, f64)> {
+    pub(crate) fn place_of(
+        &self,
+        mark: Mark,
+        visible_part: &VisiblePart,
+    ) -> Option<(f64, f64, f64)> {
         let what = self.named_by(mark)?;
         let (began, spent) = match what {
             MarkTarget::Bar { segment, bar } => {
                 let bar = self.segment(segment)?.bars.get(bar)?;
-                let top = self.top_of(row_of(bar), shown);
+                let top = self.top_of(row_of(bar), visible_part);
                 return (top >= self.owners_top()).then_some((
                     bar.began_us as f64,
                     bar.spent_us,
@@ -510,8 +514,8 @@ impl Sheet {
                 (from_us, (until.unwrap_or(from_us) - from_us).max(0.0))
             }
             MarkTarget::Input { seq } => {
-                let answered = self.tracks.input(seq)?;
-                (answered.began_us(), answered.drawn_us())
+                let answered_input = self.tracks.input(seq)?;
+                (answered_input.began_us(), answered_input.drawn_us())
             }
         };
         Some((began, spent, self.top_of_track(what.track()?)?))
@@ -588,8 +592,8 @@ impl Sheet {
     }
 
     /// What `answered` was, and how long it waited for its picture.
-    fn told_of_input(&self, answered: &AnsweredInput) -> BarDetail {
-        let AnsweredInput { input, answer } = answered;
+    fn told_of_input(&self, answered_input: &AnsweredInput) -> BarDetail {
+        let AnsweredInput { input, answer } = answered_input;
         let (value, of) = match *answer {
             Answer::Nothing => ("no picture since".to_owned(), String::new()),
             Answer::Frame(frame) => (
@@ -605,7 +609,10 @@ impl Sheet {
                     let _ = write!(of, ", no work in {} of it", told_time(idle_us));
                 }
                 (
-                    format!("{} to the next picture", told_time(answered.waited_us())),
+                    format!(
+                        "{} to the next picture",
+                        told_time(answered_input.waited_us())
+                    ),
                     of,
                 )
             }
@@ -632,13 +639,13 @@ impl Sheet {
             | MarkTarget::Level { segment, .. } => segment,
             MarkTarget::Input { seq } => {
                 // One that was let go was before all that is kept.
-                let Some(answered) = self.tracks.input(seq) else {
+                let Some(answered_input) = self.tracks.input(seq) else {
                     return Some((0, 0));
                 };
-                if let Answer::Drawn { segment, .. } = answered.answer {
+                if let Answer::Drawn { segment, .. } = answered_input.answer {
                     segment
                 } else {
-                    let began = answered.began_us();
+                    let began = answered_input.began_us();
                     let after = self.reach.partition_point(|&(from, _)| from <= began);
                     let last = after
                         .checked_sub(1)
@@ -723,8 +730,12 @@ impl Sheet {
     }
 
     /// The last segment with work of its own on a chart `width` wide that shows `shown`.
-    pub(crate) fn last_shown(&self, shown: &VisiblePart, width: f64) -> Option<&Arc<Segment>> {
-        let (from, to) = (shown.from_us, shown.us_at(width));
+    pub(crate) fn last_shown(
+        &self,
+        visible_part: &VisiblePart,
+        width: f64,
+    ) -> Option<&Arc<Segment>> {
+        let (from, to) = (visible_part.from_us, visible_part.us_at(width));
         // One of these may be on the chart by its late steps alone, or not at all.
         let is_shown = |bar: &Bar| bar.began_us as f64 <= to && bar.ended_us() >= from;
         let segments = self.between(from, to).iter();
@@ -836,13 +847,13 @@ pub(crate) mod tests {
         assert_eq!(numbers(50_000.0, 50_500.0)[0], 1);
         assert_eq!(sheet.span_us(), Some((1000.0, 100_200.0)));
 
-        let shown = VisiblePart {
+        let visible_part = VisiblePart {
             from_us: 50_000.0,
             us_per_px: 1.0,
             top: 0.0,
         };
         let step = sheet
-            .mark_at(&shown, 50.0, AXIS + ROW + 2.0)
+            .mark_at(&visible_part, 50.0, AXIS + ROW + 2.0)
             .expect("a step");
         // The twenty-fifth of fifty sets of two.
         assert_eq!(
@@ -945,8 +956,8 @@ pub(crate) mod tests {
         sheet.reach = reach_of(&segments);
         sheet.segments = segments.into();
         let number = |from_us| {
-            let shown = VisiblePart { from_us, ..SHOWN };
-            let last = sheet.last_shown(&shown, 100.0);
+            let visible_part = VisiblePart { from_us, ..SHOWN };
+            let last = sheet.last_shown(&visible_part, 100.0);
             last.map(|segment| segment.number)
         };
         assert_eq!(number(1000.0), Some(1));
@@ -997,7 +1008,12 @@ pub(crate) mod tests {
     #[test]
     fn a_chart_is_held_to_the_recording() {
         let span = (1000.0, 11_000.0);
-        let shown = |shown: VisiblePart| (shown.us_at(0.0).round(), shown.us_at(100.0).round());
+        let shown = |visible_part: VisiblePart| {
+            (
+                visible_part.us_at(0.0).round(),
+                visible_part.us_at(100.0).round(),
+            )
+        };
         let far = SHOWN.zoomed(100.0, 1e6).held_to(span, 100.0);
         assert_eq!(shown(far), (450.0, 11_450.0), "ten and a tenth more");
         // A thousand microseconds at a time, with fifty of room.
@@ -1034,11 +1050,11 @@ pub(crate) mod tests {
         assert_eq!(first, owner(1, 2));
         assert_eq!(sheet.frame_beside(first, false), None);
         assert_eq!(sheet.frame_beside(first, true), last);
-        let shown = sheet
+        let visible_part = sheet
             .segment_shown(first.expect("one"), 660.0)
             .expect("its work");
         // 600 µs with the raster's step, and a twentieth more at each side, on 660 pixels.
-        assert_eq!((shown.from_us, shown.us_per_px), (970.0, 1.0));
+        assert_eq!((visible_part.from_us, visible_part.us_per_px), (970.0, 1.0));
         // Following shows the last one that did more than turn.
         let followed = sheet.followed(330.0).expect("a segment");
         assert_eq!((followed.from_us, followed.us_per_px), (19_985.0, 1.0));

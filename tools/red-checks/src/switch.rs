@@ -33,14 +33,14 @@ impl SwitchedFile {
     /// changes one of those is left out, as is all of a text that is not Rust.
     #[must_use]
     pub fn of(text: &str, broken: &[(usize, String)]) -> Self {
-        let mut switched = Self {
+        let mut switched_file = Self {
             text: text.to_owned(),
             held: Vec::new(),
             spots: Vec::new(),
             functions: Vec::new(),
         };
         let Some(own) = bodies(text) else {
-            return switched;
+            return switched_file;
         };
         let mut others: Vec<Vec<(usize, String)>> = vec![Vec::new(); own.len()];
         for (number, broken) in broken {
@@ -50,10 +50,10 @@ impl SwitchedFile {
             for (function, body) in changed {
                 others[function].push((*number, body));
             }
-            switched.held.push(*number);
+            switched_file.held.push(*number);
         }
-        switched.write(text, &own, &others);
-        switched
+        switched_file.write(text, &own, &others);
+        switched_file
     }
 
     fn write(&mut self, text: &str, own: &[Body], others: &[Vec<(usize, String)>]) {
@@ -151,12 +151,12 @@ fn between<'a>(text: &'a str, bodies: &'a [Body]) -> impl Iterator<Item = &'a st
 /// The bodies of the functions of `text` in their order, but for those inside another; `None` for
 /// what is not Rust.
 fn bodies(text: &str) -> Option<Vec<Body>> {
-    let mut found = FoundBodies {
+    let mut found_bodies = FoundBodies {
         text,
         bodies: Vec::new(),
     };
-    found.visit_file(&syn::parse_file(text).ok()?);
-    Some(found.bodies)
+    found_bodies.visit_file(&syn::parse_file(text).ok()?);
+    Some(found_bodies.bodies)
 }
 
 struct FoundBodies<'a> {

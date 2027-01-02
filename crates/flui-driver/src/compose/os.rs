@@ -192,10 +192,10 @@ fn counted(driver: &mut Driver, window: WindowId) -> Result<Journal> {
 fn arrived(
     driver: &mut Driver,
     window: WindowId,
-    expected: &ExpectedDelivery,
+    expected_delivery: &ExpectedDelivery,
     before: &Journal,
 ) -> Result<ActOutcome> {
-    let held = match expected.condition(before) {
+    let held = match expected_delivery.condition(before) {
         Some(condition) => {
             wait_until(driver, window, condition, DELIVERED_WITHIN)?.end == WaitEnd::Satisfied
         }
@@ -209,10 +209,10 @@ fn arrived(
     };
     // The last of it can arrive as the wait ends, so what the wait did not see is looked for once
     // more.
-    let effect = if held || expected.arrived(before, &after) {
+    let effect = if held || expected_delivery.arrived(before, &after) {
         Effect::new(EffectKind::Ran)
     } else {
-        Effect::new(EffectKind::MayHaveRun).detail(expected.delivered(before, &after))
+        Effect::new(EffectKind::MayHaveRun).detail(expected_delivery.delivered(before, &after))
     };
     let mut outcome = ActOutcome::new(InputPath::Os, effect);
     outcome.observed = (after.last > before.last).then(|| JournalSpan {

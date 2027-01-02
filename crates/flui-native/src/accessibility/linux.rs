@@ -59,7 +59,7 @@ use flui_semantics::{
 /// without a bus.
 trait AtSpiAdapter: Send {
     /// Let the adapter take `handed` if an assistive technology is attached.
-    fn publish(&mut self, handed: OfferedUpdate<'_>);
+    fn publish(&mut self, offered_update: OfferedUpdate<'_>);
 
     /// Whether the window is the active one.
     fn window_focused(&mut self, focused: bool);
@@ -71,9 +71,9 @@ trait AtSpiAdapter: Send {
 }
 
 impl AtSpiAdapter for accesskit_unix::Adapter {
-    fn publish(&mut self, handed: OfferedUpdate<'_>) {
+    fn publish(&mut self, offered_update: OfferedUpdate<'_>) {
         // A factory: with nobody listening nothing is copied.
-        self.update_if_active(move || handed.take());
+        self.update_if_active(move || offered_update.take());
     }
 
     fn window_focused(&mut self, focused: bool) {
@@ -196,10 +196,10 @@ impl PlatformAccessibility for UnixAccessibility {
         // One published from inside the activation, on the AT-SPI thread that
         // holds the adapter's state, is that activation's answer and goes no
         // further (`BridgeShared::publish`).
-        let Some(handed) = self.shared.publish(update) else {
+        let Some(offered_update) = self.shared.publish(update) else {
             return;
         };
-        self.adapter.lock().publish(handed);
+        self.adapter.lock().publish(offered_update);
     }
 
     fn is_active(&self) -> bool {
@@ -302,8 +302,8 @@ mod tests {
         use crate::host::WindowAccessibility as _;
         use flui_foundation::geometry::{Point, Size};
 
-        let told = Arc::new(CrossThreadMutex::new(AdapterUpdates::default()));
-        let log = Arc::clone(&told);
+        let adapter_updates = Arc::new(CrossThreadMutex::new(AdapterUpdates::default()));
+        let log = Arc::clone(&adapter_updates);
         let bridge = UnixAccessibility::over(move |_| Box::new(ToldLog(log)));
         let bounds = |x, y, width, height| Bounds::new(Point::new(x, y), Size::new(width, height));
         let screen = |outer, content| {
@@ -325,7 +325,7 @@ mod tests {
             -2_147_483_647.0,
         );
         assert_eq!(
-            told.lock().bounds,
+            adapter_updates.lock().bounds,
             [
                 (
                     accesskit::Rect::new(195.0, 120.0, 605.0, 455.0),
@@ -342,12 +342,12 @@ mod tests {
     fn the_bridge_tells_the_adapter_the_windows_focus() {
         use crate::host::WindowAccessibility as _;
 
-        let told = Arc::new(CrossThreadMutex::new(AdapterUpdates::default()));
-        let log = Arc::clone(&told);
+        let adapter_updates = Arc::new(CrossThreadMutex::new(AdapterUpdates::default()));
+        let log = Arc::clone(&adapter_updates);
         let bridge = UnixAccessibility::over(move |_| Box::new(ToldLog(log)));
         bridge.focus_changed(true);
         bridge.focus_changed(false);
-        assert_eq!(told.lock().focus, [true, false]);
+        assert_eq!(adapter_updates.lock().focus, [true, false]);
     }
 
     /// A tree published before the window has a title keeps no name, and an

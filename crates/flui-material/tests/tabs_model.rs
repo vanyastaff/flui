@@ -110,9 +110,9 @@ impl StatelessView for Watcher {
                     watch.borrow_mut().told.push(told);
                 }
             });
-            let mut seen = self.watch.borrow_mut();
-            seen.controller = Some(controller);
-            seen.listening = Some(listening);
+            let mut tabs_probe = self.watch.borrow_mut();
+            tabs_probe.controller = Some(controller);
+            tabs_probe.listening = Some(listening);
         }
         self.child.clone()
     }

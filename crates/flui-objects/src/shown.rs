@@ -596,7 +596,7 @@ impl SliverParts {
 pub(crate) struct InlineParts {
     /// `None` until a pass places children: a page holds a text object for each of its texts,
     /// and nearly all of them embed none.
-    placed: Option<Box<PlacedChildren>>,
+    placed_children: Option<Box<PlacedChildren>>,
 }
 
 /// Whether the last committed pass placed each child; empty when none has committed since the
@@ -609,13 +609,15 @@ const _: () = assert!(std::mem::size_of::<InlineParts>() == std::mem::size_of::<
 impl InlineParts {
     /// A record no layout has written: no child is shown.
     pub(crate) const fn new() -> Self {
-        Self { placed: None }
+        Self {
+            placed_children: None,
+        }
     }
 
     /// Starts a layout: no child is shown until [`Self::commit`].
     pub(crate) fn begin(&mut self) {
-        if let Some(placed) = &mut self.placed {
-            placed.0.clear();
+        if let Some(placed_children) = &mut self.placed_children {
+            placed_children.0.clear();
         }
     }
 
@@ -629,16 +631,16 @@ impl InlineParts {
         if ctx.descendant_layout_degraded() || rects.is_empty() {
             return;
         }
-        let placed = &mut self.placed.get_or_insert_default().0;
+        let placed = &mut self.placed_children.get_or_insert_default().0;
         placed.clear();
         placed.extend(rects.iter().map(Option::is_some));
     }
 
     /// Whether the last committed pass placed the child at `slot`.
     pub(crate) fn shows(&self, slot: usize) -> bool {
-        self.placed
+        self.placed_children
             .as_ref()
-            .and_then(|placed| placed.0.get(slot).copied())
+            .and_then(|placed_children| placed_children.0.get(slot).copied())
             .unwrap_or(false)
     }
 }

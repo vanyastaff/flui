@@ -74,7 +74,7 @@ pub(crate) fn execute(args: DriveArgs) -> CliResult<()> {
     let session = args.session.as_deref();
     match args.task {
         Task::Call(call) => make(call, session),
-        Task::StartSession(kept) => keep_session(session, &kept),
+        Task::StartSession(trace_request) => keep_session(session, &trace_request),
         Task::Trace(task) => trace::execute(task, session),
         Task::Explore(asked) => explore::execute(*asked, session),
     }
@@ -214,20 +214,20 @@ fn goes_through_a_session(row: &Row) -> bool {
 
 /// Runs a drive session until it is closed or interrupted, or its app goes, and keeps a trace of it
 /// as `kept` asks.
-fn keep_session(session: Option<&Path>, kept: &TraceRequest) -> CliResult<()> {
+fn keep_session(session: Option<&Path>, trace_request: &TraceRequest) -> CliResult<()> {
     let stop = interrupt::listen();
-    let held = Session::start(session, kept.options(), connect_to_drive)?;
+    let held = Session::start(session, trace_request.options(), connect_to_drive)?;
     let app = held.app().unwrap_or("the app").to_owned();
     ui::emit("drive.session", &json!({ "state": "started", "app": app }));
     ui::info(format!(
         "Driving {app}. What each `flui drive` command leaves stays until `flui drive session \
          close` or Ctrl-C"
     ))?;
-    if kept.leaves_text_out() {
+    if trace_request.leaves_text_out() {
         trace::say_text_is_left_out()?;
     }
-    let (ended, traced) = held.run(stop);
-    let (why, outcome) = match ended {
+    let (end_reason, session_trace) = held.run(stop);
+    let (why, outcome) = match end_reason {
         EndReason::Closed => ("closed", Ok(())),
         EndReason::Interrupted => ("interrupted", Ok(())),
         EndReason::AppWent(why) => (
@@ -242,7 +242,7 @@ fn keep_session(session: Option<&Path>, kept: &TraceRequest) -> CliResult<()> {
         ),
     };
     let mut event = json!({ "state": "ended", "why": why });
-    match &traced {
+    match &session_trace {
         Some(SessionTrace::Whole(summary)) => {
             event["trace"] = json!({
                 "dir": summary.dir.as_deref().map(ui::path),
@@ -260,7 +260,7 @@ fn keep_session(session: Option<&Path>, kept: &TraceRequest) -> CliResult<()> {
         None => {}
     }
     ui::emit("drive.session", &event);
-    match traced {
+    match session_trace {
         Some(SessionTrace::Whole(summary)) => trace::say_kept(&summary)?,
         Some(SessionTrace::CutShort(why)) => {
             // Why the session ended says more, when that is what cut the trace short.

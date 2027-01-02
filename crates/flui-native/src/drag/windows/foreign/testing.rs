@@ -58,7 +58,7 @@ pub(in crate::drag::windows) struct Conduct {
 #[derive(Default)]
 pub(in crate::drag::windows) struct Source {
     conduct: Conduct,
-    asked: CrossThreadMutex<SourceCalls>,
+    source_calls: CrossThreadMutex<SourceCalls>,
     changed: CrossThreadCondvar,
 }
 
@@ -73,29 +73,34 @@ struct SourceCalls {
 impl Source {
     /// Serve the fetches held inside the source and every later one.
     pub(in crate::drag::windows) fn release(&self) {
-        self.asked.lock().released = true;
+        self.source_calls.lock().released = true;
         self.changed.notify_all();
     }
 
     fn note(&self, what: impl Into<String>) {
-        self.asked.lock().log.push(what.into());
+        self.source_calls.lock().log.push(what.into());
         self.changed.notify_all();
     }
 
     /// What the source was asked, in order.
     pub(in crate::drag::windows) fn log(&self) -> Vec<String> {
-        self.asked.lock().log.clone()
+        self.source_calls.lock().log.clone()
     }
 
     /// Wait until the source was asked `what`.
     pub(in crate::drag::windows) fn wait_for(&self, what: &str) {
-        let mut asked = self.asked.lock();
+        let mut source_calls = self.source_calls.lock();
         let waited = self.changed.wait_while_until(
-            &mut asked,
-            |asked| !asked.log.iter().any(|entry| entry == what),
+            &mut source_calls,
+            |source_calls| !source_calls.log.iter().any(|entry| entry == what),
             Instant::now() + PATIENCE,
         );
-        assert_eq!(waited, WaitEnd::Woken, "never {what}: {:?}", asked.log);
+        assert_eq!(
+            waited,
+            WaitEnd::Woken,
+            "never {what}: {:?}",
+            source_calls.log
+        );
     }
 
     /// [`Self::wait_for`], with the calling thread running its messages
@@ -117,8 +122,8 @@ impl Source {
     /// Keep the call the source is in until [`Self::release`].
     fn hold(&self) {
         let _: WaitEnd = self.changed.wait_while_until(
-            &mut self.asked.lock(),
-            |asked| !asked.released,
+            &mut self.source_calls.lock(),
+            |source_calls| !source_calls.released,
             Instant::now() + PATIENCE,
         );
     }
@@ -142,7 +147,7 @@ impl Source {
     /// when the source is busy.
     fn fetched(&self) -> bool {
         self.note("fetched");
-        let fetches = self.asked.lock().log.len();
+        let fetches = self.source_calls.lock().log.len();
         if fetches <= self.conduct.refusals as usize {
             return false;
         }

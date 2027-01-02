@@ -38,7 +38,7 @@ impl KeptLines {
         reach: f32,
         line_height: f32,
     ) -> Self {
-        let mut kept = Self {
+        let mut kept_lines = Self {
             count,
             reach,
             widest: if layout.is_empty() { 0.0 } else { reach },
@@ -50,14 +50,14 @@ impl KeptLines {
         };
         for (index, line) in standing(layout, count, cuts).enumerate() {
             if index == 0 {
-                kept.line_height = line.height;
-                kept.alphabetic_baseline = line.baseline;
-                kept.ideographic_baseline = line.bottom;
+                kept_lines.line_height = line.height;
+                kept_lines.alphabetic_baseline = line.baseline;
+                kept_lines.ideographic_baseline = line.bottom;
             }
-            kept.last_baseline = line.baseline;
-            kept.height = line.below;
+            kept_lines.last_baseline = line.baseline;
+            kept_lines.height = line.below;
         }
-        kept
+        kept_lines
     }
 
     /// These with the first line's ideographic baseline at the foot of its text, where `layout` has
@@ -74,7 +74,7 @@ impl KeptLines {
             return self;
         };
         let cut = cuts.first().filter(|_| cuts.len() == self.count);
-        let hidden = cut.and_then(|cut| cut.hidden.as_ref());
+        let hidden = cut.and_then(|cut| cut.hidden_text.as_ref());
         let under = boxes.under_text(&line, hidden.map(|hidden| &hidden.bytes));
         Self {
             ideographic_baseline: self.alphabetic_baseline + under,

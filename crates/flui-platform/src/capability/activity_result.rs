@@ -479,16 +479,16 @@ impl ResultMint {
         token: ResultToken,
         wake: Rc<dyn Fn()>,
     ) -> (ResultTicket, ResultTicketHold) {
-        let (holder, released) = Holder::new(token, self.identity.clone(), wake);
-        (ResultTicket(holder), ResultTicketHold(released))
+        let (holder, releasable_holder) = Holder::new(token, self.identity.clone(), wake);
+        (ResultTicket(holder), ResultTicketHold(releasable_holder))
     }
 
     /// The `Intent` held for the request `token`, whose drop calls `wake`,
     /// and the side the host keeps to learn when the provider lets it go.
     #[must_use]
     pub fn data(&self, token: ResultToken, wake: Rc<dyn Fn()>) -> (ResultIntent, ResultIntentHold) {
-        let (holder, released) = Holder::new(token, self.identity.clone(), wake);
-        (ResultIntent(holder), ResultIntentHold(released))
+        let (holder, releasable_holder) = Holder::new(token, self.identity.clone(), wake);
+        (ResultIntent(holder), ResultIntentHold(releasable_holder))
     }
 
     /// The answer `code`, with the `Intent` it carried as `data`.

@@ -53,7 +53,7 @@ impl BusCallLog {
 
 /// A portal whose requests all end with `answer`.
 struct Portal {
-    heard: BusCallLog,
+    bus_call_log: BusCallLog,
     answer: u32,
 }
 
@@ -70,7 +70,7 @@ impl Portal {
     ) -> OwnedObjectPath {
         assert_eq!(window, "");
         let options: Vec<String> = options.into_keys().collect();
-        self.heard
+        self.bus_call_log
             .say(format!("portal {flags} {}", options.join(",")));
         for (request, answer) in [(OTHER_REQUEST, 1), (REQUEST, self.answer)] {
             let results = BTreeMap::<String, OwnedVariant>::new();
@@ -100,7 +100,7 @@ impl PortalRequest {
 
 /// A screen saver that takes `thinks` to answer.
 struct ScreenSaver {
-    heard: BusCallLog,
+    bus_call_log: BusCallLog,
     thinks: Duration,
     /// The test's runtime, which times it.
     clock: tokio::runtime::Handle,
@@ -110,7 +110,7 @@ struct ScreenSaver {
 impl ScreenSaver {
     async fn inhibit(&self, application: String, reason: String) -> u32 {
         assert_eq!(reason, super::REASON);
-        self.heard.say(format!("inhibit {application}"));
+        self.bus_call_log.say(format!("inhibit {application}"));
         // The bus library calls this on a thread of its own, without tokio's clock.
         let thinks = self.thinks;
         let thought = self
@@ -122,7 +122,7 @@ impl ScreenSaver {
 
     #[zbus(name = "UnInhibit")]
     fn un_inhibit(&self, cookie: u32) {
-        self.heard.say(format!("uninhibit {cookie}"));
+        self.bus_call_log.say(format!("uninhibit {cookie}"));
     }
 }
 
@@ -150,17 +150,17 @@ fn ask(bus: &PrivateBus) -> IdleRequest {
     }
 }
 
-async fn screen_saver(bus: &PrivateBus, heard: &BusCallLog) -> Connection {
-    screen_saver_that_thinks(bus, heard, Duration::ZERO).await
+async fn screen_saver(bus: &PrivateBus, bus_call_log: &BusCallLog) -> Connection {
+    screen_saver_that_thinks(bus, bus_call_log, Duration::ZERO).await
 }
 
 async fn screen_saver_that_thinks(
     bus: &PrivateBus,
-    heard: &BusCallLog,
+    bus_call_log: &BusCallLog,
     thinks: Duration,
 ) -> Connection {
     let service = ScreenSaver {
-        heard: heard.clone(),
+        bus_call_log: bus_call_log.clone(),
         thinks,
         clock: tokio::runtime::Handle::current(),
     };
@@ -172,15 +172,15 @@ async fn screen_saver_that_thinks(
         .expect("the stand-in owns the screen saver's name")
 }
 
-async fn portal(bus: &PrivateBus, heard: &BusCallLog, answer: u32) -> Connection {
+async fn portal(bus: &PrivateBus, bus_call_log: &BusCallLog, answer: u32) -> Connection {
     let portal = Portal {
-        heard: heard.clone(),
+        bus_call_log: bus_call_log.clone(),
         answer,
     };
     zbus::connection::Builder::address(bus.address())
         .name("org.freedesktop.portal.Desktop")
         .serve_at(PORTAL, portal)
-        .serve_at(REQUEST, PortalRequest(heard.clone()))
+        .serve_at(REQUEST, PortalRequest(bus_call_log.clone()))
         .build()
         .await
         .expect("the stand-in owns the portal's name")
@@ -195,17 +195,17 @@ fn bus() -> Option<PrivateBus> {
 #[tokio::test]
 async fn the_portal_keeps_the_session_busy_until_the_hold_is_dropped() {
     let Some(bus) = bus() else { return };
-    let heard = BusCallLog::default();
-    let _screen_saver = screen_saver(&bus, &heard).await;
-    let _portal = portal(&bus, &heard, 0).await;
+    let bus_call_log = BusCallLog::default();
+    let _screen_saver = screen_saver(&bus, &bus_call_log).await;
+    let _portal = portal(&bus, &bus_call_log, 0).await;
 
-    let asked = ask(&bus);
-    heard.until(&["portal 8 reason"]).await;
+    let idle_request = ask(&bus);
+    bus_call_log.until(&["portal 8 reason"]).await;
     // Longer than the screen saver would take to be asked, if it were.
     tokio::time::sleep(Duration::from_millis(100)).await;
-    drop(asked.until_dropped);
-    heard.until(&["portal 8 reason", "close"]).await;
-    let ended = asked.kept.await.expect("the task ran to its end");
+    drop(idle_request.until_dropped);
+    bus_call_log.until(&["portal 8 reason", "close"]).await;
+    let ended = idle_request.kept.await.expect("the task ran to its end");
     assert!(ended.is_ok(), "{ended:?}");
 }
 
@@ -214,19 +214,19 @@ async fn the_portal_keeps_the_session_busy_until_the_hold_is_dropped() {
 #[tokio::test]
 async fn a_portal_that_fails_after_all_hands_over_to_the_screen_saver() {
     let Some(bus) = bus() else { return };
-    let heard = BusCallLog::default();
-    let _screen_saver = screen_saver(&bus, &heard).await;
-    let _portal = portal(&bus, &heard, 2).await;
+    let bus_call_log = BusCallLog::default();
+    let _screen_saver = screen_saver(&bus, &bus_call_log).await;
+    let _portal = portal(&bus, &bus_call_log, 2).await;
 
-    let asked = ask(&bus);
-    heard
+    let idle_request = ask(&bus);
+    bus_call_log
         .until(&["portal 8 reason", "inhibit dev.flui.film"])
         .await;
-    drop(asked.until_dropped);
-    heard
+    drop(idle_request.until_dropped);
+    bus_call_log
         .until(&["portal 8 reason", "inhibit dev.flui.film", "uninhibit 7"])
         .await;
-    let ended = asked.kept.await.expect("the task ran to its end");
+    let ended = idle_request.kept.await.expect("the task ran to its end");
     assert!(ended.is_ok(), "{ended:?}");
 }
 
@@ -235,14 +235,16 @@ async fn a_portal_that_fails_after_all_hands_over_to_the_screen_saver() {
 #[tokio::test]
 async fn a_desktop_without_the_portal_is_asked_through_its_screen_saver() {
     let Some(bus) = bus() else { return };
-    let heard = BusCallLog::default();
-    let _screen_saver = screen_saver(&bus, &heard).await;
+    let bus_call_log = BusCallLog::default();
+    let _screen_saver = screen_saver(&bus, &bus_call_log).await;
 
-    let asked = ask(&bus);
-    heard.until(&["inhibit dev.flui.film"]).await;
-    drop(asked.until_dropped);
-    heard.until(&["inhibit dev.flui.film", "uninhibit 7"]).await;
-    let ended = asked.kept.await.expect("the task ran to its end");
+    let idle_request = ask(&bus);
+    bus_call_log.until(&["inhibit dev.flui.film"]).await;
+    drop(idle_request.until_dropped);
+    bus_call_log
+        .until(&["inhibit dev.flui.film", "uninhibit 7"])
+        .await;
+    let ended = idle_request.kept.await.expect("the task ran to its end");
     assert!(ended.is_ok(), "{ended:?}");
 }
 
@@ -251,14 +253,17 @@ async fn a_desktop_without_the_portal_is_asked_through_its_screen_saver() {
 #[tokio::test]
 async fn a_hold_dropped_before_the_answer_is_taken_back() {
     let Some(bus) = bus() else { return };
-    let heard = BusCallLog::default();
-    let _screen_saver = screen_saver_that_thinks(&bus, &heard, Duration::from_millis(200)).await;
+    let bus_call_log = BusCallLog::default();
+    let _screen_saver =
+        screen_saver_that_thinks(&bus, &bus_call_log, Duration::from_millis(200)).await;
 
-    let asked = ask(&bus);
-    heard.until(&["inhibit dev.flui.film"]).await;
-    drop(asked.until_dropped);
-    heard.until(&["inhibit dev.flui.film", "uninhibit 7"]).await;
-    let ended = asked.kept.await.expect("the task ran to its end");
+    let idle_request = ask(&bus);
+    bus_call_log.until(&["inhibit dev.flui.film"]).await;
+    drop(idle_request.until_dropped);
+    bus_call_log
+        .until(&["inhibit dev.flui.film", "uninhibit 7"])
+        .await;
+    let ended = idle_request.kept.await.expect("the task ran to its end");
     assert!(ended.is_ok(), "{ended:?}");
 }
 
@@ -267,16 +272,16 @@ async fn a_hold_dropped_before_the_answer_is_taken_back() {
 #[tokio::test]
 async fn a_service_that_starts_anew_is_asked_again() {
     let Some(bus) = bus() else { return };
-    let heard = BusCallLog::default();
-    let first = portal(&bus, &heard, 0).await;
+    let bus_call_log = BusCallLog::default();
+    let first = portal(&bus, &bus_call_log, 0).await;
 
-    let asked = ask(&bus);
-    heard.until(&["portal 8 reason"]).await;
+    let idle_request = ask(&bus);
+    bus_call_log.until(&["portal 8 reason"]).await;
     // The answer reaches the hold before the service goes.
     tokio::time::sleep(Duration::from_millis(100)).await;
     first.close().await.expect("the portal leaves the bus");
-    let second = screen_saver(&bus, &heard).await;
-    heard
+    let second = screen_saver(&bus, &bus_call_log).await;
+    bus_call_log
         .until(&["portal 8 reason", "inhibit dev.flui.film"])
         .await;
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -284,19 +289,19 @@ async fn a_service_that_starts_anew_is_asked_again() {
         .close()
         .await
         .expect("the screen saver leaves the bus");
-    let _third = screen_saver(&bus, &heard).await;
-    heard
+    let _third = screen_saver(&bus, &bus_call_log).await;
+    bus_call_log
         .until(&[
             "portal 8 reason",
             "inhibit dev.flui.film",
             "inhibit dev.flui.film",
         ])
         .await;
-    drop(asked.until_dropped);
-    let ended = asked.kept.await.expect("the task ran to its end");
+    drop(idle_request.until_dropped);
+    let ended = idle_request.kept.await.expect("the task ran to its end");
     assert!(ended.is_ok(), "{ended:?}");
     assert_eq!(
-        heard.0.lock().last().map(String::as_str),
+        bus_call_log.0.lock().last().map(String::as_str),
         Some("uninhibit 7")
     );
 }
@@ -305,8 +310,8 @@ async fn a_service_that_starts_anew_is_asked_again() {
 #[tokio::test]
 async fn a_desktop_without_either_service_refuses() {
     let Some(bus) = bus() else { return };
-    let asked = ask(&bus);
-    let ended = tokio::time::timeout(Duration::from_secs(5), asked.kept).await;
+    let idle_request = ask(&bus);
+    let ended = tokio::time::timeout(Duration::from_secs(5), idle_request.kept).await;
     let ended = ended
         .expect("nobody answers for either name")
         .expect("no panic");

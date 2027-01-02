@@ -24,7 +24,7 @@ const MAX_ANIMATION_VECTORS: usize = MAX_VECTORS;
 pub(super) fn read_animations(
     root: &JsonObject,
     buffers: &Buffers<'_>,
-    placed: &PlacedNodes,
+    placed_nodes: &PlacedNodes,
 ) -> Result<Vec<Motion>, GlbError> {
     let mut source = KeySource {
         buffers,
@@ -36,14 +36,14 @@ pub(super) fn read_animations(
     animations
         .map(|animation| {
             let animation = animation.as_obj().ok_or(GlbError::MalformedChunk)?;
-            read_motion(animation, placed, &mut source)
+            read_motion(animation, placed_nodes, &mut source)
         })
         .collect()
 }
 
 fn read_motion(
     animation: &JsonObject,
-    placed: &PlacedNodes,
+    placed_nodes: &PlacedNodes,
     source: &mut KeySource<'_>,
 ) -> Result<Motion, GlbError> {
     let list = |name| animation.get(name).and_then(JsonValue::as_arr);
@@ -70,7 +70,7 @@ fn read_motion(
         let Some(property) = path.and_then(Property::named) else {
             continue;
         };
-        let node = placed.of_file.get(of_file);
+        let node = placed_nodes.of_file.get(of_file);
         let Some(node) = *node.ok_or(GlbError::MalformedChunk)? else {
             continue;
         };
@@ -79,17 +79,17 @@ fn read_motion(
         }
         match property {
             Property::Weights => {
-                let weights = placed
+                let weights = placed_nodes
                     .weights
                     .binary_search_by_key(&node, |(node, _)| *node);
                 if let Ok(weights) = weights {
-                    let targets = placed.weights[weights].1.weights().len();
+                    let targets = placed_nodes.weights[weights].1.weights().len();
                     let keys = read_weights(targets, sampler, times, source)?;
                     channels.push(Channel::Weights { weights, keys });
                 }
             }
             Property::Place(part) => {
-                if !matches!(placed.nodes[node].place, Place::Posed(_)) {
+                if !matches!(placed_nodes.nodes[node].place, Place::Posed(_)) {
                     return Err(GlbError::MalformedChunk);
                 }
                 let track = read_track(part, sampler, times, source)?;

@@ -246,8 +246,8 @@ fn a_point_on_the_hyphen_is_past_the_letter_before_it() {
 /// Red-check: forget the boxes where a word may be parted.
 /// ```diff
 /// src/parley_text/shape/shaper.rs
-/// -            told.answer().or_else(|| beside_a_box(pair))
-/// +            told.answer().or_else(|| beside_a_box(pair).and(None))
+/// -            break_hints.answer().or_else(|| beside_a_box(pair))
+/// +            break_hints.answer().or_else(|| beside_a_box(pair).and(None))
 /// ```
 #[test]
 fn a_word_is_parted_beside_a_box() {

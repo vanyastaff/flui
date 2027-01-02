@@ -239,14 +239,14 @@ pub struct Entry {
     /// Where in the source.
     pub place: Option<Place>,
     /// What ran.
-    pub ran: TrailStep,
+    pub trail_step: TrailStep,
 }
 
 impl Entry {
     /// Whether what ran is the framework's own code, not the application's.
     #[must_use]
     pub fn is_framework(&self) -> bool {
-        self.ran.is_framework(self.place.as_ref())
+        self.trail_step.is_framework(self.place.as_ref())
     }
 }
 
@@ -348,7 +348,7 @@ impl Trail {
     }
 
     /// Add what `ran` at `place`, in `window` where one is known.
-    pub fn add(&self, window: Option<PresentationId>, place: Option<Place>, ran: TrailStep) {
+    pub fn add(&self, window: Option<PresentationId>, place: Option<Place>, trail_step: TrailStep) {
         let mut journal = self.0.journal.lock();
         journal.last = journal.last.saturating_add(1);
         let entry = Entry {
@@ -356,7 +356,7 @@ impl Trail {
             times: 1,
             window,
             place,
-            ran,
+            trail_step,
         };
         if journal.held.len() == ENTRIES_HELD {
             journal.held.pop_front();
@@ -381,7 +381,7 @@ impl Trail {
         let (mut framework, mut since_last): (u64, u64) = (0, 0);
         let mut omitted: u64 = 0;
         for entry in &asked {
-            let alike = (entry.window, &entry.place, &entry.ran);
+            let alike = (entry.window, &entry.place, &entry.trail_step);
             if omitted > 0 {
                 omitted =
                     omitted.saturating_add(u64::from(query.framework || !entry.is_framework()));
@@ -407,12 +407,12 @@ impl Trail {
         }
         let read = read.into_iter();
         let mut entries: Vec<Entry> = read
-            .map(|((window, place, ran), (seq, times))| Entry {
+            .map(|((window, place, trail_step), (seq, times))| Entry {
                 seq,
                 times,
                 window,
                 place: place.clone(),
-                ran: ran.clone(),
+                trail_step: trail_step.clone(),
             })
             .collect();
         // Each stands where it last ran, so the last entry's number is the last one read.
@@ -456,8 +456,9 @@ impl WindowTrail {
     }
 
     /// Add what `ran` in the window at `site`.
-    pub fn add(&self, site: CreationSite, ran: TrailStep) {
-        self.trail.add(Some(self.window), Place::of(site), ran);
+    pub fn add(&self, site: CreationSite, trail_step: TrailStep) {
+        self.trail
+            .add(Some(self.window), Place::of(site), trail_step);
     }
 
     /// What ran of the application's own code in the window, and in none, after the entry numbered
@@ -596,7 +597,9 @@ mod tests {
 
     fn seen(reading: &Reading) -> Vec<(u64, u64, &TrailStep)> {
         let entries = reading.entries.iter();
-        entries.map(|one| (one.seq, one.times, &one.ran)).collect()
+        entries
+            .map(|one| (one.seq, one.times, &one.trail_step))
+            .collect()
     }
 
     #[test]
@@ -604,8 +607,8 @@ mod tests {
         let trail = Trail::new();
         let (start, step, end) = (handler("start"), handler("step"), handler("end"));
         let write = TrailStep::Write { readers: 1 };
-        for ran in [&start, &step, &write, &step, &write, &end] {
-            trail.add(None, None, ran.clone());
+        for trail_step in [&start, &step, &write, &step, &write, &end] {
+            trail.add(None, None, trail_step.clone());
         }
 
         let whole = trail.read(&all(0, 10));
@@ -656,7 +659,7 @@ mod tests {
     fn the_frameworks_entries_are_counted_apart_and_by_one_read() {
         let trail = Trail::new();
         let own = handler("flui_material::button::Button::build::{{closure}}");
-        for ran in [
+        for trail_step in [
             &own,
             &handler("a"),
             &own,
@@ -664,7 +667,7 @@ mod tests {
             &own,
             &handler("c"),
         ] {
-            trail.add(None, None, ran.clone());
+            trail.add(None, None, trail_step.clone());
         }
         let asked = Query {
             framework: false,

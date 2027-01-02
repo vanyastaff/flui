@@ -1238,12 +1238,12 @@ fn an_input_method_the_session_does_not_name_is_not_started() {
     let text = Bus::start(runtime.handle(), reach, ANSWER_TIMEOUT, Box::new(|| {}));
     let context = ContextId::default();
     text.open(context, 7);
-    let mut heard = None;
+    let mut bus_event = None;
     wait_for("the context refused", || {
-        heard = text.inbox().take();
-        heard.is_some()
+        bus_event = text.inbox().take();
+        bus_event.is_some()
     });
-    assert_eq!(heard, Some(super::bus::BusEvent::Lost(context)));
+    assert_eq!(bus_event, Some(super::bus::BusEvent::Lost(context)));
     assert!(!started.exists(), "the bus started the portal");
 }
 

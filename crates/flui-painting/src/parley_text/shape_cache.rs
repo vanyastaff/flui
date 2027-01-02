@@ -1090,7 +1090,7 @@ impl ShapeCache {
         let held = self.text_of(hashes, spec);
         (
             hashes,
-            held.map_or(CacheLookup::Nothing, |text| text.held(spec)),
+            held.map_or(CacheLookup::Nothing, |text| text.lookup(spec)),
         )
     }
 
@@ -1114,13 +1114,13 @@ impl ShapeCache {
         &mut self,
         hashes: SpecHashes,
         spec: &ParagraphSpec<'_>,
-        made: ParagraphOrigin,
+        paragraph_origin: ParagraphOrigin,
         paragraph: &mut ParagraphLayout,
     ) {
         if self.bounds.paragraphs == 0 || self.bounds.seen == 0 {
             return;
         }
-        let is_due = match made {
+        let is_due = match paragraph_origin {
             ParagraphOrigin::Shaped => self.seen.meet(hashes.text),
             ParagraphOrigin::Moved => self.seen.meet(hashes.spec),
             ParagraphOrigin::ShapedAgain => true,

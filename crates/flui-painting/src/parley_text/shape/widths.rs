@@ -150,11 +150,11 @@ impl ParagraphLayout {
     fn widths_it_fits(&self, width: f32) -> Option<StableWidths> {
         if let Some(label) = self.shaping.label() {
             let advance = label.line.advance;
-            let is_one_line = self.counted.is_none() && advance <= width;
+            let is_one_line = self.counted_lines.is_none() && advance <= width;
             return is_one_line.then(|| StableWidths::around(width, advance, f32::INFINITY));
         }
         // Counted lines stand in no layout: the one it has was broken at a width before theirs.
-        let broken = self.cutting.is_none() && self.counted.is_none();
+        let broken = self.cutting.is_none() && self.counted_lines.is_none();
         broken
             .then(|| self.shaping.layout())
             .flatten()
@@ -226,13 +226,13 @@ impl ParagraphLayout {
             (width, lines) = (balanced, broken);
             stable_widths = stable_widths.down_to(lines.fits.min(width));
         }
-        let Some(kept) = self.lines.recounted(&lines) else {
+        let Some(kept_lines) = self.lines.recounted(&lines) else {
             return false;
         };
-        self.lines = kept;
+        self.lines = kept_lines;
         self.take(&lines, min_width, box_width, stable_widths);
         if lines.total == 1 && self.is_label() {
-            self.counted = None;
+            self.counted_lines = None;
             return true;
         }
         let cut = self
@@ -240,7 +240,7 @@ impl ParagraphLayout {
             .as_ref()
             .map_or(0, |cutting| cutting.lines.len());
         let hang = ends.hang_at_an_edge(lines.hang);
-        let counted = CountedLines {
+        let counted_lines = CountedLines {
             ends,
             total: lines.total,
             width,
@@ -253,9 +253,9 @@ impl ParagraphLayout {
             placed: OnceLock::new(),
             ink: OnceLock::new(),
         };
-        match &mut self.counted {
-            Some(held) => **held = counted,
-            None => self.counted = Some(Box::new(counted)),
+        match &mut self.counted_lines {
+            Some(held) => **held = counted_lines,
+            None => self.counted_lines = Some(Box::new(counted_lines)),
         }
         true
     }
@@ -334,10 +334,10 @@ impl ParagraphLayout {
     /// Until Parley has placed the last of them they are counted lines no layout holds,
     /// so a panic of its own leaves a paragraph that answers for its new widths.
     pub(crate) fn place_read_lines(&mut self) {
-        let Some(counted) = self.counted.as_ref().filter(|_| !self.is_label()) else {
+        let Some(counted_lines) = self.counted_lines.as_ref().filter(|_| !self.is_label()) else {
             return;
         };
-        if counted.placed.get().is_some() || !std::mem::take(self.read.get_mut()) {
+        if counted_lines.placed.get().is_some() || !std::mem::take(self.read.get_mut()) {
             return;
         }
         // Read off lines that hold every glyph, which the ones Parley stopped among do not.
@@ -352,24 +352,24 @@ impl ParagraphLayout {
             return;
         }
         let aligned = self.aligned();
-        let Some(counted) = &mut self.counted else {
+        let Some(counted_lines) = &mut self.counted_lines else {
             return;
         };
-        let placed = counted.placed.take();
+        let placed = counted_lines.placed.take();
         let shaping = Arc::make_mut(&mut self.shaping);
         let parted = shaping.words_parted();
         shaping.ink = OnceLock::new();
         if let Some(placed) = placed {
             *shaping.layout_mut() = *placed;
         } else {
-            let (width, above) = (counted.width, counted.above);
+            let (width, above) = (counted_lines.width, counted_lines.above);
             let indent = shaping.indent();
-            counted
+            counted_lines
                 .ends
                 .place(width, indent, above, shaping.layout_mut(), aligned);
         }
         shaping.lines_moved(parted);
-        self.counted = None;
+        self.counted_lines = None;
         // The shaping is its own now, whoever shared it.
         self.lent = None;
     }
@@ -380,15 +380,15 @@ impl ParagraphLayout {
     pub(in crate::parley_text) fn parley_lines(&self) -> Option<&Layout<NoBrush>> {
         let layout = self.shaping.layout()?;
         self.read.store(true, Ordering::Relaxed);
-        let Some(counted) = &self.counted else {
+        let Some(counted_lines) = &self.counted_lines else {
             return Some(layout);
         };
-        let placed = counted.placed.get_or_init(|| {
+        let placed = counted_lines.placed.get_or_init(|| {
             let mut layout = Box::new(layout.clone());
-            counted.ends.place(
-                counted.width,
+            counted_lines.ends.place(
+                counted_lines.width,
                 self.shaping.indent(),
-                counted.above,
+                counted_lines.above,
                 &mut layout,
                 self.aligned(),
             );
@@ -400,12 +400,12 @@ impl ParagraphLayout {
     /// The kept lines of a label, each where its box puts it; none of a layout.
     pub(super) fn label_rows(&self) -> impl Iterator<Item = LabelRow<'_>> {
         let rows = self.shaping.label().into_iter().flat_map(|label| {
-            let counted = self.counted.as_deref();
-            let broken = counted.into_iter().flat_map(move |counted| {
-                let spans = (0..).zip(counted.ends.spans(counted.width));
+            let counted_lines = self.counted_lines.as_deref();
+            let broken = counted_lines.into_iter().flat_map(move |counted_lines| {
+                let spans = (0..).zip(counted_lines.ends.spans(counted_lines.width));
                 spans.map(|(above, span)| label.row(span, above))
             });
-            let unbroken = counted.is_none().then(|| label.unbroken());
+            let unbroken = counted_lines.is_none().then(|| label.unbroken());
             unbroken.into_iter().chain(broken).take(self.kept())
         });
         rows.map(|row| row.starting_at(self.start_of_free(row.free_in(self.alignment_width))))
@@ -423,13 +423,14 @@ impl ParagraphLayout {
     /// Whether the kept lines are counted and no layout holds them: what reads where they stand
     /// has them placed.
     pub(super) fn awaits_placing(&self) -> bool {
-        let counted = self.counted.as_ref();
-        !self.is_label() && counted.is_some_and(|counted| counted.placed.get().is_none())
+        let counted_lines = self.counted_lines.as_ref();
+        !self.is_label()
+            && counted_lines.is_some_and(|counted_lines| counted_lines.placed.get().is_none())
     }
 
     /// What is held of lines that were counted beside the table they were counted from, in bytes.
     pub(in crate::parley_text) fn counted_bytes(&self) -> usize {
-        self.counted
+        self.counted_lines
             .as_ref()
             .map_or(0, |_| size_of::<CountedLines>())
     }

@@ -68,10 +68,10 @@ impl CountedRoom {
 
     /// A frame of the window has `begun` at `now`: with room or, as an overrun,
     /// without, and then what its present lacks stays unpaid.
-    pub(crate) fn on_frame_started(&mut self, begun: FrameStart, now: Instant) {
-        self.turns.on_frame_started(begun.start, now);
+    pub(crate) fn on_frame_started(&mut self, frame_start: FrameStart, now: Instant) {
+        self.turns.on_frame_started(frame_start.start, now);
         let needed = self.on_their_way().saturating_add(1);
-        if begun.overrun && self.taken < needed {
+        if frame_start.overrun && self.taken < needed {
             self.unpaid = self.unpaid.saturating_add(self.taken.abs_diff(needed));
             self.taken = needed;
         }
@@ -839,7 +839,7 @@ mod tests {
             let (now, signal) = (self.at(), &self.signal);
             let refreshed = self.now - self.now % Self::REFRESH;
             let at = |ms| self.started + Duration::from_millis(ms);
-            let asked = StartQuery {
+            let start_query = StartQuery {
                 chain: (self.room).state_for_frame(self.depth, || takes(signal)),
                 refreshed: Some(at(refreshed)),
                 left: Some(at(refreshed)),
@@ -848,8 +848,8 @@ mod tests {
                 drawn_between: self.room.turns.ticked(),
             };
             let took = self.room.turns.frames_took();
-            let begun = match &mut self.wait {
-                Some(wait) => match wait.hold(asked, took, now) {
+            let frame_start = match &mut self.wait {
+                Some(wait) => match wait.hold(start_query, took, now) {
                     FrameHold::Until(until) if !wait.awaits_chain() => {
                         let millis = (until - self.started).as_nanos().div_ceil(1_000_000);
                         self.sleeps_until = u64::try_from(millis).unwrap();
@@ -861,25 +861,24 @@ mod tests {
                     }
                     _ => None,
                 },
-                None => {
-                    matches!(asked.chain, ChainState::Holds { room: true, .. }).then_some(BEGUN)
-                }
+                None => matches!(start_query.chain, ChainState::Holds { room: true, .. })
+                    .then_some(BEGUN),
             };
-            let hold = if begun.is_some() {
+            let hold = if frame_start.is_some() {
                 FrameHold::Free
             } else {
                 FrameHold::Until(now)
             };
             let due = self.wait.as_ref().and_then(RoomWait::due);
             self.room.turns.frame_asked(hold, due, now);
-            if let Some(begun) = begun {
-                self.due = begun.start.and_then(|start| start.due).map(|due| {
+            if let Some(frame_start) = frame_start {
+                self.due = frame_start.start.and_then(|start| start.due).map(|due| {
                     let since = (due - self.started).as_millis();
                     u64::try_from(since).unwrap() / Self::REFRESH
                 });
-                self.room.on_frame_started(begun, now);
+                self.room.on_frame_started(frame_start, now);
             }
-            begun.is_some()
+            frame_start.is_some()
         }
 
         /// Runs `refreshes`, the window's frames each `built` milliseconds long on its
@@ -1329,7 +1328,7 @@ mod tests {
     /// Red-check: leave it the frame that waits, which asked long ago.
     /// ```diff
     /// src/owner/counted_room.rs
-    /// -        self.turns.on_frame_started(begun.start, now);
+    /// -        self.turns.on_frame_started(frame_start.start, now);
     /// ```
     #[test]
     fn a_tick_waits_for_a_frame_that_went_ahead() {

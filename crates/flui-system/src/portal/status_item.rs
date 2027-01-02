@@ -68,7 +68,7 @@ impl StatusArea for StatusNotifier {
             feed.presence(Presence::Absent);
             return Ok(Box::new(Nowhere));
         }
-        let shown = Arc::new(PendingDrawing {
+        let pending_drawing = Arc::new(PendingDrawing {
             next: CrossThreadMutex::new(None),
             changed: zruntime::sync::Event::new(),
         });
@@ -85,7 +85,7 @@ impl StatusArea for StatusNotifier {
             token: None,
             feed,
         };
-        let next = Arc::clone(&shown);
+        let next = Arc::clone(&pending_drawing);
         self.portal.spawn(move |bus| async move {
             let serving = std::pin::pin!(item.serve(&bus, &next));
             let retired = std::pin::pin!(select(
@@ -95,7 +95,10 @@ impl StatusArea for StatusNotifier {
             // The connection ends with either, and the icon with it.
             select(serving, retired).await;
         });
-        Ok(Box::new(Hold { shown, _gone: gone }))
+        Ok(Box::new(Hold {
+            pending_drawing,
+            _gone: gone,
+        }))
     }
 }
 
@@ -113,16 +116,16 @@ struct PendingDrawing {
 }
 
 struct Hold {
-    shown: Arc<PendingDrawing>,
+    pending_drawing: Arc<PendingDrawing>,
     /// Ends the item's task.
     _gone: DismissOnDrop,
 }
 
 impl StatusHold for Hold {
     fn update(&self, drawing: StatusDrawing) {
-        let before = lock(&self.shown.next).replace(drawing);
+        let before = lock(&self.pending_drawing.next).replace(drawing);
         drop(before);
-        self.shown.changed.notify(1);
+        self.pending_drawing.changed.notify(1);
     }
 }
 
@@ -233,9 +236,9 @@ impl<T: Ord> Question<T> {
         let Some(out) = &mut self.out else {
             return std::future::pending().await;
         };
-        let answered = out.await;
+        let bus_reply = out.await;
         self.out = None;
-        answered
+        bus_reply
     }
 }
 
@@ -275,12 +278,12 @@ impl Desktop {
     /// The answer to one of the questions that are out. What came up meanwhile is
     /// asked next.
     async fn answer(&mut self) -> BusReply {
-        let answered = {
+        let bus_reply = {
             let icon = std::pin::pin!(self.icon.answer());
             let scheme = std::pin::pin!(self.scheme.answer());
             select(icon, scheme).await.factor_first().0
         };
-        match &answered {
+        match &bus_reply {
             BusReply::Watcher(watcher, _) => {
                 self.watcher.clone_from(watcher);
                 if let Some(what) = self.icon.next.take() {
@@ -293,20 +296,20 @@ impl Desktop {
                 }
             }
         }
-        answered
+        bus_reply
     }
 }
 
 impl Item {
     /// Serve the icon until its connection ends.
-    async fn serve(mut self, bus: &Bus, shown: &PendingDrawing) {
-        if let Err(error) = self.serve_on(bus, shown).await {
+    async fn serve(mut self, bus: &Bus, pending_drawing: &PendingDrawing) {
+        if let Err(error) = self.serve_on(bus, pending_drawing).await {
             tracing::debug!(%error, "a status icon has no session bus");
         }
         self.feed.presence(Presence::Absent);
     }
 
-    async fn serve_on(&mut self, bus: &Bus, shown: &PendingDrawing) -> zbus::Result<()> {
+    async fn serve_on(&mut self, bus: &Bus, pending_drawing: &PendingDrawing) -> zbus::Result<()> {
         let connection = bus.connect_alone().await?;
         // Listening before the watcher is asked: a panel calls the moment it hears
         // of the icon.
@@ -339,21 +342,23 @@ impl Item {
         }
         desktop.ask(Ask::Register);
         loop {
-            let changed = shown.changed.listen();
-            let next = lock(&shown.next).take();
+            let changed = pending_drawing.changed.listen();
+            let next = lock(&pending_drawing.next).take();
             if let Some(drawing) = next {
                 self.redraw(&connection, drawing).await?;
             }
-            let woken = {
+            let task_wake = {
                 let message = std::pin::pin!(messages.next());
-                let answered = std::pin::pin!(desktop.answer());
-                match select(message, select(answered, changed)).await {
+                let bus_reply = std::pin::pin!(desktop.answer());
+                match select(message, select(bus_reply, changed)).await {
                     Either::Left((message, _)) => TaskWake::Message(message),
-                    Either::Right((Either::Left((answered, _)), _)) => TaskWake::Answered(answered),
+                    Either::Right((Either::Left((bus_reply, _)), _)) => {
+                        TaskWake::Answered(bus_reply)
+                    }
                     Either::Right((Either::Right(_), _)) => TaskWake::Changed,
                 }
             };
-            match woken {
+            match task_wake {
                 TaskWake::Changed => {}
                 TaskWake::Answered(BusReply::Watcher(_, presence)) => self.feed.presence(presence),
                 TaskWake::Answered(BusReply::PrefersDark(is_dark)) => {

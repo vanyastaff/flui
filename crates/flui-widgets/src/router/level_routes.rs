@@ -48,7 +48,7 @@ impl LevelRoutes {
     /// `entries`, with what of `parked` is parked in their runs below the first
     /// `above`, each with what is parked inside it. Runs no user code.
     fn of<R: Routable>(
-        parked: &[ParkedEntries<R>],
+        parked_entries: &[ParkedEntries<R>],
         entries: &[RouterEntry<R>],
         above: usize,
     ) -> Self {
@@ -61,7 +61,7 @@ impl LevelRoutes {
             (depth > above).then(|| ParkedRoutes {
                 at,
                 depth,
-                holds: Self::of(parked, &run.entries, depth),
+                holds: Self::of(parked_entries, &run.entries, depth),
             })
         };
         let change = |(below, pair): (usize, &[RouterEntry<R>])| {
@@ -73,7 +73,7 @@ impl LevelRoutes {
         Self {
             routes: RetiredValues(entries.iter().map(route).collect()),
             changes: entries.windows(2).enumerate().filter_map(change).collect(),
-            parked: parked.iter().filter_map(place).collect(),
+            parked: parked_entries.iter().filter_map(place).collect(),
         }
     }
 
@@ -123,7 +123,7 @@ impl<R: Routable> RouterShared<R> {
             Some(runs.iter().position(|held| *held == run)? + 1)
         });
         let above = above.unwrap_or(0);
-        let level = LevelRoutes::of(&self.parked.borrow(), &entries.0, above);
+        let level = LevelRoutes::of(&self.parked_entries.borrow(), &entries.0, above);
         (level, above)
     }
 }

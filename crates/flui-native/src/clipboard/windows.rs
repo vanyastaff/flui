@@ -258,10 +258,10 @@ fn serve(window: HWND, wake: &OwnedHandle, requests: &Receiver<QueuedRequest>) {
                 continue;
             };
             let mut failure = FirstPanic::new();
-            let answered = turn.run(&mut clipboard, &mut failure);
+            let finished_task = turn.run(&mut clipboard, &mut failure);
             // The clipboard closes before the answer is delivered.
             clipboard.close();
-            answered.hand_over(&mut failure);
+            finished_task.hand_over(&mut failure);
             report(failure);
         }
         let timeout = retry_at.map_or(INFINITE, |at| {

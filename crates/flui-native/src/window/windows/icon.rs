@@ -88,7 +88,12 @@ impl WindowContext {
 
     /// Make the window's icon again at the window's DPI, which changed.
     pub(crate) fn rescale_icon(&self, hwnd: HWND) {
-        let Some(icon) = self.icon.borrow().as_ref().map(|shown| shown.icon.clone()) else {
+        let Some(icon) = self
+            .icon
+            .borrow()
+            .as_ref()
+            .map(|shown_icon| shown_icon.icon.clone())
+        else {
             return;
         };
         if let Err(error) = self.show_icon(hwnd, Some(icon)) {
@@ -119,7 +124,7 @@ mod tests {
         let icon = WindowIcon::try_new([plain(16, red), plain(256, blue)]).expect("two sides");
         let mut smallest = i32::MAX;
         for dpi in [96, 120, 144, 192, 288] {
-            let shown = ShownIcon::at_dpi(icon.clone(), dpi).expect("two icons");
+            let shown_icon = ShownIcon::at_dpi(icon.clone(), dpi).expect("two icons");
             // SAFETY: plain queries of system metrics.
             let (small, big) = unsafe {
                 (
@@ -129,8 +134,12 @@ mod tests {
             };
             smallest = smallest.min(small);
             let drawn = if small == 16 { red } else { blue };
-            assert_eq!(shown.small.first_pixel(), (small, drawn), "small at {dpi}");
-            assert_eq!(shown.big.first_pixel(), (big, blue), "big at {dpi}");
+            assert_eq!(
+                shown_icon.small.first_pixel(),
+                (small, drawn),
+                "small at {dpi}"
+            );
+            assert_eq!(shown_icon.big.first_pixel(), (big, blue), "big at {dpi}");
         }
         assert_eq!(smallest, 16, "one size was drawn by hand");
     }

@@ -322,7 +322,7 @@ impl ScopeReach {
 /// operation.
 #[derive(Debug)]
 pub(super) struct FragmentReach {
-    drawn: DrawnReach,
+    drawn_reach: DrawnReach,
     measurable: bool,
     /// See [`WalkReport::follows_scroll`].
     follows_scroll: bool,
@@ -363,7 +363,7 @@ impl FragmentReach {
     /// effects are `own`.
     pub(super) fn new(outside: Cull, own: OwnReach) -> Self {
         Self {
-            drawn: DrawnReach::NOTHING,
+            drawn_reach: DrawnReach::NOTHING,
             measurable: true,
             follows_scroll: false,
             cull: own.inside(outside),
@@ -384,14 +384,14 @@ impl FragmentReach {
     }
 
     /// Adds a child, of which a walk of it there learned `walked`.
-    pub(super) fn add_child(&mut self, walked: WalkReport) {
-        self.measurable &= walked.measurable;
-        if walked.follows_scroll {
+    pub(super) fn add_child(&mut self, report: WalkReport) {
+        self.measurable &= report.measurable;
+        if report.follows_scroll {
             self.depends_on_scroll();
         }
-        self.drawn.add(DrawnReach {
-            all: walked.reach,
-            shown: walked.shown,
+        self.drawn_reach.add(DrawnReach {
+            all: report.reach,
+            shown: report.shown,
         });
     }
 
@@ -465,7 +465,7 @@ impl FragmentReach {
     }
 
     fn open(&mut self, scope: ScopeReach) {
-        let outside = std::mem::replace(&mut self.drawn, DrawnReach::NOTHING);
+        let outside = std::mem::replace(&mut self.drawn_reach, DrawnReach::NOTHING);
         self.open.push((outside, self.cull, scope));
         self.cull = scope.cull(self.cull);
     }
@@ -473,8 +473,8 @@ impl FragmentReach {
     /// Closes the scope opened last.
     pub(super) fn close(&mut self) {
         if let Some((outside, cull, scope)) = self.open.pop() {
-            let inside = std::mem::replace(&mut self.drawn, outside);
-            self.drawn.add(DrawnReach {
+            let inside = std::mem::replace(&mut self.drawn_reach, outside);
+            self.drawn_reach.add(DrawnReach {
                 all: scope.close(inside.all),
                 // A scope the scene reads shows though nothing is drawn in it.
                 shown: match scope {
@@ -502,7 +502,7 @@ impl FragmentReach {
             "BUG: a fragment's scopes are balanced"
         );
         let cull = self.outside;
-        let DrawnReach { all, shown } = self.drawn;
+        let DrawnReach { all, shown } = self.drawn_reach;
         let (reach, shown) = match self.own {
             _ if read_anchor => (Reach::Pinned, Some(Reach::Pinned)),
             OwnReach::Ink => (all, shown),
@@ -613,7 +613,7 @@ const _: () = assert!(size_of::<Option<ChildReport>>() == 28);
 /// is its owner's, and every id it is asked of is one its own walk resolved (ADR-0565 §2).
 #[derive(Debug, Default)]
 pub(super) struct ReachCache {
-    learned: Vec<Option<ChildReport>>,
+    child_reports: Vec<Option<ChildReport>>,
     /// The pass being made: see [`Self::kept`].
     pass: u32,
     /// The unions of what is kept of neighbours, for the parents with many children.
@@ -634,7 +634,7 @@ impl ReachCache {
 
     /// Forgets every reach: the recordings they were read from are no longer the scene's.
     pub(in crate::pipeline::owner) fn clear(&mut self) {
-        self.learned.clear();
+        self.child_reports.clear();
         self.blocks.clear();
         self.stretches.clear();
     }
@@ -642,10 +642,10 @@ impl ReachCache {
     /// Forgets how far `child` reaches: something below it changed without a mark that
     /// reaches it, or it is painted where no reach of it is asked for.
     pub(super) fn forget(&mut self, child: RenderId) {
-        if let Some(Some(learned)) = self.learned.get_mut(child.index() as usize)
-            && learned.count == child.name().count()
+        if let Some(Some(child_report)) = self.child_reports.get_mut(child.index() as usize)
+            && child_report.count == child.name().count()
         {
-            learned.bounded = false;
+            child_report.bounded = false;
         }
     }
 
@@ -668,9 +668,9 @@ impl ReachCache {
         &mut self,
         child: RenderId,
         origin: Offset,
-        walked: WalkReport,
+        report: WalkReport,
     ) -> WalkReport {
-        let rect = match walked.reach {
+        let rect = match report.reach {
             Reach::Nothing => Some([1.0, 1.0, 0.0, 0.0]),
             Reach::Within(rect) => {
                 let local = rect.translate_offset(-origin);
@@ -693,39 +693,39 @@ impl ReachCache {
             Reach::Unbounded | Reach::Pinned => None,
         };
         let index = child.index() as usize;
-        if self.learned.len() <= index {
-            self.learned.resize(index + 1, None);
+        if self.child_reports.len() <= index {
+            self.child_reports.resize(index + 1, None);
         }
-        self.learned[index] = Some(ChildReport {
+        self.child_reports[index] = Some(ChildReport {
             count: child.name().count(),
             pass: self.pass,
             edges: rect.unwrap_or_default(),
             bounded: rect.is_some(),
-            paint_only: !walked.measurable || rect.is_none(),
+            paint_only: !report.measurable || rect.is_none(),
         });
         WalkReport {
-            reach: rect.map_or(walked.reach, |rect| reach_at(rect, origin)),
-            ..walked
+            reach: rect.map_or(report.reach, |rect| reach_at(rect, origin)),
+            ..report
         }
     }
 
-    fn learned(&self, child: RenderId) -> Option<&ChildReport> {
-        self.learned
+    fn child_report(&self, child: RenderId) -> Option<&ChildReport> {
+        self.child_reports
             .get(child.index() as usize)?
             .as_ref()
-            .filter(|learned| learned.count == child.name().count())
+            .filter(|child_report| child_report.count == child.name().count())
     }
 
     /// Whether what the last walk of `child` learned holds, as [`Self::kept`] reads it.
     pub(super) fn holds(&self, child: RenderId, owes: bool) -> bool {
         self.standing(child, owes)
-            .is_some_and(|learned| learned.bounded)
+            .is_some_and(|child_report| child_report.bounded)
     }
 
     /// What the last walk of `child` learned, while it holds.
     fn standing(&self, child: RenderId, owes: bool) -> Option<&ChildReport> {
-        self.learned(child)
-            .filter(|learned| !owes || learned.pass == self.pass)
+        self.child_report(child)
+            .filter(|child_report| !owes || child_report.pass == self.pass)
     }
 
     /// What a walk of `child` at `origin` under `cull` would learn, while what the last walk
@@ -739,20 +739,20 @@ impl ReachCache {
         origin: Offset,
         cull: Cull,
     ) -> Option<WalkReport> {
-        let learned = self.standing(child, owes)?;
+        let child_report = self.standing(child, owes)?;
         Some(WalkReport {
-            measurable: !learned.paint_only,
+            measurable: !child_report.paint_only,
             // It is asked of a child that is left out, which holds nothing.
             follows_scroll: false,
-            ..WalkReport::of(reach_at(learned.rect()?, origin), cull)
+            ..WalkReport::of(reach_at(child_report.rect()?, origin), cull)
         })
     }
 
     /// Whether a measure of `child` is not worth its walk: the last walk found that only a
     /// paint tells how far it reaches.
     pub(super) fn is_paint_only(&self, child: RenderId) -> bool {
-        self.learned(child)
-            .is_some_and(|learned| learned.paint_only)
+        self.child_report(child)
+            .is_some_and(|child_report| child_report.paint_only)
     }
 }
 
@@ -848,12 +848,12 @@ mod tests {
         let ink = Reach::Within(rect(0.0, 0.0, 10.0, 10.0));
         for (cull, shows) in [(near, true), (far, false)] {
             for measurable in [true, false] {
-                let walked = WalkReport {
+                let report = WalkReport {
                     measurable,
                     ..WalkReport::of(ink, cull)
                 };
-                assert_eq!(walked.shown, shows.then_some(ink));
-                let answered = cache.keep(child, Offset::ZERO, walked);
+                assert_eq!(report.shown, shows.then_some(ink));
+                let answered = cache.keep(child, Offset::ZERO, report);
                 assert_eq!(cache.is_paint_only(child), !measurable);
                 let kept = cache.kept(child, false, Offset::ZERO, cull);
                 assert_eq!(
@@ -1015,15 +1015,15 @@ mod tests {
         let above = Reach::Within(rect(0.0, 0.0, 10.0, 10.0));
         let below = Reach::Within(rect(0.0, 90.0, 10.0, 100.0));
         let between = clip(rect(0.0, 40.0, 10.0, 60.0));
-        let walked = walk_of(between, &[above, below]);
-        assert!(!walked.reach.hidden_by(between));
+        let report = walk_of(between, &[above, below]);
+        assert!(!report.reach.hidden_by(between));
         assert_eq!(
-            walked.shown, None,
+            report.shown, None,
             "the box around the two lies in the clip, and neither part does"
         );
         let inside = Reach::Within(rect(0.0, 50.0, 10.0, 51.0));
-        let walked = walk_of(between, &[above, inside]);
-        assert_eq!(walked.shown, Some(inside), "the part above is not counted");
+        let report = walk_of(between, &[above, inside]);
+        assert_eq!(report.shown, Some(inside), "the part above is not counted");
         assert_eq!(walk_of(Cull::Open, &[above]).shown, Some(above));
         assert_eq!(walk_of(Cull::Open, &[Reach::Nothing]).shown, None);
         assert_eq!(
@@ -1056,10 +1056,10 @@ mod tests {
         fragment.add(ink);
         fragment.add(hidden);
         fragment.close();
-        let walked = fragment.finish(false);
-        assert_eq!(walked.reach, Reach::Within(rect(0.0, 0.0, 21.0, 70.0)));
+        let report = fragment.finish(false);
+        assert_eq!(report.reach, Reach::Within(rect(0.0, 0.0, 21.0, 70.0)));
         assert_eq!(
-            walked.shown,
+            report.shown,
             Some(Reach::Within(rect(0.0, 0.0, 21.0, 40.0))),
             "clipped as the whole is, and without the part the window hides"
         );
@@ -1134,9 +1134,9 @@ mod tests {
             assert_eq!(does, ScopeReach::Clipped(seen), "grown by the edge once");
             fragment.add(ink);
             fragment.close();
-            let walked = fragment.finish(false);
-            assert_eq!(walked.shown.is_some(), shows, "a clip at {origin:?}");
-            assert_eq!(walked.reach.hidden_by(window), !shows);
+            let report = fragment.finish(false);
+            assert_eq!(report.shown.is_some(), shows, "a clip at {origin:?}");
+            assert_eq!(report.reach.hidden_by(window), !shows);
         }
         // A scope the scene reads shows though nothing is drawn in it.
         let mut fragment = FragmentReach::new(Cull::Shut, OwnReach::Ink);
@@ -1226,10 +1226,10 @@ mod tests {
             };
             assert_eq!(fragment.cull(), open, "{name}: the clips inside it");
             fragment.add(inked);
-            let walked = fragment.finish(false);
-            assert_eq!((walked.reach, walked.shown), (reach, shown), "{name}");
+            let report = fragment.finish(false);
+            assert_eq!((report.reach, report.shown), (reach, shown), "{name}");
             assert_eq!(
-                walked.reach.hidden_by(window),
+                report.reach.hidden_by(window),
                 shown.is_none(),
                 "{name}, measured"
             );
@@ -1251,8 +1251,8 @@ mod tests {
         // What only a paint answers for is in the content, and stays there.
         let mut fragment = FragmentReach::new(window, near);
         fragment.add_child(WalkReport::of(at(500.0), Cull::Open).painted_only());
-        let walked = fragment.finish(false);
-        assert_eq!((walked.reach, walked.shown), (anywhere, Some(anywhere)));
+        let report = fragment.finish(false);
+        assert_eq!((report.reach, report.shown), (anywhere, Some(anywhere)));
     }
 
     #[test]
@@ -1272,10 +1272,10 @@ mod tests {
             let mut own = FragmentReach::new(outside, turned_by_itself());
             own.add(far);
             for fragment in [recorded, own] {
-                let walked = fragment.finish(false);
-                assert_eq!((walked.reach, walked.shown), (Reach::Unbounded, shown));
+                let report = fragment.finish(false);
+                assert_eq!((report.reach, report.shown), (Reach::Unbounded, shown));
                 assert_eq!(
-                    walked.reach.hidden_by(outside),
+                    report.reach.hidden_by(outside),
                     shown.is_none(),
                     "the reach a measure answers says the same"
                 );

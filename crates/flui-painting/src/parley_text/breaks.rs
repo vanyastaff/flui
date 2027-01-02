@@ -63,41 +63,41 @@ impl TailoredBreak {
 impl Breaks {
     /// What `paragraph` asks for in `text`, the text of its spans.
     pub(super) fn of(paragraph: &ParagraphSpec<'_>, text: &str) -> Self {
-        let mut tailored = Vec::new();
+        let mut tailored_breaks = Vec::new();
         if paragraph.hyphens == Hyphens::Auto {
             hyphenation::places(paragraph, text, |byte, kind| {
-                tailored.extend(TailoredBreak::new(byte, kind));
+                tailored_breaks.extend(TailoredBreak::new(byte, kind));
             });
         }
-        if !tailored.is_empty() {
+        if !tailored_breaks.is_empty() {
             // Where a line may end without them it goes on to, and shows nothing (`ＳＫcompany`): each
             // place is told once.
             let mut told = line_segmenter().segment_str(text).peekable();
-            tailored.retain(|place| {
+            tailored_breaks.retain(|place| {
                 let byte = place.byte as usize;
                 while told.next_if(|&told| told < byte).is_some() {}
                 told.peek() != Some(&byte)
             });
         }
-        let of_hyphens = tailored.len();
+        let of_hyphens = tailored_breaks.len();
         kept_places(paragraph.word_break, text, |byte| {
-            tailored.extend(TailoredBreak::new(byte, Kind::Kept));
+            tailored_breaks.extend(TailoredBreak::new(byte, Kind::Kept));
         });
-        if (1..tailored.len()).contains(&of_hyphens) {
+        if (1..tailored_breaks.len()).contains(&of_hyphens) {
             // Two runs in order, which the sort merges.
-            tailored.sort_by_key(|place| place.byte);
+            tailored_breaks.sort_by_key(|place| place.byte);
         }
         let hides_soft_hyphens = paragraph.hyphens == Hyphens::Hidden && text.contains(SOFT_HYPHEN);
-        let is_tailored = hides_soft_hyphens || !tailored.is_empty();
+        let is_tailored = hides_soft_hyphens || !tailored_breaks.is_empty();
         Self(is_tailored.then(|| {
             Arc::new(Tailoring {
                 hides_soft_hyphens,
-                places: tailored.into(),
+                places: tailored_breaks.into(),
             })
         }))
     }
 
-    fn tailored(&self) -> &[TailoredBreak] {
+    fn tailored_breaks(&self) -> &[TailoredBreak] {
         self.0.as_ref().map_or(&[], |tailoring| &tailoring.places)
     }
 
@@ -108,33 +108,35 @@ impl Breaks {
 
     /// At how many places inside a word a line may end that its text says nothing of.
     pub(super) fn parted_words(&self) -> usize {
-        let tailored = self.tailored().iter();
-        tailored.filter(|place| place.kind != Kind::Kept).count()
+        let tailored_breaks = self.tailored_breaks().iter();
+        tailored_breaks
+            .filter(|place| place.kind != Kind::Kept)
+            .count()
     }
 
     /// Whether a line may end inside a word with a hyphen its text does not hold.
     pub(super) fn may_part_a_word(&self) -> bool {
-        self.tailored()
+        self.tailored_breaks()
             .iter()
             .any(|place| place.kind == Kind::Hyphen)
     }
 
     /// Whether a line that ends at `byte` ends inside a word, with a hyphen its text does not hold.
     pub(super) fn parts_a_word_at(&self, byte: usize) -> bool {
-        let tailored = self.tailored();
-        let found = tailored.binary_search_by_key(&byte, |place| place.byte as usize);
-        found.is_ok_and(|index| tailored[index].kind == Kind::Hyphen)
+        let tailored_breaks = self.tailored_breaks();
+        let found = tailored_breaks.binary_search_by_key(&byte, |place| place.byte as usize);
+        found.is_ok_and(|index| tailored_breaks[index].kind == Kind::Hyphen)
     }
 
     /// The bytes of `text`, the text it was made of, a line may end at: 0 first, and its length last.
     pub(super) fn places<'t>(&'t self, text: &'t str) -> impl Iterator<Item = usize> + 't {
         let mut told = line_segmenter().segment_str(text).peekable();
-        let mut tailored = self.tailored().iter().peekable();
+        let mut tailored_breaks = self.tailored_breaks().iter().peekable();
         std::iter::from_fn(move || {
             loop {
                 let next = told.peek().copied();
-                let ours =
-                    tailored.next_if(|place| next.is_none_or(|next| place.byte as usize <= next));
+                let ours = tailored_breaks
+                    .next_if(|place| next.is_none_or(|next| place.byte as usize <= next));
                 let Some(place) = ours else {
                     return told.next();
                 };
@@ -150,20 +152,20 @@ impl Breaks {
     /// What Parley is told where it analyses `handed`, the text as it is handed over: as long as the
     /// one this was made of, character for character. `None` where nothing is.
     pub(super) fn told_of(&self, handed: &str) -> Option<BreakHints> {
-        let mut tailored = self.tailored().iter().peekable();
-        tailored.peek()?;
-        let mut places = Vec::with_capacity(tailored.len());
+        let mut tailored_breaks = self.tailored_breaks().iter().peekable();
+        tailored_breaks.peek()?;
+        let mut places = Vec::with_capacity(tailored_breaks.len());
         let (mut pairs, mut after_hard_break) = (0, true);
         for (byte, c) in handed.char_indices() {
             let is_hard_break = Properties::get(c).is_mandatory_linebreak();
             let asked = !(is_hard_break || after_hard_break);
             after_hard_break = is_hard_break;
-            while let Some(place) = tailored.next_if(|place| place.byte as usize <= byte) {
+            while let Some(place) = tailored_breaks.next_if(|place| place.byte as usize <= byte) {
                 if asked && place.byte as usize == byte {
                     places.push((pairs, place.kind != Kind::Kept));
                 }
             }
-            if tailored.peek().is_none() {
+            if tailored_breaks.peek().is_none() {
                 break;
             }
             pairs += u32::from(asked);

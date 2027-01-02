@@ -262,7 +262,7 @@ impl World {
             None
         });
         if let Err(never) = waited {
-            panic!("{what}: {never}; shown are {:#?}", self.seen());
+            panic!("{what}: {never}; shown are {:#?}", self.tile_pictures());
         }
     }
 
@@ -284,7 +284,7 @@ impl World {
     }
 
     /// The pictures of the last frame, those on top last.
-    pub fn seen(&mut self) -> Vec<TilePicture> {
+    pub fn tile_pictures(&mut self) -> Vec<TilePicture> {
         let commands = self.t.frame().shown_commands();
         (commands.iter())
             .filter_map(|shown| {
@@ -319,7 +319,11 @@ impl World {
 
     /// The tiles of the last frame, sorted, each as often as it is drawn.
     pub fn tiles(&mut self) -> Vec<Tile> {
-        let mut tiles: Vec<_> = self.seen().iter().map(|seen| seen.tile).collect();
+        let mut tiles: Vec<_> = self
+            .tile_pictures()
+            .iter()
+            .map(|tile_picture| tile_picture.tile)
+            .collect();
         tiles.sort_unstable();
         tiles
     }

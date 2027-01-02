@@ -442,8 +442,8 @@ impl<E: Clone> Search<E> {
         let mut read = Children {
             chrome: Vec::new(),
             plain: Vec::new(),
-            gone: listed.cut == Some(WalkCutoff::ListGone),
-            spent: listed.cut == Some(WalkCutoff::Bound),
+            gone: listed.cutoff == Some(WalkCutoff::ListGone),
+            spent: listed.cutoff == Some(WalkCutoff::Bound),
         };
         for child in listed.children {
             let facts = match tree.facts(&child) {
@@ -1003,7 +1003,7 @@ pub fn locate(screen: &HostScreen, wanted: &ScreenElement) -> Result<Vec<usize>>
             .or(wanted.title.as_deref())
             .unwrap_or_default()
     );
-    match (found.len(), screen.cut) {
+    match (found.len(), screen.cutoff) {
         (1, Some(cut)) => Err(short_read_refusal(&what, cut)),
         (1, None) => Ok(found.swap_remove(0)),
         (0, _) => Err(Error::not_found(format!(
@@ -1023,8 +1023,8 @@ pub fn locate(screen: &HostScreen, wanted: &ScreenElement) -> Result<Vec<usize>>
 /// What a press answers when the one element that reads as `what` was found on a read that `cut`
 /// stopped short: ambiguous, since a second may sit in the part not read, with a retry when a
 /// read again may see that part ([`WalkCutoff::repeats`] says it cannot).
-fn short_read_refusal(what: &str, cut: WalkCutoff) -> Error {
-    let (why, retry, remedy) = if cut.repeats() {
+fn short_read_refusal(what: &str, cutoff: WalkCutoff) -> Error {
+    let (why, retry, remedy) = if cutoff.repeats() {
         (
             format!("its budget of {MAX_NODES} elements or {MAX_DEPTH} levels ran out"),
             Retry::Never,
@@ -1085,7 +1085,7 @@ fn project(
         tree: PreorderWriter::new(),
         tolerance: bounds_tolerance(placing.scale),
         next_id: 1,
-        truncated: screen.cut.is_some(),
+        truncated: screen.cutoff.is_some(),
         used: BTreeSet::new(),
         matched: Vec::new(),
     };

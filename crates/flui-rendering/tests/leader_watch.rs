@@ -490,8 +490,8 @@ fn a_replaced_version_drops_outside_the_pipeline_borrow() {
 /// drop finds the pipeline borrowed).
 /// ```diff
 /// src/pipeline/owner/paint/records.rs
-/// -            writer.discard(refreshed.into_content());
-/// +            drop(refreshed.into_content());
+/// -            writer.discard(refresh_outcome.into_content());
+/// +            drop(refresh_outcome.into_content());
 /// ```
 #[test]
 fn an_unapplied_patch_drops_outside_the_pipeline_borrow() {

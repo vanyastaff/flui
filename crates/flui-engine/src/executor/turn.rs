@@ -510,7 +510,7 @@ impl<B: RasterBackend> Turn<'_, B> {
         let damage = slot.full_redraw.map_or(frame.damage, DamageRegion::Full);
         let shared = self.shared;
         let state = DrawState { shared, rebuilds };
-        let (drawn, after) = draw(self.backend, slot, state, |backend, id| {
+        let (draw_result, after) = draw(self.backend, slot, state, |backend, id| {
             let render_start = web_time::Instant::now();
             if frame.keep_image {
                 backend.keep_next_image(id);
@@ -531,7 +531,7 @@ impl<B: RasterBackend> Turn<'_, B> {
                 });
             Ok((outcome, counters))
         });
-        let ending = self.end_draw(drawn, frame.stamp);
+        let ending = self.end_draw(draw_result, frame.stamp);
         // A backend call after the render that panicked follows the render's own failure.
         if let Some(payload) = after {
             self.failures.join(SlotFailure::Panicked(payload));
@@ -540,13 +540,13 @@ impl<B: RasterBackend> Turn<'_, B> {
     }
 
     /// What the draw of the frame stamped `frame` means for the frame.
-    fn end_draw(&mut self, drawn: DrawResult, frame: FrameStamp) -> Ending {
+    fn end_draw(&mut self, draw_result: DrawResult, frame: FrameStamp) -> Ending {
         let undrawn = Ending {
-            fault: drawn.fault(),
-            painted: drawn.painted(),
+            fault: draw_result.fault(),
+            painted: draw_result.painted(),
             ..Ending::undrawn(FrameStatus::NotShown, frame)
         };
-        match drawn {
+        match draw_result {
             DrawResult::Shown {
                 outcome: PresentOutcome::Presented,
                 counters,

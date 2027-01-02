@@ -216,13 +216,13 @@ impl Collect {
         let mut calls = Calls::default();
         calls.visit_block(block);
         let kept_calls = if kept {
-            let mut handed = ExpressionNames(Vec::new());
-            handed.visit_block(block);
-            handed.0
+            let mut expression_names = ExpressionNames(Vec::new());
+            expression_names.visit_block(block);
+            expression_names.0
         } else {
-            let mut stored = ReturnedNames { calls: Vec::new() };
-            stored.visit_block(block);
-            stored.calls
+            let mut returned_names = ReturnedNames { calls: Vec::new() };
+            returned_names.visit_block(block);
+            returned_names.calls
         };
         let digest = Sha256::digest(block.to_token_stream().to_string().as_bytes()).into();
         self.bodies.push(Body {
@@ -362,9 +362,9 @@ struct ReturnedNames {
 
 impl ReturnedNames {
     fn handed(&mut self, expr: &syn::Expr) {
-        let mut handed = ExpressionNames(Vec::new());
-        handed.visit_expr(expr);
-        self.calls.extend(handed.0);
+        let mut expression_names = ExpressionNames(Vec::new());
+        expression_names.visit_expr(expr);
+        self.calls.extend(expression_names.0);
     }
 }
 

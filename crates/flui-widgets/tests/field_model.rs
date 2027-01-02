@@ -199,7 +199,7 @@ impl Doc {
     }
 
     /// What a session of the store reads.
-    fn seen(session: &dyn TextStoreRead) -> FieldSnapshot {
+    fn field_snapshot(session: &dyn TextStoreRead) -> FieldSnapshot {
         let whole = Utf16Range::try_new(Utf16Offset::new(0), session.document_len());
         FieldSnapshot {
             text: session.text(whole.expect("ordered")),
@@ -238,7 +238,7 @@ impl InputMethod {
     fn read(&self) -> FieldSnapshot {
         let store = self.store.upgrade().expect("the store tells its observer");
         store
-            .read_now(Doc::seen)
+            .read_now(Doc::field_snapshot)
             .expect("the store is read when it tells of a change")
     }
 }
@@ -338,7 +338,7 @@ impl<'a> Run<'a> {
             .expect("the focused field takes text");
         let method = Rc::new(InputMethod {
             store: Rc::downgrade(&store),
-            copy: RefCell::new(store.read_now(Doc::seen).expect("a lock")),
+            copy: RefCell::new(store.read_now(Doc::field_snapshot).expect("a lock")),
             told: Cell::new(0),
         });
         store.set_observer(Some(Rc::clone(&method) as Rc<dyn TextStoreObserver>));
@@ -355,7 +355,11 @@ impl<'a> Run<'a> {
         let end = self.store.edit_now(move |session| {
             for edit in edits {
                 Self::edit(&mut doc, session, edit, &over, &cut);
-                assert_eq!(Doc::seen(&*session), doc.shown(), "in {step} at {edit:?}");
+                assert_eq!(
+                    Doc::field_snapshot(&*session),
+                    doc.shown(),
+                    "in {step} at {edit:?}"
+                );
             }
             // The store tells of what it took otherwise as the lock is let go.
             *method.copy.borrow_mut() = doc.shown();
@@ -446,7 +450,7 @@ impl<'a> Run<'a> {
                 over.reach_if(with.contains("\r\n") && doc.text[range.clone()].contains(&'\n'));
                 written.splice(range.clone(), with.chars().map(|_| true));
                 doc.replace(range, with);
-                assert_eq!(Doc::seen(&*session), doc.shown(), "in {step}");
+                assert_eq!(Doc::field_snapshot(&*session), doc.shown(), "in {step}");
             }
             // It holds what it wrote until it is told of what the field took.
             *method.copy.borrow_mut() = doc.shown();
@@ -556,11 +560,11 @@ impl<'a> Run<'a> {
         self.t.pump();
 
         assert_eq!(self.controller.text(), self.doc.string(), "the text");
-        let seen = self.store.read_now(Doc::seen).expect("a lock");
-        assert_eq!(seen, self.doc.shown(), "the document");
+        let field_snapshot = self.store.read_now(Doc::field_snapshot).expect("a lock");
+        assert_eq!(field_snapshot, self.doc.shown(), "the document");
         assert_eq!(
             *self.method.copy.borrow(),
-            seen,
+            field_snapshot,
             "the copy of the input method"
         );
         let caret = self.doc.range(&(self.doc.caret..self.doc.caret));

@@ -258,11 +258,11 @@ impl Pointer {
     pub fn deliver(
         &mut self,
         events: &[MouseEvent],
-        delivered: &mut DeliveryCount,
+        delivery_count: &mut DeliveryCount,
         mut post: impl FnMut(&MouseEvent) -> Result<()>,
     ) -> Result<()> {
         for event in events {
-            delivered.send(event, || post(event))?;
+            delivery_count.send(event, || post(event))?;
             self.apply(event);
         }
         Ok(())

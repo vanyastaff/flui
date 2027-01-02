@@ -51,7 +51,7 @@ pub(super) struct TransferMetrics {
     /// The task's connection carried other tasks beside it.
     pub(super) multiplexed: bool,
     /// How far the task's response got.
-    pub(super) reached: ResponseStage,
+    pub(super) stage: ResponseStage,
 }
 
 /// How far a task's response got, from what its delegate heard: it only
@@ -107,7 +107,7 @@ struct TransferState {
     /// said so.
     multiplexed: bool,
     /// How far the task's response got.
-    reached: ResponseStage,
+    stage: ResponseStage,
     /// The task's metrics came, read or not.
     measured: bool,
     /// The task ended.
@@ -133,7 +133,7 @@ impl TransferState {
     /// Settles an end that awaits the metrics once they came, or once
     /// something else told of a response.
     fn settle_awaited(&mut self) {
-        if !self.measured && self.reached == ResponseStage::Nothing {
+        if !self.measured && self.stage == ResponseStage::Nothing {
             return;
         }
         self.end = self.end.take().map(|end| match end {
@@ -141,7 +141,7 @@ impl TransferState {
                 without_response,
                 inside_response,
                 ..
-            } => End::Settled(Err(match self.reached {
+            } => End::Settled(Err(match self.stage {
                 ResponseStage::Nothing => without_response,
                 ResponseStage::Response => inside_response,
             })),
@@ -243,7 +243,7 @@ impl Transfer {
         };
         let mut state = self.lock();
         state.head = Some(head);
-        state.reached = ResponseStage::Response;
+        state.stage = ResponseStage::Response;
         drop(state);
         self.changed.notify_all();
         disposition
@@ -296,12 +296,13 @@ impl Transfer {
     /// Metrics that failed to read tell nothing, and lower no reach. A
     /// failure that awaited them is settled by what they saw.
     pub(super) fn measured(&self, read: impl FnOnce() -> TransferMetrics) {
-        let measured = contain_os_entry("a URL session task's metrics", read).unwrap_or_default();
+        let transfer_metrics =
+            contain_os_entry("a URL session task's metrics", read).unwrap_or_default();
         {
             let mut state = self.lock();
             state.measured = true;
-            state.multiplexed = measured.multiplexed;
-            state.reached = state.reached.max(measured.reached);
+            state.multiplexed = transfer_metrics.multiplexed;
+            state.stage = state.stage.max(transfer_metrics.stage);
             state.settle_awaited();
         }
         self.changed.notify_all();
@@ -318,13 +319,13 @@ impl Transfer {
     /// completed. Where the task's metrics are still to come and could change
     /// the reason, the end awaits them.
     pub(super) fn completed(&self, read_failure: impl Fn(ResponseStage) -> Option<HttpError>) {
-        let (reached, open) = {
+        let (stage, open) = {
             let state = self.lock();
-            let open = !state.measured && state.reached == ResponseStage::Nothing;
-            (state.reached, open)
+            let open = !state.measured && state.stage == ResponseStage::Nothing;
+            (state.stage, open)
         };
         let read = contain_os_entry("a URL session task's end", || {
-            let failure = read_failure(reached);
+            let failure = read_failure(stage);
             let inside_response = open
                 .then(|| read_failure(ResponseStage::Response))
                 .flatten();
@@ -500,7 +501,7 @@ mod tests {
 
         transfer.measured(|| TransferMetrics {
             multiplexed: true,
-            reached: ResponseStage::Response,
+            stage: ResponseStage::Response,
         });
         assert!(transfer.is_multiplexed());
         delegate_method(|| transfer.measured(|| panic!("reading the metrics failed")));
@@ -518,15 +519,15 @@ mod tests {
         fn started() -> TransferMetrics {
             TransferMetrics {
                 multiplexed: false,
-                reached: ResponseStage::Response,
+                stage: ResponseStage::Response,
             }
         }
         fn unseen() -> TransferMetrics {
             TransferMetrics::default()
         }
-        fn lost(reached: ResponseStage) -> HttpError {
+        fn lost(stage: ResponseStage) -> HttpError {
             let detail = "the connection was lost".to_owned();
-            match reached {
+            match stage {
                 ResponseStage::Nothing => HttpError::Connect { detail },
                 ResponseStage::Response => HttpError::Protocol { detail },
             }
@@ -616,8 +617,8 @@ mod tests {
     /// is still open when its caller gives it up.
     #[test]
     fn an_end_the_metrics_cannot_change_does_not_wait_for_them() {
-        let read_differently = |reached| {
-            Some(match reached {
+        let read_differently = |stage| {
+            Some(match stage {
                 ResponseStage::Nothing => HttpError::Timeout,
                 ResponseStage::Response => HttpError::Cancelled,
             })
@@ -639,12 +640,12 @@ mod tests {
         assert_eq!(known(&transfer), Some(Err(HttpError::Cancelled)));
 
         let transfer = Transfer::default();
-        transfer.completed(|reached| {
+        transfer.completed(|stage| {
             transfer.measured(|| TransferMetrics {
-                reached: ResponseStage::Response,
+                stage: ResponseStage::Response,
                 ..TransferMetrics::default()
             });
-            read_differently(reached)
+            read_differently(stage)
         });
         assert_eq!(
             known(&transfer),

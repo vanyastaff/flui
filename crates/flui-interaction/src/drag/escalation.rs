@@ -63,13 +63,13 @@ pub(super) fn decide(
     );
     drop(state);
     let (presentation, key, data, press, bounds, tracker, parts) = decided;
-    let offered = SessionOffer::try_new(&plan, key, &data)?;
+    let session_offer = SessionOffer::try_new(&plan, key, &data)?;
     let session = SessionRef {
         shared: Rc::downgrade(shared),
         slot,
         id,
     };
-    let request = os_request(offered, data, press, bounds, session.clone());
+    let request = os_request(session_offer, data, press, bounds, session.clone());
     Ok(Some(EscalationRequest {
         pending: PendingOsDrag {
             presentation,
@@ -166,13 +166,13 @@ fn first_of_each_type(
 }
 
 pub(super) fn os_request(
-    offered: SessionOffer,
+    session_offer: SessionOffer,
     data: Rc<SessionData>,
     press: Option<PressId>,
     bounds: Option<Rect>,
     session: SessionRef,
 ) -> OsDragRequest {
-    let SessionOffer { terms, positions } = offered;
+    let SessionOffer { terms, positions } = session_offer;
     // The identity is the terms' last representation, after the `offered`
     // ones.
     let serialized = positions.len();

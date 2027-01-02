@@ -216,7 +216,7 @@ impl Selection {
         connection: &Connection,
         window: xproto::Window,
     ) -> Result<(), ReplyOrIdError> {
-        if self.owned.is_some() {
+        if self.ownership.is_some() {
             if self.readers.is_empty() {
                 return Ok(());
             }
@@ -258,7 +258,7 @@ impl Selection {
     fn answer_owned(&mut self) {
         let readers = std::mem::take(&mut self.readers);
         let mut failure = FirstPanic::new();
-        let content = self.owned.as_ref().map(|owned| &owned.content);
+        let content = self.ownership.as_ref().map(|owned| &owned.content);
         for reader in readers {
             // A read past its limit is told through `tracing`, which runs the
             // application's code: a panic there leaves the others answered.

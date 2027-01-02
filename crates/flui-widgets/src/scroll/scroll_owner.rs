@@ -327,8 +327,8 @@ impl RunTag {
     /// whose end its physics finds.
     fn aim(&self) -> Option<(f64, f64)> {
         match &self.course {
-            Course::To(aimed) => {
-                let (way, viewport) = aimed.way.get();
+            Course::To(scroll_run) => {
+                let (way, viewport) = scroll_run.way.get();
                 Some((way.end(), viewport))
             }
             Course::Release(release) => match release.mode {
@@ -438,7 +438,7 @@ pub(crate) struct ScrollOwner {
     /// The offset and the extents the position last notified with, and the snap policy it was placed
     /// under, which tell whether new extents
     /// moved what this leaf rests on ([`settle_at_new_extents`](Self::settle_at_new_extents)).
-    told: Cell<Option<NotifiedPosition>>,
+    notified_position: Cell<Option<NotifiedPosition>>,
     /// The key that holds the keyboard sequence open.
     keyboard: RefCell<Option<KeyHold>>,
     /// The drag autoscrolling this leaf, and the sequence its frames step.
@@ -488,7 +488,7 @@ impl ScrollOwner {
             contact_origin: Cell::new(None),
             moved_after: Cell::new(None),
             driving: RefCell::new(None),
-            told: Cell::new(None),
+            notified_position: Cell::new(None),
             keyboard: RefCell::new(None),
             autoscroll: RefCell::new(None),
         })
@@ -712,7 +712,9 @@ impl ScrollOwner {
             *successor.driving.borrow_mut() = driving;
             *successor.keyboard.borrow_mut() = keyboard;
             *successor.autoscroll.borrow_mut() = autoscroll;
-            successor.told.set(self.told.take());
+            successor
+                .notified_position
+                .set(self.notified_position.take());
             // The hold is the position's, which the successor goes on with.
             self.close(Holding::GoesOn);
             return;
@@ -1218,12 +1220,17 @@ impl ScrollOwner {
         // Where the run takes the leaf from the offset shown: along its way to a target, or by its own
         // step, to its value less what participants took.
         let pixels = self.controller.pixels();
-        let ends_at = |aimed: &ScrollRun| shown.offset_from_viewport(aimed.last, run.viewport);
+        let ends_at =
+            |scroll_run: &ScrollRun| shown.offset_from_viewport(scroll_run.last, run.viewport);
         let (course, delta) = match &run.course {
             // The value of a curve that arrives early stands at its end while layout goes on.
-            Course::To(aimed) if value == last && !is_in_step(value, ends_at(aimed)) => (None, 0.0),
-            Course::To(aimed) => {
-                let course = self.way_laid_out(aimed).step(last, value, ends_at(aimed));
+            Course::To(scroll_run) if value == last && !is_in_step(value, ends_at(scroll_run)) => {
+                (None, 0.0)
+            }
+            Course::To(scroll_run) => {
+                let course = self
+                    .way_laid_out(scroll_run)
+                    .step(last, value, ends_at(scroll_run));
                 (Some(course), course - pixels)
             }
             Course::Release(release) => {
@@ -1278,10 +1285,10 @@ impl ScrollOwner {
         let lag = self.to_scroll(consumed - leaf_offer.get());
         if lag.is_finite() {
             match &run.course {
-                Course::To(aimed) => {
-                    let (way, viewport) = aimed.way.get();
+                Course::To(scroll_run) => {
+                    let (way, viewport) = scroll_run.way.get();
                     let way = way.stepped(self.controller.pixels(), lag);
-                    aimed.way.set((way, viewport));
+                    scroll_run.way.set((way, viewport));
                 }
                 Course::Release(release) => release.deflected.set(release.deflected.get() + lag),
             }
@@ -1321,8 +1328,8 @@ impl ScrollOwner {
         {
             return None;
         }
-        if let Course::To(aimed) = &run.course {
-            let beside = self.way_laid_out(aimed).end() - aimed.last;
+        if let Course::To(scroll_run) = &run.course {
+            let beside = self.way_laid_out(scroll_run).end() - scroll_run.last;
             if !is_in_step(next - value, beside) {
                 return None;
             }
@@ -1346,9 +1353,9 @@ impl ScrollOwner {
         // The next frame shows this step; a run that starts from it goes on in the frame after.
         self.moved_after.set(self.fling.frame());
         run.last.set(run.last.get() + offset - pixels);
-        if let Course::To(aimed) = &run.course {
-            let (way, viewport) = aimed.way.get();
-            aimed.way.set((way.stepped(offset, 0.0), viewport));
+        if let Course::To(scroll_run) = &run.course {
+            let (way, viewport) = scroll_run.way.get();
+            scroll_run.way.set((way.stepped(offset, 0.0), viewport));
         }
         failure.contain(|| self.publish(offset, run.cause));
         Some(velocity)
@@ -1491,8 +1498,8 @@ impl ScrollOwner {
         if position.cached_page().is_none() {
             let now = ScrollMetrics::from(&position);
             let snap = self.snap();
-            let told = NotifiedPosition { metrics: now, snap };
-            let before = self.told.replace(Some(told));
+            let notified_position = NotifiedPosition { metrics: now, snap };
+            let before = self.notified_position.replace(Some(notified_position));
             if let Some(before) = &before
                 && !is_followed
             {
@@ -1590,8 +1597,8 @@ impl ScrollOwner {
         }
         let release = match &run.course {
             Course::Release(release) => release,
-            Course::To(aimed) => {
-                self.way_laid_out(aimed);
+            Course::To(scroll_run) => {
+                self.way_laid_out(scroll_run);
                 return false;
             }
         };
@@ -1695,9 +1702,9 @@ impl ScrollOwner {
 
     /// The way of a run from the offset shown, in the viewport and the content as layout left them
     /// ([`Way::laid_out`]).
-    fn way_laid_out(&self, aimed: &ScrollRun) -> Way {
+    fn way_laid_out(&self, scroll_run: &ScrollRun) -> Way {
         let shown = self.controller.position();
-        let (way, viewport) = aimed.way.get();
+        let (way, viewport) = scroll_run.way.get();
         let way = way
             .rescaled(|offset| shown.offset_from_viewport(offset, viewport))
             .laid_out(
@@ -1705,7 +1712,7 @@ impl ScrollOwner {
                 (shown.min_scroll_extent(), shown.max_scroll_extent()),
                 shown.corrected_by_layout(),
             );
-        aimed.way.set((way, shown.viewport_dimension()));
+        scroll_run.way.set((way, shown.viewport_dimension()));
         way
     }
 
