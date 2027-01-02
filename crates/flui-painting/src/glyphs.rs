@@ -56,6 +56,8 @@ pub struct PlacedGlyph {
     pub y: i32,
 }
 
+const _: () = assert!(std::mem::size_of::<PlacedGlyph>() == 48);
+
 /// How a [`GlyphImage`]'s texels are to be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[expect(

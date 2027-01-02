@@ -385,3 +385,108 @@ pub(crate) fn a_color_image_lies_where_its_raster_lies() {
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
+
+#[test]
+pub(crate) fn packed_glyph_key_stays_40_bytes_and_preserves_canonical_eq_and_hash() {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    fn hash_of(key: GlyphKey) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        key.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    assert_eq!(std::mem::size_of::<GlyphKey>(), 40);
+    assert_eq!(std::mem::size_of::<Option<GlyphKey>>(), 40);
+    assert_eq!(
+        std::mem::size_of::<flui_painting::glyphs::PlacedGlyph>(),
+        48
+    );
+
+    let font_bytes: FontBytes = Arc::new(colrv1_variable_font());
+    let mut reg_a = FontRegistry::new();
+    let mut reg_b = FontRegistry::new();
+    let var_face = FaceKey {
+        blob_id: u64::MAX,
+        index: 0,
+    };
+    reg_a
+        .register_face(var_face, Arc::clone(&font_bytes))
+        .expect("register in A");
+    reg_b
+        .register_face(var_face, font_bytes)
+        .expect("register in B");
+    let var_a = reg_a
+        .intern_variation(&[16384])
+        .expect("non-default variation A");
+    let var_b = reg_b
+        .intern_variation(&[16384])
+        .expect("non-default variation B");
+
+    let extreme_face = FaceKey {
+        blob_id: u64::MAX,
+        index: u32::MAX,
+    };
+    let base = GlyphKey::new(extreme_face, u16::MAX, 24.25, SubpixelBin::Three);
+    assert_eq!(base.face(), extreme_face);
+    assert_eq!(base.glyph_id(), u16::MAX);
+    assert_eq!(base.x_bin(), SubpixelBin::Three);
+    assert!(base.hinted());
+    assert!(!base.msdf());
+    assert!(!base.subpixels());
+    assert_eq!(base.foreground(), None);
+
+    // Clearing variation back to None must zero registry bits so Eq and Hash match a fresh key.
+    let cleared_var = base.with_variation(Some(var_a)).with_variation(None);
+    assert_eq!(cleared_var, base);
+    assert_eq!(hash_of(cleared_var), hash_of(base));
+
+    // Distinct registries at the same variation slot stay distinct.
+    let with_a = base.with_variation(Some(var_a));
+    let with_b = base.with_variation(Some(var_b));
+    assert_ne!(with_a, with_b);
+    assert_ne!(hash_of(with_a), hash_of(with_b));
+
+    // Foreground Some([0, 0, 0, 0]) must not collide with None, and repeated with_foreground is idempotent.
+    let zero_fg = base.with_foreground([0, 0, 0, 0]);
+    assert_eq!(zero_fg.foreground(), Some([0, 0, 0, 0]));
+    assert_ne!(zero_fg, base);
+    assert_ne!(hash_of(zero_fg), hash_of(base));
+    let updated_fg = zero_fg.with_foreground([12, 34, 56, 255]);
+    assert_eq!(updated_fg.foreground(), Some([12, 34, 56, 255]));
+
+    // MSDF clears subpixels and x_bin while preserving foreground; subpixels stays false under MSDF.
+    let msdf_from_subpixel = updated_fg
+        .with_subpixels(true)
+        .with_subpixels(true)
+        .with_msdf(true)
+        .with_msdf(true)
+        .with_subpixels(true);
+    let canonical_msdf = GlyphKey::new(extreme_face, u16::MAX, 24.25, SubpixelBin::Zero)
+        .with_foreground([12, 34, 56, 255])
+        .with_msdf(true);
+    assert_eq!(msdf_from_subpixel, canonical_msdf);
+    assert_eq!(hash_of(msdf_from_subpixel), hash_of(canonical_msdf));
+    assert!(msdf_from_subpixel.msdf());
+    assert!(!msdf_from_subpixel.hinted());
+    assert!(!msdf_from_subpixel.subpixels());
+    assert_eq!(msdf_from_subpixel.x_bin(), SubpixelBin::Zero);
+    assert_eq!(msdf_from_subpixel.foreground(), Some([12, 34, 56, 255]));
+
+    // Turning MSDF or subpixels back off preserves foreground and restores hinting.
+    let back_to_grid = canonical_msdf.with_msdf(false).with_subpixels(true);
+    assert!(!back_to_grid.msdf());
+    assert!(back_to_grid.hinted());
+    assert!(back_to_grid.subpixels());
+    assert_eq!(back_to_grid.foreground(), Some([12, 34, 56, 255]));
+    let subpixels_off = back_to_grid.with_subpixels(false);
+    assert!(!subpixels_off.subpixels());
+    assert_eq!(subpixels_off.foreground(), Some([12, 34, 56, 255]));
+
+    let mut synthesis = Synthesis::new(u16::MAX, i8::MIN);
+    synthesis.halo = u8::MAX;
+    let styled = subpixels_off.with_synthesis(synthesis);
+    assert_eq!(styled.synthesis(), synthesis);
+    assert!(format!("{styled:?}").contains("GlyphKey"));
+}

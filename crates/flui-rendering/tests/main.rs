@@ -48,6 +48,7 @@ mod painted_in_place;
 #[path = "scrolled_space.rs"]
 mod scrolled_space;
 mod shown_box;
+mod sliver_sized_twice;
 #[path = "snapshot_paints.rs"]
 mod snapshot_paints;
 #[path = "subscriber_panics.rs"]

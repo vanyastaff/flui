@@ -757,6 +757,10 @@ impl SpringSimulation {
     /// `(e^{-at}*C(t), e^{-at}*S(t))`, where `C = cos(ω_d*t)`,
     /// `S = sin(ω_d*t)/ω_d` (and their hyperbolic and `ζ = 1` limits).
     fn propagator(&self, t: f64) -> (f64, f64) {
+        if matches!(self.roots, Roots::Critical) {
+            let decay = (-self.a * t).exp();
+            return (decay, decay * t);
+        }
         let qt2 = self.q * t * t;
         if qt2.abs() < SERIES_LIMIT {
             // C = Σ (-q*t²)^n/(2n)!, S = t*Σ (-q*t²)^n/(2n+1)!.
@@ -781,11 +785,7 @@ impl SpringSimulation {
                 let (sin, cos) = (damped_omega * t).sin_cos();
                 (decay * cos, decay * sin / damped_omega)
             }
-            // q = 0 always takes the series branch.
-            Roots::Critical => {
-                let decay = (-self.a * t).exp();
-                (decay, decay * t)
-            }
+            Roots::Critical => unreachable!("handled before the Taylor series"),
             Roots::Decaying { s, slow, .. } => {
                 // e^{-at}cosh(st) = 0.5*e^{λs*t}(1 + e^{-2st}),
                 // e^{-at}sinh(st)/s = e^{λs*t}(1 - e^{-2st})/(2s).

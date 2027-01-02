@@ -231,24 +231,58 @@ impl Synthesis {
     }
 }
 
+const FLAG_MSDF: u8 = 1 << 0;
+const FLAG_SUBPIXELS: u8 = 1 << 1;
+const FLAG_FOREGROUND: u8 = 1 << 2;
+
 /// Identifies one rasterized bitmap (ADR-0416 §5). Names no shaper and no
 /// process table.
 ///
 /// Two equal keys rasterize to equal bitmaps. There is no vertical bin: a
 /// glyph's row is truncated before binning, as cosmic-text truncated it, so
 /// the vertical bin would always be zero.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GlyphKey {
-    face: FaceKey,
-    glyph_id: u16,
+    face_blob_id: u64,
+    /// `0` whenever `variation_index == 0`, so canonical `None` keys hash and
+    /// compare identically.
+    variation_registry: u64,
+    face_index: u32,
+    /// `0` for `None`; `NonZeroU32::get()` for `Some(VariationId)`.
+    variation_index: u32,
     size_bits: u32,
-    variation: Option<VariationId>,
-    x_bin: SubpixelBin,
-    hinted: bool,
-    msdf: bool,
-    subpixels: bool,
     synthesis: Synthesis,
-    foreground: Option<[u8; 4]>,
+    glyph_id: u16,
+    /// `[0; 4]` whenever `FLAG_FOREGROUND` is unset.
+    foreground_rgba: [u8; 4],
+    /// Kept as a typed enum byte to preserve 252 niches for `Option<GlyphKey>`
+    /// with zero padding bytes.
+    x_bin: SubpixelBin,
+    flags: u8,
+}
+
+const _: () = assert!(std::mem::size_of::<GlyphKey>() == 40);
+const _: () = assert!(std::mem::size_of::<Option<GlyphKey>>() == 40);
+
+#[expect(
+    clippy::missing_fields_in_debug,
+    reason = "formats reconstructed logical fields (face, variation, flags, foreground) rather than raw bitpacked storage"
+)]
+impl std::fmt::Debug for GlyphKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GlyphKey")
+            .field("face", &self.face())
+            .field("glyph_id", &self.glyph_id)
+            .field("size_bits", &self.size_bits)
+            .field("variation", &self.variation())
+            .field("x_bin", &self.x_bin)
+            .field("hinted", &self.hinted())
+            .field("msdf", &self.msdf())
+            .field("subpixels", &self.subpixels())
+            .field("synthesis", &self.synthesis)
+            .field("foreground", &self.foreground())
+            .finish()
+    }
 }
 
 impl GlyphKey {
@@ -292,27 +326,33 @@ impl GlyphKey {
     pub fn new(face: FaceKey, glyph_id: u16, size: f32, x_bin: SubpixelBin) -> Self {
         let size = Self::rounded_size(size);
         Self {
-            face,
-            glyph_id,
+            face_blob_id: face.blob_id,
+            variation_registry: 0,
+            face_index: face.index,
+            variation_index: 0,
             size_bits: size.to_bits(),
-            variation: None,
-            x_bin,
-            hinted: true,
-            msdf: false,
-            subpixels: false,
             synthesis: Synthesis {
                 embolden_weight: 0,
                 skew_degrees: 0,
                 halo: 0,
             },
-            foreground: None,
+            glyph_id,
+            foreground_rgba: [0; 4],
+            x_bin,
+            flags: 0,
         }
     }
 
     /// This key at the variation instance `variation` (`None`: the default).
     #[must_use]
     pub const fn with_variation(mut self, variation: Option<VariationId>) -> Self {
-        self.variation = variation;
+        if let Some(id) = variation {
+            self.variation_registry = id.registry;
+            self.variation_index = id.index.get();
+        } else {
+            self.variation_registry = 0;
+            self.variation_index = 0;
+        }
         self
     }
 
@@ -327,10 +367,11 @@ impl GlyphKey {
     /// `true`. MSDF glyphs are always unhinted and subpixel-origin invariant.
     #[must_use]
     pub const fn with_msdf(mut self, msdf: bool) -> Self {
-        self.msdf = msdf;
         if msdf {
+            self.flags = (self.flags | FLAG_MSDF) & !FLAG_SUBPIXELS;
             self.x_bin = SubpixelBin::Zero;
-            self.subpixels = false;
+        } else {
+            self.flags &= !FLAG_MSDF;
         }
         self
     }
@@ -342,7 +383,11 @@ impl GlyphKey {
     /// [`GlyphContent::Subpixel`]: super::GlyphContent::Subpixel
     #[must_use]
     pub const fn with_subpixels(mut self, subpixels: bool) -> Self {
-        self.subpixels = subpixels && !self.msdf;
+        if subpixels && !self.msdf() {
+            self.flags |= FLAG_SUBPIXELS;
+        } else {
+            self.flags &= !FLAG_SUBPIXELS;
+        }
         self
     }
 
@@ -351,7 +396,8 @@ impl GlyphKey {
     /// `currentColor` draw in.
     #[must_use]
     pub const fn with_foreground(mut self, rgba: [u8; 4]) -> Self {
-        self.foreground = Some(rgba);
+        self.foreground_rgba = rgba;
+        self.flags |= FLAG_FOREGROUND;
         self
     }
 
@@ -359,13 +405,20 @@ impl GlyphKey {
     /// and `SVG ` `currentColor` read, if set.
     #[must_use]
     pub const fn foreground(self) -> Option<[u8; 4]> {
-        self.foreground
+        if self.flags & FLAG_FOREGROUND != 0 {
+            Some(self.foreground_rgba)
+        } else {
+            None
+        }
     }
 
     /// The face.
     #[must_use]
     pub const fn face(self) -> FaceKey {
-        self.face
+        FaceKey {
+            blob_id: self.face_blob_id,
+            index: self.face_index,
+        }
     }
 
     /// The glyph index inside the face.
@@ -384,7 +437,14 @@ impl GlyphKey {
     /// The variation instance; `None` is the default.
     #[must_use]
     pub const fn variation(self) -> Option<VariationId> {
-        self.variation
+        if let Some(index) = NonZeroU32::new(self.variation_index) {
+            Some(VariationId {
+                registry: self.variation_registry,
+                index,
+            })
+        } else {
+            None
+        }
     }
 
     /// The horizontal subpixel bin.
@@ -396,19 +456,19 @@ impl GlyphKey {
     /// Whether the outline is hinted (`false` whenever [`Self::msdf`] is `true`).
     #[must_use]
     pub const fn hinted(self) -> bool {
-        self.hinted && !self.msdf
+        !self.msdf()
     }
 
     /// Whether the key requests a multi-channel signed distance field (`MSDF`).
     #[must_use]
     pub const fn msdf(self) -> bool {
-        self.msdf
+        self.flags & FLAG_MSDF != 0
     }
 
     /// Whether the key requests the coverage of a pixel's three stripes.
     #[must_use]
     pub const fn subpixels(self) -> bool {
-        self.subpixels
+        self.flags & FLAG_SUBPIXELS != 0
     }
 
     /// The synthetic styling.

@@ -6,7 +6,6 @@ use flui_foundation::{PresentationId, panic::FirstPanic};
 use flui_interaction::binding::GestureBinding;
 #[cfg(any(test, feature = "testing"))]
 use flui_interaction::focus::FocusManager;
-use flui_view::__runtime::GlobalKeyRegistryComposite;
 #[cfg(any(test, feature = "testing"))]
 use std::rc::Rc;
 
@@ -338,12 +337,8 @@ impl UiRuntime {
     /// scope to succeed. The frame drive drains that lane by passing it
     /// explicitly through `OwnerFrame::drive_frame`, not by anything entered here.
     pub fn enter<R>(&self, f: impl FnOnce(&Self) -> R) -> R {
-        self.interaction_lane.enter(|| {
-            let composite = GlobalKeyRegistryComposite::assemble(
-                self.presentations.iter().map(PresentationState::widgets),
-            );
-            composite.enter(|| f(self))
-        })
+        self.interaction_lane
+            .enter(|| self.presentations.global_keys().enter(|| f(self)))
     }
 
     /// The primary presentation's owner-local widgets binding. For the host

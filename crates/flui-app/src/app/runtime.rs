@@ -223,8 +223,12 @@ pub enum ExitPolicy {
 ///
 /// The window itself is the owner thread's (ADR-0254 §5): what this handle
 /// pokes is the window's redraw requester.
-type RedrawRequesters =
-    Arc<CrossThreadMutex<Vec<(flui_platform::WindowId, Arc<dyn RedrawRequester>)>>>;
+/// Immutable Copy-on-Write snapshot of registered redraw requesters so
+/// `FrameWakeHandle::wake_frame` takes one `Arc::clone` with zero heap
+/// allocations on every frame wake.
+type RedrawSnapshot = Arc<[(flui_platform::WindowId, Arc<dyn RedrawRequester>)]>;
+
+type RedrawRequesters = Arc<CrossThreadMutex<RedrawSnapshot>>;
 
 /// Window and requester handles displaced or removed from [`RedrawRegistry`],
 /// returned so callers drop them only after releasing `APP_RUNTIME` and mutex
@@ -233,7 +237,7 @@ type RedrawRequesters =
 #[derive(Default)]
 pub(super) struct ReleasedRedraw {
     windows: Vec<Rc<dyn PlatformWindow>>,
-    requesters: Vec<Arc<dyn RedrawRequester>>,
+    requesters: Vec<RedrawSnapshot>,
 }
 
 impl ReleasedRedraw {
@@ -261,7 +265,7 @@ impl Default for RedrawRegistry {
     fn default() -> Self {
         Self {
             windows: Rc::default(),
-            requesters: Arc::new(CrossThreadMutex::new(Vec::new())),
+            requesters: Arc::new(CrossThreadMutex::new(Arc::from([]))),
         }
     }
 }
@@ -272,17 +276,15 @@ impl RedrawRegistry {
         let requester = window.redraw_requester();
         let mut released = ReleasedRedraw::default();
         {
-            let mut requesters = self.requesters.lock();
-            if let Some(slot) = requesters
-                .iter_mut()
-                .find(|(existing_id, _)| *existing_id == id)
-            {
-                released
-                    .requesters
-                    .push(std::mem::replace(&mut slot.1, requester));
+            let mut slot = self.requesters.lock();
+            let mut next: Vec<_> = slot.iter().cloned().collect();
+            if let Some(existing) = next.iter_mut().find(|(existing_id, _)| *existing_id == id) {
+                existing.1 = requester;
             } else {
-                requesters.push((id, requester));
+                next.push((id, requester));
             }
+            let previous = std::mem::replace(&mut *slot, Arc::from(next));
+            released.requesters.push(previous);
         }
         {
             let mut windows = self.windows.borrow_mut();
@@ -298,12 +300,12 @@ impl RedrawRegistry {
     fn remove(&self, id: flui_platform::WindowId) -> ReleasedRedraw {
         let mut released = ReleasedRedraw::default();
         {
-            let mut requesters = self.requesters.lock();
-            if let Some(index) = requesters
-                .iter()
-                .position(|(existing_id, _)| *existing_id == id)
-            {
-                released.requesters.push(requesters.remove(index).1);
+            let mut slot = self.requesters.lock();
+            if let Some(index) = slot.iter().position(|(existing_id, _)| *existing_id == id) {
+                let mut next: Vec<_> = slot.iter().cloned().collect();
+                next.remove(index);
+                let previous = std::mem::replace(&mut *slot, Arc::from(next));
+                released.requesters.push(previous);
             }
         }
         {
@@ -316,14 +318,11 @@ impl RedrawRegistry {
     }
 
     fn take_all(&self) -> ReleasedRedraw {
-        let requesters = std::mem::take(&mut *self.requesters.lock())
-            .into_iter()
-            .map(|(_, requester)| requester)
-            .collect();
+        let previous = std::mem::replace(&mut *self.requesters.lock(), Arc::from([]));
         let windows = std::mem::take(&mut *self.windows.borrow_mut());
         ReleasedRedraw {
             windows,
-            requesters,
+            requesters: vec![previous],
         }
     }
 
@@ -342,14 +341,9 @@ struct FrameWakeHandle {
 impl FrameWakeHandle {
     fn wake_frame(&self) {
         self.needs_redraw.store(true, Ordering::Relaxed);
-        let requesters: Vec<Arc<dyn RedrawRequester>> = self
-            .redraw
-            .lock()
-            .iter()
-            .map(|(_, requester)| Arc::clone(requester))
-            .collect();
+        let requesters = Arc::clone(&*self.redraw.lock());
         let mut first = flui_foundation::panic::FirstPanic::new();
-        for redraw in requesters {
+        for (_, redraw) in requesters.iter() {
             first.contain(|| {
                 redraw.request_redraw();
                 tracing::trace!("wake_frame: platform window request_redraw sent");

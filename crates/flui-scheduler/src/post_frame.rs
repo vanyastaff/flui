@@ -443,13 +443,21 @@ impl OwnerFrame {
         }
         let mut queue = self.post_frame.queue.borrow_mut();
         let mut active = self.post_frame.active.borrow_mut();
+        if queue.is_empty() && active.is_empty() {
+            return Ok(0);
+        }
         active.extend(queue.extract_if(.., |entry| entry.target.eligible()));
         // Descending id order lets dispatch pop the smallest id from the back in O(1).
-        active.sort_short_by_key(|a| std::cmp::Reverse(a.id));
+        if active.len() > 1 {
+            active.sort_short_by_key(|a| std::cmp::Reverse(a.id));
+        }
         Ok(active.len())
     }
 
     pub(crate) fn finish_post_frame_batch(&self) {
+        if self.post_frame.scopes.borrow().is_empty() {
+            return;
+        }
         self.post_frame.scopes.borrow_mut().retain(|scope| {
             let Some(scope) = scope.upgrade() else {
                 return false;

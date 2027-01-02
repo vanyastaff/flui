@@ -225,11 +225,45 @@ pub(in crate::app) enum RuntimeTask {
     ClosePresentation(flui_foundation::PresentationId),
 }
 
+/// Fixed-capacity stack buffer for the at most 8 events emitted by one window
+/// state change, avoiding a heap `Vec` allocation on every live resize tick.
+#[derive(Default)]
+pub(in crate::app) struct StateEvents {
+    items: [Option<RuntimeEvent>; 8],
+    len: usize,
+}
+
+impl StateEvents {
+    fn push(&mut self, event: RuntimeEvent) {
+        self.items[self.len] = Some(event);
+        self.len += 1;
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn iter(&self) -> impl Iterator<Item = &RuntimeEvent> {
+        self.items[..self.len].iter().flatten()
+    }
+}
+
+impl IntoIterator for StateEvents {
+    type Item = RuntimeEvent;
+    type IntoIter = std::iter::Flatten<std::array::IntoIter<Option<RuntimeEvent>, 8>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.into_iter().flatten()
+    }
+}
+
 /// What one snapshot of a window brought ([`RuntimeEvent::follow`]).
 #[derive(Default)]
 pub(in crate::app) struct StateFollow {
     /// The facts that changed, in the order the presentation applies them.
-    pub(in crate::app) events: Vec<RuntimeEvent>,
+    pub(in crate::app) events: StateEvents,
     /// The window moved to another display, or its display now gives it
     /// another scale: the platform's display snapshot needs a new sample.
     pub(in crate::app) display_moved: bool,
@@ -246,8 +280,9 @@ impl RuntimeEvent {
     pub(in crate::app) fn of_state_change(
         previous: &flui_platform::WindowState,
         next: &flui_platform::WindowState,
-    ) -> Vec<Self> {
-        let mut events = vec![Self::WindowStateChanged];
+    ) -> StateEvents {
+        let mut events = StateEvents::default();
+        events.push(Self::WindowStateChanged);
         if next.metrics != previous.metrics
             && let Some(metrics) = next.metrics
         {
@@ -308,7 +343,10 @@ impl RuntimeEvent {
     /// Deliver every event, each on its own: a panic in one (a `WindowHandle`
     /// subscriber's, say) does not keep the facts after it from their
     /// presentation. The first panic resumes once all were delivered.
-    pub(in crate::app) fn deliver_each(events: Vec<Self>, mut deliver: impl FnMut(Self)) {
+    pub(in crate::app) fn deliver_each(
+        events: impl IntoIterator<Item = Self>,
+        mut deliver: impl FnMut(Self),
+    ) {
         let mut first = FirstPanic::new();
         for event in events {
             // Each event's delivery is contained; the first panic resumes last.

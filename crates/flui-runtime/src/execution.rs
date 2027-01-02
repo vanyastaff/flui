@@ -181,6 +181,9 @@ impl Default for AdmissionLimits {
 /// The wakers of the waits on one signal, each removed when its wait ends.
 #[derive(Default)]
 struct Waiters {
+    /// Number of registered wakers, mirrored under `inner` so
+    /// `AdmissionGuard::drop` skips locking the mutex on the uncontended path.
+    count: AtomicUsize,
     inner: flui_foundation::sync::CrossThreadMutex<WaitersInner>,
 }
 
@@ -215,6 +218,7 @@ impl Waiters {
                     let id = inner.next;
                     inner.next += 1;
                     inner.wakers.push((id, waker));
+                    self.count.store(inner.wakers.len(), Ordering::SeqCst);
                     *registration = Some(id);
                     None
                 }
@@ -231,11 +235,13 @@ impl Waiters {
         };
         let removed = {
             let mut inner = self.inner.lock();
-            inner
+            let removed = inner
                 .wakers
                 .iter()
                 .position(|(held, _)| *held == id)
-                .map(|at| inner.wakers.swap_remove(at))
+                .map(|at| inner.wakers.swap_remove(at));
+            self.count.store(inner.wakers.len(), Ordering::SeqCst);
+            removed
         };
         drop(removed);
     }
@@ -245,7 +251,12 @@ impl Waiters {
     /// that panics leaves the rest woken; the first panic is raised once
     /// every one is (ADR-0281).
     fn wake_all(&self) {
-        let waiting = std::mem::take(&mut self.inner.lock().wakers);
+        let waiting = {
+            let mut inner = self.inner.lock();
+            let waiting = std::mem::take(&mut inner.wakers);
+            self.count.store(0, Ordering::SeqCst);
+            waiting
+        };
         let mut first = flui_foundation::panic::FirstPanic::new();
         for (_, waker) in waiting {
             first.contain(|| waker.wake());
@@ -275,7 +286,7 @@ struct Window {
 
 impl Window {
     fn has_room(&self) -> bool {
-        self.in_flight.load(Ordering::Acquire) < self.limit
+        self.in_flight.load(Ordering::SeqCst) < self.limit
     }
 }
 
@@ -360,8 +371,10 @@ struct AdmissionGuard {
 
 impl Drop for AdmissionGuard {
     fn drop(&mut self) {
-        self.window.in_flight.fetch_sub(1, Ordering::AcqRel);
-        self.window.waiting.wake_all();
+        self.window.in_flight.fetch_sub(1, Ordering::SeqCst);
+        if self.window.waiting.count.load(Ordering::SeqCst) > 0 {
+            self.window.waiting.wake_all();
+        }
     }
 }
 
