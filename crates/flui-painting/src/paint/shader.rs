@@ -454,6 +454,7 @@ impl From<core::convert::Infallible> for FragmentShaderError {
 #[derive(Debug)]
 struct FragmentProgramInner {
     id: NonZeroU64,
+    source_hash: u64,
     label: Arc<str>,
     wgsl_source: Arc<str>,
     uniform_bytes: usize,
@@ -503,7 +504,8 @@ impl std::fmt::Debug for FragmentProgram {
 impl PartialEq for FragmentProgram {
     fn eq(&self, other: &Self) -> bool {
         self.inner.id == other.inner.id
-            || (self.inner.uniform_bytes == other.inner.uniform_bytes
+            || (self.inner.source_hash == other.inner.source_hash
+                && self.inner.uniform_bytes == other.inner.uniform_bytes
                 && self.inner.wgsl_source == other.inner.wgsl_source)
     }
 }
@@ -560,14 +562,25 @@ impl FragmentProgram {
         let id = FRAGMENT_PROGRAM_MINT
             .next()
             .map_err(|_| FragmentShaderError::IdExhausted)?;
+        let mut hasher = rustc_hash::FxHasher::default();
+        std::hash::Hasher::write(&mut hasher, wgsl_source.as_bytes());
+        let source_hash = std::hash::Hasher::finish(&hasher);
         Ok(Self {
             inner: Arc::new(FragmentProgramInner {
                 id,
+                source_hash,
                 label,
                 wgsl_source,
                 uniform_bytes,
             }),
         })
+    }
+
+    /// Deterministic content digest of [`Self::wgsl_source`], precomputed once at registration.
+    #[inline]
+    #[must_use]
+    pub(crate) fn source_hash(&self) -> u64 {
+        self.inner.source_hash
     }
 
     /// Unique process-wide identity for caching compiled GPU pipelines.
