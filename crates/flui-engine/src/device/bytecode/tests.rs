@@ -502,11 +502,11 @@ fn a_shipped_stage_is_neither_compiled_nor_saved() {
 /// A block is inflated for the first of its stages that is asked for, and let go of when nothing
 /// more is built; what the device refused is not handed to it again.
 ///
-/// Red-check: inflate every block in `ShippedBytecode::from_bytes`, or let go of a block with
-/// a refused stage, and the count or the refusal is lost.
+/// Red-check: let go of every block, or of none, in `ShippedBytecode::forget_inflated` and the count
+/// is another.
 /// ```diff
 /// src/device/bytecode/shipped.rs
-/// -            if inflated.as_deref().is_some_and(|codes| !has_refused(codes)) {
+/// -            if inflated.as_deref().is_some_and(|codes| !is_in_use(codes)) {
 /// +            if inflated.is_some() {
 /// ```
 /// ```diff
@@ -524,6 +524,12 @@ fn a_shipped_block_is_inflated_while_pipelines_are_built_and_keeps_a_refusal() {
     assert!(run.code(&stage("two")).is_ok());
     assert_eq!(run.shipped.inflated(), 2);
 
+    run.forget_inflated();
+    assert_eq!(
+        run.shipped.inflated(),
+        1,
+        "the block a pipeline is made from"
+    );
     run.refuse(&stages, &"no such register".into());
     run.forget_inflated();
     assert_eq!(run.shipped.inflated(), 1, "the block of the refused stage");

@@ -28,7 +28,7 @@ long for the fragment stages a plain page draws with, each alone:
 | Rounded rectangle under a clip | 308 ms |
 | Glyphs under a clip | 295 ms |
 | Linear gradient | 146 ms |
-| Every stage of a window, 192 of them | 31.6 s of processor time |
+| Every stage of an ordinary window, 184 of them | about 30 s of processor time |
 
 The first frame waits for the stages it draws with, and the warm-up then keeps several cores busy for seconds.
 Other flags do not help: skipping validation or optimizing more takes as long, and no optimization takes half the
@@ -44,7 +44,7 @@ Targets:
 | Shaders of the engine the first launch compiles | 0, by the engine and by wgpu | `a_first_launch_compiles_no_shader_of_the_engine_and_draws_the_same` (Direct3D 12) |
 | Stages of a window with no shipped bytecode | 0 | `every_shader_of_the_engine_is_shipped_as_bytecode` (every system) |
 | Pixels drawn from shipped bytecode against the text's | equal but for one step of 255 | the first test |
-| What the table adds to an application for Windows | under 400 KB, and nothing on another system | the size of `shipped.bin`: 314 KB in the 18 blocks of §2 |
+| What the table adds to an application for Windows | under 400 KB, and nothing on another system | the size of `shipped.bin`: 359 KB for 208 stages |
 
 ## Decision drivers
 
@@ -81,14 +81,16 @@ the entry point and the profile. `Bytecode` asks it first, then what an earlier 
 `shipped.bin` holds blocks of up to 128 KiB of code, each one zlib stream. The stages of the likely list (ADR-0513 §4)
 have blocks of their own, the first. A block is inflated as the first of its stages is asked for. When the warm-up has
 built every order, what is inflated goes with what naga read of the shaders, and a later pipeline inflates its block
-again. A block with a stage the device refused stays, so that the refusal is not forgotten.
+again. A block stays with a stage the device refused, or one a pipeline is being created from and may still be
+refused, so that the refusal holds for the run.
 
-Reading the heads of the 18 blocks takes 13 µs, inflating the first 0.35 ms and all of them 5.3 ms (one core of a cloud
+Reading the heads of 18 blocks takes 13 µs, inflating the first 0.35 ms and all 5.3 ms (192 stages, one core of a cloud
 machine, 2027-01-02).
 
 ### §3. One test holds the table to the shaders, and writes it
 
-`every_shader_of_the_engine_is_shipped_as_bytecode` has a context on wgpu's no-op device build every pipeline of a window
+`every_shader_of_the_engine_is_shipped_as_bytecode` has a context on wgpu's no-op device build every pipeline of a window,
+in a format that clamps its colours and in one of half floats,
 and hears each stage it asks for. On every system it fails where a stage has no entry, or an entry no stage. On Windows,
 or under Wine, with `FLUI_BLESS=1` it compiles the stages and writes the file. `tools/shipped-bytecode.sh` runs it so,
 in 20 s once the test is built.
@@ -102,12 +104,14 @@ branches that both change a shader conflict in the file: whoever merges second w
 - *The table is malformed.* No stage is found in it, a warning is logged, and everything is compiled.
 - *The application gives the context no storage.* The context takes no bytecode at all (ADR-0519 §3), shipped or not, and
   wgpu compiles.
+- *The device refuses a shipped stage.* wgpu compiles the text, in this run and in each later one: the table is asked
+  first, so neither the system's compiler nor what is kept between runs is tried for that stage.
 - *Two threads need stages of one block.* One inflates it, and the other waits for that block alone.
 
 ### Consequences
 
-- Good, because the first launch of an application does on Direct3D 12 what the second did: for a first frame with a
-  gradient, a rounded clip and a circle 16 to 18 ms in place of 196 (ADR-0519, More information).
+- Good, because the first launch waits for no compile of the engine's shaders, which for a first frame with a
+  gradient, a rounded clip and a circle took 180 ms of 196 where the driver had seen them (ADR-0519, More information).
 - Good, because the cores are the application's own in the first seconds.
 - Good, because an update of an application that changes the engine's shaders compiles nothing either.
 - Bad, because the repository holds a file made from its own sources, and each change to a shader writes it anew.
@@ -169,7 +173,7 @@ Rune's repository holds 1.5 MB of bytecode for its shaders, uncompressed, and a 
 
 ## More information
 
-- Sizes for the 184 stages without the stripes of an LCD display: 1.96 MB as FXC writes them; 484 KB with each stage
+- Sizes for the 184 stages of an ordinary window, without the stripes of an LCD display and half floats: 1.96 MB as FXC writes them; 484 KB with each stage
   compressed alone; 304 KB in blocks of 128 KiB; 286 KB as one stream.
 - When to revisit: wgpu takes DXIL from the engine on every adapter FLUI supports, or keeps a cache of its own for
   Direct3D 12 (ADR-0519, option 4).

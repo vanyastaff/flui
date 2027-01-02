@@ -19,7 +19,7 @@ use rustc_hash::FxHashMap;
 use super::{Code, Key};
 
 /// The table of this version of the engine.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, all(test, feature = "testing")))]
 static OF_THE_ENGINE: &[u8] = include_bytes!("shipped.bin");
 
 /// Bytecode built into the engine, by the key of its stage.
@@ -40,7 +40,7 @@ struct Block {
 }
 
 impl ShippedBytecode {
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, all(test, feature = "testing")))]
     pub(crate) fn of_the_engine() -> Self {
         Self::from_bytes(OF_THE_ENGINE).unwrap_or_else(|| {
             tracing::warn!("BUG: the bytecode built into the engine is malformed");
@@ -86,13 +86,17 @@ impl ShippedBytecode {
         inflated.as_ref()?.get(place).map(Arc::clone)
     }
 
-    /// Lets go of what was inflated, which the next ask inflates again. A block with a stage the
-    /// device refused stays, and with it the refusal.
+    /// Lets go of what was inflated, which the next ask inflates again. A block stays with a stage the
+    /// device refused, or one that a pipeline is being created from and may still be refused.
     pub(super) fn forget_inflated(&self) {
         for block in &self.blocks {
             let mut inflated = block.inflated.lock();
-            let has_refused = |codes: &[Arc<Code>]| codes.iter().any(|code| code.is_refused());
-            if inflated.as_deref().is_some_and(|codes| !has_refused(codes)) {
+            let is_in_use = |codes: &[Arc<Code>]| {
+                codes
+                    .iter()
+                    .any(|code| code.is_refused() || Arc::strong_count(code) > 1)
+            };
+            if inflated.as_deref().is_some_and(|codes| !is_in_use(codes)) {
                 *inflated = None;
             }
         }
@@ -155,11 +159,13 @@ pub(crate) mod testing {
             Self::from_bytes(table.leak()).expect("a whole table")
         }
 
+        #[cfg(feature = "testing")]
         pub(crate) fn len(&self) -> usize {
             self.places.len()
         }
 
         /// The code of `hlsl`, where it is shipped.
+        #[cfg(feature = "testing")]
         pub(crate) fn code_of(&self, hlsl: &Hlsl) -> Option<Vec<u8>> {
             Some(self.code(Key::of(hlsl))?.bytes.to_vec())
         }

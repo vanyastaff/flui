@@ -30,8 +30,10 @@ use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::{Storage, StorageError, StorageName, WriteMode};
 use std::hash::Hasher as _;
 
+#[cfg(any(windows, all(test, feature = "testing", not(target_arch = "wasm32"))))]
+use crate::device::bytecode::shipped::ShippedBytecode;
 #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
-use crate::device::bytecode::{Bytecode, Compiler, MalformedPayload, shipped::ShippedBytecode};
+use crate::device::bytecode::{Bytecode, Compiler, MalformedPayload};
 use crate::device::pipeline_device::KeptCode;
 
 /// The [`Storage`] name the engine keeps the compiled code of its pipelines under:
@@ -350,14 +352,26 @@ impl PipelineStore {
         empty(&*self.storage);
     }
 
-    /// The store with its bytecode taken from `shipped` or compiled by `compiler` from now on.
+    /// The store with `shipped` in place of the bytecode built into the engine.
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn compiled_by(self, compiler: Compiler, shipped: ShippedBytecode) -> Self {
+    pub(crate) fn shipping(self, shipped: ShippedBytecode) -> Self {
         let CacheBackend::Bytecode(bytecode) = self.kept else {
             panic!("the device keeps no bytecode");
         };
         Self {
-            kept: CacheBackend::Bytecode(bytecode.compiled_by(compiler).shipping(shipped)),
+            kept: CacheBackend::Bytecode(bytecode.shipping(shipped)),
+            ..self
+        }
+    }
+
+    /// The store with its bytecode compiled by `compiler` from now on.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn compiled_by(self, compiler: Compiler) -> Self {
+        let CacheBackend::Bytecode(bytecode) = self.kept else {
+            panic!("the device keeps no bytecode");
+        };
+        Self {
+            kept: CacheBackend::Bytecode(bytecode.compiled_by(compiler)),
             ..self
         }
     }

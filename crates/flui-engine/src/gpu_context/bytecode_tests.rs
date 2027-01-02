@@ -97,10 +97,11 @@ fn every_stage_is_the_text_wgpu_compiles() {
     let Some(mut context) = keeping_context(&MemoryStorage::new()) else {
         return;
     };
-    context.pipeline_store = context
-        .pipeline_store
-        .take()
-        .map(|store| store.compiled_by(listed, ShippedBytecode::default()));
+    context.pipeline_store = context.pipeline_store.take().map(|store| {
+        store
+            .shipping(ShippedBytecode::default())
+            .compiled_by(listed)
+    });
     log::set_logger(&Listener).expect("the test's process has no other logger");
     log::set_max_level(log::LevelFilter::Debug);
     warm_every_pipeline(&mut context);
@@ -189,11 +190,10 @@ fn a_second_launch_compiles_no_shader_and_draws_the_same() {
     let Some(mut first) = keeping_context(&storage) else {
         return;
     };
-    let system = Compiler::of_system().expect("the context has it");
     first.pipeline_store = first
         .pipeline_store
         .take()
-        .map(|store| store.compiled_by(system, ShippedBytecode::default()));
+        .map(|store| store.shipping(ShippedBytecode::default()));
     // What a frame builds is saved with the warm-up's next order.
     let (mut first, _) = pixels_of_every_scene(first);
     warm_every_pipeline(&mut first);
@@ -205,10 +205,11 @@ fn a_second_launch_compiles_no_shader_and_draws_the_same() {
 
     let mut second = keeping_context(&storage).expect("the same adapter");
     assert_eq!(second.is_pipeline_cache_seeded(), Some(true));
-    second.pipeline_store = second
-        .pipeline_store
-        .take()
-        .map(|store| store.compiled_by(nothing, ShippedBytecode::default()));
+    second.pipeline_store = second.pipeline_store.take().map(|store| {
+        store
+            .shipping(ShippedBytecode::default())
+            .compiled_by(nothing)
+    });
     warm_every_pipeline(&mut second);
     let (second, kept) = pixels_of_every_scene(second);
     assert_eq!(compiled_by_wgpu(&second), Vec::<String>::new());
@@ -228,21 +229,27 @@ fn a_second_launch_compiles_no_shader_and_draws_the_same() {
 /// The first launch of an application compiles none of the engine's own shaders: their bytecode
 /// is built in, and draws what the shaders' texts do.
 ///
-/// Red-check: leave `ShippedBytecode::of_the_engine` out of `PipelineStore::with` and the compiler
-/// is asked for every stage.
+/// Red-check: leave `ShippedBytecode::of_the_engine` out of `PipelineStore::with` and wgpu compiles
+/// every stage.
 #[test]
 fn a_first_launch_compiles_no_shader_of_the_engine_and_draws_the_same() {
     let storage = MemoryStorage::new();
     let Some(mut first) = keeping_context(&storage) else {
         return;
     };
+    let nothing = Compiler::new("none", |hlsl| {
+        Err(format!("{} is not shipped", hlsl.entry_point))
+    });
+    first.pipeline_store = first
+        .pipeline_store
+        .take()
+        .map(|store| store.compiled_by(nothing));
     first.warm_every_key(FORMAT);
     let scenes = scenes_of_the_engine();
     let (mut first, shipped) = pixels_of(first, &scenes);
     first.finish_warmup();
     let compiled = first.domain.pipeline_table().watch.take_compiled();
-    assert_eq!(compiled, Vec::<String>::new(), "by wgpu");
-    assert_eq!(storage.contents(&PIPELINE_CACHE), None, "by the engine");
+    assert_eq!(compiled, Vec::<String>::new());
     assert_eq!(first.domain.frame_errors().take_log(), Vec::<String>::new());
 
     let plain = context_or_skip().expect("the same adapter");

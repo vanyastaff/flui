@@ -26,17 +26,21 @@ fn stages_of_the_engine(extent: WarmUpExtent) -> Vec<Hlsl> {
         Err("the test reads what is asked".to_owned())
     });
     let mut context: GpuContext = context_keeping_bytecode();
-    context.pipeline_store = context
-        .pipeline_store
-        .take()
-        .map(|store| store.compiled_by(listener, ShippedBytecode::default()));
+    context.pipeline_store = context.pipeline_store.take().map(|store| {
+        store
+            .shipping(ShippedBytecode::default())
+            .compiled_by(listener)
+    });
     context.warm_up_extent = extent;
-    context.order([
-        Order::Presentation(FORMAT),
-        Order::Frames(FORMAT),
-        Order::Stripes(FORMAT),
-        Order::Overlays(FORMAT),
-    ]);
+    // A target of half floats keeps colours past white, where the shaders clamp for another.
+    for format in [FORMAT, wgpu::TextureFormat::Rgba16Float] {
+        context.order([
+            Order::Presentation(format),
+            Order::Frames(format),
+            Order::Stripes(format),
+            Order::Overlays(format),
+        ]);
+    }
     context.finish_warmup();
     drop(context);
     let asked = std::mem::take(&mut *asked.lock());

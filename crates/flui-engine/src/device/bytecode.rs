@@ -188,10 +188,12 @@ impl Stages {
         descriptor: &PipelineDescriptor<'_>,
     ) -> Modules {
         let module = |stage: Stage<'_>, code: &Code| {
-            // SAFETY: the bytes are what `Compiler` answered for this stage, in this run or, under
-            // the contract of `PipelineStore::load`, in the one that saved them. They read the
-            // registers wgpu's root signature gives the pipeline's layout (`hlsl::options`), and
-            // Direct3D refuses a container that does not match its own checksum.
+            // SAFETY: the bytes are bytecode of this stage's text: what `Compiler` answered in this
+            // run or, under the contract of `PipelineStore::load`, in the one that saved them, or
+            // what the same test that checks `shipped.bin` had Direct3D's compiler answer, found
+            // by the key of the text (ADR-0646). They read the registers wgpu's root signature
+            // gives the pipeline's layout (`hlsl::options`), and Direct3D refuses a container that
+            // does not match its own checksum.
             unsafe {
                 device.create_shader_module_passthrough(wgpu::ShaderModuleDescriptorPassthrough {
                     label: Some(stage.shader.label()),
@@ -310,6 +312,7 @@ impl Bytecode {
     }
 
     /// The same with `shipped` asked before what is kept between runs.
+    #[cfg(any(windows, test))]
     pub(crate) fn shipping(self, shipped: ShippedBytecode) -> Self {
         Self {
             shipped: Arc::new(shipped),
@@ -401,10 +404,13 @@ impl Bytecode {
         code
     }
 
-    /// What an earlier run left, and `compiler` for the rest.
+    /// What is shipped and what an earlier run left, and `compiler` for the rest.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn compiled_by(&self, compiler: Compiler) -> Self {
-        Self::with(compiler, std::mem::take(&mut *self.run.left.lock()))
+        Self {
+            shipped: Arc::clone(&self.shipped),
+            ..Self::with(compiler, std::mem::take(&mut *self.run.left.lock()))
+        }
     }
 
     /// Whether the bytecode of `hlsl`, which there is, has to be compiled to be had.
@@ -415,7 +421,8 @@ impl Bytecode {
         self.run.compiled.built().len() > before
     }
 
-    /// Has no pipeline created from `stages` again, in this run or a later one, for `reason`.
+    /// Has no pipeline created from `stages` again in this run, for `reason`, nor in a later one where
+    /// they are kept between runs. What the engine ships is offered to the device at each launch.
     pub(super) fn refuse(&self, stages: &Stages, reason: &Arc<str>) {
         for code in [Some(&stages.vertex), stages.fragment.as_ref()]
             .into_iter()
