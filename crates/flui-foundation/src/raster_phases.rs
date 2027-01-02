@@ -93,6 +93,28 @@ impl RasterPhases {
             .filter_map(|step| step.micros())
             .fold(0, u64::saturating_add)
     }
+
+    /// The microseconds of raster CPU work excluding surface acquire/present
+    /// (`plan + record + lower + replay + blit + overlay + submit`), or `None`
+    /// when none of those steps ran.
+    #[must_use]
+    pub fn work_micros(&self) -> Option<u64> {
+        let mut total: Option<u64> = None;
+        for step in [
+            self.plan,
+            self.record,
+            self.lower,
+            self.replay,
+            self.blit,
+            self.overlay,
+            self.submit,
+        ] {
+            if let Some(us) = step.micros() {
+                total = Some(total.unwrap_or(0).saturating_add(us));
+            }
+        }
+        total
+    }
 }
 
 impl core::ops::AddAssign for RasterPhases {

@@ -1163,3 +1163,58 @@ fn time_line_sink_drains_tail_frames_reports_overflow_and_disables_on_last_stop(
         "dropping the last timeline lease must disable engine timing"
     );
 }
+
+/// `PerfReport` reports `raster_time` (summing `RasterPhases` excluding `present` vsync wait)
+/// and `gpu_time` (from late-arriving GPU timestamp readbacks, ADR-0388), and leaves both `None`
+/// when a sink reports neither.
+#[test]
+fn perf_report_collects_raster_work_excluding_present_and_late_gpu_times() {
+    use flui_foundation::{GpuFrameTime, PhaseTime, RasterCounters};
+
+    // Without raster phases or GPU times, both distributions stay None.
+    let (ui_runtime, window, mut sink) = shown();
+    let lease = answer(
+        &ui_runtime,
+        window.lease(ClientRole::Driver).expect("driver lease"),
+    )
+    .expect("admitted");
+    start(&ui_runtime, &lease).expect("span starts");
+    presented_frame(&ui_runtime, &mut sink);
+    let bare = stop(&ui_runtime, &lease).expect("span stops");
+    assert_eq!(bare.raster_time, None);
+    assert_eq!(bare.gpu_time, None);
+
+    // With raster phases (including a large `present` vsync wait) and late GPU times:
+    let mut counters = RasterCounters::default();
+    counters.phases.record = PhaseTime::Micros(2_000);
+    counters.phases.submit = PhaseTime::Micros(500);
+    counters.phases.present = PhaseTime::Micros(14_000);
+    let gpu_sent = std::cell::Cell::new(false);
+    let mut timed_sink = ScriptedSink::always_presents()
+        .with_raster_counters(move |_| counters)
+        .with_gpu_times(move |epochs, into| {
+            // Deliver the first frame's GPU time on the second frame's submit (late readback).
+            if epochs.len() >= 2 && !gpu_sent.replace(true) {
+                into.push(GpuFrameTime::new(
+                    epochs[epochs.len() - 2],
+                    Duration::from_micros(3_250),
+                ));
+            }
+        });
+
+    start(&ui_runtime, &lease).expect("second span starts");
+    presented_frame(&ui_runtime, &mut timed_sink);
+    presented_frame(&ui_runtime, &mut timed_sink);
+    let report = stop(&ui_runtime, &lease).expect("second span stops");
+
+    let raster = report.raster_time.expect("raster_time reported");
+    assert!(
+        (raster.max - 2.5).abs() < 1e-6,
+        "raster_time must sum work phases (2.0 + 0.5 = 2.5 ms) and exclude 14 ms present wait: {raster:?}"
+    );
+    let gpu = report.gpu_time.expect("late gpu_time reported");
+    assert!(
+        (gpu.max - 3.25).abs() < 1e-6,
+        "late-arriving GPU time (3.25 ms) must land in PerfReport::gpu_time: {gpu:?}"
+    );
+}

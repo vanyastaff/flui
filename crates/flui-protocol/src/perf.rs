@@ -388,6 +388,23 @@ pub struct PerfReport {
     /// whose present blocks, the submit's span holds the wait for the next vsync, and raster
     /// work after the hand-off to a raster thread is not timed here at all.
     pub frame_time: Distribution,
+    /// Raster CPU times per presented frame, in milliseconds, summing the raster phases
+    /// (`plan`, `record`, `lower`, `replay`, `blit`, `overlay`, `submit`) and excluding
+    /// `present` so blocking vsync waits are not counted as raster work. `None` when no
+    /// presented frame in the span reported raster phase timings.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub raster_time: Option<Distribution>,
+    /// GPU execution times per presented frame, in milliseconds, from hardware timestamp
+    /// queries (ADR-0388). Frames whose GPU timestamp arrives after `perf.stop` are not
+    /// included. `None` when no frame's GPU time landed during the span.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub gpu_time: Option<Distribution>,
     /// The refresh period every frame of the span was judged against, in milliseconds; for a
     /// span with no frame, the period at `perf.stop`. `None` when a frame had no known period,
     /// or when frames were judged against different ones (the window moved to a display with

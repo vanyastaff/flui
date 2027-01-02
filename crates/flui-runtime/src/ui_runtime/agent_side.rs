@@ -297,6 +297,7 @@ impl AgentSide for AgentOwnerSide {
         took: web_time::Duration,
     ) {
         presentation.note_gpu_time(epoch, took);
+        UiRuntime::sample_agent_gpu_time(presentation, epoch, took);
     }
 
     fn times_frames(&self, presentation: &PresentationState) -> bool {

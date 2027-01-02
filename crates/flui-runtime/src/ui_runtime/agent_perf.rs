@@ -125,6 +125,9 @@ pub(super) const MAX_LATENCIES: usize = 1024;
 /// report will name.
 pub(super) const MAX_AWAITING_SHOWN: usize = 16;
 
+/// How many taken frames a span waits on for their GPU timestamp readback (ADR-0388).
+const MAX_AWAITING_GPU: usize = 16;
+
 /// How many slowest frames a span reports when `worst` is absent.
 const DEFAULT_WORST: usize = 5;
 
@@ -181,6 +184,14 @@ pub(super) struct PerfSpan {
     /// The frame times of the last [`MAX_SAMPLES`] frames, oldest first, in milliseconds.
     times: VecDeque<f64>,
     largest_ms: f64,
+    /// Raster CPU work times (excluding `present`) of the last [`MAX_SAMPLES`] timed frames, in milliseconds.
+    raster_times: VecDeque<f64>,
+    largest_raster_ms: f64,
+    /// GPU execution times (ADR-0388) of the last [`MAX_SAMPLES`] timed frames, in milliseconds.
+    gpu_times: VecDeque<f64>,
+    largest_gpu_ms: f64,
+    /// Presented frames whose GPU timestamp has not landed yet, oldest first, at most [`MAX_AWAITING_GPU`].
+    awaiting_gpu: VecDeque<FrameEpoch>,
     /// The slowest frames so far, slowest first and the earliest first among equal times, at
     /// most `worst_kept`.
     slowest: Vec<SlowFrame>,
@@ -243,6 +254,11 @@ impl PerfSpan {
             frames: 0,
             times: VecDeque::with_capacity(MAX_SAMPLES),
             largest_ms: 0.0,
+            raster_times: VecDeque::new(),
+            largest_raster_ms: 0.0,
+            gpu_times: VecDeque::new(),
+            largest_gpu_ms: 0.0,
+            awaiting_gpu: VecDeque::new(),
             slowest: Vec::with_capacity(worst_kept),
             dropped: 0,
             janky: 0,
@@ -269,6 +285,18 @@ impl PerfSpan {
             .filter(|snapshot| snapshot.present_outcome == PresentOutcome::Presented)
         {
             self.sample(slow_frame(snapshot), period);
+            if let Some(raster_us) = snapshot.raster.and_then(|r| r.phases.work_micros()) {
+                #[allow(clippy::cast_precision_loss, reason = "microseconds to milliseconds")]
+                self.record_raster_ms(raster_us as f64 / 1000.0);
+            }
+            if let Some(gpu) = snapshot.gpu_time {
+                self.record_gpu_ms(ms(gpu));
+            } else if snapshot.epoch != FrameEpoch::ZERO {
+                if self.awaiting_gpu.len() == MAX_AWAITING_GPU {
+                    self.awaiting_gpu.pop_front();
+                }
+                self.awaiting_gpu.push_back(snapshot.epoch);
+            }
             if snapshot.shown_at.is_some() {
                 self.count_inputs(snapshot);
             } else if !snapshot.input_epochs.is_empty() && snapshot.epoch != FrameEpoch::ZERO {
@@ -277,6 +305,34 @@ impl PerfSpan {
                 }
                 self.awaiting_shown.push_back(snapshot.epoch);
             }
+        }
+    }
+
+    fn record_raster_ms(&mut self, raster_ms: f64) {
+        if self.raster_times.len() == MAX_SAMPLES {
+            self.raster_times.pop_front();
+        }
+        self.raster_times.push_back(raster_ms);
+        self.largest_raster_ms = self.largest_raster_ms.max(raster_ms);
+    }
+
+    fn record_gpu_ms(&mut self, gpu_ms: f64) {
+        if self.gpu_times.len() == MAX_SAMPLES {
+            self.gpu_times.pop_front();
+        }
+        self.gpu_times.push_back(gpu_ms);
+        self.largest_gpu_ms = self.largest_gpu_ms.max(gpu_ms);
+    }
+
+    /// Records the GPU time of `epoch` if this span took its frame before its GPU timestamp landed.
+    pub(super) fn gpu_timed(&mut self, epoch: FrameEpoch, took: Duration) {
+        if let Some(at) = self
+            .awaiting_gpu
+            .iter()
+            .position(|pending| *pending == epoch)
+        {
+            self.awaiting_gpu.remove(at);
+            self.record_gpu_ms(ms(took));
         }
     }
 
@@ -347,6 +403,28 @@ impl PerfSpan {
             percentile(&sorted, 0.99),
             self.largest_ms,
         );
+        if !self.raster_times.is_empty() {
+            let mut sorted_raster: Vec<f64> = self.raster_times.iter().copied().collect();
+            sorted_raster.sort_short_by(f64::total_cmp);
+            report.raster_time = Some(Distribution::new(
+                percentile(&sorted_raster, 0.50),
+                percentile(&sorted_raster, 0.90),
+                percentile(&sorted_raster, 0.95),
+                percentile(&sorted_raster, 0.99),
+                self.largest_raster_ms,
+            ));
+        }
+        if !self.gpu_times.is_empty() {
+            let mut sorted_gpu: Vec<f64> = self.gpu_times.iter().copied().collect();
+            sorted_gpu.sort_short_by(f64::total_cmp);
+            report.gpu_time = Some(Distribution::new(
+                percentile(&sorted_gpu, 0.50),
+                percentile(&sorted_gpu, 0.90),
+                percentile(&sorted_gpu, 0.95),
+                percentile(&sorted_gpu, 0.99),
+                self.largest_gpu_ms,
+            ));
+        }
         let (period, judged) = match self.periods {
             PeriodsSeen::NoFrame => (period_now, period_now.is_some()),
             PeriodsSeen::Steady(period) => (Some(period), true),
@@ -510,6 +588,20 @@ impl UiRuntime {
                 }
             });
         }
+    }
+
+    /// A GPU timestamp for `epoch` of `presentation` landed after its frame settled: any span
+    /// awaiting that epoch records its GPU time.
+    pub(super) fn sample_agent_gpu_time(
+        presentation: &PresentationState,
+        epoch: FrameEpoch,
+        took: Duration,
+    ) {
+        Self::with_leases(presentation, |leases| {
+            for span in leases.spans_mut() {
+                span.gpu_timed(epoch, took);
+            }
+        });
     }
 
     /// The platform reported `frame` of `presentation` shown: the span of each of its leases
