@@ -60,7 +60,7 @@ to own the matrix. This ownership choice does not remove any geometry checks.
 | `VelocityTracker` | 20-slot ring buffer (`lsq_solver::MAX_SAMPLES`), 100 ms horizon, at least 3 samples (`MIN_SAMPLE_SIZE`) for a fit, zero after 40 ms without movement; quadratic least-squares fit, O(n) for n ≤ 20; the fit is memoized until the next `add_position` / `reset` | `processing/velocity.rs` |
 | `PointerEventResampler` | soft cap of 100 queued events (`MAX_BUFFERED_EVENTS`): adjacent moves fold, then the oldest non-boundary event is dropped; Down, Up, Cancel, Enter and Leave are preserved, so an all-boundary queue may exceed the cap; 1 ms minimum sample interval, 38 ms default lookback; positions are interpolated linearly between queued events | `processing/resampler.rs` |
 | Arena entry | weak members in `SmallVec<[Weak<dyn GestureArenaMember>; 4]>`, inline up to four; verdicts upgrade each live participant at invocation | `arena/mod.rs` (`ArenaEntryData`) |
-| Arena storage | owner-local `Rc<RefCell<BTreeMap<PointerId, Rc<ArenaSlot>>>>`, retained generation map and deferred-resolution queue; slot state is `RefCell` | `arena/mod.rs` |
+| Arena storage | owner-local `SortedSlots<PointerId, 4>` and retained `SortedSlots<ArenaGeneration, 2>` inline `SmallVec` tables plus deferred-resolution queue; slot state is `RefCell` | `arena/mod.rs` |
 
 The resampler keeps its queue behind `Rc<RefCell<_>>` on the owner thread. `sample`
 builds the output batch under the borrow and invokes the callback after

@@ -190,6 +190,30 @@ pub struct MouseRegionTarget {
 
 impl_lane_ticket!(MouseRegionTarget, target_id);
 
+impl MouseRegionTarget {
+    pub(super) fn resolve(
+        &self,
+    ) -> Result<(Rc<MouseRegionCell>, OwnerLatch), InteractionDispatchError> {
+        let lane = self
+            .lane
+            .upgrade()
+            .ok_or(InteractionDispatchError::OwnerGone)?;
+        if lane.owner.is_closed() {
+            return Err(InteractionDispatchError::OwnerGone);
+        }
+        if lane.entered_depth.get() == 0 {
+            return Err(InteractionDispatchError::InactiveRuntime);
+        }
+        let cell = lane
+            .mouse_targets
+            .borrow()
+            .get(&self.target_id)
+            .cloned()
+            .ok_or(InteractionDispatchError::TargetGone)?;
+        Ok((cell, lane.owner_latch(self.target_id)))
+    }
+}
+
 /// Opaque owner-local identity for a scroll/pointer-signal target.
 ///
 /// Hit-test entries store this value instead of storing executable scroll
@@ -2390,7 +2414,7 @@ impl InteractionDispatchHandle {
 
     pub(super) fn resolve_mouse_region(
         &self,
-        target: MouseRegionTarget,
+        target: &MouseRegionTarget,
     ) -> Result<(Rc<MouseRegionCell>, OwnerLatch), InteractionDispatchError> {
         let lane = self.active_lane()?;
         self.validate_lane(target.lane_id)?;
@@ -3377,11 +3401,11 @@ impl InteractionDispatchHandle {
         // Resolve pointer cells first and drop the `targets` borrow before
         // resolving mouse regions or emitting tracing events, which may reenter
         // the lane.
-        struct StagedHoverInterleavedEntry {
+        struct StagedHoverInterleavedEntry<'a> {
             pointer: Option<(Rc<HandlerCell>, LocalEventTransform, OwnerLatch)>,
-            mouse_target: Option<(crate::ids::RegionId, MouseRegionTarget)>,
+            mouse_target: Option<(crate::ids::RegionId, &'a MouseRegionTarget)>,
         }
-        let staged: smallvec::SmallVec<[StagedHoverInterleavedEntry; 8]> = {
+        let staged: smallvec::SmallVec<[StagedHoverInterleavedEntry<'_>; 8]> = {
             let targets = lane.targets.borrow();
             path.iter()
                 .filter_map(|entry| {
@@ -3397,7 +3421,7 @@ impl InteractionDispatchHandle {
                     let mouse_target = hover_qualifies
                         .then_some(entry.mouse_annotation.as_ref())
                         .flatten()
-                        .map(|annotation| (annotation.region_id, annotation.target.clone()));
+                        .map(|annotation| (annotation.region_id, &annotation.target));
                     (pointer.is_some() || mouse_target.is_some()).then_some(
                         StagedHoverInterleavedEntry {
                             pointer,
