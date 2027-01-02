@@ -445,11 +445,6 @@ impl WindowTimeLine {
             last = *seq;
             told.frames.push(frame_fact(*seq, fact, origin));
         }
-        if !told.has_more {
-            // Trailing engine-inbox drops (or evicted facts past `last`) advance `last_seq`
-            // without appending an entry; report them once the reader reaches the tail.
-            told.dropped += facts.last_seq.saturating_sub(last);
-        }
     }
 
     fn read_subjects(&self, since: u64, max: usize, told: &mut Timeline) {

@@ -329,6 +329,11 @@ impl PerfSpan {
         }
     }
 
+    /// Whether this span holds a window time line.
+    pub(super) fn has_time_line(&self) -> bool {
+        self.time_line.is_some()
+    }
+
     /// The report over the span, with `period_now` the interval of the window's frames at the stop.
     pub(super) fn report(&self, period_now: Option<Duration>) -> PerfReport {
         let mut sorted: Vec<f64> = self.times.iter().copied().collect();
@@ -477,7 +482,7 @@ impl UiRuntime {
 
     /// Tell the host's raster slot whether `presentation` is keeping frame timings (`keep`)
     /// and drain any ready sets into its time line right now, without waiting for another submit.
-    fn sync_time_line(&self, presentation: &PresentationState, keep: bool) {
+    pub(super) fn sync_time_line(&self, presentation: &PresentationState, keep: bool) {
         let Some(sync) = self.time_line_sink.as_ref() else {
             return;
         };

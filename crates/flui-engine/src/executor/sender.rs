@@ -353,7 +353,8 @@ impl RasterSender {
     }
 
     /// Like [`Self::drain_timings`], also atomically taking the count of timing sets evicted
-    /// before this drain when the slot's 16-entry inbox overflowed (ADR-0603 §3).
+    /// before this drain when the slot's 16-entry inbox overflowed (ADR-0603 §3). Returns
+    /// `(drained, dropped)`.
     pub fn drain_timings_with_dropped(
         &self,
         slot: SlotId,

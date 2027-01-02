@@ -694,7 +694,15 @@ fn release_lease(
             .emulation
             .set(emulated::EmulatedPreferences::default());
     }
+    let had_time_line = span
+        .as_ref()
+        .is_some_and(super::agent_perf::PerfSpan::has_time_line);
     first.retire(span);
+    if let Some(runtime) = runtime
+        && had_time_line
+    {
+        first.contain(|| runtime.sync_time_line(state, state.times_frames()));
+    }
     for recording in recordings {
         match ending {
             Ending::Close => first.contain(|| {

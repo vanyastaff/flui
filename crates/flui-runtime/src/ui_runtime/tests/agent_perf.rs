@@ -1143,4 +1143,23 @@ fn time_line_sink_drains_tail_frames_reports_overflow_and_disables_on_last_stop(
     // Stopping the last timeline span immediately tells the host `keep = false`.
     let _ = stop(&ui_runtime, &second).expect("second span stops");
     assert_eq!(keep_log.borrow().last().copied(), Some(false));
+
+    // Dropping the last lease holding a timeline span without calling `perf.stop` also disables
+    // engine timing immediately on lease retirement.
+    let third = answer(
+        &ui_runtime,
+        window.lease(ClientRole::Observer).expect("observer lease"),
+    )
+    .expect("admitted");
+    let mut params = PerfStartParams::new(third.window());
+    params.timeline = Some(true);
+    start_with(&ui_runtime, &third, params).expect("third timeline span starts");
+    assert_eq!(keep_log.borrow().last().copied(), Some(true));
+    drop(third);
+    let _ = ui_runtime.drain_commands();
+    assert_eq!(
+        keep_log.borrow().last().copied(),
+        Some(false),
+        "dropping the last timeline lease must disable engine timing"
+    );
 }
