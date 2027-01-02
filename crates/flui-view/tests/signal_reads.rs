@@ -2068,3 +2068,46 @@ fn a_field_whose_last_reader_left_costs_one_frame_and_then_none() {
     t.platform()
         .with_build_owner(|owner| assert!(!owner.has_dirty_elements()));
 }
+
+#[test]
+fn early_peek_of_unchanged_computed_clears_pending_rebuild_reasons() {
+    let (mut t, graph, writer) = runtime();
+    let count = graph.signal(2_u32);
+    let parity = graph.computed(move |s| count.get(s) % 2);
+    let reader_id = Rc::new(Cell::new(None));
+    let captured_id = Rc::clone(&reader_id);
+    let reader = ReadsWith::new(move |ctx| {
+        captured_id.set(Some(ctx.element_id()));
+        let _ = parity.get(ctx);
+    });
+    mount_readers(&mut t, &[&reader]);
+    let mounted = reader_id.get().expect("mounted reader id");
+
+    // Writing `4` marks `parity` outdated/pending-wake before evaluation.
+    writer.write(|ctx| count.set(ctx, 4)).expect("live");
+    t.platform().with_build_owner(|owner| {
+        assert!(
+            owner
+                .pending_rebuild_reasons(mounted)
+                .is_some_and(|r| r.contains(RebuildReason::SignalChange)),
+            "before evaluation, pending computed reports SignalChange"
+        );
+    });
+
+    // Imperative `peek` evaluates `parity` (`4 % 2 == 0`, unchanged from `2 % 2 == 0`) before fan-out.
+    assert_eq!(parity.peek(&graph, |v| *v), Ok(0));
+    t.platform().with_build_owner(|owner| {
+        assert_eq!(
+            owner.pending_rebuild_reasons(mounted),
+            None,
+            "once evaluated equal, pending_rebuild_reasons must clear COMPUTED_PENDING_WAKE"
+        );
+    });
+
+    t.pump();
+    assert_eq!(
+        reader.builds(),
+        1,
+        "unchanged computed must not rebuild reader"
+    );
+}

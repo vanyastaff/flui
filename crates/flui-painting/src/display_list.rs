@@ -59,11 +59,11 @@ pub use paragraph::{
 };
 pub(crate) use paragraph::{GenericFamily, GlyphTurns, RunData, ShapedFamily, SpanDescription};
 pub(crate) use paragraph::{INLINE_COORDS, INLINE_FACES, INLINE_GLYPHS, INLINE_RUNS, INLINE_SPANS};
-use payload::StoredPayload;
 pub use payload::{
     ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects, Payload, PayloadId,
     SpatialPlacement, SpriteAtlas, TexturePlacement, VertexMesh,
 };
+use payload::{SpareColdPayloads, StoredPayload, recycle_cold};
 // The paint vocabulary the commands carry; defined in `crate::paint`.
 pub(crate) use crate::paint::{
     BlendMode, Clip, ClipOp, ColorFilter, FilterQuality, ImageRepeat, Paint, PointMode, TextureId,
@@ -114,6 +114,7 @@ const FIRST_SPILL: usize = 4;
 const _: () = assert!(size_of::<TransformId>() == size_of::<usize>());
 const _: () = assert!(size_of::<DrawOp>() <= 64);
 const _: () = assert!(size_of::<RecordedOp>() <= 72);
+const _: () = assert!(size_of::<StoredPayload>() <= 152);
 
 /// A recorded sequence of drawing commands.
 ///
@@ -140,6 +141,10 @@ pub struct DisplayList {
     /// The payloads the commands name by [`PayloadId`], in the order they
     /// were recorded (ADR-0333).
     payloads: Vec<StoredPayload>,
+
+    /// Recycled heap boxes for cold `>= 192 B` payload variants after [`Self::clear`],
+    /// `None` until such a payload has actually been cleared.
+    spare_cold: Option<Box<SpareColdPayloads>>,
 
     /// Cached union of every command that contributes bounds, or
     /// `None` while no command has contributed one yet.
@@ -225,6 +230,7 @@ impl DisplayList {
             transforms: SmallVec::new(),
             commands: SmallVec::new(),
             payloads: Vec::new(),
+            spare_cold: None,
             bounds: None,
             damage: None,
             volatile: None,
@@ -251,7 +257,9 @@ impl DisplayList {
         let mut payloads = std::mem::take(&mut self.payloads);
         commands.clear();
         self.commands = commands;
-        payloads.clear();
+        for entry in payloads.drain(..) {
+            recycle_cold(&mut self.spare_cold, entry);
+        }
         self.payloads = payloads;
     }
 
@@ -295,6 +303,11 @@ impl DisplayList {
         if self.payloads.capacity() < emptied.payloads.capacity() {
             std::mem::swap(&mut self.payloads, &mut emptied.payloads);
         }
+        match (&mut self.spare_cold, &mut emptied.spare_cold) {
+            (Some(mine), Some(theirs)) => mine.take_room(theirs),
+            (slot @ None, theirs @ Some(_)) => std::mem::swap(slot, theirs),
+            _ => {}
+        }
     }
 
     /// Gives back what room past `room` commands an empty list holds, as [`Vec::shrink_to`]
@@ -312,6 +325,12 @@ impl DisplayList {
             self.commands = SmallVec::with_capacity(room);
         }
         self.payloads.shrink_to(room);
+        if let Some(spare) = &mut self.spare_cold {
+            spare.shrink_to(room);
+            if spare.is_empty() {
+                self.spare_cold = None;
+            }
+        }
     }
 
     /// The commands the list holds room for without allocating.
@@ -505,18 +524,17 @@ impl DisplayList {
         op: impl FnOnce(PayloadId<T>) -> DrawOp,
         finite: impl Fn(&Arc<Paint>) -> bool,
     ) {
-        let stored = payload.into_stored();
-        match self.payloads.last() {
-            // The stored entry passed the finite check when its op was kept.
-            Some(last) if last.known_equal(&stored) => {
-                let op = op(PayloadId::at(self.payloads.len() - 1));
-                self.record_parts(ctm, transform_refusal, clip, op, None, finite);
-            }
-            _ => {
-                let op = op(PayloadId::at(self.payloads.len()));
-                self.record_parts(ctm, transform_refusal, clip, op, Some(stored), finite);
-            }
+        // The stored entry passed the finite check when its op was kept.
+        if let Some(last) = self.payloads.last()
+            && payload.known_equal_stored(last)
+        {
+            let op = op(PayloadId::at(self.payloads.len() - 1));
+            self.record_parts(ctm, transform_refusal, clip, op, None, finite);
+            return;
         }
+        let stored = payload.into_stored(&mut self.spare_cold);
+        let op = op(PayloadId::at(self.payloads.len()));
+        self.record_parts(ctm, transform_refusal, clip, op, Some(stored), finite);
     }
 
     /// Records `op` under `ctm`, its payload, when it names one, pushed
@@ -547,6 +565,9 @@ impl DisplayList {
             self.push(ctm, op);
             return;
         };
+        if let Some(entry) = payload {
+            recycle_cold(&mut self.spare_cold, entry);
+        }
         // A replacement for a value keeps the CTM; under a refused CTM it is
         // recorded under the identity, which only the replaced op's own
         // geometry would have needed, so no command of the list holds a
@@ -690,6 +711,9 @@ impl DisplayList {
     /// it has the room, and is otherwise made for exactly what it holds. `recording` keeps its own, so a
     /// recording grows no buffer for a run no longer than the last ones.
     pub fn refill(&mut self, recording: &mut Self) {
+        if self.spare_cold.is_none() {
+            self.spare_cold = recording.spare_cold.take();
+        }
         self.clear();
         self.refused = std::mem::take(&mut recording.refused);
         self.bounds = recording.bounds.take();
@@ -708,6 +732,14 @@ impl DisplayList {
             self.payloads = Vec::with_capacity(recording.payloads.len());
         }
         self.payloads.append(&mut recording.payloads);
+        // Hand any boxes retired from `self` back to `recording` so the next canvas run reuses
+        // them without holding spare capacity on the scene's retained list.
+        if let Some(retired) = self.spare_cold.take() {
+            match &mut recording.spare_cold {
+                Some(pool) => pool.absorb(*retired),
+                slot @ None => *slot = Some(retired),
+            }
+        }
     }
 
     /// Moves every command of `other` onto the end of this list, unioning
@@ -731,6 +763,7 @@ impl DisplayList {
             std::mem::swap(&mut self.transforms, &mut other.transforms);
             std::mem::swap(&mut self.commands, &mut other.commands);
             std::mem::swap(&mut self.payloads, &mut other.payloads);
+            std::mem::swap(&mut self.spare_cold, &mut other.spare_cold);
             (self.bounds, self.damage, self.volatile) = (bounds, damage, volatile);
             self.of_screen_width = of_screen_width;
         } else if !other.commands.is_empty() {

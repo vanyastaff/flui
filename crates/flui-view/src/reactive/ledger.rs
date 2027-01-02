@@ -97,6 +97,11 @@ impl Lookups {
     }
 }
 
+/// Per-source computed-graph status bits stored inside [`Source`]'s tail padding (`+0 B`).
+const COMPUTED_NOT_CURRENT: u8 = 1 << 0;
+const COMPUTED_PENDING_WAKE: u8 = 1 << 1;
+const HAS_COMPUTED_READERS: u8 = 1 << 2;
+
 /// A signal, a model, or an element that publishes to its subtree.
 struct Source {
     /// `None` for a publishing element, whose values are its element's, and for a free slot.
@@ -122,6 +127,10 @@ struct Source {
     listed: bool,
     /// Whether the slot holds a source.
     live: bool,
+    /// Fast computed-graph flags (`COMPUTED_NOT_CURRENT`, `COMPUTED_PENDING_WAKE`,
+    /// `HAS_COMPUTED_READERS`) eliminating hash probes on plain signals and heap allocations in
+    /// `pending_reasons`.
+    computed_flags: u8,
 }
 
 const _: () = assert!(size_of::<Source>() <= 64);
@@ -139,6 +148,7 @@ impl Source {
         hint: EdgeAt::END,
         listed: false,
         live: false,
+        computed_flags: 0,
     };
 }
 
@@ -322,6 +332,59 @@ impl Ledger {
         };
         if let Some(owner) = owner {
             self.link_owned(owner, SourceAt::new(index));
+        }
+    }
+
+    /// Whether slot `index` holds a computed value whose state is not `Current`.
+    #[inline]
+    pub(super) fn is_computed_not_current(&self, index: u32) -> bool {
+        self.sources
+            .get(index as usize)
+            .is_some_and(|s| s.live && (s.computed_flags & COMPUTED_NOT_CURRENT) != 0)
+    }
+
+    /// Sets whether slot `index` holds a computed value whose state is not `Current`.
+    #[inline]
+    pub(super) fn set_computed_not_current(&mut self, index: u32, not_current: bool) {
+        if let Some(source) = self.sources.get_mut(index as usize).filter(|s| s.live) {
+            if not_current {
+                source.computed_flags |= COMPUTED_NOT_CURRENT;
+            } else {
+                source.computed_flags &= !COMPUTED_NOT_CURRENT;
+            }
+        }
+    }
+
+    /// Sets whether slot `index` holds a listed computed value waiting to settle on the next
+    /// fan-out.
+    #[inline]
+    pub(super) fn set_computed_pending_wake(&mut self, index: u32, pending: bool) {
+        if let Some(source) = self.sources.get_mut(index as usize).filter(|s| s.live) {
+            if pending {
+                source.computed_flags |= COMPUTED_PENDING_WAKE;
+            } else {
+                source.computed_flags &= !COMPUTED_PENDING_WAKE;
+            }
+        }
+    }
+
+    /// Whether any computed value currently depends on the source at `index`.
+    #[inline]
+    pub(super) fn has_computed_readers(&self, index: u32) -> bool {
+        self.sources
+            .get(index as usize)
+            .is_some_and(|s| s.live && (s.computed_flags & HAS_COMPUTED_READERS) != 0)
+    }
+
+    /// Sets whether any computed value currently depends on the source at `index`.
+    #[inline]
+    pub(super) fn set_has_computed_readers(&mut self, index: u32, has: bool) {
+        if let Some(source) = self.sources.get_mut(index as usize).filter(|s| s.live) {
+            if has {
+                source.computed_flags |= HAS_COMPUTED_READERS;
+            } else {
+                source.computed_flags &= !HAS_COMPUTED_READERS;
+            }
         }
     }
 
@@ -918,7 +981,7 @@ impl Ledger {
     }
 
     /// The reasons a fan-out would wake `reader` for, through the edges of the sources now on the
-    /// dirty list.
+    /// dirty list or computed values waiting to settle.
     pub(super) fn pending_reasons(&self, reader: ElementId) -> Option<RebuildReasons> {
         let mut reasons: Option<RebuildReasons> = None;
         let mut at = self.first_edge(reader);
@@ -929,16 +992,19 @@ impl Ledger {
                 continue;
             };
             let source = &self.sources[index];
-            if !source.listed
-                || !edge.fields().intersects(source.dirty)
-                || !(source.marks == u32::MAX || edge.seen < source.marks)
-            {
+            let fields = edge.fields();
+            let direct_dirty = source.listed
+                && fields.intersects(source.dirty)
+                && (source.marks == u32::MAX || edge.seen < source.marks);
+            let pending_computed =
+                (source.computed_flags & COMPUTED_PENDING_WAKE) != 0 && !fields.is_empty();
+            if !direct_dirty && !pending_computed {
                 continue;
             }
-            let reason = if edge.looked.is_empty() {
-                RebuildReason::SignalChange
-            } else {
+            let reason = if direct_dirty && !edge.looked.is_empty() {
                 RebuildReason::DependencyChange
+            } else {
+                RebuildReason::SignalChange
             };
             match &mut reasons {
                 Some(reasons) => reasons.insert(reason),

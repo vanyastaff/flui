@@ -260,3 +260,39 @@ fn repartition_walks_each_ancestor_once() {
     );
 }
 
+#[test]
+fn build_scope_drain_retains_scope_memo_across_pops() {
+    let mut owner = BuildOwner::new();
+    let mut tree = ElementTree::new();
+    let root = tree.mount_root(&TestView.boxed(), &mut owner.element_owner_mut());
+    settle_initial_builds(&mut tree, &mut owner);
+    // Register a live LayoutBuilder scope under `root`, and mount a separate 20-node global chain
+    // beside it so `owner.build_scope` runs `BuildScopeTarget::Global` across all 20 pops.
+    let scope = insert_child(&mut tree, &mut owner, root, 0);
+    let mut chain = Vec::with_capacity(20);
+    let mut parent = root;
+    for slot in 0..20 {
+        let child_slot = usize::from(slot == 0);
+        let child = insert_child(&mut tree, &mut owner, parent, child_slot);
+        chain.push(child);
+        parent = child;
+    }
+    settle_initial_builds(&mut tree, &mut owner);
+    let _cell = owner.register_layout_builder_for_test(RenderId::new(73), scope);
+
+    for &element in &chain {
+        tree.mark_needs_build(element);
+        let depth = tree.get(element).expect("chain element is live").depth();
+        owner.schedule_build_for(element, depth, RebuildReason::StateChange);
+    }
+
+    BuildOwner::take_layout_scope_hops();
+    owner.build_scope(&mut tree);
+    let hops = BuildOwner::take_layout_scope_hops();
+    assert_eq!(owner.dirty_count(), 0);
+    assert!(
+        hops <= chain.len() + 2,
+        "expected O(D + ancestors) hops across full build_scope drain, got {hops}"
+    );
+}
+

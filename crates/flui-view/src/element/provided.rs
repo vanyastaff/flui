@@ -174,6 +174,9 @@ pub(crate) struct ProvidedValues {
     /// The element's source in the reactive graph, minted by the first
     /// `provide` that staged a value and released with the element.
     source: Option<crate::reactive::SignalSlot>,
+    /// The set of published types changed since the tree last read it: the
+    /// node's inherited scope, and its subtree's, are stale.
+    scope_stale: bool,
 }
 
 impl std::fmt::Debug for ProvidedValues {
@@ -265,14 +268,14 @@ impl crate::element::InheritedElementAccess for ProvidedValues {
 
 /// What a behavior keeps for the values its element publishes.
 ///
-/// An element that publishes nothing pays one null pointer and a flag.
+/// An element that publishes nothing pays one null pointer (`8 B`).
 #[derive(Debug, Default)]
 pub(crate) struct Publication {
     values: Option<Box<ProvidedValues>>,
-    /// The set of published types changed since the tree last read it: the
-    /// node's inherited scope, and its subtree's, are stale.
-    scope_stale: bool,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Publication>() == 8);
 
 impl Publication {
     /// Run a `provide` hook and publish what it wrote.
@@ -309,7 +312,7 @@ impl Publication {
             }
         };
         let (outcome, mut replaced) = values.commit(staged);
-        self.scope_stale |= outcome.set_changed;
+        values.scope_stale |= outcome.set_changed;
         if let Some(source) = values.source {
             owner.mark_published(source, outcome.changed);
         }
@@ -325,7 +328,9 @@ impl Publication {
 
     /// Whether the published types changed since the last call.
     pub(crate) fn take_scope_stale(&mut self) -> bool {
-        std::mem::take(&mut self.scope_stale)
+        self.values
+            .as_mut()
+            .is_some_and(|values| std::mem::take(&mut values.scope_stale))
     }
 
     pub(crate) fn access(&self) -> Option<&dyn crate::element::InheritedElementAccess> {
