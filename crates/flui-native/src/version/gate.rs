@@ -164,6 +164,16 @@ pub(crate) mod windows {
         type Version = WindowsBuild;
         const SINCE: u64 = 15_063;
     }
+
+    /// Windows 11 compositor clock (`DCompositionBoostCompositorClock` in `dcomp.dll`, build
+    /// 22000). Without it, Dynamic Refresh Rate panels stay at the compositor's default cadence.
+    #[derive(Debug, Clone, Copy)]
+    pub(crate) struct CompositorClock;
+
+    impl Gate for CompositorClock {
+        type Version = WindowsBuild;
+        const SINCE: u64 = 22_000;
+    }
 }
 
 /// Reading the build the process runs on, with `RtlGetVersion`.
@@ -860,7 +870,7 @@ mod tests {
         VibrationTouchUsage, WindowColorMode,
     };
     use super::testing::row;
-    use super::windows::{Dpi1607, Dpi1703, WindowsBuild};
+    use super::windows::{CompositorClock, Dpi1607, Dpi1703, WindowsBuild};
 
     /// The markers declared here; the NDK's and the displays' are checked beside them
     /// (`owner::android::ndk`, `display::apple`, `display::android`, `display::windows::sample`).
@@ -880,6 +890,12 @@ mod tests {
             "Dpi1703",
             build(15_062),
             build(15_063),
+            WindowsBuild::UNKNOWN,
+        ));
+        failures.extend(row::<CompositorClock>(
+            "CompositorClock",
+            build(21_999),
+            build(22_000),
             WindowsBuild::UNKNOWN,
         ));
         failures.extend(row::<ContextDisplay>(

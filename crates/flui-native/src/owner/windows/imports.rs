@@ -30,9 +30,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, GetSystemMetrics, IsWindow, SYSTEM_METRICS_INDEX, WINDOW_EX_STYLE,
     WINDOW_STYLE,
 };
-use windows::core::{PCSTR, w};
+use windows::core::{PCSTR, PCWSTR, w};
 
-use crate::version::gate::windows::{Dpi1607, Dpi1703, WindowsBuild};
+use crate::version::gate::windows::{CompositorClock, Dpi1607, Dpi1703, WindowsBuild};
 
 /// `USER_DEFAULT_SCREEN_DPI` (`96`).
 const BASE_DPI: u32 = 96;
@@ -59,17 +59,26 @@ pub(crate) struct System32Library {
 }
 
 impl System32Library {
-    /// Open `user32.dll` from `System32` only (`LOAD_LIBRARY_SEARCH_SYSTEM32`).
-    fn open_user32() -> Option<Arc<Self>> {
-        // SAFETY: `w!("user32.dll")` is a static NUL-terminated UTF-16 literal and
+    /// Open `dll` from `System32` only (`LOAD_LIBRARY_SEARCH_SYSTEM32`).
+    fn open(dll: PCWSTR) -> Option<Arc<Self>> {
+        // SAFETY: callers pass a static NUL-terminated UTF-16 DLL name and
         // `LOAD_LIBRARY_SEARCH_SYSTEM32` restricts resolution to `%SystemRoot%\System32`.
-        let handle =
-            unsafe { LoadLibraryExW(w!("user32.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
-                .ok()
-                .filter(|handle| !handle.is_invalid())?;
+        let handle = unsafe { LoadLibraryExW(dll, None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
+            .ok()
+            .filter(|handle| !handle.is_invalid())?;
         Some(Arc::new(Self {
             module: handle.0 as isize,
         }))
+    }
+
+    /// Open `user32.dll` from `System32` only.
+    fn open_user32() -> Option<Arc<Self>> {
+        Self::open(w!("user32.dll"))
+    }
+
+    /// Open `dcomp.dll` from `System32` only.
+    fn open_dcomp() -> Option<Arc<Self>> {
+        Self::open(w!("dcomp.dll"))
     }
 }
 
@@ -96,8 +105,8 @@ impl SymbolSource for System32Library {
 
 impl Drop for System32Library {
     fn drop(&mut self) {
-        // SAFETY: `self.module` came from `LoadLibraryExW` in `open_user32`, and every resolved
-        // function pointer in `Win32Dpi` holds an `Arc<System32Library>` keeping it loaded.
+        // SAFETY: `self.module` came from `LoadLibraryExW` in `open`, and every resolved function
+        // pointer holds an `Arc<System32Library>` keeping the module loaded.
         let _ = unsafe { FreeLibrary(HMODULE(self.module as *mut c_void)) };
     }
 }
@@ -108,6 +117,7 @@ type GetSystemMetricsForDpiFn = unsafe extern "system" fn(i32, u32) -> i32;
 type AdjustWindowRectExForDpiFn = unsafe extern "system" fn(*mut RECT, u32, i32, u32, u32) -> i32;
 type SetThreadDpiAwarenessContextFn = unsafe extern "system" fn(isize) -> isize;
 type SetProcessDpiAwarenessContextFn = unsafe extern "system" fn(isize) -> i32;
+type BoostCompositorClockFn = unsafe extern "system" fn(i32) -> i32;
 
 /// Cast a `GetProcAddress` pointer to its declared Win32 signature `F`.
 ///
@@ -405,6 +415,71 @@ fn scale_signed_saturated(value: i32, target_dpi: u32, base_dpi: u32) -> i32 {
     i32::try_from(rounded).unwrap_or(if rounded >= 0 { i32::MAX } else { i32::MIN })
 }
 
+/// Build-gated Windows 11 `dcomp.dll` compositor clock boost entry point (`DCompositionBoostCompositorClock`).
+///
+/// Resolved dynamically from `%SystemRoot%\System32\dcomp.dll` behind [`CompositorClock`] (build
+/// 22000) so the executable carries no static `dcomp.dll` import above the build 10240 floor.
+#[derive(Clone)]
+pub(crate) struct Win32CompositorClock {
+    library: Option<Arc<System32Library>>,
+    boost_compositor_clock: Option<BoostCompositorClockFn>,
+}
+
+impl std::fmt::Debug for Win32CompositorClock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Win32CompositorClock")
+            .field("loaded", &self.library.is_some())
+            .field("boost", &self.boost_compositor_clock.is_some())
+            .finish()
+    }
+}
+
+impl Win32CompositorClock {
+    /// Resolve `DCompositionBoostCompositorClock` when `build` reaches [`CompositorClock`].
+    pub(crate) fn for_build(build: WindowsBuild) -> Self {
+        if build.since::<CompositorClock>().is_none() {
+            return Self::empty();
+        }
+        let Some(library) = System32Library::open_dcomp() else {
+            return Self::empty();
+        };
+        let mut api = Self::from_source(build, library.as_ref());
+        api.library = Some(library);
+        api
+    }
+
+    /// Resolve compositor clock entry points from `source` according to `build`.
+    pub(crate) fn from_source(build: WindowsBuild, source: &dyn SymbolSource) -> Self {
+        if build.since::<CompositorClock>().is_none() {
+            return Self::empty();
+        }
+        // SAFETY: `DCompositionBoostCompositorClock` has C signature `HRESULT (BOOL enable)`.
+        let boost_compositor_clock =
+            unsafe { bind::<BoostCompositorClockFn>(source, c"DCompositionBoostCompositorClock") };
+        Self {
+            library: None,
+            boost_compositor_clock,
+        }
+    }
+
+    const fn empty() -> Self {
+        Self {
+            library: None,
+            boost_compositor_clock: None,
+        }
+    }
+
+    /// Request or release Dynamic Refresh Rate boost. Returns `true` when the OS call succeeds.
+    pub(crate) fn set_boost(&self, enable: bool) -> bool {
+        let Some(boost) = self.boost_compositor_clock else {
+            return false;
+        };
+        // SAFETY: `boost` was bound to `DCompositionBoostCompositorClock` and `self.library` keeps
+        // `dcomp.dll` loaded for the lifetime of `self`.
+        unsafe { boost(i32::from(enable)) >= 0 }
+    }
+}
+
 /// Safe PE32 / PE32+ Import Directory reader pinning `flui-native` to zero static imports above
 /// `WINDOWS_BUILD` (`10240`).
 #[cfg(test)]
@@ -602,6 +677,14 @@ mod tests {
 
     static RECORDED_THREAD_CONTEXT: AtomicIsize = AtomicIsize::new(0);
     static RECORDED_PROCESS_CONTEXT: AtomicIsize = AtomicIsize::new(0);
+    static RECORDED_BOOST_CALLS: AtomicIsize = AtomicIsize::new(0);
+    static RECORDED_BOOST_LAST: AtomicIsize = AtomicIsize::new(-1);
+
+    unsafe extern "system" fn stub_boost_compositor_clock(enable: i32) -> i32 {
+        RECORDED_BOOST_CALLS.fetch_add(1, Ordering::SeqCst);
+        RECORDED_BOOST_LAST.store(enable as isize, Ordering::SeqCst);
+        0
+    }
 
     unsafe extern "system" fn stub_system_dpi() -> u32 {
         144
@@ -920,5 +1003,37 @@ mod tests {
             .hwnd();
         assert!(api.window_dpi(hwnd) >= 96);
         window.close_now();
+    }
+
+    #[test]
+    fn compositor_clock_gate_binds_boost_only_from_windows_11_build_22000() {
+        let source = FakeSymbols::default().with::<BoostCompositorClockFn>(
+            c"DCompositionBoostCompositorClock",
+            stub_boost_compositor_clock,
+        );
+
+        RECORDED_BOOST_CALLS.store(0, Ordering::SeqCst);
+        RECORDED_BOOST_LAST.store(-1, Ordering::SeqCst);
+
+        for build in [
+            WindowsBuild::UNKNOWN,
+            WindowsBuild::from_number(10_240),
+            WindowsBuild::from_number(19_045),
+            WindowsBuild::from_number(21_999),
+        ] {
+            let clock = Win32CompositorClock::from_source(build, &source);
+            assert!(clock.boost_compositor_clock.is_none(), "{build}");
+            assert!(!clock.set_boost(true), "{build}");
+        }
+        assert_eq!(RECORDED_BOOST_CALLS.load(Ordering::SeqCst), 0);
+
+        let win11 = Win32CompositorClock::from_source(WindowsBuild::from_number(22_000), &source);
+        assert!(win11.boost_compositor_clock.is_some());
+        assert!(win11.set_boost(true));
+        assert_eq!(RECORDED_BOOST_CALLS.load(Ordering::SeqCst), 1);
+        assert_eq!(RECORDED_BOOST_LAST.load(Ordering::SeqCst), 1);
+        assert!(win11.set_boost(false));
+        assert_eq!(RECORDED_BOOST_CALLS.load(Ordering::SeqCst), 2);
+        assert_eq!(RECORDED_BOOST_LAST.load(Ordering::SeqCst), 0);
     }
 }

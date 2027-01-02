@@ -44,6 +44,17 @@ pub(crate) mod sample {
         const SINCE: u64 = 18362;
     }
 
+    /// `DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2` (Windows 11 24H2, build 26100), which
+    /// distinguishes Auto Color Management (`WideColorGamut`) from full HDR. Without it, colour
+    /// mode comes from `DXGI_OUTPUT_DESC1::ColorSpace` and `SDRWhiteLevel`.
+    #[derive(Debug, Clone, Copy)]
+    pub(crate) struct AdvancedColorInfo2;
+
+    impl Gate for AdvancedColorInfo2 {
+        type Version = WindowsBuild;
+        const SINCE: u64 = 26_100;
+    }
+
     /// The refresh period of a Windows display: the rational rate
     /// `QueryDisplayConfig` reports for its target (`DISPLAYCONFIG_RATIONAL`,
     /// kept exact: 60000/1001 stays 16.683 ms), or, when the display has no
@@ -98,6 +109,9 @@ pub(crate) mod sample {
     /// `DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709`: the output shows sRGB in
     /// standard range (HDR off).
     pub(crate) const DXGI_SRGB: i32 = 0;
+    /// `DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709`: linear extended sRGB (scRGB),
+    /// used by Windows 11 HDR and Auto Color Management composition.
+    pub(crate) const DXGI_SCRGB: i32 = 1;
     /// `DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020`: the output takes an HDR10
     /// signal (HDR on).
     pub(crate) const DXGI_HDR10: i32 = 12;
@@ -105,11 +119,38 @@ pub(crate) mod sample {
     /// standard range.
     pub(crate) const DXGI_WIDE_SDR: i32 = 17;
 
+    /// `DISPLAYCONFIG_ADVANCED_COLOR_MODE` reported by
+    /// `DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum ActiveColorMode {
+        /// Standard dynamic range (`DISPLAYCONFIG_ADVANCED_COLOR_MODE_SDR = 0`).
+        Sdr,
+        /// Windows 11 Auto Color Management / wide colour gamut in SDR
+        /// (`DISPLAYCONFIG_ADVANCED_COLOR_MODE_WCG = 1`).
+        WideColorGamut,
+        /// High dynamic range (`DISPLAYCONFIG_ADVANCED_COLOR_MODE_HDR = 2`).
+        Hdr,
+    }
+
+    impl ActiveColorMode {
+        /// Decode the raw `DISPLAYCONFIG_ADVANCED_COLOR_MODE` enum value.
+        pub(crate) const fn from_raw(value: i32) -> Option<Self> {
+            match value {
+                0 => Some(Self::Sdr),
+                1 => Some(Self::WideColorGamut),
+                2 => Some(Self::Hdr),
+                _ => None,
+            }
+        }
+    }
+
     /// The output colour spaces Windows composes in, as this host reads them.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) enum OutputColorSpace {
         /// sRGB in standard range: HDR off.
         Srgb,
+        /// Linear extended sRGB (scRGB): HDR or Auto Color Management.
+        ScRgb,
         /// HDR10, PQ in BT.2020: HDR on.
         Hdr10,
         /// BT.2020 in standard range.
@@ -124,6 +165,7 @@ pub(crate) mod sample {
         pub(crate) fn from_dxgi(color_space: i32) -> Self {
             match color_space {
                 DXGI_SRGB => Self::Srgb,
+                DXGI_SCRGB => Self::ScRgb,
                 DXGI_HDR10 => Self::Hdr10,
                 DXGI_WIDE_SDR => Self::WideGamutSdr,
                 _ => Self::Unread,
@@ -132,8 +174,8 @@ pub(crate) mod sample {
     }
 
     /// What Windows reports about the colour of one output:
-    /// `DXGI_OUTPUT_DESC1`'s colour space and peak, and the SDR white level of
-    /// its display target.
+    /// `DXGI_OUTPUT_DESC1`'s colour space and peak, the SDR white level of
+    /// its display target, and the active advanced-colour mode on Windows 11 24H2+.
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub(crate) struct OutputColor {
         /// `DXGI_OUTPUT_DESC1::ColorSpace`.
@@ -144,13 +186,17 @@ pub(crate) mod sample {
         /// `DISPLAYCONFIG_SDR_WHITE_LEVEL::SDRWhiteLevel`, in thousandths of
         /// 80 nits; `None` when the query failed or the monitor has no path.
         pub(crate) sdr_white_level: Option<u32>,
+        /// Active colour mode from `DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2`, when available.
+        pub(crate) active_color_mode: Option<ActiveColorMode>,
     }
 
     /// The colour of a Windows display from what DXGI and the display
     /// configuration report for it.
     ///
     /// No output (DXGI lists none for the monitor, or the system predates
-    /// `IDXGIOutput6`) is a device without the report. An HDR10 output is high
+    /// `IDXGIOutput6`) is a device without the report. Windows 11 Auto Color
+    /// Management (`ActiveColorMode::WideColorGamut`) keeps standard dynamic
+    /// range with a wide gamut (`Rec2020`). An HDR10 or scRGB HDR output is high
     /// range in BT.2020, its headroom the peak over the SDR white level; a peak
     /// or white level it does not report leaves the headroom absent rather than
     /// guessed. A colour space this host does not know is not read yet.
@@ -158,21 +204,38 @@ pub(crate) mod sample {
         output: Option<OutputColor>,
     ) -> Result<DisplayColor, CapabilityAbsence> {
         let output = output.ok_or(CapabilityAbsence::NOT_ON_THIS_DEVICE)?;
+        let hdr_headroom = || {
+            output
+                .sdr_white_level
+                .ok_or(CapabilityAbsence::NOT_ON_THIS_DEVICE)
+                .and_then(|level| {
+                    // 1000 is 80 nits; the product of a `u32` and 0.08 is
+                    // finite in `f32`.
+                    let white_nits = level as f32 * 0.08;
+                    Headroom::from_luminance(output.max_luminance, white_nits)
+                        .map_err(|_| CapabilityAbsence::NOT_ON_THIS_DEVICE)
+                })
+        };
+        if let Some(mode) = output.active_color_mode {
+            return match mode {
+                ActiveColorMode::WideColorGamut => Ok(DisplayColor::Standard(ColorGamut::Rec2020)),
+                ActiveColorMode::Hdr => Ok(DisplayColor::High(ColorGamut::Rec2020, hdr_headroom())),
+                ActiveColorMode::Sdr => match output.color_space {
+                    OutputColorSpace::WideGamutSdr => {
+                        Ok(DisplayColor::Standard(ColorGamut::Rec2020))
+                    }
+                    OutputColorSpace::Unread => Err(CapabilityAbsence::NOT_YET_ON_THIS_HOST),
+                    OutputColorSpace::Srgb | OutputColorSpace::ScRgb | OutputColorSpace::Hdr10 => {
+                        Ok(DisplayColor::Standard(ColorGamut::Srgb))
+                    }
+                },
+            };
+        }
         match output.color_space {
             OutputColorSpace::Srgb => Ok(DisplayColor::Standard(ColorGamut::Srgb)),
             OutputColorSpace::WideGamutSdr => Ok(DisplayColor::Standard(ColorGamut::Rec2020)),
-            OutputColorSpace::Hdr10 => {
-                let headroom = output
-                    .sdr_white_level
-                    .ok_or(CapabilityAbsence::NOT_ON_THIS_DEVICE)
-                    .and_then(|level| {
-                        // 1000 is 80 nits; the product of a `u32` and 0.08 is
-                        // finite in `f32`.
-                        let white_nits = level as f32 * 0.08;
-                        Headroom::from_luminance(output.max_luminance, white_nits)
-                            .map_err(|_| CapabilityAbsence::NOT_ON_THIS_DEVICE)
-                    });
-                Ok(DisplayColor::High(ColorGamut::Rec2020, headroom))
+            OutputColorSpace::Hdr10 | OutputColorSpace::ScRgb => {
+                Ok(DisplayColor::High(ColorGamut::Rec2020, hdr_headroom()))
             }
             OutputColorSpace::Unread => Err(CapabilityAbsence::NOT_YET_ON_THIS_HOST),
         }
@@ -216,9 +279,10 @@ pub(crate) mod sample {
         };
 
         use super::{
-            DXGI_HDR10, DXGI_SRGB, DXGI_WIDE_SDR, OutputColor, OutputColorSpace, PIXELS_BGR,
-            PIXELS_FLAT, PIXELS_RGB, QdcVirtualModeAware, SampledMonitor, WindowsBuild,
-            display_color, display_period, display_subpixels, resolve_display,
+            ActiveColorMode, AdvancedColorInfo2, DXGI_HDR10, DXGI_SCRGB, DXGI_SRGB, DXGI_WIDE_SDR,
+            OutputColor, OutputColorSpace, PIXELS_BGR, PIXELS_FLAT, PIXELS_RGB,
+            QdcVirtualModeAware, SampledMonitor, WindowsBuild, display_color, display_period,
+            display_subpixels, resolve_display,
         };
 
         /// Each pixel geometry DirectWrite gives, to the stripes it means.
@@ -247,7 +311,44 @@ pub(crate) mod sample {
                 color_space: OutputColorSpace::from_dxgi(color_space),
                 max_luminance,
                 sdr_white_level: level,
+                active_color_mode: None,
             }
+        }
+
+        /// Windows 11 Auto Color Management (`WCG`) reports wide-gamut SDR even over scRGB or
+        /// sRGB DXGI outputs, while `scRGB` without an explicit WCG mode reports HDR.
+        #[test]
+        fn windows_11_acm_and_scrgb_map_to_expected_display_color() {
+            let acm_over_scrgb = OutputColor {
+                active_color_mode: Some(ActiveColorMode::WideColorGamut),
+                ..output(DXGI_SCRGB, 400.0, Some(1000))
+            };
+            assert_eq!(
+                display_color(Some(acm_over_scrgb)),
+                Ok(DisplayColor::Standard(ColorGamut::Rec2020))
+            );
+            let acm_over_srgb = OutputColor {
+                active_color_mode: Some(ActiveColorMode::WideColorGamut),
+                ..output(DXGI_SRGB, 300.0, None)
+            };
+            assert_eq!(
+                display_color(Some(acm_over_srgb)),
+                Ok(DisplayColor::Standard(ColorGamut::Rec2020))
+            );
+            assert_eq!(
+                display_color(Some(output(DXGI_SCRGB, 1000.0, Some(3125)))),
+                Ok(DisplayColor::High(
+                    ColorGamut::Rec2020,
+                    Ok(Headroom::try_new(4.0).expect("headroom"))
+                ))
+            );
+            assert_eq!(ActiveColorMode::from_raw(0), Some(ActiveColorMode::Sdr));
+            assert_eq!(
+                ActiveColorMode::from_raw(1),
+                Some(ActiveColorMode::WideColorGamut)
+            );
+            assert_eq!(ActiveColorMode::from_raw(2), Some(ActiveColorMode::Hdr));
+            assert_eq!(ActiveColorMode::from_raw(99), None);
         }
 
         /// Each colour report Windows gives, to the display colour it means.
@@ -323,6 +424,17 @@ pub(crate) mod sample {
                 assert_eq!(
                     build.since::<QdcVirtualModeAware>().is_some(),
                     aware,
+                    "{build}"
+                );
+            }
+            for (build, acm2) in [
+                (WindowsBuild::from_number(26_099), false),
+                (WindowsBuild::from_number(26_100), true),
+                (WindowsBuild::UNKNOWN, false),
+            ] {
+                assert_eq!(
+                    build.since::<AdvancedColorInfo2>().is_some(),
+                    acm2,
                     "{build}"
                 );
             }
@@ -507,11 +619,11 @@ pub(crate) mod source {
     use windows::Win32::{
         Devices::Display::{
             DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL,
-            DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_MODE_INFO,
-            DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SDR_WHITE_LEVEL,
-            DISPLAYCONFIG_SOURCE_DEVICE_NAME, DisplayConfigGetDeviceInfo,
-            GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS, QDC_VIRTUAL_MODE_AWARE,
-            QUERY_DISPLAY_CONFIG_FLAGS, QueryDisplayConfig,
+            DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_HEADER,
+            DISPLAYCONFIG_DEVICE_INFO_TYPE, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
+            DISPLAYCONFIG_SDR_WHITE_LEVEL, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
+            DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS,
+            QDC_VIRTUAL_MODE_AWARE, QUERY_DISPLAY_CONFIG_FLAGS, QueryDisplayConfig,
         },
         Foundation::{
             ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, FALSE, HWND, LPARAM, LUID, RECT, TRUE,
@@ -522,7 +634,8 @@ pub(crate) mod source {
         },
         Graphics::Dxgi::{
             Common::{
-                DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P2020,
+                DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+                DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P2020,
                 DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,
             },
             CreateDXGIFactory1, IDXGIFactory1, IDXGIOutput6,
@@ -541,9 +654,9 @@ pub(crate) mod source {
     use windows::core::{BOOL, Interface, PCWSTR};
 
     use super::sample::{
-        DXGI_HDR10, DXGI_SRGB, DXGI_WIDE_SDR, OutputColor, OutputColorSpace, PIXELS_BGR,
-        PIXELS_FLAT, PIXELS_RGB, QdcVirtualModeAware, SampledMonitor, display_color,
-        display_period, display_subpixels, resolve_display,
+        ActiveColorMode, AdvancedColorInfo2, DXGI_HDR10, DXGI_SCRGB, DXGI_SRGB, DXGI_WIDE_SDR,
+        OutputColor, OutputColorSpace, PIXELS_BGR, PIXELS_FLAT, PIXELS_RGB, QdcVirtualModeAware,
+        SampledMonitor, display_color, display_period, display_subpixels, resolve_display,
     };
     use crate::display::scale::ScaleStreaks;
     use crate::display::source::DisplaySource;
@@ -722,6 +835,10 @@ pub(crate) mod source {
                         color_space: OutputColorSpace::from_dxgi(color.color_space),
                         max_luminance: color.max_luminance,
                         sdr_white_level: path.and_then(sdr_white_level),
+                        active_color_mode: self
+                            .build
+                            .since::<AdvancedColorInfo2>()
+                            .and_then(|proof| path.and_then(|p| active_color_mode(proof, p))),
                     });
                 display = display.with_color(display_color(output));
                 displays.push(display);
@@ -741,6 +858,7 @@ pub(crate) mod source {
     // the `windows` crate does not; these hold the two to the same numbers.
     const _: () = {
         assert!(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709.0 == DXGI_SRGB);
+        assert!(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709.0 == DXGI_SCRGB);
         assert!(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020.0 == DXGI_HDR10);
         assert!(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P2020.0 == DXGI_WIDE_SDR);
         assert!(DWRITE_PIXEL_GEOMETRY_FLAT.0 == PIXELS_FLAT);
@@ -836,6 +954,43 @@ pub(crate) mod source {
         // OS writes no further than the struct; it outlives the call.
         let status = unsafe { DisplayConfigGetDeviceInfo(&raw mut request.header) };
         (status == 0).then_some(request.SDRWhiteLevel)
+    }
+
+    /// `DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2` (`15`, Windows 11 24H2).
+    const DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2: DISPLAYCONFIG_DEVICE_INFO_TYPE =
+        DISPLAYCONFIG_DEVICE_INFO_TYPE(15);
+
+    /// Layout of Win32 `DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2` (`wingdi.h`, Windows 11 24H2).
+    #[repr(C)]
+    #[derive(Default)]
+    struct DisplayConfigGetAdvancedColorInfo2 {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+        flags: u32,
+        color_encoding: i32,
+        bits_per_color_channel: u32,
+        active_color_mode: i32,
+    }
+
+    /// Query the display target's active advanced-colour mode (SDR, Windows 11 ACM WCG, or HDR) on
+    /// builds from 26100 on; `None` when the driver does not report it.
+    fn active_color_mode(
+        _proof: Since<AdvancedColorInfo2>,
+        path: &SourcePath,
+    ) -> Option<ActiveColorMode> {
+        let mut request = DisplayConfigGetAdvancedColorInfo2::default();
+        request.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2;
+        request.header.size = std::mem::size_of::<DisplayConfigGetAdvancedColorInfo2>() as u32;
+        request.header.adapterId = LUID {
+            LowPart: path.adapter_luid as u32,
+            HighPart: ((path.adapter_luid >> 32) as u32).cast_signed(),
+        };
+        request.header.id = path.target_id;
+        // SAFETY: `request` is a `#[repr(C)]` `DisplayConfigGetAdvancedColorInfo2` whose header
+        // carries the matching request type (`15`) and exact byte size; it outlives the call.
+        let status = unsafe { DisplayConfigGetDeviceInfo(&raw mut request.header) };
+        (status == 0)
+            .then_some(request.active_color_mode)
+            .and_then(ActiveColorMode::from_raw)
     }
 
     /// What the snapshot takes of an output's current mode.

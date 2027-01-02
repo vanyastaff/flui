@@ -84,6 +84,8 @@ pub(crate) mod chrome;
 mod cloak;
 #[cfg(windows)]
 mod close;
+#[cfg(any(windows, test))]
+mod compositor_boost;
 #[cfg(windows)]
 mod cursor;
 #[cfg(windows)]

@@ -196,6 +196,9 @@ impl WindowContext {
     /// and next where it waited for none, and the event clock's reading where
     /// DWM reports none either.
     pub(crate) fn request_frame(&self) {
+        if let Some(windows) = self.windows.upgrade() {
+            windows.boost.note_frame(Instant::now());
+        }
         self.dispatch_frame(frame_request(self.frame_room.started.take()));
     }
 
