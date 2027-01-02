@@ -713,7 +713,7 @@ pub(super) struct WalkedBand {
 /// - `extents`: where an item's extent comes from ([`BandExtents`]).
 /// - `on_absent(logical_i)`: names an in-band index that has **no** attached
 ///   child, which the lists want built.
-/// - `placed`: cleared, then filled with every in-band child this pass
+/// - `placed_children`: cleared, then filled with every in-band child this pass
 ///   positioned, in slot order and at its undisplaced content position, for
 ///   a placement track and for the caller's shown record.
 ///

@@ -41,7 +41,7 @@ pub(crate) struct MenuBar {
     windows: WindowRegistry,
     owner: RefCell<BarOwner>,
     /// The bar this process installed.
-    installed_menu_bar: RefCell<Option<InstalledMenuBar>>,
+    installed: RefCell<Option<InstalledMenuBar>>,
     /// The menus are not those of the window in front any more.
     is_stale: Cell<bool>,
     /// The user is in a menu of the bar, and may go from one to the next.
@@ -70,7 +70,7 @@ pub(super) struct Hold(Rc<MenuBar>);
 
 impl Drop for Hold {
     fn drop(&mut self) {
-        let installed_menu_bar = self.0.installed_menu_bar.take();
+        let installed_menu_bar = self.0.installed.take();
         let Some(InstalledMenuBar { app, bar, .. }) = &installed_menu_bar else {
             return;
         };
@@ -91,7 +91,7 @@ impl MenuBar {
         Rc::new(Self {
             windows,
             owner: RefCell::default(),
-            installed_menu_bar: RefCell::new(None),
+            installed: RefCell::new(None),
             is_stale: Cell::new(false),
             is_open: Cell::new(false),
             settles: Cell::new(false),
@@ -116,7 +116,7 @@ impl MenuBar {
             .localizedName()
             .map_or_default(|name| name.to_string());
         let bar = NSMenu::new(main);
-        self.installed_menu_bar.replace(Some(InstalledMenuBar {
+        self.installed.replace(Some(InstalledMenuBar {
             app: app.retain(),
             bar: bar.clone(),
             keeper: Keeper::new(Rc::downgrade(self), main),
@@ -162,7 +162,7 @@ impl MenuBar {
     /// chosen in it before the loop goes on: no entry changes under the pointer, and
     /// none goes between the choice and its action.
     fn settle_later(&self) {
-        let installed_menu_bar = self.installed_menu_bar.borrow();
+        let installed_menu_bar = self.installed.borrow();
         let Some(InstalledMenuBar { keeper, .. }) = installed_menu_bar.as_ref() else {
             // The bar is drawn as it is installed.
             return;
@@ -195,7 +195,7 @@ impl MenuBar {
     /// same stays the same `NSMenu`.
     fn draw(&self, main: MainThreadMarker) {
         self.is_stale.set(false);
-        let mut installed_menu_bar = self.installed_menu_bar.borrow_mut();
+        let mut installed_menu_bar = self.installed.borrow_mut();
         let Some(installed_menu_bar) = installed_menu_bar.as_mut() else {
             return;
         };
@@ -225,7 +225,7 @@ impl MenuBar {
         let offers = MacOSWindow::offers_the_handlers_key;
         let mut windows = self.windows.walk();
         let is_a_windows = windows.any(|it| MacOSWindow::among(&*it).is_some_and(offers));
-        let installed_menu_bar = self.installed_menu_bar.borrow();
+        let installed_menu_bar = self.installed.borrow();
         let drawn = installed_menu_bar.iter().flat_map(|bar| &bar.drawn);
         acts_on_offered_key(
             drawn.map(|(column, _)| column),

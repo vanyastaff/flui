@@ -12,8 +12,8 @@
 //!
 //! A build half has one reader ([`Ledger::begin`], [`Ledger::end`]). A read is an edge from the
 //! read on: it finds the edge of its reader and source, or adds it, and the end of the half only
-//! drops what the build no longer reads. `touched` holds what each edge the half read held before,
-//! so a half that unwound gives it back.
+//! drops what the build no longer reads. `edge_snapshots` holds what each edge the half read held
+//! before, so a half that unwound gives it back.
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -163,8 +163,8 @@ struct Edge {
     /// a lifecycle hook, looked it up, whatever fields each then asked for. Empty for a signal
     /// or a model.
     looked: Lookups,
-    /// Whether the build of the half in progress read it. [`Ledger::touched`] then holds what it
-    /// held before.
+    /// Whether the build of the half in progress read it. [`Ledger::edge_snapshots`] then holds
+    /// what it held before.
     in_half: bool,
 }
 
@@ -199,7 +199,8 @@ struct Half {
     relink: bool,
     /// Whether the reader had no edge when the half began, as in the first build of an element.
     /// Every edge it holds is then one this half added, in the order of its reads: nothing was
-    /// held before for `touched` to keep, and the end has nothing to drop, give back or link.
+    /// held before for `edge_snapshots` to keep, and the end has nothing to drop, give back or
+    /// link.
     first: bool,
 }
 

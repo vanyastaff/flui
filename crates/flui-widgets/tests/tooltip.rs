@@ -373,7 +373,7 @@ fn a_press_elsewhere_takes_the_tip_away() {
 /// Red-check: it goes with the finger.
 /// ```diff
 /// src/tooltip/tip.rs
-/// -                    let time = self.tip_text.borrow().reading_time;
+/// -                    let time = self.text.borrow().reading_time;
 /// +                    let time = WAY_TO_THE_TIP;
 /// ```
 #[test]
@@ -424,10 +424,7 @@ fn the_tip_of_the_inner_view_shows() {
 /// Red-check: it keeps the pointer.
 /// ```diff
 /// src/tooltip/tip.rs
-/// -        let (reasons, speaks) = (
-/// -            self.reasons.get(),
-/// -            !self.tip_text.borrow().message.is_empty(),
-/// -        );
+/// -        let (reasons, speaks) = (self.reasons.get(), !self.text.borrow().message.is_empty());
 /// +        let (reasons, speaks) = (self.reasons.get(), true);
 /// ```
 #[test]

@@ -217,8 +217,8 @@ struct PopupWindow {
 }
 
 impl PopupWindow {
-    /// The popup of `window` at `placed`, mapped: the server gives a grab only to a window on the
-    /// screen. Until the first frame it shows what is behind it.
+    /// The popup of `window` at its [`Place`], mapped: the server gives a grab only to a window on
+    /// the screen. Until the first frame it shows what is behind it.
     fn open(
         window: &X11Window,
         visual: Option<xproto::Visualid>,

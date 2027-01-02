@@ -268,7 +268,7 @@ impl<S> Headless<S> {
             return capture;
         };
         let window = host.window().state();
-        // `unsettled` asks each window for the frame its presentation owes, as the next turn
+        // `unsettled_causes` asks each window for the frame its presentation owes, as the next turn
         // would: the headless window records the request that turn makes, asking again with
         // nothing changed asks nothing, and no code of the application's runs.
         capture.header = CaptureHeader {

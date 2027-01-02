@@ -300,7 +300,7 @@ impl<T, K> Entry<T, K> {
 impl<T, K> Drop for Entry<T, K> {
     fn drop(&mut self) {
         // Logical cancellation runs even during an incoming unwind; the
-        // authored item and builder sit in terminal slots of `shown`.
+        // authored item and builder sit in terminal slots of `contents`.
         drop(self.status.take());
         self.driver.dispose();
     }

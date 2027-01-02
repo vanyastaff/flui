@@ -81,13 +81,13 @@ struct Configure {
 pub(super) struct Popups {
     asked: RefCell<ShownPopups>,
     /// In the order they opened.
-    shown_popups: RefCell<Vec<ShownPopup>>,
+    stack: RefCell<Vec<ShownPopup>>,
 }
 
 impl Popups {
     /// The popup the compositor has on popup `id`, the last opened.
     fn last_on(&self, id: PopupId) -> Option<PopupId> {
-        let shown_popups = self.shown_popups.borrow();
+        let shown_popups = self.stack.borrow();
         let mut on_top = shown_popups.iter().rev();
         on_top
             .find(|shown_popup| shown_popup.show.parent == Some(id))
@@ -297,7 +297,7 @@ impl WaylandWindow {
         let mut corners = Vec::new();
         // Each parent comes before the popups on it, so its place is the newest here.
         let mut pages: Vec<(PopupId, Rect)> = Vec::new();
-        for shown_popup in self.popups.shown_popups.borrow_mut().iter_mut() {
+        for shown_popup in self.popups.stack.borrow_mut().iter_mut() {
             let (gone, configure) = {
                 let mut told = shown_popup.record.told.lock();
                 (told.done, told.configure.take())
@@ -383,7 +383,7 @@ impl WaylandWindow {
         let window = self.buffer_scale(&self.applied_state.borrow());
         let mut tell = Vec::new();
         let mut undrawable = Vec::new();
-        for shown_popup in self.popups.shown_popups.borrow_mut().iter_mut() {
+        for shown_popup in self.popups.stack.borrow_mut().iter_mut() {
             let Some((.., width, height)) = shown_popup.placed else {
                 continue;
             };
@@ -422,7 +422,7 @@ impl WaylandWindow {
         loop {
             let unasked = {
                 let asked = self.popups.asked.borrow();
-                let shown_popups = self.popups.shown_popups.borrow();
+                let shown_popups = self.popups.stack.borrow();
                 let wanted = |id| asked.as_slice().iter().any(|show| show.id == id);
                 shown_popups
                     .iter()
@@ -447,7 +447,7 @@ impl WaylandWindow {
             self.popups.asked.borrow_mut().leave();
         }
         loop {
-            let Some(popup) = self.popups.shown_popups.borrow().last().map(ShownPopup::id) else {
+            let Some(popup) = self.popups.stack.borrow().last().map(ShownPopup::id) else {
                 return;
             };
             self.take_popup(popup, failure);
@@ -463,7 +463,7 @@ impl WaylandWindow {
             self.take_popup(child, failure);
         }
         let taken = {
-            let mut shown_popups = self.popups.shown_popups.borrow_mut();
+            let mut shown_popups = self.popups.stack.borrow_mut();
             let at = shown_popups
                 .iter()
                 .position(|shown_popup| shown_popup.id() == id);
@@ -484,7 +484,7 @@ impl WaylandWindow {
 
     /// Destroy the popups with no word to the handler, which was let go of.
     pub(super) fn drop_popups(&mut self) {
-        while let Some(shown_popup) = self.popups.shown_popups.get_mut().pop() {
+        while let Some(shown_popup) = self.popups.stack.get_mut().pop() {
             shown_popup.destroy();
         }
     }
@@ -494,7 +494,7 @@ impl WaylandWindow {
     fn ask_for_popups(&self) {
         let asked = self.popups.asked.borrow();
         for show in asked.as_slice() {
-            let mut held = self.popups.shown_popups.borrow_mut();
+            let mut held = self.popups.stack.borrow_mut();
             // One on a popup that is not on the screen yet, or no more, waits for it.
             let Some(geometry) = self.parent_geometry(show, &held) else {
                 continue;
@@ -626,7 +626,7 @@ impl WaylandWindow {
     /// before it is told of one.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn present_blank_popup(&self, id: PopupId) -> bool {
-        let shown_popups = self.popups.shown_popups.borrow();
+        let shown_popups = self.popups.stack.borrow();
         let told = (shown_popups
             .iter()
             .find(|shown_popup| shown_popup.id() == id))

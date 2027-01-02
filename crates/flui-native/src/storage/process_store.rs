@@ -74,7 +74,7 @@ struct Find {
 /// How a find ended.
 #[derive(Clone, Copy, Debug)]
 enum FindEnd {
-    /// It answered, and [`ProcessStore::found`] holds the answer.
+    /// It answered, and [`ProcessStore::find_result`] holds the answer.
     Answered,
     /// It failed with this kind of error: the refusal of every call that
     /// waited for it.

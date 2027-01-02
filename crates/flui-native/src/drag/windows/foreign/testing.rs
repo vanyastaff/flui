@@ -58,7 +58,7 @@ pub(in crate::drag::windows) struct Conduct {
 #[derive(Default)]
 pub(in crate::drag::windows) struct Source {
     conduct: Conduct,
-    source_calls: CrossThreadMutex<SourceCalls>,
+    calls: CrossThreadMutex<SourceCalls>,
     changed: CrossThreadCondvar,
 }
 
@@ -73,23 +73,23 @@ struct SourceCalls {
 impl Source {
     /// Serve the fetches held inside the source and every later one.
     pub(in crate::drag::windows) fn release(&self) {
-        self.source_calls.lock().released = true;
+        self.calls.lock().released = true;
         self.changed.notify_all();
     }
 
     fn note(&self, what: impl Into<String>) {
-        self.source_calls.lock().log.push(what.into());
+        self.calls.lock().log.push(what.into());
         self.changed.notify_all();
     }
 
     /// What the source was asked, in order.
     pub(in crate::drag::windows) fn log(&self) -> Vec<String> {
-        self.source_calls.lock().log.clone()
+        self.calls.lock().log.clone()
     }
 
     /// Wait until the source was asked `what`.
     pub(in crate::drag::windows) fn wait_for(&self, what: &str) {
-        let mut source_calls = self.source_calls.lock();
+        let mut source_calls = self.calls.lock();
         let waited = self.changed.wait_while_until(
             &mut source_calls,
             |source_calls| !source_calls.log.iter().any(|entry| entry == what),
@@ -122,7 +122,7 @@ impl Source {
     /// Keep the call the source is in until [`Self::release`].
     fn hold(&self) {
         let _: WaitEnd = self.changed.wait_while_until(
-            &mut self.source_calls.lock(),
+            &mut self.calls.lock(),
             |source_calls| !source_calls.released,
             Instant::now() + PATIENCE,
         );
@@ -147,7 +147,7 @@ impl Source {
     /// when the source is busy.
     fn fetched(&self) -> bool {
         self.note("fetched");
-        let fetches = self.source_calls.lock().log.len();
+        let fetches = self.calls.lock().log.len();
         if fetches <= self.conduct.refusals as usize {
             return false;
         }
