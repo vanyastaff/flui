@@ -1070,13 +1070,14 @@ fn build_semantics_fragments_impl<'f>(
     // A node a layout went through that says nothing of itself: how it holds its children is all
     // there is to it.
     let is_laid_out = walk.last.is_some_and(|last| last.marks.is_laid_out(id));
+    let mut authored = None;
     let says_nothing = is_laid_out
         && !decisions.contributes
         && !clipped.dropped
         && !decisions.child_context.may_be_completed_above
         && !config.blocks_previous_siblings()
         && stamped_semantic_index(node).is_none()
-        && regions_of(node).iter().next().is_none();
+        && authored.insert(regions_of(node)).iter().next().is_none();
     let stands_laid_out = |last: LastPass<'_>, regions: &AssemblyRegions<'_>| {
         says_nothing
             && last.subtrees.arrangement(id).is_some_and(|arrangement| {
@@ -1098,7 +1099,7 @@ fn build_semantics_fragments_impl<'f>(
     }
 
     regions.visited.insert(id);
-    let authored = regions_of(node);
+    let authored = authored.unwrap_or_else(|| regions_of(node));
     for region in authored.iter() {
         regions.callbacks.retain(&region.config);
     }
@@ -1874,33 +1875,29 @@ fn mark_configuration_conflicts<'f>(
         !parent.can_absorb(config, names_a_control) || speaks_over(&fragments[index])
     };
     let mut places: FrameVec<'f, FragmentPlace> = Vec::with_capacity_in(fragments.len(), arena);
-    places.extend((0..fragments.len()).map(|index| match pending(index) {
-        Some(config) if refuses(index, config) => FragmentPlace::Refused,
-        _ => FragmentPlace::Absorbed,
-    }));
-
+    let mut summary = flui_semantics::SiblingConflictSummary::new(names_a_control);
     for index in 0..fragments.len() {
-        let Some(config) = pending(index) else {
-            continue;
-        };
-        for sibling_index in 0..index {
-            let Some(sibling) = pending(sibling_index) else {
-                continue;
-            };
-            let refused = |index: usize| places[index] == FragmentPlace::Refused;
-            let compatible = match (refused(index), refused(sibling_index)) {
-                (true, true) => continue,
-                (true, false) => sibling.can_stay_beside(config, names_a_control),
-                (false, true) => config.can_stay_beside(sibling, names_a_control),
-                (false, false) => config.can_join(sibling, names_a_control),
-            };
-            if !compatible {
-                for displaced in [index, sibling_index] {
-                    if places[displaced] == FragmentPlace::Absorbed {
-                        places[displaced] = FragmentPlace::Displaced;
-                    }
+        let place = match pending(index) {
+            Some(config) => {
+                let is_refused = refuses(index, config);
+                summary.observe(config, is_refused);
+                if is_refused {
+                    FragmentPlace::Refused
+                } else {
+                    FragmentPlace::Absorbed
                 }
             }
+            None => FragmentPlace::Absorbed,
+        };
+        places.push(place);
+    }
+
+    for (index, place) in places.iter_mut().enumerate() {
+        if *place == FragmentPlace::Absorbed
+            && let Some(config) = pending(index)
+            && summary.displaces(config)
+        {
+            *place = FragmentPlace::Displaced;
         }
     }
 
