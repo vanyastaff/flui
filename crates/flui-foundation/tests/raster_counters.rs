@@ -273,3 +273,29 @@ fn raster_phases_add_keeps_not_run_distinct_from_zero() {
     assert_eq!(sum.present, PhaseTime::NotRun);
     assert_eq!(sum.total_micros(), 10);
 }
+
+#[test]
+fn raster_phases_work_micros_excludes_present_and_preserves_none() {
+    let empty = RasterPhases::default();
+    assert_eq!(empty.work_micros(), None);
+
+    let mut present_only = RasterPhases::default();
+    present_only.present = PhaseTime::Micros(16_000);
+    assert_eq!(present_only.work_micros(), None);
+
+    let mut zero_work = RasterPhases::default();
+    zero_work.record = PhaseTime::Micros(0);
+    assert_eq!(zero_work.work_micros(), Some(0));
+
+    let mut full = RasterPhases::default();
+    full.plan = PhaseTime::Micros(100);
+    full.record = PhaseTime::Micros(200);
+    full.submit = PhaseTime::Micros(50);
+    full.present = PhaseTime::Micros(14_000);
+    assert_eq!(full.work_micros(), Some(350));
+
+    let mut saturated = RasterPhases::default();
+    saturated.plan = PhaseTime::Micros(u64::MAX);
+    saturated.record = PhaseTime::Micros(1);
+    assert_eq!(saturated.work_micros(), Some(u64::MAX));
+}
