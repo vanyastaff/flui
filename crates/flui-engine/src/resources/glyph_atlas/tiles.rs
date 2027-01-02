@@ -1624,7 +1624,7 @@ mod tests {
     /// opens the next cell.
     #[test]
     fn mixed_glyph_sizes_reuse_open_tiles_without_abandoning_half_empty_cells() {
-        let mut drawn = Drawn::new(1024);
+        let mut drawn = PageFixture::new(1024);
         // Each 140x140 glyph opens a new 256x256 cell, leaving >100px along
         // both axes for smaller glyphs.
         for _ in 0..3 {
