@@ -27,18 +27,18 @@ impl App {
 
     /// Which mount of its state the page `name` has; `None` while it has none.
     fn mount(&self, name: &str) -> Option<u32> {
-        self.seen.mounted.borrow().get(name).copied()
+        self.page_log.mounted.borrow().get(name).copied()
     }
 
     /// The page last built under `name`.
     fn page(&self, name: &str) -> PageHandle {
-        let pages = self.seen.pages.borrow();
+        let pages = self.page_log.pages.borrow();
         pages[name].last().cloned().expect("the page")
     }
 
     /// The shells built since the last call.
     fn shells(&self) -> Vec<String> {
-        self.seen.shells.take().into_keys().collect()
+        self.page_log.shells.take().into_keys().collect()
     }
 }
 
@@ -120,7 +120,7 @@ fn a_parked_branch_keeps_its_page_state() {
     app.replace("/about");
     assert_eq!(app.stack(), ["/about"]);
     assert!(
-        app.seen.mounted.borrow().is_empty(),
+        app.page_log.mounted.borrow().is_empty(),
         "all leave with the run"
     );
 }
@@ -155,7 +155,7 @@ fn back_never_reaches_a_parked_run() {
     assert_eq!(app.stack(), ["/search"]);
     assert_eq!(app.run("feed").stack().len(), 2);
 
-    let parked = app.seen.pages.borrow()["feed/item/1"].clone();
+    let parked = app.page_log.pages.borrow()["feed/item/1"].clone();
     assert!(parked.iter().all(|page| page.pop() != Ok(true)));
     app.settle();
     assert_eq!(app.run("feed").stack().len(), 2, "nor does its own page");
@@ -198,7 +198,7 @@ fn a_pop_goes_back_to_the_shell_below_in_the_branch() {
 fn a_page_of_an_upper_shell_may_refuse_a_back() {
     let mut app = App::keeping(&["/user/7"]);
     app.push("/user/7/item/1");
-    app.seen.vetoes.borrow_mut().push("user/3/item/1");
+    app.page_log.vetoes.borrow_mut().push("user/3/item/1");
     app.push("/user/3/item/1");
     assert!(app.back(), "handled");
     assert_eq!(app.stack().len(), 3, "by staying");
@@ -212,12 +212,12 @@ fn a_recheck_takes_the_pages_of_a_parked_branch() {
     app.push("/item/1");
     let below = app.mount("feed/");
     app.go("/search");
-    app.seen.refuses.borrow_mut().push("/item/1");
-    app.seen.blocks.set(true);
+    app.page_log.refuses.borrow_mut().push("/item/1");
+    app.page_log.blocks.set(true);
     assert_eq!(app.router().recheck(), Ok(Recheck::Cut));
     app.settle();
-    assert_eq!(app.seen.blocked.get(), 0);
-    app.seen.blocks.set(false);
+    assert_eq!(app.page_log.blocked.get(), 0);
+    app.page_log.blocks.set(false);
     assert_eq!(app.mount("feed/item/1"), None);
     assert_eq!(app.mount("feed/"), below);
     app.go("/");
@@ -318,7 +318,7 @@ fn a_page_whose_shell_leaves_its_branch_hears_the_pop() {
             app.settle();
             let row = format!("{keeps}, {value:?}");
             assert_eq!(
-                app.seen.told.take(),
+                app.page_log.told.take(),
                 [("user/3/".to_owned(), PopOutcome::Popped, value)],
                 "{row}"
             );
@@ -336,7 +336,7 @@ fn a_page_whose_shell_leaves_its_branch_may_navigate() {
     app.push("/user/3");
     let router = app.router();
     let stack: Rc<RefCell<Vec<String>>> = Rc::default();
-    *app.seen.leaves.borrow_mut() = Some(Box::new({
+    *app.page_log.leaves.borrow_mut() = Some(Box::new({
         let stack = Rc::clone(&stack);
         move || {
             let left = router.stack();
@@ -356,7 +356,7 @@ fn a_page_whose_shell_leaves_its_branch_may_navigate() {
 fn a_panic_of_a_page_whose_shell_leaves_its_branch_is_told_last() {
     let mut app = App::keeping(&["/user/7"]);
     let waits = app.push_for_result("/user/3");
-    *app.seen.leaves.borrow_mut() = Some(Box::new(|| panic!("the scope fails")));
+    *app.page_log.leaves.borrow_mut() = Some(Box::new(|| panic!("the scope fails")));
     let router = app.router();
     let popped = flui_foundation::panic::catch(|| router.pop_with(4_u32));
     assert!(popped.is_err());
@@ -374,12 +374,12 @@ fn a_blocker_holds_the_shell_of_the_branch_shown() {
         let _keeping = Keeping::set(keeps);
         let mut app = App::open(&["/user/7"]);
         app.push("/user/3");
-        app.seen.blocks.set(true);
+        app.page_log.blocks.set(true);
         assert!(app.back(), "{keeps}: handled");
         assert_eq!(app.stack(), ["/user/7", "/user/3"], "{keeps}: by staying");
         assert_eq!(app.router().pop(), Err(RouterError::Blocked), "{keeps}");
-        assert_eq!(app.seen.told.take(), [], "{keeps}");
-        app.seen.blocks.set(false);
+        assert_eq!(app.page_log.told.take(), [], "{keeps}");
+        app.page_log.blocks.set(false);
         assert!(app.back(), "{keeps}");
         assert_eq!(app.stack(), ["/user/7"], "{keeps}");
     }
@@ -388,13 +388,13 @@ fn a_blocker_holds_the_shell_of_the_branch_shown() {
     app.go("/about");
     app.push("/user/3");
     app.push("/search");
-    app.seen.blocks.set(true);
+    app.page_log.blocks.set(true);
     let search = app.page("search/");
     assert!(search.is_current());
     assert_eq!(app.router().push(at("/")), Err(RouterError::Blocked));
-    app.seen.blocks.set(false);
+    app.page_log.blocks.set(false);
     app.push("/library/detail");
-    app.seen.blocks.set(true);
+    app.page_log.blocks.set(true);
     app.push("/shop/item/1");
     assert_eq!(
         app.stack().last().map(String::as_str),
@@ -409,10 +409,10 @@ fn a_blocker_holds_the_shell_of_the_branch_shown() {
 fn the_blocker_of_a_slots_only_page_hears_of_no_dismissal() {
     let mut app = App::keeping(&["/user/7"]);
     app.push("/user/3");
-    app.seen.blocks.set(true);
+    app.page_log.blocks.set(true);
     let page = app.page("user/3/");
     assert_eq!(page.dismiss(), Ok(false));
-    assert_eq!(app.seen.blocked.get(), 0);
+    assert_eq!(app.page_log.blocked.get(), 0);
     assert_eq!(app.stack(), ["/user/7", "/user/3"]);
 }
 
@@ -434,12 +434,12 @@ fn a_query_edit_reaches_the_shell_of_the_branch_shown() {
 struct Keyed {
     #[view(key)]
     key: flui_view::GlobalKey<()>,
-    seen: Rc<PageLog>,
+    page_log: Rc<PageLog>,
 }
 
 impl StatelessView for Keyed {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        tabs(&self.seen)
+        tabs(&self.page_log)
     }
 }
 
@@ -447,15 +447,16 @@ impl StatelessView for Keyed {
 /// branches it showed.
 #[test]
 fn branches_moved_under_another_run_leave_their_pages() {
-    let seen = Rc::new(PageLog::default());
-    seen.keeps.set(true);
+    let page_log = Rc::new(PageLog::default());
+    page_log.keeps.set(true);
     let on_second = Rc::new(Cell::new(false));
     let rebuild = Rc::new(ValueNotifier::new(0_u32));
     let app = {
-        let (seen, on_second) = (Rc::clone(&seen), Rc::clone(&on_second));
+        let (page_log, on_second) = (Rc::clone(&page_log), Rc::clone(&on_second));
         let key = flui_view::GlobalKey::<()>::new();
         let router = move |second: bool, location: &str| {
-            let (seen, on_second, key) = (Rc::clone(&seen), Rc::clone(&on_second), key.clone());
+            let (page_log, on_second, key) =
+                (Rc::clone(&page_log), Rc::clone(&on_second), key.clone());
             Router::new(
                 at(location),
                 move |route: &AppRoute, _: &dyn BuildContext| {
@@ -463,8 +464,8 @@ fn branches_moved_under_another_run_leave_their_pages() {
                     // global key is in one place at a time.
                     let settings = matches!(route, AppRoute::Settings(_));
                     if on_second.get() == second && settings == second {
-                        let (key, seen) = (key.clone(), Rc::clone(&seen));
-                        Keyed { key, seen }.boxed()
+                        let (key, page_log) = (key.clone(), Rc::clone(&page_log));
+                        Keyed { key, page_log }.boxed()
                     } else {
                         SizedBox::new(10.0, 10.0).boxed()
                     }
@@ -489,11 +490,11 @@ fn branches_moved_under_another_run_leave_their_pages() {
         }
     };
     settle();
-    assert!(seen.mounted.borrow().contains_key("search/"));
+    assert!(page_log.mounted.borrow().contains_key("search/"));
     on_second.set(true);
     rebuild.notify();
     settle();
-    assert_eq!(*seen.mounted.borrow(), BTreeMap::new());
+    assert_eq!(*page_log.mounted.borrow(), BTreeMap::new());
 }
 
 /// The scopes in a branch's shell are asked and told as those of a shell with a
@@ -503,31 +504,31 @@ fn a_scope_of_a_shell_answers_for_its_own_branch() {
     for keeps in [false, true] {
         let _keeping = Keeping::set(keeps);
         let mut app = App::open(&["/about"]);
-        app.seen.vetoes.borrow_mut().push("feed");
+        app.page_log.vetoes.borrow_mut().push("feed");
         app.push("/");
         assert!(app.back(), "{keeps}: handled");
         assert_eq!(app.stack(), ["/about", "/"], "{keeps}: refused");
         app.push("/search");
-        app.seen.shells_told.take();
+        app.page_log.shells_told.take();
         assert!(app.back(), "{keeps}");
         assert_eq!(app.stack(), ["/about"], "{keeps}: feed is out of sight");
-        let told = app.seen.shells_told.take();
+        let told = app.page_log.shells_told.take();
         let left = [("search".to_owned(), PopOutcome::Popped, None)];
         assert_eq!(told, left, "{keeps}");
 
         let mut app = App::open(&["/user/7"]);
-        app.seen.vetoes.borrow_mut().push("user/3");
+        app.page_log.vetoes.borrow_mut().push("user/3");
         let waits = app.push_for_result("/user/3");
         assert!(app.back(), "{keeps}: handled");
         assert_eq!(app.stack(), ["/user/7", "/user/3"], "{keeps}: refused");
         let asked = app.page("user/3/").maybe_pop_with(5_u32);
         assert!(matches!(asked, Ok(MaybePopped::Refused(_))), "{keeps}");
         let refused = |value| ("user/3".to_owned(), PopOutcome::Refused, value);
-        let told = app.seen.shells_told.take();
+        let told = app.page_log.shells_told.take();
         assert_eq!(told, [refused(None), refused(Some(5))], "{keeps}");
         assert_eq!(app.router().pop_with(4_u32), Ok(true), "{keeps}");
         app.settle();
-        let told = app.seen.shells_told.take();
+        let told = app.page_log.shells_told.take();
         let left = [("user/3".to_owned(), PopOutcome::Popped, Some(4))];
         assert_eq!(told, left, "{keeps}");
         assert_eq!(resolved(waits), Poll::Ready(Some(4)), "{keeps}");
@@ -541,7 +542,7 @@ fn a_scope_of_a_shell_answers_for_its_own_branch() {
 fn a_back_right_after_a_switch_asks_the_branch_now_shown() {
     let mut app = App::keeping(&["/about"]);
     app.push("/search");
-    app.seen.vetoes.borrow_mut().push("feed");
+    app.page_log.vetoes.borrow_mut().push("feed");
     app.push("/");
     app.router().push(at("/search")).expect("an edit");
     assert!(app.back());
@@ -595,7 +596,7 @@ fn a_go_that_takes_the_page_under_the_tabs_keeps_their_pages() {
 fn a_go_takes_the_popup_of_the_page_under_the_tabs() {
     let mut app = App::keeping(&["/about"]);
     let popup = PopupRoute::<()>::new(|_, _, _| SizedBox::new(5.0, 5.0).boxed());
-    let page = app.seen.between.borrow().clone();
+    let page = app.page_log.between.borrow().clone();
     let shown = page.expect("the page").push_popup(popup);
     let shown = shown.expect("a popup");
     app.settle();
@@ -672,7 +673,7 @@ fn a_shell_is_built_again_from_the_page_that_becomes_its_first() {
 #[test]
 fn a_page_that_comes_into_sight_reads_its_answers_again() {
     let mut app = App::keeping(&["/about", "/user/7", "/user/3"]);
-    let answers = |app: &App, name: &str| app.seen.answers.borrow()[name];
+    let answers = |app: &App, name: &str| app.page_log.answers.borrow()[name];
     let shown = Answers {
         is_current: true,
         can_pop: true,
@@ -717,7 +718,7 @@ fn a_pointer_reaches_the_branch_shown_alone() {
     for (location, name) in [("/", "feed/"), ("/search", "search/")] {
         app.go(location);
         app.t.perform(&tap_at(LogicalPoint::new(5.0, 5.0)));
-        assert_eq!(app.seen.pressed.take(), [name]);
+        assert_eq!(app.page_log.pressed.take(), [name]);
     }
 }
 
@@ -728,7 +729,7 @@ fn branches_take_a_new_page_function_to_their_shells() {
     let mut app = App::keeping(&[]);
     app.go("/search");
     app.shells();
-    app.seen.rebuild().notify();
+    app.page_log.rebuild().notify();
     app.settle();
     assert_eq!(app.shells(), ["/search"]);
     app.go("/");
@@ -742,16 +743,16 @@ fn a_refusal_is_told_to_the_shell_that_refused() {
     for keeps in [false, true] {
         let _keeping = Keeping::set(keeps);
         let mut app = App::open(&["/about", "/"]);
-        app.seen.vetoes.borrow_mut().push("search");
+        app.page_log.vetoes.borrow_mut().push("search");
         app.push("/search");
         let router = app.router();
-        *app.seen.leaves.borrow_mut() = Some(Box::new(move || {
+        *app.page_log.leaves.borrow_mut() = Some(Box::new(move || {
             router.push(at("/")).expect("an edit");
         }));
-        app.seen.shells_told.take();
+        app.page_log.shells_told.take();
         assert!(app.back(), "{keeps}");
         assert_eq!(app.current(), ["feed/"], "{keeps}");
-        let told = app.seen.shells_told.take();
+        let told = app.page_log.shells_told.take();
         let refused = [("search".to_owned(), PopOutcome::Refused, None)];
         assert_eq!(told, refused, "{keeps}");
     }
@@ -766,7 +767,7 @@ fn a_dismissed_shell_answers_for_its_first_entry() {
         let mut app = App::open(&["/about"]);
         let first = app.push_for_result("/user/7");
         let second = app.push_for_result("/user/3");
-        let shell = app.seen.tabs_page.borrow().clone().expect("the shell");
+        let shell = app.page_log.tabs_page.borrow().clone().expect("the shell");
         assert_eq!(shell.dismiss_with(4_u32), Ok(true), "{keeps}");
         app.settle();
         assert_eq!(app.stack(), ["/about"], "{keeps}");

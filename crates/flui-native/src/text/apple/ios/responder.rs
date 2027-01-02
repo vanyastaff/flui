@@ -399,9 +399,9 @@ define_class!(
         #[unsafe(method(insertText:))]
         fn insert_text(&self, text: &NSString) {
             os_entry("FluiTextInputView insertText:", (), AfterPanic::Answer(|()| ()), || {
-                let typed = self.client().type_text(text.to_string());
+                let typed_text_outcome = self.client().type_text(text.to_string());
                 self.reload_if_owed();
-                if typed == TypedTextOutcome::Return {
+                if typed_text_outcome == TypedTextOutcome::Return {
                     self.press(NamedKey::Enter, Code::Enter);
                 }
             });

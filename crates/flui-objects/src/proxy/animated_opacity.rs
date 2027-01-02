@@ -69,10 +69,10 @@ fn change(
     shown: Reading<'_, f64, Arc<MotionTrack>>,
     next: Reading<'_, f64, Arc<MotionTrack>>,
 ) -> RenderUpdateImpact {
-    let painted = OpacityPaint::of(shown);
-    let mut impact = if painted != OpacityPaint::of(next) {
+    let opacity_paint = OpacityPaint::of(shown);
+    let mut impact = if opacity_paint != OpacityPaint::of(next) {
         RenderUpdateImpact::PAINT
-    } else if painted == OpacityPaint::Layered {
+    } else if opacity_paint == OpacityPaint::Layered {
         RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
     } else {
         RenderUpdateImpact::NONE

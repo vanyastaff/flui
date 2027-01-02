@@ -195,7 +195,7 @@ pub(crate) struct WindowRoutes {
     menu_bar: Slot<MenuBarEvent, ()>,
     menu_entry: Slot<MenuEntryId, bool>,
     lift: Slot<PressId, Option<OsDragRequest>>,
-    held: RefCell<PendingArrivals>,
+    pending_arrivals: RefCell<PendingArrivals>,
 }
 
 impl WindowRoutes {
@@ -250,7 +250,7 @@ impl WindowRoutes {
             // A set route that is not out for a call (the replay of what was
             // held takes it out) hears the input now; any input that reentered
             // while it ran is drained before returning.
-            if self.held.borrow().inputs.is_empty() && self.input.is_set() {
+            if self.pending_arrivals.borrow().inputs.is_empty() && self.input.is_set() {
                 let result = self
                     .input
                     .call((popup, event))
@@ -260,7 +260,10 @@ impl WindowRoutes {
             }
             // No route yet, or input still waiting for it: kept behind that,
             // and handed over now when the route is there to take it.
-            self.held.borrow_mut().inputs.push_back((popup, event));
+            self.pending_arrivals
+                .borrow_mut()
+                .inputs
+                .push_back((popup, event));
             self.deliver_held_inputs();
             DispatchEventResult::DEFERRED
         })
@@ -272,7 +275,7 @@ impl WindowRoutes {
     /// for the next input to hand over.
     fn deliver_held_inputs(&self) {
         while self.input.is_set() {
-            let next = self.held.borrow_mut().inputs.pop_front();
+            let next = self.pending_arrivals.borrow_mut().inputs.pop_front();
             let Some(input) = next else { break };
             let _ = self.input.call(input);
         }
@@ -287,10 +290,10 @@ impl WindowRoutes {
 
     fn deliver_held_state_changed(&self) {
         while self.state_changed.is_set()
-            && std::mem::take(&mut self.held.borrow_mut().state_changed)
+            && std::mem::take(&mut self.pending_arrivals.borrow_mut().state_changed)
         {
             if self.state_changed.call(()).is_none() {
-                self.held.borrow_mut().state_changed = true;
+                self.pending_arrivals.borrow_mut().state_changed = true;
                 break;
             }
         }
@@ -312,11 +315,11 @@ impl WindowRoutes {
 
     fn deliver_held_frame_requested(&self) {
         while self.frame_requested.is_set() {
-            let Some(request) = self.held.borrow_mut().frame.take() else {
+            let Some(request) = self.pending_arrivals.borrow_mut().frame.take() else {
                 break;
             };
             if self.frame_requested.call(request).is_none() {
-                self.held.borrow_mut().frame = Some(request);
+                self.pending_arrivals.borrow_mut().frame = Some(request);
                 break;
             }
         }
@@ -371,11 +374,11 @@ impl WindowRoutes {
 
     fn deliver_held_surface_changed(&self) {
         while self.surface_changed.is_set() {
-            let Some(change) = self.held.borrow_mut().surface.take() else {
+            let Some(change) = self.pending_arrivals.borrow_mut().surface.take() else {
                 break;
             };
             if self.surface_changed.call(change).is_none() {
-                self.held.borrow_mut().surface = Some(change);
+                self.pending_arrivals.borrow_mut().surface = Some(change);
                 break;
             }
         }
@@ -421,15 +424,15 @@ impl WindowRoutes {
         let _delivering = DeliveringNavigation(&self.delivering_navigation);
         loop {
             let next = {
-                let mut held = self.held.borrow_mut();
-                let ready = match held.navigation.front() {
+                let mut pending_arrivals = self.pending_arrivals.borrow_mut();
+                let ready = match pending_arrivals.navigation.front() {
                     Some(HeldNavigation::Back) => self.back_requested.is_set(),
                     Some(HeldNavigation::Location(_)) => self.location_requested.is_set(),
                     Some(HeldNavigation::BackGesture(_)) => self.back_gesture.is_set(),
                     None => false,
                 };
                 if ready {
-                    held.navigation.pop_front()
+                    pending_arrivals.navigation.pop_front()
                 } else {
                     None
                 }
@@ -474,7 +477,7 @@ impl WindowRoutes {
     /// [`Self::deliver_held_inputs`] does input.
     fn deliver_held_popups(&self) {
         while self.popup.is_set() {
-            let next = self.held.borrow_mut().popups.pop_front();
+            let next = self.pending_arrivals.borrow_mut().popups.pop_front();
             let Some(report) = next else { break };
             let _ = self.popup.call(report);
         }
@@ -492,7 +495,7 @@ impl WindowRoutes {
 
     fn deliver_held_native_views(&self) {
         while self.native_view.is_set() {
-            let next = self.held.borrow_mut().native_views.pop_front();
+            let next = self.pending_arrivals.borrow_mut().native_views.pop_front();
             let Some(report) = next else { break };
             let _ = self.native_view.call(report);
         }
@@ -517,7 +520,7 @@ impl WindowRoutes {
 
     fn deliver_held_menu_bar(&self) {
         while self.menu_bar.is_set() {
-            let next = self.held.borrow_mut().menu_bar.pop_front();
+            let next = self.pending_arrivals.borrow_mut().menu_bar.pop_front();
             let Some(event) = next else { break };
             let _ = self.menu_bar.call(event);
         }
@@ -541,7 +544,7 @@ impl WindowHandler for WindowRoutes {
     fn state_changed(&self) {
         contained((), "window state", || {
             if self.state_changed.call(()).is_none() {
-                self.held.borrow_mut().state_changed = true;
+                self.pending_arrivals.borrow_mut().state_changed = true;
                 return;
             }
             self.deliver_held_state_changed();
@@ -558,7 +561,7 @@ impl WindowHandler for WindowRoutes {
                 return outcome;
             }
             // Answered with one frame once the route is set; nothing ran now.
-            self.held.borrow_mut().frame = Some(request);
+            self.pending_arrivals.borrow_mut().frame = Some(request);
             FrameRequestOutcome::Declined
         });
         ran.unwrap_or_else(|payload| {
@@ -598,7 +601,7 @@ impl WindowHandler for WindowRoutes {
     fn surface_changed(&self, change: SurfaceChange) {
         contained((), "window surface", || {
             if self.surface_changed.call(change).is_none() {
-                self.held.borrow_mut().surface = Some(change);
+                self.pending_arrivals.borrow_mut().surface = Some(change);
                 return;
             }
             self.deliver_held_surface_changed();
@@ -616,21 +619,27 @@ impl WindowHandler for WindowRoutes {
 
     fn popup(&self, id: PopupId, event: PopupEvent) {
         contained((), "window popup", || {
-            self.held.borrow_mut().popups.push_back((id, event));
+            self.pending_arrivals
+                .borrow_mut()
+                .popups
+                .push_back((id, event));
             self.deliver_held_popups();
         });
     }
 
     fn native_view(&self, id: NativeViewId, event: NativeViewEvent) {
         contained((), "window native view", || {
-            self.held.borrow_mut().native_views.push_back((id, event));
+            self.pending_arrivals
+                .borrow_mut()
+                .native_views
+                .push_back((id, event));
             self.deliver_held_native_views();
         });
     }
 
     fn menu_bar(&self, event: MenuBarEvent) {
         contained((), "window menu bar", || {
-            self.held.borrow_mut().menu_bar.push_back(event);
+            self.pending_arrivals.borrow_mut().menu_bar.push_back(event);
             self.deliver_held_menu_bar();
         });
     }
@@ -647,7 +656,7 @@ impl WindowHandler for WindowRoutes {
 
     fn back_requested(&self) {
         contained((), "window back request", || {
-            self.held
+            self.pending_arrivals
                 .borrow_mut()
                 .navigation
                 .push_back(HeldNavigation::Back);
@@ -657,7 +666,7 @@ impl WindowHandler for WindowRoutes {
 
     fn location_requested(&self, location: String) {
         contained((), "window location request", || {
-            self.held
+            self.pending_arrivals
                 .borrow_mut()
                 .navigation
                 .push_back(HeldNavigation::Location(location));
@@ -667,7 +676,7 @@ impl WindowHandler for WindowRoutes {
 
     fn back_gesture(&self, event: flui_platform::BackGestureEvent) {
         contained((), "window back gesture", || {
-            self.held
+            self.pending_arrivals
                 .borrow_mut()
                 .navigation
                 .push_back(HeldNavigation::BackGesture(event));
@@ -701,8 +710,8 @@ impl RouteBook {
     pub(crate) fn find(&self, window: WindowId) -> Option<Rc<WindowRoutes>> {
         self.0
             .iter()
-            .find(|adopted| adopted.window.id() == window)
-            .and_then(|adopted| adopted.routes.upgrade())
+            .find(|adopted_window| adopted_window.window.id() == window)
+            .and_then(|adopted_window| adopted_window.routes.upgrade())
     }
 
     /// Record `window`, opened with `routes`; the windows that closed since
@@ -718,12 +727,14 @@ impl RouteBook {
         let (kept, left): (Vec<_>, Vec<_>) =
             std::mem::take(&mut self.0)
                 .into_iter()
-                .partition(|adopted| {
-                    adopted.window.id() != id && adopted.routes_while_open().is_some()
+                .partition(|adopted_window| {
+                    adopted_window.window.id() != id && adopted_window.routes_while_open().is_some()
                 });
         self.0 = kept;
         self.0.push(AdoptedWindow { window, routes });
-        left.into_iter().map(|adopted| adopted.window).collect()
+        left.into_iter()
+            .map(|adopted_window| adopted_window.window)
+            .collect()
     }
 
     /// Every window the runner opened that has not closed, in the order it
@@ -735,8 +746,8 @@ impl RouteBook {
     pub(crate) fn open_windows(&self) -> Vec<Rc<dyn HostWindow>> {
         self.0
             .iter()
-            .filter(|adopted| adopted.routes_while_open().is_some())
-            .map(|adopted| Rc::clone(&adopted.window))
+            .filter(|adopted_window| adopted_window.routes_while_open().is_some())
+            .map(|adopted_window| Rc::clone(&adopted_window.window))
             .collect()
     }
 }
@@ -760,7 +771,7 @@ pub(crate) struct RouteBlocker<'a> {
     _menu_bar: std::cell::RefMut<'a, Option<Route<MenuBarEvent, ()>>>,
     _menu_entry: std::cell::RefMut<'a, Option<Route<MenuEntryId, bool>>>,
     _lift: std::cell::RefMut<'a, Option<Route<PressId, Option<OsDragRequest>>>>,
-    _held: std::cell::RefMut<'a, PendingArrivals>,
+    _pending_arrivals: std::cell::RefMut<'a, PendingArrivals>,
 }
 
 #[cfg(test)]
@@ -782,7 +793,7 @@ impl WindowRoutes {
             _menu_bar: self.menu_bar.0.borrow_mut(),
             _menu_entry: self.menu_entry.0.borrow_mut(),
             _lift: self.lift.0.borrow_mut(),
-            _held: self.held.borrow_mut(),
+            _pending_arrivals: self.pending_arrivals.borrow_mut(),
         }
     }
 }

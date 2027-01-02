@@ -264,7 +264,7 @@ impl Dispatch<WlPointer, PointerData> for WaylandState {
                 let Some(PointedSurface {
                     surface: key,
                     window: shown_by,
-                }) = shared.pointed(&surface)
+                }) = shared.pointed_surface(&surface)
                 else {
                     return;
                 };
@@ -593,7 +593,8 @@ impl Dispatch<WlTouch, TouchData> for WaylandState {
                 x,
                 y,
             } => {
-                let Some(PointedSurface { surface: key, .. }) = shared.pointed(&surface) else {
+                let Some(PointedSurface { surface: key, .. }) = shared.pointed_surface(&surface)
+                else {
                     return;
                 };
                 shared.record_input(data.seat, serial, surface);
@@ -643,7 +644,7 @@ impl Dispatch<ZwpPointerGesturePinchV1, GestureData> for WaylandState {
         };
         let (time, wire) = match event {
             zwp_pointer_gesture_pinch_v1::Event::Begin { time, surface, .. } => {
-                let Some(PointedSurface { surface, .. }) = shared.pointed(&surface) else {
+                let Some(PointedSurface { surface, .. }) = shared.pointed_surface(&surface) else {
                     return;
                 };
                 (arrival(Some(time)), PinchWire::Begin { surface })
@@ -703,7 +704,7 @@ impl Dispatch<ZwpPointerGestureSwipeV1, GestureData> for WaylandState {
                 fingers,
                 ..
             } => {
-                let Some(PointedSurface { surface, .. }) = shared.pointed(&surface) else {
+                let Some(PointedSurface { surface, .. }) = shared.pointed_surface(&surface) else {
                     return;
                 };
                 (arrival(Some(time)), SwipeWire::Begin { surface, fingers })
@@ -746,7 +747,7 @@ impl Dispatch<ZwpPointerGestureHoldV1, GestureData> for WaylandState {
         };
         let (time, wire) = match event {
             zwp_pointer_gesture_hold_v1::Event::Begin { time, surface, .. } => {
-                let Some(PointedSurface { surface, .. }) = shared.pointed(&surface) else {
+                let Some(PointedSurface { surface, .. }) = shared.pointed_surface(&surface) else {
                     return;
                 };
                 (arrival(Some(time)), HoldWire::Begin { surface })
@@ -902,7 +903,7 @@ impl Dispatch<ZwpTabletToolV2, ()> for WaylandState {
                 return;
             }
             zwp_tablet_tool_v2::Event::ProximityIn { surface, .. } => {
-                let Some(PointedSurface { surface, .. }) = shared.pointed(&surface) else {
+                let Some(PointedSurface { surface, .. }) = shared.pointed_surface(&surface) else {
                     return;
                 };
                 ToolWire::ProximityIn { surface }

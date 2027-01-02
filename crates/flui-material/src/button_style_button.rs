@@ -397,7 +397,10 @@ impl BuiltStyle {
     /// layout still varies.
     fn record(previous: Option<Self>, build: &BuildFields, layout_varies: bool) -> Self {
         let layout = (build.padding, build.constraints, build.shape);
-        let layout = match (previous.and_then(|built| built.layout), layout_varies) {
+        let layout = match (
+            previous.and_then(|built_style| built_style.layout),
+            layout_varies,
+        ) {
             (Some(mut kept), true) => {
                 *kept = layout;
                 Some(kept)
@@ -608,8 +611,8 @@ impl StateStyle for RefCell<StyleTiers> {
         BuiltStyle::record(previous, build, self.borrow().layout_varies())
     }
 
-    fn needs_build(built: &BuiltStyle, build: &BuildFields) -> bool {
-        built.differs(build)
+    fn needs_build(built_style: &BuiltStyle, build: &BuildFields) -> bool {
+        built_style.differs(build)
     }
 }
 
@@ -971,7 +974,7 @@ mod tests {
             constant
                 .last_built()
                 .as_ref()
-                .is_some_and(|built| built.layout.is_none()),
+                .is_some_and(|built_style| built_style.layout.is_none()),
             "a constant layout is not kept"
         );
 
@@ -999,7 +1002,7 @@ mod tests {
             passing
                 .last_built()
                 .as_ref()
-                .is_some_and(|built| built.layout.is_some()),
+                .is_some_and(|built_style| built_style.layout.is_some()),
             "the theme's padding varies, behind a widget tier that sets none"
         );
         controller.update(WidgetState::Pressed, true);
@@ -1168,7 +1171,7 @@ mod tests {
     /// ```diff
     /// src/state_source.rs
     /// +        failure.resume();
-    ///          if differs || controller.value() != resolved.states {
+    ///          if differs || controller.value() != resolved_style.states {
     ///              rebuild();
     ///          }
     /// -        failure.resume();
@@ -1363,9 +1366,9 @@ mod tests {
             let (controller, source) = (controller.clone(), Rc::clone(&source));
             let (rebuilds, busy) = (Rc::clone(&rebuilds), Rc::clone(&busy));
             move || {
-                let followed =
+                let listener_outcome =
                     source.follow_states(&controller, || rebuilds.set(rebuilds.get() + 1));
-                if followed == ListenerOutcome::Busy {
+                if listener_outcome == ListenerOutcome::Busy {
                     busy.set(busy.get() + 1);
                 }
             }
@@ -1439,12 +1442,12 @@ mod tests {
     /// ```diff
     /// src/state_source.rs
     /// +        drop(_resolving);
-    ///          self.commit(resolved.painted, &mut failure);
-    ///          if differs || controller.value() != resolved.states {
+    ///          self.commit(resolved_style.painted, &mut failure);
+    ///          if differs || controller.value() != resolved_style.states {
     /// ```
     /// ```diff
     /// src/state_source.rs
-    /// -        if differs || controller.value() != resolved.states {
+    /// -        if differs || controller.value() != resolved_style.states {
     /// +        if differs {
     /// ```
     #[test]
@@ -1499,7 +1502,8 @@ mod tests {
     /// ```diff
     /// src/state_source.rs
     /// -        if !failure.is_held() {
-    ///              *self.built.borrow_mut() = Some(self.style.record_build(previous, &resolved.build));
+    ///              *self.built.borrow_mut() =
+    ///                  Some(self.style.record_build(previous, &resolved_style.build));
     /// -        }
     /// ```
     #[test]
@@ -1554,8 +1558,8 @@ mod tests {
     /// ```diff
     /// src/state_source.rs
     /// +        let _ = std::hint::black_box(Box::new(0_u64));
-    ///          self.commit(resolved.painted, &mut failure);
-    ///          if differs || controller.value() != resolved.states {
+    ///          self.commit(resolved_style.painted, &mut failure);
+    ///          if differs || controller.value() != resolved_style.states {
     /// ```
     #[test]
     fn a_hover_and_press_after_the_first_allocate_nothing() {

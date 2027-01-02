@@ -32,7 +32,7 @@ fn handlers(trail: &Trail) -> Vec<u32> {
     });
     let entries = reading.entries.iter();
     entries
-        .filter(|entry| matches!(entry.ran, TrailStep::Handler { .. }))
+        .filter(|entry| matches!(entry.trail_step, TrailStep::Handler { .. }))
         .map(|entry| entry.place.as_ref().expect("a place").line)
         .collect()
 }

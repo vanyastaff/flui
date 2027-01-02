@@ -31,7 +31,7 @@ pub(crate) enum SaveStatus {
 /// to another tab meanwhile finds the answer when they come back.
 #[derive(Debug)]
 pub(crate) struct Saving {
-    pub(crate) saved: Signal<SaveStatus>,
+    pub(crate) save_status: Signal<SaveStatus>,
     dialogs: Result<FileDialogs, Unsupported>,
     hands: Option<(Background, AsyncDriver)>,
     writer: WriterSource,
@@ -43,7 +43,7 @@ impl Saving {
     pub(crate) fn new(ctx: &dyn LifecycleContext) -> Rc<Self> {
         let background = ctx.capability::<BackgroundCapability>().ok();
         Rc::new(Self {
-            saved: ctx.signal(SaveStatus::Nothing),
+            save_status: ctx.signal(SaveStatus::Nothing),
             dialogs: ctx.capability::<FileDialogCapability>(),
             hands: background.zip(ctx.async_driver()),
             writer: ctx.writer_source(),
@@ -58,8 +58,8 @@ impl Saving {
         sheet: &Sheet,
     ) -> Result<(), SignalError> {
         if self
-            .saved
-            .peek(ctx, |saved| *saved == SaveStatus::Underway)?
+            .save_status
+            .peek(ctx, |save_status| *save_status == SaveStatus::Underway)?
         {
             return Ok(());
         }
@@ -68,18 +68,22 @@ impl Saving {
             (Ok(dialogs), Some(hands)) => (dialogs.clone(), hands.clone()),
             (Err(why), _) => {
                 return self
-                    .saved
+                    .save_status
                     .set(ctx, SaveStatus::Done(take, Err(not_saved(why))));
             }
             (_, None) => {
                 let why = "this window has no background work to write it with";
                 return self
-                    .saved
+                    .save_status
                     .set(ctx, SaveStatus::Done(take, Err(not_saved(why))));
             }
         };
-        self.saved.set(ctx, SaveStatus::Underway)?;
-        let (read, saved, writer) = (Arc::clone(&sheet.read), self.saved, self.writer.clone());
+        self.save_status.set(ctx, SaveStatus::Underway)?;
+        let (read, save_status, writer) = (
+            Arc::clone(&sheet.read),
+            self.save_status,
+            self.writer.clone(),
+        );
         let task = tasks.spawn_local(Box::pin(async move {
             // The text of a long time line takes a moment.
             let file = background.compute(move || read.to_file()).into_future();
@@ -101,7 +105,7 @@ impl Saving {
             let answer =
                 answer.map_or(SaveStatus::Nothing, |answer| SaveStatus::Done(take, answer));
             // Refused only once the inspector's element has gone, and this task goes with it.
-            let _ = writer.write(|ctx| saved.set(ctx, answer));
+            let _ = writer.write(|ctx| save_status.set(ctx, answer));
         }));
         // The one before it has answered.
         let answered = self.task.replace(Some(task));

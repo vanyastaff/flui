@@ -114,7 +114,7 @@ pub struct VideoOrder {
     /// It begins again at its end by itself, and tells its clock then ([`VideoEnd::course`]).
     pub goes_round: bool,
     /// What its sound does to that of other applications.
-    pub heard: AudioMixing,
+    pub mixing: AudioMixing,
 }
 
 /// What the clock of an engine says, read together with how long ago that was.

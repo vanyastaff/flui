@@ -156,7 +156,7 @@ impl ScriptedBrowser {
             browser,
             greeted: false,
             payloads: 0,
-            held: WithheldReply::default(),
+            withheld_reply: WithheldReply::default(),
             log: log.clone(),
             ended,
             messages: Some(writes),
@@ -260,7 +260,7 @@ struct Page {
     greeted: bool,
     /// The captures sent on the page's connection.
     payloads: u64,
-    held: WithheldReply,
+    withheld_reply: WithheldReply,
     log: BrowserLog,
     /// Tells nothing, and hangs up as the driver's session ends.
     ended: mpsc::Receiver<()>,
@@ -425,7 +425,7 @@ impl Page {
         let request = match serde_json::from_str::<ClientLine<Value>>(line) {
             Ok(ClientLine::Request(request)) => request,
             Ok(ClientLine::Cancel(withdrawn)) => {
-                let answer = self.held.withdrawn(&withdrawn.cancel);
+                let answer = self.withheld_reply.withdrawn(&withdrawn.cancel);
                 return answer.iter().map(text).collect();
             }
             Ok(_) | Err(_) => return vec![None],
@@ -469,7 +469,7 @@ impl Page {
                 ))))
                 .collect(),
             Reply::ErrorOnceWithdrawn(error) => {
-                self.held.hold(request.id, error);
+                self.withheld_reply.hold(request.id, error);
                 Vec::new()
             }
             Reply::Close => vec![None],

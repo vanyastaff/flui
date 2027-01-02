@@ -20,7 +20,7 @@ use crate::storage::RenderTree;
 /// [`ChildRects::NONE`] lends nothing, and a reader then tests every child.
 #[derive(Clone, Copy)]
 pub struct ChildRects<'a> {
-    lent: Option<ChildRectsLease<'a>>,
+    child_rects_lease: Option<ChildRectsLease<'a>>,
 }
 
 #[derive(Clone, Copy)]
@@ -39,7 +39,7 @@ struct ChildRectsLease<'a> {
 impl std::fmt::Debug for ChildRects<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ChildRects")
-            .field("lent", &self.lent.is_some())
+            .field("lent", &self.child_rects_lease.is_some())
             .finish()
     }
 }
@@ -82,7 +82,9 @@ impl LaidOutChild {
 
 impl<'a> ChildRects<'a> {
     /// No rects: a reader tests every child.
-    pub const NONE: Self = Self { lent: None };
+    pub const NONE: Self = Self {
+        child_rects_lease: None,
+    };
 
     /// The rects of `parent`'s `children`, which its layout of generation `generation` placed.
     /// The walk lends them only under the conditions the type states.
@@ -93,7 +95,7 @@ impl<'a> ChildRects<'a> {
         children: &'a [RenderId],
     ) -> Self {
         Self {
-            lent: Some(ChildRectsLease {
+            child_rects_lease: Some(ChildRectsLease {
                 tree,
                 parent,
                 generation,
@@ -107,8 +109,8 @@ impl<'a> ChildRects<'a> {
     /// The same rects, each read of which the owner's test totals count.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) const fn counted_by(mut self, probes: &'a crate::testing::ProbeTotals) -> Self {
-        if let Some(lent) = &mut self.lent {
-            lent.probes = Some(probes);
+        if let Some(child_rects_lease) = &mut self.child_rects_lease {
+            child_rects_lease.probes = Some(probes);
         }
         self
     }
@@ -117,13 +119,17 @@ impl<'a> ChildRects<'a> {
     /// index names no child, or the child is not a box the parent placed that stays in its size
     /// and has a size.
     fn child(&self, index: usize) -> Option<LaidOutChild> {
-        let lent = self.lent?;
+        let child_rects_lease = self.child_rects_lease?;
         #[cfg(any(test, feature = "testing"))]
-        if let Some(probes) = lent.probes {
+        if let Some(probes) = child_rects_lease.probes {
             probes.hit_test_child_rect_read();
         }
-        let node = lent.tree.get(*lent.children.get(index)?)?;
-        if !node.was_placed_by(lent.parent, lent.generation) || !node.hit_test_stays_in_size() {
+        let node = child_rects_lease
+            .tree
+            .get(*child_rects_lease.children.get(index)?)?;
+        if !node.was_placed_by(child_rects_lease.parent, child_rects_lease.generation)
+            || !node.hit_test_stays_in_size()
+        {
             return None;
         }
         let size = node.as_box()?.state().geometry()?;
@@ -151,9 +157,9 @@ impl<'a> ChildRects<'a> {
         axis: Axis,
         position: Offset,
     ) -> Option<SmallVec<[usize; 2]>> {
-        let lent = self.lent?;
+        let child_rects_lease = self.child_rects_lease?;
         let mut found = SmallVec::new();
-        let count = lent.children.len();
+        let count = child_rects_lease.children.len();
         let Some(last_index) = count.checked_sub(1) else {
             return Some(found);
         };
@@ -227,7 +233,7 @@ impl<'a> ChildRects<'a> {
         runs: Runs,
         position: Offset,
     ) -> Option<SmallVec<[usize; 2]>> {
-        let count = self.lent?.children.len();
+        let count = self.child_rects_lease?.children.len();
         let mut found = SmallVec::new();
         let Some(last) = count.checked_sub(1) else {
             return Some(found);
@@ -303,11 +309,14 @@ impl<'a> ChildRects<'a> {
 
     /// Whether the last layout of the parent shows child `index`.
     fn is_placed(&self, index: usize) -> bool {
-        self.lent.is_some_and(|lent| {
-            lent.children
+        self.child_rects_lease.is_some_and(|child_rects_lease| {
+            child_rects_lease
+                .children
                 .get(index)
-                .and_then(|&child| lent.tree.get(child))
-                .is_some_and(|node| node.was_placed_by(lent.parent, lent.generation))
+                .and_then(|&child| child_rects_lease.tree.get(child))
+                .is_some_and(|node| {
+                    node.was_placed_by(child_rects_lease.parent, child_rects_lease.generation)
+                })
         })
     }
 }

@@ -385,10 +385,10 @@ fn a_window_beside_the_target(scene: &Scene<'_, impl EngineHost>) {
 
 fn history<H: EngineHost>(scene: &Scene<'_, H>) {
     let (page, _view) = scene.at("/page", WebPageRules::new());
-    let is_at = |title: &str, shown: EngineValue<WebContent>| {
+    let is_at = |title: &str, web_content: EngineValue<WebContent>| {
         scene.is_titled(&page, title);
-        let what = format!("{shown:?}");
-        scene.until(&page, &what, || page.state().facts.shown == shown);
+        let what = format!("{web_content:?}");
+        scene.until(&page, &what, || page.state().facts.shown == web_content);
     };
     let is_text = || is_at("A text", EngineValue::Is(WebContent::Text));
     let is_way = |what: &str, way: fn(&PageFacts) -> &EngineValue<bool>| {
@@ -484,10 +484,10 @@ fn a_server_that_is_not_there(scene: &Scene<'_, impl EngineHost>) {
     page.show(there).expect("an address");
     scene.until(&page, "the failure", is_failed);
     scene.quiet();
-    let shown = page.state().facts.shown;
+    let web_content = page.state().facts.shown;
     assert!(
-        shown == EngineValue::NotYet || shown == scene.own.shows("/page"),
-        "{shown:?}"
+        web_content == EngineValue::NotYet || web_content == scene.own.shows("/page"),
+        "{web_content:?}"
     );
 }
 

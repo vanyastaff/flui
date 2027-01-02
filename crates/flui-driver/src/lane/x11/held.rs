@@ -514,9 +514,9 @@ impl HeldInput {
     }
 
     /// Send `stroke` through `send`, recording it once the server took it, and saying it in
-    /// `delivered` where it reaches the app ([`OsInput`]: a press or a release, never a mapping or
-    /// a wait); then wait for its echo through `echo`. A press is held, and a mapping kept to be
-    /// emptied, even when its echo never comes.
+    /// `delivery_count` where it reaches the app ([`OsInput`]: a press or a release, never a
+    /// mapping or a wait); then wait for its echo through `echo`. A press is held, and a mapping
+    /// kept to be emptied, even when its echo never comes.
     ///
     /// # Errors
     ///
@@ -525,11 +525,11 @@ impl HeldInput {
         &mut self,
         stroke: Keystroke,
         keymap: &Keymap,
-        delivered: &mut DeliveryCount,
+        delivery_count: &mut DeliveryCount,
         send: impl FnOnce() -> crate::Result<()>,
         echo: impl FnOnce() -> crate::Result<()>,
     ) -> crate::Result<()> {
-        delivered.send(&stroke, send)?;
+        delivery_count.send(&stroke, send)?;
         self.record(stroke, keymap);
         if matches!(stroke, Keystroke::Press(_) | Keystroke::Release(_)) {
             echo()?;
@@ -660,7 +660,7 @@ impl HeldButtons {
     }
 
     /// Press (`pressed`) or release `button` through `send`, recording it and saying it in
-    /// `delivered` once the server took it; then wait for its echo through `echo`.
+    /// `delivery_count` once the server took it; then wait for its echo through `echo`.
     ///
     /// # Errors
     ///
@@ -669,11 +669,11 @@ impl HeldButtons {
         &mut self,
         button: u8,
         pressed: bool,
-        delivered: &mut DeliveryCount,
+        delivery_count: &mut DeliveryCount,
         send: impl FnOnce() -> crate::Result<()>,
         echo: impl FnOnce() -> crate::Result<()>,
     ) -> crate::Result<()> {
-        delivered.send(&ActingInput, send)?;
+        delivery_count.send(&ActingInput, send)?;
         if pressed {
             self.0 |= Self::bit(button);
         } else {

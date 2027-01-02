@@ -515,7 +515,7 @@ Its frame driver is `HeadlessHost`, which pumps a
   implements the sealed `scenario::Target`, which the tester's end and
   diagnosis need, and not `Connection`: a verb aimed through the agent does
   not compile on it. It pumps, measures and reads its frame, and `settle` and
-  `freeze_at` wait on the host's own list of causes (`HeadlessHost::unsettled`,
+  `freeze_at` wait on the host's own list of causes (`HeadlessHost::unsettled_causes`,
   both halves) through the sealed trait's `settle`, which its end settles
   through too (`an_unobserved_settle_runs_an_animation_to_its_end`); the end
   runs no audit (nothing reads its semantics), unmounts and checks the ledger
@@ -579,7 +579,7 @@ Its frame driver is `HeadlessHost`, which pumps a
   flag, as a runner's does, so `pump_until_settled` observes a running
   animation's demand.
 - **The host owns one list of what keeps the application from being idle**
-  (ADR-0400 §3). `HeadlessHost::unsettled` gathers the runtime's half and the
+  (ADR-0400 §3). `HeadlessHost::unsettled_causes` gathers the runtime's half and the
   host's own: held background work (only the test releases it), runnable work
   (the next turn's) and a parked future (something outside wakes it); a turn
   owed for a close or a quit; a window observation not yet delivered; a

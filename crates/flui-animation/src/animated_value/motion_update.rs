@@ -23,18 +23,18 @@ struct Retarget<'a, T: MotionValue + 'static> {
 
 impl<T: MotionValue + 'static> Plan for Retarget<'_, T> {
     fn validate(&self) -> Result<(), AnimationError> {
-        let prepared = self
+        let prepared_retarget = self
             .prepared
             .as_ref()
             .expect("BUG: a staged update owns prepared motion");
         self.owner
             .driven
             .controller()
-            .validate_value_seam(&prepared.seam)
+            .validate_value_seam(&prepared_retarget.seam)
     }
 
     fn install(&mut self, recovery: &mut RecoveryScope<'_>) {
-        let prepared = self
+        let prepared_retarget = self
             .prepared
             .take()
             .expect("BUG: a validated update owns prepared motion");
@@ -43,7 +43,7 @@ impl<T: MotionValue + 'static> Plan for Retarget<'_, T> {
         let admission = self
             .owner
             .install(
-                prepared.into_inner(),
+                prepared_retarget.into_inner(),
                 &mut self.target,
                 &mut self.motion,
                 recovery,
@@ -301,8 +301,9 @@ impl<'owners> MotionUpdate<'owners> {
         let change = origin.get().as_ref().map_or(seam, |origin| {
             Change::Continue(Turn::resting(origin.to_vector()))
         });
-        let prepared = match owner.prepare(&target, &motion, change, origin.get().as_ref()) {
-            Ok(prepared) => prepared,
+        let prepared_retarget = match owner.prepare(&target, &motion, change, origin.get().as_ref())
+        {
+            Ok(prepared_retarget) => prepared_retarget,
             Err(error) => {
                 self.refusal = Some(error.clone());
                 return Err(error);
@@ -312,7 +313,7 @@ impl<'owners> MotionUpdate<'owners> {
             owner,
             target,
             motion,
-            prepared: Some(Terminal::new(prepared)),
+            prepared: Some(Terminal::new(prepared_retarget)),
             admission: None,
         })));
         self.refusal = None;

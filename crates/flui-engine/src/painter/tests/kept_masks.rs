@@ -142,7 +142,7 @@ fn a_clip_that_moves_by_whole_pixels_keeps_its_mask() {
 /// drew, a mask is kept after the first frame.
 /// ```diff
 /// src/replay/clip_mask/kept.rs
-/// -        self.give_back(|sheet| sheet.drawn != MaskOwner::Submitted);
+/// -        self.give_back(|sheet| sheet.mask_owner != MaskOwner::Submitted);
 /// ```
 #[test]
 fn a_mask_of_a_lost_frame_is_not_read() {
@@ -180,7 +180,7 @@ fn a_mask_of_a_lost_frame_is_not_read() {
 /// ```diff
 /// src/replay/clip_mask/kept.rs
 /// +        self.end_draw();
-///          self.give_back(|sheet| sheet.drawn != MaskOwner::Submitted);
+///          self.give_back(|sheet| sheet.mask_owner != MaskOwner::Submitted);
 /// ```
 /// With no call of it, the mask outlives any number of draws.
 /// ```diff

@@ -125,8 +125,8 @@ impl PageConnection {
 
     /// Present `token`: what the agent introduces itself with.
     fn greet(&mut self, token: &str) -> Result<HelloReply> {
-        let posted = self.post(&super::hello_line(token, ClientRole::Driver)?)?;
-        self.taken(posted.answer())?;
+        let pending_command = self.post(&super::hello_line(token, ClientRole::Driver)?)?;
+        self.taken(pending_command.answer())?;
         let deadline = Instant::now() + HELLO_TIMEOUT;
         loop {
             let Some(line) = self.next_frame(deadline).map_err(|why| Error::Protocol {
@@ -221,11 +221,11 @@ impl Wire for PageConnection {
 impl Transport for PageConnection {
     fn call(&mut self, mut call: Call) -> Result<Reply> {
         let (id, line) = self.requests.line(&call)?;
-        let posted = self.post(&line)?;
+        let pending_command = self.post(&line)?;
         // A page that is busy takes the line when it runs again, and its caller may stop waiting
         // meanwhile.
         while !call.is_interrupted() {
-            let Some(answer) = posted.answer_by(Instant::now() + LOOK) else {
+            let Some(answer) = pending_command.answer_by(Instant::now() + LOOK) else {
                 continue;
             };
             match self.taken(answer) {

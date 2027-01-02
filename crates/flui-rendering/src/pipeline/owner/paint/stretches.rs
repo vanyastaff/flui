@@ -250,7 +250,7 @@ pub(super) struct Stretch {
     pub(super) start: Place,
     pub(super) len: Place,
     /// What the walk learned of the child.
-    pub(super) walked: WalkReport,
+    pub(super) report: WalkReport,
     /// The paint that put it where it is, by a walk of the child or a copy.
     pub(super) left_by: PaintSerial,
     /// The paint that last walked the child, which put the stretches inside it where they are.

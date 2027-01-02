@@ -185,14 +185,14 @@ struct After {
 }
 
 impl After {
-    fn of(tried: &SearchStep<'_>) -> Self {
+    fn of(search_step: &SearchStep<'_>) -> Self {
         Self {
-            number: tried.number,
-            action: match tried.step {
+            number: search_step.number,
+            action: match search_step.step {
                 Some(step) => step.to_string(),
                 None => "wait for the app".to_owned(),
             },
-            is_awaited: tried.is_awaited,
+            is_awaited: search_step.is_awaited,
         }
     }
 }
@@ -275,11 +275,11 @@ impl StepSummary {
     }
 
     /// Takes in the frames and builds of `span`, closed after step `number`.
-    fn cost(&mut self, number: u32, span: Span, measured: FrameSpanStats) {
+    fn cost(&mut self, number: u32, span: Span, frame_span_stats: FrameSpanStats) {
         let FrameSpanStats {
             report: cost,
             longest,
-        } = measured;
+        } = frame_span_stats;
         let late_ms = self.frames.take(&cost, span.opened.elapsed());
         if late_ms > 0.0 || cost.dropped.is_some_and(|dropped| dropped > 0) {
             self.slow.push(SlowStep {
@@ -341,7 +341,7 @@ struct Search<'a> {
 /// What a [`Search`] came to.
 struct SearchOutcome {
     explored: Exploration,
-    shown: StepReport,
+    step_report: StepReport,
     lasted: Duration,
 }
 
@@ -382,7 +382,7 @@ impl Search<'_> {
         let seen = seen.into_inner();
         Ok(SearchOutcome {
             explored,
-            shown: StepReport {
+            step_report: StepReport {
                 frames: seen.frames,
                 slow: seen.slow,
                 views: seen.views.into_values().collect(),
@@ -433,7 +433,7 @@ pub(crate) fn execute(asked: &CheckArgs) -> CliResult<()> {
         shortening: asked.lasting,
         failures: FAILURES + earlier.as_ref().map_or(0, Earlier::failures),
     };
-    let checked = search
+    let search_outcome = search
         .of(&app, interrupt::for_calls(), |progress| {
             spinner.say(match (progress.shortening, progress.rounds) {
                 (Some(steps), _) => format!("Shortening a failure: {steps} steps reach it"),
@@ -454,15 +454,18 @@ pub(crate) fn execute(asked: &CheckArgs) -> CliResult<()> {
             spinner.error("The app cannot be checked");
             CliError::Refused(printable(&error))
         })?;
-    spinner.stop(format!("Checked in {:.0} s", checked.lasted.as_secs_f64()));
-    let explored = checked.explored;
+    spinner.stop(format!(
+        "Checked in {:.0} s",
+        search_outcome.lasted.as_secs_f64()
+    ));
+    let explored = search_outcome.explored;
     let mut report = Report::new(
         app.name(),
         app.package(),
         asked.repeated(),
-        checked.lasted,
+        search_outcome.lasted,
         &explored,
-        checked.shown,
+        search_outcome.step_report,
     );
     if let Some(earlier) = &earlier {
         report.hold_against(earlier);

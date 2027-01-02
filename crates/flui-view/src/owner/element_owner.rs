@@ -158,7 +158,7 @@ pub struct ElementOwner<'a> {
     pub(crate) inactive_elements: &'a mut Vec<InactiveElement>,
 
     /// Where an element goes once it has left the tree, to be freed after the frame.
-    pub(crate) retired: &'a mut RetiredStack<ElementNode>,
+    pub(crate) retired_stack: &'a mut RetiredStack<ElementNode>,
 
     /// Pending `did_change_dependencies` dispatch set. Populated by the
     /// drain's absorb for a reader the fan-out woke through a lookup

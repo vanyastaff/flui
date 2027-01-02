@@ -223,15 +223,15 @@ impl Baselines {
         small: (&str, &[(&str, u64)], &Cost),
         large: (&str, &[(&str, u64)], &Cost),
     ) -> [BaselineHold; 2] {
-        let held = [
+        let baseline_holds = [
             self.hold_measured(small.0, small.1, small.2),
             self.hold_measured(large.0, large.1, large.2),
         ];
         assert_flat(
-            &ScalingSide::new(small, &held[0]),
-            &ScalingSide::new(large, &held[1]),
+            &ScalingSide::new(small, &baseline_holds[0]),
+            &ScalingSide::new(large, &baseline_holds[1]),
         );
-        held
+        baseline_holds
     }
 
     /// Asserts that the directory holds a parsing file for each scenario and
@@ -321,9 +321,9 @@ impl Baselines {
         } else {
             (Kind::Counts, counted)
         };
-        let mut held = self.hold_in(mode, kind, records.as_deref(), scenario, &run);
-        held.instructions = run.get(INSTRUCTIONS).copied();
-        held
+        let mut baseline_hold = self.hold_in(mode, kind, records.as_deref(), scenario, &run);
+        baseline_hold.instructions = run.get(INSTRUCTIONS).copied();
+        baseline_hold
     }
 
     /// Holds what a run of `kind` counted of `scenario` (`run`, only
@@ -402,7 +402,10 @@ struct ScalingSide<'a> {
 }
 
 impl<'a> ScalingSide<'a> {
-    fn new((scenario, work, cost): (&'a str, &[(&str, u64)], &Cost), held: &BaselineHold) -> Self {
+    fn new(
+        (scenario, work, cost): (&'a str, &[(&str, u64)], &Cost),
+        baseline_hold: &BaselineHold,
+    ) -> Self {
         Self {
             scenario,
             work: work
@@ -410,7 +413,7 @@ impl<'a> ScalingSide<'a> {
                 .map(|(name, value)| ((*name).to_owned(), *value))
                 .collect(),
             heap: cost.heap(),
-            instructions: held.instructions,
+            instructions: baseline_hold.instructions,
         }
     }
 }

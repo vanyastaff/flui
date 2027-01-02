@@ -658,7 +658,7 @@ pub fn launch(
     #[cfg(target_os = "macos")]
     let lane = lane.read_through(Box::new(accessibility::MacAccessibility::new()));
     let mut lane = lane;
-    let started = lane.start(app)?;
-    let driver = crate::Driver::attach(&started.endpoint, &started.token, connect_wait)?;
+    let started_app = lane.start(app)?;
+    let driver = crate::Driver::attach(&started_app.endpoint, &started_app.token, connect_wait)?;
     driver.with_lane(lane)
 }

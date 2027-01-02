@@ -124,7 +124,7 @@ pub(super) fn draw<B: RasterBackend>(
     let id = slot.id;
     let mut caught = FirstPanic::new();
     let mut after = FirstPanic::new();
-    let drawn = match shared.ask_backend(&mut caught, || call(backend, id)) {
+    let draw_result = match shared.ask_backend(&mut caught, || call(backend, id)) {
         Some(Ok((outcome @ (PresentOutcome::Presented | PresentOutcome::NoDamage), counters))) => {
             let owes_redraw = if outcome == PresentOutcome::Presented {
                 shared
@@ -175,7 +175,7 @@ pub(super) fn draw<B: RasterBackend>(
             }
         },
     };
-    let verdict = match &drawn {
+    let verdict = match &draw_result {
         DrawResult::Shown {
             outcome: PresentOutcome::Presented,
             ..
@@ -209,10 +209,10 @@ pub(super) fn draw<B: RasterBackend>(
         let extra = slot.inbox.lock().left_out.hold(caught);
         drop(extra);
     }
-    if !matches!(drawn, DrawResult::Shown { .. }) {
+    if !matches!(draw_result, DrawResult::Shown { .. }) {
         slot.owe_full(RESET);
     }
-    (drawn, after.into_caught())
+    (draw_result, after.into_caught())
 }
 
 /// The status of a draw of `slot` the device refused with `fault`, one more in

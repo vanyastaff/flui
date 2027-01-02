@@ -36,15 +36,15 @@ impl TraceFixture {
         session: impl FnOnce(&mut Window<'_>),
     ) -> Self {
         let root = TempDir::new().expect("a temporary directory");
-        let kept = Self { root };
+        let trace_fixture = Self { root };
         let (mut app, _) = LookedInto::inspected();
         app.count_to(count);
-        let dir = kept.dir();
+        let dir = trace_fixture.dir();
         app.driven(&dir, options(TraceOptions::new(&dir)), |driver| {
             session(&mut driver.main_window().expect("a window"));
         });
         app.quit();
-        kept
+        trace_fixture
     }
 
     /// Three steps with all that a trace keeps of the window: a tap that counted, a wait for what
@@ -59,8 +59,8 @@ impl TraceFixture {
 
     /// A trace whose `answers` to `window.list` were written by hand, the first one to step 1.
     fn written(answers: impl IntoIterator<Item = Value>) -> Self {
-        let kept = Self::of(1, |options| options, |_window| {});
-        kept.rewrite(|rows| {
+        let trace_fixture = Self::of(1, |options| options, |_window| {});
+        trace_fixture.rewrite(|rows| {
             let header = rows.lines().next().expect("a header");
             let mut text = format!("{header}\n");
             for (seq, mut answer) in (1..).zip(answers) {
@@ -74,7 +74,7 @@ impl TraceFixture {
             }
             text
         });
-        kept
+        trace_fixture
     }
 
     /// Has the rows be what `edit` makes of them.
@@ -183,8 +183,8 @@ fn list_elements(t: &mut Tester) {
 
 #[test]
 fn a_trace_opens_where_it_failed_first() {
-    let kept = TraceFixture::whole();
-    let mut t = kept.played();
+    let trace_fixture = TraceFixture::whole();
+    let mut t = trace_fixture.played();
     at(&mut t, "before Step 4: element.tap element \"Reset\"");
     t.expect(&line("4 steps, 1 failed"), exists());
     t.expect(
@@ -198,8 +198,8 @@ fn a_trace_opens_where_it_failed_first() {
 /// them.
 #[test]
 fn a_person_goes_through_the_steps_and_sees_the_window_change() {
-    let kept = TraceFixture::whole();
-    let mut t = kept.played();
+    let trace_fixture = TraceFixture::whole();
+    let mut t = trace_fixture.played();
     list_elements(&mut t);
     eventually(&mut t, &element("Label  \"Count 2\""), exists);
     t.tap(&film());
@@ -232,8 +232,8 @@ fn a_person_goes_through_the_steps_and_sees_the_window_change() {
 /// element on the side of the step that has it.
 #[test]
 fn what_a_step_did_leads_to_the_elements_it_changed() {
-    let kept = TraceFixture::whole();
-    let mut t = kept.played();
+    let trace_fixture = TraceFixture::whole();
+    let mut t = trace_fixture.played();
     list_elements(&mut t);
     t.tap(&film());
     t.press_keys(&["Home"]);
@@ -265,8 +265,8 @@ fn what_a_step_did_leads_to_the_elements_it_changed() {
 /// read, and the elements stay open and closed as they were left.
 #[test]
 fn turning_a_step_to_its_other_side_leaves_the_lists_where_they_are() {
-    let kept = TraceFixture::whole();
-    let mut t = kept.played();
+    let trace_fixture = TraceFixture::whole();
+    let mut t = trace_fixture.played();
     list_elements(&mut t);
     t.tap(&film());
     t.press_keys(&["Home"]);
@@ -292,7 +292,7 @@ fn turning_a_step_to_its_other_side_leaves_the_lists_where_they_are() {
 /// An element that a step did away with is outlined before it, and said to be gone after it.
 #[test]
 fn an_element_that_a_step_removed_is_told_to_be_gone() {
-    let kept = TraceFixture::of(
+    let trace_fixture = TraceFixture::of(
         DONE - 1,
         |options| options.keep_text(true),
         |window| {
@@ -302,7 +302,7 @@ fn an_element_that_a_step_removed_is_told_to_be_gone() {
                 .expect("the caption is there");
         },
     );
-    let mut t = kept.played();
+    let mut t = trace_fixture.played();
     eventually(&mut t, &chosen("Counting"), exists);
     let picture = t.rect(&find::id("picture"));
     let boxes = outlined(&mut t, picture);
@@ -316,8 +316,8 @@ fn an_element_that_a_step_removed_is_told_to_be_gone() {
 /// A click on the picture picks the element that was there.
 #[test]
 fn an_element_is_picked_on_the_picture_of_a_step() {
-    let kept = TraceFixture::whole();
-    let mut t = kept.played();
+    let trace_fixture = TraceFixture::whole();
+    let mut t = trace_fixture.played();
     list_elements(&mut t);
     eventually(&mut t, &element("Label  \"Count 2\""), exists);
     let count = t.rect(&find::id("picture"));
@@ -329,8 +329,8 @@ fn an_element_is_picked_on_the_picture_of_a_step() {
 
 #[test]
 fn the_steps_that_only_read_are_gone_through_when_asked_for() {
-    let kept = TraceFixture::whole();
-    let mut t = kept.played();
+    let trace_fixture = TraceFixture::whole();
+    let mut t = trace_fixture.played();
     t.expect(&step("window.list"), gone());
     t.tap(&find::id("reads"));
     t.settle();
@@ -352,8 +352,8 @@ fn the_steps_that_only_read_are_gone_through_when_asked_for() {
 
 #[test]
 fn a_pointer_on_the_strip_goes_to_the_side_of_the_step_it_is_on() {
-    let kept = TraceFixture::whole();
-    let mut t = kept.played();
+    let trace_fixture = TraceFixture::whole();
+    let mut t = trace_fixture.played();
     let strip = t.rect(&film());
     let on = |x: f64| LogicalPoint::new(strip.x + x, strip.y + strip.height / 2.0);
     for (x, told) in [
@@ -381,14 +381,14 @@ fn a_pointer_on_the_strip_goes_to_the_side_of_the_step_it_is_on() {
 fn a_long_trace_is_gone_through_whole() {
     const STEPS: usize = 3000;
     const FAILED: [usize; 5] = [7, 500, 1003, 1777, 2901];
-    let kept = TraceFixture::written((1..=STEPS).map(|seq| {
+    let trace_fixture = TraceFixture::written((1..=STEPS).map(|seq| {
         if FAILED.contains(&seq) {
             json!({ "error": { "code": "busy", "message": "not now" } })
         } else {
             nothing()
         }
     }));
-    let mut t = kept.played();
+    let mut t = trace_fixture.played();
     at(&mut t, "before Step 7: window.list, took 0 ms, failed");
     let strip = t.rect(&film());
     t.tap(&find::id("reads"));
@@ -421,8 +421,8 @@ fn a_long_trace_is_gone_through_whole() {
 /// The width of a step times their number may be more than the strip by the last bit of it.
 #[test]
 fn a_drag_past_the_end_of_the_strip_goes_to_the_last_step() {
-    let kept = TraceFixture::written((0..132).map(|_| nothing()));
-    let mut t = kept.played();
+    let trace_fixture = TraceFixture::written((0..132).map(|_| nothing()));
+    let mut t = trace_fixture.played();
     let strip = t.rect(&film());
     let on = |x: f64| LogicalPoint::new(strip.x + x, strip.y + strip.height / 2.0);
     let along = Pointer::touch(on(strip.width / 2.0)).down();
@@ -436,8 +436,8 @@ fn a_drag_past_the_end_of_the_strip_goes_to_the_last_step() {
 /// What comes before a frame is drawn goes on from where the event before it led.
 #[test]
 fn events_of_one_frame_each_go_on_from_the_one_before() {
-    let kept = TraceFixture::whole();
-    let mut t = kept.played();
+    let trace_fixture = TraceFixture::whole();
+    let mut t = trace_fixture.played();
     list_elements(&mut t);
     eventually(&mut t, &element("Label  \"Count 2\""), exists);
     let (strip, window) = (t.rect(&film()), t.rect(&find::id("picture")));
@@ -477,16 +477,16 @@ fn events_of_one_frame_each_go_on_from_the_one_before() {
 /// elements their size, a name as long as it likes the count of the failures its room.
 #[test]
 fn a_header_that_makes_no_sense_leaves_the_window_to_be_seen() {
-    let kept = TraceFixture::of(1, |options| options, count_on);
+    let trace_fixture = TraceFixture::of(1, |options| options, count_on);
     for scale in [0.0, 1e-306] {
-        kept.rewrite(|rows| {
+        trace_fixture.rewrite(|rows| {
             let (header, rest) = rows.split_once('\n').expect("a header");
             let mut header: Value = serde_json::from_str(header).expect("a header");
             header["window"]["scale"] = json!(scale);
             header["target"]["app"] = json!("Counter ".repeat(200));
             format!("{header}\n{rest}")
         });
-        let mut t = kept.played();
+        let mut t = trace_fixture.played();
         eventually(&mut t, &find::id("picture").all().first(), exists);
         let picture = t.rect(&find::id("picture"));
         assert!(picture.width > 100.0, "{picture:?}");
@@ -494,7 +494,7 @@ fn a_header_that_makes_no_sense_leaves_the_window_to_be_seen() {
         assert!(boxes >= 2, "the boxes of the elements: {boxes}");
         t.finish();
     }
-    let mut t = kept.played();
+    let mut t = trace_fixture.played();
     let told = t.rect(&line("4 steps, 1 failed"));
     let chips = t.rect(&find::id("steps"));
     assert!(
@@ -513,8 +513,8 @@ fn a_step_that_says_more_than_fits_is_told_as_it_is_scrolled_to() {
     let mut wordy = fields.clone();
     wordy["ok"]["a".repeat(10_000)] = json!("wordy");
     let long = json!({ "error": { "code": "busy", "message": "not now ".repeat(10_000) } });
-    let kept = TraceFixture::written([fields, long, wordy]);
-    let mut t = kept.played();
+    let trace_fixture = TraceFixture::written([fields, long, wordy]);
+    let mut t = trace_fixture.played();
     at(&mut t, "before Step 2");
     t.expect(&line("bytes in all"), exists());
     t.tap(&find::id("reads"));
@@ -542,8 +542,8 @@ fn a_step_that_says_more_than_fits_is_told_as_it_is_scrolled_to() {
 /// A picture may be missing for one moment of a trace that keeps them, as when the app had none.
 #[test]
 fn a_moment_without_a_picture_is_told_apart_from_a_trace_without_them() {
-    let kept = TraceFixture::whole();
-    kept.rewrite(|rows| {
+    let trace_fixture = TraceFixture::whole();
+    trace_fixture.rewrite(|rows| {
         let rows = rows.lines().map(|row| {
             let mut row: Value = serde_json::from_str(row).expect("a row");
             if let Some(shown) = row.pointer_mut("/command/shown") {
@@ -553,7 +553,7 @@ fn a_moment_without_a_picture_is_told_apart_from_a_trace_without_them() {
         });
         rows.collect()
     });
-    let mut t = kept.played();
+    let mut t = trace_fixture.played();
     t.expect(&line("No picture"), gone());
     // What was taken before the first act; the later steps begin with what the one before left.
     t.tap(&film());
@@ -565,7 +565,7 @@ fn a_moment_without_a_picture_is_told_apart_from_a_trace_without_them() {
 
 #[test]
 fn a_failure_is_gone_to_from_the_one_before_it_and_back() {
-    let kept = TraceFixture::of(
+    let trace_fixture = TraceFixture::of(
         1,
         |options| options.keep_text(true),
         |window| {
@@ -573,7 +573,7 @@ fn a_failure_is_gone_to_from_the_one_before_it_and_back() {
             count_on(window);
         },
     );
-    let mut t = kept.played();
+    let mut t = trace_fixture.played();
     at(&mut t, "before Step 2");
     t.tap(&find::id("Next failure"));
     at(&mut t, "before Step 5");
@@ -586,8 +586,8 @@ fn a_failure_is_gone_to_from_the_one_before_it_and_back() {
 /// A trace with no pictures shows where the elements were.
 #[test]
 fn a_trace_without_pictures_sketches_the_window() {
-    let kept = TraceFixture::of(1, |options| options, count_on);
-    let mut t = kept.played();
+    let trace_fixture = TraceFixture::of(1, |options| options, count_on);
+    let mut t = trace_fixture.played();
     eventually(&mut t, &line("No picture: the trace holds none"), exists);
     let picture = t.rect(&find::id("picture"));
     let boxes = outlined(&mut t, picture);
@@ -598,11 +598,11 @@ fn a_trace_without_pictures_sketches_the_window() {
 /// A trace that a copy lacks files of says so, and shows what it has.
 #[test]
 fn what_does_not_read_of_a_trace_is_told_beside_the_rest() {
-    let kept = TraceFixture::whole();
-    for file in std::fs::read_dir(kept.dir().join("evidence")).expect("the evidence") {
+    let trace_fixture = TraceFixture::whole();
+    for file in std::fs::read_dir(trace_fixture.dir().join("evidence")).expect("the evidence") {
         std::fs::remove_file(file.expect("a file").path()).expect("a file");
     }
-    let mut t = kept.played();
+    let mut t = trace_fixture.played();
     at(&mut t, "before Step 4");
     eventually(&mut t, &line("not read: "), exists);
     t.expect(&line("No picture: it does not read"), exists());
@@ -620,13 +620,13 @@ fn what_does_not_read_of_a_trace_is_told_beside_the_rest() {
 /// An app that ended with a command unanswered leaves a trace whose last step never came to anything.
 #[test]
 fn a_trace_that_was_cut_off_plays_up_to_where_it_ends() {
-    let kept = TraceFixture::whole();
-    kept.rewrite(|rows| {
+    let trace_fixture = TraceFixture::whole();
+    trace_fixture.rewrite(|rows| {
         let lines: Vec<&str> = rows.lines().collect();
         // Without the end and the answer before it.
         lines[..lines.len() - 2].join("\n") + "\n"
     });
-    let mut t = kept.played();
+    let mut t = trace_fixture.played();
     at(&mut t, "Step 4");
     t.expect(&line("the trace ends before its session did"), exists());
     t.expect(&line("never answered"), exists());
@@ -635,8 +635,8 @@ fn a_trace_that_was_cut_off_plays_up_to_where_it_ends() {
 
 #[test]
 fn a_trace_of_a_session_that_did_nothing_says_so() {
-    let kept = TraceFixture::of(1, |options| options, |_window| {});
-    let mut t = kept.played();
+    let trace_fixture = TraceFixture::of(1, |options| options, |_window| {});
+    let mut t = trace_fixture.played();
     // It looked for the app's windows, and that is all there is to go through.
     at(&mut t, "before Step 1: window.list");
     t.expect(&step("window.list"), exists());
@@ -654,10 +654,10 @@ fn a_trace_of_a_session_that_did_nothing_says_so() {
 #[test]
 fn a_step_in_another_window_shows_that_window() {
     let root = TempDir::new().expect("a temporary directory");
-    let kept = TraceFixture { root };
+    let trace_fixture = TraceFixture { root };
     let (mut app, _) = LookedInto::inspected();
     app.open_aside();
-    let dir = kept.dir();
+    let dir = trace_fixture.dir();
     let options = TraceOptions::new(&dir).keep_text(true);
     app.driven(&dir, options, |driver| {
         let windows = driver.windows().expect("the windows");
@@ -668,7 +668,7 @@ fn a_step_in_another_window_shows_that_window() {
         }
     });
     app.quit();
-    let mut t = kept.played();
+    let mut t = trace_fixture.played();
     list_elements(&mut t);
     eventually(&mut t, &element("Label  \"Count 0\""), exists);
     t.tap(&find::button("Label  \"Count 0\""));

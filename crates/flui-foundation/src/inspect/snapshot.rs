@@ -332,20 +332,20 @@ fn take<T: InspectTree + ?Sized>(
 ) -> Option<SnapshotNode> {
     let view = tree.node(id)?;
     *budget = budget.saturating_sub(1);
-    let described = describe(view.object, query.level, numbering, |out| {
+    let object_description = describe(view.object, query.level, numbering, |out| {
         tree.facts(id, out);
     });
     Some(SnapshotNode {
         id,
         kind: view.object.kind(),
-        kind_args: described.kind_args,
-        facts: described.facts,
-        fields: described.fields,
+        kind_args: object_description.kind_args,
+        facts: object_description.facts,
+        fields: object_description.fields,
         rect: view.rect,
         links: view.links,
         children: Vec::new(),
         omitted_children: 0,
-        debug_fields: described.debug_fields,
+        debug_fields: object_description.debug_fields,
     })
 }
 

@@ -33,7 +33,7 @@ impl GpuContext {
         let Some(record) = self.slots.get_mut(slot) else {
             return false;
         };
-        let Some(poisoned) = record.poisoned.poison(scene) else {
+        let Some(poison_outcome) = record.poisoned.poison(scene) else {
             return false;
         };
         let unwound = std::mem::replace(caught, FirstPanic::new())
@@ -41,13 +41,13 @@ impl GpuContext {
             .expect("BUG: a draw that unwound left its panic");
         let text = unwound.text().map(str::to_owned);
         let panic_location = unwound.location().cloned();
-        let unheld = match poisoned {
+        let unheld = match poison_outcome {
             PoisonOutcome::New(_) => record.left_out_panic.hold(unwound),
             PoisonOutcome::Again(_) => Some(unwound),
         };
         drop(unheld);
         // Last: a subscriber is user code, and its panic is the frame's.
-        match poisoned {
+        match poison_outcome {
             PoisonOutcome::New(place) => tracing::error!(
                 event = "entry_poisoned",
                 %slot,

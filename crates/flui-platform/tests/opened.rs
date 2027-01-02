@@ -20,21 +20,21 @@ fn url(n: usize) -> String {
 #[test]
 fn opened_items_and_urls_are_bounded_before_they_are_read() {
     // The 65th item is dropped, files counting after URLs.
-    let (opened, overflow) = OpenedItems::bounded(
+    let (opened_items, overflow) = OpenedItems::bounded(
         (0..MAX_OPENED_ITEMS - 1).map(url),
         ["/a.note", "/b.note"].map(OpenedFile::new),
         OpenTarget::Application,
         Launch::Cold,
     );
-    assert_eq!(opened.urls.len(), MAX_OPENED_ITEMS - 1);
-    assert_eq!(opened.files, [OpenedFile::new("/a.note")]);
+    assert_eq!(opened_items.urls.len(), MAX_OPENED_ITEMS - 1);
+    assert_eq!(opened_items.files, [OpenedFile::new("/a.note")]);
     assert_eq!(dropped(overflow), (0, 1), "one past the limit");
 
     let urls = (0..=MAX_OPENED_ITEMS).map(url).collect::<Vec<_>>();
-    let (opened, overflow) =
+    let (opened_items, overflow) =
         OpenedItems::bounded(urls.clone(), [], OpenTarget::Application, Launch::Running);
     assert_eq!(
-        opened.urls,
+        opened_items.urls,
         urls[..MAX_OPENED_ITEMS],
         "the first 64, in order"
     );
@@ -45,13 +45,13 @@ fn opened_items_and_urls_are_bounded_before_they_are_read() {
     let prefix = "myapp:///";
     let fits = format!("{prefix}{}", "a".repeat(MAX_OPENED_URL_LEN - prefix.len()));
     let over = format!("{fits}a");
-    let (opened, overflow) = OpenedItems::bounded(
+    let (opened_items, overflow) = OpenedItems::bounded(
         [over, fits.clone(), url(1)],
         [],
         OpenTarget::Application,
         Launch::Running,
     );
-    assert_eq!(opened.urls, [fits, url(1)]);
+    assert_eq!(opened_items.urls, [fits, url(1)]);
     assert_eq!(dropped(overflow), (1, 0), "one too long");
 
     let (none, overflow) = OpenedItems::bounded([], [], OpenTarget::Application, Launch::Running);

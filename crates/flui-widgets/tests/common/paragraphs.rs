@@ -87,14 +87,14 @@ where
     Headless<S>: Target,
 {
     let all = paragraphs(t);
-    let mut shown = all
+    let mut paragraph_snapshots = all
         .iter()
         .filter(|paragraph| paragraph.text.contains(words));
-    let found = shown
+    let found = paragraph_snapshots
         .next()
         .unwrap_or_else(|| panic!("no paragraph shows {words:?}: {all:?}"));
     assert!(
-        shown.next().is_none(),
+        paragraph_snapshots.next().is_none(),
         "more than one paragraph shows {words:?}: {all:?}"
     );
     found.clone()

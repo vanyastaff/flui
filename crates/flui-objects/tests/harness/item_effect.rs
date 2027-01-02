@@ -592,9 +592,9 @@ fn harness_item_effect_that_shows_the_same_lays_nothing_out() {
             RenderUpdateImpact::LAYOUT,
             "{kind:?}"
         );
-        let asked: Rc<dyn ItemEffect> = Rc::new(ProgressLog::default());
+        let progress_log: Rc<dyn ItemEffect> = Rc::new(ProgressLog::default());
         assert_eq!(
-            kind.set(&mut run, Some(&asked)),
+            kind.set(&mut run, Some(&progress_log)),
             RenderUpdateImpact::LAYOUT,
             "{kind:?}"
         );

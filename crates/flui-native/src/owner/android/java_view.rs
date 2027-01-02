@@ -437,12 +437,12 @@ impl JavaView {
     /// is missing. An installation that had finished, or never began, leaves
     /// nothing to report.
     fn installation_stopped(self: &Arc<Self>, failure: &main_thread::PostFailure) {
-        let Some(released) = self.installation.stopped_short(self) else {
+        let Some(release_outcome) = self.installation.stopped_short(self) else {
             return;
         };
         self.push_event(ViewEvent::Installed(Err(ViewMissing::StoppedShort {
             failure: format!("{failure:?}"),
-            handle_kept: released == ReleaseOutcome::Kept,
+            handle_kept: release_outcome == ReleaseOutcome::Kept,
         })));
     }
 

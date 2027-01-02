@@ -118,12 +118,14 @@ impl<T> Preorder<T> {
 
     /// Every node, to change what it says. Where each stands in its tree stays as it is.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
-        self.nodes.iter_mut().map(|placed| &mut placed.node)
+        self.nodes
+            .iter_mut()
+            .map(|placed_node| &mut placed_node.node)
     }
 
     /// Every node, in the order they are read, without where it stands.
     pub fn into_nodes(self) -> impl ExactSizeIterator<Item = T> {
-        self.nodes.into_iter().map(|placed| placed.node)
+        self.nodes.into_iter().map(|placed_node| placed_node.node)
     }
 
     /// Every node with its depth, in the order they are read: what a client builds a tree of its own
@@ -137,10 +139,10 @@ impl<T> Preorder<T> {
     /// assert_eq!(nodes, [(0, "window"), (1, "menu"), (1, "status")]);
     /// ```
     pub fn into_nodes_at_depths(self) -> impl ExactSizeIterator<Item = (usize, T)> {
-        self.nodes.into_iter().map(|placed| {
+        self.nodes.into_iter().map(|placed_node| {
             (
-                usize::try_from(placed.depth).unwrap_or(usize::MAX),
-                placed.node,
+                usize::try_from(placed_node.depth).unwrap_or(usize::MAX),
+                placed_node.node,
             )
         })
     }
@@ -255,10 +257,10 @@ impl<T> PreorderWriter<T> {
     pub fn write(&mut self, trees: Preorder<T>) {
         let (first, depth) = (self.nodes.len(), depth_of(self.open.len()));
         self.nodes
-            .extend(trees.nodes.into_iter().map(|placed| PlacedNode {
-                depth: placed.depth.saturating_add(depth),
-                end: placed.end + first,
-                node: placed.node,
+            .extend(trees.nodes.into_iter().map(|placed_node| PlacedNode {
+                depth: placed_node.depth.saturating_add(depth),
+                end: placed_node.end + first,
+                node: placed_node.node,
             }));
     }
 
@@ -338,10 +340,10 @@ impl<'t, T> Place<'t, T> {
         let depth = self.nodes[self.at].depth;
         let nodes = self.nodes[self.at..end]
             .iter()
-            .map(|placed| PlacedNode {
-                depth: placed.depth - depth,
-                end: placed.end - self.at,
-                node: placed.node.clone(),
+            .map(|placed_node| PlacedNode {
+                depth: placed_node.depth - depth,
+                end: placed_node.end - self.at,
+                node: placed_node.node.clone(),
             })
             .collect();
         Preorder { nodes }

@@ -183,8 +183,8 @@ fn read(
 }
 
 pub(super) fn a_drop_is_answered_by_the_target_and_read_after_it() {
-    let shown = PopupWindow::open();
-    let fixture = &shown.0;
+    let popup_window = PopupWindow::open();
+    let fixture = &popup_window.0;
     let window = &fixture.ns_window;
     let view = ns_view_of(&*fixture.window);
     assert!(takes_files(&view));
@@ -268,11 +268,11 @@ pub(super) fn a_drop_is_answered_by_the_target_and_read_after_it() {
 
 /// A drag over a menu past the window's edge is the window's, where the menu's page is.
 pub(super) fn a_drag_over_a_menu_is_its_windows() {
-    let shown = PopupWindow::open();
-    let fixture = &shown.0;
+    let popup_window = PopupWindow::open();
+    let fixture = &popup_window.0;
     let window = &fixture.ns_window;
     let content = ns_view_of(&*fixture.window);
-    let surface = shown.show(7);
+    let surface = popup_window.show(7);
     let menu = view_of(&surface);
     assert!(takes_files(&menu));
     let panel = panel_of(&menu);
@@ -305,7 +305,7 @@ pub(super) fn a_drag_over_a_menu_is_its_windows() {
     );
 
     // The menu goes from under the drag.
-    shown.close(7);
+    popup_window.close(7);
     let on_the_menu = offer.id();
     let ended = || {
         let calls = fixture.handler.calls();

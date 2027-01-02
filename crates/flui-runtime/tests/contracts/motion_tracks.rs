@@ -233,9 +233,9 @@ fn a_track_on_its_way_keeps_the_application_unsettled() {
     let mut sink = small();
     let runtime = Slid::default().sliding(&host, &mut sink);
     let tickers = || {
-        let mut unsettled = UnsettledCauses::new(host.now());
-        runtime.unsettled(&mut unsettled);
-        let tickers = unsettled
+        let mut unsettled_causes = UnsettledCauses::new(host.now());
+        runtime.unsettled(&mut unsettled_causes);
+        let tickers = unsettled_causes
             .causes()
             .filter(|cause| cause.reason == UnsettledReason::Ticker);
         tickers.cloned().collect::<Vec<_>>()
@@ -274,9 +274,9 @@ fn a_track_is_on_its_way_until_the_tick_that_shows_it_at_rest() {
         .flatten()
         .expect("the slide states a cadence");
     let moves = || {
-        let mut unsettled = UnsettledCauses::new(host.now());
-        runtime.unsettled(&mut unsettled);
-        unsettled
+        let mut unsettled_causes = UnsettledCauses::new(host.now());
+        runtime.unsettled(&mut unsettled_causes);
+        unsettled_causes
             .causes()
             .any(|cause| cause.reason == UnsettledReason::Ticker)
     };

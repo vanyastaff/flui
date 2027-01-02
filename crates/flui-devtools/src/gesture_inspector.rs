@@ -112,7 +112,7 @@ impl GestureInspector {
             .borrow()
             .contests
             .iter()
-            .map(|tracked| tracked.report.clone())
+            .map(|tracked_contest| tracked_contest.report.clone())
             .collect()
     }
 
@@ -120,8 +120,8 @@ impl GestureInspector {
     /// copying them. The model is borrowed meanwhile, so `visit` must not
     /// reach this inspector's arena.
     pub(crate) fn visit_contests(&self, mut visit: impl FnMut(&ContestReport)) {
-        for tracked in &self.model.borrow().contests {
-            visit(&tracked.report);
+        for tracked_contest in &self.model.borrow().contests {
+            visit(&tracked_contest.report);
         }
     }
 
@@ -457,7 +457,7 @@ impl Model {
         if let Some(index) = self
             .contests
             .iter()
-            .rposition(|tracked| tracked.contest == contest)
+            .rposition(|tracked_contest| tracked_contest.contest == contest)
         {
             return Some(&mut self.contests[index].report);
         }
@@ -479,7 +479,9 @@ impl Model {
                 deadlines: Vec::new(),
             },
         });
-        self.contests.back_mut().map(|tracked| &mut tracked.report)
+        self.contests
+            .back_mut()
+            .map(|tracked_contest| &mut tracked_contest.report)
     }
 
     /// `member`'s report in `contest`, added if the inspector has not seen it
@@ -516,8 +518,8 @@ impl Model {
         let contests = &self.contests;
         self.members.known.retain(|(member, number)| {
             !member.is_retired()
-                || contests.iter().any(|tracked| {
-                    tracked
+                || contests.iter().any(|tracked_contest| {
+                    tracked_contest
                         .report
                         .members
                         .iter()

@@ -135,8 +135,8 @@ fn runs_between(
 /// Red-check: leave a glyph's `across` out of `runs_of_line` and the row cut at its start moves.
 /// ```diff
 /// src/parley_text/shape/line_ink.rs
-/// -                    placed.flat_map(move |placed| placed.shown(glyph, baseline))
-/// +                    placed.flat_map(move |placed| placed.shown(glyph, baseline).map(|(shown, _)| (shown, 0.0)))
+/// -                    placements.flat_map(move |placement| placement.shown(glyph, baseline))
+/// +                    placement.flat_map(move |placement| placement.shown(glyph, baseline).map(|(shown, _)| (shown, 0.0)))
 /// ```
 #[test]
 pub(crate) fn an_underline_leaves_the_ink_that_crosses_it_free() {

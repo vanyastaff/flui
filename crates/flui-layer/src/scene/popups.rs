@@ -246,7 +246,7 @@ pub(crate) fn page_moved(
     if from == to {
         return false;
     }
-    let mut shown = PopupContents::new(version, popup);
+    let mut popup_contents = PopupContents::new(version, popup);
     for node in version.holders.of(Feature::Track) {
         let Some(record) = version.record(node) else {
             continue;
@@ -255,7 +255,7 @@ pub(crate) fn page_moved(
             if !moves(layer, from, to) {
                 continue;
             }
-            if shown.holds(Address { node, entry }) {
+            if popup_contents.holds(Address { node, entry }) {
                 return true;
             }
         }
@@ -273,12 +273,12 @@ pub(crate) fn page_draws(
         return false;
     }
     let geometry = Geometry::new(version);
-    let mut shown = PopupContents::new(version, popup);
+    let mut popup_contents = PopupContents::new(version, popup);
     textures
         .into_iter()
         .filter_map(|texture| version.textures.get(texture.get()))
         .flatten()
-        .any(|user| geometry.is_attached(user.node) && shown.holds(*user))
+        .any(|user| geometry.is_attached(user.node) && popup_contents.holds(*user))
 }
 
 /// Where the entry at `at` is painted among all the root reaches: the entries that lead to it, from

@@ -92,9 +92,9 @@ fn poll(request: &mut TransferRequest) -> Poll<Result<TransferPayload, TransferE
     Pin::new(request).poll(&mut Context::from_waker(Waker::noop()))
 }
 
-fn answered_now(requested: RequestProgress) -> Result<TransferPayload, TransferError> {
-    let RequestProgress::Request(mut request) = requested else {
-        panic!("answered at once, not {requested:?}");
+fn answered_now(request_progress: RequestProgress) -> Result<TransferPayload, TransferError> {
+    let RequestProgress::Request(mut request) = request_progress else {
+        panic!("answered at once, not {request_progress:?}");
     };
     match poll(&mut request) {
         Poll::Ready(result) => result,
@@ -297,8 +297,8 @@ fn our_own_drag_ends_as_its_target_took_the_data() {
             if ended_first {
                 assert!(!drops.own_ended(), "{case}: the target still reads");
             }
-            let concluded = drops.conclude(id, conclusion, &mut after);
-            assert_eq!(concluded.ends_own, ended_first, "{case}");
+            let conclusion_step = drops.conclude(id, conclusion, &mut after);
+            assert_eq!(conclusion_step.ends_own, ended_first, "{case}");
             if !ended_first {
                 assert!(drops.own_ended(), "{case}: concluded already");
             }

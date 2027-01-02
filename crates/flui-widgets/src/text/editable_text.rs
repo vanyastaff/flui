@@ -777,7 +777,7 @@ pub struct EditableTextState {
     /// Made once, with the pipeline.
     key_rules: OnceCell<Rc<KeyRules>>,
     /// What Ctrl+K took out, kept though the chords' action is recorded anew.
-    killed: Rc<RefCell<KilledText>>,
+    killed_text: Rc<RefCell<KilledText>>,
     /// The node this field's node hangs under — the nearest enclosing focus
     /// parent at mount, or the root scope's backing node. Detached from in
     /// `dispose`.
@@ -1009,7 +1009,7 @@ impl StatefulView for EditableText {
             press_probe: Rc::new(RefCell::new(None)),
             pipeline_owner: None,
             key_rules: OnceCell::new(),
-            killed: Rc::default(),
+            killed_text: Rc::default(),
             parent: None,
             controller,
             controller_listener_id: None,
@@ -1263,7 +1263,7 @@ impl EditableTextState {
             obscure: Rc::clone(&self.obscure),
             rules: self.key_rules(),
             edits: self.edit_observer(),
-            killed: Rc::clone(&self.killed),
+            killed_text: Rc::clone(&self.killed_text),
         }
     }
 

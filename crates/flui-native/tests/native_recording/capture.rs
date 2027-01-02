@@ -669,8 +669,8 @@ pub fn a_line_capture_sends_each_stream_s_header_then_its_rows_in_the_forms_aske
             let capture = capture_lines(original.header.backend, shared.clone());
             original.replay().expect("a registry's recording replays");
             drop(capture);
-            let seen = std::mem::take(&mut *shared.0.lock());
-            assert!(seen.lost.is_empty(), "{name}: {:?}", seen.lost);
+            let sink_log = std::mem::take(&mut *shared.0.lock());
+            assert!(sink_log.lost.is_empty(), "{name}: {:?}", sink_log.lost);
 
             let mut header = original.header.clone();
             header.provenance = None;
@@ -691,7 +691,7 @@ pub fn a_line_capture_sends_each_stream_s_header_then_its_rows_in_the_forms_aske
             if original.rows.is_empty() {
                 expected.clear();
             }
-            assert_eq!(seen.lines, expected, "{name}, wanting {wants:?}");
+            assert_eq!(sink_log.lines, expected, "{name}, wanting {wants:?}");
         }
     }
 }

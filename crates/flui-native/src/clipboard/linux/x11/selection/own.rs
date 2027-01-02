@@ -138,7 +138,7 @@ pub(super) struct SelectionOwnership {
 impl Selection {
     /// The offer the application owns the selection with, if any.
     pub(super) fn offered(&self) -> Option<Generation> {
-        match self.owned {
+        match self.ownership {
             Some(SelectionOwnership {
                 content: Content::Offered(offer),
                 ..
@@ -226,13 +226,13 @@ impl Selections {
             self.connection
                 .set_selection_owner(self.window, atom, time)?;
             let cookie = self.connection.get_selection_owner(atom)?;
-            let replied = reply_within(&self.connection, cookie)?;
-            if matches!(replied, ReplyOutcome::Late | ReplyOutcome::Stopping) {
+            let reply_outcome = reply_within(&self.connection, cookie)?;
+            if matches!(reply_outcome, ReplyOutcome::Late | ReplyOutcome::Stopping) {
                 // Whether it took is unknown: it is given back at the same
                 // time, which the server carries out in order.
                 self.connection.set_selection_owner(NONE, atom, time)?;
             }
-            match replied {
+            match reply_outcome {
                 ReplyOutcome::Reply(reply) if reply.owner == self.window => Ok(()),
                 ReplyOutcome::Reply(_) => {
                     // A client took it at a later time than ours.
@@ -248,9 +248,9 @@ impl Selections {
         };
         let selection = self.split(name).3;
         if written.is_ok() {
-            selection.owned = Some(SelectionOwnership { content, time });
+            selection.ownership = Some(SelectionOwnership { content, time });
         } else if !unnamed {
-            selection.owned = None;
+            selection.ownership = None;
             if let Content::Offered(offer) = content {
                 self.notice.lose(offer);
             }
@@ -281,9 +281,9 @@ impl Selections {
         // An older offer the withdrawn one replaced is no longer the
         // application's either, even when its replacement never owned.
         if primary.offered().is_some_and(|owned| owned <= offer)
-            && let Some(owned) = primary.owned.take()
+            && let Some(ownership) = primary.ownership.take()
         {
-            connection.set_selection_owner(NONE, primary.atom, owned.time)?;
+            connection.set_selection_owner(NONE, primary.atom, ownership.time)?;
         }
         if primary.pending.is_none() {
             // The reads that waited for the withdrawn offer.
@@ -316,7 +316,7 @@ impl Selections {
     /// reported.
     pub(super) fn still_owned(&mut self, name: Name) -> Result<ReplyOutcome<bool>, ReplyOrIdError> {
         let (connection, window, _, selection) = self.split(name);
-        if selection.owned.is_none() {
+        if selection.ownership.is_none() {
             return Ok(ReplyOutcome::Reply(true));
         }
         let cookie = connection.get_selection_owner(selection.atom)?;
@@ -336,7 +336,7 @@ impl Selections {
         if let Some(SelectionOwnership {
             content: Content::Offered(offer),
             ..
-        }) = self.split(name).3.owned.take()
+        }) = self.split(name).3.ownership.take()
         {
             self.notice.lose(offer);
         }
@@ -353,7 +353,7 @@ impl Selections {
         &mut self,
         entry: ExpiredEntry,
     ) -> Result<ExpiredClear, ReplyOrIdError> {
-        let held = match &self.clipboard.owned {
+        let held = match &self.clipboard.ownership {
             Some(SelectionOwnership {
                 content: Content::Text(encodings),
                 time,
@@ -371,7 +371,7 @@ impl Selections {
         // The release is safe either way, being ignored once another client
         // took the clipboard later; unconfirmed, it is not reported done.
         let (connection, _, _, clipboard) = self.split(Name::Clipboard);
-        clipboard.owned = None;
+        clipboard.ownership = None;
         connection.set_selection_owner(NONE, clipboard.atom, time)?;
         connection.flush()?;
         Ok(match owned {

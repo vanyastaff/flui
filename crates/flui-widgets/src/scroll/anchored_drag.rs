@@ -906,7 +906,7 @@ pub struct AnchoredDragState<K> {
     offset: Rc<ProxyAnimation<Offset>>,
     /// What `apply_view` resolved from the view and the ambient scopes, for
     /// `build` to read.
-    placed: Option<DragPlacement>,
+    placement: Option<DragPlacement>,
 }
 
 /// How the drag sits in its surroundings: the reading direction its axis was
@@ -1015,7 +1015,7 @@ impl<K: Copy + Eq + 'static> AnchoredDragState<K> {
             offset: Rc::new(ProxyAnimation::new(Rc::new(ConstantAnimation::new(
                 Offset::ZERO,
             )))),
-            placed: None,
+            placement: None,
         }
     }
 
@@ -1222,9 +1222,9 @@ impl<K: Copy + Eq + 'static> ViewState<AnchoredDrag<K>> for AnchoredDragState<K>
         };
         let node = self.node(NestedScrollScope::parent_of(ctx));
         let unchanged = self
-            .placed
+            .placement
             .as_ref()
-            .is_some_and(|placed| (placed.axis, placed.rtl) == (axis, rtl));
+            .is_some_and(|placement| (placement.axis, placement.rtl) == (axis, rtl));
         if !unchanged {
             self.offset.set_parent(Rc::new(DragOffset {
                 scroll: controller.inner.scroll.clone(),
@@ -1232,7 +1232,7 @@ impl<K: Copy + Eq + 'static> ViewState<AnchoredDrag<K>> for AnchoredDragState<K>
                 rtl,
             }));
         }
-        self.placed = Some(DragPlacement {
+        self.placement = Some(DragPlacement {
             axis,
             rtl,
             axis_direction,
@@ -1250,7 +1250,7 @@ impl<K: Copy + Eq + 'static> ViewState<AnchoredDrag<K>> for AnchoredDragState<K>
             node,
             ..
         } = self
-            .placed
+            .placement
             .clone()
             .expect("BUG: `apply_view` runs before every build");
         let offset: Rc<dyn Animation<Offset>> = Rc::<ProxyAnimation<_>>::clone(&self.offset);

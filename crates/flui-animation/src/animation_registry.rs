@@ -1716,46 +1716,52 @@ mod tests {
     fn active_slots_skip_idle_controllers_and_keep_parked_runs_resumable() {
         use crate::MotionClock;
 
-        let vsync = AnimationRegistry::new();
+        let animation_registry = AnimationRegistry::new();
         let _idle: Vec<_> = (0..64)
-            .map(|_| AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync)))
+            .map(|_| {
+                AnimationController::builder(Duration::from_secs(1))
+                    .build_on(Some(&animation_registry))
+            })
             .collect();
-        let active =
-            AnimationController::builder(Duration::from_millis(100)).build_on(Some(&vsync));
+        let active = AnimationController::builder(Duration::from_millis(100))
+            .build_on(Some(&animation_registry));
 
-        assert!(!vsync.has_running());
-        assert_eq!(vsync.inner.borrow().running_probes.get(), 0);
-        assert!(vsync.inner.borrow().active_slots.is_empty());
+        assert!(!animation_registry.has_running());
+        assert_eq!(animation_registry.inner.borrow().running_probes.get(), 0);
+        assert!(animation_registry.inner.borrow().active_slots.is_empty());
 
         let run = active.controller().forward().expect("active run starts");
-        assert!(vsync.has_running());
-        assert_eq!(vsync.inner.borrow().active_slots.len(), 1);
+        assert!(animation_registry.has_running());
+        assert_eq!(animation_registry.inner.borrow().active_slots.len(), 1);
         assert_eq!(
-            vsync.inner.borrow().running_probes.get(),
+            animation_registry.inner.borrow().running_probes.get(),
             1,
             "only the active controller is probed, not the 64 idle ones"
         );
 
         let mut clock = MotionClock::new();
-        vsync.tick_all(&clock.frame(Duration::ZERO));
-        vsync.tick_all(&clock.frame(Duration::from_millis(150)));
+        animation_registry.tick_all(&clock.frame(Duration::ZERO));
+        animation_registry.tick_all(&clock.frame(Duration::from_millis(150)));
         assert!(run.is_complete());
-        assert!(!vsync.has_running());
+        assert!(!animation_registry.has_running());
         // Next tick prunes the completed controller from active_slots.
-        vsync.tick_all(&clock.frame(Duration::from_millis(16)));
-        assert!(vsync.inner.borrow().active_slots.is_empty());
+        animation_registry.tick_all(&clock.frame(Duration::from_millis(16)));
+        assert!(animation_registry.inner.borrow().active_slots.is_empty());
 
         // Reduced motion: a parked run stays in active_slots and resumes when policy returns to Full.
         let mut clock = MotionClock::new();
         clock.set_system_motion(flui_platform::MotionPreference::Reduce);
-        vsync.tick_all(&clock.frame(Duration::ZERO));
+        animation_registry.tick_all(&clock.frame(Duration::ZERO));
         let _repeat = active
             .controller()
             .repeat(crate::RepeatMode::Restart)
             .expect("repeat parks under reduced motion");
-        assert!(!vsync.inner.borrow().active_slots.is_empty());
+        assert!(!animation_registry.inner.borrow().active_slots.is_empty());
         clock.set_system_motion(flui_platform::MotionPreference::NoPreference);
-        vsync.tick_all(&clock.frame(Duration::from_millis(16)));
-        assert!(vsync.has_running(), "parked repeat resumed on Full policy");
+        animation_registry.tick_all(&clock.frame(Duration::from_millis(16)));
+        assert!(
+            animation_registry.has_running(),
+            "parked repeat resumed on Full policy"
+        );
     }
 }

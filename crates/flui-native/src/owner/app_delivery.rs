@@ -136,7 +136,7 @@ impl Report {
         match self {
             Self::Quit => handler.quit_requested(owner),
             Self::Reopen => handler.reopen(owner),
-            Self::Opened(opened) => handler.opened(owner, opened),
+            Self::Opened(opened_items) => handler.opened(owner, opened_items),
             Self::Notice(notice) => handler.host_notice(owner, notice),
         }
     }
@@ -245,7 +245,7 @@ impl HandlerSlot for Resident<'_> {
             .borrow()
             .binding
             .as_ref()
-            .map(|owned| Rc::clone(&owned.handler))
+            .map(|owner_bindings| Rc::clone(&owner_bindings.handler))
     }
 
     fn restore(&self, handler: Self::Handler) -> Option<Self::Handler> {
@@ -374,14 +374,14 @@ impl AppDelivery {
         let launch = Rc::new(std::cell::Cell::new(launch));
         let owner = owner.with_launch(Rc::clone(&launch));
         let walk = Walk(self);
-        let called = call(&Resident(self), |handler| handler.ready(owner));
+        let call_outcome = call(&Resident(self), |handler| handler.ready(owner));
         if let Some(left) = launch.take() {
             self.state
                 .borrow_mut()
                 .pending
                 .push_front(Report::Opened(left));
         }
-        match called {
+        match call_outcome {
             CallOutcome::Returned(result) => result?,
             CallOutcome::Panicked(failure) => failure.resume(),
             CallOutcome::Vacant => {
@@ -410,11 +410,11 @@ impl AppDelivery {
 
     /// The operating system opened URLs or files ([`AppHandler::opened`]).
     /// An empty one reports nothing.
-    pub(crate) fn opened(&self, opened: OpenedItems) -> CallOutcome<()> {
-        if opened.is_empty() {
+    pub(crate) fn opened(&self, opened_items: OpenedItems) -> CallOutcome<()> {
+        if opened_items.is_empty() {
             return CallOutcome::Vacant;
         }
-        self.report(Report::Opened(opened))
+        self.report(Report::Opened(opened_items))
     }
 
     /// A system notice ([`AppHandler::host_notice`]). The lifecycle feature's
@@ -584,7 +584,7 @@ impl AppDelivery {
         }
     }
 
-    /// `opened`, queued for the handler, or handed back when
+    /// `opened_items`, queued for the handler, or handed back when
     /// [`MAX_PENDING_OPENED`] reports wait already. `admitted` runs once it
     /// is queued, before the handler hears it: a host that answers whoever
     /// handed it the launch answers there, so a launch is answered as taken
@@ -592,7 +592,7 @@ impl AppDelivery {
     ///
     /// # Errors
     ///
-    /// `opened` itself, when the queue is full; `admitted` has not run.
+    /// `opened_items` itself, when the queue is full; `admitted` has not run.
     #[cfg_attr(
         not(any(all(windows, feature = "single-instance"), linux_host, test)),
         expect(
@@ -602,24 +602,24 @@ impl AppDelivery {
     )]
     pub(crate) fn try_opened(
         &self,
-        opened: OpenedItems,
+        opened_items: OpenedItems,
         admitted: impl FnOnce(),
     ) -> Result<CallOutcome<()>, OpenedItems> {
-        if opened.is_empty() {
+        if opened_items.is_empty() {
             admitted();
             return Ok(CallOutcome::Vacant);
         }
-        match self.admit(Report::Opened(opened)) {
+        match self.admit(Report::Opened(opened_items)) {
             Ok(next) => {
                 admitted();
                 Ok(self.proceed(next))
             }
-            Err(Some(Report::Opened(opened))) => Err(opened),
+            Err(Some(Report::Opened(opened_items))) => Err(opened_items),
             Err(_) => unreachable!("BUG: only a full queue refuses an opened report"),
         }
     }
 
-    /// The links of `opened` the application does not open
+    /// The links of `opened_items` the application does not open
     /// ([`AppHandler::refused_links`]), asked as a launch is answered, while
     /// another report is being handled too. `None` when the application
     /// cannot say or panics, which leaves the launch to its own process;
@@ -631,11 +631,11 @@ impl AppDelivery {
             reason = "only the hosts that keep one instance answer a launch"
         )
     )]
-    pub(crate) fn refused_links(&self, opened: &OpenedItems) -> Option<RefusedLinks> {
-        if opened.urls.is_empty() {
+    pub(crate) fn refused_links(&self, opened_items: &OpenedItems) -> Option<RefusedLinks> {
+        if opened_items.urls.is_empty() {
             return Some(RefusedLinks::default());
         }
-        match self.ask(|handler, owner| handler.refused_links(owner, opened)) {
+        match self.ask(|handler, owner| handler.refused_links(owner, opened_items)) {
             CallOutcome::Returned(refused) => refused,
             CallOutcome::Panicked(failure) => {
                 failure.contain("the application's answer to a launch's links");
@@ -780,11 +780,11 @@ impl AppDelivery {
         let Some(owner) = self.owner() else {
             return CallOutcome::Vacant;
         };
-        let called = call(&Resident(self), |handler| body(&**handler, &owner));
+        let call_outcome = call(&Resident(self), |handler| body(&**handler, &owner));
         // The capability may hold the last of the platform: its teardown runs
         // with no borrow held, contained.
         retire(owner);
-        called
+        call_outcome
     }
 
     /// The run's owner capability, minted for one call on the owner thread.
@@ -812,25 +812,28 @@ impl AppDelivery {
 /// the host accepted.
 fn take_launch(pending: &mut VecDeque<Report>) -> Option<OpenedItems> {
     let target = pending.iter().find_map(|report| match report {
-        Report::Opened(opened) if opened.launch == Launch::Cold => Some(opened.target),
+        Report::Opened(opened_items) if opened_items.launch == Launch::Cold => {
+            Some(opened_items.target)
+        }
         _ => None,
     })?;
     let mut urls = Vec::new();
     let mut files = Vec::new();
     let mut joining = true;
     pending.retain(|report| match report {
-        Report::Opened(opened)
-            if joining && opened.launch == Launch::Cold && opened.target == target =>
+        Report::Opened(opened_items)
+            if joining && opened_items.launch == Launch::Cold && opened_items.target == target =>
         {
             // Each report holds at most `MAX_OPENED_ITEMS`, so the sum is far
             // from overflowing.
-            let joined = urls.len() + files.len() + opened.urls.len() + opened.files.len();
+            let joined =
+                urls.len() + files.len() + opened_items.urls.len() + opened_items.files.len();
             if joined > MAX_OPENED_ITEMS {
                 joining = false;
                 return true;
             }
-            urls.extend(opened.urls.iter().cloned());
-            files.extend(opened.files.iter().cloned());
+            urls.extend(opened_items.urls.iter().cloned());
+            files.extend(opened_items.files.iter().cloned());
             false
         }
         _ => true,

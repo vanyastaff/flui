@@ -134,7 +134,7 @@ pub struct BuildOwner {
 
     /// The elements that left the tree and wait for their memory to be freed: their hooks have
     /// run and their states are dropped (ADR-0541).
-    pub(crate) retired: RetiredStack<ElementNode>,
+    pub(crate) retired_stack: RetiredStack<ElementNode>,
 
     /// Elements that received an inherited-dependency change since their
     /// last build. `build_scope` consults this set right before each
@@ -453,7 +453,7 @@ impl BuildOwner {
             global_key_reservations: Box::new(GlobalKeyReservations::new()),
             global_key_diagnostics: Vec::new(),
             inactive_elements: Vec::new(),
-            retired: RetiredStack::new(),
+            retired_stack: RetiredStack::new(),
             pending_dependency_changes: SlotSet::new(),
             reactive: crate::reactive::Reactive::new(),
             keep_alive: super::KeepAliveHolds::default(),
@@ -579,7 +579,7 @@ impl BuildOwner {
             partitioned_dirty_count,
             dirty_reasons: &mut self.dirty_reasons,
             inactive_elements: &mut self.inactive_elements,
-            retired: &mut self.retired,
+            retired_stack: &mut self.retired_stack,
             pending_dependency_changes: &mut self.pending_dependency_changes,
             keep_alive: &self.keep_alive,
             unmount_hooks: &self.unmount_hooks,

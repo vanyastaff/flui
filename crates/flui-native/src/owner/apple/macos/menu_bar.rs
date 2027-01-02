@@ -70,8 +70,8 @@ pub(super) struct Hold(Rc<MenuBar>);
 
 impl Drop for Hold {
     fn drop(&mut self) {
-        let installed = self.0.installed.take();
-        let Some(InstalledMenuBar { app, bar, .. }) = &installed else {
+        let installed_menu_bar = self.0.installed.take();
+        let Some(InstalledMenuBar { app, bar, .. }) = &installed_menu_bar else {
             return;
         };
         let is_ours = app
@@ -162,8 +162,8 @@ impl MenuBar {
     /// chosen in it before the loop goes on: no entry changes under the pointer, and
     /// none goes between the choice and its action.
     fn settle_later(&self) {
-        let installed = self.installed.borrow();
-        let Some(InstalledMenuBar { keeper, .. }) = installed.as_ref() else {
+        let installed_menu_bar = self.installed.borrow();
+        let Some(InstalledMenuBar { keeper, .. }) = installed_menu_bar.as_ref() else {
             // The bar is drawn as it is installed.
             return;
         };
@@ -195,29 +195,29 @@ impl MenuBar {
     /// same stays the same `NSMenu`.
     fn draw(&self, main: MainThreadMarker) {
         self.is_stale.set(false);
-        let mut installed = self.installed.borrow_mut();
-        let Some(installed) = installed.as_mut() else {
+        let mut installed_menu_bar = self.installed.borrow_mut();
+        let Some(installed_menu_bar) = installed_menu_bar.as_mut() else {
             return;
         };
         let columns = {
             let mut owner = self.owner.borrow_mut();
-            joined(columns(&installed.language), owner.draw())
+            joined(columns(&installed_menu_bar.language), owner.draw())
         };
-        let mut before = std::mem::take(&mut installed.drawn);
+        let mut before = std::mem::take(&mut installed_menu_bar.drawn);
         let drawn = columns.into_iter().map(|column| {
             let kept = before.iter().position(|(had, _)| *had == column);
             let item = match kept {
                 Some(at) => before.swap_remove(at).1,
-                None => installed.menu(&column, main),
+                None => installed_menu_bar.menu(&column, main),
             };
             (column, item)
         });
         let drawn: Vec<_> = drawn.collect();
-        installed.bar.removeAllItems();
+        installed_menu_bar.bar.removeAllItems();
         for (_, item) in &drawn {
-            installed.bar.addItem(item);
+            installed_menu_bar.bar.addItem(item);
         }
-        installed.drawn = drawn;
+        installed_menu_bar.drawn = drawn;
     }
 
     /// Whether entry `id` acts on the key the bar is offered, if it is offered one.
@@ -225,8 +225,8 @@ impl MenuBar {
         let offers = MacOSWindow::offers_the_handlers_key;
         let mut windows = self.windows.walk();
         let is_a_windows = windows.any(|it| MacOSWindow::among(&*it).is_some_and(offers));
-        let installed = self.installed.borrow();
-        let drawn = installed.iter().flat_map(|bar| &bar.drawn);
+        let installed_menu_bar = self.installed.borrow();
+        let drawn = installed_menu_bar.iter().flat_map(|bar| &bar.drawn);
         acts_on_offered_key(
             drawn.map(|(column, _)| column),
             id,
@@ -250,7 +250,7 @@ impl InstalledMenuBar {
     fn menu(&self, column: &JoinedColumn, main: MainThreadMarker) -> Retained<NSMenuItem> {
         let menu = self.submenu(&column.title, &column.rows, main);
         menu.setDelegate(Some(ProtocolObject::from_ref(&*self.keeper)));
-        match column.named {
+        match column.role {
             Some(MenuRole::Windows) => self.app.setWindowsMenu(Some(&menu)),
             Some(MenuRole::Help) => self.app.setHelpMenu(Some(&menu)),
             None => {}

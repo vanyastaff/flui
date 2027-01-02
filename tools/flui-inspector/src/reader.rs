@@ -122,8 +122,8 @@ impl Reader {
             // What a person asks for is read at once.
             let reads_window =
                 asked != Some(choice.sight) || (is_owed && self.timer.now() >= rested);
-            let is_described =
-                described == choice.chosen && is_due.is_none_or(|is_due| self.timer.now() < is_due);
+            let is_described = described == choice.chosen_item
+                && is_due.is_none_or(|is_due| self.timer.now() < is_due);
             let work_is_owed =
                 choice.records != recording || (choice.records && self.timer.now() >= work_is_due);
             if !reads_window && is_described && !work_is_owed {
@@ -148,39 +148,39 @@ impl Reader {
             let began = self.timer.now();
             let Choice {
                 sight,
-                chosen,
+                chosen_item,
                 records,
                 ..
             } = choice;
             // What a node says changes with the app. What led to a frame does not, and the app
             // holds it for so long only.
             // A turn that only reads the time line asks nothing else.
-            let asks_of_it =
-                !is_described || (reads_window && !matches!(chosen, Some(ChosenItem::Frame(_))));
+            let asks_of_it = !is_described
+                || (reads_window && !matches!(chosen_item, Some(ChosenItem::Frame(_))));
             let records = work_is_owed.then_some(records);
             let has_its_frame =
                 asked == Some(sight) && seen.is_some_and(|seen| seen.has_its_frame(told));
             if reads_window {
                 asked = Some(sight);
             }
-            let (back, chosen, answer) = self
+            let (back, chosen_item, answer) = self
                 .background
                 .compute(move || {
                     let answer = read(
                         &mut subject,
                         reads_window.then_some(sight),
-                        chosen.as_ref(),
+                        chosen_item.as_ref(),
                         asks_of_it,
                         records,
                     );
-                    (subject, chosen, answer)
+                    (subject, chosen_item, answer)
                 })
                 .into_future()
                 .await?;
             subject = back;
             let now = self.timer.now();
             match answer {
-                Ok((reading, told, recorded)) => {
+                Ok((reading, reported_item, recorded)) => {
                     if let Some(wanted) = records {
                         recording = wanted;
                         // An app that refused is asked again as one that could not be read is.
@@ -208,7 +208,7 @@ impl Reader {
                                 ((now - began) * REST).min(LONGEST_REST)
                             };
                     }
-                    match &told {
+                    match &reported_item {
                         ReportedItem::Nothing => {}
                         ReportedItem::OfFrame(_, Err(refusal))
                             if refusal.cure == Some(Cure::AMoment) =>
@@ -217,8 +217,8 @@ impl Reader {
                         }
                         ReportedItem::OfFrame(..) | ReportedItem::OfNode(_) => is_due = None,
                     }
-                    described = chosen;
-                    self.show(reading, told)?;
+                    described = chosen_item;
+                    self.show(reading, reported_item)?;
                 }
                 Err(error @ ReadError::Ended(_)) => return Err(error.into()),
                 Err(error) => {
@@ -238,7 +238,7 @@ impl Reader {
                     window: self.desk.window.peek(ctx, |window| *window)?,
                     tree: self.desk.look.tree.peek(ctx, |tree| *tree)?,
                 },
-                chosen: self.desk.look.chosen.peek(ctx, Clone::clone)?,
+                chosen_item: self.desk.look.chosen_item.peek(ctx, Clone::clone)?,
                 live: self.desk.live.peek(ctx, |live| *live)?,
                 records: self.desk.records.peek(ctx, |records| *records)?,
             })
@@ -283,12 +283,15 @@ impl Reader {
             }
             desk.strip.set(ctx, Some(strip))?;
             // A frame of another window or run is none of this strip.
-            let is_gone = desk.look.chosen.peek(ctx, |chosen| match chosen {
-                Some(ChosenItem::Frame(chosen)) => chosen.stage != stage,
-                Some(ChosenItem::Node(_)) | None => false,
-            })?;
+            let is_gone = desk
+                .look
+                .chosen_item
+                .peek(ctx, |chosen_item| match chosen_item {
+                    Some(ChosenItem::Frame(chosen)) => chosen.stage != stage,
+                    Some(ChosenItem::Node(_)) | None => false,
+                })?;
             if is_gone {
-                desk.look.chosen.set(ctx, None)?;
+                desk.look.chosen_item.set(ctx, None)?;
                 desk.look.asked.notify_one();
             }
             Ok(true)
@@ -297,7 +300,11 @@ impl Reader {
 
     /// Puts what was read on the desk. What was told of a node or a frame says nothing of whether
     /// the window can be read, so what stands in the way of that stays.
-    fn show(&self, reading: Option<Reading>, told: ReportedItem) -> Result<(), SignalError> {
+    fn show(
+        &self,
+        reading: Option<Reading>,
+        reported_item: ReportedItem,
+    ) -> Result<(), SignalError> {
         self.writer.write(|ctx| {
             if let Some(reading) = reading {
                 if let Some(scene) = reading.scene {
@@ -306,7 +313,7 @@ impl Reader {
                 }
                 self.desk.status.set_if_changed(ctx, Status::Reading)?;
             }
-            let said = match told {
+            let reply = match reported_item {
                 ReportedItem::OfNode(facts) => AppReply::OfNode(facts.into()),
                 ReportedItem::OfFrame(frame, code) => {
                     let code = code.map(Rc::new).map_err(|refusal| refusal.why);
@@ -314,7 +321,7 @@ impl Reader {
                 }
                 ReportedItem::Nothing => return Ok(()),
             };
-            self.desk.said.set(ctx, said)
+            self.desk.reply.set(ctx, reply)
         })
     }
 
@@ -347,7 +354,7 @@ impl Reader {
 #[derive(Debug)]
 struct Choice {
     sight: Sight,
-    chosen: Option<ChosenItem>,
+    chosen_item: Option<ChosenItem>,
     live: bool,
     /// Whether the app is to record the time line of the window.
     records: bool,
@@ -372,17 +379,17 @@ type Turn = (
     Option<Result<Sheet, Refusal>>,
 );
 
-/// The window `sight` names, if it is to be read, then what the app tells of `chosen`, if it
+/// The window `sight` names, if it is to be read, then what the app tells of `chosen_item`, if it
 /// `asks_of_it`, and then the time line it `records`, if that is asked or called off.
 fn read(
     subject: &mut Subject,
     sight: Option<Sight>,
-    chosen: Option<&ChosenItem>,
+    chosen_item: Option<&ChosenItem>,
     asks_of_it: bool,
     records: Option<bool>,
 ) -> Result<Turn, ReadError> {
     let reading = sight.map(|sight| subject.read(sight)).transpose()?;
-    let told = match chosen {
+    let reported_item = match chosen_item {
         _ if !asks_of_it => ReportedItem::Nothing,
         None => ReportedItem::OfNode(Vec::new()),
         Some(ChosenItem::Node(node)) => ReportedItem::OfNode(subject.read_facts(node)?),
@@ -394,5 +401,5 @@ fn read(
         Some(wanted) => subject.record(wanted)?,
         None => None,
     };
-    Ok((reading, told, recorded))
+    Ok((reading, reported_item, recorded))
 }

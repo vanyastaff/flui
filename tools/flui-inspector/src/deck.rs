@@ -190,7 +190,9 @@ impl Deck {
         self.look.pointed.set(ctx, None)?;
         if place.step != was.step {
             let element = self.steps()[place.step].element;
-            self.look.chosen.set_if_changed(ctx, element.map(pick))?;
+            self.look
+                .chosen_item
+                .set_if_changed(ctx, element.map(pick))?;
         }
         self.look.asked.notify_one();
         Ok(())

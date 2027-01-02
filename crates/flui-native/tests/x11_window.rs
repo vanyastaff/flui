@@ -1656,14 +1656,14 @@ mod cases {
         let _shown = frames();
 
         window.request_redraw();
-        let mut asked = Vec::new();
+        let mut frame_requests = Vec::new();
         settle("the frame asked for", &mut || {
-            asked.extend(frames());
-            !asked.is_empty()
+            frame_requests.extend(frames());
+            !frame_requests.is_empty()
         });
         assert!(
-            asked.iter().all(|request| !request.content_lost),
-            "a frame asked for with nothing uncovered says nothing was lost: {asked:?}"
+            frame_requests.iter().all(|request| !request.content_lost),
+            "a frame asked for with nothing uncovered says nothing was lost: {frame_requests:?}"
         );
 
         // Over the window's left half: a window covered whole reads occluded.

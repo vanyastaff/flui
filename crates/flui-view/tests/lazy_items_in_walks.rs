@@ -133,9 +133,9 @@ impl TreeObserver for MountLog {
 #[test]
 fn an_observer_attached_to_a_running_tree_is_told_of_the_items_of_a_lazy_list() {
     let (binding, _) = shown_list();
-    let told = Rc::new(MountLog::default());
-    binding.install_tree_observer(told.clone());
-    let told = told.0.take();
+    let mount_log = Rc::new(MountLog::default());
+    binding.install_tree_observer(mount_log.clone());
+    let told = mount_log.0.take();
     let mounted = binding.with_element_tree(|tree| {
         tree.iter_nodes()
             .map(|(id, node)| (id, node.parent(), node.slot()))

@@ -136,8 +136,10 @@ impl DevReloadHook for ScriptedReload {
         let report = match outcome {
             ReloadOutcome::Reassembled { version, .. } => ScriptedOutcome::Reassembled(*version),
             ReloadOutcome::Restarted {
-                version, unapplied, ..
-            } => ScriptedOutcome::Restarted(*version, *unapplied),
+                version,
+                unapplied_configuration,
+                ..
+            } => ScriptedOutcome::Restarted(*version, *unapplied_configuration),
             ReloadOutcome::RestartFailed {
                 version, reason, ..
             } => ScriptedOutcome::RestartFailed(*version, RestartReason::of(reason)),

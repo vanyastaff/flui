@@ -437,7 +437,7 @@ impl SyncClipboard for MemoryClipboard {
             Html(Arc<str>),
             Media(Mime, Arc<[u8]>),
         }
-        let found = {
+        let clipboard_item = {
             let state = self.state.borrow();
             let mut matched = None;
             for fmt in ask.formats() {
@@ -465,7 +465,7 @@ impl SyncClipboard for MemoryClipboard {
             }
             matched
         };
-        match found {
+        match clipboard_item {
             Some(ClipboardItem::Text(text)) => {
                 admit_payload_bytes(text.len() as u64, ask.limits())?;
                 Ok(Some(TransferPayload::Text(text.to_string())))

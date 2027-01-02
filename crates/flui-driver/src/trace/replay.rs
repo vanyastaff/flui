@@ -111,7 +111,7 @@ pub struct ReplayReport {
     /// The commands sent again.
     pub replayed: u64,
     /// The commands not sent, each with why.
-    pub skipped: Vec<SkippedCommand>,
+    pub skipped_commands: Vec<SkippedCommand>,
     /// The command the replay refused to send, which ended it: one that would send redacted
     /// text, or stop what the trace did not start.
     pub refused: Option<SkippedCommand>,
@@ -142,7 +142,7 @@ impl ReplayReport {
             && self.replayed > 0
             && self.unanswered.is_none()
             && self.divergence.is_none()
-            && self.skipped.is_empty()
+            && self.skipped_commands.is_empty()
             && self.refused.is_none()
     }
 }
@@ -281,7 +281,7 @@ pub fn replay(trace: &Trace, driver: &mut Driver) -> Result<ReplayReport> {
     for step in trace.steps() {
         let command = step.command;
         let Some(row) = method::find(&command.method) else {
-            report.skipped.push(SkippedCommand {
+            report.skipped_commands.push(SkippedCommand {
                 seq: command.seq,
                 method: command.method.clone(),
                 reason: "not a method of the protocol's table".into(),
@@ -289,7 +289,7 @@ pub fn replay(trace: &Trace, driver: &mut Driver) -> Result<ReplayReport> {
             continue;
         };
         if crate::compose::begins_or_ends_session(row.name) {
-            report.skipped.push(SkippedCommand {
+            report.skipped_commands.push(SkippedCommand {
                 seq: command.seq,
                 method: command.method.clone(),
                 reason: "it begins or ends a session, which the replay holds".into(),
@@ -297,7 +297,7 @@ pub fn replay(trace: &Trace, driver: &mut Driver) -> Result<ReplayReport> {
             continue;
         }
         if row.name == method::SessionCapabilities::NAME {
-            report.skipped.push(SkippedCommand {
+            report.skipped_commands.push(SkippedCommand {
                 seq: command.seq,
                 method: command.method.clone(),
                 reason: "it reports the host the trace ran on, which another host answers \

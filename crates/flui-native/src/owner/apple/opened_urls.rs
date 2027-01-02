@@ -76,7 +76,7 @@ mod tests {
     /// target and launch are what the delegate saw.
     #[test]
     fn apple_urls_split_into_links_and_documents() {
-        let opened = opened_by_urls(
+        let opened_items = opened_by_urls(
             [
                 "notes:///note/3",
                 "file:///Users/ana/Notes/a%20b.note",
@@ -91,22 +91,22 @@ mod tests {
             Launch::Cold,
         );
         assert_eq!(
-            opened.urls,
+            opened_items.urls,
             [
                 "notes:///note/3",
                 "https://notes.example.com/note/4?ref=mail"
             ]
         );
         assert_eq!(
-            opened.files,
+            opened_items.files,
             [
                 OpenedFile::new("/Users/ana/Notes/a b.note"),
                 OpenedFile::new("/Users/ana/Notes/Plan.rtfd/"),
                 OpenedFile::new("/Users/ana/upper.note"),
             ]
         );
-        assert_eq!(opened.target, OpenTarget::Application);
-        assert_eq!(opened.launch, Launch::Cold);
+        assert_eq!(opened_items.target, OpenTarget::Application);
+        assert_eq!(opened_items.launch, Launch::Cold);
 
         // A scene's URLs address its window.
         let window = WindowId::try_from_raw(7).expect("a nonzero id");

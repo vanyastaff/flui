@@ -52,7 +52,7 @@ pub(crate) fn installs_when_viewed(name: &Path) -> bool {
     })
 }
 
-/// Whether the file a launch opened, which holds `held` and whose final
+/// Whether the file a launch opened, which holds `path_contents` and whose final
 /// name is `final_name`, is a document Android may be handed.
 ///
 /// # Errors
@@ -60,8 +60,8 @@ pub(crate) fn installs_when_viewed(name: &Path) -> bool {
 /// [`LaunchError::NotADocument`] for anything but a regular file, and for
 /// one whose final name runs or installs when opened; `NotOnThisPlatform`
 /// for a folder, which no Android activity opens at a path.
-pub(crate) fn judge(held: PathContents, final_name: &Path) -> Result<(), LaunchError> {
-    match held {
+pub(crate) fn judge(path_contents: PathContents, final_name: &Path) -> Result<(), LaunchError> {
+    match path_contents {
         PathContents::Folder => Err(not_on_android()),
         PathContents::Other | PathContents::Unlinked => Err(LaunchError::NotADocument),
         PathContents::File if runs_when_opened(final_name) || installs_when_viewed(final_name) => {
@@ -116,10 +116,11 @@ pub(crate) fn not_run<T>(reason: NotRun) -> Result<T, LaunchError> {
 /// What [`open_error`] and [`judge`] refuse.
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 pub(crate) fn open_document(path: &Path) -> Result<(std::fs::File, String), LaunchError> {
-    let opened = super::opened::open(path).map_err(|error| open_error(error.raw_os_error()))?;
-    judge(opened.held, &opened.final_name)?;
-    let name = opened.file_name().ok_or(LaunchError::NotADocument)?;
-    Ok((opened.file, name))
+    let opened_path =
+        super::opened::open(path).map_err(|error| open_error(error.raw_os_error()))?;
+    judge(opened_path.path_contents, &opened_path.final_name)?;
+    let name = opened_path.file_name().ok_or(LaunchError::NotADocument)?;
+    Ok((opened_path.file, name))
 }
 
 #[cfg(target_os = "android")]

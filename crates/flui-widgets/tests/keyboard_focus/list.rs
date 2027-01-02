@@ -311,7 +311,7 @@ pub(crate) fn reaching_an_unbuilt_row_scrolls_through_the_nested_scroll_chain() 
     assert!(
         !probe.started().is_empty() && !probe.ended().is_empty(),
         "the move is a sequence of its own: {:?}",
-        probe.seen()
+        probe.scroll_events()
     );
     app.finish();
 }

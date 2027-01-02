@@ -74,7 +74,7 @@ impl OpenDialog {
         self.persons.borrow().get()
     }
 
-    fn asked(&self) -> PendingQuestion {
+    fn pending_question(&self) -> PendingQuestion {
         PendingQuestion {
             number: self.number,
             question: self.question.clone(),
@@ -168,13 +168,15 @@ impl OpenDialogs {
         self.table.borrow().get(&window).map(Rc::clone)
     }
 
-    fn is_current(&self, shown: &Rc<OpenDialog>) -> bool {
-        (self.table.borrow().get(&shown.window)).is_some_and(|entry| Rc::ptr_eq(entry, shown))
+    fn is_current(&self, open_dialog: &Rc<OpenDialog>) -> bool {
+        (self.table.borrow().get(&open_dialog.window))
+            .is_some_and(|entry| Rc::ptr_eq(entry, open_dialog))
     }
 
     /// The question `number` of `window`, while it is open.
     fn numbered(&self, window: WindowId, number: QuestionNumber) -> Option<Rc<OpenDialog>> {
-        self.current(window).filter(|shown| shown.number == number)
+        self.current(window)
+            .filter(|open_dialog| open_dialog.number == number)
     }
 
     fn changed(&self, window: WindowId, change: QuestionChange) {
@@ -187,22 +189,27 @@ impl OpenDialogs {
         }
     }
 
-    /// End `shown` if it is still its window's dialog, as `ending` says.
+    /// End `open_dialog` if it is still its window's dialog, as `ending` says.
     /// Returns whether it was.
     ///
     /// What it ends runs provider and caller code (the hold's drop, the
     /// refusal, the watch's drop), each after the table's borrow ends.
-    pub(super) fn end(&self, shown: &Rc<OpenDialog>, ending: Ending) -> bool {
-        self.end_with(shown, ending, || {})
+    pub(super) fn end(&self, open_dialog: &Rc<OpenDialog>, ending: Ending) -> bool {
+        self.end_with(open_dialog, ending, || {})
     }
 
     /// As [`end`](Self::end), running `deliver` once the window is free and before the system's
     /// dialog is dismissed.
-    fn end_with(&self, shown: &Rc<OpenDialog>, ending: Ending, deliver: impl FnOnce()) -> bool {
+    fn end_with(
+        &self,
+        open_dialog: &Rc<OpenDialog>,
+        ending: Ending,
+        deliver: impl FnOnce(),
+    ) -> bool {
         let current = {
             let mut table = self.table.borrow_mut();
-            match table.get(&shown.window) {
-                Some(entry) if Rc::ptr_eq(entry, shown) => table.remove(&shown.window),
+            match table.get(&open_dialog.window) {
+                Some(entry) if Rc::ptr_eq(entry, open_dialog) => table.remove(&open_dialog.window),
                 _ => None,
             }
         };
@@ -230,16 +237,16 @@ impl OpenDialogs {
         true
     }
 
-    /// Has the system show `shown`, if it was not asked to yet.
-    fn put_to_system(&self, shown: &Rc<OpenDialog>) {
-        let unshown = shown.unshown.borrow_mut().take();
+    /// Has the system show `open_dialog`, if it was not asked to yet.
+    fn put_to_system(&self, open_dialog: &Rc<OpenDialog>) {
+        let unshown = open_dialog.unshown.borrow_mut().take();
         let Some(ask) = unshown else {
             return;
         };
         let hold = ask();
-        if self.is_current(shown) {
-            *shown.persons.borrow_mut() = hold.persons();
-            shown.hold.set(Some(hold));
+        if self.is_current(open_dialog) {
+            *open_dialog.persons.borrow_mut() = hold.persons();
+            open_dialog.hold.set(Some(hold));
         } else {
             // The dialog ended while the backend showed it.
             drop(hold);
@@ -295,7 +302,7 @@ impl OpenDialogs {
         let replied = Rc::clone(&answer);
         let (backend_answered, backend_answer) = completions.pending();
         let modal_to = window.clone();
-        let shown = Rc::new(OpenDialog {
+        let open_dialog = Rc::new(OpenDialog {
             window: id,
             number: self.next_number(),
             question,
@@ -323,18 +330,20 @@ impl OpenDialogs {
             }),
             watch: Cell::new(None),
         });
-        self.table.borrow_mut().insert(id, Rc::clone(&shown));
+        self.table.borrow_mut().insert(id, Rc::clone(&open_dialog));
         let open = Rc::downgrade(self);
-        let closing = Rc::downgrade(&shown);
-        shown.watch.set(Some(window.lifetime().on_close(move || {
-            if let (Some(open), Some(shown)) = (open.upgrade(), closing.upgrade()) {
-                open.end(&shown, Ending::Refused(DialogError::WindowClosed));
-            }
-        })));
+        let closing = Rc::downgrade(&open_dialog);
+        open_dialog
+            .watch
+            .set(Some(window.lifetime().on_close(move || {
+                if let (Some(open), Some(open_dialog)) = (open.upgrade(), closing.upgrade()) {
+                    open.end(&open_dialog, Ending::Refused(DialogError::WindowClosed));
+                }
+            })));
 
         let open = Rc::downgrade(self);
         // Weak: the question holds the resolver this waits for until the system is asked.
-        let answered = Rc::downgrade(&shown);
+        let answered = Rc::downgrade(&open_dialog);
         let mut check = Some(check);
         backend_answered.on_complete(move |outcome| {
             // Runs once. A dialog that ended first (dismissed, answered by a client, its window
@@ -359,16 +368,16 @@ impl OpenDialogs {
         // out and the window is not left busy.
         let guard = DialogGuard {
             open: Rc::downgrade(self),
-            shown: Rc::downgrade(&shown),
+            open_dialog: Rc::downgrade(&open_dialog),
         };
         // The question is told of before the system is asked, whose code may panic or end it.
         let client = (self.runtime.get()).and_then(|runtime| runtime.questions.client());
         let is_kept = (client.as_ref()).is_some_and(|client| client.answers(id));
         if let Some(client) = client {
-            client.changed(id, QuestionChange::Asked(shown.number));
+            client.changed(id, QuestionChange::Asked(open_dialog.number));
         }
         if !is_kept {
-            self.put_to_system(&shown);
+            self.put_to_system(&open_dialog);
         }
         Dialog { completion, guard }
     }
@@ -380,20 +389,20 @@ impl OpenDialogs {
 
     /// The question of `asked`, if a client may answer it.
     fn answerable(&self, asked: &Weak<OpenDialog>) -> Result<Rc<OpenDialog>, ReplyRefused> {
-        let shown = (asked.upgrade())
-            .filter(|shown| self.is_current(shown))
+        let open_dialog = (asked.upgrade())
+            .filter(|open_dialog| self.is_current(open_dialog))
             .ok_or(ReplyRefused::Ended)?;
-        if shown.is_the_persons() {
+        if open_dialog.is_the_persons() {
             return Err(ReplyRefused::TheSystems);
         }
-        Ok(shown)
+        Ok(open_dialog)
     }
 
     /// Takes `reply` to `asked`, whose turn in the order of answers has come.
     fn take_reply(&self, asked: &Weak<OpenDialog>, reply: Reply, heard: Heard) {
-        let taken = self.answerable(asked).and_then(|shown| {
-            let (deliver, unwritten) = (shown.read)(reply)?;
-            if self.end_with(&shown, Ending::Answered, deliver) {
+        let taken = self.answerable(asked).and_then(|open_dialog| {
+            let (deliver, unwritten) = (open_dialog.read)(reply)?;
+            if self.end_with(&open_dialog, Ending::Answered, deliver) {
                 Ok(unwritten)
             } else {
                 Err(ReplyRefused::Ended)
@@ -420,12 +429,15 @@ impl OpenDialogs {
 
     /// Puts `asked` to the system if its client has gone and no reply of it is on its way.
     fn leave_to_system(&self, asked: &Weak<OpenDialog>) {
-        let Some(shown) = asked.upgrade().filter(|shown| self.is_current(shown)) else {
+        let Some(open_dialog) = asked
+            .upgrade()
+            .filter(|open_dialog| self.is_current(open_dialog))
+        else {
             return;
         };
         let client = (self.runtime.get()).and_then(|runtime| runtime.questions.client());
-        if !client.is_some_and(|client| client.answers(shown.window)) {
-            Asks::show(self, shown.window);
+        if !client.is_some_and(|client| client.answers(open_dialog.window)) {
+            Asks::show(self, open_dialog.window);
         }
     }
 
@@ -454,10 +466,10 @@ impl OpenDialogs {
             let slot = Arc::new(CrossThreadMutex::new(Some(heard)));
             let (theirs, read) = (Arc::clone(&slot), Arc::clone(&contents));
             let spawned = runtime.digests.spawn("flui-system-digest", move || {
-                let taken = digest(&read);
+                let reply_outcome = digest(&read);
                 let heard = theirs.lock().take();
                 if let Some(heard) = heard {
-                    let _ = heard.resolve(taken);
+                    let _ = heard.resolve(reply_outcome);
                 }
             });
             // The save is taken already, so a digest too many at once, or a thread the system does not
@@ -481,8 +493,10 @@ impl OpenDialogs {
     /// A look may wait on a stalled volume for good, so a question whose client went is not kept from
     /// the person for one: it is the system's while the look runs, and the first answer is the caller's.
     fn look_then_take(self: Rc<Self>, asked: Weak<OpenDialog>, reply: Reply, heard: Heard) {
-        if let Some(shown) = asked.upgrade() {
-            shown.replies.set(shown.replies.get().saturating_sub(1));
+        if let Some(open_dialog) = asked.upgrade() {
+            open_dialog
+                .replies
+                .set(open_dialog.replies.get().saturating_sub(1));
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -491,10 +505,10 @@ impl OpenDialogs {
 
             // What the question cannot have is refused by what it says alone: a look takes one of a
             // few places, and a stalled volume may hold it for good.
-            let named = self.answerable(&asked).and_then(|shown| {
-                let named = NamedItem::of(&shown.question, &reply);
+            let named = self.answerable(&asked).and_then(|open_dialog| {
+                let named = NamedItem::of(&open_dialog.question, &reply);
                 if named.is_some() {
-                    drop((shown.read)(reply.clone())?);
+                    drop((open_dialog.read)(reply.clone())?);
                 }
                 Ok(named)
             });
@@ -540,11 +554,15 @@ impl OpenDialogs {
 
 impl Asks for OpenDialogs {
     fn open_in(&self, window: WindowId) -> Option<PendingQuestion> {
-        self.current(window).map(|shown| shown.asked())
+        self.current(window)
+            .map(|open_dialog| open_dialog.pending_question())
     }
 
     fn number_in(&self, window: WindowId) -> Option<QuestionNumber> {
-        self.table.borrow().get(&window).map(|shown| shown.number)
+        self.table
+            .borrow()
+            .get(&window)
+            .map(|open_dialog| open_dialog.number)
     }
 
     fn answer(
@@ -554,18 +572,21 @@ impl Asks for OpenDialogs {
         reply: Reply,
         heard: Resolver<Result<ReplyOutcome, ReplyRefused>>,
     ) {
-        let (Some(runtime), Some(shown)) = (self.runtime.get(), self.numbered(window, number))
+        let (Some(runtime), Some(open_dialog)) =
+            (self.runtime.get(), self.numbered(window, number))
         else {
             let _ = heard.resolve(Err(ReplyRefused::Ended));
             return;
         };
-        shown.replies.set(shown.replies.get().saturating_add(1));
+        open_dialog
+            .replies
+            .set(open_dialog.replies.get().saturating_add(1));
         // Through a resolver, as a backend's answer: the owner settles both in the order they
         // arrived, so an answer of the system that is on its way stands.
         let (arrived, sent) = runtime.completions.pending::<Reply>();
         let table = Weak::clone(&runtime.itself);
         // Weak: a reply on its way keeps no caller waiting.
-        let mut waiting = Some((Rc::downgrade(&shown), heard));
+        let mut waiting = Some((Rc::downgrade(&open_dialog), heard));
         arrived.on_complete(move |outcome| {
             if let (Ok(reply), Some((asked, heard)), Some(table)) =
                 (outcome, waiting.take(), table.upgrade())
@@ -578,22 +599,25 @@ impl Asks for OpenDialogs {
     }
 
     fn show(&self, window: WindowId) {
-        let Some(shown) = self.current(window) else {
+        let Some(open_dialog) = self.current(window) else {
             return;
         };
         // A reply on its way is the client's answer: it is taken, or the question comes back here.
-        if shown.is_shown() || shown.replies.get() > 0 {
+        if open_dialog.is_shown() || open_dialog.replies.get() > 0 {
             return;
         }
-        if shown.needs_gesture {
+        if open_dialog.needs_gesture {
             let gone = Unsupported::of::<FileDialogCapability>(UnsupportedReason::Unavailable);
-            self.end(&shown, Ending::Refused(DialogError::Unsupported(gone)));
+            self.end(
+                &open_dialog,
+                Ending::Refused(DialogError::Unsupported(gone)),
+            );
             return;
         }
         let mut first = FirstPanic::new();
-        first.contain(|| self.put_to_system(&shown));
+        first.contain(|| self.put_to_system(&open_dialog));
         if first.is_held() {
-            first.contain(|| self.end(&shown, Ending::Lost));
+            first.contain(|| self.end(&open_dialog, Ending::Lost));
         }
         first.resume();
     }

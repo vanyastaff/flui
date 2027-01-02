@@ -310,7 +310,7 @@ impl ElementTree {
         // Last of what an application can time its code by (ADR-0541 §1).
         node.element_mut().drop_state(&mut failure);
 
-        owner.retired.push(node);
+        owner.retired_stack.push(node);
         failure.resume();
         true
     }

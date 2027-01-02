@@ -57,9 +57,9 @@ impl Ink {
         }
     }
 
-    fn failing(self, asked: DrawingQuestion) -> Self {
+    fn failing(self, drawing_question: DrawingQuestion) -> Self {
         Self {
-            fails: Some(asked),
+            fails: Some(drawing_question),
             ..self
         }
     }

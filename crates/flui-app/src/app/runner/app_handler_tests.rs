@@ -535,13 +535,13 @@ mod handler_containment {
     fn open_a_file(handler: &dyn AppHandler, owner: &OwnerPlatform) {
         use flui_platform::{Launch, OpenTarget, OpenedFile, OpenedItems};
 
-        let (opened, _) = OpenedItems::bounded(
+        let (opened_items, _) = OpenedItems::bounded(
             std::iter::empty::<String>(),
             [OpenedFile::new("/a.note")],
             OpenTarget::Application,
             Launch::Running,
         );
-        handler.opened(owner, opened);
+        handler.opened(owner, opened_items);
     }
 
     #[test]
@@ -758,13 +758,13 @@ mod handler_containment {
         jammed_app_method(|handler, owner| {
             use flui_platform::{Launch, OpenTarget, OpenedItems};
 
-            let (opened, _) = OpenedItems::bounded(
+            let (opened_items, _) = OpenedItems::bounded(
                 ["notes:///note/3".to_owned()],
                 [],
                 OpenTarget::Application,
                 Launch::Running,
             );
-            assert_eq!(handler.refused_links(owner, &opened), None);
+            assert_eq!(handler.refused_links(owner, &opened_items), None);
         });
     }
 }

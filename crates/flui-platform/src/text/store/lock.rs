@@ -284,7 +284,7 @@ impl CommitGate {
     /// (resumes it inside its own containment).
     #[must_use]
     pub fn take_failure(&self) -> Option<Box<dyn Any + Send>> {
-        self.take_parked().map(|parked| parked.payload)
+        self.take_parked().map(|held_failure| held_failure.payload)
     }
 
     /// [`Self::take_failure`], with whether the thread was unwinding when it
@@ -310,8 +310,8 @@ struct ParkedFailure(RefCell<Option<HeldFailure>>);
 
 impl Drop for ParkedFailure {
     fn drop(&mut self) {
-        if let Some(parked) = self.0.get_mut().take() {
-            flui_foundation::panic::discard_payload(parked.payload);
+        if let Some(held_failure) = self.0.get_mut().take() {
+            flui_foundation::panic::discard_payload(held_failure.payload);
         }
     }
 }

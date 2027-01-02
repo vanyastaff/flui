@@ -526,7 +526,10 @@ fn every_location_request_and_back_gesture_reaches_its_route() {
 /// lost.
 /// ```diff
 /// src/app/runner/window_routes.rs
-/// -            self.held.borrow_mut().popups.push_back((id, event));
+/// -            self.pending_arrivals
+/// -                .borrow_mut()
+/// -                .popups
+/// -                .push_back((id, event));
 /// -            self.deliver_held_popups();
 /// +            let _ = self.popup.call((id, event));
 /// ```
@@ -570,7 +573,10 @@ fn every_popup_report_reaches_its_route_in_order() {
 /// lost.
 /// ```diff
 /// src/app/runner/window_routes.rs
-/// -            self.held.borrow_mut().native_views.push_back((id, event));
+/// -            self.pending_arrivals
+/// -                .borrow_mut()
+/// -                .native_views
+/// -                .push_back((id, event));
 /// -            self.deliver_held_native_views();
 /// +            let _ = self.native_view.call((id, event));
 /// ```
@@ -828,7 +834,7 @@ mod runner_paths {
     /// presentation as it arrives.
     fn waiting(window: &(impl PlatformWindow + ?Sized)) -> Option<usize> {
         let routes = WindowRoutes::of(window);
-        let waiting = routes.held.borrow().inputs.len();
+        let waiting = routes.pending_arrivals.borrow().inputs.len();
         (waiting > 0 || !routes.input.is_set()).then_some(waiting)
     }
 

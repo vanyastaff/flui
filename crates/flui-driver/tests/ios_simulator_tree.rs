@@ -846,10 +846,10 @@ fn a_child_list_is_cut_only_past_its_bound_or_by_its_parent_gone() {
             }
         }
     };
-    let listed = |children: &[usize], cut: Option<WalkCutoff>| {
+    let listed = |children: &[usize], cutoff: Option<WalkCutoff>| {
         Ok(ChildList {
             children: children.to_vec(),
-            cut,
+            cutoff,
         })
     };
     let bound = Some(WalkCutoff::Bound);
@@ -886,13 +886,13 @@ fn the_walk_reads_its_depth_and_marks_what_lies_past_it() {
     let (mut whole, _) = chain(MAX_DEPTH);
     let walked = accessibility::walk_screen(&mut whole, &0).expect("walked");
     assert_eq!(levels_read(&walked.elements), MAX_DEPTH);
-    assert_eq!(walked.cut, None, "nothing lies past the depth");
+    assert_eq!(walked.cutoff, None, "nothing lies past the depth");
 
     let (mut deeper, deepest) = chain(MAX_DEPTH + 1);
     let walked = accessibility::walk_screen(&mut deeper, &0).expect("walked");
     assert_eq!(levels_read(&walked.elements), MAX_DEPTH);
     assert_eq!(
-        walked.cut,
+        walked.cutoff,
         Some(WalkCutoff::Bound),
         "a level lies past the depth"
     );
@@ -910,7 +910,7 @@ fn the_walk_reads_its_depth_and_marks_what_lies_past_it() {
     gone.nodes[deepest].gone_after = Some(0);
     let walked = accessibility::walk_screen(&mut gone, &0).expect("walked");
     assert_eq!(
-        walked.cut,
+        walked.cutoff,
         Some(WalkCutoff::ListGone),
         "an element gone before it said whether it has a child leaves its children unread"
     );
@@ -918,7 +918,7 @@ fn the_walk_reads_its_depth_and_marks_what_lies_past_it() {
     let (mut hung, deepest) = chain(MAX_DEPTH + 1);
     hung.nodes[deepest - 1].hung = true;
     assert_eq!(
-        accessibility::walk_screen(&mut hung, &0).map(|walk| walk.cut),
+        accessibility::walk_screen(&mut hung, &0).map(|walk| walk.cutoff),
         Err(ProviderError::Timeout),
         "the probe past the depth did not answer"
     );
@@ -941,12 +941,12 @@ fn the_walk_reads_its_budget_and_leaves_out_a_gone_element() {
     };
     let walked = accessibility::walk_screen(&mut flat(MAX_NODES), &0).expect("walked");
     assert_eq!(walked.elements.len(), MAX_NODES);
-    assert_eq!((walked.cut, walked.children_unread), (None, None));
+    assert_eq!((walked.cutoff, walked.children_unread), (None, None));
 
     let walked = accessibility::walk_screen(&mut flat(MAX_NODES + 1), &0).expect("walked");
     assert_eq!(walked.elements.len(), MAX_NODES);
     let bound = Some(WalkCutoff::Bound);
-    assert_eq!((walked.cut, walked.children_unread), (bound, bound));
+    assert_eq!((walked.cutoff, walked.children_unread), (bound, bound));
     assert!(!walked.met_gone, "a bound is no element gone");
 
     // Two wide levels share one budget: no level is past it, their sum is.
@@ -967,7 +967,7 @@ fn the_walk_reads_its_budget_and_leaves_out_a_gone_element() {
             .sum()
     }
     assert_eq!(count(&walked.elements), MAX_NODES, "the budget, in all");
-    assert_eq!(walked.cut, Some(WalkCutoff::Bound));
+    assert_eq!(walked.cutoff, Some(WalkCutoff::Bound));
 
     let mut gone = source(3);
     let list = gone.nodes[0].children[1];
@@ -984,7 +984,7 @@ fn the_walk_reads_its_budget_and_leaves_out_a_gone_element() {
         gone.nodes[list].children[1..]
     );
     let gap = Some(WalkCutoff::ElementGone);
-    assert_eq!((items.element.children_unread, walked.cut), (gap, gap));
+    assert_eq!((items.element.children_unread, walked.cutoff), (gap, gap));
     assert!(walked.met_gone);
 
     // A level the budget cuts, then an element of it gone while read: the bound outlasts the gap,
@@ -995,7 +995,7 @@ fn the_walk_reads_its_budget_and_leaves_out_a_gone_element() {
     both.nodes[first].gone = true;
     let walked = accessibility::walk_screen(&mut both, &0).expect("walked");
     assert_eq!(walked.elements[1].element.children_unread, bound);
-    assert_eq!(walked.cut, bound);
+    assert_eq!(walked.cutoff, bound);
     assert!(walked.met_gone, "an element went away as well");
     let screen = walked.screen(SCREEN);
     let like = &screen.elements[0];
@@ -1022,7 +1022,7 @@ fn the_walk_reads_its_budget_and_leaves_out_a_gone_element() {
     let walked = accessibility::walk_screen(&mut later, &0).expect("walked");
     assert_eq!(walked.elements[0].element.children_unread, gap);
     assert_eq!(walked.elements[1].element.children_unread, bound);
-    assert_eq!(walked.cut, bound);
+    assert_eq!(walked.cutoff, bound);
 }
 
 /// The walk marks a level read short the same way whatever stopped it: a parent gone mid-read
@@ -1032,14 +1032,14 @@ fn the_walk_reads_its_budget_and_leaves_out_a_gone_element() {
 #[test]
 fn a_level_read_short_is_marked_whatever_stopped_it() {
     let whole = accessibility::walk_screen(&mut source(3), &0).expect("walked");
-    assert_eq!((whole.cut, whole.children_unread), (None, None));
+    assert_eq!((whole.cutoff, whole.children_unread), (None, None));
     assert_eq!(whole.elements[1].children.len(), 3);
     assert_eq!(whole.elements[1].element.children_unread, None);
 
     let mut gone = source(3);
     gone.nodes[2].gone_after = Some(1);
     let walked = accessibility::walk_screen(&mut gone, &0).expect("walked");
-    assert_eq!(walked.cut, Some(WalkCutoff::ListGone));
+    assert_eq!(walked.cutoff, Some(WalkCutoff::ListGone));
     assert_eq!(walked.elements[1].children.len(), 1);
     assert_eq!(
         walked.elements[1].element.children_unread,
@@ -1049,7 +1049,7 @@ fn a_level_read_short_is_marked_whatever_stopped_it() {
     assert_eq!(walked.children_unread, None);
 
     let budget = accessibility::walk_screen(&mut source(MAX_NODES + 5), &0).expect("walked");
-    assert_eq!(budget.cut, Some(WalkCutoff::Bound));
+    assert_eq!(budget.cutoff, Some(WalkCutoff::Bound));
     assert_eq!(
         budget.elements[1].element.children_unread,
         Some(WalkCutoff::Bound),
@@ -1060,7 +1060,10 @@ fn a_level_read_short_is_marked_whatever_stopped_it() {
     screen_gone.nodes[0].gone_after = Some(1);
     let walked = accessibility::walk_screen(&mut screen_gone, &0).expect("walked");
     let list_gone = Some(WalkCutoff::ListGone);
-    assert_eq!((walked.children_unread, walked.cut), (list_gone, list_gone));
+    assert_eq!(
+        (walked.children_unread, walked.cutoff),
+        (list_gone, list_gone)
+    );
     let screen = walked.screen(SCREEN);
     let mut app = controls();
     rearrange(&mut app, |below| below.truncate(2));
@@ -1080,7 +1083,7 @@ fn a_level_read_short_is_marked_whatever_stopped_it() {
     for ended in [WalkCutoff::Bound, WalkCutoff::ListGone] {
         let mut cut = controls_screen(true);
         cut.children_unread = Some(ended);
-        cut.cut = Some(ended);
+        cut.cutoff = Some(ended);
         let projected = tree::read(&cut, &controls(), placing()).expect("read");
         assert_eq!(
             top(&projected).len(),
@@ -1096,7 +1099,7 @@ fn a_level_read_short_is_marked_whatever_stopped_it() {
     // announcer to the gap: its last elements are kept too, and the read is said to be short.
     let mut gap = controls_screen(true);
     gap.children_unread = Some(WalkCutoff::ElementGone);
-    gap.cut = Some(WalkCutoff::ElementGone);
+    gap.cutoff = Some(WalkCutoff::ElementGone);
     let projected = tree::read(&gap, &controls(), placing()).expect("read");
     assert_eq!(
         top(&projected).len(),
@@ -1114,7 +1117,7 @@ fn a_level_read_short_is_marked_whatever_stopped_it() {
         container.children_unread = container_cut;
         screen.elements = vec![container];
         screen.children_unread = screen_cut;
-        screen.cut = container_cut.max(screen_cut);
+        screen.cutoff = container_cut.max(screen_cut);
         tree::read(&screen, &controls(), placing()).expect("read")
     };
     for cause in [
@@ -1192,7 +1195,7 @@ fn a_gap_that_took_an_announcer_leaves_the_text_before_it() {
     gap.elements
         .extend(announcers(258.0, 222.0).into_iter().skip(1));
     gap.children_unread = Some(WalkCutoff::ElementGone);
-    gap.cut = Some(WalkCutoff::ElementGone);
+    gap.cutoff = Some(WalkCutoff::ElementGone);
     let read = tree::read(&gap, &controls(), placing()).expect("read");
     let names = names(&read);
     assert_eq!(names.len(), at + 2, "{names:?}");
@@ -2175,7 +2178,7 @@ fn a_press_refuses_a_lone_match_beside_an_element_gone_in_the_walk() {
     );
 
     let mut bounded = read.clone();
-    bounded.cut = Some(WalkCutoff::Bound);
+    bounded.cutoff = Some(WalkCutoff::Bound);
     let refused = tree::locate(&bounded, left).expect_err("a bound repeats");
     assert!(
         matches!(&refused, Error::Ambiguous { retry, .. } if *retry == Retry::Never),
@@ -2244,7 +2247,7 @@ fn an_element_gone_while_untrusted_is_the_permission_taken_back() {
     let (read, _) = gone_in_walk(false).expect("left out");
     assert_eq!(read.elements, Vec::<ScreenElement>::new());
     let gap = Some(WalkCutoff::ElementGone);
-    assert_eq!((read.cut, read.children_unread), (gap, gap), "{read:?}");
+    assert_eq!((read.cutoff, read.children_unread), (gap, gap), "{read:?}");
     refused(gone_in_walk(true));
 
     // A marked screen, which the search does not go into, whose list ends gone in the walk.
@@ -2272,7 +2275,7 @@ fn an_element_gone_while_untrusted_is_the_permission_taken_back() {
     let (read, _) = marked_list_gone(false).expect("read short");
     let list_gone = Some(WalkCutoff::ListGone);
     assert_eq!(
-        (read.cut, read.children_unread),
+        (read.cutoff, read.children_unread),
         (list_gone, list_gone),
         "{read:?}"
     );
@@ -2301,7 +2304,7 @@ fn an_element_gone_while_untrusted_is_the_permission_taken_back() {
         tree::read_screen(&mut windows, &request(), vec![window])
     };
     let (read, _) = deepest_gone(false).expect("read short");
-    assert_eq!(read.cut, Some(WalkCutoff::ListGone), "{read:?}");
+    assert_eq!(read.cutoff, Some(WalkCutoff::ListGone), "{read:?}");
     refused(deepest_gone(true));
 
     // A walk the budget alone cuts met no element gone: untrusted, it is a short read all the
@@ -2326,7 +2329,11 @@ fn an_element_gone_while_untrusted_is_the_permission_taken_back() {
     let (read, walk) =
         tree::read_screen(&mut windows, &request(), vec![window]).expect("a bound, read short");
     let bound = Some(WalkCutoff::Bound);
-    assert_eq!((read.cut, read.children_unread), (bound, bound), "{read:?}");
+    assert_eq!(
+        (read.cutoff, read.children_unread),
+        (bound, bound),
+        "{read:?}"
+    );
     assert!(!walk.met_gone);
 
     // The screen gone when its frame is read again: busy while trusted.
@@ -2883,7 +2890,7 @@ fn a_press_refuses_an_element_it_cannot_tell_apart() {
     assert!(matches!(refused, Error::Ambiguous { .. }), "{refused:?}");
     // A read that stopped short cannot show the one match is the only one, identifier or not.
     let mut short = controls_screen(true);
-    short.cut = Some(WalkCutoff::Bound);
+    short.cutoff = Some(WalkCutoff::Bound);
     let tagged_like = short.elements[1].clone();
     assert!(tagged_like.identifier.is_some());
     let refused = tree::locate(&short, &tagged_like).expect_err("a read stopped short");

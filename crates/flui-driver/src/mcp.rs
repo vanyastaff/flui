@@ -193,7 +193,7 @@ pub fn serve(
         },
         turns: Turns::default(),
         news: News::default(),
-        left: None,
+        departed_client: None,
     };
     let mut end = Ok(());
     while !server.is_done() {
@@ -286,12 +286,12 @@ struct Server {
     /// What happened to the connections, while no result that was sent has said so.
     news: News,
     /// Once the client left, or the process was told to end.
-    left: Option<DepartedClient>,
+    departed_client: Option<DepartedClient>,
 }
 
 impl Server {
     fn is_leaving(&self) -> bool {
-        matches!(self.left, Some(DepartedClient::Withdrawn(_)))
+        matches!(self.departed_client, Some(DepartedClient::Withdrawn(_)))
     }
 
     /// Whether nothing is left to do: the calls ended, and the client has read what it asked for,
@@ -308,7 +308,7 @@ impl Server {
         {
             self.calls.make(turn);
         }
-        if self.left.is_some() && self.turns.is_empty() {
+        if self.departed_client.is_some() && self.turns.is_empty() {
             self.calls.close();
         }
         self.input.read_on(&self.output);
@@ -316,19 +316,20 @@ impl Server {
 
     /// Until when it waits for an event.
     fn until(&self) -> Option<Instant> {
-        let left = self.left.map(DepartedClient::until);
+        let left = self.departed_client.map(DepartedClient::until);
         left.into_iter().chain(self.to_be_said_at()).min()
     }
 
     /// Whether a client that left is waited for no longer.
     fn is_overdue(&self) -> bool {
-        self.left.is_some_and(|left| Instant::now() >= left.until())
+        self.departed_client
+            .is_some_and(|departed_client| Instant::now() >= departed_client.until())
     }
 
     /// When the client is next to hear of a call that takes long: only once it read what it was sent,
     /// and never once it left, since a line it takes is what the server waits for then.
     fn to_be_said_at(&self) -> Option<Instant> {
-        let is_heard = self.left.is_none() && self.output.unwritten() == 0;
+        let is_heard = self.departed_client.is_none() && self.output.unwritten() == 0;
         is_heard.then(|| self.turns.to_be_said_at())?
     }
 
@@ -372,7 +373,7 @@ impl Server {
                 written
             }
             Event::Left => {
-                self.left = Some(DepartedClient::Answered(Instant::now() + ENDING));
+                self.departed_client = Some(DepartedClient::Answered(Instant::now() + ENDING));
                 Ok(())
             }
             Event::Stopped => {
@@ -384,7 +385,7 @@ impl Server {
 
     /// Waits for the next answer to a client that left for as long as for the one before.
     fn renew(&mut self) {
-        if let Some(DepartedClient::Answered(until)) = &mut self.left {
+        if let Some(DepartedClient::Answered(until)) = &mut self.departed_client {
             *until = Instant::now() + ENDING;
         }
     }
@@ -427,7 +428,7 @@ impl Server {
     fn leave(&mut self) {
         self.turns.withdraw_all();
         self.calls.leave();
-        self.left = Some(DepartedClient::Withdrawn(Instant::now() + LEAVING));
+        self.departed_client = Some(DepartedClient::Withdrawn(Instant::now() + LEAVING));
     }
 
     /// Ends a call: answers whoever still waits for it, or has it made anew.

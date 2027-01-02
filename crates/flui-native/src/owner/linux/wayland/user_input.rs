@@ -41,7 +41,7 @@ pub(crate) struct Inputs<Seat, Surface> {
     grabs: Vec<(UserInput<Seat, Surface>, u32)>,
     /// The grab a drag session started under, and whether it ended in a
     /// way no drag under it survives. See [`Self::watch`].
-    watched: Option<DragGrab<Seat>>,
+    drag_grab: Option<DragGrab<Seat>>,
 }
 
 /// The grab a drag session started under, by its seat and the serial of
@@ -60,7 +60,7 @@ impl<Seat, Surface> Default for Inputs<Seat, Surface> {
             last: None,
             last_left: false,
             grabs: Vec::new(),
-            watched: None,
+            drag_grab: None,
         }
     }
 }
@@ -138,13 +138,13 @@ impl<Seat: Clone + PartialEq, Surface: PartialEq> Inputs<Seat, Surface> {
             }
             *held > 0
         });
-        if let (Some(serial), Some(watched)) = (ended, self.watched.as_mut())
-            && watched.seat == *seat
-            && watched.serial == serial
+        if let (Some(serial), Some(drag_grab)) = (ended, self.drag_grab.as_mut())
+            && drag_grab.seat == *seat
+            && drag_grab.serial == serial
         {
             // A drag takes the pointer from its surface before any
             // release: one that reached the surface means none began.
-            watched.ended = true;
+            drag_grab.ended = true;
         }
     }
 
@@ -153,7 +153,7 @@ impl<Seat: Clone + PartialEq, Surface: PartialEq> Inputs<Seat, Surface> {
     /// here [`Self::watched_ended`] says whether it ended in a way no
     /// drag under it survives.
     pub(crate) fn watch(&mut self, seat: Seat, serial: u32) {
-        self.watched = Some(DragGrab {
+        self.drag_grab = Some(DragGrab {
             seat,
             serial,
             ended: false,
@@ -165,8 +165,8 @@ impl<Seat: Clone + PartialEq, Surface: PartialEq> Inputs<Seat, Surface> {
     /// so the compositor took no drag from it, or its seat went, taking
     /// any drag under it along.
     pub(crate) fn watched_ended(&self, seat: &Seat, serial: u32) -> bool {
-        self.watched.as_ref().is_some_and(|watched| {
-            watched.ended && watched.seat == *seat && watched.serial == serial
+        self.drag_grab.as_ref().is_some_and(|drag_grab| {
+            drag_grab.ended && drag_grab.seat == *seat && drag_grab.serial == serial
         })
     }
 
@@ -185,10 +185,10 @@ impl<Seat: Clone + PartialEq, Surface: PartialEq> Inputs<Seat, Surface> {
     /// cancelled by the compositor with its pointer, which the session
     /// hears and ends on at most once.
     pub(crate) fn pointer_gone(&mut self, seat: &Seat) {
-        if let Some(watched) = self.watched.as_mut()
-            && watched.seat == *seat
+        if let Some(drag_grab) = self.drag_grab.as_mut()
+            && drag_grab.seat == *seat
         {
-            watched.ended = true;
+            drag_grab.ended = true;
         }
         self.left(seat);
     }
@@ -202,10 +202,10 @@ impl<Seat: Clone + PartialEq, Surface: PartialEq> Inputs<Seat, Surface> {
         if self.last.as_ref().is_some_and(|last| last.seat == *seat) {
             self.last = None;
         }
-        if let Some(watched) = self.watched.as_mut()
-            && watched.seat == *seat
+        if let Some(drag_grab) = self.drag_grab.as_mut()
+            && drag_grab.seat == *seat
         {
-            watched.ended = true;
+            drag_grab.ended = true;
         }
     }
 

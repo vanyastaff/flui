@@ -143,7 +143,7 @@ impl PressedInput {
         time: EventTime,
     ) -> (Vec<PlatformInput>, ReleasedInput) {
         let mut batch = Vec::new();
-        let mut released = ReleasedInput::default();
+        let mut released_input = ReleasedInput::default();
         let own = device.gesture_is_of(&self);
         let cancels = self
             .pointers
@@ -152,13 +152,13 @@ impl PressedInput {
         if own || cancels {
             device.take_back(time, &mut batch);
         }
-        released.gestures = u32::from(own);
+        released_input.gestures = u32::from(own);
         for contact in self.pointers.iter().rev() {
             if contact.buttons != PointerButtons::NONE {
                 batch.push(PlatformInput::Pointer(PointerEvent::Cancel(
                     PointerCancel::new(contact.info(), time, CancelReason::Platform),
                 )));
-                released.pointers = released.pointers.saturating_add(1);
+                released_input.pointers = released_input.pointers.saturating_add(1);
             }
         }
         let mut keys = self.keys;
@@ -167,9 +167,9 @@ impl PressedInput {
                 KeyEvent::new(KeyState::Up, key, Code::Unidentified, time)
                     .with_modifiers(modifiers_of(&keys)),
             ));
-            released.keys = released.keys.saturating_add(1);
+            released_input.keys = released_input.keys.saturating_add(1);
         }
-        (batch, released)
+        (batch, released_input)
     }
 
     /// What it holds now of an act's input with `sources`, taken as that input starts: the
@@ -669,10 +669,10 @@ impl AgentInput {
                 let Some(Job::Release { reply, .. }) = jobs.pop_front() else {
                     unreachable!("BUG: the front job is a release");
                 };
-                let (batch, released) = leases
+                let (batch, released_input) = leases
                     .remove(&lease)
                     .map_or_else(Default::default, |held| held.let_go(device, stamp(now)));
-                return Turn::Released(batch, released, reply);
+                return Turn::Released(batch, released_input, reply);
             }
         };
         let held = leases.entry(injection.lease).or_default();
@@ -910,8 +910,8 @@ impl UiRuntime {
         caught: &mut FirstPanic,
     ) -> bool {
         let time = self.event_time_at(flui_foundation::MonotonicClock::now(&self.clock));
-        let stopped = state.agent_input.borrow_mut().stop(id, time);
-        let Some(StoppedInjection { injection, batch }) = stopped else {
+        let stopped_injection = state.agent_input.borrow_mut().stop(id, time);
+        let Some(StoppedInjection { injection, batch }) = stopped_injection else {
             return true;
         };
         caught.absorb(self.send_agent_input(state, batch).panic);
@@ -1013,12 +1013,12 @@ impl UiRuntime {
                     sent.resume();
                     return;
                 }
-                Turn::Released(batch, released, reply) => {
+                Turn::Released(batch, released_input, reply) => {
                     // Answered after its input went out, a panic in a handler included: the
                     // input was let go.
                     let mut sent = self.send_agent_input(state, batch);
                     sent.panic
-                        .contain(|| send_reply(&reply, None, Ok(released)));
+                        .contain(|| send_reply(&reply, None, Ok(released_input)));
                     sent.resume();
                 }
                 Turn::Played(batch, injection) => {

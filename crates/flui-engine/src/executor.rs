@@ -389,7 +389,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             shared,
             rebuilds: fault_rebuilds,
         };
-        let (drawn, after) = draw::draw(backend, held, state, |backend, id| {
+        let (draw_result, after) = draw::draw(backend, held, state, |backend, id| {
             let outcome = backend.render_immediate(id, scene, font_reset)?;
             // A lent scene settles nothing, so no record takes its counters.
             Ok((outcome, None))
@@ -397,12 +397,12 @@ impl<B: RasterBackend> RasterExecutor<B> {
         // A draw that reached the painter filled its pools, so the idle release
         // counts from it.
         let mut first = FirstPanic::new();
-        if drawn.painted() {
+        if draw_result.painted() {
             idle.drew(read_clock(&**clock, read_at, &mut first));
         }
         // The slot owes a full repaint whatever the outcome, a shown one included:
         // the screen shows a scene the slot's frames never described.
-        let answer = match drawn {
+        let answer = match draw_result {
             DrawResult::Shown { outcome, .. } => Ok(outcome),
             DrawResult::NotShown => Ok(PresentOutcome::NotShown),
             DrawResult::Refused { error, loss, .. } => {

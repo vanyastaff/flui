@@ -518,7 +518,7 @@ impl PipelineOwner {
         if let Some(owner_root) = token.vacated_owner_root {
             self.replace_root_id(Some(
                 self.render_tree
-                    .held(owner_root)
+                    .resolved_id(owner_root)
                     .expect("BUG: a relocated root was inserted into this tree"),
             ));
             self.semantics_root_vacated = token.semantics_root_vacated_before;

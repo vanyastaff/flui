@@ -41,8 +41,8 @@ pub(super) fn refuse_ink_outside<'list>(
             | DrawOp::ClipPath { .. } => hidden = true,
             _ if hidden => {}
             op => {
-                let inked = command.surely_inks();
-                let stays = match inked {
+                let inked_area = command.surely_inks();
+                let stays = match inked_area {
                     InkedArea::Everywhere => false,
                     InkedArea::Within(ink) if stands_upright(command.transform) => {
                         bound.contains_rect(&command.transform.transform_rect(&ink))
@@ -52,7 +52,7 @@ pub(super) fn refuse_ink_outside<'list>(
                 assert!(
                     stays,
                     "draw_within({stated:?}) draws outside its bounds: {op:?} inks \
-                     {inked:?} under {:?}",
+                     {inked_area:?} under {:?}",
                     command.transform
                 );
             }

@@ -308,7 +308,7 @@ impl<S> Headless<S> {
         let mut outcome = WaitOutcome::default();
         outcome.scope = SettleScope::Complete;
         outcome.end = loop {
-            let unsettled = host.unsettled();
+            let unsettled = host.unsettled_causes();
             if unsettled.is_empty() {
                 break WaitEnd::Satisfied;
             }
@@ -598,7 +598,7 @@ impl<S> Headless<S> {
         if checks.left_behind
             && let Some(host) = &self.host
         {
-            let unsettled = host.unsettled();
+            let unsettled = host.unsettled_causes();
             if !unsettled.is_empty() {
                 let check = Check::new(
                     "left_behind",

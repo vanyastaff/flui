@@ -296,7 +296,7 @@ fn upload_map(
     max_side: u32,
 ) -> (wgpu::TextureView, usize, Option<PendingMipmaps>) {
     let pixels = gain_map.pixels();
-    let (format, stored) = match pixels.channels() {
+    let (format, texel_storage) = match pixels.channels() {
         GainMapChannels::Three => (wgpu::TextureFormat::Rgba8Unorm, TexelStorage::Rgba8),
         _ => (wgpu::TextureFormat::R8Unorm, TexelStorage::R8),
     };
@@ -328,8 +328,13 @@ fn upload_map(
     });
     if level > 0 {
         let own = [pixels.width(), pixels.height()];
-        Reduction::new(pixels.data(), (stored, Mean::Plain), own, [width, height])
-            .write(queue, &texture);
+        Reduction::new(
+            pixels.data(),
+            (texel_storage, Mean::Plain),
+            own,
+            [width, height],
+        )
+        .write(queue, &texture);
     } else {
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -342,7 +347,7 @@ fn upload_map(
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 // A stored texel takes at most eight bytes.
-                bytes_per_row: Some(stored.bytes() as u32 * width),
+                bytes_per_row: Some(texel_storage.bytes() as u32 * width),
                 rows_per_image: Some(height),
             },
             size,

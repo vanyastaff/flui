@@ -227,8 +227,8 @@ fn a_burst_of_keymap_changes_reads_the_keymap_once() {
         probes.set(probes.get() + 1);
         sequence - probes.get()
     };
-    let hear = |heard: LiveEvent| {
-        let event = match heard {
+    let hear = |live_event: LiveEvent| {
+        let event = match live_event {
             LiveEvent::Change => Event::XkbMapNotify(MapNotifyEvent::default()),
             LiveEvent::Key => Event::XinputKeyPress(KeyPressEvent::default()),
         };

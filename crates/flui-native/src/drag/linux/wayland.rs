@@ -297,10 +297,10 @@ impl State {
             VecDeque<RepresentationRequest>,
         ) = std::mem::take(&mut self.waiting)
             .into_iter()
-            .partition(|wanted| wanted.id == id);
+            .partition(|representation_request| representation_request.id == id);
         self.waiting = kept;
-        for wanted in stale {
-            after.gone(wanted.completer);
+        for representation_request in stale {
+            after.gone(representation_request.completer);
         }
         self.offers.remove(&id)
     }
@@ -416,7 +416,7 @@ impl FetchMessage {
 /// unwinds before it posts its outcome posts [`TransferError::SourceGone`]
 /// as it ends, so its request is answered and its place freed.
 struct FetchPlace {
-    fetched: Arc<FetchMessage>,
+    fetch_message: Arc<FetchMessage>,
     ticket: FetchTicket,
     posted: bool,
 }
@@ -424,14 +424,14 @@ struct FetchPlace {
 impl FetchPlace {
     fn post(mut self, outcome: Result<TransferPayload, TransferError>) {
         self.posted = true;
-        self.fetched.post(self.ticket, outcome);
+        self.fetch_message.post(self.ticket, outcome);
     }
 }
 
 impl Drop for FetchPlace {
     fn drop(&mut self) {
         if !self.posted {
-            self.fetched
+            self.fetch_message
                 .post(self.ticket, Err(TransferError::SourceGone));
         }
     }
@@ -449,7 +449,7 @@ pub(crate) struct SeatDrag {
     /// The writes of a session's data under way.
     writers: pipe::Writers,
     /// What the fetch threads hand back.
-    fetched: Arc<FetchMessage>,
+    fetch_message: Arc<FetchMessage>,
     /// What the seats' devices recorded, delivered on the loop's turn.
     wires: RefCell<VecDeque<(WlSeat, DragWire)>>,
     /// What a session's data source recorded, delivered on the loop's turn.
@@ -489,44 +489,46 @@ impl SeatDrag {
     /// Start the waiting requests the fetches have room for.
     fn start_waiting(&self, state: &mut State, after: &mut After) {
         while state.fetches.len() < MAX_TRANSFERS {
-            let Some(wanted) = state.waiting.pop_front() else {
+            let Some(representation_request) = state.waiting.pop_front() else {
                 return;
             };
-            if wanted.completer.is_cancelled() {
-                after.gone(wanted.completer);
+            if representation_request.completer.is_cancelled() {
+                after.gone(representation_request.completer);
                 continue;
             }
-            let Some(offer) = state.offers.get(&wanted.id) else {
-                after.gone(wanted.completer);
+            let Some(offer) = state.offers.get(&representation_request.id) else {
+                after.gone(representation_request.completer);
                 continue;
             };
             // Minted before the request goes out, so a source is never asked
             // for bytes no fetch would read.
             let Ok(ticket) = state.tickets.next().map(FetchTicket) else {
-                after.gone(wanted.completer);
+                after.gone(representation_request.completer);
                 continue;
             };
             let (reader, writer) = match rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC) {
                 Ok(ends) => ends,
                 Err(error) => {
                     after.warnings.push(FetchWarning::NoPipe(error));
-                    after.gone(wanted.completer);
+                    after.gone(representation_request.completer);
                     continue;
                 }
             };
             // The type as the source offered it.
-            offer.proxy.receive(wanted.mime.clone(), writer.as_fd());
+            offer
+                .proxy
+                .receive(representation_request.mime.clone(), writer.as_fd());
             // The source holds the write end once the request is sent.
             drop(writer);
             after.sent = true;
             // A thread that cannot be made drops its place unposted, which
             // posts an outcome no fetch takes.
             let place = FetchPlace {
-                fetched: Arc::clone(&self.fetched),
+                fetch_message: Arc::clone(&self.fetch_message),
                 ticket,
                 posted: false,
             };
-            let (kind, limit) = (wanted.kind, wanted.limit);
+            let (kind, limit) = (representation_request.kind, representation_request.limit);
             let spawned = std::thread::Builder::new()
                 .name("flui-wayland-drop".to_owned())
                 .spawn(move || {
@@ -540,12 +542,12 @@ impl SeatDrag {
             match spawned {
                 Ok(_) => state.fetches.push(Fetch {
                     ticket,
-                    id: wanted.id,
-                    completer: Some(wanted.completer),
+                    id: representation_request.id,
+                    completer: Some(representation_request.completer),
                 }),
                 Err(error) => {
                     after.warnings.push(FetchWarning::NoThread(error));
-                    after.gone(wanted.completer);
+                    after.gone(representation_request.completer);
                 }
             }
         }
@@ -564,7 +566,7 @@ impl SeatDrag {
         let drag = Rc::new(Self {
             state: RefCell::default(),
             writers: pipe::Writers::new(MAX_TRANSFERS),
-            fetched: Arc::new(FetchMessage {
+            fetch_message: Arc::new(FetchMessage {
                 wake,
                 mailbox: Mutex::default(),
             }),
@@ -588,7 +590,7 @@ impl SeatDrag {
             offer.end();
         }
         if after.sent {
-            (self.fetched.wake)();
+            (self.fetch_message.wake)();
         }
         // A request accepted before the handler failed is still answered.
         let mut failure = FirstPanic::new();
@@ -930,7 +932,7 @@ impl SeatDrag {
     /// their offers retired first, and start the waiting ones their places
     /// free.
     fn deliver_fetches(&self) {
-        let done = self.fetched.take();
+        let done = self.fetch_message.take();
         if done.is_empty() {
             return;
         }
@@ -1093,7 +1095,7 @@ impl WaylandDrag for SeatDrag {
         }
         // Each request was answered as its offer retired: the outcomes posted
         // are dropped here, and one posted from now on as it comes.
-        let unanswered = self.fetched.close();
+        let unanswered = self.fetch_message.close();
         let deliveries = std::mem::take(&mut *self.deliveries.borrow_mut());
         drop((windows, deliveries, unanswered));
         self.release_session();
@@ -1126,11 +1128,11 @@ impl DragTransport for SeatDrag {
             // cancelled completers after the borrow ends (ADR-0287).
             let mut pruned_completers = Vec::new();
             let mut kept = std::collections::VecDeque::with_capacity(state.waiting.len());
-            while let Some(wanted) = state.waiting.pop_front() {
-                if wanted.completer.is_cancelled() {
-                    pruned_completers.push(wanted.completer);
+            while let Some(representation_request) = state.waiting.pop_front() {
+                if representation_request.completer.is_cancelled() {
+                    pruned_completers.push(representation_request.completer);
                 } else {
-                    kept.push_back(wanted);
+                    kept.push_back(representation_request);
                 }
             }
             state.waiting = kept;
@@ -1170,7 +1172,7 @@ impl DragTransport for SeatDrag {
         if changed {
             // Nothing asks again: the source hears the change now.
             self.answer(id);
-            (self.fetched.wake)();
+            (self.fetch_message.wake)();
         }
     }
 

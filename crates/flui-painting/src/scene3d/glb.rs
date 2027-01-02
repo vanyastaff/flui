@@ -193,19 +193,19 @@ fn read_model(
     let mut buffers = Buffers::read(root, files)?;
     let materials = materials::read_materials(root, &buffers)?;
     let meshes = meshes::read_meshes(root, &mut buffers, &materials)?;
-    let placed = nodes::place(root, &meshes)?;
-    let skins = skins::read_skins(root, &buffers, &placed)?;
-    let motions = animations(root, &buffers, &placed)?;
-    if placed.held.is_empty() {
+    let placed_nodes = nodes::place(root, &meshes)?;
+    let skins = skins::read_skins(root, &buffers, &placed_nodes)?;
+    let motions = animations(root, &buffers, &placed_nodes)?;
+    if placed_nodes.instance_motions.is_empty() {
         return Err(GlbError::EmptyScene);
     }
     let parts = ModelParts {
-        scene: placed.scene,
-        nodes: placed.nodes,
-        held: placed.held,
+        scene: placed_nodes.scene,
+        nodes: placed_nodes.nodes,
+        instance_motions: placed_nodes.instance_motions,
         skins,
-        weights: placed.weights,
-        lights: placed.lights,
+        weights: placed_nodes.weights,
+        lights: placed_nodes.lights,
         motions,
     };
     Model3d::try_new(parts).ok_or(GlbError::MalformedChunk)

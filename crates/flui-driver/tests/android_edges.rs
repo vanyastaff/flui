@@ -1336,11 +1336,11 @@ fn a_forward_never_takes_over_another_sessions_port() {
         .reply("forward --no-rebind", AdbReply::new(0, ""));
     let app = AndroidApp::try_new(PACKAGE, "a.B").expect("an app");
     let mut lane = AndroidLane::connect(adb.device(), PACKAGE).expect("connects");
-    let started = lane.start(&app).expect("the third port is free");
+    let started_app = lane.start(&app).expect("the third port is free");
     let asked = adb.commands("forward --no-rebind");
     assert_eq!(asked.len(), 3, "{asked:?}");
     let made = local_spec(&asked[2]);
-    let flui_driver::Endpoint::Forwarded(address) = started.endpoint else {
+    let flui_driver::Endpoint::Forwarded(address) = started_app.endpoint else {
         panic!("a forwarded endpoint");
     };
     assert_eq!(made, format!("tcp:{}", address.port()));

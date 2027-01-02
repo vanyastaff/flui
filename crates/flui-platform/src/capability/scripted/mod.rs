@@ -118,7 +118,7 @@ struct CoreState {
     debts: Vec<(NonZeroU64, ScenarioFailure)>,
     audited: Vec<Weak<dyn Audit>>,
     /// What the last `verify` returned.
-    acknowledged: AcknowledgedReads,
+    acknowledged_reads: AcknowledgedReads,
 }
 
 /// What [`Scenario::verify`] returned: how far each append-only list had
@@ -293,14 +293,14 @@ impl Scenario {
             failures.push(failure);
         }
         let mut scheduled = BTreeSet::new();
-        for (&(at, seq), timed) in &state.timeline {
+        for (&(at, seq), timed_change) in &state.timeline {
             scheduled.insert(seq);
             failures.push(ScenarioFailure::NotReached {
-                what: timed.what.clone(),
+                what: timed_change.what.clone(),
                 at,
             });
         }
-        state.acknowledged = AcknowledgedReads {
+        state.acknowledged_reads = AcknowledgedReads {
             events: state.events.len(),
             reports: reports.len(),
             dropped_reports,
@@ -404,40 +404,40 @@ impl Drop for Core {
             return;
         }
         let state = self.state.get_mut();
-        let acknowledged = &state.acknowledged;
+        let acknowledged_reads = &state.acknowledged_reads;
         // Every script is gone by now: each held this scenario alive, and
         // handed its debts to `debts` as it dropped.
         let mut unacknowledged: Vec<ScenarioFailure> = state
             .events
-            .get(acknowledged.events..)
+            .get(acknowledged_reads.events..)
             .unwrap_or_default()
             .to_vec();
         unacknowledged.extend(
             reports
-                .get(acknowledged.reports..)
+                .get(acknowledged_reads.reports..)
                 .unwrap_or_default()
                 .iter()
                 .cloned(),
         );
-        if dropped_reports > acknowledged.dropped_reports {
+        if dropped_reports > acknowledged_reads.dropped_reports {
             unacknowledged.push(ScenarioFailure::ReportsDropped {
-                dropped: dropped_reports - acknowledged.dropped_reports,
+                dropped: dropped_reports - acknowledged_reads.dropped_reports,
             });
         }
         unacknowledged.extend(
             state
                 .debts
                 .iter()
-                .filter(|(id, _)| !acknowledged.debts.contains(id))
+                .filter(|(id, _)| !acknowledged_reads.debts.contains(id))
                 .map(|(_, failure)| failure.clone()),
         );
         unacknowledged.extend(
             state
                 .timeline
                 .iter()
-                .filter(|((_, seq), _)| !acknowledged.scheduled.contains(seq))
-                .map(|(&(at, _), timed)| ScenarioFailure::NotReached {
-                    what: timed.what.clone(),
+                .filter(|((_, seq), _)| !acknowledged_reads.scheduled.contains(seq))
+                .map(|(&(at, _), timed_change)| ScenarioFailure::NotReached {
+                    what: timed_change.what.clone(),
                     at,
                 }),
         );

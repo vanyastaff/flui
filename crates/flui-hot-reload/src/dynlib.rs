@@ -128,7 +128,7 @@ pub(crate) fn file_revision(path: &Path) -> Option<std::time::SystemTime> {
 /// a rebuild with the same bytes lands under the same name and revision.
 #[derive(Debug)]
 pub(crate) struct LoadRefusal {
-    refused: Option<RefusedLibrary>,
+    refused_library: Option<RefusedLibrary>,
     retry: std::time::Duration,
 }
 
@@ -152,7 +152,7 @@ impl LoadRefusal {
     /// A refusal that tries an unchanged refused artifact again after `retry`.
     pub(crate) fn with_retry(retry: std::time::Duration) -> Self {
         Self {
-            refused: None,
+            refused_library: None,
             retry,
         }
     }
@@ -172,27 +172,29 @@ impl LoadRefusal {
     ) -> Option<T> {
         let revision = file_revision(path);
         let same_artifact = self
-            .refused
+            .refused_library
             .as_ref()
-            .is_some_and(|refused| refused.path == path && refused.revision == revision);
+            .is_some_and(|refused_library| {
+                refused_library.path == path && refused_library.revision == revision
+            });
         if same_artifact
             && self
-                .refused
+                .refused_library
                 .as_ref()
-                .is_some_and(|refused| refused.at.elapsed() < self.retry)
+                .is_some_and(|refused_library| refused_library.at.elapsed() < self.retry)
         {
             return None;
         }
         let at = std::time::Instant::now();
         match load(path) {
             Ok(loaded) => {
-                self.refused = None;
+                self.refused_library = None;
                 Some(loaded)
             }
             Err(error) => {
                 // The refusal is recorded before the subscriber runs, so a
                 // subscriber that panics leaves this revision refused.
-                self.refused = Some(RefusedLibrary {
+                self.refused_library = Some(RefusedLibrary {
                     path: path.to_path_buf(),
                     revision,
                     at,

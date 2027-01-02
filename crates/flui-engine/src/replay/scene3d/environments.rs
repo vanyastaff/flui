@@ -43,7 +43,7 @@ impl EnvironmentMaps {
         frame: u64,
     ) -> wgpu::TextureView {
         let (creations, bytes) = (&mut self.creations, &mut self.bytes);
-        let uploaded = self.maps.entry(map.id()).or_insert_with(|| {
+        let uploaded_environment = self.maps.entry(map.id()).or_insert_with(|| {
             let size = map.texels().len() as u64 * u64::from(TEXEL_BYTES);
             *creations = creations.saturating_add(1);
             *bytes = bytes.saturating_add(size);
@@ -53,8 +53,8 @@ impl EnvironmentMaps {
                 last_used_frame: frame,
             }
         });
-        uploaded.last_used_frame = frame;
-        uploaded.view.clone()
+        uploaded_environment.last_used_frame = frame;
+        uploaded_environment.view.clone()
     }
 
     pub(super) fn bytes(&self) -> u64 {

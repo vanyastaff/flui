@@ -129,13 +129,13 @@ impl std::fmt::Debug for NativeView {
 /// The state of a [`NativeView`]: the view the window made for it.
 pub struct NativeViewState {
     stands: SubtreeAnchor,
-    heard: Rc<ViewChange>,
+    view_change: Rc<ViewChange>,
 }
 
 impl std::fmt::Debug for NativeViewState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NativeViewState")
-            .field("view", &self.heard.view)
+            .field("view", &self.view_change.view)
             .finish_non_exhaustive()
     }
 }
@@ -256,20 +256,20 @@ impl ViewChange {
     }
 }
 
-/// Opens the view of `source` in the window of `ctx`, whose word on it goes to `heard`.
+/// Opens the view of `source` in the window of `ctx`, whose word on it goes to `view_change`.
 fn open(
     ctx: &dyn LifecycleContext,
     source: &NativeViewSource,
     stands: &SubtreeAnchor,
-    heard: &Rc<ViewChange>,
+    view_change: &Rc<ViewChange>,
 ) -> Result<WindowNativeView, NativeViewError> {
     let window = ctx.window().ok_or_else(|| {
         NativeViewError::Platform("the interface is shown in no window".to_owned())
     })?;
-    let heard: Weak<ViewChange> = Rc::downgrade(heard);
+    let view_change: Weak<ViewChange> = Rc::downgrade(view_change);
     let opened = window.open_native_view(source.clone(), stands.clone(), move |event| {
-        if let Some(heard) = heard.upgrade() {
-            heard.hear(event);
+        if let Some(view_change) = view_change.upgrade() {
+            view_change.hear(event);
         }
     });
     opened.map_err(|error: SubmitError| match error.unsupported() {
@@ -283,7 +283,7 @@ impl StatefulView for NativeView {
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         let stands = SubtreeAnchor::new();
-        let heard = Rc::new(ViewChange {
+        let view_change = Rc::new(ViewChange {
             view: OnceCell::new(),
             stop: RefCell::new(self.stop()),
             has_keyboard: Cell::new(false),
@@ -294,33 +294,36 @@ impl StatefulView for NativeView {
             writer: ctx.writer_source(),
         });
         let opened = self.source.as_ref();
-        match opened.map(|source| open(ctx, source, &stands, &heard)) {
+        match opened.map(|source| open(ctx, source, &stands, &view_change)) {
             None => {}
             Some(Ok(view)) => {
-                let is_first = heard.view.set(view).is_ok();
+                let is_first = view_change.view.set(view).is_ok();
                 debug_assert!(is_first, "BUG: a widget opens one view");
             }
             Some(Err(error)) => {
                 // After the frame: a build writes no signal.
-                let heard = Rc::downgrade(&heard);
+                let view_change = Rc::downgrade(&view_change);
                 if let Some(frame) = ctx.post_frame_handle() {
                     let _ = frame.schedule(move |_: &_| {
-                        if let Some(heard) = heard.upgrade() {
-                            heard.hear(NativeViewEvent::Gone(error));
+                        if let Some(view_change) = view_change.upgrade() {
+                            view_change.hear(NativeViewEvent::Gone(error));
                         }
                     });
                 }
             }
         }
-        NativeViewState { stands, heard }
+        NativeViewState {
+            stands,
+            view_change,
+        }
     }
 }
 
 impl ViewState<NativeView> for NativeViewState {
     fn build(&self, view: &NativeView, ctx: &dyn BuildContext) -> impl IntoView {
-        let is_ready = self.heard.is_ready.get(ctx);
-        let opened = self.heard.view.get().filter(|_| is_ready);
-        let is_seen = self.heard.is_placed.get(ctx);
+        let is_ready = self.view_change.is_ready.get(ctx);
+        let opened = self.view_change.view.get().filter(|_| is_ready);
+        let is_seen = self.view_change.is_placed.get(ctx);
         let mut filling = SizedBox::expand();
         if let Some(placeholder) = view.placeholder.as_ref() {
             filling = filling.child(TickerMode::new(placeholder.clone()).enabled(!is_seen));
@@ -331,16 +334,16 @@ impl ViewState<NativeView> for NativeViewState {
             is_seen,
             child: Child::some(filling.into_view()),
         };
-        let heard = Rc::downgrade(&self.heard);
+        let view_change = Rc::downgrade(&self.view_change);
         // The view says by itself whether it has the focus.
         let stop = Focus::new(place)
-            .focus_node(Rc::clone(&self.heard.stop.borrow()))
+            .focus_node(Rc::clone(&self.view_change.stop.borrow()))
             .include_semantics(false)
             .can_request_focus(opened.is_some())
             .descendants_are_focusable(!is_seen)
             .on_focus_change(move |_ctx, _has_focus| {
-                if let Some(heard) = heard.upgrade() {
-                    heard.focus_moved();
+                if let Some(view_change) = view_change.upgrade() {
+                    view_change.focus_moved();
                 }
             });
         LimitedBox::new(UNBOUNDED.0, UNBOUNDED.1).child(stop)
@@ -349,10 +352,10 @@ impl ViewState<NativeView> for NativeViewState {
     fn did_update_view(&mut self, old_view: &NativeView, new_view: &NativeView) {
         let node = |view: &NativeView| view.focus_node.as_ref().map(Rc::as_ptr);
         if node(old_view) != node(new_view) {
-            self.heard.stop.replace(new_view.stop());
+            self.view_change.stop.replace(new_view.stop());
         }
         let latest = new_view.on_event.clone();
-        commit(&self.heard.on_event, |on_event, outbox| {
+        commit(&self.view_change.on_event, |on_event, outbox| {
             outbox.release(std::mem::replace(on_event, latest));
         });
     }

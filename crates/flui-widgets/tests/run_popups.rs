@@ -110,30 +110,30 @@ impl PageLog {
     }
 }
 
-fn app(stack: Vec<AppRoute>, seen: &Rc<PageLog>) -> Router<AppRoute> {
-    let seen = Rc::clone(seen);
+fn app(stack: Vec<AppRoute>, page_log: &Rc<PageLog>) -> Router<AppRoute> {
+    let page_log = Rc::clone(page_log);
     Router::new(
         AppRoute::Home,
         move |route: &AppRoute, ctx: &dyn BuildContext| {
-            *seen.router.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
-            *seen.outer.borrow_mut() = NavigatorHandle::maybe_of(ctx);
+            *page_log.router.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+            *page_log.outer.borrow_mut() = NavigatorHandle::maybe_of(ctx);
             if !matches!(route, AppRoute::Settings(_)) {
                 return SizedBox::new(10.0, 10.0).boxed();
             }
-            let tapped = Rc::clone(&seen);
+            let tapped = Rc::clone(&page_log);
             let bar = GestureDetector::new()
                 .on_tap(move |_ctx| tapped.bar_taps.set(tapped.bar_taps.get() + 1))
                 .child(ColoredBox::new(Color::rgb(10, 20, 30)));
-            let seen = Rc::clone(&seen);
+            let page_log = Rc::clone(&page_log);
             let outlet = Outlet::new(move |pane: &PaneRoute, ctx: &dyn BuildContext| {
-                *seen.run.borrow_mut() = Router::<PaneRoute>::of(ctx).ok();
-                *seen.inner.borrow_mut() = NavigatorHandle::maybe_of(ctx);
+                *page_log.run.borrow_mut() = Router::<PaneRoute>::of(ctx).ok();
+                *page_log.inner.borrow_mut() = NavigatorHandle::maybe_of(ctx);
                 if *pane == PaneRoute::Index {
                     return SizedBox::new(10.0, 10.0).boxed();
                 }
-                *seen.privacy.borrow_mut() = PageHandle::of(ctx);
+                *page_log.privacy.borrow_mut() = PageHandle::of(ctx);
                 Focus::new(SizedBox::new(10.0, 10.0))
-                    .focus_node(Rc::clone(&seen.field))
+                    .focus_node(Rc::clone(&page_log.field))
                     .boxed()
             });
             Column::new(vec![
@@ -148,10 +148,10 @@ fn app(stack: Vec<AppRoute>, seen: &Rc<PageLog>) -> Router<AppRoute> {
 
 /// The app on `[Home, Index, Privacy]`.
 fn open() -> (Tester, Rc<PageLog>) {
-    let seen = PageLog::new();
-    let mut t = Tester::mount(app(vec![AppRoute::Home, index(), privacy()], &seen));
+    let page_log = PageLog::new();
+    let mut t = Tester::mount(app(vec![AppRoute::Home, index(), privacy()], &page_log));
     settle(&mut t);
-    (t, seen)
+    (t, page_log)
 }
 
 fn settle(t: &mut Tester) {
@@ -167,27 +167,31 @@ fn dialog() -> PopupRoute<i32> {
 
 #[test]
 fn a_popup_of_a_page_in_an_outlet_covers_the_bar_of_the_shell() {
-    let (mut t, seen) = open();
+    let (mut t, page_log) = open();
     t.perform(&tap_at(BAR));
     settle(&mut t);
-    assert_eq!(seen.bar_taps.get(), 1, "the bar takes a tap");
+    assert_eq!(page_log.bar_taps.get(), 1, "the bar takes a tap");
 
-    let result = seen.privacy().push_popup(dialog()).expect("a popup");
+    let result = page_log.privacy().push_popup(dialog()).expect("a popup");
     settle(&mut t);
-    assert_eq!(seen.routes(), (3, 2), "above the shell, not in the Outlet");
+    assert_eq!(
+        page_log.routes(),
+        (3, 2),
+        "above the shell, not in the Outlet"
+    );
     t.perform(&tap_at(BAR));
     settle(&mut t);
-    assert_eq!(seen.bar_taps.get(), 1, "the barrier takes the tap");
-    assert_eq!(seen.routes(), (2, 2), "which closes the popup");
+    assert_eq!(page_log.bar_taps.get(), 1, "the barrier takes the tap");
+    assert_eq!(page_log.routes(), (2, 2), "which closes the popup");
     assert_eq!(result.try_take(), Some(None));
 }
 
 #[test]
 fn a_popup_of_a_popup_on_the_outlets_navigator_goes_above_the_shell() {
-    let (mut t, seen) = open();
+    let (mut t, page_log) = open();
     let menu = Rc::new(RefCell::new(None));
     let opened = Rc::clone(&menu);
-    let inner = seen.inner.borrow().clone().expect("a page was built");
+    let inner = page_log.inner.borrow().clone().expect("a page was built");
     drop(
         inner.push(PopupRoute::<()>::new(move |ctx, _animation, _secondary| {
             *opened.borrow_mut() = PageHandle::of(ctx);
@@ -195,11 +199,11 @@ fn a_popup_of_a_popup_on_the_outlets_navigator_goes_above_the_shell() {
         })),
     );
     settle(&mut t);
-    assert_eq!(seen.routes(), (2, 3), "the menu");
+    assert_eq!(page_log.routes(), (2, 3), "the menu");
     let menu = menu.borrow().clone().expect("the menu was built");
     drop(menu.push_popup(dialog()).expect("a popup"));
     settle(&mut t);
-    assert_eq!(seen.routes(), (3, 3));
+    assert_eq!(page_log.routes(), (3, 3));
 }
 
 /// A way back while a popup is up: whether it was handled.
@@ -209,27 +213,31 @@ type Back = fn(&PageLog, &mut Tester) -> bool;
 fn each_way_back_takes_the_popup_and_leaves_the_stack() {
     let ways: [(&str, Back); 3] = [
         ("a system Back", |_, t| t.platform().system_back()),
-        ("the Router pops", |seen, _| seen.router().pop() == Ok(true)),
-        ("the run pops", |seen, _| seen.run().pop() == Ok(true)),
+        ("the Router pops", |page_log, _| {
+            page_log.router().pop() == Ok(true)
+        }),
+        ("the run pops", |page_log, _| {
+            page_log.run().pop() == Ok(true)
+        }),
     ];
     for (name, back) in ways {
-        let seen = PageLog::new();
+        let page_log = PageLog::new();
         let stack = vec![AppRoute::Home, index(), privacy()];
-        let mut t = Tester::mount(app(stack.clone(), &seen));
+        let mut t = Tester::mount(app(stack.clone(), &page_log));
         settle(&mut t);
-        let page = seen.privacy();
+        let page = page_log.privacy();
         let result = page.push_popup(dialog()).expect("a popup");
         settle(&mut t);
         assert!(!page.is_current(), "{name}: the popup covers the page");
         assert!(!page.maybe_pop(), "{name}");
         assert_eq!(page.pop(), Ok(false), "{name}: the page stays under it");
-        assert_eq!(seen.routes(), (3, 2), "{name}");
+        assert_eq!(page_log.routes(), (3, 2), "{name}");
 
-        assert!(back(&seen, &mut t), "{name}");
+        assert!(back(&page_log, &mut t), "{name}");
         settle(&mut t);
-        assert_eq!(seen.routes(), (2, 2), "{name}: the popup went");
+        assert_eq!(page_log.routes(), (2, 2), "{name}: the popup went");
         assert_eq!(result.try_take(), Some(None), "{name}");
-        assert_eq!(seen.router().stack(), stack, "{name}");
+        assert_eq!(page_log.router().stack(), stack, "{name}");
         assert!(page.is_current(), "{name}");
         assert_eq!(page.pop(), Ok(true), "{name}: then the page pops");
     }
@@ -243,70 +251,73 @@ fn an_edit_that_moves_an_entry_takes_the_popup_with_it() {
     let edits: [Edit; 4] = [
         (
             "the run goes to its index",
-            |seen| seen.run().go("/").expect("a location of the run"),
+            |page_log| page_log.run().go("/").expect("a location of the run"),
             vec![AppRoute::Home, index()],
         ),
         (
             "the run replaces its top",
-            |seen| seen.run().replace(PaneRoute::Index).expect("an edit"),
+            |page_log| page_log.run().replace(PaneRoute::Index).expect("an edit"),
             vec![AppRoute::Home, index(), index()],
         ),
         (
             "the Router pushes a page of the run",
-            |seen| seen.router().push(index()).expect("an edit"),
+            |page_log| page_log.router().push(index()).expect("an edit"),
             vec![AppRoute::Home, index(), privacy(), index()],
         ),
         (
             "the Router leaves the run",
-            |seen| seen.router().go("/login").expect("a location"),
+            |page_log| page_log.router().go("/login").expect("a location"),
             vec![AppRoute::Home, AppRoute::Login],
         ),
     ];
     for (name, edit, left) in edits {
-        let (mut t, seen) = open();
-        let result = seen.privacy().push_popup(dialog()).expect("a popup");
+        let (mut t, page_log) = open();
+        let result = page_log.privacy().push_popup(dialog()).expect("a popup");
         settle(&mut t);
-        assert_eq!(seen.routes(), (3, 2), "{name}: above the shell");
-        edit(&seen);
+        assert_eq!(page_log.routes(), (3, 2), "{name}: above the shell");
+        edit(&page_log);
         settle(&mut t);
-        assert_eq!(seen.router().stack(), left, "{name}");
-        assert_eq!(seen.routes().0, 2, "{name}: no popup is left");
+        assert_eq!(page_log.router().stack(), left, "{name}");
+        assert_eq!(page_log.routes().0, 2, "{name}: no popup is left");
         assert_eq!(result.try_take(), Some(None), "{name}");
     }
 }
 
 #[test]
 fn the_field_a_popup_took_the_focus_from_has_it_again_once_it_closes() {
-    let (mut t, seen) = open();
-    let _ = seen.field.request_focus();
+    let (mut t, page_log) = open();
+    let _ = page_log.field.request_focus();
     settle(&mut t);
-    assert!(seen.field.has_primary_focus());
+    assert!(page_log.field.has_primary_focus());
     let handle = Rc::new(RefCell::new(None));
     let opened = Rc::clone(&handle);
     let popup = PopupRoute::<i32>::new(move |ctx, _animation, _secondary| {
         *opened.borrow_mut() = PageHandle::of(ctx);
         SizedBox::new(10.0, 10.0).boxed()
     });
-    let result = seen.privacy().push_popup(popup).expect("a popup");
+    let result = page_log.privacy().push_popup(popup).expect("a popup");
     settle(&mut t);
-    assert_eq!(seen.routes(), (3, 2));
-    assert!(!seen.field.has_primary_focus(), "the popup has the focus");
+    assert_eq!(page_log.routes(), (3, 2));
+    assert!(
+        !page_log.field.has_primary_focus(),
+        "the popup has the focus"
+    );
     let popup = handle.borrow().clone().expect("the popup was built");
     assert_eq!(popup.pop_with(7), Ok(true));
     settle(&mut t);
     assert_eq!(result.try_take(), Some(Some(7)));
-    assert!(seen.field.has_primary_focus());
+    assert!(page_log.field.has_primary_focus());
 }
 
 #[test]
 fn a_page_that_left_its_outlet_opens_no_popup() {
-    let (mut t, seen) = open();
-    let page = seen.privacy();
+    let (mut t, page_log) = open();
+    let page = page_log.privacy();
     assert_eq!(page.pop(), Ok(true));
     settle(&mut t);
     assert_eq!(page.push_popup(dialog()).err(), Some(PageError::Gone));
     // The `Outlet` leaves with its shell.
-    assert_eq!(seen.router().go("/login"), Ok(()));
+    assert_eq!(page_log.router().go("/login"), Ok(()));
     settle(&mut t);
     assert_eq!(page.push_popup(dialog()).err(), Some(PageError::Gone));
 }
@@ -317,19 +328,19 @@ type Leave = fn(&PageLog, &PageHandle);
 #[test]
 fn a_page_whose_run_left_opens_no_popup_while_the_shell_goes() {
     let ways: [(&str, Leave); 2] = [
-        ("an edit leaves the run", |seen, _| {
-            seen.router().go("/login").expect("a location");
+        ("an edit leaves the run", |page_log, _| {
+            page_log.router().go("/login").expect("a location");
         }),
         ("the run's last page pops", |_, page| {
             assert_eq!(page.pop(), Ok(true));
         }),
     ];
     for (name, leave) in ways {
-        let seen = PageLog::new();
-        let mut t = Tester::mount(app(vec![AppRoute::Home, privacy()], &seen));
+        let page_log = PageLog::new();
+        let mut t = Tester::mount(app(vec![AppRoute::Home, privacy()], &page_log));
         settle(&mut t);
-        let page = seen.privacy();
-        leave(&seen, &page);
+        let page = page_log.privacy();
+        leave(&page_log, &page);
         assert_eq!(
             page.push_popup(dialog()).err(),
             Some(PageError::Gone),
@@ -343,10 +354,10 @@ fn a_page_whose_run_left_opens_no_popup_while_the_shell_goes() {
 fn a_swipe_released_under_a_popup_settles_the_page_back() {
     let at = |step: u32| LogicalPoint::new(f64::from(step) * 100.0 + 4.0, 200.0);
     for popup in [false, true] {
-        let seen = PageLog::new();
+        let page_log = PageLog::new();
         let stack = vec![AppRoute::Home, index(), privacy()];
         let mut t = Tester::mount(
-            PageTransitions::new(app(stack.clone(), &seen))
+            PageTransitions::new(app(stack.clone(), &page_log))
                 .page(Rc::new(ParallaxPageTransition::new())),
         );
         settle(&mut t);
@@ -354,7 +365,7 @@ fn a_swipe_released_under_a_popup_settles_the_page_back() {
         finger.press(&mut t, at(0));
         finger.sweep(&mut t, &[at(1), at(2), at(3)]);
         if popup {
-            drop(seen.privacy().push_popup(dialog()).expect("a popup"));
+            drop(page_log.privacy().push_popup(dialog()).expect("a popup"));
             t.pump_for(FRAME);
         }
         finger.move_to(&mut t, at(7));
@@ -362,6 +373,6 @@ fn a_swipe_released_under_a_popup_settles_the_page_back() {
         settle(&mut t);
         settle(&mut t);
         let left = if popup { &stack[..] } else { &stack[..2] };
-        assert_eq!(seen.router().stack(), left, "popup: {popup}");
+        assert_eq!(page_log.router().stack(), left, "popup: {popup}");
     }
 }

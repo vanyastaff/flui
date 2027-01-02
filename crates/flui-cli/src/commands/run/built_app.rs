@@ -43,7 +43,7 @@ pub(in crate::commands) struct BuiltApp {
     package: String,
     /// The directory of that package.
     directory: PathBuf,
-    built: StagedBuild,
+    staged_build: StagedBuild,
     environment: Vec<(OsString, OsString)>,
     /// The directory of the project, which it is started in.
     root: PathBuf,
@@ -90,17 +90,17 @@ impl BuiltApp {
         require_one_instance(root, &host, &selected.built_package(), &build.features)?;
         interrupt::listen();
         let mut staging = None;
-        let mut built = build_staged(&build, root, None, verbose, &mut staging, of);
-        if let (Err(errors), Some(feature)) = (&built, counts_heap)
+        let mut staged_build = build_staged(&build, root, None, verbose, &mut staging, of);
+        if let (Err(errors), Some(feature)) = (&staged_build, counts_heap)
             && allocates_by_itself(errors)
         {
             let _ = ui::warning(
                 "the application has an allocator of its own: built again without counting what it holds in memory",
             );
             build.features.retain(|asked| *asked != feature);
-            built = build_staged(&build, root, None, verbose, &mut staging, of);
+            staged_build = build_staged(&build, root, None, verbose, &mut staging, of);
         }
-        let (Ok(built), Some(staging)) = (built, staging) else {
+        let (Ok(staged_build), Some(staging)) = (staged_build, staging) else {
             return Err(if of.stop().is_set() {
                 CliError::Interrupted
             } else {
@@ -111,7 +111,7 @@ impl BuiltApp {
             });
         };
         let toolchain = launch::toolchain_libraries();
-        let mut command = built.command(toolchain.as_deref());
+        let mut command = staged_build.command(toolchain.as_deref());
         with_asset_root(&mut command, root);
         let environment = command
             .get_envs()
@@ -121,7 +121,7 @@ impl BuiltApp {
             name: selected.name().to_owned(),
             package: selected.built_package().name,
             directory: selected.directory().to_path_buf(),
-            built,
+            staged_build,
             environment,
             root: root.to_path_buf(),
             _staging: staging,
@@ -146,7 +146,7 @@ impl BuiltApp {
     /// A start of it, as `flui run` starts it.
     pub(in crate::commands) fn launch(&self) -> Launch {
         self.environment.iter().fold(
-            Launch::executable(self.built.program()).current_dir(&self.root),
+            Launch::executable(self.staged_build.program()).current_dir(&self.root),
             |launch, (name, value)| launch.env(name, value),
         )
     }

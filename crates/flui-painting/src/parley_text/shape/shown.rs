@@ -115,7 +115,7 @@ pub(in crate::parley_text) struct ShownLine<'l> {
     pub(in crate::parley_text) width: f32,
     /// and how far that hangs.
     pub(in crate::parley_text) hang: f32,
-    pub(super) hidden: Option<&'l HiddenText>,
+    pub(super) hidden_text: Option<&'l HiddenText>,
     pub(super) ellipsis_width: f32,
     /// The hyphen it ends with.
     pub(super) hyphen: Option<Hyphen>,
@@ -141,20 +141,23 @@ pub(in crate::parley_text) enum Shows<'l> {
 impl<'l> ShownLine<'l> {
     /// What the line shows, from the left.
     pub(in crate::parley_text) fn pieces(&self) -> impl Iterator<Item = Piece<'l>> + use<'l> {
-        let (hidden, ellipsis_width, hyphen) = (self.hidden, self.ellipsis_width, self.hyphen);
+        let (hidden_text, ellipsis_width, hyphen) =
+            (self.hidden_text, self.ellipsis_width, self.hyphen);
         let mut right = self.start;
         self.line.clusters().filter_map(move |cluster| {
             let rtl = cluster.is_rtl();
             let past = hyphen.filter(|hyphen| hyphen.stands == Stands::Past);
             let past = advance_beside(past, &cluster);
-            let (advance, shows) = match hidden {
-                Some(hidden) if hidden.bytes.contains(&cluster.text_range().start) => {
-                    if cluster.text_range().start != hidden.at {
+            let (advance, shows) = match hidden_text {
+                Some(hidden_text) if hidden_text.bytes.contains(&cluster.text_range().start) => {
+                    if cluster.text_range().start != hidden_text.at {
                         return None;
                     }
-                    (ellipsis_width, Shows::Ellipsis(&hidden.bytes))
+                    (ellipsis_width, Shows::Ellipsis(&hidden_text.bytes))
                 }
-                Some(hidden) if hidden.carriage_return == Some(cluster.text_range().start) => {
+                Some(hidden_text)
+                    if hidden_text.carriage_return == Some(cluster.text_range().start) =>
+                {
                     (0.0, Shows::Cluster(cluster))
                 }
                 _ => (
@@ -174,7 +177,7 @@ impl<'l> ShownLine<'l> {
         })
     }
 
-    /// Adds to `placed`, for each glyph of the line in the order its runs come in, what `place`
+    /// Adds to `placements`, for each glyph of the line in the order its runs come in, what `place`
     /// makes of the byte its cluster starts at and how far it is moved: `across` until what is
     /// hidden, and past it by what the ellipsis is wider than that. `None` for a hidden one.
     /// Answers where the ellipsis stands.
@@ -182,23 +185,28 @@ impl<'l> ShownLine<'l> {
         &self,
         mut across: f32,
         place: impl Fn(usize, f32) -> Option<GlyphPlacement>,
-        placed: &mut PlacedGlyphs,
+        placements: &mut PlacedGlyphs,
     ) -> Option<f32> {
         let mut ellipsis_at = None;
         let mut set = self.start - across;
         for cluster in self.line.clusters() {
             let after = advance_beside(self.hyphen, &cluster);
             let (start, advance) = (cluster.text_range().start, cluster.advance());
-            let hidden = self.hidden.filter(|hidden| hidden.bytes.contains(&start));
-            if let Some(hidden) = hidden {
-                if start == hidden.at {
+            let hidden_text = self
+                .hidden_text
+                .filter(|hidden_text| hidden_text.bytes.contains(&start));
+            if let Some(hidden_text) = hidden_text {
+                if start == hidden_text.at {
                     ellipsis_at = Some(set + across);
                     across += self.ellipsis_width;
                 }
                 across -= advance;
             }
             set += advance;
-            let to = hidden.is_none().then(|| place(start, across)).flatten();
+            let to = hidden_text
+                .is_none()
+                .then(|| place(start, across))
+                .flatten();
             let of_cluster = self.hyphen.filter(|hyphen| hyphen.at == start);
             let to = to.map(|to| GlyphPlacement {
                 hyphen: of_cluster
@@ -206,11 +214,11 @@ impl<'l> ShownLine<'l> {
                     .map(|hyphen| ShownHyphen::InPlace(hyphen.glyph)),
                 ..to
             });
-            placed.extend((0..cluster.glyph_count()).map(|_| to));
+            placements.extend((0..cluster.glyph_count()).map(|_| to));
             if let Some(hyphen) = of_cluster.filter(|hyphen| hyphen.stands == Stands::Past)
                 && to.is_some()
                 // The last letter of a ligature has no glyph of its own.
-                && let Some(Some(last)) = placed.last_mut()
+                && let Some(Some(last)) = placements.last_mut()
             {
                 last.hyphen = Some(ShownHyphen::Past {
                     glyph: hyphen.glyph,
@@ -218,8 +226,9 @@ impl<'l> ShownLine<'l> {
                 });
             }
             across += after;
-            let is_carriage_return = |hidden: &HiddenText| hidden.carriage_return == Some(start);
-            if self.hidden.is_some_and(is_carriage_return) {
+            let is_carriage_return =
+                |hidden_text: &HiddenText| hidden_text.carriage_return == Some(start);
+            if self.hidden_text.is_some_and(is_carriage_return) {
                 across -= advance;
             }
         }
@@ -230,9 +239,9 @@ impl<'l> ShownLine<'l> {
     /// ellipsis stands for below the line.
     pub(in crate::parley_text) fn text_range(&self, end: usize) -> Range<usize> {
         let range = self.line.text_range();
-        let shown = self
-            .hidden
-            .map_or(range.end, |hidden| range.end.max(hidden.bytes.end));
+        let shown = self.hidden_text.map_or(range.end, |hidden_text| {
+            range.end.max(hidden_text.bytes.end)
+        });
         let end = shown.min(end);
         range.start.min(end)..end
     }
@@ -272,7 +281,7 @@ impl ParagraphLayout {
                 start,
                 width,
                 hang,
-                hidden: stands.cut.and_then(|cut| cut.hidden.as_ref()),
+                hidden_text: stands.cut.and_then(|cut| cut.hidden_text.as_ref()),
                 ellipsis_width,
                 hyphen,
             }
@@ -286,7 +295,7 @@ impl ParagraphLayout {
             .as_ref()
             .map_or(&[][..], |cutting| &cutting.lines);
         cuts.iter()
-            .filter_map(|cut| Some(cut.hidden.as_ref()?.bytes.clone()))
+            .filter_map(|cut| Some(cut.hidden_text.as_ref()?.bytes.clone()))
     }
 
     /// Where a line that shows `cut` starts in the paragraph's box, the white space it ends with

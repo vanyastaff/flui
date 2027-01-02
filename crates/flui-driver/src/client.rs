@@ -249,9 +249,9 @@ pub fn call_by_name<C: Connection>(
                 "the connection drives window {driven}, and the call names window {window}"
             )));
         }
-        let performed = connection.perform(&actions)?;
+        let action_report = connection.perform(&actions)?;
         return answered(serde_json::to_value(json!({
-            "via": performed.via, "effect": performed.effect, "observed": performed.observed,
+            "via": action_report.via, "effect": action_report.effect, "observed": action_report.observed,
         })));
     }
     macro_rules! window_methods {

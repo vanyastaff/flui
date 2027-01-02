@@ -36,7 +36,7 @@ impl LongTextPainter {
     /// How large the last layout made the text.
     #[expect(clippy::panic, reason = "documented precondition: layout() runs first")]
     fn measured(&self, query: &str) -> Size<f64> {
-        match &self.laid {
+        match &self.layout_validity {
             LayoutValidity::Whole(_, size) => *size,
             LayoutValidity::InPart(_) | LayoutValidity::No => panic!(
                 "BUG: LongTextPainter::layout() must be called before {query}() and after every \

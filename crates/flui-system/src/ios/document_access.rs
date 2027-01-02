@@ -127,11 +127,11 @@ pub(super) fn picked(name: &str, contents: Arc<[u8]>) -> Result<PickedFile, Dial
 /// [`DialogError::NotInFilter`]. A pick whose type could not be read is
 /// not refused for that.
 pub(super) fn admit_judged(
-    judged: impl IntoIterator<Item = ItemVerdict>,
+    item_verdict: impl IntoIterator<Item = ItemVerdict>,
 ) -> Result<(), DialogError> {
-    if judged
+    if item_verdict
         .into_iter()
-        .any(|judged| judged == ItemVerdict::Refused)
+        .any(|item_verdict| item_verdict == ItemVerdict::Refused)
     {
         Err(DialogError::NotInFilter)
     } else {

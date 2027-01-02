@@ -85,12 +85,12 @@ pub(crate) fn run(
         NotStarted::Program(error) => Failure::Start(error),
         NotStarted::Kept(error) => Failure::Kept(error),
     })?;
-    let finished = watch(&mut child, limit, timeout, name);
-    match finished {
+    let tool_output = watch(&mut child, limit, timeout, name);
+    match tool_output {
         Ok(_) | Err(Failure::OutputLeftOpen) => tree.release(),
         Err(_) => tree.end(&mut child),
     }
-    finished
+    tool_output
 }
 
 /// Read what `child` prints until it ended, its deadline or its bound.

@@ -1550,7 +1550,7 @@ fn a_frame_waits_for_no_pipeline_it_does_not_draw_with() {
 /// ```diff
 /// src/device/built_once.rs
 /// -                    Place::Building => {
-/// -                        found = ObjectOrigin::Awaited;
+/// -                        object_origin = ObjectOrigin::Awaited;
 /// -                        self.ended.wait(&mut place);
 /// -                        // Whoever waits for this thread sees the other get on.
 /// -                        crate::pulse::beat();

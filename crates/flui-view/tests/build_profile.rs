@@ -225,7 +225,7 @@ impl ViewState<Own> for OwnState {
 #[derive(Clone, StatefulView)]
 struct Page {
     handle: Rc<OnceCell<RebuildHandle>>,
-    kept: BoxedView,
+    shared_child: BoxedView,
     own: Own,
 }
 
@@ -258,7 +258,7 @@ impl ViewState<Page> for PageState {
             .boxed(),
             Declines.boxed(),
             Choice::One.boxed(),
-            view.kept.clone(),
+            view.shared_child.clone(),
             view.own.clone().boxed(),
         ])
     }
@@ -275,7 +275,7 @@ impl Window {
             binding: binding(),
             page: Page {
                 handle: Rc::default(),
-                kept: SharedChild {
+                shared_child: SharedChild {
                     on_tap: Rc::new(|| ()),
                 }
                 .boxed(),

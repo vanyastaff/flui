@@ -244,8 +244,9 @@ impl HeldKeys {
     }
 
     /// Post `stroke` through `post`, which takes the flags the event carries, and record it and
-    /// say it in `delivered` once `post` says it went out. A stroke posted in part (a text run's
-    /// press without its release) is said, and what its part left down recorded ([`TEXT_KEY`]).
+    /// say it in `delivery_count` once `post` says it went out. A stroke posted in part (a text
+    /// run's press without its release) is said, and what its part left down recorded
+    /// ([`TEXT_KEY`]).
     ///
     /// # Errors
     ///
@@ -253,11 +254,11 @@ impl HeldKeys {
     pub fn deliver(
         &mut self,
         stroke: Keystroke,
-        delivered: &mut DeliveryCount,
+        delivery_count: &mut DeliveryCount,
         post: impl FnOnce(Keystroke, u64) -> std::result::Result<(), SendFailure>,
     ) -> Result<()> {
         let flags = self.flags_after(stroke);
-        if let Err(failure) = delivered.send(&stroke, || post(stroke, flags)) {
+        if let Err(failure) = delivery_count.send(&stroke, || post(stroke, flags)) {
             if failure.is_partly_sent() {
                 self.record_part(stroke);
             }

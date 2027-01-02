@@ -728,10 +728,10 @@ impl FrameTally {
     /// A handler that counts into `drawn`.
     fn handler(drawn: &Rc<Self>) -> Rc<RecordingWindowHandler> {
         let handler = RecordingWindowHandler::new();
-        let drawn = Rc::clone(drawn);
+        let frame_tally = Rc::clone(drawn);
         handler.react_to_frame(move |_| {
-            drawn.frames.set(drawn.frames.get() + 1);
-            drawn.last.set(Some(Instant::now()));
+            frame_tally.frames.set(frame_tally.frames.get() + 1);
+            frame_tally.last.set(Some(Instant::now()));
         });
         handler
     }

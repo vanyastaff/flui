@@ -278,14 +278,14 @@ mod cases {
         // source hears the pointer.
         let deadline = Instant::now() + STEP;
         let mut nudge = 0;
-        while !source.heard().contains(&PeerEvent::Pointed) {
+        while !source.peer_events().contains(&PeerEvent::Pointed) {
             nudge = 1 - nudge;
             pointer.to((ON_PEER.0 + nudge, ON_PEER.1));
             client.turn();
             assert!(
                 Instant::now() < deadline,
                 "the pointer never reached the source; it heard {:?}; sway laid out {}",
-                source.heard(),
+                source.peer_events(),
                 pointer.layout()
             );
         }
@@ -317,13 +317,13 @@ mod cases {
         let deadline = Instant::now() + STEP;
 
         loop {
-            let heard = source.heard();
-            if heard.contains(what) {
+            let peer_events = source.peer_events();
+            if peer_events.contains(what) {
                 return;
             }
             assert!(
                 Instant::now() < deadline,
-                "the source never heard {what:?}; heard {heard:?}"
+                "the source never heard {what:?}; heard {peer_events:?}"
             );
             client.turn();
         }
@@ -615,13 +615,13 @@ mod cases {
     fn until_peer(client: &Client, peer: &Peer, what: &str, matches: impl Fn(&PeerEvent) -> bool) {
         let deadline = Instant::now() + STEP;
         loop {
-            let heard = peer.heard();
-            if heard.iter().any(&matches) {
+            let peer_events = peer.peer_events();
+            if peer_events.iter().any(&matches) {
                 return;
             }
             assert!(
                 Instant::now() < deadline,
-                "the peer never heard {what}; heard {heard:?}"
+                "the peer never heard {what}; heard {peer_events:?}"
             );
             client.turn();
         }
@@ -649,11 +649,11 @@ mod cases {
             &client,
             &peer,
             "the session enter",
-            |heard| matches!(heard, PeerEvent::Entered(types) if types.iter().any(|offered| offered == TEXT)),
+            |peer_event| matches!(peer_event, PeerEvent::Entered(types) if types.iter().any(|offered| offered == TEXT)),
         );
         pointer.release();
-        until_peer(&client, &peer, "the text", |heard| {
-            *heard == PeerEvent::Received(DRAGGED.as_bytes().to_vec())
+        until_peer(&client, &peer, "the text", |peer_event| {
+            *peer_event == PeerEvent::Received(DRAGGED.as_bytes().to_vec())
         });
         client.until("the session to end", || ended.get().is_some());
         assert_eq!(
@@ -704,8 +704,8 @@ mod cases {
             drag.start(counted()).is_ok()
         });
         pointer.glide(&client, ON_WINDOW, ON_PEER);
-        until_peer(&client, &peer, "the session enter", |heard| {
-            matches!(heard, PeerEvent::Entered(_))
+        until_peer(&client, &peer, "the session enter", |peer_event| {
+            matches!(peer_event, PeerEvent::Entered(_))
         });
         pointer.attach_to("flui-elsewhere");
         client.until("the session to end", || ended.get().is_some());
@@ -742,12 +742,12 @@ mod cases {
         let (served, ended) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(None)));
         start_session(&client, &pointer, &megabyte, &served, &ended);
         pointer.glide(&client, ON_WINDOW, ON_PEER);
-        until_peer(&client, &peer, "the session enter", |heard| {
-            matches!(heard, PeerEvent::Entered(_))
+        until_peer(&client, &peer, "the session enter", |peer_event| {
+            matches!(peer_event, PeerEvent::Entered(_))
         });
         pointer.release();
-        until_peer(&client, &peer, "its read to end", |heard| {
-            matches!(heard, PeerEvent::Received(_))
+        until_peer(&client, &peer, "its read to end", |peer_event| {
+            matches!(peer_event, PeerEvent::Received(_))
         });
         client.until("the session to end", || ended.get().is_some());
         assert_eq!(
@@ -756,11 +756,11 @@ mod cases {
             "the provider is asked for the writes that had a place"
         );
         assert!(
-            peer.heard().contains(&PeerEvent::Received(Vec::new())),
+            peer.peer_events().contains(&PeerEvent::Received(Vec::new())),
             "the read past the writers ends with nothing: {:?}",
-            peer.heard()
+            peer.peer_events()
                 .iter()
-                .filter(|heard| !matches!(heard, PeerEvent::Received(bytes) if !bytes.is_empty()))
+                .filter(|peer_event| !matches!(peer_event, PeerEvent::Received(bytes) if !bytes.is_empty()))
                 .collect::<Vec<_>>()
         );
         client.window.close_for_cleanup();
@@ -782,8 +782,8 @@ mod cases {
         let (served, ended) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(None)));
         start_session(&client, &pointer, DRAGGED, &served, &ended);
         pointer.glide(&client, ON_WINDOW, ON_PEER);
-        until_peer(&client, &peer, "the session enter", |heard| {
-            matches!(heard, PeerEvent::Entered(_))
+        until_peer(&client, &peer, "the session enter", |peer_event| {
+            matches!(peer_event, PeerEvent::Entered(_))
         });
         pointer.release();
         client.until("the session to end", || ended.get().is_some());

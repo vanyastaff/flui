@@ -182,7 +182,7 @@ impl RenderSpace3d {
         })
     }
 
-    fn clip(&self, cut: &PlaneClip) -> ClipPathLayer {
+    fn clip(&self, clip: &PlaneClip) -> ClipPathLayer {
         let middle = (self.size.width / 2.0, self.size.height / 2.0);
         let mut path = Path::new();
         let mut add = |corners: Vec<(f64, f64)>| {
@@ -196,12 +196,12 @@ impl RenderSpace3d {
                 path.close();
             }
         };
-        cut.shapes().for_each(&mut add);
-        if cut.keep() == Keep::Outside {
+        clip.shapes().for_each(&mut add);
+        if clip.keep() == Keep::Outside {
             PlaneClip::whole().shapes().for_each(&mut add);
             path.set_fill_type(PathFillType::EvenOdd);
         }
-        let edge = if cut.keep() == Keep::SmoothlyInside {
+        let edge = if clip.keep() == Keep::SmoothlyInside {
             Clip::AntiAlias
         } else {
             Clip::HardEdge

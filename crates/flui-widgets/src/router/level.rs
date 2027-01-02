@@ -202,7 +202,7 @@ impl<R: Routable> RunRouter for RouterShared<R> {
             .filter(|entry| entry.revision != seen_rev)
             .map(|entry| (entry.revision, Rc::clone(&entry.route)))
             .or_else(|| {
-                self.parked
+                self.parked_entries
                     .borrow()
                     .iter()
                     .flat_map(|run| &run.entries)

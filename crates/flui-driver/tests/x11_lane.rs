@@ -816,7 +816,7 @@ fn a_key_the_server_took_is_held_even_when_its_echo_never_comes() {
 #[test]
 fn only_what_reaches_the_app_is_said_to_the_run() {
     let keymap = keymap();
-    let said = |delivered: &DeliveryCount| delivered.effect(1).is_some();
+    let said = |delivery_count: &DeliveryCount| delivery_count.effect(1).is_some();
     for housekeeping in [
         Keystroke::Map {
             key: Keycode(255),
@@ -825,38 +825,47 @@ fn only_what_reaches_the_app_is_said_to_the_run() {
         Keystroke::Settle,
         Keystroke::Unmap(Keycode(255)),
     ] {
-        let mut delivered = DeliveryCount::default();
+        let mut delivery_count = DeliveryCount::default();
         HeldInput::new()
-            .deliver(housekeeping, &keymap, &mut delivered, || Ok(()), refuse)
+            .deliver(
+                housekeeping,
+                &keymap,
+                &mut delivery_count,
+                || Ok(()),
+                refuse,
+            )
             .expect("housekeeping waits for no echo");
-        assert!(!said(&delivered), "{housekeeping:?}");
+        assert!(!said(&delivery_count), "{housekeeping:?}");
     }
     for key in [
         Keystroke::Press(Keycode(38)),
         Keystroke::Release(Keycode(38)),
     ] {
-        let mut delivered = DeliveryCount::default();
-        let echo = HeldInput::new().deliver(key, &keymap, &mut delivered, || Ok(()), refuse);
+        let mut delivery_count = DeliveryCount::default();
+        let echo = HeldInput::new().deliver(key, &keymap, &mut delivery_count, || Ok(()), refuse);
         assert!(echo.is_err());
-        assert!(said(&delivered), "{key:?}");
+        assert!(said(&delivery_count), "{key:?}");
     }
-    let mut delivered = DeliveryCount::default();
+    let mut delivery_count = DeliveryCount::default();
     let _ = HeldInput::new().deliver(
         Keystroke::Press(Keycode(38)),
         &keymap,
-        &mut delivered,
+        &mut delivery_count,
         refuse,
         || Ok(()),
     );
-    assert!(!said(&delivered), "a press the server refused");
-    let mut delivered = DeliveryCount::default();
-    let echo = HeldButtons::default().deliver(1, true, &mut delivered, || Ok(()), refuse);
+    assert!(!said(&delivery_count), "a press the server refused");
+    let mut delivery_count = DeliveryCount::default();
+    let echo = HeldButtons::default().deliver(1, true, &mut delivery_count, || Ok(()), refuse);
     assert!(echo.is_err());
-    assert!(said(&delivered), "a button whose echo never came");
-    let mut delivered = DeliveryCount::default();
-    let refused = HeldButtons::default().deliver(5, true, &mut delivered, refuse, || Ok(()));
+    assert!(said(&delivery_count), "a button whose echo never came");
+    let mut delivery_count = DeliveryCount::default();
+    let refused = HeldButtons::default().deliver(5, true, &mut delivery_count, refuse, || Ok(()));
     assert!(refused.is_err());
-    assert!(!said(&delivered), "a click of the wheel the server refused");
+    assert!(
+        !said(&delivery_count),
+        "a click of the wheel the server refused"
+    );
 }
 
 #[test]

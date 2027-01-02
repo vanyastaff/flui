@@ -586,13 +586,13 @@ impl Tessellator {
         if !paint.stroke_width.is_finite() {
             return Ok((&[], &[]));
         }
-        let cut = self.dash.cut(
+        let dash_pieces = self.dash.cut(
             make_events(),
             dash_pattern,
             paint.stroke_cap,
             self.fill_tolerance(),
         )?;
-        if let dash::DashPieces::Solid(reason) = cut {
+        if let dash::DashPieces::Solid(reason) = dash_pieces {
             self.dashed_strokes_drawn_solid = self.dashed_strokes_drawn_solid.saturating_add(1);
             tracing::debug!(
                 ?reason,

@@ -846,7 +846,7 @@ fn a_refused_early_z_depth_leaves_the_boxes_to_the_ordered_route() {
     // 4,000 B budgets, and inside that of four 1 MiB ones.
     let [refused, granted] = [(4_000, 0), (1024 * 1024, 1)].map(|(budget, depths)| {
         let mut painter = painter_with_budget(&device, &queue, budget, SIZE);
-        let drawn = draw_frame(
+        let pass_readback = draw_frame(
             &mut painter,
             |painter| {
                 four_opaque_boxes(painter);
@@ -859,7 +859,7 @@ fn a_refused_early_z_depth_leaves_the_boxes_to_the_ordered_route() {
             depths,
             "a budget of {budget} B"
         );
-        drawn.pixels
+        pass_readback.pixels
     });
     assert_eq!(refused, granted);
 }

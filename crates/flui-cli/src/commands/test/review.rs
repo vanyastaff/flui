@@ -60,8 +60,8 @@ pub(super) fn review(project: &Project, page: Option<&Path>) -> CliResult<()> {
             .with_context(|| format!("failed to write {}", file.display()))?;
         ui::success(format!("Wrote the page to {}", here.name(file)))?;
     }
-    let unattended = ui::unattended();
-    let done = if unattended.is_some() {
+    let no_prompt_reason = ui::no_prompt_reason();
+    let done = if no_prompt_reason.is_some() {
         let mut out = io::stderr().lock();
         list(&pending, waiting, &here, &mut out).context("failed to list them")?;
         None
@@ -73,7 +73,7 @@ pub(super) fn review(project: &Project, page: Option<&Path>) -> CliResult<()> {
             .context("failed to ask of the changes")?;
         Some(walked.line())
     };
-    if let Some(why) = left_undone(waiting.len(), changes.unreadable.len(), unattended) {
+    if let Some(why) = left_undone(waiting.len(), changes.unreadable.len(), no_prompt_reason) {
         if let Some(done) = done {
             ui::info(done)?;
         }
@@ -88,9 +88,9 @@ pub(super) fn review(project: &Project, page: Option<&Path>) -> CliResult<()> {
 fn left_undone(
     waiting: usize,
     unreadable: usize,
-    unattended: Option<ui::NoPromptReason>,
+    no_prompt_reason: Option<ui::NoPromptReason>,
 ) -> Option<String> {
-    let untaken = unattended
+    let untaken = no_prompt_reason
         .filter(|_| waiting > 0)
         .map(|why| format!("{}, and nothing is taken {why}", counted(waiting)));
     let unread = match unreadable {

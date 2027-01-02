@@ -18,8 +18,8 @@ use super::super::blocking::{Connection, Stack, Upload};
 use super::{Agents, NAME_KEPT, Names, failure};
 use crate::testing::http_server::{ReceivedRequest, Server, response};
 
-fn answer(seen: &ReceivedRequest) -> Vec<u8> {
-    match seen.target() {
+fn answer(received_request: &ReceivedRequest) -> Vec<u8> {
+    match received_request.target() {
         // Headers, then a body that never ends.
         "/stream" => b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\npartial".to_vec(),
         "/missing" => response("404 Not Found", &["X-Reply: none here"], b"gone"),
@@ -144,23 +144,38 @@ fn a_request_carries_its_parts_and_any_status_answers() {
     );
     assert_eq!(drain(connection.as_mut()).expect("the body"), b"gone");
     {
-        let seen = server.seen();
-        let [seen] = seen.as_slice() else {
-            panic!("one request reached the server: {seen:?}");
+        let received_requests = server.received_requests();
+        let [received_request] = received_requests.as_slice() else {
+            panic!("one request reached the server: {received_requests:?}");
         };
         assert!(
-            seen.head.starts_with("POST /missing HTTP/1.1\r\n"),
-            "{seen:?}"
+            received_request
+                .head
+                .starts_with("POST /missing HTTP/1.1\r\n"),
+            "{received_request:?}"
         );
-        assert!(seen.head.contains("x-name: value\r\n"), "{seen:?}");
-        assert_eq!(seen.body, b"ping");
-        assert!(seen.head.contains("content-length: 4\r\n"), "{seen:?}");
+        assert!(
+            received_request.head.contains("x-name: value\r\n"),
+            "{received_request:?}"
+        );
+        assert_eq!(received_request.body, b"ping");
+        assert!(
+            received_request.head.contains("content-length: 4\r\n"),
+            "{received_request:?}"
+        );
     }
     let empty = HttpRequest::new(Method::Post, server.url("/a"));
     let mut empty = stack.open(&empty).expect("the request opens");
     empty.send(&|_| ()).expect("the head");
-    let seen = server.seen().pop().expect("the request arrived");
-    assert_eq!(seen.header("content-length"), Some("0"), "{seen:?}");
+    let received_request = server
+        .received_requests()
+        .pop()
+        .expect("the request arrived");
+    assert_eq!(
+        received_request.header("content-length"),
+        Some("0"),
+        "{received_request:?}"
+    );
 
     let mut moved = stack
         .open(&HttpRequest::get(server.url("/moved")))
@@ -233,16 +248,16 @@ impl Resolver for CountingResolver {
 /// with the system.
 /// ```diff linux
 /// src/http/ureq_stack.rs
-/// -            && now.duration_since(known.since) < NAME_KEPT
+/// -            && now.duration_since(lookup_result.since) < NAME_KEPT
 /// +            && false
 /// ```
 /// ```diff linux
 /// src/http/ureq_stack.rs
-/// -            && now.duration_since(known.since) < NAME_KEPT
+/// -            && now.duration_since(lookup_result.since) < NAME_KEPT
 /// ```
 /// ```diff linux
 /// src/http/ureq_stack.rs
-/// -            && Some(&known.server) == server.as_ref()
+/// -            && Some(&lookup_result.server) == server.as_ref()
 /// ```
 /// ```diff linux
 /// src/http/ureq_stack.rs
@@ -254,7 +269,7 @@ impl Resolver for CountingResolver {
 /// ```
 /// ```diff linux
 /// src/http/ureq_stack.rs
-/// -            (Err(_), Some(known)) => known.addresses,
+/// -            (Err(_), Some(lookup_result)) => lookup_result.addresses,
 /// +            (Err(error), Some(_)) => return Err(error),
 /// ```
 #[test]

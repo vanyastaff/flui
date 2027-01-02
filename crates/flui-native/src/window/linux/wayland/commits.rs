@@ -178,7 +178,7 @@ impl Commits {
         for (ticket, needed) in self.turns.frames_took() {
             self.lead.took(ticket, needed);
         }
-        let asked = StartQuery {
+        let start_query = StartQuery {
             chain: self.chain(),
             refreshed: self.display.map(|display| display.refreshed),
             left: None,
@@ -187,7 +187,7 @@ impl Commits {
             drawn_between: self.turns.ticked(),
         };
         // Without room for it the frame waits for that, for its grace at most.
-        let starts = self.lead.asked(asked, now).or(awaits);
+        let starts = self.lead.asked(start_query, now).or(awaits);
         let hold = match starts {
             Some(starts) if starts > now => FrameHold::Until(starts),
             _ => FrameHold::Free,
@@ -865,9 +865,9 @@ mod tests {
             let mut window = SimulatedWindow::after(1, ms(1), ms(2), Some(period));
             let seen = window.seen;
             window.hears(seen);
-            let begun = window.commits.start_frame(saves, seen);
+            let frame_start = window.commits.start_frame(saves, seen);
             assert_eq!(
-                (begun.pace, begun.paced),
+                (frame_start.pace, frame_start.paced),
                 (Some(FramePace::of(period, saves)), true)
             );
         }

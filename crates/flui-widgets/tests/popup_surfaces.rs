@@ -1192,8 +1192,12 @@ fn a_page_asks_for_no_more_than_its_output() {
 /// Red-check: ask for the page's dry size, which is nothing for a page that builds in layout.
 /// ```diff
 /// src/overlay/placement.rs
-/// -        self.tell_popup(child_size, Point::ZERO + placed.offset, self.placement);
-/// +        self.tell_popup(Size::ZERO, Point::ZERO + placed.offset, self.placement);
+/// -        self.tell_popup(
+/// -            child_size,
+/// -            Point::ZERO + placed_popup.offset,
+/// -            self.placement,
+/// -        );
+/// +        self.tell_popup(Size::ZERO, Point::ZERO + placed_popup.offset, self.placement);
 /// ```
 #[test]
 fn a_page_that_builds_in_layout_keeps_its_size_once_placed() {

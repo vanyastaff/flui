@@ -71,9 +71,9 @@ fn a_handle_names_its_run_in_five_characters_and_reads_back() {
     ];
     for (handle, drawn, text) in table {
         let run = epoch(drawn);
-        let qualified = QualifiedHandle::new(handle, run.mark());
-        assert_eq!(qualified.to_string(), text);
-        assert_eq!(QualifiedHandle::read(text), Ok(qualified), "{text}");
+        let qualified_handle = QualifiedHandle::new(handle, run.mark());
+        assert_eq!(qualified_handle.to_string(), text);
+        assert_eq!(QualifiedHandle::read(text), Ok(qualified_handle), "{text}");
         assert!(
             run.to_string().ends_with(&run.mark().to_string()),
             "a reader of the hello finds the mark in it: {run}"

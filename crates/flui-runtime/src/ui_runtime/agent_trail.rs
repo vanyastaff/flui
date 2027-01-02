@@ -112,9 +112,9 @@ fn entry_to_wire(entry: Entry) -> wire::TrailEntry {
         times,
         window,
         place,
-        ran,
+        trail_step,
     } = entry;
-    let kind = match &ran {
+    let kind = match &trail_step {
         TrailStep::Handler { .. } => wire::TrailKind::Handler,
         TrailStep::Key { .. } => wire::TrailKind::Key,
         TrailStep::Write { .. } => wire::TrailKind::Write,
@@ -129,7 +129,7 @@ fn entry_to_wire(entry: Entry) -> wire::TrailEntry {
     line.at = place
         .map(|Place { file, line, column }| SourceLocation::new(file.into_owned(), line, column));
     line.framework = framework;
-    match ran {
+    match trail_step {
         TrailStep::Handler { function: name } | TrailStep::Build { view: name } => {
             line.name = Some(name.to_owned());
         }

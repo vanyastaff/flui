@@ -155,11 +155,15 @@ impl LaneKeys {
         self.0[usize::from(key >> 7)] & (1 << (key & 0x7F)) != 0
     }
 
-    /// What `observed` was, for people, when it is not the lane's own; `None` for the lane's own,
-    /// whose keys it keeps, and for what a screen reader sends on of them (`screen_reader`:
+    /// What `guard_event` was, for people, when it is not the lane's own; `None` for the lane's
+    /// own, whose keys it keeps, and for what a screen reader sends on of them (`screen_reader`:
     /// one says that it runs).
-    pub fn foreign(&mut self, observed: GuardEvent, screen_reader: bool) -> Option<&'static str> {
-        match observed {
+    pub fn foreign(
+        &mut self,
+        guard_event: GuardEvent,
+        screen_reader: bool,
+    ) -> Option<&'static str> {
+        match guard_event {
             GuardEvent::Mouse {
                 motion,
                 injected,
@@ -193,11 +197,11 @@ impl LaneKeys {
     }
 }
 
-/// Whether `observed` is an event the lane sent through `SendInput` coming back through the
+/// Whether `guard_event` is an event the lane sent through `SendInput` coming back through the
 /// hook: proof the hook still sees the lane's input, and with it the person's.
 #[must_use]
-pub fn is_echo(observed: GuardEvent) -> bool {
-    match observed {
+pub fn is_echo(guard_event: GuardEvent) -> bool {
+    match guard_event {
         GuardEvent::Mouse {
             injected, extra, ..
         }

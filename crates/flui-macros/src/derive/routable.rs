@@ -2096,8 +2096,8 @@ mod tests {
         let routes = Refusals::collect(|refusals| routes(input, refusals))
             .expect("BUG: the route type reads");
         let widgets: Path = parse_quote!(flui_widgets);
-        let generated = nest::generate(&input.ident, &routes, &widgets);
-        let impls: syn::File = syn::parse2(generated.impls).expect("BUG: the impls parse");
+        let nest_expansion = nest::generate(&input.ident, &routes, &widgets);
+        let impls: syn::File = syn::parse2(nest_expansion.impls).expect("BUG: the impls parse");
         impls
             .items
             .iter()

@@ -1141,11 +1141,11 @@ fn a_window_frame_whose_acquisition_configured_its_surface_paints_in_full() {
 /// ```
 /// ```diff
 /// src/surface/slot.rs
-///              configured.settling = Settling::from_now();
+///              surface_settings.settling = Settling::from_now();
 ///          }
 /// -        self.frame.surface_changed();
 /// @@
-///              configured.owed_configures.configured();
+///              surface_settings.owed_configures.configured();
 ///          }
 /// -        self.frame.surface_changed();
 /// ```

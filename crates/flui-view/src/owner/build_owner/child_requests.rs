@@ -171,8 +171,9 @@ impl BuildOwner {
                 // No host to serve it yet: its demand waits for one.
                 continue;
             };
-            let served = failure.contain(|| self.serve_host(&manager, pass, tree, pipeline));
-            let unbuilt = match served {
+            let service_result =
+                failure.contain(|| self.serve_host(&manager, pass, tree, pipeline));
+            let unbuilt = match service_result {
                 Some(ServiceResult::Settled) => false,
                 Some(ServiceResult::Worked { unbuilt }) => {
                     hosts[worked] = id;
@@ -266,7 +267,7 @@ impl BuildOwner {
             partitioned_dirty_count,
             dirty_reasons: &mut self.dirty_reasons,
             inactive_elements: &mut self.inactive_elements,
-            retired: &mut self.retired,
+            retired_stack: &mut self.retired_stack,
             pending_dependency_changes: &mut self.pending_dependency_changes,
             keep_alive: &self.keep_alive,
             unmount_hooks: &self.unmount_hooks,

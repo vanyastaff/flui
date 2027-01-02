@@ -31,7 +31,7 @@ struct PressedKey {
     code: u32,
     /// The key went up or down again, or the focus left it: what comes of it next is of no such press.
     ended: bool,
-    told: PressReport,
+    press_report: PressReport,
 }
 
 #[derive(Debug)]
@@ -102,7 +102,7 @@ impl<N: Copy> Presses<N> {
                 key: Some(PressedKey {
                     code: key,
                     ended: false,
-                    told: PressReport::Nothing,
+                    press_report: PressReport::Nothing,
                 }),
                 named,
             });
@@ -157,11 +157,11 @@ impl<N: Copy> Presses<N> {
     pub fn told(&mut self, event: &KeyEvent) {
         let mut kept = self.kept.iter_mut();
         if let Some(TrackedPress {
-            key: Some(PressedKey { told, .. }),
+            key: Some(PressedKey { press_report, .. }),
             ..
         }) = kept.find(|kept| Some(kept.press) == event.press())
         {
-            *told = if event.state == KeyState::Up {
+            *press_report = if event.state == KeyState::Up {
                 PressReport::All
             } else {
                 PressReport::Down
@@ -187,10 +187,10 @@ impl<N: Copy> Presses<N> {
         match newest.find(|kept| kept.is_of(key) || (down && kept.key.is_none())) {
             Some(TrackedPress {
                 press,
-                key: Some(PressedKey { told, .. }),
+                key: Some(PressedKey { press_report, .. }),
                 ..
-            }) if *told == from => {
-                *told = to;
+            }) if *press_report == from => {
+                *press_report = to;
                 event.with_press(*press)
             }
             _ => event,
@@ -253,7 +253,7 @@ mod tests {
     /// Red-check: give each key back with the newest press of its code.
     /// ```diff
     /// src/input/presses.rs
-    /// -            }) if *told == from => {
+    /// -            }) if *press_report == from => {
     /// +            }) if true => {
     /// ```
     #[test]

@@ -182,10 +182,10 @@ fn layouts_and_autoplay_are_checked_when_made() {
 #[test]
 fn extreme_weights_give_equal_shares() {
     let layout = CarouselLayout::weighted([f64::MAX, f64::MAX]).expect("finite weights");
-    let seen = ItemLog::default();
-    let t = mount(seen.carousel(4).layout(layout).item_spacing(0.0));
-    assert_eq!(seen.shown(0), Some(WIDTH / 2.0));
-    assert_eq!(seen.shown(1), Some(WIDTH / 2.0));
+    let item_log = ItemLog::default();
+    let t = mount(item_log.carousel(4).layout(layout).item_spacing(0.0));
+    assert_eq!(item_log.shown(0), Some(WIDTH / 2.0));
+    assert_eq!(item_log.shown(1), Some(WIDTH / 2.0));
     t.finish();
 }
 
@@ -194,13 +194,13 @@ fn items_are_masked_to_the_keylines_they_pass() {
     let layout = CarouselLayout::default();
     let shape = geometry(&layout, 10);
     let controller = CarouselController::new();
-    let seen = ItemLog::default();
-    let mut t = mount(seen.carousel(10).controller(controller.clone()));
+    let item_log = ItemLog::default();
+    let mut t = mount(item_log.carousel(10).controller(controller.clone()));
 
     let (large, medium, small) = (
-        seen.shown(0).expect("item 0 shows"),
-        seen.shown(1).expect("item 1 shows"),
-        seen.shown(2).expect("item 2 shows"),
+        item_log.shown(0).expect("item 0 shows"),
+        item_log.shown(1).expect("item 1 shows"),
+        item_log.shown(2).expect("item 2 shows"),
     );
     assert!(
         large > medium && medium > small && small >= 40.0,
@@ -214,7 +214,7 @@ fn items_are_masked_to_the_keylines_they_pass() {
     controller.jump_to_item(1).expect("no build is running");
     t.pump();
     assert_eq!(
-        seen.shown(1),
+        item_log.shown(1),
         Some(large),
         "item 1 rests on the large keyline"
     );
@@ -229,8 +229,8 @@ fn items_are_masked_to_the_keylines_they_pass() {
 fn a_tap_lands_only_where_an_item_shows() {
     let layout = CarouselLayout::default();
     let shape = geometry(&layout, 10);
-    let seen = ItemLog::default();
-    let mut t = mount(seen.carousel(10));
+    let item_log = ItemLog::default();
+    let mut t = mount(item_log.carousel(10));
     // Item 1 is laid out at the large extent about its centre, so its box reaches over the
     // leading part of where item 2 shows; only item 2 takes a tap there.
     let (medium, small) = (shape.place(1, 0.0), shape.place(2, 0.0));
@@ -244,7 +244,7 @@ fn a_tap_lands_only_where_an_item_shows() {
         "inside item 1's box"
     );
     t.perform(&tap_at(point(x)));
-    assert_eq!(*seen.taps.borrow(), [2]);
+    assert_eq!(*item_log.taps.borrow(), [2]);
     t.finish();
 }
 
@@ -253,8 +253,8 @@ fn the_controller_tracks_one_carousel() {
     let controller = CarouselController::new();
     assert_eq!(controller.index(), None, "not taken by a carousel");
     controller.animate_to_item(2).expect("no build is running");
-    let seen = ItemLog::default();
-    let mut t = mount(seen.carousel(10).controller(controller.clone()));
+    let item_log = ItemLog::default();
+    let mut t = mount(item_log.carousel(10).controller(controller.clone()));
     t.pump();
     assert_eq!(
         controller.index(),
@@ -272,7 +272,7 @@ fn the_controller_tracks_one_carousel() {
     t.finish();
 
     let empty = CarouselController::new();
-    let mut t = mount(seen.carousel(0).controller(empty.clone()));
+    let mut t = mount(item_log.carousel(0).controller(empty.clone()));
     empty.jump_to_item(3).expect("no build is running");
     t.pump();
     assert_eq!(empty.index(), None, "an empty carousel has no active item");
@@ -311,18 +311,18 @@ fn a_swapped_in_controller_knows_the_active_item() {
             let heard = Rc::clone(&heard);
             second.on_index_changed(move |_ctx, index| heard.borrow_mut().push(index));
         }
-        let seen = ItemLog::default();
+        let item_log = ItemLog::default();
         let sized = |carousel: Carousel| Constrain::tight(Size::new(WIDTH, HEIGHT)).child(carousel);
         let mut t = if swapped_from_one {
-            let mut t = Tester::mount(sized(seen.carousel(10).controller(first.clone())));
+            let mut t = Tester::mount(sized(item_log.carousel(10).controller(first.clone())));
             first.jump_to_item(3).expect("no build is running");
             t.settle();
             t
         } else {
-            Tester::mount(sized(seen.carousel(10)))
+            Tester::mount(sized(item_log.carousel(10)))
         };
 
-        t.replace_root(sized(seen.carousel(10).controller(second.clone())));
+        t.replace_root(sized(item_log.carousel(10).controller(second.clone())));
         t.pump();
         let active = if swapped_from_one { 3 } else { 0 };
         assert_eq!(second.index(), Some(active), "from one: {swapped_from_one}");
@@ -347,8 +347,8 @@ fn index_changes_are_heard_once_each() {
             }
         });
     }
-    let seen = ItemLog::default();
-    let mut t = mount(seen.carousel(10).controller(controller.clone()));
+    let item_log = ItemLog::default();
+    let mut t = mount(item_log.carousel(10).controller(controller.clone()));
     t.settle();
     assert_eq!(
         *heard.borrow(),
@@ -389,9 +389,10 @@ fn single_advance_moves_one_item_from_where_the_drag_began() {
     for (start, from, to, expected) in cases {
         let controller = CarouselController::new();
         controller.jump_to_item(start).expect("no build is running");
-        let seen = ItemLog::default();
+        let item_log = ItemLog::default();
         let mut t = mount(
-            seen.carousel(10)
+            item_log
+                .carousel(10)
                 .layout(layout.clone())
                 .snap(KeylineSnap::SingleAdvance)
                 .controller(controller.clone()),
@@ -416,9 +417,10 @@ fn autoplay_steps_and_wraps_until_paused() {
         let heard = Rc::clone(&heard);
         controller.on_index_changed(move |_ctx, index| heard.borrow_mut().push(index));
     }
-    let seen = ItemLog::default();
+    let item_log = ItemLog::default();
     let mut t = mount(
-        seen.carousel(3)
+        item_log
+            .carousel(3)
             .layout(CarouselLayout::full_screen())
             .controller(controller.clone())
             .autoplay(CarouselAutoplay::every(Duration::from_secs(5)).expect("long enough")),
@@ -459,9 +461,10 @@ fn reduced_motion_stops_autoplay_and_moves_at_once() {
         let heard = Rc::clone(&heard);
         controller.on_index_changed(move |_ctx, index| heard.borrow_mut().push(index));
     }
-    let seen = ItemLog::default();
+    let item_log = ItemLog::default();
     let mut t = mount(
-        seen.carousel(3)
+        item_log
+            .carousel(3)
             .layout(CarouselLayout::full_screen())
             .controller(controller.clone())
             .autoplay(CarouselAutoplay::every(Duration::from_secs(5)).expect("long enough")),
@@ -641,15 +644,15 @@ fn autoplay_takes_no_step_when_every_item_fits() {
 fn right_to_left_puts_the_first_item_at_the_right() {
     let layout = CarouselLayout::default();
     let shape = geometry(&layout, 10);
-    let seen = ItemLog::default();
+    let item_log = ItemLog::default();
     let mut t = mount(flui_widgets::Directionality::new(
         flui_foundation::TextDirection::Rtl,
-        seen.carousel(10),
+        item_log.carousel(10),
     ));
     let first = shape.place(0, 0.0);
     let x = WIDTH - first.center;
     t.perform(&tap_at(point(x)));
-    assert_eq!(*seen.taps.borrow(), [0]);
+    assert_eq!(*item_log.taps.borrow(), [0]);
     t.finish();
 }
 

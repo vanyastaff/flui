@@ -75,11 +75,11 @@ impl LineCache {
     pub(crate) fn place(&mut self, mesh: &LineMesh) -> Option<LinePlace> {
         let address = mesh.address();
         if let Some(&slot) = self.by_address.get(&address) {
-            let placed = self.recency.touch(slot);
-            placed.last_used = self.now;
+            let mesh_upload = self.recency.touch(slot);
+            mesh_upload.last_used = self.now;
             return Some(LinePlace {
                 slot,
-                generation: placed.generation,
+                generation: mesh_upload.generation,
             });
         }
         let generation = self.generations.next().ok()?;
@@ -111,9 +111,9 @@ impl LineCache {
     /// too. A mesh that has its own keeps it, so a recording of the whole lines stands.
     pub(crate) fn place_with_lengths(&mut self, mesh: &LineMesh) -> Option<LinePlace> {
         let place = self.place(mesh)?;
-        let placed = self.recency.touch(place.slot);
-        if placed.lengths.is_none() {
-            placed.lengths = Some((self.points).place(bytemuck::cast_slice(mesh.lengths()))?);
+        let mesh_upload = self.recency.touch(place.slot);
+        if mesh_upload.lengths.is_none() {
+            mesh_upload.lengths = Some((self.points).place(bytemuck::cast_slice(mesh.lengths()))?);
         }
         Some(place)
     }
@@ -123,7 +123,7 @@ impl LineCache {
     pub(crate) fn retain(&mut self, places: impl Iterator<Item = LinePlace> + Clone) -> bool {
         let holds = |place: LinePlace| {
             (self.recency.peek(place.slot))
-                .is_some_and(|placed| placed.generation == place.generation)
+                .is_some_and(|mesh_upload| mesh_upload.generation == place.generation)
         };
         if !places.clone().all(holds) {
             return false;
@@ -156,8 +156,8 @@ impl LineCache {
     /// The buffer that holds the points at `place` and which of its elements they are; `None` once
     /// the slot holds others or none, or before [`Self::prepare`].
     pub(crate) fn placed(&self, place: LinePlace) -> Option<(&wgpu::Buffer, Range<u32>)> {
-        let placed = self.at(place)?;
-        on_page(&self.points, placed.span)
+        let mesh_upload = self.at(place)?;
+        on_page(&self.points, mesh_upload.span)
     }
 
     /// [`Self::placed`] of the lengths along the lines, one for each point; `None` where no pattern was
@@ -173,7 +173,8 @@ impl LineCache {
     }
 
     fn at(&self, place: LinePlace) -> Option<&MeshUpload> {
-        (self.recency.peek(place.slot)).filter(|placed| placed.generation == place.generation)
+        (self.recency.peek(place.slot))
+            .filter(|mesh_upload| mesh_upload.generation == place.generation)
     }
 
     fn held(&self) -> u64 {
@@ -184,13 +185,13 @@ impl LineCache {
     }
 
     fn remove(&mut self, slot: EntryId) {
-        let placed = self.recency.remove(slot);
-        self.by_address.remove(&placed.address);
-        self.points.release(placed.span, &mut self.dropped);
-        if let Some(lengths) = placed.lengths {
+        let mesh_upload = self.recency.remove(slot);
+        self.by_address.remove(&mesh_upload.address);
+        self.points.release(mesh_upload.span, &mut self.dropped);
+        if let Some(lengths) = mesh_upload.lengths {
             self.points.release(lengths, &mut self.dropped);
         }
-        if let Some(triangles) = placed.triangles {
+        if let Some(triangles) = mesh_upload.triangles {
             self.triangles.release(triangles, &mut self.dropped);
         }
     }
@@ -218,8 +219,9 @@ impl MemoryHolder for LineCache {
         self.now = now;
         // A mesh nobody holds is drawn no more, wherever it stands among the others. There are as
         // many as an application has pictures of lines, not as many as they have segments.
-        let is_gone =
-            |slot: &EntryId| (self.recency.peek(*slot)).is_some_and(|placed| placed.mesh.is_gone());
+        let is_gone = |slot: &EntryId| {
+            (self.recency.peek(*slot)).is_some_and(|mesh_upload| mesh_upload.mesh.is_gone())
+        };
         let gone: SmallVec<[EntryId; 8]> = (self.by_address.values().copied())
             .filter(is_gone)
             .collect();
@@ -242,7 +244,8 @@ impl MemoryHolder for LineCache {
         }
         let held = self.held();
         while held.saturating_sub(self.held()) < need
-            && (self.recency.peek_oldest()).is_some_and(|placed| placed.last_used < before)
+            && (self.recency.peek_oldest())
+                .is_some_and(|mesh_upload| mesh_upload.last_used < before)
             && let Some(oldest) = self.recency.oldest()
         {
             self.remove(oldest);

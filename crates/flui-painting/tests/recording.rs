@@ -2720,9 +2720,9 @@ pub(crate) fn a_texture_reads_by_the_order_it_was_met() {
     }
 
     let frame = |ids: [u64; 3]| {
-        let shown = ids.map(|id| TextureDraw(TextureId::new(id)));
+        let texture_draws = ids.map(|id| TextureDraw(TextureId::new(id)));
         let mut record = Record::new();
-        for texture in &shown {
+        for texture in &texture_draws {
             record.node(0, texture, NodeDetails::kind().fields(Names::All));
         }
         record.finish()

@@ -499,12 +499,14 @@ fn feed_service_lifecycle(ui_runtime: &crate::app::ui_runtime::UiRuntime) {
     let lifecycle = APP_RUNTIME.with(|slot| slot.borrow().service_lifecycle());
     let scheduler = ui_runtime.scheduler();
     lifecycle.note(ui_runtime.id(), scheduler.lifecycle_state());
-    let fed = RuntimeAttachment {
+    let runtime_attachment = RuntimeAttachment {
         lifecycle: Rc::clone(&lifecycle),
         runtime: ui_runtime.id(),
     };
     let subscription = scheduler.listen_lifecycle_state(move |state| {
-        fed.lifecycle.note(fed.runtime, state);
+        runtime_attachment
+            .lifecycle
+            .note(runtime_attachment.runtime, state);
     });
     lifecycle.hold(ui_runtime.id(), subscription);
 }
@@ -1563,15 +1565,15 @@ impl flui_native::AppHandler for RunnerHandler {
 
     /// Files to the application's callback, URLs to the presentation they
     /// address ([`OpenRouting::deliver`](super::opened::OpenRouting::deliver)).
-    fn opened(&self, _: &flui_native::OwnerPlatform, opened: flui_platform::OpenedItems) {
+    fn opened(&self, _: &flui_native::OwnerPlatform, opened_items: flui_platform::OpenedItems) {
         contained((), "application open", || {
             if let Some(routing) = self.route(|routes| routes.opened.clone()) {
-                routing.deliver(opened);
+                routing.deliver(opened_items);
             }
         });
     }
 
-    /// The links of `opened` the application declares no scheme or domain
+    /// The links of `opened_items` the application declares no scheme or domain
     /// for ([`OpenRouting::refused_links`](super::opened::OpenRouting::refused_links)).
     /// `None` when asking panics (a log subscriber's panic while a link is
     /// parsed): this run then ends, and the launch belongs to the process
@@ -1579,11 +1581,11 @@ impl flui_native::AppHandler for RunnerHandler {
     fn refused_links(
         &self,
         _: &flui_native::OwnerPlatform,
-        opened: &flui_platform::OpenedItems,
+        opened_items: &flui_platform::OpenedItems,
     ) -> Option<flui_native::RefusedLinks> {
         contained(None, "application links", || {
             self.route(|routes| routes.opened.clone())
-                .map(|routing| routing.refused_links(opened))
+                .map(|routing| routing.refused_links(opened_items))
         })
     }
 

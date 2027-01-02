@@ -168,7 +168,7 @@ mod libei {
     /// Serve one client on `listener`: a seat with an absolute pointer, buttons, scroll and text,
     /// a device of what the client binds covering 1280 by 1024 logical pixels, resumed; every
     /// event it sends is posted, until it leaves or `within` runs out.
-    fn serve(listener: &UnixListener, heard: &mpsc::Sender<ServerEvent>, within: Duration) {
+    fn serve(listener: &UnixListener, server_event: &mpsc::Sender<ServerEvent>, within: Duration) {
         let deadline = Instant::now() + within;
         // Accepted within the deadline, so a lane that never connects fails the test, never hangs
         // it.
@@ -271,7 +271,7 @@ mod libei {
                     _ => None,
                 };
                 if let Some(post) = post
-                    && heard.send(post).is_err()
+                    && server_event.send(post).is_err()
                 {
                     return;
                 }
@@ -296,7 +296,7 @@ mod libei {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let socket = dir.path().join("ei-0");
         let listener = UnixListener::bind(&socket).expect("the EIS socket");
-        let (post, heard) = mpsc::channel();
+        let (post, server_event) = mpsc::channel();
         let server = std::thread::spawn(move || serve(&listener, &post, Duration::from_secs(10)));
         let mut wayland = WaylandLane::try_new(
             std::process::id(),
@@ -330,12 +330,12 @@ mod libei {
         lane::send_guarded(&mut wayland, &events).expect("the events went out");
         drop(wayland);
         server.join().expect("the server served");
-        let heard: Vec<ServerEvent> = heard
+        let server_events: Vec<ServerEvent> = server_event
             .try_iter()
-            .filter(|heard| *heard != ServerEvent::Frame)
+            .filter(|server_event| *server_event != ServerEvent::Frame)
             .collect();
         assert_eq!(
-            heard,
+            server_events,
             vec![
                 ServerEvent::Motion(100.0, 50.0),
                 ServerEvent::Motion(300.0, 200.0),

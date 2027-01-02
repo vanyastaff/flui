@@ -37,7 +37,7 @@ impl<R: Routable> RouterShared<R> {
         };
         let held = self.entries_in(within);
         let shown = held.last().and_then(|top| top.runs.get(depth).copied());
-        let parked = self.parked.borrow();
+        let parked = self.parked_entries.borrow();
         let parked = parked.iter().filter(|parked| parked.branched == within);
         let runs = self.runs.borrow();
         let mut slots: Vec<Slot> = Vec::new();
@@ -122,7 +122,7 @@ impl<R: Routable> RouterShared<R> {
 
     /// `run` and the runs inside it, on the stack and parked.
     fn runs_inside(&self, run: RunKey) -> Vec<RunKey> {
-        let (stack, parked) = (self.stack.borrow(), self.parked.borrow());
+        let (stack, parked) = (self.stack.borrow(), self.parked_entries.borrow());
         let mut inside = vec![run];
         for entry in stack.iter().chain(parked.iter().flat_map(|it| &it.entries)) {
             let deeper = entry.runs.iter().skip_while(|held| **held != run).skip(1);
@@ -135,12 +135,12 @@ impl<R: Routable> RouterShared<R> {
         inside
     }
 
-    /// Whether what `shown` stands for is in a slot that is not shown: parked,
+    /// Whether what `page_contents` stands for is in a slot that is not shown: parked,
     /// or below the top entry's.
-    pub(super) fn slot_is_hidden(&self, shown: PageContents) -> bool {
+    pub(super) fn slot_is_hidden(&self, page_contents: PageContents) -> bool {
         let beside = {
-            let (stack, parked) = (self.stack.borrow(), self.parked.borrow());
-            let stands = |entry: &&RouterEntry<R>| shown.stands_for(entry);
+            let (stack, parked) = (self.stack.borrow(), self.parked_entries.borrow());
+            let stands = |entry: &&RouterEntry<R>| page_contents.stands_for(entry);
             let Some(entry) = stack.iter().rev().find(stands) else {
                 return parked
                     .iter()

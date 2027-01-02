@@ -768,7 +768,7 @@ struct RootState {
     /// Set by Start over: the next load starts from the initial notes, which
     /// the data document is storing over the unreadable ones.
     fresh: Rc<Cell<bool>>,
-    _kept: Option<Rc<dyn Any>>,
+    _kept_value: Option<Rc<dyn Any>>,
 }
 
 /// Why the notes did not load.
@@ -821,7 +821,7 @@ impl StatefulView for Root {
             },
             attempt: ctx.signal(self.first_attempt),
             fresh: Rc::new(Cell::new(false)),
-            _kept: plant(self.planter.as_ref(), KeptValue::State),
+            _kept_value: plant(self.planter.as_ref(), KeptValue::State),
         }
     }
 }
@@ -959,7 +959,7 @@ struct LoadedState {
     stack: Vec<Route>,
     /// What writes the session; stopped at dispose.
     place: Rc<Place>,
-    _kept: Option<Rc<dyn Any>>,
+    _kept_value: Option<Rc<dyn Any>>,
 }
 
 impl StatefulView for Loaded {
@@ -1032,7 +1032,7 @@ impl StatefulView for Loaded {
             shared,
             stack: restored.stack,
             place,
-            _kept: plant(self.planter.as_ref(), KeptValue::State),
+            _kept_value: plant(self.planter.as_ref(), KeptValue::State),
         }
     }
 }
@@ -1044,7 +1044,7 @@ impl ViewState<Loaded> for LoadedState {
             Screen {
                 route: route.clone(),
                 shared: shared.clone(),
-                _kept: plant(shared.planter.as_ref(), KeptValue::Page),
+                _kept_value: plant(shared.planter.as_ref(), KeptValue::Page),
             }
             .boxed()
         })
@@ -1061,7 +1061,7 @@ impl ViewState<Loaded> for LoadedState {
 struct Screen {
     route: Route,
     shared: Shared,
-    _kept: Option<Rc<dyn Any>>,
+    _kept_value: Option<Rc<dyn Any>>,
 }
 
 struct ScreenState {
@@ -1071,7 +1071,7 @@ struct ScreenState {
     /// On Home's page, the bottom one: what writes the session, which
     /// follows the router while the page is mounted.
     place: Option<Weak<Place>>,
-    _kept: Option<Rc<dyn Any>>,
+    _kept_value: Option<Rc<dyn Any>>,
 }
 
 impl StatefulView for Screen {
@@ -1095,7 +1095,7 @@ impl StatefulView for Screen {
             panic_on_dispose: self.shared.faults.contains(Fault::Dispose)
                 && matches!(self.route, Route::Note { .. }),
             place,
-            _kept: plant(self.shared.planter.as_ref(), KeptValue::State),
+            _kept_value: plant(self.shared.planter.as_ref(), KeptValue::State),
         }
     }
 }

@@ -1226,8 +1226,9 @@ fn a_tick_without_room_is_asked_for_again_within_its_refresh() {
 /// Red-check: keep the panic of the notice without a word, and the owner sleeps over it.
 /// ```diff
 /// src/executor/tracks.rs
-/// -        ticked.told |= after.is_some() || caught.is_held() || slot.inbox.lock().left_out.is_held();
-/// +        ticked.told |= after.is_some() || slot.inbox.lock().left_out.is_held();
+/// -        tick_result.told |=
+/// -            after.is_some() || caught.is_held() || slot.inbox.lock().left_out.is_held();
+/// +        tick_result.told |= after.is_some() || slot.inbox.lock().left_out.is_held();
 /// ```
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
@@ -1390,8 +1391,9 @@ fn glyphs_left_out_of_a_moving_scene_ask_for_a_frame_once_it_rests() {
 /// is woken.
 /// ```diff
 /// src/executor/tracks.rs
-/// -        ticked.told |= after.is_some() || caught.is_held() || slot.inbox.lock().left_out.is_held();
-/// +        ticked.told |= after.is_some() || caught.is_held();
+/// -        tick_result.told |=
+/// -            after.is_some() || caught.is_held() || slot.inbox.lock().left_out.is_held();
+/// +        tick_result.told |= after.is_some() || caught.is_held();
 /// ```
 #[test]
 fn a_panic_a_tick_was_drawn_without_wakes_the_owner() {

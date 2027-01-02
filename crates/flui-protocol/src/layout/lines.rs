@@ -40,7 +40,7 @@ impl LayoutReading {
             self.frame
         );
         match &self.placed {
-            Some(placed) => write_placed(placed, &mut text),
+            Some(relative_placement) => write_placed(relative_placement, &mut text),
             None => text.push_str("nothing in it is drawn, or nothing is drawn around it\n"),
         }
         for (direction, spacing) in [("row", &self.row), ("column", &self.column)] {
@@ -52,27 +52,27 @@ impl LayoutReading {
     }
 }
 
-fn write_placed(placed: &RelativePlacement, text: &mut String) {
+fn write_placed(placement: &RelativePlacement, text: &mut String) {
     let _ = writeln!(
         text,
         "{} {} in {} {}: {}",
-        placed.content.kind,
-        placed.content.node,
-        placed.against.kind,
-        placed.against.node,
-        off(placed.right, placed.down).unwrap_or_else(|| "in its centre".to_owned()),
+        placement.content.kind,
+        placement.content.node,
+        placement.against.kind,
+        placement.against.node,
+        off(placement.right, placement.down).unwrap_or_else(|| "in its centre".to_owned()),
     );
-    let insets = placed.insets;
+    let insets = placement.insets;
     let _ = writeln!(
         text,
         "  inside its edges by left {}, right {}, top {}, bottom {}",
         insets.left, insets.right, insets.top, insets.bottom
     );
-    for shift in &placed.shifts {
+    for shift in &placement.shifts {
         let moved = off(shift.right, shift.down).unwrap_or_else(|| "0".to_owned());
         let _ = writeln!(text, "  {moved} by {}", part(&shift.by));
     }
-    if let Some(below) = placed.letters_below.filter(|below| below.abs() >= SEEN) {
+    if let Some(below) = placement.letters_below.filter(|below| below.abs() >= SEEN) {
         let side = if below > 0.0 { "below" } else { "above" };
         let _ = writeln!(
             text,

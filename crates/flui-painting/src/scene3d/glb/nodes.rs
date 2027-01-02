@@ -28,7 +28,7 @@ pub(super) struct PlacedNodes {
     /// In the order of a walk down from the roots: what a node holds follows it, up to its `end`.
     pub(super) nodes: Vec<Node>,
     /// What moves each instance of `scene`: one of `nodes`, or a skin by its index in the file.
-    pub(super) held: Vec<InstanceMotion>,
+    pub(super) instance_motions: Vec<InstanceMotion>,
     /// The nodes that hold a mesh with morph targets, ascending, and how much each shows of them at rest.
     pub(super) weights: Vec<(usize, MorphWeights3d)>,
     pub(super) lights: Vec<(usize, NodeLight)>,
@@ -45,17 +45,17 @@ pub(super) fn place(root: &JsonObject, meshes: &[Parts]) -> Result<PlacedNodes, 
         meshes,
         lights: Lights::read(root),
         bent: [0; 3],
-        placed: PlacedNodes {
+        placed_nodes: PlacedNodes {
             scene: Scene3d::new(Camera3d::default()),
             nodes: Vec::new(),
-            held: Vec::new(),
+            instance_motions: Vec::new(),
             weights: Vec::new(),
             lights: Vec::new(),
             of_file: vec![None; nodes.len()],
         },
     };
     if nodes.is_empty() {
-        walk.placed.nodes.push(Node {
+        walk.placed_nodes.nodes.push(Node {
             name: None,
             parent: None,
             end: 1,
@@ -68,7 +68,7 @@ pub(super) fn place(root: &JsonObject, meshes: &[Parts]) -> Result<PlacedNodes, 
     for at in roots(root, nodes)? {
         walk.visit(at, None, 0)?;
     }
-    Ok(walk.placed)
+    Ok(walk.placed_nodes)
 }
 
 /// The nodes the file's scene starts from, and in a file without a scene those that are no node's
@@ -107,7 +107,7 @@ struct Walk<'a> {
     /// The vertices, the indices and the offsets of the instances that bend, each of which is bent and looked
     /// through on its own.
     bent: [usize; 3],
-    placed: PlacedNodes,
+    placed_nodes: PlacedNodes,
 }
 
 impl Walk<'_> {
@@ -115,13 +115,13 @@ impl Walk<'_> {
     /// node has one parent at most, so one met again is a cycle or has two.
     fn visit(&mut self, at: usize, parent: Option<usize>, depth: usize) -> Result<(), GlbError> {
         let stated = self.nodes.get(at).ok_or(GlbError::NodeHierarchyCycle)?;
-        if depth > MAX_NODE_DEPTH || self.placed.of_file[at].is_some() {
+        if depth > MAX_NODE_DEPTH || self.placed_nodes.of_file[at].is_some() {
             return Err(GlbError::NodeHierarchyCycle);
         }
         let stated = stated.as_obj().ok_or(GlbError::MalformedChunk)?;
-        let node = self.placed.nodes.len();
-        self.placed.of_file[at] = Some(node);
-        self.placed.nodes.push(Node {
+        let node = self.placed_nodes.nodes.len();
+        self.placed_nodes.of_file[at] = Some(node);
+        self.placed_nodes.nodes.push(Node {
             name: (stated.get("name").and_then(JsonValue::as_str)).map(Box::from),
             parent,
             end: node + 1,
@@ -134,17 +134,17 @@ impl Walk<'_> {
             self.hold(mesh, node, skin, stated)?;
         }
         if let Some(light) = self.lights.of_node(stated)? {
-            if self.placed.lights.len() >= MAX_SCENE_LIGHTS {
+            if self.placed_nodes.lights.len() >= MAX_SCENE_LIGHTS {
                 return Err(GlbError::MalformedChunk);
             }
-            self.placed.lights.push((node, light));
+            self.placed_nodes.lights.push((node, light));
         }
         let children = stated.get("children").and_then(JsonValue::as_arr);
         for child in children.unwrap_or(&[]) {
             let child = child.as_usize().ok_or(GlbError::MalformedChunk)?;
             self.visit(child, Some(node), depth + 1)?;
         }
-        self.placed.nodes[node].end = self.placed.nodes.len();
+        self.placed_nodes.nodes[node].end = self.placed_nodes.nodes.len();
         Ok(())
     }
 
@@ -158,15 +158,15 @@ impl Walk<'_> {
         stated: &JsonObject,
     ) -> Result<(), GlbError> {
         let weights = parts.weights_in(stated)?.map(|weights| {
-            self.placed.weights.push((node, weights));
-            self.placed.weights.len() - 1
+            self.placed_nodes.weights.push((node, weights));
+            self.placed_nodes.weights.len() - 1
         });
         for (mesh, material) in &parts.primitives {
-            if self.placed.held.len() >= MAX_SCENE_INSTANCES {
+            if self.placed_nodes.instance_motions.len() >= MAX_SCENE_INSTANCES {
                 return Err(GlbError::MalformedChunk);
             }
             let instance = MeshInstance3d::new(mesh.clone(), material.clone(), Matrix4::IDENTITY);
-            self.placed.scene.push_instance(instance);
+            self.placed_nodes.scene.push_instance(instance);
             let skin = skin.filter(|_| mesh.skin().is_some());
             let weights = weights.filter(|_| mesh.morph().is_some());
             if skin.is_some() || weights.is_some() {
@@ -182,7 +182,7 @@ impl Walk<'_> {
                     return Err(GlbError::InvalidAccessor);
                 }
             }
-            self.placed.held.push(InstanceMotion {
+            self.placed_nodes.instance_motions.push(InstanceMotion {
                 by: skin.map_or(InstanceAnchor::Node(node), InstanceAnchor::Skin),
                 weights,
             });

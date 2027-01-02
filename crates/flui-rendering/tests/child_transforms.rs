@@ -1233,7 +1233,7 @@ fn a_block_learned_where_nothing_shows_holds_no_child_under_a_transform() {
 /// ```
 /// ```diff
 /// src/pipeline/owner/paint.rs
-/// -                .or_else(|| frame.map(|anchor| anchor.moved(placed.space)));
+/// -                .or_else(|| frame.map(|anchor| anchor.moved(slot_placement.space)));
 /// +                .or(frame);
 /// ```
 #[test]

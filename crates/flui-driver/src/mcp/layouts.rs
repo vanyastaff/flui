@@ -120,7 +120,7 @@ impl Layouts {
     ) -> Result<LayoutShiftsReading> {
         // Refused before the window is waited for.
         self.compared_with(params)?;
-        let now = read(connection, params.window, SETTLING)?;
+        let now = read_layout(connection, params.window, SETTLING)?;
         let mut reading = LayoutShiftsReading::new(String::new());
         reading.settled = now.settled;
         match self.compared_with(params)? {
@@ -231,18 +231,18 @@ fn read_in_time(app: App, interrupt: &Interrupt) -> Vec<LayoutRead> {
     let _ = thread::Builder::new()
         .name("flui-mcp-layouts".to_owned())
         .spawn(move || read_every_window(&app, &until, &reader));
-    let mut read = Vec::new();
+    let mut layout_reads = Vec::new();
     while !interrupt.is_raised() {
         let left = deadline.saturating_duration_since(Instant::now());
         match layouts.recv_timeout(left.min(LOOK)) {
-            Ok(layout) => read.push(layout),
+            Ok(layout) => layout_reads.push(layout),
             Err(RecvTimeoutError::Timeout) if !left.is_zero() => {}
             Err(_) => break,
         }
     }
     // The thread ends by itself, however long the app takes to answer.
     given_up.raise();
-    read
+    layout_reads
 }
 
 /// Reads each window of `app` for `layouts`, over a connection that ends with it, until `interrupt` is
@@ -257,8 +257,8 @@ fn read_every_window(app: &App, interrupt: &Interrupt, layouts: &Sender<LayoutRe
     connection.interruptible(interrupt, |connection| {
         let windows = connection.windows().unwrap_or_default();
         for window in windows.into_iter().take(WINDOWS) {
-            let read = read(connection, window, SETTLING_FOR_A_RELOAD);
-            let is_over = match read {
+            let layout_read = read_layout(connection, window, SETTLING_FOR_A_RELOAD);
+            let is_over = match layout_read {
                 Ok(layout) => layouts.send(layout).is_err(),
                 Err(_) => !connection.is_connected(),
             };
@@ -270,7 +270,7 @@ fn read_every_window(app: &App, interrupt: &Interrupt, layouts: &Sender<LayoutRe
 }
 
 /// The layout of `window`, which may take `limit` to settle.
-fn read(connection: &mut Driver, window: WindowId, limit: Duration) -> Result<LayoutRead> {
+fn read_layout(connection: &mut Driver, window: WindowId, limit: Duration) -> Result<LayoutRead> {
     let run = connection.hello().epoch.mark();
     let mut shown = connection.window(window);
     let settled = shown.settle(limit)?.end == WaitEnd::Satisfied;

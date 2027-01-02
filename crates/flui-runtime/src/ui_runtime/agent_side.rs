@@ -157,7 +157,7 @@ pub(crate) trait AgentSide {
     fn answer_settled(
         &self,
         ui_runtime: &UiRuntime,
-        unsettled: &UnsettledCauses,
+        unsettled_causes: &UnsettledCauses,
         scope: SettleScope,
     );
 
@@ -357,10 +357,10 @@ impl AgentSide for AgentOwnerSide {
     fn answer_settled(
         &self,
         ui_runtime: &UiRuntime,
-        unsettled: &UnsettledCauses,
+        unsettled_causes: &UnsettledCauses,
         scope: SettleScope,
     ) {
-        ui_runtime.answer_settled_agent_waits(unsettled, scope);
+        ui_runtime.answer_settled_agent_waits(unsettled_causes, scope);
     }
 
     fn awaits_settled_answer(&self, ui_runtime: &UiRuntime) -> bool {

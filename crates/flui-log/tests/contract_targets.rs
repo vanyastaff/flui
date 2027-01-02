@@ -31,8 +31,8 @@ fn admitted(directives: &str) -> Vec<&'static str> {
         .without_env_var()
         .targets()
         .expect("the directives parse");
-    let seen = TargetLog::default();
-    let subscriber = Registry::default().with(seen.clone().with_filter(filter));
+    let target_log = TargetLog::default();
+    let subscriber = Registry::default().with(target_log.clone().with_filter(filter));
     tracing::subscriber::with_default(subscriber, || {
         tracing::event!(target: "flui.frame", Level::TRACE, "x");
         tracing::event!(target: "flui.frame.submit", Level::TRACE, "x");
@@ -46,7 +46,7 @@ fn admitted(directives: &str) -> Vec<&'static str> {
         tracing::event!(target: "an_app", Level::TRACE, "x");
         tracing::event!(target: "flui_animation::controller", Level::TRACE, "x");
     });
-    let mut out = seen.0.lock().clone();
+    let mut out = target_log.0.lock().clone();
     out.sort_unstable();
     out
 }

@@ -828,8 +828,8 @@ pub(crate) fn the_end_of_a_fling_is_answered_with_a_newer_way() {
     t.perform(&slide(50.0, 200.0).build());
     assert!(controller.is_moving());
     let home = controller.clone();
-    probe.set_observe(move |seen| {
-        if matches!(seen, ScrollEvent::Ended(..)) {
+    probe.set_observe(move |scroll_event| {
+        if matches!(scroll_event, ScrollEvent::Ended(..)) {
             home.go(to(50.0));
         }
     });

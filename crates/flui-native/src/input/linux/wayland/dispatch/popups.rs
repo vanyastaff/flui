@@ -36,7 +36,7 @@ const fn popup_key(raw: NonZeroU64) -> NativeSurface {
 
 impl Shared {
     /// The surface `surface` is, where it is a window's or one of its popups'.
-    pub(super) fn pointed(&self, surface: &WlSurface) -> Option<PointedSurface> {
+    pub(super) fn pointed_surface(&self, surface: &WlSurface) -> Option<PointedSurface> {
         self.windows.borrow().iter().find_map(|window| {
             let key = surface_key(window.id);
             let mut popups = window.popups.iter();

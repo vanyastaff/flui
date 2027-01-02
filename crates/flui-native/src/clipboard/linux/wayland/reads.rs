@@ -154,8 +154,8 @@ mod tests {
     use super::*;
 
     /// The answer of a started read; a test's reads start nothing else.
-    fn started(admitted: ReadStart<u32>) -> Answer<u32> {
-        match admitted {
+    fn started(read_start: ReadStart<u32>) -> Answer<u32> {
+        match read_start {
             ReadStart::Started(end) => end,
             ReadStart::Joined => panic!("joined a read"),
             ReadStart::Refused(reader) => panic!("reader {reader} was refused"),

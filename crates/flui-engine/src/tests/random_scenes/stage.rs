@@ -114,9 +114,11 @@ impl Stage {
             seen: &mut seen,
         };
         hand.publish(ROOT, page);
-        for (id, shown) in &self.nodes {
+        for (id, published_node) in &self.nodes {
             if !seen.contains(id) {
-                writer.push(SceneOp::Retire { node: shown.node });
+                writer.push(SceneOp::Retire {
+                    node: published_node.node,
+                });
             }
         }
         self.nodes.retain(|id, _| seen.contains(id));
@@ -159,14 +161,14 @@ impl Publisher<'_, '_> {
         let mut content = BoundaryContent::builder();
         let mut told = String::new();
         self.fill(items, &mut content, &mut told);
-        let shown = self
+        let published_node = self
             .nodes
             .get_mut(&id)
             .expect("a node is minted by its parent");
-        if shown.content != told {
-            shown.content = told;
+        if published_node.content != told {
+            published_node.content = told;
             self.writer.push(SceneOp::Publish {
-                node: shown.node,
+                node: published_node.node,
                 content: Arc::new(content.finish()),
             });
         }
@@ -208,14 +210,15 @@ impl Publisher<'_, '_> {
                 Kind::Node { at, items } => {
                     write!(told, "{};", item.id).expect("a string takes it");
                     let writer = &mut *self.writer;
-                    let shown = self.nodes.entry(item.id).or_insert_with(|| PublishedNode {
-                        node: writer.mint_node(),
-                        content: "not published".to_owned(),
-                        at: (f64::NAN, f64::NAN),
-                    });
-                    let node = shown.node;
-                    let moved = shown.at != *at;
-                    shown.at = *at;
+                    let published_node =
+                        self.nodes.entry(item.id).or_insert_with(|| PublishedNode {
+                            node: writer.mint_node(),
+                            content: "not published".to_owned(),
+                            at: (f64::NAN, f64::NAN),
+                        });
+                    let node = published_node.node;
+                    let moved = published_node.at != *at;
+                    published_node.at = *at;
                     content.slot(node);
                     self.publish(item.id, items);
                     if moved {

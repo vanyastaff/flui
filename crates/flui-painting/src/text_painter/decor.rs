@@ -190,7 +190,11 @@ impl SpanDecor {
         };
         let root = root.color();
         let joins = |found: &[RuledStretch]| {
-            root.is_some_and(|root| found.iter().any(|ruled| ruled.is_drawn_in(root)))
+            root.is_some_and(|root| {
+                found
+                    .iter()
+                    .any(|ruled_stretch| ruled_stretch.is_drawn_in(root))
+            })
         };
         let cache = self.cache.get_or_init(Box::default);
         let cached = cache.decorations.get_or_init(|| {

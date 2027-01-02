@@ -464,14 +464,17 @@ impl View {
         let stride = number("byteStride")?;
         let held = |buffer: usize| buffers.get(buffer)?.as_deref();
         // The view may state its elements as they are as well.
-        let packed = PackedElements::read(view)?.filter(PackedElements::is_readable);
-        let packed = packed.and_then(|packed| Some((held(packed.buffer())?, packed)));
-        let bytes = if let Some((stream, packed)) = packed {
-            let left = packed.unpacked_bytes().filter(|&bytes| bytes == length);
+        let packed_elements = PackedElements::read(view)?.filter(PackedElements::is_readable);
+        let packed_elements = packed_elements
+            .and_then(|packed_elements| Some((held(packed_elements.buffer())?, packed_elements)));
+        let bytes = if let Some((stream, packed_elements)) = packed_elements {
+            let left = packed_elements
+                .unpacked_bytes()
+                .filter(|&bytes| bytes == length);
             let left = left.and_then(|bytes| unpacked.checked_sub(bytes));
             left.and_then(|left| {
                 *unpacked = left;
-                packed.unpack(stream).map(ViewBytes::Unpacked)
+                packed_elements.unpack(stream).map(ViewBytes::Unpacked)
             })
         } else {
             let buffer = number("buffer")?.unwrap_or(0);

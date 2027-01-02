@@ -396,11 +396,11 @@ fn another_window_does_not_end_an_interruption() {
 fn a_silent_video_leaves_the_sound_of_others_alone() {
     let scene = Scene::new();
     let (video, _showing, film) = scene.shown(VideoRules::new().muted());
-    assert_eq!(film.order().heard, AudioMixing::Mixed);
+    assert_eq!(film.order().mixing, AudioMixing::Mixed);
     video.set_muted(false);
-    assert_eq!(film.order().heard, AudioMixing::Alone);
+    assert_eq!(film.order().mixing, AudioMixing::Alone);
     video.set_muted(true);
-    assert_eq!(film.order().heard, AudioMixing::Mixed);
+    assert_eq!(film.order().mixing, AudioMixing::Mixed);
 }
 
 /// Of several holds the first in their order is told, and the video goes on when none is left.

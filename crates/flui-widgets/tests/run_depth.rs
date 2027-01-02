@@ -283,14 +283,14 @@ impl PageLog {
 }
 
 /// `child` under a scope that refuses a Back while `PageLog::refuses` names it.
-fn scoped(seen: &PageLog, name: &str, child: BoxedView) -> BoxedView {
+fn scoped(page_log: &PageLog, name: &str, child: BoxedView) -> BoxedView {
     PopScope::new(child)
-        .can_pop(seen.refuses.get() != Some(name))
+        .can_pop(page_log.refuses.get() != Some(name))
         .boxed()
 }
 
-fn placed<C: Routable>(seen: &PageLog, outlet: Outlet<C>) -> BoxedView {
-    if seen.own_transitions.get() {
+fn placed<C: Routable>(page_log: &PageLog, outlet: Outlet<C>) -> BoxedView {
+    if page_log.own_transitions.get() {
         outlet
             .transitions(|_ctx, _animation, _secondary, child| child)
             .boxed()
@@ -303,8 +303,8 @@ fn square() -> BoxedView {
     SizedBox::new(10.0, 10.0).boxed()
 }
 
-fn shop_page(seen: &Rc<PageLog>) -> BoxedView {
-    let pages = Rc::clone(seen);
+fn shop_page(page_log: &Rc<PageLog>) -> BoxedView {
+    let pages = Rc::clone(page_log);
     let outlet = Outlet::new(move |route: &ShopRoute, ctx: &dyn BuildContext| {
         *pages.shop.borrow_mut() = Router::<ShopRoute>::of(ctx).ok();
         match route {
@@ -322,8 +322,8 @@ fn shop_page(seen: &Rc<PageLog>) -> BoxedView {
         }
         square()
     });
-    let view = placed(seen, outlet);
-    if seen.keeps_outlet.get() {
+    let view = placed(page_log, outlet);
+    if page_log.keeps_outlet.get() {
         Panel(view).boxed()
     } else {
         view
@@ -331,9 +331,9 @@ fn shop_page(seen: &Rc<PageLog>) -> BoxedView {
 }
 
 /// The shell of an item, with its `Outlet` unless `PageLog::no_item_outlet`.
-fn item_shell(seen: &Rc<PageLog>) -> BoxedView {
-    let pages = Rc::clone(seen);
-    let told = Rc::clone(&seen.no_item_outlet.changed) as Rc<dyn ValueListenable<()>>;
+fn item_shell(page_log: &Rc<PageLog>) -> BoxedView {
+    let pages = Rc::clone(page_log);
+    let told = Rc::clone(&page_log.no_item_outlet.changed) as Rc<dyn ValueListenable<()>>;
     ValueListenableBuilder::new(told, move |_ctx, (), _child| {
         if pages.no_item_outlet.value.get() {
             square()
@@ -361,8 +361,8 @@ impl StatelessView for Panel {
     }
 }
 
-fn item_page(seen: &Rc<PageLog>) -> BoxedView {
-    let pages = Rc::clone(seen);
+fn item_page(page_log: &Rc<PageLog>) -> BoxedView {
+    let pages = Rc::clone(page_log);
     let outlet = Outlet::new(move |route: &ItemRoute, ctx: &dyn BuildContext| {
         *pages.item.borrow_mut() = Router::<ItemRoute>::of(ctx).ok();
         match route {
@@ -378,11 +378,11 @@ fn item_page(seen: &Rc<PageLog>) -> BoxedView {
         }
         square()
     });
-    placed(seen, outlet)
+    placed(page_log, outlet)
 }
 
-fn photos_page(seen: &Rc<PageLog>) -> BoxedView {
-    let pages = Rc::clone(seen);
+fn photos_page(page_log: &Rc<PageLog>) -> BoxedView {
+    let pages = Rc::clone(page_log);
     let outlet = Outlet::new(move |route: &PhotoRoute, ctx: &dyn BuildContext| {
         *pages.photos.borrow_mut() = Router::<PhotoRoute>::of(ctx).ok();
         match route {
@@ -391,11 +391,11 @@ fn photos_page(seen: &Rc<PageLog>) -> BoxedView {
         }
         square()
     });
-    placed(seen, outlet)
+    placed(page_log, outlet)
 }
 
-fn router(stack: Vec<AppRoute>, seen: &Rc<PageLog>) -> Router<AppRoute> {
-    let pages = Rc::clone(seen);
+fn router(stack: Vec<AppRoute>, page_log: &Rc<PageLog>) -> Router<AppRoute> {
+    let pages = Rc::clone(page_log);
     Router::new(
         AppRoute::Home,
         move |route: &AppRoute, ctx: &dyn BuildContext| {
@@ -422,7 +422,7 @@ fn router(stack: Vec<AppRoute>, seen: &Rc<PageLog>) -> Router<AppRoute> {
 /// The app under test in its one window.
 struct App {
     t: Tester,
-    seen: Rc<PageLog>,
+    page_log: Rc<PageLog>,
 }
 
 impl App {
@@ -430,10 +430,10 @@ impl App {
         Self::open_seen(stack, Rc::new(PageLog::default()))
     }
 
-    fn open_seen(stack: Vec<AppRoute>, seen: Rc<PageLog>) -> Self {
+    fn open_seen(stack: Vec<AppRoute>, page_log: Rc<PageLog>) -> Self {
         let window = TestWindow::new(WindowSpec::new(200, 200));
-        let t = Tester::mount_in(router(stack, &seen), window);
-        let mut app = Self { t, seen };
+        let t = Tester::mount_in(router(stack, &page_log), window);
+        let mut app = Self { t, page_log };
         app.settle();
         app
     }
@@ -446,7 +446,7 @@ impl App {
 
     /// Mount the `Outlet` of an item's shell, or take it off, the shell staying.
     fn show_item_outlet(&mut self, shown: bool) {
-        self.seen.no_item_outlet.set(!shown);
+        self.page_log.no_item_outlet.set(!shown);
         self.settle();
     }
 
@@ -457,7 +457,7 @@ impl App {
     }
 
     fn current(&self) -> Vec<String> {
-        self.seen.current()
+        self.page_log.current()
     }
 }
 
@@ -474,19 +474,26 @@ fn deep() -> Vec<AppRoute> {
 
 #[test]
 fn a_deep_stack_shows_one_shell_for_each_run_and_each_entry_in_the_innermost_outlet() {
-    let seen = Rc::new(PageLog::default());
+    let page_log = Rc::new(PageLog::default());
     let window = TestWindow::new(WindowSpec::new(200, 200));
     // One frame: the window has no agent, which would take a second.
-    let t = Tester::mount_unobserved(router(deep(), &seen), window);
-    assert_eq!(seen.current(), ["item 7", "photo 3", "photos", "shop 1"]);
-    assert_eq!(seen.siblings("shop 1"), 2, "Home and the shop's shell");
-    assert_eq!(seen.siblings("item 7"), 2, "the front and the item's shell");
+    let t = Tester::mount_unobserved(router(deep(), &page_log), window);
     assert_eq!(
-        seen.siblings("photos"),
+        page_log.current(),
+        ["item 7", "photo 3", "photos", "shop 1"]
+    );
+    assert_eq!(page_log.siblings("shop 1"), 2, "Home and the shop's shell");
+    assert_eq!(
+        page_log.siblings("item 7"),
+        2,
+        "the front and the item's shell"
+    );
+    assert_eq!(
+        page_log.siblings("photos"),
         2,
         "the overview and the photos' shell"
     );
-    assert_eq!(seen.siblings("photo 3"), 2, "the grid and the photo");
+    assert_eq!(page_log.siblings("photo 3"), 2, "the grid and the photo");
     t.finish();
 }
 
@@ -498,12 +505,12 @@ fn a_back_takes_one_entry_and_the_shells_left_with_none() {
     let ways: [(&str, Back); 3] = [
         ("a system Back", App::back),
         ("the Router pops", |app| {
-            let popped = handle(&app.seen.app).pop();
+            let popped = handle(&app.page_log.app).pop();
             app.settle();
             popped == Ok(true)
         }),
         ("the outermost shell pops", |app| {
-            let popped = app.seen.page("shop 1").pop();
+            let popped = app.page_log.page("shop 1").pop();
             app.settle();
             popped == Ok(true)
         }),
@@ -516,15 +523,19 @@ fn a_back_takes_one_entry_and_the_shells_left_with_none() {
     ];
     for (name, back) in ways {
         let mut app = App::open(deep());
-        let shells = ["shop 1", "item 7", "photos"].map(|name| app.seen.page(name));
+        let shells = ["shop 1", "item 7", "photos"].map(|name| app.page_log.page(name));
         for (taken, shown) in shown.iter().enumerate() {
             assert!(back(&mut app), "{name}, entry {taken}");
             assert_eq!(app.current(), *shown, "{name}, entry {taken}");
-            assert_eq!(handle(&app.seen.app).stack(), deep()[..4 - taken], "{name}");
+            assert_eq!(
+                handle(&app.page_log.app).stack(),
+                deep()[..4 - taken],
+                "{name}"
+            );
             // A shell an entry is left under is the page it was.
             for (shell, page) in ["shop 1", "item 7", "photos"].iter().zip(&shells) {
                 if shown.contains(shell) {
-                    assert_eq!(app.seen.page(shell), *page, "{name}: {shell}");
+                    assert_eq!(app.page_log.page(shell), *page, "{name}: {shell}");
                 }
             }
         }
@@ -535,35 +546,39 @@ fn a_back_takes_one_entry_and_the_shells_left_with_none() {
 #[test]
 fn a_push_from_each_level_keeps_the_shells_it_shares() {
     let mut app = App::open(deep());
-    let shells = ["shop 1", "item 7", "photos"].map(|name| app.seen.page(name));
-    let photos = handle(&app.seen.photos);
+    let shells = ["shop 1", "item 7", "photos"].map(|name| app.page_log.page(name));
+    let photos = handle(&app.page_log.photos);
     assert_eq!(photos.push(PhotoRoute::Photo { id: 4 }), Ok(()));
     app.settle();
     assert_eq!(app.current(), ["item 7", "photo 4", "photos", "shop 1"]);
-    assert_eq!(app.seen.siblings("photo 4"), 3);
+    assert_eq!(app.page_log.siblings("photo 4"), 3);
 
     // The item's level: the photos' run is covered, and refuses edits.
-    let item_level = handle(&app.seen.item);
+    let item_level = handle(&app.page_log.item);
     assert_eq!(item_level.push(ItemRoute::Reviews), Ok(()));
     app.settle();
     assert_eq!(app.current(), ["item 7", "reviews", "shop 1"]);
-    assert_eq!(app.seen.siblings("reviews"), 3, "overview, photos, reviews");
+    assert_eq!(
+        app.page_log.siblings("reviews"),
+        3,
+        "overview, photos, reviews"
+    );
     assert_eq!(photos.push(PhotoRoute::Grid), Err(RouterError::NotCurrent));
 
     // The shop's level: another item is another run, with a shell of its own.
-    let shop_level = handle(&app.seen.shop);
+    let shop_level = handle(&app.page_log.shop);
     assert_eq!(shop_level.push(item(8, ItemRoute::Overview)), Ok(()));
     app.settle();
     assert_eq!(app.current(), ["item 8", "overview", "shop 1"]);
-    assert_eq!(app.seen.siblings("item 8"), 3, "front, item 7, item 8");
-    assert_eq!(app.seen.siblings("overview"), 1);
+    assert_eq!(app.page_log.siblings("item 8"), 3, "front, item 7, item 8");
+    assert_eq!(app.page_log.siblings("overview"), 1);
     assert_eq!(
         item_level.push(ItemRoute::Reviews),
         Err(RouterError::NotCurrent)
     );
 
     assert_eq!(
-        app.seen.paths(),
+        app.page_log.paths(),
         [
             "/",
             "/shop/1",
@@ -576,30 +591,34 @@ fn a_push_from_each_level_keeps_the_shells_it_shares() {
         ]
     );
     for (name, page) in ["shop 1", "item 7", "photos"].iter().zip(shells) {
-        assert_eq!(app.seen.page(name), page, "{name} stays");
+        assert_eq!(app.page_log.page(name), page, "{name} stays");
     }
 }
 
 #[test]
 fn the_same_child_under_another_prefix_is_another_run_at_every_level() {
     let mut app = App::open(vec![shop(1, item(7, ItemRoute::Overview))]);
-    let first = app.seen.page("item 7");
-    let router = handle(&app.seen.app);
+    let first = app.page_log.page("item 7");
+    let router = handle(&app.page_log.app);
     assert_eq!(router.push(shop(2, item(7, ItemRoute::Reviews))), Ok(()));
     app.settle();
     assert_eq!(app.current(), ["item 7", "reviews", "shop 2"]);
-    assert_ne!(app.seen.page("item 7"), first, "the item of the other shop");
-    assert_eq!(app.seen.siblings("shop 2"), 2);
-    assert_eq!(app.seen.siblings("item 7"), 1);
+    assert_ne!(
+        app.page_log.page("item 7"),
+        first,
+        "the item of the other shop"
+    );
+    assert_eq!(app.page_log.siblings("shop 2"), 2);
+    assert_eq!(app.page_log.siblings("item 7"), 1);
     assert!(app.back());
-    assert_eq!(app.seen.paths(), ["/shop/1/item/7"]);
+    assert_eq!(app.page_log.paths(), ["/shop/1/item/7"]);
     assert!(first.is_current());
 }
 
 #[test]
 fn a_levels_handle_reads_and_edits_its_run_alone() {
     let mut app = App::open(deep());
-    let (shop_level, item_level) = (handle(&app.seen.shop), handle(&app.seen.item));
+    let (shop_level, item_level) = (handle(&app.page_log.shop), handle(&app.page_log.item));
     assert_eq!(
         item_level.stack(),
         [
@@ -618,17 +637,17 @@ fn a_levels_handle_reads_and_edits_its_run_alone() {
     assert_eq!(item_level.replace(ItemRoute::Reviews), Ok(()));
     app.settle();
     assert_eq!(app.current(), ["item 7", "reviews", "shop 1"]);
-    assert_eq!(app.seen.siblings("reviews"), 3);
+    assert_eq!(app.page_log.siblings("reviews"), 3);
 
     // A `go` there puts the run where the location says, under the shop and
     // the item it is in.
     assert_eq!(item_level.go("/photos/9"), Ok(()));
     app.settle();
     assert_eq!(app.current(), ["item 7", "photo 9", "photos", "shop 1"]);
-    let below: Vec<_> = app.seen.paths().drain(..2).collect();
+    let below: Vec<_> = app.page_log.paths().drain(..2).collect();
     assert_eq!(below, ["/", "/shop/1"], "the entries below the run stay");
     assert_eq!(
-        app.seen.paths().last().map(String::as_str),
+        app.page_log.paths().last().map(String::as_str),
         Some("/shop/1/item/7/photos/9")
     );
 
@@ -641,7 +660,7 @@ fn a_levels_handle_reads_and_edits_its_run_alone() {
         Err(RouterError::Disposed)
     );
     assert_eq!(
-        app.seen.paths().last().map(String::as_str),
+        app.page_log.paths().last().map(String::as_str),
         Some("/shop/1/cart")
     );
 }
@@ -649,55 +668,55 @@ fn a_levels_handle_reads_and_edits_its_run_alone() {
 #[test]
 fn a_page_of_an_inner_level_pops_its_own_entry() {
     let mut app = App::open(deep());
-    assert!(app.seen.page("photo 3").can_pop());
-    assert_eq!(app.seen.page("photo 3").pop(), Ok(true));
+    assert!(app.page_log.page("photo 3").can_pop());
+    assert_eq!(app.page_log.page("photo 3").pop(), Ok(true));
     app.settle();
     assert_eq!(
-        handle(&app.seen.photos).push(PhotoRoute::Photo { id: 4 }),
+        handle(&app.page_log.photos).push(PhotoRoute::Photo { id: 4 }),
         Ok(())
     );
     app.settle();
     // A shell in between pops the top entry, and stays.
-    assert_eq!(app.seen.page("item 7").pop(), Ok(true));
+    assert_eq!(app.page_log.page("item 7").pop(), Ok(true));
     app.settle();
-    assert_eq!(handle(&app.seen.app).stack(), deep()[..4]);
+    assert_eq!(handle(&app.page_log.app).stack(), deep()[..4]);
     // The bottom page of the photos takes their shell, and that alone.
-    assert_eq!(app.seen.page("grid").pop(), Ok(true));
+    assert_eq!(app.page_log.page("grid").pop(), Ok(true));
     app.settle();
     assert_eq!(app.current(), ["item 7", "overview", "shop 1"]);
-    assert_eq!(handle(&app.seen.app).stack(), deep()[..3]);
+    assert_eq!(handle(&app.page_log.app).stack(), deep()[..3]);
 }
 
 #[test]
 fn a_popup_of_an_inner_level_covers_the_outermost_shell() {
     let mut app = App::open(deep());
-    let page = app.seen.page("photo 3");
+    let page = app.page_log.page("photo 3");
     let popup = PopupRoute::<()>::new(|_ctx, _animation, _secondary| square());
     let _result = page.push_popup(popup).expect("the page is shown");
     app.settle();
     assert_eq!(
-        app.seen.siblings("shop 1"),
+        app.page_log.siblings("shop 1"),
         3,
         "Home, the shell and the popup"
     );
     assert_eq!(app.current(), Vec::<String>::new(), "every page is covered");
     assert!(app.back(), "the popup goes first");
-    assert_eq!(handle(&app.seen.app).stack(), deep());
+    assert_eq!(handle(&app.page_log.app).stack(), deep());
     assert_eq!(app.current(), ["item 7", "photo 3", "photos", "shop 1"]);
 }
 
 #[test]
 fn an_inner_shell_that_mounts_no_outlet_is_reported_once_and_goes_back() {
-    let seen = Rc::new(PageLog::default());
-    seen.no_item_outlet.set(true);
-    let (mut app, log) = log_capture::capture(|| App::open_seen(deep(), seen));
+    let page_log = Rc::new(PageLog::default());
+    page_log.no_item_outlet.set(true);
+    let (mut app, log) = log_capture::capture(|| App::open_seen(deep(), page_log));
     assert_eq!(log.count_containing("mounted no `Outlet<"), 1, "{log}");
     assert_eq!(log.count_containing("run of `Item` mounted"), 1, "{log}");
     assert_eq!(app.current(), ["item 7", "shop 1"]);
     // Its entries go one at a time, though no page shows them.
     for left in (1..=4).rev() {
         assert!(app.back(), "{left} entries stay");
-        assert_eq!(handle(&app.seen.app).stack(), deep()[..left]);
+        assert_eq!(handle(&app.page_log.app).stack(), deep()[..left]);
     }
     assert_eq!(app.current(), ["home"]);
 }
@@ -705,13 +724,16 @@ fn an_inner_shell_that_mounts_no_outlet_is_reported_once_and_goes_back() {
 #[test]
 fn an_inner_shell_is_built_again_from_the_entry_that_becomes_its_runs_bottom_one() {
     let mut app = App::open(deep()[..3].to_vec());
-    let shell = app.seen.page("item 7");
-    assert_eq!(handle(&app.seen.item).replace(ItemRoute::Reviews), Ok(()));
+    let shell = app.page_log.page("item 7");
+    assert_eq!(
+        handle(&app.page_log.item).replace(ItemRoute::Reviews),
+        Ok(())
+    );
     app.settle();
     assert_eq!(app.current(), ["item 7", "reviews", "shop 1"]);
-    assert_eq!(app.seen.page("item 7"), shell, "the shell stays");
+    assert_eq!(app.page_log.page("item 7"), shell, "the shell stays");
     assert_eq!(
-        app.seen.item_shells.borrow().last(),
+        app.page_log.item_shells.borrow().last(),
         Some(&item(7, ItemRoute::Reviews))
     );
 }
@@ -719,20 +741,20 @@ fn an_inner_shell_is_built_again_from_the_entry_that_becomes_its_runs_bottom_one
 #[test]
 fn the_back_button_of_every_shell_of_the_first_entry_follows_its_entries() {
     for keeps_outlet in [false, true] {
-        let seen = Rc::new(PageLog::default());
-        seen.keeps_outlet.set(keeps_outlet);
-        let mut app = App::open_seen(vec![shop(1, item(7, ItemRoute::Overview))], seen);
+        let page_log = Rc::new(PageLog::default());
+        page_log.keeps_outlet.set(keeps_outlet);
+        let mut app = App::open_seen(vec![shop(1, item(7, ItemRoute::Overview))], page_log);
         let buttons = |app: &App| {
-            let buttons = app.seen.buttons.borrow();
+            let buttons = app.page_log.buttons.borrow();
             ["shop 1", "item 7"].map(|name| buttons[name])
         };
         assert_eq!(buttons(&app), [false, false], "nothing to go back to");
-        assert_eq!(handle(&app.seen.item).push(ItemRoute::Reviews), Ok(()));
+        assert_eq!(handle(&app.page_log.item).push(ItemRoute::Reviews), Ok(()));
         app.settle();
         assert_eq!(buttons(&app), [true, true], "the item goes back");
         assert!(app.back());
         assert_eq!(buttons(&app), [false, false]);
-        assert_eq!(handle(&app.seen.shop).push(ShopRoute::Cart), Ok(()));
+        assert_eq!(handle(&app.page_log.shop).push(ShopRoute::Cart), Ok(()));
         app.settle();
         assert_eq!(buttons(&app), [true, false], "the shop alone goes back");
         assert!(app.back());
@@ -759,10 +781,10 @@ fn a_swipe_over_the_outermost_shell_asks_every_level_below_it() {
         // The shell waits for the last entry under it.
         (&two, None, &two),
     ] {
-        let seen = Rc::new(PageLog::default());
-        seen.own_transitions.set(true);
-        seen.refuses.set(refuses);
-        let app = PageTransitions::new(router(stack.clone(), &seen))
+        let page_log = Rc::new(PageLog::default());
+        page_log.own_transitions.set(true);
+        page_log.refuses.set(refuses);
+        let app = PageTransitions::new(router(stack.clone(), &page_log))
             .page(Rc::new(ParallaxPageTransition::new()));
         let mut t = Tester::mount(app);
         let settle = |t: &mut Tester| {
@@ -781,14 +803,14 @@ fn a_swipe_over_the_outermost_shell_asks_every_level_below_it() {
             .build();
         t.perform(&swipe);
         settle(&mut t);
-        assert_eq!(handle(&seen.app).stack(), *left, "refuses: {refuses:?}");
+        assert_eq!(handle(&page_log.app).stack(), *left, "refuses: {refuses:?}");
     }
 }
 
 /// A popup on the navigator the page `on` is on, as a menu is.
 fn menu(app: &mut App, on: &str) -> RouteResult<()> {
     let popup = PopupRoute::new(|_ctx, _animation, _secondary| square());
-    let menu = app.seen.built(on).1.push(popup);
+    let menu = app.page_log.built(on).1.push(popup);
     app.settle();
     menu
 }
@@ -798,15 +820,17 @@ fn a_popup_of_a_middle_level_goes_before_the_entry_below_it() {
     let ways: [(&str, Back); 5] = [
         ("a system Back", App::back),
         ("the Router pops", |app| {
-            handle(&app.seen.app).pop() == Ok(true)
+            handle(&app.page_log.app).pop() == Ok(true)
         }),
         ("the innermost level pops", |app| {
-            handle(&app.seen.photos).pop() == Ok(true)
+            handle(&app.page_log.photos).pop() == Ok(true)
         }),
         ("the outermost shell pops", |app| {
-            app.seen.page("shop 1").pop() == Ok(true)
+            app.page_log.page("shop 1").pop() == Ok(true)
         }),
-        ("its back button", |app| app.seen.page("shop 1").maybe_pop()),
+        ("its back button", |app| {
+            app.page_log.page("shop 1").maybe_pop()
+        }),
     ];
     for (name, back) in ways {
         for on in ["photos", "item 7"] {
@@ -818,7 +842,11 @@ fn a_popup_of_a_middle_level_goes_before_the_entry_below_it() {
                 menu.try_take().is_some(),
                 "{name}, above {on}: the popup goes"
             );
-            assert_eq!(handle(&app.seen.app).stack(), deep(), "{name}, above {on}");
+            assert_eq!(
+                handle(&app.page_log.app).stack(),
+                deep(),
+                "{name}, above {on}"
+            );
         }
     }
 }
@@ -827,19 +855,19 @@ fn a_popup_of_a_middle_level_goes_before_the_entry_below_it() {
 fn an_edit_below_a_popup_of_a_middle_level_takes_it() {
     type Edit = fn(&PageLog) -> Result<(), RouterError>;
     let edits: [(&str, Edit); 3] = [
-        ("push", |seen| {
-            handle(&seen.photos).push(PhotoRoute::Photo { id: 4 })
+        ("push", |page_log| {
+            handle(&page_log.photos).push(PhotoRoute::Photo { id: 4 })
         }),
-        ("replace", |seen| {
-            handle(&seen.photos).replace(PhotoRoute::Photo { id: 4 })
+        ("replace", |page_log| {
+            handle(&page_log.photos).replace(PhotoRoute::Photo { id: 4 })
         }),
-        ("go", |seen| handle(&seen.photos).go("/4")),
+        ("go", |page_log| handle(&page_log.photos).go("/4")),
     ];
     for (name, edit) in edits {
         for on in ["photos", "item 7"] {
             let mut app = App::open(deep());
             let menu = menu(&mut app, on);
-            assert_eq!(edit(&app.seen), Ok(()), "{name}, above {on}");
+            assert_eq!(edit(&app.page_log), Ok(()), "{name}, above {on}");
             app.settle();
             assert!(
                 menu.try_take().is_some(),
@@ -862,7 +890,7 @@ fn fails() {
 /// dismissal panics, so the edit is cut short once it has committed.
 fn go_cut_short(app: &mut App, on: &str, location: &str) {
     drop(
-        app.seen
+        app.page_log
             .built(on)
             .1
             .push(PopupRoute::<()>::new(|_ctx, _animation, _secondary| {
@@ -872,7 +900,7 @@ fn go_cut_short(app: &mut App, on: &str, location: &str) {
             })),
     );
     app.settle();
-    let router = handle(&app.seen.app);
+    let router = handle(&app.page_log.app);
     let gone = flui_foundation::panic::catch(|| router.go(location));
     assert!(gone.is_err(), "the popup's panic reaches the caller");
     assert_eq!(router.location().expect("an entry").to_string(), location);
@@ -889,7 +917,7 @@ fn an_edit_ends_the_sync_a_panic_cut_short_at_every_level() {
     let mut app = App::open(stack);
     go_cut_short(&mut app, "cart", "/shop/1/item/7");
     assert_eq!(
-        handle(&app.seen.app).push(shop(1, item(7, ItemRoute::Reviews))),
+        handle(&app.page_log.app).push(shop(1, item(7, ItemRoute::Reviews))),
         Ok(())
     );
     app.settle();
@@ -906,7 +934,7 @@ fn an_edit_ends_the_sync_a_panic_cut_short_at_every_level() {
     for pushes in [false, true] {
         let mut app = App::open(stack.clone());
         go_cut_short(&mut app, "cart", "/shop/1/item/7/photos");
-        let router = handle(&app.seen.app);
+        let router = handle(&app.page_log.app);
         let entries = router.stack().len();
         if pushes {
             let photo = shop(1, item(7, photos(PhotoRoute::Photo { id: 3 })));
@@ -919,14 +947,14 @@ fn an_edit_ends_the_sync_a_panic_cut_short_at_every_level() {
             assert_eq!(router.stack().len(), entries - 1, "one entry goes");
             assert_eq!(app.current(), ["item 7", "overview", "shop 1"]);
         }
-        assert_eq!(app.seen.siblings("item 7"), 2, "the front and the item");
+        assert_eq!(app.page_log.siblings("item 7"), 2, "the front and the item");
     }
 
     // The item's run is in step and only the level above it was cut.
     let mut app = App::open(stack);
     go_cut_short(&mut app, "cart", "/shop/1/item/7/reviews");
     let again = shop(1, item(7, ItemRoute::Overview));
-    assert_eq!(handle(&app.seen.app).push(again), Ok(()));
+    assert_eq!(handle(&app.page_log.app).push(again), Ok(()));
     app.settle();
     assert_eq!(app.current(), ["item 7", "overview", "shop 1"]);
 }
@@ -934,7 +962,7 @@ fn an_edit_ends_the_sync_a_panic_cut_short_at_every_level() {
 #[test]
 fn a_push_whose_prefix_opens_an_equal_run_at_an_inner_level_joins_it() {
     let mut app = App::open(vec![shop(1, ShopRoute::Front)]);
-    let router = handle(&app.seen.app);
+    let router = handle(&app.page_log.app);
     let first = Cell::new(true);
     let detour = router.clone();
     let pushed = hooked(
@@ -950,8 +978,12 @@ fn a_push_whose_prefix_opens_an_equal_run_at_an_inner_level_joins_it() {
     app.settle();
     assert_eq!(app.current(), ["deal", "reviews", "shop 1"]);
     assert_eq!(router.stack().len(), 3);
-    assert_eq!(app.seen.siblings("deal"), 2, "the front and one deal");
-    assert_eq!(app.seen.siblings("reviews"), 2, "both entries of the deal");
+    assert_eq!(app.page_log.siblings("deal"), 2, "the front and one deal");
+    assert_eq!(
+        app.page_log.siblings("reviews"),
+        2,
+        "both entries of the deal"
+    );
 }
 
 #[test]
@@ -960,7 +992,7 @@ fn a_push_of_a_level_whose_prefix_navigates_each_time_it_runs_ends() {
         shop(1, ShopRoute::Front),
         shop(1, deal(ItemRoute::Overview)),
     ]);
-    let router = handle(&app.seen.app);
+    let router = handle(&app.page_log.app);
     let detours = Rc::new(Cell::new(0));
     let (detour, counted) = (router.clone(), Rc::clone(&detours));
     let pushed = hooked(
@@ -970,7 +1002,7 @@ fn a_push_of_a_level_whose_prefix_navigates_each_time_it_runs_ends() {
             let overview = shop(1, deal(ItemRoute::Overview));
             assert_eq!(detour.replace(overview), Ok(()));
         },
-        || handle(&app.seen.shop).push(deal(ItemRoute::Reviews)),
+        || handle(&app.page_log.shop).push(deal(ItemRoute::Reviews)),
     );
     assert_eq!(pushed, Ok(()));
     assert!(detours.get() > 0, "the prefix navigated");
@@ -982,26 +1014,28 @@ fn a_push_of_a_level_whose_prefix_navigates_each_time_it_runs_ends() {
 #[test]
 fn a_result_pushed_at_an_inner_level_is_delivered_by_its_pop() {
     let mut app = App::open(deep());
-    let photos = handle(&app.seen.photos);
+    let photos = handle(&app.page_log.photos);
     let photo = photos.push_for_result::<i32>(PhotoRoute::Photo { id: 4 });
     let photo = photo.expect("the push is taken");
     app.settle();
-    assert_eq!(app.seen.page("photo 4").pop_with(9), Ok(true));
+    assert_eq!(app.page_log.page("photo 4").pop_with(9), Ok(true));
     app.settle();
     assert_eq!(photo.try_take(), Some(Some(9)));
-    assert_eq!(handle(&app.seen.app).stack(), deep());
+    assert_eq!(handle(&app.page_log.app).stack(), deep());
 }
 
 #[test]
 fn a_scope_of_an_inner_shell_refuses_the_back_that_would_take_it() {
     let stack = deep()[..3].to_vec();
-    for back in [App::back as Back, |app| app.seen.page("shop 1").maybe_pop()] {
-        let seen = Rc::new(PageLog::default());
-        seen.refuses.set(Some("item"));
-        let mut app = App::open_seen(stack.clone(), seen);
+    for back in [App::back as Back, |app| {
+        app.page_log.page("shop 1").maybe_pop()
+    }] {
+        let page_log = Rc::new(PageLog::default());
+        page_log.refuses.set(Some("item"));
+        let mut app = App::open_seen(stack.clone(), page_log);
         assert!(back(&mut app), "refused, so handled");
         app.settle();
-        assert_eq!(handle(&app.seen.app).stack(), stack);
+        assert_eq!(handle(&app.page_log.app).stack(), stack);
     }
 }
 
@@ -1010,10 +1044,10 @@ fn a_levels_listener_hears_the_edits_of_its_run_alone() {
     let mut app = App::open(deep()[..3].to_vec());
     let heard = Rc::new(Cell::new(0));
     let counted = Rc::clone(&heard);
-    let _listening = handle(&app.seen.item).listen(Rc::new(move || {
+    let _listening = handle(&app.page_log.item).listen(Rc::new(move || {
         counted.set(counted.get() + 1);
     }));
-    let shop_level = handle(&app.seen.shop);
+    let shop_level = handle(&app.page_log.shop);
     assert_eq!(shop_level.push(ShopRoute::Cart), Ok(()));
     app.settle();
     assert_eq!(heard.get(), 0, "an entry above the run");
@@ -1051,7 +1085,7 @@ fn a_push_whose_prefix_moves_the_stack_ends_in_one_shell() {
         ),
     ] {
         let mut app = App::open(stack);
-        let router = handle(&app.seen.app);
+        let router = handle(&app.page_log.app);
         let (moved, taken) = (router.clone(), Rc::new(Cell::new(0)));
         let counted = Rc::clone(&taken);
         let pushed = hooked(
@@ -1077,8 +1111,12 @@ fn a_push_whose_prefix_moves_the_stack_ends_in_one_shell() {
             .iter()
             .filter(|route| **route == AppRoute::Home)
             .count();
-        assert_eq!(app.seen.siblings("sale"), below + 1, "{name}: one shell");
-        assert_eq!(app.seen.siblings("cart"), stack.len() - below, "{name}");
+        assert_eq!(
+            app.page_log.siblings("sale"),
+            below + 1,
+            "{name}: one shell"
+        );
+        assert_eq!(app.page_log.siblings("cart"), stack.len() - below, "{name}");
     }
 }
 
@@ -1087,26 +1125,28 @@ fn a_popup_over_a_shell_with_no_outlet_goes_before_its_entries() {
     let ways: [(&str, Back); 3] = [
         ("a system Back", App::back),
         ("the outermost shell pops", |app| {
-            app.seen.page("shop 1").pop() == Ok(true)
+            app.page_log.page("shop 1").pop() == Ok(true)
         }),
-        ("its back button", |app| app.seen.page("shop 1").maybe_pop()),
+        ("its back button", |app| {
+            app.page_log.page("shop 1").maybe_pop()
+        }),
     ];
     for (name, back) in ways {
-        let seen = Rc::new(PageLog::default());
-        seen.no_item_outlet.set(true);
-        let mut app = App::open_seen(deep(), seen);
+        let page_log = Rc::new(PageLog::default());
+        page_log.no_item_outlet.set(true);
+        let mut app = App::open_seen(deep(), page_log);
         let menu = menu(&mut app, "item 7");
         assert!(back(&mut app), "{name}");
         app.settle();
         assert!(menu.try_take().is_some(), "{name}: the popup goes");
-        assert_eq!(handle(&app.seen.app).stack(), deep(), "{name}");
+        assert_eq!(handle(&app.page_log.app).stack(), deep(), "{name}");
     }
 }
 
 #[test]
 fn pushes_of_each_level_in_one_frame_are_all_placed() {
     let mut app = App::open(vec![AppRoute::Home]);
-    let router = handle(&app.seen.app);
+    let router = handle(&app.page_log.app);
     for route in &deep()[1..] {
         assert_eq!(router.push(route.clone()), Ok(()));
     }
@@ -1114,7 +1154,7 @@ fn pushes_of_each_level_in_one_frame_are_all_placed() {
     assert_eq!(router.stack(), deep());
     assert_eq!(app.current(), ["item 7", "photo 3", "photos", "shop 1"]);
     for name in ["shop 1", "item 7", "photos", "photo 3"] {
-        assert_eq!(app.seen.siblings(name), 2, "{name}");
+        assert_eq!(app.page_log.siblings(name), 2, "{name}");
     }
 }
 
@@ -1127,7 +1167,7 @@ fn an_edit_ends_the_cut_sync_of_a_run_below_the_top_one() {
     ];
     let mut app = App::open(stack);
     go_cut_short(&mut app, "cart", "/shop/1/item/7");
-    let router = handle(&app.seen.app);
+    let router = handle(&app.page_log.app);
     assert_eq!(router.push(AppRoute::Home), Ok(()));
     assert_eq!(router.pop(), Ok(true));
     app.settle();
@@ -1152,7 +1192,7 @@ fn a_page_that_navigates_at_each_printing_is_built_once_by_the_edit_that_ends_a_
     ];
     let mut app = App::open(stack);
     go_cut_short(&mut app, "cart", "/shop/1/deal/5");
-    let router = handle(&app.seen.app);
+    let router = handle(&app.page_log.app);
     let pushes = Rc::new(Cell::new(0));
     let pushed = {
         let (inner, pushes) = (router.clone(), Rc::clone(&pushes));
@@ -1177,7 +1217,7 @@ fn an_edit_of_a_page_built_to_end_a_cut_sync_finds_the_level_in_step() {
     // A push from the code of the page: its result waits for its own page.
     let mut app = App::open(stack.clone());
     go_cut_short(&mut app, "cart", "/shop/1/deal/5");
-    let router = handle(&app.seen.app);
+    let router = handle(&app.page_log.app);
     let pushed = Rc::new(RefCell::new(None));
     let again = hooked_when_printed(
         {
@@ -1203,7 +1243,7 @@ fn an_edit_of_a_page_built_to_end_a_cut_sync_finds_the_level_in_step() {
     // A pop from there takes the entry of that page.
     let mut app = App::open(stack.clone());
     go_cut_short(&mut app, "cart", "/shop/1/deal/5");
-    let router = handle(&app.seen.app);
+    let router = handle(&app.page_log.app);
     let popped = Rc::new(Cell::new(None));
     let again = hooked_when_printed(
         {
@@ -1232,7 +1272,7 @@ fn a_back_that_places_the_page_a_panic_kept_off_the_screen_takes_no_entry() {
         go_cut_short(&mut app, "cart", "/shop/1/item/7");
         assert!(app.back(), "{carts}: handled");
         app.settle();
-        let router = handle(&app.seen.app);
+        let router = handle(&app.page_log.app);
         assert_eq!(
             router.location().expect("an entry").to_string(),
             "/shop/1/item/7",
@@ -1246,23 +1286,20 @@ fn a_back_that_places_the_page_a_panic_kept_off_the_screen_takes_no_entry() {
 fn a_popup_that_fails_above_the_outermost_shell_keeps_none_above_the_shell_inside_it() {
     let mut app = App::open(deep());
     let menu = menu(&mut app, "item 7");
-    drop(
-        app.seen
-            .built("shop 1")
-            .1
-            .push(PopupRoute::<()>::new(|_ctx, _animation, _secondary| {
-                PopScope::new(square())
-                    .on_pop_invoked(|_ctx, _| fails())
-                    .boxed()
-            })),
-    );
+    drop(app.page_log.built("shop 1").1.push(PopupRoute::<()>::new(
+        |_ctx, _animation, _secondary| {
+            PopScope::new(square())
+                .on_pop_invoked(|_ctx, _| fails())
+                .boxed()
+        },
+    )));
     app.settle();
-    let photos = handle(&app.seen.photos);
+    let photos = handle(&app.page_log.photos);
     let gone = flui_foundation::panic::catch(|| photos.push(PhotoRoute::Photo { id: 4 }));
     assert!(gone.is_err(), "the popup's panic reaches the caller");
     app.settle();
     assert!(menu.try_take().is_some(), "the popup inside goes as well");
-    assert_eq!(handle(&app.seen.app).stack(), deep());
+    assert_eq!(handle(&app.page_log.app).stack(), deep());
 }
 
 /// An edit made while the shell of the item shows no `Outlet`.
@@ -1277,8 +1314,8 @@ fn an_edit_under_a_middle_outlet_taken_off_shows_when_it_is_back() {
     let edits: [(&str, Edit, Vec<AppRoute>, &[&str]); 5] = [
         (
             "a push of the innermost level",
-            |seen| {
-                let pushed = handle(&seen.photos).push(PhotoRoute::Photo { id: 4 });
+            |page_log| {
+                let pushed = handle(&page_log.photos).push(PhotoRoute::Photo { id: 4 });
                 assert_eq!(pushed, Ok(()));
             },
             and(photo(4)),
@@ -1286,19 +1323,19 @@ fn an_edit_under_a_middle_outlet_taken_off_shows_when_it_is_back() {
         ),
         (
             "a push of the level taken off",
-            |seen| assert_eq!(handle(&seen.item).push(ItemRoute::Reviews), Ok(())),
+            |page_log| assert_eq!(handle(&page_log.item).push(ItemRoute::Reviews), Ok(())),
             and(reviews()),
             &["item 7", "reviews", "shop 1"],
         ),
         (
             "a pop",
-            |seen| assert_eq!(handle(&seen.app).pop(), Ok(true)),
+            |page_log| assert_eq!(handle(&page_log.app).pop(), Ok(true)),
             whole[..4].to_vec(),
             &["grid", "item 7", "photos", "shop 1"],
         ),
         (
             "a go that takes the innermost run off",
-            |seen| assert_eq!(handle(&seen.app).go("/shop/1/item/7"), Ok(())),
+            |page_log| assert_eq!(handle(&page_log.app).go("/shop/1/item/7"), Ok(())),
             whole[..3].to_vec(),
             &["item 7", "overview", "shop 1"],
         ),
@@ -1311,12 +1348,12 @@ fn an_edit_under_a_middle_outlet_taken_off_shows_when_it_is_back() {
     ];
     for (name, edit, stack, shown) in edits {
         let mut app = App::open(deep());
-        let shell = app.seen.page("item 7");
+        let shell = app.page_log.page("item 7");
         app.show_item_outlet(false);
         assert_eq!(app.current(), ["item 7", "shop 1"], "{name}: taken off");
-        edit(&app.seen);
+        edit(&app.page_log);
         app.settle();
-        assert_eq!(handle(&app.seen.app).stack(), stack, "{name}");
+        assert_eq!(handle(&app.page_log.app).stack(), stack, "{name}");
         assert_eq!(app.current(), ["item 7", "shop 1"], "{name}: still off");
         app.show_item_outlet(true);
         assert_eq!(app.current(), shown, "{name}: back");
@@ -1324,7 +1361,7 @@ fn an_edit_under_a_middle_outlet_taken_off_shows_when_it_is_back() {
         // Each entry has a page, so each goes back alone.
         for left in (1..stack.len()).rev() {
             assert!(app.back(), "{name}: {left} entries stay");
-            assert_eq!(handle(&app.seen.app).stack(), stack[..left], "{name}");
+            assert_eq!(handle(&app.page_log.app).stack(), stack[..left], "{name}");
         }
         assert_eq!(app.current(), ["home"], "{name}");
         app.t.finish();
@@ -1334,7 +1371,7 @@ fn an_edit_under_a_middle_outlet_taken_off_shows_when_it_is_back() {
 /// What a pop of `top`, pushed over `stack`, asks of the heap, the edit alone.
 fn pop_allocations(stack: &[AppRoute], top: AppRoute) -> u64 {
     let mut app = App::open(stack.to_vec());
-    let router = handle(&app.seen.app);
+    let router = handle(&app.page_log.app);
     assert_eq!(router.push(top), Ok(()));
     app.settle();
     let (counts, popped) = HeapCounts::during(|| router.pop());
@@ -1407,7 +1444,7 @@ fn flat_push_allocations(stack: Vec<FlatRoute>, route: FlatRoute) -> u64 {
 /// that builds the page is not counted.
 fn push_allocations(stack: Vec<AppRoute>, route: AppRoute) -> u64 {
     let mut app = App::open(stack);
-    let router = handle(&app.seen.app);
+    let router = handle(&app.page_log.app);
     let (counts, pushed) = HeapCounts::during(|| router.push(route));
     assert_eq!(pushed, Ok(()));
     app.settle();

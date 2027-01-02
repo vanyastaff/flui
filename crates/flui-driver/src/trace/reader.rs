@@ -98,10 +98,11 @@ struct LastShown<'a> {
 }
 
 impl<'a> LastShown<'a> {
-    fn note(&mut self, shown: Option<&'a WindowEvidence>) {
-        if let Some(shown) = shown {
-            self.last = Some(shown);
-            self.by_window.insert(shown.window, shown);
+    fn note(&mut self, window_evidence: Option<&'a WindowEvidence>) {
+        if let Some(window_evidence) = window_evidence {
+            self.last = Some(window_evidence);
+            self.by_window
+                .insert(window_evidence.window, window_evidence);
         }
     }
 
@@ -332,14 +333,14 @@ impl Trace {
         steps
     }
 
-    /// The elements a window published as it `shown`; none where the trace holds none.
+    /// The elements a window published as it `window_evidence`; none where the trace holds none.
     ///
     /// # Errors
     ///
     /// As [`Self::evidence`]; [`Error::Unreadable`] for a file past [`MAX_TRACE_LINE`] or that holds
     /// no tree.
-    pub fn tree(&self, shown: &WindowEvidence) -> Result<Option<Tree>> {
-        let Some(name) = &shown.tree else {
+    pub fn tree(&self, window_evidence: &WindowEvidence) -> Result<Option<Tree>> {
+        let Some(name) = &window_evidence.tree else {
             return Ok(None);
         };
         let path = self.evidence(name)?;
@@ -358,13 +359,13 @@ impl Trace {
             .map_err(|error| Error::unreadable(&path, format!("not a window's tree: {error}")))
     }
 
-    /// The pixels of a window as it `shown`; none where the trace holds none.
+    /// The pixels of a window as it `window_evidence`; none where the trace holds none.
     ///
     /// # Errors
     ///
     /// As [`Self::evidence`] and [`codec::read`].
-    pub fn picture(&self, shown: &WindowEvidence) -> Result<Option<Image>> {
-        let Some(name) = &shown.picture else {
+    pub fn picture(&self, window_evidence: &WindowEvidence) -> Result<Option<Image>> {
+        let Some(name) = &window_evidence.picture else {
             return Ok(None);
         };
         codec::read(&self.evidence(name)?).map(Some)

@@ -93,7 +93,7 @@ fn a_pan_moves_the_markers_with_the_map() {
     world.until_quiet();
     let over_its_tile = |world: &mut World| {
         let (left, top) = stands_at(world, "shop");
-        let tile = world.seen()[0].place;
+        let tile = world.tile_pictures()[0].place;
         (left - tile.left(), top - tile.top())
     };
     let before = over_its_tile(&mut world);
@@ -179,9 +179,9 @@ fn a_drag_on_a_marker_moves_the_map() {
     let finger = HeldPointer::touch();
     finger.press(&mut world.t, at(256.0, 246.0));
     let on_the_way = [230.0, 210.0, 190.0, 160.0].map(|x| at(x, 246.0));
-    let before = world.seen()[0].place.left();
+    let before = world.tile_pictures()[0].place.left();
     finger.sweep(&mut world.t, &on_the_way);
-    assert_eq!(world.seen()[0].place.left(), before - 96.0);
+    assert_eq!(world.tile_pictures()[0].place.left(), before - 96.0);
     finger.release(&mut world.t);
 }
 

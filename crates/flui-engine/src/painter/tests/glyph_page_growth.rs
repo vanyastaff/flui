@@ -299,7 +299,7 @@ fn text_whose_page_shrinks_between_frames_is_the_same() {
 ///
 /// ```diff
 /// src/painter/memory.rs
-///  if evicted.bytes > 0 {
+///          if eviction_result.bytes > 0 {
 /// +self.fit_glyph_pages();
 /// ```
 #[test]

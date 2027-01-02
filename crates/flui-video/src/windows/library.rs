@@ -62,7 +62,7 @@ pub(super) struct Library {
     device: ID3D11Device,
     create_attributes: CreateAttributes,
     /// The last one to go.
-    _begun: ShutdownOnDrop,
+    _shutdown_on_drop: ShutdownOnDrop,
 }
 
 struct ShutdownOnDrop(Shutdown);
@@ -96,7 +96,7 @@ impl Library {
         };
         // SAFETY: a call without pointers, ended once by `ShutdownOnDrop`.
         unsafe { begins(MF_VERSION, MFSTARTUP_FULL) }.ok()?;
-        let begun = ShutdownOnDrop(ends);
+        let shutdown_on_drop = ShutdownOnDrop(ends);
         let (devices, device) = devices(create_manager)?;
         Ok(Self {
             // SAFETY: a class of the system's, on a thread with an apartment.
@@ -106,7 +106,7 @@ impl Library {
             devices,
             device,
             create_attributes,
-            _begun: begun,
+            _shutdown_on_drop: shutdown_on_drop,
         })
     }
 

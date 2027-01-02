@@ -2291,7 +2291,7 @@ fn a_window_that_draws_nothing_answers_a_held_act_at_its_deadline() {
         let _ = host.pump(Duration::ZERO);
         let served_at = host.clock().elapsed();
         host.request_frame();
-        let unsettled = host.unsettled();
+        let unsettled = host.unsettled_causes();
         assert!(
             unsettled
                 .causes()
@@ -3751,7 +3751,7 @@ fn each_held_act_ends_on_its_own() {
         "a window holding acts asks for frames"
     );
     assert!(
-        host.unsettled()
+        host.unsettled_causes()
             .causes()
             .all(|cause| cause.cleared_by != ClearedBy::NextFrame),
         "the frames a held act asks for are the agent's wake, not the application's cause"

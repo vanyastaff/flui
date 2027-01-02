@@ -448,17 +448,24 @@ pub(crate) fn a_text_that_moves_belongs_to_the_area_above_it() {
     let word = "Second".len();
 
     double_click(&mut t);
-    let (paragraph, shown) = moving_text(&mut t);
-    assert_eq!(shown.selection, Some(0..word), "selected in the first area");
+    let (paragraph, paragraph_snapshot) = moving_text(&mut t);
+    assert_eq!(
+        paragraph_snapshot.selection,
+        Some(0..word),
+        "selected in the first area"
+    );
     assert!(selectable(&mut t));
     assert_eq!(last(&heard[0]).as_deref(), Some("Second"));
 
     t.replace_root(view(Under::Nothing));
     t.pump_for(Duration::from_millis(16));
     double_click(&mut t);
-    let (alone, shown) = moving_text(&mut t);
+    let (alone, paragraph_snapshot) = moving_text(&mut t);
     assert_eq!(alone, paragraph, "the paragraph moved with its text");
-    assert_eq!(shown.selection, None, "no area selects a text out of it");
+    assert_eq!(
+        paragraph_snapshot.selection, None,
+        "no area selects a text out of it"
+    );
     assert!(
         !selectable(&mut t),
         "a text out of an area publishes no runs to select"
@@ -468,10 +475,10 @@ pub(crate) fn a_text_that_moves_belongs_to_the_area_above_it() {
     t.replace_root(view(Under::Right));
     t.pump_for(Duration::from_millis(16));
     double_click(&mut t);
-    let (joined, shown) = moving_text(&mut t);
+    let (joined, paragraph_snapshot) = moving_text(&mut t);
     assert_eq!(joined, paragraph, "the paragraph moved with its text");
     assert_eq!(
-        shown.selection,
+        paragraph_snapshot.selection,
         Some(0..word),
         "selected in the second area"
     );
@@ -480,13 +487,20 @@ pub(crate) fn a_text_that_moves_belongs_to_the_area_above_it() {
 
     t.replace_root(view(Under::Left));
     t.pump_for(Duration::from_millis(16));
-    let (moved, shown) = moving_text(&mut t);
+    let (moved, paragraph_snapshot) = moving_text(&mut t);
     assert_eq!(moved, paragraph, "the paragraph moved with its text");
-    assert_eq!(shown.selection, None, "the second area let it go");
+    assert_eq!(
+        paragraph_snapshot.selection, None,
+        "the second area let it go"
+    );
     assert_eq!(last(&heard[1]), None);
     double_click(&mut t);
-    let (_, shown) = moving_text(&mut t);
-    assert_eq!(shown.selection, Some(0..word), "selected in the first area");
+    let (_, paragraph_snapshot) = moving_text(&mut t);
+    assert_eq!(
+        paragraph_snapshot.selection,
+        Some(0..word),
+        "selected in the first area"
+    );
     assert_eq!(last(&heard[0]).as_deref(), Some("Second"));
     assert_eq!(last(&heard[1]), None);
     t.finish();
@@ -587,7 +601,7 @@ fn selectable(t: &mut Tester) -> bool {
 fn moving_text(t: &mut Tester) -> (flui_foundation::RenderId, ParagraphSnapshot) {
     let index = paragraphs(t)
         .iter()
-        .position(|shown| shown.text == SECOND)
+        .position(|paragraph_snapshot| paragraph_snapshot.text == SECOND)
         .expect("a paragraph shows the text");
     let render = t.frame().render_all::<RenderParagraph>()[index].render;
     (render, paragraphs(t).swap_remove(index))
@@ -832,7 +846,7 @@ fn width_of_aaaa() -> f64 {
 /// that line's end stays put).
 /// ```diff
 /// src/text/selection_area/input.rs
-/// -            upstream: *extent == hit.at && hit.affinity == TextAffinity::Upstream,
+/// -            upstream: *extent == text_hit.at && text_hit.affinity == TextAffinity::Upstream,
 /// +            upstream: false,
 /// ```
 /// Red-check: keep the old memory when a key leaves the ends where they were

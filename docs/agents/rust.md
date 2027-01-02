@@ -58,6 +58,10 @@ are named by `name()`, a `SlotName`.
   Nor does a vague noun repair one: `Facts`, `Findings`, `Look`, `Sighting` and a metaphor (`Debt`,
   `Loan`) say no more than the participle did. The word is the one the field uses: `Metadata`,
   `State`, `Summary`, `Pending…`, `Cached…`.
+- **A field is named for its type.** What holds a `PendingClear` is `pending_clear`, a list of them
+  `pending_clears`, and so are the parameter, the local and the method that returns it. Inside a
+  struct of the same word the word goes: `Abandons::pending`, not `Abandons::pending_abandons`. A
+  rename of a type takes these, the comments and the quoted `Red-check:` lines with it.
 - **Panics.** A production `expect` or `panic!` says `BUG: <invariant>` or names its `try_` twin, and a
   debug check of a caller's contract says what the caller did; libraries return `thiserror` types,
   applications use `anyhow` ([policy](../PANIC-POLICY.md)).

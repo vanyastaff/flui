@@ -355,8 +355,8 @@ impl StatelessView for WrapperWell {
     }
 }
 
-fn well(made: WellKind, on_tap: Option<OnTap>, child: impl IntoView) -> BoxedView {
-    match made {
+fn well(kind: WellKind, on_tap: Option<OnTap>, child: impl IntoView) -> BoxedView {
+    match kind {
         WellKind::Well => {
             let mut well = InkWell::new().child(child);
             if let Some(on_tap) = on_tap {
@@ -400,11 +400,11 @@ fn ink_well_a11y_tree_matches_wrappers() {
 
     for enabled in [true, false] {
         for focused in [false, true] {
-            let tree = |made: WellKind| {
+            let tree = |kind: WellKind| {
                 let log = TapLog::default();
                 let on_tap = enabled.then(|| logging(&log, "tap"));
                 let mut t = Tester::mount_in(
-                    Column::new((Text::new("Above"), well(made, on_tap, Text::new("Press")))),
+                    Column::new((Text::new("Above"), well(kind, on_tap, Text::new("Press")))),
                     window(400, 400),
                 );
                 if focused {
@@ -413,14 +413,14 @@ fn ink_well_a11y_tree_matches_wrappers() {
                     assert_eq!(
                         something_focused(&mut t),
                         enabled,
-                        "{made:?}: Tab reaches an enabled well only"
+                        "{kind:?}: Tab reaches an enabled well only"
                     );
                 }
                 let pressed = t.read(&find::text("Press"));
                 assert_eq!(
                     click_of(&pressed).is_some(),
                     enabled,
-                    "{made:?}: only an enabled well offers a click"
+                    "{kind:?}: only an enabled well offers a click"
                 );
                 let mut shown = t.snapshot().nodes;
                 canonical_ids(&mut shown);
@@ -488,12 +488,12 @@ fn ink_well_contests_like_gesture_detector() {
         Contact::LongPress,
         Contact::Cancel,
     ] {
-        let scrolled = |made: WellKind| {
+        let scrolled = |kind: WellKind| {
             let log = TapLog::default();
             let scene = SizedBox::new(300.0, 200.0).child(SingleChildScrollView::new().child(
                 Column::new((
                     well(
-                        made,
+                        kind,
                         Some(logging(&log, "tap")),
                         SizedBox::new(300.0, 60.0).child(Text::new("Press")),
                     ),
@@ -523,15 +523,15 @@ fn ink_well_contests_like_gesture_detector() {
             Contact::LongPress => {}
         }
         for (place, y) in [("inner", 60.0), ("outer", 20.0)] {
-            let nested = |made: WellKind| {
+            let nested = |kind: WellKind| {
                 let log = TapLog::default();
                 let inner = well(
-                    made,
+                    kind,
                     Some(logging(&log, "inner")),
                     SizedBox::new(200.0, 40.0).child(Text::new("Inner")),
                 );
                 let outer = well(
-                    made,
+                    kind,
                     Some(logging(&log, "outer")),
                     Column::new((SizedBox::new(200.0, 40.0).child(Text::new("Outer")), inner)),
                 );

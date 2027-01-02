@@ -362,7 +362,7 @@ fn a_server_heard_again_after_a_late_reply_is_waited_on() {
 
     write_clipboard(&mut selections);
     assert!(
-        selections.clipboard.owned.is_some(),
+        selections.clipboard.ownership.is_some(),
         "the write owns the clipboard"
     );
     assert!(
@@ -474,7 +474,7 @@ fn the_close_asks_the_server_after_a_batch_that_stops() {
     selections.connection.stream().bound_waits();
     selections.connection.stream().begin_step();
     write_clipboard(&mut selections);
-    assert!(selections.clipboard.owned.is_some(), "the write owns");
+    assert!(selections.clipboard.ownership.is_some(), "the write owns");
 
     let (forger, _) = RustConnection::connect(display).expect("the X server answers");
     let forged = xproto::SelectionClearEvent {
@@ -500,7 +500,7 @@ fn the_close_asks_the_server_after_a_batch_that_stops() {
     selections.connection.stream().stopping();
     selections.close().expect("the connection holds");
     assert!(
-        selections.clipboard.owned.is_some(),
+        selections.clipboard.ownership.is_some(),
         "the server said the window still owns the clipboard"
     );
 }
@@ -519,7 +519,7 @@ fn a_clear_in_the_batch_that_stops_the_thread_is_not_asked() {
         ClipboardExpiry::try_new(std::time::Duration::from_secs(30))
             .expect("thirty seconds expire"),
     );
-    selections.clipboard.owned = Some(SelectionOwnership {
+    selections.clipboard.ownership = Some(SelectionOwnership {
         content: Content::Text(Encodings::new(expiring)),
         time: x11rb::CURRENT_TIME,
     });
@@ -779,7 +779,7 @@ fn names_that_come_late_leave_the_clipboard_as_it_was() {
         );
         assert_eq!(owner_of(), before, "{case}: who owns the clipboard");
         assert_eq!(
-            selections.clipboard.owned.is_some(),
+            selections.clipboard.ownership.is_some(),
             own,
             "{case}: what is served"
         );

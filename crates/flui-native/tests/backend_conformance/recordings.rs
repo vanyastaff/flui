@@ -134,13 +134,13 @@ fn heard(
     mut app: Vec<RecordedJournalEntry>,
     mut ime: Vec<RecordedJournalEntry>,
     states: Vec<flui_platform::WindowState>,
-    reads: Vec<SystemRead>,
+    system_reads: Vec<SystemRead>,
 ) -> Vec<RecordedJournalEntry> {
     let mut states: Vec<RecordedJournalEntry> = states
         .into_iter()
         .map(|state| RecordedJournalEntry::WindowState(Box::new(state.into_parts())))
         .collect();
-    let mut reads = entries_of(reads);
+    let mut reads = entries_of(system_reads);
     let mut heard = Vec::new();
     for stream in streams_of(session) {
         heard.append(match stream {
@@ -172,14 +172,14 @@ fn streams_of(session: &[RecordedJournalEntry]) -> Vec<Stream> {
     streams
 }
 
-/// `reads` as entries, each display numbered by the order in which these reads first saw its
+/// `system_reads` as entries, each display numbered by the order in which these reads first saw its
 /// id (the reading platform's id, as the label each read names it by); a failed read is not one
 /// the table makes.
-fn entries_of(reads: Vec<SystemRead>) -> Vec<RecordedJournalEntry> {
+fn entries_of(system_reads: Vec<SystemRead>) -> Vec<RecordedJournalEntry> {
     let mut seen: Vec<u64> = Vec::new();
-    reads
+    system_reads
         .into_iter()
-        .map(|read| match read {
+        .map(|system_read| match system_read {
             SystemRead::Preferences(Ok(values)) => RecordedJournalEntry::Preferences(values),
             SystemRead::Displays(Ok(displays)) => RecordedJournalEntry::Displays(
                 displays
@@ -275,11 +275,12 @@ fn replay_stream(
     events: &mut Option<flui_native::testing::HeadlessHostEvents>,
     sources: &mut Option<Sources>,
 ) -> Result<Vec<RecordedJournalEntry>, String> {
-    let whole = |replayed: Result<flui_native::journal::codec::ReplayExtent, _>| match replayed {
-        Ok(flui_native::journal::codec::ReplayExtent::Whole) => Ok(()),
-        Ok(cut) => Err(format!("the recording was cut: {cut:?}")),
-        Err(error) => Err(format!("the recording does not replay: {error}")),
-    };
+    let whole =
+        |replay_extent: Result<flui_native::journal::codec::ReplayExtent, _>| match replay_extent {
+            Ok(flui_native::journal::codec::ReplayExtent::Whole) => Ok(()),
+            Ok(cut) => Err(format!("the recording was cut: {cut:?}")),
+            Err(error) => Err(format!("the recording does not replay: {error}")),
+        };
     match stream {
         Stream::App => {
             let events = events.take().expect("BUG: a session opens one app stream");
@@ -297,7 +298,7 @@ fn replay_stream(
                 .expect("BUG: a session opens one platform stream");
             let mut target = PlatformTarget::new(sources, owner, labels);
             whole(recording.replay_into(&mut target))?;
-            Ok(entries_of(target.reads))
+            Ok(entries_of(target.system_reads))
         }
         Stream::WindowState => {
             let (window, _handler) = headless_window(owner);

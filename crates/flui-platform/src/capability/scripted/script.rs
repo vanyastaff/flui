@@ -422,15 +422,16 @@ where
     /// held.
     pub fn release_oldest(&self, value: A) -> bool {
         let mut first = FirstPanic::new();
-        let released = if let RequestEffect::Taken(_, held, _) = self.apply(Event::ReleaseOldest) {
-            let _ = contained(&mut first, |first| {
-                self.deliver(held, value, first);
-            });
-            true
-        } else {
-            first.retire(value);
-            false
-        };
+        let released =
+            if let RequestEffect::Taken(_, pending_request, _) = self.apply(Event::ReleaseOldest) {
+                let _ = contained(&mut first, |first| {
+                    self.deliver(pending_request, value, first);
+                });
+                true
+            } else {
+                first.retire(value);
+                false
+            };
         first.resume();
         released
     }
@@ -454,7 +455,7 @@ where
                     .borrow()
                     .requests
                     .held_payload(key)
-                    .map(|held| Rc::clone(&held.request));
+                    .map(|pending_request| Rc::clone(&pending_request.request));
                 let Some(request) = request else {
                     return false;
                 };
@@ -462,13 +463,14 @@ where
                     let _ = self.apply(Event::AnswerPanicked(key));
                     return false;
                 };
-                let RequestEffect::Taken(_, held, _) = self.apply(Event::Release(key)) else {
+                let RequestEffect::Taken(_, pending_request, _) = self.apply(Event::Release(key))
+                else {
                     // Withdrawn while its answer was made; the answer's
                     // `Drop` is the test's code.
                     first.retire(value);
                     return false;
                 };
-                self.deliver(held, value, first);
+                self.deliver(pending_request, value, first);
                 true
             });
             if delivered == Some(true) {
@@ -488,10 +490,11 @@ where
         let mut first = FirstPanic::new();
         for key in keys {
             let dropped = contained(&mut first, |first| {
-                let RequestEffect::Taken(_, held, _) = self.apply(Event::Release(key)) else {
+                let RequestEffect::Taken(_, pending_request, _) = self.apply(Event::Release(key))
+                else {
                     return false;
                 };
-                self.end_unanswered(held, first);
+                self.end_unanswered(pending_request, first);
                 true
             });
             if dropped == Some(true) {
@@ -594,7 +597,7 @@ where
         let request = state
             .requests
             .payload(id)
-            .map(|held| Rc::clone(&held.request))
+            .map(|pending_request| Rc::clone(&pending_request.request))
             .expect("BUG: a request marked answering is in the pending requests");
         Some((id, request))
     }
@@ -779,11 +782,11 @@ where
     /// answered: not when a ticket withdrew it while its answer was made,
     /// and then the answer is dropped as the test's code.
     fn finish(&self, id: EntryId, value: A, first: &mut FirstPanic) -> bool {
-        let RequestEffect::Taken(_, held, _) = self.apply(Event::Answered(id)) else {
+        let RequestEffect::Taken(_, pending_request, _) = self.apply(Event::Answered(id)) else {
             first.retire(value);
             return false;
         };
-        self.deliver(held, value, first);
+        self.deliver(pending_request, value, first);
         true
     }
 
@@ -794,8 +797,8 @@ where
 
     /// End the request `id`, whose answer was being made, unanswered.
     fn end_answering_unanswered(&self, id: EntryId, first: &mut FirstPanic) {
-        if let RequestEffect::Taken(_, held, _) = self.apply(Event::Answered(id)) {
-            self.end_unanswered(held, first);
+        if let RequestEffect::Taken(_, pending_request, _) = self.apply(Event::Answered(id)) {
+            self.end_unanswered(pending_request, first);
         }
     }
 
@@ -803,8 +806,8 @@ where
     /// piece of the test's code runs contained: the observers, the value's
     /// `Drop` (the resolver drops it when its completion is gone) and the
     /// request's.
-    fn deliver(&self, held: PendingRequest<R, A>, value: A, first: &mut FirstPanic) {
-        let PendingRequest { request, resolver } = held;
+    fn deliver(&self, pending_request: PendingRequest<R, A>, value: A, first: &mut FirstPanic) {
+        let PendingRequest { request, resolver } = pending_request;
         let observers = self.cell.state.borrow().observers.clone();
         for observe in observers {
             first.contain(|| observe(&request, Some(&value)));
@@ -817,12 +820,12 @@ where
     }
 
     /// End the request unanswered, after every observer heard it.
-    fn end_unanswered(&self, held: PendingRequest<R, A>, first: &mut FirstPanic) {
+    fn end_unanswered(&self, pending_request: PendingRequest<R, A>, first: &mut FirstPanic) {
         let observers = self.cell.state.borrow().observers.clone();
         for observe in observers {
-            first.contain(|| observe(&held.request, None));
+            first.contain(|| observe(&pending_request.request, None));
         }
-        first.retire(held);
+        first.retire(pending_request);
     }
 
     /// Give `answer` to the request `id`. Returns whether it was answered
@@ -873,7 +876,7 @@ where
             let request = state
                 .requests
                 .payload(id)
-                .map(|held| Rc::clone(&held.request))
+                .map(|pending_request| Rc::clone(&pending_request.request))
                 .expect("BUG: a request marked answering is in the pending requests");
             (request, due)
         };
@@ -1056,7 +1059,7 @@ trait Withdraw {
 impl<R: fmt::Debug + 'static, A: 'static> Withdraw for ScriptCell<R, A> {
     fn withdraw(&self, id: EntryId) {
         let taken = self.state.borrow_mut().requests.apply(Event::Withdraw(id));
-        let RequestEffect::Taken(_, held, waits) = taken else {
+        let RequestEffect::Taken(_, pending_request, waits) = taken else {
             return;
         };
         {
@@ -1075,9 +1078,9 @@ impl<R: fmt::Debug + 'static, A: 'static> Withdraw for ScriptCell<R, A> {
         let _ = contained(&mut first, |first| {
             let observers = self.state.borrow().observers.clone();
             for observe in observers {
-                first.contain(|| observe(&held.request, None));
+                first.contain(|| observe(&pending_request.request, None));
             }
-            drop((held, waits));
+            drop((pending_request, waits));
         });
         // A ticket dropped while its thread unwinds (the panic of the code
         // that received the request): `resume` discards this panic instead
@@ -1096,7 +1099,7 @@ impl<R: fmt::Debug + 'static, A: 'static> Audit for ScriptCell<R, A> {
             let unanswered: Vec<(EntryId, Rc<R>)> = state
                 .requests
                 .held()
-                .map(|(id, held)| (id, Rc::clone(&held.request)))
+                .map(|(id, pending_request)| (id, Rc::clone(&pending_request.request)))
                 .collect();
             let unconsumed: Vec<(EntryId, Cow<'static, str>)> = state
                 .steps
