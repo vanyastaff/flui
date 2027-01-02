@@ -62,9 +62,13 @@ use flui_foundation::panic::catch;
 use flui_platform::text::store::{
     CompositionEnd, OwnerCalls, TextStore, TextStoreHost, TextStoreHostError,
 };
+use windows::UI::ViewManagement::InputPane;
 use windows::Win32::{
     Foundation::HWND,
-    System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+    System::{
+        Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+        WinRT::{IInputPaneInterop, RoGetActivationFactory},
+    },
     UI::{
         Input::KeyboardAndMouse::GetFocus,
         TextServices::{
@@ -73,7 +77,7 @@ use windows::Win32::{
         },
     },
 };
-use windows_core::{IUnknown, Interface};
+use windows_core::{HSTRING, IUnknown, Interface};
 
 use self::document::{DocumentState, TsfStore};
 use crate::owner::windows::WindowRef;
@@ -938,9 +942,47 @@ impl TextStoreHost for TextServices {
         end.ok_or(TextStoreHostError::NotFocused)
     }
 
-    /// Windows shows its touch keyboard for the focused TSF document by
-    /// itself, and a desktop keyboard needs nothing shown.
-    fn show_keyboard(&self, _: &Rc<dyn TextStore>) {}
+    /// Ask the Windows touch keyboard (`InputPane`) to reopen for the focused
+    /// field (for example when a tablet user dismissed `TabTip` and tapped the
+    /// still-focused field again). Desktop hardware keyboards ignore the hint.
+    fn show_keyboard(&self, store: &Rc<dyn TextStore>) {
+        if self.is_shut_down() {
+            return;
+        }
+        let is_focused_store = self
+            .focused_store()
+            .is_some_and(|focused| Rc::ptr_eq(&focused, store));
+        if !is_focused_store {
+            return;
+        }
+        // SAFETY: `GetFocus` takes no pointers and queries this thread's focus window.
+        if unsafe { GetFocus() } != self.hwnd {
+            return;
+        }
+        let _ = try_show_touch_keyboard(self.hwnd);
+    }
+}
+
+/// Ask WinRT `InputPane` to show the touch keyboard for `hwnd`.
+///
+/// Returns `true` when the system accepted the request; returns `false` on
+/// desktop machines without a touch keyboard, on builds before 1607
+/// (`IInputPane2`), or when `hwnd` is invalid.
+fn try_show_touch_keyboard(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let try_show = || -> windows_core::Result<bool> {
+        // SAFETY: `RoGetActivationFactory` activates the WinRT `InputPane` interop
+        // factory on this STA thread, and `GetForWindow` takes `hwnd` by value.
+        unsafe {
+            let interop: IInputPaneInterop =
+                RoGetActivationFactory(&HSTRING::from("Windows.UI.ViewManagement.InputPane"))?;
+            let pane: InputPane = interop.GetForWindow(hwnd)?;
+            pane.TryShow()
+        }
+    };
+    try_show().unwrap_or(false)
 }
 
 impl Drop for TextServices {
@@ -955,5 +997,17 @@ impl Drop for TextServices {
                 resume_unwind(payload);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod input_pane_tests {
+    use windows::Win32::Foundation::HWND;
+
+    use super::try_show_touch_keyboard;
+
+    #[test]
+    fn null_hwnd_never_shows_touch_keyboard_and_does_not_panic() {
+        assert!(!try_show_touch_keyboard(HWND::default()));
     }
 }

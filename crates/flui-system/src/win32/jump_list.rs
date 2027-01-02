@@ -12,7 +12,7 @@ use std::path::Path;
 use flui_platform::SystemFailure;
 use windows::Win32::Storage::EnhancedStorage::PKEY_Title;
 use windows::Win32::System::Com::StructuredStorage::{
-    PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
+    PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0, PropVariantClear,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::VT_LPWSTR;
@@ -87,15 +87,31 @@ fn code(error: &windows::core::Error) -> i32 {
     os_code(error.code())
 }
 
+/// Explicit RAII owner for a Win32 `PROPVARIANT` calling `PropVariantClear` on drop
+/// rather than relying on `windows` crate auto-drop behaviour.
+struct OwnedPropVariant(PROPVARIANT);
+
+impl OwnedPropVariant {
+    const fn as_ptr(&self) -> *const PROPVARIANT {
+        &raw const self.0
+    }
+}
+
+impl Drop for OwnedPropVariant {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` is an initialized `PROPVARIANT` owned exclusively by `self`.
+        let _ = unsafe { PropVariantClear(&raw mut self.0) };
+    }
+}
+
 /// `title` as a property store's value: a `VT_LPWSTR` whose string the COM
-/// allocator owns, so the value's own `Drop` (`PropVariantClear`, which frees
-/// a `VT_LPWSTR` with `CoTaskMemFree`) releases what it holds.
-fn title_value(title: &str) -> windows::core::Result<PROPVARIANT> {
+/// allocator owns, released explicitly by [`OwnedPropVariant`]'s `Drop`.
+fn title_value(title: &str) -> windows::core::Result<OwnedPropVariant> {
     let title = wide(title);
     // SAFETY: `title` is a NUL-terminated buffer that outlives the call,
     // which copies it into a block of the COM allocator.
     let owned: PWSTR = unsafe { SHStrDupW(PCWSTR(title.as_ptr())) }?;
-    Ok(PROPVARIANT {
+    Ok(OwnedPropVariant(PROPVARIANT {
         Anonymous: PROPVARIANT_0 {
             Anonymous: core::mem::ManuallyDrop::new(PROPVARIANT_0_0 {
                 vt: VT_LPWSTR,
@@ -103,7 +119,7 @@ fn title_value(title: &str) -> windows::core::Result<PROPVARIANT> {
                 ..Default::default()
             }),
         },
-    })
+    }))
 }
 
 /// A shell link that starts `executable` with the link of `action`.
@@ -123,7 +139,7 @@ fn shell_link(executable: &Path, action: &QuickAction) -> windows::core::Result<
         let store = shell_link.cast::<IPropertyStore>()?;
         let value = title_value(&action.title)?;
         let key = PKEY_Title;
-        store.SetValue(&raw const key, &raw const value)?;
+        store.SetValue(&raw const key, value.as_ptr())?;
         store.Commit()?;
         Ok(shell_link)
     }
@@ -294,11 +310,11 @@ mod tests {
         let source = String::from("New note");
         let value = super::title_value(&source).expect("the allocator has room");
         drop(source);
-        assert_eq!(value.vt(), VT_LPWSTR);
-        assert_eq!(read(&value), "New note");
-        let copy = value.clone();
+        assert_eq!(value.0.vt(), VT_LPWSTR);
+        assert_eq!(read(&value.0), "New note");
+        let copy = super::OwnedPropVariant(value.0.clone());
         drop(value);
-        assert_eq!(read(&copy), "New note");
+        assert_eq!(read(&copy.0), "New note");
     }
 
     /// A session that fails or panics at the steps it names and sends each
