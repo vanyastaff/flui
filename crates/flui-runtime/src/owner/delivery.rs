@@ -337,6 +337,111 @@ impl OwnerHost {
         }
         first_failure.resume();
     }
+
+    /// Whether any resident runtime has a parked settledness wait awaiting an answer.
+    /// Returns `false` while the registry is busy or closed so a turn with no parked
+    /// wait allocates nothing (ADR-0402).
+    #[must_use]
+    pub fn awaits_settled_answer(&self) -> bool {
+        let Ok(state) = self.core.state.try_borrow() else {
+            return false;
+        };
+        if state.closed || state.active_runtime.is_some() {
+            return false;
+        }
+        state.runtimes.iter().any(|entry| match &entry.residence {
+            Residence::Resident(runtime) => runtime.awaits_settled_answer(),
+            Residence::CheckedOut | Residence::RetiringCheckedOut => false,
+        })
+    }
+
+    /// Gather every resident runtime's half of what keeps the application unsettled
+    /// into `into`.
+    ///
+    /// # Errors
+    /// Returns `DispatchError::Busy` while a runtime is checked out or a publication
+    /// holds the registry.
+    pub fn gather_unsettled(
+        &self,
+        into: &mut crate::settledness::UnsettledCauses,
+    ) -> Result<(), DispatchError> {
+        let state = self
+            .core
+            .state
+            .try_borrow()
+            .map_err(|_| DispatchError::Busy)?;
+        if state.closed {
+            return Ok(());
+        }
+        if state.active_runtime.is_some() {
+            return Err(DispatchError::Busy);
+        }
+        for entry in &state.runtimes {
+            match &entry.residence {
+                Residence::Resident(runtime) => runtime.unsettled(into),
+                Residence::CheckedOut | Residence::RetiringCheckedOut => {
+                    return Err(DispatchError::Busy);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Answer every resident runtime's parked settledness waits from the composed
+    /// `unsettled` causes (`HostHalf::Complete`). Each runtime is checked out through
+    /// [`RuntimeLease`] before its answer runs, so no registry borrow is held across
+    /// agent replies or platform wakes, and a panic in one runtime does not skip the
+    /// rest or lose the lease.
+    ///
+    /// # Errors
+    /// Returns `DispatchError::Busy` while a runtime is checked out or a publication
+    /// holds the registry.
+    pub fn answer_settled(
+        &self,
+        unsettled: &crate::settledness::UnsettledCauses,
+    ) -> Result<(), DispatchError> {
+        let ids: Vec<UiRuntimeId> = {
+            let state = self
+                .core
+                .state
+                .try_borrow()
+                .map_err(|_| DispatchError::Busy)?;
+            if state.closed {
+                return Ok(());
+            }
+            if state.active_runtime.is_some() {
+                return Err(DispatchError::Busy);
+            }
+            state
+                .runtimes
+                .iter()
+                .filter_map(|entry| match &entry.residence {
+                    Residence::Resident(runtime) if runtime.awaits_settled_answer() => {
+                        Some(entry.id)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut first = FirstPanic::new();
+        for id in ids {
+            let Ok(mut lease) = RuntimeLease::checkout_runtime(&self.core, id) else {
+                continue;
+            };
+            first.contain(|| {
+                if let Some(runtime) = lease.runtime.as_deref_mut() {
+                    runtime.answer_settled(
+                        unsettled.at(),
+                        crate::settledness::HostHalf::Complete(unsettled),
+                    );
+                }
+            });
+            let incoming = RecoveryState::current(&first);
+            lease.return_to_owner(&mut first, incoming);
+        }
+        first.resume();
+        Ok(())
+    }
 }
 
 struct RuntimeLease {

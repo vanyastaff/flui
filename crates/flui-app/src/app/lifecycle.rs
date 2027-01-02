@@ -1531,6 +1531,18 @@ impl ServiceRegistry {
         self.services.push(prepared.slot);
         Ok(prepared.launch)
     }
+
+    /// Number of durable application services still running on the IO lane,
+    /// subtracted from total in-flight IO work when composing settledness causes.
+    pub(crate) fn running_count(&mut self) -> usize {
+        let mut running = 0;
+        for slot in &mut self.services {
+            if slot.poll_finished().is_none() {
+                running += 1;
+            }
+        }
+        running
+    }
 }
 
 /// Owned factory capabilities; construction runs after the app borrow ends.

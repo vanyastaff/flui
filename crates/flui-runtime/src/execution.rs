@@ -327,8 +327,7 @@ impl Admission {
         }
     }
 
-    /// Test-only like [`ExecutionServices::in_flight`], its one caller.
-    #[cfg(test)]
+    /// Snapshot of admitted work still in flight on this lane.
     fn in_flight(&self) -> usize {
         self.window.in_flight.load(Ordering::Acquire)
     }
@@ -834,9 +833,9 @@ impl ExecutionServices {
     }
 
     /// Work admitted but not yet finished, per lane, `(compute, io)`.
-    /// Diagnostics only — a snapshot, immediately stale.
-    #[cfg(test)]
-    pub(crate) fn in_flight(&self) -> (usize, usize) {
+    /// Snapshot for diagnostics and host-side settledness checks.
+    #[must_use]
+    pub fn in_flight(&self) -> (usize, usize) {
         (
             self.compute_admission.in_flight(),
             self.io_admission.in_flight(),

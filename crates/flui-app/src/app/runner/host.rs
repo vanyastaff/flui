@@ -413,6 +413,7 @@ pub(super) fn build_lending_ui_runtime(
     let fonts = runtime_font_collection();
     let mut host =
         crate::app::ui_runtime::RuntimeHostServices::new(wake, redraw, &fonts, super::run_clock())
+            .composes_host_half()
             .with_capabilities(runtime_capabilities());
     // While no window of the runtime is seen, the owner's turn serves it
     // (`serve_unseen_runtimes`, ADR-0507).
@@ -1034,6 +1035,7 @@ pub(crate) fn install_owner_platform(owner: flui_native::OwnerPlatform) {
                         // writes ended; the headless host stands in for one.
                         #[cfg(not(target_arch = "wasm32"))]
                         release_finished_background_writes();
+                        first.contain(answer_settled_waits);
                     }
                     commands.absorb(first);
                     commands.resume();
@@ -2136,6 +2138,39 @@ impl Drop for OwnerHostClearGuard {
         drop(removed);
         drop(owner_turn_wake);
         drop(storage);
+    }
+}
+
+/// Answer every resident runtime's parked settledness waits from both halves
+/// (`HostHalf::Complete`). Returns immediately with zero allocation when no
+/// runtime is awaiting a settledness answer, and drops the `APP_RUNTIME` borrow
+/// before checking out runtimes to deliver replies or platform wakes.
+pub(super) fn answer_settled_waits() {
+    let awaiting = APP_RUNTIME.with(|slot| {
+        slot.try_borrow()
+            .is_ok_and(|runtime| runtime.installed_host.logical().awaits_settled_answer())
+    });
+    if !awaiting {
+        return;
+    }
+    let now = super::run_now();
+    #[cfg(not(target_arch = "wasm32"))]
+    let durable_services = APP_RUNTIME.with(|slot| {
+        slot.try_borrow_mut()
+            .map_or(0, |mut runtime| runtime.running_service_count())
+    });
+    #[cfg(target_arch = "wasm32")]
+    let durable_services = 0;
+    let gathered = APP_RUNTIME.with(|slot| {
+        let Ok(runtime) = slot.try_borrow() else {
+            return None;
+        };
+        let unsettled = runtime.gather_unsettled(now, durable_services).ok()?;
+        let logical = runtime.installed_host.logical().clone();
+        Some((logical, unsettled))
+    });
+    if let Some((logical, unsettled)) = gathered {
+        let _ = logical.answer_settled(&unsettled);
     }
 }
 

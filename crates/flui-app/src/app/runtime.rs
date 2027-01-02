@@ -1160,18 +1160,6 @@ impl AppRuntime {
 
     /// The resolved execution services, if any. `None` before the first
     /// UI runtime install.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "production paths resolve through ensure_execution/start_service; \
-                      only tests read the resolved services back through this accessor"
-        )
-    )]
-    #[cfg_attr(
-        all(test, target_os = "android"),
-        expect(dead_code, reason = "execution accessor tests are excluded on Android")
-    )]
     pub(super) fn execution(&self) -> Option<&ExecutionServices> {
         self.execution.get().map(Arc::as_ref)
     }
@@ -1280,6 +1268,84 @@ impl AppRuntime {
         .into_iter()
         .flatten()
         .min()
+    }
+
+    /// Number of durable application services still running on the IO lane.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn running_service_count(&mut self) -> usize {
+        self.application.service_registry.running_count()
+    }
+
+    /// Composes the application's unsettled causes at `now` across every resident
+    /// runtime and the runner's host half (background compute/IO work, host frame
+    /// and raster deadlines, text sizing, and pending quit or secondary-window turns).
+    ///
+    /// Returns `Err(DispatchError::Busy)` while a runtime is checked out.
+    pub(super) fn gather_unsettled(
+        &self,
+        now: web_time::Instant,
+        durable_services: usize,
+    ) -> Result<flui_runtime::settledness::UnsettledCauses, flui_runtime::owner::DispatchError>
+    {
+        use flui_protocol::wait::UnsettledReason;
+        use flui_runtime::settledness::UnsettledCauses;
+
+        let mut unsettled = UnsettledCauses::new(now);
+        self.installed_host
+            .logical()
+            .gather_unsettled(&mut unsettled)?;
+
+        // Background compute and transient IO work on the execution pools.
+        // Durable `Application::service` futures hold an IO slot for the entire
+        // app lifetime and are subtracted so they do not keep the app permanently
+        // unsettled.
+        if let Some(execution) = self.execution() {
+            let (compute, io) = execution.in_flight();
+            if compute > 0 || io > durable_services {
+                unsettled.outside(UnsettledReason::Background, None);
+            }
+        }
+
+        #[cfg(all(
+            not(target_os = "android"),
+            not(target_os = "ios"),
+            not(target_arch = "wasm32")
+        ))]
+        {
+            if let Some(at) = self
+                .installed_host
+                .native()
+                .frame_deadline(self.installed_host.logical())
+            {
+                if at <= now {
+                    unsettled.next_frame(UnsettledReason::FrameRequest, None);
+                } else {
+                    unsettled.deadline(UnsettledReason::FrameRequest, None, at);
+                }
+            }
+            if self.quit_notification == QuitNotification::Requested
+                || self.secondary_windows.has_pending()
+            {
+                unsettled.next_frame(UnsettledReason::OwedTurn, None);
+            }
+        }
+
+        if let Some(at) = self.raster_wake() {
+            if at <= now {
+                unsettled.next_frame(UnsettledReason::FrameRequest, None);
+            } else {
+                unsettled.deadline(UnsettledReason::FrameRequest, None, at);
+            }
+        }
+        if let Some(at) = self.installed_host.native().text_sizing_deadline() {
+            if at <= now {
+                unsettled.next_frame(UnsettledReason::Timer, None);
+            } else {
+                unsettled.deadline(UnsettledReason::Timer, None, at);
+            }
+        }
+
+        Ok(unsettled)
     }
 
     /// The raster work a window's own frame serves (its owed surface, the
