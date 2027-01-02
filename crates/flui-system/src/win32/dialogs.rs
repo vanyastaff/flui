@@ -390,6 +390,56 @@ impl FileDialogBackend for WindowsDialogs {
 /// The real common item dialogs.
 struct ComDialogs;
 
+/// Replace an existing `target` file with `temporary` via `ReplaceFileW`,
+/// preserving explicit ACLs, owner metadata, creation timestamp, object ID and
+/// Alternate Data Streams. Falls back to `std::fs::rename` if `target`
+/// disappeared before replacement.
+pub(crate) fn replace_file(temporary: &Path, target: &Path) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows::Win32::Storage::FileSystem::{
+        REPLACEFILE_IGNORE_ACL_ERRORS, REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW,
+    };
+
+    let to_wide = |path: &Path| -> std::io::Result<Vec<u16>> {
+        let mut units = Vec::new();
+        for unit in path.as_os_str().encode_wide() {
+            if unit == 0 {
+                return Err(std::io::Error::new(
+                    ErrorKind::InvalidInput,
+                    "path contains interior NUL",
+                ));
+            }
+            units.push(unit);
+        }
+        units.push(0);
+        Ok(units)
+    };
+    let target_w = to_wide(target)?;
+    let temp_w = to_wide(temporary)?;
+    // SAFETY: `target_w` and `temp_w` are NUL-terminated UTF-16 buffers that outlive the call;
+    // `lpBackupFileName`, `lpExclude` and `lpReserved` are null as documented.
+    let result = unsafe {
+        ReplaceFileW(
+            PCWSTR(target_w.as_ptr()),
+            PCWSTR(temp_w.as_ptr()),
+            PCWSTR::null(),
+            REPLACEFILE_IGNORE_MERGE_ERRORS | REPLACEFILE_IGNORE_ACL_ERRORS,
+            None,
+            None,
+        )
+    };
+    if result.is_ok() {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    if error.kind() == ErrorKind::NotFound {
+        std::fs::rename(temporary, target)
+    } else {
+        Err(error)
+    }
+}
+
 /// The code of a failed COM call.
 fn code(error: &windows::core::Error) -> i32 {
     os_code(error.code())

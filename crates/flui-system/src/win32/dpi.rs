@@ -306,6 +306,9 @@ mod tests {
             ("EnableNonClientDpiScaling", 14_393),
             ("SetThreadDpiAwarenessContext", 14_393),
             ("SetProcessDpiAwarenessContext", 15_063),
+            // `TaskDialogIndirect` requires ComCtl32 v6 and must be resolved dynamically so
+            // processes without a v6 manifest still start cleanly and fall back to `MessageBoxW`.
+            ("TaskDialogIndirect", 0),
         ];
 
         let exe = std::env::current_exe().expect("current test executable");
