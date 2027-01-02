@@ -1,4 +1,4 @@
-//! Admitted contacts: the route each Down resolved, its capture and resampler,
+//! Admitted contacts: the route each Down resolved, its capture and path,
 //! and the refusals and teardown barriers around them.
 
 use flui_foundation::ShortSort as _;
@@ -14,14 +14,14 @@ use smallvec::SmallVec;
 
 use super::tap_contact::{OwedTap, TapContact, TapEnd};
 use crate::{
-    events::{DeviceId, PointerSource},
+    events::{DeviceId, PointerEvent, PointerMove, PointerSource},
     ids::{InputSurface, PointerId},
-    pointer::{PointerEventResampler, ResolvedRouteToken, pointer_capture::ContactCapture},
+    pointer::{ContactPath, ResolvedRouteToken, pointer_capture::ContactCapture},
 };
 
 /// Upper bound on simultaneously-tracked pointers.
 ///
-/// Per-pointer state (hit tests, resamplers, arena entries, recogniser maps)
+/// Per-pointer state (hit tests, paths, arena entries, recogniser maps)
 /// grows with active pointers; an untrusted event source could open unbounded
 /// pointers to exhaust memory. Real hardware tops out around 10–16 touches, so
 /// a Down at the cap means an earlier contact lost its terminal (a backend
@@ -49,7 +49,8 @@ pub(super) struct CachedPointerRoute {
     /// wherever the platform reports it (capture, ADR-0207 §5).
     pub(super) surface: InputSurface,
     pub(super) capture: Rc<ContactCapture>,
-    pub(super) resampler: Option<PointerEventResampler>,
+    /// Where the finger is at a frame; `None` for a contact that follows its readings.
+    pub(super) path: Option<Box<ContactPath>>,
     /// Latest admitted source metadata, so lifecycle cancellation preserves
     /// the tool and role most recently observed on this contact.
     pub(super) pointer: PointerSource,
@@ -106,13 +107,12 @@ pub(super) struct ClaimDebt {
     pub(super) capture: Rc<ContactCapture>,
 }
 
-pub(super) struct ResamplerSnapshot {
-    pub(super) pointer_id: PointerId,
+/// A move the frame owes a contact that measured nothing new.
+pub(super) struct RepeatedMove {
+    pub(super) pointer: PointerId,
     pub(super) sequence: PointerSequence,
     pub(super) surface: InputSurface,
-    pub(super) token: Option<ResolvedRouteToken>,
-    pub(super) resampler: PointerEventResampler,
-    pub(super) capture: Rc<ContactCapture>,
+    pub(super) event: PointerEvent,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -386,67 +386,52 @@ impl PointerSequences {
         }
     }
 
-    pub(super) fn active_resampler_count(&self) -> usize {
+    /// Whether a contact's route was last told another position than the finger's
+    /// measured one, so that a later frame owes it the difference.
+    pub(super) fn has_unsettled_path(&self) -> bool {
         self.routes
             .borrow()
             .values()
-            .filter(|cached| {
-                cached
-                    .resampler
-                    .as_ref()
-                    .is_some_and(PointerEventResampler::is_tracked)
-            })
-            .count()
+            .any(|cached| cached.path.as_ref().is_some_and(|path| path.is_unsettled()))
     }
 
-    /// Whether accepted contact samples or a capture release still need a frame.
-    pub(super) fn has_pending_samples(&self) -> bool {
-        self.routes.borrow().values().any(|cached| {
-            cached.capture.release_requested()
-                || cached
-                    .resampler
-                    .as_ref()
-                    .is_some_and(PointerEventResampler::has_pending_events)
-        })
-    }
-
-    pub(super) fn pending_sample_count(&self) -> usize {
-        self.routes
-            .borrow()
-            .values()
-            .map(|route| {
-                route
-                    .resampler
-                    .as_ref()
-                    .map_or(0, PointerEventResampler::pending_event_count)
-            })
-            .sum()
-    }
-
-    /// Snapshot each resampled contact's route capabilities, in pointer order,
-    /// so no map borrow crosses the callbacks that deliver its samples.
-    pub(super) fn resampler_snapshots(&self) -> SmallVec<[ResamplerSnapshot; 4]> {
-        let mut snapshots: SmallVec<[ResamplerSnapshot; 4]> = self
+    /// The moves a frame at `frame` owes contacts that measured nothing since the last
+    /// one, in pointer order: each repeats the contact's latest reading at the position
+    /// of the frame. A contact `moved` names is told by the move of its own.
+    pub(super) fn repeats_at(
+        &self,
+        frame: EventTime,
+        moved: impl Fn(PointerId) -> bool,
+    ) -> SmallVec<[RepeatedMove; 2]> {
+        let retiring = self.retiring.borrow();
+        let mut repeats: SmallVec<[RepeatedMove; 2]> = self
             .routes
-            .borrow()
-            .iter()
-            .filter_map(|(&pointer_id, cached)| {
-                let resampler = cached
-                    .resampler
-                    .as_ref()
-                    .filter(|resampler| resampler.is_tracked())?;
-                Some(ResamplerSnapshot {
-                    pointer_id,
+            .borrow_mut()
+            .iter_mut()
+            .filter(|(pointer, _)| !moved(**pointer) && !retiring.contains(pointer))
+            .filter_map(|(&pointer, cached)| {
+                let movement = cached.path.as_mut()?.repeat_at(frame)?;
+                Some(RepeatedMove {
+                    pointer,
                     sequence: cached.sequence,
                     surface: cached.surface,
-                    token: cached.token.clone(),
-                    resampler: resampler.clone(),
-                    capture: Rc::clone(&cached.capture),
+                    event: PointerEvent::Move(movement),
                 })
             })
             .collect();
-        snapshots.sort_short_by_key(|snapshot| snapshot.pointer_id);
-        snapshots
+        repeats.sort_short_by_key(|repeat| repeat.pointer);
+        repeats
+    }
+
+    /// Put `event`, a move the contact's route is about to hear, where the finger is for a
+    /// frame at `frame`. A contact that follows its readings leaves it as it is.
+    pub(super) fn aim(&self, pointer: PointerId, event: &mut PointerEvent, frame: EventTime) {
+        if let PointerEvent::Move(movement) = event
+            && let Some(cached) = self.routes.borrow_mut().get_mut(&pointer)
+            && let Some(path) = cached.path.as_mut()
+        {
+            path.aim(movement, frame);
+        }
     }
 
     /// Record the latest source metadata and timestamp of an admitted contact.
@@ -468,35 +453,29 @@ impl PointerSequences {
         true
     }
 
-    /// Stamp a measured Move on its contact, returning what queues it.
+    /// Note a measured Move on its contact, returning what queues it.
     pub(super) fn advance(
         &self,
         pointer: PointerId,
-        time: EventTime,
-    ) -> Option<(PointerSequence, InputSurface, Option<PointerEventResampler>)> {
+        movement: &PointerMove,
+    ) -> Option<(PointerSequence, InputSurface)> {
         self.routes.borrow_mut().get_mut(&pointer).map(|cached| {
-            cached.time = time;
-            (cached.sequence, cached.surface, cached.resampler.clone())
+            cached.time = movement.current().time;
+            if let Some(path) = cached.path.as_mut() {
+                path.record(movement);
+            }
+            (cached.sequence, cached.surface)
         })
     }
 
     pub(super) fn route_of(
         &self,
         pointer: PointerId,
-    ) -> Option<(
-        PointerSequence,
-        InputSurface,
-        Option<ResolvedRouteToken>,
-        Option<PointerEventResampler>,
-    )> {
-        self.routes.borrow().get(&pointer).map(|cached| {
-            (
-                cached.sequence,
-                cached.surface,
-                cached.token.clone(),
-                cached.resampler.clone(),
-            )
-        })
+    ) -> Option<(PointerSequence, InputSurface, Option<ResolvedRouteToken>)> {
+        self.routes
+            .borrow()
+            .get(&pointer)
+            .map(|cached| (cached.sequence, cached.surface, cached.token.clone()))
     }
 
     /// Admit `route` for `pointer`, answering the route the pointer already had: a contact a

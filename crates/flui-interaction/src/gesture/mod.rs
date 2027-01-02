@@ -53,8 +53,8 @@ pub use observer::{
     ContestCancel, GestureContest, GestureObservation, GestureObserver, ObservedComposition,
     ObservedMember, ObserverHandle, RejectionReason,
 };
+pub(crate) use one_euro::{ContactPosition, PositionSmoother, PublishedMove, PublishedPosition};
 pub use one_euro::{OneEuroFilter, OneEuroFilter2D, OneEuroFilterError, OneEuroTuning};
-pub(crate) use one_euro::{PositionSmoother, PublishedPosition};
 pub use recognizers::*;
 pub use settings::*;
 pub use velocity::{Velocity, VelocityEstimate};

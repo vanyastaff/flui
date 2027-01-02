@@ -39,7 +39,6 @@ fn assert_button_contacts(move_panics: bool, edge_panics: bool, resampling: bool
     binding
         .set_resampling_enabled(resampling)
         .expect("no active contact");
-    binding.set_sample_period(std::time::Duration::from_millis(16));
     let observed = Rc::new(RefCell::new(Vec::new()));
     let log = Rc::clone(&observed);
     lane.enter(|| {
@@ -203,9 +202,7 @@ fn assert_button_contacts(move_panics: bool, edge_panics: bool, resampling: bool
             use flui_foundation::MonotonicClock as _;
             clock.advance(std::time::Duration::from_millis(40));
             let now = clock.now();
-            binding
-                .flush_pending_moves_at(now, now + std::time::Duration::from_millis(16))
-                .expect("advancing manual sample window");
+            binding.flush_pending_moves_at(now);
             assert_eq!(binding.active_pointer_count(), 0);
             assert_eq!(
                 &observed.borrow()[3..],

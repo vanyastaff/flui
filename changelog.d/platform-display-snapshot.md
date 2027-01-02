@@ -37,8 +37,8 @@
   display's own frame period (8.3 ms on a 120 Hz display) instead of a fixed 16.7 ms; use
   `JankLine::Fixed(ms)` to keep a fixed threshold.
 - **Pacing follows a display change without a resize** (`flui-app`, `flui-runtime`): the desktop
-  fallback wake, the scheduler's jank statistics and the frame-aligned pointer resampler's
-  window read the presentation's refresh interval, on the main and every secondary window, and
+  fallback wake and the scheduler's jank statistics read the presentation's refresh interval, on
+  the main and every secondary window, and
   return to 60 Hz when the window moves to a display that reports no period.
 - **The macOS and winit backends feed the snapshot** with the refresh period they already read, so
   120 and 144 Hz panels keep their real period. Windows, Android, iOS and the Web report an unknown

@@ -71,6 +71,10 @@ impl<R: GestureRecognizer> GestureRecognizer for RecognizerAttachment<R> {
             .map_or(CancelOutcome::Idle, |owner| owner.cancel())
     }
 
+    fn follows_frames(&self) -> bool {
+        self.owner().is_some_and(|owner| owner.follows_frames())
+    }
+
     fn allowed_devices(&self) -> flui_platform::input::capabilities::PointerKindSet {
         self.owner().map_or(
             flui_platform::input::capabilities::PointerKindSet::all(),

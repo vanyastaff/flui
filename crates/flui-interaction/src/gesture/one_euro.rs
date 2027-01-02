@@ -350,17 +350,32 @@ impl OneEuroFilter2D {
 }
 
 /// The local position one contact last published, and the post-recognition
-/// smoothing that shapes what it publishes next.
+/// shaping of what it publishes next.
 ///
 /// Before acceptance the contact [`follow`](Self::follow)s its raw samples;
-/// [`begin`](Self::begin) starts smoothing from the acceptance sample, which
-/// passes through unsmoothed; [`publish`](Self::publish) then yields each
-/// position to publish and its movement since the previous one, so published
-/// deltas always add up to the published position.
+/// [`begin`](Self::begin) starts from the acceptance sample, which is
+/// published as measured; [`publish`](Self::publish) then yields each position
+/// to publish and its movement since the previous one, so published deltas
+/// always add up to the published position. That position is where the contact
+/// is for the frame, or the measured one smoothed where a tuning is selected.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PublishedPosition {
     smoother: Option<PositionSmoother>,
     local: Offset<f64>,
+}
+
+/// A contact's position in the receiving node's and in the root's coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ContactPosition {
+    pub(crate) local: Offset<f64>,
+    pub(crate) global: Offset<f64>,
+}
+
+/// A position to publish and its local movement since the one before.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PublishedMove {
+    pub(crate) at: ContactPosition,
+    pub(crate) delta: Offset<f64>,
 }
 
 impl PublishedPosition {
@@ -376,7 +391,7 @@ impl PublishedPosition {
         self.local = local;
     }
 
-    /// Start smoothing from the acceptance sample.
+    /// Start from the acceptance sample.
     pub(crate) fn begin(&mut self, time: Instant, local: Offset<f64>, global: Offset<f64>) {
         if let Some(smoother) = self.smoother.as_mut() {
             smoother.reset();
@@ -385,21 +400,35 @@ impl PublishedPosition {
         self.local = local;
     }
 
-    /// The `(local, global)` position to publish for an accepted sample and
-    /// its local movement since the previously published position. Raw
-    /// without smoothing.
+    /// What an accepted contact publishes for a reading at `measured`, which
+    /// the frame puts at `in_frame`.
     pub(crate) fn publish(
         &mut self,
         time: Instant,
-        local: Offset<f64>,
-        global: Offset<f64>,
-    ) -> (Offset<f64>, Offset<f64>, Offset<f64>) {
-        let (local, global) = match self.smoother.as_mut() {
-            Some(smoother) => smoother.smooth(time, local, global),
-            None => (local, global),
+        measured: ContactPosition,
+        in_frame: ContactPosition,
+    ) -> PublishedMove {
+        let at = match self.smoother.as_mut() {
+            Some(smoother) => {
+                let (local, global) = smoother.smooth(time, measured.local, measured.global);
+                ContactPosition { local, global }
+            }
+            None => in_frame,
         };
-        let delta = local - std::mem::replace(&mut self.local, local);
-        (local, global, delta)
+        self.move_to(at)
+    }
+
+    /// What it publishes for a frame that puts the contact at `in_frame` and
+    /// has no new reading: nothing under smoothing, which filters readings.
+    pub(crate) fn publish_repeat(&mut self, in_frame: ContactPosition) -> Option<PublishedMove> {
+        self.smoother.is_none().then(|| self.move_to(in_frame))
+    }
+
+    fn move_to(&mut self, at: ContactPosition) -> PublishedMove {
+        PublishedMove {
+            at,
+            delta: at.local - std::mem::replace(&mut self.local, at.local),
+        }
     }
 }
 

@@ -178,7 +178,7 @@ pub struct AppConfig {
 
     /// How much text frame-failure diagnostics retain; see [`Self::frame_failure_detail`].
     pub(crate) frame_failure_detail: FrameFailureDetail,
-    /// Pointer interpolation for this window's presentation; disabled by default.
+    /// Whether a finger is followed at frame time; it is by default.
     pub(crate) pointer_resampling: PointerResampling,
     /// The colour capability requested of this window's surface; `Srgb8` by default.
     /// The window's slot grants as much as the surface and display allow, falls
@@ -301,7 +301,7 @@ impl Default for AppConfig {
             input_tap: None,
             error_view_builder: None,
             frame_failure_detail: FrameFailureDetail::default(),
-            pointer_resampling: PointerResampling::Disabled,
+            pointer_resampling: PointerResampling::FrameAligned,
             surface_color: flui_engine::SurfaceColor::Srgb8,
             background: flui_painting::styling::OpaqueColor::WHITE,
             close_request_handler: None,
@@ -381,7 +381,8 @@ impl AppConfig {
         }
     }
 
-    /// Opt this window's presentation into frame-aligned pointer interpolation.
+    /// Whether what a finger drags is placed where the finger is for the frame,
+    /// the default ([`PointerResampling::FrameAligned`]), or at its latest reading.
     #[must_use]
     pub fn pointer_resampling(mut self, policy: PointerResampling) -> Self {
         self.pointer_resampling = policy;

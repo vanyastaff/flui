@@ -221,7 +221,7 @@ let tap = TapGestureRecognizer::builder(GestureArena::new())
     .build();
 ```
 
-Processing includes bounded velocity estimation, frame resampling and One Euro
+Processing includes bounded velocity estimation, the path of a finger between frames and One Euro
 pointer smoothing. Hardware predictions remain separate source samples.
 `GestureSettings::with_position_smoothing` makes drag, multi-drag, tap-and-drag,
 long-press, force-press and scale smooth the positions they publish after

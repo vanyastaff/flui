@@ -12,9 +12,6 @@
 //! - the scheduler labels its frames with the shortest interval among the
 //!   runtime's shown presentations before each frame begins, and the `frame`
 //!   span carries it to the profiler, which judges a frame late against it;
-//! - the pointer resampler's interpolation window is the presentation's interval
-//!   when [`PointerResampling::FrameAligned`](crate::presentation::PointerResampling)
-//!   is on;
 //! - the presentation's haptics host multiplies the interval by its
 //!   frame-deadline factor (ADR-0212 §4, `flui_interaction::haptic_frame_deadline`),
 //!   reading the same value; an unknown one uses that function's
@@ -27,7 +24,7 @@
 use std::time::Duration;
 
 use flui_foundation::PresentationId;
-use flui_platform::{FrameRequest, RefreshPeriod, SubpixelOrder, WindowDisplay};
+use flui_platform::{FrameRequest, SubpixelOrder, WindowDisplay};
 
 use super::UiRuntime;
 use super::preferences::pixel_context;
@@ -126,9 +123,6 @@ impl UiRuntime {
         if presentation.pace.display() == display {
             return;
         }
-        let period = display.and_then(|display| display.refresh_period);
-        let period = period.map_or(DEFAULT_REFRESH_PERIOD, RefreshPeriod::get);
-        Self::sample_pointers_each(presentation, period);
         // A new display can answer different gesture geometry: re-read it
         // through the barrier a pixel-ratio change uses.
         self.reread_gesture_geometry_for(id);
@@ -140,9 +134,7 @@ impl UiRuntime {
     /// The host told the intervals of `presentation`'s frames and tracks with the `request` of
     /// the frame that follows.
     pub(super) fn note_frame_interval(presentation: &PresentationState, request: &FrameRequest) {
-        if presentation.pace.tells(request) {
-            Self::sample_pointers_each(presentation, interval_of(presentation));
-        }
+        presentation.pace.note_intervals(request);
         Self::restate_track_interval(presentation);
     }
 
@@ -154,12 +146,6 @@ impl UiRuntime {
         if stated.is_some_and(|stated| is_another_rate(stated, track_interval_of(presentation))) {
             Self::mark_root_needs_paint(presentation);
         }
-    }
-
-    /// The pointer resampler's frame-aligned window is the time between two
-    /// frames, so it follows them instead of the 60 Hz the binding starts with.
-    fn sample_pointers_each(presentation: &PresentationState, period: Duration) {
-        presentation.gestures().set_sample_period(period);
     }
 }
 

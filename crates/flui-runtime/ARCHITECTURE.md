@@ -645,7 +645,7 @@ input-produced state; layout and paint still follow their frame transaction.
 
 In `flui-testing`'s `tests/runtime_input_lifecycle.rs`,
 `mouse_motion_precedes_keyboard_without_a_frame`,
-`touch_motion_precedes_keyboard_without_a_frame` and their resampled variants
+`touch_motion_precedes_keyboard_without_a_frame` and their frame-aligned variants
 pin measured coordinates before Key. The single and competing rows
 `motion_failure_keeps_following_keyboard_and_contact_terminal`,
 `keyboard_failure_keeps_preceding_motion_and_contact_terminal` and
@@ -2110,8 +2110,8 @@ it as `WindowObservation::Display` ([ADR-0236](../../docs/adr/ADR-0236-display-s
 Pending updates merge as a whole `DisplayUpdate`, so a newer "unknown" replaces an
 older known display instead of losing to it
 (`newer_unknown_display_replaces_a_pending_known_one`). A presentation applies a
-changed display by moving everything that follows it (the pointer resampler's
-window, the gesture-geometry barrier, a redraw) and stores the value last, so a step
+changed display by moving everything that follows it (the
+gesture-geometry barrier, a redraw) and stores the value last, so a step
 that fails part-way leaves the previous value and the next delivery, even of an equal
 value, applies it again; an unchanged value does nothing.
 

@@ -4113,13 +4113,7 @@ fn pointer_stream_and_keyboard_survive_interleaved_resize() {
                     "accepted keyboard input survives a prior motion callback failure"
                 );
             }
-            let expected: &[&str] = if resampling {
-                &[
-                    "down", "move", "move", "key", "move", "up", "down", "cancel",
-                ]
-            } else {
-                &["down", "move", "key", "move", "up", "down", "cancel"]
-            };
+            let expected = ["down", "move", "key", "move", "up", "down", "cancel"];
             assert_eq!(
                 *events.borrow(),
                 expected,

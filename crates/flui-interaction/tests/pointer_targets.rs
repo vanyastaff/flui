@@ -1,11 +1,10 @@
 //! Regression tests for InteractionLane, MouseTracker, TapRegionRegistry, HitTestResult,
-//! PointerEventResampler, and binding signal seams.
+//! and binding signal seams.
 
 use std::{
     cell::{Cell, RefCell},
     num::NonZeroU64,
     rc::{Rc, Weak},
-    time::{Duration, Instant},
 };
 
 use flui_foundation::{
@@ -27,8 +26,8 @@ use flui_interaction::{
     pointer::{
         DownHit, EventPropagation, HitMetadata, HitTestEntry, HitTestResult,
         InteractionDispatchError, InteractionLane, MouseRegionCallbacks, MouseTracker,
-        MouseTrackerAnnotation, PointerEventResampler, PointerMotionKind, RenderId, TapPhase,
-        TapRegionCell, TapRegionEvent, TapRegionGroup, TapRegionMember, TapRegionRegistry, TapSide,
+        MouseTrackerAnnotation, PointerMotionKind, RenderId, TapPhase, TapRegionCell,
+        TapRegionEvent, TapRegionGroup, TapRegionMember, TapRegionRegistry, TapSide,
     },
 };
 use flui_platform::{
@@ -1031,7 +1030,7 @@ fn tap_region_activation_contains_cell_drop_and_ignores_non_live_groups() {
 }
 
 #[test]
-fn hit_test_clear_dispatch_smart_zoom_and_resampler_timestamp_overflow() {
+fn hit_test_clear_and_smart_zoom_dispatch_go_past_a_failed_entry() {
     // Subcase A1: `HitTestResult::clear` must clear transforms before retiring entries so a
     // panicking metadata drop does not leak transforms into subsequent additions.
     {
@@ -1102,58 +1101,6 @@ fn hit_test_clear_dispatch_smart_zoom_and_resampler_timestamp_overflow() {
             "dispatch_smart_zoom must skip inactive-lane entry and deliver to live entry"
         );
         assert_eq!(hits.get(), 1);
-    }
-
-    // Subcase C: `PointerEventResampler::prepare_sample` must not overflow `u64` when
-    // `next_nanos - anchor.nanos > 2^53` and `fraction` rounds to `1.0`.
-    {
-        let pointer = PointerSource::new(pid(1), PointerKind::Touch);
-        let resampler = PointerEventResampler::new(pid(1));
-        let t0 = Instant::now();
-        let down_ev = PointerEvent::Down(PointerPress::new(
-            pointer,
-            PointerButton::PRIMARY,
-            PointerButtons::NONE,
-            PointerSample::new(
-                EventTime::from_nanos(1_000_000),
-                PointerPosition::try_new(Point::new(0.0, 0.0)).expect("pos"),
-            ),
-        ));
-        let move_ev = PointerEvent::Move(PointerMove::new(
-            pointer,
-            PointerButtons::only(PointerButton::PRIMARY),
-            PointerSample::new(
-                EventTime::from_nanos(u64::MAX),
-                PointerPosition::try_new(Point::new(100.0, 0.0)).expect("pos"),
-            ),
-        ));
-        let span = Duration::from_secs(10_000_000);
-        resampler.add_event_at(down_ev, t0);
-        resampler.add_event_at(move_ev, t0 + span);
-
-        let mut emitted = Vec::new();
-        let sample_at = (t0 + span)
-            .checked_sub(Duration::from_nanos(1))
-            .expect("sample_at");
-        resampler.sample(sample_at, t0 + span, |ev| {
-            emitted.push(ev);
-        });
-        assert!(
-            !emitted.is_empty(),
-            "resampler must emit without overflowing u64 timestamp interpolation"
-        );
-        let mut saw_move = false;
-        for ev in &emitted {
-            if let PointerEvent::Move(m) = ev {
-                saw_move = true;
-                let ns = m.current().time.as_nanos();
-                assert!(
-                    (1_000_000..=u64::MAX).contains(&ns),
-                    "interpolated timestamp must remain in [anchor, next]"
-                );
-            }
-        }
-        assert!(saw_move, "resampler must emit an interpolated Move event");
     }
 }
 

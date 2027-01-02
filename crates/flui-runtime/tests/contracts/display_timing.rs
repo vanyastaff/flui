@@ -1,8 +1,7 @@
 //! What reads the display's refresh period once the host has delivered it
-//! (ADR-0236): the frame span's period, the pointer resampler's window, the
-//! refresh-interval metric and the haptic frame deadline. Each row delivers a
-//! display through the host's own observation and reads the consequence
-//! through the public runtime.
+//! (ADR-0236): the frame span's period, the refresh-interval metric and the
+//! haptic frame deadline. Each row delivers a display through the host's own
+//! observation and reads the consequence through the public runtime.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -10,7 +9,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flui_foundation::{ManualClock, MonotonicClock as _, PresentationAddress};
-use flui_interaction::pointer::DEFAULT_SAMPLE_PERIOD;
 use flui_platform::{DisplayKey, DisplayRegistry, PlatformWindow, RefreshPeriod, WindowDisplay};
 use flui_runtime::owner::{
     DisplayUpdate, InputOutcome, OwnerHost, PresentationDispatcher, WindowObservation,
@@ -235,35 +233,19 @@ fn a_hidden_window_does_not_set_the_shared_frame_period() {
     );
 }
 
+/// A host may draw a frame some time after its vsync; the finger is drawn where it was
+/// `ContactPath::AGE` before the vsync, whatever the clock says by then.
+///
+/// Red-check: go by the time of the draw.
+/// ```diff
+/// src/ui_runtime/frame.rs
+/// -                    Some(vsync) => gestures.flush_pending_moves_at(vsync),
+/// +                    Some(_) => gestures.flush_pending_moves_at(frame_time),
+/// ```
 #[test]
-fn frame_aligned_resampling_window_follows_the_display_period() {
-    let rig = rig();
-    let window_of = |rig: &Rig| rig.read(|runtime, _| runtime.gestures().sample_period());
-    assert_eq!(
-        window_of(&rig),
-        DEFAULT_SAMPLE_PERIOD,
-        "a presentation with no display starts on the 60 Hz window"
-    );
-    rig.deliver(Some(rig.display(1, Some(8_333))));
-    assert_eq!(
-        window_of(&rig),
-        Duration::from_micros(8_333),
-        "a 120 Hz display left the resampling window at 60 Hz"
-    );
-    rig.deliver(None);
-    assert_eq!(
-        window_of(&rig),
-        DEFAULT_REFRESH_PERIOD,
-        "a window moved to an unknown display kept the previous window"
-    );
-}
-
-#[test]
-fn frame_aligned_resampling_lookback_scales_at_120hz() {
+fn a_finger_is_drawn_at_the_time_of_the_vsync() {
     use flui_foundation::geometry::Offset;
-    use flui_interaction::events::{
-        PointerEventExt as _, PointerKind, make_down_event_for_id, make_move_event_for_id,
-    };
+    use flui_interaction::events::{PointerKind, make_down_event_for_id, make_move_event_for_id};
     use flui_interaction::ids::{InputSurface, PointerId};
     use flui_platform::input::pointer::{PointerEvent, PointerMove};
     use flui_platform::{EventTime, PlatformInput};
@@ -281,7 +263,6 @@ fn frame_aligned_resampling_lookback_scales_at_120hz() {
     )
     .expect("runtime");
     let rig = rig_of(runtime);
-    rig.deliver(Some(rig.display(1, Some(8_333))));
 
     let pid = PointerId::new(std::num::NonZeroU64::new(1).expect("nonzero"));
     let seen_x = Rc::new(RefCell::new(Vec::<f64>::new()));
@@ -294,10 +275,8 @@ fn frame_aligned_resampling_lookback_scales_at_120hz() {
         runtime.gestures().pointer_router().add_route(
             pid,
             Rc::new(move |event: &PointerEvent| {
-                if let PointerEvent::Move(_) = event
-                    && let Some(pos) = event.position()
-                {
-                    seen_cb.borrow_mut().push(pos.dx);
+                if let PointerEvent::Move(movement) = event {
+                    seen_cb.borrow_mut().push(movement.frame_position().get().x);
                 }
             }),
         );
@@ -352,20 +331,17 @@ fn frame_aligned_resampling_lookback_scales_at_120hz() {
         &rig.host,
     );
 
-    // Pump at t = 50 ms on a 120 Hz display: scaled lookback is ~21.67 ms
-    // (sample at ~28.33 ms -> x ~= 28.33), whereas a fixed 38 ms lookback
-    // would sample at 12 ms -> x ~= 12.0.
-    clock.advance(Duration::from_millis(10));
+    // The vsync was at 50 ms and the frame is drawn at 53. At 1 px a
+    // millisecond the finger was at 45 px 5 ms before the vsync.
+    clock.advance(Duration::from_millis(13));
     rig.frame(
         flui_platform::FrameRequest::new(EventTime::from_nanos(50 * 1_000_000)),
         clock.now(),
     );
 
-    let samples = seen_x.borrow();
-    assert!(
-        samples.iter().any(|&x| (25.0..=32.0).contains(&x)),
-        "120 Hz frame-aligned resampling should sample near ~28.3 ms (21.7 ms lookback), got {samples:?}"
-    );
+    assert_eq!(seen_x.borrow().len(), 1, "one move for the frame");
+    let x = seen_x.borrow()[0];
+    assert!((x - 45.0).abs() < 1e-6, "{x}");
 }
 
 /// A host that shows each frame for several refreshes says so with the request: the runtime
@@ -375,26 +351,22 @@ fn an_interval_the_host_told_stands_before_the_display_period() {
     let rig = rig();
     let request = flui_platform::FrameRequest::new(crate::VSYNC);
     let (saving, told) = (period(2 * FAST_US), Duration::from_micros(2 * FAST_US));
-    let paces = |rig: &Rig| {
-        rig.read(|runtime, address| {
-            let interval = runtime.frame_interval(address.presentation_id);
-            (interval, runtime.gestures().sample_period())
-        })
-    };
+    let pace =
+        |rig: &Rig| rig.read(|runtime, address| runtime.frame_interval(address.presentation_id));
     rig.deliver(Some(rig.display(1, Some(FAST_US))));
     assert_eq!(rig.period_after(request.interval(saving)), told);
-    assert_eq!(paces(&rig), (told, told));
+    assert_eq!(pace(&rig), told);
 
     let each_refresh = Duration::from_micros(FAST_US);
     assert_eq!(rig.period_after(request), each_refresh);
-    assert_eq!(paces(&rig), (each_refresh, each_refresh));
+    assert_eq!(pace(&rig), each_refresh);
 
     let _ = rig.period_after(request.interval(saving));
     let slower = Duration::from_millis(20);
     rig.deliver(Some(rig.display(2, Some(20_000))));
     assert_eq!(
-        paces(&rig),
-        (slower, slower),
+        pace(&rig),
+        slower,
         "what the host told was of the display before"
     );
 }
@@ -410,11 +382,9 @@ fn an_interval_the_host_told_stands_before_the_display_period() {
 /// -        Self::restate_track_interval(presentation);
 /// +        presentation.pace.set_display(display);
 /// @@
-/// -            Self::sample_pointers_each(presentation, interval_of(presentation));
-/// -        }
+/// -        presentation.pace.note_intervals(request);
 /// -        Self::restate_track_interval(presentation);
-/// +            Self::sample_pointers_each(presentation, interval_of(presentation));
-/// +        }
+/// +        presentation.pace.note_intervals(request);
 /// ```
 #[test]
 fn a_moving_track_is_told_of_another_display() {

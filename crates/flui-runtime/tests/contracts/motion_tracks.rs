@@ -168,12 +168,10 @@ fn a_frame_states_when_its_tracks_are_seen() {
 /// Red-check: compare the interval with that of the frame before, and the fourth does not.
 /// ```diff
 /// src/ui_runtime/display.rs
-/// -        if presentation.pace.tells(request) {
-/// +        let before = track_interval_of(presentation);
-/// +        if presentation.pace.tells(request) {
-///              Self::sample_pointers_each(presentation, interval_of(presentation));
-///          }
+/// -        presentation.pace.note_intervals(request);
 /// -        Self::restate_track_interval(presentation);
+/// +        let before = track_interval_of(presentation);
+/// +        presentation.pace.note_intervals(request);
 /// +        if presentation.tracks_move_each().is_some()
 /// +            && is_another_rate(before, track_interval_of(presentation))
 /// +        {

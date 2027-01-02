@@ -30,11 +30,10 @@ impl WindowPace {
         self.tracks.set(None);
     }
 
-    /// The host tells the intervals of the window's frames and tracks with `request`. Whether
-    /// it told another of the frames before.
-    pub(crate) fn tells(&self, request: &FrameRequest) -> bool {
+    /// The host tells the intervals of the window's frames and tracks with `request`.
+    pub(crate) fn note_intervals(&self, request: &FrameRequest) {
         self.tracks.set(request.track_interval);
-        self.told.replace(request.interval) != request.interval
+        self.told.set(request.interval);
     }
 
     /// The time from one frame of the window to the next; `None` while the host told none and the

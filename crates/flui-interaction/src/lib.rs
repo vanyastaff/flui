@@ -79,7 +79,7 @@
 //!
 //! 0. [`events`] - The owned input vocabulary; [`ids`] - Type-safe identifiers
 //! 1. Close policy and panic containment (private)
-//! 2. [`pointer`](mod@pointer) - Hit testing, routing, capture, hover tracking and resampling;
+//! 2. [`pointer`](mod@pointer) - Hit testing, routing, capture, hover tracking and the path of a finger;
 //!    [`focus`] - Keyboard focus and traversal; [`text_input`] - IME and clipboard
 //! 3. [`gesture`] - The arena, the recognizers, their settings and details, and
 //!    velocity estimation; [`drag`] - Drag-and-drop sessions
@@ -130,15 +130,15 @@ pub mod testing;
 // ============================================================================
 
 /// Compile-time assertions that value IDs stay `Send + Sync` while owner-local
-/// lane tickets, probes and resamplers stay `!Send + !Sync`.
+/// lane tickets and probes stay `!Send + !Sync`.
 #[cfg(test)]
 mod static_assertions {
     use crate::gesture::{RecognizerSet, TapGestureRecognizer, TapGestureRecognizerBuilder};
     use crate::ids::{FocusNodeId, PointerId};
     use crate::pointer::{
         InteractionDispatchHandle, LocalPayloadTarget, MouseRegionTarget, PanZoomTarget,
-        PathClipTarget, PointerEventResampler, PointerTarget, PressProbe, ResolvedRouteToken,
-        ScrollTarget, ShaderMaskTarget, SmartZoomTarget,
+        PathClipTarget, PointerTarget, PressProbe, ResolvedRouteToken, ScrollTarget,
+        ShaderMaskTarget, SmartZoomTarget,
     };
     use crate::text_input::ClipboardHandle;
     use ::static_assertions::assert_not_impl_any;
@@ -163,7 +163,6 @@ mod static_assertions {
     assert_not_impl_any!(LocalPayloadTarget: Send, Sync);
     assert_not_impl_any!(ResolvedRouteToken: Send, Sync);
     // Its queue is owner-thread state (ADR-0323 §5).
-    assert_not_impl_any!(PointerEventResampler: Send, Sync);
     assert_not_impl_any!(TapGestureRecognizer: Send, Sync);
     assert_not_impl_any!(TapGestureRecognizerBuilder: Send, Sync);
     assert_not_impl_any!(RecognizerSet: Send, Sync);

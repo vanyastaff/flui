@@ -3,29 +3,22 @@
 Cost bounds, benchmark fixtures and measurements for `flui_interaction`.
 Microbenchmark timings describe the measured fixtures, not a frame-time guarantee.
 
-Prepared resampler output uses shared batches and a `RefCell` borrow per consumed
-packet so a failed observer cannot discard its tail. Source admission reserves
-reusable batch storage: unchanged-time measured Sample/Stop delivery allocates
-nothing after admission, as pinned by the public counting-allocator matrix below.
-Overlapping frozen prefixes or retained debt can require additional storage;
-live prefix identities are never reused. Once those owners finish, the pool keeps
-one idle buffer. Earlier resampler timings describe the earlier batch
-implementation; they do not measure this delivery protocol.
-
 ## Pointer path
 
 `GestureBinding` handles one pointer sequence like this:
 
 1. Down: hit test, resolve the route through `InteractionLane`, call
    `add_pointer` on each recognizer along it, close the arena.
-2. Move: optionally queued in a per-pointer `PointerEventResampler` (when
-   `set_resampling_enabled(true)`), then delivered along the cached route;
+2. Move: queued until the frame (`MoveCoalescer`), recorded in the contact's
+   `ContactPath` where a finger is followed (ADR-0648), then delivered along the
+   cached route;
    each recognizer's `handle_event` runs and may resolve its arena entry.
 3. Up / Cancel: delivered along the cached route; Up sweeps the arena, then the
    route is released.
 
-Hardware-predicted samples travel with the owned pointer event. The binding
-does not synthesize future samples through a separate extrapolator.
+Hardware-predicted samples travel with the owned pointer event and are not
+used. Past the newest reading `ContactPath` continues a finger at its speed of
+the last 20 ms, for at most 12 ms.
 
 The measured cached-route Move fixture without sample history performs no heap
 allocation after setup; the
@@ -58,13 +51,9 @@ to own the matrix. This ownership choice does not remove any geometry checks.
 | Component | Bound | Source |
 |---|---|---|
 | `VelocityTracker` | 20-slot ring buffer (`lsq_solver::MAX_SAMPLES`), 100 ms horizon, at least 3 samples (`MIN_SAMPLE_SIZE`) for a fit, zero after 40 ms without movement; quadratic least-squares fit, O(n) for n ≤ 20; the fit is memoized until the next `add_position` / `reset` | `processing/velocity.rs` |
-| `PointerEventResampler` | soft cap of 100 queued events (`MAX_BUFFERED_EVENTS`): adjacent moves fold, then the oldest non-boundary event is dropped; Down, Up, Cancel, Enter and Leave are preserved, so an all-boundary queue may exceed the cap; 1 ms minimum sample interval, 38 ms default lookback; positions are interpolated linearly between queued events | `processing/resampler.rs` |
+| `ContactPath` | a ring of 16 readings in one allocation at the contact's Down; a reading costs one write, a frame one line fitted through the readings of 20 ms (at most 16) or one interpolation; no allocation after the Down | `pointer/contact_path.rs` |
 | Arena entry | weak members in `SmallVec<[Weak<dyn GestureArenaMember>; 4]>`, inline up to four; verdicts upgrade each live participant at invocation | `arena/mod.rs` (`ArenaEntryData`) |
 | Arena storage | owner-local `SortedSlots<PointerId, 4>` and retained `SortedSlots<ArenaGeneration, 2>` inline `SmallVec` tables plus deferred-resolution queue; slot state is `RefCell` | `arena/mod.rs` |
-
-The resampler keeps its queue behind `Rc<RefCell<_>>` on the owner thread. `sample`
-builds the output batch under the borrow and invokes the callback after
-releasing it, so the callback may re-enter input processing.
 
 There is no wall-clock force-resolution of the arena. A lone member's default
 win is queued on `close` and applied by `drain_deferred_resolutions` at the
@@ -80,7 +69,7 @@ Each needs the `testing` feature, which the dev-dependency enables.
 | `velocity_tracker_bench` | `VelocityTracker::estimate_at` with 20 and 3 samples and 4 repeated queries; construction plus 20 `add_position` calls; selected Ios and Impulse estimates; standalone `OneEuroFilter2D::filter` |
 | `gesture_arena_bench` | `add` into an empty and a busy (4-member) arena; `sweep` of one member; add + accept with a competitor; add + close + sweep |
 | `tap_detector_bench` | live tap sequences without callbacks and with primary/secondary callbacks; fresh fixtures keep setup and retirement outside measured invocation; `add_pointer` |
-| `pointer_resampler_bench` | owned source-time admission; complete 60/240 Hz source traces sampled at 60 Hz with Up/Cancel flush; measured plus interpolated sample delivery; separate Up/Cancel tail flush; overflow with scalar and saturated history |
+| `contact_path_bench` | a reading recorded; a frame past the newest reading and among the readings; a second of 120 Hz and 1000 Hz readings at 120 Hz frames |
 | `pointer_route_bench` | `InteractionLane::resolve_pointer_route` plus route release, scalar cached-route Move invocation, and direct scalar Down `HitTestResult::dispatch`, each for 1, 4 and 16 targets |
 | `interaction_delivery_bench` | registered `PointerRouter` Move with 1/4 callbacks; two physical or ambient cursor changes; two attached focus transitions |
 
@@ -101,14 +90,6 @@ Cross-estimator timings include these batching differences. The row named
 `add_position (push)` measures construction plus 20 pushes, a `black_box`
 observation of the full tracker, and its sample count. Its result is not an
 individual push latency.
-
-Resampler traces independently witness a 1000 px/s source trajectory,
-monotonic timestamps, valid timestamp zero, delivered readings and exactly one
-terminal. Setup and fixture retirement stay outside the isolated sample,
-stop and overflow timings. A frame-trace timing includes admission, sampling,
-callback consumption and terminal flush for the entire one-second workload;
-it is not a per-event number. The overflow fixture explicitly checks bounded
-retained history rather than claiming lossless delivery beyond its cap.
 
 The route timing bench uses scalar events without sample history. The
 history-bearing localization allocation matrix above is a separate public
@@ -134,54 +115,6 @@ was not dyn-compatible. Compare static dispatch before/after, then dynamic
 against static dispatch on the new implementation. Weak-member resolution
 must keep a strong fixture owner alive; measuring dead weak references would
 exercise withdrawal instead of arbitration.
-
-## Trace provenance and replay
-
-`pointer_resampler_bench` already replays an owned `&[PointerEvent]` through the
-public `PointerEventResampler` admission, `sample` and `stop` interfaces. Its
-`frame_trace` fixture uses source timestamps for admission ordering and a
-synthetic 60 Hz display schedule. The 60/240 Hz sources follow a known linear
-1000 px/s trajectory, with separate Up and Cancel terminals. These are generated
-fixtures, not device recordings. They contain no measured OS arrival delays,
-frame stalls, sensor noise or native coalescing distribution. Their wall-clock
-Criterion time measures the CPU work of replay, not input-to-display latency.
-
-Run the existing fixture witnesses without collecting new timing estimates:
-
-```text
-cargo bench --locked -p flui-interaction --bench pointer_resampler_bench -- --test
-```
-
-Criterion test mode executes each benchmark once; the fixture's delivery
-witnesses run before it. For measured replay cost, use a saved baseline on the
-same host and toolchain, with the same setup/retirement and batching policy:
-
-```text
-cargo bench --locked -p flui-interaction --bench pointer_resampler_bench -- resampler/frame_trace --save-baseline trace_before
-cargo bench --locked -p flui-interaction --bench pointer_resampler_bench -- resampler/frame_trace --baseline trace_before
-```
-
-A new explicit workload can reuse this owned-event seam without introducing a
-recording service or public replay API. Before treating it as representative,
-retain its origin and expected observations outside the public repository:
-
-- Device and backend, capture revision, source timestamp unit/epoch, logical
-  coordinate conversion and any anonymization or sample reduction.
-- Source times and actual arrival times separately, plus frame targets and any
-  stalls. Source-time replay alone cannot reproduce delivery bursts caused by
-  delayed native dispatch; preserve arrival batching when testing that claim.
-- Pointer identity reuse, contact boundaries, coalesced/predicted histories and
-  terminal reasons. Keep observed readings separate from predictions.
-- An independent delivery oracle: terminal count/order, retained measured
-  readings and known coordinates or motion. A recorded irregular trajectory
-  cannot reuse the linear fixture's 1000 px/s oracle unchanged.
-
-Test the literal sequence first through the existing public integration seam,
-then time that same workload with its ownership and lifetime unchanged.
-For mounted gesture, focus or teardown claims, use `GestureBinding` or the
-runtime/widget path: a resampler microbenchmark cannot establish those behaviors.
-Native message execution and physical input have separate acceptance boundaries
-in [ARCHITECTURE.md](ARCHITECTURE.md#native-input-evidence).
 
 ## Complete pinned measurement
 
@@ -233,13 +166,6 @@ excluded because they did not make the stored sample payload observable.
 | `InteractionLane::resolve_pointer_route/16` | 724.871 [709.498, 743.237] | 753.410 [747.155, 759.816] | 3.94% |
 | `InteractionLane::resolve_pointer_route/4` | 243.359 [236.023, 252.444] | 245.216 [242.106, 248.702] | 0.76% |
 | `OneEuroFilter2D::filter (per move)` | 19.802 [18.837, 20.869] | 20.238 [18.902, 21.789] | 2.20% |
-| `resampler/add_event/source_time` | 60.250 [59.247, 61.326] | 68.816 [65.865, 71.852] | 14.22% |
-| `resampler/frame_trace/240_to_60/up` | 14809.454 [14361.202, 15321.959] | 17105.050 [15925.354, 18739.919] | 15.50% |
-| `resampler/frame_trace/60_to_60/up` | 5121.684 [5055.770, 5200.670] | 5816.661 [5449.997, 6196.260] | 13.57% |
-| `resampler/overflow/saturated_history` | 676.232 [601.023, 744.097] | 419.892 [367.480, 479.848] | -37.91% |
-| `resampler/overflow/scalar_history` | 188.707 [167.775, 208.947] | 162.373 [138.915, 187.227] | -13.96% |
-| `resampler/sample/measured_and_interpolated` | 1762.125 [1666.990, 1867.619] | 2024.738 [1842.580, 2214.212] | 14.90% |
-| `resampler/stop/up` | 188.169 [165.829, 210.236] | 204.880 [177.380, 233.589] | 8.88% |
 | `resolve/weak` | 2262.689 [2185.514, 2337.439] | 94.680 [89.394, 101.413] | -95.82% |
 | `VelocityTracker::add_position (push)` | 472.099 [459.812, 486.774] | 46.100 [41.999, 51.171] | -90.24% |
 | `VelocityTracker::estimate (LSQ, 20 samples)` | 539.493 [521.181, 562.036] | 709.167 [676.914, 746.009] | 31.45% |
@@ -248,32 +174,17 @@ excluded because they did not make the stored sample payload observable.
 | `VelocityTracker::estimate Impulse (20 samples)` | 562.506 [544.437, 582.147] | 496.490 [481.291, 517.766] | -11.74% |
 | `VelocityTracker::estimate Ios (20 samples)` | 124.102 [120.630, 128.183] | 464.678 [436.070, 497.311] | 274.43% |
 
-Historical resampler Cancel cannot represent the delivered source timestamp
-and cancellation reason. Its full semantic preflight rejects that missing
-contract; all seven comparable admission, Up, sample and overflow preflights
-pass with their exact assertions. Cancel has no valid BEFORE timing.
-The current Cancel cases and dyn attachment sequences are AFTER-only:
+The dyn attachment sequences are AFTER-only:
 
 | AFTER-only Criterion row | Mean ns [95% CI] |
 |---|---:|
 | `handle_event/dyn/primary_callbacks` | 434.383 [412.201, 460.896] |
 | `handle_event/dyn/no_callbacks` | 402.501 [388.377, 418.158] |
-| `resampler/stop/cancel` | 172.450 [150.211, 194.372] |
 | `handle_event/dyn/secondary_callbacks` | 416.443 [399.740, 433.509] |
-| `resampler/frame_trace/60_to_60/cancel` | 6240.751 [5930.837, 6606.724] |
-| `resampler/frame_trace/240_to_60/cancel` | 18216.734 [17194.642, 19319.719] |
 
-Six matched means increased by more than 10%. Source admission and the two
-complete Up traces have separate mean confidence intervals. The measured
-sample row's intervals overlap; this observation alone does not establish a
-statistical significance test. The trace timings include event admission and
-cloning, sampling, checked owned output construction, callback consumption and
-terminal flush for a whole second of source events. Current output preserves
-valid timestamp zero, timed cancellation, sensor readings and measured
-history. Historical output cloned scalar state and cleared synthetic fields.
-These are concrete workload-contract differences, not a per-method profile
-or proof of the fraction caused by validation; historical code also performed
-finite checks.
+The measured costs below come with concrete workload-contract differences: current
+output preserves valid timestamp zero, timed cancellation, sensor readings and
+measured history, where historical output cloned scalar state.
 
 Ios estimation now walks the eligible continuous history (100 ms horizon,
 40 ms adjacent gap) before limiting weighted pairs to that window. Historical
@@ -347,14 +258,8 @@ baselines as a matched comparison.
 cargo bench --locked -p flui-interaction --bench tap_detector_bench -- --save-baseline owned-input --sample-size 20 --warm-up-time 1 --measurement-time 2 --noplot
 cargo bench --locked -p flui-interaction --bench gesture_arena_bench -- --save-baseline owned-input --sample-size 20 --warm-up-time 1 --measurement-time 2 --noplot
 cargo bench --locked -p flui-interaction --bench velocity_tracker_bench -- --save-baseline owned-input --sample-size 20 --warm-up-time 1 --measurement-time 2 --noplot
-cargo bench --locked -p flui-interaction --bench pointer_resampler_bench -- --save-baseline owned-input --sample-size 20 --warm-up-time 1 --measurement-time 2 --noplot
 cargo bench --locked -p flui-interaction --bench pointer_route_bench -- --save-baseline owned-input --sample-size 20 --warm-up-time 1 --measurement-time 2 --noplot
 ```
-
-The historical resampler timing filter is
-`up|source_time|measured_and_interpolated|overflow`; current timing includes all
-ten rows. Preserve the unsupported historical Cancel preflight failure rather
-than weakening its timestamp and reason assertions to manufacture a baseline.
 
 ## Recovery delivery measurement
 
@@ -420,16 +325,6 @@ establish significance. The saved baseline names are
 | `handle_event/static/no_callbacks` | 409.41 [394.81, 424.12] | 396.45 [384.63, 409.06] | -3.17% |
 | `handle_event/static/primary_callbacks` | 366.66 [359.54, 374.17] | 374.26 [362.29, 386.68] | +2.07% |
 | `handle_event/static/secondary_callbacks` | 382.17 [368.11, 396.34] | 380.18 [369.08, 391.02] | -0.52% |
-| `resampler/add_event/source_time` | 54.82 [52.86, 56.86] | 57.65 [55.53, 60.41] | +5.15% |
-| `resampler/frame_trace/240_to_60/cancel` | 12613.95 [12535.85, 12695.01] | 12868.11 [12617.11, 13265.18] | +2.01% |
-| `resampler/frame_trace/240_to_60/up` | 12674.82 [12534.35, 12841.54] | 12787.37 [12606.77, 13007.50] | +0.89% |
-| `resampler/frame_trace/60_to_60/cancel` | 4709.22 [4664.85, 4752.71] | 4743.09 [4713.66, 4768.36] | +0.72% |
-| `resampler/frame_trace/60_to_60/up` | 4815.35 [4712.31, 4946.93] | 4860.29 [4767.61, 4970.34] | +0.93% |
-| `resampler/overflow/saturated_history` | 351.02 [316.04, 387.12] | 338.65 [301.92, 376.34] | -3.52% |
-| `resampler/overflow/scalar_history` | 140.02 [118.66, 163.46] | 152.08 [126.73, 178.55] | +8.62% |
-| `resampler/sample/measured_and_interpolated` | 1364.93 [1278.49, 1489.91] | 1217.74 [1185.06, 1250.77] | -10.78% |
-| `resampler/stop/cancel` | 87.41 [78.59, 96.06] | 103.47 [90.42, 116.69] | +18.37% |
-| `resampler/stop/up` | 91.74 [82.58, 101.05] | 92.82 [83.49, 102.08] | +1.18% |
 | `resolve/weak` | 82.78 [79.93, 85.64] | 81.75 [77.90, 85.87] | -1.24% |
 
 These fixtures cover synthetic API calls rather than full frames. Cursor and
@@ -462,10 +357,10 @@ estimates as arithmetic means.
 
 ### Reverse-order repeat
 
-The three targets `interaction_delivery_bench`, `pointer_resampler_bench`
+The two targets `interaction_delivery_bench`
 and `pointer_route_bench` were repeated with the changed executable first,
 then baseline, 40 samples, one second of warmup and four seconds of measured
-time. All 24 matched cases completed successfully. Build, CPU affinity, priority
+time. All matched cases completed successfully. Build, CPU affinity, priority
 and production commits are unchanged. Saved names:
 `recovery_pr_babf737a5_repeat_20261009` and
 `recovery_main_c97217c0a_repeat_20261009`.
@@ -488,16 +383,6 @@ measurement time with 4 and saved names with these repeat names.
 | `delivery/MouseTracker/physical_two_cursor_changes` | 83.37 [82.91, 83.87] | 101.67 [101.26, 102.08] | +21.96% |
 | `delivery/PointerRouter/registered_move/1` | 25.16 [25.00, 25.37] | 30.12 [29.96, 30.30] | +19.73% |
 | `delivery/PointerRouter/registered_move/4` | 57.53 [57.25, 57.84] | 65.68 [65.12, 66.38] | +14.18% |
-| `resampler/add_event/source_time` | 52.90 [51.65, 54.12] | 51.61 [50.71, 52.49] | -2.44% |
-| `resampler/frame_trace/240_to_60/cancel` | 12690.73 [12626.90, 12757.39] | 12602.71 [12534.83, 12673.06] | -0.69% |
-| `resampler/frame_trace/240_to_60/up` | 12815.27 [12709.04, 12933.92] | 12573.36 [12511.30, 12642.67] | -1.89% |
-| `resampler/frame_trace/60_to_60/cancel` | 4728.41 [4685.98, 4773.75] | 4697.65 [4663.49, 4732.16] | -0.65% |
-| `resampler/frame_trace/60_to_60/up` | 4720.15 [4679.21, 4760.40] | 4742.47 [4685.98, 4808.49] | +0.47% |
-| `resampler/overflow/saturated_history` | 390.81 [340.87, 445.88] | 346.25 [314.78, 378.47] | -11.40% |
-| `resampler/overflow/scalar_history` | 160.21 [144.53, 176.31] | 139.36 [121.61, 157.74] | -13.01% |
-| `resampler/sample/measured_and_interpolated` | 1352.86 [1314.56, 1393.92] | 1221.73 [1199.66, 1243.17] | -9.69% |
-| `resampler/stop/cancel` | 140.05 [123.94, 156.13] | 90.85 [84.05, 97.68] | -35.13% |
-| `resampler/stop/up` | 148.14 [135.76, 159.77] | 89.39 [82.92, 95.82] | -39.66% |
 
 Registered routing is consistently more expensive across both run orders:
 one callback adds 4.30–4.96 ns per Move (17–20%); four callbacks add
@@ -509,10 +394,7 @@ registration identity and tracks cursor observations, publication debt and
 in-flight callbacks; these measurements do not isolate the cost of each check.
 
 Focus changes sign between runs (−1.92% then +4.83%), so there is no consistent
-speedup. Complete resampler traces stay within roughly 2% of their matching
-baseline in both orders. Measured/interpolated sample delivery is about 10%
-lower in both runs, while isolated stop and overflow rows vary substantially
-between runs; do not interpret their individual deltas as stable improvements.
+speedup.
 Cached route resolution with 16 targets increases in both runs (+1.68%,
 +4.54%); the one-target increase and 16-target invocation increase from the
 initial run do not persist in the repeat. This comparison establishes fixture

@@ -1,9 +1,3 @@
-### Changed
-
-- **`flui-interaction`**: `GestureBinding::set_sample_period(Duration)` and `sample_period()` replace
-  `set_sampling_clock` and `sampling_clock`, and `SamplingClock` is gone: its `Fixed` and `Manual`
-  variants gave the binding the same period and nothing else.
-
 ### Removed
 
 - **`flui-interaction`**: public methods nothing called: `HitTestResult::dispatch_pan_zoom`,

@@ -789,11 +789,7 @@ fn assert_motion_keyboard_order(
     } else {
         outcome.expect("healthy keyboard dispatch");
     }
-    let mut expected = vec![("down", 10.0)];
-    if resampling {
-        expected.push(("move", 20.0));
-    }
-    expected.extend([("move", 30.0), ("key", 0.0)]);
+    let mut expected = vec![("down", 10.0), ("move", 30.0), ("key", 0.0)];
     assert_eq!(
         *events.borrow(),
         expected,

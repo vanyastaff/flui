@@ -215,8 +215,8 @@ This owner policy does not specify downstream pointer-motion sampling in `Gestur
 
 Keyboard and IME dispatch finish pending motion on their resolved presentation before
 invoking the following input's callbacks. This is distinct from frame sampling: it drains
-accepted resampler events regardless of the next sample time, retains each contact and
-its interpolation state, and snapshots pending events before user callbacks. It neither
+accepted readings without waiting for a frame, retains each contact and
+its path, and snapshots pending events before user callbacks. It neither
 invents an Up/Cancel nor changes the sequence's resampling mode. Motion dispatch, deferred
 arena resolution and the following input have separate containment; the first failure is
 preserved while the accepted following input still gets its dispatch opportunity.

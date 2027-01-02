@@ -1,7 +1,7 @@
 //! Weak, ordered recognizer attachment shared by pointer listeners.
 use super::{
     callback_containment::finish_containment,
-    recognizer::{GestureRecognizer, admits_device},
+    recognizer::{GestureRecognizer, admits_device, is_repeated_move},
 };
 use crate::containment::keep_first;
 use crate::{
@@ -120,6 +120,7 @@ impl RecognizerSet {
                         recognizer.add_touchpad_swipe(dispatch);
                     }
                 }
+                event if is_repeated_move(event) && !recognizer.follows_frames() => {}
                 _ => recognizer.handle_event(dispatch),
             });
             keep_first(&mut first, candidate, "recognizer attachment");
