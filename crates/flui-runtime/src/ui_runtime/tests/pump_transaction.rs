@@ -311,19 +311,19 @@ fn step_during_a_tick_applies_next_frame() {
 }
 
 #[test]
-fn resampling_siblings_healthy() {
-    resampling_sibling_case(false, false);
+fn frame_aligned_siblings_healthy() {
+    frame_aligned_sibling_case(false, false);
 }
 #[test]
-fn resampling_siblings_single_failure() {
-    resampling_sibling_case(true, false);
+fn frame_aligned_siblings_single_failure() {
+    frame_aligned_sibling_case(true, false);
 }
 #[test]
-fn resampling_siblings_competing_failures() {
-    resampling_sibling_case(true, true);
+fn frame_aligned_siblings_competing_failures() {
+    frame_aligned_sibling_case(true, true);
 }
 
-fn resampling_sibling_case(fail: bool, compete: bool) {
+fn frame_aligned_sibling_case(fail: bool, compete: bool) {
     use crate::presentation::PointerResampling;
     use flui_platform::input::pointer::*;
     use flui_platform::{EventTime, PlatformInput};
@@ -357,15 +357,12 @@ fn resampling_sibling_case(fail: bool, compete: bool) {
         .add_global_handler(Rc::new(move |event| {
             if let PointerEvent::Move(event) = event {
                 seen.borrow_mut().push(event.current().position.get().x);
-                let count = seen.borrow().len();
-                assert!(!(flag.get() && count == 1), "first presentation sample");
-                assert!(
-                    !(flag.get() && compete && count == 2),
-                    "second presentation sample"
-                );
+                assert!(!flag.get(), "first presentation move");
             }
         }));
     let seen = Rc::clone(&b_seen);
+    let second = Rc::new(Cell::new(compete));
+    let sibling_flag = Rc::clone(&second);
     realm
         .probe()
         .gestures(b)
@@ -373,6 +370,7 @@ fn resampling_sibling_case(fail: bool, compete: bool) {
         .add_global_handler(Rc::new(move |event| {
             if let PointerEvent::Move(event) = event {
                 seen.borrow_mut().push(event.current().position.get().x);
+                assert!(!sibling_flag.get(), "second presentation move");
             }
         }));
     assert!(realm.pump(&mut clock, &mut sink).presented(), "B commits");
@@ -426,45 +424,31 @@ fn resampling_sibling_case(fail: bool, compete: bool) {
     }
     let result = flui_foundation::panic::catch(|| realm.pump(&mut clock, &mut sink));
     if fail {
-        let payload = result.expect_err("first sample callback failed");
+        let payload = result.expect_err("the first presentation's handler failed");
         assert_eq!(
             payload.payload().downcast_ref::<&str>().copied(),
-            Some("first presentation sample")
+            Some("first presentation move")
         );
     } else {
-        let _ = result.expect("healthy samples");
+        let _ = result.expect("healthy moves");
     }
-    assert_eq!(
-        &*b_seen.borrow(),
-        &[110.0],
-        "default sibling coalesces on the same pump"
-    );
-    assert_eq!(
-        a_seen.borrow().len(),
-        2,
-        "accepted interpolation follows even after its first observer failed"
-    );
-    assert!((a_seen.borrow()[1] - 72.0).abs() < 1e-9);
+    for seen in [&a_seen, &b_seen] {
+        assert_eq!(&*seen.borrow(), &[110.0], "one move for the frame");
+    }
     assert!(
         realm.needs_redraw(),
-        "accepted future sample debt arms the next frame"
+        "the frame has the finger short of its reading, so another is owed"
     );
     armed.set(false);
-    clock.advance(Duration::from_millis(38));
+    second.set(false);
+    clock.advance(Duration::from_millis(200));
     let _ = realm.pump(&mut clock, &mut sink);
-    assert_eq!(
-        a_seen.borrow().last(),
-        Some(&110.0),
-        "tail survives containment"
-    );
-    assert_eq!(
-        &*b_seen.borrow(),
-        &[110.0],
-        "a sibling has no borrowed sample debt"
-    );
+    for seen in [&a_seen, &b_seen] {
+        assert_eq!(&*seen.borrow(), &[110.0], "a reading is observed once");
+    }
     assert!(
         !realm.needs_redraw(),
-        "tracked contact alone does not demand another frame"
+        "a finger that rests where it was measured demands no frame"
     );
 }
 

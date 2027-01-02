@@ -1,10 +1,10 @@
 //! Regression tests for pointer routing, touchpad swipes, hover freeze,
-//! scroll-fed resampling, resampler monotonicity, and dispatched sequence scoping.
+//! scroll-fed contacts, and dispatched sequence scoping.
 
 use std::cell::{Cell, RefCell};
 use std::num::{NonZeroU8, NonZeroU64};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use flui_foundation::geometry::{Offset, Point};
 use flui_foundation::{InputSequenceId, ManualClock};
@@ -20,7 +20,7 @@ use flui_interaction::gesture::{
 use flui_interaction::ids::{DeviceId, PointerId};
 use flui_interaction::pointer::{
     EventPropagation, HitTestEntry, HitTestResult, InteractionLane, MouseRegionCallbacks,
-    MouseTrackerAnnotation, PointerEventResampler, RenderId,
+    MouseTrackerAnnotation, RenderId,
 };
 use flui_platform::EventTime;
 use flui_platform::input::pointer::{
@@ -39,21 +39,6 @@ fn dev(raw: u64) -> DeviceId {
 
 fn pos(x: f64, y: f64) -> PointerPosition {
     PointerPosition::try_new(Point::new(x, y)).expect("finite position")
-}
-
-fn event_time_nanos(event: &PointerEvent) -> Option<u64> {
-    match event {
-        PointerEvent::Down(e) => Some(e.sample.time.as_nanos()),
-        PointerEvent::Up(e) => Some(e.sample.time.as_nanos()),
-        PointerEvent::Move(e) => Some(e.current().time.as_nanos()),
-        PointerEvent::Cancel(e) => Some(e.time.as_nanos()),
-        PointerEvent::Enter(e) | PointerEvent::Leave(e) => Some(e.time.as_nanos()),
-        PointerEvent::ButtonChange(e) => Some(match e {
-            flui_platform::input::pointer::ButtonChange::Pressed(p) => p.sample.time.as_nanos(),
-            flui_platform::input::pointer::ButtonChange::Released(r) => r.sample.time.as_nanos(),
-        }),
-        _ => None,
-    }
 }
 
 fn swipe(id: u64, phase: TouchpadSwipePhase, ms: u64) -> PointerEvent {
@@ -410,7 +395,7 @@ fn gesture_binding_suppresses_mouse_region_on_hover_while_hover_is_frozen() {
 }
 
 #[test]
-fn scroll_fed_contact_ended_flushes_resampler_before_verdict_preventing_double_handling() {
+fn scroll_fed_contact_ended_flushes_its_move_before_the_verdict_preventing_double_handling() {
     let clock = ManualClock::new();
     let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
     binding
@@ -491,90 +476,8 @@ fn scroll_fed_contact_ended_flushes_resampler_before_verdict_preventing_double_h
     assert_eq!(
         (drag_starts.get(), scroll_events.get()),
         (1, 0),
-        "scroll-fed contact must flush resampled slop-crossing move so DragGestureRecognizer wins cleanly without replaying to ScrollTarget"
+        "scroll-fed contact must flush the slop-crossing move so DragGestureRecognizer wins cleanly without replaying to ScrollTarget"
     );
-}
-
-#[test]
-fn pointer_event_resampler_raise_time_preserves_monotonicity_for_all_variants() {
-    let resampler = PointerEventResampler::new(pid(1));
-    let source = PointerSource::new(pid(1), PointerKind::Mouse);
-
-    let down = make_down_event_for_id_with_button(
-        pid(1),
-        Offset::new(0.0, 0.0),
-        PointerKind::Mouse,
-        PointerButton::PRIMARY,
-    )
-    .expect("down");
-    let m1 = PointerEvent::Move(PointerMove::new(
-        source,
-        PointerButtons::NONE,
-        PointerSample::new(EventTime::from_nanos(50_000_000), pos(10.0, 0.0)),
-    ));
-    let cancel = PointerEvent::Cancel(PointerCancel::new(
-        source,
-        EventTime::from_nanos(40_000_000),
-        CancelReason::Platform,
-    ));
-    let enter = PointerEvent::Enter(PointerSignal::new(
-        source,
-        EventTime::from_nanos(35_000_000),
-    ));
-    let leave = PointerEvent::Leave(PointerSignal::new(
-        source,
-        EventTime::from_nanos(30_000_000),
-    ));
-    let pressed = PointerEvent::ButtonChange(flui_platform::input::pointer::ButtonChange::Pressed(
-        flui_platform::input::pointer::PointerPress::new(
-            source,
-            PointerButton::SECONDARY,
-            PointerButtons::NONE,
-            PointerSample::new(EventTime::from_nanos(25_000_000), pos(10.0, 0.0)),
-        ),
-    ));
-    let released =
-        PointerEvent::ButtonChange(flui_platform::input::pointer::ButtonChange::Released(
-            flui_platform::input::pointer::PointerRelease::new(
-                source,
-                PointerButton::SECONDARY,
-                PointerButtons::NONE,
-                PointerSample::new(EventTime::from_nanos(20_000_000), pos(10.0, 0.0)),
-            ),
-        ));
-
-    resampler.add_event(down);
-    resampler.add_event(m1);
-    resampler.add_event(cancel);
-    resampler.add_event(enter);
-    resampler.add_event(leave);
-    resampler.add_event(pressed);
-    resampler.add_event(released);
-
-    let mut emitted = Vec::new();
-    let sample_at = Instant::now() + Duration::from_millis(60);
-    let next_at = sample_at + Duration::from_millis(16);
-    resampler.sample(sample_at, next_at, |ev| {
-        if let Some(t) = event_time_nanos(&ev) {
-            emitted.push(t);
-        }
-    });
-    resampler.stop(|ev| {
-        if let Some(t) = event_time_nanos(&ev) {
-            emitted.push(t);
-        }
-    });
-
-    assert!(
-        emitted.len() >= 6,
-        "expected all timed events emitted, got {emitted:?}"
-    );
-    for window in emitted.windows(2) {
-        assert!(
-            window[1] >= window[0],
-            "emitted timestamps must be monotonic, got {emitted:?}"
-        );
-    }
 }
 
 #[test]
@@ -688,34 +591,6 @@ fn device_removed_and_settle_claims_scope_dispatched_input_sequence() {
             "Cancel(Claimed) in settle_claims must publish the contact's InputSequenceId"
         );
     }
-}
-
-#[test]
-fn resample_lookback_for_scales_with_display_period() {
-    use flui_interaction::pointer::{DEFAULT_RESAMPLE_LOOKBACK, resample_lookback_for};
-
-    // 60 Hz keeps the full 38 ms lookback.
-    assert_eq!(
-        resample_lookback_for(Duration::from_micros(16_667)),
-        DEFAULT_RESAMPLE_LOOKBACK
-    );
-    // 120 Hz (~8.333 ms) drops to ~21.67 ms (saves >16 ms of input lag).
-    let at_120hz = resample_lookback_for(Duration::from_micros(8_333));
-    assert!(
-        at_120hz >= Duration::from_millis(21) && at_120hz <= Duration::from_millis(22),
-        "expected ~21.67 ms at 120 Hz, got {at_120hz:?}"
-    );
-    // 240 Hz (~4.167 ms) drops to ~13.33 ms (saves >24 ms of input lag).
-    let at_240hz = resample_lookback_for(Duration::from_micros(4_167));
-    assert!(
-        at_240hz >= Duration::from_millis(13) && at_240hz <= Duration::from_millis(14),
-        "expected ~13.33 ms at 240 Hz, got {at_240hz:?}"
-    );
-    // Very small periods clamp to 10 ms minimum headroom.
-    assert_eq!(
-        resample_lookback_for(Duration::from_millis(1)),
-        Duration::from_millis(10)
-    );
 }
 
 #[test]

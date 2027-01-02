@@ -13,12 +13,12 @@ the common ones.
 |---|---|---|
 | 0 | `events`, `ids` | The owned input vocabulary and identities. |
 | 1 | `close`, `containment` | `close` holds the terminal close policy (`CloseMode`, `CloseTombstone`, `ClosePanic`) every owner shares; `containment` runs a synchronous dispatch phase under `caught` or foundation's `catch`; its phases fold their failures into one `FirstPanic`, resumed once mandatory cleanup finishes. |
-| 2 | `pointer` | Pointer delivery: hit testing, the `InteractionLane` that resolves and invokes pointer routes, `PointerRouter`, `PointerCapture`, `MouseTracker` (enter/exit/hover), the `TransformGuard` stack-RAII, `PointerEventResampler` (frame-rate adaptation with a 100-event pressure threshold, preserved sequence boundaries and 1 ms minimum sample interval) and wheel preferences. Route resolution on Down and cached-route invocation on every Move/Up are on the per-pointer hot path (`benches/pointer_route_bench.rs`). |
+| 2 | `pointer` | Pointer delivery: hit testing, the `InteractionLane` that resolves and invokes pointer routes, `PointerRouter`, `PointerCapture`, `MouseTracker` (enter/exit/hover), the `TransformGuard` stack-RAII, `ContactPath` (where a finger is at the moment of a frame) and wheel preferences. Route resolution on Down and cached-route invocation on every Move/Up are on the per-pointer hot path (`benches/pointer_route_bench.rs`). |
 | 2 | `focus` | The presentation-owned `FocusManager` (`FocusManager::new` returns an `Rc<Self>`; there is no thread-local focus state), `FocusScopeNode` / reading-order Tab traversal and directional traversal. |
 | 2 | `text_input` | `TextInputOwner` and the `TextInputHandle` a text widget attaches through, `ClipboardHandle`, the fields it offers the system to fill (`AutofillSource`, ADR-0647), and what a widget's text store is built from (`LockArbiter`, `CompositionLedger`, `EditGeneration`). |
 | 3 | `gesture` | The arena: owner-local conflict resolution between competing recognizers, per-pointer members as `Weak<dyn GestureArenaMember>` in an inline-four `SmallVec`, generational slots that keep held competitions separate across pointer-ID reuse, eager acceptors that win when the arena closes. Eleven recognizer types (tap, double tap, long press, hold, swipe, drag, scale, force press, multi-tap, multi-drag, tap-and-drag) and drag-axis builders, each implementing the open `GestureRecognizer` and `GestureArenaMember` traits; `ArenaMembership` names an exact weak allocation, `PrimaryContact` owns one admitted sequence, `RecognizerSet` shares ordered weak attachments with listeners. `GestureSettings`, the callback details, `DragAxis`, `VelocityTracker` (LSQ fit on 20-sample circular buffer, 100 ms horizon, 40 ms stationary gate) and its crate-internal `lsq_solver`, One Euro filters (applied by every position-publishing recognizer after acceptance when settings select a tuning; slop, arena and velocity read raw samples), and observability: `GestureEvent` names events, `SPAN_RECOGNIZER` and `SPAN_ARENA` name spans; rejection and terminal tracking commit local withdrawal before diagnostics, because subscribers can reenter or panic. |
 | 3 | `drag` | Drag-and-drop sessions (ADR-0211). One `DragOwner` per UI runtime holds `DragSessions` (a `Slab` of entries behind `Rc<RefCell<..>>`, borrowed only for short reads and writes, never across a receiver, observer, provider or platform call). A `DragSession` runs in its window on the contact's pointer capture and hit test (its presentation's tree, attached with each presentation's window and hit test, unless the source passes its own). A page of the window's popups is part of what the hit test finds, past the window's edge as well (ADR-0536 §6). Leaving the window and its popups, it asks the window what is under the pointer (`PlatformWindow::window_at`): over another presentation of the runtime it stays on the same capture and hit-tests that tree, leaving the last window's receivers before the next one's enter, and the sibling-presentation reason to escalate applies only where the backend cannot place its windows. When the pointer leaves for anything else, or at the start on an `AtStart` backend, the pure `plan_os_session` (`flui-platform`) decides whether it becomes an OS session, and the request waits in the table until the host enters it at its outermost quiescent point with `PendingOsDrag::start`. A session the OS took always ends: its backend calls the end hook, or drops it uncalled and the session ends cancelled; a hook dropped inside a start that fails is the refusal's, and a refused or panicking start sends the session back to its window (`DragOwner::os_drag_refused`), or ends it cancelled when its source already let go of its handle, after which a hook the backend kept ends nothing. An OS offer has one record, and one hover per window it is over (keyed by presentation and offer id): the record holds what the OS sees of the offer, so only the hover that answered last can withdraw the answer, a hover answers only in the window the drag is over and only until the drop, and a move the busy tree cannot hit-test is held until it can; the offer's requests are logged on the record, whichever windows its hovers left or closed, so the record outlives its last hover while a request is awaited. The identity `(ProcessNonce, UiRuntimeId, DragSessionId)` rides in a private representation of the offer; only the source runtime's table turns it back into the Rust value. `DropTracker` keeps the per-receiver contract (one enter, moves, then exactly one leave or drop; drop only to the receiver that accepted the last move; a move that a callback overtook with a newer one calls nobody else, and once a receiver is taking the drop no cancel ends the drag), and `drag::requests` keeps the one record of what each receiver of a drag asked for: a dropped offer is concluded with the OS once no request of the drag is awaited, and a release in the window or a paste ends at once, in each case as taken only where the receiver that took the drop has its data (`DropConclusion`, ADR-0312 §4). `DragOwner::stop` ends the drops a stopping runtime leaves open as failed. A receiver is one registration, its lane ticket holding that receiver: a ticket unregistered or given another receiver mid-hover leaves the old one at the next move or tick, and it never spring-loads or takes the drop. `DragOwner::tick` runs spring-loading that came due (an undated hover asks for a turn at once) and one autoscroll frame, asking receivers innermost first until one answers `Autoscroll::Scrolling`. A presentation reaches its runtime's drags through `DragAndDrop`, the lifecycle capability the `Draggable` and `DropTarget` widgets acquire: it starts drags that leave through its window, and a mouse or pen drag shows on its cursor what a drop would do (grabbing over nothing or a target that would move it, copy and alias badges, no-drop over a target that declines) through an override of the presentation's `MouseTracker`, because hover is frozen while the drag owns the contact; the override goes when the session ends or the OS takes it. A keyboard or assistive cut or copy is a held session no pointer moves, at most one per runtime; a paste resolves the receiver its target's ticket names, enters it and drops on it as a release would, as a move for a cut and a copy for a copy. `DragOwner::cancel_on_escape` cancels a presentation's in-window, cross-window hovered, and runtime-held sessions as well as those the host has not handed to the OS yet, which the runtime calls for Escape before focus sees the key. A release whose receivers panic still concludes the session, cancelled, before the panic propagates. After an autoscroll frame that scrolled, an in-window session hit-tests again where its pointer rests. While its window does not show its current tree, an OS drag's enter or move is held (`DragOwner::hold`): the offer is admitted and the hover's last position waits until the runtime releases it with the commit of the frame that shows the tree (`DragOwner::release_next_held`). A held hover neither spring-loads nor autoscrolls. A drop and a leave come back from `hold` to be delivered at once, the drop without its position, so it lands on the receiver whose answer the OS took; after each frame's build `DragOwner::withdraw_unregistered_answers` tells the OS that nothing accepts a drag whose accepting receiver the build unmounted, so that answer never outlives its receiver (ADR-0211 §16). |
-| 4 | `binding` | `GestureBinding`, the owner-local composition root (ADR-0217 §2) over `pub(crate)` services that hold no reference to it or to each other: `PointerSequences` (admitted contacts and their Down routes, captures, resamplers, refusals), `MoveCoalescer`, `ScrollSequences`, `PanZoomSequences`, `TouchpadSwipes` (the path each open touchpad swipe took at its start), `MouseTracker`, `ArenaDriver` (close on Down, sweep on Up, abandon on Cancel) and `CloseCoordinator`. Every service is keyed by `InputSurface` (the window, a surface minted by `embed_surface`, or a popup by its `PopupId`); a contact stays with the surface that admitted its Down, `ArenaDriver` maps the sequence of each other surface's contact to its surface while a generation it opened is live (a window contact is not mapped), and `withdraw_surface` (`withdraw_popup` for a popup) ends everything one surface has open (its contacts, the arena generations its Downs opened, held ones included, its swipes, latches, queued hovers and hover sources) when it stops showing the subtree its input went to. Contact generations prevent frame-delayed samples from crossing a reused platform pointer ID. |
+| 4 | `binding` | `GestureBinding`, the owner-local composition root (ADR-0217 §2) over `pub(crate)` services that hold no reference to it or to each other: `PointerSequences` (admitted contacts and their Down routes, captures, finger paths, refusals), `MoveCoalescer`, `ScrollSequences`, `PanZoomSequences`, `TouchpadSwipes` (the path each open touchpad swipe took at its start), `MouseTracker`, `ArenaDriver` (close on Down, sweep on Up, abandon on Cancel) and `CloseCoordinator`. Every service is keyed by `InputSurface` (the window, a surface minted by `embed_surface`, or a popup by its `PopupId`); a contact stays with the surface that admitted its Down, `ArenaDriver` maps the sequence of each other surface's contact to its surface while a generation it opened is live (a window contact is not mapped), and `withdraw_surface` (`withdraw_popup` for a popup) ends everything one surface has open (its contacts, the arena generations its Downs opened, held ones included, its swipes, latches, queued hovers and hover sources) when it stops showing the subtree its input went to. Contact generations prevent frame-delayed samples from crossing a reused platform pointer ID. |
 | 5 | `haptics` | A presentation's haptics (ADR-0210): the `HapticsHandle` widgets request through, the frame queue and the outcome mailbox; see [Haptics frame queue and mailbox](#haptics-frame-queue-and-mailbox). |
 | 6 | `__runtime`, `testing` | The runtime's terminal-cleanup seam over every owner above (hidden; no semver promise), and the `testing` feature's kit: the doubles of this crate's contracts (`ScriptedClipboard`, `ScriptedPrimarySelection`, `InMemoryTextStore`, ADR-0264) and synthetic event builders. |
 
@@ -32,7 +32,7 @@ recognizer attachments are weak, so they cannot keep unmounted recognizers alive
 
 Pointer events, IDs (`PointerId`, `FocusNodeId`) and transforms remain
 `Send + Sync` where the platform or embedder crosses threads. Hit paths,
-dispatch handles, press probes, opaque route targets and resamplers stay
+dispatch handles, press probes and opaque route targets stay
 `!Send + !Sync` on the owner thread, pinned by compile-time assertions in
 `src/lib.rs`.
 
@@ -41,7 +41,6 @@ dispatch handles, press probes, opaque route targets and resamplers stay
 | Arena slots | `RefCell<BTreeMap<..>>` in the one `Rc` every arena handle shares, and per-slot `RefCell` | exact owner-local slot transactions; callbacks and user destruction run after releasing borrows |
 | Recognizer state | `Cell` / `RefCell` behind `Rc` identity | synchronous owner-local mutation; callback configuration is immutable |
 | Pointer router / interaction lane | `Rc` + `RefCell` / `Cell`, weak target tickets | owner-local executable callbacks with no thread-local lane registry |
-| Pointer resampler | `Rc<RefCell<ResamplerInner>>` and shared output batches, owner thread only (ADR-0323 §5) | source pressure coalescing and frozen delivery prefixes; no borrow crosses a callback |
 | Focus manager | `Rc` + `RefCell` / `Cell`, one per presentation; its listener ledgers are the foundation channels (`ChangeNotifier` per node, `Notifier<FocusChange>` for the manager) | owner-local focus tree; membership, snapshot delivery and withdrawal are the channels' |
 
 Negative compiler fixtures reject transfer of executable recognizers, builders
@@ -52,15 +51,22 @@ implementations cannot change arena ordering or bypass exact membership checks.
 
 Local design choices and why. Each entry names the conflict, the choice, and the reference (a strategy clause, a design rule, or a precedent plan).
 
-- **Position interpolation does not measure a sensor.** A synthetic interpolated
-  position keeps the prior accepted reading's pressure, orientation, twist and
-  contact metadata, including absent sensors. It must not borrow a future
-  reading. Admission tracking and queued delivery are distinct: `Leave` ends
-  future tracking without erasing already accepted boundaries or hover packets.
-  `interpolation_does_not_publish_future_sensor_readings` and
-  `queued_leave_does_not_starve_accepted_boundaries` in
-  `tests/velocity_and_resampling.rs` pin both
-  sensor provenance and terminal/hover delivery.
+- **A finger's path is a function of time (ADR-0648).** A touch screen reads
+  on its own clock, so a drawing that follows readings is now 1 ms and now
+  8 ms behind the finger and shakes. `ContactPath` keeps the latest 16 readings
+  of a touch contact and answers where it is at any moment; a frame asks about
+  `ContactPath::AGE` before its vsync. Nothing waits: recognizers and velocity
+  read each reading in the frame it arrived for, and only the position an
+  accepted gesture publishes follows the frame (`PointerMove::frame_position`).
+  A frame with no new reading sends the last one again at its new position
+  (`PointerMove::is_repeat`) to the recognizers that ask for it
+  (`GestureRecognizer::follows_frames`), and to nobody else: observers,
+  `Listener` and the velocity tracker hear a reading once. A contact that ends
+  settles at its measured position first. What a guess went too far along the axis
+  of a drag waits for the next movement (`ForwardWay`), so a list is not pulled
+  off its end. Mouse and pen have a visible pointer
+  and stay at their latest reading. `tests/followed_contacts.rs` holds each of
+  these, and the lag and evenness at seven pairs of rates.
 - **Force recognition follows measured chronology.** Coalesced readings and the
   current reading progress pressure and motion in order; predicted readings
   never recognize a gesture. A missing pressure still checks motion, but cannot
@@ -82,52 +88,6 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   in `tests/recognizer_api/scale_force_press.rs` pin huge rebaselines, tiny
   contractions, actual zero and fresh-contact recovery through public callbacks.
 
-- **Standalone admission differs from mounted admission.** A resampler's
-  100-event threshold is a pressure policy, not a hard memory limit. Admission
-  preserves `Down`, `Up`, `Cancel`, `Enter` and `Leave` in order; pressure
-  coalesces adjacent moves or removes the oldest non-boundary event. If only
-  boundaries remain, the next event is accepted beyond the threshold. Standalone
-  callers must pace `sample` or `stop`; silently losing an accepted terminal
-  would leave downstream recognition active. Clones share one queue, while
-  separately constructed resamplers remain independent even with equal pointer
-  IDs. `overflow_keeps_terminals_and_the_newest_move` and its siblings in
-  `tests/velocity_and_resampling.rs` cover
-  repeated-contact boundary pressure, mixed moves, shared delivery and fresh
-  recovery. `GestureArena::with_capacity` reserves deferred-resolution storage,
-  not contact admission; `standalone_arena_capacity_does_not_refuse_contacts` in
-  `tests/gesture_lifecycle.rs` admits and settles contacts
-  beyond both that reservation and the binding's limit.
-- **Prepared output survives a failed observer.** Sampling commits source state
-  into shared output batches before calling user code. Each packet is consumed
-  before its callback; a callback panic leaves the unvisited tail deliverable by
-  a subsequent healthy sample or stop, including through a clone after stop
-  reset tracking. Nested driving consumes older output before newly prepared
-  packets, while an outer frozen prefix cannot acquire newer work. The binding
-  uses that same lazy delivery prefix before button edges and observing input.
-  Explicit `clear` cancels source and unconsumed output; dropping an output
-  iterator alone preserves debt. `has_pending_events` and `pending_event_count`
-  include prepared output. Terminal contact withdrawal cancels that contact's
-  already-prepared prefix before terminal callbacks, while still-queued source
-  samples retain their terminal flush. A reused pointer ID owns a fresh queue;
-  reentrant withdrawal cannot flush the old frozen tail into its replacement.
-  `tests/velocity_and_resampling.rs`
-  (`failed_delivery_preserves_accepted_terminal_debt`,
-  `reentrant_driving_preserves_the_admitted_round`,
-  `binding_reentry_orders_motion_before_observing_input`,
-  `binding_terminal_withdrawal_cancels_prepared_contact_output`, and their siblings) pins failed
-  Down delivery with Up/Cancel tails, shared and independent recovery, clear,
-  reentrant Move ordering before button or pending-input observation, and
-  Up/Cancel withdrawal with same-ID recovery during frame/input driving.
-  The source pressure threshold does not cap prepared output debt; repeated
-  observer failures require subsequent healthy driving or explicit cancellation.
-  Shared queues commit each packet once, and every driver runs on the owner
-  thread, so UI delivery is ordered (ADR-0323 §5).
-  Source admission reserves reusable shared batch storage. A live frozen prefix
-  prevents its batch identity from being reused even after cancellation; retiring
-  prefixes releases unused pool storage while keeping one idle buffer. The public
-  `resolved_route_move_invocation_allocates_no_heap_after_setup` pins unchanged-time
-  measured Sample/Stop delivery without allocation after admission and the
-  saturated source enqueue allocation bound.
 - **A wheel packet's dispatch says when its latch ends (ADR-0209 §5).** The
   binding's `ScrollSequences` latch a source's packets until it idles past
   the preset's time; with each packet it publishes, beside the latch's
@@ -190,12 +150,11 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   boundaries and stale capabilities after owner recreation.
 
 - **Diagnostics participate in the subsystem's ownership boundary.** Router
-  mutations and ignored sampling windows release their borrow before
+  mutations release their borrow before
   tracing invokes user code. Focus commits primary/history and enters its
   notification round before diagnostics, then completes observers and accepted
   FIFO requests before resuming the first failure.
-  `tests/interaction_lane.rs` (`router_mutation_diagnostics_observe_committed_unborrowed_state`),
-  `tests/velocity_and_resampling.rs` and
+  `tests/interaction_lane.rs` (`router_mutation_diagnostics_observe_committed_unborrowed_state`) and
   `tests/focus_retention.rs` (`commit_diagnostics_preserve_focus_round_and_queued_requests`) cover diagnostic
   reentry, competing failures and subsequent healthy delivery.
 - **A router snapshot identifies a registration, independently of its callback.**
@@ -396,20 +355,8 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   excursion, queued/authored history equivalence, prediction exclusion, reused-ID
   recovery and cancellation from a coalesced start callback.
   `binding_keeps_all_measured_packets_and_only_latest_predictions` in
-  `tests/velocity_and_resampling.rs` pins preservation
+  `tests/followed_contacts.rs` pins preservation
   of three packets' six measured readings and only the newest prediction family.
-- **Resampler delivery preserves owned history storage.** An unchanged event
-  timestamp reuses its measured and predicted vectors; raising a timestamp still
-  uses the checked builders to exclude predictions preceding the new current
-  reading. Saturated queues retain at most 100 historical readings per move in
-  place after canonical coalescing validates full pointer identity. Coalescing
-  transfers the retiring packet's history storage; checked chronological
-  boundaries avoid re-sorting, while overlapping timestamps retain canonical
-  filtering and stable ordering. The
-  counting-allocator family
-  `resolved_route_move_invocation_allocates_no_heap_after_setup` pins owning
-  Sample/Stop delivery, raised-time filtering and saturated admission with 199
-  delivered measured readings plus the newest predictions.
 - **`TapButton` is a typed enum, not integer button constants.** `TapButton` (`src/gesture/recognizers/tap.rs`) maps pointer buttons explicitly through `from_pointer_button`, so the type system enforces the choice. It is `#[non_exhaustive]` so a future fourth button slot can be added without breaking downstream.
 - **Weak arena membership.** The inline-four member list stores weak identities,
   not lifetime ownership. Dead members withdraw; queued verdicts recheck
@@ -619,7 +566,7 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   session. `tests/interaction_lane.rs` covers both observation paths,
   competing observation failure and subsequent Update/End recovery.
 - **Focus scope identity is explicit.** A `FocusScopeNode` owns an inner `FocusNode`, and that backing node carries a `Weak<FocusScopeNode>` owner link. This keeps enclosing-scope lookup, focused-child history, and `FocusManager::focus_next` / `focus_previous` rooted in the same tree instead of relying on a parallel manager structure. `descendants_are_focusable=false` gates descendant requests; a true-to-false transition evicts focus held by the node or its subtree while leaving the node eligible for a later explicit request. FLUI clears primary focus to `None` rather than selecting a previously focused child. A change of a node's effective `can_request_focus` (an ancestor's `descendants_are_focusable`, a scope's own `can_request_focus`, a move under another parent) is delivered to the listeners of every node whose answer it flipped, so a `Focus` widget that publishes the flag in its semantics hears it (`tests/focus_keys.rs`).
-- **`gesture`'s `lsq_solver` is crate-internal.** `VelocityTracker` is its only user; the resampler interpolates linearly and does not fit a polynomial.
+- **`gesture`'s `lsq_solver` is crate-internal.** `VelocityTracker` is its only user; `ContactPath` fits a line of its own over 20 ms.
 - **Observability is crate-public.** `pub mod observability` exports stable `GestureEvent` spellings, component-name constants, and `pointer_event_kind`. `flui-app` configures a generic subscriber; gesture-specific devtools consumption requires its own integration. `tests/recognizer_api/observability.rs` (`tap_reports_admission`, `tap_reports_dispatch`, and their siblings) pins admission and dispatch fields through public recognizer calls.
 - **Synchronous FIFO reentrant-focus queue vs six different reference shapes, none of them adopted as-is.** Surveyed in [`.rust-studio/specs/1040-ordered-focus-notifications/survey.md`](https://github.com/vanyastaff/flui/blob/e30ab7194d50ac1c11ffe17c59230958d2fbeecd/.rust-studio/specs/1040-ordered-focus-notifications/survey.md) (issue #1040). Six engines/frameworks solve "a focus listener changes focus again" six different ways:
   - **Flutter** (`focus_manager.dart`, `FocusManager.applyFocusChangesIfNeeded` / `_markedForFocus` / `_markNextFocus`): defers every `requestFocus`/`unfocus` to a microtask (`_markNeedsUpdate` → `scheduleMicrotask`) and collapses every request made before that microtask runs into one `_markedForFocus` slot — last request wins, and `_markNextFocus` clears the pending mark outright when a request names the already-current node. Chronological by construction and every listener sees a coherent order, at the cost of up to one frame of lag and a reentrant chain that livelocks across microtasks (still yielding frames, so it never hangs the caller). The deferral traces to flutter/flutter#9074 (2017): *"Focus notifications trigger[ed] by tree mutations are now delayed by one frame, which is necessary to handle certain complex tree mutations"* — reentrancy safety is a side effect of that motive, not the reason it was built.
@@ -748,7 +695,7 @@ Tracing targets are module paths. Filter via
 - **Concurrency models must match ownership.** The executable arena is
   owner-local; a parallel `add` / `resolve` model would test an unsupported
   execution contract. Deferred data-plane synchronization needs its own model.
-- **Bench fidelity: measured input bursts.** Current benches use synthetic events. The existing owned-event resampler replay is sufficient for explicit fixtures; physical throughput and latency claims additionally require device provenance and recorded arrival/frame schedules. See [trace provenance and replay](PERFORMANCE.md#trace-provenance-and-replay) before extending the workload. No general-purpose recording format is required for a literal owned-event fixture.
+- **Bench fidelity: measured input bursts.** Current benches use synthetic events. Physical throughput and latency claims additionally require device provenance and recorded arrival/frame schedules.
 - **Re-export the `pub mod observability` at `crate::prelude`** once the devtools substrate is stable — currently only the `GestureEvent` / `SPAN_*` items are re-exported at the crate root.
 
 ## Index of in-crate companion documents

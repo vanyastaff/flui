@@ -30,7 +30,7 @@ impl UiRuntime {
     /// discharges it as the runtime's own state says:
     ///
     /// - a redraw (`NeedsRedraw`), a scheduled frame (`FrameScheduled`), work a frame takes
-    ///   (`PendingWork`: tree work, due work, pointer motion to resample) and each presentation's
+    ///   (`PendingWork`: tree work, due work, a move or a finger to follow) and each presentation's
     ///   running animation (`Ticker`, with its window, whether or not what it animates is painted)
     ///   are the next turn's, but only while the runtime's frames are on: a runtime that sees no
     ///   window runs no frame for them, and lists none. A cause of a presentation whose dropped

@@ -718,8 +718,8 @@ impl UiRuntime {
                 || presentation.owes_publication())
     }
 
-    /// Whether a presentation carries input its frames continue: pointer
-    /// motion to resample, a released pointer capture waiting for
+    /// Whether a presentation carries input its frames continue: a pointer
+    /// move or a finger to follow, a released pointer capture waiting for
     /// `Cancel(CaptureLost)`, a committed presentation whose hover unfroze and
     /// owes a refresh, or a gesture deadline (a long press, a double tap's
     /// window) still armed and not yet come. Each frame serves it, but none is

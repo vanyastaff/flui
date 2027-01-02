@@ -6,7 +6,7 @@
 //!
 //! | Service | Holds |
 //! |---|---|
-//! | `PointerSequences` | admitted contacts, their routes, captures, resamplers and refusals |
+//! | `PointerSequences` | admitted contacts, their routes, captures, paths and refusals |
 //! | `MoveCoalescer` | one frame-coalesced move per pointer and surface |
 //! | `ScrollSequences` | wheel and trackpad scroll latches per source and surface |
 //! | `PanZoomSequences` | native pan/zoom leases per source and surface |
@@ -149,9 +149,7 @@ use self::{
     hit_test_once::HitTestOnce,
     move_coalescer::{FrozenMove, MoveCoalescer, MoveKey, PendingMove, PendingMoveState},
     pan_zoom_sequences::{PanZoomAdmission, PanZoomSequences},
-    pointer_sequences::{
-        CachedPointerRoute, MAX_SIMULTANEOUS_POINTERS, PointerSequences, ResamplerSnapshot,
-    },
+    pointer_sequences::{CachedPointerRoute, MAX_SIMULTANEOUS_POINTERS, PointerSequences},
     scroll_sequences::{ScrollAdmission, ScrollSequences},
     tap_contact::{OwedTap, TapEnd},
 };
@@ -171,9 +169,9 @@ use crate::{
     },
     ids::{EmbeddedSurfaceId, InputSurface, PointerId, SurfaceIdsExhausted},
     pointer::{
-        DEFAULT_SAMPLE_PERIOD, DownHit, HitPaths, HitTestResult, MouseTracker,
-        PanZoomAdmissionAuthority, PointerMotionKind, PointerRouter, ResolvedRouteToken,
-        TapRegionRegistry, pointer_capture::ContactCapture,
+        DownHit, HitPaths, HitTestResult, MouseTracker, PanZoomAdmissionAuthority,
+        PointerMotionKind, PointerRouter, ResolvedRouteToken, TapRegionRegistry,
+        pointer_capture::ContactCapture,
     },
 };
 
@@ -267,7 +265,8 @@ struct DetachedPointerSequence {
 
 #[derive(Clone, Copy)]
 enum MotionFlush {
-    Frame(Option<(web_time::Instant, web_time::Instant)>),
+    /// A frame, at its time where contacts are followed in it.
+    Frame(Option<flui_platform::EventTime>),
     BeforeInput,
 }
 
@@ -347,11 +346,6 @@ impl ResamplingModeChangeError {
     }
 }
 
-/// An explicit resampling window did not advance beyond its sample time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("pointer sampling window must satisfy next_sample_time > sample_time")]
-pub struct InvalidSamplingWindow;
-
 /// Central coordinator for gesture event handling.
 ///
 /// GestureBinding manages the complete lifecycle of pointer events:
@@ -394,9 +388,6 @@ pub struct GestureBinding {
     /// Mode changes are accepted only while there are no active contacts.
     resampling_enabled: Cell<bool>,
 
-    /// The time between two frames, which a sample looks ahead by. Read
-    /// only while `resampling_enabled` is true.
-    sample_period: Cell<web_time::Duration>,
     clock: Rc<dyn MonotonicClock>,
 
     /// Routes pointer events to registered handlers.
@@ -494,7 +485,6 @@ impl GestureBinding {
             pan_zooms: PanZoomSequences::default(),
             touchpad_swipes: touchpad_swipes::TouchpadSwipes::default(),
             resampling_enabled: Cell::new(false),
-            sample_period: Cell::new(DEFAULT_SAMPLE_PERIOD),
             clock: Rc::clone(&clock),
             pointer_router: PointerRouter::new(),
             mouse_tracker: MouseTracker::new(),
@@ -730,18 +720,21 @@ impl GestureBinding {
         });
     }
 
-    /// Enable per-pointer event resampling on [`Self::flush_pending_moves`].
+    /// Follow every finger at frame time ([`ContactPath`](crate::pointer::ContactPath)).
     ///
-    /// Off by default. When on, every pointer that emits a `Move` event
-    /// gets its own [`PointerEventResampler`](crate::pointer::PointerEventResampler) (one per `PointerId`),
-    /// paced by [`Self::sample_period`]. On
-    /// [`Self::flush_pending_moves`], each resampler is sampled once
-    /// per frame and the resampled events are dispatched through the
-    /// same routing path as direct events.
+    /// Off by default. When on, a move is still delivered once a frame with
+    /// every reading the finger left, and it also says where the finger is for
+    /// that frame ([`PointerMove::frame_position`](crate::events::PointerMove::frame_position)):
+    /// an accepted drag, pan or pinch publishes that position, so what it
+    /// moves goes evenly however the readings fall between the frames. A
+    /// frame with no new reading repeats the latest one at its own position
+    /// until the finger is where it was measured.
     ///
-    /// Idempotent. A mode change is rejected while any contact is active:
-    /// resampling is a property of the complete Down-to-Up sequence, not a
-    /// switchable event filter.
+    /// A mouse or a pen is not followed: its pointer is seen on the screen,
+    /// where the few pixels of a guess past its newest reading would show.
+    ///
+    /// Idempotent. A mode change is rejected while any contact is active: a
+    /// contact is followed for its complete Down-to-Up sequence or not at all.
     ///
     /// # Errors
     ///
@@ -761,43 +754,11 @@ impl GestureBinding {
         Ok(())
     }
 
-    /// Returns whether per-pointer resampling is enabled.
+    /// Whether fingers are followed at frame time.
     #[inline]
     #[must_use]
     pub fn is_resampling_enabled(&self) -> bool {
         self.resampling_enabled.get()
-    }
-
-    /// Sets the time between two frames, which each resampler looks ahead by from its next sample
-    /// on; zero stands for [`DEFAULT_SAMPLE_PERIOD`], since a sample needs a later one to look to.
-    pub fn set_sample_period(&self, period: web_time::Duration) {
-        let period = if period.is_zero() {
-            DEFAULT_SAMPLE_PERIOD
-        } else {
-            period
-        };
-        self.sample_period.set(period);
-    }
-
-    /// The time between two frames that resampling looks ahead by.
-    #[inline]
-    #[must_use]
-    pub fn sample_period(&self) -> web_time::Duration {
-        self.sample_period.get()
-    }
-
-    /// Number of active per-pointer resamplers.
-    #[inline]
-    #[must_use]
-    pub(crate) fn active_resampler_count(&self) -> usize {
-        self.contacts.active_resampler_count()
-    }
-
-    /// Whether accepted contact samples still need an owner frame.
-    /// An active contact with an empty queue creates no sampling demand.
-    #[must_use]
-    pub fn has_pending_pointer_samples(&self) -> bool {
-        self.contacts.has_pending_samples()
     }
 
     // ========================================================================
@@ -1054,17 +1015,10 @@ impl GestureBinding {
         if self.close.is_closed() {
             return 0;
         }
-        // Anchored at the binding's clock, never the wall clock: a replay
-        // driven by a virtual clock samples the same window (ADR-0207 §2).
-        let sample_window = self
-            .is_resampling_enabled()
-            .then(|| {
-                let now = self.clock.now();
-                now.checked_add(self.sample_period.get())
-                    .map(|next| (now, next))
-            })
-            .flatten();
-        self.dispatch(|| self.flush_pending_moves_kernel(MotionFlush::Frame(sample_window)))
+        // On the binding's clock, never the wall clock: a replay driven by a
+        // virtual clock follows a finger alike (ADR-0207 §2).
+        let frame = self.followed_now();
+        self.dispatch(|| self.flush_pending_moves_kernel(MotionFlush::Frame(frame)))
     }
 
     /// Deliver this presentation's accepted measured motion before an observing
@@ -1080,34 +1034,24 @@ impl GestureBinding {
         self.dispatch(|| self.flush_pending_moves_kernel(MotionFlush::BeforeInput))
     }
 
-    /// Flush pending moves with an explicit sampling window.
-    ///
-    /// This is the deterministic entry point for replay and test clocks. It
-    /// also makes the ownership boundary explicit: the presentation scheduler
-    /// supplies frame time, while each active pointer sequence owns its
-    /// resampler state.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`InvalidSamplingWindow`] when
-    /// `next_sample_time <= sample_time`.
-    pub fn flush_pending_moves_at(
-        &self,
-        sample_time: web_time::Instant,
-        next_sample_time: web_time::Instant,
-    ) -> Result<usize, InvalidSamplingWindow> {
-        if next_sample_time <= sample_time {
-            return Err(InvalidSamplingWindow);
-        }
+    /// Flush pending moves for a frame at `frame`, where a followed finger is
+    /// drawn as it was [`ContactPath::AGE`](crate::pointer::ContactPath::AGE)
+    /// before. The runtime passes the vsync its host reported, which comes at
+    /// even steps where the moment the frame is worked on does not.
+    pub fn flush_pending_moves_at(&self, frame: web_time::Instant) -> usize {
         if self.close.is_closed() {
-            return Ok(0);
+            return 0;
         }
-        Ok(self.dispatch(|| {
-            self.flush_pending_moves_kernel(MotionFlush::Frame(Some((
-                sample_time,
-                next_sample_time,
-            ))))
-        }))
+        let frame = self
+            .is_resampling_enabled()
+            .then(|| crate::events::event_time_of(self.clock.as_ref(), frame));
+        self.dispatch(|| self.flush_pending_moves_kernel(MotionFlush::Frame(frame)))
+    }
+
+    /// The time on the binding's clock, where contacts are followed in it.
+    fn followed_now(&self) -> Option<flui_platform::EventTime> {
+        self.is_resampling_enabled()
+            .then(|| crate::events::interaction_now(self.clock.as_ref()))
     }
 
     fn deliver_pending_moves(&self, mode: MotionFlush) -> usize {
@@ -1115,13 +1059,13 @@ impl GestureBinding {
             return 0;
         }
         // Most frames have no motion and no released capture to settle.
-        if matches!(mode, MotionFlush::Frame(_))
-            && !self.is_resampling_enabled()
-            && !self.moves.has_queued()
-            && !self.contacts.has_release_request()
-        {
+        if matches!(mode, MotionFlush::Frame(_)) && !self.has_pending_motion() {
             return 0;
         }
+        let (frame, repeats_at) = match mode {
+            MotionFlush::Frame(frame) => (frame, frame),
+            MotionFlush::BeforeInput => (self.followed_now(), None),
+        };
 
         let mut first_panic = match mode {
             MotionFlush::Frame(_) => self.drain_capture_losses(None),
@@ -1135,6 +1079,7 @@ impl GestureBinding {
         // callback runs. Re-entrant moves replace their exact marker and
         // therefore always belong to the next frame.
         let drained = self.moves.freeze();
+        let unsettled = repeats_at.map_or_else(SmallVec::new, |_| self.contacts.unsettled());
 
         let mut count = 0;
         let contact_captures: SmallVec<[Rc<ContactCapture>; 4]> =
@@ -1158,89 +1103,28 @@ impl GestureBinding {
             .map(|capture| capture.begin_delivery())
             .collect();
         if matches!(mode, MotionFlush::BeforeInput) {
-            // Freeze every measured prefix before callbacks or capture-loss
-            // settlement. A callback for A cannot pull newer B motion into this
-            // accepted round. Capture guards protect each committed prefix from
-            // reentrant release until all its measured packets are delivered.
-            let measured: SmallVec<[_; 4]> = self
-                .contacts
-                .resampler_snapshots()
-                .into_iter()
-                .map(|snapshot| {
-                    let events = snapshot.resampler.prepare_pending_events();
-                    (snapshot, events)
-                })
-                .collect();
-            let deliveries: SmallVec<[_; 4]> = measured
-                .iter()
-                .map(|(snapshot, _)| snapshot.capture.begin_delivery())
-                .collect();
             let losses = self.drain_capture_losses(None);
             keep_first(&mut first_panic, losses, "input prefix capture loss");
-            for (snapshot, events) in &measured {
-                if self.close.withholds_delivery() {
-                    break;
-                }
-                for event in events.deliveries() {
-                    if self.close.withholds_delivery() {
-                        break;
-                    }
-                    if self
-                        .contacts
-                        .is_current(snapshot.pointer_id, snapshot.sequence)
-                    {
-                        let _dispatched = self.scoped_dispatched();
-                        self.publish_contact_sequence(
-                            snapshot.pointer_id,
-                            snapshot.sequence.0,
-                            snapshot.surface,
-                        );
-                        let _in_flight = self.deliver_packet_of(snapshot.pointer_id);
-                        let delivered = self.dispatch_event_with_capture(
-                            &event,
-                            snapshot.token.as_ref(),
-                            Some(&snapshot.capture),
-                        );
-                        keep_first(&mut first_panic, delivered, "measured motion before input");
-                        count += 1;
-                    }
-                }
-            }
-            drop(deliveries);
         }
-        // A resampled contact has exactly one queue: the resampler owned by
-        // its cached Down route. Snapshot route capabilities before callbacks
-        // so no map borrow crosses executable user code.
-        if !self.close.withholds_delivery()
-            && self.is_resampling_enabled()
-            && let MotionFlush::Frame(Some((sample_time, next_sample_time))) = mode
-        {
-            for snapshot in self.contacts.resampler_snapshots() {
-                if self.close.withholds_delivery() {
-                    break;
-                }
-                let ResamplerSnapshot {
-                    pointer_id,
-                    sequence,
-                    surface,
-                    token,
-                    resampler,
-                    capture,
-                } = snapshot;
-                let delivery = capture.begin_delivery();
-                resampler.sample(sample_time, next_sample_time, |resampled| {
-                    if !self.close.withholds_delivery()
-                        && self.contacts.is_current(pointer_id, sequence)
-                    {
-                        let _dispatched = self.scoped_dispatched();
-                        self.publish_contact_sequence(pointer_id, sequence.0, surface);
-                        let _in_flight = self.deliver_packet_of(pointer_id);
-                        let delivered = self.dispatch_event(&resampled, token.as_ref());
-                        keep_first(&mut first_panic, delivered, "resampled pointer move");
-                        count += 1;
-                    }
-                });
-                drop(delivery);
+        for (pointer, sequence, surface) in unsettled {
+            if self.close.withholds_delivery() {
+                break;
+            }
+            // A contact with a move of its own, in this frame or queued by a
+            // callback since, is told by that one.
+            if !self.contacts.is_current(pointer, sequence) || self.moves.contains_pointer(pointer)
+            {
+                continue;
+            }
+            if let Some(event) =
+                repeats_at.and_then(|frame| self.contacts.repeat_at(pointer, frame))
+            {
+                let _dispatched = self.scoped_dispatched();
+                self.publish_contact_sequence(pointer, sequence.0, surface);
+                let _in_flight = self.deliver_packet_of(pointer);
+                let delivered = self.dispatch_on_cached_route(pointer, &event);
+                keep_first(&mut first_panic, delivered, "repeated contact move");
+                count += 1;
             }
         }
 
@@ -1270,11 +1154,17 @@ impl GestureBinding {
                 }
             }
             match pending {
-                PendingMove::Contact { event, sequence } => {
+                PendingMove::Contact {
+                    mut event,
+                    sequence,
+                } => {
                     if self.contacts.is_current(pointer_id, sequence) {
                         let _dispatched = self.scoped_dispatched();
                         self.publish_contact_sequence(pointer_id, sequence.0, key.0);
                         let _in_flight = self.deliver_packet_of(pointer_id);
+                        if let Some(frame) = frame {
+                            self.contacts.aim(pointer_id, &mut event, frame);
+                        }
                         let delivered = self.dispatch_on_cached_route(pointer_id, &event);
                         keep_first(&mut first_panic, delivered, "coalesced contact move");
                         count += 1;
@@ -1312,12 +1202,12 @@ impl GestureBinding {
         count
     }
 
-    /// Check whether direct/coalesced motion, resampled motion, or a released
-    /// pointer capture still needs a frame.
+    /// Whether a queued move, a finger the last frame put elsewhere than it was
+    /// measured, or a released pointer capture still needs a frame.
     #[inline]
     pub fn has_pending_motion(&self) -> bool {
         self.moves.has_queued()
-            || self.contacts.has_pending_samples()
+            || self.contacts.has_unsettled_path()
             || self.contacts.has_release_request()
     }
 
@@ -1331,10 +1221,10 @@ impl GestureBinding {
             && self.mouse_tracker.has_pending_refresh()
     }
 
-    /// Get the number of queued motion events across both canonical paths.
+    /// The number of moves waiting for the next frame.
     #[inline]
     pub fn pending_move_count(&self) -> usize {
-        self.moves.queued_count() + self.contacts.pending_sample_count()
+        self.moves.queued_count()
     }
 
     // ========================================================================
@@ -1478,9 +1368,6 @@ impl GestureBinding {
         };
         failure.invoke(|| self.pointer_router.close_with_mode(router_mode));
         for (_, route) in routes {
-            if let Some(resampler) = route.resampler.as_ref() {
-                resampler.clear();
-            }
             if let Some(token) = route.token.as_ref() {
                 token.retire_route_for_close(&mut failure);
             }
@@ -1623,17 +1510,15 @@ impl GestureBinding {
         }
         self.dispatch(|| {
             let hit_tests = self.contacts.len();
-            let resamplers = self.active_resampler_count();
             let pending_moves = self.moves.len();
             let arenas = self.arena.arena().len();
             // Mandatory state retirement precedes diagnostics, whose subscriber
             // is user code and can panic or reenter the binding.
             let mut first_panic = caught(|| self.cancel_all_pointer_sequences());
             let diagnostic = caught(|| {
-                if hit_tests > 0 || resamplers > 0 || pending_moves > 0 || arenas > 0 {
+                if hit_tests > 0 || pending_moves > 0 || arenas > 0 {
                     tracing::debug!(
                         hit_tests,
-                        resamplers,
                         pending_moves,
                         arenas,
                         "GestureBinding draining interrupted pointer state on lifecycle pause"
@@ -1920,13 +1805,11 @@ impl GestureBinding {
                 let position = event
                     .position()
                     .expect("BUG: Move carries a checked position");
-                if let Some((sequence, admitted, resampler)) = self
-                    .contacts
-                    .advance(pointer_id, pointer_move.current().time)
+                if let Some((sequence, admitted)) = self.contacts.advance(pointer_id, pointer_move)
                 {
                     // The tap slop reads every admitted sample, before the move is
-                    // coalesced or resampled: a contact that leaves and returns within
-                    // one batch is no tap (ADR-0424 §1).
+                    // coalesced: a contact that leaves and returns within one batch
+                    // is no tap (ADR-0424 §1).
                     if let Some(tap) = self.contacts.tap_of(pointer_id) {
                         for sample in pointer_move
                             .coalesced()
@@ -1937,20 +1820,14 @@ impl GestureBinding {
                             tap.latch_motion(Offset::new(at.x, at.y));
                         }
                     }
-                    if self.is_resampling_enabled()
-                        && let Some(resampler) = resampler
-                    {
-                        resampler.add_event_with_arrival(event.clone(), self.clock.now());
-                    } else {
-                        // A contact queues under the surface that admitted it.
-                        self.queue_pending_move(
-                            (admitted, pointer_id),
-                            PendingMove::Contact {
-                                event: event.clone(),
-                                sequence,
-                            },
-                        );
-                    }
+                    // A contact queues under the surface that admitted it.
+                    self.queue_pending_move(
+                        (admitted, pointer_id),
+                        PendingMove::Contact {
+                            event: event.clone(),
+                            sequence,
+                        },
+                    );
 
                     // A metadata boundary may synchronously deliver an older
                     // packet whose callback replaces this contact's route or
@@ -2175,9 +2052,7 @@ impl GestureBinding {
             }
             PointerEvent::ButtonChange(_) => {
                 let mut first_panic = FirstPanic::new();
-                if let Some((sequence, admitted, token, resampler)) =
-                    self.contacts.route_of(pointer_id)
-                {
+                if let Some((sequence, admitted, token)) = self.contacts.route_of(pointer_id) {
                     keep_first(
                         &mut first_panic,
                         caught(|| drop(hit_test)),
@@ -2186,31 +2061,19 @@ impl GestureBinding {
                     // Take the older accepted packet before any callback. A
                     // callback may enqueue its successor or replace this contact;
                     // neither belongs to the button edge admitted here.
-                    let pending = self.moves.remove((admitted, pointer_id));
+                    let mut pending = self.moves.remove((admitted, pointer_id));
                     if let Some(PendingMove::Contact {
                         event: movement,
                         sequence: queued,
-                    }) = pending.as_ref().and_then(|state| state.pending.as_ref())
+                    }) = pending.as_mut().and_then(|state| state.pending.as_mut())
                         && *queued == sequence
                         && self.contacts.is_current(pointer_id, sequence)
                     {
-                        let delivered = self.dispatch_event(movement, token.as_ref());
+                        if let Some(now) = self.followed_now() {
+                            self.contacts.aim(pointer_id, movement, now);
+                        }
+                        let delivered = self.dispatch_on_cached_route(pointer_id, movement);
                         keep_first(&mut first_panic, delivered, "button pending Move dispatch");
-                    }
-                    if self.is_resampling_enabled()
-                        && let Some(resampler) = resampler
-                        && let Some(time) = crate::events::event_time(event)
-                    {
-                        resampler.flush_through(time, |movement| {
-                            if self.contacts.is_current(pointer_id, sequence) {
-                                let delivered = self.dispatch_event(&movement, token.as_ref());
-                                keep_first(
-                                    &mut first_panic,
-                                    delivered,
-                                    "button measured Move dispatch",
-                                );
-                            }
-                        });
                     }
                     // A failed movement still owes the accepted edge, but an
                     // ended or replaced sequence must not receive stale input.
@@ -2956,9 +2819,6 @@ impl GestureBinding {
             tap.tell(&mut first_panic);
         }
         if let Some(cached) = cached {
-            if let Some(resampler) = cached.resampler.as_ref() {
-                resampler.clear();
-            }
             let release = Self::release_route_capturing_panic(cached.token.clone());
             keep_first(&mut first_panic, release, "abandoned pointer route release");
             let dropped = caught(|| drop(cached));
@@ -2979,17 +2839,11 @@ impl GestureBinding {
         detached: DetachedPointerSequence,
     ) -> FirstPanic {
         let DetachedPointerSequence {
-            cached,
+            mut cached,
             tap,
             pending_moves,
             arena,
         } = detached;
-        if let Some(resampler) = cached.as_ref().and_then(|c| c.resampler.as_ref()) {
-            // The detached contact no longer owns a prepared delivery prefix.
-            // Keep queued source samples for the terminal flush, but cancel
-            // output already claimed by an outer, reentrant frame/input drive.
-            resampler.cancel_prepared_events();
-        }
         let mut first_panic = FirstPanic::new();
         let note_close_failure = |first: &FirstPanic| {
             if self.close.is_closed() && first.is_held() {
@@ -3009,51 +2863,35 @@ impl GestureBinding {
             );
             note_close_failure(&first_panic);
         }
-        if !self.close.withholds_delivery()
-            && let Some(cached) = cached.as_ref()
-            && let Some(event) = pending_moves.iter().find_map(|state| match &state.pending {
+        // The motion the contact is still owed: the move queued for the next frame, or the
+        // way from where the last frame put the finger to where it was measured. Either
+        // leaves the route at the measured position.
+        if let Some(cached) = cached.as_mut() {
+            let queued = pending_moves.iter().find_map(|state| match &state.pending {
                 Some(PendingMove::Contact { event, sequence }) if *sequence == cached.sequence => {
                     Some(event)
                 }
                 _ => None,
-            })
-        {
-            let delivered = self.dispatch_event_with_capture(
-                event,
-                cached.token.as_ref(),
-                Some(&cached.capture),
-            );
-            keep_first(
-                &mut first_panic,
-                delivered,
-                "terminal pending Move dispatch",
-            );
-            note_close_failure(&first_panic);
-        }
-
-        if let Some(cached) = cached.as_ref()
-            && let Some(resampler) = cached.resampler.as_ref()
-            && resampler.is_tracked()
-        {
-            if self.close.withholds_delivery() {
-                resampler.clear();
-            } else {
-                resampler.stop(|event| {
-                    if self.close.withholds_delivery() {
-                        return;
-                    }
-                    let delivered = self.dispatch_event_with_capture(
-                        &event,
-                        cached.token.as_ref(),
-                        Some(&cached.capture),
-                    );
-                    keep_first(
-                        &mut first_panic,
-                        delivered,
-                        "terminal resampled Move dispatch",
-                    );
-                    note_close_failure(&first_panic);
-                });
+            });
+            let settling = match queued {
+                Some(_) => None,
+                None => cached.path.as_ref().and_then(|path| path.settle()),
+            }
+            .map(PointerEvent::Move);
+            if !self.close.withholds_delivery()
+                && let Some(event) = queued.or(settling.as_ref())
+            {
+                let delivered = self.dispatch_event_with_capture(
+                    event,
+                    cached.token.as_ref(),
+                    Some(&cached.capture),
+                );
+                keep_first(
+                    &mut first_panic,
+                    delivered,
+                    "terminal pending Move dispatch",
+                );
+                note_close_failure(&first_panic);
             }
         }
 
@@ -3238,9 +3076,6 @@ impl GestureBinding {
         }
 
         for (_, cached) in cached_routes {
-            if let Some(resampler) = cached.resampler.as_ref() {
-                resampler.clear();
-            }
             let route_cleanup = Self::release_route_capturing_panic(cached.token.clone());
             keep_first(
                 &mut first_panic,
@@ -3308,6 +3143,10 @@ impl GestureBinding {
             _ => FirstPanic::new(),
         };
 
+        // A repeat measures nothing: who observes the input has read it already.
+        if matches!(event, PointerEvent::Move(movement) if movement.is_repeat()) {
+            return first_panic;
+        }
         let router_panic = self.pointer_router.route_capturing_panics(event);
         keep_first(&mut first_panic, router_panic, "pointer router");
         first_panic
@@ -3321,6 +3160,7 @@ impl GestureBinding {
         let Some(token) = self.contacts.token(pointer_id) else {
             return FirstPanic::new();
         };
+        self.contacts.told(pointer_id, event);
         self.dispatch_event(event, token.as_ref())
     }
 

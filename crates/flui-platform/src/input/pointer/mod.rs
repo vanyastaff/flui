@@ -575,6 +575,18 @@ pub struct PointerMove {
     current: PointerSample,
     coalesced: Vec<PointerSample>,
     predicted: Vec<PointerSample>,
+    in_frame: FramePlace,
+}
+
+/// Where a movement puts its contact for the frame it is delivered in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum FramePlace {
+    /// At the current reading.
+    AsMeasured,
+    /// Where a host that follows the contact puts it.
+    At(PointerPosition),
+    /// There as well, in a frame whose readings were delivered before.
+    Repeated(PointerPosition),
 }
 
 /// Drops the oldest of `samples` beyond the latest `limit`.
@@ -626,6 +638,11 @@ impl PointerMove {
     ) -> Result<(), E> {
         into.coalesced.clear();
         into.predicted.clear();
+        into.in_frame = match self.in_frame {
+            FramePlace::AsMeasured => FramePlace::AsMeasured,
+            FramePlace::At(position) => FramePlace::At(map(position)?),
+            FramePlace::Repeated(position) => FramePlace::Repeated(map(position)?),
+        };
         let mut mapped = |sample: &PointerSample| {
             let mut sample = *sample;
             sample.position = map(sample.position)?;
@@ -708,6 +725,53 @@ impl PointerMove {
         &self.predicted
     }
 
+    /// Where the contact is for the frame this movement is delivered in.
+    ///
+    /// A host that follows a finger at frame time puts the position here
+    /// ([`set_frame_position`](Self::set_frame_position)); otherwise it is the
+    /// position of [`current`](Self::current). What is drawn under the finger
+    /// follows this one. A decision about the gesture (a slop, a speed) reads
+    /// the measured readings.
+    #[must_use]
+    pub const fn frame_position(&self) -> PointerPosition {
+        match self.in_frame {
+            FramePlace::At(position) | FramePlace::Repeated(position) => position,
+            FramePlace::AsMeasured => self.current.position,
+        }
+    }
+
+    /// Say where the contact is for the frame this movement is delivered in.
+    pub const fn set_frame_position(&mut self, position: PointerPosition) {
+        self.in_frame = match self.in_frame {
+            FramePlace::Repeated(_) => FramePlace::Repeated(position),
+            FramePlace::AsMeasured | FramePlace::At(_) => FramePlace::At(position),
+        };
+    }
+
+    /// This movement for a later frame, in which the contact is at `position`
+    /// though nothing new was measured: the same current reading, no history
+    /// and no predictions.
+    #[must_use]
+    pub const fn repeated_at(&self, position: PointerPosition) -> Self {
+        Self {
+            pointer: self.pointer,
+            buttons: self.buttons,
+            modifiers: self.modifiers,
+            current: self.current,
+            coalesced: Vec::new(),
+            predicted: Vec::new(),
+            in_frame: FramePlace::Repeated(position),
+        }
+    }
+
+    /// Whether the readings of this movement were delivered before
+    /// ([`repeated_at`](Self::repeated_at)), so that only
+    /// [`frame_position`](Self::frame_position) is new.
+    #[must_use]
+    pub const fn is_repeat(&self) -> bool {
+        matches!(self.in_frame, FramePlace::Repeated(_))
+    }
+
     /// A move to `current` with no coalesced or predicted readings and no modifiers.
     #[must_use]
     pub const fn new(
@@ -722,6 +786,7 @@ impl PointerMove {
             current,
             coalesced: Vec::new(),
             predicted: Vec::new(),
+            in_frame: FramePlace::AsMeasured,
         }
     }
 

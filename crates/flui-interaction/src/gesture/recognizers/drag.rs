@@ -6,7 +6,7 @@ use super::{
     contact::{ArenaMembership, ContactEnd, ContactId, PrimaryContact},
     recognizer::{
         CancelOutcome, EventTimeline, GestureRecognizer, event_time, is_primary_down,
-        motion_history,
+        motion_history, position_in_frame,
     },
 };
 use crate::containment::FirstPanic;
@@ -16,7 +16,7 @@ use crate::{
     gesture::arena::{GestureArena, GestureArenaMember, MotionRole},
     gesture::constraints::{AxisLock, DragAxis, on_rail},
     gesture::settings::{GestureSettings, GestureSettingsProvider},
-    gesture::{PublishedPosition, VelocityTracker},
+    gesture::{ContactPosition, ForwardWay, PublishedMove, PublishedPosition, VelocityTracker},
     ids::PointerId,
     pointer::PointerDispatch,
 };
@@ -97,10 +97,14 @@ pub struct DragUpdateDetails {
     pub global_position: Offset<f64>,
     /// Receiving node's position.
     pub local_position: Offset<f64>,
-    /// Movement since the previous update, projected onto the axis.
+    /// Movement since the previous update, projected onto the axis. On one axis
+    /// it never goes back before the finger does: where a frame took the finger
+    /// for further than it went, the next movement is that much shorter
+    /// (ADR-0648).
     pub delta: Offset<f64>,
     /// Unprojected presentation-space movement of this same raw contact
-    /// sample; position smoothing does not shape it. Switching the active
+    /// sample: neither position smoothing nor the frame shapes it, and it is
+    /// zero in an update that only follows a frame. Switching the active
     /// finger does not introduce a synthetic displacement.
     pub global_delta: Offset<f64>,
     /// Axis component of this update's movement.
@@ -349,6 +353,8 @@ struct DragState {
     /// Published position, smoothed after acceptance when the contact's
     /// settings select it.
     published: PublishedPosition,
+    /// What an axis drag moves of it.
+    way: ForwardWay,
     global_timeline: EventTimeline,
     global_velocity_tracker: VelocityTracker,
 }
@@ -481,6 +487,26 @@ impl DragGestureRecognizer {
             DragAxis::Free => delta.dx.hypot(delta.dy),
         }
     }
+    /// What a step of `delta` to `at` moves: an axis drag never goes back
+    /// before the finger does. A free one ends under the finger, and a
+    /// smoothed one guesses nothing: their steps stay as they are.
+    fn follow_way(
+        &self,
+        state: &mut DragState,
+        delta: Offset<f64>,
+        at: Offset<f64>,
+    ) -> Offset<f64> {
+        if self.axis == DragAxis::Free || state.published.is_smoothed() {
+            return delta;
+        }
+        let step = state
+            .way
+            .step(self.primary_delta(delta), self.primary_delta(at));
+        match self.axis {
+            DragAxis::Horizontal => Offset::new(step, 0.0),
+            DragAxis::Vertical | DragAxis::Free => Offset::new(0.0, step),
+        }
+    }
     fn exceeds_slop(
         &self,
         kind: PointerKind,
@@ -495,6 +521,38 @@ impl DragGestureRecognizer {
             DragAxis::Vertical => delta.dy.abs() > settings.pan_slop_vertical_for(kind),
             DragAxis::Horizontal => delta.dx.abs() > settings.pan_slop_horizontal_for(kind),
         }
+    }
+    /// A frame put the finger at another position than the last one did and
+    /// brought no reading: an accepted drag publishes the way there, and
+    /// nothing else of the drag changes.
+    fn follow_frame(&self, tracked: &DragContact, dispatch: PointerDispatch<'_>) {
+        let (Some(snapshot), Some(in_frame)) =
+            (tracked.contact.current(), position_in_frame(dispatch))
+        else {
+            return;
+        };
+        if self.active.get() != Some(tracked.id) || !self.started.get() {
+            return;
+        }
+        let mut state = tracked.state.borrow_mut();
+        let Some(PublishedMove { at, delta }) = state.published.publish_repeat(in_frame) else {
+            return;
+        };
+        let delta = self.follow_way(&mut state, self.project_delta(delta), at.local);
+        drop(state);
+        let details = DragUpdateDetails {
+            global_position: at.global,
+            local_position: at.local,
+            delta,
+            global_delta: Offset::ZERO,
+            primary_delta: self.primary_delta(delta),
+            kind: snapshot.kind,
+        };
+        invoke_callback(
+            self.callbacks.on_update.clone(),
+            || {},
+            |callback| callback(details),
+        );
     }
     fn handle_move(&self, dispatch: PointerDispatch<'_>) {
         let Some(tracked) = dispatch
@@ -550,13 +608,21 @@ impl DragGestureRecognizer {
                 .global_timeline
                 .instant(event_time(dispatch.global), clock);
             let publishes = active && self.started.get();
-            // Smoothing shapes only what an accepted drag publishes; the
-            // slop claim and the velocity tracker below read the raw sample.
-            let (published, published_global, delta) = if publishes {
-                state.published.publish(now, position, global)
+            let measured = ContactPosition {
+                local: position,
+                global,
+            };
+            // What is drawn under the finger follows the frame; the slop
+            // claim and the velocity trackers read the raw sample.
+            let PublishedMove { at, delta } = if publishes {
+                let in_frame = position_in_frame(dispatch).unwrap_or(measured);
+                state.published.publish(now, measured, in_frame)
             } else {
                 state.published.follow(position);
-                (position, global, position - state.last_position)
+                PublishedMove {
+                    at: measured,
+                    delta: position - state.last_position,
+                }
             };
             let delta = self.project_delta(delta);
             // The raw sample's own root movement: switching the active
@@ -572,6 +638,16 @@ impl DragGestureRecognizer {
                 self.cancel();
                 return;
             }
+            let delta = if publishes {
+                state.way.measure(self.primary_delta(position));
+                self.follow_way(state, delta, at.local)
+            } else {
+                state.way = ForwardWay::from(
+                    self.primary_delta(position),
+                    self.primary_delta(position - state.last_position),
+                );
+                delta
+            };
             state.last_position = position;
             state.last_global_position = global;
             state.last_time = now;
@@ -580,8 +656,8 @@ impl DragGestureRecognizer {
                 .global_velocity_tracker
                 .add_position(global_now, global);
             let update = publishes.then_some(DragUpdateDetails {
-                global_position: published_global,
-                local_position: published,
+                global_position: at.global,
+                local_position: at.local,
                 delta,
                 global_delta,
                 primary_delta: self.primary_delta(delta),
@@ -659,6 +735,10 @@ impl DragGestureRecognizer {
                         .rail(snapshot.kind, state.last_position - snapshot.local),
                 );
             }
+            state.way = ForwardWay::from(
+                self.primary_delta(state.last_position),
+                self.primary_delta(state.last_position - snapshot.local),
+            );
             state.published.begin(
                 state.last_time,
                 state.last_position,
@@ -936,6 +1016,9 @@ impl GestureRecognizer for DragGestureRecognizer {
     fn allowed_devices(&self) -> PointerKindSet {
         self.allowed_devices
     }
+    fn follows_frames(&self) -> bool {
+        true
+    }
     fn feeds_scroll_contact(&self) -> bool {
         self.allowed_devices.contains_kind(PointerKind::Trackpad)
     }
@@ -1019,6 +1102,7 @@ impl GestureRecognizer for DragGestureRecognizer {
                 timeline,
                 velocity_tracker,
                 published: PublishedPosition::new(settings.position_smoothing(), position),
+                way: ForwardWay::from(0.0, 0.0),
                 global_timeline: timeline,
                 global_velocity_tracker,
             }),
@@ -1068,6 +1152,9 @@ impl GestureRecognizer for DragGestureRecognizer {
             .iter()
             .any(|contact| contact.id != tracked.id && contact.state.borrow().accepted);
         match dispatch.local {
+            PointerEvent::Move(movement) if movement.is_repeat() => {
+                self.follow_frame(&tracked, dispatch);
+            }
             PointerEvent::Move(_) => self.handle_move(dispatch),
             PointerEvent::Up(_) if active && !has_remaining => {
                 self.terminate(GestureEndReason::Completed, Some(dispatch));

@@ -53,7 +53,8 @@ use super::{
     ArenaMembership, CancelOutcome, ContactEnd, PrimaryContact,
     callback_containment::{finish_containment, invoke_callback, retire_callbacks},
     recognizer::{
-        EventTimeline, GestureRecognizer, event_time, is_primary_down, motion_history, slop_travel,
+        EventTimeline, GestureRecognizer, event_time, is_primary_down, motion_history,
+        position_in_frame, slop_travel,
     },
 };
 use crate::gesture::observer::GestureContest;
@@ -64,7 +65,7 @@ use crate::{
         GestureArenaEntry, GestureArenaMember, GestureDisposition, MotionRole, SweepModel,
     },
     gesture::settings::{GestureSettings, GestureSettingsProvider},
-    gesture::{PublishedPosition, Velocity, VelocityTracker},
+    gesture::{ContactPosition, PublishedMove, PublishedPosition, Velocity, VelocityTracker},
     ids::PointerId,
     pointer::PointerDispatch,
 };
@@ -374,6 +375,16 @@ impl TapDragState {
             Some(time) => self.published.begin(time, self.last, self.last_global),
             None => self.published.follow(self.last),
         }
+    }
+
+    fn drag_update(&self, PublishedMove { at, delta }: PublishedMove) -> Notice {
+        Notice::DragUpdate(TapDragUpdateDetails {
+            global_position: at.global,
+            local_position: at.local,
+            delta,
+            kind: self.kind,
+            consecutive_tap_count: self.count,
+        })
     }
 
     fn complete_tap(&mut self, out: &mut Notices) {
@@ -699,11 +710,29 @@ impl TapAndDragGestureRecognizer {
         self.deliver_without_active_state(notice);
     }
 
+    /// A frame put the finger at another position than the last one did and
+    /// brought no reading: a running drag publishes the way there.
+    fn follow_frame(&self, in_frame: ContactPosition) {
+        if self.contact.current().is_none() {
+            return;
+        }
+        let mut notices = Notices::new();
+        let mut state = self.gesture_state.borrow_mut();
+        if matches!(state.phase, Phase::Dragging)
+            && let Some(published) = state.published.publish_repeat(in_frame)
+        {
+            notices.push(state.drag_update(published));
+        }
+        drop(state);
+        self.finish(ArenaStep::None, notices);
+    }
+
     fn handle_move(
         &self,
         position: Offset<f64>,
         global_position: Offset<f64>,
         stamp: Option<u64>,
+        in_frame: Option<ContactPosition>,
         history: impl Iterator<Item = ((Option<u64>, Offset<f64>), Offset<f64>)>,
     ) {
         if !position.is_finite() {
@@ -774,17 +803,17 @@ impl TapAndDragGestureRecognizer {
                 }
             }
             Phase::Dragging => {
-                // Smoothing shapes only the published drag; slop and
+                // What is drawn under the finger follows the frame; slop and
                 // velocity above read the raw sample.
-                let (local_position, global_position, delta) =
-                    state.published.publish(now, position, global_position);
-                notices.push(Notice::DragUpdate(TapDragUpdateDetails {
-                    global_position,
-                    local_position,
-                    delta,
-                    kind,
-                    consecutive_tap_count: state.count,
-                }));
+                let measured = ContactPosition {
+                    local: position,
+                    global: global_position,
+                };
+                let published =
+                    state
+                        .published
+                        .publish(now, measured, in_frame.unwrap_or(measured));
+                notices.push(state.drag_update(published));
             }
             Phase::Ready | Phase::Claiming => {}
         }
@@ -909,6 +938,9 @@ impl Drop for TapAndDragGestureRecognizer {
 }
 
 impl GestureRecognizer for TapAndDragGestureRecognizer {
+    fn follows_frames(&self) -> bool {
+        true
+    }
     fn allowed_devices(&self) -> PointerKindSet {
         self.allowed_devices
     }
@@ -1039,6 +1071,11 @@ impl GestureRecognizer for TapAndDragGestureRecognizer {
                 state.kind = data.pointer.kind;
                 state.timeline.instant(event_time(event), now);
             }
+            PointerEvent::Move(movement) if movement.is_repeat() => {
+                if let Some(in_frame) = position_in_frame(dispatch) {
+                    self.follow_frame(in_frame);
+                }
+            }
             PointerEvent::Move(data) => {
                 let pos = data.current().position.get();
                 let history = motion_history(event)
@@ -1047,6 +1084,7 @@ impl GestureRecognizer for TapAndDragGestureRecognizer {
                     Offset::new(pos.x, pos.y),
                     global_position,
                     event_time(event),
+                    position_in_frame(dispatch),
                     history,
                 );
             }

@@ -4,7 +4,10 @@ use super::{
         finish_containment, invoke_callback, retire_callback, retire_callbacks, withdraw_cancelled,
     },
     contact::{ArenaMembership, ContactId},
-    recognizer::{CancelOutcome, EventTimeline, GestureRecognizer, event_time, motion_history},
+    recognizer::{
+        CancelOutcome, EventTimeline, GestureRecognizer, event_time, motion_history,
+        position_in_frame,
+    },
 };
 use crate::containment::keep_first;
 use crate::gesture::observer::GestureContest;
@@ -16,7 +19,7 @@ use crate::{
         MotionRole, PreparedLift,
     },
     gesture::settings::{GestureSettings, GestureSettingsProvider},
-    gesture::{PublishedPosition, VelocityTracker},
+    gesture::{ContactPosition, PublishedMove, PublishedPosition, VelocityTracker},
     ids::PointerId,
     pointer::PointerDispatch,
 };
@@ -323,6 +326,45 @@ impl MultiDragGestureRecognizer {
         }
         retire_callback(client, first);
     }
+    /// A frame put the finger at another position than the last one did and
+    /// brought no reading: a started drag hears the way there.
+    fn follow_frame(&self, dispatch: PointerDispatch<'_>) {
+        let (Some(pointer), Some(in_frame)) =
+            (dispatch.local.pointer_id(), position_in_frame(dispatch))
+        else {
+            return;
+        };
+        let (client, update) = {
+            let mut pointers = self.pointers.borrow_mut();
+            let Some(state) = pointers.get_mut(&pointer) else {
+                return;
+            };
+            let Some(client) = state.client.clone() else {
+                return;
+            };
+            let published = state.published.publish_repeat(in_frame);
+            let update = published.map(|PublishedMove { at, delta }| MultiDragUpdateDetails {
+                pointer_id: pointer,
+                global_position: at.global,
+                local_position: at.local,
+                delta: delta.to_delta(),
+                global_delta: Offset::ZERO,
+                kind: state.kind,
+                timestamp: state.last_time,
+            });
+            (client, update)
+        };
+        Self::tell_update(client, update);
+    }
+    fn tell_update(client: Rc<dyn MultiDragHandle>, update: Option<MultiDragUpdateDetails>) {
+        let mut failure = caught(|| {
+            if let Some(update) = update {
+                invoke_callback(Some(client.clone()), || {}, |client| client.update(update));
+            }
+        });
+        retire_callback(Some(client), &mut failure);
+        finish_containment(failure, std::thread::panicking());
+    }
     fn handle_move(&self, dispatch: PointerDispatch<'_>) {
         let Some(pointer) = dispatch.local.pointer_id() else {
             return;
@@ -360,11 +402,19 @@ impl MultiDragGestureRecognizer {
                 state.velocity_tracker.add_position(timestamp, position);
             }
             let timestamp = state.timeline.instant(event_time(dispatch.local), clock);
-            let (published, published_global, delta) = if state.client.is_some() {
-                state.published.publish(timestamp, position, global)
+            let measured = ContactPosition {
+                local: position,
+                global,
+            };
+            let PublishedMove { at, delta } = if state.client.is_some() {
+                let in_frame = position_in_frame(dispatch).unwrap_or(measured);
+                state.published.publish(timestamp, measured, in_frame)
             } else {
                 state.published.follow(position);
-                (position, global, position - state.last_position)
+                PublishedMove {
+                    at: measured,
+                    delta: position - state.last_position,
+                }
             };
             let delta = delta.to_delta();
             let global_delta = global - state.last_global_position;
@@ -396,8 +446,8 @@ impl MultiDragGestureRecognizer {
                     Some(client),
                     Some(MultiDragUpdateDetails {
                         pointer_id: pointer,
-                        global_position: published_global,
-                        local_position: published,
+                        global_position: at.global,
+                        local_position: at.local,
                         delta,
                         global_delta,
                         kind: state.kind,
@@ -433,12 +483,8 @@ impl MultiDragGestureRecognizer {
                 )
             }
         };
-        if let (Some(client), Some(update)) = (client, update) {
-            let mut failure = caught(|| {
-                invoke_callback(Some(client.clone()), || {}, |client| client.update(update));
-            });
-            retire_callback(Some(client), &mut failure);
-            finish_containment(failure, std::thread::panicking());
+        if let Some(client) = client {
+            Self::tell_update(client, update);
         } else if let Some((entry, displacement)) = claim {
             entry.claim_motion(displacement);
         }
@@ -536,6 +582,9 @@ impl MultiDragGestureRecognizer {
     }
 }
 impl GestureRecognizer for MultiDragGestureRecognizer {
+    fn follows_frames(&self) -> bool {
+        true
+    }
     fn allowed_devices(&self) -> PointerKindSet {
         self.allowed_devices
     }
@@ -642,6 +691,7 @@ impl GestureRecognizer for MultiDragGestureRecognizer {
             return;
         };
         match dispatch.local {
+            PointerEvent::Move(movement) if movement.is_repeat() => self.follow_frame(dispatch),
             PointerEvent::Move(_) => self.handle_move(dispatch),
             PointerEvent::Up(_) | PointerEvent::Cancel(_) => {
                 let removed = self.pointers.borrow_mut().remove(&pointer);

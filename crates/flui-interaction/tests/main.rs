@@ -63,16 +63,17 @@ mod recognizer_api;
 mod recognizer_containment;
 #[path = "recognizer_lifecycle.rs"]
 mod recognizer_lifecycle;
-#[path = "velocity_and_resampling.rs"]
-mod velocity_and_resampling;
+#[path = "velocity.rs"]
+mod velocity;
 
 mod binding_services;
 mod drag_sessions;
 mod focus_model;
 mod focus_tree;
+mod followed_contacts;
 mod gesture_observer;
 mod haptics;
-mod hover_and_resampling;
+mod hover_and_shared_ids;
 mod input_sequences;
 mod pointer_capture;
 mod pointer_targets;
