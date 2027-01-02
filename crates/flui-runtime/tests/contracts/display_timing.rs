@@ -240,7 +240,7 @@ fn a_hidden_window_does_not_set_the_shared_frame_period() {
 /// ```diff
 /// src/ui_runtime/frame.rs
 /// -                    Some(vsync) => gestures.flush_pending_moves_at(vsync),
-/// +                    Some(_) => gestures.flush_pending_moves_at(frame_time),
+/// +                    Some(_) => gestures.flush_pending_moves(),
 /// ```
 #[test]
 fn a_finger_is_drawn_at_the_time_of_the_vsync() {
