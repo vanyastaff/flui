@@ -13,7 +13,9 @@ use super::constraints::{ShapedBox, text_width};
 use super::decor::SpanDecor;
 use super::placeholders::{Boxes, PlaceholderRects};
 use super::probe::NextShaping;
-use super::{LayoutMetrics, TextBaseline, TextConstraints, TextLayoutCache, TextPainter};
+use super::{
+    LaidOutText, LayoutMetrics, TextBaseline, TextConstraints, TextLayoutCache, TextPainter,
+};
 use crate::parley_text::{GlyphFills, Purpose, ReusableShaping};
 use crate::text_layout::{FontsKey, TextContext, TextLayoutError, TextLayoutResult};
 
@@ -42,6 +44,18 @@ impl TextPainter {
     ) -> Result<(), super::TextMeasurementError> {
         super::TextMeasurement::new(text_ctx, &super::TextSizing::fixed())
             .layout(self, TextConstraints::of_width(min_width, max_width))
+    }
+
+    /// Lays out the text within `min_width..=max_width` and returns a
+    /// [`LaidOutText`] witness over the committed layout.
+    pub fn layout_checked(
+        &mut self,
+        text_ctx: &mut TextContext,
+        min_width: f64,
+        max_width: f64,
+    ) -> Result<LaidOutText<'_>, super::TextMeasurementError> {
+        super::TextMeasurement::new(text_ctx, &super::TextSizing::fixed())
+            .layout_checked(self, TextConstraints::of_width(min_width, max_width))
     }
 
     pub(super) fn commit_layout(
@@ -149,15 +163,8 @@ impl TextPainter {
     ///
     /// Panics if [`layout`](Self::layout) has not been called.
     #[must_use]
-    #[expect(
-        clippy::expect_used,
-        reason = "documented precondition: `layout()` must be called first"
-    )]
     pub fn size(&self) -> Size<f64> {
-        self.layout_cache
-            .as_ref()
-            .expect("layout() must be called before accessing size")
-            .size
+        self.expect_laid_out("size").size()
     }
 
     /// Returns the computed width after layout.
@@ -186,22 +193,9 @@ impl TextPainter {
     ///
     /// Panics if [`layout`](Self::layout) has not been called.
     #[must_use]
-    #[expect(
-        clippy::expect_used,
-        reason = "documented precondition: `layout()` must be called first"
-    )]
     pub fn compute_distance_to_actual_baseline(&self, baseline: TextBaseline) -> f64 {
-        let metrics = self
-            .layout_cache
-            .as_ref()
-            .expect("layout() must be called before accessing baseline")
-            .layout
-            .metrics();
-
-        match baseline {
-            TextBaseline::Alphabetic => metrics.alphabetic_baseline,
-            TextBaseline::Ideographic => metrics.ideographic_baseline,
-        }
+        self.expect_laid_out("compute_distance_to_actual_baseline")
+            .compute_distance_to_actual_baseline(baseline)
     }
 
     /// How much lower a text of one style has to stand for its first glyph to be where a line of the face
@@ -216,16 +210,8 @@ impl TextPainter {
     ///
     /// Panics if [`layout`](Self::layout) has not been called.
     #[must_use]
-    #[expect(
-        clippy::expect_used,
-        reason = "documented precondition: `layout()` must be called first"
-    )]
     pub fn first_glyph_drop(&self) -> f64 {
-        let cache = self
-            .layout_cache
-            .as_ref()
-            .expect("layout() must be called before accessing first_glyph_drop");
-        f64::from(cache.layout.first_glyph_drop())
+        self.expect_laid_out("first_glyph_drop").first_glyph_drop()
     }
 
     /// Whether some of the text is not shown: lines past the most it keeps, or what
@@ -235,17 +221,9 @@ impl TextPainter {
     ///
     /// Panics if [`layout`](Self::layout) has not been called.
     #[must_use]
-    #[expect(
-        clippy::expect_used,
-        reason = "documented precondition: `layout()` must be called first"
-    )]
     pub fn did_exceed_max_lines(&self) -> bool {
-        self.layout_cache
-            .as_ref()
-            .expect("layout() must be called before accessing did_exceed_max_lines")
-            .layout
-            .metrics()
-            .truncated
+        self.expect_laid_out("did_exceed_max_lines")
+            .did_exceed_max_lines()
     }
 
     /// Whether some of the text stands outside a box of `size` whose top left corner is the
@@ -260,17 +238,8 @@ impl TextPainter {
     ///
     /// Panics if [`layout`](Self::layout) has not been called.
     #[must_use]
-    #[expect(
-        clippy::expect_used,
-        reason = "documented precondition: `layout()` must be called first"
-    )]
     pub fn overflows(&self, size: Size<f64>) -> bool {
-        let cache = self
-            .layout_cache
-            .as_ref()
-            .expect("layout() must be called before accessing overflows");
-        let painted = cache.decor.as_deref().is_some_and(SpanDecor::fills);
-        !cache.layout.stands_in(size, painted)
+        self.expect_laid_out("overflows").overflows(size)
     }
 
     // ===== Intrinsic dimensions =====

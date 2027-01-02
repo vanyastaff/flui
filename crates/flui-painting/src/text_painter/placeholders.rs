@@ -93,7 +93,11 @@ struct Rects(Box<[Option<Rect<f64>>]>);
 
 impl PlaceholderRects {
     /// Those of `layout`, a layout of `text`.
-    fn of(&self, text: Option<&InlineSpan>, layout: &ParagraphLayout) -> &[Option<Rect<f64>>] {
+    pub(super) fn of(
+        &self,
+        text: Option<&InlineSpan>,
+        layout: &ParagraphLayout,
+    ) -> &[Option<Rect<f64>>] {
         let mut placeholders = text
             .into_iter()
             .flat_map(InlineSpan::placeholders)
@@ -136,7 +140,7 @@ impl TextPainter {
     /// Panics if [`layout`](Self::layout) has not been called.
     #[must_use]
     pub fn placeholder_rects(&self) -> &[Option<Rect<f64>>] {
-        let cache = self.laid_out("placeholder_rects");
-        cache.placeholders.of(self.text.as_ref(), &cache.layout)
+        self.expect_laid_out("placeholder_rects")
+            .placeholder_rects()
     }
 }

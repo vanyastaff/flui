@@ -353,11 +353,12 @@ impl RenderParagraph {
 
     /// Paints the glyphs, in the live colour where they name no fill.
     fn paint_glyphs(&self, canvas: &mut Canvas) {
+        let Some(laid) = self.painter.as_laid_out() else {
+            return;
+        };
         match self.live_color.get() {
-            Some(color) => self
-                .painter
-                .paint_with_root_color(canvas, Offset::ZERO, color),
-            None => self.painter.paint(canvas, Offset::ZERO),
+            Some(color) => laid.paint_with_root_color(canvas, Offset::ZERO, color),
+            None => laid.paint(canvas, Offset::ZERO),
         }
     }
 
@@ -375,17 +376,14 @@ impl RenderParagraph {
     /// and the text publishes its label alone. No run crosses a byte of
     /// `cuts`.
     fn semantics_text_content(&self, text: &str, cuts: &[usize]) -> Option<TextContent> {
-        if !self.painter.has_layout() {
-            return None;
-        }
+        let laid = self.painter.as_laid_out()?;
         let described = text_block(
             text,
-            self.painter.line_layouts(),
+            laid.line_layouts(),
             self.painter.text_direction().unwrap_or(TextDirection::Ltr),
             |start, line| {
-                let caret = self
-                    .painter
-                    .offset_for_caret(TextPosition::new(start, TextAffinity::Downstream));
+                let caret =
+                    laid.offset_for_caret(TextPosition::new(start, TextAffinity::Downstream));
                 flui_foundation::geometry::Rect::from_ltrb(
                     caret.dx,
                     line.top,
@@ -1347,7 +1345,7 @@ impl RenderBox for RenderParagraph {
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
         // The recorder pre-translates the canvas to this node's origin, so the
         // text paints in local coordinates. Skipped before layout (no cache).
-        if !self.painter.has_layout() {
+        if self.painter.as_laid_out().is_none() {
             return;
         }
         match self.clip(ctx.size()) {
