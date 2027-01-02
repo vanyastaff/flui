@@ -120,6 +120,10 @@ impl<C: Curve + Copy> Curve for Interval<C> {
         )
     }
 
+    fn is_builtin(&self) -> bool {
+        self.curve.is_builtin()
+    }
+
     fn builtin(&self) -> Option<BuiltinCurve> {
         let curve = self.curve.builtin()?;
         Some(BuiltinCurve::new(Builtin::Interval {

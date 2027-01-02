@@ -111,7 +111,7 @@ pub fn os_events(sequence: &ActionSequence, geometry: &WindowGeometry) -> Result
 }
 
 /// A sequence's plan that an OS lane can send: only [`admit`] makes one.
-pub(crate) struct Admitted(Plan);
+pub(crate) struct AdmittedPlan(Plan);
 
 /// `sequence`'s plan, refused for everything no OS lane sends. It needs no window, so the OS
 /// path asks it before the desktop is locked or the window located.
@@ -122,7 +122,7 @@ pub(crate) struct Admitted(Plan);
 /// that presses or releases a pointer before it moves;
 /// [`Error::NotSupported`] for input no OS lane sends (a trackpad gesture, a pointer's cancel, a
 /// virtual pointer, a scroll by lines or one that names its precision or phase), naming it.
-pub(crate) fn admit(sequence: &ActionSequence) -> Result<Admitted> {
+pub(crate) fn admit(sequence: &ActionSequence) -> Result<AdmittedPlan> {
     let plan = flui_protocol::input::plan(sequence)
         .map_err(|error| Error::invalid_argument(error.to_string()))?;
     for source in plan.sources() {
@@ -160,12 +160,15 @@ pub(crate) fn admit(sequence: &ActionSequence) -> Result<Admitted> {
             _ => {}
         }
     }
-    Ok(Admitted(plan))
+    Ok(AdmittedPlan(plan))
 }
 
 /// The events of an admitted plan, into the window `geometry` places.
-pub(crate) fn events_of(admitted: &Admitted, geometry: &WindowGeometry) -> Result<Vec<OsEvent>> {
-    let Admitted(plan) = admitted;
+pub(crate) fn events_of(
+    admitted_plan: &AdmittedPlan,
+    geometry: &WindowGeometry,
+) -> Result<Vec<OsEvent>> {
+    let AdmittedPlan(plan) = admitted_plan;
     let sources = plan.sources();
     let mut states: Vec<SourceState> = sources.iter().map(|_| SourceState::default()).collect();
     let mut events = Vec::new();

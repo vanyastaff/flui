@@ -119,6 +119,8 @@ pub struct FramePainter {
     /// The rasterised-glyph cache paragraphs are recorded against and the
     /// glyph pipeline samples. One per painter whatever formats it draws to.
     glyph_atlas: TextAtlas,
+    /// Who draws the glyphs of drawn faces.
+    host_glyphs: Option<Arc<dyn flui_painting::glyphs::HostGlyphs>>,
     /// Context-wide report counts saved around a dry overlay-inspection walk.
     pending_reports: PendingReportCounts,
 
@@ -646,6 +648,7 @@ impl FramePainter {
             pipelines,
             replay,
             batcher: crate::record::batches::DrawBatcher::new(),
+            host_glyphs: None,
             glyph_atlas,
             pending_reports: PendingReportCounts::default(),
             state: GpuStateStack::new(),
@@ -683,6 +686,14 @@ impl FramePainter {
         }
     }
 
+    /// Have `host` draw the glyphs of drawn faces (ADR-0644).
+    pub(crate) fn set_host_glyphs(&mut self, host: Arc<dyn flui_painting::glyphs::HostGlyphs>) {
+        self.glyph_atlas
+            .rasterizer_mut()
+            .set_host_glyphs(Some(Arc::clone(&host)));
+        self.host_glyphs = Some(host);
+    }
+
     /// Serve scenes whose font blob ids belong to `source` from now on. Each
     /// source keeps its faces, its glyphs and its recordings while another is
     /// served; `reset_fonts` drops those of `source`, whose faces an earlier
@@ -701,8 +712,11 @@ impl FramePainter {
             self.pending_reports.svg_glyphs_drawn_as_fallback =
                 self.take_svg_glyphs_drawn_as_fallback();
         }
-        self.glyph_atlas
-            .select_source(source, reset_fonts, || source.rasterizer());
+        self.glyph_atlas.select_source(source, reset_fonts, || {
+            let mut rasterizer = source.rasterizer();
+            rasterizer.set_host_glyphs(self.host_glyphs.clone());
+            rasterizer
+        });
         self.recording_cache.select_source(source, reset_fonts);
     }
 
@@ -1362,7 +1376,7 @@ impl FramePainter {
     /// of the 16 floats.
     ///
     /// Captured by ordered effect recording to map local bounds before sampling /
-    /// compositing. The layer walk pushes the `RenderView` root `scale(dpr)`
+    /// compositing. The layer walk pushes the `RenderRoot` root `scale(dpr)`
     /// (and every intervening `TransformLayer`/`OffsetLayer`) onto this CTM via
     /// `push_transform`/`push_offset`, so reading it here is the same source of
     /// truth the display-list backdrop path ("Path B") receives as its

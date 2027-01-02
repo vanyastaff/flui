@@ -1,7 +1,7 @@
 //! Weak, ordered recognizer attachment shared by pointer listeners.
 use super::{
     callback_containment::finish_containment,
-    recognizer::{GestureRecognizer, admits_device},
+    recognizer::{GestureRecognizer, admits_device, is_repeated_move},
 };
 use crate::containment::keep_first;
 use crate::{
@@ -23,7 +23,7 @@ use std::rc::{Rc, Weak};
 pub type DownAdmission = Rc<dyn Fn(PointerDispatch<'_>) -> bool>;
 
 #[derive(Clone)]
-struct Attached {
+struct AttachedRecognizer {
     recognizer: Weak<dyn GestureRecognizer>,
     admit: Option<DownAdmission>,
 }
@@ -36,7 +36,7 @@ struct Attached {
 /// question cannot disagree. The recognizer's answer is asked first: it is
 /// pure, and the admission is user code.
 fn admitted_take(
-    entry: &Attached,
+    entry: &AttachedRecognizer,
     recognizer: &dyn GestureRecognizer,
     dispatch: PointerDispatch<'_>,
     kind: crate::events::PointerKind,
@@ -58,7 +58,7 @@ fn admitted_take(
 /// or a single group of them, allocates nothing for its set.
 #[derive(Clone, Default)]
 pub struct RecognizerSet {
-    entries: SmallVec<[Attached; 1]>,
+    entries: SmallVec<[AttachedRecognizer; 1]>,
 }
 
 impl std::fmt::Debug for RecognizerSet {
@@ -88,7 +88,7 @@ impl RecognizerSet {
         admit: Option<DownAdmission>,
     ) {
         let erased: Rc<dyn GestureRecognizer> = recognizer.clone();
-        self.entries.push(Attached {
+        self.entries.push(AttachedRecognizer {
             recognizer: Rc::downgrade(&erased),
             admit,
         });
@@ -120,6 +120,7 @@ impl RecognizerSet {
                         recognizer.add_touchpad_swipe(dispatch);
                     }
                 }
+                event if is_repeated_move(event) && !recognizer.follows_frames() => {}
                 _ => recognizer.handle_event(dispatch),
             });
             keep_first(&mut first, candidate, "recognizer attachment");

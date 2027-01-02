@@ -50,6 +50,7 @@ mod attributes;
 mod audit;
 mod collection;
 mod configuration;
+mod conflict_summary;
 mod document_selection;
 mod identity;
 mod inspect;
@@ -95,6 +96,7 @@ pub use collection::{
     SemanticsIndexOrigin, SetSize, SortDirection, TableShape,
 };
 pub use configuration::{DeclaredCustomAction, ForcedMerge, SemanticsConfiguration};
+pub use conflict_summary::SiblingConflictSummary;
 pub use document_selection::{DocumentPosition, DocumentSelection};
 pub use identity::AccessibilityNodeId;
 pub use native_view::grafted_native_view;

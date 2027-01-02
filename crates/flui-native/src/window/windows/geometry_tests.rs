@@ -448,7 +448,7 @@ fn a_real_window_opens_with_the_content_size_it_asked_for() {
             WindowOptions::default()
                 .size(extent(640.0, 480.0))
                 .visible(false),
-            flui_testing::window_handler::RecordingWindowHandler::new(),
+            flui_platform::testing::RecordingWindowHandler::new(),
         )
         .expect("window");
     let state = window.state();
@@ -471,7 +471,7 @@ fn a_size_set_while_maximized_is_the_size_restored_to() {
     let window = platform
         .open_window(
             WindowOptions::default().visible(false),
-            flui_testing::window_handler::RecordingWindowHandler::new(),
+            flui_platform::testing::RecordingWindowHandler::new(),
         )
         .expect("window");
     window
@@ -507,7 +507,7 @@ fn a_window_opened_maximized_returns_to_its_normal_rectangle() {
                 .mode(WindowMode::Maximized)
                 .size(extent(700.0, 500.0))
                 .position(Some(on(display, 120.0, 100.0))),
-            flui_testing::window_handler::RecordingWindowHandler::new(),
+            flui_platform::testing::RecordingWindowHandler::new(),
         )
         .expect("window");
     assert_eq!(window.state().mode, WindowMode::Maximized);
@@ -543,7 +543,7 @@ fn maximized_and_fullscreen_windows_report_their_normal_rectangle() {
                 .size(extent(640.0, 480.0))
                 .position(Some(on(display, 150.0, 120.0)))
                 .visible(false),
-            flui_testing::window_handler::RecordingWindowHandler::new(),
+            flui_platform::testing::RecordingWindowHandler::new(),
         )
         .expect("window");
     let normal = window.state();

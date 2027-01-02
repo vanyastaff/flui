@@ -1,8 +1,7 @@
 //! What reads the display's refresh period once the host has delivered it
-//! (ADR-0236): the frame span's period, the pointer resampler's window, the
-//! refresh-interval metric and the haptic frame deadline. Each row delivers a
-//! display through the host's own observation and reads the consequence
-//! through the public runtime.
+//! (ADR-0236): the frame span's period, the refresh-interval metric and the
+//! haptic frame deadline. Each row delivers a display through the host's own
+//! observation and reads the consequence through the public runtime.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -10,25 +9,23 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flui_foundation::{ManualClock, MonotonicClock as _, PresentationAddress};
-use flui_interaction::pointer::DEFAULT_SAMPLE_PERIOD;
 use flui_platform::{DisplayKey, DisplayRegistry, PlatformWindow, RefreshPeriod, WindowDisplay};
 use flui_runtime::owner::{
     DisplayUpdate, InputOutcome, OwnerHost, PresentationDispatcher, WindowObservation,
 };
 
 use crate::HostInputExt as _;
-use crate::motion_tracks::{Cadences, Slid};
+use crate::motion_tracks::{Slid, small};
 use flui_runtime::presentation::PresentationWindow;
 use flui_runtime::pump::SampledClock;
-use flui_runtime::sink::TracksDrawn;
-use flui_runtime::testing::ScriptedHost;
+use flui_runtime::testing::{ScriptedHost, ScriptedSink};
 use flui_runtime::ui_runtime::{DEFAULT_REFRESH_PERIOD, RuntimeHostServices, UiRuntime};
 
 /// An owner whose frames pump the runtime at the instant the test chose.
 struct Effects {
     frame_at: Cell<Option<web_time::Instant>>,
     /// The cadence of each scene its frames submitted.
-    submitted: RefCell<Cadences>,
+    submitted: RefCell<ScriptedSink>,
 }
 
 impl Effects {
@@ -78,7 +75,7 @@ fn rig_of(runtime: UiRuntime) -> Rig {
     let window = owner.presentation_dispatcher(address).expect("window");
     let effects = Rc::new(Effects {
         frame_at: Cell::new(None),
-        submitted: RefCell::new(Cadences(Vec::new(), TracksDrawn::OnCadence)),
+        submitted: RefCell::new(small()),
     });
     Rig {
         owner,
@@ -236,27 +233,115 @@ fn a_hidden_window_does_not_set_the_shared_frame_period() {
     );
 }
 
+/// A host may draw a frame some time after its vsync; the finger is drawn where it was
+/// `ContactPath::AGE` before the vsync, whatever the clock says by then.
+///
+/// Red-check: go by the time of the draw.
+/// ```diff
+/// src/ui_runtime/frame.rs
+/// -                    Some(vsync) => gestures.flush_pending_moves_at(vsync),
+/// +                    Some(_) => gestures.flush_pending_moves(),
+/// ```
 #[test]
-fn frame_aligned_resampling_window_follows_the_display_period() {
-    let rig = rig();
-    let window_of = |rig: &Rig| rig.read(|runtime, _| runtime.gestures().sample_period());
-    assert_eq!(
-        window_of(&rig),
-        DEFAULT_SAMPLE_PERIOD,
-        "a presentation with no display starts on the 60 Hz window"
+fn a_finger_is_drawn_at_the_time_of_the_vsync() {
+    use flui_foundation::geometry::Offset;
+    use flui_interaction::events::{PointerKind, make_down_event_for_id, make_move_event_for_id};
+    use flui_interaction::ids::{InputSurface, PointerId};
+    use flui_platform::input::pointer::{PointerEvent, PointerMove};
+    use flui_platform::{EventTime, PlatformInput};
+
+    let clock = ManualClock::new();
+    let runtime = UiRuntime::try_new(
+        crate::owner_publication::window(),
+        1.0,
+        RuntimeHostServices::new(
+            Arc::new(|| {}),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            &flui_painting::FontCollection::new(),
+            flui_scheduler::ClockSource::Manual(clock.clone()),
+        ),
+    )
+    .expect("runtime");
+    let rig = rig_of(runtime);
+
+    let pid = PointerId::new(std::num::NonZeroU64::new(1).expect("nonzero"));
+    let seen_x = Rc::new(RefCell::new(Vec::<f64>::new()));
+    let seen_cb = Rc::clone(&seen_x);
+    rig.read(move |runtime, _| {
+        runtime
+            .gestures()
+            .set_resampling_enabled(true)
+            .expect("enable resampling");
+        runtime.gestures().pointer_router().add_route(
+            pid,
+            Rc::new(move |event: &PointerEvent| {
+                if let PointerEvent::Move(movement) = event {
+                    seen_cb.borrow_mut().push(movement.frame_position().get().x);
+                }
+            }),
+        );
+    });
+
+    let timed = |mut event: PointerEvent, ms: u64| -> PointerEvent {
+        let time = EventTime::from_nanos(ms * 1_000_000);
+        match &mut event {
+            PointerEvent::Down(down) => down.sample.time = time,
+            PointerEvent::Move(movement) => {
+                let mut sample = *movement.current();
+                sample.time = time;
+                *movement = PointerMove::new(movement.pointer, movement.buttons, sample);
+            }
+            _ => {}
+        }
+        event
+    };
+
+    let down = timed(
+        make_down_event_for_id(pid, Offset::new(0.0, 0.0), PointerKind::Touch).expect("down"),
+        1,
     );
-    rig.deliver(Some(rig.display(1, Some(8_333))));
-    assert_eq!(
-        window_of(&rig),
-        Duration::from_micros(8_333),
-        "a 120 Hz display left the resampling window at 60 Hz"
+    let _ = rig.owner.dispatch_input_on(
+        rig.address,
+        InputSurface::Window,
+        PlatformInput::Pointer(down),
+        &rig.host,
     );
-    rig.deliver(None);
-    assert_eq!(
-        window_of(&rig),
-        DEFAULT_REFRESH_PERIOD,
-        "a window moved to an unknown display kept the previous window"
+
+    clock.advance(Duration::from_millis(10));
+    let m1 = timed(
+        make_move_event_for_id(pid, Offset::new(10.0, 0.0), PointerKind::Touch).expect("m1"),
+        10,
     );
+    let _ = rig.owner.dispatch_input_on(
+        rig.address,
+        InputSurface::Window,
+        PlatformInput::Pointer(m1),
+        &rig.host,
+    );
+
+    clock.advance(Duration::from_millis(30));
+    let m2 = timed(
+        make_move_event_for_id(pid, Offset::new(40.0, 0.0), PointerKind::Touch).expect("m2"),
+        40,
+    );
+    let _ = rig.owner.dispatch_input_on(
+        rig.address,
+        InputSurface::Window,
+        PlatformInput::Pointer(m2),
+        &rig.host,
+    );
+
+    // The vsync was at 50 ms and the frame is drawn at 53. At 1 px a
+    // millisecond the finger was at 45 px 5 ms before the vsync.
+    clock.advance(Duration::from_millis(13));
+    rig.frame(
+        flui_platform::FrameRequest::new(EventTime::from_nanos(50 * 1_000_000)),
+        clock.now(),
+    );
+
+    assert_eq!(seen_x.borrow().len(), 1, "one move for the frame");
+    let x = seen_x.borrow()[0];
+    assert!((x - 45.0).abs() < 1e-6, "{x}");
 }
 
 /// A host that shows each frame for several refreshes says so with the request: the runtime
@@ -266,26 +351,22 @@ fn an_interval_the_host_told_stands_before_the_display_period() {
     let rig = rig();
     let request = flui_platform::FrameRequest::new(crate::VSYNC);
     let (saving, told) = (period(2 * FAST_US), Duration::from_micros(2 * FAST_US));
-    let paces = |rig: &Rig| {
-        rig.read(|runtime, address| {
-            let interval = runtime.frame_interval(address.presentation_id);
-            (interval, runtime.gestures().sample_period())
-        })
-    };
+    let pace =
+        |rig: &Rig| rig.read(|runtime, address| runtime.frame_interval(address.presentation_id));
     rig.deliver(Some(rig.display(1, Some(FAST_US))));
     assert_eq!(rig.period_after(request.interval(saving)), told);
-    assert_eq!(paces(&rig), (told, told));
+    assert_eq!(pace(&rig), told);
 
     let each_refresh = Duration::from_micros(FAST_US);
     assert_eq!(rig.period_after(request), each_refresh);
-    assert_eq!(paces(&rig), (each_refresh, each_refresh));
+    assert_eq!(pace(&rig), each_refresh);
 
     let _ = rig.period_after(request.interval(saving));
     let slower = Duration::from_millis(20);
     rig.deliver(Some(rig.display(2, Some(20_000))));
     assert_eq!(
-        paces(&rig),
-        (slower, slower),
+        pace(&rig),
+        slower,
         "what the host told was of the display before"
     );
 }
@@ -297,27 +378,25 @@ fn an_interval_the_host_told_stands_before_the_display_period() {
 /// request, and it submits none.
 /// ```diff
 /// src/ui_runtime/display.rs
-/// -        presentation.pace.moves_to(display);
+/// -        presentation.pace.set_display(display);
 /// -        Self::restate_track_interval(presentation);
-/// +        presentation.pace.moves_to(display);
+/// +        presentation.pace.set_display(display);
 /// @@
-/// -            Self::sample_pointers_each(presentation, interval_of(presentation));
-/// -        }
+/// -        presentation.pace.note_intervals(request);
 /// -        Self::restate_track_interval(presentation);
-/// +            Self::sample_pointers_each(presentation, interval_of(presentation));
-/// +        }
+/// +        presentation.pace.note_intervals(request);
 /// ```
 #[test]
 fn a_moving_track_is_told_of_another_display() {
     let host = ManualClock::new();
-    let mut before = Cadences(Vec::new(), TracksDrawn::OnCadence);
+    let mut before = small();
     let rig = rig_of(Slid::default().sliding(&host, &mut before));
     let frame = || {
         host.advance(DEFAULT_REFRESH_PERIOD);
         let request = flui_platform::FrameRequest::new(crate::event_at(&host, host.now()));
         rig.frame(request, host.now());
         let mut submitted = rig.effects.submitted.borrow_mut();
-        let stated = submitted.0.drain(..).flatten();
+        let stated = submitted.cadences.drain(..).flatten();
         stated.map(|cadence| cadence.interval()).collect::<Vec<_>>()
     };
     assert_eq!(frame(), []);
@@ -418,7 +497,7 @@ fn display_change_runs_the_dpi_geometry_barrier() {
             flui_native::headless_platform()
                 .open_window(
                     flui_platform::WindowOptions::default(),
-                    flui_testing::window_handler::RecordingWindowHandler::new(),
+                    flui_platform::testing::RecordingWindowHandler::new(),
                 )
                 .expect("headless window"),
         )

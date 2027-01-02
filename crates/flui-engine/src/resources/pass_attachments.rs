@@ -28,7 +28,7 @@ use flui_foundation::MemoryHolderKind;
 
 use crate::device::samples::Samples;
 use crate::resources::memory::{
-    DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder, MemoryLedger,
+    DrawTick, DroppedBytes, EvictionResult, HolderReport, MemoryClass, MemoryHolder, MemoryLedger,
 };
 pub(crate) use crate::resources::texture_pool::IDLE_EVICTION_DRAWS;
 
@@ -372,9 +372,9 @@ impl MemoryHolder for PassAttachments {
             .min()
     }
 
-    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted {
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> EvictionResult {
         if class != MemoryClass::Transient {
-            return Evicted::default();
+            return EvictionResult::default();
         }
         let mut evicted = 0_u64;
         while evicted < need {
@@ -395,7 +395,7 @@ impl MemoryHolder for PassAttachments {
             self.dropped.add(MemoryClass::Transient, dropped.bytes);
             evicted = evicted.saturating_add(dropped.bytes);
         }
-        Evicted { bytes: evicted }
+        EvictionResult { bytes: evicted }
     }
 
     fn max_age(&self, class: MemoryClass) -> Option<u64> {

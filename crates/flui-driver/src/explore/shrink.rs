@@ -39,14 +39,14 @@ pub(super) trait Shrink: Clone {
 
 /// What a search for a shorter list may take.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Allowed {
+pub(super) struct ShrinkBudget {
     /// Lists run.
     pub(super) runs: u32,
     /// When no further list is begun, by the wall clock.
     pub(super) until: Option<Instant>,
 }
 
-impl From<u32> for Allowed {
+impl From<u32> for ShrinkBudget {
     fn from(runs: u32) -> Self {
         Self { runs, until: None }
     }
@@ -75,7 +75,8 @@ pub(super) struct Shrunk<T, E> {
     pub(super) broke: Option<E>,
 }
 
-/// The shortest list found that fails as `list` does, by the runs of `fails` that are `allowed`.
+/// The shortest list found that fails as `list` does, by the runs of `fails` that are
+/// `shrink_budget`.
 ///
 /// `fails` runs the list it is handed and answers how far, or nothing when it did not fail the same
 /// way. One cut off before it came to either answers [`Stop::Spent`], which ends the search. `guess` is a list
@@ -83,14 +84,14 @@ pub(super) struct Shrunk<T, E> {
 pub(super) fn shrink<T: Shrink, E>(
     list: Vec<T>,
     guess: Option<Vec<T>>,
-    allowed: impl Into<Allowed>,
+    shrink_budget: impl Into<ShrinkBudget>,
     fails: impl FnMut(&[T]) -> Result<Option<Failing>, Stop<E>>,
 ) -> Shrunk<T, E> {
-    let allowed = allowed.into();
+    let shrink_budget = shrink_budget.into();
     let mut search = Search {
         list,
         idle: Vec::new(),
-        left: allowed,
+        left: shrink_budget,
         fails,
     };
     let (is_minimal, broke) = match search.run(guess) {
@@ -100,7 +101,7 @@ pub(super) fn shrink<T: Shrink, E>(
     };
     Shrunk {
         list: search.list,
-        runs: allowed.runs - search.left.runs,
+        runs: shrink_budget.runs - search.left.runs,
         is_minimal,
         broke,
     }
@@ -120,7 +121,7 @@ struct Search<T, F> {
     /// The steps of it that did nothing, by their places.
     idle: Vec<usize>,
     /// What is still allowed.
-    left: Allowed,
+    left: ShrinkBudget,
     fails: F,
 }
 

@@ -23,7 +23,7 @@ use smallvec::SmallVec;
 use super::{
     ExecutorSlot, FrameStatus, GpuFrameTime, PresentOutcome, RESET, RasterBackend, RasterCounters,
     RasterExecutor, RedrawOwed, Report, SlotFailure, SlotId, SlotSize, SlotVisibility, SurfaceLoss,
-    draw::{DrawState, Drawn, draw},
+    draw::{DrawResult, DrawState, draw},
     hold, hold_panic,
     inbox::{InboxState, SlotInbox, UNDRAINED_GPU_TIMES, UNDRAINED_TIMINGS},
     over_limit, report, retire,
@@ -41,10 +41,10 @@ const GPU_TIMES_PER_FRAME: usize = 4 * UNDRAINED_GPU_TIMES;
 
 /// What a turn came to.
 #[derive(Clone, Copy, Default)]
-pub(super) struct Serviced {
+pub(super) struct TurnOutcome {
     /// Settlements written.
     pub(super) settled: usize,
-    /// Whether the frame's draw reached the painter ([`Drawn::painted`]), whose
+    /// Whether the frame's draw reached the painter ([`DrawResult::painted`]), whose
     /// pools an idle executor gives back.
     pub(super) rendered: bool,
 }
@@ -57,7 +57,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         index: usize,
         ticks: Ticks,
         first: &mut FirstPanic,
-    ) -> Serviced {
+    ) -> TurnOutcome {
         let Self {
             backend,
             slots,
@@ -68,14 +68,14 @@ impl<B: RasterBackend> RasterExecutor<B> {
         } = self;
         let lender = lender_of(slots, index);
         let Some(slot) = slots.get_mut(index).and_then(Option::as_mut) else {
-            return Serviced::default();
+            return TurnOutcome::default();
         };
-        let Taken {
+        let InboxBatch {
             settings,
             size,
             generation,
             frame,
-        } = Taken::from(&slot.inbox);
+        } = InboxBatch::from(&slot.inbox);
         let mut turn = Turn {
             backend,
             slot,
@@ -88,7 +88,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         let size = size.and_then(|size| turn.resize(size, generation));
         let Some((mut frame, inbox_wait_us)) = frame else {
             turn.end_without_frame(size);
-            return Serviced::default();
+            return TurnOutcome::default();
         };
         if let Some((lender, inbox)) = lender {
             turn.apply_lent_textures(lender, &inbox);
@@ -120,7 +120,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         retire(spent, extra, turn.first);
         retire(previous, None, turn.first);
         turn.finish();
-        Serviced {
+        TurnOutcome {
             settled: 1,
             rendered: ending.painted,
         }
@@ -135,7 +135,7 @@ fn lender_of(slots: &[Option<ExecutorSlot>], index: usize) -> Option<(SlotId, Ar
 }
 
 /// What a turn takes out of its slot's inbox, in one hold of the lock.
-struct Taken {
+struct InboxBatch {
     settings: Settings,
     /// The size to configure the slot's surface at.
     size: Option<DeviceSize>,
@@ -161,7 +161,7 @@ struct Settings {
     color: Option<DisplayColor>,
 }
 
-impl Taken {
+impl InboxBatch {
     fn from(inbox: &SlotInbox) -> Self {
         let mut state = inbox.lock();
         // While a `Lifecycle::Restore` is queued that this turn has not drained, the size and the
@@ -253,7 +253,7 @@ struct Ending {
     loss: SurfaceLoss,
     /// What it left out that the slot's next draw may have.
     owes_redraw: Option<RedrawOwed>,
-    /// Whether its draw reached the painter ([`Drawn::painted`]).
+    /// Whether its draw reached the painter ([`DrawResult::painted`]).
     painted: bool,
     /// What a host that waits for the frame under way is told, before the settlement wakes the
     /// window: that this one holds nothing back. `None` for a presented frame.
@@ -510,7 +510,7 @@ impl<B: RasterBackend> Turn<'_, B> {
         let damage = slot.full_redraw.map_or(frame.damage, DamageRegion::Full);
         let shared = self.shared;
         let state = DrawState { shared, rebuilds };
-        let (drawn, after) = draw(self.backend, slot, state, |backend, id| {
+        let (draw_result, after) = draw(self.backend, slot, state, |backend, id| {
             let render_start = web_time::Instant::now();
             if frame.keep_image {
                 backend.keep_next_image(id);
@@ -531,7 +531,7 @@ impl<B: RasterBackend> Turn<'_, B> {
                 });
             Ok((outcome, counters))
         });
-        let ending = self.end_draw(drawn, frame.stamp);
+        let ending = self.end_draw(draw_result, frame.stamp);
         // A backend call after the render that panicked follows the render's own failure.
         if let Some(payload) = after {
             self.failures.join(SlotFailure::Panicked(payload));
@@ -540,14 +540,14 @@ impl<B: RasterBackend> Turn<'_, B> {
     }
 
     /// What the draw of the frame stamped `frame` means for the frame.
-    fn end_draw(&mut self, drawn: Drawn, frame: FrameStamp) -> Ending {
+    fn end_draw(&mut self, draw_result: DrawResult, frame: FrameStamp) -> Ending {
         let undrawn = Ending {
-            fault: drawn.fault(),
-            painted: drawn.painted(),
+            fault: draw_result.fault(),
+            painted: draw_result.painted(),
             ..Ending::undrawn(FrameStatus::NotShown, frame)
         };
-        match drawn {
-            Drawn::Shown {
+        match draw_result {
+            DrawResult::Shown {
                 outcome: PresentOutcome::Presented,
                 counters,
                 owes_redraw,
@@ -561,7 +561,7 @@ impl<B: RasterBackend> Turn<'_, B> {
                     ..undrawn
                 }
             }
-            Drawn::Shown {
+            DrawResult::Shown {
                 counters,
                 owes_redraw,
                 ..
@@ -572,8 +572,8 @@ impl<B: RasterBackend> Turn<'_, B> {
                 told: Some(SettledFrames::Unchanged(frame)),
                 ..undrawn
             },
-            Drawn::NotShown => undrawn,
-            Drawn::Refused {
+            DrawResult::NotShown => undrawn,
+            DrawResult::Refused {
                 error,
                 verdict,
                 loss,
@@ -589,7 +589,7 @@ impl<B: RasterBackend> Turn<'_, B> {
                     ..undrawn
                 }
             }
-            Drawn::Panicked {
+            DrawResult::Panicked {
                 payload, verdict, ..
             } => {
                 self.failures.join(SlotFailure::Panicked(payload));

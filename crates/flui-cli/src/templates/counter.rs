@@ -72,41 +72,24 @@ pub fn run() -> Result<(), flui::LaunchError> {
     flui::run_app(CounterView)
 }
 
-#[derive(Clone, StatefulView)]
-pub struct CounterView;
-
-pub struct CounterState {
-    count: Signal<usize>,
-}
-
-impl StatefulView for CounterView {
-    type State = CounterState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        CounterState {
-            count: ctx.signal(0),
-        }
-    }
-}
-
-impl ViewState<CounterView> for CounterState {
-    fn build(&self, _view: &CounterView, ctx: &dyn BuildContext) -> impl IntoView {
-        let count = self.count;
-
-        SafeArea::new(
-            Center::new().child(
-                Column::new((
-                    Text::new("You have pushed the button this many times:"),
-                    SizedBox::height(16.0),
-                    Text::new(count.get(ctx).to_string()),
-                    SizedBox::height(16.0),
-                    RawButton::new(Text::new("Increment"))
-                        .on_pressed(move |ctx| count.update(ctx, |n| *n += 1)),
-                ))
-                .main_axis_alignment(MainAxisAlignment::Center),
-            ),
-        )
-    }
+#[component]
+pub fn CounterView(
+    ctx: &dyn BuildContext,
+    #[state(ctx.signal(0))] count: Signal<usize>,
+) -> impl IntoView {
+    SafeArea::new(
+        Center::new().child(
+            Column::new((
+                Text::new("You have pushed the button this many times:"),
+                SizedBox::height(16.0),
+                Text::new(count.get(ctx).to_string()),
+                SizedBox::height(16.0),
+                RawButton::new(Text::new("Increment"))
+                    .on_pressed(move |ctx| count.update(ctx, |n| *n += 1)),
+            ))
+            .main_axis_alignment(MainAxisAlignment::Center),
+        ),
+    )
 }
 
 /// The application's scenarios. Each one is a function over any connection,
@@ -116,7 +99,7 @@ impl ViewState<CounterView> for CounterState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flui::testing::scenario::{Connection, Tester, WindowSpec, find, matcher::exists};
+    use flui::testing::{Connection, Tester, WindowSpec, find, matcher::exists};
 
     /// The root every scenario mounts.
     fn counter() -> CounterView {

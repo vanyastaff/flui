@@ -209,9 +209,6 @@ mod win32 {
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
-    use windows::Win32::UI::HiDpi::{
-        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
-    };
     use windows::Win32::UI::WindowsAndMessaging::{
         CHILDID_SELF, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
         EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE,
@@ -231,6 +228,7 @@ mod win32 {
 
     use super::rules::{OccluderFacts, PixelRect, is_opaque_occluder, subtract_occluder};
     use crate::owner::panic_boundary::{AfterPanic, os_entry};
+    use crate::owner::windows::imports::Win32Dpi;
     use crate::owner::windows::{
         CreatedWindow, WindowIdentity, WindowMessages, WindowRef, WindowStep, WindowTable,
     };
@@ -325,7 +323,7 @@ mod win32 {
     }
 
     impl OcclusionWatch {
-        fn ensure_worker(&self) {
+        fn ensure_worker(&self, dpi: Win32Dpi) {
             if self.worker.borrow().is_some() {
                 return;
             }
@@ -333,7 +331,7 @@ mod win32 {
             let (tx, rx) = mpsc::sync_channel::<Option<isize>>(1);
             let spawned = std::thread::Builder::new()
                 .name("flui-win32-occlusion".into())
-                .spawn(move || run_worker_thread(targets, &tx));
+                .spawn(move || run_worker_thread(targets, &dpi, &tx));
             if spawned.is_err() {
                 tracing::warn!("failed to spawn Win32 occlusion worker thread");
                 return;
@@ -382,10 +380,11 @@ mod win32 {
     impl WindowMessages for OcclusionWatch {
         fn created(&self, window: &CreatedWindow) {
             let reference = window.window();
-            let Some((covered, notify)) = reference.with_context("occlusion watch", |ctx| {
+            let Some((covered, notify, dpi)) = reference.with_context("occlusion watch", |ctx| {
                 (
                     Arc::clone(&ctx.visibility.covered_flag),
                     ctx.covering_post.clone(),
+                    ctx.dpi.clone(),
                 )
             }) else {
                 return;
@@ -397,7 +396,7 @@ mod win32 {
                 covered,
                 notify,
             });
-            self.ensure_worker();
+            self.ensure_worker(dpi);
             self.nudge_worker();
         }
 
@@ -897,12 +896,12 @@ mod win32 {
 
     fn run_worker_thread(
         targets: Arc<CrossThreadMutex<Vec<TrackedTarget>>>,
+        dpi: &Win32Dpi,
         ready: &mpsc::SyncSender<Option<isize>>,
     ) {
         // Evaluate every desktop coordinate in physical pixels so multi-DPI
         // setups never compare virtualized 96-DPI bounds against physical ones.
-        // SAFETY: sets only this worker thread's DPI awareness context.
-        let _ = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        dpi.enable_thread_per_monitor_dpi();
 
         if ensure_worker_class().is_err() {
             let _ = ready.send(None);

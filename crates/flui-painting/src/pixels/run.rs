@@ -2,7 +2,7 @@
 //! verify fails it, and where the images of a failure go (ADR-0400 §6).
 //!
 //! Every holder of goldens (the engine's own `golden` target, the test kit's
-//! `Settled::golden`) reads the run's environment here, so a variable means
+//! `StillFrame::golden`) reads the run's environment here, so a variable means
 //! the same in each:
 //!
 //! - `FLUI_BLESS` set: a frame becomes its reference, on the named adapter
@@ -39,7 +39,7 @@ const RASTERIZER_THREADS: &str = "LP_NUM_THREADS";
 /// What one hold of a frame came to, when it did not fail.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum Held {
+pub enum GoldenMatch {
     /// The frame is within the tolerance of its reference.
     Matches,
     /// Drawn on another adapter than the named one, the frame is as like its reference as the
@@ -128,7 +128,7 @@ impl GoldenRun {
         dir: &Path,
         name: &str,
         reason: &str,
-    ) -> Result<Held, HoldFailure> {
+    ) -> Result<GoldenMatch, HoldFailure> {
         self.run
             .settled(HoldOutcome::Unverified, &dir.join(format!("{name}.png")));
         let report = format!("{name}: no renderer draws the frame: {reason}");
@@ -137,7 +137,7 @@ impl GoldenRun {
                 "{report}\nThe run requires goldens ({REQUIRE} or {BLESS} is set)."
             )));
         }
-        Ok(Held::Skipped(report))
+        Ok(GoldenMatch::Skipped(report))
     }
 
     /// Holds `frame`, drawn on `adapter`, against its reference in `store`,
@@ -153,7 +153,7 @@ impl GoldenRun {
         store: &GoldenStore,
         adapter: &AdapterIdentity,
         frame: &GoldenFrame<'_>,
-    ) -> Result<Held, HoldFailure> {
+    ) -> Result<GoldenMatch, HoldFailure> {
         let name = frame.name();
         let outcome = if self.run.bless {
             store.bless(adapter, frame)
@@ -170,12 +170,12 @@ impl GoldenRun {
                 .settled(told(&outcome), &store.reference_path(name));
         }
         match outcome {
-            GoldenOutcome::Matches { .. } => Ok(Held::Matches),
-            GoldenOutcome::Alike { likeness } => Ok(Held::Alike(format!(
+            GoldenOutcome::Matches { .. } => Ok(GoldenMatch::Matches),
+            GoldenOutcome::Alike { likeness } => Ok(GoldenMatch::Alike(format!(
                 "{name}: like its reference of another adapter: {likeness}"
             ))),
-            GoldenOutcome::Unchanged => Ok(Held::Unchanged),
-            GoldenOutcome::Blessed { path } => Ok(Held::Blessed(path)),
+            GoldenOutcome::Unchanged => Ok(GoldenMatch::Unchanged),
+            GoldenOutcome::Blessed { path } => Ok(GoldenMatch::Blessed(path)),
             GoldenOutcome::Differs(mismatch) => {
                 let written = mismatch
                     .write_images(&self.failures)
@@ -210,7 +210,7 @@ impl GoldenRun {
                 if self.run.require {
                     return Err(HoldFailure(report));
                 }
-                Ok(Held::Skipped(report))
+                Ok(GoldenMatch::Skipped(report))
             }
         }
     }
@@ -264,7 +264,7 @@ mod tests {
 
     use flui_foundation::testing::references::{BLESS, LOG, PENDING, POLICY, REQUIRE};
 
-    use super::{DUMP_DIR, GoldenRun, Held, RASTERIZER_THREADS};
+    use super::{DUMP_DIR, GoldenMatch, GoldenRun, RASTERIZER_THREADS};
     use crate::pixels::{AdapterIdentity, GoldenFrame, GoldenStore};
 
     const NAMED: &str = "llvmpipe (LLVM 22.1.2, 256 bits)";
@@ -359,14 +359,17 @@ mod tests {
         assert!(missing.to_string().contains("no reference"), "{missing}");
 
         let blessed = run(&[BLESS], dir.path()).hold(&store, &named, &frame(&RED));
-        assert!(matches!(blessed, Ok(Held::Blessed(_))), "{blessed:?}");
+        assert!(
+            matches!(blessed, Ok(GoldenMatch::Blessed(_))),
+            "{blessed:?}"
+        );
         assert_eq!(
             run(&[BLESS], dir.path()).hold(&store, &named, &frame(&RED)),
-            Ok(Held::Unchanged)
+            Ok(GoldenMatch::Unchanged)
         );
         assert_eq!(
             run(&[], dir.path()).hold(&store, &named, &frame(&RED)),
-            Ok(Held::Matches)
+            Ok(GoldenMatch::Matches)
         );
 
         let differs = run(&[], dir.path())
@@ -389,7 +392,7 @@ mod tests {
 
         let skipped = run(&[], dir.path()).hold(&store, &other, &frame(&RED));
         assert!(
-            matches!(&skipped, Ok(Held::Skipped(report))
+            matches!(&skipped, Ok(GoldenMatch::Skipped(report))
                 if report.contains("128 bits") && report.contains(NAMED)
                     && report.contains("goldens.toml")),
             "a run that requires nothing skips and names both adapters: {skipped:?}"
@@ -429,7 +432,7 @@ mod tests {
         let other = adapter("another card");
 
         let alike = run(&[], dir.path()).hold(&store, &other, &frame(&RED));
-        assert!(matches!(alike, Ok(Held::Alike(_))), "{alike:?}");
+        assert!(matches!(alike, Ok(GoldenMatch::Alike(_))), "{alike:?}");
         let unlike = run(&[], dir.path()).hold(&store, &other, &frame(&BLUE));
         assert!(unlike.is_err(), "{unlike:?}");
         let failed = run(&[REQUIRE], dir.path())
@@ -508,7 +511,7 @@ mod tests {
         let dir = Path::new("/scratch");
         let skipped = run(&[], dir).without_renderer(dir, "dot", "no adapter");
         assert!(
-            matches!(&skipped, Ok(Held::Skipped(report))
+            matches!(&skipped, Ok(GoldenMatch::Skipped(report))
                 if report.starts_with("dot:") && report.contains("no adapter")),
             "{skipped:?}"
         );

@@ -4,8 +4,8 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use flui_testing::fixture::SharedSignal;
 use flui_testing::scenario::{TestError, Tester, find, matcher};
-use flui_testing::widgets::SharedSignal;
 use flui_view::BoxedView;
 use flui_view::prelude::*;
 use flui_widgets::{

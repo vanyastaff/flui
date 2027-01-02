@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use flui_foundation::sync::CrossThreadMutex;
 use flui_scheduler::{AsyncDriver, TaskToken};
-use flui_testing::widgets::{LaidOut, lay_out, loose};
+use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_view::prelude::*;
 
 /// An owner-thread value whose destructor records the thread it ran on.
@@ -68,8 +68,8 @@ impl WorkerGate {
 /// the worker.
 #[test]
 fn owner_local_future_completes_after_a_worker_wake() {
-    let (mut laid, view) = mount_task_owner(false);
-    laid.pump_for(Duration::from_millis(16));
+    let (mut host, view) = mount_task_owner(false);
+    let _outcome = host.pump(Duration::from_millis(16));
     assert_eq!(
         view.gate.polls.load(Ordering::Relaxed),
         1,
@@ -84,7 +84,7 @@ fn owner_local_future_completes_after_a_worker_wake() {
     );
     assert!(view.drops.borrow().is_empty(), "the task is still pending");
 
-    laid.pump_for(Duration::from_millis(16));
+    let _outcome = host.pump(Duration::from_millis(16));
     assert_eq!(view.gate.polls.load(Ordering::Relaxed), 2);
     assert_eq!(
         *view.drops.borrow(),
@@ -155,24 +155,26 @@ impl Drop for TaskOwnerState {
     }
 }
 
-fn mount_task_owner(state_drop_panics: bool) -> (LaidOut, TaskOwner) {
+fn mount_task_owner(state_drop_panics: bool) -> (HeadlessHost, TaskOwner) {
     let view = TaskOwner {
         gate: WorkerGate::default(),
         drops: Rc::new(RefCell::new(Vec::new())),
         parked: Parked::default(),
         state_drop_panics,
     };
-    let laid = lay_out(view.clone(), loose(100.0));
+    let mut host = HeadlessHost::new(HeadlessWindow::new(100, 100));
+    host.attach(&view).expect("a fresh window takes a root");
+    let _outcome = host.pump(Duration::ZERO);
     assert_eq!(view.parked.tokens.borrow().len(), 1, "one task spawned");
     assert!(view.drops.borrow().is_empty(), "the task is pending");
-    (laid, view)
+    (host, view)
 }
 
 /// Dropping the UI runtime retires its pending tasks on the owner thread, and a
 /// completion arriving afterwards from a worker finds nothing to deliver to.
 fn late_completion_after_an_ordinary_teardown() {
-    let (laid, view) = mount_task_owner(false);
-    drop(laid);
+    let (host, view) = mount_task_owner(false);
+    drop(host);
     view.gate.complete_from_a_worker();
     assert_eq!(
         *view.drops.borrow(),
@@ -187,8 +189,8 @@ fn late_completion_after_an_ordinary_teardown() {
 /// UI runtime still retires its tasks on the owner thread before raising the
 /// first failure.
 fn late_completion_after_a_teardown_that_panics() {
-    let (laid, view) = mount_task_owner(true);
-    let teardown = flui_foundation::panic::catch(move || drop(laid));
+    let (host, view) = mount_task_owner(true);
+    let teardown = flui_foundation::panic::catch(move || drop(host));
     let payload = teardown.expect_err("the destructor panic reaches the ui_runtime's owner");
     assert_eq!(
         payload.payload().downcast_ref::<&str>().copied(),
@@ -214,14 +216,14 @@ fn late_completion_after_ui_runtime_drop_drops_captures_on_the_owner() {
 /// somewhere no frame will ever poll.
 #[test]
 fn a_leaked_async_driver_holds_no_task_after_the_ui_runtime() {
-    let (laid, view) = mount_task_owner(false);
+    let (host, view) = mount_task_owner(false);
     let leaked = view
         .parked
         .driver
         .borrow()
         .clone()
         .expect("the widget kept its driver");
-    drop(laid);
+    drop(host);
     assert_eq!(
         *view.drops.borrow(),
         [std::thread::current().id()],

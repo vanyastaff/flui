@@ -95,16 +95,16 @@ pub struct ChildrenUpdate {
 /// keeps an id of another owner or of a removed node (ADR-0565 §2). It says the id resolved when it
 /// was taken, not that it still does: a question put to kept state resolves first, then asks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct Held(RenderId);
+pub(crate) struct ResolvedId(RenderId);
 
-impl Held {
+impl ResolvedId {
     /// The id the tree resolved.
     pub(crate) fn id(self) -> RenderId {
         self.0
     }
 }
 
-impl SlotKey for Held {
+impl SlotKey for ResolvedId {
     #[inline]
     fn slot(self) -> usize {
         self.0.slot()
@@ -164,10 +164,10 @@ impl RenderTree {
     }
 
     /// `id` as an id this tree holds now, or `None` for an id of another owner, of a removed
-    /// node or of no node: the one way to a [`Held`].
+    /// node or of no node: the one way to a [`ResolvedId`].
     #[must_use]
-    pub(crate) fn held(&self, id: RenderId) -> Option<Held> {
-        self.contains(id).then_some(Held(id))
+    pub(crate) fn resolved_id(&self, id: RenderId) -> Option<ResolvedId> {
+        self.contains(id).then_some(ResolvedId(id))
     }
 
     /// Marks the node `id` as a member of the pipeline's open teardown, or as none.
@@ -696,6 +696,23 @@ impl RenderTree {
         self.nodes.parent(id)
     }
 
+    /// Returns a node and its parent ID in one slab lookup.
+    #[inline]
+    #[must_use]
+    pub(crate) fn get_with_parent(&self, id: RenderId) -> Option<(&RenderNode, Option<RenderId>)> {
+        self.nodes.get_with_parent(id)
+    }
+
+    /// Returns a mutable node and its parent ID in one slab lookup.
+    #[inline]
+    #[must_use]
+    pub(crate) fn get_mut_with_parent(
+        &mut self,
+        id: RenderId,
+    ) -> Option<(&mut RenderNode, Option<RenderId>)> {
+        self.slab_mut().get_mut_with_parent(id)
+    }
+
     /// `true` when `id` is a current node with no parent.
     #[inline]
     #[must_use]
@@ -887,6 +904,13 @@ impl RenderTree {
     /// Returns an iterator over (RenderId, &RenderNode) pairs.
     pub fn iter(&self) -> impl Iterator<Item = (RenderId, &RenderNode)> + '_ {
         self.nodes.iter()
+    }
+
+    /// Drops empty layout-cache allocations across all live nodes.
+    pub(crate) fn release_empty_layout_caches(&mut self) {
+        for node in self.nodes.values_mut() {
+            node.release_empty_layout_cache();
+        }
     }
 }
 

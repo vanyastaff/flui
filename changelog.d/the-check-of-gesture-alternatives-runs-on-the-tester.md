@@ -7,5 +7,5 @@
 
 ### Added
 
-- `flui::testing::scenario`: `TestPlatform::accessibility_nodes_named_by` answers the published
+- `flui::testing`: `TestPlatform::accessibility_nodes_named_by` answers the published
   nodes a `SemanticsAnchor` names.

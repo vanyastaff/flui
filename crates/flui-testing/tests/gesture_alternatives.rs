@@ -18,7 +18,7 @@ use flui_testing::gesture_alternatives::{
 };
 use flui_testing::scenario::WindowSpec;
 use flui_testing::scenario::gesture::{Gesture, Pointer};
-use flui_view::environment::{GestureArenaScope, VsyncScope};
+use flui_view::environment::{AnimationRegistryScope, GestureArenaScope};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{
@@ -182,7 +182,7 @@ impl StatefulView for AnimatedRemoval {
 impl ViewState<AnimatedRemoval> for AnimatedRemovalState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
         self.driven
-            .rebind(VsyncScope::maybe_of(ctx).as_ref())
+            .rebind(AnimationRegistryScope::maybe_of(ctx).as_ref())
             .expect("a registry seat");
     }
 

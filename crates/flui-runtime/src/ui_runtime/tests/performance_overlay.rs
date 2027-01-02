@@ -135,6 +135,7 @@ fn chunks_outside_the_overlay(
 /// under the device-pixel-ratio scale when there is one, and the readout
 /// inks inside the bounds. Fails if the readout is published as a layer that
 /// draws, without its clip, or past its bounds.
+#[test]
 fn the_overlay_is_one_chunk_under_a_clip_to_its_bounds() {
     for device_pixel_ratio in [1.0, 2.0] {
         let ui_runtime = ui_runtime_at(device_pixel_ratio);
@@ -193,6 +194,7 @@ fn the_overlay_is_one_chunk_under_a_clip_to_its_bounds() {
 /// were: the recordings the raster side keeps for them by version stay valid,
 /// whatever the overlay records. Fails if publishing the overlay re-records
 /// or republishes the frame's other chunks or the root.
+#[test]
 fn an_overlay_frame_changes_no_other_chunk() {
     let ui_runtime = ui_runtime_at(1.0);
     ui_runtime.set_performance_overlay(true);
@@ -241,6 +243,7 @@ fn an_overlay_frame_changes_no_other_chunk() {
 /// A text marked for paint that records the same commands again keeps its
 /// chunk's version, so the raster side replays the recording it keeps (ADR-0304
 /// §2). Fails if a repaint that draws what it drew republishes its chunk.
+#[test]
 fn a_repaint_that_draws_the_same_keeps_its_chunk() {
     let ui_runtime = ui_runtime_at(1.0);
     ui_runtime.set_performance_overlay(true);
@@ -263,6 +266,7 @@ fn a_repaint_that_draws_the_same_keeps_its_chunk() {
 /// with nothing to paint publishes nothing, the overlay on or off; turning
 /// it off retires its node. Fails if the overlay publishes while off, keeps
 /// its node, or asks an idle frame to publish.
+#[test]
 fn the_overlay_off_publishes_nothing() {
     let ui_runtime = ui_runtime_at(1.0);
     let scene = draw(&ui_runtime).expect("the first frame paints");
@@ -292,30 +296,5 @@ fn the_overlay_off_publishes_nothing() {
     assert!(
         draw(&ui_runtime).is_none(),
         "an idle frame publishes nothing"
-    );
-}
-
-#[test]
-fn performance_overlay_matrix() {
-    crate::table_test::run_table(
-        "performance_overlay_matrix",
-        &[
-            (
-                "the_overlay_is_one_chunk_under_a_clip_to_its_bounds",
-                the_overlay_is_one_chunk_under_a_clip_to_its_bounds,
-            ),
-            (
-                "an_overlay_frame_changes_no_other_chunk",
-                an_overlay_frame_changes_no_other_chunk,
-            ),
-            (
-                "a_repaint_that_draws_the_same_keeps_its_chunk",
-                a_repaint_that_draws_the_same_keeps_its_chunk,
-            ),
-            (
-                "the_overlay_off_publishes_nothing",
-                the_overlay_off_publishes_nothing,
-            ),
-        ],
     );
 }

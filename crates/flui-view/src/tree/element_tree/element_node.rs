@@ -6,6 +6,7 @@ use flui_foundation::{ElementId, ViewKey};
 use smallvec::SmallVec;
 
 use crate::element::ElementKind;
+use crate::seq::TuplePlace;
 use crate::view::ElementBase;
 
 use super::InheritedScope;
@@ -29,11 +30,12 @@ pub struct ElementNode {
     pub(crate) kind: Option<ElementKind>,
     /// Parent Element ID (None for root).
     pub(crate) parent: Option<ElementId>,
-    /// Depth in the tree (low 31 bits, root = 0) packed with the one-bit flag
-    /// indicating whether `ElementTree::registered_global_keys` holds an entry
-    /// for this node (bit 31). Keeping the rare `GlobalKey` payload in a side
-    /// map on `ElementTree` saves 8 bytes per `ElementNode`.
-    depth_and_flags: u32,
+    /// Depth in the tree (root = 0). Private so every write goes through
+    /// [`Self::set_depth`], which also stamps the element.
+    ///
+    /// Its low bits are the place of the element in its parent's tuple of children
+    /// ([`Self::place`]), so that the node stays 72 bytes.
+    depth_and_place: u32,
     /// How many children the last build declared, which is more than
     /// [`Self::child_ids`] lists once one of them was released
     /// ([`Self::release_child`]). Read only while the list holds a child: an
@@ -72,39 +74,31 @@ pub struct ElementNode {
     ///
     /// Built top-down at [`insert`](super::ElementTree::insert) /
     /// [`mount_root_with_pipeline_owner`](super::ElementTree::mount_root_with_pipeline_owner):
-    /// a non-provider aliases its parent's map by refcount (`Arc::clone`); a
-    /// provider stores
-    /// `parent_map + (view_type_id → self)` so nested same-type providers
-    /// shadow nearest-wins. Recomputed for a re-taken subtree on GlobalKey
-    /// reparent. Like `parent`/`depth`/`child_ids` it is a node field, so it
-    /// survives the `build_scope` take/put window and a building element can
-    /// read its own scope while its `element` slot is a hole.
-    ///
-    /// The map is keyed on the published `TypeId` and is a plain
-    /// `Arc<FxHashMap>` with copy-on-insert-at-providers rather than a persistent
-    /// HAMT — provider counts in a UI scope are tiny, so the per-provider
-    /// O(k) clone is effectively O(1) and avoids a new dependency. A node
-    /// outside every provider holds no map ([`InheritedScope::EMPTY`]).
+    /// a non-provider aliases its parent's scope (`Rc::clone`); a provider pushes
+    /// one [`Layer`](super::inherited_scope) with its own published types and a
+    /// shared pointer to the scope above, with lazy folded tables every `STRIDE`
+    /// provider layers. Recomputed for a re-taken subtree on GlobalKey reparent.
+    /// Like `parent`/`depth`/`child_ids` it is a node field, so it survives the
+    /// `build_scope` take/put window and a building element can read its own scope
+    /// while its `element` slot is a hole. A node outside every provider holds
+    /// no allocation ([`InheritedScope::EMPTY`]).
     pub(crate) inherited: InheritedScope,
 }
 
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(size_of::<ElementNode>() == 80);
+const _: () = assert!(size_of::<ElementNode>() == 72);
 
 fn narrow_slot(slot: usize) -> u32 {
     u32::try_from(slot).expect("BUG: an element has fewer than 2^32 children")
 }
 
 impl ElementNode {
-    const HAS_REGISTERED_GLOBAL_KEY: u32 = 1 << 31;
-    const DEPTH_MASK: u32 = !Self::HAS_REGISTERED_GLOBAL_KEY;
-
     /// Create a new ElementNode.
     pub fn new(kind: ElementKind, parent: Option<ElementId>, slot: usize) -> Self {
         let mut node = Self {
             kind: Some(kind),
             parent,
-            depth_and_flags: 0,
+            depth_and_place: 0,
             child_slots: 0,
             slot: narrow_slot(slot),
             last_build: LastBuild::default(),
@@ -118,19 +112,17 @@ impl ElementNode {
         node.set_depth(usize::from(parent.is_some()));
         node
     }
-
     /// Set this node's depth in the tree and stamp it onto its element, so
     /// [`ElementBase::depth`] and [`Self::depth`] never disagree.
     ///
     /// The only writer of the depth. A node is only `&`-borrowed while its
     /// element is extracted for a build, so a write never meets that hole.
     pub(crate) fn set_depth(&mut self, depth: usize) {
-        let narrowed = u32::try_from(depth).expect("BUG: a tree is shallower than 2^31 levels");
-        assert!(
-            narrowed <= Self::DEPTH_MASK,
-            "BUG: a tree is shallower than 2^31 levels"
-        );
-        self.depth_and_flags = (self.depth_and_flags & Self::HAS_REGISTERED_GLOBAL_KEY) | narrowed;
+        let depth_bits = u32::try_from(depth)
+            .ok()
+            .filter(|depth| depth.leading_zeros() >= TuplePlace::BITS)
+            .expect("BUG: a tree is shallower than 2^27 levels");
+        self.depth_and_place = depth_bits << TuplePlace::BITS | self.place().to_bits();
         debug_assert!(
             self.kind.is_some(),
             "BUG: ElementNode::set_depth during the build_scope take/put window"
@@ -139,7 +131,6 @@ impl ElementNode {
             kind.set_depth(crate::view::ElementDepth::new(depth));
         }
     }
-
     /// The nearest in-scope [`InheritedView`](crate::view::InheritedView)
     /// provider whose view type is `type_id`, in O(1).
     ///
@@ -150,12 +141,10 @@ impl ElementNode {
     pub(crate) fn inherited_provider(&self, type_id: TypeId) -> Option<ElementId> {
         self.inherited.get(type_id)
     }
-
     /// Message for the `expect` in the element accessors — the element is
     /// absent only inside the `build_scope` take/put window.
     const ELEMENT_PRESENT: &'static str =
         "ElementNode::element accessed while extracted by build_scope (take/put window)";
-
     /// Get the Element.
     ///
     /// # Panics
@@ -168,7 +157,6 @@ impl ElementNode {
     pub fn element(&self) -> &dyn ElementBase {
         self.kind.as_ref().expect(Self::ELEMENT_PRESENT).element()
     }
-
     /// Get the Element mutably.
     ///
     /// # Panics
@@ -181,7 +169,6 @@ impl ElementNode {
             .expect(Self::ELEMENT_PRESENT)
             .element_mut()
     }
-
     /// Get the Element, or `None` if it is currently extracted (the
     /// transient `build_scope` hole — see [`Self::element`]).
     ///
@@ -191,27 +178,22 @@ impl ElementNode {
     pub fn element_opt(&self) -> Option<&dyn ElementBase> {
         self.kind.as_ref().map(ElementKind::element)
     }
-
     /// Get the parent ElementId.
     pub fn parent(&self) -> Option<ElementId> {
         self.parent
     }
-
     /// Get the depth in the tree.
     pub fn depth(&self) -> usize {
-        (self.depth_and_flags & Self::DEPTH_MASK) as usize
+        (self.depth_and_place >> TuplePlace::BITS) as usize
     }
-
     /// Get the slot index.
     pub fn slot(&self) -> usize {
         self.slot as usize
     }
-
     /// Moves this node to another slot of its parent.
     pub(crate) fn set_slot(&mut self, slot: usize) {
         self.slot = narrow_slot(slot);
     }
-
     /// The key of the view this element holds, or `None` for a keyless view
     /// or a node whose element `build_scope` has taken out to build it.
     ///
@@ -221,25 +203,19 @@ impl ElementNode {
     pub fn key(&self) -> Option<&dyn ViewKey> {
         self.element_opt()?.current_key()
     }
-
     /// The hash of [`Self::key`], or `None` for a keyless view.
     pub fn key_hash(&self) -> Option<u64> {
         self.key().map(ViewKey::key_hash)
     }
-
-    /// Whether this node has an entry in `ElementTree::registered_global_keys`.
-    #[inline]
-    pub(crate) fn has_registered_global_key(&self) -> bool {
-        self.depth_and_flags & Self::HAS_REGISTERED_GLOBAL_KEY != 0
+    /// Where this element stands in its parent's tuple of children, by which a keyless child is
+    /// told from its siblings.
+    pub(crate) fn place(&self) -> TuplePlace {
+        TuplePlace::from_bits(self.depth_and_place)
     }
-
-    #[inline]
-    pub(crate) fn set_has_registered_global_key(&mut self, has_key: bool) {
-        if has_key {
-            self.depth_and_flags |= Self::HAS_REGISTERED_GLOBAL_KEY;
-        } else {
-            self.depth_and_flags &= !Self::HAS_REGISTERED_GLOBAL_KEY;
-        }
+    /// Records the place of the view this element was last given.
+    pub(crate) fn set_place(&mut self, place: TuplePlace) {
+        let depth_bits = self.depth_and_place >> TuplePlace::BITS << TuplePlace::BITS;
+        self.depth_and_place = depth_bits | place.to_bits();
     }
 
     /// Borrow this node's parallel, id-based child list.

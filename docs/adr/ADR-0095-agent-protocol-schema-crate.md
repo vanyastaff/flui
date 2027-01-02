@@ -10,6 +10,7 @@
 - **Revised:** 2026-10-18 — the Android runner drives the hook as the desktop and iOS runners do.
 - **Revised:** 2026-10-19 — `flui run --agent` and `flui mcp` are built in `flui-cli` (see "The CLI half" in §3): `flui mcp` is a stdio proxy written in the CLI over the endpoint's framing, with no `flui-mcp` library and no cross-window handle table.
 - **Revised:** 2026-11-03 — an `AgentAnswer` and an `AgentEvents` wake a registered waker when they can be read, the conversation over them is `flui-runtime`'s, and the event loop that starts first takes the hook and owns it ([ADR-0288](ADR-0288-the-development-agent-is-one-sans-io-service.md)).
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 - **Amends:** [ADR-0080](ADR-0080-agent-protocol-desktop-contract.md) (settles its "Not
   decided here" in-process transport; the wire contract is unchanged)
 - **Superseded in part by:** [ADR-0124](ADR-0124-controlled-numeric-and-disclosure-actions.md):
@@ -303,7 +304,7 @@ For the accepted part:
   `wire_role_matches_the_windows_adapter_for_every_role_flui_publishes`,
   `the_role_fold_was_transcribed_from_the_locked_windows_adapter`,
   `generic_containers_are_lifted_and_hidden_subtrees_dropped`,
-  `advertised_actions_follow_the_uia_patterns`, `disclosure_requests_follow_the_expanded_state`,
+  `advertised_actions_follow_the_uia_patterns`, `agent::tests`,
   `set_value_reaches_the_handler_with_its_payload`, `a_disabled_node_refuses_with_disabled`,
   `read_honours_max_depth_and_max_nodes_and_says_truncated` and
   `a_read_tree_round_trips_through_json`.
@@ -332,7 +333,7 @@ For the accepted part:
   `an_unanswered_request_times_out_and_never_runs`,
   `malformed_and_oversized_lines`, `a_closed_window_answers_gone_and_leaves_the_list`,
   `detach_closes_the_endpoint`, `a_bind_failure_leaves_the_ui_runtime_running`,
-  `traces_carry_no_labels_or_values`); `dev_agent_host_contains_its_hook` in `flui-runtime`
+  `traces_carry_no_labels_or_values`); `dev_agent::tests` in `flui-runtime`
   (each hook method panicking alone, a panicking `Drop`, a nested call, a refused second
   attach, a new loop, nothing vended while unattached); `an_agent_for_a_closed_presentation_answers_gone`
   (a development window goes with its presentation); and in `flui-app`

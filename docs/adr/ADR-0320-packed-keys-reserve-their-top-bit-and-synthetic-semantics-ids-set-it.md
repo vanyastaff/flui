@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-11-10)
 - **Date:** 2026-11-10
-- **Revised:** 2026-12-22 (which run is the same run is ADR-0487's to say)
+- **Revised:** 2027-01-01 (which run is the same run is ADR-0487's to say; `GenSlots::seed_generation` is gated behind `cfg(any(test, feature = "testing"))`)
 - **Supersedes:** [ADR-0313](ADR-0313-a-generational-slot-never-mints-an-id-twice.md) §1 only (a
   generation's range, `u32` up to `u32::MAX`, and "minted only by the ledger": a generation is
   31 bits and a raw value enters through one checked conversion);
@@ -15,6 +15,9 @@
   the packed `SlotName`), and for §2's "and `RenderId::from_u64` refuses a synthetic value" (a
   `RenderId` has no `from_u64`; `SlotName::from_u64` refuses one). A plain key, `DOMAIN_BIT` and
   the rest of §2 remain in force
+- **Superseded-by:** [ADR-0636](ADR-0636-an-element-id-carries-its-owners-seal-above-its-count-and-resolves-in-no-other-owner.md)
+  for §1 for `ElementId` only: `ElementId` is a sealed key over `SealedGenSlots` and has no
+  `Deserialize` raw decoder; outside its owner it is named by `SlotName`
 - **Related:** [ADR-0313](ADR-0313-a-generational-slot-never-mints-an-id-twice.md) §2–§3 (the
   `GenSlots` ledger and its adoption map, in force),
   [ADR-0098](ADR-0098-owned-f64-geometry-values.md) (checked values, the rule the packed keys
@@ -133,9 +136,9 @@ impl SemanticsIdentitySource {
 
 ### Confirmation
 
-- The compiler: a packed key's constructor takes a `Generation`; the only raw constructors of a
-  `Generation` are `Generation::try_from` and the test claim `GenSlots::seed_generation`, which
-  refuses above `LAST`.
+- The compiler: a packed key's constructor takes a `Generation`; the only raw constructor of a
+  `Generation` in a non-testing build is `Generation::try_from` (and in testing builds
+  `GenSlots::seed_generation`), both refusing values above `LAST`.
 - `crates/flui-foundation/tests/generation.rs`: `the_last_generation_stops_below_the_reserved_domain_bit`,
   `a_raw_generation_that_sets_the_reserved_bit_is_refused`,
   `a_packed_key_never_carries_or_decodes_the_reserved_domain_bit`.

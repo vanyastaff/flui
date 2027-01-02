@@ -64,9 +64,9 @@ use flui_rendering::protocol::SliverProtocol;
 use super::{
     Variable,
     behavior::{ElementBehavior, RenderBehavior, make_build_ctx},
-    behavior_commons::{build_or_recover, should_build_with_trace, single_child_views},
+    build_recovery::{build_or_recover, should_build_with_trace, single_child_views},
     generic::ElementCore,
-    unified::Element,
+    typed_element::Element,
 };
 use crate::{
     BoxedView, ElementOwner,
@@ -334,8 +334,8 @@ persistent_header_render_object!(
 /// render object into a floating one.
 pub struct PersistentHeaderView<R> {
     delegate: SharedHeaderDelegate,
-    /// The widget layer's already-built, vsync-registered snap controller
-    /// (the controller lifecycle lives where the ambient vsync does).
+    /// The widget layer's already-built, registry-driven snap controller
+    /// (the controller lifecycle lives where the ambient registry does).
     /// `None` for non-floating variants and for floating headers whose
     /// delegate declares no snap.
     snap_controller: Option<AnimationController>,
@@ -451,7 +451,7 @@ impl<R: PersistentHeaderRenderObject> View for PersistentHeaderView<R> {
         // Custom behavior (not the generic `RenderBehavior`) so the first build
         // mints, installs and registers the shrink cell and every build reads
         // the published shrink state.
-        crate::element::ElementKind::RenderVariable(Box::new(PersistentHeaderElement::new(
+        crate::element::ElementKind::from_render(Box::new(PersistentHeaderElement::new(
             self,
             PersistentHeaderBehavior::new(),
         )))

@@ -56,7 +56,7 @@ use super::route::{
 /// `ModalRoute` drives its internal-state refresh from `did_change_previous`, so a
 /// bottom modal route would have missed its initial internal-state init.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Announced {
+enum AnnouncedNeighbors {
     /// Nothing has been announced yet.
     Never,
     /// The last value announced, which may legitimately be "no route".
@@ -75,13 +75,13 @@ pub(crate) struct RouteEntry {
     /// (from the new route) instead of `did_remove`.
     report_removal_to_observer: bool,
 
-    last_announced_next: Announced,
-    last_announced_previous: Announced,
+    last_announced_next: AnnouncedNeighbors,
+    last_announced_previous: AnnouncedNeighbors,
     /// The last popped-next route announced. Seeded with the same `Never`
     /// sentinel, which is what makes
     /// `should_announce_change_to_next` suppress the *first* `didChangeNext(null)`
     /// (already sent by `handle_push` / `did_add` when `is_new_first`).
-    last_announced_popped_next: Announced,
+    last_announced_popped_next: AnnouncedNeighbors,
 
     /// For a `PushReplace` entry: the route this one replaced, as resolved by
     /// `push_replacement_with_id` — the **same value its completion used**.
@@ -122,7 +122,7 @@ pub(crate) enum ReplaceTarget {
 
 /// What an arming call did, and anything it could not deliver.
 #[must_use]
-struct Armed {
+struct ArmOutcome {
     /// Whether the entry was armed. `false` when it had already passed `Remove`.
     armed: bool,
     /// A caller-supplied result this call could not deliver: the one it refused,
@@ -159,9 +159,9 @@ impl RouteEntry {
             state: initial_state,
             pending_result: None,
             report_removal_to_observer: true,
-            last_announced_next: Announced::Never,
-            last_announced_previous: Announced::Never,
-            last_announced_popped_next: Announced::Never,
+            last_announced_next: AnnouncedNeighbors::Never,
+            last_announced_previous: AnnouncedNeighbors::Never,
+            last_announced_popped_next: AnnouncedNeighbors::Never,
             replacing: None,
         }
     }
@@ -188,11 +188,11 @@ impl RouteEntry {
 
     /// Records the result and arms the state. It does **not** call `did_pop`; the
     /// flush does.
-    fn arm_pop(&mut self, result: Option<AnyResult>) -> Armed {
+    fn arm_pop(&mut self, result: Option<AnyResult>) -> ArmOutcome {
         debug_assert!(self.state.is_present());
         let displaced = core::mem::replace(&mut self.pending_result, result);
         self.state = RouteLifecycle::Pop;
-        Armed {
+        ArmOutcome {
             armed: true,
             undelivered: displaced,
         }
@@ -203,14 +203,14 @@ impl RouteEntry {
     /// The `>= remove` early-return is the guard that makes double completion
     /// impossible: once the entry has passed `Remove`, `did_complete` has already
     /// run and a second `remove_route` cannot re-arm it.
-    fn arm_complete(&mut self, result: Option<AnyResult>, is_replaced: bool) -> Armed {
+    fn arm_complete(&mut self, result: Option<AnyResult>, is_replaced: bool) -> ArmOutcome {
         if self.state >= RouteLifecycle::Remove {
             // Refused. The caller's result goes back out unconsumed — and the
             // caller must learn this entry was NOT armed, because reporting it as
             // replaced when nothing touched it is a separate defect from
             // completing it twice. This guard prevents the second; the return
             // value is what prevents the first.
-            return Armed {
+            return ArmOutcome {
                 armed: false,
                 undelivered: result,
             };
@@ -219,7 +219,7 @@ impl RouteEntry {
         self.report_removal_to_observer = !is_replaced;
         let displaced = core::mem::replace(&mut self.pending_result, result);
         self.state = RouteLifecycle::Complete;
-        Armed {
+        ArmOutcome {
             armed: true,
             undelivered: displaced,
         }
@@ -374,13 +374,13 @@ impl RouteEntry {
     /// Tell the route the route above it was popped.
     fn handle_did_pop_next(&mut self, popped: RouteId) {
         self.route.did_pop_next(popped);
-        self.last_announced_popped_next = Announced::Route(Some(popped));
+        self.last_announced_popped_next = AnnouncedNeighbors::Route(Some(popped));
     }
 
     /// Suppresses a redundant `did_change_next(None)` when the route that vanished
     /// is the one we just announced via `did_pop_next`.
     fn should_announce_change_to_next(&self, next: Option<RouteId>) -> bool {
-        debug_assert_ne!(Announced::Route(next), self.last_announced_next);
+        debug_assert_ne!(AnnouncedNeighbors::Route(next), self.last_announced_next);
         !(next.is_none() && self.last_announced_popped_next == self.last_announced_next)
     }
 }
@@ -963,9 +963,9 @@ impl RouteHistory {
         // route nothing touched — and name it twice, since
         // `report_removal_to_observer` is only cleared inside the arming.
         let replaced_id = if let Some(index) = target_index {
-            let armed = self.entries[index].arm_complete(result, true);
-            self.record_undelivered(armed.undelivered);
-            armed.armed.then(|| self.entries[index].id())
+            let arm_outcome = self.entries[index].arm_complete(result, true);
+            self.record_undelivered(arm_outcome.undelivered);
+            arm_outcome.armed.then(|| self.entries[index].id())
         } else {
             // No target: nothing was completed, so nothing is reported as replaced
             // and the caller's result reached no route.
@@ -1018,8 +1018,8 @@ impl RouteHistory {
                 && entry.state.is_present()
             {
                 // Removed routes complete with `None`.
-                let armed = entry.arm_complete(None, false);
-                displaced.extend(armed.undelivered);
+                let arm_outcome = entry.arm_complete(None, false);
+                displaced.extend(arm_outcome.undelivered);
             }
         }
         for result in displaced {
@@ -1055,8 +1055,8 @@ impl RouteHistory {
         let mut displaced = Vec::new();
         for entry in &mut self.entries[first_removed..] {
             if entry.state.is_present() {
-                let armed = entry.arm_complete(None, false);
-                displaced.extend(armed.undelivered);
+                let arm_outcome = entry.arm_complete(None, false);
+                displaced.extend(arm_outcome.undelivered);
             }
         }
         for result in displaced {
@@ -1121,8 +1121,8 @@ impl RouteHistory {
             self.record_undelivered(result);
             return false;
         };
-        let armed = self.entries[index].arm_pop(result);
-        self.record_undelivered(armed.undelivered);
+        let arm_outcome = self.entries[index].arm_pop(result);
+        self.record_undelivered(arm_outcome.undelivered);
         if self.entries[index].state == RouteLifecycle::Pop {
             self.flush(false);
         }
@@ -1142,8 +1142,8 @@ impl RouteHistory {
             self.record_undelivered(result);
             return false;
         };
-        let armed = self.entries[index].arm_complete(result, false);
-        self.record_undelivered(armed.undelivered);
+        let arm_outcome = self.entries[index].arm_complete(result, false);
+        self.record_undelivered(arm_outcome.undelivered);
         self.flush(false);
         true
     }
@@ -1484,9 +1484,9 @@ impl RouteHistory {
         self.last_topmost = last;
 
         // Lastly, hand the marked entries to the caller rather than disposing them
-        // inline; `Route::dispose` runs arbitrary teardown — an animation controller, a vsync unregistration, a
-        // route below releasing its secondary animation — and none of it belongs
-        // under the history's cell.
+        // inline; `Route::dispose` runs arbitrary teardown, an animation controller, a registry
+        // unregistration, a route below releasing its secondary animation, and none of it
+        // belongs under the history's cell.
         let disposed = to_be_disposed.iter().map(RouteEntry::id).collect();
 
         FlushOutcome {
@@ -1516,20 +1516,22 @@ impl RouteHistory {
                 position + 1,
                 RouteLifecycle::suitable_for_transition_animation,
             );
-            if Announced::Route(next) != self.entries[position].last_announced_next {
+            if AnnouncedNeighbors::Route(next) != self.entries[position].last_announced_next {
                 if self.entries[position].should_announce_change_to_next(next) {
                     self.entries[position].route.did_change_next(next);
                 }
                 // Updated even when the announcement was suppressed.
-                self.entries[position].last_announced_next = Announced::Route(next);
+                self.entries[position].last_announced_next = AnnouncedNeighbors::Route(next);
                 told = true;
             }
 
             let previous =
                 self.route_before(index - 1, RouteLifecycle::suitable_for_transition_animation);
-            if Announced::Route(previous) != self.entries[position].last_announced_previous {
+            if AnnouncedNeighbors::Route(previous) != self.entries[position].last_announced_previous
+            {
                 self.entries[position].route.did_change_previous(previous);
-                self.entries[position].last_announced_previous = Announced::Route(previous);
+                self.entries[position].last_announced_previous =
+                    AnnouncedNeighbors::Route(previous);
                 told = true;
             }
 

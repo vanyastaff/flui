@@ -99,7 +99,7 @@ struct Win {
     /// Redraws the window was asked for.
     redraws: Arc<AtomicUsize>,
     /// While set, the window's frame route panics: the window answers the
-    /// frame `FrameOutcome::Failed`.
+    /// frame `FrameRequestOutcome::Failed`.
     fail_redraw: Arc<AtomicBool>,
 }
 
@@ -145,7 +145,7 @@ fn install_window(
         move |_| {
             assert!(!failing.load(Ordering::SeqCst), "injected frame failure");
             counter.fetch_add(1, Ordering::SeqCst);
-            flui_platform::FrameOutcome::Produced
+            flui_platform::FrameRequestOutcome::Produced
         },
     );
     let runtime = build_ui_runtime(Rc::clone(&window), 1.0).expect("runtime");
@@ -204,6 +204,7 @@ impl Win {
     }
 }
 
+#[test]
 fn seed_holds_every_display_before_the_first_window() {
     let rig = boot();
     let accepted = Rig::accepted().expect("the host sampled at install");
@@ -217,6 +218,7 @@ fn seed_holds_every_display_before_the_first_window() {
     );
 }
 
+#[test]
 fn refresh_switch_publishes_a_new_snapshot() {
     let rig = boot();
     let before = Rig::accepted().expect("seed").revision();
@@ -239,6 +241,7 @@ fn refresh_switch_publishes_a_new_snapshot() {
     );
 }
 
+#[test]
 fn a_change_racing_the_sample_still_reaches_the_window() {
     let rig = boot();
     let win = open_test_window(&rig, None);
@@ -269,6 +272,7 @@ fn a_change_racing_the_sample_still_reaches_the_window() {
     );
 }
 
+#[test]
 fn snapshot_is_committed_before_observers_run() {
     let rig = boot();
     let win = open_test_window(&rig, None);
@@ -280,7 +284,7 @@ fn snapshot_is_committed_before_observers_run() {
                 APP_RUNTIME.with(|slot| slot.borrow().installed_host.displays().snapshot());
             log.borrow_mut()
                 .push(accepted.map(|snapshot| snapshot.revision().get()));
-            flui_platform::FrameOutcome::Produced
+            flui_platform::FrameRequestOutcome::Produced
         },
     );
     let before = Rig::accepted().expect("seed").revision().get();
@@ -297,6 +301,7 @@ fn snapshot_is_committed_before_observers_run() {
     );
 }
 
+#[test]
 fn panicking_window_observer_keeps_the_snapshot_and_the_tail() {
     let rig = boot();
     let failing = open_test_window(&rig, None);
@@ -323,6 +328,7 @@ fn panicking_window_observer_keeps_the_snapshot_and_the_tail() {
 /// A display change whose frame fails is still applied: the window answers
 /// the failed frame `Failed`, nothing unwinds into the apply, and the next
 /// change is delivered as usual.
+#[test]
 fn a_failed_frame_keeps_the_applied_display() {
     let rig = boot();
     let win = open_test_window(&rig, None);
@@ -344,6 +350,7 @@ fn a_failed_frame_keeps_the_applied_display() {
     assert!(win.redraws() > before, "the next change asked for no frame");
 }
 
+#[test]
 fn foreign_thread_invalidation_wakes_the_owner() {
     let rig = boot();
     let win = open_test_window(&rig, None);
@@ -353,7 +360,7 @@ fn foreign_thread_invalidation_wakes_the_owner() {
     crate::app::runner::window_routes::WindowRoutes::of(&win.native).route_frame_requested(
         move |_| {
             log.borrow_mut().push(std::thread::current().id());
-            flui_platform::FrameOutcome::Produced
+            flui_platform::FrameRequestOutcome::Produced
         },
     );
 
@@ -383,6 +390,7 @@ fn foreign_thread_invalidation_wakes_the_owner() {
     assert_eq!(*ran_on.borrow(), [owner_thread]);
 }
 
+#[test]
 fn moving_to_another_display_notifies_once() {
     let rig = boot();
     let win = open_test_window(&rig, None);
@@ -399,6 +407,7 @@ fn moving_to_another_display_notifies_once() {
     assert_eq!(win.period_ms(), None, "the right display reports no period");
 }
 
+#[test]
 fn refresh_change_of_own_display_notifies() {
     let rig = boot();
     let win = open_test_window(&rig, None);
@@ -410,6 +419,7 @@ fn refresh_change_of_own_display_notifies() {
     assert_eq!(win.redraws(), before + 1);
 }
 
+#[test]
 fn other_displays_change_is_silent() {
     let rig = boot();
     let win = open_test_window(&rig, Some(LEFT));
@@ -426,6 +436,7 @@ fn other_displays_change_is_silent() {
     assert_eq!(win.period_ms(), Some(16));
 }
 
+#[test]
 fn unread_field_change_is_silent() {
     let rig = boot();
     let win = open_test_window(&rig, None);
@@ -452,6 +463,7 @@ fn unread_field_change_is_silent() {
     );
 }
 
+#[test]
 fn several_changes_before_the_turn_deliver_the_last() {
     let rig = boot();
     let win = open_test_window(&rig, None);
@@ -466,6 +478,7 @@ fn several_changes_before_the_turn_deliver_the_last() {
     assert_eq!(win.redraws(), before + 1, "three changes, one delivery");
 }
 
+#[test]
 fn new_secondary_window_starts_on_its_display() {
     let rig = boot();
     let _first = open_test_window(&rig, None);
@@ -478,6 +491,7 @@ fn new_secondary_window_starts_on_its_display() {
     );
 }
 
+#[test]
 fn window_opened_after_a_change_starts_with_the_new_period() {
     let rig = boot();
     rig.period(LEFT, 8);
@@ -492,6 +506,7 @@ fn window_opened_after_a_change_starts_with_the_new_period() {
     );
 }
 
+#[test]
 fn closed_window_receives_nothing() {
     let rig = boot();
     let win = open_test_window(&rig, None);
@@ -507,6 +522,7 @@ fn closed_window_receives_nothing() {
 
 /// A renderer is set up for the colour profile the accepted snapshot gives
 /// the window's display, and a profile change reaches the next one set up.
+#[test]
 fn a_surface_is_set_up_for_the_colour_of_its_window_s_display() {
     use flui_platform::{CapabilityAbsence, ColorGamut, DisplayColor, Headroom};
 
@@ -548,88 +564,6 @@ fn a_surface_is_set_up_for_the_colour_of_its_window_s_display() {
         colour_of(&right),
         None,
         "a display without a colour leaves the surface's own report"
-    );
-}
-
-#[test]
-fn display_delivery_contract() {
-    crate::table_test::run_table(
-        "display_delivery_contract",
-        &[
-            (
-                "seed_holds_every_display_before_the_first_window",
-                seed_holds_every_display_before_the_first_window as fn(),
-            ),
-            (
-                "refresh_switch_publishes_a_new_snapshot",
-                refresh_switch_publishes_a_new_snapshot as fn(),
-            ),
-            (
-                "a_change_racing_the_sample_still_reaches_the_window",
-                a_change_racing_the_sample_still_reaches_the_window as fn(),
-            ),
-            (
-                "snapshot_is_committed_before_observers_run",
-                snapshot_is_committed_before_observers_run as fn(),
-            ),
-            (
-                "panicking_window_observer_keeps_the_snapshot_and_the_tail",
-                panicking_window_observer_keeps_the_snapshot_and_the_tail as fn(),
-            ),
-            (
-                "a_failed_frame_keeps_the_applied_display",
-                a_failed_frame_keeps_the_applied_display as fn(),
-            ),
-            (
-                "foreign_thread_invalidation_wakes_the_owner",
-                foreign_thread_invalidation_wakes_the_owner as fn(),
-            ),
-            (
-                "a_surface_is_set_up_for_the_colour_of_its_window_s_display",
-                a_surface_is_set_up_for_the_colour_of_its_window_s_display as fn(),
-            ),
-        ],
-    );
-}
-
-#[test]
-fn window_display_observation_contract() {
-    crate::table_test::run_table(
-        "window_display_observation_contract",
-        &[
-            (
-                "moving_to_another_display_notifies_once",
-                moving_to_another_display_notifies_once as fn(),
-            ),
-            (
-                "refresh_change_of_own_display_notifies",
-                refresh_change_of_own_display_notifies as fn(),
-            ),
-            (
-                "other_displays_change_is_silent",
-                other_displays_change_is_silent as fn(),
-            ),
-            (
-                "unread_field_change_is_silent",
-                unread_field_change_is_silent as fn(),
-            ),
-            (
-                "several_changes_before_the_turn_deliver_the_last",
-                several_changes_before_the_turn_deliver_the_last as fn(),
-            ),
-            (
-                "new_secondary_window_starts_on_its_display",
-                new_secondary_window_starts_on_its_display as fn(),
-            ),
-            (
-                "window_opened_after_a_change_starts_with_the_new_period",
-                window_opened_after_a_change_starts_with_the_new_period as fn(),
-            ),
-            (
-                "closed_window_receives_nothing",
-                closed_window_receives_nothing as fn(),
-            ),
-        ],
     );
 }
 
@@ -702,6 +636,7 @@ fn assert_paced_by(gap: Duration, period: Duration, what: &str) {
     );
 }
 
+#[test]
 fn fallback_wake_follows_a_refresh_change_without_resize() {
     let rig = boot();
     let deadlines = wake_deadlines();
@@ -723,6 +658,7 @@ fn fallback_wake_follows_a_refresh_change_without_resize() {
     );
 }
 
+#[test]
 fn fallback_wake_returns_to_60_hz_when_the_period_becomes_unknown() {
     let rig = boot();
     let deadlines = wake_deadlines();
@@ -746,6 +682,7 @@ fn fallback_wake_returns_to_60_hz_when_the_period_becomes_unknown() {
     );
 }
 
+#[test]
 fn secondary_window_paces_by_its_own_display() {
     let rig = boot();
     rig.period(RIGHT, 8);
@@ -774,6 +711,7 @@ fn secondary_window_paces_by_its_own_display() {
     );
 }
 
+#[test]
 fn a_deadline_unanswered_for_ten_ms_is_abandoned_after_a_move_to_an_8_ms_display() {
     let rig = boot();
     rig.period(RIGHT, 8);
@@ -826,6 +764,7 @@ fn a_deadline_unanswered_for_ten_ms_is_abandoned_after_a_move_to_an_8_ms_display
 /// -                .flatten()
 /// +                Some(at)
 /// ```
+#[test]
 fn a_reveal_whose_frame_does_not_come_is_asked_for_once() {
     let rig = boot();
     let deadlines = wake_deadlines();
@@ -846,39 +785,10 @@ fn a_reveal_whose_frame_does_not_come_is_asked_for_once() {
     assert_eq!(frame_deadline(), None);
 }
 
-#[test]
-fn display_pacing_contract() {
-    crate::table_test::run_table(
-        "display_pacing_contract",
-        &[
-            (
-                "fallback_wake_follows_a_refresh_change_without_resize",
-                fallback_wake_follows_a_refresh_change_without_resize as fn(),
-            ),
-            (
-                "fallback_wake_returns_to_60_hz_when_the_period_becomes_unknown",
-                fallback_wake_returns_to_60_hz_when_the_period_becomes_unknown as fn(),
-            ),
-            (
-                "a_reveal_whose_frame_does_not_come_is_asked_for_once",
-                a_reveal_whose_frame_does_not_come_is_asked_for_once as fn(),
-            ),
-            (
-                "secondary_window_paces_by_its_own_display",
-                secondary_window_paces_by_its_own_display as fn(),
-            ),
-            (
-                "a_deadline_unanswered_for_ten_ms_is_abandoned_after_a_move_to_an_8_ms_display",
-                a_deadline_unanswered_for_ten_ms_is_abandoned_after_a_move_to_an_8_ms_display
-                    as fn(),
-            ),
-        ],
-    );
-}
-
 /// The runtime's demand for the display's highest rate reaches the window the
 /// presentation follows, and a native surface that replaces the one it rode on
 /// gets the request again.
+#[test]
 fn hint_is_reapplied_when_the_native_window_is_replaced_after_resume() {
     use flui_platform::FrameRateHint::{Default, High};
     use flui_runtime::frame_rate_demand::FrameRateDemand;
@@ -910,16 +820,5 @@ fn hint_is_reapplied_when_the_native_window_is_replaced_after_resume() {
         win.native.frame_rate_hints(),
         [High, High, Default, Default],
         "a released demand is what a replaced window is told, not the last raised one"
-    );
-}
-
-#[test]
-fn frame_rate_hint_contract() {
-    crate::table_test::run_table(
-        "frame_rate_hint_contract",
-        &[(
-            "hint_is_reapplied_when_the_native_window_is_replaced_after_resume",
-            hint_is_reapplied_when_the_native_window_is_replaced_after_resume as fn(),
-        )],
     );
 }

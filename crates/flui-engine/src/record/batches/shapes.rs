@@ -8,7 +8,7 @@ use super::{
     super::{
         command_ir::DrawRun,
         command_ir::DrawSegment,
-        state_stack::{Fitted, GpuStateStack, NotSnapped},
+        state_stack::{GpuStateStack, GridRect, NotSnapped},
         vertex::Vertex,
     },
     DrawBatcher, RecordTarget, ShaderGeometry,
@@ -122,8 +122,8 @@ pub(super) fn affine_rect_instance(
 
 /// The four device corners of a fitted rectangle, clockwise from the top
 /// left: the four-vertex route's rectangle on the grid (ADR-0425 §4).
-fn fitted_corners(fitted: &crate::record::state_stack::Fitted) -> [Point<f64>; 4] {
-    let device = fitted.device();
+fn fitted_corners(grid_rect: &crate::record::state_stack::GridRect) -> [Point<f64>; 4] {
+    let device = grid_rect.device();
     [
         Point::new(device.left(), device.top()),
         Point::new(device.right(), device.top()),
@@ -281,7 +281,9 @@ impl DrawBatcher {
                 // identity affine. Anti-aliasing selects the aliased flag only;
                 // a fitted edge has coverage 0 or 1 either way.
                 let mut instance = match state.fit_edges(rect) {
-                    Ok(fitted) => crate::record::instancing::RectInstance::rect(&fitted, color),
+                    Ok(grid_rect) => {
+                        crate::record::instancing::RectInstance::rect(&grid_rect, color)
+                    }
                     Err(NotSnapped::Thin) if !(rect.width() > 0.0 && rect.height() > 0.0) => {
                         return;
                     }
@@ -312,8 +314,8 @@ impl DrawBatcher {
                 // The instanced pipelines blend source-over. Under another mode a
                 // rectangle on the grid is two triangles cut to pixels, which any pass
                 // draws (`TessEdges::OnPixels`), and one between pixels is its path.
-                let fitted = match state.fit_edges(rect) {
-                    Ok(fitted) => fitted,
+                let grid_rect = match state.fit_edges(rect) {
+                    Ok(grid_rect) => grid_rect,
                     Err(_) if !(rect.width() > 0.0 && rect.height() > 0.0) => return,
                     Err(_) => {
                         self.draw_path(
@@ -325,7 +327,7 @@ impl DrawBatcher {
                         return;
                     }
                 };
-                let [tl, tr, br, bl] = fitted_corners(&fitted);
+                let [tl, tr, br, bl] = fitted_corners(&grid_rect);
                 let rgba = color.to_rgba_f32_array();
                 let vertices = [
                     Vertex {
@@ -517,12 +519,11 @@ impl DrawBatcher {
             if let Some(dashes) = &paint.dash_pattern
                 && let Some((centre, width)) = fitted_stroke(state, rrect.rect, paint.stroke_width)
             {
-                let length = |rrect: RRect| Path::from_rrect(rrect).measure().total_length();
                 let placed = RRect {
                     rect: centre,
                     ..rrect
                 };
-                let stretch = length(placed) / length(rrect);
+                let stretch = rrect_perimeter(placed) / rrect_perimeter(rrect);
                 let intervals = dashes.intervals.iter().map(|on| on * stretch).collect();
                 let paint = (paint.clone().with_stroke_width(width))
                     .with_dash(intervals, dashes.phase * stretch);
@@ -559,8 +560,8 @@ impl DrawBatcher {
             // The bounds go through the grid (ADR-0425 §4); the radii keep
             // their recorded values, clamped to the fitted size, and the corner
             // curves stay anti-aliased.
-            Ok(fitted) => {
-                let device = fitted.device();
+            Ok(grid_rect) => {
+                let device = grid_rect.device();
                 let packed = [
                     device.left() as f32,
                     device.top() as f32,
@@ -583,7 +584,7 @@ impl DrawBatcher {
                     .pixel_frame()
                     .expect("BUG: a fitted rectangle is fitted on a Direct grid")
                     .scale();
-                let placement = FittedPlacement::new(&fitted, scale);
+                let placement = FittedPlacement::new(&grid_rect, scale);
                 radius_scale = placement.radius_scale();
                 RectInstance::rounded_rect_corners(&placement, color, radii)
             }
@@ -967,7 +968,7 @@ impl DrawBatcher {
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         (outer, inner): (RRect, RRect),
-        placed: Result<(Fitted, Fitted), NotSnapped>,
+        placed: Result<(GridRect, GridRect), NotSnapped>,
         paint: &Paint,
     ) -> bool {
         super::bands::solid_source_over(paint)
@@ -988,7 +989,7 @@ impl DrawBatcher {
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         (outer, inner): (RRect, RRect),
-        placed: Result<(Fitted, Fitted), NotSnapped>,
+        placed: Result<(GridRect, GridRect), NotSnapped>,
         paint: &Paint,
     ) {
         let Some(ring) = super::rings::ring_path(&outer, &inner, placed) else {
@@ -1173,11 +1174,95 @@ impl DrawBatcher {
     }
 }
 
+/// Exact arc-length of one elliptical quadrant `(rx, ry)` (`rx > 0`, `ry > 0`) via symmetric
+/// 8-point Gauss-Legendre quadrature over `[0, pi/2]` (4 `sin_cos` evaluations on the stack,
+/// zero heap allocations).
+fn quarter_ellipse_length(rx: f64, ry: f64) -> f64 {
+    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
+    if rx == ry {
+        return FRAC_PI_2 * rx;
+    }
+    const NODES_WEIGHTS: [(f64, f64); 4] = [
+        (0.183_434_642_495_649_8, 0.362_683_783_378_362),
+        (0.525_532_409_916_329, 0.313_706_645_877_887_3),
+        (0.796_666_477_413_626_7, 0.222_381_034_453_374_48),
+        (0.960_289_856_497_536_3, 0.101_228_536_290_376_26),
+    ];
+    let mut sum = 0.0;
+    for (u, w) in NODES_WEIGHTS {
+        let (s, c) = (FRAC_PI_4 * (1.0 + u)).sin_cos();
+        let pair = (rx * c).hypot(ry * s) + (rx * s).hypot(ry * c);
+        sum += w * pair;
+    }
+    FRAC_PI_4 * sum
+}
+
+/// Allocation-free perimeter of `rrect` as [`Path::from_rrect`] lays its contour down:
+/// four normalized corner quadrants joined by the four straight sides.
+fn rrect_perimeter(rrect: RRect) -> f64 {
+    if !rrect.is_finite() {
+        return 0.0;
+    }
+    let fitted = if rrect.is_rect() {
+        RRect::from_rect(rrect.rect)
+    } else {
+        rrect.normalized()
+    };
+    let rect = fitted.bounding_rect();
+    let (l, t, r, b) = (rect.left(), rect.top(), rect.right(), rect.bottom());
+    let (tl, tr, br, bl) = (
+        fitted.top_left,
+        fitted.top_right,
+        fitted.bottom_right,
+        fitted.bottom_left,
+    );
+
+    let start = (l + tl.x, t);
+    let mut cur = start;
+    let mut total = 0.0;
+
+    total += ((r - tr.x) - cur.0).hypot(t - cur.1);
+    cur = if tr.x > 0.0 && tr.y > 0.0 {
+        total += quarter_ellipse_length(tr.x, tr.y);
+        (r, t + tr.y)
+    } else {
+        (r - tr.x, t)
+    };
+
+    total += (r - cur.0).hypot((b - br.y) - cur.1);
+    cur = if br.x > 0.0 && br.y > 0.0 {
+        total += quarter_ellipse_length(br.x, br.y);
+        (r - br.x, b)
+    } else {
+        (r, b - br.y)
+    };
+
+    total += ((l + bl.x) - cur.0).hypot(b - cur.1);
+    cur = if bl.x > 0.0 && bl.y > 0.0 {
+        total += quarter_ellipse_length(bl.x, bl.y);
+        (l, b - bl.y)
+    } else {
+        (l + bl.x, b)
+    };
+
+    total += (l - cur.0).hypot((t + tl.y) - cur.1);
+    cur = if tl.x > 0.0 && tl.y > 0.0 {
+        total += quarter_ellipse_length(tl.x, tl.y);
+        (l + tl.x, t)
+    } else {
+        (l, t + tl.y)
+    };
+
+    total += (start.0 - cur.0).hypot(start.1 - cur.1);
+    total
+}
+
 #[cfg(test)]
 mod tests {
-    use flui_foundation::geometry::{Offset, Rect};
+    use flui_foundation::geometry::{Offset, RRect, Radius, Rect};
+    use flui_painting::paint::Path;
 
-    use super::{GpuStateStack, fitted_stroke};
+    use super::{GpuStateStack, fitted_stroke, rrect_perimeter};
 
     /// Red-check: drop the comparison of the sides, and a stroke drawn at the width of its left
     /// side ends a pixel away from where the ink's far edge fits to.
@@ -1220,6 +1305,45 @@ mod tests {
                 stroke(by + 300.0),
                 Some((near.0 + 300.0, 2.0)),
                 "{by} across"
+            );
+        }
+    }
+
+    #[test]
+    fn rrect_perimeter_matches_path_measure_across_asymmetric_zero_and_negative_corners() {
+        let box_rect = Rect::from_xywh(12.5, -8.25, 140.0, 92.0);
+        let cases = [
+            // Plain sharp rectangle.
+            RRect::from_rect(box_rect),
+            // Uniform circular corners.
+            RRect::from_rect_circular(box_rect, 16.0),
+            // Oversized pill radii requiring normalization.
+            RRect::from_rect_circular(box_rect, 9999.0),
+            // Four distinct elliptical corners, including zero and negative radii.
+            RRect::from_rect_and_corners(
+                box_rect,
+                Radius::new(28.0, 11.0),
+                Radius::new(0.0, 15.0),
+                Radius::new(42.0, 31.0),
+                Radius::new(-10.0, 18.0),
+            ),
+            // Four distinct active elliptical corners of steep aspect ratios.
+            RRect::from_rect_and_corners(
+                box_rect,
+                Radius::new(50.0, 6.0),
+                Radius::new(8.0, 38.0),
+                Radius::new(33.0, 19.5),
+                Radius::new(14.25, 44.0),
+            ),
+        ];
+
+        for (idx, rrect) in cases.into_iter().enumerate() {
+            let fast = rrect_perimeter(rrect);
+            let measured = Path::from_rrect(rrect).measure().total_length();
+            let rel_err = (fast - measured).abs() / measured.max(1.0);
+            assert!(
+                rel_err < 1e-4,
+                "case {idx}: rrect_perimeter={fast} disagreed with PathMeasure={measured} (rel_err={rel_err})"
             );
         }
     }

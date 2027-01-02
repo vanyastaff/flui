@@ -5,49 +5,56 @@ use std::sync::Arc;
 
 use super::{FramePainter, READBACK_FORMAT, render_to_rgba, test_device_and_queue};
 
-pub(super) fn plugin_fonts_survive_format_replacement() {
+#[test]
+fn plugin_fonts_survive_format_replacement() {
     window_keeps_its_font_policy(
         crate::frame::protocol::FontSource::Plugin,
         FontsDisplaced::FormatChanged,
     );
 }
 
-pub(super) fn plugin_fonts_survive_domain_replacement() {
+#[test]
+fn plugin_fonts_survive_domain_replacement() {
     window_keeps_its_font_policy(
         crate::frame::protocol::FontSource::Plugin,
         FontsDisplaced::DomainReplaced,
     );
 }
 
-pub(super) fn ordinary_fonts_retain_sources_after_replacement() {
+#[test]
+fn ordinary_fonts_retain_sources_after_replacement() {
     window_keeps_its_font_policy(
         crate::frame::protocol::FontSource::Ordinary,
         FontsDisplaced::DomainReplaced,
     );
 }
 
-pub(super) fn plugin_fonts_survive_another_windows_ordinary_frame() {
+#[test]
+fn plugin_fonts_survive_another_windows_ordinary_frame() {
     window_keeps_its_font_policy(
         crate::frame::protocol::FontSource::Plugin,
         FontsDisplaced::OtherWindow,
     );
 }
 
-pub(super) fn ordinary_fonts_survive_another_windows_plugin_frame() {
+#[test]
+fn ordinary_fonts_survive_another_windows_plugin_frame() {
     window_keeps_its_font_policy(
         crate::frame::protocol::FontSource::Ordinary,
         FontsDisplaced::OtherWindow,
     );
 }
 
-pub(super) fn horizontal_glyph_bearings_do_not_overflow_before_clipping() {
+#[test]
+fn horizontal_glyph_bearings_do_not_overflow_before_clipping() {
     extreme_glyph_bearings_do_not_overflow_before_clipping(flui_foundation::geometry::Point::new(
         f64::from(i32::MIN),
         0.0,
     ));
 }
 
-pub(super) fn vertical_glyph_bearings_do_not_overflow_before_clipping() {
+#[test]
+fn vertical_glyph_bearings_do_not_overflow_before_clipping() {
     extreme_glyph_bearings_do_not_overflow_before_clipping(flui_foundation::geometry::Point::new(
         0.0,
         f64::from(i32::MIN),

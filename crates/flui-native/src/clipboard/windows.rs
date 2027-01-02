@@ -55,8 +55,10 @@ use windows::{
     core::w,
 };
 
-use self::session::{Opened, Stamp};
-use crate::clipboard::lane::{Queued, Requests, Task, Turn, clear_before_exit, refuse, report};
+use self::session::{ClipboardTurn, Stamp};
+use crate::clipboard::lane::{
+    QueuedRequest, Requests, Task, Turn, clear_before_exit, refuse, report,
+};
 use crate::clipboard::patience::OpenAttempts;
 use crate::host::{ExpiredClear, ExpiredEntry, ExpiringRecord, NativeClipboard};
 use crate::owner::panic_boundary::{AfterPanic, os_entry};
@@ -234,7 +236,7 @@ impl ClipboardThread {
 /// conversions and `tracing` events of a request (a subscriber is user code)
 /// and the delivery of its answer; the window's messages go through
 /// `os_entry`. So the loop has no failure to restart from.
-fn serve(window: HWND, wake: &OwnedHandle, requests: &Receiver<Queued>) {
+fn serve(window: HWND, wake: &OwnedHandle, requests: &Receiver<QueuedRequest>) {
     let mut trying: Option<(Turn, OpenAttempts)> = None;
     let mut expiring = ExpiringRecord::<Stamp>::default();
     loop {
@@ -243,7 +245,7 @@ fn serve(window: HWND, wake: &OwnedHandle, requests: &Receiver<Queued>) {
         }
         let mut retry_at = None;
         while let Some((turn, mut attempts)) = trying.take().or_else(|| next_turn(requests)) {
-            let Some(mut clipboard) = Opened::try_new(window, &mut expiring) else {
+            let Some(mut clipboard) = ClipboardTurn::try_new(window, &mut expiring) else {
                 if let Some(at) = attempts.failed(Instant::now()) {
                     trying = Some((turn, attempts));
                     retry_at = Some(at);
@@ -256,10 +258,10 @@ fn serve(window: HWND, wake: &OwnedHandle, requests: &Receiver<Queued>) {
                 continue;
             };
             let mut failure = FirstPanic::new();
-            let answered = turn.run(&mut clipboard, &mut failure);
+            let finished_task = turn.run(&mut clipboard, &mut failure);
             // The clipboard closes before the answer is delivered.
             clipboard.close();
-            answered.hand_over(&mut failure);
+            finished_task.hand_over(&mut failure);
             report(failure);
         }
         let timeout = retry_at.map_or(INFINITE, |at| {
@@ -281,7 +283,7 @@ fn serve(window: HWND, wake: &OwnedHandle, requests: &Receiver<Queued>) {
 
 /// The next request whose turn is in time, with its attempts to open the
 /// clipboard, whose patience counts from now; `None` once the queue is empty.
-fn next_turn(requests: &Receiver<Queued>) -> Option<(Turn, OpenAttempts)> {
+fn next_turn(requests: &Receiver<QueuedRequest>) -> Option<(Turn, OpenAttempts)> {
     loop {
         let request = requests.try_recv().ok()?;
         let now = Instant::now();

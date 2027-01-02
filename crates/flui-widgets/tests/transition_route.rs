@@ -13,7 +13,7 @@
 //! individually testable — rather than by awaiting the `AnimationRunFuture`
 //! `did_push` returns (ADR-0064). A handful that need the run to have real,
 //! not-yet-covered distance left (so a `reverse()` cannot collapse
-//! synchronously to `ReverseSettled`) pump a real `Vsync` instead; those say so.
+//! synchronously to `ReverseSettled`) pump the clock of the window instead; those say so.
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -21,17 +21,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
-use flui_animation::{Animation, AnimationStatus, Vsync};
+use flui_animation::{Animation, AnimationRegistry, AnimationStatus};
 use flui_view::prelude::*;
 
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 use flui_widgets::__test_access::{Navigator, NavigatorHandle, SimpleRoute};
 use flui_widgets::__test_access::{
     NavigatorProbe as _, RouteLifecycle, TransitionHandle, TransitionRoute,
 };
 use flui_widgets::SizedBox;
 
-use crate::common::harness::{Harness, mount};
+use flui_testing::scenario::Tester;
 
 // ============================================================================
 // HELPERS
@@ -60,13 +60,13 @@ fn transition_with_duration(
 }
 
 /// A navigator seeded with a plain first route.
-fn navigator() -> (NavigatorHandle, Harness) {
+fn navigator() -> (NavigatorHandle, Tester) {
     let handle = NavigatorHandle::new(flui_foundation::BuildPhase::default());
     handle.seed_initial(SimpleRoute::<i32>::new(|_ctx| {
         SizedBox::new(10.0, 10.0).into_view().boxed()
     }));
-    let harness = mount(Navigator::new(handle.clone()));
-    (handle, harness)
+    let t = Tester::mount(Navigator::new(handle.clone()));
+    (handle, t)
 }
 
 /// Drive a controller to `ForwardSettled` (entrance finished).
@@ -74,7 +74,7 @@ fn navigator() -> (NavigatorHandle, Harness) {
 /// `set_value` **cancels** the active run rather than completing its
 /// `AnimationRunFuture` — this helper drives `status`, not the future. A test that
 /// needs the future to resolve `Ok(())` through natural completion drives a
-/// real `Vsync` instead.
+/// real `AnimationRegistry` instead.
 fn complete(handle: &TransitionHandle) {
     let controller = handle.controller().expect("install created the controller");
     controller.set_value(1.0).expect("no build is running");
@@ -106,13 +106,13 @@ fn dismiss(handle: &TransitionHandle) {
 /// ```
 #[test]
 pub(crate) fn push_transition_parks_the_entry_in_pushing_until_the_controller_completes() {
-    let (navigator_handle, mut harness) = navigator();
+    let (navigator_handle, mut t) = navigator();
     let (route, animation) = transition("second");
     let top = {
         let _result = navigator_handle.push(route);
         navigator_handle.current().expect("a top route")
     };
-    harness.tick();
+    t.pump_for(Duration::ZERO);
 
     assert_eq!(
         navigator_handle.route_state(top),
@@ -122,13 +122,14 @@ pub(crate) fn push_transition_parks_the_entry_in_pushing_until_the_controller_co
     assert_eq!(navigator_handle.route_ids().len(), 2);
 
     complete(&animation);
-    harness.tick();
+    t.pump_for(Duration::ZERO);
 
     assert_eq!(
         navigator_handle.route_state(top),
         Some(RouteLifecycle::Idle),
         "the completed transition settled the entry"
     );
+    t.finish();
 }
 
 /// Popping a route while its own entrance is still animating cancels that
@@ -142,7 +143,7 @@ pub(crate) fn push_transition_parks_the_entry_in_pushing_until_the_controller_co
 /// resurrected to `Idle`: by the time the queued `RouteCommand::PushCompleted`
 /// is drained, the entry has already moved on.
 ///
-/// Needs a real, ticking `Vsync`: popping at `value == 0` (this file's usual
+/// Needs a clock that ticks: popping at `value == 0` (this file's usual
 /// hand-driven setup, which never advances the controller) would let
 /// `reverse()` collapse straight to `ReverseSettled` — an already-dismissed
 /// controller finalizing synchronously, a different shape from this one — so
@@ -158,28 +159,23 @@ pub(crate) fn push_transition_parks_the_entry_in_pushing_until_the_controller_co
 /// ```
 #[test]
 pub(crate) fn pop_mid_push_cancels_the_push_future_inside_the_flush_and_ends_popping() {
-    let vsync = Vsync::new();
     let navigator_handle = NavigatorHandle::new(flui_foundation::BuildPhase::default());
     navigator_handle.seed_initial(SimpleRoute::<i32>::new(|_ctx| {
         SizedBox::new(10.0, 10.0).into_view().boxed()
     }));
-    let mut laid = crate::common::lay_out_animated(
-        VsyncScope::new(vsync.clone(), Navigator::new(navigator_handle.clone())),
-        crate::common::tight(200.0, 200.0),
-        vsync,
-    );
+    let mut t = Tester::mount(Navigator::new(navigator_handle.clone()));
 
     let (route, _animation) = transition("second");
     navigator_handle.push(route);
     let top = navigator_handle.current().expect("a top route");
 
     // The first pump after a run starts only anchors `t = 0` for the
-    // registry's per-run clock (`Vsync`'s own doc); a second pump is what
+    // registry's per-run clock (`AnimationRegistry`'s own doc); a second pump is what
     // actually advances it.
-    laid.pump_for(Duration::ZERO);
+    t.pump_for(Duration::ZERO);
     // Halfway through the 300ms entrance: `Forward`, not yet `ForwardSettled` —
     // `reverse()` below has real distance to cover.
-    laid.pump_for(Duration::from_millis(150));
+    t.pump_for(Duration::from_millis(150));
     assert_eq!(
         navigator_handle.route_state(top),
         Some(RouteLifecycle::Pushing),
@@ -196,52 +192,52 @@ pub(crate) fn pop_mid_push_cancels_the_push_future_inside_the_flush_and_ends_pop
         Some(RouteLifecycle::Popping),
         "canceled by the pop, but popping — not resurrected to idle"
     );
+    t.finish();
 }
 
 #[test]
 pub(crate) fn scope_replacement_moves_an_existing_route_without_restarting_it() {
-    let old = Vsync::new();
-    let new = Vsync::new();
+    let mut t = Tester::mount(SizedBox::shrink());
+    let old = t.platform().animation_registry();
+    let new = AnimationRegistry::new();
     let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
     navigator.seed_initial(SimpleRoute::<i32>::new(|_ctx| {
         SizedBox::new(10.0, 10.0).into_view().boxed()
     }));
-    let tree = |vsync| VsyncScope::new(vsync, Navigator::new(navigator.clone()));
-    let mut laid = crate::common::lay_out_animated(
-        tree(old.clone()),
-        crate::common::tight(200.0, 200.0),
-        old.clone(),
-    );
+    let tree = |animation_registry| {
+        AnimationRegistryScope::new(animation_registry, Navigator::new(navigator.clone()))
+    };
+    t.replace_root(tree(old.clone()));
     let (route, animation) = transition("second");
     navigator.push(route);
     let controller = animation.controller().expect("installed controller");
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(90));
+    t.pump_for(Duration::ZERO);
+    t.pump_for(Duration::from_millis(90));
     let before = controller.value();
     assert!(before > 0.0 && before < 1.0);
 
-    laid.pump_widget(tree(new.clone()));
+    t.replace_root(tree(new.clone()));
     assert!(old.is_empty(), "the existing route releases its old clock");
     assert_eq!(new.len(), 1, "the existing route acquires the new clock");
-    laid.adopt_vsync(new.clone())
-        .expect("replacement clock admission");
-    laid.pump_for(Duration::ZERO);
+    let _clocked = old.attach_child(&new).expect("a scope of the window");
+    t.pump_for(Duration::ZERO);
     assert_eq!(
         controller.value(),
         before,
         "rebinding preserves the sampled elapsed time"
     );
-    laid.pump_for(Duration::from_millis(30));
+    t.pump_for(Duration::from_millis(30));
     assert!(
         controller.value() > before,
         "the new clock advances the existing run"
     );
 
-    laid.pump_widget(SizedBox::shrink());
+    t.replace_root(SizedBox::shrink());
     assert!(
         new.is_empty(),
         "unmount withdraws the route's registry seat"
     );
+    t.finish();
 }
 
 // ============================================================================
@@ -260,15 +256,16 @@ pub(crate) fn scope_replacement_moves_an_existing_route_without_restarting_it() 
 /// timeout catches it.
 #[test]
 pub(crate) fn status_listener_does_not_hold_a_lock_across_the_binding_call() {
-    let (navigator_handle, mut harness) = navigator();
+    let (navigator_handle, mut t) = navigator();
     let (route, animation) = transition("second");
     navigator_handle.push(route);
     complete(&animation);
-    harness.tick();
+    t.pump_for(Duration::ZERO);
     navigator_handle.pop();
     dismiss(&animation);
-    harness.tick();
+    t.pump_for(Duration::ZERO);
     assert_eq!(navigator_handle.route_ids().len(), 1);
+    t.finish();
 }
 
 // ============================================================================
@@ -283,26 +280,26 @@ pub(crate) fn status_listener_does_not_hold_a_lock_across_the_binding_call() {
 /// proxy: the hop's switch callback must not keep the proxy alive through the
 /// switch the proxy itself parents (`proxy -> switch -> callback -> proxy`).
 ///
-/// Red-check: capture the proxy strongly instead of a `Weak` in the `on_switched` callback of
+/// Red-check: capture `self.inner` strongly instead of a `Weak` in the `on_switched` callback of
 /// `TransitionRoute::update_secondary_animation`.
 /// ```diff
 /// src/navigator/transition_route.rs
-/// -            let proxy = Rc::downgrade(&self.inner.secondary);
-/// +            let proxy = Rc::clone(&self.inner.secondary);
+/// -            let inner_weak = Rc::downgrade(&self.inner);
+/// +            let inner_weak = Rc::clone(&self.inner);
 /// @@
-/// -                    if let Some(proxy) = proxy.upgrade() {
-/// +                    if let Some(proxy) = Some(Rc::clone(&proxy)) {
+/// -                    let Some(inner) = inner_weak.upgrade() else {
+/// +                    let Some(inner) = Some(Rc::clone(&inner_weak)) else {
 /// ```
 #[test]
 pub(crate) fn hopping_route_dropped_without_dispose_frees_proxy() {
     let (bottom, bottom_handle) = transition("bottom");
     let navigator_handle = NavigatorHandle::new(flui_foundation::BuildPhase::default());
     navigator_handle.seed_initial(bottom);
-    let mut harness = mount(Navigator::new(navigator_handle.clone()));
+    let mut t = Tester::mount(Navigator::new(navigator_handle.clone()));
 
     let (middle, middle_handle) = transition("middle");
     navigator_handle.push(middle);
-    harness.tick();
+    t.pump_for(Duration::ZERO);
     let middle_controller = middle_handle
         .controller()
         .expect("install created the controller");
@@ -313,7 +310,7 @@ pub(crate) fn hopping_route_dropped_without_dispose_frees_proxy() {
 
     let (top, _top_handle) = transition("top");
     navigator_handle.push_replacement(top);
-    harness.tick();
+    t.pump_for(Duration::ZERO);
     assert!(
         bottom_handle.secondary_is_hopping(),
         "the replacement starts at a different value while moving: a hop"
@@ -323,7 +320,7 @@ pub(crate) fn hopping_route_dropped_without_dispose_frees_proxy() {
     drop(middle_controller);
     drop(middle_handle);
     drop(bottom_handle);
-    drop(harness);
+    t.finish();
     drop(navigator_handle);
     assert!(
         proxy.upgrade().is_none(),
@@ -337,10 +334,10 @@ pub(crate) fn replacement_retains_near_zero_secondary_progress_until_crossing() 
         let (bottom, bottom_handle) = transition("bottom");
         let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
         navigator.seed_initial(bottom);
-        let mut harness = mount(Navigator::new(navigator.clone()));
+        let mut t = Tester::mount(Navigator::new(navigator.clone()));
         let (middle, middle_handle) = transition("middle");
         navigator.push(middle);
-        harness.tick();
+        t.pump_for(Duration::ZERO);
         let middle_controller = middle_handle.controller().expect("installed middle");
         middle_controller
             .set_value(progress)
@@ -350,7 +347,7 @@ pub(crate) fn replacement_retains_near_zero_secondary_progress_until_crossing() 
 
         let (replacement, replacement_handle) = transition("replacement");
         navigator.push_replacement(replacement);
-        harness.tick();
+        t.pump_for(Duration::ZERO);
         assert_eq!(
             secondary.value(),
             progress,
@@ -383,6 +380,7 @@ pub(crate) fn replacement_retains_near_zero_secondary_progress_until_crossing() 
             progress * 2.0,
             "the old route no longer owns the output"
         );
+        t.finish();
     }
 }
 
@@ -428,11 +426,11 @@ impl Drop for ReadsControllerOnDrop {
 pub(crate) fn dispose_releases_the_controller_slot_before_disposing_it() {
     let (done, finished) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let (navigator_handle, mut harness) = navigator();
+        let (navigator_handle, mut t) = navigator();
         let (route, animation) = transition("second");
         navigator_handle.push(route);
         complete(&animation);
-        harness.tick();
+        t.pump_for(Duration::ZERO);
 
         let reentered = Arc::new(AtomicBool::new(false));
         let probe = ReadsControllerOnDrop(Arc::clone(&reentered));
@@ -447,7 +445,7 @@ pub(crate) fn dispose_releases_the_controller_slot_before_disposing_it() {
 
         navigator_handle.pop();
         dismiss(&animation);
-        harness.tick();
+        t.pump_for(Duration::ZERO);
         REENTRANT_HANDLE.with(|slot| slot.borrow_mut().take());
 
         assert_eq!(navigator_handle.route_ids().len(), 1);

@@ -12,5 +12,5 @@
   refreshes as leave 60 a second or more: every second one of a 120 or 144 Hz display
   ([ADR-0518](/docs/adr/ADR-0518-on-a-machine-that-saves-energy-a-frame-is-shown-for-several-refreshes-and-the-host-tells-their-interval.md)).
 - **`flui-runtime`**: `UiRuntime::frame_interval` and `OwnerHost::presentation_frame_interval` replace `refresh_interval`
-  and `presentation_refresh_interval`: the time from one frame of the window to the next, which the deadline of a haptic,
-  the resampling of a pointer and the jank statistics go by.
+  and `presentation_refresh_interval`: the time from one frame of the window to the next, which the deadline of a haptic
+  and the jank statistics go by.

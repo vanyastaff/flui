@@ -21,7 +21,7 @@ struct InstanceInput {
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
-    @location(0) color: vec4<f32>,
+    @location(0) @interpolate(flat) color: vec4<f32>,
     /// Where the middle of the box lies, in device pixels from the first texel of the pass.
     @location(1) @interpolate(flat) middle: vec2<f32>,
     @location(2) @interpolate(flat) rect_size: vec2<f32>,

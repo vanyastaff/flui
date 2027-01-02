@@ -23,7 +23,7 @@ use parley::layout::PositionedLayoutItem;
 use parley::style::{FontFamily, FontFamilyName, StyleProperty};
 use parley::{FontContext, Layout, LayoutContext};
 
-#[path = "support/raster_recorded.rs"]
+#[path = "common/raster_recorded.rs"]
 mod raster_recorded;
 
 const ROBOTO: &[u8] = include_bytes!("../assets/fonts/Roboto-Regular.ttf");

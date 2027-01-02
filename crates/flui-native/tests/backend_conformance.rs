@@ -97,8 +97,8 @@ use flui_platform::PlatformInput;
 use flui_testing::backend_conformance::HostInput;
 use flui_testing::backend_conformance::{
     BackendUnderTest, ClockProfile, CompositionStep, ContactAction, ContactStep, KeyStep, PanStep,
-    PinchChange, PinchStep, Recorded, RecordingReplay, RowOutcome, Stamp, Step, StepKey, StepPhase,
-    TextInputPath, assert_backend_conforms, run_backend_conformance,
+    PinchChange, PinchStep, RecordedJournalEntry, RecordingReplay, RowOutcome, Stamp, Step,
+    StepKey, StepPhase, TextInputPath, assert_backend_conforms, run_backend_conformance,
 };
 
 const PEN: PointerKind = PointerKind::Pen { tool: PenTool::Tip };
@@ -778,6 +778,10 @@ impl PlatformHaptics for TableHaptics {
 /// One reading of the shared decoder: a pointer reading, or a scroll, which
 /// each backend assembles itself around the shared phase grammar.
 #[derive(Debug, Clone, Copy)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "test fixture enum carries NativeReading by value to stay Copy"
+)]
 enum Reading {
     Pointer(NativeReading),
     /// A key decoded by the backend's shared table, with the Shift the OS
@@ -1269,7 +1273,7 @@ impl BackendUnderTest for SharedAssembly {
         self.ime.focus(store)
     }
 
-    fn replay_recording(&mut self, session: &[Recorded]) -> RecordingReplay {
+    fn replay_recording(&mut self, session: &[RecordedJournalEntry]) -> RecordingReplay {
         journal_and_replay(self.profile.journal, self.fault, session)
     }
 }
@@ -1294,7 +1298,7 @@ struct Headless {
     assembly: SharedAssembly,
     _owner: OwnerPlatform,
     window: Rc<dyn HostWindow>,
-    handler: std::rc::Rc<flui_testing::window_handler::RecordingWindowHandler>,
+    handler: std::rc::Rc<flui_platform::testing::RecordingWindowHandler>,
     capabilities: InputCapabilities,
 }
 
@@ -1309,7 +1313,7 @@ impl Headless {
             }))
             .expect("headless owner");
         let owner: OwnerPlatform = saved.borrow_mut().take().expect("started owner");
-        let handler = flui_testing::window_handler::RecordingWindowHandler::new();
+        let handler = flui_platform::testing::RecordingWindowHandler::new();
         let window = owner
             .open_window(WindowOptions::default(), handler.clone())
             .expect("open")
@@ -1380,7 +1384,7 @@ impl BackendUnderTest for Headless {
             .take_calls()
             .into_iter()
             .filter_map(|call| match call {
-                flui_testing::window_handler::HandlerCall::Input(input) => {
+                flui_platform::testing::HandlerCall::Input(input) => {
                     Some(HostInput::Platform(input))
                 }
                 _ => None,
@@ -1403,7 +1407,7 @@ impl BackendUnderTest for Headless {
         self.assembly.focus_text_store(store)
     }
 
-    fn replay_recording(&mut self, session: &[Recorded]) -> RecordingReplay {
+    fn replay_recording(&mut self, session: &[RecordedJournalEntry]) -> RecordingReplay {
         self.assembly.replay_recording(session)
     }
 }
@@ -1424,7 +1428,7 @@ struct Win32Window {
 impl Win32Window {
     fn new() -> Self {
         let platform = flui_native::WindowsPlatform::try_new().expect("native Windows platform");
-        let handler = flui_testing::window_handler::RecordingWindowHandler::new();
+        let handler = flui_platform::testing::RecordingWindowHandler::new();
         let window = platform
             .open_window(WindowOptions::default(), handler.clone())
             .expect("a Win32 window");
@@ -1491,7 +1495,7 @@ impl BackendUnderTest for Win32Window {
         self.assembly.focus_text_store(store)
     }
 
-    fn replay_recording(&mut self, _session: &[Recorded]) -> RecordingReplay {
+    fn replay_recording(&mut self, _session: &[RecordedJournalEntry]) -> RecordingReplay {
         RecordingReplay::NotDriven(REAL_WINDOW_NOT_DRIVEN)
     }
 }
@@ -1516,7 +1520,7 @@ const RECORDING_ROWS: [&str; 4] = [
 fn journal_and_replay(
     backend: Backend,
     fault: Option<Fault>,
-    session: &[Recorded],
+    session: &[RecordedJournalEntry],
 ) -> RecordingReplay {
     #[cfg(debug_assertions)]
     {
@@ -1779,7 +1783,7 @@ impl BackendUnderTest for X11Decoder {
         self.ime.focus(store)
     }
 
-    fn replay_recording(&mut self, session: &[Recorded]) -> RecordingReplay {
+    fn replay_recording(&mut self, session: &[RecordedJournalEntry]) -> RecordingReplay {
         journal_and_replay(Backend::X11, None, session)
     }
 
@@ -1864,16 +1868,19 @@ impl BackendUnderTest for X11Decoder {
     }
 }
 
+#[test]
 fn x11_decoder_conforms() {
     assert_backend_conforms(&mut X11Decoder::new());
 }
 
+#[test]
 fn headless_conforms() {
     assert_backend_conforms(&mut Headless::new());
 }
 
 /// The real Win32 window holds every row but the recording rows, which it fails as not
 /// driven (`REAL_WINDOW_NOT_DRIVEN`).
+#[test]
 #[cfg(target_os = "windows")]
 fn win32_window_conforms() {
     use flui_testing::backend_conformance::FailureKind;
@@ -1899,38 +1906,47 @@ fn win32_window_conforms() {
     );
 }
 
+#[test]
 fn win32_decoders_conform() {
     assert_backend_conforms(&mut SharedAssembly::new(win32()));
 }
 
+#[test]
 fn win32_pen_decoders_conform() {
     assert_backend_conforms(&mut SharedAssembly::new(win32_pen()));
 }
 
+#[test]
 fn appkit_decoders_conform() {
     assert_backend_conforms(&mut SharedAssembly::new(appkit()));
 }
 
+#[test]
 fn uikit_decoders_conform() {
     assert_backend_conforms(&mut SharedAssembly::new(uikit()));
 }
 
+#[test]
 fn android_decoders_conform() {
     assert_backend_conforms(&mut SharedAssembly::new(android()));
 }
 
+#[test]
 fn android_api_23_conforms() {
     assert_backend_conforms(&mut SharedAssembly::new(android_api_23()));
 }
 
+#[test]
 fn android_without_view_conforms() {
     assert_backend_conforms(&mut SharedAssembly::new(android_without_view()));
 }
 
+#[test]
 fn web_decoders_conform() {
     assert_backend_conforms(&mut SharedAssembly::new(web()));
 }
 
+#[test]
 fn wayland_decoders_conform() {
     assert_backend_conforms(&mut SharedAssembly::new(wayland()));
 }
@@ -1950,7 +1966,7 @@ pub(crate) fn wayland_window_conforms() {
         return;
     }
     let platform = flui_native::WaylandPlatform::try_new().expect("the compositor answers");
-    let handler = flui_testing::window_handler::RecordingWindowHandler::new();
+    let handler = flui_platform::testing::RecordingWindowHandler::new();
     let window = platform
         .open_window(WindowOptions::default(), handler.clone())
         .expect("a Wayland window");
@@ -1984,28 +2000,6 @@ pub(crate) fn wayland_window_conforms() {
         ..wayland()
     }));
     flui_testing::window_commands::AdmitAndApply::close_for_cleanup(&*window);
-}
-
-#[test]
-fn every_backend_passes_the_conformance_table() {
-    super::run_table(
-        "backend conformance",
-        &[
-            ("headless", headless_conforms),
-            ("win32", win32_decoders_conform),
-            #[cfg(target_os = "windows")]
-            ("win32 window", win32_window_conforms),
-            ("win32_with_a_haptic_pen", win32_pen_decoders_conform),
-            ("appkit", appkit_decoders_conform),
-            ("uikit", uikit_decoders_conform),
-            ("android", android_decoders_conform),
-            ("android below API 24", android_api_23_conforms),
-            ("android without FluiView", android_without_view_conforms),
-            ("web", web_decoders_conform),
-            ("wayland", wayland_decoders_conform),
-            ("native x11", x11_decoder_conforms),
-        ],
-    );
 }
 
 /// The IME rows run on every input method path the table drives. A path the

@@ -15,9 +15,9 @@ use flui_painting::styling::Color;
 use flui_rendering::RenderObject;
 use flui_rendering::layout::Mounted;
 use flui_rendering::protocol::BoxProtocol;
-use flui_rendering::traits::Motion;
+use flui_rendering::traits::TransformMotion;
 use flui_testing::scenario::{HeldPointer, Tester};
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 use flui_view::navigation::RouteParseError;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{BoxedView, IntoView, ViewExt, ViewState};
@@ -40,14 +40,14 @@ const PAGE: f64 = 300.0;
 
 /// The motion each transform of the last frame states with its layer, one type of render object
 /// after another. A transform painted as an offset states none.
-pub(crate) fn stated_motions(t: &mut Tester) -> Vec<Motion> {
-    fn of<R: RenderObject<BoxProtocol>>(t: &mut Tester) -> Vec<Motion> {
+pub(crate) fn stated_motions(t: &mut Tester) -> Vec<TransformMotion> {
+    fn of<R: RenderObject<BoxProtocol>>(t: &mut Tester) -> Vec<TransformMotion> {
         t.frame()
-            .read_all::<R, Option<Motion>>(|node| {
+            .read_all::<R, Option<TransformMotion>>(|node| {
                 let effects = RenderObject::<BoxProtocol>::paint_effects(node, ASKED_AT)?;
                 // A stated track moves until the raster side reports it settled.
                 match effects.track {
-                    Some(_) => Some(Motion::Moving),
+                    Some(_) => Some(TransformMotion::Moving),
                     None => effects.transform.map(|transform| transform.motion()),
                 }
             })
@@ -102,7 +102,7 @@ pub(crate) fn a_rebuilt_transform_comes_to_rest_with_its_run() {
     t.pump_for(FRAME);
     t.pump_for(FRAME);
     assert!(
-        stated_motions(&mut t).contains(&Motion::Moving),
+        stated_motions(&mut t).contains(&TransformMotion::Moving),
         "the container's run states its translation moving: {:?}",
         stated_motions(&mut t)
     );
@@ -127,7 +127,7 @@ pub(crate) fn a_rebuilt_transform_comes_to_rest_with_its_run() {
         finger.move_to(&mut t, seq::point(point));
     }
     assert!(
-        stated_motions(&mut t).contains(&Motion::Moving),
+        stated_motions(&mut t).contains(&TransformMotion::Moving),
         "the held contact states the pan moving: {:?}",
         stated_motions(&mut t)
     );
@@ -159,7 +159,7 @@ pub(crate) fn a_rebuilt_transform_comes_to_rest_with_its_run() {
     t.pump_for(FRAME);
     let released = controller.value();
     assert!(
-        stated_motions(&mut t).contains(&Motion::Moving),
+        stated_motions(&mut t).contains(&TransformMotion::Moving),
         "the fling states the pan moving: {:?}",
         stated_motions(&mut t)
     );
@@ -175,11 +175,11 @@ pub(crate) fn a_rebuilt_transform_comes_to_rest_with_its_run() {
     // The reorderable list's lift.
     let (lifting, lifted) = crate::reorderable::lift_motions();
     assert!(
-        lifting.contains(&Motion::Moving),
+        lifting.contains(&TransformMotion::Moving),
         "the lift states its scale moving: {lifting:?}"
     );
     assert!(
-        !lifted.contains(&Motion::Moving) && lifted.contains(&Motion::AtRest),
+        !lifted.contains(&TransformMotion::Moving) && lifted.contains(&TransformMotion::AtRest),
         "the lifted scale is at rest: {lifted:?}"
     );
 }
@@ -210,7 +210,10 @@ pub(crate) fn two_viewers_of_one_controller_move_and_rest_together() {
     for x in [230.0, 200.0, 170.0, 150.0] {
         finger.move_to(&mut t, seq::point(at(x, 150.0)));
     }
-    assert_eq!(stated_motions(&mut t), [Motion::Moving, Motion::Moving]);
+    assert_eq!(
+        stated_motions(&mut t),
+        [TransformMotion::Moving, TransformMotion::Moving]
+    );
     t.pump_for(Duration::from_millis(300));
     finger.release(&mut t);
     t.pump();
@@ -247,7 +250,10 @@ pub(crate) fn a_viewer_given_another_controller_leaves_the_first_at_rest() {
     for x in [230.0, 200.0, 170.0, 150.0] {
         finger.move_to(&mut t, seq::point(at(x, 150.0)));
     }
-    assert_eq!(stated_motions(&mut t), [Motion::Moving, Motion::Moving]);
+    assert_eq!(
+        stated_motions(&mut t),
+        [TransformMotion::Moving, TransformMotion::Moving]
+    );
     let left = first.value();
 
     t.replace_root(page(&second));
@@ -256,7 +262,7 @@ pub(crate) fn a_viewer_given_another_controller_leaves_the_first_at_rest() {
     assert_ne!(second.value(), Matrix4::IDENTITY);
     assert_eq!(
         stated_motions(&mut t),
-        [Motion::Moving, Motion::AtRest],
+        [TransformMotion::Moving, TransformMotion::AtRest],
         "the second moves and the first is at rest"
     );
 
@@ -286,7 +292,7 @@ impl StatefulView for Spinner {
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> SpinnerState {
         let owner = AnimationController::builder(Duration::from_secs(1))
-            .build_on(VsyncScope::maybe_of(ctx).as_ref());
+            .build_on(AnimationRegistryScope::maybe_of(ctx).as_ref());
         owner
             .controller()
             .forward()
@@ -364,7 +370,7 @@ pub(crate) fn a_source_disposed_mid_run_leaves_no_moving_layer() {
     t.pump_for(FRAME);
     t.pump_for(FRAME);
     assert!(
-        stated_motions(&mut t).contains(&Motion::Moving),
+        stated_motions(&mut t).contains(&TransformMotion::Moving),
         "state: the run states its scale moving"
     );
     t.replace_root(empty());
@@ -391,7 +397,7 @@ pub(crate) fn a_source_disposed_mid_run_leaves_no_moving_layer() {
     t.pump_for(FRAME);
     t.pump_for(FRAME);
     assert!(
-        stated_motions(&mut t).contains(&Motion::Moving),
+        stated_motions(&mut t).contains(&TransformMotion::Moving),
         "route: the push states its page's scale moving"
     );
     t.replace_root(empty());
@@ -421,7 +427,7 @@ pub(crate) fn a_source_disposed_mid_run_leaves_no_moving_layer() {
     t.pump_for(FRAME);
     t.pump_for(FRAME);
     assert!(
-        stated_motions(&mut t).contains(&Motion::Moving),
+        stated_motions(&mut t).contains(&TransformMotion::Moving),
         "implicit: the run states its scale moving"
     );
     t.replace_root(empty());

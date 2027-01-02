@@ -11,12 +11,12 @@ use flui_foundation::ManualClock;
 use flui_native::testing::{HeadlessHostWindow, HeadlessPlatform};
 use flui_platform::{EventTime, PlatformWindow as _};
 use flui_protocol::client::{
-    Advanced, CallError, ClockReading, Connection, EndChecks, FRAME, Performed, VirtualClock,
+    ActionReport, CallError, ClockAdvance, ClockReading, Connection, EndChecks, FRAME, VirtualClock,
 };
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::input::{ActionSequence, InputParams};
 use flui_protocol::method::{
-    Addressed as _, InputInject, InputReleaseActions, WaitUntil, WindowMethod,
+    InputInject, InputReleaseActions, TargetsWindow as _, WaitUntil, WindowMethod,
 };
 use flui_protocol::report::{Check, Outcome, UnpassedCheck};
 use flui_protocol::session::{ClientRole, WindowParams};
@@ -67,9 +67,9 @@ const WINDOW_LIMIT: Duration = Duration::from_secs(5);
 /// it, as the end of [`Application::run`] ends one, and a panic that ended it fails that end
 /// (the check `run`).
 ///
-/// The renderer is a stand-in, so there is no frame to read or to compare with a golden, and the
-/// runner lists only its runtimes' share of what keeps the application busy, which a wait for
-/// settledness says of itself (`SettleScope::RuntimeOnly`).
+/// The renderer is a stand-in, so there is no frame to read or to compare with a golden. The
+/// runner composes both halves of settledness (`HostHalf::Complete`), so `wait.settled` reports
+/// `SettleScope::Complete` and waits on both runtime work and host-side background work.
 ///
 /// One run at a time per thread, as [`HeadlessRun`] has it.
 pub struct AppRun {
@@ -490,9 +490,9 @@ impl Connection for AppRun {
         )
     }
 
-    fn perform(&mut self, actions: &ActionSequence) -> Result<Performed, CallError> {
+    fn perform(&mut self, actions: &ActionSequence) -> Result<ActionReport, CallError> {
         self.call::<InputInject>(InputParams::new(self.window, actions.clone()))
-            .map(Performed::from)
+            .map(ActionReport::from)
     }
 
     fn now(&self) -> ClockReading {
@@ -581,7 +581,7 @@ impl Connection for AppRun {
 }
 
 impl VirtualClock for AppRun {
-    fn advance(&mut self, by: Duration) -> Result<Advanced, CallError> {
+    fn advance(&mut self, by: Duration) -> Result<ClockAdvance, CallError> {
         let before = self.frames();
         let open = self.open()?;
         let ran = open.app.run_until(by, || None::<()>);
@@ -592,7 +592,7 @@ impl VirtualClock for AppRun {
         }
         // A window that closed on the way presented what nobody counts any more.
         let frames = self.frames().zip(before);
-        Ok(Advanced::new(
+        Ok(ClockAdvance::new(
             frames.map_or(0, |(after, before)| after.saturating_sub(before)),
         ))
     }

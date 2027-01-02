@@ -80,7 +80,7 @@ impl ProtocolVersion {
 }
 
 /// The schema this build of the crate speaks.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 110);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 111);
 
 /// A published version that is not additive to the one before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,7 +238,7 @@ pub const BREAKING: &[Break] = &[
     Break {
         version: ProtocolVersion::new(0, 34),
         adr: "ADR-0401",
-        // A reload whose build is the one the app runs is `unchanged`, a value `Reloaded` had
+        // A reload whose build is the one the app runs is `unchanged`, a value `ReloadReply` had
         // no fallback for: an older client would refuse the whole report.
         renamed: &[],
         removed: &[],

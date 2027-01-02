@@ -125,7 +125,7 @@ fn a_frame_configures_its_surface_only_after_one_that_failed() {
 ///
 /// ```diff
 /// src/surface/slot.rs
-/// -            configured.owed_configures.configured();
+/// -            surface_settings.owed_configures.configured();
 /// ```
 #[test]
 fn a_resize_after_a_frame_that_failed_is_the_configure_it_owes() {
@@ -230,7 +230,7 @@ fn a_frame_drawn_again_without_a_list_configures_its_surface_once() {
 #[test]
 fn each_draw_of_a_frame_that_is_drawn_again_is_a_beat() {
     let own = Arc::new(crate::pulse::Pulse::default());
-    own.is_of_this_thread();
+    own.bind_to_this_thread();
     let mut window = Lending::open();
     let broken = |owner| {
         let mut builder = SceneBuilder::new();

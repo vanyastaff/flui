@@ -55,7 +55,7 @@ settled it; `exhausted_clock` when the frame clock ran out; `stopped` for an
 explicit `finish`. It joins the same stability boundary.
 
 A panic caught while the animation is already recovering from an earlier one
-(during a controller's transition delivery, its disposal or a Vsync tick) is
+(during a controller's transition delivery, its disposal or an AnimationRegistry tick) is
 reported once on `flui_animation::contained_panic` (`CONTAINED_PANIC_TARGET`)
 with its `phase`, `payload` text and the controller's `label`, instead of being
 dropped. The first failure is still the one resumed, and a report that panics
@@ -70,7 +70,7 @@ alive. Timed runs and finite repeats settle by construction, and an infinite
 repeat is meant to run forever, so neither is watched.
 
 There is no report of seats still registered when a registry closes. A
-presentation closes its registry (`VsyncDriver::prepare_close`) before it tears
+presentation closes its registry (`AnimationRegistryDriver::prepare_close`) before it tears
 down its element tree, so every widget's controller is still seated then and
 a close-time report would fire on every window close; and `prepare_close`
 disposes every seated controller, so no seat outlives its registry or keeps

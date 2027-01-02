@@ -109,7 +109,7 @@ flui-native = { workspace = true, features = ["native-capture"] }
 # Widget catalog: every runner wraps each root it attaches, the main window
 # and each secondary one, in `flui_widgets::app_root`, the catalog's keyboard
 # bindings. The UI runtime installs the presentation scopes itself
-# (`FocusTreeRoot`, `VsyncScope`, `GestureArenaScope` from
+# (`FocusTreeRoot`, `AnimationRegistryScope`, `GestureArenaScope` from
 # `flui_view::environment`) and names no widget. The layering allows app →
 # widgets (`docs/architecture.md`).
 flui-widgets = { workspace = true }
@@ -191,7 +191,7 @@ flui-engine = { workspace = true, features = ["vulkan"] }
 # A dev-only edge, and a dev-only CYCLE: flui-testing depends on this crate
 # normally, which cargo permits for dev-dependencies precisely so a lower crate
 # can use the test support built on it.
-flui-testing = { workspace = true }
+flui-testing = { workspace = true, features = ["conformance"] }
 # `CountingWaker`, the waker whose wakes a served-page test counts.
 flui-foundation = { workspace = true, features = ["testing"] }
 # The page transport, whose tests run on every host.

@@ -8,9 +8,9 @@ use flui::widgets::{ExcludeSemantics, SelectionArea};
 
 use super::Notice;
 use super::skin::Toggle;
-use crate::desk::{Desk, Said};
+use crate::desk::{AppReply, Desk};
 use crate::facts::{Facts, Property, frame};
-use crate::look::{Chosen, Look};
+use crate::look::{ChosenItem, Look};
 use crate::timeline::ChosenFrame;
 
 /// The pane of the properties.
@@ -37,11 +37,11 @@ impl StatefulView for FactsPane {
 impl ViewState<FactsPane> for FactsPaneState {
     fn build(&self, view: &FactsPane, ctx: &dyn BuildContext) -> impl IntoView {
         let desk = &view.desk;
-        let said = desk.said.get(ctx);
-        let parts = match desk.look.chosen.get(ctx) {
-            Some(Chosen::Frame(chosen)) => Self::of_frame(desk, &chosen, &said, ctx),
-            Some(Chosen::Node(_)) | None => match said {
-                Said::OfNode(facts) if !facts.is_empty() => self.of_node(desk, &facts, ctx),
+        let reply = desk.reply.get(ctx);
+        let parts = match desk.look.chosen_item.get(ctx) {
+            Some(ChosenItem::Frame(chosen)) => Self::of_frame(desk, &chosen, &reply, ctx),
+            Some(ChosenItem::Node(_)) | None => match reply {
+                AppReply::OfNode(facts) if !facts.is_empty() => self.of_node(desk, &facts, ctx),
                 _ => {
                     return Notice::new(
                         "Click a node of the tree, the picture or a frame to see its properties.",
@@ -101,7 +101,7 @@ impl FactsPaneState {
     fn of_frame(
         desk: &Desk,
         chosen: &ChosenFrame,
-        said: &Said,
+        reply: &AppReply,
         ctx: &dyn BuildContext,
     ) -> Vec<BoxedView> {
         let strip = desk.strip.get(ctx);
@@ -126,8 +126,8 @@ impl FactsPaneState {
                 None => frame::gestures(frame),
             },
         );
-        let code = match said {
-            Said::OfFrame(of, code) if of == chosen => Some(code),
+        let code = match reply {
+            AppReply::OfFrame(of, code) if of == chosen => Some(code),
             _ => None,
         };
         section(
@@ -187,7 +187,7 @@ impl StatelessView for Heading {
         let Self { look, facts } = self.clone();
         heading(&self.facts, ctx, move |ctx| {
             look.list(ctx, facts.tree)?;
-            look.choose(ctx, Some(Chosen::Node(facts.node.clone())))
+            look.choose(ctx, Some(ChosenItem::Node(facts.node.clone())))
         })
     }
 }

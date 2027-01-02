@@ -633,6 +633,60 @@ pub(crate) mod event_context_tests {
         t.finish();
     }
 
+    /// Rebuilding `Focus::on_key_event` and `CallbackShortcuts` swaps the active handler in place
+    /// on the hosted node and preserves managed-external handler retention when omitted.
+    #[test]
+    pub(crate) fn rebuilding_focus_key_handler_and_callback_shortcuts_updates_in_place() {
+        use std::cell::Cell;
+
+        use flui_interaction::focus::KeyEventResult;
+        use flui_widgets::CallbackShortcuts;
+
+        let heard = Rc::new(Cell::new(0_u32));
+        let node = FocusNode::with_debug_label("rebuilt-key-host");
+        let app = |step: u32| {
+            let recorded = Rc::clone(&heard);
+            let callback_recorded = Rc::clone(&heard);
+            let mut inner = Focus::new(SizedBox::new(40.0, 40.0)).focus_node(Rc::clone(&node));
+            if step < 3 {
+                inner = inner.on_key_event(move |_ctx, _event| {
+                    recorded.set(step * 10);
+                    KeyEventResult::Handled
+                });
+            }
+            CallbackShortcuts::new(inner).binding(
+                SingleActivator::character("s").control(),
+                move |_ctx| {
+                    callback_recorded.set(99);
+                },
+            )
+        };
+
+        let mut t = Tester::mount(app(1));
+        t.pump();
+        assert!(press_ctrl_s(&mut t, &node));
+        assert_eq!(heard.get(), 10);
+
+        t.replace_root(app(2));
+        t.pump();
+        assert!(press_ctrl_s(&mut t, &node));
+        assert_eq!(
+            heard.get(),
+            20,
+            "rebuilt Focus runs its updated on_key_event"
+        );
+
+        t.replace_root(app(3));
+        t.pump();
+        assert!(press_ctrl_s(&mut t, &node));
+        assert_eq!(
+            heard.get(),
+            20,
+            "a managed external node retains its installed key handler when a rebuild omits the override"
+        );
+        t.finish();
+    }
+
     /// A closure bound with `let` before it reaches `CallbackAction::new`
     /// names its borrowed intent through `callback_ref`.
     #[test]

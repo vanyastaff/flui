@@ -3,28 +3,28 @@
 # counts, not timings.
 
 [lazy_table_filter_3000]
-allocated_bytes = 840722
-allocations = 5229
-builds_run = 774
+allocated_bytes = 840266
+allocations = 5014
+builds_run = 814
 damage_full = 0
 damage_rects = 1
-elements_mounted = 360
-elements_rebuilt = 774
-elements_unmounted = 360
+elements_mounted = 380
+elements_rebuilt = 814
+elements_unmounted = 380
 frames_produced = 4
 hit_test_nodes_visited = 13
 instructions = 12689119
 layers_produced = 91
-layers_reused = 33
+layers_reused = 30
 layout_passes = 2
 layout_roots = 2
-nodes_laid_out = 256
-nodes_measured = 110
-nodes_painted = 360
+nodes_laid_out = 266
+nodes_measured = 115
+nodes_painted = 378
 paragraphs_shaped = 20
-reallocations = 80
-render_objects_created = 220
+reallocations = 87
+render_objects_created = 230
 scene_depth_updates = 0
-scene_nodes_visited = 6
-scene_ops = 5
+scene_nodes_visited = 5
+scene_ops = 4
 semantics_nodes_updated = 0

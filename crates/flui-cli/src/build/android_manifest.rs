@@ -14,7 +14,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::build::error::{BuildError, BuildResult};
-use crate::build::util::xml::xml_escape;
+use crate::build::xml::xml_escape;
 use crate::declarations::Declarations;
 
 /// FLUI's base manifest, with `{{app_name}}`, `{{lib_name}}`, `{{activity}}`,
@@ -62,6 +62,9 @@ pub(crate) struct ManifestFacts<'a> {
     /// Whether the application declares its languages, and so carries the
     /// resource that lists them ([`android_locales`](super::android_locales)).
     pub(crate) names_languages: bool,
+    /// Whether the application names an icon, and so carries it
+    /// ([`android_icon`](super::android_icon)).
+    pub(crate) has_icon: bool,
     /// The way up the activity starts (`[app] orientation`).
     pub(crate) orientation: Option<crate::orientation::AppOrientation>,
 }
@@ -106,6 +109,17 @@ pub(crate) fn render(facts: &ManifestFacts<'_>, declarations: &Declarations) -> 
                 &xml_escape(facts.application_id.as_manifest_text()),
                 declarations,
             ),
+        )
+        .replace(
+            "{{icon}}\n",
+            &if facts.has_icon {
+                format!(
+                    "        android:icon=\"{}\"\n",
+                    super::android_icon::REFERENCE
+                )
+            } else {
+                String::new()
+            },
         )
         .replace(
             "{{locale_config}}\n",
@@ -290,6 +304,7 @@ mod tests {
         lib_name: "notes",
         application_id: ApplicationId::Written("com.example.notes"),
         names_languages: true,
+        has_icon: true,
         orientation: None,
     };
 

@@ -85,7 +85,7 @@ pub(crate) fn no_app(why: String) -> ErrorObject {
 mod tests {
     use crate::hold::hold_for;
     use flui_foundation::testing::eventually;
-    use flui_protocol::reload::{ProcessFallback, ReloadReport, ReloadTier, Reloaded};
+    use flui_protocol::reload::{ProcessFallback, ReloadReply, ReloadReport, ReloadTier};
     use serde_json::json;
 
     use super::*;
@@ -130,7 +130,7 @@ mod tests {
                 .expect("the session file");
         };
         write(&credentials);
-        let report = ReloadReport::new(Reloaded::applied(ReloadTier::ProcessRestart), 7)
+        let report = ReloadReport::new(ReloadReply::applied(ReloadTier::ProcessRestart), 7)
             .fallback(ProcessFallback::NoOutcome { waited_ms: 10_000 });
         let answered = report.clone();
         let run = std::thread::spawn(move || {

@@ -12,9 +12,9 @@
 //! comes back as a live id.
 //!
 //! An arena closes a slot at its release: where the arena owns its
-//! circulation (a free list it re-lists at release), the closed slot stays
-//! off the list; where the storage owns circulation (the element tree's
-//! slab), the release is refused before any mutation and the occupant stays.
+//! circulation (a free list it re-lists at release, as in `RenderTree`,
+//! `ElementTree` and the signal arena), the closed slot stays off the list
+//! and never mints again.
 //!
 //! The peek and the commit are separate: the release's preflight
 //! ([`GenSlots::peek`]) happens before the release runs user code — an
@@ -107,11 +107,16 @@ impl<V: SlotStep> SlotCounter<V> {
     }
 
     /// Writes `value` into `slot`, growing the counter with `fill` up to it.
+    #[cfg(any(test, feature = "testing"))]
     fn seed(&mut self, slot: u32, value: V, fill: V) {
-        if slot as usize >= self.live.len() {
-            self.live.resize(slot as usize + 1, fill);
+        let index = usize::try_from(slot).expect("BUG: a slot index fits in usize");
+        let needed = index
+            .checked_add(1)
+            .expect("BUG: a seeded slot count fits in usize");
+        if index >= self.live.len() {
+            self.live.resize(needed, fill);
         }
-        self.live[slot as usize] = value;
+        self.live[index] = value;
     }
 }
 
@@ -335,6 +340,8 @@ impl GenSlots {
     /// A seed names a generation a packed key carries: zero names no
     /// generation and a value above [`Generation::LAST`] sets the reserved
     /// domain bit; either names a broken test fixture.
+    #[cfg(any(test, feature = "testing"))]
+    #[cfg_attr(docsrs, doc(cfg(feature = "testing")))]
     pub fn seed_generation(&mut self, slot: u32, generation: u32) {
         let generation =
             NonZeroU32::new(generation).expect("BUG: a generation is named by a non-zero u32");

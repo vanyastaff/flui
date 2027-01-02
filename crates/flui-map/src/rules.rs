@@ -2,7 +2,7 @@
 
 use flui_sdk::geometry::{EdgeInsets, Offset, Size};
 use flui_sdk::widgets::scene::{
-    DoubleTap, SceneReading, SceneRules, SceneStep, SceneStretch, Taken,
+    AppliedStep, DoubleTap, SceneReading, SceneRules, SceneStep, SceneStretch,
 };
 use flui_sdk::widgets::{Messages, ZoomIntent};
 
@@ -69,7 +69,7 @@ impl MapRules {
         pan: Offset<f64>,
         zoom: f64,
         turn: f64,
-    ) -> Option<Taken<Place>> {
+    ) -> Option<AppliedStep<Place>> {
         let view = self.view;
         let from = self.camera(place);
         if !zoom.is_finite() || !turn.is_finite() || !focal.is_finite() || !pan.is_finite() {
@@ -77,7 +77,7 @@ impl MapRules {
         }
         let zoom = self.zooms.zoom(Zoom::new(zoom), from, view);
         if zoom == from.zoom() && turn == 0.0 && pan == Offset::ZERO {
-            return Some(Taken {
+            return Some(AppliedStep {
                 place,
                 pan: Offset::ZERO,
                 log_scale: 0.0,
@@ -87,7 +87,7 @@ impl MapRules {
         // Fingers that turn clockwise bring what was to the left of the north up.
         let after = MapCamera::with_place_at(held, focal, view, zoom, from.bearing() - turn);
         let to = self.zooms.held(after, view);
-        Some(Taken {
+        Some(AppliedStep {
             place: self.moved(place, to),
             pan: Offset::ZERO,
             log_scale: (to.zoom().get() - from.zoom().get()) * std::f64::consts::LN_2,
@@ -98,7 +98,7 @@ impl MapRules {
 impl SceneRules for MapRules {
     type Place = Place;
 
-    fn after(&self, at: Place, step: SceneStep, _view: Size<f64>) -> Option<Taken<Place>> {
+    fn after(&self, at: Place, step: SceneStep, _view: Size<f64>) -> Option<AppliedStep<Place>> {
         let view = self.view;
         let from = self.camera(at);
         let zoom = from.zoom().get();
@@ -120,7 +120,7 @@ impl SceneRules for MapRules {
                         toward(wanted.dy - short.dy, wanted.dy),
                     )
                 };
-                Some(Taken {
+                Some(AppliedStep {
                     place: self.moved(at, place),
                     pan,
                     log_scale: 0.0,
@@ -221,7 +221,7 @@ mod tests {
     /// ```diff
     /// src/rules.rs
     ///          if zoom == from.zoom() && turn == 0.0 && pan == Offset::ZERO {
-    /// -            return Some(Taken {
+    /// -            return Some(AppliedStep {
     /// -                place,
     /// -                pan: Offset::ZERO,
     /// -                log_scale: 0.0,

@@ -10,7 +10,7 @@ use std::ops::Range;
 use parley::Line;
 
 use super::line_ends::{advance_in_line, hangs, in_text_order};
-use super::shape::Unpainted;
+use super::shape::NoBrush;
 use crate::typography::TextOverflow;
 
 /// What a cut hides whole or leaves whole: a cluster, or the clusters one ligature draws.
@@ -49,7 +49,7 @@ impl Unit {
 }
 
 /// Adds the units of `line`, a line of `text`, to `units`.
-pub(super) fn units_of(line: &Line<'_, Unpainted>, text: &str, units: &mut Vec<Unit>) {
+pub(super) fn units_of(line: &Line<'_, NoBrush>, text: &str, units: &mut Vec<Unit>) {
     for cluster in in_text_order(line) {
         let range = cluster.text_range();
         if cluster.is_ligature_continuation() && !units.is_empty() {
@@ -89,7 +89,7 @@ pub(super) fn hard_lines(units: &[Unit]) -> impl Iterator<Item = &[Unit]> {
 
 /// What a line shows in a box.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Fitted {
+pub(super) struct FittedLine {
     /// The units an ellipsis stands for, by their index in the line; `None` where the line
     /// is shown whole.
     pub(super) hidden: Option<Range<usize>>,
@@ -119,7 +119,7 @@ pub(super) fn fit(
     ellipsis: f32,
     overflow: TextOverflow,
     below: bool,
-) -> Fitted {
+) -> FittedLine {
     // The break that ends a line may move the pen, and no text ends there.
     let sum = sum.filter(|_| {
         line.last()
@@ -141,7 +141,7 @@ pub(super) fn fit(
     if !below && whole <= width {
         let shown = with_blanks.min(width).max(whole);
         let all = with_blanks <= width;
-        return Fitted {
+        return FittedLine {
             hidden: None,
             shown,
             hang: with_blanks - shown,
@@ -202,7 +202,7 @@ pub(super) fn fit(
     } else {
         (tail, with_blanks - whole)
     };
-    Fitted {
+    FittedLine {
         hidden: Some(head..tail),
         shown,
         hang,

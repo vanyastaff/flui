@@ -10,7 +10,7 @@ use flui_foundation::geometry::Point;
 use flui_interaction::drag::{DragPoint, DragView, DropReceiver, DropReceiverSlot};
 use flui_interaction::pointer::{HitMetadata, HitTestEntry, HitTestResult};
 use flui_platform::DragDropEvent;
-use flui_platform::transfer::data::{
+use flui_platform::transfer::{
     DataTransferOffer, DragTransport, DropConclusion, DropFeedback, RepresentationIndex,
     TransferActions, TransferError, TransferFormat, TransferLimits, TransferRequest,
 };
@@ -145,12 +145,11 @@ fn frame_failing_twice(later: LaterFailure) -> String {
         let target = dispatch
             .register_local_payload(Rc::new(DropReceiverSlot(Rc::new(AcceptsCopy))))
             .expect("active lane");
-        let representations: Arc<[_]> = Arc::from(vec![
-            flui_platform::transfer::data::RepresentationDescriptor {
+        let representations: Arc<[_]> =
+            Arc::from(vec![flui_platform::transfer::RepresentationDescriptor {
                 format: TransferFormat::Text,
                 declared_len: None,
-            },
-        ]);
+            }]);
         let offer = DataTransferOffer::new(
             DataTransferId::new_gen(0, Generation::FIRST),
             representations,
@@ -195,7 +194,7 @@ fn frame_failing_twice(later: LaterFailure) -> String {
     let failure = outcome.expect_err("the frame fails");
     // The next frame, with the OS healthy again, is not poisoned by either failure. A scene
     // lost in the sink is owed again; one the sink answered before the subscriber failed is not.
-    ui_runtime.wait_out_failure_retry_for_test();
+    ui_runtime.probe().wait_out_failure_retry();
     let next = flui_foundation::panic::catch(|| {
         ui_runtime.enter(|ui_runtime| ui_runtime.render_frame(&mut backend))
     })
@@ -208,14 +207,16 @@ fn frame_failing_twice(later: LaterFailure) -> String {
     failure.text().expect("a text payload").to_owned()
 }
 
-pub(crate) fn a_failed_withdrawal_outranks_a_scene_lost_in_the_sink() {
+#[test]
+fn a_failed_withdrawal_outranks_a_scene_lost_in_the_sink() {
     assert_eq!(
         frame_failing_twice(LaterFailure::SubmitSpanOpens),
         "withdrawal failure"
     );
 }
 
-pub(crate) fn a_failed_withdrawal_outranks_a_subscriber_failing_after_the_sink_answered() {
+#[test]
+fn a_failed_withdrawal_outranks_a_subscriber_failing_after_the_sink_answered() {
     assert_eq!(
         frame_failing_twice(LaterFailure::SubmitSpanExits),
         "withdrawal failure"
@@ -224,7 +225,8 @@ pub(crate) fn a_failed_withdrawal_outranks_a_subscriber_failing_after_the_sink_a
 
 /// Dropping a `UiRuntime` concludes any pending OS drop with `DropConclusion::Failed` and
 /// retires held drag items/observers individually under containment.
-pub(crate) fn dropping_runtime_concludes_pending_os_drop_and_retires_drag_entries() {
+#[test]
+fn dropping_runtime_concludes_pending_os_drop_and_retires_drag_entries() {
     use std::cell::RefCell;
 
     use flui_interaction::drag::{DragItem, DragObserver, DragStart};
@@ -232,7 +234,7 @@ pub(crate) fn dropping_runtime_concludes_pending_os_drop_and_retires_drag_entrie
 
     struct PendingDropTransport {
         conclusions: RefCell<Vec<(DataTransferId, DropConclusion)>>,
-        pending_sender: RefCell<Option<flui_platform::transfer::data::TransferCompleter>>,
+        pending_sender: RefCell<Option<flui_platform::transfer::TransferCompleter>>,
     }
 
     impl DragTransport for PendingDropTransport {
@@ -322,12 +324,11 @@ pub(crate) fn dropping_runtime_concludes_pending_os_drop_and_retires_drag_entrie
             .dispatch_handle()
             .register_local_payload(Rc::new(DropReceiverSlot(Rc::new(RequestsOnDrop))))
             .expect("active lane");
-        let representations: Arc<[_]> = Arc::from(vec![
-            flui_platform::transfer::data::RepresentationDescriptor {
+        let representations: Arc<[_]> =
+            Arc::from(vec![flui_platform::transfer::RepresentationDescriptor {
                 format: TransferFormat::Text,
                 declared_len: None,
-            },
-        ]);
+            }]);
         let offer = DataTransferOffer::new(offer_id, representations);
         let mut hit = move |_position, _kind| {
             let mut result = HitTestResult::new();

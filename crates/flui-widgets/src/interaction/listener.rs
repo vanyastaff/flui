@@ -191,6 +191,8 @@ impl RawCallbacks {
         let callback = match dispatch.local {
             PointerEvent::Down(_) => &self.down,
             PointerEvent::Up(_) => &self.up,
+            // It repeats a reading the callback has had.
+            PointerEvent::Move(update) if update.is_repeat() => return,
             PointerEvent::Move(update) if update.buttons.is_empty() => &self.hover,
             PointerEvent::Move(_) | PointerEvent::ButtonChange(_) => &self.moved,
             PointerEvent::Cancel(_) => &self.cancel,

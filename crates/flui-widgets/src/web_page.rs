@@ -12,9 +12,9 @@ use flui_platform::launch::LauncherCapability;
 use flui_platform::native_view::NativeViewEvent;
 use flui_platform::web_page::{
     HeldPage, Loading, PageEngine, PageMessage, PageShowing, PageState, PageStep, PageTarget,
-    Refusals, Shown, TextTooLong, WebPageCapability, WebPageRules,
+    Refusals, TextTooLong, WebContent, WebPageCapability, WebPageRules,
 };
-use flui_platform::{Told, Unsupported};
+use flui_platform::{EngineValue, Unsupported};
 use flui_view::UnmountHook;
 use flui_view::handler::value_callback;
 use flui_view::prelude::*;
@@ -28,11 +28,11 @@ use crate::NativeView;
 /// It is made in `create_state` and kept in the state. Its facts are signals of that state: they are
 /// read in `build`, in the window the state is of, for as long as the state lives. Another state
 /// reads the same page by [`shared_with`](Self::shared_with); a [`WebView`] shows it in any window
-/// as it is. A fact the engine never tells is [`Told::Never`]. Clones are the same page.
+/// as it is. A fact the engine never tells is [`EngineValue::Never`]. Clones are the same page.
 ///
 /// ```
 /// use flui_platform::http::HttpUrl;
-/// use flui_platform::Told;
+/// use flui_platform::EngineValue;
 /// use flui_platform::web_page::WebPageRules;
 /// use flui_widgets::prelude::*;
 /// use flui_widgets::{WebPage, WebView};
@@ -53,7 +53,7 @@ use crate::NativeView;
 /// impl ViewState<Help> for HelpState {
 ///     fn build(&self, _: &Help, ctx: &dyn BuildContext) -> impl IntoView {
 ///         let title = match self.0.title().get(ctx) {
-///             Told::Is(title) => title.to_string(),
+///             EngineValue::Is(title) => title.to_string(),
 ///             _ => "Help".to_owned(),
 ///         };
 ///         Column::new((
@@ -122,10 +122,10 @@ impl Hearing {
 /// page around it.
 #[derive(Clone, Copy)]
 struct Facts {
-    shown: Signal<Told<Shown>>,
-    title: Signal<Told<Rc<str>>>,
-    can_go_back: Signal<Told<bool>>,
-    can_go_forward: Signal<Told<bool>>,
+    shown: Signal<EngineValue<WebContent>>,
+    title: Signal<EngineValue<Rc<str>>>,
+    can_go_back: Signal<EngineValue<bool>>,
+    can_go_forward: Signal<EngineValue<bool>>,
     loading: Signal<Loading>,
     engine: Signal<PageEngine>,
     refusals: Signal<Refusals>,
@@ -270,25 +270,25 @@ impl WebPage {
 
     /// What the page shows, not what it was asked for.
     #[must_use]
-    pub fn shown(&self) -> Signal<Told<Shown>> {
+    pub fn shown(&self) -> Signal<EngineValue<WebContent>> {
         self.0.told.shown
     }
 
     /// Its title.
     #[must_use]
-    pub fn title(&self) -> Signal<Told<Rc<str>>> {
+    pub fn title(&self) -> Signal<EngineValue<Rc<str>>> {
         self.0.told.title
     }
 
     /// Whether [`go_back`](Self::go_back) leads somewhere.
     #[must_use]
-    pub fn can_go_back(&self) -> Signal<Told<bool>> {
+    pub fn can_go_back(&self) -> Signal<EngineValue<bool>> {
         self.0.told.can_go_back
     }
 
     /// Whether [`go_forward`](Self::go_forward) leads somewhere.
     #[must_use]
-    pub fn can_go_forward(&self) -> Signal<Told<bool>> {
+    pub fn can_go_forward(&self) -> Signal<EngineValue<bool>> {
         self.0.told.can_go_forward
     }
 
@@ -523,8 +523,8 @@ impl ViewState<WebView> for WebViewState {
                 (Some(number), place)
             }
         };
-        if let Some(placeholder) = view.placeholder.as_ref() {
-            place = place.placeholder(placeholder.clone());
+        if let Some(placeholder) = view.placeholder.get() {
+            place = place.placeholder(placeholder);
         }
         PagePlace {
             key: ValueKey::new((self.pages, number)),

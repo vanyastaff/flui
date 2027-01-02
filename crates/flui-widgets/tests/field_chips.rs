@@ -34,7 +34,7 @@ const FIELD: &str = "Recipients";
 
 /// What the chips of a test share with it.
 #[derive(Default)]
-struct Kept {
+struct ChipLog {
     /// How many children have been given a state.
     states: Cell<u32>,
     /// How often a content was asked for its child.
@@ -47,15 +47,15 @@ struct Kept {
 /// A person a message is sent to: a name, and a button that takes the person out.
 struct Person {
     name: &'static str,
-    kept: Rc<Kept>,
+    chip_log: Rc<ChipLog>,
     _alive: Rc<()>,
 }
 
 impl PlaceholderContent for Person {
     fn build(&self, placeholder: PlaceholderHandle) -> BoxedView {
-        self.kept.builds.set(self.kept.builds.get() + 1);
-        self.kept.handles.borrow_mut().push(placeholder.clone());
-        let in_build = self.kept.in_build.borrow_mut().take();
+        self.chip_log.builds.set(self.chip_log.builds.get() + 1);
+        self.chip_log.handles.borrow_mut().push(placeholder.clone());
+        let in_build = self.chip_log.in_build.borrow_mut().take();
         if let Some(run) = in_build {
             run();
         }
@@ -68,7 +68,7 @@ impl PlaceholderContent for Person {
         Row::new((
             Tag {
                 name: self.name,
-                kept: Rc::clone(&self.kept),
+                chip_log: Rc::clone(&self.chip_log),
             },
             GestureDetector::new()
                 .on_tap(move |_ctx| {
@@ -87,7 +87,7 @@ impl PlaceholderContent for Person {
 #[derive(Clone, StatefulView)]
 struct Tag {
     name: &'static str,
-    kept: Rc<Kept>,
+    chip_log: Rc<ChipLog>,
 }
 
 struct TagState(u32);
@@ -96,8 +96,8 @@ impl StatefulView for Tag {
     type State = TagState;
 
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> TagState {
-        let number = self.kept.states.get() + 1;
-        self.kept.states.set(number);
+        let number = self.chip_log.states.get() + 1;
+        self.chip_log.states.set(number);
         TagState(number)
     }
 }
@@ -111,7 +111,7 @@ impl ViewState<Tag> for TagState {
 /// A controller, and what its chips share with the test.
 struct Party {
     controller: TextEditingController,
-    kept: Rc<Kept>,
+    chip_log: Rc<ChipLog>,
     alive: Rc<()>,
 }
 
@@ -120,7 +120,7 @@ impl Party {
     fn of(written: &'static str) -> Self {
         let party = Self {
             controller: TextEditingController::new(),
-            kept: Rc::default(),
+            chip_log: Rc::default(),
             alive: Rc::default(),
         };
         let mut value = EditingText::default();
@@ -142,7 +142,7 @@ impl Party {
     fn person(&self, name: &'static str) -> Person {
         Person {
             name,
-            kept: Rc::clone(&self.kept),
+            chip_log: Rc::clone(&self.chip_log),
             _alive: Rc::clone(&self.alive),
         }
     }
@@ -208,7 +208,7 @@ fn a_field_builds_one_inline_child_per_placeholder_in_its_value() {
         let party = Party::of("to {Ada}, \u{FFFC}{Grace}.");
         let mut t = mounted(party.field().lines(lines));
         assert_eq!(tags(&mut t).len(), 2, "two people");
-        assert_eq!(party.kept.states.get(), 2, "{lines:?}");
+        assert_eq!(party.chip_log.states.get(), 2, "{lines:?}");
         let value = party.controller.value();
         for (placeholder, name) in value.placeholders().zip(["Ada 1", "Grace 2"]) {
             let at = placeholder.offset();
@@ -255,7 +255,7 @@ fn a_chip_removes_itself_through_its_handle() {
         assert_eq!(party.written(), "to , *");
         t.expect(&find::text("Ada 1"), gone());
         t.expect(&find::text("Grace 2"), exists());
-        let handle = party.kept.handles.borrow()[0].clone();
+        let handle = party.chip_log.handles.borrow()[0].clone();
         assert!(!handle.remove(), "the value does not hold it");
 
         assert!(party.controller.undo());
@@ -272,7 +272,7 @@ fn a_chip_removes_itself_through_its_handle() {
 
     let party = Party::of("{Ada}");
     mounted(party.field()).finish();
-    let handle = party.kept.handles.borrow()[0].clone();
+    let handle = party.chip_log.handles.borrow()[0].clone();
     drop(party);
     assert!(!handle.remove(), "the controller is gone");
 }
@@ -281,14 +281,14 @@ fn a_chip_removes_itself_through_its_handle() {
 /// there only while the field takes edits.
 struct Contact {
     name: &'static str,
-    kept: Rc<Kept>,
+    chip_log: Rc<ChipLog>,
     opened: Rc<Cell<u32>>,
     node: Rc<FocusNode>,
 }
 
 impl PlaceholderContent for Contact {
     fn build(&self, placeholder: PlaceholderHandle) -> BoxedView {
-        self.kept.handles.borrow_mut().push(placeholder.clone());
+        self.chip_log.handles.borrow_mut().push(placeholder.clone());
         let opened = Rc::clone(&self.opened);
         let open = GestureDetector::new()
             .on_tap(move |_ctx| opened.set(opened.get() + 1))
@@ -296,7 +296,7 @@ impl PlaceholderContent for Contact {
         Row::new((
             Tag {
                 name: self.name,
-                kept: Rc::clone(&self.kept),
+                chip_log: Rc::clone(&self.chip_log),
             },
             Focus::new(open).focus_node(Rc::clone(&self.node)),
             RemoveButton {
@@ -346,7 +346,7 @@ fn with_a_contact(written: &'static str) -> (Party, Rc<Cell<u32>>, Rc<FocusNode>
     let (opened, node) = (Rc::default(), FocusNode::with_debug_label("a contact"));
     let contact = Contact {
         name: "Ada",
-        kept: Rc::clone(&party.kept),
+        chip_log: Rc::clone(&party.chip_log),
         opened: Rc::clone(&opened),
         node: Rc::clone(&node),
     };
@@ -386,7 +386,7 @@ fn a_chip_does_in_a_field_what_the_field_lets_it_do() {
     };
     let mut t = Tester::mount(field(true, false));
     let (open, remove) = (find::button("Open Ada"), find::button("Remove Ada"));
-    let first = party.kept.handles.borrow()[0].clone();
+    let first = party.chip_log.handles.borrow()[0].clone();
     assert!(first.takes_edits());
     t.expect(&remove, exists());
     let _ = node.request_focus();
@@ -698,16 +698,20 @@ fn a_narrower_field_stays_at_the_chip_that_holds_the_focus() {
 /// side of the chip it is nearer to, and a double tap selects the chip.
 #[test]
 fn a_press_on_a_label_of_a_chip_is_the_fields() {
-    struct Label(Rc<Kept>);
+    struct Label(Rc<ChipLog>);
     impl PlaceholderContent for Label {
         fn build(&self, _placeholder: PlaceholderHandle) -> BoxedView {
-            let kept = Rc::clone(&self.0);
-            Tag { name: "Ada", kept }.boxed()
+            let chip_log = Rc::clone(&self.0);
+            Tag {
+                name: "Ada",
+                chip_log,
+            }
+            .boxed()
         }
     }
 
     let party = Party::of("to ");
-    let label = Label(Rc::clone(&party.kept));
+    let label = Label(Rc::clone(&party.chip_log));
     party
         .controller
         .insert_placeholder(label)
@@ -734,7 +738,7 @@ fn a_press_on_a_label_of_a_chip_is_the_fields() {
 fn a_chip_with_a_remove_button_does_not_keep_its_controller() {
     let Party {
         controller,
-        kept,
+        chip_log,
         alive,
     } = Party::of("to {Ada}");
     let node = FocusNode::with_debug_label("a field with a person");
@@ -743,7 +747,10 @@ fn a_chip_with_a_remove_button_does_not_keep_its_controller() {
     drop(controller);
     assert_eq!(Rc::strong_count(&alive), 2, "the field shows it");
     t.finish();
-    assert!(!kept.handles.borrow().is_empty(), "a handle is still held");
+    assert!(
+        !chip_log.handles.borrow().is_empty(),
+        "a handle is still held"
+    );
     assert_eq!(Rc::strong_count(&alive), 1, "nothing can show it");
 }
 
@@ -851,7 +858,7 @@ fn an_obscured_field_masks_a_placeholder_and_builds_no_child() {
         frame.read_all::<RenderEditable, _>(|field: &RenderEditable| field.plain_text().to_owned());
     assert_eq!(shown[0].1, "\u{2022}\u{2022}\u{2022}");
     assert!(tags(&mut t).is_empty(), "nobody is named");
-    assert_eq!(party.kept.builds.get(), 0);
+    assert_eq!(party.chip_log.builds.get(), 0);
 
     // Shown plain and masked again, over the same value.
     t.replace_root(Constrain::loose(Size::new(600.0, 300.0)).child(party.field()));
@@ -962,7 +969,7 @@ fn a_content_that_edits_the_controller_as_it_builds_shows_the_edit() {
     let party = Party::of("to {Ada}");
     let own = party.controller.clone();
     let grace = party.person("Grace");
-    *party.kept.in_build.borrow_mut() = Some(Box::new(move || {
+    *party.chip_log.in_build.borrow_mut() = Some(Box::new(move || {
         own.insert_placeholder(grace).expect("an id is left");
     }));
     let mut t = mounted(party.field());
@@ -984,11 +991,11 @@ fn a_content_that_edits_the_controller_as_it_builds_shows_the_edit() {
 fn a_content_whose_build_panics_leaves_the_value_and_the_next_build() {
     let party = Party::of("to {Ada}");
     let mut t = mounted(party.field());
-    *party.kept.in_build.borrow_mut() = Some(Box::new(|| panic!("the content's build failed")));
+    *party.chip_log.in_build.borrow_mut() = Some(Box::new(|| panic!("the content's build failed")));
     party.controller.insert_str("x");
     let pumped = flui_foundation::panic::catch(|| t.pump());
     drop(pumped);
-    assert!(party.kept.in_build.borrow().is_none(), "it ran");
+    assert!(party.chip_log.in_build.borrow().is_none(), "it ran");
     assert_eq!(party.written(), "to *x");
     party.controller.insert_str("y");
     t.pump();

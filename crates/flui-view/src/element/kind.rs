@@ -1,32 +1,11 @@
-//! Closed `ElementKind` discriminated union for element storage.
+//! Sealed `ElementKind` handle for element storage.
 //!
-//! The enum gives each behavior family a type-discriminated home. It is a
-//! storage and match surface: `element` and `element_mut` erase every variant
-//! to `&dyn ElementBase`, and the lifecycle path runs through that trait object.
-//!
-//! # Why closed variants and not one?
-//!
-//! `Box<dyn ElementBase>` storage paired with a runtime
-//! `downcast_ref::<V>()` emits `tracing::warn!` on type mismatch and
-//! continues with stale state. `ElementKind` makes the behavior family a
-//! closed, matchable fact instead of something recovered by downcasting.
-//! Arity-class dispatch lives at the outer match site because an enum variant
-//! cannot introduce a generic parameter the outer enum does not carry.
-//!
-//! `#[non_exhaustive]`: future variants (e.g. an `Async` or
-//! `Suspense` family) can land without a breaking change.
-//!
-//! # Sub-trait surface
-//!
-//! Each variant boxes a domain-specific `*ElementBase` trait object
-//! rather than a bare `Box<dyn ElementBase>`. The sub-traits all
-//! extend `ElementBase`, so all the lifecycle / mount / update
-//! methods remain available through the sub-trait reference (Rust's
-//! supertrait coercion). Concrete element types (`StatelessElement<V>`,
-//! `StatefulElement<V>`, etc.) gain the sub-trait via blanket impls
-//! below — adding a new behavior in the future only requires one new
-//! blanket-impl line, not a new variant in this enum (the variant set
-//! is closed at the BEHAVIOR FAMILY level, not at the per-`V` level).
+//! `ElementKind` wraps a single `Box<dyn ElementBase>` (`16 B`, with `Option<ElementKind>` also
+//! `16 B` through the box pointer niche), while gating every constructor on one of the seven
+//! closed `*ElementBase` family sub-traits (`StatelessElementBase`, `StatefulElementBase`,
+//! `ProxyElementBase`, `InheritedElementBase`, `NotificationElementBase`, `RenderElementBase`,
+//! `RootElementBase`). Callers borrow `&dyn ElementBase` or `&mut dyn ElementBase` directly in one
+//! dereference without an enum discriminant word or a 7-way dispatch branch.
 
 use flui_foundation::panic::FirstPanic;
 use flui_rendering::lazy::LazySlot;
@@ -40,7 +19,7 @@ use super::{
         RenderBehavior, StatefulBehavior, StatelessBehavior,
     },
     stateful_render::StatefulRenderBehavior,
-    unified::Element,
+    typed_element::Element,
 };
 use crate::view::{
     AnimatedView, ElementBase, InheritedView, ParentDataView, ProxyView, RenderView,
@@ -55,55 +34,50 @@ use crate::view::{
 ///
 /// Blanket impl below tags every `StatelessElement<V> =
 /// Element<V, Single, StatelessBehavior>` automatically; no widget
-/// author writes this trait by hand. The trait is the marker that gives
-/// the [`ElementKind::Stateless`] variant a type-discriminated home.
+/// author writes this trait by hand. The trait gates
+/// [`ElementKind::from_stateless`].
 pub trait StatelessElementBase: ElementBase {}
 
 /// `ElementBase`-equivalent surface tagging a stateful element.
 ///
-/// Companion to [`ElementKind::Stateful`]. See [`StatelessElementBase`]
+/// Gates [`ElementKind::from_stateful`]. See [`StatelessElementBase`]
 /// for the rationale.
 pub trait StatefulElementBase: ElementBase {}
 
 /// `ElementBase`-equivalent surface tagging a proxy (single-child
 /// pass-through) element.
 ///
-/// Companion to [`ElementKind::Proxy`].
+/// Gates [`ElementKind::from_proxy`].
 pub trait ProxyElementBase: ElementBase {}
 
 /// `ElementBase`-equivalent surface tagging an inherited element.
 ///
-/// Companion to [`ElementKind::Inherited`]. What the element publishes is read
-/// through [`ElementBase::as_inherited`]; this trait is just the discriminator
-/// that lets the reconciler route an inherited element through its sub-trait
-/// reference.
+/// Gates [`ElementKind::from_inherited`]. What the element publishes is read
+/// through [`ElementBase::as_inherited`].
 pub trait InheritedElementBase: ElementBase {}
 
 /// `ElementBase`-equivalent surface tagging a render element.
 ///
-/// Render elements are all `Variable`-arity (`Element<V, Variable, …>`),
-/// so the trait is not parameterised by arity; the discriminator the
-/// reconciler routes on is the variant itself.
+/// Render elements are all `Variable`-arity (`Element<V, Variable, ...>`);
+/// gates [`ElementKind::from_render`].
 pub trait RenderElementBase: ElementBase {}
 
 /// `ElementBase`-equivalent surface tagging the render-tree ROOT element.
 ///
-/// Companion to [`ElementKind::Root`]. The root (`RootRenderElement`)
+/// Gates [`ElementKind::from_root`]. The root (`RootRenderElement`)
 /// is a first-class
 /// element *kind*, not a behavior-family element: it owns the `PipelineOwner`
 /// and bootstraps the render tree, so it neither composes a `View`-behavior nor
-/// fits the `Element<V, A, Behavior>` shape. A dedicated sealed sub-trait keeps
-/// it out of the behavior taxonomy without an unsealed `Box<dyn ElementBase>`.
+/// fits the `Element<V, A, Behavior>` shape. A dedicated sub-trait keeps
+/// it out of the behavior taxonomy without an unsealed `Box<dyn ElementBase>` constructor.
 pub trait RootElementBase: ElementBase {}
 
 /// `ElementBase`-equivalent surface tagging an element that handles bubbling
 /// notifications.
 ///
-/// Companion to [`ElementKind::Notification`]. Notification listener elements
+/// Gates [`ElementKind::from_notification`]. Notification listener elements
 /// override [`ElementBase::on_notification`] to translate the object-safe
-/// `(TypeId, &dyn Any)` dispatch shape into their typed callback. They are a
-/// distinct family because neither stateless nor render behavior owns that
-/// interception hook.
+/// `(TypeId, &dyn Any)` dispatch shape into their typed callback.
 pub trait NotificationElementBase: ElementBase {}
 
 // ----------------------------------------------------------------------------
@@ -198,46 +172,60 @@ where
 impl RootElementBase for crate::view::RootRenderElement {}
 
 // ============================================================================
-// ElementKind closed enum
+// ElementKind compact storage handle
 // ============================================================================
 
-/// Closed discriminated union over element behavior families.
-///
-/// The variant set is a typed record of the behavior family, so the
-/// `View::can_update` mismatch path matches on it instead of downcasting.
-/// `element` and `element_mut` erase every variant to `&dyn ElementBase`.
-///
-/// Variants are pinned at the behavior-FAMILY level — adding a new
-/// `StatelessView` impl does not introduce a new variant; it picks up
-/// the existing [`ElementKind::Stateless`] route via the blanket impl
-/// of [`StatelessElementBase`] for `Element<V, Single, StatelessBehavior>`.
-/// Adding a new behavior family (an `Async` / `Suspense` body) IS a
-/// breaking-by-default extension — `#[non_exhaustive]` keeps the door
-/// open while signalling the size of the change to downstream matches.
-#[non_exhaustive]
-pub enum ElementKind {
-    /// A `StatelessView` element. Boxes a `StatelessElement<V> =
-    /// Element<V, Single, StatelessBehavior>`.
-    Stateless(Box<dyn StatelessElementBase>),
-    /// A `StatefulView` element. Boxes a `StatefulElement<V> =
-    /// Element<V, Single, StatefulBehavior<V>>`.
-    Stateful(Box<dyn StatefulElementBase>),
-    /// A `ProxyView` element (single-child pass-through).
-    Proxy(Box<dyn ProxyElementBase>),
-    /// An `InheritedView` element.
-    Inherited(Box<dyn InheritedElementBase>),
-    /// A notification-listener element.
-    Notification(Box<dyn NotificationElementBase>), // closed ElementKind storage variant
-    /// A `RenderView` element with N children (e.g. `Row`, `Column`,
-    /// `Stack`).
-    RenderVariable(Box<dyn RenderElementBase>),
-    /// The render-tree ROOT element (`RootRenderElement`). Owns the `PipelineOwner` + render-tree
-    /// bootstrap; a first-class kind distinct from the behavior families.
-    /// See [`RootElementBase`].
-    Root(Box<dyn RootElementBase>),
-}
+/// Owned element storage gated at construction on the seven `*ElementBase`
+/// family sub-traits and stored as a single two-word trait object (`16 B`,
+/// `Option<ElementKind>` also `16 B`).
+pub struct ElementKind(Box<dyn ElementBase>);
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<ElementKind>() == 16 && size_of::<Option<ElementKind>>() == 16);
 
 impl ElementKind {
+    /// Wrap a boxed stateless element.
+    #[must_use]
+    pub fn from_stateless(element: Box<dyn StatelessElementBase>) -> Self {
+        Self(element)
+    }
+
+    /// Wrap a boxed stateful element.
+    #[must_use]
+    pub fn from_stateful(element: Box<dyn StatefulElementBase>) -> Self {
+        Self(element)
+    }
+
+    /// Wrap a boxed proxy element.
+    #[must_use]
+    pub fn from_proxy(element: Box<dyn ProxyElementBase>) -> Self {
+        Self(element)
+    }
+
+    /// Wrap a boxed inherited element.
+    #[must_use]
+    pub fn from_inherited(element: Box<dyn InheritedElementBase>) -> Self {
+        Self(element)
+    }
+
+    /// Wrap a boxed notification-listener element.
+    #[must_use]
+    pub fn from_notification(element: Box<dyn NotificationElementBase>) -> Self {
+        Self(element)
+    }
+
+    /// Wrap a boxed render element.
+    #[must_use]
+    pub fn from_render(element: Box<dyn RenderElementBase>) -> Self {
+        Self(element)
+    }
+
+    /// Wrap a boxed render-tree root element.
+    #[must_use]
+    pub fn from_root(element: Box<dyn RootElementBase>) -> Self {
+        Self(element)
+    }
+
     /// Get the `TypeId` of the view configuration that created this element.
     pub fn view_type_id(&self) -> std::any::TypeId {
         self.element().view_type_id()
@@ -255,7 +243,7 @@ impl ElementKind {
         StatelessBehavior: ElementBehavior<V, Single>,
         Element<V, Single, StatelessBehavior>: ElementBase,
     {
-        Self::Stateless(Box::new(Element::<V, Single, StatelessBehavior>::new(
+        Self::from_stateless(Box::new(Element::<V, Single, StatelessBehavior>::new(
             view,
             StatelessBehavior::new(),
         )))
@@ -268,7 +256,7 @@ impl ElementKind {
         StatefulBehavior<V>: ElementBehavior<V, Single>,
         Element<V, Single, StatefulBehavior<V>>: ElementBase,
     {
-        Self::Stateful(Box::new(Element::<V, Single, StatefulBehavior<V>>::new(
+        Self::from_stateful(Box::new(Element::<V, Single, StatefulBehavior<V>>::new(
             view,
             StatefulBehavior::new(),
         )))
@@ -281,7 +269,7 @@ impl ElementKind {
         ProxyBehavior: ElementBehavior<V, Single>,
         Element<V, Single, ProxyBehavior>: ElementBase,
     {
-        Self::Proxy(Box::new(Element::<V, Single, ProxyBehavior>::new(
+        Self::from_proxy(Box::new(Element::<V, Single, ProxyBehavior>::new(
             view,
             ProxyBehavior,
         )))
@@ -294,7 +282,7 @@ impl ElementKind {
         InheritedBehavior<V>: ElementBehavior<V, Single>,
         Element<V, Single, InheritedBehavior<V>>: ElementBase,
     {
-        Self::Inherited(Box::new(Element::<V, Single, InheritedBehavior<V>>::new(
+        Self::from_inherited(Box::new(Element::<V, Single, InheritedBehavior<V>>::new(
             Rc::clone(&view),
             InheritedBehavior::new(&view),
         )))
@@ -307,7 +295,7 @@ impl ElementKind {
         RenderBehavior<V>: ElementBehavior<V, Variable>,
         Element<V, Variable, RenderBehavior<V>>: ElementBase,
     {
-        Self::RenderVariable(Box::new(Element::<V, Variable, RenderBehavior<V>>::new(
+        Self::from_render(Box::new(Element::<V, Variable, RenderBehavior<V>>::new(
             view,
             RenderBehavior::new(),
         )))
@@ -320,7 +308,7 @@ impl ElementKind {
         StatefulRenderBehavior<V>: ElementBehavior<V, Variable>,
         Element<V, Variable, StatefulRenderBehavior<V>>: ElementBase,
     {
-        Self::RenderVariable(Box::new(
+        Self::from_render(Box::new(
             Element::<V, Variable, StatefulRenderBehavior<V>>::new(
                 view,
                 StatefulRenderBehavior::new(),
@@ -335,7 +323,7 @@ impl ElementKind {
         AnimatedBehavior<V>: ElementBehavior<V, Single>,
         Element<V, Single, AnimatedBehavior<V>>: ElementBase,
     {
-        Self::Stateful(Box::new(Element::<V, Single, AnimatedBehavior<V>>::new(
+        Self::from_stateful(Box::new(Element::<V, Single, AnimatedBehavior<V>>::new(
             view,
             AnimatedBehavior::new(),
         )))
@@ -348,74 +336,37 @@ impl ElementKind {
         ParentDataBehavior: ElementBehavior<V, Single>,
         Element<V, Single, ParentDataBehavior>: ElementBase,
     {
-        Self::Proxy(Box::new(Element::<V, Single, ParentDataBehavior>::new(
+        Self::from_proxy(Box::new(Element::<V, Single, ParentDataBehavior>::new(
             view,
             ParentDataBehavior,
         )))
     }
 
-    /// Borrow the underlying element regardless of variant.
-    ///
-    /// Every variant boxes a sub-trait of [`ElementBase`]; this
-    /// helper hides the per-variant match so callers that need only
-    /// the `ElementBase` surface (debug printing, lifecycle queries)
-    /// can read it generically.
+    /// Borrow the underlying element directly.
+    #[inline]
     pub fn element(&self) -> &dyn ElementBase {
-        match self {
-            Self::Stateless(e) => &**e,
-            Self::Stateful(e) => &**e,
-            Self::Proxy(e) => &**e,
-            Self::Inherited(e) => &**e,
-            Self::Notification(e) => &**e,
-            Self::RenderVariable(e) => &**e,
-            Self::Root(e) => &**e,
-        }
+        &*self.0
     }
 
-    /// Mutably borrow the underlying element regardless of variant.
-    ///
-    /// The `&mut dyn ElementBase` companion to [`Self::element`], for the
-    /// element-tree accessors that drive lifecycle (`mount`/`update`/
-    /// `unmount`) through the `ElementBase` surface.
+    /// Mutably borrow the underlying element directly.
+    #[inline]
     pub(crate) fn element_mut(&mut self) -> &mut dyn ElementBase {
-        match self {
-            Self::Stateless(e) => &mut **e,
-            Self::Stateful(e) => &mut **e,
-            Self::Proxy(e) => &mut **e,
-            Self::Inherited(e) => &mut **e,
-            Self::Notification(e) => &mut **e,
-            Self::RenderVariable(e) => &mut **e,
-            Self::Root(e) => &mut **e,
-        }
+        &mut *self.0
     }
 
-    /// Consume into a type-erased `Box<dyn ElementBase>` (trait upcast).
+    /// Consume into a type-erased `Box<dyn ElementBase>`.
     ///
     /// What the development reload downcasts an element through (`crate::reload`).
+    #[inline]
     #[must_use]
     pub fn into_boxed(self) -> Box<dyn ElementBase> {
-        match self {
-            Self::Stateless(e) => e,
-            Self::Stateful(e) => e,
-            Self::Proxy(e) => e,
-            Self::Inherited(e) => e,
-            Self::Notification(e) => e,
-            Self::RenderVariable(e) => e,
-            Self::Root(e) => e,
-        }
+        self.0
     }
 
-    /// Static name of the variant, for logging / debug.
+    /// Static name of the element's debug kind, for logging and diagnostics.
+    #[inline]
     pub fn variant_name(&self) -> &'static str {
-        match self {
-            Self::Stateless(_) => "Stateless",
-            Self::Stateful(_) => "Stateful",
-            Self::Proxy(_) => "Proxy",
-            Self::Inherited(_) => "Inherited",
-            Self::Notification(_) => "Notification",
-            Self::RenderVariable(_) => "RenderVariable",
-            Self::Root(_) => "Root",
-        }
+        self.0.debug_kind()
     }
 }
 
@@ -643,23 +594,10 @@ impl ElementBase for ElementKind {
 mod tests {
     use super::*;
 
-    /// Exhaustivity check — the closed set is exactly the seven
-    /// variants below. Adding a new behavior family without updating
-    /// this match (and every other consumer) is a compile error —
-    /// that's the point of keeping this test's match exhaustive.
-    ///
-    /// `#[non_exhaustive]` lets downstream `match` blocks fail-safe
-    /// with a wildcard; this test deliberately omits the wildcard so
-    /// the in-crate audit surface stays exhaustive.
-    fn _exhaustive_discriminant(kind: &ElementKind) -> u8 {
-        match kind {
-            ElementKind::Stateless(_) => 0,
-            ElementKind::Stateful(_) => 1,
-            ElementKind::Proxy(_) => 2,
-            ElementKind::Inherited(_) => 3,
-            ElementKind::Notification(_) => 4,
-            ElementKind::RenderVariable(_) => 5,
-            ElementKind::Root(_) => 6,
-        }
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn element_kind_fits_in_one_fat_pointer() {
+        assert_eq!(size_of::<ElementKind>(), 16);
+        assert_eq!(size_of::<Option<ElementKind>>(), 16);
     }
 }

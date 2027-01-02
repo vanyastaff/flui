@@ -388,7 +388,7 @@ mod tests {
 
     /// What a build observed, flattened so the test can assert without `Clone`.
     #[derive(Debug, PartialEq, Clone, Copy)]
-    struct Seen {
+    struct BuildSnapshot {
         state: ConnectionState,
         data: Option<i32>,
         error: Option<&'static str>,
@@ -450,9 +450,9 @@ mod tests {
     }
 
     /// Records every snapshot the builder was handed.
-    fn recording_builder(log: Rc<RefCell<Vec<Seen>>>) -> SnapshotBuilder<Payload, Boom> {
+    fn recording_builder(log: Rc<RefCell<Vec<BuildSnapshot>>>) -> SnapshotBuilder<Payload, Boom> {
         Rc::new(move |_ctx, snapshot| {
-            log.borrow_mut().push(Seen {
+            log.borrow_mut().push(BuildSnapshot {
                 state: snapshot.connection_state(),
                 data: snapshot.data().map(|payload| payload.0),
                 error: snapshot.error().map(|boom| boom.0),
@@ -512,11 +512,11 @@ mod tests {
         }
     }
 
-    fn seen(log: &Rc<RefCell<Vec<Seen>>>) -> Vec<Seen> {
+    fn build_snapshots(log: &Rc<RefCell<Vec<BuildSnapshot>>>) -> Vec<BuildSnapshot> {
         log.borrow().clone()
     }
 
-    fn last(log: &Rc<RefCell<Vec<Seen>>>) -> Seen {
+    fn last(log: &Rc<RefCell<Vec<BuildSnapshot>>>) -> BuildSnapshot {
         *log.borrow().last().expect("at least one build")
     }
 
@@ -526,6 +526,7 @@ mod tests {
 
     /// `'tracks life-cycle of Future to success'`: `Waiting` → `Done + data`,
     /// observed through the normal frame path.
+    #[test]
     fn future_builder_pending_future_waits_then_completes_with_data() {
         let log = Rc::new(RefCell::new(Vec::new()));
         let completer = Completer::new();
@@ -538,7 +539,7 @@ mod tests {
         let mut harness = Harness::mount(&view);
         assert_eq!(
             last(&log),
-            Seen {
+            BuildSnapshot {
                 state: ConnectionState::Waiting,
                 data: None,
                 error: None
@@ -552,7 +553,7 @@ mod tests {
 
         assert_eq!(
             last(&log),
-            Seen {
+            BuildSnapshot {
                 state: ConnectionState::Done,
                 data: Some(42),
                 error: None
@@ -570,6 +571,7 @@ mod tests {
     /// This proves **cancellation**, not the generation guard — the guard is
     /// unreachable through the widget precisely because cancellation gets there
     /// first. `apply_completion_*` below tests the guard directly.
+    #[test]
     fn future_builder_dispose_cancels_and_never_rebuilds() {
         let log = Rc::new(RefCell::new(Vec::new()));
         let completer = Completer::new();
@@ -579,7 +581,7 @@ mod tests {
             recording_builder(Rc::clone(&log)),
         );
         let mut harness = Harness::mount(&view);
-        let builds_before = seen(&log).len();
+        let builds_before = build_snapshots(&log).len();
 
         // Disposing bumps the generation and cancels the token.
         harness
@@ -590,7 +592,7 @@ mod tests {
         harness.frame();
 
         assert_eq!(
-            seen(&log).len(),
+            build_snapshots(&log).len(),
             builds_before,
             "a disposed FutureBuilder must not rebuild"
         );
@@ -598,23 +600,6 @@ mod tests {
             harness.owner.pending_external_builds(),
             0,
             "no rebuild queued"
-        );
-    }
-
-    #[test]
-    fn future_builder_matrix() {
-        crate::table_test::run_table(
-            "future_builder_matrix",
-            &[
-                (
-                    "future_builder_pending_future_waits_then_completes_with_data",
-                    future_builder_pending_future_waits_then_completes_with_data as fn(),
-                ),
-                (
-                    "future_builder_dispose_cancels_and_never_rebuilds",
-                    future_builder_dispose_cancels_and_never_rebuilds as fn(),
-                ),
-            ],
         );
     }
 

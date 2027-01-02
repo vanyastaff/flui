@@ -18,15 +18,15 @@ use std::time::Duration;
 use flui_native::testing::x11::run_for;
 use flui_platform::WindowCommand;
 use flui_platform::input::pointer::PointerKind;
+use flui_platform::testing::{HandlerCall, RecordingWindowHandler};
 use flui_platform::text::store::TextStore;
 use flui_testing::backend_conformance::{
     BackendUnderTest, ClockProfile, ConformanceReport, ContactAction, ContactStep, FailureKind,
-    HostInput, Recorded, RecordingReplay, RowOutcome, Step, StepKey, TextInputPath,
+    HostInput, RecordedJournalEntry, RecordingReplay, RowOutcome, Step, StepKey, TextInputPath,
     run_backend_conformance,
 };
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_conformance::WindowFixture as _;
-use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 use x11rb::connection::Connection as _;
 use x11rb::protocol::xinput::{
     self, ChangeMode, ConnectionExt as _, HierarchyChange, HierarchyChangeData,
@@ -676,7 +676,7 @@ impl BackendUnderTest for X11Window {
         TextInputPath::None(NO_INPUT_METHOD)
     }
 
-    fn replay_recording(&mut self, _session: &[Recorded]) -> RecordingReplay {
+    fn replay_recording(&mut self, _session: &[RecordedJournalEntry]) -> RecordingReplay {
         RecordingReplay::NotDriven(RECORDINGS_NOT_DRIVEN)
     }
 }

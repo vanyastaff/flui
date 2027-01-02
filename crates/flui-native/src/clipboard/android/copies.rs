@@ -101,7 +101,7 @@ impl Copies {
 /// not name it is seen, and at the time its expiring write set, whatever the
 /// clipboard holds by then.
 #[derive(Debug)]
-pub(super) struct Served {
+pub(super) struct ServedCopies {
     copies: Copies,
     /// Whether the folder holds no copy but [`Self::landed`], as far as this
     /// process knows: an earlier one may have left some.
@@ -112,7 +112,7 @@ pub(super) struct Served {
     expiring: Option<(ClipboardEntryId, String)>,
 }
 
-impl Served {
+impl ServedCopies {
     pub(super) fn new(folder: PathBuf, authority: String) -> Self {
         Self {
             copies: Copies { folder, authority },
@@ -201,7 +201,7 @@ fn percent_encoded(text: &str) -> String {
 mod tests {
     use std::sync::Arc;
 
-    use flui_platform::transfer::data::Mime;
+    use flui_platform::transfer::Mime;
     use flui_platform::{ClipboardExpiry, ClipboardWrite};
 
     use super::*;
@@ -270,8 +270,8 @@ mod tests {
     }
 
     /// The names of the copies on the disk.
-    fn on_disk(served: &Served) -> Vec<String> {
-        let mut names: Vec<String> = std::fs::read_dir(&served.copies.folder)
+    fn on_disk(served_copies: &ServedCopies) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(&served_copies.copies.folder)
             .into_iter()
             .flatten()
             .map(|copy| copy.expect("an entry").file_name())
@@ -294,25 +294,25 @@ mod tests {
     #[test]
     fn a_secrets_files_go_at_its_time() {
         let root = tempfile::tempdir().expect("a folder");
-        let mut served = Served::new(root.path().to_owned(), "app.clips".to_owned());
+        let mut served_copies = ServedCopies::new(root.path().to_owned(), "app.clips".to_owned());
         let png = [media("image/png", b"secret")];
         let (secret, other) = (entry(), entry());
         for which in [ExpiredEntry::Entry(secret), ExpiredEntry::Any] {
-            let copy = served.store(&png).expect("written");
-            served.landed(Some(copy), Some(secret));
-            assert_eq!(on_disk(&served).len(), 1);
-            served.expired(ExpiredEntry::Entry(other));
-            assert_eq!(on_disk(&served).len(), 1, "another entry's time");
-            served.expired(which);
-            assert_eq!(on_disk(&served), [""; 0], "{which:?}");
+            let copy = served_copies.store(&png).expect("written");
+            served_copies.landed(Some(copy), Some(secret));
+            assert_eq!(on_disk(&served_copies).len(), 1);
+            served_copies.expired(ExpiredEntry::Entry(other));
+            assert_eq!(on_disk(&served_copies).len(), 1, "another entry's time");
+            served_copies.expired(which);
+            assert_eq!(on_disk(&served_copies), [""; 0], "{which:?}");
         }
-        let copy = served.store(&png).expect("written");
-        served.landed(Some(copy), Some(secret));
-        let newer = served.store(&png).expect("written");
+        let copy = served_copies.store(&png).expect("written");
+        served_copies.landed(Some(copy), Some(secret));
+        let newer = served_copies.store(&png).expect("written");
         let name = newer.name.clone();
-        served.landed(Some(newer), None);
-        served.expired(ExpiredEntry::Any);
-        assert_eq!(on_disk(&served), [name]);
+        served_copies.landed(Some(newer), None);
+        served_copies.expired(ExpiredEntry::Any);
+        assert_eq!(on_disk(&served_copies), [name]);
     }
 
     /// What a process that ended left is removed once a clip is seen that does
@@ -321,28 +321,28 @@ mod tests {
     #[test]
     fn a_copy_no_clip_names_is_removed() {
         let root = tempfile::tempdir().expect("a folder");
-        let fresh = || Served::new(root.path().to_owned(), "app.clips".to_owned());
+        let fresh = || ServedCopies::new(root.path().to_owned(), "app.clips".to_owned());
         let png = [media("image/png", b"picture")];
         let earlier = fresh();
         let (clip, orphan) = (earlier.store(&png), earlier.store(&png));
         let (clip, _orphan) = (clip.expect("written"), orphan.expect("written"));
-        let mut served = fresh();
-        assert!(served.is_curious());
+        let mut served_copies = fresh();
+        assert!(served_copies.is_curious());
         let uris = ["content://other.clips/x/y".to_owned(), clip.uri.clone()];
-        served.seen(&uris);
-        assert_eq!(on_disk(&served), [clip.name]);
-        assert!(served.is_curious());
-        served.seen(&["https://flui.dev".to_owned()]);
-        assert_eq!(on_disk(&served), [""; 0]);
-        assert!(!served.is_curious());
+        served_copies.seen(&uris);
+        assert_eq!(on_disk(&served_copies), [clip.name]);
+        assert!(served_copies.is_curious());
+        served_copies.seen(&["https://flui.dev".to_owned()]);
+        assert_eq!(on_disk(&served_copies), [""; 0]);
+        assert!(!served_copies.is_curious());
 
         let _orphan = earlier.store(&png).expect("written");
         fresh().seen(&[]);
-        assert_eq!(on_disk(&served), [""; 0], "a clip without any URI");
+        assert_eq!(on_disk(&served_copies), [""; 0], "a clip without any URI");
 
-        let refused = served.store(&png).expect("written");
-        served.refused(&refused);
-        assert_eq!(on_disk(&served), [""; 0]);
+        let refused = served_copies.store(&png).expect("written");
+        served_copies.refused(&refused);
+        assert_eq!(on_disk(&served_copies), [""; 0]);
     }
 
     /// A type that names no file, one that would lead out of the folder

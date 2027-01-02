@@ -166,7 +166,7 @@ pub mod drag {
         DragSession, DragStart, DragTrigger, DragView, DropReceiver, DropReceiverSlot, LazyPayload,
         MoveOutcome, SpringLoading,
     };
-    pub use flui_platform::transfer::data::TransferActions;
+    pub use flui_platform::transfer::TransferActions;
 }
 /// A widget's haptics capability, from `LifecycleContext::haptics`
 /// (ADR-0210); unstable, under the `unstable-input` feature.

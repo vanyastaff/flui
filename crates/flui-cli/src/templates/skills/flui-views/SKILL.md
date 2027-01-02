@@ -1,63 +1,52 @@
 ---
 name: flui-views
-description: Write FLUI views in the forms the framework expects, with StatelessView and StatefulView, signals created in create_state, Text, layout widgets, navigation through Router and PageHandle, and semantics labels. Use when adding or changing a screen, a widget, state, navigation or a dialog in a FLUI application.
+description: Write FLUI views in the forms the framework expects, with #[component] functions, signals created in #[state(..)], Text, layout widgets, navigation through Router and PageHandle, and semantics labels. Use when adding or changing a screen, a widget, state, navigation or a dialog in a FLUI application.
 ---
 
 # Writing FLUI views
 
-A FLUI view is a struct with a `build` method, as a Flutter widget is. The framework turns
-views into elements and render objects; an application writes views only.
+A FLUI view is a function marked `#[component]`: its parameters are the view's fields. The
+framework turns views into elements and render objects; an application writes views only.
 
-## Stateless and stateful views
+## Views and their state
 
 ```rust
 use flui::prelude::*;
 
-#[derive(Clone, StatelessView)]
-struct Greeting {
-    name: String,
+#[component]
+fn Greeting(name: &str) -> impl IntoView {
+    Text::new(format!("Hello, {name}"))
 }
 
-impl StatelessView for Greeting {
-    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        Text::new(format!("Hello, {}", self.name))
-    }
-}
-
-#[derive(Clone, StatefulView)]
-struct Counter;
-
-struct CounterState {
-    count: Signal<u32>,
-}
-
-impl StatefulView for Counter {
-    type State = CounterState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> CounterState {
-        CounterState { count: ctx.signal(0) }
-    }
-}
-
-impl ViewState<Counter> for CounterState {
-    fn build(&self, _view: &Counter, ctx: &dyn BuildContext) -> impl IntoView {
-        let count = self.count;
+#[component]
+fn Counter(ctx: &dyn BuildContext, #[state(ctx.signal(0))] count: Signal<u32>) -> impl IntoView {
+    Column::new((
+        Greeting { name: "FLUI".to_owned() },
         RawButton::new(Text::new(format!("Pressed {} times", count.get(ctx))))
-            .on_pressed(move |ctx| count.update(ctx, |n| *n += 1))
-    }
+            .on_pressed(move |ctx| count.update(ctx, |n| *n += 1)),
+    ))
 }
 ```
 
+The attribute makes a struct of the function: show a view as `Counter` or
+`Greeting { name: .. }`. A `&str` parameter is a `String` field, `&[T]` a `Vec<T>`, `&T` a `T`. A
+parameter marked `#[state(..)]` is state, made once when the view mounts; the parent does not give
+it. Mark a list row's key `#[view(key)]`. For `did_update_view` or `dispose`, write the traits by
+hand: `StatefulView` with `create_state`, and `ViewState`.
+
 ## Rules
 
-- **State is born bound.** Signals and capability handles are created in `create_state`
-  through its `ctx`. Do not keep an `Option` field that a later hook fills.
-- **`build` reads, callbacks write.** `count.get(ctx)` in `build` subscribes the element; a
-  write in `build` is refused, by the compiler in the usual shape and at run time otherwise. A
+- **State is born bound.** Signals and capability handles are created in `#[state(..)]`, or in
+  `create_state`, through `ctx`. Do not keep an `Option` field that a later hook fills.
+- **The body reads, callbacks write.** `count.get(ctx)` in the body subscribes the element; a
+  write in the body is refused, by the compiler in the usual shape and at run time otherwise. A
   callback writes through the `ctx` it receives. A write rebuilds only the elements that read
   the signal.
 - **A view that derives `PartialEq` compares everything its `build` reads.** A shared cell
   (`Rc<RefCell<_>>`) in a view shows stale content; read such a value through a signal.
+- **Children are a tuple.** A place of it holds a view, `show.then(|| view)`, an `Option` or a
+  `Vec`: `Column::new((header, error.map(Text::new), rows))`. Do not fill a `Vec<BoxedView>` by
+  hand. An item that moves within a list has a key.
 - **Text.** `Text::new` and `Text::rich` take the ambient text style, the text scale and
   selection. A `RichText` takes none of them: do not build one yourself.
 - **Navigation.** Screens are a `#[derive(Routable)]` enum, and a `Router` over it is handed to

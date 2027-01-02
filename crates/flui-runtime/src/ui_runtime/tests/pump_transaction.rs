@@ -21,7 +21,8 @@ use flui_foundation::ManualClock;
 /// Fails against a pump that skips end frame (no call), that drives the
 /// pipeline after end frame (the callback sees no layout), or that ends the
 /// frame without the UI runtime's local lane (the lane is never drained).
-pub(crate) fn pump_post_frame_callback_observes_this_frames_committed_layout() {
+#[test]
+fn pump_post_frame_callback_observes_this_frames_committed_layout() {
     use flui_foundation::Leaf;
     use flui_rendering::{
         BoxLayoutContext, PaintContext, parent_data::BoxParentData, traits::RenderBox,
@@ -49,7 +50,7 @@ pub(crate) fn pump_post_frame_callback_observes_this_frames_committed_layout() {
     }
 
     let mut ui_runtime = UiRuntime::for_test();
-    let pipeline = ui_runtime.pipeline_for_test();
+    let pipeline = ui_runtime.probe().pipeline();
     let root = pipeline.with_mut(|owner| {
         let root = owner.insert::<flui_rendering::protocol::BoxProtocol>(Box::new(FixedBox));
         owner.set_root_id(Some(root));
@@ -112,7 +113,8 @@ pub(super) fn manual_clock_ui_runtime(clock: &ManualClock) -> UiRuntime {
     .expect("runtime")
 }
 
-pub(crate) fn a_stopping_realm_ticks_no_presentation() {
+#[test]
+fn a_stopping_realm_ticks_no_presentation() {
     use flui_animation::Curve;
     use std::cell::Cell;
     use std::rc::Rc;
@@ -137,17 +139,17 @@ pub(crate) fn a_stopping_realm_ticks_no_presentation() {
     let _ = runtime.pump(&mut clock, &mut sink);
     let secondary = runtime.install_second_presentation_for_test();
     runtime
-        .attach_root_widget_to_for_test(secondary, &flui_widgets::SizedBox::square(10.0))
+        .attach_root_widget_to(secondary, &flui_widgets::SizedBox::square(10.0))
         .expect("secondary root");
     let _ = runtime.pump(&mut clock, &mut sink);
-    let primary_owner =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&runtime.vsync()));
+    let primary_owner = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&runtime.animation_registry()));
     let secondary_owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(
         &runtime
             .presentations
             .get(secondary)
             .expect("secondary")
-            .vsync(),
+            .animation_registry(),
     ));
     let samples = Rc::new(Cell::new(0));
     for owner in [&primary_owner, &secondary_owner] {
@@ -178,7 +180,8 @@ pub(crate) fn a_stopping_realm_ticks_no_presentation() {
     }
 }
 
-pub(crate) fn step_during_a_tick_applies_next_frame() {
+#[test]
+fn step_during_a_tick_applies_next_frame() {
     use flui_foundation::Listenable as _;
     use flui_protocol::{clock::ClockParams, clock::ClockRequest, method};
     use std::cell::{Cell, RefCell};
@@ -195,19 +198,19 @@ pub(crate) fn step_during_a_tick_applies_next_frame() {
         let _ = runtime.pump(&mut clock, &mut sink);
         let secondary = runtime.install_second_presentation_for_test();
         runtime
-            .attach_root_widget_to_for_test(secondary, &flui_widgets::SizedBox::square(10.0))
+            .attach_root_widget_to(secondary, &flui_widgets::SizedBox::square(10.0))
             .expect("secondary root");
         let _ = runtime.pump(&mut clock, &mut sink);
         let target = if address_primary { primary } else { secondary };
         let window = runtime.leased_window(target).expect("addressed agent");
-        let primary_owner =
-            AnimationController::builder(Duration::from_secs(1)).build_on(Some(&runtime.vsync()));
+        let primary_owner = AnimationController::builder(Duration::from_secs(1))
+            .build_on(Some(&runtime.animation_registry()));
         let secondary_owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(
             &runtime
                 .presentations
                 .get(secondary)
                 .expect("secondary")
-                .vsync(),
+                .animation_registry(),
         ));
         primary_owner.controller().forward().expect("primary run");
         secondary_owner
@@ -307,31 +310,20 @@ pub(crate) fn step_during_a_tick_applies_next_frame() {
     }
 }
 
-/// Forest isolation needs a private installation seam; input and frames still
-/// use the actual addressed ingress, cached route and owner pump.
 #[test]
-fn resampling_is_presentation_local_and_preserves_delivery_after_failure() {
-    crate::table_test::run_table(
-        "resampling_is_presentation_local_and_preserves_delivery_after_failure",
-        &[
-            ("healthy", resampling_siblings_healthy as fn()),
-            ("single_failure", resampling_siblings_single_failure),
-            ("competing_failures", resampling_siblings_competing_failures),
-        ],
-    );
+fn frame_aligned_siblings_healthy() {
+    frame_aligned_sibling_case(false, false);
+}
+#[test]
+fn frame_aligned_siblings_single_failure() {
+    frame_aligned_sibling_case(true, false);
+}
+#[test]
+fn frame_aligned_siblings_competing_failures() {
+    frame_aligned_sibling_case(true, true);
 }
 
-fn resampling_siblings_healthy() {
-    resampling_sibling_case(false, false);
-}
-fn resampling_siblings_single_failure() {
-    resampling_sibling_case(true, false);
-}
-fn resampling_siblings_competing_failures() {
-    resampling_sibling_case(true, true);
-}
-
-fn resampling_sibling_case(fail: bool, compete: bool) {
+fn frame_aligned_sibling_case(fail: bool, compete: bool) {
     use crate::presentation::PointerResampling;
     use flui_platform::input::pointer::*;
     use flui_platform::{EventTime, PlatformInput};
@@ -349,7 +341,7 @@ fn resampling_sibling_case(fail: bool, compete: bool) {
     assert!(realm.pump(&mut clock, &mut sink).presented(), "A commits");
     let b = realm.install_second_presentation_for_test();
     realm
-        .attach_root_widget_to_for_test(b, &flui_widgets::SizedBox::square(200.0))
+        .attach_root_widget_to(b, &flui_widgets::SizedBox::square(200.0))
         .expect("B root");
     realm
         .set_pointer_resampling(a, PointerResampling::FrameAligned)
@@ -365,21 +357,20 @@ fn resampling_sibling_case(fail: bool, compete: bool) {
         .add_global_handler(Rc::new(move |event| {
             if let PointerEvent::Move(event) = event {
                 seen.borrow_mut().push(event.current().position.get().x);
-                let count = seen.borrow().len();
-                assert!(!(flag.get() && count == 1), "first presentation sample");
-                assert!(
-                    !(flag.get() && compete && count == 2),
-                    "second presentation sample"
-                );
+                assert!(!flag.get(), "first presentation move");
             }
         }));
     let seen = Rc::clone(&b_seen);
+    let second = Rc::new(Cell::new(compete));
+    let sibling_flag = Rc::clone(&second);
     realm
-        .presentation_gestures_for_test(b)
+        .probe()
+        .gestures(b)
         .pointer_router()
         .add_global_handler(Rc::new(move |event| {
             if let PointerEvent::Move(event) = event {
                 seen.borrow_mut().push(event.current().position.get().x);
+                assert!(!sibling_flag.get(), "second presentation move");
             }
         }));
     assert!(realm.pump(&mut clock, &mut sink).presented(), "B commits");
@@ -433,45 +424,31 @@ fn resampling_sibling_case(fail: bool, compete: bool) {
     }
     let result = flui_foundation::panic::catch(|| realm.pump(&mut clock, &mut sink));
     if fail {
-        let payload = result.expect_err("first sample callback failed");
+        let payload = result.expect_err("the first presentation's handler failed");
         assert_eq!(
             payload.payload().downcast_ref::<&str>().copied(),
-            Some("first presentation sample")
+            Some("first presentation move")
         );
     } else {
-        let _ = result.expect("healthy samples");
+        let _ = result.expect("healthy moves");
     }
-    assert_eq!(
-        &*b_seen.borrow(),
-        &[110.0],
-        "default sibling coalesces on the same pump"
-    );
-    assert_eq!(
-        a_seen.borrow().len(),
-        2,
-        "accepted interpolation follows even after its first observer failed"
-    );
-    assert!((a_seen.borrow()[1] - 72.0).abs() < 1e-9);
+    for seen in [&a_seen, &b_seen] {
+        assert_eq!(&*seen.borrow(), &[110.0], "one move for the frame");
+    }
     assert!(
         realm.needs_redraw(),
-        "accepted future sample debt arms the next frame"
+        "the frame has the finger short of its reading, so another is owed"
     );
     armed.set(false);
-    clock.advance(Duration::from_millis(38));
+    second.set(false);
+    clock.advance(Duration::from_millis(200));
     let _ = realm.pump(&mut clock, &mut sink);
-    assert_eq!(
-        a_seen.borrow().last(),
-        Some(&110.0),
-        "tail survives containment"
-    );
-    assert_eq!(
-        &*b_seen.borrow(),
-        &[110.0],
-        "a sibling has no borrowed sample debt"
-    );
+    for seen in [&a_seen, &b_seen] {
+        assert_eq!(&*seen.borrow(), &[110.0], "a reading is observed once");
+    }
     assert!(
         !realm.needs_redraw(),
-        "tracked contact alone does not demand another frame"
+        "a finger that rests where it was measured demands no frame"
     );
 }
 
@@ -567,18 +544,18 @@ fn a_manual_clock_ui_runtime_gates_its_min_produce_interval_on_that_clock() {
     );
 }
 
-/// A frame drawn outside a pump ticks the UI runtime's `Vsync` registry on the
+/// A frame drawn outside a pump ticks the UI runtime's `AnimationRegistry` on the
 /// UI runtime's clock source, not the wall clock: 50 ms of manual time into a
 /// 100 ms run is halfway.
 ///
 /// Fails against a UI runtime whose out-of-pump frame time reads the wall clock:
 /// microseconds pass, and the value stays near 0.
 #[test]
-fn a_frame_outside_a_pump_ticks_vsync_on_the_ui_runtimes_clock() {
+fn a_frame_outside_a_pump_ticks_the_registry_on_the_ui_runtimes_clock() {
     let clock = ManualClock::new();
     let ui_runtime = manual_clock_ui_runtime(&clock);
     let mut owner = AnimationController::builder(Duration::from_millis(100))
-        .build_on(Some(&ui_runtime.vsync()));
+        .build_on(Some(&ui_runtime.animation_registry()));
     let controller = owner.controller();
     controller.forward().expect("fresh controller forwards");
     let constraints = BoxConstraints::tight(Size::new(800.0, 600.0));

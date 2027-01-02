@@ -29,7 +29,7 @@ use flui_view::{
 };
 
 use crate::{
-    Column, Localized, MotionScope, RepeatingMotion, Semantics, SizedBox, TickerMode,
+    Column, LocalizedLabel, MotionScope, RepeatingMotion, Semantics, SizedBox, TickerMode,
     WidgetsMessages,
 };
 use flui_objects::{CrossAxisAlignment, MainAxisSize};
@@ -51,7 +51,7 @@ const DEFAULT_HIGHLIGHT: Color = Color::rgb(245, 245, 245);
 /// The band holds still, and every skeleton paints its flat base colour,
 /// while [`enabled`](Self::enabled) is `false`, under a disabled
 /// [`TickerMode`], under reduced motion, and without an ambient
-/// [`flui_view::environment::VsyncScope`] to drive it.
+/// [`flui_view::environment::AnimationRegistryScope`] to drive it.
 ///
 /// Assistive technology sees one progress indicator labelled
 /// [`label`](Self::label) ("Loading" by default) in place of the subtree:
@@ -73,7 +73,7 @@ pub struct Shimmer {
     period: Duration,
     band: ShimmerBand,
     enabled: bool,
-    label: Localized,
+    label: LocalizedLabel,
     #[view(site)]
     site: CreationSite,
 }
@@ -142,7 +142,7 @@ impl Shimmer {
 
     /// What assistive technology announces for the loading region.
     #[must_use]
-    pub fn label(mut self, label: impl Into<Localized>) -> Self {
+    pub fn label(mut self, label: impl Into<LocalizedLabel>) -> Self {
         self.label = label.into();
         self
     }

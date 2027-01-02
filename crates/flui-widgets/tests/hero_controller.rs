@@ -19,7 +19,7 @@ use flui_widgets::__test_access::{Navigator, NavigatorHandle, NavigatorObserver,
 use flui_widgets::SizedBox;
 use flui_widgets::{HeroController, PageRoute};
 
-use crate::common::harness::{Harness, mount};
+use flui_testing::scenario::Tester;
 
 const TRANSITION: Duration = Duration::from_millis(300);
 
@@ -62,8 +62,8 @@ impl StatelessView for Root {
     }
 }
 
-fn mount_navigator(navigator: &NavigatorHandle) -> Harness {
-    mount(Root {
+fn mount_navigator(navigator: &NavigatorHandle) -> Tester {
+    Tester::mount(Root {
         navigator: navigator.clone(),
         show: true,
     })
@@ -110,15 +110,16 @@ pub(crate) fn a_hero_controller_does_not_deadlock_the_observer_callback() {
     let navigator = seeded_navigator();
     let controller = install(&navigator);
 
-    let mut harness = mount_navigator(&navigator);
-    let _first = harness.enter_owner_scope(|| navigator.push(page_route()));
-    harness.tick();
-    let _second = harness.enter_owner_scope(|| navigator.push(page_route()));
-    harness.tick();
-    assert!(harness.enter_owner_scope(|| navigator.pop()));
-    harness.tick();
+    let mut t = mount_navigator(&navigator);
+    let _first = navigator.push(page_route());
+    t.pump_for(Duration::ZERO);
+    let _second = navigator.push(page_route());
+    t.pump_for(Duration::ZERO);
+    assert!(navigator.pop());
+    t.pump_for(Duration::ZERO);
 
     assert_eq!(controller.measurements().len(), 2);
+    t.finish();
 }
 
 #[test]

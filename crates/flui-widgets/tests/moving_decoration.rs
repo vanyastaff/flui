@@ -4,7 +4,7 @@
 use std::f64::consts::TAU;
 use std::time::Duration;
 
-use flui_animation::__runtime::VsyncDriver;
+use flui_animation::__runtime::AnimationRegistryDriver;
 use flui_animation::{MotionClock, MotionOverride};
 use flui_foundation::geometry::Offset;
 use flui_layer::{DecorationTrack, TrackTime};
@@ -16,7 +16,7 @@ use flui_painting::styling::{
 };
 use flui_rendering::layout::Mounted;
 use flui_testing::scenario::Tester;
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 use flui_widgets::{
     AnimatedContainer, AnimatedDecoratedBox, Center, ColoredBox, MotionBuilder,
     RepeatingDecoratedBox, SizedBox, TickerMode,
@@ -223,13 +223,14 @@ fn a_repeating_decorated_box_turns_by_a_track_without_end() {
 /// back, around the child the box had. A sway goes back before its round ends.
 #[test]
 fn a_repeating_decorated_box_keeps_its_place_and_its_child_as_the_clock_changes_pace() {
-    let driver = VsyncDriver::new();
+    let driver = AnimationRegistryDriver::new();
     let mut clock = MotionClock::new();
     assert!(!driver.set_real_time(true));
     let breathes = RepeatingDecoratedBox::new(raised(0.0), raised(20.0), Duration::from_secs(2))
         .there_and_back()
         .child(ColoredBox::new(Color::BLUE).child(SizedBox::new(80.0, 60.0)));
-    let view = VsyncScope::new(driver.vsync().clone(), Center::new().child(breathes));
+    let view =
+        AnimationRegistryScope::new(driver.registry().clone(), Center::new().child(breathes));
     let mut t = Tester::mount(view);
     let child = |t: &mut Tester| {
         let boxes = t.frame().read_all::<Mounted<RenderDecoratedBox>, _>(|_| ());

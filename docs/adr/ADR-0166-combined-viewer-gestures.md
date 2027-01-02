@@ -118,19 +118,19 @@ both quantities in its terminal details. Only focal velocity supplies translatio
 inertia; this does not introduce zoom or rotation inertia.
 
 Focal inertia uses `FrictionSimulation` and an `AnimationController` registered
-with the presentation's `VsyncScope` during lifecycle initialization. The friction
+with the presentation's `AnimationRegistryScope` during lifecycle initialization. The friction
 policy retains ten percent of release speed after one second; library tolerance
-determines rest. Without Vsync there is no wall-clock substitute. Axis projection
+determines rest. Without AnimationRegistry there is no wall-clock substitute. Axis projection
 and boundary containment apply to translation. A new Down, gesture recognition, accepted
 wheel input, controller replacement and disposal stop the run. Per-run origin,
 viewport and boundary are captured at release; an unchanged rebuild does not
 restart the simulation. A weak owner-local post-frame callback checks those
 limits against completed layout. Changed viewport geometry or authored boundary
 retires the old run before its next motion tick; a later release captures the new
-limits. Translation still publishes on the Vsync listener before build and paint,
+limits. Translation still publishes on the AnimationRegistry listener before build and paint,
 so geometry validation does not defer current-frame motion until post-frame.
 Repeated samples with no elapsed time publish no motion and do not stop a live
-run. Natural simulation rest removes its listener and stops Vsync requests. A
+run. Natural simulation rest removes its listener and stops AnimationRegistry requests. A
 fresh liveness token prevents retired listener work from publishing into a later run.
 
 ## Consequences and verification

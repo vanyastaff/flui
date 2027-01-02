@@ -22,8 +22,8 @@ impl HeadlessHost {
     /// The UI runtime coalesces pointer moves and dispatches them at the next
     /// frame; the flush makes a synthetic move observable before that frame,
     /// so a test sees its effect immediately. It runs the same queue and
-    /// dispatch code the frame would. An opted-in resampling presentation
-    /// retains measured moves until its owner frame is pumped.
+    /// dispatch code the frame would. A presentation that follows the frame
+    /// keeps measured moves until its frame is pumped.
     ///
     /// # Panics
     ///
@@ -153,7 +153,8 @@ impl HeadlessHost {
     #[must_use]
     pub fn collects_semantics(&self) -> bool {
         self.ui_runtime()
-            .presentation_collects_semantics_for_test(self.primary.id)
+            .probe()
+            .collects_semantics(self.primary.id)
             .expect("BUG: a headless ui_runtime's window stays resident while the ui_runtime lives")
     }
 

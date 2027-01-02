@@ -141,7 +141,7 @@ struct Picture {
     window: WindowHandle,
     showing: VideoShowing,
     clock: Option<Clock>,
-    opened: RefCell<Option<Opened>>,
+    opened_view: RefCell<Option<OpenedView>>,
     /// The view has a picture.
     is_ready: Cell<bool>,
     /// The frame on the screen shows it.
@@ -158,7 +158,7 @@ struct Picture {
 }
 
 /// The native view of a picture.
-struct Opened {
+struct OpenedView {
     number: u64,
     view: WindowNativeView,
     /// The place whose layout gives the view its first size.
@@ -170,7 +170,7 @@ impl Picture {
         let picture = Rc::new(Self {
             showing: video.video.showing(),
             clock: video.clock.clone(),
-            opened: RefCell::default(),
+            opened_view: RefCell::default(),
             is_ready: Cell::new(false),
             is_placed: Cell::new(false),
             is_window_seen: Cell::new(false),
@@ -236,15 +236,15 @@ impl Picture {
             if self.leaves.borrow().is_none() {
                 // The wait holds the picture: its last place may be gone, and another come.
                 let own = Rc::clone(self);
-                let leaves = clock.after(GRACE, move || own.is_in(Sight::Away));
+                let leaves = clock.after(GRACE, move || own.set_sight(Sight::Away));
                 drop(self.leaves.replace(Some(leaves)));
             }
             return;
         }
-        self.is_in(sight);
+        self.set_sight(sight);
     }
 
-    fn is_in(&self, sight: Sight) {
+    fn set_sight(&self, sight: Sight) {
         drop(self.leaves.take());
         if self.sight.replace(sight) != sight {
             self.showing.sight(sight);
@@ -255,7 +255,11 @@ impl Picture {
     fn follow(self: &Rc<Self>, state: &VideoState) {
         let wanted = self.showing.view();
         let number = wanted.as_ref().map(|(number, _)| *number);
-        let had = self.opened.borrow().as_ref().map(|opened| opened.number);
+        let had = self
+            .opened_view
+            .borrow()
+            .as_ref()
+            .map(|opened_view| opened_view.number);
         if number != had || self.waits_for_no_size() {
             self.opens(wanted);
         }
@@ -268,8 +272,8 @@ impl Picture {
         if self.is_ready.get() {
             return false;
         }
-        let by = match &*self.opened.borrow() {
-            Some(opened) => opened.by.upgrade(),
+        let by = match &*self.opened_view.borrow() {
+            Some(opened_view) => opened_view.by.upgrade(),
             None => return false,
         };
         by.is_none_or(|by| !by.is_painted() && self.seen().is_some())
@@ -279,7 +283,7 @@ impl Picture {
     fn opens(self: &Rc<Self>, wanted: Option<(u64, NativeViewSource)>) {
         self.is_ready.set(false);
         self.is_placed.set(false);
-        drop(self.opened.take());
+        drop(self.opened_view.take());
         let Some((number, source)) = wanted else {
             return;
         };
@@ -297,7 +301,8 @@ impl Picture {
         match opened {
             Ok(view) => {
                 let by = Rc::downgrade(&by);
-                self.opened.replace(Some(Opened { number, view, by }));
+                self.opened_view
+                    .replace(Some(OpenedView { number, view, by }));
             }
             // No player is at fault, and the places go with their window.
             Err(SubmitError::Closed) => {}
@@ -307,10 +312,10 @@ impl Picture {
 
     fn hear(self: &Rc<Self>, number: u64, event: &NativeViewEvent) {
         if self
-            .opened
+            .opened_view
             .borrow()
             .as_ref()
-            .is_none_or(|opened| opened.number != number)
+            .is_none_or(|opened_view| opened_view.number != number)
         {
             return;
         }
@@ -331,12 +336,16 @@ impl Picture {
     }
 
     fn tell(&self, state: &VideoState) {
-        let opened = self.opened.borrow().as_ref().map(|opened| opened.view.id());
+        let opened = self
+            .opened_view
+            .borrow()
+            .as_ref()
+            .map(|opened_view| opened_view.view.id());
         let ready = opened.filter(|_| self.is_ready.get());
         let seen = self.seen();
         let shown = |place: &Rc<Place>| {
             let has_it = seen.as_ref().is_some_and(|other| Rc::ptr_eq(other, place));
-            Shown {
+            VideoPlaceState {
                 asked: opened,
                 // Each draws it, so that one that comes has it from its first frame, and none is
                 // without it as another goes.
@@ -374,7 +383,7 @@ fn refusal(error: &SubmitError) -> NativeViewError {
 
 /// What a place shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct Shown {
+pub(super) struct VideoPlaceState {
     /// The view that is to have a picture: another one is made as a frame lays the place out.
     asked: Option<NativeViewId>,
     /// The view, once it has.
@@ -394,7 +403,7 @@ pub(super) struct Place {
     /// Some of it is in the window's picture.
     is_painted: Cell<bool>,
 
-    shown: Signal<Shown>,
+    shown: Signal<VideoPlaceState>,
     writer: WriterSource,
 }
 
@@ -405,7 +414,7 @@ impl Place {
         video: &Rc<Pictures>,
         window: WindowHandle,
         stands: SubtreeAnchor,
-        shown: Signal<Shown>,
+        shown: Signal<VideoPlaceState>,
         writer: WriterSource,
     ) -> Rc<Self> {
         let picture = video.in_window(window);

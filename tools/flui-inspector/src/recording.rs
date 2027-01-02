@@ -9,7 +9,7 @@ use flui::painting::paint::Image as PixelImage;
 use flui_driver::pixels::Image as Pixels;
 use flui_driver::protocol::geometry::LogicalSize;
 use flui_driver::protocol::tree::{ElementId, ElementRef, Node, Tree as Snapshot, WindowId};
-use flui_driver::trace::{Difference, Shown, Trace};
+use flui_driver::trace::{Difference, Trace, WindowEvidence};
 use rustc_hash::FxHashMap;
 
 use crate::facts::Property;
@@ -47,13 +47,13 @@ pub(crate) struct Step {
     pub(crate) element: Option<ElementRef>,
     /// What the app answered.
     pub(crate) answer: Vec<Property>,
-    before: Option<Shown>,
-    after: Option<Shown>,
+    before: Option<WindowEvidence>,
+    after: Option<WindowEvidence>,
 }
 
 impl Step {
     /// The window as the trace shows it on `side` of the step.
-    fn shown(&self, side: Side) -> Option<&Shown> {
+    fn window_evidence(&self, side: Side) -> Option<&WindowEvidence> {
         match side {
             Side::Before => self.before.as_ref(),
             Side::After => self.after.as_ref(),
@@ -139,8 +139,8 @@ impl Recording {
         let steps: Vec<Step> = steps.collect();
         let failed = steps.iter().filter(|step| step.failure.is_some()).count();
         let has_picture = |step: &Step| {
-            let mut shown = [&step.before, &step.after].into_iter().flatten();
-            shown.any(|shown| shown.picture.is_some())
+            let mut window_evidences = [&step.before, &step.after].into_iter().flatten();
+            window_evidences.any(|window_evidence| window_evidence.picture.is_some())
         };
         let has_pictures = steps.iter().any(has_picture);
         Ok(Self {
@@ -191,18 +191,18 @@ impl Recording {
     pub(crate) fn moment(&self, place: Place) -> Option<Moment> {
         let step = self.steps.get(place.step)?;
         let mut unread = Vec::new();
-        let mut tree = |shown: Option<&Shown>| -> Option<Snapshot> {
-            self.trace.tree(shown?).unwrap_or_else(|why| {
+        let mut tree = |window_evidence: Option<&WindowEvidence>| -> Option<Snapshot> {
+            self.trace.tree(window_evidence?).unwrap_or_else(|why| {
                 unread.push(cut(why.to_string()));
                 None
             })
         };
         let (before, after) = (
-            tree(step.shown(Side::Before)),
-            tree(step.shown(Side::After)),
+            tree(step.window_evidence(Side::Before)),
+            tree(step.window_evidence(Side::After)),
         );
-        let was = step.shown(Side::Before).zip(before.as_ref());
-        let is = step.shown(Side::After).zip(after.as_ref());
+        let was = step.window_evidence(Side::Before).zip(before.as_ref());
+        let is = step.window_evidence(Side::After).zip(after.as_ref());
         let difference = was
             .zip(is)
             .and_then(|(was, is)| Difference::between(was, is));
@@ -214,8 +214,8 @@ impl Recording {
             let nodes = tree.nodes.iter();
             nodes.map(|node| (node.id, node.node().clone())).collect()
         });
-        let scene = step.shown(place.side).map(|shown| {
-            let picture = match self.trace.picture(shown) {
+        let scene = step.window_evidence(place.side).map(|window_evidence| {
+            let picture = match self.trace.picture(window_evidence) {
                 Ok(Some(picture)) => Ok(picture),
                 Ok(None) if self.has_pictures => Err("the trace holds none of it here".to_owned()),
                 Ok(None) => {
@@ -226,11 +226,13 @@ impl Recording {
                     Err("it does not read".into())
                 }
             };
-            self.scene(shown.window, elements, picture)
+            self.scene(window_evidence.window, elements, picture)
         });
         Some(Moment {
             place,
-            window: step.shown(place.side).map(|shown| shown.window),
+            window: step
+                .window_evidence(place.side)
+                .map(|window_evidence| window_evidence.window),
             scene,
             nodes,
             difference,

@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use flui::geometry::Rect;
 use flui::painting::DrawOp;
-use flui::testing::scenario::gesture::{Gesture, Pointer, tap_at};
-use flui::testing::scenario::matcher::{exists, gone};
-use flui::testing::scenario::{Find, TestWindow, Tester, WindowSpec, find};
+use flui::testing::gesture::{Gesture, Pointer, tap_at};
+use flui::testing::matcher::{exists, gone};
+use flui::testing::{Find, TestWindow, Tester, WindowSpec, find};
 use flui::testing::{LogicalPoint, Role};
 use flui::view::CloseReason;
 use flui_inspector::Inspector;

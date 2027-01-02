@@ -12,7 +12,7 @@
 //! node put back; any other step ends the frame first.
 //!
 //! Not here: places on the screen (Tab follows the tree), groups, units, overrides and arrows,
-//! which are `focus_invariants`' and `focus_keys`'; a node
+//! which are `focus_tree`' and `focus_keys`'; a node
 //! replaced, an `autofocus` that takes a provisional focus, the cause of a move, a listener that
 //! moves the focus, a closed manager.
 
@@ -85,7 +85,7 @@ fn edge() -> impl Strategy<Value = TraversalEdgeBehavior> {
 
 /// Where the model says the focus is.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Held {
+enum FocusHolder {
     /// On this node, or on none.
     By(Option<usize>),
     /// On a descendant of this scope that can take it, whichever the scope remembers.
@@ -238,16 +238,16 @@ impl Model {
 
     /// Where the focus is once `node` was asked for: a scope that waits sends it on to one that came
     /// while it was left, or that it is known to have sent it to (`inside`).
-    fn asked_to_hold(&mut self, node: usize, inside: bool) -> Held {
+    fn asked_to_hold(&mut self, node: usize, inside: bool) -> FocusHolder {
         if !matches!(self.waits[node], Waits::Yes | Waits::Left) {
-            return Held::By(Some(node));
+            return FocusHolder::By(Some(node));
         }
         if inside || self.order(node).into_iter().any(|it| self.tab_stop(it)) {
             self.waits[node] = Waits::No;
-            return Held::In(node);
+            return FocusHolder::In(node);
         }
         self.waits[node] = Waits::Yes;
-        Held::By(Some(node))
+        FocusHolder::By(Some(node))
     }
 
     /// `node` was taken out of a tree that barred what is in it: a scope there that waits asks only
@@ -295,7 +295,7 @@ type Read = (bool, bool, bool, bool);
 
 /// Where the focus last went, and how often it moved.
 #[derive(Default)]
-struct Heard {
+struct FocusListener {
     to: RefCell<Option<Weak<FocusNode>>>,
     moves: Cell<u64>,
 }
@@ -327,7 +327,7 @@ struct Tree {
     /// What each node's listener last read.
     told: Rc<RefCell<Vec<Read>>>,
     /// Where the manager's listener last heard the focus go, and how often it heard.
-    heard: Rc<Heard>,
+    focus_listener: Rc<FocusListener>,
     _listeners: Vec<Subscription>,
     model: Model,
 }
@@ -364,8 +364,8 @@ impl Tree {
                 })
             })
             .collect();
-        let heard: Rc<Heard> = Rc::default();
-        let hears = Rc::clone(&heard);
+        let focus_listener: Rc<FocusListener> = Rc::default();
+        let hears = Rc::clone(&focus_listener);
         listeners.push(manager.listen(move |from, to| {
             let last = hears.to.borrow().as_ref().and_then(Weak::upgrade);
             let id = |node: &Option<Rc<FocusNode>>| node.as_ref().map(|node| node.id());
@@ -395,7 +395,7 @@ impl Tree {
             nodes,
             scopes,
             told,
-            heard,
+            focus_listener,
             _listeners: listeners,
         }
     }
@@ -408,7 +408,7 @@ impl Tree {
     }
 
     /// Puts `node` last below `parent`; what the model says of the focus then.
-    fn put(&mut self, node: usize, parent: usize) -> Option<Held> {
+    fn put(&mut self, node: usize, parent: usize) -> Option<FocusHolder> {
         let model = &mut self.model;
         // A cycle, or a live node put below one that is in no live tree.
         if node == parent || model.below(parent, node) || (model.live(node) && !model.live(parent))
@@ -440,12 +440,12 @@ impl Tree {
             for it in std::iter::once(node).chain(model.order(node)) {
                 self.told.borrow_mut()[it] = read(&self.nodes[it]);
             }
-            let mut expected = Held::By(held);
+            let mut expected = FocusHolder::By(held);
             for it in std::iter::once(node).chain(model.order(node)) {
                 if !std::mem::take(&mut model.asked[it]) || !model.takes(it) {
                     continue;
                 }
-                if let Held::By(Some(before)) = expected {
+                if let FocusHolder::By(Some(before)) = expected {
                     // Held for a moment only.
                     model.waits[before] = model.waits[before].left();
                 }
@@ -459,11 +459,11 @@ impl Tree {
             }
             return Some(expected);
         }
-        Some(Held::By(held))
+        Some(FocusHolder::By(held))
     }
 
     /// Takes `node` out; where the focus goes at the end of the frame.
-    fn detach(&mut self, node: usize) -> Option<Held> {
+    fn detach(&mut self, node: usize) -> Option<FocusHolder> {
         if !self.model.live(node) || node == 0 {
             return None;
         }
@@ -492,7 +492,9 @@ impl Tree {
                     .copied()
                     .find(|&it| self.model.live(it) && self.model.tab_stop(it))
             };
-            return Some(Held::By(stops(&order[at..]).or_else(|| stops(&order))));
+            return Some(FocusHolder::By(
+                stops(&order[at..]).or_else(|| stops(&order)),
+            ));
         };
         let any = self
             .model
@@ -500,13 +502,13 @@ impl Tree {
             .into_iter()
             .any(|it| self.model.tab_stop(it));
         Some(if any {
-            Held::In(scope)
+            FocusHolder::In(scope)
         } else {
-            Held::PerhapsIn(scope)
+            FocusHolder::PerhapsIn(scope)
         })
     }
 
-    fn follow(&mut self, step: Step) -> Option<Held> {
+    fn follow(&mut self, step: Step) -> Option<FocusHolder> {
         match step {
             Step::Put(node, parent) => self.put(node, parent),
             Step::Detach(node) => self.detach(node),
@@ -546,7 +548,7 @@ impl Tree {
             }
             Step::Unfocus => {
                 self.manager.unfocus();
-                Some(Held::By(None))
+                Some(FocusHolder::By(None))
             }
             Step::Next | Step::Previous => {
                 let forward = matches!(step, Step::Next);
@@ -561,7 +563,7 @@ impl Tree {
                 if to != self.model.primary || to.is_none() {
                     assert_eq!(moved, to.is_some(), "whether a Tab went somewhere");
                 }
-                Some(Held::By(to))
+                Some(FocusHolder::By(to))
             }
             Step::Enter(scope) => {
                 // Out of the tree it may ask for a node it remembers and Tab skips: it alone knows.
@@ -584,22 +586,24 @@ impl Tree {
                 }
                 let order = model.order(scope);
                 if order.iter().any(|&it| model.tab_stop(it)) {
-                    return Some(Held::In(scope));
+                    return Some(FocusHolder::In(scope));
                 }
                 model.waits[scope] = Waits::Yes;
                 // A remembered node that Tab skips may still take it.
                 if self.primary().is_some_and(|it| self.model.below(it, scope)) {
-                    return Some(Held::In(scope));
+                    return Some(FocusHolder::In(scope));
                 }
-                self.model.takes(scope).then_some(Held::By(Some(scope)))
+                self.model
+                    .takes(scope)
+                    .then_some(FocusHolder::By(Some(scope)))
             }
         }
     }
 
     /// The focus stays where it is, unless its node takes it no more.
-    fn kept(&self) -> Option<Held> {
+    fn kept(&self) -> Option<FocusHolder> {
         let held = self.model.primary?;
-        (!self.model.takes(held)).then_some(Held::By(None))
+        (!self.model.takes(held)).then_some(FocusHolder::By(None))
     }
 
     /// Whether `next` says where the focus goes with `node` taken out just before it.
@@ -649,26 +653,28 @@ impl Tree {
         }
     }
 
-    fn settle(&mut self, step: Step, expected: Option<Held>, reached: &Reached) {
+    fn settle(&mut self, step: Step, expected: Option<FocusHolder>, reached: &Reached) {
         self.manager.settle_orphaned_focus();
         self.check(step, expected, reached);
     }
 
     /// Holds the tree to `expected`, or to the model as it was. A node that `step` lets in may be
     /// the one a scope waited for.
-    fn check(&mut self, step: Step, expected: Option<Held>, reached: &Reached) {
+    fn check(&mut self, step: Step, expected: Option<FocusHolder>, reached: &Reached) {
         let now = self.primary();
         let was = self.model.primary;
-        let expected = expected.unwrap_or(Held::By(was));
+        let expected = expected.unwrap_or(FocusHolder::By(was));
         let model = &self.model;
         let lets_in = matches!(
             step,
             Step::Put(..) | Step::Can(..) | Step::Descendants(..) | Step::Skip(..)
         );
         let as_expected = match expected {
-            Held::By(node) => now == node,
-            Held::In(scope) => now.is_some_and(|it| model.below(it, scope) && !is_scope(it)),
-            Held::PerhapsIn(scope) => now.is_none_or(|it| model.below(it, scope) && !is_scope(it)),
+            FocusHolder::By(node) => now == node,
+            FocusHolder::In(scope) => now.is_some_and(|it| model.below(it, scope) && !is_scope(it)),
+            FocusHolder::PerhapsIn(scope) => {
+                now.is_none_or(|it| model.below(it, scope) && !is_scope(it))
+            }
         };
         let due = |scope: &usize| {
             model.waits[*scope] == Waits::Yes
@@ -718,14 +724,19 @@ impl Tree {
     }
 
     fn check_listeners(&self) {
-        let last = self.heard.to.borrow().as_ref().and_then(Weak::upgrade);
+        let last = self
+            .focus_listener
+            .to
+            .borrow()
+            .as_ref()
+            .and_then(Weak::upgrade);
         assert_eq!(
             last.map(|node| node.id()),
             self.manager.primary_focus().map(|node| node.id()),
             "the last move that was heard"
         );
         assert_eq!(
-            self.heard.moves.get(),
+            self.focus_listener.moves.get(),
             self.manager.transitions(),
             "each move is heard"
         );

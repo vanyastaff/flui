@@ -92,7 +92,7 @@ impl ContextId {
 pub(crate) enum Request {
     /// The window's field took the focus.
     FocusIn {
-        /// Named again by [`Heard::Fenced`] once the daemon answered it:
+        /// Named again by [`BusEvent::Fenced`] once the daemon answered it:
         /// what it sent before is the earlier field's.
         fence: Fence,
     },
@@ -139,7 +139,7 @@ impl Request {
 
 /// What the bus task hears for a context, in the order the daemon sent it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Heard {
+pub(crate) enum BusEvent {
     /// The daemon made the context: it may be asked about keys.
     Ready(ContextId),
     /// Whether the input method took the key asked about under the ticket.
@@ -168,7 +168,7 @@ pub(crate) enum Heard {
     Lost(ContextId),
 }
 
-impl Heard {
+impl BusEvent {
     /// The context it is of.
     pub(crate) fn context(&self) -> ContextId {
         match self {
@@ -213,42 +213,42 @@ pub(crate) struct Inbox {
 /// kept beyond it.
 #[derive(Default)]
 struct Heards {
-    queue: VecDeque<Heard>,
+    queue: VecDeque<BusEvent>,
     /// The contexts something was dropped of: until the owner takes their
-    /// [`Heard::Spilled`], nothing more of them is queued, so no answer or
+    /// [`BusEvent::Spilled`], nothing more of them is queued, so no answer or
     /// edit applies past the gap.
     spilled: FxHashSet<ContextId>,
 }
 
 impl Inbox {
-    pub(super) fn post(&self, heard: Heard) {
+    pub(super) fn post(&self, bus_event: BusEvent) {
         {
             let mut heards = self.heard.lock();
             let Heards { queue, spilled } = &mut *heards;
-            let context = heard.context();
+            let context = bus_event.context();
             // A fence or a loss is kept past the bound: one comes of each
             // focus and each context the owner asked for, and without it the
             // owner would wait on that context for good.
-            let kept = matches!(heard, Heard::Fenced(..) | Heard::Lost(_));
+            let kept = matches!(bus_event, BusEvent::Fenced(..) | BusEvent::Lost(_));
             if !kept && spilled.contains(&context) {
                 return;
             }
-            if let Heard::Spilled(_) = heard {
+            if let BusEvent::Spilled(_) = bus_event {
                 // The one mark of a context retired.
                 spilled.insert(context);
-                queue.push_back(heard);
+                queue.push_back(bus_event);
             } else if queue.len() >= MAX_HEARD && !kept {
                 tracing::debug!(
-                    ?heard,
+                    ?bus_event,
                     "the input method's messages are not taken: its context is retired"
                 );
                 // An edit or an answer lost leaves the rest of that context's
                 // stream wrong: it is retired, as one past a key's deadline.
                 // One mark per context, so the bound still holds.
                 spilled.insert(context);
-                queue.push_back(Heard::Spilled(context));
+                queue.push_back(BusEvent::Spilled(context));
             } else {
-                queue.push_back(heard);
+                queue.push_back(bus_event);
             }
         }
         (self.wake)();
@@ -267,13 +267,13 @@ impl Inbox {
     }
 
     /// The first thing heard and not taken yet.
-    pub(crate) fn take(&self) -> Option<Heard> {
+    pub(crate) fn take(&self) -> Option<BusEvent> {
         let mut heards = self.heard.lock();
-        let heard = heards.queue.pop_front()?;
-        if let Heard::Spilled(context) = heard {
+        let bus_event = heards.queue.pop_front()?;
+        if let BusEvent::Spilled(context) = bus_event {
             heards.spilled.remove(&context);
         }
-        Some(heard)
+        Some(bus_event)
     }
 }
 
@@ -352,12 +352,12 @@ impl Bus {
     }
 
     /// Make context `context` for the X window `window` (an XIM context is
-    /// bound to it); it is [`Heard::Ready`] once the daemon made
-    /// it, else [`Heard::Lost`].
+    /// bound to it); it is [`BusEvent::Ready`] once the daemon made
+    /// it, else [`BusEvent::Lost`].
     pub(crate) fn open(&self, context: ContextId, window: x11rb::protocol::xproto::Window) {
         // Fails only once the task ended, and its connection with it.
         if self.lifecycle.send(Command::Open(context, window)).is_err() {
-            self.inbox.post(Heard::Lost(context));
+            self.inbox.post(BusEvent::Lost(context));
         }
     }
 
@@ -584,7 +584,7 @@ impl Context {
 
 /// What a call sent waits to hear.
 #[derive(Clone, Copy)]
-enum Awaited {
+enum AwaitedReply {
     Create(ContextId),
     Key(ContextId, Ticket),
     Focus(ContextId, Fence),
@@ -592,17 +592,17 @@ enum Awaited {
     Handled(ContextId),
 }
 
-impl Awaited {
+impl AwaitedReply {
     /// What the owner hears of a call unsent or given up on; `None` where it
     /// hears nothing, and for a context's making, which is handled apart. A
     /// focus never answered leaves no point past which what the daemon sends
     /// is for the field it names: the context is retired, as one whose
     /// stream has a gap.
-    fn unanswered(self) -> Option<Heard> {
+    fn unanswered(self) -> Option<BusEvent> {
         match self {
             Self::Create(_) | Self::Handled(_) => None,
-            Self::Key(context, ticket) => Some(Heard::Answer(context, ticket, false)),
-            Self::Focus(context, _) => Some(Heard::Spilled(context)),
+            Self::Key(context, ticket) => Some(BusEvent::Answer(context, ticket, false)),
+            Self::Focus(context, _) => Some(BusEvent::Spilled(context)),
         }
     }
 
@@ -629,7 +629,7 @@ struct Session {
     paths: std::collections::HashMap<OwnedObjectPath, ContextId>,
     /// The calls awaiting an answer, each until its deadline: one for a
     /// context made, and those that make one.
-    calls: FxHashMap<NonZeroU32, (tokio::time::Instant, Awaited)>,
+    calls: FxHashMap<NonZeroU32, (tokio::time::Instant, AwaitedReply)>,
     /// The calls making a context that were given up on, newest last, at most
     /// [`MAX_ABANDONED`]: a context made late after all is destroyed.
     abandoned: VecDeque<NonZeroU32>,
@@ -753,7 +753,7 @@ async fn serve(
     }
     tracing::debug!("the input method's bus went: its contexts are lost");
     for context in session.contexts.keys() {
-        session.inbox.post(Heard::Lost(*context));
+        session.inbox.post(BusEvent::Lost(*context));
     }
     refuse(&mut commands, &mut lifecycle, &session.inbox).await;
 }
@@ -783,7 +783,7 @@ impl Session {
                         .build(&(args,))
                     }
                 };
-                if !self.send(call, Some(Awaited::Create(context))).await {
+                if !self.send(call, Some(AwaitedReply::Create(context))).await {
                     self.lost(context);
                 }
             }
@@ -791,8 +791,8 @@ impl Session {
                 let Some(held) = self.contexts.get_mut(&context) else {
                     // Closed, or never opened: a key's answer is that it was
                     // not taken.
-                    if let Some(heard) = Heard::unanswered(context, &request) {
-                        self.inbox.post(heard);
+                    if let Some(bus_event) = BusEvent::unanswered(context, &request) {
+                        self.inbox.post(bus_event);
                     }
                     return;
                 };
@@ -801,7 +801,7 @@ impl Session {
                     // last focus perhaps among what went: the context is
                     // retired, and the keys asked of it go as typed, one
                     // dropped here with them.
-                    self.inbox.post(Heard::Spilled(context));
+                    self.inbox.post(BusEvent::Spilled(context));
                     return;
                 }
                 self.ask_next(context).await;
@@ -812,8 +812,9 @@ impl Session {
                 };
                 // Its answers have no one to reach; the call that makes it
                 // stays, so a context made after all is destroyed.
-                self.calls.retain(|_, (_, awaited)| {
-                    matches!(awaited, Awaited::Create(_)) || awaited.context() != context
+                self.calls.retain(|_, (_, awaited_reply)| {
+                    matches!(awaited_reply, AwaitedReply::Create(_))
+                        || awaited_reply.context() != context
                 });
                 let Some(path) = held.path else {
                     return;
@@ -840,21 +841,21 @@ impl Session {
             let Some(request) = held.waiting.pop_front() else {
                 return;
             };
-            let (call, awaited) = self.build(context, &path, request);
-            if self.ask(call, awaited).await {
+            let (call, awaited_reply) = self.build(context, &path, request);
+            if self.ask(call, awaited_reply).await {
                 return;
             }
-            if let Some(heard) = awaited.unanswered() {
-                self.inbox.post(heard);
+            if let Some(bus_event) = awaited_reply.unanswered() {
+                self.inbox.post(bus_event);
             }
         }
     }
 
-    /// Send `call` to the context `awaited` names, which is asked nothing
+    /// Send `call` to the context `awaited_reply` names, which is asked nothing
     /// more until it answers: `false` when it was not sent.
-    async fn ask(&mut self, call: zbus::Result<Message>, awaited: Awaited) -> bool {
-        let sent = self.send(call, Some(awaited)).await;
-        if let Some(held) = self.contexts.get_mut(&awaited.context()) {
+    async fn ask(&mut self, call: zbus::Result<Message>, awaited_reply: AwaitedReply) -> bool {
+        let sent = self.send(call, Some(awaited_reply)).await;
+        if let Some(held) = self.contexts.get_mut(&awaited_reply.context()) {
             held.asked = sent;
         }
         sent
@@ -875,7 +876,7 @@ impl Session {
         context: ContextId,
         path: &OwnedObjectPath,
         request: Request,
-    ) -> (zbus::Result<Message>, Awaited) {
+    ) -> (zbus::Result<Message>, AwaitedReply) {
         let names = self.link.names;
         let on = |member: &'static str| {
             message(
@@ -886,11 +887,12 @@ impl Session {
             )
         };
         match (names.daemon, request) {
-            (_, Request::FocusIn { fence }) => {
-                (on("FocusIn").build(&()), Awaited::Focus(context, fence))
-            }
-            (_, Request::FocusOut) => (on("FocusOut").build(&()), Awaited::Handled(context)),
-            (_, Request::Reset) => (on("Reset").build(&()), Awaited::Handled(context)),
+            (_, Request::FocusIn { fence }) => (
+                on("FocusIn").build(&()),
+                AwaitedReply::Focus(context, fence),
+            ),
+            (_, Request::FocusOut) => (on("FocusOut").build(&()), AwaitedReply::Handled(context)),
+            (_, Request::Reset) => (on("Reset").build(&()), AwaitedReply::Handled(context)),
             (
                 Daemon::IBus,
                 Request::Key {
@@ -906,7 +908,7 @@ impl Session {
                 let keycode = u32::from(keycode).saturating_sub(X_KEYCODE_OFFSET);
                 (
                     on("ProcessKeyEvent").build(&(keysym, keycode, state)),
-                    Awaited::Key(context, ticket),
+                    AwaitedReply::Key(context, ticket),
                 )
             }
             (
@@ -927,7 +929,7 @@ impl Session {
                     release,
                     time,
                 )),
-                Awaited::Key(context, ticket),
+                AwaitedReply::Key(context, ticket),
             ),
             (
                 Daemon::IBus,
@@ -938,7 +940,7 @@ impl Session {
                 },
             ) => (
                 on("SetSurroundingText").build(&(ibus_text(&text), cursor, anchor)),
-                Awaited::Handled(context),
+                AwaitedReply::Handled(context),
             ),
             (
                 Daemon::Fcitx5,
@@ -949,7 +951,7 @@ impl Session {
                 },
             ) => (
                 on("SetSurroundingText").build(&(text.as_str(), cursor, anchor)),
-                Awaited::Handled(context),
+                AwaitedReply::Handled(context),
             ),
             (Daemon::IBus, Request::Content(content)) => (
                 message(
@@ -963,11 +965,11 @@ impl Session {
                     "ContentType",
                     Value::from(ibus_content(content)),
                 )),
-                Awaited::Handled(context),
+                AwaitedReply::Handled(context),
             ),
             (Daemon::Fcitx5, Request::Content(content)) => (
                 on("SetCapability").build(&(fcitx_capability(content),)),
-                Awaited::Handled(context),
+                AwaitedReply::Handled(context),
             ),
             (
                 Daemon::IBus,
@@ -979,7 +981,7 @@ impl Session {
                 },
             ) => (
                 on("SetCursorLocation").build(&(x, y, width, height)),
-                Awaited::Handled(context),
+                AwaitedReply::Handled(context),
             ),
             (
                 Daemon::Fcitx5,
@@ -991,14 +993,18 @@ impl Session {
                 },
             ) => (
                 on("SetCursorRect").build(&(x, y, width, height)),
-                Awaited::Handled(context),
+                AwaitedReply::Handled(context),
             ),
         }
     }
 
     /// Send `call`, keeping what its answer is awaited for: `false` when it
     /// could not be built or sent.
-    async fn send(&mut self, call: zbus::Result<Message>, awaited: Option<Awaited>) -> bool {
+    async fn send(
+        &mut self,
+        call: zbus::Result<Message>,
+        awaited_reply: Option<AwaitedReply>,
+    ) -> bool {
         let call = match call {
             Ok(call) => call,
             Err(error) => {
@@ -1006,16 +1012,16 @@ impl Session {
                 return false;
             }
         };
-        if let Some(awaited) = awaited {
-            let timeout = match awaited {
-                Awaited::Create(_) => CREATE_TIMEOUT,
-                Awaited::Key(..) | Awaited::Focus(..) | Awaited::Handled(_) => {
+        if let Some(awaited_reply) = awaited_reply {
+            let timeout = match awaited_reply {
+                AwaitedReply::Create(_) => CREATE_TIMEOUT,
+                AwaitedReply::Key(..) | AwaitedReply::Focus(..) | AwaitedReply::Handled(_) => {
                     self.inbox.call_timeout()
                 }
             };
             self.calls.insert(
                 call.primary_header().serial_num(),
-                (tokio::time::Instant::now() + timeout, awaited),
+                (tokio::time::Instant::now() + timeout, awaited_reply),
             );
         }
         match self.link.connection.send(&call).await {
@@ -1042,11 +1048,11 @@ impl Session {
     async fn expire(&mut self, now: tokio::time::Instant) {
         let mut overdue = Vec::new();
         let abandoned = &mut self.abandoned;
-        self.calls.retain(|serial, (due, awaited)| {
+        self.calls.retain(|serial, (due, awaited_reply)| {
             let live = *due > now;
             if !live {
-                overdue.push(*awaited);
-                if matches!(awaited, Awaited::Create(_)) {
+                overdue.push(*awaited_reply);
+                if matches!(awaited_reply, AwaitedReply::Create(_)) {
                     if abandoned.len() == MAX_ABANDONED {
                         abandoned.pop_front();
                     }
@@ -1055,18 +1061,18 @@ impl Session {
             }
             live
         });
-        for awaited in overdue {
-            let context = awaited.context();
-            match awaited {
-                Awaited::Create(_) if self.contexts.contains_key(&context) => {
+        for awaited_reply in overdue {
+            let context = awaited_reply.context();
+            match awaited_reply {
+                AwaitedReply::Create(_) if self.contexts.contains_key(&context) => {
                     tracing::debug!("the input method did not make an input context in time");
                     self.lost(context);
                 }
                 // Its window closed meanwhile: nothing waits on it.
-                Awaited::Create(_) => {}
-                Awaited::Key(..) | Awaited::Focus(..) | Awaited::Handled(_) => {
-                    if let Some(heard) = awaited.unanswered() {
-                        self.inbox.post(heard);
+                AwaitedReply::Create(_) => {}
+                AwaitedReply::Key(..) | AwaitedReply::Focus(..) | AwaitedReply::Handled(_) => {
+                    if let Some(bus_event) = awaited_reply.unanswered() {
+                        self.inbox.post(bus_event);
                     }
                     self.answered(context).await;
                 }
@@ -1081,12 +1087,12 @@ impl Session {
                 self.paths.remove(&path);
             }
             for request in held.waiting {
-                if let Some(heard) = Heard::unanswered(context, &request) {
-                    self.inbox.post(heard);
+                if let Some(bus_event) = BusEvent::unanswered(context, &request) {
+                    self.inbox.post(bus_event);
                 }
             }
         }
-        self.inbox.post(Heard::Lost(context));
+        self.inbox.post(BusEvent::Lost(context));
     }
 
     /// The bus says who owns a name: when the daemon's name loses the owner
@@ -1130,7 +1136,7 @@ impl Session {
                 let Some(serial) = header.reply_serial() else {
                     return;
                 };
-                let Some((_, awaited)) = self.calls.remove(&serial) else {
+                let Some((_, awaited_reply)) = self.calls.remove(&serial) else {
                     // A context made after it was given up on is destroyed.
                     if let Some(index) = self.abandoned.iter().position(|late| *late == serial) {
                         self.abandoned.remove(index);
@@ -1142,21 +1148,21 @@ impl Session {
                     return;
                 };
                 let failed = message.message_type() == MessageType::Error;
-                match awaited {
-                    Awaited::Key(context, ticket) => {
+                match awaited_reply {
+                    AwaitedReply::Key(context, ticket) => {
                         let taken =
                             !failed && message.body().deserialize::<bool>().unwrap_or(false);
-                        self.inbox.post(Heard::Answer(context, ticket, taken));
+                        self.inbox.post(BusEvent::Answer(context, ticket, taken));
                         self.answered(context).await;
                     }
                     // Refused or not, the daemon handled it in its turn: what
                     // it sent before came before this answer.
-                    Awaited::Focus(context, fence) => {
-                        self.inbox.post(Heard::Fenced(context, fence));
+                    AwaitedReply::Focus(context, fence) => {
+                        self.inbox.post(BusEvent::Fenced(context, fence));
                         self.answered(context).await;
                     }
-                    Awaited::Handled(context) => self.answered(context).await,
-                    Awaited::Create(context) => {
+                    AwaitedReply::Handled(context) => self.answered(context).await,
+                    AwaitedReply::Create(context) => {
                         if let Some(path) = self.made_path(message) {
                             self.made(context, path).await;
                         } else {
@@ -1186,8 +1192,8 @@ impl Session {
                 let Some(member) = header.member() else {
                     return;
                 };
-                if let Some(heard) = self.signal(context, member.as_str(), message) {
-                    self.inbox.post(heard);
+                if let Some(bus_event) = self.signal(context, member.as_str(), message) {
+                    self.inbox.post(bus_event);
                 }
             }
             MessageType::MethodCall => {}
@@ -1195,12 +1201,12 @@ impl Session {
     }
 
     /// What a signal of `context` tells the owner.
-    fn signal(&mut self, context: ContextId, member: &str, message: &Message) -> Option<Heard> {
+    fn signal(&mut self, context: ContextId, member: &str, message: &Message) -> Option<BusEvent> {
         let body = message.body();
         match (self.link.names.daemon, member) {
             (Daemon::IBus, "CommitText") => {
                 let (text,): (Value<'_>,) = body.deserialize().ok()?;
-                Some(Heard::Commit(context, ibus_text_of(&text)?))
+                Some(BusEvent::Commit(context, ibus_text_of(&text)?))
             }
             (Daemon::IBus, "UpdatePreeditText" | "UpdatePreeditTextWithMode") => {
                 let (text, cursor, visible): (Value<'_>, u32, bool) =
@@ -1210,40 +1216,40 @@ impl Session {
                 let held = self.contexts.get_mut(&context)?;
                 held.preedit = (text.clone(), caret);
                 Some(if visible {
-                    Heard::Preedit(context, text, caret)
+                    BusEvent::Preedit(context, text, caret)
                 } else {
-                    Heard::Preedit(context, String::new(), 0)
+                    BusEvent::Preedit(context, String::new(), 0)
                 })
             }
             (Daemon::IBus, "ShowPreeditText") => {
                 let (text, caret) = self.contexts.get(&context)?.preedit.clone();
-                Some(Heard::Preedit(context, text, caret))
+                Some(BusEvent::Preedit(context, text, caret))
             }
-            (Daemon::IBus, "HidePreeditText") => Some(Heard::Preedit(context, String::new(), 0)),
+            (Daemon::IBus, "HidePreeditText") => Some(BusEvent::Preedit(context, String::new(), 0)),
             (Daemon::Fcitx5, "CommitString") => {
                 let text: String = body.deserialize().ok()?;
-                Some(Heard::Commit(context, text))
+                Some(BusEvent::Commit(context, text))
             }
             (Daemon::Fcitx5, "UpdateFormattedPreedit") => {
                 let (parts, caret): (Vec<(String, i32)>, i32) = body.deserialize().ok()?;
                 let text: String = parts.into_iter().map(|(part, _)| part).collect();
-                Some(Heard::Preedit(context, text, caret))
+                Some(BusEvent::Preedit(context, text, caret))
             }
-            (Daemon::IBus, "RequireSurroundingText") => Some(Heard::StateAsked(context)),
+            (Daemon::IBus, "RequireSurroundingText") => Some(BusEvent::StateAsked(context)),
             (_, "DeleteSurroundingText") => {
                 let (offset, chars): (i32, u32) = body.deserialize().ok()?;
-                Some(Heard::Delete(context, offset, chars))
+                Some(BusEvent::Delete(context, offset, chars))
             }
             (Daemon::IBus, "ForwardKeyEvent") => {
                 let (keysym, keycode, state): (u32, u32, u32) = body.deserialize().ok()?;
-                Some(Heard::Forward(
+                Some(BusEvent::Forward(
                     context,
                     ibus_forwarded(keysym, keycode, state),
                 ))
             }
             (Daemon::Fcitx5, "ForwardKey") => {
                 let (keysym, state, release): (u32, u32, bool) = body.deserialize().ok()?;
-                Some(Heard::Forward(
+                Some(BusEvent::Forward(
                     context,
                     fcitx_forwarded(keysym, state, release),
                 ))
@@ -1283,8 +1289,8 @@ impl Session {
                 purpose: ContentType::NORMAL,
             }),)),
         };
-        self.ask(capabilities, Awaited::Handled(context)).await;
-        self.inbox.post(Heard::Ready(context));
+        self.ask(capabilities, AwaitedReply::Handled(context)).await;
+        self.inbox.post(BusEvent::Ready(context));
         self.ask_next(context).await;
     }
 }
@@ -1415,10 +1421,10 @@ async fn refuse(
             return;
         };
         match command {
-            Command::Open(context, _) => inbox.post(Heard::Lost(context)),
+            Command::Open(context, _) => inbox.post(BusEvent::Lost(context)),
             Command::Send(context, request) => {
-                if let Some(heard) = Heard::unanswered(context, &request) {
-                    inbox.post(heard);
+                if let Some(bus_event) = BusEvent::unanswered(context, &request) {
+                    inbox.post(bus_event);
                 }
             }
             Command::Close(_) => {}

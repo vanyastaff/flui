@@ -131,6 +131,7 @@ mod tests {
     /// The last revision is a usable revision; the update after it is refused for
     /// good, and the refusal accepts and queues nothing, however often it is
     /// offered other values.
+    #[test]
     fn an_exhausted_revision_refuses_without_changing_or_queueing() {
         let owner = OwnerHost::new();
         let _ = owner
@@ -179,16 +180,5 @@ mod tests {
                 "a refused update queued delivery"
             );
         }
-    }
-
-    #[test]
-    fn preference_revisions() {
-        crate::table_test::run_table(
-            "preference_revisions",
-            &[(
-                "an_exhausted_revision_refuses_without_changing_or_queueing",
-                an_exhausted_revision_refuses_without_changing_or_queueing as fn(),
-            )],
-        );
     }
 }

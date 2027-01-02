@@ -4,7 +4,7 @@
 //! application with the link or the file as an argument (Windows' `"%1"`,
 //! a desktop entry's `%U`, which gives a file as a `file:` URI). The host
 //! reports what they open before `ready`, as a cold
-//! [`Opened`] for the application as a whole.
+//! [`OpenedItems`] for the application as a whole.
 //!
 //! An argument is a URL when it starts with a scheme of two or more
 //! characters and a colon (RFC 3986 §3.1; one letter is a Windows drive),
@@ -15,7 +15,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use flui_platform::{Launch, OpenTarget, Opened, OpenedFile};
+use flui_platform::{Launch, OpenTarget, OpenedFile, OpenedItems};
 
 use crate::owner::file_uri::{PathConvention, file_uri_path};
 
@@ -27,13 +27,13 @@ pub(crate) fn opened_by_arguments(
     convention: PathConvention,
     is_file: impl Fn(&Path) -> bool,
     absolute: impl Fn(&Path) -> Option<PathBuf>,
-) -> Opened {
+) -> OpenedItems {
     let (urls, files) = read(arguments, convention, is_file, absolute);
     super::opened::bounded(urls, files, 0, OpenTarget::Application, Launch::Cold)
 }
 
 /// What a later launch hands the running instance: what its `arguments`
-/// open, or `None` when they open more, or a longer URL, than an [`Opened`]
+/// open, or `None` when they open more, or a longer URL, than an [`OpenedItems`]
 /// keeps. That launch runs as an instance of its own, which reports what it
 /// drops: handed on without it, it would end as if all of it had opened.
 #[cfg(any(all(windows, feature = "single-instance"), linux_host))]
@@ -41,12 +41,13 @@ pub(crate) fn opened_by_arguments(
     not(feature = "single-instance"),
     expect(dead_code, reason = "a build without one instance hands nothing on")
 )]
-pub(crate) fn handed_on(arguments: Vec<OsString>) -> Option<Opened> {
+pub(crate) fn handed_on(arguments: Vec<OsString>) -> Option<OpenedItems> {
     let (urls, files) = read(arguments, PathConvention::HOST, Path::is_file, |path| {
         std::path::absolute(path).ok()
     });
-    let (opened, overflow) = Opened::bounded(urls, files, OpenTarget::Application, Launch::Cold);
-    overflow.is_empty().then_some(opened)
+    let (opened_items, overflow) =
+        OpenedItems::bounded(urls, files, OpenTarget::Application, Launch::Cold);
+    overflow.is_empty().then_some(opened_items)
 }
 
 /// The URLs and the files `arguments` open, unbounded.
@@ -82,7 +83,7 @@ pub(crate) fn process_arguments() -> Vec<OsString> {
 /// What `arguments`, a desktop host table's launch arguments, open on this
 /// host, judged against its file system.
 #[cfg(any(windows, linux_host))]
-pub(crate) fn launched_by(arguments: Vec<OsString>) -> Opened {
+pub(crate) fn launched_by(arguments: Vec<OsString>) -> OpenedItems {
     opened_by_arguments(arguments, PathConvention::HOST, Path::is_file, |path| {
         std::path::absolute(path).ok()
     })
@@ -243,13 +244,13 @@ mod tests {
         use std::path::PathBuf;
         let path = OsString::from_vec(b"/tmp/caf\xe9.note".to_vec());
         let expected = PathBuf::from(path.clone());
-        let opened = opened_by_arguments(
+        let opened_items = opened_by_arguments(
             [path],
             PathConvention::Unix,
             |candidate| candidate == expected,
             |path| Some(path.to_path_buf()),
         );
-        assert_eq!(opened.files, [OpenedFile::new(expected)]);
-        assert_eq!(opened.urls, Vec::<String>::new());
+        assert_eq!(opened_items.files, [OpenedFile::new(expected)]);
+        assert_eq!(opened_items.urls, Vec::<String>::new());
     }
 }

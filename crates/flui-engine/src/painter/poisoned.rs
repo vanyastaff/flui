@@ -11,8 +11,8 @@ use std::sync::{Arc, Weak};
 use flui_foundation::RenderId;
 use flui_foundation::geometry::canonical_bits_f64;
 use flui_layer::{
-    BoundaryContent, ContentVersion, Entry, EntryAddress, Motion, SceneNodeId, SceneVersion,
-    TrackTime,
+    BoundaryContent, ContentVersion, Entry, EntryAddress, SceneNodeId, SceneVersion, TrackTime,
+    TransformMotion,
 };
 use rustc_hash::FxHashMap;
 
@@ -146,7 +146,10 @@ impl RecordedFrom {
                     .and_then(flui_layer::Layer::track_settles_at)
                     .map(|settles| under.track_time.min(settles));
                 if let Some(led) = scene.follower_transform(at) {
-                    ctm.concat(&glam::DMat4::from_cols_array(&led.m), Motion::AtRest);
+                    ctm.concat(
+                        &glam::DMat4::from_cols_array(&led.m),
+                        TransformMotion::AtRest,
+                    );
                 }
                 let content = EntryContent::Effect(Arc::downgrade(content));
                 (content, false, track_time)
@@ -202,7 +205,7 @@ struct HeldEntry {
 
 /// What [`PoisonedEntries::poison`] made of an unwind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Poisoned {
+pub(crate) enum PoisonOutcome {
     /// An entry the slot did not hold.
     New(EntryPlace),
     /// One it held, which was tried again.
@@ -315,13 +318,13 @@ impl PoisonedEntries {
     ///
     /// A frame draws again after each answer but `None`, and each holds one entry more or is the
     /// one entry tried in vain, so a frame takes at most [`MOST_HELD`] draws and two.
-    pub(crate) fn poison(&mut self, scene: &SceneVersion) -> Option<Poisoned> {
+    pub(crate) fn poison(&mut self, scene: &SceneVersion) -> Option<PoisonOutcome> {
         let place = EntryPlace::of(scene, self.recording.take()?)?;
         if let Some(held) = self.held.get_mut(&place) {
             held.panicked_on = PanickedOn::ThisFrame;
             held.waits_since = None;
             self.tried_in_vain = true;
-            return Some(Poisoned::Again(place));
+            return Some(PoisonOutcome::Again(place));
         }
         if self.held.len() >= MOST_HELD {
             self.held.retain(|place, _| place.is_in(scene));
@@ -337,7 +340,7 @@ impl PoisonedEntries {
                 met_in: self.frame,
             },
         );
-        Some(Poisoned::New(place))
+        Some(PoisonOutcome::New(place))
     }
 
     /// Whether the image a frame drew lacks an entry the next full frame of the same scene may
@@ -586,7 +589,7 @@ mod tests {
     #[test]
     fn a_held_effect_is_tried_when_its_track_moved_it() {
         use flui_foundation::geometry::Offset;
-        use flui_layer::{CubicBezier, CubicBezierTrack, Effect, MotionTrack, OpacityLayer};
+        use flui_layer::{CubicBezier, CubicBezierTrack, EffectLayer, MotionTrack, OpacityLayer};
 
         const START: TrackTime = TrackTime::from_nanos(5_000_000);
         let sampled = |track_time| RecordedUnder {
@@ -623,7 +626,7 @@ mod tests {
             let mut writer = owner.writer();
             let node = writer.current().root();
             let mut content = BoundaryContent::builder();
-            content.push_effect(Effect::from(layer.clone()), RenderId::new(1), 0);
+            content.push_effect(EffectLayer::from(layer.clone()), RenderId::new(1), 0);
             let entry = content.pop_effect().expect("the effect just pushed");
             let at = EntryAddress { node, entry };
             writer.push(SceneOp::Publish {

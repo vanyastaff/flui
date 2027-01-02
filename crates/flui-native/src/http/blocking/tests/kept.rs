@@ -331,7 +331,7 @@ fn a_request_somebody_waits_for_goes_before_the_renewals() {
 /// Red-check: leave the old one there.
 /// ```diff
 /// src/http/blocking/serving.rs
-/// -                replaces: asked.is_some(),
+/// -                replaces: revalidation.is_some(),
 /// +                replaces: false,
 /// ```
 #[test]

@@ -1966,7 +1966,7 @@ pub(super) fn draw_settled(
     sender: &crate::executor::RasterSender,
     (slot, address, generation): (SlotId, PresentationAddress, SurfaceGeneration),
     scene: Scene,
-) -> crate::executor::FrameOutcome {
+) -> crate::executor::RasterOutcome {
     sender
         .send(frame(slot, address, generation, scene))
         .expect("the frame is accepted");

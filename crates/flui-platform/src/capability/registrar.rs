@@ -70,12 +70,12 @@ trait ErasedProvider {
     fn provide(&self, ctx: &ProviderContext<'_>) -> Result<Box<dyn Any>, Unsupported>;
 }
 
-struct Typed<C: Capability, P> {
+struct TypedProvider<C: Capability, P> {
     provider: P,
     capability: std::marker::PhantomData<fn() -> C>,
 }
 
-impl<C: Capability, P: CapabilityProvider<C>> ErasedProvider for Typed<C, P> {
+impl<C: Capability, P: CapabilityProvider<C>> ErasedProvider for TypedProvider<C, P> {
     fn provide(&self, ctx: &ProviderContext<'_>) -> Result<Box<dyn Any>, Unsupported> {
         self.provider
             .provide(ctx)
@@ -99,7 +99,7 @@ impl RegisteredProvider {
         Self {
             capability: TypeId::of::<C>(),
             id: CapabilityId::mint(C::NAME),
-            provider: Rc::new(Typed {
+            provider: Rc::new(TypedProvider {
                 provider,
                 capability: std::marker::PhantomData,
             }),

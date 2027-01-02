@@ -9,9 +9,7 @@ use std::time::Duration;
 
 use flui::geometry::DevicePixelRatio;
 use flui::testing::golden::{self, Goldens, Screenshot};
-use flui::testing::scenario::{
-    Find, HeldPointer, Matcher, TestWindow, Tester, WindowSpec, find, matcher,
-};
+use flui::testing::{Find, HeldPointer, Matcher, TestWindow, Tester, WindowSpec, find, matcher};
 use flui::testing::{Locator, Role};
 use flui_showcase::hero;
 

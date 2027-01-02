@@ -16,8 +16,8 @@ use super::config::ParticleConfig;
 use super::system::ParticleSystem;
 use crate::{CustomPaint, TickerMode};
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
+use flui_view::environment::AnimationRegistryScope;
 use flui_view::environment::MediaQuery;
-use flui_view::environment::VsyncScope;
 
 /// A widget that emits, moves and draws particles: confetti, sparkles, snow, or a
 /// [`ParticleConfig`] of the app's own.
@@ -242,7 +242,7 @@ impl Core {
         }
         self.idle.set(false);
         self.last.set(0.0);
-        if let Err(error) = self.clock.animate_with(Elapsed {
+        if let Err(error) = self.clock.animate_with(EmitterClock {
             idle: Rc::clone(&self.idle),
         }) {
             tracing::warn!(%error, "particle emitter could not start its clock");
@@ -258,11 +258,11 @@ impl Core {
 
 /// The emitter's clock: its value is the seconds it has run, until the emitter goes idle.
 #[derive(Debug)]
-struct Elapsed {
+struct EmitterClock {
     idle: Rc<Cell<bool>>,
 }
 
-impl Simulation for Elapsed {
+impl Simulation for EmitterClock {
     fn x(&self, time: f64) -> f64 {
         time
     }
@@ -361,7 +361,10 @@ impl ViewState<ParticleEmitter> for ParticleEmitterState {
     }
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        if let Err(error) = self.clock.rebind(VsyncScope::maybe_of(ctx).as_ref()) {
+        if let Err(error) = self
+            .clock
+            .rebind(AnimationRegistryScope::maybe_of(ctx).as_ref())
+        {
             tracing::error!(%error, "particle emitter lost its frame registry");
         }
         let ticking = TickerMode::is_enabled(ctx);

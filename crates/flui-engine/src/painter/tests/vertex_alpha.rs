@@ -109,7 +109,8 @@ fn mesh_case(colors: Option<&[Color]>, paint: &Paint, expected: [u8; 4], canvas:
     expect_pixel(&rgba, 25, 25, [0, 0, 255, 255]);
 }
 
-pub(super) fn uniform_translucent() {
+#[test]
+fn uniform_translucent() {
     mesh_case(
         Some(&[Color::rgba(255, 0, 0, 128); 3]),
         &Paint::fill(Color::RED),
@@ -118,7 +119,8 @@ pub(super) fn uniform_translucent() {
     );
 }
 
-pub(super) fn canvas_uniform_translucent() {
+#[test]
+fn canvas_uniform_translucent() {
     mesh_case(
         Some(&[Color::rgba(255, 0, 0, 128); 3]),
         &Paint::fill(Color::RED),
@@ -141,10 +143,12 @@ fn mixed(canvas: bool) {
         canvas,
     );
 }
-pub(super) fn mixed_alpha() {
+#[test]
+fn mixed_alpha() {
     mixed(false);
 }
-pub(super) fn canvas_mixed_alpha() {
+#[test]
+fn canvas_mixed_alpha() {
     mixed(true);
 }
 
@@ -156,10 +160,12 @@ fn transparent(canvas: bool) {
         canvas,
     );
 }
-pub(super) fn zero_alpha() {
+#[test]
+fn zero_alpha() {
     transparent(false);
 }
-pub(super) fn canvas_zero_alpha() {
+#[test]
+fn canvas_zero_alpha() {
     transparent(true);
 }
 
@@ -172,10 +178,12 @@ fn opaque(canvas: bool) {
         canvas,
     );
 }
-pub(super) fn all_opaque() {
+#[test]
+fn all_opaque() {
     opaque(false);
 }
-pub(super) fn canvas_all_opaque() {
+#[test]
+fn canvas_all_opaque() {
     opaque(true);
 }
 
@@ -210,11 +218,13 @@ fn opaque_under_fractional_clip(supplied_colors: bool) {
     expect_pixel(&rgba, 11, 10, [0, 0, 255, 255]);
 }
 
-pub(super) fn opaque_vertex_colors_under_fractional_clip() {
+#[test]
+fn opaque_vertex_colors_under_fractional_clip() {
     opaque_under_fractional_clip(true);
 }
 
-pub(super) fn opaque_paint_under_fractional_clip() {
+#[test]
+fn opaque_paint_under_fractional_clip() {
     opaque_under_fractional_clip(false);
 }
 
@@ -227,10 +237,12 @@ fn fallback(canvas: bool) {
     );
     mesh_case(None, &Paint::fill(Color::RED), [255, 0, 0, 255], canvas);
 }
-pub(super) fn paint_fallback() {
+#[test]
+fn paint_fallback() {
     fallback(false);
 }
-pub(super) fn canvas_paint_fallback() {
+#[test]
+fn canvas_paint_fallback() {
     fallback(true);
 }
 
@@ -242,28 +254,36 @@ fn explicit(mode: BlendMode, expected: [u8; 4], canvas: bool) {
         canvas,
     );
 }
-pub(super) fn src() {
+#[test]
+pub(super) fn src_replaces_the_background() {
     explicit(BlendMode::Src, [128, 0, 0, 128], false);
 }
-pub(super) fn canvas_src() {
+#[test]
+fn src_replaces_the_background_through_a_canvas() {
     explicit(BlendMode::Src, [128, 0, 0, 128], true);
 }
-pub(super) fn clear() {
+#[test]
+pub(super) fn clear_empties_the_background() {
     explicit(BlendMode::Clear, [0, 0, 0, 0], false);
 }
-pub(super) fn canvas_clear() {
+#[test]
+fn clear_empties_the_background_through_a_canvas() {
     explicit(BlendMode::Clear, [0, 0, 0, 0], true);
 }
-pub(super) fn plus() {
+#[test]
+pub(super) fn plus_adds_to_the_background() {
     explicit(BlendMode::Plus, [128, 0, 255, 255], false);
 }
-pub(super) fn canvas_plus() {
+#[test]
+fn plus_adds_to_the_background_through_a_canvas() {
     explicit(BlendMode::Plus, [128, 0, 255, 255], true);
 }
-pub(super) fn multiply() {
+#[test]
+pub(super) fn multiply_darkens_the_background() {
     explicit(BlendMode::Multiply, [0, 0, 127, 255], false);
 }
-pub(super) fn canvas_multiply() {
+#[test]
+fn multiply_darkens_the_background_through_a_canvas() {
     explicit(BlendMode::Multiply, [0, 0, 127, 255], true);
 }
 
@@ -281,14 +301,17 @@ fn grouped(canvas: bool) {
     expect_pixel(&rgba, 10, 10, [64, 0, 191, 255]);
     expect_pixel(&rgba, 25, 25, [0, 0, 255, 255]);
 }
-pub(super) fn parent_opacity() {
+#[test]
+fn parent_opacity() {
     grouped(false);
 }
-pub(super) fn canvas_parent_opacity() {
+#[test]
+fn canvas_parent_opacity() {
     grouped(true);
 }
 
-pub(super) fn invalid_input_keeps_sibling() {
+#[test]
+fn invalid_input_keeps_sibling() {
     let rgba = render(|painter| {
         let blend = flui_painting::paint::VertexBlendMode::Modulate;
         painter.draw_vertices(

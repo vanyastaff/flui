@@ -14,7 +14,7 @@ use flui_rendering::{
     BoxLayoutContext, PaintContext, parent_data::BoxParentData, traits::RenderBox,
 };
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
-use flui_testing::widgets::{lay_out, tight};
+use flui_testing::scenario::{Tester, WindowSpec};
 use flui_view::{
     AppLifecycleState, BuildContext, CloseReason, IntoView, LifecycleContext, RenderView,
     StatefulView, View, ViewState,
@@ -154,7 +154,7 @@ fn schedule_post_frame_panic(ui_runtime: &HeadlessHost) {
 /// post-frame lane the unwind went through still runs a callback. A frame is
 /// requested first, so the frame latch the unwind left behind must let it
 /// through.
-fn assert_progress_after_unwind(ui_runtime: &mut HeadlessHost) -> flui_runtime::pump::FrameOutcome {
+fn assert_progress_after_unwind(ui_runtime: &mut HeadlessHost) -> flui_runtime::pump::PumpOutcome {
     let ran = Arc::new(AtomicBool::new(false));
     let ran_in_callback = Arc::clone(&ran);
     ui_runtime
@@ -1028,17 +1028,18 @@ fn a_window_that_loses_focus_forgets_its_keys_and_keeps_its_focus() {
 
     let log = Rc::new(RefCell::new(Vec::new()));
     let keys = Rc::clone(&log);
-    let mut laid = lay_out(
+    let mut t = Tester::mount_unobserved(
         flui_widgets::Focus::new(flui_widgets::SizedBox::new(40.0, 40.0))
             .autofocus(true)
             .on_key_event(move |_, event| {
                 keys.borrow_mut().push((event.state, event.key.clone()));
                 KeyEventResult::Handled
             }),
-        tight(100.0, 100.0),
+        WindowSpec::new(100, 100),
     );
-    laid.pump();
-    let focused = laid
+    t.pump();
+    let focused = t
+        .platform()
         .focus_manager()
         .primary_focus()
         .expect("the autofocus node holds the focus");
@@ -1051,27 +1052,28 @@ fn a_window_that_loses_focus_forgets_its_keys_and_keeps_its_focus() {
         )
     };
 
-    laid.dispatch_key(key(KeyState::Down(KeyPress::First), "a"));
-    laid.set_window_focused(false);
-    laid.dispatch_key(key(KeyState::Up, "a"));
+    let _handled = t.platform().key(key(KeyState::Down(KeyPress::First), "a"));
+    t.platform().set_window_focused(false);
+    let _handled = t.platform().key(key(KeyState::Up, "a"));
     assert_eq!(
         *log.borrow(),
         [(KeyState::Down(KeyPress::First), Key::character("a"))],
         "the release of a forgotten key reaches no one"
     );
 
-    laid.set_window_focused(true);
-    let restored = laid.focus_manager().primary_focus();
+    t.platform().set_window_focused(true);
+    let restored = t.platform().focus_manager().primary_focus();
     assert!(
         restored.is_some_and(|node| Rc::ptr_eq(&node, &focused)),
         "the window returns with the focus it had"
     );
-    laid.dispatch_key(key(KeyState::Down(KeyPress::First), "b"));
+    let _handled = t.platform().key(key(KeyState::Down(KeyPress::First), "b"));
     assert_eq!(
         log.borrow().last(),
         Some(&(KeyState::Down(KeyPress::First), Key::character("b"))),
         "keys reach the focused node again"
     );
+    t.finish();
 }
 
 /// A window opened beside the focused one takes the OS focus: the first

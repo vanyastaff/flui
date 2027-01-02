@@ -31,9 +31,23 @@ pub enum GalleryRoute {
 }
 
 /// The gallery application: a Material shell over one typed router.
-#[derive(Clone, Debug, StatelessView)]
-pub struct Gallery {
-    initial: GalleryRoute,
+#[component]
+#[derive(Debug)]
+pub fn Gallery(
+    /// The page it opens at.
+    initial: &GalleryRoute,
+) -> impl IntoView {
+    let router = Router::new(initial.clone(), |route: &GalleryRoute, _ctx| match route {
+        GalleryRoute::Home => Home.boxed(),
+        GalleryRoute::Page { slug } => match crate::page(slug) {
+            Some(page) => PageScreen { page }.boxed(),
+            None => UnknownPage { slug: slug.clone() }.boxed(),
+        },
+    });
+    MaterialApp::router(router)
+        .theme(ThemeData::light())
+        .dark_theme(ThemeData::dark())
+        .theme_mode(ThemeMode::System)
 }
 
 impl Gallery {
@@ -51,25 +65,6 @@ impl Gallery {
 impl Default for Gallery {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-impl StatelessView for Gallery {
-    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        let router = Router::new(
-            self.initial.clone(),
-            |route: &GalleryRoute, _ctx| match route {
-                GalleryRoute::Home => Home.boxed(),
-                GalleryRoute::Page { slug } => match crate::page(slug) {
-                    Some(page) => PageScreen { page }.boxed(),
-                    None => UnknownPage { slug: slug.clone() }.boxed(),
-                },
-            },
-        );
-        MaterialApp::router(router)
-            .theme(ThemeData::light())
-            .dark_theme(ThemeData::dark())
-            .theme_mode(ThemeMode::System)
     }
 }
 
@@ -99,48 +94,41 @@ fn home_rows() -> Vec<HomeRow> {
 }
 
 /// The list of every page. It builds only the rows its viewport shows.
-#[derive(Clone, StatelessView)]
-struct Home;
-
-impl StatelessView for Home {
-    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        let router =
-            Router::<GalleryRoute>::of(ctx).expect("BUG: the home is a page of the Router");
-        let text = Theme::of(ctx).text_theme.clone();
-        let rows: Rc<[HomeRow]> = home_rows().into();
-        let count = rows.len();
-        Scaffold::new()
-            .app_bar(
-                AppBar::new()
-                    .leading(Center::new().child(Image::memory(FLUI_ICON).width(32.0).height(32.0)))
-                    .title(Text::new("FLUI Gallery")),
-            )
-            .body(
-                ListView::builder(count, ROW_EXTENT_ESTIMATE, move |index| {
-                    let row = match *rows.get(index)? {
-                        HomeRow::Catalog(catalog) => {
-                            heading(catalog.title(), text.title_large.clone())
-                        }
-                        HomeRow::Family(title) => heading(title, text.title_small.clone()),
-                        HomeRow::Page(page) => {
-                            let router = router.clone();
-                            ListTile::new()
-                                .title(Text::new(page.title))
-                                .subtitle(summary(page.summary))
-                                .on_tap(move |_ctx| {
-                                    // Refused only once the home has left its navigator.
-                                    let _ = router.push(GalleryRoute::Page {
-                                        slug: page.slug.to_owned(),
-                                    });
-                                })
-                                .boxed()
-                        }
-                    };
-                    Some(row)
-                })
-                .semantics_label("Pages"),
-            )
-    }
+#[component]
+fn Home(ctx: &dyn BuildContext) -> impl IntoView {
+    let router = Router::<GalleryRoute>::of(ctx).expect("BUG: the home is a page of the Router");
+    let text = Theme::of(ctx).text_theme.clone();
+    let rows: Rc<[HomeRow]> = home_rows().into();
+    let count = rows.len();
+    Scaffold::new()
+        .app_bar(
+            AppBar::new()
+                .leading(Center::new().child(Image::memory(FLUI_ICON).width(32.0).height(32.0)))
+                .title(Text::new("FLUI Gallery")),
+        )
+        .body(
+            ListView::builder(count, ROW_EXTENT_ESTIMATE, move |index| {
+                let row = match *rows.get(index)? {
+                    HomeRow::Catalog(catalog) => heading(catalog.title(), text.title_large.clone()),
+                    HomeRow::Family(title) => heading(title, text.title_small.clone()),
+                    HomeRow::Page(page) => {
+                        let router = router.clone();
+                        ListTile::new()
+                            .title(Text::new(page.title))
+                            .subtitle(summary(page.summary))
+                            .on_tap(move |_ctx| {
+                                // Refused only once the home has left its navigator.
+                                let _ = router.push(GalleryRoute::Page {
+                                    slug: page.slug.to_owned(),
+                                });
+                            })
+                            .boxed()
+                    }
+                };
+                Some(row)
+            })
+            .semantics_label("Pages"),
+        )
 }
 
 /// What a page shows, on the one line its row has: a phone cuts the long ones.
@@ -163,43 +151,32 @@ fn heading(title: &str, style: Option<TextStyle>) -> BoxedView {
 }
 
 /// One widget's page: its summary, then each story under its name.
-#[derive(Clone, StatelessView)]
-struct PageScreen {
-    page: &'static Page,
-}
-
-impl StatelessView for PageScreen {
-    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        let text = Theme::of(ctx).text_theme.clone();
-        let mut children: Vec<BoxedView> =
-            vec![heading(self.page.summary, text.body_large.clone())];
-        for story in self.page.stories {
-            children.push(Divider::new().boxed());
-            children.push(heading(story.name, text.title_medium.clone()));
-            children.push(Padding::symmetric(16.0, 8.0).child((story.build)()).boxed());
-        }
-        Scaffold::new()
-            .app_bar(AppBar::new().title(Text::new(self.page.title)))
-            .body(
-                SingleChildScrollView::new()
-                    .child(Column::new(children).cross_axis_alignment(CrossAxisAlignment::Stretch)),
-            )
-    }
+#[component]
+fn PageScreen(ctx: &dyn BuildContext, page: &'static Page) -> impl IntoView {
+    let text = Theme::of(ctx).text_theme.clone();
+    let stories = page.stories.iter().flat_map(|story| {
+        [
+            Divider::new().boxed(),
+            heading(story.name, text.title_medium.clone()),
+            Padding::symmetric(16.0, 8.0).child((story.build)()).boxed(),
+        ]
+    });
+    let children = (
+        heading(page.summary, text.body_large.clone()),
+        stories.collect::<Vec<_>>(),
+    );
+    Scaffold::new()
+        .app_bar(AppBar::new().title(Text::new(page.title)))
+        .body(
+            SingleChildScrollView::new()
+                .child(Column::new(children).cross_axis_alignment(CrossAxisAlignment::Stretch)),
+        )
 }
 
 /// What a route shows when no page has its slug (a typed or stale link).
-#[derive(Clone, StatelessView)]
-struct UnknownPage {
-    slug: String,
-}
-
-impl StatelessView for UnknownPage {
-    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        Scaffold::new()
-            .app_bar(AppBar::new().title(Text::new("No such page")))
-            .body(Center::new().child(Text::new(format!(
-                "The gallery has no page \"{}\".",
-                self.slug
-            ))))
-    }
+#[component]
+fn UnknownPage(slug: &str) -> impl IntoView {
+    Scaffold::new()
+        .app_bar(AppBar::new().title(Text::new("No such page")))
+        .body(Center::new().child(Text::new(format!("The gallery has no page \"{slug}\"."))))
 }

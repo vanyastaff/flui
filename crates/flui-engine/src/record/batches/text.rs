@@ -98,10 +98,10 @@ impl DrawBatcher {
 
         // What shows of it is found before a face is registered or a glyph
         // rasterized into the atlas.
-        let shown = (draw.cull).map_or(Shown::Whole, |cull| {
-            Shown::of(paragraph, position, state, cull)
+        let visible_text = (draw.cull).map_or(VisibleText::Whole, |cull| {
+            VisibleText::of(paragraph, position, state, cull)
         });
-        let Some((drawn, runs)) = shown.runs(paragraph) else {
+        let Some((drawn, runs)) = visible_text.runs(paragraph) else {
             return ParagraphDrawn::Part;
         };
         let cull = draw.cull.filter(|_| drawn == ParagraphDrawn::Part);
@@ -270,7 +270,7 @@ pub(crate) fn outside_scissor(scissor: ScissorRect, x: i64, y: i64, w: i64, h: i
 /// What a cull rect leaves of a paragraph, found from the box of its ink before any of its runs is
 /// walked.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Shown {
+enum VisibleText {
     /// The rect holds the whole box: no glyph is tested.
     Whole,
     /// Some of it: the runs that ink between these rows, logical pixels down from the paragraph's
@@ -280,7 +280,7 @@ enum Shown {
     Nothing,
 }
 
-impl Shown {
+impl VisibleText {
     /// The runs of `paragraph` to draw, and whether one of its glyphs may be left out; `None` for
     /// none of them.
     fn runs(
@@ -306,7 +306,7 @@ impl Shown {
         state: &GpuStateStack,
         cull: RootRect,
     ) -> Self {
-        const EVERY_ROW: Shown = Shown::Rows(f64::NEG_INFINITY, f64::INFINITY);
+        const EVERY_ROW: VisibleText = VisibleText::Rows(f64::NEG_INFINITY, f64::INFINITY);
         if cull.is_empty() {
             return Self::Nothing;
         }
@@ -374,7 +374,7 @@ mod tests {
     fn a_cut_paragraph_asks_for_the_runs_beside_the_rect() {
         use flui_foundation::geometry::{Offset, Point};
 
-        use super::{ParagraphDrawn, Shown};
+        use super::{ParagraphDrawn, VisibleText};
         use crate::pixel_space::RootRect;
         use crate::record::state_stack::GpuStateStack;
         use crate::tests::support::shaped_lines;
@@ -382,8 +382,8 @@ mod tests {
         let cull = RootRect::new(0, 200, 100, 100);
         let asked = |count: usize, position: Point<f64>, state: &GpuStateStack| {
             let paragraph = shaped_lines(count);
-            let shown = Shown::of(&paragraph, position, state, cull);
-            shown
+            let visible_text = VisibleText::of(&paragraph, position, state, cull);
+            visible_text
                 .runs(&paragraph)
                 .map(|(drawn, runs)| (drawn, runs.len()))
         };
@@ -395,16 +395,16 @@ mod tests {
         assert_eq!(asked(100, Point::new(200.0, 0.0), &upright), None);
 
         let paragraph = shaped_lines(1);
-        let inside = Shown::of(&paragraph, Point::new(40.0, 240.0), &upright, cull);
-        assert_eq!(inside, Shown::Whole);
+        let inside = VisibleText::of(&paragraph, Point::new(40.0, 240.0), &upright, cull);
+        assert_eq!(inside, VisibleText::Whole);
 
-        let empty = Shown::of(
+        let empty = VisibleText::of(
             &paragraph,
             Point::new(40.0, 240.0),
             &upright,
             RootRect::new(45, 245, 0, 9),
         );
-        assert_eq!(empty, Shown::Nothing);
+        assert_eq!(empty, VisibleText::Nothing);
 
         let mut flat = GpuStateStack::new();
         flat.translate(Offset::new(0.0, 250.0));

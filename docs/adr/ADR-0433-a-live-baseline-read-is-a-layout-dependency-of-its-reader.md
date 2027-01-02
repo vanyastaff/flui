@@ -10,7 +10,7 @@
 - **Revised:** 2026-12-29: a line read over a `LayoutBuilder` that has not run is an answer of its own
   (§2); 2026-12-30: the walk also enters the children of a box whose line is the highest or the first of theirs (§1),
   so a stack, a wrap, an overflow bar, a row and a column read no line of their own in their layout (§3);
-  2027-01-01: Pros and cons and Confirmation name `crates/flui-rendering/tests/text_context.rs` directly
+  2027-01-01: Pros and cons and Confirmation name `crates/flui-rendering/tests/text_context.rs` directly; 2027-01-01: the tests are named by the module that holds them.
 - **Sources:** `flutter/flutter@3.50.1`, `androidx/androidx@bd68362782016681b60bc8f0a8824e02e823aae1`,
   cited inline
 
@@ -74,7 +74,7 @@ that read it, and what is the rest of the baseline contract it sits in?
    the parent when `_layoutCacheStorage.clear()` returns true "regardless of relayout boundaries"
    (`flutter/flutter@3.50.1 packages/flutter/lib/src/rendering/box.dart:2845`). Bad, measured: the
    eager reads of Stack, Wrap, Theater and the others make every boundary below them relay its
-   parent out. Three tests that pin boundary work failed on it: `family_first_that_fits` (one
+   parent out. Three tests that pin boundary work failed on it: `tests/harness/first_that_fits.rs` (one
    more layout per switch), the layout-poison case
    `a_walk_that_recovers_nothing_marks_nothing_above_its_root` (two nodes laid out where one was)
    and `crates/flui-rendering/tests/text_context.rs` (`shared_text_alias_refuses_raw_queries_and_recovers`). Flutter pays
@@ -206,7 +206,7 @@ that policy is not adopted.
 - `baseline_reads::a_moved_subtree_keeps_its_marks_and_the_baselines_read_inside_it` moves a subtree
   to another parent, whole and split off a batch, and holds that a line moved before, during or
   after the move reaches its reader.
-- `family_first_that_fits`, `a_walk_that_recovers_nothing_marks_nothing_above_its_root` and
+- `tests/harness/first_that_fits.rs`, `a_walk_that_recovers_nothing_marks_nothing_above_its_root` and
   `crates/flui-rendering/tests/text_context.rs` hold the boundary work option 1
   would have spent.
 - The objects harness holds §1 and §3 through

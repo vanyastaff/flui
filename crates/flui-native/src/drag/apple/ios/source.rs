@@ -8,7 +8,7 @@ use std::rc::{Rc, Weak};
 use block2::{DynBlock, RcBlock};
 use flui_foundation::PressId;
 use flui_foundation::geometry::Rect;
-use flui_platform::transfer::data::TransferActions;
+use flui_platform::transfer::TransferActions;
 use flui_platform::transfer::drag::{
     DragError, OsDragParts, OsDragRequest, OsDragStart, PlatformDragSource,
 };
@@ -59,9 +59,9 @@ impl PartialEq for Session {
 
 /// The answer owed to whoever asks for a representation, given once: where it is let go unanswered,
 /// the asker hears that there is nothing.
-struct Owed(Cell<Option<RcBlock<Answer>>>);
+struct PendingReply(Cell<Option<RcBlock<Answer>>>);
 
-impl Owed {
+impl PendingReply {
     fn answer(&self, data: &NSData) {
         if let Some(completion) = self.0.take() {
             completion.call((std::ptr::from_ref(data).cast_mut(), std::ptr::null_mut()));
@@ -69,7 +69,7 @@ impl Owed {
     }
 }
 
-impl Drop for Owed {
+impl Drop for PendingReply {
     fn drop(&mut self) {
         if let Some(completion) = self.0.take() {
             // SAFETY: the domain is Foundation's constant, and there is no user info.
@@ -88,7 +88,7 @@ impl Drop for Owed {
 struct AskIvars {
     /// The type asked for.
     name: String,
-    owed: Owed,
+    pending_reply: PendingReply,
 }
 
 define_class!(
@@ -105,7 +105,7 @@ impl Ask {
     fn new(name: &str, completion: &DynBlock<Answer>) -> Retained<Self> {
         let this = Self::alloc().set_ivars(AskIvars {
             name: name.to_owned(),
-            owed: Owed(Cell::new(Some(completion.copy()))),
+            pending_reply: PendingReply(Cell::new(Some(completion.copy()))),
         });
         // SAFETY: `NSObject`'s initializer, sent once to the instance just allocated.
         unsafe { msg_send![super(this), init] }
@@ -126,10 +126,10 @@ define_class!(
         #[unsafe(method(answer:))]
         fn answer(&self, ask: &Ask) {
             os_entry("the data of a drag", (), AfterPanic::Answer(|()| ()), || {
-                let AskIvars { name, owed } = ask.ivars();
+                let AskIvars { name, pending_reply } = ask.ivars();
                 let drag = MainThreadMarker::new().map(|main| self.drag(main));
                 if let Some(payload) = drag.and_then(|drag| drag.serve_type(name)) {
-                    owed.answer(&NSData::with_bytes(&bytes_of(&payload)));
+                    pending_reply.answer(&NSData::with_bytes(&bytes_of(&payload)));
                 }
             });
         }
@@ -283,8 +283,11 @@ impl Source {
         dragged
     }
 
-    fn begins(&self, session: &ProtocolObject<dyn UIDragSession>) {
-        let hook = self.lifts.borrow_mut().begins(&Session::of(session));
+    fn on_session_started(&self, session: &ProtocolObject<dyn UIDragSession>) {
+        let hook = self
+            .lifts
+            .borrow_mut()
+            .on_session_started(&Session::of(session));
         if let Some(hook) = hook {
             hook();
         }
@@ -460,7 +463,7 @@ define_class!(
             session: &ProtocolObject<dyn UIDragSession>,
         ) {
             os_entry("dragInteraction:sessionWillBegin:", (), AfterPanic::Answer(|()| ()), || {
-                self.source().begins(session);
+                self.source().on_session_started(session);
             });
         }
 

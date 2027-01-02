@@ -22,16 +22,16 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use flui_protocol::overlay::{BuildState, Diagnostics};
-use flui_protocol::reload::{KeptBody, ProcessFallback, ReloadReason, ReloadTier, Reloaded};
+use flui_protocol::reload::{KeptBody, ProcessFallback, ReloadReason, ReloadReply, ReloadTier};
 
-use super::dev_dylib::image_compile::{Recorded, Replayed};
+use super::dev_dylib::image_compile::{CompileCommand, CompileReplayOutcome};
 use super::dev_dylib::{Builds, DevDylib, DevDylibError, EXPORT_BUDGET, Plan, gather_units};
 use super::process_restart::ProcessRestart;
 use super::staged::{StagedExecutable, Staging};
 use super::{
-    AppAsks, AppChild, DesktopBuild, Outcomes, Reload, ReloadStrategy, Settled, announce_started,
-    env, kept_code, placed_reason, placement, reap_exited, reported_path, spawn_child, statics,
-    stop_and_report, timed_build, with_asset_root, write_build_manifest,
+    AppAsks, AppChild, DesktopBuild, Outcomes, Reload, ReloadDisposition, ReloadStrategy,
+    announce_started, env, kept_code, placed_reason, placement, reap_exited, reported_path,
+    spawn_child, statics, stop_and_report, timed_build, with_asset_root, write_build_manifest,
 };
 use crate::agent::Session;
 use crate::agent::build_report::{self, BuildReporter};
@@ -88,7 +88,7 @@ pub(super) struct ImageSession {
     /// Places each edit and mints the version of each staged image.
     placer: placement::Placer,
     /// The library's statics the run has warned of (ADR-0394 §5).
-    statics: statics::Warned,
+    statics: statics::ReportedStatics,
     /// The dylib and the launcher, built at the start and at each process restart.
     dev: Option<DevDylib>,
     /// The copies of [`dev`](Self::dev)'s launcher and dylib that a process runs, staged when they
@@ -111,7 +111,7 @@ pub(super) struct ImageSession {
     /// The image's compile the last build through cargo recorded, run again by an edit of the
     /// library's sources alone; none once the dylib is built again, until an image's build
     /// through cargo records the next.
-    compile: Option<Recorded>,
+    compile: Option<CompileCommand>,
     /// This `flui`, which an image's build through cargo names its rustc wrapper to record the
     /// compile; `None` when the program cannot name itself, and every image builds through cargo.
     recorder: Option<PathBuf>,
@@ -126,18 +126,18 @@ struct Fallback {
     restart: ProcessRestart,
     /// Why no image serves the run: a library without an image entry for the rest of the run,
     /// a development dylib no edit of the application fixes until the dependencies change.
-    why: Unserved,
+    why: ImageUnavailable,
 }
 
 /// An image built, staged and checked for its entry.
 enum Image {
     Staged(StagedExecutable),
     /// No image can serve the run, which goes on by process restart.
-    Unserved(Unserved),
+    Unserved(ImageUnavailable),
 }
 
 /// Why no image can serve the run.
-enum Unserved {
+enum ImageUnavailable {
     /// The library writes no image entry.
     NoEntry,
     /// The development dylib failed in a way no edit of the application fixes
@@ -175,7 +175,7 @@ impl ImageSession {
             floor_env,
             asks,
             placer,
-            statics: statics::Warned::default(),
+            statics: statics::ReportedStatics::default(),
             dev: None,
             launcher: None,
             export_budget: EXPORT_BUDGET,
@@ -209,7 +209,7 @@ impl ImageSession {
     /// compiler errors, or as none, having said why, and one no edit of the application fixes as
     /// why the run goes on without images. A failed build leaves no dylib, so the next edit
     /// builds it again whatever it changed.
-    fn build_dev(&mut self) -> Result<Option<Unserved>, Diagnostics> {
+    fn build_dev(&mut self) -> Result<Option<ImageUnavailable>, Diagnostics> {
         self.dev = None;
         self.compile = None;
         self.launcher = None;
@@ -226,7 +226,7 @@ impl ImageSession {
                     if let DevDylibError::Exports { count, .. } = error {
                         emit_exports(count);
                     }
-                    Ok(Err(Unserved::Dylib(error.to_string())))
+                    Ok(Err(ImageUnavailable::Dylib(error.to_string())))
                 }
                 Err(error) => Err(refused(error)),
             };
@@ -234,7 +234,7 @@ impl ImageSession {
         });
         let dev = match built? {
             Ok(dev) => dev,
-            Err(unserved) => return Ok(Some(unserved)),
+            Err(image_unavailable) => return Ok(Some(image_unavailable)),
         };
         // A process runs copies of the launcher and the dylib, staged now: a build after a change
         // of dependencies, this run's or another's, then writes files no process maps, which
@@ -319,17 +319,17 @@ impl ImageSession {
                     .map_err(refused)
             };
             built = match compile.map(|compile| (compile, compile.run(staging.directory()))) {
-                Some((compile, Replayed::Built { image, dep_info })) => {
+                Some((compile, CompileReplayOutcome::Built { image, dep_info })) => {
                     Ok((image, dep_info, compile.directory(), false))
                 }
-                Some((_, Replayed::Failed(errors))) => Err(errors),
+                Some((_, CompileReplayOutcome::Failed(errors))) => Err(errors),
                 // A compile Ctrl-C ended stops the build: the run is ending.
-                Some((_, Replayed::Unavailable(_)))
+                Some((_, CompileReplayOutcome::Unavailable(_)))
                     if crate::interrupt::listen().load(std::sync::atomic::Ordering::SeqCst) =>
                 {
                     Err(Diagnostics::new())
                 }
-                Some((_, Replayed::Unavailable(why))) => {
+                Some((_, CompileReplayOutcome::Unavailable(why))) => {
                     ui::debug(format!("the image builds through cargo: {why}"));
                     through_cargo()
                 }
@@ -346,14 +346,14 @@ impl ImageSession {
             }
             Err(errors) => (Err(errors), BTreeSet::new()),
         };
-        if let Some(recorded) = Recorded::take(&record) {
-            self.compile = Some(recorded);
+        if let Some(compile_command) = CompileCommand::take(&record) {
+            self.compile = Some(compile_command);
         }
         let built = built?;
         self.read = read;
         match exports_entry(&built) {
             Ok(true) => {}
-            Ok(false) => return Ok(Image::Unserved(Unserved::NoEntry)),
+            Ok(false) => return Ok(Image::Unserved(ImageUnavailable::NoEntry)),
             Err(error) => {
                 let _ = ui::error(format!("could not read {}: {error}", built.display()));
                 return Err(Diagnostics::new());
@@ -376,7 +376,7 @@ impl ImageSession {
         let built = if dev {
             match self.build_dev() {
                 Ok(None) => self.build_image(false),
-                Ok(Some(unserved)) => Ok(Image::Unserved(unserved)),
+                Ok(Some(image_unavailable)) => Ok(Image::Unserved(image_unavailable)),
                 Err(errors) => Err(errors),
             }
         } else {
@@ -415,7 +415,7 @@ impl ImageSession {
     /// directory, or of the library's sources, that the last image's build read (an
     /// `include_str!`) takes a restart. A Rust source of the library is placed by its shape, and a
     /// file no build read (an editor's scratch file, a README beside the manifest) changes nothing.
-    fn changes(&self, paths: &[PathBuf]) -> Vec<placement::Changed> {
+    fn changes(&self, paths: &[PathBuf]) -> Vec<placement::NonSourceChange> {
         let read = &self.read;
         let package = canonical_or_given(&self.package_dir());
         let configs = [
@@ -436,13 +436,13 @@ impl ImageSession {
                 let sources = path.starts_with(&self.project.library_root);
                 let outside = !sources && path.parent() != Some(package.as_path());
                 if read_by_cargo(&path) || outside {
-                    Some(placement::Changed::Dependency { path })
+                    Some(placement::NonSourceChange::Dependency { path })
                 } else if (sources && path.extension().is_some_and(|ext| ext == "rs"))
                     || !read.contains(&path)
                 {
                     None
                 } else {
-                    Some(placement::Changed::Read { path })
+                    Some(placement::NonSourceChange::Read { path })
                 }
             })
             .collect()
@@ -486,16 +486,16 @@ impl ImageSession {
             })
     }
 
-    /// Stages `placed` with the image `staged` its build wrote: the manifest names the image and
-    /// the version the placement mints, which it returns.
+    /// Stages `pending_edit` with the image `staged` its build wrote: the manifest names the image
+    /// and the version the placement mints, which it returns.
     fn publish(
         &mut self,
-        placed: placement::Placed,
+        pending_edit: placement::PendingEdit,
         staged: &StagedExecutable,
     ) -> CliResult<placement::Version> {
         let version = self
             .placer
-            .stage(placed)
+            .stage(pending_edit)
             .map_err(|exhausted| CliError::RunFailed {
                 details: exhausted.to_string(),
             })?;
@@ -542,19 +542,19 @@ impl ImageSession {
         Ok(())
     }
 
-    /// Replaces the process with one on the image `staged`, placed as `placed`, for `reason`.
+    /// Replaces the process with one on the image `staged`, placed as `pending_edit`, for `reason`.
     fn replace_process(
         &mut self,
-        placed: placement::Placed,
+        pending_edit: placement::PendingEdit,
         staged: &StagedExecutable,
         reason: Option<ReloadReason>,
         child: &mut Option<AppChild>,
     ) -> CliResult<Reload> {
         stop_and_report(child);
-        self.publish(placed, staged)?;
+        self.publish(pending_edit, staged)?;
         self.spawn(staged, child)?;
         Ok(Reload::placed(
-            Reloaded::applied(ReloadTier::ProcessRestart),
+            ReloadReply::applied(ReloadTier::ProcessRestart),
             reason,
         ))
     }
@@ -564,13 +564,17 @@ impl ImageSession {
     /// fixes until the dependencies change ([`retry_images`](Self::retry_images)). The images
     /// and the launcher the earlier process ran go once a new process replaced it, and the build
     /// of the binary runs beside the app, which a build error leaves running.
-    fn fall_back(&mut self, why: Unserved, child: &mut Option<AppChild>) -> CliResult<Reload> {
+    fn fall_back(
+        &mut self,
+        why: ImageUnavailable,
+        child: &mut Option<AppChild>,
+    ) -> CliResult<Reload> {
         match &why {
-            Unserved::NoEntry => ui::warning(
+            ImageUnavailable::NoEntry => ui::warning(
                 "The application's library has no `#[flui::main]` function, which an image \
                  needs: reloading by process restart",
             )?,
-            Unserved::Dylib(reason) => ui::warning(format!(
+            ImageUnavailable::Dylib(reason) => ui::warning(format!(
                 "{reason}: reloading by process restart with the static build until the \
                  application's dependencies change"
             ))?,
@@ -596,7 +600,7 @@ impl ImageSession {
         let replaced = matches!(
             &reload,
             Ok(Reload {
-                outcome: Reloaded::Applied { .. },
+                outcome: ReloadReply::Applied { .. },
                 ..
             })
         );
@@ -617,13 +621,13 @@ impl ImageSession {
         let lifts = matches!(
             &self.fallback,
             Some(Fallback {
-                why: Unserved::Dylib(_),
+                why: ImageUnavailable::Dylib(_),
                 ..
             })
         ) && self
             .changes(paths)
             .iter()
-            .any(|change| matches!(change, placement::Changed::Dependency { .. }));
+            .any(|change| matches!(change, placement::NonSourceChange::Dependency { .. }));
         if !lifts {
             return None;
         }
@@ -665,8 +669,8 @@ impl ImageSession {
             Ok(Image::Staged(staged)) => staged,
             Ok(Image::Unserved(why)) => return self.fall_back(why, child),
             Err(errors) => {
-                let placed = self.placer.place(sources, &changes, requested);
-                let reason = placed_reason(&placed.placement, paths);
+                let pending_edit = self.placer.place(sources, &changes, requested);
+                let reason = placed_reason(&pending_edit.placement, paths);
                 self.placer.hold(changes);
                 if child.is_some() {
                     ui::warning(
@@ -678,46 +682,54 @@ impl ImageSession {
                         "Build failed. Watching for changes... (fix errors and save to retry)",
                     )?;
                 }
-                return Ok(Reload::placed(Reloaded::Failed(errors), reason));
+                return Ok(Reload::placed(ReloadReply::Failed(errors), reason));
             }
         };
         self.warn_statics(&sources)?;
-        let placed = self.placer.place(sources, &changes, requested);
-        let reason = placed_reason(&placed.placement, paths);
-        if placed.placement.tier == placement::Tier::ProcessRestart {
-            return self.replace_process(placed, &staged, reason, child);
+        let pending_edit = self.placer.place(sources, &changes, requested);
+        let reason = placed_reason(&pending_edit.placement, paths);
+        if pending_edit.placement.tier == placement::Tier::ProcessRestart {
+            return self.replace_process(pending_edit, &staged, reason, child);
         }
         let alive = matches!(child.as_mut().map(|app| app.try_wait()), Some(Ok(None)));
         if !alive {
-            return self.replace_process(placed, &staged, Some(ReloadReason::NotRunning), child);
+            return self.replace_process(
+                pending_edit,
+                &staged,
+                Some(ReloadReason::NotRunning),
+                child,
+            );
         }
         if !self.mapped.contains(&staged) && self.mapped.len() >= self.image_limit {
             ui::step(format!(
                 "The application mapped {} images, which it never unmaps: restarting its process",
                 self.mapped.len()
             ))?;
-            return self.replace_process(placed, &staged, reason, child);
+            return self.replace_process(pending_edit, &staged, reason, child);
         }
         // Subscribed before the image is published: a subscription hears only later outcomes.
         let watched = self.outcomes.watched();
-        let tier = if placed.placement.tier == placement::Tier::Restart {
+        let tier = if pending_edit.placement.tier == placement::Tier::Restart {
             ReloadTier::Restart
         } else {
             ReloadTier::Reassemble
         };
-        let kept = kept_code::reported(&placed.kept, reported_path);
-        let version = self.publish(placed, &staged)?;
-        let settled = if watched {
+        let kept = kept_code::reported(&pending_edit.kept, reported_path);
+        let version = self.publish(pending_edit, &staged)?;
+        let reload_disposition = if watched {
             ui::step("Image rebuilt — waiting for the running application to load it")?;
             self.outcomes.settle(version)
         } else {
             None
         };
-        let Some(settled) = settled else {
+        let Some(reload_disposition) = reload_disposition else {
             ui::success("Image rebuilt — the running application is loading it")?;
-            return Ok(Reload::placed(Reloaded::applied(tier).kept(kept), reason));
+            return Ok(Reload::placed(
+                ReloadReply::applied(tier).kept(kept),
+                reason,
+            ));
         };
-        settled_reload(settled, kept, reason, |why| {
+        settled_reload(reload_disposition, kept, reason, |why| {
             ui::warning(format!(
                 "The application did not load the image: {} — restarting it",
                 describe_fallback(why)
@@ -728,24 +740,24 @@ impl ImageSession {
     }
 }
 
-/// What a build handed to the running app came to, from how it `settled`: the reload the app
-/// applied, or a process restart `restart` runs, whose report names why the app did not apply
+/// What a build handed to the running app came to, from how it `reload_disposition`: the reload the
+/// app applied, or a process restart `restart` runs, whose report names why the app did not apply
 /// the build. The bodies `kept` and the edit's `reason` go with either.
 fn settled_reload(
-    settled: Settled,
+    reload_disposition: ReloadDisposition,
     kept: Vec<KeptBody>,
     reason: Option<ReloadReason>,
     restart: impl FnOnce(&ProcessFallback) -> CliResult<()>,
 ) -> CliResult<Reload> {
-    match settled {
-        Settled::Applied(reloaded) => {
+    match reload_disposition {
+        ReloadDisposition::Applied(reload_reply) => {
             ui::success("The running application loaded the image")?;
-            Ok(Reload::placed(reloaded.kept(kept), reason))
+            Ok(Reload::placed(reload_reply.kept(kept), reason))
         }
-        Settled::RestartProcess(why) => {
+        ReloadDisposition::RestartProcess(why) => {
             restart(&why)?;
-            let reloaded = Reloaded::applied(ReloadTier::ProcessRestart).kept(kept);
-            Ok(Reload::placed(reloaded, reason).fell_back(why))
+            let reload_reply = ReloadReply::applied(ReloadTier::ProcessRestart).kept(kept);
+            Ok(Reload::placed(reload_reply, reason).fell_back(why))
         }
     }
 }
@@ -892,7 +904,7 @@ pub(super) fn builds_images(value: Option<&std::ffi::OsStr>) -> bool {
 /// `host`: `None` when its package has no library another crate can link, or when the
 /// development dylib cannot hold its dependencies, each said with why.
 pub(super) fn image_project(
-    selected: &crate::build::util::cargo::CargoTarget,
+    selected: &crate::build::toolchain::cargo::CargoTarget,
     host: &str,
 ) -> CliResult<Option<(Project, Plan)>> {
     let metadata = cargo_metadata::MetadataCommand::new()

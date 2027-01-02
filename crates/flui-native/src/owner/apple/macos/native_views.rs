@@ -193,7 +193,7 @@ impl FluiNativeViews {
         holder
     }
 
-    /// Has it stand over `over` of its siblings, once they are put [in order](Self::put_in_order).
+    /// Has it stand over `over` of its siblings, once they are put [in order](Self::reorder_cuts).
     /// `true` where that is news.
     pub(crate) fn stand_over(&self, over: u32) -> bool {
         self.ivars().over.replace(over) != over
@@ -201,7 +201,7 @@ impl FluiNativeViews {
 
     /// Puts the cuts in it in the order they [stand in](Self::stand_over). None leaves the window
     /// for it, as a view added anew would, and loses the keyboard with it.
-    pub(crate) fn put_in_order(&self) {
+    pub(crate) fn reorder_cuts(&self) {
         // SAFETY: AppKit calls the function with two subviews of this view and the null context,
         // until this call returns.
         unsafe { self.sortSubviewsUsingFunction_context(stands_under, std::ptr::null_mut()) };

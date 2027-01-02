@@ -131,7 +131,7 @@ every iteration and may ignore `next`. One that sleeps waits for `next`, its own
 which any thread may call and which only schedules.
 
 When the next turn is due is already one answer of the runtime (`has_pending_work` and `next_wake`),
-which the test kit's host reads as well (`Unsettled::wake`). The choice between a frame, a background
+which the test kit's host reads as well (`UnsettledCauses::wake`). The choice between a frame, a background
 turn and nothing becomes a function beside them, tested against that list, so the two cannot disagree.
 `flui-app` keeps its own gate, which also paces by a display. Pacing is the one part
 an embedded interface does not have: its display is the application's loop.

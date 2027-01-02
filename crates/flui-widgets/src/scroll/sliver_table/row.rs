@@ -34,7 +34,7 @@ pub(super) struct Columns {
 #[derive(Clone, Debug)]
 pub(super) struct RowOfTable {
     columns: Columns,
-    key: Option<Box<dyn ViewKey>>,
+    key: Option<Rc<dyn ViewKey>>,
     decoration: Option<DecorationGeometry>,
     cells: Vec<BoxedView>,
     border: Option<RowBorder>,

@@ -12,7 +12,7 @@ use std::time::Duration;
 use flui_runtime::owner_turn::{CloseRequestHandler, CloseResponse};
 use flui_testing::close_conformance::{CloseHost, ClosingApp, assert_keeps_the_close_rules};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
-use flui_testing::widgets::{lay_out, tight};
+use flui_testing::scenario::{Tester, WindowSpec};
 use flui_view::{
     AppLifecycleState, BoxedView, BuildContext, CloseGuard, CloseHold, CloseReason, IntoView,
     LifecycleContext, StatefulView, View, ViewState,
@@ -20,7 +20,7 @@ use flui_view::{
 
 /// What a [`Guarded`] view saw of its presentation's close.
 #[derive(Clone, Default)]
-struct Seen {
+struct CloseProbe {
     /// The guard the view acquired.
     guard: Rc<RefCell<Option<CloseGuard>>>,
     /// The holds the view took, kept beyond the view's own life.
@@ -36,7 +36,7 @@ struct Seen {
 #[derive(Clone)]
 struct Guarded {
     hold: bool,
-    seen: Seen,
+    close_probe: CloseProbe,
 }
 
 struct GuardedState {
@@ -63,16 +63,16 @@ impl View for Guarded {
 
 impl ViewState<Guarded> for GuardedState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        let seen = self.view.seen.clone();
+        let close_probe = self.view.close_probe.clone();
         let guard = ctx
             .close_guard()
             .expect("a hosted presentation has a guard");
         if self.view.hold {
-            seen.holds.borrow_mut().push(guard.hold());
+            close_probe.holds.borrow_mut().push(guard.hold());
         }
-        seen.guard.replace(Some(guard));
-        seen.window.replace(ctx.window());
-        let detached = Rc::clone(&seen.detached);
+        close_probe.guard.replace(Some(guard));
+        close_probe.window.replace(ctx.window());
+        let detached = Rc::clone(&close_probe.detached);
         let (_, observation) = ctx
             .lifecycle_handle()
             .expect("a hosted presentation has a lifecycle")
@@ -137,11 +137,11 @@ fn two_held_windows() -> (
     HeadlessHost,
     flui_testing::host::HeadlessWindowId,
     flui_testing::host::HeadlessWindowId,
-    Seen,
-    Seen,
+    CloseProbe,
+    CloseProbe,
 ) {
     let mut host = HeadlessHost::new(HeadlessWindow::new(10, 10));
-    let (failing, other) = (Seen::default(), Seen::default());
+    let (failing, other) = (CloseProbe::default(), CloseProbe::default());
     let first = host.open_window(HeadlessWindow::new(10, 10));
     let second = host.open_window(HeadlessWindow::new(10, 10));
     host.attach_to(
@@ -149,7 +149,7 @@ fn two_held_windows() -> (
         &flui_widgets::Column::new((
             Guarded {
                 hold: true,
-                seen: failing.clone(),
+                close_probe: failing.clone(),
             },
             FailsAsItDetaches,
         )),
@@ -159,7 +159,7 @@ fn two_held_windows() -> (
         second,
         &Guarded {
             hold: true,
-            seen: other.clone(),
+            close_probe: other.clone(),
         },
     )
     .expect("second root");
@@ -172,23 +172,23 @@ fn two_held_windows() -> (
 /// finds the same recorded close.
 #[test]
 fn a_guard_survives_a_root_remount() {
-    let first = Seen::default();
-    let mut tree = lay_out(
+    let first = CloseProbe::default();
+    let mut t = Tester::mount_unobserved(
         Guarded {
             hold: true,
-            seen: first.clone(),
+            close_probe: first.clone(),
         },
-        tight(10.0, 10.0),
+        WindowSpec::new(10, 10),
     );
-    tree.pump_widget(flui_widgets::SizedBox::new(10.0, 10.0));
-    let second = Seen::default();
-    tree.pump_widget(Guarded {
+    t.replace_root(flui_widgets::SizedBox::new(10.0, 10.0));
+    let second = CloseProbe::default();
+    t.replace_root(Guarded {
         hold: false,
-        seen: second.clone(),
+        close_probe: second.clone(),
     });
 
     assert!(
-        !tree.request_close(CloseReason::User),
+        !t.platform().request_close(CloseReason::User),
         "the hold from before the remount still refuses the close"
     );
     let guard = second.guard.borrow().clone().expect("guard acquired");
@@ -199,12 +199,13 @@ fn a_guard_survives_a_root_remount() {
     );
 
     first.holds.borrow_mut().clear();
-    tree.pump_for(Duration::ZERO);
+    t.pump_for(Duration::ZERO);
     assert_eq!(
         second.detached.get(),
         1,
         "the released close is carried out"
     );
+    t.finish();
 }
 
 /// Two closes released in one turn are both carried out though the first
@@ -266,10 +267,10 @@ fn a_session_end_follows_the_platform_the_window_names() {
         (TargetPlatform::iOS, false),
     ] {
         let mut host = HeadlessHost::new(HeadlessWindow::new(10, 10).with_platform(platform));
-        let seen = Seen::default();
+        let close_probe = CloseProbe::default();
         host.attach(&Guarded {
             hold: true,
-            seen: seen.clone(),
+            close_probe: close_probe.clone(),
         })
         .expect("root");
         let _ = host.pump(Duration::ZERO);
@@ -283,7 +284,7 @@ fn a_session_end_follows_the_platform_the_window_names() {
             ends_application,
             "{platform:?}: the session's end ends the application: {ends_application}"
         );
-        assert_eq!(seen.detached.get(), usize::from(ends_application));
+        assert_eq!(close_probe.detached.get(), usize::from(ends_application));
     }
 }
 
@@ -310,10 +311,10 @@ fn a_window_playing_the_browser_ends_its_session_as_a_page() {
             window = window.in_browser();
         }
         let mut host = HeadlessHost::new(window);
-        let seen = Seen::default();
+        let close_probe = CloseProbe::default();
         host.attach(&Guarded {
             hold: true,
-            seen: seen.clone(),
+            close_probe: close_probe.clone(),
         })
         .expect("root");
         let _ = host.pump(Duration::ZERO);
@@ -347,7 +348,7 @@ fn a_window_playing_the_browser_ends_its_session_as_a_page() {
                 host.is_retired(),
                 "the desktop's session end retires the host"
             );
-            assert_eq!(seen.detached.get(), 1);
+            assert_eq!(close_probe.detached.get(), 1);
         }
         assert_eq!(
             *asked.borrow(),
@@ -362,10 +363,10 @@ fn a_window_playing_the_browser_ends_its_session_as_a_page() {
 
     // The browser's end on its own: an open window, not closed by a close.
     let mut host = HeadlessHost::new(HeadlessWindow::new(10, 10).in_browser());
-    let seen = Seen::default();
+    let close_probe = CloseProbe::default();
     host.attach(&Guarded {
         hold: true,
-        seen: seen.clone(),
+        close_probe: close_probe.clone(),
     })
     .expect("root");
     let _ = host.pump(Duration::ZERO);
@@ -374,7 +375,7 @@ fn a_window_playing_the_browser_ends_its_session_as_a_page() {
         SessionEndAnswer::Proceed
     );
     assert!(!host.is_retired(), "a page's end tears nothing down");
-    assert_eq!(seen.detached.get(), 0, "nothing hears Detached");
+    assert_eq!(close_probe.detached.get(), 0, "nothing hears Detached");
 }
 
 /// The window system is the host's: a window that plays the browser cannot
@@ -478,12 +479,12 @@ fn a_session_end_spends_the_budget_on_the_hosts_clock() {
     ] {
         let mut host =
             HeadlessHost::new(HeadlessWindow::new(10, 10).with_platform(TargetPlatform::Windows));
-        let seen = Seen::default();
+        let close_probe = CloseProbe::default();
         let clock = host.clock().clone();
         host.attach(&flui_widgets::Column::new((
             Guarded {
                 hold: true,
-                seen: seen.clone(),
+                close_probe: close_probe.clone(),
             },
             SpendsAtSessionEnd { clock, spent },
         )))
@@ -501,7 +502,7 @@ fn a_session_end_spends_the_budget_on_the_hosts_clock() {
             "{spent:?}: the host retires: {ends}"
         );
         assert_eq!(
-            seen.detached.get(),
+            close_probe.detached.get(),
             usize::from(ends),
             "{spent:?}: the window heard it is detached: {ends}"
         );
@@ -663,6 +664,12 @@ impl ClosingApp for HeadlessApp {
 
     fn is_closed(&self, window: usize) -> bool {
         self.host.is_closed(self.windows[window])
+    }
+
+    fn marks_unsaved_work(&self, window: usize) -> bool {
+        self.host
+            .window_of(self.windows[window])
+            .marks_unsaved_work()
     }
 
     fn request_quit(&mut self) {

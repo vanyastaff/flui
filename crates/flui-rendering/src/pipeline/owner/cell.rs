@@ -18,7 +18,7 @@ use std::{
 use flui_foundation::geometry::DevicePixelRatio;
 use flui_foundation::inspect::{SnapshotError, SnapshotNode, SnapshotQuery};
 use flui_foundation::panic::{CaughtPanic, FirstPanic, catch};
-use flui_foundation::{RenderId, Retired};
+use flui_foundation::{RenderId, RetiredStack};
 
 use flui_layer::LayerLink;
 use flui_scheduler::PostFrameHandle;
@@ -72,7 +72,7 @@ struct PipelineSlot {
     /// The render objects that left the tree and wait to be freed (ADR-0541). Outside `owner`, so
     /// that a destructor finds neither borrowed, and before it, so that a dropped slot destroys
     /// them while the text context they measured through is still held.
-    retired: RefCell<Retired<RemovedNode>>,
+    retired_stack: RefCell<RetiredStack<RemovedNode>>,
     owner: RefCell<PipelineOwner>,
     layout_available: Cell<bool>,
     /// The owner's live leader watches, registered here without a checkout.
@@ -82,7 +82,7 @@ struct PipelineSlot {
     /// Whether [`PipelineCell::run_frame`] is handing the drafts of its layout over.
     handing_over: Cell<bool>,
     /// The presentation's one store of its ratio, shared with the owner and
-    /// handed to the presentation's vsync driver: the cell answers it without
+    /// handed to the presentation's animation registry driver: the cell answers it without
     /// borrowing the owner, so a reader during a frame sees the
     /// presentation's ratio (ADR-0415 §3).
     device_pixel_ratio: Rc<Cell<DevicePixelRatio>>,
@@ -90,7 +90,7 @@ struct PipelineSlot {
 
 /// A render object lent out of its slot with no borrow of the cell held. Dropping it, a panic of
 /// the borrower included, puts the object back and applies `impact`.
-struct Lent<'a> {
+struct RenderObjectLease<'a> {
     cell: &'a PipelineCell,
     id: flui_foundation::RenderId,
     /// `None` once the object is back, or taken by who puts it back.
@@ -98,7 +98,7 @@ struct Lent<'a> {
     impact: crate::RenderUpdateImpact,
 }
 
-impl Lent<'_> {
+impl RenderObjectLease<'_> {
     fn object(&mut self) -> &mut dyn std::any::Any {
         self.object
             .as_mut()
@@ -107,7 +107,7 @@ impl Lent<'_> {
     }
 }
 
-impl Drop for Lent<'_> {
+impl Drop for RenderObjectLease<'_> {
     fn drop(&mut self) {
         let Some(object) = self.object.take() else {
             return;
@@ -130,7 +130,7 @@ impl PipelineCell {
         let leader_watches = Rc::clone(&owner.leader_watches);
         let device_pixel_ratio = Rc::clone(&owner.device_pixel_ratio);
         Self(Rc::new(PipelineSlot {
-            retired: RefCell::new(Retired::new()),
+            retired_stack: RefCell::new(RetiredStack::new()),
             owner: RefCell::new(owner),
             leader_watches,
             layout_available: Cell::new(true),
@@ -197,7 +197,7 @@ impl PipelineCell {
     }
 
     /// The presentation's one store of its ratio, for the runtime to hand to
-    /// the presentation's vsync driver at assembly (ADR-0415 §3). A reader
+    /// the presentation's animation registry driver at assembly (ADR-0415 §3). A reader
     /// reads [`Self::device_pixel_ratio`]; a writer goes through
     /// [`PipelineOwner::set_device_pixel_ratio`], which republishes semantics.
     /// An owner replaced through [`Self::with_mut`] takes this same store.
@@ -302,7 +302,7 @@ impl PipelineCell {
         // An owner replaced wholesale (a test rig, a hot reload) takes this
         // cell's watches, so a watch made before keeps hearing its frames,
         // and this cell's ratio store at its current value, so the cell, the
-        // owner and every other reader of the store (the presentation's vsync
+        // owner and every other reader of the store (the presentation's animation registry
         // driver) keep one ratio (ADR-0415 §3).
         if !Rc::ptr_eq(&owner.leader_watches, &self.0.leader_watches) {
             owner.leader_watches = Rc::clone(&self.0.leader_watches);
@@ -358,7 +358,7 @@ impl PipelineCell {
         type_id: std::any::TypeId,
         update: &mut dyn FnMut(&mut dyn std::any::Any) -> crate::RenderUpdateImpact,
     ) -> Option<crate::RenderUpdateImpact> {
-        let mut lent = Lent {
+        let mut lent = RenderObjectLease {
             cell: self,
             id,
             object: Some(self.check_out(id, type_id)?),
@@ -440,7 +440,7 @@ impl PipelineCell {
         let Some(object) = self.check_out(id, type_id) else {
             return self.remove_render_object(id);
         };
-        let mut lent = Lent {
+        let mut lent = RenderObjectLease {
             cell: self,
             id,
             object: Some(object),
@@ -487,7 +487,7 @@ impl PipelineCell {
     /// back, and resumes the first panic of the removal.
     fn retire(&self, removed: RemovedNodes) {
         let RemovedNodes { mut nodes, failure } = removed;
-        self.0.retired.borrow_mut().append(&mut nodes);
+        self.0.retired_stack.borrow_mut().append(&mut nodes);
         if nodes.capacity() > 0 {
             self.with_mut(|owner| owner.keep_removal_room(nodes));
         }
@@ -497,7 +497,7 @@ impl PipelineCell {
     /// How many render objects left the tree and wait for [`free_retired`](Self::free_retired).
     #[must_use]
     pub fn retired_count(&self) -> usize {
-        self.0.retired.borrow().len()
+        self.0.retired_stack.borrow().len()
     }
 
     /// Frees up to `count` of the render objects that left the tree, the one that left last
@@ -521,7 +521,7 @@ impl PipelineCell {
             if self.0.owner.try_borrow_mut().is_err() {
                 break;
             }
-            let Some(node) = self.0.retired.borrow_mut().take_newest() else {
+            let Some(node) = self.0.retired_stack.borrow_mut().take_newest() else {
                 break;
             };
             freed += 1;
@@ -627,8 +627,8 @@ impl PipelineCell {
     }
 
     /// Runs one frame of the owner: layout of whatever is dirty,
-    /// the drafts that layout left ([`Cx`](crate::layout::Cx)), paint and semantics
-    /// ([`PipelineOwner::run_frame`]). The owner stays in this cell
+    /// the drafts that layout left ([`LayoutContext`](crate::layout::LayoutContext)), paint and
+    /// semantics ([`PipelineOwner::run_frame`]). The owner stays in this cell
     /// on every exit: success, error, and a panic that unwinds out of a phase
     /// (a `tracing` subscriber, a visual-update callback), which resumes only
     /// once the owner and its queued work are back, so the frame that retries

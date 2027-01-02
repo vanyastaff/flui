@@ -7,7 +7,7 @@ use std::fmt;
 use std::ops::Range;
 use std::rc::Rc;
 
-use crate::text::spelling::{Misspelled, SpellChecker, Suggested};
+use crate::text::spelling::{MisspelledReply, SpellChecker, SuggestedReply};
 
 /// A spell checker that knows the words it was given and takes every other for a
 /// mistake; the default one was given none and finds no mistake.
@@ -27,14 +27,14 @@ struct List {
     suggestions: BTreeMap<String, Vec<String>>,
     learned: Vec<String>,
     checked: Vec<String>,
-    held: Option<VecDeque<Held>>,
+    delayed_calls: Option<VecDeque<DelayedCall>>,
     /// The user cannot teach it a word.
     is_fixed: bool,
 }
 
-enum Held {
-    Check(String, Misspelled),
-    Suggest(String, Suggested),
+enum DelayedCall {
+    Check(String, MisspelledReply),
+    Suggest(String, SuggestedReply),
 }
 
 impl WordListChecker {
@@ -66,7 +66,7 @@ impl WordListChecker {
 
     /// Keep each later request unanswered.
     pub fn hold(&self) {
-        self.list.borrow_mut().held.get_or_insert_default();
+        self.list.borrow_mut().delayed_calls.get_or_insert_default();
     }
 
     /// Answer the oldest request kept; `false` where none is.
@@ -74,12 +74,12 @@ impl WordListChecker {
         let oldest = self
             .list
             .borrow_mut()
-            .held
+            .delayed_calls
             .as_mut()
             .and_then(VecDeque::pop_front);
         match oldest {
-            Some(Held::Check(text, answer)) => self.answer_check(&text, answer),
-            Some(Held::Suggest(word, answer)) => self.answer_suggest(&word, answer),
+            Some(DelayedCall::Check(text, answer)) => self.answer_check(&text, answer),
+            Some(DelayedCall::Suggest(word, answer)) => self.answer_suggest(&word, answer),
             None => return false,
         }
         true
@@ -105,14 +105,14 @@ impl WordListChecker {
         known.is_none_or(|known| known.contains(&word.to_lowercase()))
     }
 
-    fn answer_check(&self, text: &str, answer: Misspelled) {
+    fn answer_check(&self, text: &str, answer: MisspelledReply) {
         let wrong: Vec<Range<usize>> = words(text)
             .filter(|word| !self.knows(&text[word.clone()]))
             .collect();
         answer.found(wrong);
     }
 
-    fn answer_suggest(&self, word: &str, answer: Suggested) {
+    fn answer_suggest(&self, word: &str, answer: SuggestedReply) {
         let found = self.list.borrow().suggestions.get(word).cloned();
         answer.found(found.unwrap_or_default());
     }
@@ -130,20 +130,20 @@ fn words(text: &str) -> impl Iterator<Item = Range<usize>> {
 }
 
 impl SpellChecker for WordListChecker {
-    fn check(&self, text: String, answer: Misspelled) {
+    fn check(&self, text: String, answer: MisspelledReply) {
         let mut list = self.list.borrow_mut();
         list.checked.push(text.clone());
-        if let Some(held) = &mut list.held {
-            held.push_back(Held::Check(text, answer));
+        if let Some(delayed_calls) = &mut list.delayed_calls {
+            delayed_calls.push_back(DelayedCall::Check(text, answer));
             return;
         }
         drop(list);
         self.answer_check(&text, answer);
     }
 
-    fn suggest(&self, word: String, answer: Suggested) {
-        if let Some(held) = &mut self.list.borrow_mut().held {
-            held.push_back(Held::Suggest(word, answer));
+    fn suggest(&self, word: String, answer: SuggestedReply) {
+        if let Some(delayed_calls) = &mut self.list.borrow_mut().delayed_calls {
+            delayed_calls.push_back(DelayedCall::Suggest(word, answer));
             return;
         }
         self.answer_suggest(&word, answer);

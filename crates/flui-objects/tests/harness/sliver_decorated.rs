@@ -183,7 +183,8 @@ fn scrolled(axis: AxisDirection, pixels: f64, decoration: BoxDecoration) -> Fram
 /// anti-aliased fill, a gradient whose ends lie at the content's real ends, a box shadow cast
 /// by that rectangle, and an image fitted into it. A child that claims a narrower cross axis
 /// takes the narrow extent, and a group of slivers is covered as one.
-pub(super) fn harness_decorated_sliver_covers_its_whole_scroll_extent() {
+#[test]
+fn harness_decorated_sliver_covers_its_whole_scroll_extent() {
     for axis in AXES {
         for pixels in [0.0, 30.0, 150.0] {
             let case = format!("{axis:?} at {pixels}");
@@ -339,7 +340,8 @@ impl RenderSliver for PaintingSliver {
 /// child reports: it starts at minus the scroll offset and runs `scroll_offset + cache_extent +
 /// cache_origin`. Under a parent that hands on an infinite cross axis the rectangle is not
 /// finite, so the child is painted without its decoration.
-pub(super) fn harness_decorated_sliver_over_an_unbounded_list_is_finite() {
+#[test]
+fn harness_decorated_sliver_over_an_unbounded_list_is_finite() {
     for axis in AXES {
         let seen = Rc::new(RefCell::new(None));
         let run = frame(
@@ -406,7 +408,8 @@ pub(super) fn harness_decorated_sliver_over_an_unbounded_list_is_finite() {
 
 /// A decorated sliver whose child is not visible paints no decoration: a child scrolled past,
 /// one after the viewport that the cache reaches, one of zero extent and no child at all.
-pub(super) fn harness_decorated_sliver_paints_nothing_when_its_child_is_invisible() {
+#[test]
+fn harness_decorated_sliver_paints_nothing_when_its_child_is_invisible() {
     for axis in AXES {
         let cases: [(&str, f64, Vec<TreeNode>); 4] = [
             (
@@ -467,7 +470,8 @@ fn rounded(radius: f64) -> BoxDecoration {
 /// A rounded decoration's corners and a border's edges lie at the sliver's real start and end,
 /// not at the edge of the visible slice, in every axis direction (flutter/flutter#107498): the
 /// rounded rectangle drawn is the whole content, partly scrolled off.
-pub(super) fn harness_decorated_sliver_rounds_its_real_ends_not_the_visible_slice() {
+#[test]
+fn harness_decorated_sliver_rounds_its_real_ends_not_the_visible_slice() {
     for axis in AXES {
         for pixels in [0.0, 50.0, 150.0] {
             let case = format!("{axis:?} at {pixels}");
@@ -545,7 +549,8 @@ fn pinned_box(run: &FrameRun) -> Rect {
 /// the start and past the end, at rest and scrolled so the child pins, in every axis direction,
 /// the decoration covers what the pinned child paints, a header that stretches into the
 /// overscroll included.
-pub(super) fn harness_decorated_sliver_around_a_pinned_child_follows_it() {
+#[test]
+fn harness_decorated_sliver_around_a_pinned_child_follows_it() {
     const HEADER: f64 = 30.0;
     for axis in AXES {
         let size = sized(axis, HEADER, CROSS);
@@ -628,7 +633,8 @@ pub(super) fn harness_decorated_sliver_around_a_pinned_child_follows_it() {
 /// mounted sliver repaints a new position or decoration: the old decoration's commands are gone,
 /// an image decoration that replaces a colour draws its image over the same rectangle, and an
 /// unchanged value asks for nothing. The decoration takes no hit of its own.
-pub(super) fn harness_decorated_sliver_paints_where_its_position_says() {
+#[test]
+fn harness_decorated_sliver_paints_where_its_position_says() {
     for axis in AXES {
         let run = |position: DecorationPosition| {
             frame(
@@ -765,11 +771,11 @@ pub(super) fn harness_decorated_sliver_paints_where_its_position_says() {
 
 /// The rectangle a decorated sliver keeps over a child whose layout fails. An error the walk
 /// hands back ends the pass with no rectangle kept, and the next layout that succeeds keeps it
-/// again. A failure the walk turns into a stand-in, a panic included, hands the sliver zero
-/// geometry in the pass that fails, which paints no decoration; a later pass that serves the
-/// poisoned child the geometry it last committed covers it over the constraints that served
-/// geometry was computed under, so the decoration covers what the child paints even after a scroll.
-pub(super) fn harness_decorated_sliver_covers_what_a_failing_child_paints() {
+/// again. A failure the walk turns into a stand-in, a panic included, serves the geometry the child
+/// last committed, in the frame that fails and in later ones. The decoration covers it over the
+/// constraints that geometry was computed under, so also what the child paints after a scroll.
+#[test]
+fn harness_decorated_sliver_covers_what_a_failing_child_paints() {
     const PIXELS: f64 = 30.0;
     for axis in AXES {
         let whole = physical(axis, (-PIXELS, CONTENT - PIXELS), (0.0, CROSS));
@@ -821,9 +827,10 @@ pub(super) fn harness_decorated_sliver_covers_what_a_failing_child_paints() {
                 continue;
             }
             assert!(run.try_pump().is_ok(), "{case}: the walk hands a stand-in");
-            assert!(
-                blue_rects(&drawn(&run)).is_empty(),
-                "{case}: no decoration over the stand-in"
+            assert_eq!(
+                blue_rects(&drawn(&run)),
+                vec![whole],
+                "{case}: the decoration covers the box as it fails"
             );
             let decorated_id = run.id("decorated");
             run.update::<Mounted<RenderDecoratedSliver>>(decorated_id, |_| {});
@@ -872,7 +879,8 @@ pub(super) fn harness_decorated_sliver_covers_what_a_failing_child_paints() {
 /// the one of an earlier pass, covers where the child lays out in that pass: at the cross extent
 /// it is widened to, at the scroll offset the viewport is scrolled to and in the direction it is
 /// flipped to.
-pub(super) fn harness_decorated_sliver_follows_the_constraints_over_a_degraded_child() {
+#[test]
+fn harness_decorated_sliver_follows_the_constraints_over_a_degraded_child() {
     for axis in AXES {
         for degraded in Degraded::ALL {
             let (run, expected) = degraded_child_run(

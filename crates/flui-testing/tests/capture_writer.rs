@@ -16,10 +16,10 @@ use std::time::Duration;
 use flui_foundation::panic::{FirstPanic, discard_payload};
 use flui_protocol::client::{Connection as _, EndChecks};
 use flui_protocol::input::{ActionSequence, Direction};
+use flui_testing::fixture::SharedSignal;
 use flui_testing::frame::{FrameCapture, Seam};
 use flui_testing::scenario::gesture::{Gesture, Keys};
 use flui_testing::scenario::{TestError, TestWindow, Tester, find, matcher::exists};
-use flui_testing::widgets::SharedSignal;
 use flui_widgets::{Center, Column, Text};
 
 use crate::frame_capture::{Live, Planted as Panel};

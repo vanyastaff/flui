@@ -22,8 +22,8 @@ use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_protocol::locator::Locator;
 use flui_protocol::wire::Role;
 use flui_rendering::layout::Mounted;
+use flui_testing::fixture::SharedSignal;
 use flui_testing::scenario::{Find, HeldPointer, TestWindow, Tester, WindowSpec, find};
-use flui_testing::widgets::SharedSignal;
 use flui_view::BoxedView;
 use flui_view::prelude::*;
 use flui_widgets::{
@@ -167,7 +167,7 @@ impl Scene {
                     TextDirection::Ltr => EdgeInsets::new(self.top, 0.0, 0.0, BUTTON.0),
                     TextDirection::Rtl => EdgeInsets::new(self.top, BUTTON.0, 0.0, 0.0),
                 })
-                .child(Shown {
+                .child(ToggledChild {
                     shown,
                     child: anchor.boxed(),
                 }),
@@ -198,27 +198,27 @@ impl Scene {
 
 /// The anchor while `shown` holds true.
 #[derive(Clone, StatefulView)]
-struct Shown {
+struct ToggledChild {
     shown: SharedSignal<bool>,
     child: BoxedView,
 }
 
-struct ShownState {
+struct ToggledChildState {
     shown: Signal<bool>,
 }
 
-impl StatefulView for Shown {
-    type State = ShownState;
+impl StatefulView for ToggledChild {
+    type State = ToggledChildState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        ShownState {
+        ToggledChildState {
             shown: self.shown.bind(ctx),
         }
     }
 }
 
-impl ViewState<Shown> for ShownState {
-    fn build(&self, view: &Shown, ctx: &dyn BuildContext) -> impl IntoView {
+impl ViewState<ToggledChild> for ToggledChildState {
+    fn build(&self, view: &ToggledChild, ctx: &dyn BuildContext) -> impl IntoView {
         if self.shown.get(ctx) {
             view.child.clone()
         } else {
@@ -227,15 +227,15 @@ impl ViewState<Shown> for ShownState {
     }
 }
 
-impl std::fmt::Debug for Shown {
+impl std::fmt::Debug for ToggledChild {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Shown")
+        f.write_str("ToggledChild")
     }
 }
 
-impl std::fmt::Debug for ShownState {
+impl std::fmt::Debug for ToggledChildState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ShownState")
+        f.write_str("ToggledChildState")
     }
 }
 

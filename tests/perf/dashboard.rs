@@ -16,7 +16,7 @@ use flui::painting::typography::InlineSpan;
 use flui::rendering::objects::RenderParagraph;
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::FrameReport;
-use flui_testing::perf::Held;
+use flui_testing::perf::BaselineHold;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 
 use self::page::{DashboardApp, Rows, WINDOW_HEIGHT, WINDOW_WIDTH};
@@ -63,7 +63,7 @@ pub(super) fn hold_window(
     t: &mut UnobservedTester,
     scenario: &str,
     steps: impl FnOnce(&mut UnobservedTester),
-) -> (FrameReport, Held) {
+) -> (FrameReport, BaselineHold) {
     let window = measured(t, scenario, steps);
     let report = window
         .report()

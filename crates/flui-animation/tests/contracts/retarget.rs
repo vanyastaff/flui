@@ -4,13 +4,13 @@
 //! curve values against a cubic Bézier evaluated by bisection here, so no
 //! oracle reuses the production formula.
 
-use flui_animation::__runtime::VsyncDriver;
+use flui_animation::__runtime::AnimationRegistryDriver;
 use std::time::Duration;
 
 use crate::motion_trace::AnimatedValue;
 use flui_animation::{
-    AnimationController, Cubic, Curve, JumpAt, MotionSpec, PlaybackRate, RepeatMode, SharedCurve,
-    SpringDescription, Steps, Vsync, curves,
+    AnimationController, AnimationRegistry, Cubic, Curve, JumpAt, MotionSpec, PlaybackRate,
+    RepeatMode, SharedCurve, SpringDescription, Steps, curves,
 };
 use flui_foundation::geometry::Offset;
 use proptest::prelude::*;
@@ -278,7 +278,7 @@ proptest! {
         let duration = Duration::from_millis(millis);
         let owner = AnimationController::builder(duration)
             .initial_value(if reverse { 1.0 } else { 0.0 })
-            .build_on(Some(&Vsync::new()));
+            .build_on(Some(&AnimationRegistry::new()));
         let controller = owner.controller();
         controller.set_playback_rate(PlaybackRate::try_new(rate).expect("finite positive rate"));
         let curve = Cubic::new(curve.0, curve.1, curve.2, curve.3);
@@ -318,7 +318,7 @@ proptest! {
     ) {
         use flui_animation::Animation;
         let owner = AnimationController::builder(Duration::from_secs(1))
-            .unbounded().build_on(Some(&Vsync::new()));
+            .unbounded().build_on(Some(&AnimationRegistry::new()));
         let controller = owner.controller();
         controller.set_playback_rate(PlaybackRate::try_new(playback).expect("positive rate"));
         let _old = controller.retarget(5.0, &old_motion.spec()).expect("old motion");
@@ -636,8 +636,8 @@ fn a_time_defined_spring_inherits_velocity() {
 
     let description =
         SpringDescription::with_duration_and_bounce(Duration::from_millis(500), 0.3).unwrap();
-    let driver = VsyncDriver::new();
-    let registry = driver.vsync().clone();
+    let driver = AnimationRegistryDriver::new();
+    let registry = driver.registry().clone();
     let mut clock = MotionClock::new();
     let mut owner = Owner::try_new(0.0, MotionSpec::Spring(description), Some(&registry)).unwrap();
     let original = owner.animate_to(100.0).unwrap();
@@ -737,8 +737,8 @@ fn controller_reversal_shortens_by_the_eased_fraction() {
     use flui_animation::Animation;
     let ease = CUBICS[0];
     let settles_after = |retargets: &[(f64, f64)], target: f64, expected: f64| {
-        let owner =
-            AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+        let owner = AnimationController::builder(Duration::from_secs(1))
+            .build_on(Some(&AnimationRegistry::new()));
         let controller = owner.controller();
         for &(goal, after) in retargets {
             let _run = controller
@@ -771,7 +771,8 @@ fn controller_reversal_shortens_by_the_eased_fraction() {
 fn a_floored_reversal_records_the_duration_it_ran() {
     use flui_animation::Animation;
     let expected = 0.1995;
-    let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let owner = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let controller = owner.controller();
     for (goal, after) in [(1.0, 0.0005), (0.0, 0.0005)] {
         let _run = controller
@@ -830,7 +831,8 @@ impl Curve for Tripwire {
 #[test]
 fn a_spring_reversal_does_not_sample_the_interrupted_curve() {
     let tripped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let owner = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let controller = owner.controller();
     let tripwire = MotionSpec::Curve {
         duration: Duration::from_millis(200),
@@ -884,7 +886,8 @@ impl Curve for ReplacingCurve {
 #[test]
 fn reversal_progress_is_sampled_from_a_current_seam() {
     let displaced = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let owner = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let controller = owner.controller();
     let replacing = MotionSpec::Curve {
         duration: Duration::from_millis(200),
@@ -952,7 +955,8 @@ fn a_replacement_made_by_the_reversal_sample_is_seen_before_the_new_segment() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     let armed = Arc::new(AtomicBool::new(false));
     let reads = Arc::new(AtomicUsize::new(0));
-    let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let owner = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let controller = owner.controller();
     let replacing = MotionSpec::Curve {
         duration: Duration::from_millis(200),
@@ -1012,7 +1016,7 @@ fn controller_velocity_boundaries() {
         for duration in [Duration::ZERO, Duration::from_secs(1)] {
             let owner = AnimationController::builder(duration)
                 .initial_value(if reverse { 1.0 } else { 0.0 })
-                .build_on(Some(&Vsync::new()));
+                .build_on(Some(&AnimationRegistry::new()));
             let controller = owner.controller();
             let _run = if reverse {
                 controller.animate_back_curved(0.0, Some(duration), curves::LINEAR)
@@ -1039,7 +1043,8 @@ fn controller_velocity_boundaries() {
             assert_eq!(controller.velocity(), 0.0);
         }
     }
-    let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let owner = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let controller = owner.controller();
     let _run = controller
         .animate_to_curved(1.0, None, Steps::new(4, JumpAt::End))
@@ -1085,7 +1090,7 @@ fn controller_velocity_keeps_representable_products() {
     ] {
         let owner = AnimationController::builder(duration)
             .unbounded()
-            .build_on(Some(&Vsync::new()));
+            .build_on(Some(&AnimationRegistry::new()));
         let controller = owner.controller();
         controller.set_playback_rate(PlaybackRate::try_new(playback).expect("finite playback"));
         let _run = controller
@@ -1304,8 +1309,8 @@ fn fling_across_hands_the_gesture_velocity_to_the_spring() {
         (0.0, 1e200, 1e200, 1e200, 1e200),
         (0.0, 1e-200, 1e-300, 1e-200, 1e-100),
     ] {
-        let driver = VsyncDriver::new();
-        let registry = driver.vsync().clone();
+        let driver = AnimationRegistryDriver::new();
+        let registry = driver.registry().clone();
         let mut clock = MotionClock::new();
         let owner = AnimationController::builder(Duration::from_secs(1))
             .bounds(ValueRange::try_new(lower, upper).unwrap())
@@ -1326,8 +1331,8 @@ fn fling_across_hands_the_gesture_velocity_to_the_spring() {
             assert!((screen_speed - velocity).abs() < 1.0);
         }
     }
-    let driver = VsyncDriver::new();
-    let registry = driver.vsync().clone();
+    let driver = AnimationRegistryDriver::new();
+    let registry = driver.registry().clone();
     let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
     let controller = owner.controller();
     let run = controller.forward().unwrap();
@@ -1407,8 +1412,8 @@ fn a_retarget_inherits_the_reported_velocity_at_any_playback_rate() {
     ];
     for (name, start, local) in starts {
         for rate in [0.5, 3.0] {
-            let owner =
-                AnimationController::builder(Duration::from_secs(2)).build_on(Some(&Vsync::new()));
+            let owner = AnimationController::builder(Duration::from_secs(2))
+                .build_on(Some(&AnimationRegistry::new()));
             let controller = owner.controller();
             controller.set_playback_rate(PlaybackRate::try_new(rate).expect("finite rate"));
             let _old = start(controller);
@@ -1441,8 +1446,8 @@ fn a_controller_spring_arrives_at_rest_independently_of_frames() {
             Duration::from_millis(17),
             Duration::from_secs(20),
         ] {
-            let driver = VsyncDriver::new();
-            let registry = driver.vsync().clone();
+            let driver = AnimationRegistryDriver::new();
+            let registry = driver.registry().clone();
             let mut clock = MotionClock::new();
             let owner =
                 AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
@@ -1473,7 +1478,7 @@ fn a_controller_spring_enters_and_leaves_rest_continuously() {
     use flui_animation::Animation;
     for zeta in [0.5, 1.0, 4.0] {
         let sample = |nanos: u64| {
-            let registry = Vsync::new();
+            let registry = AnimationRegistry::new();
             let owner =
                 AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
             let controller = owner.controller();
@@ -1535,7 +1540,7 @@ fn a_controller_spring_enters_and_leaves_rest_continuously() {
 fn a_controller_curve_arrives_at_rest() {
     use flui_animation::Animation;
     for moving in [false, true] {
-        let registry = Vsync::new();
+        let registry = AnimationRegistry::new();
         let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
         let controller = owner.controller();
         if moving {
@@ -1583,7 +1588,7 @@ impl Curve for FailingQuadratic {
 fn a_failed_tick_keeps_the_published_seam() {
     use flui_animation::Animation;
     for panic in [false, true] {
-        let registry = Vsync::new();
+        let registry = AnimationRegistry::new();
         let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
         let controller = owner.controller();
         let mut old = controller
@@ -1625,7 +1630,7 @@ fn a_failed_tick_keeps_the_published_seam() {
 fn a_failed_tick_preserves_a_pending_playback_rate() {
     use flui_animation::Animation;
     for panic in [false, true] {
-        let registry = Vsync::new();
+        let registry = AnimationRegistry::new();
         let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
         let controller = owner.controller();
         let mut run = controller
@@ -1685,7 +1690,7 @@ impl Curve for RateChangingCurve {
 #[test]
 fn a_rate_requested_by_a_source_remains_pending() {
     use flui_animation::Animation;
-    let registry = Vsync::new();
+    let registry = AnimationRegistry::new();
     let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
     let controller = owner.controller();
     let mut run = controller
@@ -1735,7 +1740,7 @@ impl flui_animation::Simulation for FailingCompletion {
 #[test]
 fn a_failed_completion_query_keeps_the_published_seam() {
     use flui_animation::Animation;
-    let registry = Vsync::new();
+    let registry = AnimationRegistry::new();
     let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
     let controller = owner.controller();
     let mut old = controller
@@ -1802,8 +1807,8 @@ fn retarget_retries_a_changed_sample_without_publishing_stale_velocity() {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     for (limit, invalid_return) in [(1, false), (2, false), (1, true), (2, true)] {
-        let owner =
-            AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+        let owner = AnimationController::builder(Duration::from_secs(1))
+            .build_on(Some(&AnimationRegistry::new()));
         let controller = owner.controller();
         let calls = Rc::new(Cell::new(0));
         let latest = Rc::new(RefCell::new(None));
@@ -1887,7 +1892,8 @@ impl Curve for PanickingSlope {
 #[test]
 fn a_panicking_curve_slope_leaves_the_old_segment_running() {
     use flui_animation::Animation;
-    let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let owner = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let controller = owner.controller();
     let mut old = controller.forward().expect("old run");
     controller.tick_at(Duration::from_millis(250));
@@ -1913,8 +1919,8 @@ fn a_panicking_curve_slope_leaves_the_old_segment_running() {
 fn a_non_finite_controller_retarget_changes_nothing() {
     use flui_animation::{Animation, AnimationError};
     for target in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        let owner =
-            AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+        let owner = AnimationController::builder(Duration::from_secs(1))
+            .build_on(Some(&AnimationRegistry::new()));
         let controller = owner.controller();
         let mut old = controller.forward().expect("old run");
         controller.tick_at(Duration::from_millis(250));
@@ -1954,7 +1960,7 @@ fn a_non_finite_inherited_velocity_changes_nothing() {
         (f64::NEG_INFINITY, Duration::from_secs(1)),
         (f64::MAX, Duration::from_nanos(1)),
     ] {
-        let registry = Vsync::new();
+        let registry = AnimationRegistry::new();
         let owner = AnimationController::builder(duration).build_on(Some(&registry));
         let controller = owner.controller();
         let mut old = controller
@@ -1986,7 +1992,8 @@ fn a_retarget_from_a_listener_is_ordered_and_lock_free() {
     use flui_foundation::Listenable;
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
-    let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let owner = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let controller = owner.controller();
     let mut old = controller.forward().expect("old run");
     let canceled = Rc::new(Cell::new(false));
@@ -2059,7 +2066,8 @@ fn a_retarget_without_a_clock_settles_at_its_target() {
 #[test]
 fn controller_curve_seam() {
     use flui_animation::Animation;
-    let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let owner = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let controller = owner.controller();
     let _old = controller.forward().expect("initial linear run");
     controller.tick_at(Duration::from_millis(250));
@@ -2088,7 +2096,7 @@ fn controller_spring_seam() {
     let owner = AnimationController::builder(Duration::from_secs(1))
         .initial_value(1.0)
         .unbounded()
-        .build_on(Some(&Vsync::new()));
+        .build_on(Some(&AnimationRegistry::new()));
     let controller = owner.controller();
     let motion = MotionSpec::Spring(spring(10.0, 0.5));
     let _old = controller.retarget(0.0, &motion).expect("initial spring");
@@ -2114,8 +2122,8 @@ fn same_scalar_spring_target_keeps_the_rest_trajectory() {
     for zeta in [0.5, 1.0, 2.0] {
         let motion = MotionSpec::Spring(spring(10.0, zeta));
         for seam_ms in (100..=6000).step_by(10) {
-            let driver = VsyncDriver::new();
-            let registry = driver.vsync().clone();
+            let driver = AnimationRegistryDriver::new();
+            let registry = driver.registry().clone();
             let mut clock = MotionClock::new();
             let baseline = AnimationController::builder(Duration::from_secs(1))
                 .initial_value(1.0)
@@ -2188,8 +2196,8 @@ fn same_scalar_spring_target_keeps_the_rest_trajectory() {
 #[test]
 fn repeated_retargets_before_a_frame_share_the_seam() {
     use flui_animation::{Animation, MotionClock};
-    let driver = VsyncDriver::new();
-    let registry = driver.vsync().clone();
+    let driver = AnimationRegistryDriver::new();
+    let registry = driver.registry().clone();
     let mut clock = MotionClock::new();
     let owner = AnimationController::builder(Duration::from_secs(1))
         .unbounded()
@@ -2237,8 +2245,8 @@ fn retarget_on_the_completing_frame_starts_at_rest() {
     use flui_foundation::Listenable;
     use std::cell::RefCell;
     use std::rc::Rc;
-    let driver = VsyncDriver::new();
-    let registry = driver.vsync().clone();
+    let driver = AnimationRegistryDriver::new();
+    let registry = driver.registry().clone();
     let mut clock = MotionClock::new();
     let owner = AnimationController::builder(Duration::from_millis(100)).build_on(Some(&registry));
     let controller = owner.controller();
@@ -2276,8 +2284,8 @@ fn retarget_on_the_completing_frame_starts_at_rest() {
 #[test]
 fn a_retarget_after_idle_starts_on_the_next_frame() {
     use flui_animation::{Animation, MotionClock};
-    let driver = VsyncDriver::new();
-    let registry = driver.vsync().clone();
+    let driver = AnimationRegistryDriver::new();
+    let registry = driver.registry().clone();
     let mut clock = MotionClock::new();
     let owner = AnimationController::builder(Duration::from_millis(100)).build_on(Some(&registry));
     let controller = owner.controller();
@@ -2302,13 +2310,13 @@ fn a_retarget_after_idle_starts_on_the_next_frame() {
 fn retarget_after_a_failed_frame_uses_the_published_time() {
     use flui_animation::{Animation, MotionClock};
     for panic in [false, true] {
-        let driver = VsyncDriver::new();
-        let registry = driver.vsync().clone();
+        let driver = AnimationRegistryDriver::new();
+        let registry = driver.registry().clone();
         let mut clock = MotionClock::new();
         let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
         let reference = AnimationController::builder(Duration::from_secs(1))
             .unbounded()
-            .build_on(Some(&Vsync::new()));
+            .build_on(Some(&AnimationRegistry::new()));
         let controller = owner.controller();
         let _old = controller
             .animate_to_curved(
@@ -2358,8 +2366,8 @@ fn retargeting_another_controller_preserves_its_frame_origin() {
     use std::cell::Cell;
     use std::rc::Rc;
     for target_first in [false, true] {
-        let driver = VsyncDriver::new();
-        let registry = driver.vsync().clone();
+        let driver = AnimationRegistryDriver::new();
+        let registry = driver.registry().clone();
         let mut clock = MotionClock::new();
         let create =
             || AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
@@ -2410,8 +2418,8 @@ fn retargeting_another_controller_preserves_its_frame_origin() {
 #[test]
 fn the_frame_after_a_retarget_has_no_hold() {
     use flui_animation::{Animation, MotionClock};
-    let driver = VsyncDriver::new();
-    let registry = driver.vsync().clone();
+    let driver = AnimationRegistryDriver::new();
+    let registry = driver.registry().clone();
     let mut clock = MotionClock::new();
     let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
     let controller = owner.controller();

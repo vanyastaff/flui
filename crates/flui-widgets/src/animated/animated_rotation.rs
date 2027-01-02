@@ -32,8 +32,8 @@ pub enum RotationPath {
 /// along `curve`, the way [`path`](Self::path) says. Rotation is paint-only: the child is
 /// laid out unrotated.
 ///
-/// Driven by a binding under an ambient `VsyncScope`
-/// (`flui_view::environment::VsyncScope`).
+/// Driven by a binding under an ambient `AnimationRegistryScope`
+/// (`flui_view::environment::AnimationRegistryScope`).
 ///
 /// Under a [`spring`](MotionBuilder::spring), a cubic curve (the default) or a linear one the
 /// move is stated once as a motion track that the raster side draws with no frame from this

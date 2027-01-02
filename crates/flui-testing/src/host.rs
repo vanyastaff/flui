@@ -61,7 +61,7 @@ use flui_runtime::frame_failure::{
 };
 use flui_runtime::owner_turn::{CloseRequestRouter, QuitRequest, SessionEnd};
 use flui_runtime::presentation::PresentationWindow;
-use flui_runtime::pump::FrameOutcome;
+use flui_runtime::pump::PumpOutcome;
 
 use flui_foundation::sync::CrossThreadMutex;
 use flui_runtime::ui_runtime::{RuntimeHostServices, UiRuntime};
@@ -70,7 +70,7 @@ use flui_semantics::platform::PlatformAccessibility;
 use flui_view::__runtime::{FlushHost, FlushWrite, OwnerNotify};
 use flui_view::CloseReason;
 
-use crate::text_store_host::RecordingTextStoreHost;
+use flui_platform::testing::RecordingTextStoreHost;
 
 mod accessibility;
 mod app_links;
@@ -672,7 +672,7 @@ impl HeadlessHost {
     /// window. Like a `flui-app` runner, the host first wraps it in
     /// [`flui_widgets::app_root`] (Tab, Shift+Tab, the clipboard chords), and
     /// the UI runtime then wraps that in its root scopes (`GestureArenaScope`,
-    /// `VsyncScope`, `FocusTreeRoot`, `MediaQuery`); the first
+    /// `AnimationRegistryScope`, `FocusTreeRoot`, `MediaQuery`); the first
     /// [`pump`](Self::pump) builds, lays out and paints it.
     ///
     /// # Errors
@@ -743,7 +743,7 @@ impl HeadlessHost {
     /// a finding about the whole tree fails the first frame that shows it; a
     /// frame that failed otherwise drops its findings with it. See the
     /// [module docs](self#failures).
-    pub fn pump(&mut self, dt: Duration) -> FrameOutcome {
+    pub fn pump(&mut self, dt: Duration) -> PumpOutcome {
         let pending = std::mem::take(&mut *self.failures.borrow_mut());
         if let Some(failure) = pending.into_iter().next() {
             panic!("{failure}");
@@ -793,7 +793,7 @@ impl HeadlessHost {
     /// Resumes a panic of the turn that closed the primary window, whose log would have told it. The
     /// app this host stands in for is that window, and an app whose window breaks as it goes ends with
     /// the panic.
-    pub fn pump_past_failures(&mut self, dt: Duration) -> FrameOutcome {
+    pub fn pump_past_failures(&mut self, dt: Duration) -> PumpOutcome {
         let mut escaped = FirstPanic::new();
         let turn = escaped.contain(|| self.turn(dt)).unwrap_or_default();
         escaped.absorb(turn.escaped);
@@ -914,7 +914,7 @@ impl HeadlessHost {
                 ui_runtime.pump(&mut frame_clock, sink)
             } else {
                 ui_runtime.pump_background();
-                FrameOutcome::default()
+                PumpOutcome::default()
             }
         });
         // A frame whose lineage the pump renewed (a hot reload) takes its
@@ -1011,9 +1011,7 @@ impl HeadlessHost {
         self.open
             .iter()
             .filter_map(|window| {
-                let pipeline = ui_runtime
-                    .presentation_widgets_for_test(window.id)
-                    .pipeline_owner()?;
+                let pipeline = ui_runtime.probe().widgets(window.id).pipeline_owner()?;
                 let findings = crate::take_semantics_findings(&pipeline);
                 (!findings.is_empty()).then_some((window.id, findings))
             })
@@ -1049,7 +1047,7 @@ impl HeadlessHost {
     ///
     /// Once the host's last window closed, which retired its UI runtime.
     pub fn fail_frames_while(&self, window: HeadlessWindowId, fails: Rc<std::cell::Cell<bool>>) {
-        self.ui_runtime().fail_scene_for_test(window.0, fails);
+        self.ui_runtime().probe().fail_scene(window.0, fails);
     }
 
     /// Has the next patch of `window`'s scene leave the nodes it publishes over stale: the
@@ -1057,7 +1055,7 @@ impl HeadlessHost {
     /// object can plant, since the scene takes what the tree painted.
     #[cfg(test)]
     pub(crate) fn plant_stale_scene(&self, window: HeadlessWindowId) {
-        self.ui_runtime().plant_stale_scene_for_test(window.0);
+        self.ui_runtime().probe().plant_stale_scene(window.0);
     }
 
     /// The hosted UI runtime.
@@ -1232,7 +1230,7 @@ type SemanticsFindings = Vec<(PresentationId, Vec<flui_semantics::SemanticsDiagn
 /// What came of one turn of a [`HeadlessHost`], and what failed in it.
 #[derive(Default)]
 struct Turn {
-    outcome: FrameOutcome,
+    outcome: PumpOutcome,
     /// The first dropped frame the UI runtime contained and reported, as its text.
     dropped: Option<String>,
     /// The first panic that unwound out of the turn, which nothing has reported.
@@ -1648,5 +1646,36 @@ mod tests {
         handle
             .join()
             .expect("headless host completes within 2 MiB stack");
+    }
+
+    /// A callback of the scheduler's unscoped lane, which a dropped frame still runs, panics in the
+    /// pump of that frame: the frame's failure is the one raised, and the next pump is healthy.
+    #[test]
+    fn a_contained_failure_is_raised_over_a_later_unscoped_callbacks() {
+        let mut host = HeadlessHost::new(HeadlessWindow::new(40, 24));
+        host.attach(&flui_widgets::SizedBox::new(40.0, 24.0))
+            .expect("a fresh host has no root");
+        let fails = Rc::new(Cell::new(true));
+        host.fail_frames_while(host.primary_window(), Rc::clone(&fails));
+        let calls = Rc::new(Cell::new(0));
+        let called = Rc::clone(&calls);
+        host.ui_runtime()
+            .scheduler()
+            .add_post_frame_callback(Box::new(move |_timing| {
+                called.set(called.get() + 1);
+                panic!("the callback failed");
+            }));
+
+        let raised = flui_foundation::panic::catch(|| host.pump(Duration::ZERO))
+            .expect_err("the frame failed");
+        let text = raised.text().unwrap_or_default();
+        assert!(text.contains("frame segment panicked in Scene"), "{text}");
+        assert!(!text.contains("the callback failed"), "{text}");
+        assert_eq!(calls.get(), 1, "the callback ran in the failed frame");
+
+        fails.set(false);
+        let _repaired = host.pump_next_frame();
+        assert_eq!(host.sink().submits(), 1);
+        assert_eq!(calls.get(), 1);
     }
 }

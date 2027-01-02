@@ -85,7 +85,7 @@ fn button(name: &str) -> Locator {
 #[test]
 fn a_condition_holds_or_not_against_the_published_tree() {
     let f = shown();
-    let notify_on = states(|state| state.checked = Some(flui_protocol::wire::Checked::True));
+    let notify_on = states(|state| state.checked = Some(flui_protocol::wire::CheckedState::True));
     let table = [
         (
             "appears: present",

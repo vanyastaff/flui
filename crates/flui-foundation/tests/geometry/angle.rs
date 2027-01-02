@@ -79,3 +79,26 @@ fn quarter_turns_convert_exactly() {
     assert_eq!(Angle::from(QuarterTurns::Two), Angle::from_turns(0.5));
     assert_degrees(Angle::from(QuarterTurns::Three), 270.0, "three quarters");
 }
+
+#[test]
+fn quarter_turns_from_int_normalises_in_const() {
+    const TURNS: [QuarterTurns; 6] = [
+        QuarterTurns::from_int(-5),
+        QuarterTurns::from_int(-1),
+        QuarterTurns::from_int(0),
+        QuarterTurns::from_int(1),
+        QuarterTurns::from_int(2),
+        QuarterTurns::from_int(7),
+    ];
+    assert_eq!(
+        TURNS,
+        [
+            QuarterTurns::Three,
+            QuarterTurns::Three,
+            QuarterTurns::Zero,
+            QuarterTurns::One,
+            QuarterTurns::Two,
+            QuarterTurns::Three,
+        ]
+    );
+}

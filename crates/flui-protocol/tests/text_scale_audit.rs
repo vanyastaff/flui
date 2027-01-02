@@ -8,7 +8,7 @@ use flui_protocol::audit::{
     AuditFinding, AuditParams, AuditReport, AuditRule, TextScaleChecked, TextScaleParams,
 };
 use flui_protocol::client::{
-    CallError, ClockReading, Connection, EndChecks, Performed, audit_text_scale,
+    ActionReport, CallError, ClockReading, Connection, EndChecks, audit_text_scale,
 };
 use flui_protocol::emulation::{EmulatedPreferences, EmulationParams, TextScale};
 use flui_protocol::error::{ErrorCode, ErrorObject};
@@ -150,7 +150,7 @@ impl Connection for ScaledWindow {
         Ok(outcome)
     }
 
-    fn perform(&mut self, _: &ActionSequence) -> Result<Performed, CallError> {
+    fn perform(&mut self, _: &ActionSequence) -> Result<ActionReport, CallError> {
         unreachable!("an audit performs no input")
     }
 

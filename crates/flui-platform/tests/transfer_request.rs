@@ -1,9 +1,7 @@
 //! Public transport delivery, cancellation and executor recovery contracts.
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::testing::{CountingWaker, child};
-use flui_platform::transfer::data::{
-    TransferCompleter, TransferError, TransferPayload, TransferRequest,
-};
+use flui_platform::transfer::{TransferCompleter, TransferError, TransferPayload, TransferRequest};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;

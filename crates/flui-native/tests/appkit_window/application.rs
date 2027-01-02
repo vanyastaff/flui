@@ -31,8 +31,8 @@ use flui_platform::menu::{
     BarPlace, MenuBarEvent, MenuBarMenus, MenuBarPicture, MenuCommand, MenuEntryId, MenuKey,
     MenuTable,
 };
+use flui_platform::testing::{HandlerCall, RecordingWindowHandler};
 use flui_platform::{Launch, WindowCommand, WindowOptions};
-use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{MainThreadMarker, class, msg_send};
@@ -442,12 +442,12 @@ pub(super) fn a_link_reaches_the_running_application() {
 
     let log = opened_while_running(GET_URL, GET_URL, About::Link(LINK));
     let opens = log.opens();
-    let [opened] = opens.as_slice() else {
+    let [opened_items] = opens.as_slice() else {
         panic!("one link was opened: {log:?}");
     };
-    assert_eq!(opened.urls, [LINK]);
-    assert!(opened.files.is_empty(), "{opened:?}");
-    assert_eq!(opened.launch, Launch::Running);
+    assert_eq!(opened_items.urls, [LINK]);
+    assert!(opened_items.files.is_empty(), "{opened_items:?}");
+    assert_eq!(opened_items.launch, Launch::Running);
 }
 
 /// A document opened from the Finder reaches the running application as its
@@ -460,16 +460,16 @@ pub(super) fn a_document_reaches_the_running_application() {
 
     let log = opened_while_running(CORE_EVENT, OPEN_DOCUMENTS, About::Document(path));
     let opens = log.opens();
-    let [opened] = opens.as_slice() else {
+    let [opened_items] = opens.as_slice() else {
         panic!("one document was opened: {log:?}");
     };
-    assert!(opened.urls.is_empty(), "{opened:?}");
-    let [file] = opened.files.as_slice() else {
-        panic!("one document was opened: {opened:?}");
+    assert!(opened_items.urls.is_empty(), "{opened_items:?}");
+    let [file] = opened_items.files.as_slice() else {
+        panic!("one document was opened: {opened_items:?}");
     };
     assert_eq!(
         std::fs::read_to_string(&file.path).expect("the document opens at its path"),
         "kept"
     );
-    assert_eq!(opened.launch, Launch::Running);
+    assert_eq!(opened_items.launch, Launch::Running);
 }

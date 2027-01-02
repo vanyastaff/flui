@@ -11,8 +11,8 @@ use std::sync::Arc;
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
 use flui_layer::{
-    BoundaryContent, Chunk, DamageRegion, Effect, MeshSurfaceLayer, Placement, Scene, SceneNodeId,
-    SceneOp, SceneOwner, SceneWriter, SurfaceKey,
+    BoundaryContent, Chunk, DamageRegion, EffectLayer, MeshSurfaceLayer, Placement, Scene,
+    SceneNodeId, SceneOp, SceneOwner, SceneWriter, SurfaceKey,
 };
 use flui_painting::scene3d::{
     Camera3d, DirectionalLight3d, LayerSurface, Mesh3d, MeshInstance3d, MeshSurfaceId, PbrMaterial,
@@ -100,7 +100,7 @@ impl Retained {
         view.draw_scene3d(VIEW, scene(id));
         let mut content = BoundaryContent::builder();
         content.push_effect(
-            Effect::from(MeshSurfaceLayer::new(
+            EffectLayer::from(MeshSurfaceLayer::new(
                 id,
                 Rect::from_origin_size(VIEW.min, CHILD),
                 VIEW,
@@ -281,7 +281,7 @@ fn a_fault_inside_a_mesh_surface_is_left_out_and_its_sibling_draws() {
     view.draw_scene3d(VIEW, scene(id));
     let mut root_content = BoundaryContent::builder();
     root_content.push_effect(
-        Effect::from(MeshSurfaceLayer::new(
+        EffectLayer::from(MeshSurfaceLayer::new(
             id,
             Rect::from_origin_size(VIEW.min, CHILD),
             VIEW,
@@ -359,7 +359,7 @@ fn two_surfaces_of_a_scene_cross_by_depth() {
             let bounds = Rect::from_origin_size(VIEW.min, CHILD);
             child.draw_rect(bounds, &Paint::fill(color));
             content.push_effect(
-                Effect::from(MeshSurfaceLayer::new(id, bounds, VIEW)),
+                EffectLayer::from(MeshSurfaceLayer::new(id, bounds, VIEW)),
                 owner,
                 0,
             );
@@ -448,7 +448,7 @@ fn a_magnified_surface_keeps_its_edges() {
         view.draw_scene3d(VIEW, shown.clone());
         let mut content = BoundaryContent::builder();
         let layer = MeshSurfaceLayer::new(id, bounds, VIEW).with_zoom(zoom);
-        content.push_effect(Effect::from(layer), RenderId::new(3), 0);
+        content.push_effect(EffectLayer::from(layer), RenderId::new(3), 0);
         for (at, canvas) in [(3, child), (2, view)] {
             let version = writer.next_content_version().expect("a content version");
             let chunk = Chunk::new(RenderId::new(at), 0, version, canvas.finish());

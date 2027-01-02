@@ -12,7 +12,7 @@ use flui_view::testing::lazy_window::{LazyWindow, lazy_window};
 use flui_view::{BoxedView, ViewExt};
 
 use crate::failed_inserts::no_error_view;
-use crate::lazy_rows::{Calls, Row, Shown, datum_at, numbered};
+use crate::lazy_rows::{Calls, Row, WidthBox, datum_at, numbered};
 
 /// A page of one sliver of `count` rows that commits `window`.
 fn page_of(window: LazyWindow, count: usize, builder: ItemBuilder<usize>) -> LazyPage {
@@ -452,7 +452,7 @@ fn a_host_removed_during_a_service_pass_is_passed_over() {
             if let Some(remove) = removes.take() {
                 remove();
             }
-            Some(Shown { datum: index }.boxed())
+            Some(WidthBox { datum: index }.boxed())
         })
     };
     let slivers = vec![

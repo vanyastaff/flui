@@ -216,6 +216,17 @@ impl<S: Source> HoldsWatched for Option<Watched<S>> {
     }
 }
 
+impl<S: Source> HoldsWatched for Option<Box<Watched<S>>> {
+    type Source = S;
+
+    fn watched(&mut self) -> &mut [Watched<S>] {
+        match self.as_deref_mut() {
+            Some(watched) => std::slice::from_mut(watched),
+            None => &mut [],
+        }
+    }
+}
+
 impl<S: Source> HoldsWatched for Vec<Watched<S>> {
     type Source = S;
 

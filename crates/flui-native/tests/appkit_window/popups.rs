@@ -13,10 +13,10 @@ use flui_platform::popup::{
     PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent, PopupGeneration, PopupPage,
     PopupPlacement, PopupShow, PopupSurface, PopupSurfaceChange,
 };
+use flui_platform::testing::HandlerCall;
 use flui_platform::{
     PlatformInput, WindowCommand, WindowExtent, WindowMode, WindowOptions, WindowPosition,
 };
-use flui_testing::window_handler::HandlerCall;
 use objc2::rc::Retained;
 use objc2_app_kit::{
     NSApplicationDidResignActiveNotification, NSEvent, NSEventModifierFlags, NSEventType,
@@ -44,9 +44,9 @@ fn released(id: u64) -> HandlerCall {
 pub(super) const AT: Point<f64> = Point::new(300.0, 250.0);
 
 /// A window of 400 by 300 on the screen, with room around it.
-pub(super) struct Shown(pub(super) AppKitFixture);
+pub(super) struct PopupWindow(pub(super) AppKitFixture);
 
-impl Shown {
+impl PopupWindow {
     pub(super) fn open() -> Self {
         let fixture = open_with(|platform| {
             let displays = platform.display_snapshot().expect("a display snapshot");
@@ -206,9 +206,9 @@ pub(super) fn on_page(view: &NSView, surface: &PopupSurface, x: f64, y: f64) -> 
 }
 
 pub(super) fn a_menu_goes_past_the_edge_in_a_panel_that_is_never_key() {
-    let shown = Shown::open();
-    let window = &shown.0.ns_window;
-    let state = shown.0.window.state();
+    let popup_window = PopupWindow::open();
+    let window = &popup_window.0.ns_window;
+    let state = popup_window.0.window.state();
     let PopupArea::Screen(areas) = &state.popup_area else {
         panic!(
             "a window on a screen has room around it: {:?}",
@@ -217,11 +217,11 @@ pub(super) fn a_menu_goes_past_the_edge_in_a_panel_that_is_never_key() {
     };
     assert_ne!(areas.areas(), []);
     let key = window.isKeyWindow();
-    let surface = shown.show(7);
+    let surface = popup_window.show(7);
     let view = view_of(&surface);
     let panel = panel_of(&view);
     assert!(panel.isVisible());
-    shown.assert_page_at(AT, &view, &surface);
+    popup_window.assert_page_at(AT, &view, &surface);
     assert!(surface.corner.x > 0.0, "a popup has room for its shadow");
     let parent = panel.parentWindow().expect("a child of its window");
     assert_eq!(Retained::as_ptr(&parent), Retained::as_ptr(window));
@@ -233,15 +233,15 @@ pub(super) fn a_menu_goes_past_the_edge_in_a_panel_that_is_never_key() {
 
 /// A press on the page is the popup's input, from the corner of its page.
 pub(super) fn a_press_on_a_menu_is_its_input() {
-    let shown = Shown::open();
-    let surface = shown.show(7);
+    let popup_window = PopupWindow::open();
+    let surface = popup_window.show(7);
     let view = view_of(&surface);
     let panel = panel_of(&view);
-    shown.0.handler.take_calls();
+    popup_window.0.handler.take_calls();
     let at = on_page(&view, &surface, 130.0, 70.0);
     view.mouseDown(&mouse(NSEventType::LeftMouseDown, &panel, at));
     view.mouseUp(&mouse(NSEventType::LeftMouseUp, &panel, at));
-    let calls = shown.0.handler.take_calls().into_iter();
+    let calls = popup_window.0.handler.take_calls().into_iter();
     let heard: Vec<_> = calls
         .filter_map(|call| match call {
             HandlerCall::PopupInput(on, PlatformInput::Pointer(event)) => match event {
@@ -273,8 +273,8 @@ pub(super) fn a_press_outside_takes_a_menu_away() {
         // SAFETY: the notice carries no object and no user info.
         unsafe { NSNotificationCenter::defaultCenter().postNotificationName_object(name, None) };
     };
-    let shown = Shown::open();
-    let window = &shown.0.ns_window;
+    let popup_window = PopupWindow::open();
+    let window = &popup_window.0.ns_window;
     // SAFETY: AppKit's immutable notification-name constant.
     let left = unsafe { NSApplicationDidResignActiveNotification };
     // SAFETY: as above.
@@ -296,7 +296,7 @@ pub(super) fn a_press_outside_takes_a_menu_away() {
         ("in another application", &|_| post(left)),
         // AppKit asks about a press into a window that is not key, and keeps it to itself.
         ("that only activates the window", &|_| {
-            let content = ns_view_of(&*shown.0.window);
+            let content = ns_view_of(&*popup_window.0.window);
             let at = NSPoint::new(20.0, 20.0);
             let press = mouse(NSEventType::LeftMouseDown, window, at);
             assert!(!content.acceptsFirstMouse(Some(&press)));
@@ -310,28 +310,28 @@ pub(super) fn a_press_outside_takes_a_menu_away() {
         }),
     ];
     for (place, press) in presses {
-        let view = view_of(&shown.show(1));
+        let view = view_of(&popup_window.show(1));
         let panel = panel_of(&view);
-        shown.0.handler.take_calls();
+        popup_window.0.handler.take_calls();
         press(&view);
         let gone = [released(1), dismissed(1, PopupDismissal::PressOutside)];
-        assert_eq!(shown.heard(gone.len()), gone, "a press {place}");
+        assert_eq!(popup_window.heard(gone.len()), gone, "a press {place}");
         assert!(!panel.isVisible(), "a press {place}");
         assert!(panel.parentWindow().is_none(), "a press {place}");
     }
 }
 
 pub(super) fn a_press_held_on_a_menu_ends_with_it() {
-    let shown = Shown::open();
-    let surface = shown.show(7);
+    let popup_window = PopupWindow::open();
+    let surface = popup_window.show(7);
     let view = view_of(&surface);
     let panel = panel_of(&view);
     let at = on_page(&view, &surface, 10.0, 10.0);
     view.mouseDown(&mouse(NSEventType::LeftMouseDown, &panel, at));
-    shown.0.handler.take_calls();
-    shown.close(7);
+    popup_window.0.handler.take_calls();
+    popup_window.close(7);
     let ended = || {
-        let calls = shown.0.handler.calls();
+        let calls = popup_window.0.handler.calls();
         let cancelled = |call: &HandlerCall| {
             matches!(
                 call,
@@ -343,9 +343,9 @@ pub(super) fn a_press_held_on_a_menu_ends_with_it() {
     };
     assert!(run_until(|| ended() == 1), "the press ends with the menu");
     // AppKit still sends the release to the view the button went down on.
-    let calls = shown.0.handler.calls().len();
+    let calls = popup_window.0.handler.calls().len();
     view.mouseUp(&mouse(NSEventType::LeftMouseUp, &panel, at));
-    let since = &shown.0.handler.calls()[calls..];
+    let since = &popup_window.0.handler.calls()[calls..];
     assert!(
         !since
             .iter()
@@ -355,9 +355,9 @@ pub(super) fn a_press_held_on_a_menu_ends_with_it() {
 }
 
 pub(super) fn a_menu_moves_and_hides_with_its_window() {
-    let shown = Shown::open();
-    let window = &shown.0.ns_window;
-    let surface = shown.show(1);
+    let popup_window = PopupWindow::open();
+    let window = &popup_window.0.ns_window;
+    let surface = popup_window.show(1);
     let view = view_of(&surface);
     let panel = panel_of(&view);
     let mut at = window.frame().origin;
@@ -365,18 +365,21 @@ pub(super) fn a_menu_moves_and_hides_with_its_window() {
     at.y -= 30.0;
     window.setFrameOrigin(at);
     appkit::run_for(std::time::Duration::from_millis(200));
-    shown.assert_page_at(AT, &view, &surface);
-    shown.0.handler.take_calls();
-    command(&shown.0, WindowCommand::Hide);
+    popup_window.assert_page_at(AT, &view, &surface);
+    popup_window.0.handler.take_calls();
+    command(&popup_window.0, WindowCommand::Hide);
     let gone = [released(1), dismissed(1, PopupDismissal::WindowChanged)];
-    assert_eq!(shown.heard(gone.len()), gone);
+    assert_eq!(popup_window.heard(gone.len()), gone);
     assert!(!panel.isVisible());
-    command(&shown.0, WindowCommand::Show);
+    command(&popup_window.0, WindowCommand::Show);
     // A window in the Dock has no menu, whichever notice of it comes first.
-    let _surface = shown.show(4);
-    shown.0.handler.take_calls();
-    command(&shown.0, WindowCommand::SetMode(WindowMode::Minimized));
-    let heard = shown.heard(2);
+    let _surface = popup_window.show(4);
+    popup_window.0.handler.take_calls();
+    command(
+        &popup_window.0,
+        WindowCommand::SetMode(WindowMode::Minimized),
+    );
+    let heard = popup_window.heard(2);
     assert!(
         matches!(
             &heard[..],
@@ -385,44 +388,44 @@ pub(super) fn a_menu_moves_and_hides_with_its_window() {
         ),
         "{heard:?}"
     );
-    command(&shown.0, WindowCommand::SetMode(WindowMode::Normal));
+    command(&popup_window.0, WindowCommand::SetMode(WindowMode::Normal));
     assert!(run_until(|| window.isVisible() && !window.isMiniaturized()));
     // A window back within one turn has none of them left.
-    let _surface = shown.show(3);
-    shown.0.handler.take_calls();
-    command(&shown.0, WindowCommand::Hide);
-    command(&shown.0, WindowCommand::Show);
+    let _surface = popup_window.show(3);
+    popup_window.0.handler.take_calls();
+    command(&popup_window.0, WindowCommand::Hide);
+    command(&popup_window.0, WindowCommand::Show);
     let gone = [released(3), dismissed(3, PopupDismissal::WindowChanged)];
-    assert_eq!(shown.heard(gone.len()), gone);
-    let _surface = shown.show(2);
-    shown.0.handler.take_calls();
-    command(&shown.0, WindowCommand::Close);
-    assert_eq!(shown.heard(2), [released(2), HandlerCall::Closed]);
+    assert_eq!(popup_window.heard(gone.len()), gone);
+    let _surface = popup_window.show(2);
+    popup_window.0.handler.take_calls();
+    command(&popup_window.0, WindowCommand::Close);
+    assert_eq!(popup_window.heard(2), [released(2), HandlerCall::Closed]);
 }
 
 /// A page asked for elsewhere and at another size takes the same panel there, and is shown at the scale
 /// of its window whatever the display under the panel says.
 #[expect(unsafe_code, reason = "the layer behind a view of the harness")]
 pub(super) fn a_menu_is_moved_and_keeps_the_scale_of_its_window() {
-    let shown = Shown::open();
-    let first = shown.show(1);
+    let popup_window = PopupWindow::open();
+    let first = popup_window.show(1);
     let view = view_of(&first);
     let to = Point::new(250.0, 200.0);
-    let second = shown.show_at(
+    let second = popup_window.show_at(
         1,
         PopupGeneration::FIRST.next(),
         to,
         Size::new(200.0, 120.0),
     );
     assert_eq!(view_of(&second), view);
-    shown.assert_page_at(to, &view, &second);
+    popup_window.assert_page_at(to, &view, &second);
     let (was, is) = (panel_of(&view).frame().size, view.bounds().size);
     assert_eq!((was.width, was.height), (is.width, is.height));
     // SAFETY: `layer` takes no argument and answers the view's backing layer or nil.
     let layer: Option<Retained<CALayer>> = unsafe { objc2::msg_send![&*view, layer] };
     let layer = layer.expect("a layer");
     let scale = layer.contentsScale();
-    assert_eq!(scale, shown.0.ns_window.backingScaleFactor());
+    assert_eq!(scale, popup_window.0.ns_window.backingScaleFactor());
     layer.setContentsScale(scale + 1.0);
     view.viewDidChangeBackingProperties();
     assert_eq!(layer.contentsScale(), scale);
@@ -431,16 +434,16 @@ pub(super) fn a_menu_is_moved_and_keeps_the_scale_of_its_window() {
 /// A renderer that did not let go of the surface keeps the view, off the screen, and the target
 /// names it no more.
 pub(super) fn a_kept_menu_outlives_its_window() {
-    let shown = Shown::open();
-    let surface = shown.show(1);
+    let popup_window = PopupWindow::open();
+    let surface = popup_window.show(1);
     let view = objc2::rc::Weak::from_retained(&view_of(&surface));
     surface.target.keep_past_close();
-    shown.0.handler.take_calls();
-    command(&shown.0, WindowCommand::Close);
-    assert_eq!(shown.heard(2), [released(1), HandlerCall::Closed]);
+    popup_window.0.handler.take_calls();
+    command(&popup_window.0, WindowCommand::Close);
+    assert_eq!(popup_window.heard(2), [released(1), HandlerCall::Closed]);
     assert!(surface.target.window_handle().is_err());
     drop(surface);
-    shown.0.handler.take_calls();
+    popup_window.0.handler.take_calls();
     appkit::run_for(std::time::Duration::from_millis(200));
     assert!(
         view.load().is_some(),

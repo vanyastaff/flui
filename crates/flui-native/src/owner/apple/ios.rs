@@ -74,7 +74,7 @@ use crate::drag::apple::UIKitDrops;
 use crate::error::PlatformError;
 use crate::host;
 use crate::owner::app_delivery::AppDelivery;
-use crate::owner::call_point::{Called, Field, call, install, retire};
+use crate::owner::call_point::{CallOutcome, Field, call, install, retire};
 use crate::owner::notices::{LifecycleHooks, NoticeChannel};
 use crate::owner::panic_boundary::{AfterPanic, ContainedIvars, os_entry};
 use crate::owner::sources::SystemPreferenceSource;
@@ -82,7 +82,7 @@ use crate::{
     owner::DirectOwnerHooks, owner::OwnerHooks, owner::OwnerPlatform, platform::AppHandler,
     platform::Platform,
 };
-use flui_platform::transfer::data::DragTransport;
+use flui_platform::transfer::DragTransport;
 use flui_platform::{SessionEndAnswer, SessionEndPhase, SystemPreferences, WindowId};
 
 use crate::host_window::HostWindow;
@@ -668,11 +668,11 @@ impl IOSLoop {
         let consumer = Field::new(self.state(), |state| &mut state.handler)
             .restoring_while(|| self.signal.accepting());
         match call(&consumer, |consumer| tell(consumer.as_mut())) {
-            Called::Vacant => Err(Box::new(PlatformError::Init {
+            CallOutcome::Vacant => Err(Box::new(PlatformError::Init {
                 message: "no scene consumer registered".into(),
             })),
-            Called::Returned(result) => result,
-            Called::Panicked(failure) => {
+            CallOutcome::Returned(result) => result,
+            CallOutcome::Panicked(failure) => {
                 failure.contain("the scene consumer");
                 Err(Box::new(PlatformError::Init {
                     message: "scene consumer panicked".into(),

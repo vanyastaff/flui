@@ -47,29 +47,14 @@ fn look(lifted: bool) -> BoxDecoration {
 }
 
 /// A card that a tap lifts and puts down.
-#[derive(Clone, StatefulView)]
-struct Card;
-
-struct Lifted(Signal<bool>);
-
-impl StatefulView for Card {
-    type State = Lifted;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        Lifted(ctx.signal(false))
-    }
-}
-
-impl ViewState<Card> for Lifted {
-    fn build(&self, _view: &Card, ctx: &dyn BuildContext) -> impl IntoView {
-        let lifted = self.0;
-        let card = AnimatedDecoratedBox::new(look(lifted.get(ctx)))
-            .duration(Duration::from_millis(450))
-            .child(SizedBox::new(240.0, 144.0));
-        let button = RawButton::new(Semantics::new().label("Lift the card").child(card))
-            .on_pressed(move |ctx| lifted.update(ctx, |lifted| *lifted = !*lifted));
-        Padding::all(32.0).child(button)
-    }
+#[component]
+fn Card(ctx: &dyn BuildContext, #[state(ctx.signal(false))] lifted: Signal<bool>) -> impl IntoView {
+    let card = AnimatedDecoratedBox::new(look(lifted.get(ctx)))
+        .duration(Duration::from_millis(450))
+        .child(SizedBox::new(240.0, 144.0));
+    let button = RawButton::new(Semantics::new().label("Lift the card").child(card))
+        .on_pressed(move |ctx| lifted.update(ctx, |lifted| *lifted = !*lifted));
+    Padding::all(32.0).child(button)
 }
 
 pub(super) const PAGE: Page = Page {

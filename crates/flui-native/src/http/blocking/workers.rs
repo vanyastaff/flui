@@ -32,11 +32,11 @@ pub(super) const IDLE: Duration = Duration::from_secs(10);
 
 /// What a thread does with a request it takes: the job goes on at another
 /// origin when it answers one.
-pub(super) type Job = Box<dyn FnOnce(&Place<'_>) -> Option<Moved> + Send>;
+pub(super) type Job = Box<dyn FnOnce(&Place<'_>) -> Option<MovedJob> + Send>;
 
 /// A job that goes on at another origin, or at the disk, where it waits for a
 /// place.
-pub(super) struct Moved {
+pub(super) struct MovedJob {
     pub(super) origin: Arc<str>,
     pub(super) job: Job,
     /// Whether somebody waits for it: the others go behind.
@@ -52,7 +52,7 @@ pub(super) struct Place<'a> {
 impl Place<'_> {
     /// Says whether one connection to the origin carries many requests: it
     /// has more places then.
-    pub(super) fn multiplexes(&self, multiplexes: bool) {
+    pub(super) fn set_multiplexed(&self, multiplexes: bool) {
         let mut state = self.workers.state.lock();
         let Some(origin) = state.origins.get_mut(self.origin) else {
             return;

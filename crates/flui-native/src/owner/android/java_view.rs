@@ -45,7 +45,7 @@ use super::EditorState;
 use super::bridge_slot::BridgeSlot;
 use super::main_thread;
 use super::native_call::{ClearsPending, EnvSlot, jni_native};
-use super::view_install::{Installed, Released, ViewHost, ViewInstall};
+use super::view_install::{InstallOutcome, ReleaseOutcome, ViewHost, ViewInstall};
 use crate::owner::signal::OwnerSignal;
 use crate::version::gate::android::AndroidApi;
 
@@ -61,10 +61,8 @@ const VIEW_CLASS: &str = "dev.flui.platform.FluiView";
 /// answered at once, from what the owner published earlier (ADR-0211,
 /// ADR-0348). The transport is the host's one [`DragTransport`].
 ///
-/// [`DragTransport`]: flui_platform::transfer::data::DragTransport
-pub(crate) trait ViewTransfer:
-    flui_platform::transfer::data::DragTransport + Send + Sync
-{
+/// [`DragTransport`]: flui_platform::transfer::DragTransport
+pub(crate) trait ViewTransfer: flui_platform::transfer::DragTransport + Send + Sync {
     /// The media types `nativeDrag` received, another application's, read
     /// within the bounds every host's drag holds a source to; a `null` array
     /// is empty.
@@ -103,15 +101,15 @@ pub(crate) trait ViewTransfer:
 
     /// FLUI's own drag, which the view runs, advertises `allowed` to a target
     /// of this activity, or has ended (`None`).
-    fn set_own(&self, allowed: Option<flui_platform::transfer::data::TransferActions>);
+    fn set_own(&self, allowed: Option<flui_platform::transfer::TransferActions>);
 
     /// The action FLUI's target took when FLUI's own drag dropped on it and what
     /// became of the drop, once.
     fn take_own_drop(
         &self,
     ) -> Option<(
-        flui_platform::transfer::data::TransferActions,
-        flui_platform::transfer::data::DropConclusion,
+        flui_platform::transfer::TransferActions,
+        flui_platform::transfer::DropConclusion,
     )>;
 
     /// The system drag source of a window over `view`, at `api`: the drags
@@ -249,6 +247,14 @@ pub(crate) trait InputMethod: std::any::Any + Send + Sync {
     /// routed to the focused field's `TextStore::perform_edit_command` in order
     /// after any preceding mirror edits (ADR-0348 §5).
     fn edit_command(&self, command: i32) -> Option<InputMethodReply>;
+
+    /// `nativeAutofill`: the system fills the virtual view `field` with `text`
+    /// (ADR-0647).
+    fn autofilled(&self, field: i32, text: String) -> InputMethodReply;
+
+    /// The scale of `window` is another than the view was last told of, on
+    /// the owner thread: what stands in the view's pixels stands elsewhere.
+    fn scale_changed(&self, window: &dyn ActivityWindow);
 
     /// A pen tip touched `window` down at `at` (logical pixels), on the owner
     /// thread: inside the focused field, the input method's handwriting may
@@ -420,17 +426,17 @@ impl JavaView {
     /// overtook tells nobody. Java main thread only.
     fn install(self: &Arc<Self>) {
         match self.installation.install(self) {
-            Installed::Ready => {
+            InstallOutcome::Ready => {
                 self.push_event(ViewEvent::Installed(Ok(())));
                 tracing::info!(target: "flui_native::android", "FluiView is installed");
             }
-            Installed::Refused { error, handle_kept } => {
+            InstallOutcome::Refused { error, handle_kept } => {
                 self.push_event(ViewEvent::Installed(Err(ViewMissing::Refused {
                     error,
                     handle_kept,
                 })));
             }
-            Installed::Detached => {}
+            InstallOutcome::Detached => {}
         }
     }
 
@@ -439,12 +445,12 @@ impl JavaView {
     /// is missing. An installation that had finished, or never began, leaves
     /// nothing to report.
     fn installation_stopped(self: &Arc<Self>, failure: &main_thread::PostFailure) {
-        let Some(released) = self.installation.stopped_short(self) else {
+        let Some(release_outcome) = self.installation.stopped_short(self) else {
             return;
         };
         self.push_event(ViewEvent::Installed(Err(ViewMissing::StoppedShort {
             failure: format!("{failure:?}"),
-            handle_kept: released == Released::Kept,
+            handle_kept: release_outcome == ReleaseOutcome::Kept,
         })));
     }
 
@@ -467,9 +473,9 @@ impl JavaView {
     }
 
     /// The window's scale, which the loop read by the hosts' one rule, for
-    /// the Java threads' callbacks.
-    pub(super) fn set_scale(&self, scale: DevicePixelRatio) {
-        *self.scale.lock() = scale;
+    /// the Java threads' callbacks. Answers whether it is another than before.
+    pub(super) fn set_scale(&self, scale: DevicePixelRatio) -> bool {
+        std::mem::replace(&mut *self.scale.lock(), scale) != scale
     }
 
     pub(crate) fn scale(&self) -> DevicePixelRatio {
@@ -698,7 +704,7 @@ impl JavaView {
     pub(super) fn detach(self: &Arc<Self>) {
         let this = Arc::clone(self);
         main_thread::run(&self.app, "FluiView.detach", move || {
-            if this.installation.detach(&this) == Some(Released::Kept) {
+            if this.installation.detach(&this) == Some(ReleaseOutcome::Kept) {
                 tracing::warn!(
                     target: "flui_native::android",
                     "FluiView did not detach; its handle is kept"
@@ -837,6 +843,11 @@ fn register_natives(env: &mut Env<'_>, class: &JClass<'_>) -> jni::errors::Resul
                 jni_str!("nativeImeEditCommand"),
                 jni_str!("(JI)V"),
                 native_ime_edit_command as *mut std::ffi::c_void,
+            ),
+            NativeMethod::from_raw_parts(
+                jni_str!("nativeAutofill"),
+                jni_str!("(JILjava/lang/String;)V"),
+                native_autofill as *mut std::ffi::c_void,
             ),
             NativeMethod::from_raw_parts(
                 jni_str!("nativeSettingsChanged"),
@@ -1120,6 +1131,28 @@ extern "system" fn native_ime_edit_command<'local>(
                 && let Some(reply) = view.input_method.edit_command(command)
             {
                 view.reply(reply);
+            }
+            Ok(())
+        },
+    );
+}
+
+extern "system" fn native_autofill<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    field: jint,
+    text: JString<'local>,
+) {
+    jni_native(
+        "nativeAutofill",
+        &mut env,
+        |()| (),
+        |env| {
+            if let Some(view) = bridge(handle)
+                && let Some(text) = string(env, &text)?
+            {
+                view.reply(view.input_method.autofilled(field, text));
             }
             Ok(())
         },

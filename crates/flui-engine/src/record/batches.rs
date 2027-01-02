@@ -383,33 +383,33 @@ fn reads_what_is_drawn(pane: &BackdropOp, earlier: &[DrawItem]) -> bool {
 }
 
 /// What [`for_each_draw`] meets: the draws of a segment, or a path shadow on its own.
-enum Drawn<'a> {
+enum DrawGroup<'a> {
     Segment(&'a mut SealedSegment),
     PathShadow(&'a PathShadowOp),
 }
 
 /// Calls `visit` with every segment and every path shadow in `items`, in order, those of nested
 /// groups and surfaces included.
-fn for_each_draw(items: &mut [DrawItem], visit: &mut impl FnMut(Drawn<'_>)) {
+fn for_each_draw(items: &mut [DrawItem], visit: &mut impl FnMut(DrawGroup<'_>)) {
     for item in items {
         match item {
-            DrawItem::Segment(segment) => visit(Drawn::Segment(segment)),
-            DrawItem::PathShadow(op) => visit(Drawn::PathShadow(op)),
+            DrawItem::Segment(segment) => visit(DrawGroup::Segment(segment)),
+            DrawItem::PathShadow(op) => visit(DrawGroup::PathShadow(op)),
             DrawItem::OpacityLayer(layer) => {
                 for_each_draw(&mut layer.items, visit);
-                visit(Drawn::Segment(&mut layer.final_segment));
+                visit(DrawGroup::Segment(&mut layer.final_segment));
             }
             DrawItem::Filter(op) => {
                 for_each_draw(&mut op.items, visit);
                 // Its draws are among those of the filter that holds its picture.
                 if !op.is_held_by_another() {
-                    visit(Drawn::Segment(&mut op.input));
+                    visit(DrawGroup::Segment(&mut op.input));
                 }
             }
             DrawItem::Spatial(op) => {
                 for surface in op.payload.surfaces_mut() {
                     for_each_draw(&mut surface.items, visit);
-                    visit(Drawn::Segment(&mut surface.final_segment));
+                    visit(DrawGroup::Segment(&mut surface.final_segment));
                 }
             }
             DrawItem::Backdrop(_) | DrawItem::PicturePart(_) => {}
@@ -420,8 +420,8 @@ fn for_each_draw(items: &mut [DrawItem], visit: &mut impl FnMut(Drawn<'_>)) {
 /// Calls `visit` with every segment in `items`, in order, those of nested
 /// groups and surfaces included.
 fn for_each_segment(items: &mut [DrawItem], visit: &mut impl FnMut(&mut SealedSegment)) {
-    for_each_draw(items, &mut |drawn| {
-        if let Drawn::Segment(segment) = drawn {
+    for_each_draw(items, &mut |draw_group| {
+        if let DrawGroup::Segment(segment) = draw_group {
             visit(segment);
         }
     });
@@ -434,8 +434,8 @@ pub(crate) fn for_each_lasting_tiles(
     items: &mut [DrawItem],
     visit: &mut impl FnMut(EntryId, Generation),
 ) {
-    for_each_draw(items, &mut |drawn| match drawn {
-        Drawn::Segment(segment) => {
+    for_each_draw(items, &mut |draw_group| match draw_group {
+        DrawGroup::Segment(segment) => {
             for path in segment.hard_tile_batches() {
                 visit(path.slot, path.generation);
             }
@@ -443,7 +443,7 @@ pub(crate) fn for_each_lasting_tiles(
                 visit(path.slot, path.generation);
             }
         }
-        Drawn::PathShadow(op) => {
+        DrawGroup::PathShadow(op) => {
             if let Silhouette::Tiles {
                 slot, generation, ..
             } = op.silhouette
@@ -513,11 +513,14 @@ impl DrawBatcher {
 
     /// Release the scratch containers.
     pub(crate) fn reclaim_scratch(&mut self) {
+        self.scratch_positions = Vec::new();
+        self.scratch_indices = Vec::new();
         self.fill_copies = Vec::new();
         self.spatial_dedup.clear();
         self.spatial_dedup.shrink_to_fit();
         self.isolated_state.clear();
         self.isolated_state.shrink_to_fit();
+        self.path_cache.release_scratch();
     }
 
     // ===== Segment accumulation primitives =====
@@ -881,5 +884,24 @@ mod tests {
                 "all 1000 paths must remain cached without eviction"
             );
         }
+    }
+
+    /// Reclaiming scratch drops temporary tessellation buffers so peak frame
+    /// allocations are not retained across idle frames.
+    #[test]
+    fn reclaim_scratch_releases_temporary_tessellation_buffers() {
+        let mut batcher = DrawBatcher::new();
+        batcher.scratch_positions.reserve(1024);
+        batcher.scratch_indices.reserve(2048);
+        batcher.fill_copies.reserve(64);
+        assert!(batcher.scratch_positions.capacity() >= 1024);
+        assert!(batcher.scratch_indices.capacity() >= 2048);
+        assert!(batcher.fill_copies.capacity() >= 64);
+
+        batcher.reclaim_scratch();
+
+        assert_eq!(batcher.scratch_positions.capacity(), 0);
+        assert_eq!(batcher.scratch_indices.capacity(), 0);
+        assert_eq!(batcher.fill_copies.capacity(), 0);
     }
 }

@@ -69,7 +69,7 @@ use super::announced_set::AnnouncedSet;
 use super::item_effect::{ItemEffect, ItemEffects, ItemsLaidOut};
 use super::key_slots::KeySlots;
 use super::pinned::{PinnedChildren, PinnedPlace};
-use super::placement::{Placed, Placement, PlacementTrack};
+use super::placement::{PlacedChild, Placement, PlacementTrack};
 use crate::shown::{PartsBuilder, SliverParts};
 
 // ============================================================================
@@ -89,7 +89,7 @@ use crate::shown::{PartsBuilder, SliverParts};
 /// return.
 ///
 /// The value sits above every count that can render at all. Measured on the
-/// widget harness with a 4-column shrink-wrapped grid: 10 001 items settle in
+/// headless host with a 4-column shrink-wrapped grid: 10 001 items settle in
 /// ~0.3 s, 40 000 in ~1.5 s, 160 000 in ~10 s — a grid an order of magnitude
 /// past that is already unusable for reasons this constant has no part in,
 /// while `usize::MAX` is thirteen orders of magnitude beyond it.
@@ -240,7 +240,7 @@ pub struct RenderSliverGrid {
     /// Animates the tiles of an animated grid into their new cells.
     placement: PlacementTrack,
     /// The tiles the last pass positioned. Kept to reuse the allocation.
-    placed: Vec<Placed>,
+    placed_children: Vec<PlacedChild>,
     /// The pinned residents outside the window (`set_pinned`).
     pinned: PinnedChildren<usize>,
     /// The items the last layout keeps built, and the absent ones it wants.
@@ -321,7 +321,7 @@ impl RenderSliverGrid {
             shown: SliverParts::new(),
             warned_truncation_for: None,
             placement: PlacementTrack::default(),
-            placed: Vec::new(),
+            placed_children: Vec::new(),
             pinned: PinnedChildren::default(),
             demand: LazyDemand::new(),
             effects: ItemEffects::default(),
@@ -399,7 +399,7 @@ impl Clone for RenderSliverGrid {
             // dropped it would re-report the same misconfiguration.
             warned_truncation_for: self.warned_truncation_for,
             placement: self.placement.clone(),
-            placed: Vec::new(),
+            placed_children: Vec::new(),
             pinned: self.pinned.clone(),
             demand: LazyDemand::new(), // transient: stated by each pass
             effects: self.effects.clone(),
@@ -629,12 +629,12 @@ impl RenderSliverGrid {
         // Use the `slots` map from step 4; no new arena children are
         // added during a layout pass (the element tree inserts
         // them between passes).
-        self.placed.clear();
+        self.placed_children.clear();
         for logical_index in first_in_window..=last_in_window {
             if let Some(slot) = self.slots.get(logical_index) {
                 let tile_scroll_offset = tile_layout.scroll_offset_of_child(logical_index);
                 let tile_cross_offset = tile_layout.cross_axis_offset_of_child(logical_index);
-                self.placed.push(Placed {
+                self.placed_children.push(PlacedChild {
                     slot,
                     logical: logical_index,
                     main: tile_scroll_offset,
@@ -661,7 +661,7 @@ impl RenderSliverGrid {
 
         if self.placement.is_active() {
             self.placement.place(
-                &self.placed,
+                &self.placed_children,
                 !requested,
                 &constraints,
                 |tile, main, cross| {
@@ -679,7 +679,7 @@ impl RenderSliverGrid {
             item_cross_extent: tile_layout.child_cross_axis_extent,
             placement: Some(&self.placement),
         };
-        for tile in &self.placed {
+        for tile in &self.placed_children {
             self.effects.show(tile, &items, ctx, &mut pass);
         }
         pass.order_by_slot();

@@ -217,30 +217,38 @@ fn exercise(completion_fails: bool, forward_fails: bool, fanout_failures: usize)
     assert!(fresh.get(), "fresh queue operation remains live");
     t.finish();
 }
-fn completion_alone() {
+#[test]
+fn only_the_completion_fails() {
     exercise(true, false, 0);
 }
-fn forward_alone() {
+#[test]
+fn only_the_forward_run_fails() {
     exercise(false, true, 0);
 }
-fn fanout_alone() {
+#[test]
+fn only_one_listener_fails() {
     exercise(false, false, 1);
 }
+#[test]
 fn completion_then_forward() {
     exercise(true, true, 0);
 }
+#[test]
 fn completion_then_fanout() {
     exercise(true, false, 1);
 }
+#[test]
 fn forward_then_fanout() {
     exercise(false, true, 1);
 }
+#[test]
 fn fanout_then_fanout() {
     exercise(false, false, 2);
 }
 /// A display timer counts for one entry: a second settle of the same
 /// entrance keeps the one task and its deadline, removing the entry cancels it, and its old
 /// deadline cannot close the next entry, which times out on its own.
+#[test]
 fn a_display_timer_counts_for_one_entry() {
     let (mut t, handle) = mounted_handle();
     let driver = handle
@@ -325,6 +333,7 @@ fn a_display_timer_counts_for_one_entry() {
 /// pops its entry with the display timer still installed: the pop cancels
 /// that timer's task and empties the slot, so no task outlives the entry it
 /// counted for.
+#[test]
 fn the_pop_of_an_entry_cancels_its_display_timer() {
     let (mut t, handle) = mounted_handle();
     let driver = handle
@@ -367,31 +376,4 @@ fn the_pop_of_an_entry_cancels_its_display_timer() {
     );
     t.settle();
     t.finish();
-}
-
-pub(super) fn run() {
-    let mut failures = Vec::new();
-    for (name, row) in [
-        (
-            "a display timer counts for one entry",
-            a_display_timer_counts_for_one_entry as fn(),
-        ),
-        (
-            "the pop of an entry cancels its display timer",
-            the_pop_of_an_entry_cancels_its_display_timer,
-        ),
-        ("completion alone", completion_alone as fn()),
-        ("forward wake alone", forward_alone),
-        ("fanout wake alone", fanout_alone),
-        ("completion then forward wake", completion_then_forward),
-        ("completion then fanout wake", completion_then_fanout),
-        ("forward wake then fanout wake", forward_then_fanout),
-        ("fanout wake then fanout wake", fanout_then_fanout),
-    ] {
-        if let Err(payload) = flui_sdk::foundation::panic::catch(row) {
-            failures.push(name);
-            drop(payload);
-        }
-    }
-    assert!(failures.is_empty(), "failed Messenger cases: {failures:?}");
 }

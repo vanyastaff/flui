@@ -14,12 +14,12 @@ use flui_foundation::Variable;
 use flui_foundation::geometry::{Axis, Matrix4, Offset};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::{
-    GrowthDirection, SliverConstraints, SliverGeometry, grid_child_paint_offset,
+    GrowthDirection, MovesAlong, SliverConstraints, SliverGeometry, grid_child_paint_offset,
 };
 use flui_rendering::context::SliverLayoutContext;
 use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
 
-use super::placement::{Placed, PlacementTrack};
+use super::placement::{PlacedChild, PlacementTrack};
 
 use crate::dynamic_type::same_concrete_type;
 use crate::shown::PartsBuilder;
@@ -207,17 +207,29 @@ impl ItemEffects {
         }
     }
 
+    /// Whether items are shown as they are laid out.
+    pub(super) const fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+
     /// `geometry` as a sliver with these effects reports it: one with an effect may show an item
     /// past its viewport's edge however short its content is, so the viewport clips it.
     pub(super) fn over(&self, geometry: SliverGeometry) -> SliverGeometry {
         let may_overflow = geometry.has_visual_overflow || self.0.is_some();
-        geometry.with_visual_overflow(may_overflow)
+        // Where an item stands in the viewport says how it is shown.
+        geometry
+            .with_visual_overflow(may_overflow)
+            .with_moves_along(if self.0.is_some() {
+                MovesAlong::NOT
+            } else {
+                geometry.moves_along
+            })
     }
 
     /// Shows `item`, which the layout has positioned.
     pub(super) fn show(
         &self,
-        item: &Placed,
+        item: &PlacedChild,
         items: &ItemsLaidOut<'_>,
         ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
         pass: &mut PartsBuilder,
@@ -243,7 +255,7 @@ impl ItemEffects {
 
 impl ItemsLaidOut<'_> {
     /// Where `item` lies, and `transform` taken about its centre.
-    fn under(&self, item: &Placed, transform: Matrix4) -> (Offset, Matrix4) {
+    fn under(&self, item: &PlacedChild, transform: Matrix4) -> (Offset, Matrix4) {
         let (main, cross) = self.placement.map_or((item.main, item.cross), |placement| {
             placement.shown_at(item)
         });

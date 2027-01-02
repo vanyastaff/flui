@@ -5,7 +5,7 @@ use flui_painting::paint::Paint;
 
 use crate::record::{
     instancing::TextureInstance,
-    state_stack::{Fitted, NotSnapped},
+    state_stack::{GridRect, NotSnapped},
     texel_read::TexelRead,
 };
 
@@ -116,15 +116,15 @@ impl ImageQuad {
     pub(crate) fn try_new(
         matrix: Matrix4,
         dst: Rect<f64>,
-        placed: Result<Fitted, NotSnapped>,
+        placed: Result<GridRect, NotSnapped>,
         smooth: SmoothSides,
     ) -> Option<Self> {
         if !valid_affine(matrix) || !valid_rect(dst) {
             return None;
         }
         let (corners, smooth) = match placed {
-            Ok(fitted) => {
-                let device = fitted.device();
+            Ok(grid_rect) => {
+                let device = grid_rect.device();
                 let corners = [
                     [device.left(), device.top()],
                     [device.right(), device.top()],

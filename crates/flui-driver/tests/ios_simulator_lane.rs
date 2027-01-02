@@ -812,20 +812,20 @@ mod start {
             .and_then(|app| app.env(TOKEN_ENV, "a token of the app's own"))
             .and_then(|app| app.env(ENDPOINT_ENV, "/a/socket/of/the/apps/own"))
             .expect("environment variables");
-        let started = lane.start(&app).expect("the app starts");
-        assert_eq!(started.pid, Some(4321));
-        let shown = format!("{started:?}");
+        let started_app = lane.start(&app).expect("the app starts");
+        assert_eq!(started_app.pid, Some(4321));
+        let shown = format!("{started_app:?}");
         assert!(
-            !shown.contains(&started.token) && shown.contains("4321"),
+            !shown.contains(&started_app.token) && shown.contains("4321"),
             "the token stays out of the debug form: {shown}"
         );
         assert_eq!(
-            started.token.len(),
+            started_app.token.len(),
             64,
             "twice the shortest token an app takes"
         );
-        let Endpoint::Local(address) = &started.endpoint else {
-            panic!("a Unix socket on the host: {:?}", started.endpoint);
+        let Endpoint::Local(address) = &started_app.endpoint else {
+            panic!("a Unix socket on the host: {:?}", started_app.endpoint);
         };
         let directory = PathBuf::from(address)
             .parent()
@@ -858,7 +858,7 @@ mod start {
             [
                 (child("FLUI_DRIVER_SCENARIO_APP"), "insets".to_owned()),
                 (child(ENDPOINT_ENV), address.clone()),
-                (child(TOKEN_ENV), started.token.clone()),
+                (child(TOKEN_ENV), started_app.token.clone()),
             ],
             "the app's own values, and the agent's the lane's alone"
         );
@@ -866,12 +866,12 @@ mod start {
             xcrun
                 .log()
                 .iter()
-                .all(|line| !line.contains(&started.token)),
+                .all(|line| !line.contains(&started_app.token)),
             "the token never reaches a command's text: {:?}",
             xcrun.log()
         );
         assert!(
-            !format!("{launch:?}").contains(&started.token),
+            !format!("{launch:?}").contains(&started_app.token),
             "nor its debug form: {launch:?}"
         );
         drop(lane);
@@ -903,7 +903,7 @@ mod start {
             matches!(
                 error,
                 flui_driver::Error::Timeout {
-                    awaited: flui_driver::Awaited::Host,
+                    awaited: flui_driver::AwaitedCondition::Host,
                     ..
                 }
             ),

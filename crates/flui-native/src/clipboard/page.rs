@@ -18,7 +18,7 @@ use std::sync::Arc;
 use flui_platform::{
     ClipboardAsk, ClipboardError, ClipboardFormat, ClipboardPayloadRead, ClipboardRead,
     ClipboardWritten,
-    transfer::data::{Mime, TransferPayload},
+    transfer::{Mime, TransferPayload},
 };
 
 use crate::host::{admit_payload_bytes, owned_text};
@@ -304,7 +304,7 @@ mod tests {
 
     #[test]
     fn a_rich_page_write_is_read_back_with_limits() {
-        use flui_platform::transfer::data::TransferLimits;
+        use flui_platform::transfer::TransferLimits;
 
         let page = PageClipboard::default();
         let mime = Mime::new("application/x-flui-page");

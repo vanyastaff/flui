@@ -4,24 +4,22 @@
 //! template selection, and `--local` flag behavior.
 
 use assert_cmd::Command;
-use assert_cmd::cargo::cargo_bin_cmd;
 use predicates::prelude::*;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
+use crate::harness::{ndjson_events, write_file};
+
 /// Get a command for the `flui` binary.
 fn flui() -> Command {
-    let mut command = cargo_bin_cmd!("flui");
+    let mut command = crate::harness::flui();
     command.current_dir(repo_root());
     command
 }
 
-/// Workspace root — this crate lives at `<root>/crates/flui-cli`.
+/// Canonical workspace root.
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("BUG: flui-cli must sit two levels below the workspace root")
+    crate::harness::repo_root()
         .canonicalize()
         .expect("canonical workspace root")
 }
@@ -614,14 +612,17 @@ fn an_event_names_a_path_of_any_name() {
         .arg(std::ffi::OsStr::from_bytes(b"apps\xe9"))
         .assert()
         .success();
-    let told = String::from_utf8(told.get_output().stdout.clone()).expect("events are text");
-    let paths: Vec<String> = told
-        .lines()
-        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("an event"))
+    let paths: Vec<String> = ndjson_events(&told.get_output().stdout)
+        .into_iter()
         .filter(|event| event["event"] != "create.file")
         .filter_map(|event| event["path"].as_str().map(str::to_owned))
         .collect();
-    assert_eq!(paths, ["apps\u{fffd}/app"; 2], "{told}");
+    assert_eq!(
+        paths,
+        ["apps\u{fffd}/app"; 2],
+        "{}",
+        String::from_utf8_lossy(&told.get_output().stdout)
+    );
 }
 
 #[test]
@@ -644,19 +645,13 @@ fn json_create_stdout_is_pure_ndjson_ending_in_create_done() {
         .get_output()
         .stdout
         .clone();
-    let stdout = String::from_utf8(output).expect("utf8 stdout");
-
-    let events: Vec<serde_json::Value> = stdout
-        .lines()
-        .map(|line| {
-            serde_json::from_str(line).unwrap_or_else(|e| panic!("not NDJSON: {line}: {e}"))
-        })
-        .collect();
+    let events = ndjson_events(&output);
     assert!(!events.is_empty(), "no JSON events emitted");
     assert_eq!(
         events.last().expect("at least one event")["event"],
         "create.done",
-        "stdout must end in create.done: {stdout}"
+        "stdout must end in create.done: {}",
+        String::from_utf8_lossy(&output)
     );
     assert_eq!(
         events.first().expect("at least one event")["event"],
@@ -817,12 +812,10 @@ fn a_project_without_a_local_checkout_depends_on_the_repository_at_the_clis_vers
 fn a_local_path_outside_a_flui_checkout_is_refused_before_anything_is_written() {
     let tmp = TempDir::new().expect("temp dir");
     let not_flui = tmp.path().join("elsewhere");
-    std::fs::create_dir_all(&not_flui).expect("directory");
-    std::fs::write(
+    write_file(
         not_flui.join("Cargo.toml"),
         "[package]\nname = \"elsewhere\"\nversion = \"0.1.0\"\n",
-    )
-    .expect("manifest");
+    );
     flui()
         .args(["create", "refused", "--no-check"])
         .arg(format!("--local={}", not_flui.display()))
@@ -843,7 +836,6 @@ fn a_rust_older_than_flui_needs_is_named_instead_of_cargos_refusals() {
 
     let tmp = TempDir::new().expect("temp dir");
     let tools = tmp.path().join("tools");
-    std::fs::create_dir_all(&tools).expect("directory");
     for (tool, script) in [
         (
             "rustc",
@@ -852,7 +844,7 @@ fn a_rust_older_than_flui_needs_is_named_instead_of_cargos_refusals() {
         ("cargo", "#!/bin/sh\necho 'cargo ran' >&2\nexit 101\n"),
     ] {
         let path = tools.join(tool);
-        std::fs::write(&path, script).expect("a stand-in");
+        write_file(&path, script);
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("its mode");
     }
     let path = std::env::join_paths(std::iter::once(tools).chain(std::env::split_paths(

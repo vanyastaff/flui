@@ -11,17 +11,15 @@
 use flui_platform::{PlatformFailure, WindowIcon};
 use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
-    UI::{
-        HiDpi::GetSystemMetricsForDpi,
-        WindowsAndMessaging::{
-            ICON_BIG, ICON_SMALL, SM_CXICON, SM_CXSMICON, SYSTEM_METRICS_INDEX, SendMessageW,
-            WM_SETICON,
-        },
+    UI::WindowsAndMessaging::{
+        ICON_BIG, ICON_SMALL, SM_CXICON, SM_CXSMICON, SYSTEM_METRICS_INDEX, SendMessageW,
+        WM_SETICON,
     },
 };
 
 use super::pixel_icon::PixelIcon;
 use super::proc::WindowContext;
+use crate::owner::windows::imports::Win32Dpi;
 
 /// The application's icon, as the window shows it at one DPI.
 #[derive(Debug)]
@@ -34,10 +32,9 @@ pub(crate) struct ShownIcon {
 
 impl ShownIcon {
     /// `icon` at the sizes a window at `dpi` shows it at.
-    fn at_dpi(icon: WindowIcon, dpi: u32) -> Result<Self, PlatformFailure> {
+    fn at_dpi(dpi_api: &Win32Dpi, icon: WindowIcon, dpi: u32) -> Result<Self, PlatformFailure> {
         let at = |metric: SYSTEM_METRICS_INDEX| {
-            // SAFETY: a plain query of a system metric at a DPI.
-            let side = unsafe { GetSystemMetricsForDpi(metric, dpi) };
+            let side = dpi_api.system_metrics(metric, dpi);
             PixelIcon::icon(&icon.at_side(u16::try_from(side).unwrap_or(u16::MAX)))
         };
         Ok(Self {
@@ -61,7 +58,7 @@ impl WindowContext {
         icon: Option<WindowIcon>,
     ) -> Result<(), PlatformFailure> {
         let next = icon
-            .map(|icon| ShownIcon::at_dpi(icon, self.scale.dpi()))
+            .map(|icon| ShownIcon::at_dpi(&self.dpi, icon, self.scale.dpi()))
             .transpose()?;
         // The null handle takes the window's own away.
         let (small, big) = next
@@ -88,7 +85,12 @@ impl WindowContext {
 
     /// Make the window's icon again at the window's DPI, which changed.
     pub(crate) fn rescale_icon(&self, hwnd: HWND) {
-        let Some(icon) = self.icon.borrow().as_ref().map(|shown| shown.icon.clone()) else {
+        let Some(icon) = self
+            .icon
+            .borrow()
+            .as_ref()
+            .map(|shown_icon| shown_icon.icon.clone())
+        else {
             return;
         };
         if let Err(error) = self.show_icon(hwnd, Some(icon)) {
@@ -100,17 +102,17 @@ impl WindowContext {
 #[cfg(test)]
 mod tests {
     use flui_platform::{IconImage, WindowIcon};
-    use windows::Win32::UI::{
-        HiDpi::GetSystemMetricsForDpi,
-        WindowsAndMessaging::{SM_CXICON, SM_CXSMICON},
-    };
+    use windows::Win32::UI::WindowsAndMessaging::{SM_CXICON, SM_CXSMICON};
 
     use super::ShownIcon;
+    use crate::owner::windows::imports::Win32Dpi;
+    use crate::version::gate::windows::WindowsBuild;
 
     /// Each handle is made at the size the system draws it at on a display of
     /// the window's DPI, from the image drawn for that size where there is one.
     #[test]
     fn each_handle_is_made_at_the_size_its_dpi_shows() {
+        let dpi_api = Win32Dpi::for_build(WindowsBuild::read());
         let plain = |side: u16, pixel: [u8; 4]| {
             IconImage::try_new(side, pixel.repeat(usize::from(side).pow(2))).expect("a square")
         };
@@ -119,18 +121,19 @@ mod tests {
         let icon = WindowIcon::try_new([plain(16, red), plain(256, blue)]).expect("two sides");
         let mut smallest = i32::MAX;
         for dpi in [96, 120, 144, 192, 288] {
-            let shown = ShownIcon::at_dpi(icon.clone(), dpi).expect("two icons");
-            // SAFETY: plain queries of system metrics.
-            let (small, big) = unsafe {
-                (
-                    GetSystemMetricsForDpi(SM_CXSMICON, dpi),
-                    GetSystemMetricsForDpi(SM_CXICON, dpi),
-                )
-            };
+            let shown_icon = ShownIcon::at_dpi(&dpi_api, icon.clone(), dpi).expect("two icons");
+            let (small, big) = (
+                dpi_api.system_metrics(SM_CXSMICON, dpi),
+                dpi_api.system_metrics(SM_CXICON, dpi),
+            );
             smallest = smallest.min(small);
             let drawn = if small == 16 { red } else { blue };
-            assert_eq!(shown.small.first_pixel(), (small, drawn), "small at {dpi}");
-            assert_eq!(shown.big.first_pixel(), (big, blue), "big at {dpi}");
+            assert_eq!(
+                shown_icon.small.first_pixel(),
+                (small, drawn),
+                "small at {dpi}"
+            );
+            assert_eq!(shown_icon.big.first_pixel(), (big, blue), "big at {dpi}");
         }
         assert_eq!(smallest, 16, "one size was drawn by hand");
     }

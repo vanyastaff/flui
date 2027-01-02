@@ -10,6 +10,7 @@
   decision 4's unconditional payload retention, and the corresponding payload
   policy retained by [ADR-0109](ADR-0109-notification-channel-surface.md)
   decisions 3–4. Callback snapshot retention and first-failure priority remain binding.
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 
 ## Context
 
@@ -45,7 +46,7 @@ or destruction before control returns to the boundary.
 
 ## Verification
 
-The existing Miri-running `frame_panic_containment_matrix` executes ordinary
+The existing Miri-running `owner::tests` executes ordinary
 static-string and owned-string layout panics through the leaf boundary and
 registered non-leaf Box and Sliver parents. Recursive rows assert the poisoned
 Box refusal or the Sliver's zero stand-in and degraded host, then remove the

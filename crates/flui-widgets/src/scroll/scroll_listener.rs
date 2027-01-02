@@ -170,7 +170,7 @@ impl ScrollListener {
 }
 
 /// One scroll view a listener follows.
-struct Followed {
+struct FollowedScrollView {
     scroll: ObservedScroll,
     /// The metrics at the position's last notification, or those it had
     /// when the listener began to follow it.
@@ -182,7 +182,7 @@ struct Followed {
     subscriptions: RefCell<Option<(Subscription, Subscription)>>,
 }
 
-impl Followed {
+impl FollowedScrollView {
     /// `change` with the metrics the position has now.
     fn notification(&self, change: ScrollChange) -> ScrollNotification {
         self.notification_at(
@@ -225,7 +225,7 @@ struct Hearing {
     /// The presentation the listener is in, whose ratio each notification
     /// carries (ADR-0415 §5).
     pipeline: RefCell<Option<WeakPipelineCell>>,
-    followed: RefCell<Vec<Rc<Followed>>>,
+    followed_scroll_views: RefCell<Vec<Rc<FollowedScrollView>>>,
 }
 
 impl Hearing {
@@ -234,9 +234,9 @@ impl Hearing {
     /// the middle of its scroll is heard to end, and one taken up in the
     /// middle of its scroll is heard to start.
     fn resolve(self: &Rc<Self>) {
-        let mut left = std::mem::take(&mut *self.followed.borrow_mut());
-        let mut next: Vec<Rc<Followed>> = Vec::with_capacity(left.len());
-        let mut taken_up: Vec<Rc<Followed>> = Vec::new();
+        let mut left = std::mem::take(&mut *self.followed_scroll_views.borrow_mut());
+        let mut next: Vec<Rc<FollowedScrollView>> = Vec::with_capacity(left.len());
+        let mut taken_up: Vec<Rc<FollowedScrollView>> = Vec::new();
         for scroll in self.observer.all_observed() {
             if next.iter().any(|held| held.scroll.same_as(&scroll)) {
                 continue;
@@ -244,12 +244,12 @@ impl Hearing {
             if let Some(index) = left.iter().position(|held| held.scroll.same_as(&scroll)) {
                 next.push(left.swap_remove(index));
             } else {
-                let followed = self.follow(scroll);
-                taken_up.push(Rc::clone(&followed));
-                next.push(followed);
+                let followed_scroll_view = self.follow(scroll);
+                taken_up.push(Rc::clone(&followed_scroll_view));
+                next.push(followed_scroll_view);
             }
         }
-        *self.followed.borrow_mut() = next;
+        *self.followed_scroll_views.borrow_mut() = next;
         // The set is committed; what follows runs the callback.
         let mut first = FirstPanic::new();
         for gone in left {
@@ -260,45 +260,51 @@ impl Hearing {
             // Its controller may be the last handle to a user's listeners.
             first.retire(gone);
         }
-        for followed in taken_up {
-            if followed.scroll.controller.position().is_scrolling()
-                && !followed.scrolling.replace(true)
+        for followed_scroll_view in taken_up {
+            if followed_scroll_view
+                .scroll
+                .controller
+                .position()
+                .is_scrolling()
+                && !followed_scroll_view.scrolling.replace(true)
             {
-                first.contain(|| self.deliver(followed.notification(ScrollChange::Started)));
+                first.contain(|| {
+                    self.deliver(followed_scroll_view.notification(ScrollChange::Started));
+                });
             }
         }
         first.resume();
     }
 
-    fn follow(self: &Rc<Self>, scroll: ObservedScroll) -> Rc<Followed> {
+    fn follow(self: &Rc<Self>, scroll: ObservedScroll) -> Rc<FollowedScrollView> {
         let position = scroll.controller.position();
-        let followed = Rc::new(Followed {
+        let followed_scroll_view = Rc::new(FollowedScrollView {
             last: Cell::new(ScrollMetrics::from(&position)),
             scrolling: Cell::new(false),
             subscriptions: RefCell::new(None),
             scroll,
         });
-        let (hearing, target) = (Rc::downgrade(self), Rc::downgrade(&followed));
+        let (hearing, target) = (Rc::downgrade(self), Rc::downgrade(&followed_scroll_view));
         let moved = position.listenable().listen(Rc::new(move || {
             if let (Some(hearing), Some(target)) = (hearing.upgrade(), target.upgrade()) {
                 hearing.moved(&target);
             }
         }));
-        let (hearing, target) = (Rc::downgrade(self), Rc::downgrade(&followed));
+        let (hearing, target) = (Rc::downgrade(self), Rc::downgrade(&followed_scroll_view));
         let activity = position.add_activity_listener(Rc::new(move || {
             if let (Some(hearing), Some(target)) = (hearing.upgrade(), target.upgrade()) {
                 hearing.activity_changed(&target);
             }
         }));
-        *followed.subscriptions.borrow_mut() = Some((moved, activity));
-        followed
+        *followed_scroll_view.subscriptions.borrow_mut() = Some((moved, activity));
+        followed_scroll_view
     }
 
     /// The position notified: its offset moved, layout changed its extents,
     /// or neither.
-    fn moved(&self, followed: &Followed) {
-        let now = ScrollMetrics::from(&followed.scroll.controller.position());
-        let before = followed.last.replace(now);
+    fn moved(&self, followed_scroll_view: &FollowedScrollView) {
+        let now = ScrollMetrics::from(&followed_scroll_view.scroll.controller.position());
+        let before = followed_scroll_view.last.replace(now);
         let delta = now.pixels - before.pixels;
         let mut first = FirstPanic::new();
         // A clamp the new extents caused is heard first, from this reading.
@@ -307,23 +313,29 @@ impl Hearing {
         // position on the move was heard at once, inside the call, and the
         // last notification still says where the position is.
         if delta.is_finite() && delta != 0.0 {
-            let moved = followed.notification_at(ScrollChange::Moved { delta }, now);
+            let moved = followed_scroll_view.notification_at(ScrollChange::Moved { delta }, now);
             first.contain(|| self.deliver(moved));
         }
         if extents_differ(&before, &now) {
-            first.contain(|| self.deliver(followed.notification(ScrollChange::ExtentsChanged)));
+            first.contain(|| {
+                self.deliver(followed_scroll_view.notification(ScrollChange::ExtentsChanged));
+            });
         }
         first.resume();
     }
 
     /// The position's activity changed: a scroll started or ended, or the
     /// user's direction changed, which is not reported.
-    fn activity_changed(&self, followed: &Followed) {
-        let scrolling = followed.scroll.controller.position().is_scrolling();
-        if followed.scrolling.replace(scrolling) == scrolling {
+    fn activity_changed(&self, followed_scroll_view: &FollowedScrollView) {
+        let scrolling = followed_scroll_view
+            .scroll
+            .controller
+            .position()
+            .is_scrolling();
+        if followed_scroll_view.scrolling.replace(scrolling) == scrolling {
             return;
         }
-        self.deliver(followed.notification(if scrolling {
+        self.deliver(followed_scroll_view.notification(if scrolling {
             ScrollChange::Started
         } else {
             ScrollChange::Ended
@@ -353,7 +365,10 @@ pub struct ScrollListenerState {
 impl fmt::Debug for ScrollListenerState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ScrollListenerState")
-            .field("followed", &self.hearing.followed.borrow().len())
+            .field(
+                "followed",
+                &self.hearing.followed_scroll_views.borrow().len(),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -367,7 +382,7 @@ impl StatefulView for ScrollListener {
             callback: RefCell::new(self.on_scroll.clone()),
             writer: ctx.writer_source(),
             pipeline: RefCell::new(ctx.pipeline_owner().map(|cell| cell.downgrade())),
-            followed: RefCell::new(Vec::new()),
+            followed_scroll_views: RefCell::new(Vec::new()),
         });
         ScrollListenerState {
             hearing,
@@ -411,10 +426,11 @@ impl ViewState<ScrollListener> for ScrollListenerState {
 
     fn dispose(&mut self) {
         drop(self.observed.take());
-        let followed = std::mem::take(&mut *self.hearing.followed.borrow_mut());
+        let followed_scroll_views =
+            std::mem::take(&mut *self.hearing.followed_scroll_views.borrow_mut());
         let callback = self.hearing.callback.take();
         // Subscriptions, controllers and the callback drop with nothing
         // borrowed.
-        drop((followed, callback));
+        drop((followed_scroll_views, callback));
     }
 }

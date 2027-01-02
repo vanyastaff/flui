@@ -97,13 +97,13 @@ async fn sleep(ms: u32) {
 }
 
 /// One connection as the application heard it.
-struct Heard {
+struct ConnectionLog {
     line: PageLine,
     lines: RefCell<Vec<String>>,
     closes: Cell<usize>,
 }
 
-impl PageConnection for Heard {
+impl PageConnection for ConnectionLog {
     fn receive(&self, line: String) {
         let ping = line == "ping";
         self.lines.borrow_mut().push(line);
@@ -122,12 +122,12 @@ impl PageConnection for Heard {
 /// the next.
 #[derive(Clone, Default)]
 struct Served {
-    connections: Rc<RefCell<Vec<Rc<Heard>>>>,
+    connections: Rc<RefCell<Vec<Rc<ConnectionLog>>>>,
     refuse: Rc<Cell<bool>>,
 }
 
 impl Served {
-    fn connection(&self, index: usize) -> Rc<Heard> {
+    fn connection(&self, index: usize) -> Rc<ConnectionLog> {
         Rc::clone(&self.connections.borrow()[index])
     }
 }
@@ -137,13 +137,15 @@ impl PageExportHandler for Served {
         if self.refuse.get() {
             return Err("the application is full".to_owned());
         }
-        let heard = Rc::new(Heard {
+        let connection_log = Rc::new(ConnectionLog {
             line,
             lines: RefCell::new(Vec::new()),
             closes: Cell::new(0),
         });
-        self.connections.borrow_mut().push(Rc::clone(&heard));
-        Ok(heard)
+        self.connections
+            .borrow_mut()
+            .push(Rc::clone(&connection_log));
+        Ok(connection_log)
     }
 }
 
@@ -163,9 +165,9 @@ fn a_page_export_carries_lines_both_ways_and_its_drop_ends_every_connection() {
 
     let client = open_connection(NAME, false);
     assert_eq!(connection_version(&client), PAGE_EXPORT_VERSION);
-    let heard = served.connection(0);
-    heard.line.send("one").expect("the script listens");
-    heard.line.send("two").expect("the script listens");
+    let connection_log = served.connection(0);
+    connection_log.line.send("one").expect("the script listens");
+    connection_log.line.send("two").expect("the script listens");
     assert_eq!(lines(&client), [Some("one".into()), Some("two".into())]);
 
     assert_eq!(send_from(&client, "a".into()), None);
@@ -173,7 +175,7 @@ fn a_page_export_carries_lines_both_ways_and_its_drop_ends_every_connection() {
     // Cut after one unit past the bound: still too long for the application, copied no further.
     assert_eq!(send_from(&client, "0123456789abcdef".into()), None);
     assert_eq!(
-        *heard.lines.borrow(),
+        *connection_log.lines.borrow(),
         ["a", "b", "012345678"],
         "lines arrive in order, a long one cut past the bound"
     );
@@ -185,7 +187,10 @@ fn a_page_export_carries_lines_both_ways_and_its_drop_ends_every_connection() {
     // The application answers a `ping` from inside `receive`, and the script its `ack` from
     // inside `onLine`.
     assert_eq!(send_from(&client, "ping".into()), None);
-    assert_eq!(heard.lines.borrow().last().map(String::as_str), Some("ack"));
+    assert_eq!(
+        connection_log.lines.borrow().last().map(String::as_str),
+        Some("ack")
+    );
     assert_eq!(lines(&client).last(), Some(&Some("ping".into())));
 
     let other = open_connection(NAME, false);

@@ -70,6 +70,8 @@
 #[cfg(windows)]
 mod app_bars;
 #[cfg(windows)]
+mod app_id;
+#[cfg(windows)]
 mod attention;
 #[cfg(windows)]
 pub(crate) mod backdrop;
@@ -82,6 +84,8 @@ pub(crate) mod chrome;
 mod cloak;
 #[cfg(windows)]
 mod close;
+#[cfg(any(windows, test))]
+mod compositor_boost;
 #[cfg(windows)]
 mod cursor;
 #[cfg(windows)]

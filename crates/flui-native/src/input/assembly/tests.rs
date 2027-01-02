@@ -64,6 +64,7 @@ fn registry() -> ContactRegistry {
     ContactRegistry::new(NativeClock::epoch_only())
 }
 
+#[test]
 fn a_released_label_starts_a_new_contact() {
     let mut contacts = registry();
     let PointerEvent::Down(first) =
@@ -92,6 +93,7 @@ fn a_released_label_starts_a_new_contact() {
     assert_eq!(second.pointer.role, PointerRole::Primary);
 }
 
+#[test]
 fn a_second_finger_is_additional_until_the_first_lifts() {
     let mut contacts = registry();
     decode(&mut contacts, &touch(1, PRESS, 1)).expect("valid");
@@ -115,6 +117,7 @@ fn a_second_finger_is_additional_until_the_first_lifts() {
 /// that reports no button held takes the press back, and the next press of
 /// that button is a down again instead of a repeat of a held one. A touch
 /// sequence is its contact and ignores the reported set.
+#[test]
 fn a_lost_release_is_taken_back_by_the_next_reported_set() {
     use flui_platform::input::pointer::PointerButtons;
     let mut contacts = registry();
@@ -157,6 +160,7 @@ fn a_lost_release_is_taken_back_by_the_next_reported_set() {
     assert!(matches!(single(&pressed), PointerEvent::Move(_)));
 }
 
+#[test]
 fn a_mouse_keeps_its_identity_across_presses() {
     let mut contacts = registry();
     decode(&mut contacts, &mouse(ReadingAction::Move, 1)).expect("valid");
@@ -208,6 +212,7 @@ fn a_mouse_keeps_its_identity_across_presses() {
 /// mouse, one that names none (a legacy or synthesized message) and one from
 /// a second mouse all move it, so its identity never splits into two live
 /// contacts with one pointer id and two held-button states.
+#[test]
 fn the_reserved_contact_is_one_cursor_across_devices() {
     let mut contacts = registry().with_reserved_contact(NativeContact(0));
     let named = |action, ms, device| mouse(action, ms).from_device(NativeDevice(device));
@@ -249,6 +254,7 @@ fn the_reserved_contact_is_one_cursor_across_devices() {
     );
 }
 
+#[test]
 fn a_pen_sequence_is_its_contact_not_its_barrel_button() {
     let mut contacts = registry();
     let pen = PointerKind::Pen {
@@ -289,6 +295,7 @@ fn a_pen_sequence_is_its_contact_not_its_barrel_button() {
 /// The pen a haptic request plays on: the named pen while it is in range,
 /// touching or hovering, else the pen read last; never a touch or a mouse,
 /// and no pen once the platform's leave took it out of range.
+#[test]
 fn a_pen_in_range_is_its_haptic_contact() {
     let mut contacts = registry();
     let pen = PointerKind::Pen {
@@ -341,6 +348,7 @@ fn a_pen_in_range_is_its_haptic_contact() {
 /// platform's leave ends it, so its `Enter` and `Leave` pair up. A touch has
 /// no hover: it ends at `Up`. A hovering pen whose label comes back as
 /// another kind leaves before the new contact starts.
+#[test]
 fn a_lifted_pen_hovers_on_its_identity_until_it_leaves() {
     let mut contacts = registry();
     let pen = PointerKind::Pen {
@@ -413,6 +421,7 @@ fn a_lifted_pen_hovers_on_its_identity_until_it_leaves() {
 /// entered leaves then, a pressed one is cancelled and leaves, and the
 /// platform's own leave that follows is refused silently. Nothing that
 /// entered is left without its leave.
+#[test]
 fn a_retired_contact_that_entered_leaves() {
     let mut contacts = registry();
     let pen = PointerKind::Pen {
@@ -454,6 +463,7 @@ fn a_retired_contact_that_entered_leaves() {
 /// and the pen's press starts its own contact rather than being refused. A
 /// mouse holding a press is mid-sequence, so the same relabel stays refused
 /// and ends the press as invalid input.
+#[test]
 fn a_hovering_mouse_relabelled_as_a_pen_leaves_before_the_pen_starts() {
     let mut contacts = registry();
     let pen = PointerKind::Pen {
@@ -503,6 +513,7 @@ fn a_hovering_mouse_relabelled_as_a_pen_leaves_before_the_pen_starts() {
 /// A touch that entered leaves when it ends, at `Up` or at a cancel, so every
 /// `Enter` is paired (as a DOM `pointerleave` follows `pointerup`); the
 /// platform's own later leave for it emits nothing.
+#[test]
 fn an_entered_touch_leaves_when_it_ends() {
     let mut contacts = registry();
     let verbs = |events: &[PlatformInput]| -> Vec<&'static str> {
@@ -578,6 +589,7 @@ fn an_entered_touch_leaves_when_it_ends() {
     assert_eq!(verbs(&events), ["enter", "leave"], "one leave per enter");
 }
 
+#[test]
 fn the_originating_reading_lives_for_its_sequence() {
     let mut contacts = registry();
     let press = touch(4, PRESS, 1);
@@ -614,6 +626,7 @@ fn the_originating_reading_lives_for_its_sequence() {
     assert_eq!(contacts.press_origin(second), Some(&again));
 }
 
+#[test]
 fn a_place_names_the_nearest_press_and_none_of_two_as_near() {
     let surface = crate::input::assembly::NativeSurface(0);
     let mut contacts = registry();
@@ -644,6 +657,7 @@ fn a_place_names_the_nearest_press_and_none_of_two_as_near() {
     assert_eq!(contacts.press_near(surface, (30.0, 10.0), 18.0), None);
 }
 
+#[test]
 fn a_hot_plugged_device_is_announced_and_retired() {
     let mut contacts = registry();
     let pen = PointerKind::Pen {
@@ -692,6 +706,7 @@ fn a_hot_plugged_device_is_announced_and_retired() {
 /// A device counts as every kind it was read as, a pen as one kind whichever
 /// end touches; it leaves under its one kind, or under none when it had
 /// several.
+#[test]
 fn a_device_is_present_as_every_kind_it_was_read_as() {
     use flui_platform::input::capabilities::PointerKindSet;
     use flui_platform::input::pointer::PenTool;
@@ -734,6 +749,7 @@ fn a_device_is_present_as_every_kind_it_was_read_as() {
     }
 }
 
+#[test]
 fn exhausted_identities_refuse_instead_of_wrapping() {
     let mut contacts = registry().with_first_pointer(NonZeroU64::MAX);
     let PointerEvent::Down(last) =
@@ -793,6 +809,7 @@ fn click(contacts: &mut ContactRegistry, ms: u64, x: f64) -> Option<u8> {
     down.click_count.map(NonZeroU8::get)
 }
 
+#[test]
 fn clicks_count_within_the_os_double_click_interval() {
     let mut contacts = registry();
     contacts.set_click_settings(Some(click_settings()));
@@ -903,6 +920,7 @@ fn touchpad(inputs: &[PlatformInput]) -> Vec<String> {
 /// since it began, in logical pixels; its contact goes when it ends, so the
 /// next swipe starts at no travel; a step of a swipe that never began is an
 /// orphan.
+#[test]
 fn a_swipe_sums_its_steps_into_its_travel() {
     let mut contacts = registry();
     let read = |action, ms| {
@@ -951,6 +969,7 @@ fn a_swipe_sums_its_steps_into_its_travel() {
 /// A start over a hold or swipe whose end was lost cancels that one before
 /// it begins: the old travel never feeds the new swipe, and its finger count
 /// is the new one's.
+#[test]
 fn a_start_over_an_open_gesture_cancels_it_first() {
     let mut contacts = registry();
     let read = |contact, action, ms| {
@@ -1000,6 +1019,7 @@ fn a_start_over_an_open_gesture_cancels_it_first() {
 
 /// A hold ends or is cancelled once; a device removed with a
 /// hold or a swipe open ends it cancelled, before the device goes.
+#[test]
 fn a_hold_and_a_swipe_end_with_their_device() {
     let mut contacts = registry();
     let read = |contact, action, ms| {
@@ -1049,6 +1069,7 @@ fn a_hold_and_a_swipe_end_with_their_device() {
     );
 }
 
+#[test]
 fn pinch_and_rotation_accumulate_into_one_gesture() {
     use GestureComponent::{Rotation, Scale, Session};
     use GesturePhase::{Began, Cancelled, Changed, Ended};
@@ -1123,6 +1144,7 @@ fn pinch_and_rotation_accumulate_into_one_gesture() {
 /// A pinch carries only scale and rotation; translation is its focal point,
 /// refreshed on every update, so moving fingers publish an update even while
 /// scale and rotation stand still.
+#[test]
 fn pan_zoom_carries_only_scale_and_rotation() {
     use GestureComponent::Scale;
     use GesturePhase::{Began, Changed, Ended};
@@ -1178,6 +1200,7 @@ fn joined(component: GestureComponent, phase: GesturePhase, delta: GestureDelta)
 /// A reading joined to the next one holds its change, so a pinch update's
 /// scale and rotation reach the window as one update; the last component's end
 /// publishes a held change, and a cancel drops it.
+#[test]
 fn joined_readings_publish_one_update() {
     use GestureComponent::{Rotation, Scale};
     use GesturePhase::{Began, Cancelled, Changed, Ended};
@@ -1265,6 +1288,7 @@ fn joined_readings_publish_one_update() {
 /// momentum follows as `Momentum*`. Rows are the native encodings: the Wayland
 /// finger axis source's begin, step and stop, AppKit's `phase` and
 /// `momentumPhase`.
+#[test]
 fn two_finger_pan_is_phased_scroll_on_every_backend() {
     use GesturePhase::{Began, Cancelled, Changed, Ended};
     use flui_platform::input::pointer::ScrollPhase;
@@ -1327,6 +1351,7 @@ fn two_finger_pan_is_phased_scroll_on_every_backend() {
     }
 }
 
+#[test]
 fn a_batch_attaches_its_readings_in_order() {
     let mut contacts = registry();
     decode(&mut contacts, &touch(1, PRESS, 10)).expect("valid");
@@ -1394,6 +1419,7 @@ fn a_batch_attaches_its_readings_in_order() {
     );
 }
 
+#[test]
 fn an_undecodable_reading_cancels_its_contact_as_invalid_input() {
     let mut contacts = registry();
     let PointerEvent::Down(down) =
@@ -1445,6 +1471,7 @@ fn an_undecodable_reading_cancels_its_contact_as_invalid_input() {
     );
 }
 
+#[test]
 fn a_press_without_any_position_is_suppressed_with_its_release() {
     let mut contacts = registry();
     let unplaced =
@@ -1467,6 +1494,7 @@ fn a_press_without_any_position_is_suppressed_with_its_release() {
     ));
 }
 
+#[test]
 fn an_orphan_reading_emits_nothing() {
     let mut contacts = registry();
     for action in [
@@ -1517,6 +1545,7 @@ fn timed(contact: u64, action: ReadingAction, time: ReadingTime) -> NativeReadin
         .from_device(NativeDevice(1))
 }
 
+#[test]
 fn clocks_rebase_wrap_and_stay_monotonic() {
     let clock = counter_clock();
     let tick = |tick, observed_ms| {
@@ -1640,131 +1669,6 @@ fn clocks_rebase_wrap_and_stay_monotonic() {
 }
 
 #[test]
-fn pointer_assembly_contracts() {
-    crate::table_test::run_table(
-        "pointer_assembly",
-        &[
-            (
-                "a_released_label_starts_a_new_contact",
-                a_released_label_starts_a_new_contact,
-            ),
-            (
-                "a_swipe_sums_its_steps_into_its_travel",
-                a_swipe_sums_its_steps_into_its_travel,
-            ),
-            (
-                "a_hold_and_a_swipe_end_with_their_device",
-                a_hold_and_a_swipe_end_with_their_device,
-            ),
-            (
-                "a_start_over_an_open_gesture_cancels_it_first",
-                a_start_over_an_open_gesture_cancels_it_first,
-            ),
-            (
-                "pan_zoom_carries_only_scale_and_rotation",
-                pan_zoom_carries_only_scale_and_rotation,
-            ),
-            (
-                "joined_readings_publish_one_update",
-                joined_readings_publish_one_update,
-            ),
-            (
-                "two_finger_pan_is_phased_scroll_on_every_backend",
-                two_finger_pan_is_phased_scroll_on_every_backend,
-            ),
-            (
-                "a_second_finger_is_additional_until_the_first_lifts",
-                a_second_finger_is_additional_until_the_first_lifts,
-            ),
-            (
-                "a_mouse_keeps_its_identity_across_presses",
-                a_mouse_keeps_its_identity_across_presses,
-            ),
-            (
-                "a_lost_release_is_taken_back_by_the_next_reported_set",
-                a_lost_release_is_taken_back_by_the_next_reported_set,
-            ),
-            (
-                "the_reserved_contact_is_one_cursor_across_devices",
-                the_reserved_contact_is_one_cursor_across_devices,
-            ),
-            (
-                "a_pen_sequence_is_its_contact_not_its_barrel_button",
-                a_pen_sequence_is_its_contact_not_its_barrel_button,
-            ),
-            (
-                "a_lifted_pen_hovers_on_its_identity_until_it_leaves",
-                a_lifted_pen_hovers_on_its_identity_until_it_leaves,
-            ),
-            (
-                "a_retired_contact_that_entered_leaves",
-                a_retired_contact_that_entered_leaves,
-            ),
-            (
-                "a_hovering_mouse_relabelled_as_a_pen_leaves_before_the_pen_starts",
-                a_hovering_mouse_relabelled_as_a_pen_leaves_before_the_pen_starts,
-            ),
-            (
-                "a_pen_in_range_is_its_haptic_contact",
-                a_pen_in_range_is_its_haptic_contact,
-            ),
-            (
-                "an_entered_touch_leaves_when_it_ends",
-                an_entered_touch_leaves_when_it_ends,
-            ),
-            (
-                "the_originating_reading_lives_for_its_sequence",
-                the_originating_reading_lives_for_its_sequence,
-            ),
-            (
-                "a_place_names_the_nearest_press_and_none_of_two_as_near",
-                a_place_names_the_nearest_press_and_none_of_two_as_near,
-            ),
-            (
-                "a_hot_plugged_device_is_announced_and_retired",
-                a_hot_plugged_device_is_announced_and_retired,
-            ),
-            (
-                "a_device_is_present_as_every_kind_it_was_read_as",
-                a_device_is_present_as_every_kind_it_was_read_as,
-            ),
-            (
-                "exhausted_identities_refuse_instead_of_wrapping",
-                exhausted_identities_refuse_instead_of_wrapping,
-            ),
-            (
-                "clicks_count_within_the_os_double_click_interval",
-                clicks_count_within_the_os_double_click_interval,
-            ),
-            (
-                "pinch_and_rotation_accumulate_into_one_gesture",
-                pinch_and_rotation_accumulate_into_one_gesture,
-            ),
-            (
-                "a_batch_attaches_its_readings_in_order",
-                a_batch_attaches_its_readings_in_order,
-            ),
-            (
-                "an_undecodable_reading_cancels_its_contact_as_invalid_input",
-                an_undecodable_reading_cancels_its_contact_as_invalid_input,
-            ),
-            (
-                "an_orphan_reading_emits_nothing",
-                an_orphan_reading_emits_nothing,
-            ),
-            (
-                "a_press_without_any_position_is_suppressed_with_its_release",
-                a_press_without_any_position_is_suppressed_with_its_release,
-            ),
-            (
-                "clocks_rebase_wrap_and_stay_monotonic",
-                clocks_rebase_wrap_and_stay_monotonic,
-            ),
-        ],
-    );
-}
-
-#[test]
 fn two_contacts_reported_together_are_one_pointer_frame() {
     let mut contacts = registry();
     let first = decode(&mut contacts, &touch(1, PRESS, 1)).expect("valid");
@@ -1834,6 +1738,7 @@ fn normalize_driver_readings_clamps_out_of_range_and_wraps_tiny_negative_twist()
         tangential_pressure: Some(-1.5),
         angles: Some(PenAngles::TiltDegrees { x: 95.0, y: -95.0 }),
         twist_degrees: Some(-1e-16),
+        hover_distance: Some(1.4_f32),
         contact_size: Some((-2.0, 5.0)),
     };
     let normalized = raw.normalize_driver_readings();
@@ -1844,6 +1749,7 @@ fn normalize_driver_readings_clamps_out_of_range_and_wraps_tiny_negative_twist()
         Some(PenAngles::TiltDegrees { x: 90.0, y: -90.0 })
     );
     assert_eq!(normalized.twist_degrees, Some(0.0));
+    assert_eq!(normalized.hover_distance, Some(1.0_f32));
     assert_eq!(normalized.contact_size, Some((0.0, 5.0)));
 
     let spherical = RawSensors {
@@ -1870,6 +1776,7 @@ fn normalize_driver_readings_clamps_out_of_range_and_wraps_tiny_negative_twist()
             y: 10.0,
         }),
         twist_degrees: Some(f64::NAN),
+        hover_distance: Some(f32::NEG_INFINITY),
         contact_size: Some((f64::NAN, 1.0)),
     };
     let normalized = non_finite.normalize_driver_readings();
@@ -1877,5 +1784,38 @@ fn normalize_driver_readings_clamps_out_of_range_and_wraps_tiny_negative_twist()
     assert_eq!(normalized.tangential_pressure, None);
     assert_eq!(normalized.angles, None);
     assert_eq!(normalized.twist_degrees, None);
+    assert_eq!(normalized.hover_distance, None);
     assert_eq!(normalized.contact_size, None);
+}
+
+#[test]
+fn hover_distance_sensor_decodes_to_sample() {
+    use crate::input::assembly::RawSensors;
+    use flui_platform::input::pointer::{HoverDistance, PenTool};
+
+    let mut reg = ContactRegistry::new(NativeClock::epoch_only());
+    let reading = NativeReading::new(
+        NativeContact(7),
+        PointerKind::Pen { tool: PenTool::Tip },
+        ReadingAction::Move,
+        at_ms(1),
+    )
+    .with_primary(true)
+    .at_logical(12.0, 24.0)
+    .with_sensors(RawSensors {
+        hover_distance: Some(0.45_f32),
+        ..RawSensors::default()
+    });
+    let events = decode(&mut reg, &reading).expect("valid hover distance");
+    let mv = events
+        .iter()
+        .find_map(|input| match input {
+            PlatformInput::Pointer(PointerEvent::Move(mv)) => Some(mv),
+            _ => None,
+        })
+        .expect("move event");
+    assert_eq!(
+        mv.current().hover_distance.map(HoverDistance::get),
+        Some(0.45_f32)
+    );
 }

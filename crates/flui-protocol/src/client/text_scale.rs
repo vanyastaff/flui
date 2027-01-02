@@ -90,7 +90,7 @@ fn judge_each(
         &params.rules
     };
     let settle = params.effective_settle();
-    let mut merged = Merged::default();
+    let mut merged_reports = MergedReports::default();
     for &scale in scales {
         connection.call::<EmulationSetPreferences>(EmulationParams::new(
             params.window,
@@ -98,7 +98,7 @@ fn judge_each(
         ))?;
         let waited = connection.wait(&Condition::Settled, settle)?;
         if waited.end != WaitEnd::Satisfied {
-            merged.skip(
+            merged_reports.skip(
                 scale,
                 format!("the window did not settle within {settle:?}"),
             );
@@ -108,21 +108,21 @@ fn judge_each(
         audit.rules = rules.to_vec();
         let report = connection.call::<AuditScreen>(audit)?;
         match report.text_scale {
-            Some(laid_out) if laid_out == scale => merged.take(scale, report),
-            Some(laid_out) => merged.skip(
+            Some(laid_out) if laid_out == scale => merged_reports.take(scale, report),
+            Some(laid_out) => merged_reports.skip(
                 scale,
                 format!(
                     "the last frame of the window is laid out at {laid_out}: it drew none since, as \
                      a hidden window does"
                 ),
             ),
-            None => merged.skip(
+            None => merged_reports.skip(
                 scale,
                 "the text of the window's last frame is not sized by one factor".to_owned(),
             ),
         }
     }
-    Ok(merged.into_report())
+    Ok(merged_reports.into_report())
 }
 
 /// A defect as the first scale to name it told it.
@@ -152,7 +152,7 @@ impl Defect {
 
 /// The reports of the scales run so far, as one.
 #[derive(Default)]
-struct Merged {
+struct MergedReports {
     /// Each defect once.
     defects: Vec<Defect>,
     /// The most findings one scale left out of its report.
@@ -165,7 +165,7 @@ struct Merged {
     skipped: Vec<(TextScale, String)>,
 }
 
-impl Merged {
+impl MergedReports {
     fn skip(&mut self, scale: TextScale, reason: String) {
         self.skipped.push((scale, reason));
     }

@@ -8,9 +8,10 @@ use flui_foundation::geometry::{Matrix4, Offset, RRect, Rect};
 use flui_foundation::{IdMint, NativeViewId, PopupId, RenderId};
 use flui_layer::{
     BoundaryContent, Chunk, ClipEdges, ClipRRectLayer, ClipRectLayer, ColorFilterLayer,
-    ContentBuilder, CubicBezier, CubicBezierTrack, DamageRegion, DrawnView, Effect, GridStep,
-    Motion, MotionTrack, OffsetLayer, OpacityLayer, Placement, PopupLayer, SceneNodeId, SceneOp,
-    SceneOwner, SceneWriter, ShownViews, SurfaceKey, TrackTime, TransformLayer, TransformTrack,
+    ContentBuilder, CubicBezier, CubicBezierTrack, DamageRegion, DrawnView, EffectLayer, GridStep,
+    MotionTrack, OffsetLayer, OpacityLayer, Placement, PopupLayer, SceneNodeId, SceneOp,
+    SceneOwner, SceneWriter, ShownViews, SurfaceKey, TrackTime, TransformLayer, TransformMotion,
+    TransformTrack,
 };
 use flui_painting::Canvas;
 use flui_painting::paint::Clip;
@@ -33,7 +34,7 @@ fn draw(writer: &mut SceneWriter<'_>, content: &mut ContentBuilder, view: Native
 }
 
 /// A root that draws `view` under `effects`.
-fn under(view: NativeViewId, effects: &[Effect]) -> SceneOwner {
+fn under(view: NativeViewId, effects: &[EffectLayer]) -> SceneOwner {
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
     let root = writer.current().root();
@@ -97,17 +98,17 @@ fn a_view_is_shown_where_its_chain_puts_it() {
     let owner = under(
         view,
         &[
-            Effect::from(ClipRectLayer::new(
+            EffectLayer::from(ClipRectLayer::new(
                 Rect::from_ltrb(0.0, 0.0, 200.0, 65.0),
                 Clip::HardEdge,
             )),
-            Effect::from(TransformLayer::at_rest(Matrix4::scaling(2.0, 2.0, 1.0))),
-            Effect::from(OffsetLayer::new(Offset::new(10.0, 20.0))),
-            Effect::from(ClipRRectLayer::new(
+            EffectLayer::from(TransformLayer::at_rest(Matrix4::scaling(2.0, 2.0, 1.0))),
+            EffectLayer::from(OffsetLayer::new(Offset::new(10.0, 20.0))),
+            EffectLayer::from(ClipRRectLayer::new(
                 RRect::from_rect_circular(Rect::from_ltrb(5.0, 0.0, 500.0, 500.0), 8.0),
                 Clip::AntiAlias,
             )),
-            Effect::from(OpacityLayer::new(0.5)),
+            EffectLayer::from(OpacityLayer::new(0.5)),
         ],
     );
     let shown = only(&owner, TrackTime::REST);
@@ -122,7 +123,7 @@ fn a_view_is_shown_where_its_chain_puts_it() {
 fn a_view_out_of_sight_is_not_shown() {
     let [view, other] = ids();
     let away = ClipRectLayer::new(Rect::from_ltrb(300.0, 0.0, 400.0, 50.0), Clip::HardEdge);
-    let owner = under(view, &[Effect::from(away)]);
+    let owner = under(view, &[EffectLayer::from(away)]);
     assert_eq!(shown(&owner, TrackTime::REST), []);
     assert!(
         owner.current().holds_native_views(),
@@ -148,16 +149,16 @@ fn a_view_out_of_sight_is_not_shown() {
 fn a_view_is_not_shown_where_its_pixels_would_be_changed() {
     let [view] = ids();
     let popup: PopupId = IdMint::new().next().expect("a fresh mint issues");
-    let identity = Effect::from(ColorFilterLayer::identity());
+    let identity = EffectLayer::from(ColorFilterLayer::identity());
     let mut leaning = Matrix4::IDENTITY;
     leaning.m[3] = 0.001;
     for (name, effect) in [
         (
             "a perspective",
-            Effect::from(TransformLayer::at_rest(leaning)),
+            EffectLayer::from(TransformLayer::at_rest(leaning)),
         ),
         ("a filter", identity),
-        ("a popup", Effect::from(PopupLayer::new(popup, BOX))),
+        ("a popup", EffectLayer::from(PopupLayer::new(popup, BOX))),
     ] {
         let owner = under(view, &[effect]);
         assert_eq!(shown(&owner, TrackTime::REST), [], "under {name}");
@@ -200,7 +201,7 @@ fn a_view_is_shown_where_its_track_has_it() {
     };
     let slide = TransformTrack::translation(across(100.0), across(0.0));
     let slide = TransformLayer::tracked(Matrix4::IDENTITY, slide);
-    let owner = under(view, &[Effect::from(slide)]);
+    let owner = under(view, &[EffectLayer::from(slide)]);
     let left = |at| only(&owner, at).visible.left();
     assert_eq!(left(start), 0.0);
     let half = left(TrackTime::from_nanos(1_050_000_000));
@@ -234,10 +235,10 @@ fn a_view_that_moves_damages_both_places() {
 #[test]
 fn the_layers_over_a_view_are_told() {
     let [view] = ids();
-    let fade = Effect::from(OpacityLayer::new(0.5));
+    let fade = EffectLayer::from(OpacityLayer::new(0.5));
     let clip = |left| {
         let rect = Rect::from_ltrb(left, 0.0, left + 100.0, 50.0);
-        Effect::from(ClipRectLayer::new(rect, Clip::HardEdge))
+        EffectLayer::from(ClipRectLayer::new(rect, Clip::HardEdge))
     };
     for (left, is_shown) in [(0.0, true), (300.0, false)] {
         let owner = under(view, &[clip(left), fade.clone()]);
@@ -277,10 +278,10 @@ fn the_way_to_a_view_is_told_with_its_motions() {
     let owner = under(
         view,
         &[
-            Effect::from(TransformLayer::moving(by(1.0))),
-            Effect::from(ClipRectLayer::new(clip, Clip::HardEdge)),
-            Effect::from(OffsetLayer::new(Offset::new(2.0, 0.0))),
-            Effect::from(TransformLayer::tracked(Matrix4::IDENTITY, slide)),
+            EffectLayer::from(TransformLayer::moving(by(1.0))),
+            EffectLayer::from(ClipRectLayer::new(clip, Clip::HardEdge)),
+            EffectLayer::from(OffsetLayer::new(Offset::new(2.0, 0.0))),
+            EffectLayer::from(TransformLayer::tracked(Matrix4::IDENTITY, slide)),
         ],
     );
     let way = |at| {
@@ -290,13 +291,13 @@ fn the_way_to_a_view_is_told_with_its_motions() {
         shown.steps(&shown.views()[0])[1..].to_vec()
     };
     for (at, slid, motion) in [
-        (start, 4.0, Motion::Moving),
-        (TrackTime::REST, 8.0, Motion::AtRest),
+        (start, 4.0, TransformMotion::Moving),
+        (TrackTime::REST, 8.0, TransformMotion::AtRest),
     ] {
         let wanted = [
-            GridStep::Map(by(1.0), Motion::Moving),
+            GridStep::Map(by(1.0), TransformMotion::Moving),
             GridStep::Clip(clip, ClipEdges::Fitted),
-            GridStep::Map(by(2.0), Motion::AtRest),
+            GridStep::Map(by(2.0), TransformMotion::AtRest),
             GridStep::Map(by(slid), motion),
         ];
         assert_eq!(way(at), wanted);

@@ -380,25 +380,31 @@ pub(crate) fn push_lent<V, A, R>(
     A: ElementArity,
     R: 'static,
 {
-    let mut reached = Reached::Nothing;
+    let mut update_progress = UpdateProgress::Nothing;
     let mut caught = FirstPanic::new();
     caught.contain(|| {
         lend(&mut |update| {
-            reached = Reached::Update;
+            update_progress = UpdateProgress::Update;
             push(render_id, core, owner, |ctx, render_object| {
                 update(ctx, render_object)
             });
-            reached = Reached::End;
+            update_progress = UpdateProgress::End;
         });
     });
     if caught.is_held() {
-        update_unwound(core.state(), owner, TypeId::of::<V>(), reached, caught);
+        update_unwound(
+            core.state(),
+            owner,
+            TypeId::of::<V>(),
+            update_progress,
+            caught,
+        );
     }
 }
 
 /// How far an update went before it unwound.
 #[derive(Clone, Copy)]
-enum Reached {
+enum UpdateProgress {
     /// It failed before the render object was handed to it.
     Nothing,
     /// It failed on the render object.
@@ -416,11 +422,11 @@ fn update_unwound(
     core: &CoreState,
     owner: &mut crate::ElementOwner<'_>,
     view_type: TypeId,
-    reached: Reached,
+    update_progress: UpdateProgress,
     caught: FirstPanic,
 ) {
-    match reached {
-        Reached::Nothing => {
+    match update_progress {
+        UpdateProgress::Nothing => {
             stage_hook_panic(
                 core,
                 owner,
@@ -431,8 +437,8 @@ fn update_unwound(
             );
             caught.resume();
         }
-        Reached::Update => caught.resume(),
-        Reached::End => owner.record_hook_panic(
+        UpdateProgress::Update => caught.resume(),
+        UpdateProgress::End => owner.record_hook_panic(
             core.self_id,
             core.site,
             view_type,

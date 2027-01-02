@@ -31,7 +31,7 @@ use std::sync::Arc;
 
 use flui_platform::SystemFailure;
 
-use crate::apple::content_types::Judged;
+use crate::apple::content_types::ItemVerdict;
 use crate::apple::{failure, io_code};
 use crate::dialog::{DialogError, PickedFile, admit_read};
 
@@ -126,8 +126,13 @@ pub(super) fn picked(name: &str, contents: Arc<[u8]>) -> Result<PickedFile, Dial
 /// request asked for: one the rule refused refuses them all with
 /// [`DialogError::NotInFilter`]. A pick whose type could not be read is
 /// not refused for that.
-pub(super) fn admit_judged(judged: impl IntoIterator<Item = Judged>) -> Result<(), DialogError> {
-    if judged.into_iter().any(|judged| judged == Judged::Refused) {
+pub(super) fn admit_judged(
+    item_verdict: impl IntoIterator<Item = ItemVerdict>,
+) -> Result<(), DialogError> {
+    if item_verdict
+        .into_iter()
+        .any(|item_verdict| item_verdict == ItemVerdict::Refused)
+    {
         Err(DialogError::NotInFilter)
     } else {
         Ok(())
@@ -156,7 +161,7 @@ mod foundation {
 
     use super::{ReadBudget, admit_judged, admit_sizes, io_failure, picked, read_within};
     use crate::apple::bookmark::bookmark;
-    use crate::apple::content_types::{ContentFilter, HasContentTypes, Judged, NameRule};
+    use crate::apple::content_types::{ContentFilter, HasContentTypes, ItemVerdict, NameRule};
     use crate::apple::{error_code, failure, url_path};
     use crate::dialog::{DialogError, OpenResult, PickedFile, Picks};
     use flui_foundation::panic::{AfterPanic, os_entry};
@@ -180,7 +185,7 @@ mod foundation {
 
         /// What `rule` makes of the document, read while the access is
         /// held.
-        fn judge(&self, rule: &NameRule) -> Judged {
+        fn judge(&self, rule: &NameRule) -> ItemVerdict {
             rule.judge(&self.url, || rule.type_conforms(&self.url))
         }
 
@@ -320,7 +325,7 @@ mod tests {
     use flui_platform::SystemFailure;
 
     use super::{ReadBudget, admit_judged, admit_sizes, picked, read_within};
-    use crate::apple::content_types::Judged;
+    use crate::apple::content_types::ItemVerdict;
     use crate::dialog::{DialogError, PickedForm};
 
     #[test]
@@ -452,13 +457,16 @@ mod tests {
 
     #[test]
     fn one_pick_the_filters_do_not_mean_refuses_them_all() {
-        assert_eq!(admit_judged([Judged::Admitted, Judged::Admitted]), Ok(()));
         assert_eq!(
-            admit_judged([Judged::Admitted, Judged::Refused]),
+            admit_judged([ItemVerdict::Admitted, ItemVerdict::Admitted]),
+            Ok(())
+        );
+        assert_eq!(
+            admit_judged([ItemVerdict::Admitted, ItemVerdict::Refused]),
             Err(DialogError::NotInFilter)
         );
         assert_eq!(
-            admit_judged([Judged::Unread, Judged::Admitted]),
+            admit_judged([ItemVerdict::Unread, ItemVerdict::Admitted]),
             Ok(()),
             "a type that could not be read refuses nothing"
         );

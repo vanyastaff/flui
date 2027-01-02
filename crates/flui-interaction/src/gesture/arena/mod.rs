@@ -64,7 +64,7 @@
 use flui_foundation::ShortSort as _;
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, VecDeque},
+    collections::VecDeque,
     rc::{Rc, Weak},
 };
 
@@ -190,7 +190,7 @@ impl From<GestureDisposition> for Vote {
 /// A successor kept admitted after its hold won the contact, until the
 /// [`SequencedBranch`] hands the contact to it or the contact ends.
 #[derive(Clone)]
-struct Carried {
+struct AdmittedSuccessor {
     node: Weak<CompositionNode>,
     /// The resolved contest that carried it, as observers name it.
     contest: GestureContest,
@@ -203,7 +203,7 @@ struct Carried {
     lift: LiftRole,
 }
 
-impl Carried {
+impl AdmittedSuccessor {
     fn is_successor_of(&self, hold: &Rc<CompositionNode>) -> bool {
         self.node
             .upgrade()
@@ -213,9 +213,11 @@ impl Carried {
     /// Which of one hold's successors its contact goes to: the earliest live one that
     /// asked for it, or else the earliest live one.
     fn chosen<'a>(successors: impl Iterator<Item = &'a Self> + Clone) -> Option<&'a Self> {
-        let mut live = successors.filter(|carried| carried.member.strong_count() != 0);
+        let mut live =
+            successors.filter(|admitted_successor| admitted_successor.member.strong_count() != 0);
         let first = live.clone().next();
-        live.find(|carried| carried.requested).or(first)
+        live.find(|admitted_successor| admitted_successor.requested)
+            .or(first)
     }
 }
 
@@ -645,7 +647,10 @@ impl GestureArenaEntry {
         let Some(member) = self.member.upgrade() else {
             return;
         };
-        if let Some(mut verdicts) = self.arena.vote_carried(vote, |carried| self.names(carried)) {
+        if let Some(mut verdicts) = self
+            .arena
+            .vote_carried(vote, |admitted_successor| self.names(admitted_successor))
+        {
             if let Some(excluded) = excluded {
                 verdicts.retain(|(member, ..)| !Weak::ptr_eq(member, excluded));
             }
@@ -666,9 +671,11 @@ impl GestureArenaEntry {
         );
     }
 
-    /// Whether `carried` is this entry's member, kept admitted from this entry's contest.
-    fn names(&self, carried: &Carried) -> bool {
-        carried.contest == self.contest && Weak::ptr_eq(&carried.member, &self.member)
+    /// Whether `admitted_successor` is this entry's member, kept admitted from this entry's
+    /// contest.
+    fn names(&self, admitted_successor: &AdmittedSuccessor) -> bool {
+        admitted_successor.contest == self.contest
+            && Weak::ptr_eq(&admitted_successor.member, &self.member)
     }
 
     /// Claim the contact for a moving member that crossed its slop, with the
@@ -1027,20 +1034,90 @@ pub struct GestureArena {
     shared: Rc<ArenaShared>,
 }
 
+/// Sorted inline slot map avoiding `BTreeMap` heap node allocations on every
+/// pointer contact while preserving ascending key traversal order.
+struct SortedSlots<K, const N: usize>(SmallVec<[(K, Rc<ArenaSlot>); N]>);
+
+impl<K: Copy + Ord, const N: usize> SortedSlots<K, N> {
+    const fn new() -> Self {
+        Self(SmallVec::new_const())
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    #[inline]
+    fn contains_key(&self, key: &K) -> bool {
+        self.0.binary_search_by_key(key, |(k, _)| *k).is_ok()
+    }
+
+    #[inline]
+    fn get(&self, key: &K) -> Option<&Rc<ArenaSlot>> {
+        let idx = self.0.binary_search_by_key(key, |(k, _)| *k).ok()?;
+        Some(&self.0[idx].1)
+    }
+
+    fn insert(&mut self, key: K, slot: Rc<ArenaSlot>) -> Option<Rc<ArenaSlot>> {
+        match self.0.binary_search_by_key(&key, |(k, _)| *k) {
+            Ok(idx) => Some(std::mem::replace(&mut self.0[idx].1, slot)),
+            Err(idx) => {
+                self.0.insert(idx, (key, slot));
+                None
+            }
+        }
+    }
+
+    fn remove(&mut self, key: &K) -> Option<Rc<ArenaSlot>> {
+        let idx = self.0.binary_search_by_key(key, |(k, _)| *k).ok()?;
+        Some(self.0.remove(idx).1)
+    }
+
+    fn retain(&mut self, mut f: impl FnMut(&K, &mut Rc<ArenaSlot>) -> bool) {
+        self.0.retain(|(k, v)| f(k, v));
+    }
+
+    #[inline]
+    fn iter(&self) -> impl Iterator<Item = (&K, &Rc<ArenaSlot>)> {
+        self.0.iter().map(|(k, v)| (k, v))
+    }
+
+    #[inline]
+    fn keys(&self) -> impl Iterator<Item = &K> {
+        self.0.iter().map(|(k, _)| k)
+    }
+
+    #[inline]
+    fn values(&self) -> impl Iterator<Item = &Rc<ArenaSlot>> {
+        self.0.iter().map(|(_, v)| v)
+    }
+
+    #[cfg(test)]
+    fn spilled(&self) -> bool {
+        self.0.spilled()
+    }
+}
+
 /// The state every handle of one arena shares.
 struct ArenaShared {
     /// Successors their hold's win kept admitted, until hand-off or the end
     /// of their contact.
-    carried: RefCell<SmallVec<[Carried; 2]>>,
+    admitted_successors: RefCell<SmallVec<[AdmittedSuccessor; 2]>>,
     owner_closed: Cell<bool>,
     close_mode: CloseTombstone,
     /// Active exact-generation slots, visited in ascending pointer order.
-    entries: RefCell<BTreeMap<PointerId, Rc<ArenaSlot>>>,
+    entries: RefCell<SortedSlots<PointerId, 4>>,
     /// Held arenas detached from the active pointer map during an Up
     /// transaction. Exact entry tokens can still release these generations,
     /// while a reused pointer ID opens a fresh active slot. Retained slots
     /// are visited in ascending generation order.
-    retained: RefCell<BTreeMap<ArenaGeneration, Rc<ArenaSlot>>>,
+    retained: RefCell<SortedSlots<ArenaGeneration, 2>>,
     /// Typed queue of deferred single-member resolutions.
     deferred: RefCell<VecDeque<DeferredResolution>>,
     /// Owner-frame deadline polling, independent from arena-slot lifetime;
@@ -1249,14 +1326,14 @@ impl GestureArena {
     /// `reason`.
     fn record_carried(
         &self,
-        carried: &Carried,
+        admitted_successor: &AdmittedSuccessor,
         disposition: GestureDisposition,
         reason: RejectionReason,
     ) {
         self.shared.observers.record(|| {
             GestureObservation::verdict(
-                carried.contest,
-                ObservedMember::new(carried.member.clone()),
+                admitted_successor.contest,
+                ObservedMember::new(admitted_successor.member.clone()),
                 self.shared.observers.now(self.shared.recovery.preserving()),
                 disposition,
                 reason,
@@ -1582,9 +1659,9 @@ impl GestureArena {
         self.remove_exact_slot(pointer, slot);
         self.record_verdicts(slot, &pending, RejectionReason::Unresolved);
         self.shared
-            .carried
+            .admitted_successors
             .borrow_mut()
-            .extend(carried.into_iter().map(|carried| Carried {
+            .extend(carried.into_iter().map(|carried| AdmittedSuccessor {
                 node: carried.node,
                 contest: slot.contest(),
                 member: carried.member,
@@ -1602,29 +1679,33 @@ impl GestureArena {
         if self.shared.owner_closed.get() {
             return false;
         }
-        let mut successors: SmallVec<[Carried; 2]> = SmallVec::new();
-        self.shared.carried.borrow_mut().retain(|carried| {
-            let mine = carried.contest.pointer() == pointer && carried.is_successor_of(node);
-            if mine {
-                successors.push(carried.clone());
-            }
-            !mine
-        });
-        let Some(chosen) = Carried::chosen(successors.iter()).cloned() else {
+        let mut successors: SmallVec<[AdmittedSuccessor; 2]> = SmallVec::new();
+        self.shared
+            .admitted_successors
+            .borrow_mut()
+            .retain(|admitted_successor| {
+                let mine = admitted_successor.contest.pointer() == pointer
+                    && admitted_successor.is_successor_of(node);
+                if mine {
+                    successors.push(admitted_successor.clone());
+                }
+                !mine
+            });
+        let Some(chosen) = AdmittedSuccessor::chosen(successors.iter()).cloned() else {
             return false;
         };
         let mut verdicts = CarriedVerdicts::new();
-        for carried in successors {
-            if !Weak::ptr_eq(&carried.member, &chosen.member) {
+        for admitted_successor in successors {
+            if !Weak::ptr_eq(&admitted_successor.member, &chosen.member) {
                 self.record_carried(
-                    &carried,
+                    &admitted_successor,
                     GestureDisposition::Rejected,
                     RejectionReason::Defeated,
                 );
                 verdicts.push((
-                    carried.member,
+                    admitted_successor.member,
                     GestureDisposition::Rejected,
-                    carried.contest,
+                    admitted_successor.contest,
                 ));
             }
         }
@@ -1650,14 +1731,14 @@ impl GestureArena {
     fn vote_carried(
         &self,
         vote: Vote,
-        named: impl Fn(&Carried) -> bool,
+        named: impl Fn(&AdmittedSuccessor) -> bool,
     ) -> Option<CarriedVerdicts> {
-        let mut carried = self.shared.carried.borrow_mut();
-        let index = carried.iter().position(named)?;
+        let mut admitted_successors = self.shared.admitted_successors.borrow_mut();
+        let index = admitted_successors.iter().position(named)?;
         if vote != Vote::Reject {
-            carried[index].requested = true;
-            let successor = carried[index].clone();
-            drop(carried);
+            admitted_successors[index].requested = true;
+            let successor = admitted_successors[index].clone();
+            drop(admitted_successors);
             self.shared
                 .observers
                 .record(|| GestureObservation::Claimed {
@@ -1666,8 +1747,8 @@ impl GestureArena {
                 });
             return Some(CarriedVerdicts::new());
         }
-        let refused = carried.remove(index);
-        drop(carried);
+        let refused = admitted_successors.remove(index);
+        drop(admitted_successors);
         self.record_carried(
             &refused,
             GestureDisposition::Rejected,
@@ -1683,25 +1764,29 @@ impl GestureArena {
 
     /// Remove the carried successors `ended` selects: their contact reached
     /// its end.
-    fn take_carried(&self, ended: impl Fn(&Carried) -> bool) -> CarriedVerdicts {
-        let taken: SmallVec<[Carried; 2]> = {
-            let mut carried = self.shared.carried.borrow_mut();
-            let taken = carried.iter().filter(|c| ended(c)).cloned().collect();
-            carried.retain(|c| !ended(c));
+    fn take_carried(&self, ended: impl Fn(&AdmittedSuccessor) -> bool) -> CarriedVerdicts {
+        let taken: SmallVec<[AdmittedSuccessor; 2]> = {
+            let mut admitted_successors = self.shared.admitted_successors.borrow_mut();
+            let taken = admitted_successors
+                .iter()
+                .filter(|c| ended(c))
+                .cloned()
+                .collect();
+            admitted_successors.retain(|c| !ended(c));
             taken
         };
         taken
             .into_iter()
-            .map(|carried| {
+            .map(|admitted_successor| {
                 self.record_carried(
-                    &carried,
+                    &admitted_successor,
                     GestureDisposition::Rejected,
                     RejectionReason::Unresolved,
                 );
                 (
-                    carried.member,
+                    admitted_successor.member,
                     GestureDisposition::Rejected,
-                    carried.contest,
+                    admitted_successor.contest,
                 )
             })
             .collect()
@@ -1734,9 +1819,9 @@ impl GestureArena {
             pan_claim: None,
             settings: GestureSettingsProvider::default(),
             shared: Rc::new(ArenaShared {
-                carried: RefCell::new(SmallVec::new()),
-                entries: RefCell::new(BTreeMap::new()),
-                retained: RefCell::new(BTreeMap::new()),
+                admitted_successors: RefCell::new(SmallVec::new()),
+                entries: RefCell::new(SortedSlots::new()),
+                retained: RefCell::new(SortedSlots::new()),
                 deferred: RefCell::new(deferred),
                 deadlines: Rc::new(DeadlineRegistry::new(Rc::clone(&recovery))),
                 recovery,
@@ -2274,8 +2359,9 @@ impl GestureArena {
         vote: Vote,
     ) {
         let identity = Rc::downgrade(&member);
-        let verdicts = self.vote_carried(vote, |carried| {
-            carried.contest.pointer() == pointer && Weak::ptr_eq(&carried.member, &identity)
+        let verdicts = self.vote_carried(vote, |admitted_successor| {
+            admitted_successor.contest.pointer() == pointer
+                && Weak::ptr_eq(&admitted_successor.member, &identity)
         });
         self.run_owned_recovery(|scope| {
             self.deliver_without_candidate(member, verdicts.unwrap_or_default(), scope);
@@ -2415,7 +2501,9 @@ impl GestureArena {
             self.sweep_slot(&slot);
         } else {
             // A resolved contact ends: successors its hold carried never won.
-            self.deliver(self.take_carried(|carried| carried.contest.pointer() == pointer));
+            self.deliver(self.take_carried(|admitted_successor| {
+                admitted_successor.contest.pointer() == pointer
+            }));
         }
     }
 
@@ -2433,7 +2521,8 @@ impl GestureArena {
                 // A resolved contest may still carry `Sequenced` successors
                 // for its hold: sweeping that contest ends only its own.
                 let contest = slot.contest();
-                let carried = self.take_carried(|carried| carried.contest == contest);
+                let carried =
+                    self.take_carried(|admitted_successor| admitted_successor.contest == contest);
                 if !carried.is_empty() {
                     pending = Some((PendingNotifications::new(), carried));
                 }
@@ -2503,7 +2592,8 @@ impl GestureArena {
 
         DetachedArenaBatch {
             slots,
-            carried: self.take_carried(|carried| carried.contest.pointer() == pointer),
+            carried: self
+                .take_carried(|admitted_successor| admitted_successor.contest.pointer() == pointer),
             deadlines: Rc::clone(&self.shared.deadlines),
             recovery: Rc::clone(&self.shared.recovery),
             observers: Rc::clone(&self.shared.observers),
@@ -2538,7 +2628,8 @@ impl GestureArena {
 
         DetachedArenaBatch {
             slots,
-            carried: self.take_carried(|carried| carried.contest.pointer() == pointer),
+            carried: self
+                .take_carried(|admitted_successor| admitted_successor.contest.pointer() == pointer),
             deadlines: Rc::clone(&self.shared.deadlines),
             recovery: Rc::clone(&self.shared.recovery),
             observers: Rc::clone(&self.shared.observers),
@@ -2645,7 +2736,8 @@ impl GestureArena {
         self.shared.owner_closed.set(true);
         self.shared.deadlines.close();
         self.shared.contacts.motion_latches.borrow_mut().clear();
-        let mut pointers: Vec<_> = self.shared.entries.borrow().keys().copied().collect();
+        let mut pointers: SmallVec<[PointerId; 4]> =
+            self.shared.entries.borrow().keys().copied().collect();
         pointers.extend(
             self.shared
                 .retained
@@ -2656,10 +2748,10 @@ impl GestureArena {
         // A contact whose hold won has no contest left, only the successors it carries.
         pointers.extend(
             self.shared
-                .carried
+                .admitted_successors
                 .borrow()
                 .iter()
-                .map(|carried| carried.contest.pointer()),
+                .map(|admitted_successor| admitted_successor.contest.pointer()),
         );
         pointers.sort_short();
         pointers.dedup();
@@ -2719,7 +2811,8 @@ impl GestureArena {
     /// live arena state.
     pub(crate) fn abandon_all(&self) {
         self.shared.contacts.motion_latches.borrow_mut().clear();
-        let mut pointers: Vec<PointerId> = self.shared.entries.borrow().keys().copied().collect();
+        let mut pointers: SmallVec<[PointerId; 4]> =
+            self.shared.entries.borrow().keys().copied().collect();
         pointers.extend(
             self.shared
                 .retained
@@ -2729,10 +2822,10 @@ impl GestureArena {
         );
         pointers.extend(
             self.shared
-                .carried
+                .admitted_successors
                 .borrow()
                 .iter()
-                .map(|carried| carried.contest.pointer()),
+                .map(|admitted_successor| admitted_successor.contest.pointer()),
         );
         pointers.sort_short();
         pointers.dedup();
@@ -3235,29 +3328,6 @@ mod tests {
 
     // Arena failure and reentrancy matrix.
     #[test]
-    fn arena_failure_and_reentrancy_matrix() {
-        let cases: &[(&str, fn())] = &[
-            (
-                "explicit_resolution_removes_slot_rejects_losers_then_finishes_panicking_winner",
-                explicit_resolution_removes_slot_rejects_losers_then_finishes_panicking_winner,
-            ),
-            (
-                "reject_gesture_reentering_arena_does_not_deadlock",
-                reject_gesture_reentering_arena_does_not_deadlock,
-            ),
-            (
-                "stale_entry_cannot_resolve_a_reused_pointer_slot",
-                stale_entry_cannot_resolve_a_reused_pointer_slot,
-            ),
-        ];
-        for &(name, case) in cases {
-            if let Err(payload) = flui_foundation::panic::catch(case) {
-                eprintln!("matrix case `{name}` failed");
-                payload.raise();
-            }
-        }
-    }
-
     fn reject_gesture_reentering_arena_does_not_deadlock() {
         let arena = GestureArena::new();
         let pointer = PointerId::new(core::num::NonZeroU64::MIN);
@@ -3282,22 +3352,6 @@ mod tests {
 
     // Arena resolution rules: deferred lone default winner, first eager winner.
     #[test]
-    fn arena_resolution_rules_matrix() {
-        let cases: &[(&str, fn())] = &[
-            (
-                "close_defers_a_lone_default_winner",
-                close_defers_a_lone_default_winner,
-            ),
-            ("test_first_eager_winner_wins", test_first_eager_winner_wins),
-        ];
-        for &(name, case) in cases {
-            if let Err(payload) = flui_foundation::panic::catch(case) {
-                eprintln!("matrix case `{name}` failed");
-                payload.raise();
-            }
-        }
-    }
-
     fn close_defers_a_lone_default_winner() {
         let arena = GestureArena::new();
         let pointer = PointerId::new(core::num::NonZeroU64::MIN);
@@ -3313,6 +3367,7 @@ mod tests {
         assert!(arena.contains(pointer));
     }
 
+    #[test]
     fn explicit_resolution_removes_slot_rejects_losers_then_finishes_panicking_winner() {
         let arena = GestureArena::new();
         let pointer = PointerId::new(core::num::NonZeroU64::MIN);
@@ -3348,6 +3403,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn stale_entry_cannot_resolve_a_reused_pointer_slot() {
         let arena = GestureArena::new();
         let pointer = PointerId::new(core::num::NonZeroU64::MIN);
@@ -3373,7 +3429,8 @@ mod tests {
     // Eager Winner tests
     // ========================================================================
 
-    fn test_first_eager_winner_wins() {
+    #[test]
+    fn first_of_two_early_acceptances_wins() {
         let arena = GestureArena::new();
         let pointer = PointerId::new(core::num::NonZeroU64::MIN);
 
@@ -3391,6 +3448,33 @@ mod tests {
 
         assert!(member1.was_accepted());
         assert!(member2.was_rejected());
+    }
+
+    #[test]
+    fn sorted_slots_keep_four_active_pointers_inline_and_visit_in_ascending_order() {
+        let arena = GestureArena::new();
+        let ids = [4_u64, 2, 3, 1].map(|n| PointerId::try_from(n).expect("nonzero"));
+        let members = [
+            Rc::new(MockMember::new()),
+            Rc::new(MockMember::new()),
+            Rc::new(MockMember::new()),
+            Rc::new(MockMember::new()),
+        ];
+        for (pointer, member) in ids.into_iter().zip(&members) {
+            let _entry = arena.add(pointer, member);
+        }
+        assert!(
+            !arena.shared.entries.borrow().spilled(),
+            "up to four simultaneous pointers stay inline without spilling to the heap"
+        );
+        let stored_keys: Vec<u64> = arena
+            .shared
+            .entries
+            .borrow()
+            .keys()
+            .map(|id| id.get().get())
+            .collect();
+        assert_eq!(stored_keys, vec![1, 2, 3, 4]);
     }
 
     // ========================================================================

@@ -62,14 +62,6 @@ impl UiRuntime {
         }
     }
 
-    /// The draw step alone (the crate-private `render_frame`), for a test outside this
-    /// crate that pins the submit classification against a scripted backend.
-    /// Test-only — production drives frames through [`Self::pump`].
-    #[cfg(any(test, feature = "testing"))]
-    pub fn render_frame_for_test<S: crate::sink::FrameSink + ?Sized>(&self, sink: &mut S) -> bool {
-        self.render_frame(sink)
-    }
-
     /// The complete build+layout+paint pipeline for one frame.
     ///
     /// Sample every presentation at the pump's selected time before any build.
@@ -803,9 +795,9 @@ impl UiRuntime {
         // Phase 4: apply the patch and publish the version.
         presentation.enter_segment_phase(SegmentPhase::Scene);
         presentation.tell_time_line(FrameFact::SceneBegan);
-        let produced = scene.apply(target);
-        let outcome = match produced {
-            crate::presentation_scene::Produced::Applied { version, released } => {
+        let patch_outcome = scene.apply(target);
+        let outcome = match patch_outcome {
+            crate::presentation_scene::PatchOutcome::Applied { version, released } => {
                 // The pipeline's probes, input regions, leader watches and
                 // follower hit-testing read the applied version.
                 presentation.pipeline().scene_applied(scene.owner());
@@ -822,7 +814,7 @@ impl UiRuntime {
                 presentation.scene.restock(released);
                 FramePaintOutcome::Painted(publication)
             }
-            crate::presentation_scene::Produced::Refused { released, retry } => {
+            crate::presentation_scene::PatchOutcome::Refused { released, retry } => {
                 drop(scene);
                 drop(released);
                 // A second refusal in a row is not cured by a rebuild: the frame
@@ -960,7 +952,7 @@ impl UiRuntime {
     ///
     /// Crate-private: a host reaches it only through [`Self::pump`], so no
     /// code outside this crate can draw a frame that skips begin or end frame
-    /// (tests outside it use `render_frame_for_test`, under `testing`).
+    /// (a test uses `RuntimeProbe::render_frame`, under `testing`).
     ///
     /// The host chooses the sink it hands the pump: `flui-app` passes its
     /// raster host on the desktop, Android and iOS runners and a direct sink
@@ -1024,26 +1016,15 @@ impl UiRuntime {
             // Gesture motion runs contained so the frame's obligations run.
             input_panic.contain(|| {
                 let gestures = presentation.gestures();
-                if gestures.is_resampling_enabled() {
-                    let frame_time = vsync
-                        .and_then(|vsync| {
-                            flui_interaction::__runtime::wake_instant(gestures, vsync)
-                        })
-                        .unwrap_or(frame_time);
-                    let sample = frame_time
-                        .checked_sub(flui_interaction::pointer::DEFAULT_RESAMPLE_LOOKBACK)
-                        .unwrap_or(frame_time);
-                    if let Some(next) = sample.checked_add(gestures.sample_period()) {
-                        gestures
-                            .flush_pending_moves_at(sample, next)
-                            .expect("BUG: positive sampling period creates an advancing window");
-                    }
-                } else {
-                    gestures.flush_pending_moves();
-                }
+                match vsync
+                    .and_then(|vsync| flui_interaction::__runtime::wake_instant(gestures, vsync))
+                {
+                    Some(vsync) => gestures.flush_pending_moves_at(vsync),
+                    None => gestures.flush_pending_moves_at(frame_time),
+                };
             });
         }
-        input_panic.absorb(self.wake_pending_pointer_samples(input_panic.is_held()));
+        input_panic.absorb(self.wake_pending_motion(input_panic.is_held()));
         input_panic.resume();
 
         let (width, height) = sink.surface_size();
@@ -1373,11 +1354,11 @@ impl UiRuntime {
 
         // Animation continuation wake — deliberately placed AFTER
         // `mark_rendered()`/the retry check above, not inside
-        // `draw_frame_entered`'s vsync loop where an earlier version of
+        // `draw_frame_entered`'s registry walk where an earlier version of
         // this method raised it. Reason, found by a production-sequence
         // probe rather than assumed:
         // `draw_frame_entered`'s own tick already ran (this method called
-        // it above), so `presentation.vsync().has_running()` here reads
+        // it above), so `animation_asks_next_frame()` here reads
         // the SAME post-tick state the ticker's should-schedule-tick check
         // reads — but `mark_rendered()` unconditionally clears
         // `needs_redraw` to `false`, and a `wake_frame()` call made BEFORE
@@ -1399,13 +1380,18 @@ impl UiRuntime {
         // under backpressure into one wake, same as before this move) —
         // only the ordering relative to `mark_rendered()` changed.
         for presentation in self.presentations.iter() {
-            let ticks = presentation.vsync().has_running() && !presentation.motion_is_paused();
+            delivery_panic.contain(|| presentation.settle_next_tick());
+            let ticks = presentation.animation_asks_next_frame();
             // A motion track the window's frames move wants the next one as a ticker does.
             let tracks = tracks_move && presentation.id() == producer.id();
             if (ticks || tracks)
                 && self.scheduler.frames_enabled()
                 && presentation.text_preparation.borrow().segment.is_none()
+                && !presentation.closing_requested.get()
                 && !presentation.clock().is_hidden()
+                && !presentation.device_abandoned()
+                && !presentation.frames_in_flight().is_saturated()
+                && presentation.failure_retry_at().is_none()
             {
                 presentation.clock().mark_demand(DemandKind::Animation);
                 if presentation.clock().try_arm_redraw_request() {
@@ -1423,7 +1409,7 @@ impl UiRuntime {
                 producer.with_window(|window| producer.overlay_style.deliver(window, styles));
             });
         }
-        delivery_panic.absorb(self.wake_pending_pointer_samples(true));
+        delivery_panic.absorb(self.wake_pending_motion(true));
         delivery_panic.contain(|| self.wake_for_late_demand(retry_needed));
         // A failure telling the OS about a drag came before the frame's delivery.
         withdrawal.absorb(delivery_panic);
@@ -1514,7 +1500,7 @@ impl UiRuntime {
         }
     }
 
-    fn wake_pending_pointer_samples(&self, include_hover_refresh: bool) -> FirstPanic {
+    fn wake_pending_motion(&self, include_hover_refresh: bool) -> FirstPanic {
         let mut first = FirstPanic::new();
         for presentation in self
             .presentations
@@ -1524,10 +1510,7 @@ impl UiRuntime {
             let hover_refresh = include_hover_refresh
                 && presentation.frame_commit_state() == FrameCommitState::Committed
                 && presentation.gestures().has_pending_hover_refresh();
-            if presentation.gestures().has_pending_pointer_samples()
-                || presentation.gestures().has_pending_motion()
-                || hover_refresh
-            {
+            if presentation.gestures().has_pending_motion() || hover_refresh {
                 // A redraw request runs contained so the other presentations run.
                 first.contain(|| self.request_redraw_for(presentation));
             }

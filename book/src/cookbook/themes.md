@@ -20,17 +20,11 @@ fn brand_theme() -> ThemeData {
 }
 
 /// A label in the primary colour of whichever theme is above it.
-#[derive(Clone, StatelessView)]
-struct Swatch {
-    name: &'static str,
-}
-
-impl StatelessView for Swatch {
-    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        let scheme = Theme::color_scheme_of(ctx).unwrap_or_else(ColorScheme::light);
-        Text::new(format!("{}: {}", self.name, scheme.primary.to_hex()))
-            .style(TextStyle::default().with_color(scheme.primary))
-    }
+#[component]
+fn Swatch(ctx: &dyn BuildContext, name: &'static str) -> impl IntoView {
+    let scheme = Theme::color_scheme_of(ctx).unwrap_or_else(ColorScheme::light);
+    Text::new(format!("{name}: {}", scheme.primary.to_hex()))
+        .style(TextStyle::default().with_color(scheme.primary))
 }
 
 fn app() -> MaterialApp {
@@ -43,7 +37,7 @@ fn app() -> MaterialApp {
     ))))
     .theme(brand_theme())
 }
-# use flui::testing::scenario::{Tester, find, matcher::exists};
+# use flui::testing::{Tester, find, matcher::exists};
 # let mut t = Tester::mount(app());
 # t.expect(&find::text(format!("Brand: {}", Color::rgb(0x00, 0x6A, 0x6A).to_hex())), exists());
 # t.expect(&find::text(format!("Danger: {}", ColorScheme::light().error.to_hex())), exists());

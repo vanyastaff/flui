@@ -34,7 +34,7 @@ use flui_sdk::painting::paint::Paint;
 use flui_sdk::painting::styling::{BorderSide, BorderStyle, Color};
 use flui_sdk::painting::{CustomPaintContext, CustomPainter};
 use flui_sdk::semantics::{SemanticsRole, Toggled};
-use flui_sdk::view::environment::VsyncScope;
+use flui_sdk::view::environment::AnimationRegistryScope;
 use flui_sdk::view::handler::value_callback;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::Description;
@@ -116,7 +116,7 @@ type SwitchChangeCallback = Rc<dyn Fn(&mut flui_sdk::view::EventContext<'_>, boo
 /// # Toggle motion: one animated position drives the whole paint
 ///
 /// [`SwitchState`] owns one [`AnimatedValue<f64>`] — the switch's position,
-/// `0.0` off and `1.0` on — bound to the ambient [`VsyncScope`] and
+/// `0.0` off and `1.0` on, bound to the ambient [`AnimationRegistryScope`] and
 /// retargeted whenever [`Switch::new`]'s value changes. The painter samples
 /// it at paint time (its repaint listenable), so a toggle repaints without
 /// rebuilding: the thumb centre slides between the track's inner ends, the
@@ -380,7 +380,10 @@ impl StatefulView for Switch {
 impl SwitchState {
     /// Follows the ambient frame clock.
     fn bind(&mut self, ctx: &dyn LifecycleContext) {
-        if let Err(error) = self.position.rebind(VsyncScope::maybe_of(ctx).as_ref()) {
+        if let Err(error) = self
+            .position
+            .rebind(AnimationRegistryScope::maybe_of(ctx).as_ref())
+        {
             tracing::error!(%error, "Switch lost its frame registry");
         }
     }

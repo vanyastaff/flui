@@ -174,7 +174,7 @@ impl FrameDriver {
         if let Some(queues) = window_commands()
             && let settled = runtime.settle_close_guards()
             // Most wakes settle nothing, and read no loop state.
-            && !(settled.due.is_empty() && settled.declined.is_empty())
+            && !settled.is_empty()
         {
             use flui_runtime::owner_turn::SettledStep;
 
@@ -197,6 +197,7 @@ impl FrameDriver {
             {
                 match step {
                     SettledStep::Close(address) => queues.close_due(address),
+                    SettledStep::UnsavedWork(address, held) => queues.unsaved_work(address, held),
                     #[cfg(all(
                         not(target_os = "android"),
                         not(target_os = "ios"),

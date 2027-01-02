@@ -62,9 +62,8 @@ impl RepaintBoundary {
     fn refresh_salted_key(&mut self) {
         self.salted_child_key = if self.salts_child_key {
             self.child
-                .as_ref()
-                .and_then(|c| c.key())
-                .map(SaltedKey::new)
+                .get()
+                .and_then(|child| child.key().map(SaltedKey::new))
         } else {
             None
         };

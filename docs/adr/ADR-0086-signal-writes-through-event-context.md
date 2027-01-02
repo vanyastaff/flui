@@ -25,7 +25,7 @@
   removed)
 - **Related:** [ADR-0018](ADR-0018-async-builder-seam.md) (`RebuildHandle` stays a run-time
   capability), [ADR-0027](ADR-0027-owner-affine-ui-realms.md) §2 and §9 (UI callbacks are meant to
-  be `!Send`), [ADR-0075](ADR-0075-derived-state-and-effects.md) (`WrittenDuringCompute`),
+  be `!Send`), [ADR-0640](ADR-0640-a-value-worked-out-from-others-wakes-its-readers-only-when-it-changed.md) (`WrittenDuringCompute`),
   [ADR-0076](ADR-0076-public-overlay-mutation-api.md) (the drag session is a gesture object and
   is not changed here), [ADR-0085](ADR-0085-reactive-core-placement-and-phase-subscribers.md)
   (graph placement, UI runtime routing, `ReadScope`)
@@ -141,7 +141,7 @@ has no path to a `Writer`. A `&mut Writer` cannot be stored beyond the dispatch 
 
 `Writer` is a **narrowing of the run-time guard, not a replacement**. The guard stays
 authoritative for the paths the type cannot see: a callback a widget invokes synchronously inside
-its own `build`, and writes from a derived computation (`WrittenDuringCompute`, ADR-0075).
+its own `build`, and writes from a derived computation (`WrittenDuringCompute`, ADR-0640).
 
 *Amended 2026-09-26:* the writes take `&W` where `W: WriteTarget`, a sealed trait implemented by
 `EventContext<'_>`, `Writer` and, until step 3 of §8, `Reactive` —

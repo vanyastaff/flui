@@ -31,6 +31,8 @@ use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::Rc;
 
+use smallvec::SmallVec;
+
 use crate::subscription::RenderSubscription;
 use flui_animation::Curve;
 use flui_animation::{
@@ -162,6 +164,12 @@ impl PlacementSlot {
         let finite = offset.dx.is_finite() && offset.dy.is_finite();
         self.pushed.set(finite.then_some((offset, generation)));
     }
+
+    /// Whether this slot holds an unapplied displacement for `generation`.
+    #[must_use]
+    pub fn has_pending_push(&self, generation: u64) -> bool {
+        matches!(self.pushed.get(), Some((_, pushed_gen)) if pushed_gen == generation)
+    }
 }
 
 /// The children a sliver last placed in its band, each with how far it is shown from
@@ -191,6 +199,12 @@ impl PlacedBand {
     }
 }
 
+#[derive(Clone)]
+enum PlacementSlots {
+    Slice(Rc<[Rc<PlacementSlot>]>),
+    Lazy(Rc<dyn Fn(usize) -> Option<Rc<PlacementSlot>>>),
+}
+
 /// What a lazy sliver needs to animate its children's placement: one
 /// [`PlacementSlot`] per logical index, the clock that runs every slide, how
 /// the clock moves, and the generation of the owner's roster.
@@ -202,16 +216,24 @@ impl PlacedBand {
 pub struct Placement {
     clock: AnimationController,
     motion: MotionSpec,
-    slots: Rc<[Rc<PlacementSlot>]>,
+    slots: PlacementSlots,
     generation: u64,
     band: Option<Rc<PlacedBand>>,
 }
 
 impl fmt::Debug for Placement {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Placement")
-            .field("motion", &self.motion)
-            .field("slots", &self.slots.len())
+        let mut debug = f.debug_struct("Placement");
+        debug.field("motion", &self.motion);
+        match &self.slots {
+            PlacementSlots::Slice(slots) => {
+                debug.field("slots", &slots.len());
+            }
+            PlacementSlots::Lazy(_) => {
+                debug.field("slots", &"lazy");
+            }
+        }
+        debug
             .field("generation", &self.generation)
             .finish_non_exhaustive()
     }
@@ -233,9 +255,35 @@ impl Placement {
         Self {
             clock,
             motion,
-            slots,
+            slots: PlacementSlots::Slice(slots),
             generation,
             band: None,
+        }
+    }
+
+    /// A placement that resolves each laid-out child's [`PlacementSlot`] on
+    /// demand by logical index, avoiding an `O(item_count)` eager slice on
+    /// large virtualized lists.
+    #[must_use]
+    pub fn from_fn(
+        clock: AnimationController,
+        motion: MotionSpec,
+        slot_of: impl Fn(usize) -> Option<Rc<PlacementSlot>> + 'static,
+        generation: u64,
+    ) -> Self {
+        Self {
+            clock,
+            motion,
+            slots: PlacementSlots::Lazy(Rc::new(slot_of)),
+            generation,
+            band: None,
+        }
+    }
+
+    fn slot(&self, logical: usize) -> Option<Rc<PlacementSlot>> {
+        match &self.slots {
+            PlacementSlots::Slice(slots) => slots.get(logical).cloned(),
+            PlacementSlots::Lazy(slot_of) => slot_of(logical),
         }
     }
 
@@ -249,8 +297,13 @@ impl Placement {
     /// Whether `other` describes the same roster with the same motion, so
     /// the sliver has nothing to redo.
     fn same_as(&self, other: &Self) -> bool {
+        let same_slots = match (&self.slots, &other.slots) {
+            (PlacementSlots::Slice(a), PlacementSlots::Slice(b)) => Rc::ptr_eq(a, b),
+            (PlacementSlots::Lazy(a), PlacementSlots::Lazy(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        };
         self.generation == other.generation
-            && Rc::ptr_eq(&self.slots, &other.slots)
+            && same_slots
             && self.motion == other.motion
             && self.band.as_ref().map(Rc::as_ptr) == other.band.as_ref().map(Rc::as_ptr)
     }
@@ -304,7 +357,7 @@ impl Placement {
 /// One child the sliver laid out this pass, at its undisplaced content
 /// position.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Placed {
+pub(crate) struct PlacedChild {
     /// The child's dense slot.
     pub(crate) slot: usize,
     /// The child's logical index, which picks its [`PlacementSlot`].
@@ -424,10 +477,10 @@ impl PlacementTrack {
     /// axes.
     pub(crate) fn place(
         &mut self,
-        children: &[Placed],
+        children: &[PlacedChild],
         settled: bool,
         constraints: &SliverConstraints,
-        mut position: impl FnMut(&Placed, f64, f64),
+        mut position: impl FnMut(&PlacedChild, f64, f64),
     ) {
         // Saturates rather than wraps: past the last pass no child has a
         // previous one, so children land instead of sliding from a stale spot.
@@ -439,52 +492,84 @@ impl PlacementTrack {
         let armed = self.applied != Some(placement.generation);
         let remaining = placement.remaining();
 
+        struct ResolvedChild<'a> {
+            child: &'a PlacedChild,
+            slot: Option<Rc<PlacementSlot>>,
+        }
+        struct TrackedChild<'a> {
+            slot: &'a PlacementSlot,
+            previous: Option<Axes>,
+            here: Axes,
+            pushed: Option<Axes>,
+        }
+
+        // Resolve each laid-out child's slot once up front so lazy lookups run
+        // at most once per child and never while `band` is borrowed.
+        let resolved: SmallVec<[ResolvedChild<'_>; 16]> = children
+            .iter()
+            .map(|child| ResolvedChild {
+                child,
+                slot: placement.slot(child.logical),
+            })
+            .collect();
+
         // A child's slot, where the previous pass laid it out (when it did),
         // where this pass lays it out, and what its owner pushed it by for
         // this generation. A push for this generation that an unarmed pass
         // sees came after the change was applied: it lands at once.
-        let track = |child: &Placed| {
-            let slot = placement.slots.get(child.logical)?;
-            let previous = slot
-                .last
-                .get()
-                .and_then(|(at, laid)| (laid.checked_add(1) == Some(pass)).then_some(at));
-            let here = Axes {
-                main: child.main,
-                cross: child.cross,
-            };
-            let pushed = match slot.pushed.get() {
-                Some((offset, generation)) if generation == placement.generation => {
-                    slot.pushed.set(None);
-                    armed.then(|| Axes::of_physical(offset, constraints))
-                }
-                _ => None,
-            };
-            Some((slot, previous, here, pushed))
-        };
-        let tracked: Vec<_> = children.iter().filter_map(track).collect();
+        let tracked: SmallVec<[TrackedChild<'_>; 16]> = resolved
+            .iter()
+            .filter_map(|entry| {
+                let slot = entry.slot.as_deref()?;
+                let previous = slot
+                    .last
+                    .get()
+                    .and_then(|(at, laid)| (laid.checked_add(1) == Some(pass)).then_some(at));
+                let here = Axes {
+                    main: entry.child.main,
+                    cross: entry.child.cross,
+                };
+                let pushed = match slot.pushed.get() {
+                    Some((offset, generation)) if generation == placement.generation => {
+                        slot.pushed.set(None);
+                        armed.then(|| Axes::of_physical(offset, constraints))
+                    }
+                    _ => None,
+                };
+                Some(TrackedChild {
+                    slot,
+                    previous,
+                    here,
+                    pushed,
+                })
+            })
+            .collect();
         let moved = armed
-            && tracked.iter().any(|(_, previous, here, pushed)| {
-                pushed.is_some()
-                    || previous.is_some_and(|at| at.minus(*here).or_zero() != Axes::ZERO)
+            && tracked.iter().any(|item| {
+                item.pushed.is_some()
+                    || item
+                        .previous
+                        .is_some_and(|at| at.minus(item.here).or_zero() != Axes::ZERO)
             });
 
         // A moved pass rebases every continuing child's displacement onto a
         // fresh run; a child new to the band appears where it is laid out;
         // a push adds to either.
-        for (slot, previous, here, pushed) in tracked {
-            match previous {
+        for item in tracked {
+            match item.previous {
                 Some(at) if moved => {
-                    let now = slot.from.get().scaled(remaining).or_zero();
-                    slot.from.set(now.plus(at.minus(here).or_zero()));
+                    let now = item.slot.from.get().scaled(remaining).or_zero();
+                    item.slot.from.set(now.plus(at.minus(item.here).or_zero()));
                 }
                 Some(_) => {}
-                None => slot.from.set(Axes::ZERO),
+                None => item.slot.from.set(Axes::ZERO),
             }
-            if let Some(pushed) = pushed {
-                slot.from.set(slot.from.get().plus(pushed).or_zero());
+            if let Some(pushed) = item.pushed {
+                item.slot
+                    .from
+                    .set(item.slot.from.get().plus(pushed).or_zero());
             }
-            slot.last.set(Some((here, pass)));
+            item.slot.last.set(Some((item.here, pass)));
         }
         if moved {
             placement.restart();
@@ -494,32 +579,36 @@ impl PlacementTrack {
         }
 
         let remaining = placement.remaining();
+        let factor = remaining.max(0.0);
         if let Some(band) = &placement.band {
             let mut band = band.0.borrow_mut();
             band.clear();
-            band.extend(children.iter().map(|child| {
-                let (main, cross) = shown_at(placement, child, remaining);
-                let away = Axes {
-                    main: main - child.main,
-                    cross: cross - child.cross,
-                };
-                (child.logical, away.to_physical(constraints))
+            band.extend(resolved.iter().map(|entry| {
+                let away = entry
+                    .slot
+                    .as_deref()
+                    .map_or(Axes::ZERO, |s| s.from.get().scaled(factor).or_zero());
+                (entry.child.logical, away.to_physical(constraints))
             }));
         }
         if remaining <= 0.0 {
             return;
         }
-        for child in children {
-            let (main, cross) = shown_at(placement, child, remaining);
-            if (main, cross) != (child.main, child.cross) {
-                position(child, main, cross);
+        for entry in &resolved {
+            let away = entry
+                .slot
+                .as_deref()
+                .map_or(Axes::ZERO, |s| s.from.get().scaled(factor).or_zero());
+            let (main, cross) = (entry.child.main + away.main, entry.child.cross + away.cross);
+            if (main, cross) != (entry.child.main, entry.child.cross) {
+                position(entry.child, main, cross);
             }
         }
     }
 
     /// The content position `child` is shown at, `(main, cross)`: where it is laid out, away by
     /// what is left of its slide.
-    pub(crate) fn shown_at(&self, child: &Placed) -> (f64, f64) {
+    pub(crate) fn shown_at(&self, child: &PlacedChild) -> (f64, f64) {
         self.placement
             .as_ref()
             .map_or((child.main, child.cross), |placement| {
@@ -529,12 +618,9 @@ impl PlacementTrack {
 }
 
 /// The content position `child` is shown at with `remaining` of the slide of `placement` ahead.
-fn shown_at(placement: &Placement, child: &Placed, remaining: f64) -> (f64, f64) {
-    let away = placement
-        .slots
-        .get(child.logical)
-        .map_or(Axes::ZERO, |slot| {
-            slot.from.get().scaled(remaining.max(0.0)).or_zero()
-        });
+fn shown_at(placement: &Placement, child: &PlacedChild, remaining: f64) -> (f64, f64) {
+    let away = placement.slot(child.logical).map_or(Axes::ZERO, |slot| {
+        slot.from.get().scaled(remaining.max(0.0)).or_zero()
+    });
     (child.main + away.main, child.cross + away.cross)
 }

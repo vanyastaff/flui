@@ -1849,6 +1849,7 @@ dependencies = [
  "flui-foundation",
  "flui-interaction",
  "flui-native",
+ "flui-painting",
  "flui-platform",
  "flui-protocol",
  "flui-runtime",
@@ -1954,6 +1955,7 @@ dependencies = [
  "wgpu",
  "wgsl_bindgen",
  "x11rb",
+ "yazi",
 ]
 
 [[package]]
@@ -1971,6 +1973,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smallvec",
+ "stacker",
  "thiserror 2.0.24",
  "tracing",
  "trybuild",
@@ -2279,7 +2282,6 @@ dependencies = [
  "flui-painting",
  "flui-rendering",
  "flui-semantics",
- "insta",
  "proptest",
  "rustc-hash 2.1.5",
  "serde",
@@ -2307,6 +2309,7 @@ dependencies = [
  "flui-painting",
  "fontdb",
  "glam",
+ "harfrust",
  "hypher",
  "icu_properties",
  "icu_provider",
@@ -2410,7 +2413,6 @@ dependencies = [
  "rustc-hash 2.1.5",
  "serde",
  "smallvec",
- "stacker",
  "static_assertions",
  "thiserror 2.0.24",
  "tracing",

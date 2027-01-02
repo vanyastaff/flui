@@ -246,7 +246,8 @@ that sampled it ([ADR-0444]).
 **Pipelines.** Every pipeline is created by `PipelineDevice` and found in the device's table. The warm-up
 builds what a slot's frames can ask for on threads of its own, or in budgeted calls where there are none
 ([ADR-0456], [ADR-0513]); on an adapter that is the processor, only what a first frame draws with. What an earlier run built is kept as the driver's cache on Vulkan and as shader
-bytecode on Direct3D 12 ([ADR-0519]); a payload is read only under the adapter's key and its digest. Saves
+bytecode on Direct3D 12 ([ADR-0519]), where the bytecode of the engine's own shaders is built in
+([ADR-0646]); a payload is read only under the adapter's key and its digest. Saves
 go through the host's `Storage`, and none waits on disk on the frame path. A pipeline the device refused is not
 kept.
 
@@ -329,9 +330,9 @@ What a rectangle is for decides how it becomes whole pixels:
 
 | Purpose | Rule | Gives |
 |---|---|---|
-| A content edge: a fill, an image, a tile, a slice, a clip, a saved layer's bounds, the box of an inset shadow, the top of a paragraph | `fit_edges`: the nearest boundary, ties toward +∞ (`PixelFrame::fit` for a paragraph, which has one such edge) | `Fitted`, which only the fits construct and the carriers that draw on the grid take |
-| A ring, a stroke of a box | `fit_ring`: both edges, at least one pixel a side | `Fitted` |
-| An axis-parallel hairline | `fit_hairline`: the row or column that holds its centre line | `Fitted` |
+| A content edge: a fill, an image, a tile, a slice, a clip, a saved layer's bounds, the box of an inset shadow, the top of a paragraph | `fit_edges`: the nearest boundary, ties toward +∞ (`PixelFrame::fit` for a paragraph, which has one such edge) | `GridRect`, which only the fits construct and the carriers that draw on the grid take |
+| A ring, a stroke of a box | `fit_ring`: both edges, at least one pixel a side | `GridRect` |
+| An axis-parallel hairline | `fit_hairline`: the row or column that holds its centre line | `GridRect` |
 | Bounds of a read, a copy or an offscreen | `fit_cover`: floor and ceiling | a box that loses no partly covered pixel |
 
 A carrier that draws between pixels takes the `NotSnapped` that sent it there: off the grid, thinner than a
@@ -626,7 +627,7 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 | Errors, faults, device loss | [ADR-0101], [ADR-0267], [ADR-0460], [ADR-0463], [ADR-0540], [ADR-0554] |
 | Memory and admission | [ADR-0100], [ADR-0461], [ADR-0511] |
 | Measurement | [ADR-0388], [ADR-0459], [ADR-0516] |
-| Pipelines and their warm-up | [ADR-0456], [ADR-0513], [ADR-0519] |
+| Pipelines and their warm-up | [ADR-0456], [ADR-0513], [ADR-0519], [ADR-0646] |
 | Passes, order, samples | [ADR-0414], [ADR-0429], [ADR-0454], [ADR-0481], [ADR-0482], [ADR-0488], [ADR-0510], [ADR-0524] |
 | Device grid | [ADR-0425] |
 | Clips | [ADR-0489], [ADR-0499] |
@@ -723,6 +724,7 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 [ADR-0515]: ../../docs/adr/ADR-0515-the-fills-of-a-frame-are-tiles-while-their-pieces-cost-less-than-a-four-sample-pass.md
 [ADR-0516]: ../../docs/adr/ADR-0516-a-frames-gpu-time-is-the-span-of-its-own-passes.md
 [ADR-0519]: ../../docs/adr/ADR-0519-on-direct3d-12-the-engine-compiles-its-shaders-itself-and-keeps-their-bytecode-between-runs.md
+[ADR-0646]: ../../docs/adr/ADR-0646-the-engine-ships-the-direct3d-bytecode-of-its-own-shaders.md
 [ADR-0520]: ../../docs/adr/ADR-0520-a-paths-solid-stroke-is-the-tiles-of-its-outline.md
 [ADR-0522]: ../../docs/adr/ADR-0522-a-path-in-a-gradient-is-an-instance-that-names-the-gradients-header.md
 [ADR-0524]: ../../docs/adr/ADR-0524-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md

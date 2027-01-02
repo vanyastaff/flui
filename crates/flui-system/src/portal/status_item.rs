@@ -68,7 +68,7 @@ impl StatusArea for StatusNotifier {
             feed.presence(Presence::Absent);
             return Ok(Box::new(Nowhere));
         }
-        let shown = Arc::new(Shown {
+        let pending_drawing = Arc::new(PendingDrawing {
             next: CrossThreadMutex::new(None),
             changed: zruntime::sync::Event::new(),
         });
@@ -85,7 +85,7 @@ impl StatusArea for StatusNotifier {
             token: None,
             feed,
         };
-        let next = Arc::clone(&shown);
+        let next = Arc::clone(&pending_drawing);
         self.portal.spawn(move |bus| async move {
             let serving = std::pin::pin!(item.serve(&bus, &next));
             let retired = std::pin::pin!(select(
@@ -95,7 +95,10 @@ impl StatusArea for StatusNotifier {
             // The connection ends with either, and the icon with it.
             select(serving, retired).await;
         });
-        Ok(Box::new(Hold { shown, _gone: gone }))
+        Ok(Box::new(Hold {
+            pending_drawing,
+            _gone: gone,
+        }))
     }
 }
 
@@ -107,22 +110,22 @@ impl StatusHold for Nowhere {
 }
 
 /// The newest drawing the item's task has not taken yet.
-struct Shown {
+struct PendingDrawing {
     next: CrossThreadMutex<Option<StatusDrawing>>,
     changed: zruntime::sync::Event,
 }
 
 struct Hold {
-    shown: Arc<Shown>,
+    pending_drawing: Arc<PendingDrawing>,
     /// Ends the item's task.
     _gone: DismissOnDrop,
 }
 
 impl StatusHold for Hold {
     fn update(&self, drawing: StatusDrawing) {
-        let before = lock(&self.shown.next).replace(drawing);
+        let before = lock(&self.pending_drawing.next).replace(drawing);
         drop(before);
-        self.shown.changed.notify(1);
+        self.pending_drawing.changed.notify(1);
     }
 }
 
@@ -166,15 +169,15 @@ struct Item {
 }
 
 /// What the item's task wakes up to.
-enum Woken {
+enum TaskWake {
     Message(Option<zbus::Result<zbus::Message>>),
-    Answered(Answered),
+    Answered(BusReply),
     Changed,
 }
 
 /// What somebody else on the bus was asked. The task answers calls meanwhile: a
 /// watcher may look at the icon before it says that it took it.
-enum Answered {
+enum BusReply {
     /// Whether a panel shows the icon, by the watcher with this name.
     Watcher(Option<String>, Presence),
     /// Whether the user prefers dark colours.
@@ -202,7 +205,7 @@ enum Ask {
 /// A question to somebody else on the bus, one at a time: any program can send the
 /// signal that raises one, as often as it likes.
 struct Question<T> {
-    out: Option<Pin<Box<dyn Future<Output = Answered> + Send>>>,
+    out: Option<Pin<Box<dyn Future<Output = BusReply> + Send>>>,
     /// What to ask once the answer is there.
     next: Option<T>,
 }
@@ -218,7 +221,7 @@ impl<T: Ord> Question<T> {
     /// Ask `what` with `send`, or once the question that is out is answered.
     fn ask<F>(&mut self, what: T, send: impl FnOnce(T) -> F)
     where
-        F: Future<Output = Answered> + Send + 'static,
+        F: Future<Output = BusReply> + Send + 'static,
     {
         if self.out.is_some() {
             self.next = self.next.take().max(Some(what));
@@ -229,13 +232,13 @@ impl<T: Ord> Question<T> {
 
     /// The answer to the question that is out; never, where none is. Nothing is
     /// lost where this is dropped before.
-    async fn answer(&mut self) -> Answered {
+    async fn answer(&mut self) -> BusReply {
         let Some(out) = &mut self.out else {
             return std::future::pending().await;
         };
-        let answered = out.await;
+        let bus_reply = out.await;
         self.out = None;
-        answered
+        bus_reply
     }
 }
 
@@ -274,39 +277,39 @@ impl Desktop {
 
     /// The answer to one of the questions that are out. What came up meanwhile is
     /// asked next.
-    async fn answer(&mut self) -> Answered {
-        let answered = {
+    async fn answer(&mut self) -> BusReply {
+        let bus_reply = {
             let icon = std::pin::pin!(self.icon.answer());
             let scheme = std::pin::pin!(self.scheme.answer());
             select(icon, scheme).await.factor_first().0
         };
-        match &answered {
-            Answered::Watcher(watcher, _) => {
+        match &bus_reply {
+            BusReply::Watcher(watcher, _) => {
                 self.watcher.clone_from(watcher);
                 if let Some(what) = self.icon.next.take() {
                     self.ask(what);
                 }
             }
-            Answered::PrefersDark(_) => {
+            BusReply::PrefersDark(_) => {
                 if self.scheme.next.take().is_some() {
                     self.ask_scheme();
                 }
             }
         }
-        answered
+        bus_reply
     }
 }
 
 impl Item {
     /// Serve the icon until its connection ends.
-    async fn serve(mut self, bus: &Bus, shown: &Shown) {
-        if let Err(error) = self.serve_on(bus, shown).await {
+    async fn serve(mut self, bus: &Bus, pending_drawing: &PendingDrawing) {
+        if let Err(error) = self.serve_on(bus, pending_drawing).await {
             tracing::debug!(%error, "a status icon has no session bus");
         }
         self.feed.presence(Presence::Absent);
     }
 
-    async fn serve_on(&mut self, bus: &Bus, shown: &Shown) -> zbus::Result<()> {
+    async fn serve_on(&mut self, bus: &Bus, pending_drawing: &PendingDrawing) -> zbus::Result<()> {
         let connection = bus.connect_alone().await?;
         // Listening before the watcher is asked: a panel calls the moment it hears
         // of the icon.
@@ -339,34 +342,36 @@ impl Item {
         }
         desktop.ask(Ask::Register);
         loop {
-            let changed = shown.changed.listen();
-            let next = lock(&shown.next).take();
+            let changed = pending_drawing.changed.listen();
+            let next = lock(&pending_drawing.next).take();
             if let Some(drawing) = next {
                 self.redraw(&connection, drawing).await?;
             }
-            let woken = {
+            let task_wake = {
                 let message = std::pin::pin!(messages.next());
-                let answered = std::pin::pin!(desktop.answer());
-                match select(message, select(answered, changed)).await {
-                    Either::Left((message, _)) => Woken::Message(message),
-                    Either::Right((Either::Left((answered, _)), _)) => Woken::Answered(answered),
-                    Either::Right((Either::Right(_), _)) => Woken::Changed,
+                let bus_reply = std::pin::pin!(desktop.answer());
+                match select(message, select(bus_reply, changed)).await {
+                    Either::Left((message, _)) => TaskWake::Message(message),
+                    Either::Right((Either::Left((bus_reply, _)), _)) => {
+                        TaskWake::Answered(bus_reply)
+                    }
+                    Either::Right((Either::Right(_), _)) => TaskWake::Changed,
                 }
             };
-            match woken {
-                Woken::Changed => {}
-                Woken::Answered(Answered::Watcher(_, presence)) => self.feed.presence(presence),
-                Woken::Answered(Answered::PrefersDark(is_dark)) => {
+            match task_wake {
+                TaskWake::Changed => {}
+                TaskWake::Answered(BusReply::Watcher(_, presence)) => self.feed.presence(presence),
+                TaskWake::Answered(BusReply::PrefersDark(is_dark)) => {
                     let before = std::mem::replace(&mut self.shade.is_light, is_dark);
                     if before != is_dark && self.drawing.picture.is_stencil() {
                         self.tell(&connection, "NewIcon").await?;
                     }
                 }
-                Woken::Message(None) => return Ok(()),
-                Woken::Message(Some(Err(error))) => {
+                TaskWake::Message(None) => return Ok(()),
+                TaskWake::Message(Some(Err(error))) => {
                     tracing::debug!(%error, "an unreadable message to a status icon");
                 }
-                Woken::Message(Some(Ok(message))) => match message.message_type() {
+                TaskWake::Message(Some(Ok(message))) => match message.message_type() {
                     Type::MethodCall => self.answer(&connection, &message).await,
                     Type::Signal => self.hear(&message, &mut desktop),
                     Type::MethodReturn | Type::Error => {}
@@ -737,7 +742,7 @@ impl Answer {
 }
 
 /// Tell the watcher of the icon.
-async fn register(connection: zbus::Connection) -> Answered {
+async fn register(connection: zbus::Connection) -> BusReply {
     let registered = connection
         .call_method(
             Some(WATCHER),
@@ -754,13 +759,13 @@ async fn register(connection: zbus::Connection) -> Answered {
         }
         Err(error) => {
             tracing::debug!(%error, "no watcher took the status icon");
-            Answered::Watcher(None, Presence::Absent)
+            BusReply::Watcher(None, Presence::Absent)
         }
     }
 }
 
 /// Whether a panel shows the icons of `watcher`.
-async fn read_presence(connection: zbus::Connection, watcher: Option<String>) -> Answered {
+async fn read_presence(connection: zbus::Connection, watcher: Option<String>) -> BusReply {
     let shown = property(
         &connection,
         WATCHER,
@@ -774,7 +779,7 @@ async fn read_presence(connection: zbus::Connection, watcher: Option<String>) ->
     } else {
         Presence::Absent
     };
-    Answered::Watcher(watcher, presence)
+    BusReply::Watcher(watcher, presence)
 }
 
 /// Whether a panel shows icons, by what the watcher answered. A watcher without the
@@ -794,7 +799,7 @@ fn is_shown(answer: zbus::Result<OwnedVariant>) -> bool {
 
 /// Whether the user prefers dark colours, read from the portal: the panel of a
 /// desktop follows that as its windows do.
-async fn read_scheme(connection: zbus::Connection) -> Answered {
+async fn read_scheme(connection: zbus::Connection) -> BusReply {
     let read = connection
         .call_method(
             Some("org.freedesktop.portal.Desktop"),
@@ -808,7 +813,7 @@ async fn read_scheme(connection: zbus::Connection) -> Answered {
         .ok()
         .and_then(|answer| answer.body().deserialize::<OwnedVariant>().ok())
         .and_then(|scheme| u32::try_from(scheme).ok());
-    Answered::PrefersDark(scheme == Some(1))
+    BusReply::PrefersDark(scheme == Some(1))
 }
 
 fn invalid(error: zbus::Error) -> zbus::fdo::Error {
@@ -841,7 +846,7 @@ async fn property(
 
 #[cfg(test)]
 mod tests {
-    use super::{Answered, Ask, OwnedVariant, Question, Shade, is_shown};
+    use super::{Ask, BusReply, OwnedVariant, Question, Shade, is_shown};
 
     /// An application that hides its window counts on its icon: only a watcher that is
     /// there and says nothing against it is taken for one that shows it.
@@ -871,7 +876,7 @@ mod tests {
         for what in [Ask::Presence, Ask::Presence, Ask::Register, Ask::Presence] {
             question.ask(what, |what| {
                 sent.borrow_mut().push(what);
-                std::future::ready(Answered::PrefersDark(true))
+                std::future::ready(BusReply::PrefersDark(true))
             });
         }
         assert_eq!(sent.take(), [Ask::Presence]);

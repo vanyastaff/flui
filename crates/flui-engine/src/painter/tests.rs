@@ -214,6 +214,7 @@ fn integral_hard_rect_clip_needs_no_mask_texture() {
     );
 }
 
+#[test]
 fn a_path_under_a_hard_clip_fills_the_clip_and_nothing_else() {
     use flui_foundation::geometry::Point;
     use flui_painting::{
@@ -252,6 +253,7 @@ fn a_path_under_a_hard_clip_fills_the_clip_and_nothing_else() {
 
 /// A path made with radii its sides do not hold, or none, draws the rounded
 /// rectangle that hit testing fits them to.
+#[test]
 fn a_path_of_radii_past_its_sides_draws_the_fitted_shape() {
     use flui_foundation::geometry::RRect;
     use flui_painting::{paint::Paint, paint::Path, styling::Color};
@@ -271,6 +273,7 @@ fn a_path_of_radii_past_its_sides_draws_the_fitted_shape() {
     }
 }
 
+#[test]
 fn rounded_rect_route_quality() {
     use flui_foundation::geometry::{Offset, Point, RRect};
     use flui_painting::{
@@ -516,6 +519,7 @@ fn pixel_at(rgba: &[u8], size: u32, x: u32, y: u32) -> [u8; 4] {
 ///
 /// With exact texel-boundary UVs and a transparent gutter: left pixel maps to
 /// `texel 0.5` → pure RED; right pixel maps to `texel 1.5` → pure GREEN.
+#[test]
 fn atlas_image_is_sharp_at_one_to_one() {
     use flui_painting::paint::Image;
 
@@ -562,6 +566,7 @@ fn atlas_image_is_sharp_at_one_to_one() {
 ///
 /// An empty save layer with Clear must erase its region, at the root and
 /// inside another isolated layer. SrcOver would preserve the opaque red input.
+#[test]
 fn an_offscreen_result_composites_with_its_own_blend_mode() {
     clear_offscreen_result(false);
     clear_offscreen_result(true);
@@ -606,6 +611,7 @@ fn clear_offscreen_result(nested: bool) {
     );
 }
 
+#[test]
 fn retained_presentation_preserves_bytes_and_fallbacks() {
     use crate::tests::support::{create_target, readback_bytes};
     use wgpu::{TextureFormat as Format, TextureUsages as Usage};
@@ -723,6 +729,7 @@ fn retained_presentation_preserves_bytes_and_fallbacks() {
 /// src/blit/overlay.rs
 /// -pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
 /// ```
+#[test]
 fn a_debug_overlay_marks_the_frame_in_the_corner_of_a_larger_target() {
     use crate::blit::overlay::{OverlayDamage, OverlayPass};
     use crate::tests::support::{create_target, readback_bytes};
@@ -772,419 +779,9 @@ fn a_debug_overlay_marks_the_frame_in_the_corner_of_a_larger_target() {
     }
 }
 
-/// Painter readbacks: an atlas image is sharp at 1:1, and an offscreen result
-/// composites with its own blend mode.
-#[test]
-fn painter_images_and_offscreen_results_read_back_as_specified() {
-    let cases: [(&str, fn()); 103] = [
-        (
-            "debug overlay in the corner of a larger target",
-            a_debug_overlay_marks_the_frame_in_the_corner_of_a_larger_target,
-        ),
-        (
-            "rounded paths of radii past their sides",
-            a_path_of_radii_past_its_sides_draws_the_fitted_shape,
-        ),
-        (
-            "retained presentation copy and fallback",
-            retained_presentation_preserves_bytes_and_fallbacks,
-        ),
-        (
-            "path under a hard clip",
-            a_path_under_a_hard_clip_fills_the_clip_and_nothing_else,
-        ),
-        (
-            "rounded rectangle route quality",
-            rounded_rect_route_quality,
-        ),
-        (
-            "filtered image device limits refuse and recover",
-            image_boundary::filtered_image_device_limits_refuse_and_recover,
-        ),
-        (
-            "filtered image matrix range",
-            image_boundary::filtered_image_matrix_range,
-        ),
-        (
-            "filtered image preparation failure recovers",
-            image_boundary::filtered_image_preparation_failure_recovers,
-        ),
-        (
-            "filtered image independent clip coverage",
-            image_boundary::filtered_image_independent_clip_coverage,
-        ),
-        (
-            "image feathered Src transparent texels",
-            image_boundary::feathered_src_transparency,
-        ),
-        ("decoration Cover crop", image_boundary::decoration_cover),
-        (
-            "decoration Cover Repeat alignment overshoot",
-            image_boundary::decoration_cover_repeat_overshoot,
-        ),
-        (
-            "decoration Cover RepeatX alignment overshoot",
-            image_boundary::decoration_cover_repeat_x_overshoot,
-        ),
-        (
-            "decoration Cover RepeatY alignment overshoot",
-            image_boundary::decoration_cover_repeat_y_overshoot,
-        ),
-        (
-            "decoration None crop preserves other-axis repeat",
-            image_boundary::decoration_none_crop_keeps_other_axis_repeat,
-        ),
-        (
-            "decoration Cover positive alignment overshoot",
-            image_boundary::decoration_cover_positive_overshoot,
-        ),
-        (
-            "decoration Cover negative alignment overshoot",
-            image_boundary::decoration_cover_negative_overshoot,
-        ),
-        (
-            "decoration Cover vertical alignment overshoot",
-            image_boundary::decoration_cover_vertical_overshoot,
-        ),
-        (
-            "decoration Cover fully outside source",
-            image_boundary::decoration_cover_fully_outside,
-        ),
-        (
-            "decoration filter and opacity",
-            image_boundary::decoration_filter_opacity,
-        ),
-        (
-            "Canvas image Paint propagation",
-            image_boundary::canvas_image_paint,
-        ),
-        (
-            "RenderImage scale and Cover crop",
-            image_boundary::render_image_scaled_cover,
-        ),
-        (
-            "RenderImage subnormal-scale Cover crop",
-            image_boundary::render_image_subnormal_scale_cover,
-        ),
-        (
-            "RenderImage natural-scale crop",
-            image_boundary::render_image_natural_crop,
-        ),
-        (
-            "decoration fitted repeat phase",
-            image_boundary::decoration_repeat_phase,
-        ),
-        (
-            "nine-slice placement keeps logical corners",
-            image_boundary::sliced_placement_keeps_logical_corners,
-        ),
-        (
-            "atlas affine and Paint",
-            image_boundary::atlas_affine_and_paint,
-        ),
-        ("advanced image affine", image_boundary::advanced_affine),
-        (
-            "standalone source crop",
-            image_boundary::standalone_source_crop,
-        ),
-        (
-            "degenerate image quad keeps sibling",
-            image_boundary::degenerate_image_quad_keeps_sibling,
-        ),
-        (
-            "packed original image edge",
-            image_boundary::packed_original_edge,
-        ),
-        (
-            "standalone original image edge",
-            image_boundary::standalone_original_edge,
-        ),
-        (
-            "source crop clamps to source bounds",
-            image_boundary::crop_clamps_to_source_bounds,
-        ),
-        ("image ambient shear", image_boundary::ambient_shear),
-        ("image rotated UV", image_boundary::rotated_uv),
-        ("image Paint tint and alpha", image_boundary::tint_and_alpha),
-        (
-            "image Src transparent texels",
-            image_boundary::src_transparency,
-        ),
-        (
-            "repeat x ordinary stall",
-            image_repeat::repeat_x_ordinary_stall,
-        ),
-        (
-            "repeat x ordinary crop",
-            image_repeat::repeat_x_ordinary_crop,
-        ),
-        (
-            "repeat y ordinary stall",
-            image_repeat::repeat_y_ordinary_stall,
-        ),
-        (
-            "repeat y ordinary crop",
-            image_repeat::repeat_y_ordinary_crop,
-        ),
-        (
-            "repeat both ordinary stall",
-            image_repeat::repeat_both_ordinary_stall,
-        ),
-        (
-            "repeat both ordinary crop",
-            image_repeat::repeat_both_ordinary_crop,
-        ),
-        ("repeat ordinary quota", image_repeat::repeat_ordinary_quota),
-        (
-            "repeat ordinary nonfinite",
-            image_repeat::repeat_ordinary_nonfinite,
-        ),
-        (
-            "repeat x advanced stall",
-            image_repeat::repeat_x_advanced_stall,
-        ),
-        (
-            "repeat x advanced crop",
-            image_repeat::repeat_x_advanced_crop,
-        ),
-        (
-            "repeat y advanced stall",
-            image_repeat::repeat_y_advanced_stall,
-        ),
-        (
-            "repeat y advanced crop",
-            image_repeat::repeat_y_advanced_crop,
-        ),
-        (
-            "repeat both advanced stall",
-            image_repeat::repeat_both_advanced_stall,
-        ),
-        (
-            "repeat both advanced crop",
-            image_repeat::repeat_both_advanced_crop,
-        ),
-        ("repeat advanced quota", image_repeat::repeat_advanced_quota),
-        (
-            "repeat advanced nonfinite",
-            image_repeat::repeat_advanced_nonfinite,
-        ),
-        (
-            "horizontal glyph bitmap bearings",
-            fonts::horizontal_glyph_bearings_do_not_overflow_before_clipping,
-        ),
-        (
-            "vertical glyph bitmap bearings",
-            fonts::vertical_glyph_bearings_do_not_overflow_before_clipping,
-        ),
-        (
-            "plugin fonts after format replacement",
-            fonts::plugin_fonts_survive_format_replacement,
-        ),
-        (
-            "plugin fonts after device-domain replacement",
-            fonts::plugin_fonts_survive_domain_replacement,
-        ),
-        (
-            "ordinary fonts after replacement",
-            fonts::ordinary_fonts_retain_sources_after_replacement,
-        ),
-        (
-            "plugin fonts after another window's ordinary frame",
-            fonts::plugin_fonts_survive_another_windows_ordinary_frame,
-        ),
-        (
-            "ordinary fonts after another window's plugin frame",
-            fonts::ordinary_fonts_survive_another_windows_plugin_frame,
-        ),
-        (
-            "dash progress refusal recovery",
-            dashes::dashed_intervals_that_cannot_advance_refuse_the_whole_stroke,
-        ),
-        (
-            "tiny finite circle scale",
-            tiny_finite_circle_scale_remains_visible,
-        ),
-        (
-            "invalid dashed contour recovery",
-            dashes::invalid_dashed_contour_recovers,
-        ),
-        (
-            "uninterrupted closed dash join",
-            dashes::uninterrupted_closed_dash_uses_miter_join,
-        ),
-        (
-            "exact perimeter closed dash join",
-            dashes::exact_perimeter_closed_dash_uses_miter_join,
-        ),
-        (
-            "wrapped closed dash join",
-            dashes::wrapped_closed_dash_uses_miter_join,
-        ),
-        (
-            "closed dash seam gap",
-            dashes::closed_dash_gap_keeps_seam_open,
-        ),
-        (
-            "dashed closed contour",
-            dashes::dashed_closed_contour_has_its_closing_edge,
-        ),
-        (
-            "dashed disconnected contours",
-            dashes::dashed_contours_do_not_bridge,
-        ),
-        (
-            "dashed curves and phase",
-            dashes::dashed_curves_and_phase_follow_contour_length,
-        ),
-        (
-            "cached paths update colour and transform across blend routes",
-            cached_paths_reconstruct_colour_and_transform,
-        ),
-        (
-            "offscreen pool adapts to resized working set",
-            offscreen_pool_reuses_a_resized_working_set,
-        ),
-        (
-            "limited MRT coverage recovery",
-            limited_mrt_coverage_refusal_recovers,
-        ),
-        (
-            "invalid texture target recovery",
-            invalid_texture_target_recovers,
-        ),
-        ("view-only hard group blends", view_only_hard_group_blends),
-        (
-            "limited fragment uniforms clip recovery",
-            a_device_of_two_fragment_uniforms_draws_under_a_clip_mask,
-        ),
-        (
-            "featureless direct AA refusal recovery",
-            featureless_direct_aa_refusal_recovers,
-        ),
-        (
-            "external completion after repeated submit",
-            external_texture::external_repeated_submission_keeps_allocation,
-        ),
-        (
-            "external competing recording failures",
-            external_texture::external_competing_recording_failures,
-        ),
-        (
-            "external nested opacity allocation",
-            external_texture::external_nested_opacity_preserves_recorded_allocation,
-        ),
-        (
-            "external resource sampling update",
-            external_texture::external_resource_sampling_survives_update,
-        ),
-        (
-            "external straight linear filtering has no halo",
-            external_texture::external_straight_linear_filtering_has_no_halo,
-        ),
-        (
-            "external alpha and opacity",
-            external_texture::external_alpha_contract_scales_opacity,
-        ),
-        (
-            "external invalid imports preserve old draw",
-            external_texture::external_invalid_registration_and_update_preserve_old_resource,
-        ),
-        (
-            "external missing ID next frame",
-            external_texture::external_missing_id_and_unregister_recover,
-        ),
-        (
-            "external latest same allocation",
-            external_texture::external_contents_are_live_within_the_same_allocation,
-        ),
-        (
-            "external per-draw sampling",
-            external_texture::external_draw_sampling_overrides_registration,
-        ),
-        (
-            "external recorded allocation",
-            external_texture::external_recorded_draw_survives_update_and_rebind,
-        ),
-        (
-            "tess adjacent merge boundaries",
-            tess_merge_preserves_order_and_clip_boundaries,
-        ),
-        (
-            "frame submission limit recovery",
-            recording_limits::cumulative_frame_submit_limit_survives_gpu_retirement,
-        ),
-        (
-            "resize offscreen-only",
-            offscreen_only_flushes_freeze_viewport_after_resize,
-        ),
-        (
-            "recording quota shared by layers",
-            recording_limits::recording_quota_is_shared_by_isolated_layers,
-        ),
-        (
-            "recording quota shared by mixed draws",
-            recording_limits::draws_that_are_mixed_charge_one_frame_budget,
-        ),
-        (
-            "clip and effect work restart each frame",
-            recording_limits::clip_and_effect_work_restart_each_frame,
-        ),
-        (
-            "foreground filter within recording allowance",
-            recording_limits::foreground_filter_renders_within_recording_allowance,
-        ),
-        (
-            "recording admission recovery",
-            recording_limits::recording_quota_refuses_then_next_frame_renders,
-        ),
-        (
-            "cached image scissor changes",
-            cached_image_draws_keep_their_own_scissors,
-        ),
-        (
-            "frozen viewport between flushes",
-            viewport_bindings_survive_resize_before_submit,
-        ),
-        ("atlas sharpness", atlas_image_is_sharp_at_one_to_one),
-        (
-            "transient image lifetime",
-            transient_images_keep_their_own_pixels,
-        ),
-        (
-            "filtered image dimensions",
-            filtered_images_keep_their_dimensions,
-        ),
-        (
-            "low-alpha images",
-            low_alpha_images_preserve_their_contribution,
-        ),
-        (
-            "offscreen blend",
-            an_offscreen_result_composites_with_its_own_blend_mode,
-        ),
-    ];
-    if let Ok(selected) = std::env::var("FLUI_REPEAT_CHILD") {
-        let (_, case) = cases
-            .iter()
-            .find(|(name, _)| *name == selected)
-            .expect("bounded repeat child names an existing row");
-        case();
-        return;
-    }
-    let mut failures = Vec::new();
-    for (name, case) in cases {
-        if flui_foundation::panic::catch(case).is_err() {
-            failures.push(name);
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "painter image rows failed: {failures:?}"
-    );
-}
-
 /// A full pool must learn new effect dimensions after a window resize rather
 /// than retaining the old descriptors and reallocating the new ones forever.
+#[test]
 fn offscreen_pool_reuses_a_resized_working_set() {
     let (device, _queue) = test_device_and_queue();
     // Choose the fixture's capacity explicitly, independent of renderer defaults.
@@ -1216,6 +813,7 @@ fn offscreen_pool_reuses_a_resized_working_set() {
 
 /// The second draw hits the same local geometry, but must use its current
 /// colour and translation on every route a blend mode takes.
+#[test]
 fn cached_paths_reconstruct_colour_and_transform() {
     use flui_foundation::geometry::Offset;
     use flui_painting::{paint::Paint, paint::Path, styling::Color};
@@ -1244,6 +842,7 @@ fn cached_paths_reconstruct_colour_and_transform() {
     }
 }
 
+#[test]
 fn tiny_finite_circle_scale_remains_visible() {
     use flui_foundation::geometry::{Offset, Point};
     use flui_painting::{paint::Paint, styling::Color};
@@ -1265,6 +864,7 @@ fn tiny_finite_circle_scale_remains_visible() {
     }
 }
 
+#[test]
 fn low_alpha_images_preserve_their_contribution() {
     use flui_painting::paint::Image;
 
@@ -1291,6 +891,7 @@ fn low_alpha_images_preserve_their_contribution() {
 
 /// Equal bytes can describe different row layouts. A CPU filter must not make
 /// the vertical image reuse the horizontal image's uploaded texture.
+#[test]
 fn filtered_images_keep_their_dimensions() {
     use flui_painting::paint::{ColorFilter, Image};
 
@@ -1321,6 +922,7 @@ fn filtered_images_keep_their_dimensions() {
 
 /// Recording may outlive the caller's image handle. Each short-lived image
 /// must still sample its own pixels when the accumulated commands replay.
+#[test]
 fn transient_images_keep_their_own_pixels() {
     use flui_painting::paint::Image;
 
@@ -1345,6 +947,7 @@ fn transient_images_keep_their_own_pixels() {
     }
 }
 
+#[test]
 fn viewport_bindings_survive_resize_before_submit() {
     use flui_painting::{paint::Paint, styling::Color};
     let (device, queue) = test_device_and_queue();
@@ -1417,6 +1020,7 @@ fn viewport_bindings_survive_resize_before_submit() {
     );
 }
 
+#[test]
 fn cached_image_draws_keep_their_own_scissors() {
     use flui_painting::paint::{Clip, Image};
     let (device, queue) = test_device_and_queue();
@@ -1455,6 +1059,7 @@ fn cached_image_draws_keep_their_own_scissors() {
     );
 }
 
+#[test]
 fn offscreen_only_flushes_freeze_viewport_after_resize() {
     use flui_painting::paint::Paint;
     let (device, queue) = test_device_and_queue();
@@ -1561,6 +1166,7 @@ fn tess_quad(painter: &mut FramePainter, rect: Rect<f64>, color: flui_painting::
     );
 }
 
+#[test]
 fn tess_merge_preserves_order_and_clip_boundaries() {
     use flui_foundation::geometry::RRect;
     use flui_painting::{paint::Clip, paint::Paint, styling::Color};
@@ -1660,6 +1266,7 @@ fn soft_clip() -> flui_foundation::geometry::RRect {
 
 /// A device without dual-source blending refuses unsupported direct coverage
 /// instead of publishing wrong pixels, and the same public painter recovers.
+#[test]
 fn featureless_direct_aa_refusal_recovers() {
     use flui_painting::{paint::BlendMode, paint::Clip, paint::Paint, styling::Color};
     let (device, queue) = test_device_and_queue();
@@ -1738,6 +1345,7 @@ fn featureless_direct_aa_refusal_recovers() {
 
 /// A device that binds two uniform buffers a fragment stage draws under a
 /// clip mask, which takes none of its own to resolve, and fills by an image and by a program.
+#[test]
 fn a_device_of_two_fragment_uniforms_draws_under_a_clip_mask() {
     use flui_painting::{paint::Clip, paint::Paint, styling::Color};
     let instance =
@@ -1878,6 +1486,7 @@ fn a_device_of_two_fragment_uniforms_draws_under_a_clip_mask() {
 
 /// Binary bounds coverage needs no readable destination: fixed-function
 /// Porter-Duff blending writes the inside and discards the outside mask.
+#[test]
 fn view_only_hard_group_blends() {
     use flui_painting::{paint::Paint, styling::Color};
     let (device, queue) = test_device_and_queue();
@@ -1910,6 +1519,7 @@ fn view_only_hard_group_blends() {
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
+#[test]
 fn limited_mrt_coverage_refusal_recovers() {
     use flui_painting::{paint::BlendMode, paint::Clip, paint::Paint, styling::Color};
     let instance =
@@ -2002,6 +1612,7 @@ fn limited_mrt_coverage_refusal_recovers() {
     }
 }
 
+#[test]
 fn invalid_texture_target_recovers() {
     use flui_painting::{paint::Paint, styling::Color};
     let (device, queue) = test_device_and_queue();
@@ -2078,72 +1689,6 @@ fn invalid_texture_target_recovers() {
     assert_eq!(pixel_at(&pixels, 32, 16, 16), [0, 255, 0, 255]);
 }
 
-#[test]
-fn painter_vertices_use_effective_colors_for_compositing() {
-    let cases: [(&str, fn()); 23] = [
-        ("uniform translucent", vertex_alpha::uniform_translucent),
-        (
-            "Canvas uniform translucent",
-            vertex_alpha::canvas_uniform_translucent,
-        ),
-        ("mixed alpha", vertex_alpha::mixed_alpha),
-        ("Canvas mixed alpha", vertex_alpha::canvas_mixed_alpha),
-        ("zero alpha", vertex_alpha::zero_alpha),
-        ("Canvas zero alpha", vertex_alpha::canvas_zero_alpha),
-        ("all opaque", vertex_alpha::all_opaque),
-        ("Canvas all opaque", vertex_alpha::canvas_all_opaque),
-        (
-            "opaque vertex colors under fractional clip",
-            vertex_alpha::opaque_vertex_colors_under_fractional_clip,
-        ),
-        (
-            "opaque paint under fractional clip",
-            vertex_alpha::opaque_paint_under_fractional_clip,
-        ),
-        ("paint fallback", vertex_alpha::paint_fallback),
-        ("Canvas paint fallback", vertex_alpha::canvas_paint_fallback),
-        ("Src", vertex_alpha::src),
-        ("Canvas Src", vertex_alpha::canvas_src),
-        ("Clear", vertex_alpha::clear),
-        ("Canvas Clear", vertex_alpha::canvas_clear),
-        ("Plus", vertex_alpha::plus),
-        ("Canvas Plus", vertex_alpha::canvas_plus),
-        ("Multiply", vertex_alpha::multiply),
-        ("Canvas Multiply", vertex_alpha::canvas_multiply),
-        ("parent opacity", vertex_alpha::parent_opacity),
-        ("Canvas parent opacity", vertex_alpha::canvas_parent_opacity),
-        (
-            "invalid input keeps sibling",
-            vertex_alpha::invalid_input_keeps_sibling,
-        ),
-    ];
-    let mut failures = Vec::new();
-    for (name, case) in cases {
-        if flui_foundation::panic::catch(case).is_err() {
-            failures.push(name);
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "vertex color rows failed: {failures:?}"
-    );
-}
-
-#[test]
-fn painter_solid_shaders_use_effective_colors_for_compositing() {
-    let mut failures = Vec::new();
-    for &(name, case) in solid_shader::CASES {
-        if flui_foundation::panic::catch(case).is_err() {
-            failures.push(name);
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "Solid shader rows failed: {failures:?}"
-    );
-}
-
-/// An arc drawn under a rounded clip names that clip's slot of the segment's
 /// clip table, as every other instanced shape does, and one drawn outside it
 /// names slot 0; the clipped arc draws inside the clip and not outside it
 /// (ADR-0427 §2).

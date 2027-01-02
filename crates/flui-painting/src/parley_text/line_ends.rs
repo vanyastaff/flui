@@ -30,6 +30,8 @@
 //!
 //! Parley's breaker is asked there.
 
+use std::ops::Range;
+
 use flui_foundation::ShortSort as _;
 use parley::layout::{
     Alignment, AlignmentOptions, BreakReason, Cluster, Line, PositionedLayoutItem, YieldData,
@@ -37,9 +39,10 @@ use parley::layout::{
 use parley::{GlyphRun, Layout};
 use smallvec::SmallVec;
 
+use super::breaks::Breaks;
 use super::cut::{Unit, units_of};
 use super::indent::{After, Indent, box_for};
-use super::shape::{Hyphen, Hyphenated, SOFT_HYPHEN, Unpainted, longest_line};
+use super::shape::{Hyphen, Hyphenated, NoBrush, SOFT_HYPHEN, longest_line};
 use super::stable_widths::{StableWidths, is_wrapped};
 use crate::text_boundaries::is_line_break;
 
@@ -53,7 +56,7 @@ pub(super) fn hangs(c: char) -> bool {
 /// shaped clusters where this one is a grapheme. `None` where the two may be added in
 /// another order, which rounds otherwise: more than one glyph of what they share
 /// moves the pen.
-fn step(cluster: &Cluster<'_, Unpainted>, bytes: usize) -> Option<f32> {
+fn step(cluster: &Cluster<'_, NoBrush>, bytes: usize) -> Option<f32> {
     if cluster.is_ligature_continuation() {
         // The ligature's first grapheme takes the whole of it.
         return Some(0.0);
@@ -78,7 +81,7 @@ fn step(cluster: &Cluster<'_, Unpainted>, bytes: usize) -> Option<f32> {
 /// By how much `cluster` moves the pen where the clusters of a line are added up: the first of a
 /// ligature by the whole of it, as Parley adds it, and the others by nothing. Their shares of it round
 /// apart.
-pub(super) fn advance_in_line(cluster: &Cluster<'_, Unpainted>) -> f32 {
+pub(super) fn advance_in_line(cluster: &Cluster<'_, NoBrush>) -> f32 {
     if cluster.is_ligature_continuation() {
         return 0.0;
     }
@@ -91,8 +94,8 @@ pub(super) fn advance_in_line(cluster: &Cluster<'_, Unpainted>) -> f32 {
 /// The clusters of `line` in the order of its text: its runs come in visual order,
 /// a run's clusters in the text's.
 pub(super) fn in_text_order<'l>(
-    line: &Line<'l, Unpainted>,
-) -> impl Iterator<Item = Cluster<'l, Unpainted>> + use<'l> {
+    line: &Line<'l, NoBrush>,
+) -> impl Iterator<Item = Cluster<'l, NoBrush>> + use<'l> {
     let mut runs: SmallVec<[_; 4]> = line.runs().collect();
     runs.sort_short_by_key(|run| run.text_range().start);
     runs.into_iter().flat_map(|run| run.clusters())
@@ -113,15 +116,15 @@ pub(super) struct Reach {
 /// reach: the sum [`LineEnds::lines_at`] answers with. The clusters of a `justified`
 /// paragraph are stretched, and tell no sum.
 pub(super) fn lines_reach(
-    layout: &Layout<Unpainted>,
+    layout: &Layout<NoBrush>,
     of: Hyphenated<'_>,
     kept: usize,
     width: f32,
     justified: bool,
 ) -> Reach {
     let hyphen =
-        |line: &Line<'_, Unpainted>| Hyphen::ending(line, of).map_or(0.0, |hyphen| hyphen.advance);
-    let visible = |line: &Line<'_, Unpainted>| {
+        |line: &Line<'_, NoBrush>| Hyphen::ending(line, of).map_or(0.0, |hyphen| hyphen.advance);
+    let visible = |line: &Line<'_, NoBrush>| {
         let metrics = line.metrics();
         metrics.advance - metrics.hanging_advance + hyphen(line)
     };
@@ -174,7 +177,7 @@ pub(super) const ROUNDED: f32 = 1.0 / 16_384.0;
 
 /// The breaker's sum of `line`, a line of `text`, up to its last cluster that does not
 /// hang; `None` where a cluster does not tell its [`step`].
-fn visible_sum(line: &Line<'_, Unpainted>, text: &str) -> Option<f32> {
+fn visible_sum(line: &Line<'_, NoBrush>, text: &str) -> Option<f32> {
     let range = line.text_range();
     let text = text.get(range.clone())?;
     let shown = text.trim_end_matches(hangs);
@@ -198,7 +201,7 @@ fn visible_sum(line: &Line<'_, Unpainted>, text: &str) -> Option<f32> {
 
 /// The sum of the clusters of `line` that `shown`, its text from byte `start` on, is made
 /// of; `None` where one does not tell its [`step`].
-fn added_up(line: &Line<'_, Unpainted>, shown: &str, start: usize) -> Option<f32> {
+fn added_up(line: &Line<'_, NoBrush>, shown: &str, start: usize) -> Option<f32> {
     let end = start + shown.len();
     in_text_order(line)
         .map(|cluster| (cluster.text_range(), cluster))
@@ -229,7 +232,7 @@ fn before_last(sum: f32, last: f32) -> Option<f32> {
 enum Last {
     /// Whitespace, which hangs past the line's end.
     Space,
-    /// Part of a word that a line edge there changes.
+    /// What a line edge there changes: part of a word, or white space whose shaper says so.
     Word,
     /// Part of a word that stays as it is with a line edge there.
     Clean,
@@ -325,6 +328,29 @@ impl Lines {
     }
 }
 
+/// A cluster of a text whose shaper says what a line edge beside it does.
+pub(super) struct Step {
+    /// By how much it moves the pen, the first of a ligature by all of it.
+    pub(super) advance: f32,
+    /// How long it is in the text.
+    pub(super) bytes: usize,
+    /// Whether a line edge before it may change a cluster beside that.
+    pub(super) joined: bool,
+    /// Whether it is drawn with the one before it.
+    pub(super) goes_on: bool,
+}
+
+/// What a line holds of its text, by number and by length.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct LineSpan {
+    pub(super) clusters: Range<usize>,
+    pub(super) bytes: Range<usize>,
+    /// How far its clusters move the pen among the others.
+    pub(super) advance: f32,
+    /// How many of them, at its end, are white space, which hangs.
+    pub(super) hanging: usize,
+}
+
 /// The text of a table after some of its lines.
 pub(super) struct Rest<'e> {
     /// What an ellipsis may hide of it.
@@ -369,11 +395,7 @@ impl LineEnds {
     /// by a sum of its own, a line may end inside one, the
     /// runs give lines boxes of several heights, or a word changes at a line's edge.
     /// With `cut` it holds the units an ellipsis may hide too.
-    pub(super) fn read(
-        mut layout: Layout<Unpainted>,
-        of: Hyphenated<'_>,
-        cut: bool,
-    ) -> Option<Self> {
+    pub(super) fn read(mut layout: Layout<NoBrush>, of: Hyphenated<'_>, cut: bool) -> Option<Self> {
         if layout.lines().any(|line| is_wrapped(line.break_reason())) {
             // An edge inside the text has the clusters beside it shaped anew.
             layout.break_all_lines(None);
@@ -396,7 +418,7 @@ impl LineEnds {
     }
 
     /// As [`read`](Self::read) finds them in a layout none of whose lines wrapped.
-    fn of(layout: &Layout<Unpainted>, of: Hyphenated<'_>) -> Option<Self> {
+    fn of(layout: &Layout<NoBrush>, of: Hyphenated<'_>) -> Option<Self> {
         if !has_one_line_box(layout) {
             return None;
         }
@@ -455,12 +477,93 @@ impl LineEnds {
         })
     }
 
+    /// The places the lines of `text`, a text of one style of which `steps` are the clusters, each a
+    /// character, may end. Its shaper tells what a line edge changes, so nothing is broken to find out:
+    /// white space at the end of a line hangs further than its step by `hangs_further` at most. `None`
+    /// where a line may end inside a ligature.
+    pub(super) fn of_steps(
+        steps: impl Iterator<Item = Step>,
+        text: &str,
+        breaks: &Breaks,
+        hangs_further: f32,
+    ) -> Option<Self> {
+        let mut opportunities = breaks.places(text).skip_while(|&at| at == 0).peekable();
+        let mut ends = Vec::new();
+        let mut advances = Vec::with_capacity(steps.size_hint().0);
+        let mut here = End {
+            clusters: 0,
+            shown: 0,
+            characters: 0,
+            bytes: 0,
+            last: Last::Break,
+        };
+        let mut start = 0;
+        for step in steps {
+            if opportunities.next_if_eq(&start).is_some() {
+                if step.goes_on {
+                    return None;
+                }
+                ends.push(End {
+                    last: match here.last {
+                        _ if step.joined => Last::Word,
+                        Last::Word => Last::Clean,
+                        last => last,
+                    },
+                    ..here
+                });
+            }
+            let end = start + step.bytes;
+            advances.push(step.advance);
+            here.clusters += 1;
+            here.characters += 1;
+            here.bytes = u32::try_from(end).ok()?;
+            here.last = if text[start..end].chars().all(hangs) {
+                Last::Space
+            } else {
+                here.shown = here.clusters;
+                Last::Word
+            };
+            start = end;
+        }
+        // The last place is the end of the text. One before it was missed: it is inside a cluster.
+        if opportunities.next() != Some(text.len()) || here.clusters == 0 {
+            return None;
+        }
+        ends.push(End {
+            last: Last::Break,
+            ..here
+        });
+        Some(Self {
+            ends: ends.into_boxed_slice(),
+            steps: advances.into_boxed_slice(),
+            units: Box::default(),
+            hangs_further,
+        })
+    }
+
+    /// What each line in a box `width` wide holds, where [`lines_at`](Self::lines_at) finds them.
+    pub(super) fn spans(&self, width: f32) -> impl Iterator<Item = LineSpan> + '_ {
+        let (mut clusters, mut bytes) = (0, 0);
+        self.lines(width, Indent::NONE).flatten().map(move |line| {
+            let end = line.end;
+            let shown = end.shown.max(clusters);
+            let span = LineSpan {
+                clusters: clusters as usize..end.clusters as usize,
+                bytes: bytes as usize..end.bytes as usize,
+                advance: line.whole,
+                hanging: (end.clusters - shown) as usize,
+            };
+            (clusters, bytes) = (end.clusters, end.bytes);
+            span
+        })
+    }
+
     /// Whether Parley breaks each word off in a box as wide as the word's own sum,
     /// with clusters as wide as they are among the others. An edge after whitespace
     /// changes that whitespace alone, unless the face places a letter by what stands
     /// past the space beside it: a line that ends there is then not as wide as its
     /// words are in one that goes on.
-    fn stand_alone(&mut self, layout: &mut Layout<Unpainted>) -> bool {
+    fn stand_alone(&mut self, layout: &mut Layout<NoBrush>) -> bool {
         let words = self.ends.iter().filter(|end| end.last != Last::Word);
         let (mut all_kept, mut further) = (true, 0.0_f32);
         let apart = self.set_apart(layout, words, |kept, past| {
@@ -478,7 +581,7 @@ impl LineEnds {
     /// ones after it. `false` where they are other pieces after all.
     fn set_apart<'e>(
         &self,
-        layout: &mut Layout<Unpainted>,
+        layout: &mut Layout<NoBrush>,
         ends: impl Iterator<Item = &'e End> + Clone,
         mut each: impl FnMut(bool, f32),
     ) -> bool {
@@ -548,7 +651,7 @@ impl LineEnds {
     /// the two before it or past it, which an edge beside the one between reaches too. Ideographs of
     /// nearly every face stand so, and a hyphen the face does not kern. A soft hyphen is not one of
     /// them, since it shows a hyphen where a line ends with it.
-    fn find_clean_edges(&mut self, layout: &mut Layout<Unpainted>, of: Hyphenated<'_>) {
+    fn find_clean_edges(&mut self, layout: &mut Layout<NoBrush>, of: Hyphenated<'_>) {
         if self.ends.iter().all(|end| end.last != Last::Word) {
             return;
         }
@@ -727,7 +830,7 @@ impl LineEnds {
         width: f32,
         indent: Indent,
         above: usize,
-        layout: &mut Layout<Unpainted>,
+        layout: &mut Layout<NoBrush>,
         aligned: Option<(Alignment, f32)>,
     ) {
         // Parley aligns the lines when the breaker goes.
@@ -768,7 +871,7 @@ impl LineEnds {
 /// it holds. A line is as tall as the boxes of the spans on it, a box as tall as
 /// the span's first font at its size makes it, and as an inline box on it, so a
 /// layout with one of those answers no.
-fn has_one_line_box(layout: &Layout<Unpainted>) -> bool {
+fn has_one_line_box(layout: &Layout<NoBrush>) -> bool {
     if layout.inline_boxes().len() > 0 {
         return false;
     }
@@ -779,7 +882,7 @@ fn has_one_line_box(layout: &Layout<Unpainted>) -> bool {
             PositionedLayoutItem::GlyphRun(run) => Some(run),
             PositionedLayoutItem::InlineBox(_) => None,
         })
-        .map(|run: GlyphRun<'_, Unpainted>| (run.span_metrics(), run.run().font_size()));
+        .map(|run: GlyphRun<'_, NoBrush>| (run.span_metrics(), run.run().font_size()));
     let Some(first) = of_runs.next() else {
         return true;
     };

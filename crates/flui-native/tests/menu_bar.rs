@@ -8,9 +8,9 @@ use flui_native::testing::{HeadlessHostWindow, HeadlessPlatform};
 use flui_platform::menu::{
     BarPlace, MenuBarEvent, MenuBarMenus, MenuBarPicture, MenuCommand, MenuTable,
 };
+use flui_platform::testing::HandlerCall;
 use flui_platform::{WindowCapabilities, WindowCommand, WindowOptions};
 use flui_testing::window_commands::AdmitAndApply as _;
-use flui_testing::window_handler::HandlerCall;
 
 use crate::Opened;
 

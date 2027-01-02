@@ -182,7 +182,7 @@ impl Image {
                 source_size,
             });
         }
-        let Decoded {
+        let DecodedSource {
             image,
             translucent,
             profile,
@@ -269,7 +269,7 @@ fn rgba8_at(
 /// A source decoded at its own size and depth, as it is stored, what names its
 /// colour (the ICC profile it carries and a PNG's `cICP` code points), and the turn
 /// its Exif asks for.
-pub(super) struct Decoded {
+pub(super) struct DecodedSource {
     pub(super) image: image::DynamicImage,
     /// Whether a pixel may let anything through: an opaque source decodes with an alpha
     /// channel too, and reduces without weighing by it.
@@ -331,7 +331,7 @@ impl SourceColour {
 /// decoded, with what names its colour. A PNG decodes through `png`, a JPEG through
 /// `zune-jpeg`, and every other format, with the JPEGs `image_jpeg` leaves, through
 /// `image`.
-fn decode_full(bytes: &[u8]) -> Result<Decoded, ImageDecodeError> {
+fn decode_full(bytes: &[u8]) -> Result<DecodedSource, ImageDecodeError> {
     use image::ImageDecoder as _;
 
     let limit = MAX_DECODED_IMAGE_BYTES;
@@ -339,9 +339,9 @@ fn decode_full(bytes: &[u8]) -> Result<Decoded, ImageDecodeError> {
         return super::image_png::decode(bytes, limit);
     }
     if is_jpeg(bytes)
-        && let Some(decoded) = super::image_jpeg::decode(bytes, limit)
+        && let Some(decoded_source) = super::image_jpeg::decode(bytes, limit)
     {
-        return decoded;
+        return decoded_source;
     }
     let malformed = |error: image::ImageError| match error {
         image::ImageError::Limits(_) => ImageDecodeError::TooLarge {
@@ -377,7 +377,7 @@ fn decode_full(bytes: &[u8]) -> Result<Decoded, ImageDecodeError> {
     let turn = decoder.orientation().map_or_default(Turn::from);
     let translucent = decoder.color_type().has_alpha();
     let image = image::DynamicImage::from_decoder(decoder).map_err(malformed)?;
-    Ok(Decoded {
+    Ok(DecodedSource {
         image,
         translucent,
         profile,

@@ -655,9 +655,8 @@ pub(crate) fn a_poisoned_leaf_stands_in_with_its_last_committed_size_not_zero() 
 
     // Pass 2: re-arm the leaf specifically (it must be re-armed before the
     // failing pass, or nothing below even runs) and fail it. The frame as a
-    // whole still completes `Ok`: a descendant failure is swallowed by the
-    // parent's child-layout callback, which hands the parent `Size::ZERO`
-    // and records the failure against the leaf's retry budget.
+    // whole still completes `Ok`: the leaf, which asked, is laid out alone
+    // and fails for good, so its parent is served the stand-in at once.
     panic.store(true, Ordering::Relaxed);
     size_on_success.set(s2);
     run.owner_mut().mark_needs_layout(leaf);
@@ -670,7 +669,7 @@ pub(crate) fn a_poisoned_leaf_stands_in_with_its_last_committed_size_not_zero() 
     assert!(run.owner().is_layout_poisoned(leaf));
     assert_eq!(calls.load(Ordering::Relaxed), 2);
     assert!(node(&run, parent).geometry_degraded());
-    assert_eq!(run.box_geometry(parent), Size::new(10.0, 10.0));
+    assert_eq!(run.box_geometry(parent), Size::new(40.0, 50.0));
 
     // Pass 3: fix the condition (the leaf would now succeed at S2 if
     // re-attempted) but re-invalidate only the PARENT — not the leaf (that

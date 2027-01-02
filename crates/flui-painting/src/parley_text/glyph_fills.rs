@@ -69,7 +69,7 @@ impl GlyphFills {
         if !spans.differ {
             return Self::default();
         }
-        let mut fills = Collected {
+        let mut fills = CollectedFills {
             drawn,
             own: OwnFills {
                 spans: SmallVec::with_capacity(spans.count),
@@ -136,7 +136,7 @@ impl GlyphFills {
 }
 
 /// What the spans under one are, before anything is collected of them.
-struct Shaped {
+struct SpanShape {
     count: usize,
     /// Whether one sets another fill than the paragraph's.
     differ: bool,
@@ -144,27 +144,27 @@ struct Shaped {
 
 /// The shaped spans of `root` and under it, in a paragraph drawn in `drawn` where that is one
 /// colour.
-fn shaped_under(root: &TextSpan, drawn: Option<Color>) -> Shaped {
-    let mut shaped = Shaped {
+fn shaped_under(root: &TextSpan, drawn: Option<Color>) -> SpanShape {
+    let mut span_shape = SpanShape {
         count: usize::from(shaped_text(root).is_some()),
         differ: false,
     };
     for child in &root.children {
         let InlineSpan::Text(child) = child else {
             // A placeholder is shaped as one span, whose box takes no fill.
-            shaped.count += 1;
+            span_shape.count += 1;
             continue;
         };
         let own = child.style.as_ref().and_then(span_fill);
         let under = shaped_under(child, drawn);
-        shaped.count += under.count;
-        shaped.differ |= under.differ
+        span_shape.count += under.count;
+        span_shape.differ |= under.differ
             || own.is_some_and(|own| match own {
                 TextFill::Color(color) => Some(*color) != drawn,
                 TextFill::Gradient(_) => true,
             });
     }
-    shaped
+    span_shape
 }
 
 /// The text of `span`'s own, a span of the shaping, where it has some.
@@ -173,7 +173,7 @@ fn shaped_text(span: &TextSpan) -> Option<&str> {
 }
 
 /// The fills of a text as its spans are walked.
-struct Collected {
+struct CollectedFills {
     /// The colour the paragraph is drawn in, where it is one.
     drawn: Option<Color>,
     own: OwnFills,
@@ -182,7 +182,7 @@ struct Collected {
 }
 
 /// A fill a span sets, as it and the spans under it have it.
-struct Set<'t> {
+struct FillOverride<'t> {
     fill: &'t TextFill,
     /// Where the text it was set for starts.
     start: usize,
@@ -190,11 +190,16 @@ struct Set<'t> {
     place: Cell<Option<OwnFill>>,
 }
 
-impl Collected {
+impl CollectedFills {
     /// Adds `span` and the spans under it, `sets` being the fill `span` sets and `inherited` the
     /// one it has without. Only a fill some text shows is kept.
-    fn add(&mut self, span: &TextSpan, sets: Option<&TextFill>, inherited: Option<&Set<'_>>) {
-        let own = sets.map(|fill| Set {
+    fn add(
+        &mut self,
+        span: &TextSpan,
+        sets: Option<&TextFill>,
+        inherited: Option<&FillOverride<'_>>,
+    ) {
+        let own = sets.map(|fill| FillOverride {
             fill,
             start: self.bytes,
             place: Cell::new(None),
@@ -221,7 +226,7 @@ impl Collected {
 
     /// The fill of the next span, which has `set`: the paragraph's where that is drawn in the
     /// same colour.
-    fn place(&mut self, set: &Set<'_>) -> Option<OwnFill> {
+    fn place(&mut self, set: &FillOverride<'_>) -> Option<OwnFill> {
         let color = match set.fill {
             TextFill::Color(color) => *color,
             TextFill::Gradient(gradient) => {

@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-10-30)
 - **Date:** 2026-10-30
-- **Revised:** 2027-01-01: Amendment confirmation names `crates/flui-assets/tests/image_load.rs` directly.
+- **Revised:** 2027-01-01: Amendment confirmation names `crates/flui-assets/tests/image_load.rs` directly; 2027-01-01: the tests are named by the module that holds them.
 - **Superseded-by:** [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md),
   §3's keeping of a panicking closure's captures and of a failed IO future, and §4's payload
   retention, only: both are dropped normally.
@@ -138,7 +138,7 @@ pub enum BackgroundError { Refused(SpawnError), Cancelled, Panicked, OwnerRetire
   that, `release_background` resumes it, `run_background` runs the work now, held or not, and
   `pending_background` counts the work not finished; `pump_until_settled` counts it, and
   `time_to_next_frame` asks for a frame while work is runnable, not while a future is parked.
-  `LaidOut` has the same four methods.
+  A scenario tester's `TestPlatform` holds and releases it the same way.
 
 ### wasm32
 
@@ -268,7 +268,7 @@ pub trait HostIoPool: Send + Sync {
 
 ### Confirmation
 
-- `flui-runtime`'s `execution_lane_matrix`: `a_full_lane_wakes_its_waiters_when_work_leaves_it`
+- `flui-runtime`'s `execution::tests`: `a_full_lane_wakes_its_waiters_when_work_leaves_it`
   (a repoll holds one place, a panicking waker does not cost the rest their wake),
   `a_dropped_wait_lets_go_of_its_waker`, `shutdown_wakes_a_waiter_for_room` (a wait on the
   window and a wait on a full host pool).

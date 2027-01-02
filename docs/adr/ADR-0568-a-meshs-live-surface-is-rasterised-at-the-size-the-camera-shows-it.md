@@ -80,7 +80,7 @@ comes to its own size leaves the rest to the other. The engine holds a side to 4
 ### §3 The engine
 
 `begin_mesh_surface` multiplies the device scale of each axis by the zoom. A surface with a zoom is recorded
-as under a moving transform (`Motion::Moving`): its scale changes with the camera and no texel of it is a
+as under a moving transform (`TransformMotion::Moving`): its scale changes with the camera and no texel of it is a
 pixel, so its glyphs are the distance fields ADR-0430 §1 gives a projection, one slot of the atlas at
 every step. A surface inside a zoomed one does the same, because its scale changes with the one around it. Any
 other surface of its own size records at rest.

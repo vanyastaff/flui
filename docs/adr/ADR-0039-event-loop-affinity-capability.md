@@ -251,7 +251,7 @@ window, and `run_resident(factory)` builds each from an owner-local
 `FnMut(&AppHandle) -> V`. A resident run starts services without a window,
 fonts or a GPU; `ExitPolicy::ExplicitQuit` keeps an empty loop alive (last-window exit
 stays the default). `AppHandle` sends only show and quit intents; a
-`WindowRequest` reply uses a claim slot for the result, not for native
+`MainWindowReceipt` reply uses a claim slot for the result, not for native
 resource ownership, so dropping the receiver does not cancel an accepted show.
 Show requests admitted during disposal reserve the next generation; quit
 cancels active and queued generations. A successful reply proves installation

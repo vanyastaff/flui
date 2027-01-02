@@ -11,8 +11,10 @@ use std::panic::Location;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::MotionOverride;
-use flui_foundation::geometry::DevicePixelRatio;
+use flui_animation::{AnimationRegistry, MotionOverride};
+use flui_foundation::geometry::{Bounds, DevicePixelRatio};
+use flui_foundation::inspect::{self, SnapshotError, SnapshotNode, SnapshotQuery};
+use flui_foundation::panic::FirstPanic;
 use flui_foundation::{PopupId, PressId};
 use flui_interaction::focus::FocusManager;
 use flui_interaction::ids::InputSurface;
@@ -25,24 +27,31 @@ use flui_platform::popup::{PopupArea, PopupEvent, PopupShow};
 use flui_platform::text::store::TextStoreStatus;
 use flui_platform::{
     BackGestureEvent, Cursor, DisplayId, DragDropEvent, InsetCurve, KeyboardPlacement,
-    PlatformInput, PlatformWindow, SoftKeyboard, SystemNotice, SystemPreferences,
-    WindowExecutionState, WindowInsets,
+    PlatformInput, PlatformWindow, SessionEndAnswer, SessionEndPhase, SoftKeyboard, SystemNotice,
+    SystemPreferences, TargetPlatform, WindowCommand, WindowExecutionState, WindowInsets,
 };
+use flui_rendering::pipeline::PipelineCell;
 use flui_runtime::presentation::{PointerResampling, PointerResamplingError};
+use flui_scheduler::PostFrameHandle;
 use flui_semantics::SemanticsAnchor;
 use flui_semantics::arguments::WrongArguments;
 use flui_semantics::platform::AccessibilityActionListener;
 use flui_semantics::{ActionOutcome, SemanticsActionInvocation};
-use flui_view::CloseReason;
+use flui_view::__runtime::BuildOwner;
 use flui_view::navigation::{NavigationIntent, NavigationRefused, OpenUrlRefused};
+use flui_view::{CloseReason, Reactive, WriterSource};
 
-use super::headless::{Headless, Observed};
+use super::error::TestError;
+use super::headless::{Headless, ObservedWindow};
 use super::target::Target;
 use super::tester::Tester;
 use crate::a11y::{A11yTree, ActionRequest, InvokeActionError, NodeId, invoke_semantics_action};
 use crate::host::{
     FakeHaptics, HeadlessHost, HeadlessOsDrags, ScriptedClipboard, ScriptedPrimarySelection,
+    UnshownFrame,
 };
+use crate::window_commands::AdmitAndApply as _;
+use flui_platform::testing::RecordingTextStoreHost;
 
 /// What the platform reports to a [`Headless`] tester's window, lent by [`Tester::platform`].
 ///
@@ -70,6 +79,21 @@ where
     tester: &'t mut Tester<Headless<S>>,
 }
 
+/// A tree of the window that [`TestPlatform::snapshot`] reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SnapshotTree {
+    /// The elements the views mounted, the root scopes of the runtime included: each is named by
+    /// its view and links to its render object.
+    Elements,
+    /// The committed render objects, each linked to the semantics node it contributes to while
+    /// semantics is enabled.
+    Render,
+    /// The layers of the scene last presented. A boundary keeps its id across the frames that
+    /// leave it alone.
+    Layers,
+}
+
 impl<S> std::fmt::Debug for TestPlatform<'_, S>
 where
     Headless<S>: Target,
@@ -86,8 +110,8 @@ where
     Headless<S>: Target,
 {
     /// The platform of the tester's window, for writing what it reports: the system preferences,
-    /// the motion policy, and whether the window is focused or shown. Closing the window is not
-    /// among them, since that retires the runtime the tester runs.
+    /// the motion policy, window focus, visibility, close and quit requests, session end, and
+    /// mobile background/foreground transitions.
     pub fn platform(&mut self) -> TestPlatform<'_, S> {
         TestPlatform { tester: self }
     }
@@ -266,6 +290,138 @@ where
         })
     }
 
+    /// The user quits the application, as `AppHandle::request_quit` and AppKit's Dock Quit ask
+    /// it (ADR-0350 §1): the frame after asks the window, as for a programmatic close; a refusal
+    /// its guard records defers the quit until the hold is released, a refusal without one
+    /// cancels it, and a quit nothing holds closes the window and writes what the documents
+    /// published.
+    #[track_caller]
+    pub fn request_quit(&mut self) -> &mut Self {
+        self.report("platform.request_quit", |host| {
+            host.request_quit();
+        })
+    }
+
+    /// The operating system ends the user's session, as the platform the window names does it
+    /// ([`HeadlessHost::end_session`]): on a desktop the session-ended notice reaches the
+    /// application, the window commits its composition and closes past every hold, and what the
+    /// documents published is written; on a phone the notice and the write leave the window open.
+    /// In a window that plays a browser's page ([`TestWindow::in_browser`](super::TestWindow::in_browser)),
+    /// the notice alone reaches the application and the window stays open.
+    #[track_caller]
+    pub fn end_session(&mut self) -> SessionEndAnswer {
+        self.query("platform.end_session", |host| {
+            host.end_session(SessionEndPhase::Ending)
+        })
+    }
+
+    /// The application leaves the screen on a phone, in the order Android and UIKit report it:
+    /// the window loses focus, its execution is suspended, it is hidden, and then the session's
+    /// end is announced once for the trip (ADR-0350 §2). The window stays open;
+    /// [`foreground`](Self::foreground) brings it back.
+    ///
+    /// # Errors
+    ///
+    /// [`TestError::NotAPhone`] for a window that names no phone (only Android and iOS outside a
+    /// browser leave the screen this way), [`TestError::InBackground`] while the application is
+    /// already in the background, or [`TestError::Agent`] once the test has ended.
+    #[track_caller]
+    pub fn try_background(&mut self) -> Result<SessionEndAnswer, TestError> {
+        let (step, _running) = self.tester.begin("platform.background", Location::caller());
+        self.check_phone(&step)?;
+        if self.tester.connection().in_background() {
+            return Err(TestError::InBackground {
+                diagnosis: Box::new(self.tester.diagnosis(&step, Vec::new(), Vec::new())),
+            });
+        }
+        let mut first = FirstPanic::new();
+        let answer = match self.tester.connection_of_step().host_mut() {
+            Ok(host) => {
+                let window = host.primary_window();
+                first.contain(|| host.set_window_focused(false));
+                first.contain(|| {
+                    host.set_window_execution(window, WindowExecutionState::Suspended);
+                });
+                first.contain(|| host.set_window_visible(false));
+                first.contain(|| host.end_session(SessionEndPhase::Ending))
+            }
+            Err(error) => return Err(self.tester.failed(&step, error)),
+        };
+        self.tester.connection_of_step().set_in_background(true);
+        first.resume();
+        let answer = answer.expect("BUG: end_session returned when no step panicked");
+        Ok(self.tester.returned(&step, answer))
+    }
+
+    /// [`try_background`](Self::try_background), panicking at its caller with its refusal.
+    ///
+    /// # Panics
+    ///
+    /// When `try_background` refuses, or with the first panic of a notice subscriber or write.
+    #[track_caller]
+    pub fn background(&mut self) -> SessionEndAnswer {
+        let result = self.try_background();
+        self.tester.raised(result)
+    }
+
+    /// The application comes back to the screen on a phone, in the order Android and UIKit
+    /// report it: the window is shown, its execution runs again, and it takes focus.
+    ///
+    /// # Errors
+    ///
+    /// [`TestError::NotAPhone`] for a window that names no phone, [`TestError::InForeground`]
+    /// when the application is not in the background, or [`TestError::Agent`] once the test has
+    /// ended.
+    #[track_caller]
+    pub fn try_foreground(&mut self) -> Result<(), TestError> {
+        let (step, _running) = self.tester.begin("platform.foreground", Location::caller());
+        self.check_phone(&step)?;
+        if !self.tester.connection().in_background() {
+            return Err(TestError::InForeground {
+                diagnosis: Box::new(self.tester.diagnosis(&step, Vec::new(), Vec::new())),
+            });
+        }
+        let mut first = FirstPanic::new();
+        match self.tester.connection_of_step().host_mut() {
+            Ok(host) => {
+                let window = host.primary_window();
+                first.contain(|| host.set_window_visible(true));
+                first.contain(|| {
+                    host.set_window_execution(window, WindowExecutionState::Running);
+                });
+                first.contain(|| host.set_window_focused(true));
+            }
+            Err(error) => return Err(self.tester.failed(&step, error)),
+        }
+        self.tester.connection_of_step().set_in_background(false);
+        first.resume();
+        self.tester.returned(&step, ());
+        Ok(())
+    }
+
+    /// [`try_foreground`](Self::try_foreground), panicking at its caller with its refusal.
+    ///
+    /// # Panics
+    ///
+    /// When `try_foreground` refuses.
+    #[track_caller]
+    pub fn foreground(&mut self) {
+        let result = self.try_foreground();
+        self.tester.raised(result);
+    }
+
+    fn check_phone(&mut self, step: &super::Step) -> Result<(), TestError> {
+        let platform = self.tester.connection().platform();
+        let in_browser = self.tester.connection().in_browser();
+        match platform {
+            Some(TargetPlatform::Android | TargetPlatform::iOS) if !in_browser => Ok(()),
+            other => Err(TestError::NotAPhone {
+                platform: other.unwrap_or(TargetPlatform::Unknown),
+                diagnosis: Box::new(self.tester.diagnosis(step, Vec::new(), Vec::new())),
+            }),
+        }
+    }
+
     /// The user goes back with the system's own gesture or button (Android's Back, a browser's),
     /// answering whether the window took it: where it did not, the system leaves the application.
     /// The page it pops is built by the next frame.
@@ -282,6 +438,184 @@ where
     pub fn back_gesture(&mut self, event: BackGestureEvent) -> bool {
         self.query("platform.back_gesture", |host| {
             host.simulate_back_gesture(host.primary_window(), event)
+        })
+    }
+
+    /// The registry the window's frames tick, which `AnimationRegistryScope` gives the widgets: a
+    /// controller the test owns is built on it to run with the window, and it counts what is
+    /// registered.
+    ///
+    /// ```
+    /// use std::rc::Rc;
+    /// use std::time::Duration;
+    ///
+    /// use flui_animation::{Animation as _, AnimationController};
+    /// use flui_testing::scenario::Tester;
+    /// use flui_widgets::{FadeTransition, SizedBox};
+    ///
+    /// let mut t = Tester::mount(SizedBox::shrink());
+    /// let fade = AnimationController::builder(Duration::from_millis(100))
+    ///     .build_on(Some(&t.platform().animation_registry()));
+    /// let opacity = Rc::new(fade.controller().clone());
+    /// t.replace_root(FadeTransition::new(opacity).child(SizedBox::shrink()));
+    /// fade.controller().forward()?;
+    /// t.settle();
+    /// assert_eq!(fade.controller().value(), 1.0);
+    /// t.finish();
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[track_caller]
+    pub fn animation_registry(&mut self) -> AnimationRegistry {
+        self.query("platform.animation_registry", |host| {
+            host.ui_runtime().animation_registry()
+        })
+    }
+
+    /// The window's post-frame queue, where a widget's state schedules what must run once the frame
+    /// has its geometry: a test puts a callback of its own there beside the widgets'.
+    #[track_caller]
+    pub fn post_frame_handle(&mut self) -> PostFrameHandle {
+        self.query("platform.post_frame_handle", |host| {
+            host.post_frame_handle()
+        })
+    }
+
+    /// The render pipeline of the window, for the fault a test plants there, such as a withdrawn
+    /// layout or an exhausted supply of semantics identities. What a frame produced is read from
+    /// [`Tester::frame`](super::Tester::frame).
+    #[track_caller]
+    pub fn pipeline_owner(&mut self) -> PipelineCell {
+        self.query("platform.pipeline_owner", |host| {
+            host.ui_runtime()
+                .widgets()
+                .pipeline_owner()
+                .expect("BUG: a mounted window has a pipeline")
+        })
+    }
+
+    /// A typed snapshot of one of the window's trees, its facts and fields kept as values and its
+    /// nodes linked across the trees. The same trees as an agent reads them, in text, are
+    /// [`Tester::inspect_widget_tree`](super::Tester::inspect_widget_tree) and
+    /// [`Tester::inspect_render_tree`](super::Tester::inspect_render_tree).
+    ///
+    /// # Errors
+    ///
+    /// [`SnapshotError::Gone`] when the query starts at a node that has left the tree, and
+    /// [`SnapshotError::Empty`] when the window has no such tree yet.
+    #[track_caller]
+    pub fn snapshot(
+        &mut self,
+        tree: SnapshotTree,
+        query: SnapshotQuery,
+    ) -> Result<SnapshotNode, SnapshotError> {
+        self.query("platform.snapshot", |host| match tree {
+            SnapshotTree::Elements => host.ui_runtime().widgets().inspect_elements(query),
+            SnapshotTree::Render => host
+                .ui_runtime()
+                .widgets()
+                .pipeline_owner()
+                .ok_or(SnapshotError::Empty)?
+                .inspect_render(query),
+            SnapshotTree::Layers => {
+                inspect::snapshot(host.sink().version().ok_or(SnapshotError::Empty)?, query)
+            }
+        })
+    }
+
+    /// Hands `plant` the owner of the window's builds, for the fault a test plants there before the
+    /// widgets under test are mounted, such as a request for a frame that fails or a post-frame
+    /// queue that refuses.
+    #[track_caller]
+    pub fn with_build_owner<R>(&mut self, plant: impl FnOnce(&mut BuildOwner) -> R) -> R {
+        self.query("platform.with_build_owner", |host| {
+            host.ui_runtime().widgets().with_build_owner_mut(plant)
+        })
+    }
+
+    /// The signals of the window's tree: a test makes one here, hands it to the widgets, and reads
+    /// who reads it. Written through [`writer`](Self::writer). A signal the test need not inspect
+    /// is a [`SharedSignal`](crate::fixture::SharedSignal).
+    #[track_caller]
+    pub fn signals(&mut self) -> Reactive {
+        self.query("platform.signals", |host| {
+            host.ui_runtime()
+                .widgets()
+                .with_build_owner(|owner| owner.signal_graph().clone())
+        })
+    }
+
+    /// What writes the [`signals`](Self::signals) of the window's tree outside any widget.
+    #[track_caller]
+    pub fn writer(&mut self) -> WriterSource {
+        self.query("platform.writer", |host| {
+            host.ui_runtime()
+                .widgets()
+                .with_build_owner(flui_view::__runtime::BuildOwner::writer_source)
+        })
+    }
+
+    /// What a hot reload asks of the window once the new code is in: the next
+    /// [`pump`](Tester::pump) builds, lays out and paints the whole tree anew, the state kept.
+    #[track_caller]
+    pub fn hot_reload(&mut self) -> &mut Self {
+        self.report("platform.hot_reload", |host| {
+            host.ui_runtime()
+                .command_sender()
+                .request_reassemble()
+                .expect("BUG: a mounted window takes commands");
+        })
+    }
+
+    /// Makes the window collect semantics from its next frame, as when assistive technology
+    /// connects. A window with an agent collects them from its first, for the agent to read.
+    #[track_caller]
+    pub fn enable_semantics(&mut self) -> &mut Self {
+        self.report("platform.enable_semantics", |host| host.enable_semantics())
+    }
+
+    /// Leaves the next `frames` frames unshown for the reason `how` names, as a surface does that
+    /// cannot take them: each renders, the window goes on showing what it showed, and the
+    /// application recovers as `how` says. 0 shows every frame again.
+    #[track_caller]
+    pub fn leave_unshown(&mut self, frames: u32, how: UnshownFrame) -> &mut Self {
+        self.report("platform.leave_unshown", |host| {
+            host.leave_unshown(frames, how);
+        })
+    }
+
+    /// How many times a frame goes back to build the rows its lists ask for before it leaves the
+    /// rest to the next frame. A frame of the window takes as many as it needs of a large number.
+    #[track_caller]
+    pub fn set_lazy_passes(&mut self, passes: usize) -> &mut Self {
+        self.report("platform.set_lazy_passes", |host| {
+            host.ui_runtime()
+                .widgets()
+                .with_build_owner_mut(|owner| owner.set_lazy_band_pass_budget_for_test(passes));
+        })
+    }
+
+    /// Keep background work from here on, such as the decode of an image, queued until
+    /// [`release_background`](Self::release_background): a frame between shows what waits for it.
+    #[track_caller]
+    pub fn hold_background(&mut self) -> &mut Self {
+        self.report("platform.hold_background", |host| {
+            host.hold_background();
+        })
+    }
+
+    /// Let the work [`hold_background`](Self::hold_background) kept go on.
+    #[track_caller]
+    pub fn release_background(&mut self) -> &mut Self {
+        self.report("platform.release_background", |host| {
+            host.release_background();
+        })
+    }
+
+    /// How many pieces of background work are queued or running.
+    #[track_caller]
+    pub fn pending_background(&mut self) -> usize {
+        self.query("platform.pending_background", |host| {
+            host.pending_background()
         })
     }
 
@@ -377,6 +711,16 @@ where
         })
     }
 
+    /// Whether the window says that closing it would lose work, as
+    /// [`HeadlessWindow::marks_unsaved_work`](crate::host::HeadlessWindow::marks_unsaved_work)
+    /// answers.
+    #[track_caller]
+    pub fn marks_unsaved_work(&mut self) -> bool {
+        self.query("platform.marks_unsaved_work", |host| {
+            host.window().marks_unsaved_work()
+        })
+    }
+
     /// The system puts the window in `mode`, as the user asks it to, as
     /// [`HeadlessHost::set_window_mode`] does.
     #[track_caller]
@@ -384,6 +728,17 @@ where
         self.report("platform.set_window_mode", |host| {
             let window = host.primary_window();
             host.set_window_mode(window, mode);
+        })
+    }
+
+    /// The application gives its window `frame`: the system's title bar, one of its own, or none.
+    /// The widgets hear of it in the next frame.
+    #[track_caller]
+    pub fn set_window_frame(&mut self, frame: flui_platform::WindowFrame) -> &mut Self {
+        self.report("platform.set_window_frame", |host| {
+            host.window()
+                .admit_and_apply(WindowCommand::SetFrame(frame))
+                .expect("BUG: a headless window takes every frame");
         })
     }
 
@@ -570,11 +925,29 @@ where
         })
     }
 
+    /// The text services the input method reads and edits the focused field through: which field's
+    /// store they serve, and every call the window made on them.
+    ///
+    /// # Panics
+    ///
+    /// Unless the window was made with [`TestWindow::text_services`](super::TestWindow::text_services):
+    /// any other window is told the text, and asks for none.
+    #[track_caller]
+    pub fn text_services(&mut self) -> Rc<RecordingTextStoreHost> {
+        self.query("platform.text_services", |host| {
+            host.text_store_host().cloned()
+        })
+        .expect("the window has no text services: make it with `TestWindow::text_services`")
+    }
+
     /// Whether the window has told the platform that a text field takes input, which shows a
     /// phone's keyboard and turns an input method on.
     #[track_caller]
     pub fn takes_text(&mut self) -> bool {
         self.query("platform.takes_text", |host| {
+            if let Some(services) = host.text_store_host() {
+                return services.focused_store().is_some();
+            }
             let calls = host.window().ime_allowed_calls();
             calls.is_some_and(|calls| calls.last() == Some(&true))
         })
@@ -586,7 +959,21 @@ where
     #[track_caller]
     pub fn text_field_status(&mut self) -> Option<TextStoreStatus> {
         self.query("platform.text_field_status", |host| {
+            if let Some(services) = host.text_store_host() {
+                return services.focused_store().map(|store| store.status());
+            }
             host.window().ime_field_statuses()?.pop()
+        })
+    }
+
+    /// Where the window last told the input method that the caret stands, which is where the
+    /// candidates of a composition open, in the window's logical pixels; `None` before a field took
+    /// input, and always under [`TestWindow::text_services`](super::TestWindow::text_services),
+    /// whose input method asks the field's store for the place.
+    #[track_caller]
+    pub fn text_caret_area(&mut self) -> Option<Bounds<f64>> {
+        self.query("platform.text_caret_area", |host| {
+            host.window().ime_cursor_areas()?.pop()
         })
     }
 
@@ -626,7 +1013,7 @@ where
     }
 }
 
-impl TestPlatform<'_, Observed> {
+impl TestPlatform<'_, ObservedWindow> {
     /// The accessibility tree the window last published to the platform's accessibility adapter,
     /// every update of it folded in: what a screen reader is told, in AccessKit's own terms. A
     /// [`Node`](flui_protocol::tree::Node) carries what an agent acts on; this is for the rest, such as a live

@@ -6,10 +6,10 @@ use flui_painting::paint::ImageFilter;
 use smallvec::SmallVec;
 
 use super::camera::{Camera, FLAT_GRID};
-use super::followers::Unresolved;
+use super::followers::UnresolvedReason;
 use super::reach::{Reach, mapped, translated};
 use crate::damage::sweep::Sweep;
-use crate::layer::{Layer, Motion, TransformLayer};
+use crate::layer::{Layer, TransformLayer, TransformMotion};
 use crate::scene::version::Address;
 use crate::track::TrackTime;
 
@@ -66,7 +66,7 @@ impl Link<'_> {
     pub(super) fn carried(&self) -> f64 {
         match self {
             Self::Matrix(layer)
-                if layer.motion() == Motion::Moving
+                if layer.motion() == TransformMotion::Moving
                     && layer.transform().flattened().as_translation().is_some() =>
             {
                 1.0
@@ -106,7 +106,7 @@ pub enum ClipEdges {
 #[non_exhaustive]
 pub enum GridStep {
     /// The inner space is the outer one under this map, whose driver states this motion.
-    Map(Matrix4, Motion),
+    Map(Matrix4, TransformMotion),
     /// A clip to this rect of the space reached.
     Clip(Rect<f64>, ClipEdges),
 }
@@ -194,11 +194,11 @@ impl<'v> Links<'v> {
             let motion = match link {
                 // One with a track is a matrix of its own while the track moves it, and here once
                 // that has settled.
-                Link::Matrix(layer) => {
-                    Motion::when(layer.track().is_none() && layer.motion() == Motion::Moving)
-                }
-                Link::Carried(_) | Link::Swung(_) => Motion::Moving,
-                _ => Motion::AtRest,
+                Link::Matrix(layer) => TransformMotion::when(
+                    layer.track().is_none() && layer.motion() == TransformMotion::Moving,
+                ),
+                Link::Carried(_) | Link::Swung(_) => TransformMotion::Moving,
+                _ => TransformMotion::AtRest,
             };
             let map = match self.map(link)? {
                 Map::Translate(offset) => Matrix4::translation(offset.dx, offset.dy, 0.0),
@@ -276,7 +276,7 @@ pub(super) fn standing(
     moment: Moment,
 ) -> (Option<Sweep>, Option<Matrix4>) {
     match (transform.track(), moment) {
-        (Some(track), Moment::At(at)) if !track.is_settled(at) => {
+        (Some(track), Moment::At(at)) if !track.is_at_rest(at) => {
             (None, Some(transform.sample(at).0))
         }
         (Some(_), Moment::Any) => match transform.swept() {
@@ -294,7 +294,7 @@ pub(super) fn standing(
 pub(super) fn layer_links<'v>(
     layer: &'v Layer,
     at: Option<Address>,
-    follows: Option<Result<Matrix4, Unresolved>>,
+    follows: Option<Result<Matrix4, UnresolvedReason>>,
     moment: Moment,
     out: &mut Links<'v>,
 ) {
@@ -310,14 +310,17 @@ pub(super) fn layer_links<'v>(
                     let matrix = matrix.flattened();
                     let index = out.resolved.len();
                     out.resolved.push(matrix);
-                    out.push(if sweep.is_some() {
-                        // Read at any time, it is told from a place of its track.
-                        Link::Resolved(index)
-                    } else if matrix.as_translation().is_some() {
-                        Link::Carried(index)
-                    } else {
-                        Link::Swung(index)
-                    });
+                    out.push(
+                        if sweep.is_some() || transform.motion() == TransformMotion::AtRest {
+                            // Read at any time, it is told from a place of its track; and a scroll stands on
+                            // whole device pixels at each.
+                            Link::Resolved(index)
+                        } else if matrix.as_translation().is_some() {
+                            Link::Carried(index)
+                        } else {
+                            Link::Swung(index)
+                        },
+                    );
                 }
             }
         }
@@ -606,7 +609,7 @@ mod tests {
             let answers: &[_] = match layer {
                 Layer::Follower(_) => &[
                     Some(Ok(Matrix4::translation(5.0, 0.0, 0.0))),
-                    Some(Err(Unresolved::Hidden)),
+                    Some(Err(UnresolvedReason::Hidden)),
                 ],
                 _ => &[None],
             };

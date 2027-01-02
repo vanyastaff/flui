@@ -24,9 +24,9 @@ use flui_foundation::{TextDirection, ValueKey};
 use flui_painting::AlignmentDirectional;
 use flui_painting::styling::Color;
 use flui_painting::typography::TextStyle;
+use flui_testing::fixture::SharedSignal;
 use flui_testing::frame::Seam;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
-use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, GlobalKey};
 use flui_widgets::{
@@ -101,6 +101,10 @@ enum Kind {
     Stack {
         pinned: bool,
     },
+    /// A column whose children are three places of a tuple: a list, an optional child, a list.
+    Parted {
+        at: u8,
+    },
     Wrap {
         gap: u8,
     },
@@ -135,10 +139,11 @@ impl Kind {
                 11 => Self::Directed { rtl: flag },
                 _ => Self::Adaptive { above: step },
             },
-            Children::Any => match rng.below(4) {
+            Children::Any => match rng.below(5) {
                 0 => Self::Row { gap: step },
                 1 => Self::Column { gap: step },
                 2 => Self::Stack { pinned: flag },
+                3 => Self::Parted { at: step },
                 _ => Self::Wrap { gap: step },
             },
         }
@@ -147,9 +152,11 @@ impl Kind {
     const fn takes(&self) -> Children {
         match self {
             Self::Block { .. } | Self::Words { .. } => Children::None,
-            Self::Row { .. } | Self::Column { .. } | Self::Stack { .. } | Self::Wrap { .. } => {
-                Children::Any
-            }
+            Self::Row { .. }
+            | Self::Column { .. }
+            | Self::Stack { .. }
+            | Self::Parted { .. }
+            | Self::Wrap { .. } => Children::Any,
             _ => Children::One,
         }
     }
@@ -177,6 +184,11 @@ impl Kind {
                         .collect::<Vec<_>>(),
                 )
                 .boxed(),
+                Self::Parted { at } => {
+                    let mut rest = children.split_off(usize::from(at).min(children.len()));
+                    let middle = (!rest.is_empty()).then(|| rest.remove(0));
+                    Column::new((children, middle, rest)).boxed()
+                }
                 Self::Wrap { gap } => Wrap::new(children).spacing(px(gap)).boxed(),
                 _ => unreachable!("BUG: every kind of many children is above"),
             };
@@ -314,7 +326,7 @@ impl World {
             Carried { key, id, world }.boxed()
         } else {
             let key = ValueKey::new(item.id);
-            Placed { key, world }.boxed()
+            NumberedItem { key, world }.boxed()
         }
     }
 
@@ -334,7 +346,7 @@ impl World {
 
 /// An item told from its siblings by its number.
 #[derive(Clone, StatefulView)]
-struct Placed {
+struct NumberedItem {
     #[view(key)]
     key: ValueKey<usize>,
     world: Rc<World>,
@@ -373,15 +385,15 @@ impl ShownState {
     }
 }
 
-impl StatefulView for Placed {
+impl StatefulView for NumberedItem {
     type State = ShownState;
     fn create_state(&self, ctx: &dyn LifecycleContext) -> ShownState {
         self.world.state(*self.key.value(), ctx)
     }
 }
 
-impl ViewState<Placed> for ShownState {
-    fn build(&self, _view: &Placed, ctx: &dyn BuildContext) -> impl IntoView {
+impl ViewState<NumberedItem> for ShownState {
+    fn build(&self, _view: &NumberedItem, ctx: &dyn BuildContext) -> impl IntoView {
         self.show(ctx)
     }
 }
@@ -700,12 +712,12 @@ impl Model {
 }
 
 /// Prints how a window came to the panic that unwinds.
-struct Told<'a> {
+struct FailurePrinter<'a> {
     seed: u64,
     model: &'a RefCell<Model>,
 }
 
-impl Drop for Told<'_> {
+impl Drop for FailurePrinter<'_> {
     fn drop(&mut self) {
         if std::thread::panicking() {
             let model = self.model.borrow();
@@ -775,7 +787,7 @@ fn check_lives(
 
 fn check(seed: u64, reached: &Reached) {
     let model = RefCell::new(Model::new(seed));
-    let _told = Told {
+    let _told = FailurePrinter {
         seed,
         model: &model,
     };

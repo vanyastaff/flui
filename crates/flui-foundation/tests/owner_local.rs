@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 
 use flui_foundation::ElementId;
 use flui_foundation::MonotonicClock;
-use flui_foundation::generation::Generation;
 use flui_foundation::observe::{ElementUnmounted, TreeObserver};
 
 #[derive(Debug)]
@@ -44,7 +43,7 @@ fn a_clock_and_an_observer_hold_owner_local_state() {
 
     let recorder = Rc::new(Recorder::default());
     let observer: Rc<dyn TreeObserver> = Rc::clone(&recorder) as Rc<dyn TreeObserver>;
-    let element = ElementId::new_gen(0, Generation::FIRST);
+    let element = ElementId::new(1);
     observer.element_unmounted(&ElementUnmounted::new(element));
     assert_eq!(*recorder.unmounted.borrow(), vec![element]);
 }

@@ -2,53 +2,49 @@
 //!
 //! A reconcile looks a new child's key up among the old children, and two
 //! distinct keys may share a `u64` hash, so a hash names a bucket of
-//! candidates that `ViewKey::key_eq` decides between. The buckets are chains
-//! threaded through one array indexed by position, so an index over `n`
-//! positions makes two allocations (the table and the chain array) however
-//! many keys it holds, where a `Vec` per bucket made one per key.
+//! candidates that `ViewKey::key_eq` decides between. Small child lists
+//! (`<= INLINE_CAP`) scan an inline `(hash, position)` buffer without touching
+//! the heap or SipHash; larger lists thread buckets through one compact `u32`
+//! link array alongside a `HashMap`, and scratch buffers reuse their capacity
+//! across reconciles.
 //!
 //! A bucket keeps its positions in the order they were inserted: of two
 //! children with equal keys, the first claims first.
 
-/// The first and last position of one hash's chain.
+use smallvec::SmallVec;
+
+const INLINE_CAP: usize = 8;
+const KEPT_CAPACITY: usize = 512;
+
+/// The first and last position of one hash's chain (`8 B`).
 #[derive(Clone, Copy, Debug)]
 struct Chain {
     first: u32,
     last: u32,
 }
 
-/// Where a position stands in the chains, packed into four bytes.
+/// Compact `4 B` chain link for positions `< u32::MAX - 1`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Link(u32);
 
 impl Link {
-    /// Not in the index.
     const OUT: Self = Self(u32::MAX);
-    /// The last position of its hash's chain.
     const LAST: Self = Self(u32::MAX - 1);
 
-    fn next_at(position: u32) -> Self {
-        debug_assert!(
-            position < Self::LAST.0,
-            "BUG: a key index position fits below the sentinel values"
-        );
+    #[inline]
+    fn next_of(position: u32) -> Self {
+        debug_assert!(position < Self::LAST.0);
         Self(position)
     }
 
+    #[inline]
     fn next(self) -> Option<usize> {
         (self.0 < Self::LAST.0).then_some(self.0 as usize)
     }
 }
 
-fn narrow_position(position: usize) -> u32 {
-    let narrowed =
-        u32::try_from(position).expect("BUG: an element declares fewer than 2^32 children");
-    assert!(
-        narrowed < Link::LAST.0,
-        "BUG: a key index holds fewer than u32::MAX - 1 positions"
-    );
-    narrowed
-}
+const _: () = assert!(std::mem::size_of::<Link>() == 4);
+const _: () = assert!(std::mem::size_of::<Chain>() == 8);
 
 /// Positions `0..len` bucketed by key hash, each bucket in insertion order.
 #[derive(Debug)]
@@ -57,10 +53,14 @@ fn narrow_position(position: usize) -> u32 {
     reason = "indexed by view keys, whose hashes an application derives from its own data, so the table keeps SipHash's random seed against chosen collisions"
 )]
 pub(crate) struct KeyHashIndex {
-    /// Each hash's chain.
+    /// Inline `(hash, position)` pairs when `len <= INLINE_CAP`.
+    inline: SmallVec<[(u64, u32); INLINE_CAP]>,
+    /// Bitmask of inserted positions when `len <= INLINE_CAP`.
+    inline_occupied: u64,
+    /// Each hash's chain when `len > INLINE_CAP`.
     chains: std::collections::HashMap<u64, Chain>,
-    /// `links[position]`: where `position` stands in its hash's chain. Empty
-    /// until the first insert, so a list without keys allocates nothing.
+    /// `links[position]`: where `position` stands in its hash's chain when `len > INLINE_CAP`.
+    /// Empty until the first insert, so a list without keys allocates nothing.
     links: Vec<Link>,
     /// The number of positions the index covers.
     len: usize,
@@ -80,9 +80,39 @@ impl KeyHashIndex {
     )]
     pub(crate) fn over(len: usize) -> Self {
         Self {
+            inline: SmallVec::new(),
+            inline_occupied: 0,
             chains: std::collections::HashMap::new(),
             links: Vec::new(),
             len,
+        }
+    }
+
+    /// Resets this index to cover positions `0..len`, retaining existing heap capacity.
+    pub(crate) fn reset_for(&mut self, len: usize) {
+        self.inline.clear();
+        self.inline_occupied = 0;
+        self.chains.clear();
+        self.links.clear();
+        self.len = len;
+    }
+
+    /// Clears entries and releases capacity beyond [`KEPT_CAPACITY`] before returning to a tree
+    /// or lazy-host scratch slot.
+    #[expect(
+        clippy::disallowed_types,
+        reason = "resets the SipHash-seeded table when a burst outgrew `KEPT_CAPACITY`"
+    )]
+    pub(crate) fn recycle(&mut self) {
+        self.inline.clear();
+        self.inline_occupied = 0;
+        self.len = 0;
+        if self.links.capacity() > KEPT_CAPACITY || self.chains.capacity() > KEPT_CAPACITY {
+            self.links = Vec::new();
+            self.chains = std::collections::HashMap::new();
+        } else {
+            self.links.clear();
+            self.chains.clear();
         }
     }
 
@@ -90,14 +120,14 @@ impl KeyHashIndex {
     /// buckets and link buffer. A keyless pass leaves both empty and touches no
     /// memory.
     pub(crate) fn prepare(&mut self, len: usize) {
-        self.chains.clear();
-        self.links.clear();
-        self.len = len;
+        self.reset_for(len);
     }
 
     /// Empty the index after a pass, shrinking buffers above `kept_capacity` so
     /// a single large list does not hold its peak forever.
     pub(crate) fn reset(&mut self, kept_capacity: usize) {
+        self.inline.clear();
+        self.inline_occupied = 0;
         self.chains.clear();
         if self.chains.capacity() > kept_capacity {
             self.chains.shrink_to(kept_capacity);
@@ -118,22 +148,36 @@ impl KeyHashIndex {
     ///
     /// When `position` is outside the index or already in it.
     pub(crate) fn insert(&mut self, hash: u64, position: usize) {
+        assert!(
+            position < self.len,
+            "BUG: a key index position lies inside the list it indexes"
+        );
+        let pos_u32 = u32::try_from(position)
+            .ok()
+            .filter(|&p| p < Link::LAST.0)
+            .expect("BUG: a key index covers fewer than u32::MAX - 1 children");
+        if self.len <= INLINE_CAP {
+            let bit = 1_u64 << position;
+            assert!(
+                (self.inline_occupied & bit) == 0,
+                "BUG: a position enters a key index once"
+            );
+            self.inline_occupied |= bit;
+            self.inline.push((hash, pos_u32));
+            return;
+        }
         if self.links.is_empty() {
             // A list that holds one key usually keys every child: room for
             // all of them up front, rather than a rehash at each doubling.
             self.links.resize(self.len, Link::OUT);
             self.chains.reserve(self.len);
         }
-        let pos_u32 = narrow_position(position);
-        let link = self
-            .links
-            .get_mut(position)
-            .expect("BUG: a key index position lies inside the list it indexes");
+        let link = &mut self.links[position];
         assert_eq!(*link, Link::OUT, "BUG: a position enters a key index once");
         *link = Link::LAST;
         match self.chains.get_mut(&hash) {
             Some(chain) => {
-                self.links[chain.last as usize] = Link::next_at(pos_u32);
+                self.links[chain.last as usize] = Link::next_of(pos_u32);
                 chain.last = pos_u32;
             }
             None => {
@@ -150,8 +194,19 @@ impl KeyHashIndex {
 
     /// The positions in the bucket of `hash`, in insertion order.
     pub(crate) fn candidates(&self, hash: u64) -> impl Iterator<Item = usize> + '_ {
-        let first = self.chains.get(&hash).map(|chain| chain.first as usize);
-        std::iter::successors(first, |&position| self.links[position].next())
+        let inline_mode = self.len <= INLINE_CAP;
+        let inline_iter = inline_mode.then(|| {
+            self.inline
+                .iter()
+                .filter(move |&&(h, _)| h == hash)
+                .map(|&(_, pos)| pos as usize)
+        });
+        let chain_first = (!inline_mode)
+            .then(|| self.chains.get(&hash).map(|chain| chain.first as usize))
+            .flatten();
+        let chain_iter =
+            std::iter::successors(chain_first, move |&position| self.links[position].next());
+        inline_iter.into_iter().flatten().chain(chain_iter)
     }
 
     /// Take the first position in the bucket of `hash` that `accepts`, and
@@ -164,8 +219,20 @@ impl KeyHashIndex {
         hash: u64,
         mut accepts: impl FnMut(usize) -> bool,
     ) -> Option<usize> {
+        if self.len <= INLINE_CAP {
+            for idx in 0..self.inline.len() {
+                let (h, pos_u32) = self.inline[idx];
+                let position = pos_u32 as usize;
+                if h == hash && accepts(position) {
+                    self.inline.remove(idx);
+                    self.inline_occupied &= !(1_u64 << position);
+                    return Some(position);
+                }
+            }
+            return None;
+        }
         let chain = *self.chains.get(&hash)?;
-        let mut before: Option<usize> = None;
+        let mut before: Option<u32> = None;
         let mut current = Some(chain.first as usize);
         while let Some(position) = current {
             let after = self.links[position];
@@ -176,22 +243,27 @@ impl KeyHashIndex {
                         self.chains.remove(&hash);
                     }
                     (None, Some(next)) => {
+                        #[expect(
+                            clippy::cast_possible_truncation,
+                            reason = "next came from Link(u32)"
+                        )]
+                        let first = next as u32;
                         self.chains.insert(
                             hash,
                             Chain {
-                                first: narrow_position(next),
+                                first,
                                 last: chain.last,
                             },
                         );
                     }
-                    (Some(before), next) => {
-                        self.links[before] = after;
+                    (Some(before_u32), next) => {
+                        self.links[before_u32 as usize] = after;
                         if next.is_none() {
                             self.chains.insert(
                                 hash,
                                 Chain {
                                     first: chain.first,
-                                    last: narrow_position(before),
+                                    last: before_u32,
                                 },
                             );
                         }
@@ -199,7 +271,13 @@ impl KeyHashIndex {
                 }
                 return Some(position);
             }
-            before = Some(position);
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "position came from Chain/Link u32"
+            )]
+            {
+                before = Some(position as u32);
+            }
             current = after.next();
         }
         None
@@ -302,5 +380,31 @@ mod tests {
         index.release_room();
         assert_eq!(index.links.capacity(), 0);
         assert_eq!(index.chains.capacity(), 0);
+    }
+
+    #[test]
+    fn large_hash_mode_and_recycle_keep_insertion_order_through_claims() {
+        let mut index = KeyHashIndex::over(20);
+        for position in [18, 3, 14, 9, 1] {
+            index.insert(42, position);
+        }
+        index.insert(7, 11);
+        assert_eq!(bucket(&index, 42), [18, 3, 14, 9, 1]);
+        assert_eq!(bucket(&index, 7), [11]);
+
+        assert_eq!(index.claim(42, |p| p == 14), Some(14));
+        assert_eq!(bucket(&index, 42), [18, 3, 9, 1]);
+        assert_eq!(index.claim(42, |p| p == 1), Some(1));
+        index.insert(42, 1);
+        assert_eq!(bucket(&index, 42), [18, 3, 9, 1]);
+
+        index.recycle();
+        index.reset_for(4);
+        index.insert(99, 2);
+        index.insert(99, 0);
+        assert_eq!(bucket(&index, 99), [2, 0]);
+        assert_eq!(index.claim(99, |_| true), Some(2));
+        assert_eq!(index.claim(99, |_| true), Some(0));
+        assert_eq!(index.claim(99, |_| true), None);
     }
 }

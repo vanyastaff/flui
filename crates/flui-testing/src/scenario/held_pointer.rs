@@ -9,8 +9,8 @@
 //! `up`, `cancel`), in Compose `performTouchInput { down(); moveTo(); up() }`, in Playwright
 //! `page.mouse.down`, `move` and `up`.
 //!
-//! Only a tester with its agent ([`Observed`]) has a lease, so only it holds a pointer; a cost
-//! scenario ([`Unobserved`](super::Unobserved)) plays whole gestures.
+//! Only a tester with its agent ([`ObservedWindow`]) has a lease, so only it holds a pointer; a
+//! cost scenario ([`UnobservedWindow`](super::UnobservedWindow)) plays whole gestures.
 //!
 //! # A stroke a release reads the speed of
 //!
@@ -43,7 +43,7 @@ use flui_protocol::input::{
 };
 
 use super::gesture::{Pointer, frame_moves};
-use super::headless::{Headless, Observed};
+use super::headless::{Headless, ObservedWindow};
 use super::tester::Tester;
 
 /// One pointer of a device, which keeps its name across the steps of a test: two named alike
@@ -90,7 +90,7 @@ impl HeldPointer {
 
     /// The primary button goes down at `at`, or the contact touches there, and stays down.
     #[track_caller]
-    pub fn press(&self, t: &mut Tester<Headless<Observed>>, at: LogicalPoint) {
+    pub fn press(&self, t: &mut Tester<Headless<ObservedWindow>>, at: LogicalPoint) {
         self.press_button(t, at, PointerButton::Primary);
     }
 
@@ -100,7 +100,7 @@ impl HeldPointer {
     #[track_caller]
     pub fn press_button(
         &self,
-        t: &mut Tester<Headless<Observed>>,
+        t: &mut Tester<Headless<ObservedWindow>>,
         at: LogicalPoint,
         button: PointerButton,
     ) {
@@ -118,21 +118,21 @@ impl HeldPointer {
 
     /// The pointer jumps to `to` in one report, whatever it holds.
     #[track_caller]
-    pub fn move_to(&self, t: &mut Tester<Headless<Observed>>, to: LogicalPoint) {
+    pub fn move_to(&self, t: &mut Tester<Headless<ObservedWindow>>, to: LogicalPoint) {
         self.step(t, vec![jump(to)]);
     }
 
     /// The pointer moves through `points`, one report a frame, in one step of the test: the
     /// evenly spaced samples of a stroke whose speed a later release reads.
     #[track_caller]
-    pub fn sweep(&self, t: &mut Tester<Headless<Observed>>, points: &[LogicalPoint]) {
+    pub fn sweep(&self, t: &mut Tester<Headless<ObservedWindow>>, points: &[LogicalPoint]) {
         self.step(t, frame_moves(points).collect::<Vec<PointerAction>>());
     }
 
     /// [`sweep`](Self::sweep) that lifts the primary button at the last point a frame after it
     /// arrives, while the stroke still moves: a release that flings.
     #[track_caller]
-    pub fn flick(&self, t: &mut Tester<Headless<Observed>>, points: &[LogicalPoint]) {
+    pub fn flick(&self, t: &mut Tester<Headless<ObservedWindow>>, points: &[LogicalPoint]) {
         let mut actions = frame_moves(points).collect::<Vec<PointerAction>>();
         actions.push(PointerAction::Up {
             button: PointerButton::Primary,
@@ -142,20 +142,20 @@ impl HeldPointer {
 
     /// The primary button lifts, or the contact does, where the pointer is.
     #[track_caller]
-    pub fn release(&self, t: &mut Tester<Headless<Observed>>) {
+    pub fn release(&self, t: &mut Tester<Headless<ObservedWindow>>) {
         self.release_button(t, PointerButton::Primary);
     }
 
     /// `button` lifts where the pointer is. A button that is up lifts nothing: no event is
     /// sent.
     #[track_caller]
-    pub fn release_button(&self, t: &mut Tester<Headless<Observed>>, button: PointerButton) {
+    pub fn release_button(&self, t: &mut Tester<Headless<ObservedWindow>>, button: PointerButton) {
         self.step(t, vec![PointerAction::Up { button }]);
     }
 
     /// The platform takes the pointer away: every button it holds is let go without a release.
     #[track_caller]
-    pub fn cancel(&self, t: &mut Tester<Headless<Observed>>) {
+    pub fn cancel(&self, t: &mut Tester<Headless<ObservedWindow>>) {
         self.step(t, vec![PointerAction::Cancel]);
     }
 
@@ -173,7 +173,7 @@ impl HeldPointer {
     ///
     /// When `path` is of another device than this pointer: a name keeps its kind of device.
     #[track_caller]
-    pub fn play(&self, t: &mut Tester<Headless<Observed>>, path: Pointer) {
+    pub fn play(&self, t: &mut Tester<Headless<ObservedWindow>>, path: Pointer) {
         let (device, actions) = path.into_parts();
         assert_eq!(
             device, self.device,
@@ -185,7 +185,7 @@ impl HeldPointer {
 
     /// `actions` of this pointer alone, played as one step.
     #[track_caller]
-    fn step(&self, t: &mut Tester<Headless<Observed>>, actions: Vec<PointerAction>) {
+    fn step(&self, t: &mut Tester<Headless<ObservedWindow>>, actions: Vec<PointerAction>) {
         t.perform(&ActionSequence::new(vec![InputSource::Pointer {
             id: self.id.clone(),
             device: self.device,

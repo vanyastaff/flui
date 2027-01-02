@@ -19,7 +19,10 @@ use flui_widgets::{
     RawTextFormField, SizedBox, TextEditingController,
 };
 
-use crate::common::{LaidOut, SignalProbe, lay_out, tight};
+use crate::common::SignalProbe;
+use flui_testing::scenario::Tester;
+
+use crate::common::{in_window, named_field, served, shows};
 
 fn character(ch: char) -> KeyEvent {
     KeyEventBuilder::new(Code::KeyA)
@@ -36,12 +39,9 @@ fn named(key: NamedKey, modifiers: Modifiers) -> KeyEvent {
         .build()
 }
 
-fn type_text(laid: &LaidOut, text: &str) {
+fn type_text(t: &mut Tester, text: &str) {
     for ch in text.chars() {
-        let _ = laid
-            .focus_manager()
-            .dispatch_key_event(&character(ch))
-            .is_handled();
+        t.platform().key(character(ch));
     }
 }
 
@@ -49,15 +49,15 @@ fn required(message: &'static str) -> impl Fn(&String) -> Option<String> {
     move |value: &String| value.is_empty().then(|| message.to_owned())
 }
 
-fn mount(form: Form) -> LaidOut {
-    lay_out(form, tight(400.0, 300.0))
+fn mount(form: Form) -> Tester {
+    in_window(form, 400, 300)
 }
 
 /// [`mount`] below a probe, whose writer source opens the `ctx` that
 /// `FormHandle::save` and `reset` take, as a submit button's press would.
-fn mount_probed(form: Form) -> (LaidOut, SignalProbe) {
+fn mount_probed(form: Form) -> (Tester, SignalProbe) {
     let probe = SignalProbe::new(move |_| form.clone());
-    (lay_out(probe.view(), tight(400.0, 300.0)), probe)
+    (in_window(probe.view(), 400, 300), probe)
 }
 
 /// `validate()` shows the validator's message, and a valid value clears it
@@ -69,51 +69,45 @@ fn mount_probed(form: Form) -> (LaidOut, SignalProbe) {
 pub(crate) fn validate_shows_the_validator_error_and_revalidating_a_valid_value_clears_it() {
     let form = FormHandle::new();
     let node = FocusNode::with_debug_label("name");
-    let mut laid = mount(
-        Form::new(
+    let mut t = mount(
+        Form::new(named_field(
             RawTextFormField::with_initial_value("")
                 .validator(required("Required"))
                 .focus_node(Rc::clone(&node)),
-        )
+        ))
         .handle(form.clone()),
     );
-    assert!(
-        laid.find_text("Required").is_none(),
-        "no error before validate"
-    );
-    laid.enable_semantics();
+    assert!(!shows(&mut t, "Required"), "no error before validate");
     // The field's own node, which a screen reader hears as invalid while
     // the validator's error stands.
-    let invalid = |laid: &LaidOut| {
-        let tree = laid.a11y_tree().expect("semantics enabled");
+    let invalid = |t: &mut Tester| {
+        let tree = t.platform().accessibility_tree();
         let field = tree
             .find(flui_testing::a11y::Role::TextInput)
             .unwrap_or_else(|error| panic!("{error}\n{}", tree.describe()));
         field.raw().invalid().is_some()
     };
-    laid.tick();
-    assert!(!invalid(&laid), "valid before validate");
+    t.pump();
+    assert!(!invalid(&mut t), "valid before validate");
 
     assert!(!form.validate());
-    laid.tick();
+    t.pump();
+    assert!(shows(&mut t, "Required"), "validate shows the error");
     assert!(
-        laid.find_text("Required").is_some(),
-        "validate shows the error"
+        invalid(&mut t),
+        "a validation error marks the field invalid"
     );
-    assert!(invalid(&laid), "a validation error marks the field invalid");
 
     let _ = node.request_focus();
-    type_text(&laid, "x");
+    type_text(&mut t, "x");
     assert!(form.validate());
-    laid.tick();
+    t.pump();
+    assert!(!shows(&mut t, "Required"), "a valid value clears it");
     assert!(
-        laid.find_text("Required").is_none(),
-        "a valid value clears it"
-    );
-    assert!(
-        !invalid(&laid),
+        !invalid(&mut t),
         "clearing the error clears the invalid state"
     );
+    t.finish();
 }
 
 /// `reset()` puts the text back, clears the error and the interaction; the
@@ -127,7 +121,7 @@ pub(crate) fn reset_restores_initial_values_and_clears_errors_and_interaction() 
     let field = FormFieldHandle::new();
     let controller = TextEditingController::with_text("init");
     let node = FocusNode::with_debug_label("reset");
-    let (mut laid, probe) = mount_probed(
+    let (mut t, probe) = mount_probed(
         Form::new(
             RawTextFormField::new(controller.clone())
                 .validator(required("Required"))
@@ -140,37 +134,28 @@ pub(crate) fn reset_restores_initial_values_and_clears_errors_and_interaction() 
     let backspace = named(NamedKey::Backspace, Modifiers::NONE);
     let _ = node.request_focus();
     for _ in 0..4 {
-        let _ = laid
-            .focus_manager()
-            .dispatch_key_event(&backspace)
-            .is_handled();
+        t.platform().key(backspace.clone());
     }
-    laid.tick();
-    assert!(
-        laid.find_text("Required").is_some(),
-        "precondition: error up"
-    );
+    t.pump();
+    assert!(shows(&mut t, "Required"), "precondition: error up");
 
     probe
         .write(|ctx| form.reset(ctx))
         .expect("same presentation");
-    laid.tick();
+    t.pump();
 
     assert_eq!(controller.text(), "init");
     assert_eq!(field.value(), "init");
-    assert!(laid.find_text("Required").is_none(), "the error is cleared");
+    assert!(!shows(&mut t, "Required"), "the error is cleared");
     assert!(!field.has_interacted_by_user());
     assert!(!form.has_interacted_by_user());
 
     for _ in 0..4 {
-        let _ = laid
-            .focus_manager()
-            .dispatch_key_event(&backspace)
-            .is_handled();
+        t.platform().key(backspace.clone());
     }
-    laid.tick();
+    t.pump();
     assert!(
-        laid.find_text("Required").is_some(),
+        shows(&mut t, "Required"),
         "an edit after the reset validates again"
     );
 }
@@ -210,8 +195,8 @@ pub(crate) fn a_text_form_field_validates_and_saves_the_committed_text() {
     let node = FocusNode::with_debug_label("composing");
     let validated = Rc::new(RefCell::new(Vec::new()));
     let seen = Rc::clone(&validated);
-    let mut harness = crate::common::harness::mount_with_ime(
-        Form::new(
+    let mut t = served(
+        Form::new(named_field(
             RawTextFormField::new(controller.clone())
                 .validator(move |value: &String| {
                     seen.borrow_mut().push(value.clone());
@@ -220,14 +205,16 @@ pub(crate) fn a_text_form_field_validates_and_saves_the_committed_text() {
                 .autovalidate_mode(AutovalidateMode::Always)
                 .focus_node(Rc::clone(&node))
                 .handle(field.clone()),
-        )
+        ))
         .handle(form.clone()),
     );
     let _ = node.request_focus();
-    harness.tick();
+    t.pump();
     validated.borrow_mut().clear();
-    let store = harness
-        .active_text_store()
+    let store = t
+        .platform()
+        .text_services()
+        .focused_store()
         .expect("the focused field is the active IME client");
     let composing = Utf16Range::try_new(Utf16Offset::new(2), Utf16Offset::new(6)).expect("ordered");
     let outcome = store.request_lock(
@@ -244,7 +231,7 @@ pub(crate) fn a_text_form_field_validates_and_saves_the_committed_text() {
         LockTiming::Sync,
     );
     assert_eq!(outcome, Ok(LockOutcome::Granted));
-    harness.tick();
+    t.pump();
 
     assert_eq!(controller.text(), "東京おおさか", "the preedit stays");
     assert_eq!(controller.composing_range(), Some(6..18), "still composing");
@@ -259,6 +246,7 @@ pub(crate) fn a_text_form_field_validates_and_saves_the_committed_text() {
         "the validator saw only the committed text: {:?}",
         validated.borrow()
     );
+    t.finish();
 }
 
 // ============================================================================
@@ -304,12 +292,13 @@ pub(crate) fn dropping_a_composing_controller_keeps_the_preedit_out_of_the_value
         )
         .handle(form.clone())
     };
-    let mut harness =
-        crate::common::harness::mount_with_ime(configure(RawTextFormField::new(controller)));
+    let mut t = served(configure(RawTextFormField::new(controller)));
     let _ = node.request_focus();
-    harness.tick();
-    let store = harness
-        .active_text_store()
+    t.pump();
+    let store = t
+        .platform()
+        .text_services()
+        .focused_store()
         .expect("the focused field is the active IME client");
     let composing = Utf16Range::try_new(Utf16Offset::new(2), Utf16Offset::new(6)).expect("ordered");
     let outcome = store.request_lock(
@@ -327,11 +316,11 @@ pub(crate) fn dropping_a_composing_controller_keeps_the_preedit_out_of_the_value
         LockTiming::Sync,
     );
     assert_eq!(outcome, Ok(LockOutcome::Granted));
-    harness.tick();
+    t.pump();
     assert_eq!(field.value(), "東京", "the committed text before the swap");
 
-    harness.swap_root(configure(RawTextFormField::with_initial_value("")));
-    harness.tick();
+    t.replace_root(configure(RawTextFormField::with_initial_value("")));
+    t.pump();
     validated.borrow_mut().clear();
     assert!(form.validate());
     assert_eq!(
@@ -369,18 +358,20 @@ pub(crate) fn setting_the_shown_text_as_the_value_ends_a_reconversion() {
     let field = FormFieldHandle::new();
     let controller = TextEditingController::with_text("abc");
     let node = FocusNode::with_debug_label("reconverting");
-    let mut harness = crate::common::harness::mount_with_ime(
-        Form::new(
+    let mut t = served(
+        Form::new(named_field(
             RawTextFormField::new(controller.clone())
                 .focus_node(Rc::clone(&node))
                 .handle(field.clone()),
-        )
+        ))
         .handle(form),
     );
     let _ = node.request_focus();
-    harness.tick();
-    let store = harness
-        .active_text_store()
+    t.pump();
+    let store = t
+        .platform()
+        .text_services()
+        .focused_store()
         .expect("the focused field is the active IME client");
     let whole = Utf16Range::try_new(Utf16Offset::new(0), Utf16Offset::new(3)).expect("ordered");
     let composing = Some(Composition {
@@ -396,15 +387,16 @@ pub(crate) fn setting_the_shown_text_as_the_value_ends_a_reconversion() {
         LockTiming::Sync,
     );
     assert_eq!(outcome, Ok(LockOutcome::Granted));
-    harness.tick();
+    t.pump();
     assert_eq!(controller.text(), "xyz");
     assert_eq!(field.value(), "abc", "the reconversion stands for \"abc\"");
 
     field.set_value("xyz".to_owned());
-    harness.tick();
+    t.pump();
     assert_eq!(controller.composing_range(), None, "the composition ended");
     assert_eq!(controller.text(), "xyz");
     assert_eq!(field.value(), "xyz", "the requested value is the field's");
+    t.finish();
 }
 
 /// An input method composes a new "X" after "ab", and the application sets
@@ -428,15 +420,17 @@ pub(crate) fn setting_the_shown_preedit_as_the_value_commits_it() {
     let field = FormFieldHandle::new();
     let controller = TextEditingController::with_text("ab");
     let node = FocusNode::with_debug_label("composing new text");
-    let mut harness = crate::common::harness::mount_with_ime(Form::new(
+    let mut t = served(Form::new(named_field(
         RawTextFormField::new(controller.clone())
             .focus_node(Rc::clone(&node))
             .handle(field.clone()),
-    ));
+    )));
     let _ = node.request_focus();
-    harness.tick();
-    let store = harness
-        .active_text_store()
+    t.pump();
+    let store = t
+        .platform()
+        .text_services()
+        .focused_store()
         .expect("the focused field is the active IME client");
     let outcome = store.request_lock(
         LockGrant::read_write(|session| {
@@ -452,14 +446,15 @@ pub(crate) fn setting_the_shown_preedit_as_the_value_commits_it() {
         LockTiming::Sync,
     );
     assert_eq!(outcome, Ok(LockOutcome::Granted));
-    harness.tick();
+    t.pump();
     assert_eq!(controller.text(), "abX");
     assert_eq!(field.value(), "ab", "the preedit is not committed yet");
 
     field.set_value("abX".to_owned());
-    harness.tick();
+    t.pump();
     assert_eq!(controller.composing_range(), None, "the composition ended");
     assert_eq!(field.value(), "abX", "the requested value is the field's");
+    t.finish();
 }
 
 /// A form reset while an input method composes "X" after the committed "ab"
@@ -493,19 +488,21 @@ pub(crate) fn a_reset_mid_composition_removes_the_preedit() {
             Rc::clone(&node),
         );
         move |_| {
-            Form::new(
+            Form::new(named_field(
                 RawTextFormField::new(controller.clone())
                     .focus_node(Rc::clone(&node))
                     .handle(field.clone()),
-            )
+            ))
             .handle(form.clone())
         }
     });
-    let mut harness = crate::common::harness::mount_with_ime(probe.view());
+    let mut t = served(probe.view());
     let _ = node.request_focus();
-    harness.tick();
-    let store = harness
-        .active_text_store()
+    t.pump();
+    let store = t
+        .platform()
+        .text_services()
+        .focused_store()
         .expect("the focused field is the active IME client");
     let outcome = store.request_lock(
         LockGrant::read_write(|session| {
@@ -521,17 +518,18 @@ pub(crate) fn a_reset_mid_composition_removes_the_preedit() {
         LockTiming::Sync,
     );
     assert_eq!(outcome, Ok(LockOutcome::Granted));
-    harness.tick();
+    t.pump();
     assert_eq!(controller.text(), "abX", "precondition: composing");
     assert_eq!(field.value(), "ab");
 
     probe
         .write(|ctx| form.reset(ctx))
         .expect("same presentation");
-    harness.tick();
+    t.pump();
     assert_eq!(controller.composing_range(), None, "the preedit is gone");
     assert_eq!(controller.text(), "ab", "the initial value is shown");
     assert_eq!(field.value(), "ab");
+    t.finish();
 }
 
 #[test]
@@ -539,22 +537,22 @@ pub(crate) fn a_panicking_reset_callback_does_not_disable_later_form_validation(
     let form = FormHandle::new();
     let field = FormFieldHandle::new();
     let controller = TextEditingController::with_text("valid");
-    let (mut laid, probe) = mount_probed(
-        Form::new(
+    let (mut t, probe) = mount_probed(
+        Form::new(named_field(
             RawTextFormField::new(controller.clone())
                 .handle(field.clone())
                 .validator(required("Required"))
                 .on_reset(|_ctx| -> () { panic!("test callback failure") }),
-        )
+        ))
         .handle(form.clone())
         .autovalidate_mode(AutovalidateMode::OnUserInteraction),
     );
     probe
         .write(|ctx| field.did_change(ctx, String::new()))
         .expect("same presentation");
-    laid.tick();
+    t.pump();
     assert!(
-        laid.find_text("Required").is_some(),
+        shows(&mut t, "Required"),
         "precondition: the edited field shows its error"
     );
 
@@ -566,9 +564,9 @@ pub(crate) fn a_panicking_reset_callback_does_not_disable_later_form_validation(
     assert!(result.is_err(), "callback panic propagates");
     assert_eq!(controller.text(), "valid", "the controller was reset");
     assert_eq!(field.error_text(), None, "the error state was reset");
-    laid.tick();
+    t.pump();
     assert!(
-        laid.find_text("Required").is_none(),
+        !shows(&mut t, "Required"),
         "the committed reset remains dirty when on_reset panics"
     );
 
@@ -593,23 +591,26 @@ pub(crate) fn a_form_handle_refuses_a_second_simultaneous_mount_before_mutating_
     let mounted_field = field.clone();
     let first_probe = SignalProbe::new(move |_| {
         let observed_first = Rc::clone(&observed_first);
-        Form::new(RawTextFormField::with_initial_value("first").handle(mounted_field.clone()))
-            .handle(mounted_form.clone())
-            .on_changed(move |_ctx| observed_first.set(observed_first.get() + 1))
+        Form::new(named_field(
+            RawTextFormField::with_initial_value("first").handle(mounted_field.clone()),
+        ))
+        .handle(mounted_form.clone())
+        .on_changed(move |_ctx| observed_first.set(observed_first.get() + 1))
     });
-    let _first_tree = lay_out(first_probe.view(), tight(400.0, 300.0));
+    let first_tree = in_window(first_probe.view(), 400, 300);
 
     let duplicate_changes = Rc::new(Cell::new(0));
     let observed_duplicate = Rc::clone(&duplicate_changes);
     let duplicate_form = form.clone();
     let (duplicate_tree, log) = flui_testing::log_capture::capture(|| {
-        lay_out(
+        in_window(
             Form::new(SizedBox::shrink())
                 .handle(duplicate_form)
                 .on_changed(move |_ctx| {
                     observed_duplicate.set(observed_duplicate.get() + 1);
                 }),
-            tight(400.0, 300.0),
+            400,
+            300,
         )
     });
     assert!(
@@ -632,11 +633,12 @@ pub(crate) fn a_form_handle_refuses_a_second_simultaneous_mount_before_mutating_
         "the refused form cannot replace the original callback"
     );
 
-    drop(duplicate_tree);
+    duplicate_tree.finish();
     first_probe
         .write(|ctx| field.did_change(ctx, "still attached".to_owned()))
         .expect("disposing the refused form cannot detach the original form");
     assert_eq!(first_changes.get(), 2);
+    first_tree.finish();
 }
 
 /// A disabled field skips form-level autovalidation on mount, on sibling edits,

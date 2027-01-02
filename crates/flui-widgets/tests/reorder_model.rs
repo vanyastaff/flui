@@ -22,8 +22,8 @@ use flui_foundation::{TextDirection, geometry::Offset};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::PointerDevice;
 use flui_rendering::delegates::SliverGridDelegateWithFixedCrossAxisCount;
+use flui_testing::fixture::SharedSignal;
 use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find};
-use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
 use flui_widgets::prelude::*;
 use flui_widgets::{

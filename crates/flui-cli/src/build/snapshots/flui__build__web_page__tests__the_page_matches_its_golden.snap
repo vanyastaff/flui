@@ -18,6 +18,8 @@ expression: "render(\"Demo\", &page(\"/\"), &bundle())"
     <link rel="stylesheet" href="pkg/0123456789abcdef/flui.css">
 </head>
 <body>
+    <link rel="modulepreload" href="pkg/0123456789abcdef/app.js">
+    <link rel="preload" href="pkg/0123456789abcdef/app_bg.wasm" as="fetch" type="application/wasm" crossorigin>
     <script type="module" src="pkg/0123456789abcdef/flui.js"></script>
 </body>
 </html>

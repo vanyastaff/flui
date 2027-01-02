@@ -5,7 +5,7 @@
 - **`flui-objects`**: `Movement::Track`, the shape of the motion of a `RenderAnimatedTransform`'s value in its own
   units.
 - **`flui-animation`**: `SharedCurve::as_cubic`, `Cubic::control_points`,
-  `MotionClock::runs_in_real_time` and `Vsync::runs_in_real_time`.
+  `MotionClock::runs_in_real_time` and `AnimationRegistry::runs_in_real_time`.
 
 ### Changed
 

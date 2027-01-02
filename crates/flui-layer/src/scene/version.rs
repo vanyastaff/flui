@@ -12,7 +12,7 @@ use flui_foundation::panic::FirstPanic;
 use super::content::{BoundaryContent, EntryIndex, LinkRole};
 use super::cull::{SubtreeCull, SubtreeCullScratch};
 use super::footprint::RedrawScratch;
-use super::geometry::{Geometry, Scope};
+use super::geometry::{Geometry, Reach, Scope};
 use super::holders::{Feature, Holders};
 use super::id::{Lineage, NodeKey, SceneNodeId, SceneVersionId};
 use super::owner::Placement;
@@ -183,6 +183,12 @@ impl<'a> SceneNode<'a> {
         &self.record.content
     }
 
+    /// Whether the node and its subtree change no pixel, wherever they land.
+    #[must_use]
+    pub fn draws_nothing(self) -> bool {
+        self.record.scope().local == Reach::Nothing
+    }
+
     /// What the node and its subtree draw in its own space, as the version
     /// stores it for footprints and the cull (ADR-0304 §4).
     #[cfg(feature = "testing")]
@@ -204,7 +210,7 @@ impl<'a> SceneNode<'a> {
 #[non_exhaustive]
 pub struct SubtreeBounds {
     /// In the node's own space, a blur's reach in it.
-    pub bounds: super::content::Bounds,
+    pub bounds: super::content::ContentExtent,
     /// The device pixels its filters and moving translations add to it on the surface, past what
     /// `bounds` holds of a filter's lengths.
     pub kernel: f64,
@@ -624,9 +630,11 @@ impl SceneVersion {
     /// other, and allocates nothing.
     #[must_use]
     pub fn tracks_settle_at(&self) -> Option<TrackTime> {
+        let geometry = Geometry::new(&self.0);
         self.0
             .holders
             .of(Feature::Track)
+            .filter(|&key| geometry.is_attached(key))
             .filter_map(|key| self.0.record(key)?.content().tracks_settle_at())
             .max()
     }
@@ -636,7 +644,9 @@ impl SceneVersion {
     /// allocates nothing.
     #[must_use]
     pub fn tracks_rest_at(&self) -> Option<TrackTime> {
+        let geometry = Geometry::new(&self.0);
         (self.0.holders.of(Feature::Track))
+            .filter(|&key| geometry.is_attached(key))
             .filter_map(|key| Some(self.0.record(key)?.content()))
             .flat_map(|content| content.tracked_layers())
             .filter_map(|(_, layer)| layer.track_settles_at())
@@ -657,16 +667,23 @@ impl SceneVersion {
     /// them.
     #[must_use]
     pub fn region_cull(&self, region: &Region) -> SubtreeCull<'_> {
+        self.region_cull_with(region, SubtreeCullScratch::default())
+    }
+
+    /// As [`Self::region_cull`], in the room `scratch` holds: a walk as deep
+    /// as one before it asks the heap for nothing (ADR-0463 §6). Take the
+    /// room back with [`SubtreeCull::into_scratch`].
+    #[must_use]
+    pub fn region_cull_with(
+        &self,
+        region: &Region,
+        scratch: SubtreeCullScratch,
+    ) -> SubtreeCull<'_> {
         let rects = match region.rects() {
             [_] => SmallVec::new(),
             rects => rects.iter().map(|rect| rect.to_rect()).collect(),
         };
-        SubtreeCull::over(
-            self,
-            region.bounds().to_rect(),
-            rects,
-            SubtreeCullScratch::default(),
-        )
+        SubtreeCull::over(self, region.bounds().to_rect(), rects, scratch)
     }
 
     /// As [`Self::subtree_cull`], in the room `scratch` holds: a walk as deep
@@ -875,7 +892,8 @@ mod flatten {
                 // An effect over one child at its origin holds that child's
                 // content directly: the root boundary under a frame's
                 // device-pixel-ratio layer.
-                if let [_, Entry::Slot { node: child, .. }] = entries
+                if entries.len() == 2
+                    && let Some(Entry::Slot { node: child, .. }) = entries.get(1)
                     && self.node(*child).is_some_and(|child| {
                         child.placement().offset() == flui_foundation::geometry::Offset::ZERO
                     })

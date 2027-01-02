@@ -104,6 +104,7 @@ fn router_for(
     router
 }
 
+#[test]
 fn commands_wait_for_the_next_turn_and_apply_in_order() {
     let window = headless_window(WindowCapabilities::ALL);
     let rig = rig(&window, 1);
@@ -125,6 +126,7 @@ fn commands_wait_for_the_next_turn_and_apply_in_order() {
     );
 }
 
+#[test]
 fn a_refused_command_is_never_queued() {
     let none = headless_window(WindowCapabilities::NONE);
     let rig_none = rig(&none, 2);
@@ -176,6 +178,7 @@ fn a_refused_command_is_never_queued() {
 /// A material is a command like the others: a window that draws one takes it
 /// through the queue at the owner's next turn, and one that draws none
 /// refuses it at the submit.
+#[test]
 fn a_material_goes_through_the_window_queue() {
     let host = headless_host_window(WindowCapabilities::ALL);
     let window: Rc<dyn PlatformWindow> = host.clone();
@@ -211,6 +214,7 @@ fn a_material_goes_through_the_window_queue() {
 /// queued command again against the snapshot then. What the window still
 /// honours applies, in submission order; what it lost is refused and changes
 /// nothing; neither is applied under the capabilities it was checked against.
+#[test]
 fn a_command_superseded_in_the_queue_is_admitted_again() {
     let host = headless_host_window(WindowCapabilities::ALL);
     let window: Rc<dyn PlatformWindow> = host.clone();
@@ -255,6 +259,7 @@ fn a_command_superseded_in_the_queue_is_admitted_again() {
 /// none of its windows) leaves the window open, so what was queued behind it
 /// still applies; only a close that goes ahead, or finds the window closed,
 /// ends the batch.
+#[test]
 fn a_refused_close_keeps_the_work_queued_behind_it() {
     let mut cannot_close = WindowCapabilities::ALL.into_parts();
     cannot_close.closes = flui_platform::WindowCapability::NOT_ON_THIS_PLATFORM;
@@ -278,6 +283,7 @@ fn a_refused_close_keeps_the_work_queued_behind_it() {
     );
 }
 
+#[test]
 fn the_handles_of_two_windows_do_not_mix() {
     let first = headless_window(WindowCapabilities::ALL);
     let second = headless_window(WindowCapabilities::ALL);
@@ -314,6 +320,7 @@ fn the_handles_of_two_windows_do_not_mix() {
     );
 }
 
+#[test]
 fn a_closed_window_answers_closed() {
     let window = headless_window(WindowCapabilities::ALL);
     let rig = rig(&window, 6);
@@ -393,6 +400,7 @@ fn applied(window: &MockWindow) -> Vec<WindowCommand> {
     window.applied()
 }
 
+#[test]
 fn a_backend_failure_does_not_stop_the_rest_of_the_queue() {
     let window = recording(true, None);
     let as_platform: Rc<dyn PlatformWindow> = window.clone();
@@ -414,6 +422,7 @@ fn a_backend_failure_does_not_stop_the_rest_of_the_queue() {
     );
 }
 
+#[test]
 fn a_command_submitted_while_applying_runs_on_the_following_turn() {
     fn ask_again() {
         REENTRANT.with(|slot| {
@@ -444,6 +453,7 @@ fn a_command_submitted_while_applying_runs_on_the_following_turn() {
     );
 }
 
+#[test]
 fn a_nested_turn_leaves_the_queue_to_the_walk_in_progress() {
     let window = recording(false, None);
     let as_platform: Rc<dyn PlatformWindow> = window.clone();
@@ -457,6 +467,7 @@ fn a_nested_turn_leaves_the_queue_to_the_walk_in_progress() {
     assert_eq!(applied(&window).len(), 1);
 }
 
+#[test]
 fn a_panic_while_applying_neither_wedges_the_walk_nor_loses_the_rest() {
     thread_local! {
         static ARMED: Cell<bool> = const { Cell::new(true) };
@@ -494,6 +505,7 @@ fn a_panic_while_applying_neither_wedges_the_walk_nor_loses_the_rest() {
     );
 }
 
+#[test]
 fn a_window_closed_between_the_request_and_the_lookup_has_no_handle() {
     let window = headless_window(WindowCapabilities::ALL);
     let rig = rig(&window, 14);
@@ -514,6 +526,7 @@ fn a_window_closed_between_the_request_and_the_lookup_has_no_handle() {
 /// of its state; that handler is the application's code and may come back to
 /// the queues (a state change that opens a window registers its queue), which
 /// the lookup holds borrowed.
+#[test]
 fn looking_a_window_up_reads_nothing_of_it() {
     let (window, reads) = recording_with_reads(false, None);
     let as_platform: Rc<dyn PlatformWindow> = window;
@@ -566,6 +579,7 @@ fn looking_a_window_up_reads_nothing_of_it() {
     assert!(queues.handle_for(address(22)).is_some());
 }
 
+#[test]
 fn a_dead_window_takes_its_queued_commands_with_it() {
     let window = recording(false, None);
     let as_platform: Rc<dyn PlatformWindow> = window.clone();
@@ -585,6 +599,7 @@ fn a_dead_window_takes_its_queued_commands_with_it() {
     );
 }
 
+#[test]
 fn subscribers_hear_a_new_state_in_order_and_what_they_ask_waits() {
     let host = headless_host_window(WindowCapabilities::ALL);
     let window: Rc<dyn PlatformWindow> = host.clone();
@@ -622,6 +637,7 @@ fn subscribers_hear_a_new_state_in_order_and_what_they_ask_waits() {
     assert_eq!(window.state().title.as_deref(), Some("from a subscriber"));
 }
 
+#[test]
 fn closing_is_queued_with_the_commands_and_never_applied_inline() {
     let window = recording(false, None);
     let as_platform: Rc<dyn PlatformWindow> = window.clone();
@@ -637,6 +653,7 @@ fn closing_is_queued_with_the_commands_and_never_applied_inline() {
     );
 }
 
+#[test]
 fn a_panic_in_one_window_still_applies_the_others_and_asks_for_a_turn() {
     thread_local! {
         static ARMED: Cell<bool> = const { Cell::new(true) };
@@ -702,6 +719,7 @@ fn a_panic_in_one_window_still_applies_the_others_and_asks_for_a_turn() {
     );
 }
 
+#[test]
 fn rearm_panic_preserves_first_command_panic_and_serves_sibling_windows() {
     thread_local! {
         static ARMED: Cell<bool> = const { Cell::new(false) };
@@ -755,6 +773,7 @@ fn rearm_panic_preserves_first_command_panic_and_serves_sibling_windows() {
     );
 }
 
+#[test]
 fn commands_after_a_close_that_goes_ahead_are_dropped_and_after_a_veto_apply() {
     let closing = recording(false, None);
     let as_platform: Rc<dyn PlatformWindow> = closing.clone();
@@ -803,86 +822,19 @@ fn commands_after_a_close_that_goes_ahead_are_dropped_and_after_a_veto_apply() {
 }
 
 #[test]
-fn window_handle_contract() {
-    crate::table_test::run_table(
-        "window_handle_contract",
-        &[
-            (
-                "commands_wait_for_the_next_turn_and_apply_in_order",
-                commands_wait_for_the_next_turn_and_apply_in_order as fn(),
-            ),
-            (
-                "a_material_goes_through_the_window_queue",
-                a_material_goes_through_the_window_queue as fn(),
-            ),
-            (
-                "a_refused_command_is_never_queued",
-                a_refused_command_is_never_queued as fn(),
-            ),
-            (
-                "a_command_superseded_in_the_queue_is_admitted_again",
-                a_command_superseded_in_the_queue_is_admitted_again as fn(),
-            ),
-            (
-                "a_refused_close_keeps_the_work_queued_behind_it",
-                a_refused_close_keeps_the_work_queued_behind_it as fn(),
-            ),
-            (
-                "the_handles_of_two_windows_do_not_mix",
-                the_handles_of_two_windows_do_not_mix as fn(),
-            ),
-            (
-                "a_closed_window_answers_closed",
-                a_closed_window_answers_closed as fn(),
-            ),
-            (
-                "a_backend_failure_does_not_stop_the_rest_of_the_queue",
-                a_backend_failure_does_not_stop_the_rest_of_the_queue as fn(),
-            ),
-            (
-                "a_command_submitted_while_applying_runs_on_the_following_turn",
-                a_command_submitted_while_applying_runs_on_the_following_turn as fn(),
-            ),
-            (
-                "a_nested_turn_leaves_the_queue_to_the_walk_in_progress",
-                a_nested_turn_leaves_the_queue_to_the_walk_in_progress as fn(),
-            ),
-            (
-                "a_panic_while_applying_neither_wedges_the_walk_nor_loses_the_rest",
-                a_panic_while_applying_neither_wedges_the_walk_nor_loses_the_rest as fn(),
-            ),
-            (
-                "a_window_closed_between_the_request_and_the_lookup_has_no_handle",
-                a_window_closed_between_the_request_and_the_lookup_has_no_handle as fn(),
-            ),
-            (
-                "looking_a_window_up_reads_nothing_of_it",
-                looking_a_window_up_reads_nothing_of_it as fn(),
-            ),
-            (
-                "a_dead_window_takes_its_queued_commands_with_it",
-                a_dead_window_takes_its_queued_commands_with_it as fn(),
-            ),
-            (
-                "subscribers_hear_a_new_state_in_order_and_what_they_ask_waits",
-                subscribers_hear_a_new_state_in_order_and_what_they_ask_waits as fn(),
-            ),
-            (
-                "closing_is_queued_with_the_commands_and_never_applied_inline",
-                closing_is_queued_with_the_commands_and_never_applied_inline as fn(),
-            ),
-            (
-                "a_panic_in_one_window_still_applies_the_others_and_asks_for_a_turn",
-                a_panic_in_one_window_still_applies_the_others_and_asks_for_a_turn as fn(),
-            ),
-            (
-                "rearm_panic_preserves_first_command_panic_and_serves_sibling_windows",
-                rearm_panic_preserves_first_command_panic_and_serves_sibling_windows as fn(),
-            ),
-            (
-                "commands_after_a_close_that_goes_ahead_are_dropped_and_after_a_veto_apply",
-                commands_after_a_close_that_goes_ahead_are_dropped_and_after_a_veto_apply as fn(),
-            ),
-        ],
-    );
+fn a_window_hears_of_unsaved_work_on_its_owners_turn() {
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&heard);
+    let window: Rc<dyn PlatformWindow> = Rc::new(MockWindow::new().with_observer(move |call| {
+        if let WindowCall::MarkUnsavedWork(held) = call {
+            log.borrow_mut().push(held);
+        }
+    }));
+    let rig = rig(&window, 3);
+    rig.queues.unsaved_work(address(3), true);
+    rig.queues.unsaved_work(address(4), true);
+    assert!(heard.borrow().is_empty(), "nothing is told inline");
+    assert_eq!(rig.wakes.get(), 1);
+    rig.queues.apply_pending();
+    assert_eq!(*heard.borrow(), [true]);
 }

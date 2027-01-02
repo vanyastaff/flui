@@ -11,7 +11,7 @@
 //! `flui_engine::Error::UnsupportedBackdropFilter` rather than silently
 //! painting only the child.
 
-use flui_foundation::inspect::{Fields, Inspect, Untyped, Value};
+use flui_foundation::inspect::{DebugField, Fields, Inspect, Value};
 use flui_layer::{BackdropGroupKey, LensTrack};
 use flui_painting::paint::{BlendMode, GlassLens, ImageFilter};
 use flui_rendering::context::PaintContext;
@@ -98,12 +98,12 @@ impl Inspect for RenderBackdropFilter {
             deprecated,
             reason = "ImageFilter is a composite of blur, matrix and compose variants with no typed value"
         )]
-        out.value("filter", Value::Debug(Untyped::new(&self.filter)));
+        out.value("filter", Value::Debug(DebugField::new(&self.filter)));
         out.field("blend_mode", &self.blend_mode);
         out.field("enabled", &self.enabled).default(&true);
         if let Some(lens) = &self.lens {
             #[expect(deprecated, reason = "a lens is a composite with no typed value")]
-            out.value("lens", Value::Debug(Untyped::new(lens)));
+            out.value("lens", Value::Debug(DebugField::new(lens)));
         }
     }
 }

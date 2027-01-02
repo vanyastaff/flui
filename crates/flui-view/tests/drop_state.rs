@@ -12,7 +12,7 @@ use flui_rendering::protocol::BoxProtocol;
 use flui_view::__runtime::{BuildOwner, ElementTree};
 use flui_view::{
     AnimatedView, BoxedView, BuildContext, BuildContextExt, FieldMask, InheritedView, IntoView,
-    LifecycleContext, Observable, Provided, ProvidedValue, RebuildReason, RenderObjectContext,
+    LifecycleContext, Observable, ProvidedSlot, ProvidedValue, RebuildReason, RenderObjectContext,
     RenderViewState, StatefulRenderView, StatefulView, StatelessView, ViewExt, ViewState,
 };
 
@@ -49,13 +49,13 @@ impl ProvidedValue for Another {
 
 /// What each view of this file holds: its log, a value of its own and whether its state and what it provides panic in their drop.
 #[derive(Clone)]
-struct Held {
+struct DropProbe {
     log: Log,
     panics: bool,
     _view: Rc<Dropped>,
 }
 
-impl Held {
+impl DropProbe {
     fn new(log: &Log, panics: bool) -> Self {
         let view = Dropped {
             log: Rc::clone(log),
@@ -77,7 +77,7 @@ impl Held {
         })
     }
 
-    fn provide(&self, values: &mut Provided<'_>) {
+    fn provide(&self, values: &mut ProvidedSlot<'_>) {
         let provided = |entry| Dropped {
             log: Rc::clone(&self.log),
             entry,
@@ -101,10 +101,10 @@ impl StatelessView for Nothing {
 }
 
 #[derive(Clone, StatelessView)]
-struct Stateless(Held);
+struct Stateless(DropProbe);
 
 impl StatelessView for Stateless {
-    fn provide(&self, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(&self, _ctx: &dyn BuildContext, values: &mut ProvidedSlot<'_>) {
         self.0.provide(values);
     }
 
@@ -114,7 +114,7 @@ impl StatelessView for Stateless {
 }
 
 #[derive(Clone, StatefulView)]
-struct Stateful(Held);
+struct Stateful(DropProbe);
 
 impl StatefulView for Stateful {
     type State = State;
@@ -125,7 +125,7 @@ impl StatefulView for Stateful {
 }
 
 impl ViewState<Stateful> for State {
-    fn provide(&self, view: &Stateful, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(&self, view: &Stateful, _ctx: &dyn BuildContext, values: &mut ProvidedSlot<'_>) {
         view.0.provide(values);
     }
 
@@ -135,7 +135,7 @@ impl ViewState<Stateful> for State {
 }
 
 #[derive(Clone)]
-struct Animated(Held);
+struct Animated(DropProbe);
 
 impl StatefulView for Animated {
     type State = State;
@@ -146,7 +146,7 @@ impl StatefulView for Animated {
 }
 
 impl ViewState<Animated> for State {
-    fn provide(&self, view: &Animated, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(&self, view: &Animated, _ctx: &dyn BuildContext, values: &mut ProvidedSlot<'_>) {
         view.0.provide(values);
     }
 
@@ -164,7 +164,7 @@ impl AnimatedView for Animated {
 flui_view::impl_animated_view!(Animated);
 
 #[derive(Clone)]
-struct StatefulRender(Held);
+struct StatefulRender(DropProbe);
 
 impl StatefulRenderView for StatefulRender {
     type Protocol = BoxProtocol;
@@ -194,20 +194,33 @@ impl RenderViewState<StatefulRender> for State {
         RenderUpdateImpact::NONE
     }
 
-    fn provide(&self, view: &StatefulRender, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(
+        &self,
+        view: &StatefulRender,
+        _ctx: &dyn BuildContext,
+        values: &mut ProvidedSlot<'_>,
+    ) {
         view.0.provide(values);
     }
 }
 
 flui_view::impl_stateful_render_view!(StatefulRender);
 
-type MakeView = fn(Held) -> BoxedView;
+type MakeView = fn(DropProbe) -> BoxedView;
 
 const KINDS: [(&str, MakeView, bool); 4] = [
-    ("stateless", |held| Stateless(held).boxed(), false),
-    ("stateful", |held| Stateful(held).boxed(), true),
-    ("animated", |held| Animated(held).boxed(), true),
-    ("stateful render", |held| StatefulRender(held).boxed(), true),
+    (
+        "stateless",
+        |drop_probe| Stateless(drop_probe).boxed(),
+        false,
+    ),
+    ("stateful", |drop_probe| Stateful(drop_probe).boxed(), true),
+    ("animated", |drop_probe| Animated(drop_probe).boxed(), true),
+    (
+        "stateful render",
+        |drop_probe| StatefulRender(drop_probe).boxed(),
+        true,
+    ),
 ];
 
 /// Mounts and builds the view that `make` gives, and removes it: what the log says while the
@@ -219,10 +232,10 @@ fn remove(make: MakeView, panics: bool) -> (Vec<&'static str>, Option<String>, V
 /// [`remove`] of a view that `make` closes over.
 fn remove_view(
     panics: bool,
-    make: impl FnOnce(Held) -> BoxedView,
+    make: impl FnOnce(DropProbe) -> BoxedView,
 ) -> (Vec<&'static str>, Option<String>, Vec<&'static str>) {
     let log = Log::default();
-    let view = make(Held::new(&log, panics));
+    let view = make(DropProbe::new(&log, panics));
     let mut tree = ElementTree::new();
     let mut owner = BuildOwner::new();
     let root = tree.mount_root(&view, &mut owner.element_owner_mut());
@@ -287,7 +300,7 @@ struct Shade {
 #[derive(Clone)]
 struct Shaded {
     shade: Rc<Shade>,
-    _held: Held,
+    _drop_probe: DropProbe,
     child: BoxedView,
 }
 
@@ -329,10 +342,10 @@ impl StatelessView for ReadsTone {
 fn an_inherited_element_keeps_its_data_in_the_view_it_drops_with() {
     let read = Rc::new(Cell::new(None));
     let child = ReadsTone(Rc::clone(&read)).boxed();
-    let removed = remove_view(false, |held| {
+    let removed = remove_view(false, |drop_probe| {
         Shaded {
             shade: Rc::new(Shade { tone: 7 }),
-            _held: held,
+            _drop_probe: drop_probe,
             child,
         }
         .boxed()

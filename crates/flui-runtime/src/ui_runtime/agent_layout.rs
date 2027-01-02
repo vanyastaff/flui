@@ -7,7 +7,7 @@
 use flui_foundation::RenderId;
 use flui_foundation::inspect::{Level, OwnedValue, SnapshotQuery, snapshot};
 use flui_protocol::layout::{
-    ExplainParams, Gap, GapPart, LayoutPart, LayoutReading, Placed, Shift, Spacing,
+    ExplainParams, Gap, GapPart, LayoutPart, LayoutReading, RelativePlacement, Shift, Spacing,
 };
 use flui_protocol::method;
 use flui_protocol::overlay::SourceLocation;
@@ -95,7 +95,10 @@ fn explain(
                 params.element,
                 rect(standing.rect),
             );
-            reading.placed = standing.placed.as_ref().map(|placed| writer.placed(placed));
+            reading.placed = standing
+                .placement
+                .as_ref()
+                .map(|relative_placement| writer.relative_placement(relative_placement));
             reading.row = standing.row.as_ref().map(|row| writer.spacing(row));
             reading.column = standing
                 .column
@@ -123,18 +126,18 @@ impl Writer<'_> {
             .clone()
     }
 
-    fn placed(&mut self, placed: &standing::Placed) -> Placed {
-        let mut wire = Placed::new(
-            (self.part(placed.content), rect(placed.rect)),
-            (self.part(placed.against), rect(placed.around)),
+    fn relative_placement(&mut self, placement: &standing::RelativePlacement) -> RelativePlacement {
+        let mut wire = RelativePlacement::new(
+            (self.part(placement.content), rect(placement.rect)),
+            (self.part(placement.against), rect(placement.around)),
         );
-        wire.insets.top = hundredths(placed.insets.top);
-        wire.insets.right = hundredths(placed.insets.right);
-        wire.insets.bottom = hundredths(placed.insets.bottom);
-        wire.insets.left = hundredths(placed.insets.left);
-        wire.right = hundredths(placed.off_centre.dx);
-        wire.down = hundredths(placed.off_centre.dy);
-        wire.shifts = largest(&placed.shifts, |shift| {
+        wire.insets.top = hundredths(placement.insets.top);
+        wire.insets.right = hundredths(placement.insets.right);
+        wire.insets.bottom = hundredths(placement.insets.bottom);
+        wire.insets.left = hundredths(placement.insets.left);
+        wire.right = hundredths(placement.off_centre.dx);
+        wire.down = hundredths(placement.off_centre.dy);
+        wire.shifts = largest(&placement.shifts, |shift| {
             shift.offset.dx.abs().max(shift.offset.dy.abs())
         })
         .map(|shift| {
@@ -145,7 +148,7 @@ impl Writer<'_> {
             )
         })
         .collect();
-        wire.letters_below = placed.letters_below.map(hundredths);
+        wire.letters_below = placement.letters_below.map(hundredths);
         wire
     }
 

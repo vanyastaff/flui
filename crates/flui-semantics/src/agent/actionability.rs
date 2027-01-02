@@ -79,9 +79,9 @@ impl SemanticsOwner {
                 .then(|| point.or(facts.default_point))
                 .flatten()
         });
-        read.map_err(|published| match published {
-            super::Published::NoTree => WireReadError::NoTree,
-            super::Published::Malformed => WireReadError::Malformed,
+        read.map_err(|no_tree_reason| match no_tree_reason {
+            super::NoTreeReason::NoTree => WireReadError::NoTree,
+            super::NoTreeReason::Malformed => WireReadError::Malformed,
         })
     }
 
@@ -123,15 +123,15 @@ impl SemanticsOwner {
         placement: Placement,
     ) -> Result<ActionabilityReading, WireReadError> {
         let revision = self.revision();
-        let hit = Hit::new(self, hit);
+        let hit = HitPath::new(self, hit);
         let read = self.with_published(|state, _| {
             let published_ratio = self.device_pixel_ratio();
             let facts = Facts::read(self, state, element, placement);
             facts.into_actionability(state, point, previous, &hit, published_ratio, revision)
         });
-        read.map_err(|published| match published {
-            super::Published::NoTree => WireReadError::NoTree,
-            super::Published::Malformed => WireReadError::Malformed,
+        read.map_err(|no_tree_reason| match no_tree_reason {
+            super::NoTreeReason::NoTree => WireReadError::NoTree,
+            super::NoTreeReason::Malformed => WireReadError::Malformed,
         })
     }
 }
@@ -207,7 +207,7 @@ impl<'s> Facts<'s> {
         state: &TreeState,
         point: Option<LogicalPoint>,
         previous: Option<LogicalRect>,
-        hit: &Hit<'_>,
+        hit: &HitPath<'_>,
         published_ratio: f64,
         revision: TreeRevision,
     ) -> ActionabilityReading {
@@ -255,7 +255,7 @@ impl<'s> Facts<'s> {
 
 /// What the caller's hit-test found: the render objects under the point, and
 /// the region nodes those render objects authored.
-struct Hit<'h> {
+struct HitPath<'h> {
     /// The render objects under the point, most specific first.
     path: &'h [RenderId],
     /// Each region node a render object of `path` authored.
@@ -271,25 +271,51 @@ struct HitRegion {
     hit_rects: Option<Vec<Bounds<f64>>>,
 }
 
-impl<'h> Hit<'h> {
+impl<'h> HitPath<'h> {
     /// `path` with the regions `owner`'s tree holds for its render objects:
     /// the tree the published read is translated from, so a region found here
     /// is a node of that read.
     fn new(owner: &SemanticsOwner, path: &'h [RenderId]) -> Self {
-        let regions = owner
-            .tree()
-            .iter()
-            .filter_map(|(sid, node)| {
-                let (host, id) = node
-                    .hosted_region()
-                    .filter(|(host, _)| path.contains(host))?;
-                Some(HitRegion {
-                    host,
-                    node: NodeId(id.as_u64()),
-                    hit_rects: owner.tree().window_hit_rects(sid),
+        let tree = owner.tree();
+        let regions = if tree.has_unchecked_edges() {
+            tree.iter()
+                .filter_map(|(sid, node)| {
+                    let (host, id) = node
+                        .hosted_region()
+                        .filter(|(host, _)| path.contains(host))?;
+                    Some(HitRegion {
+                        host,
+                        node: NodeId(id.as_u64()),
+                        hit_rects: tree.window_hit_rects(sid),
+                    })
                 })
-            })
-            .collect::<Vec<HitRegion>>();
+                .collect::<Vec<HitRegion>>()
+        } else {
+            let mut seen_hosts: smallvec::SmallVec<[RenderId; 8]> = smallvec::SmallVec::new();
+            let mut regions = Vec::new();
+            for &host in path {
+                if seen_hosts.contains(&host) {
+                    continue;
+                }
+                let sids = tree.hosted_regions_of(host);
+                if sids.is_empty() {
+                    continue;
+                }
+                seen_hosts.push(host);
+                for &sid in sids {
+                    if let Some((region_host, id)) =
+                        tree.get(sid).and_then(crate::SemanticsNode::hosted_region)
+                    {
+                        regions.push(HitRegion {
+                            host: region_host,
+                            node: NodeId(id.as_u64()),
+                            hit_rects: tree.window_hit_rects(sid),
+                        });
+                    }
+                }
+            }
+            regions
+        };
         Self { path, regions }
     }
 }
@@ -308,7 +334,7 @@ fn hit_rects_of(owner: &SemanticsOwner, element: ElementRef) -> Option<Vec<Bound
 /// its own node in the filtered tree.
 fn reached_node<'s>(
     state: &'s TreeState,
-    hit: &Hit<'_>,
+    hit: &HitPath<'_>,
     point: Option<LogicalPoint>,
     published_ratio: f64,
 ) -> Option<NodeRef<'s>> {

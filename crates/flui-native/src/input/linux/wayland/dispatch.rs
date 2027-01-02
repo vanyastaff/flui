@@ -64,7 +64,7 @@ use web_time::Instant;
 
 use super::cursor;
 use super::keyboards::Keyboards;
-use super::wire::{PointerWire, Routed, SeatAssembly, SeatEvent, SeatKey, SeatWire, WireTime};
+use super::wire::{InputRoute, PointerWire, SeatAssembly, SeatEvent, SeatKey, SeatWire, WireTime};
 use crate::input::assembly::{NativeClock, NativeDevice, NativeSurface};
 use crate::input::availability::{self, WaylandInputGlobals};
 use crate::input::event_timestamp_ns;
@@ -206,7 +206,7 @@ fn queue(wires: &mut Vec<Wire>, wire: Wire) {
 type WindowScale = Arc<dyn Fn() -> f64 + Send + Sync>;
 
 /// A window the input delivers to.
-struct Attached {
+struct AttachedWindow {
     id: WindowId,
     surface: WlSurface,
     delivery: Rc<WindowDelivery>,
@@ -376,7 +376,7 @@ impl TextRecorder for Recorder {
 pub(super) struct Shared {
     recorder: Rc<Recorder>,
     objects: RefCell<Objects>,
-    windows: RefCell<Vec<Attached>>,
+    windows: RefCell<Vec<AttachedWindow>>,
     /// Shared with each window's delivery, which reads the devices present in
     /// it.
     delivering: Rc<RefCell<Delivering>>,
@@ -868,15 +868,12 @@ impl Delivering {
             self.keyboards.remove(seat);
             self.keymaps.retain(|(held, _)| *held != seat);
         }
-        inputs.extend(
-            self.assembly
-                .assemble(wire)
-                .into_iter()
-                .map(|routed| match routed {
-                    Routed::To(surface, input) => (Target::Surface(surface), input),
-                    Routed::Everywhere(input) => (Target::Everywhere, input),
-                }),
-        );
+        inputs.extend(self.assembly.assemble(wire).into_iter().map(
+            |input_route| match input_route {
+                InputRoute::To(surface, input) => (Target::Surface(surface), input),
+                InputRoute::Everywhere(input) => (Target::Everywhere, input),
+            },
+        ));
         inputs
     }
 
@@ -1277,7 +1274,7 @@ impl WaylandInput for SeatInput {
         }
         let mut windows = self.shared.windows.borrow_mut();
         windows.retain(|held| held.id != window.id);
-        windows.push(Attached {
+        windows.push(AttachedWindow {
             id: window.id,
             surface: window.surface,
             delivery: window.delivery,

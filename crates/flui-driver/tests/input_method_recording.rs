@@ -15,7 +15,7 @@ use flui_driver::Driver;
 use flui_driver::protocol::native_recording::Stream;
 use flui_driver::protocol::report::Report;
 use flui_driver::trace::{TraceOptions, TraceSummary};
-use flui_native::journal::codec::{NativeRecording, ReplayTarget, Replayed, Unsupported};
+use flui_native::journal::codec::{NativeRecording, ReplayExtent, ReplayTarget, UnsupportedRow};
 use flui_native::journal::store::{RecordedStore, StoreFocus};
 use flui_platform::ImeEvent;
 use flui_platform::input::keyboard::KeyEvent;
@@ -34,15 +34,15 @@ const GOLDENS: &str = concat!(
 struct Stores(Vec<(RecordedStore, Rc<InMemoryTextStore>)>);
 
 impl ReplayTarget for Stores {
-    fn ime(&mut self, _: &ImeEvent) -> Result<(), Unsupported> {
+    fn ime(&mut self, _: &ImeEvent) -> Result<(), UnsupportedRow> {
         Ok(())
     }
 
-    fn key(&mut self, _: &KeyEvent) -> Result<(), Unsupported> {
+    fn key(&mut self, _: &KeyEvent) -> Result<(), UnsupportedRow> {
         Ok(())
     }
 
-    fn store_focus(&mut self, focus: Option<&StoreFocus>) -> Result<(), Unsupported> {
+    fn store_focus(&mut self, focus: Option<&StoreFocus>) -> Result<(), UnsupportedRow> {
         if let Some(focus) = focus {
             let store = InMemoryTextStore::new("");
             store.set_single_line(focus.status.single_line);
@@ -130,7 +130,7 @@ pub fn recorded(
         recording
             .replay_into(&mut stores)
             .expect("the input method's session replays"),
-        Replayed::Whole
+        ReplayExtent::Whole
     );
     let written: Vec<String> = stores
         .0

@@ -22,6 +22,8 @@ pub enum LifecycleEvent {
     CloseChanged,
     /// The last hold over a recorded close was released: the close is due.
     CloseDue,
+    /// A presentation came to hold work, or holds none any more.
+    HoldsChanged,
     /// A write of the flush registry finished, or failed.
     FlushChanged,
 }

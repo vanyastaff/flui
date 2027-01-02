@@ -72,7 +72,7 @@ mod native_recording;
 // A window carried from one run to the next.
 #[path = "menu_bar.rs"]
 mod menu_bar;
-#[path = "support/placement.rs"]
+#[path = "common/placement.rs"]
 #[cfg(any(target_os = "windows", all(target_os = "linux", feature = "wayland")))]
 mod placement;
 #[path = "popups.rs"]
@@ -221,7 +221,7 @@ fn run_table(table: &str, cases: &[(&str, fn())]) {
 /// window and sets what each handler method does.
 struct Opened {
     window: std::rc::Rc<dyn flui_native::HostWindow>,
-    handler: std::rc::Rc<flui_testing::window_handler::RecordingWindowHandler>,
+    handler: std::rc::Rc<flui_platform::testing::RecordingWindowHandler>,
 }
 
 impl Opened {
@@ -231,7 +231,7 @@ impl Opened {
         platform: &(impl flui_native::Platform + ?Sized),
         options: flui_platform::WindowOptions,
     ) -> Result<Self, flui_native::OpenWindowError> {
-        let handler = flui_testing::window_handler::RecordingWindowHandler::new();
+        let handler = flui_platform::testing::RecordingWindowHandler::new();
         let window = platform.open_window(options, handler.clone())?;
         Ok(Self { window, handler })
     }
@@ -239,7 +239,7 @@ impl Opened {
     /// A window `owner` opens at once with `options`, delivering to a fresh
     /// handler.
     fn ready(owner: &flui_native::OwnerPlatform, options: flui_platform::WindowOptions) -> Self {
-        let handler = flui_testing::window_handler::RecordingWindowHandler::new();
+        let handler = flui_platform::testing::RecordingWindowHandler::new();
         let window = owner
             .open_window(options, handler.clone())
             .expect("the window opens")

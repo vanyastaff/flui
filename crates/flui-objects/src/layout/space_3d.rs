@@ -16,10 +16,10 @@ use flui_rendering::{
         BoxLayoutContext, PaintContext,
     },
     parent_data::BoxParentData,
-    traits::{Motion, PaintTransform, RenderBox, TextBaseline},
+    traits::{PaintTransform, RenderBox, TextBaseline, TransformMotion},
 };
 
-use order::{Cut, Keep, Part, Plane, from_the_farthest};
+use order::{Keep, Part, Plane, PlaneClip, from_the_farthest};
 
 /// What the back of a plane in a [`RenderSpace3d`] shows once it is turned towards the viewer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -67,7 +67,7 @@ pub struct RenderSpace3d {
     placements: Vec<Placement3d>,
     perspective: Option<f64>,
     pose: Matrix4,
-    motion: Motion,
+    motion: TransformMotion,
     size: Size,
     /// By child, as the last layout left them.
     children: Vec<Size>,
@@ -86,7 +86,7 @@ impl RenderSpace3d {
             placements,
             perspective: None,
             pose: Matrix4::IDENTITY,
-            motion: Motion::AtRest,
+            motion: TransformMotion::AtRest,
             size: Size::ZERO,
             children: Vec::new(),
             lines: [None; 2],
@@ -111,7 +111,7 @@ impl RenderSpace3d {
 
     /// States whether a run or a gesture is changing a pose or the camera (ADR-0425 §2).
     #[must_use]
-    pub const fn with_motion(mut self, motion: Motion) -> Self {
+    pub const fn with_motion(mut self, motion: TransformMotion) -> Self {
         self.motion = motion;
         self
     }
@@ -182,7 +182,7 @@ impl RenderSpace3d {
         })
     }
 
-    fn clip(&self, cut: &Cut) -> ClipPathLayer {
+    fn clip(&self, clip: &PlaneClip) -> ClipPathLayer {
         let middle = (self.size.width / 2.0, self.size.height / 2.0);
         let mut path = Path::new();
         let mut add = |corners: Vec<(f64, f64)>| {
@@ -196,12 +196,12 @@ impl RenderSpace3d {
                 path.close();
             }
         };
-        cut.shapes().for_each(&mut add);
-        if cut.keep() == Keep::Outside {
-            Cut::whole().shapes().for_each(&mut add);
+        clip.shapes().for_each(&mut add);
+        if clip.keep() == Keep::Outside {
+            PlaneClip::whole().shapes().for_each(&mut add);
             path.set_fill_type(PathFillType::EvenOdd);
         }
-        let edge = if cut.keep() == Keep::SmoothlyInside {
+        let edge = if clip.keep() == Keep::SmoothlyInside {
             Clip::AntiAlias
         } else {
             Clip::HardEdge
@@ -284,7 +284,7 @@ impl inspect::Inspect for RenderSpace3d {
         out.field("hidden_backs", &hidden_backs);
         out.field("perspective", &self.perspective);
         out.field("pose", &self.pose);
-        out.field("under_way", &(self.motion != Motion::AtRest));
+        out.field("under_way", &(self.motion != TransformMotion::AtRest));
     }
 }
 

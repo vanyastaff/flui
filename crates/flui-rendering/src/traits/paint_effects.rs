@@ -11,7 +11,9 @@
 //! imperatively push and pop it.
 
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Rect, Size};
-use flui_layer::{GroupComposite, LayerClip, Motion, MotionTrack, RoundedShape, TrackTime};
+use flui_layer::{
+    GroupComposite, LayerClip, MotionTrack, RoundedShape, TrackTime, TransformMotion,
+};
 use flui_painting::paint::{BlendMode, Clip, Path};
 
 use flui_interaction::pointer::{
@@ -218,7 +220,7 @@ pub(crate) fn with_move(matrix: Option<Matrix4>, own_move: Option<Offset>) -> Op
     Some(matrix.map_or(by, |matrix| matrix * by))
 }
 
-/// The transform a node applies to its content, with the [`Motion`] its driver states
+/// The transform a node applies to its content, with the [`TransformMotion`] its driver states
 /// (ADR-0425 §2).
 ///
 /// It reaches the scene as a [`TransformLayer`](flui_layer::TransformLayer) of the same matrix
@@ -226,13 +228,13 @@ pub(crate) fn with_move(matrix: Option<Matrix4>, own_move: Option<Offset>) -> Op
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PaintTransform {
     matrix: Matrix4,
-    motion: Motion,
+    motion: TransformMotion,
 }
 
 impl PaintTransform {
     /// `matrix` changing as `motion` states.
     #[must_use]
-    pub const fn new(matrix: Matrix4, motion: Motion) -> Self {
+    pub const fn new(matrix: Matrix4, motion: TransformMotion) -> Self {
         Self { matrix, motion }
     }
 
@@ -241,7 +243,7 @@ impl PaintTransform {
     pub const fn at_rest(matrix: Matrix4) -> Self {
         Self {
             matrix,
-            motion: Motion::AtRest,
+            motion: TransformMotion::AtRest,
         }
     }
 
@@ -250,7 +252,7 @@ impl PaintTransform {
     pub const fn moving(matrix: Matrix4) -> Self {
         Self {
             matrix,
-            motion: Motion::Moving,
+            motion: TransformMotion::Moving,
         }
     }
 
@@ -262,7 +264,7 @@ impl PaintTransform {
 
     /// Whether a run or a gesture is changing the matrix.
     #[must_use]
-    pub const fn motion(&self) -> Motion {
+    pub const fn motion(&self) -> TransformMotion {
         self.motion
     }
 
@@ -296,8 +298,8 @@ impl PaintTransform {
             return false;
         }
         match self.motion {
-            Motion::AtRest => self.matrix.as_translation().is_none(),
-            Motion::Moving => self.matrix.as_translation() != Some((0.0, 0.0)),
+            TransformMotion::AtRest => self.matrix.as_translation().is_none(),
+            TransformMotion::Moving => self.matrix.as_translation() != Some((0.0, 0.0)),
         }
     }
 

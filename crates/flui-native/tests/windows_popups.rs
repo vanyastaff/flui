@@ -22,9 +22,9 @@ use flui_platform::popup::{
     PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent, PopupPage, PopupPlacement,
     PopupShow, PopupSurface, PopupSurfaceChange,
 };
+use flui_platform::testing::HandlerCall;
 use flui_platform::{PlatformInput, WindowCommand, WindowExtent, WindowOptions, WindowPosition};
 use flui_testing::window_commands::AdmitAndApply as _;
-use flui_testing::window_handler::HandlerCall;
 use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
@@ -129,12 +129,12 @@ fn pump() {
 }
 
 /// A window of 400 by 300 on the screen, with room around it, and its platform.
-struct Shown {
+struct PopupWindow {
     window: Opened,
     platform: WindowsPlatform,
 }
 
-impl Shown {
+impl PopupWindow {
     fn open() -> Self {
         let platform = WindowsPlatform::try_new().expect("native Windows platform");
         let display = (platform.display_snapshot().expect("a display snapshot"))
@@ -265,19 +265,19 @@ fn visible(window: HWND) -> bool {
 /// A menu goes past its window's edge as a window its window owns, which takes neither the
 /// activation nor the keyboard; the room for its shadow passes a press on to the window under it.
 fn a_win32_menu_goes_past_the_edge() {
-    let shown = Shown::open();
-    let PopupArea::Screen(areas) = shown.window.state().popup_area else {
+    let popup_window = PopupWindow::open();
+    let PopupArea::Screen(areas) = popup_window.window.state().popup_area else {
         panic!("a window that knows where it is places its popups itself");
     };
     assert_ne!(areas.areas(), []);
     // SAFETY: plain queries of this thread's focus.
     let focus = || unsafe { GetFocus() };
     let focused = focus();
-    shown.show(menu(7, (300.0, 250.0), (180.0, 90.0)));
-    let surface = shown.surface(7);
+    popup_window.show(menu(7, (300.0, 250.0), (180.0, 90.0)));
+    let surface = popup_window.surface(7);
     let native = hwnd(&surface);
     assert!(visible(native));
-    shown.assert_page_at(&surface, 300.0, 250.0);
+    popup_window.assert_page_at(&surface, 300.0, 250.0);
     // SAFETY: plain queries of the live popup.
     let (owner, style) = unsafe {
         (
@@ -285,14 +285,14 @@ fn a_win32_menu_goes_past_the_edge() {
             GetWindowLongPtrW(native, GWL_EXSTYLE) as u32,
         )
     };
-    assert_eq!(owner, shown.hwnd());
+    assert_eq!(owner, popup_window.hwnd());
     let wanted = WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOREDIRECTIONBITMAP.0;
     assert_eq!(style & wanted, wanted);
     assert_eq!(focus(), focused, "the keyboard stays where it was");
     let answer = send(native, WM_MOUSEACTIVATE, 0, POINT::default());
     assert_eq!(answer, LRESULT(MA_NOACTIVATE as isize));
 
-    let hit = |x, y| send(native, WM_NCHITTEST, 0, shown.on_screen(x, y)).0;
+    let hit = |x, y| send(native, WM_NCHITTEST, 0, popup_window.on_screen(x, y)).0;
     assert_eq!(hit(310.0, 260.0), HTCLIENT as isize, "the page");
     assert!(surface.corner.x > 0.0, "a popup has room for its shadow");
     assert_eq!(hit(295.0, 260.0), HTTRANSPARENT as isize, "over the window");
@@ -301,12 +301,12 @@ fn a_win32_menu_goes_past_the_edge() {
 
 /// A press on the page is the popup's input, from the corner of its page.
 fn a_press_on_a_win32_menu_is_its_input() {
-    let shown = Shown::open();
-    shown.show(menu(7, (300.0, 250.0), (180.0, 90.0)));
-    let surface = shown.surface(7);
+    let popup_window = PopupWindow::open();
+    popup_window.show(menu(7, (300.0, 250.0), (180.0, 90.0)));
+    let surface = popup_window.surface(7);
     let native = hwnd(&surface);
     let at = client_point(&surface, 130.0, 70.0);
-    shown.window.handler.take_calls();
+    popup_window.window.handler.take_calls();
     send(native, WM_LBUTTONDOWN, 1, at);
     send(native, WM_LBUTTONUP, 0, at);
     let pressed = |call| match call {
@@ -320,7 +320,7 @@ fn a_press_on_a_win32_menu_is_its_input() {
         )) => panic!("the window heard {event:?}"),
         _ => None,
     };
-    let calls = shown.window.handler.take_calls();
+    let calls = popup_window.window.handler.take_calls();
     let pressed: Vec<_> = calls.into_iter().filter_map(pressed).collect();
     let [(down_on, "down", down), (up_on, "up", up)] = pressed[..] else {
         panic!("one press and its release: {pressed:?}");
@@ -338,54 +338,64 @@ fn a_press_on_a_win32_menu_is_its_input() {
 /// and one on the shadow past the
 /// window each take the menus away, and the window hears no press.
 fn a_press_outside_takes_a_win32_menu_away() {
-    let shown = Shown::open();
+    let popup_window = PopupWindow::open();
     let nowhere = HTNOWHERE as usize;
     let presses: [&dyn Fn(HWND) -> LRESULT; 5] = [
-        &|_| send(shown.hwnd(), WM_ACTIVATEAPP, 0, POINT::default()),
+        &|_| send(popup_window.hwnd(), WM_ACTIVATEAPP, 0, POINT::default()),
         &|_| {
             send(
-                shown.hwnd(),
+                popup_window.hwnd(),
                 WM_ACTIVATE,
                 WA_INACTIVE as usize,
                 POINT::default(),
             )
         },
-        &|_| send(shown.hwnd(), WM_CANCELMODE, 0, POINT::default()),
-        &|_| send(shown.hwnd(), WM_NCLBUTTONDOWN, nowhere, POINT::default()),
+        &|_| send(popup_window.hwnd(), WM_CANCELMODE, 0, POINT::default()),
+        &|_| {
+            send(
+                popup_window.hwnd(),
+                WM_NCLBUTTONDOWN,
+                nowhere,
+                POINT::default(),
+            )
+        },
         &|popup| send(popup, WM_LBUTTONDOWN, 1, POINT { x: 1, y: 1 }),
     ];
     for press in presses {
-        shown.show(menu(1, (300.0, 250.0), (180.0, 90.0)));
-        let native = hwnd(&shown.surface(1));
-        shown.window.handler.take_calls();
+        popup_window.show(menu(1, (300.0, 250.0), (180.0, 90.0)));
+        let native = hwnd(&popup_window.surface(1));
+        popup_window.window.handler.take_calls();
         press(native);
         pump();
         let gone = [released(1), dismissed(1, PopupDismissal::PressOutside)];
-        assert_eq!(shown.heard(), gone);
+        assert_eq!(popup_window.heard(), gone);
         assert!(!exists(native));
     }
 }
 
 /// The user who left the application before the menu they asked for came sees none.
 fn a_win32_menu_goes_before_it_is_shown() {
-    let shown = Shown::open();
+    let popup_window = PopupWindow::open();
     let show = Box::new(menu(1, (300.0, 250.0), (180.0, 90.0)));
-    shown.window.handler.take_calls();
-    (shown.window)
+    popup_window.window.handler.take_calls();
+    (popup_window.window)
         .admit_and_apply(WindowCommand::Popup(PopupCommand::Show(show)))
         .expect("admitted");
-    send(shown.hwnd(), WM_ACTIVATEAPP, 0, POINT::default());
+    send(popup_window.hwnd(), WM_ACTIVATEAPP, 0, POINT::default());
     pump();
-    assert_eq!(shown.heard(), [dismissed(1, PopupDismissal::PressOutside)]);
+    assert_eq!(
+        popup_window.heard(),
+        [dismissed(1, PopupDismissal::PressOutside)]
+    );
 }
 
 /// The frame of a window is the system's, so no window hears that press as input.
 fn a_press_on_another_windows_frame_takes_a_win32_menu_away() {
-    let shown = Shown::open();
+    let popup_window = PopupWindow::open();
     let options = WindowOptions::default().title("another").visible(false);
-    let other = Opened::on(&shown.platform, options).expect("a Win32 window opens");
-    shown.show(menu(1, (300.0, 250.0), (180.0, 90.0)));
-    shown.window.handler.take_calls();
+    let other = Opened::on(&popup_window.platform, options).expect("a Win32 window opens");
+    popup_window.show(menu(1, (300.0, 250.0), (180.0, 90.0)));
+    popup_window.window.handler.take_calls();
     let other = crate::win32_handle(other.as_ref());
     send(
         other,
@@ -395,12 +405,12 @@ fn a_press_on_another_windows_frame_takes_a_win32_menu_away() {
     );
     pump();
     let gone = [released(1), dismissed(1, PopupDismissal::PressOutside)];
-    assert_eq!(shown.heard(), gone);
+    assert_eq!(popup_window.heard(), gone);
 }
 
 /// What the pointer did on popup 7.
-fn pointer_on_the_menu(shown: &Shown) -> Vec<PointerEvent> {
-    let calls = shown.window.handler.take_calls();
+fn pointer_on_the_menu(popup_window: &PopupWindow) -> Vec<PointerEvent> {
+    let calls = popup_window.window.handler.take_calls();
     let on_the_menu = |call| match call {
         HandlerCall::PopupInput(on, PlatformInput::Pointer(event)) if on == popup(7) => Some(event),
         _ => None,
@@ -409,23 +419,23 @@ fn pointer_on_the_menu(shown: &Shown) -> Vec<PointerEvent> {
 }
 
 fn a_press_held_on_a_win32_menu_ends_with_it() {
-    let shown = Shown::open();
-    shown.show(menu(7, (300.0, 250.0), (180.0, 90.0)));
-    let surface = shown.surface(7);
+    let popup_window = PopupWindow::open();
+    popup_window.show(menu(7, (300.0, 250.0), (180.0, 90.0)));
+    let surface = popup_window.surface(7);
     let at = client_point(&surface, 20.0, 20.0);
     send(hwnd(&surface), WM_LBUTTONDOWN, 1, at);
     let is_press = |event: &PointerEvent| matches!(event, PointerEvent::Down(_));
     assert_eq!(
-        pointer_on_the_menu(&shown)
+        pointer_on_the_menu(&popup_window)
             .iter()
             .filter(|it| is_press(it))
             .count(),
         1
     );
-    shown.apply(WindowCommand::Popup(PopupCommand::Close(popup(7))));
+    popup_window.apply(WindowCommand::Popup(PopupCommand::Close(popup(7))));
     let is_end = |event: &PointerEvent| matches!(event, PointerEvent::Cancel(_));
     assert_eq!(
-        pointer_on_the_menu(&shown)
+        pointer_on_the_menu(&popup_window)
             .iter()
             .filter(|it| is_end(it))
             .count(),
@@ -435,22 +445,22 @@ fn a_press_held_on_a_win32_menu_ends_with_it() {
 
 /// A wheel's message carries the point on the screen, not one of the popup's client area.
 fn a_wheel_turn_on_a_win32_menu_is_its_input() {
-    let shown = Shown::open();
-    shown.show(menu(7, (300.0, 250.0), (180.0, 90.0)));
-    let native = hwnd(&shown.surface(7));
-    shown.window.handler.take_calls();
+    let popup_window = PopupWindow::open();
+    popup_window.show(menu(7, (300.0, 250.0), (180.0, 90.0)));
+    let native = hwnd(&popup_window.surface(7));
+    popup_window.window.handler.take_calls();
     let one_notch_down = usize::from((-120i16).cast_unsigned()) << 16;
     send(
         native,
         WM_MOUSEWHEEL,
         one_notch_down,
-        shown.on_screen(320.0, 260.0),
+        popup_window.on_screen(320.0, 260.0),
     );
     let turned = |event| match event {
         PointerEvent::Scroll(turn) => Some(turn.position.get()),
         _ => None,
     };
-    let turns: Vec<_> = (pointer_on_the_menu(&shown).into_iter())
+    let turns: Vec<_> = (pointer_on_the_menu(&popup_window).into_iter())
         .filter_map(turned)
         .collect();
     let [at] = turns[..] else {
@@ -464,49 +474,54 @@ fn a_wheel_turn_on_a_win32_menu_is_its_input() {
 
 /// A popup stands by its window as that moves, and goes as it is hidden.
 fn a_win32_menu_moves_and_hides_with_its_window() {
-    let shown = Shown::open();
-    shown.show(menu(1, (420.0, 10.0), (100.0, 60.0)));
-    let surface = shown.surface(1);
+    let popup_window = PopupWindow::open();
+    popup_window.show(menu(1, (420.0, 10.0), (100.0, 60.0)));
+    let surface = popup_window.surface(1);
     let native = hwnd(&surface);
     let before = page_corner(&surface);
-    let at = shown.window.state().outer.position().expect("on a display");
+    let at = popup_window
+        .window
+        .state()
+        .outer
+        .position()
+        .expect("on a display");
     let moved = Point::new(at.at().x + 40.0, at.at().y + 25.0);
     let to = WindowPosition::try_new(at.display(), moved).expect("a position");
-    shown.apply(WindowCommand::SetPosition(to));
+    popup_window.apply(WindowCommand::SetPosition(to));
     let after = page_corner(&surface);
     assert_ne!((after.x, after.y), (before.x, before.y), "it moved");
-    shown.assert_page_at(&surface, 420.0, 10.0);
+    popup_window.assert_page_at(&surface, 420.0, 10.0);
 
-    shown.window.handler.take_calls();
-    shown.apply(WindowCommand::Hide);
+    popup_window.window.handler.take_calls();
+    popup_window.apply(WindowCommand::Hide);
     let gone = [released(1), dismissed(1, PopupDismissal::WindowChanged)];
-    assert_eq!(shown.heard(), gone);
+    assert_eq!(popup_window.heard(), gone);
     assert!(!exists(native));
     assert!(surface.target.window_handle().is_err(), "it is gone");
 }
 
 fn a_win32_menu_the_system_destroyed_is_dismissed() {
-    let shown = Shown::open();
-    shown.show(menu(1, (300.0, 250.0), (180.0, 90.0)));
-    let native = hwnd(&shown.surface(1));
-    shown.window.handler.take_calls();
+    let popup_window = PopupWindow::open();
+    popup_window.show(menu(1, (300.0, 250.0), (180.0, 90.0)));
+    let native = hwnd(&popup_window.surface(1));
+    popup_window.window.handler.take_calls();
     // SAFETY: a live window of this thread.
     unsafe { DestroyWindow(native) }.expect("destroyed");
     pump();
     let gone = [released(1), dismissed(1, PopupDismissal::System)];
-    assert_eq!(shown.heard(), gone);
+    assert_eq!(popup_window.heard(), gone);
 }
 
 /// The popups go before the window, the one on top first, and nobody hears of a dismissal.
 fn a_win32_window_closes_its_menus_before_itself() {
-    let shown = Shown::open();
-    shown.show(menu(1, (420.0, 100.0), (100.0, 60.0)));
-    shown.show(menu(2, (420.0, 200.0), (100.0, 60.0)));
-    let natives = [1, 2].map(|id| hwnd(&shown.surface(id)));
-    shown.window.handler.take_calls();
-    shown.apply(WindowCommand::Close);
+    let popup_window = PopupWindow::open();
+    popup_window.show(menu(1, (420.0, 100.0), (100.0, 60.0)));
+    popup_window.show(menu(2, (420.0, 200.0), (100.0, 60.0)));
+    let natives = [1, 2].map(|id| hwnd(&popup_window.surface(id)));
+    popup_window.window.handler.take_calls();
+    popup_window.apply(WindowCommand::Close);
     assert_eq!(
-        shown.heard(),
+        popup_window.heard(),
         [released(2), released(1), HandlerCall::Closed]
     );
     assert!(!natives.into_iter().any(exists));
@@ -515,13 +530,13 @@ fn a_win32_window_closes_its_menus_before_itself() {
 /// A renderer that did not let go of the surface in time presents on a window that is still there,
 /// hidden.
 fn a_kept_win32_menu_outlives_its_window() {
-    let shown = Shown::open();
-    shown.show(menu(1, (300.0, 250.0), (180.0, 90.0)));
-    let surface = shown.surface(1);
+    let popup_window = PopupWindow::open();
+    popup_window.show(menu(1, (300.0, 250.0), (180.0, 90.0)));
+    let surface = popup_window.surface(1);
     let native = hwnd(&surface);
     surface.target.keep_past_close();
-    shown.apply(WindowCommand::Close);
-    let Shown { window, platform } = shown;
+    popup_window.apply(WindowCommand::Close);
+    let PopupWindow { window, platform } = popup_window;
     drop(window);
     pump();
     assert!(exists(native) && !visible(native));

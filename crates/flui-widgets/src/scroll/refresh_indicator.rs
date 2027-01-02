@@ -54,7 +54,7 @@ use std::future::Future;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use flui_animation::{Animation, AnimationController, DrivenController, Vsync};
+use flui_animation::{Animation, AnimationController, AnimationRegistry, DrivenController};
 use flui_foundation::CreationSite;
 use flui_foundation::geometry::{Axis, Vec2};
 use flui_foundation::panic::PanicRecovery;
@@ -79,7 +79,7 @@ use crate::{
     Action, ActionOutcome, Actions, ActivityIndicator, Center, CommandHandle, Directionality,
     GestureAlternatives, GestureCommand, Intent, Positioned, SingleActivator, SizedBox, Stack,
 };
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 use flui_view::handler::Handler;
 
 /// Default pull, in logical pixels past the leading edge, that refreshes.
@@ -763,7 +763,7 @@ pub struct RefreshIndicatorState {
     connection: Rc<dyn NestedScrollConnection>,
     settle: DrivenController,
     settle_listener: Option<flui_foundation::Subscription>,
-    vsync: Option<Vsync>,
+    animation_registry: Option<AnimationRegistry>,
 }
 
 impl fmt::Debug for RefreshIndicatorState {
@@ -789,21 +789,24 @@ impl StatefulView for RefreshIndicator {
             connection,
             settle,
             settle_listener: None,
-            vsync: None,
+            animation_registry: None,
         }
     }
 }
 
 impl RefreshIndicatorState {
-    fn bind_vsync(&mut self, ctx: &dyn LifecycleContext) {
-        let incoming = VsyncScope::maybe_of(ctx);
-        if VsyncScope::same_registry(self.vsync.as_ref(), incoming.as_ref()) {
+    fn bind_animation_registry(&mut self, ctx: &dyn LifecycleContext) {
+        let incoming = AnimationRegistryScope::maybe_of(ctx);
+        if AnimationRegistryScope::same_registry(
+            self.animation_registry.as_ref(),
+            incoming.as_ref(),
+        ) {
             return;
         }
-        self.vsync = incoming;
+        self.animation_registry = incoming;
         // A run on the old clock ends where it is.
         let _ = self.settle.controller().stop();
-        let rebound = self.settle.rebind(self.vsync.as_ref());
+        let rebound = self.settle.rebind(self.animation_registry.as_ref());
         self.refresher.settle_bound.set(self.settle.is_bound());
         if let Err(error) = rebound {
             tracing::error!(%error, "RefreshIndicator lost its frame registry");
@@ -842,7 +845,7 @@ impl ViewState<RefreshIndicator> for RefreshIndicatorState {
         self.refresher
             .text_direction
             .set(Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr));
-        self.bind_vsync(ctx);
+        self.bind_animation_registry(ctx);
     }
 
     fn build(&self, view: &RefreshIndicator, _ctx: &dyn BuildContext) -> impl IntoView {

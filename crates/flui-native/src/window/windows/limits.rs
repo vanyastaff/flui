@@ -142,6 +142,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn base_dpi_adds_the_frame_to_whole_limits() {
         let limits = track_limits(
             Some(Size::new(300.0, 200.0)),
@@ -153,6 +154,7 @@ mod tests {
         assert_eq!(limits.max, Some(px(916, 739)));
     }
 
+    #[test]
     fn a_scaled_minimum_rounds_up_and_a_maximum_rounds_down() {
         // 150 %: 100.3 logical is 150.45 device pixels.
         let limits = track_limits(
@@ -173,6 +175,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn equal_fractional_limits_pin_the_window_to_the_minimum() {
         let size = Size::new(100.5, 100.5);
         let limits = track_limits(Some(size), Some(size), dpi(96), px(0, 0));
@@ -184,6 +187,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn a_limit_that_is_not_a_size_is_no_limit() {
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -5.0] {
             let limits = track_limits(
@@ -196,6 +200,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn a_huge_limit_is_held_at_the_largest_surface() {
         let max = MAX_SURFACE_EXTENT.cast_signed();
         let limits = track_limits(None, Some(Size::new(1.0e300, 1.0e300)), dpi(192), FRAME);
@@ -208,6 +213,7 @@ mod tests {
         assert_eq!(limits.min, Some(px(max + 16, 139)));
     }
 
+    #[test]
     fn an_unmeasured_window_is_at_the_base_dpi() {
         let at =
             |reported| track_limits(Some(Size::new(100.0, 100.0)), None, dpi(reported), px(0, 0));
@@ -215,6 +221,7 @@ mod tests {
         assert_ne!(at(96), at(192));
     }
 
+    #[test]
     fn the_minimum_only_raises_the_os_minimum() {
         let raised = constrain(
             os_default(),
@@ -233,6 +240,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn the_maximum_caps_dragging_and_maximizing() {
         let capped = constrain(
             os_default(),
@@ -252,6 +260,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn a_size_is_held_within_the_limits() {
         let limits = track_limits(
             Some(Size::new(400.0, 300.0)),
@@ -266,6 +275,7 @@ mod tests {
         assert_eq!(none.clamp(px(1, 1)), px(1, 1));
     }
 
+    #[test]
     fn a_maximum_below_the_smallest_size_is_that_size() {
         let capped = constrain(
             os_default(),
@@ -286,61 +296,9 @@ mod tests {
         assert!(raised.max_track.height >= raised.min_track.height);
     }
 
+    #[test]
     fn no_limits_keep_the_os_rectangle() {
         let none = track_limits(None, None, dpi(96), FRAME);
         assert_eq!(constrain(os_default(), none), os_default());
-    }
-
-    #[test]
-    fn window_limits_in_device_pixels() {
-        crate::table_test::run_table(
-            "window_limits_in_device_pixels",
-            &[
-                (
-                    "base_dpi_adds_the_frame_to_whole_limits",
-                    base_dpi_adds_the_frame_to_whole_limits as fn(),
-                ),
-                (
-                    "a_scaled_minimum_rounds_up_and_a_maximum_rounds_down",
-                    a_scaled_minimum_rounds_up_and_a_maximum_rounds_down as fn(),
-                ),
-                (
-                    "equal_fractional_limits_pin_the_window_to_the_minimum",
-                    equal_fractional_limits_pin_the_window_to_the_minimum as fn(),
-                ),
-                (
-                    "a_limit_that_is_not_a_size_is_no_limit",
-                    a_limit_that_is_not_a_size_is_no_limit as fn(),
-                ),
-                (
-                    "a_huge_limit_is_held_at_the_largest_surface",
-                    a_huge_limit_is_held_at_the_largest_surface as fn(),
-                ),
-                (
-                    "an_unmeasured_window_is_at_the_base_dpi",
-                    an_unmeasured_window_is_at_the_base_dpi as fn(),
-                ),
-                (
-                    "the_minimum_only_raises_the_os_minimum",
-                    the_minimum_only_raises_the_os_minimum as fn(),
-                ),
-                (
-                    "the_maximum_caps_dragging_and_maximizing",
-                    the_maximum_caps_dragging_and_maximizing as fn(),
-                ),
-                (
-                    "a_size_is_held_within_the_limits",
-                    a_size_is_held_within_the_limits as fn(),
-                ),
-                (
-                    "a_maximum_below_the_smallest_size_is_that_size",
-                    a_maximum_below_the_smallest_size_is_that_size as fn(),
-                ),
-                (
-                    "no_limits_keep_the_os_rectangle",
-                    no_limits_keep_the_os_rectangle as fn(),
-                ),
-            ],
-        );
     }
 }

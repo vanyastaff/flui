@@ -10,9 +10,10 @@ use super::placeholders::{Boxes, boxes_of};
 use super::probe::{NextShaping, Probe};
 use super::sizing::{INLINE_REQUESTS, Policy};
 use super::{
-    DEFAULT_FONT_SIZE, TextBaseline, TextConstraints, TextMeasurementError, TextPainter, TextSizing,
+    DEFAULT_FONT_SIZE, LaidOutText, TextBaseline, TextConstraints, TextMeasurementError,
+    TextPainter, TextSizing,
 };
-use crate::parley_text::{Dropped, Moved, ParagraphLayout, Purpose};
+use crate::parley_text::{ParagraphLayout, Purpose, ReflowOutcome, ReusableShaping};
 use crate::typography::{PlaceholderDimensions, TextLanguage, TextStyle};
 use crate::{TextContext, TextLayoutError};
 
@@ -126,6 +127,18 @@ impl<'a> TextMeasurement<'a> {
         Ok(())
     }
 
+    /// Commit the shaped geometry and return a [`LaidOutText`] witness bound to
+    /// `painter`'s borrow, proving at compile time that post-layout queries can
+    /// run without `Option` checks while preventing invalidating mutations.
+    pub fn layout_checked<'p>(
+        &mut self,
+        painter: &'p mut TextPainter,
+        constraints: TextConstraints,
+    ) -> Result<LaidOutText<'p>, TextMeasurementError> {
+        self.layout(painter, constraints)?;
+        Ok(painter.expect_laid_out("layout_checked"))
+    }
+
     /// Answers `read` of the painter's text laid out in `shaped`, around the boxes this
     /// measurement gives it; `None` where the painter has no text.
     ///
@@ -137,7 +150,7 @@ impl<'a> TextMeasurement<'a> {
     fn probe<R>(
         &mut self,
         painter: &TextPainter,
-        shaped: Probed,
+        shaped: ProbeLayout,
         read: impl FnOnce(&ParagraphLayout) -> R,
     ) -> Result<Option<R>, TextMeasurementError> {
         self.context.note_lent();
@@ -161,17 +174,17 @@ impl<'a> TextMeasurement<'a> {
         let before = if let Some(cache) = laid_out {
             sizing.retain_resolved(&cache.answers);
             let answers = cache.layout.has_the_boxes(&boxes);
-            if let (Probed::Anywhere, true) = (shaped, answers) {
+            if let (ProbeLayout::Anywhere, true) = (shaped, answers) {
                 return Ok(Some(read(&cache.layout)));
             }
             let mut layout = cache.layout.to_measure();
-            if let Probed::In(shaped) = shaped
+            if let ProbeLayout::In(shaped) = shaped
                 && answers
                 && moves_to(&mut layout, shaped)
             {
                 return Ok(Some(read(&layout)));
             }
-            Some(Dropped::Shaping(layout))
+            Some(ReusableShaping::Shaping(layout))
         } else {
             None
         };
@@ -186,8 +199,8 @@ impl<'a> TextMeasurement<'a> {
             sizing.retain_resolved(&probe.answers);
             let answers = probe.layout.has_the_boxes(&boxes)
                 && match shaped {
-                    Probed::Anywhere => true,
-                    Probed::In(shaped) => moves_to(&mut probe.layout, shaped),
+                    ProbeLayout::Anywhere => true,
+                    ProbeLayout::In(shaped) => moves_to(&mut probe.layout, shaped),
                 };
             if answers {
                 let answer = read(&probe.layout);
@@ -195,7 +208,7 @@ impl<'a> TextMeasurement<'a> {
                 return Ok(Some(answer));
             }
             held = Some(probe.answers);
-            Some(Dropped::Shaping(probe.layout))
+            Some(ReusableShaping::Shaping(probe.layout))
         } else {
             before
         };
@@ -204,8 +217,8 @@ impl<'a> TextMeasurement<'a> {
         drop(held);
         let before = before.or_else(|| painter.next_shaping.take(&fonts, &sizing, language));
         let shaped = match shaped {
-            Probed::Anywhere => ShapedBox::UNBOUNDED,
-            Probed::In(shaped) => shaped,
+            ProbeLayout::Anywhere => ShapedBox::UNBOUNDED,
+            ProbeLayout::In(shaped) => shaped,
         };
         let spec = painter.paragraph_spec(&resolved, shaped, language);
         let layout = self.context.relayout(&spec, before, Purpose::Measure)?;
@@ -225,7 +238,11 @@ impl<'a> TextMeasurement<'a> {
     /// The least and the greatest intrinsic width, which the box the text is laid out in does not
     /// change.
     fn widths(&mut self, painter: &TextPainter) -> Result<(f64, f64), TextMeasurementError> {
-        let widths = self.probe(painter, Probed::Anywhere, ParagraphLayout::content_widths)?;
+        let widths = self.probe(
+            painter,
+            ProbeLayout::Anywhere,
+            ParagraphLayout::content_widths,
+        )?;
         Ok(widths.unwrap_or_default())
     }
 
@@ -258,7 +275,7 @@ impl<'a> TextMeasurement<'a> {
             min_width: 0.0,
             ..constraints.shaped()?
         };
-        self.probe(painter, Probed::In(shaped), |layout| {
+        self.probe(painter, ProbeLayout::In(shaped), |layout| {
             TextPainter::metrics_from(&layout.metrics(), constraints.min_width)
         })
     }
@@ -301,7 +318,7 @@ impl<'a> TextMeasurement<'a> {
 
 /// Where a text is laid out to answer a question.
 #[derive(Clone, Copy)]
-enum Probed {
+enum ProbeLayout {
     /// Wherever it is: the answer is the same in every box.
     Anywhere,
     /// In this box.
@@ -309,14 +326,14 @@ enum Probed {
 }
 
 /// Takes `layout` to `shaped`; `false` where only laying it out tells the lines it has there
-/// ([`Moved::Unknown`]).
+/// ([`ReflowOutcome::Unknown`]).
 fn moves_to(layout: &mut ParagraphLayout, shaped: ShapedBox) -> bool {
     let ShapedBox {
         min_width,
         max_width,
         max_height,
     } = shaped;
-    layout.move_to_box(min_width, max_width, max_height) != Moved::Unknown
+    layout.move_to_box(min_width, max_width, max_height) != ReflowOutcome::Unknown
 }
 
 /// The painter's text resolved under `sizing` to be laid out.

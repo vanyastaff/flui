@@ -1,7 +1,7 @@
 //! What a layout leaves beside the size and the places of its children: a value for the hooks
-//! (`Cx::keep`), the line of the box read from it (`Hooks::kept_line`) and what it adds to a record that
-//! several boxes share (`Cx::contribute`). A question leaves none of them, and neither does a layout
-//! that fails (ADR-0521 §4, §5).
+//! (`LayoutContext::keep`), the line of the box read from it (`Hooks::kept_line`) and what it adds
+//! to a record that several boxes share (`LayoutContext::contribute`). A question leaves none of
+//! them, and neither does a layout that fails (ADR-0521 §4, §5).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -12,7 +12,8 @@ use flui_foundation::inspect::Inspect;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::error::RenderError;
 use flui_rendering::layout::{
-    BoxLayout, Cx, End, Gathers, Hooks, KidsOf, Many, Mounted, Render, RenderConfig, Room,
+    BoxLayout, End, Gathers, Hooks, KidsOf, LayoutContext, Many, Mounted, Render, RenderConfig,
+    Room,
 };
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::testing::{
@@ -80,7 +81,7 @@ impl BoxLayout for Shelf {
         &self,
         room: Room,
         children: KidsOf<'_, Self>,
-        cx: &mut Cx<'_, Self>,
+        cx: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         let mut widest = 0.0_f64;
         for at in 0..children.len() {
@@ -123,7 +124,7 @@ impl Render for Wide {
 }
 
 impl BoxLayout for Wide {
-    fn layout(&self, room: Room, (): (), _: &mut Cx<'_, Self>) -> RenderResult<Size> {
+    fn layout(&self, room: Room, (): (), _: &mut LayoutContext<'_, Self>) -> RenderResult<Size> {
         Ok(room.clamp(Size::new(self.width, 10.0)))
     }
 }

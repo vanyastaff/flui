@@ -11,7 +11,7 @@
 //! so no command of a display list carries one.
 
 use flui_foundation::geometry::{Matrix4, Point, Rect};
-use flui_layer::Motion;
+use flui_layer::TransformMotion;
 use glam::{DMat3, DVec2};
 
 use super::FramePainter;
@@ -105,8 +105,8 @@ impl FramePainter {
     /// frame records.
     pub(super) fn concat_command(&mut self, matrix: &Matrix4) {
         match PlaneMap::of(matrix) {
-            PlaneMap::Affine(planar) => self.state.concat(&planar, Motion::AtRest),
-            PlaneMap::Projective(_) => self.state.concat(&collapse(), Motion::AtRest),
+            PlaneMap::Affine(planar) => self.state.concat(&planar, TransformMotion::AtRest),
+            PlaneMap::Projective(_) => self.state.concat(&collapse(), TransformMotion::AtRest),
         }
         self.validate_current_transform();
     }
@@ -163,7 +163,7 @@ impl FramePainter {
         // From the subtree as the parent draws it to where the camera shows it.
         let Some(projection) = Homography::try_new(device * plane * device.inverse()) else {
             // The plane folds onto a line (a card seen edge on): nothing shows.
-            self.state.concat(&collapse(), Motion::AtRest);
+            self.state.concat(&collapse(), TransformMotion::AtRest);
             return TransformScope::Saved;
         };
         // Judged over all the window shows of the box the layer states, or of its plane without one.
@@ -206,7 +206,7 @@ impl FramePainter {
             * DMat3::from_scale(DVec2::splat(scale))
             * DMat3::from_translation(-pivot);
         let Some(map) = Homography::try_new(projection.to_output() * supersample.inverse()) else {
-            self.state.concat(&collapse(), Motion::AtRest);
+            self.state.concat(&collapse(), TransformMotion::AtRest);
             return TransformScope::Saved;
         };
         // About the middle of what shows of the box, whose corner may lie far from it, or as near to the
@@ -237,7 +237,7 @@ impl FramePainter {
             // transform followed by the scale and the move.
             self.state.concat(
                 &spatial(device.inverse() * supersample * device),
-                Motion::AtRest,
+                TransformMotion::AtRest,
             );
             self.validate_current_transform();
         }

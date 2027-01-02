@@ -22,7 +22,7 @@ use crate::testing::{FakeWindow, RefusedCalls, ScriptedAcquire, ScriptedConfigur
 
 /// What a slot asked of its window's layers.
 #[derive(Debug)]
-enum Asked {
+enum LayerCall {
     /// A layer, with what lives as long as the surface made on it.
     Added(Weak<FakeWindow>),
     /// A layer, which the window system refused.
@@ -35,7 +35,7 @@ enum Asked {
 /// so a dropped surface is one whose window is gone.
 struct FakeLayers {
     instance: wgpu::Instance,
-    asked: mpsc::Sender<Asked>,
+    layer_call: mpsc::Sender<LayerCall>,
     /// The layers added, by the identity of their surfaces.
     added: Vec<(u64, Weak<FakeWindow>)>,
     refuses_to_add: bool,
@@ -45,10 +45,10 @@ struct FakeLayers {
 }
 
 impl FakeLayers {
-    fn new(instance: wgpu::Instance, asked: mpsc::Sender<Asked>) -> Self {
+    fn new(instance: wgpu::Instance, layer_call: mpsc::Sender<LayerCall>) -> Self {
         Self {
             instance,
-            asked,
+            layer_call,
             added: Vec::new(),
             refuses_to_add: false,
             refuses_to_show: false,
@@ -67,12 +67,12 @@ fn identity(surface: &HeldSurface) -> u64 {
 impl LayerSource for FakeLayers {
     fn add(&mut self) -> Option<HeldSurface> {
         if self.refuses_to_add {
-            let _ = self.asked.send(Asked::Refused);
+            let _ = self.layer_call.send(LayerCall::Refused);
             return None;
         }
         let window = Arc::new(FakeWindow::new(100));
         let layer = Arc::downgrade(&window);
-        let _ = self.asked.send(Asked::Added(Weak::clone(&layer)));
+        let _ = self.layer_call.send(LayerCall::Added(Weak::clone(&layer)));
         let surface = self
             .instance
             .create_surface(window)
@@ -92,7 +92,7 @@ impl LayerSource for FakeLayers {
         if let Some(host) = &self.host {
             assert_eq!(host.about_to_show().len(), 1, "the host hears of it first");
         }
-        let _ = self.asked.send(Asked::Shown(Weak::clone(layer)));
+        let _ = self.layer_call.send(LayerCall::Shown(Weak::clone(layer)));
         !self.refuses_to_show
     }
 }
@@ -104,7 +104,7 @@ struct LayeredWindow {
     slot: SlotId,
     refused: RefusedCalls,
     host: Arc<FakeWindow>,
-    asked: mpsc::Receiver<Asked>,
+    layer_call: mpsc::Receiver<LayerCall>,
     scene: Scene,
 }
 
@@ -117,7 +117,7 @@ impl LayeredWindow {
         layers: impl FnOnce(FakeLayers) -> FakeLayers,
         slot: impl FnOnce(WindowSlot) -> WindowSlot,
     ) -> Self {
-        let (asks, asked) = mpsc::channel();
+        let (asks, layer_call) = mpsc::channel();
         let (context, slot, host, refused) = noop_context_with_a_window(|surface| {
             let layers = layers(FakeLayers::new(surface.instance.clone(), asks));
             slot(WindowSlot::configured_without_capabilities(
@@ -132,7 +132,7 @@ impl LayeredWindow {
             slot,
             refused,
             host,
-            asked,
+            layer_call,
             scene: square_and_glyph(),
         }
     }
@@ -193,8 +193,8 @@ impl LayeredWindow {
 
     /// The one layer added since the last question, not shown yet.
     fn added(&self) -> Weak<FakeWindow> {
-        let layer = match self.asked.try_recv() {
-            Ok(Asked::Added(layer)) => layer,
+        let layer = match self.layer_call.try_recv() {
+            Ok(LayerCall::Added(layer)) => layer,
             other => panic!("one layer added, not {other:?}"),
         };
         self.asks_nothing();
@@ -203,8 +203,8 @@ impl LayeredWindow {
 
     /// The one thing asked since the last question is to show `layer`.
     fn shows(&self, layer: &Weak<FakeWindow>) {
-        match self.asked.try_recv() {
-            Ok(Asked::Shown(shown)) => assert!(Weak::ptr_eq(&shown, layer), "another layer"),
+        match self.layer_call.try_recv() {
+            Ok(LayerCall::Shown(shown)) => assert!(Weak::ptr_eq(&shown, layer), "another layer"),
             other => panic!("a layer shown, not {other:?}"),
         }
         self.asks_nothing();
@@ -225,14 +225,17 @@ impl LayeredWindow {
     }
 
     fn is_refused_a_layer(&self) {
-        let asked = self.asked.try_recv();
-        assert!(matches!(asked, Ok(Asked::Refused)), "{asked:?}");
+        let layer_call = self.layer_call.try_recv();
+        assert!(
+            matches!(layer_call, Ok(LayerCall::Refused)),
+            "{layer_call:?}"
+        );
         self.asks_nothing();
     }
 
     fn asks_nothing(&self) {
-        let asked = self.asked.try_recv();
-        assert!(asked.is_err(), "{asked:?}");
+        let layer_call = self.layer_call.try_recv();
+        assert!(layer_call.is_err(), "{layer_call:?}");
     }
 }
 
@@ -248,9 +251,9 @@ impl LayeredWindow {
 /// ```diff
 /// src/surface/slot.rs
 /// -        let added = self.layers.as_mut().and_then(LayeredChains::add);
-/// -        let (Some(held), Some(configured)) = (
+/// -        let (Some(held), Some(surface_settings)) = (
 /// +        let added: Option<HeldSurface> = None;
-/// +        let (Some(held), Some(configured)) = (
+/// +        let (Some(held), Some(surface_settings)) = (
 /// ```
 /// ```diff
 /// src/surface/layers.rs
@@ -344,8 +347,8 @@ fn a_layer_that_took_no_configuration_is_never_shown() {
 /// within it configures nothing: the window's frames are of its own size, in the
 /// chain's corner.
 ///
-/// Red-check: give every chain the window's size in `Configured::chain_on_resize`
-/// and the first size within a chain makes another; leave `Configured::extent` at the
+/// Red-check: give every chain the window's size in `SurfaceSettings::chain_on_resize`
+/// and the first size within a chain makes another; leave `SurfaceSettings::extent` at the
 /// size before and the frame is drawn at that one.
 /// ```diff
 /// src/surface/configuration.rs
@@ -355,7 +358,7 @@ fn a_layer_that_took_no_configuration_is_never_shown() {
 /// ```
 /// ```diff
 /// src/surface/slot.rs
-/// -            configured.extent = size;
+/// -            surface_settings.extent = size;
 /// ```
 #[test]
 fn a_size_within_the_swap_chain_configures_nothing() {
@@ -388,7 +391,7 @@ fn a_size_within_the_swap_chain_configures_nothing() {
 /// size and no more, before the drag ends.
 ///
 /// Red-check: ask only whether the held chain holds the size in
-/// `Configured::chain_on_resize`, and the last size adds no layer.
+/// `SurfaceSettings::chain_on_resize`, and the last size adds no layer.
 /// ```diff
 /// src/surface/configuration.rs
 /// -        let serves = size.0 <= held.0 && size.1 <= held.1 && texels(held) <= 2 * texels(room);
@@ -457,9 +460,9 @@ fn the_room_of_a_swap_chain_ends_at_the_devices_limit() {
 /// ```
 /// ```diff
 /// src/surface/slot.rs
-/// -            configured.settling = Settling::from_now();
-/// +            if configured.settling.is_over() {
-/// +                configured.settling = Settling::from_now();
+/// -            surface_settings.settling = Settling::from_now();
+/// +            if surface_settings.settling.is_over() {
+/// +                surface_settings.settling = Settling::from_now();
 /// +            }
 /// ```
 /// ```diff
@@ -494,9 +497,9 @@ fn a_window_that_keeps_its_size_gets_a_swap_chain_of_that_size() {
     assert_eq!(window.presented_chain(), (320, 128));
 
     window.presents();
-    let asked: Vec<Asked> = window.asked.try_iter().collect();
-    let [Asked::Added(added), Asked::Shown(shown)] = &*asked else {
-        panic!("a layer added and shown, not {asked:?}");
+    let layer_calls: Vec<LayerCall> = window.layer_call.try_iter().collect();
+    let [LayerCall::Added(added), LayerCall::Shown(shown)] = &*layer_calls else {
+        panic!("a layer added and shown, not {layer_calls:?}");
     };
     assert!(Weak::ptr_eq(added, shown));
     assert_eq!(window.presented_chain(), (220, 100));
@@ -513,7 +516,7 @@ fn a_window_that_keeps_its_size_gets_a_swap_chain_of_that_size() {
 /// A frame smaller than its swap chain is drawn beside it and blitted into the
 /// corner, on a surface that takes a full frame straight as well.
 ///
-/// Red-check: leave the two sizes out of `Configured::needs_intermediate` and the
+/// Red-check: leave the two sizes out of `SurfaceSettings::needs_intermediate` and the
 /// second frame is drawn over the whole chain.
 /// ```diff
 /// src/surface/configuration.rs
@@ -550,7 +553,7 @@ fn a_frame_smaller_than_its_swap_chain_reaches_it_through_a_blit() {
 /// ```diff
 /// src/surface/slot.rs
 /// +        let layers = self.layers.take();
-///          let reconfigured = self.reconfigure(gpu, config, self.swap.clone());
+///          let reconfigure_outcome = self.reconfigure(gpu, config, self.swap.clone());
 /// +        self.layers = layers;
 ///          // Committed once the surface took it, as a resize is.
 /// ```
@@ -558,7 +561,7 @@ fn a_frame_smaller_than_its_swap_chain_reaches_it_through_a_blit() {
 /// src/surface/slot.rs
 ///          config.present_mode = resolved;
 /// +        let layers = self.layers.take();
-///          let reconfigured = self.reconfigure(gpu, config, swap);
+///          let reconfigure_outcome = self.reconfigure(gpu, config, swap);
 /// +        self.layers = layers;
 /// ```
 #[test]
@@ -681,7 +684,7 @@ fn a_host_hears_of_a_frame_right_before_it_is_seen() {
         .create(Arc::<FakeWindow>::clone(&host))
         .expect("the no-op backend makes a surface for any window");
     let mut lease = surface.lease;
-    let (asks, asked) = mpsc::channel();
+    let (asks, layer_call) = mpsc::channel();
     let mut layers = LayeredChains::from_source(FakeLayers {
         host: Some(Arc::clone(&host)),
         ..FakeLayers::new(surface.instance, asks)
@@ -690,8 +693,8 @@ fn a_host_hears_of_a_frame_right_before_it_is_seen() {
     layers.replaced(lease.replace(layer));
     let held = lease.surface().expect("the surface just added");
     assert!(layers.presented(held, context.gpu().device, &*host));
-    assert!(matches!(asked.try_recv(), Ok(Asked::Added(_))));
-    assert!(matches!(asked.try_recv(), Ok(Asked::Shown(_))));
+    assert!(matches!(layer_call.try_recv(), Ok(LayerCall::Added(_))));
+    assert!(matches!(layer_call.try_recv(), Ok(LayerCall::Shown(_))));
 }
 
 /// Where the window system gives no layer, the swap chain changes its size in
@@ -706,7 +709,7 @@ fn a_host_hears_of_a_frame_right_before_it_is_seen() {
 /// +        if added.is_none() && self.layers.is_some() {
 /// +            return unchanged(config, swap);
 /// +        }
-///          let (Some(held), Some(configured)) = (
+///          let (Some(held), Some(surface_settings)) = (
 /// ```
 /// ```diff
 /// src/surface/slot.rs
@@ -866,7 +869,7 @@ fn native_views_move_as_the_window_shows_the_layer_of_their_frame() {
         let layer = NativeViewLayer::new(NativeViewTransforms::Upright);
         window.host.hold_native_views(Some(layer));
         let _answered = window.present();
-        let _added = window.asked.try_recv().expect("a layer of its own");
+        let _added = window.layer_call.try_recv().expect("a layer of its own");
         let told = window.host.take_told_of_native_views();
         let [
             OfFrame {

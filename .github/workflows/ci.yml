@@ -359,7 +359,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
-          twins='crates/flui-native/src/window/apple/macos/ext.rs crates/flui-hot-reload/src/host.rs'
+          twins='crates/flui-native/src/window/apple/macos/appkit_window.rs crates/flui-hot-reload/src/host.rs'
           fence=$(printf '\x60\x60\x60compile_fail')
           found=$(git grep -n -E "^\s*//[/!]\s*${fence}|doc = \"${fence}" -- '*.rs' ':!**/tests/**' \
             | grep -v -E "cfg_attr\(not\(feature = \"[^\"]+\"\), doc = \"${fence}" \
@@ -1717,6 +1717,16 @@ jobs:
       # `storage::` module of the third.
       - name: cargo miri test (flui-foundation)
         run: cargo +nightly miri test -p flui-foundation --lib --locked
+      - name: cargo miri test (flui-foundation tree-borrows + preemption)
+        env:
+          MIRIFLAGS: -Zmiri-tree-borrows -Zmiri-preemption-rate=0.1
+        run: |
+          cargo +nightly miri test -p flui-foundation --lib --locked
+          cargo +nightly miri test -p flui-foundation --features testing --test foundation_it --locked notifier
+      - name: cargo miri test (flui-hot-reload code_range)
+        env:
+          MIRIFLAGS: -Zmiri-tree-borrows
+        run: cargo +nightly miri test -p flui-hot-reload --lib --locked image::code_range
       - name: cargo miri test (flui-log)
         run: cargo +nightly miri test -p flui-log --lib --locked
       - name: cargo miri test (rendering storage)
@@ -1730,15 +1740,21 @@ jobs:
       # through the real walk.
       - name: cargo miri test (layout lease)
         run: cargo +nightly miri test -p flui-rendering --lib --locked lease_
-      - name: cargo miri test (layout_failure_matrix)
-        run: cargo +nightly miri test -p flui-rendering --features testing --test rendering_it --locked layout_failure_matrix
+      - name: cargo miri test (layout failures)
+        run: >-
+          cargo +nightly miri test -p flui-rendering --features testing --test rendering_it --locked --
+          layout_poison:: layout_cycle_guard:: sliver_geometry_validation::
+          layout_dirty_root::descendant_err cross_protocol_layout::cross_protocol_layout_sliver_child
 
       # Public GlobalKey behavior (ADR-0050): state migration, duplicate-parent
       # grafting and frame-boundary diagnostics run a real `ElementTree` through
       # `BuildOwner::finalize_tree`. No `unsafe` of its own — the point is the
       # slab-backed element arena and the reborrow chains it drives underneath.
-      - name: cargo miri test (global_key_contract_matrix)
-        run: cargo +nightly miri test -p flui-view --features testing --test view_it --locked global_key_contract_matrix
+      - name: cargo miri test (GlobalKey)
+        run: >-
+          cargo +nightly miri test -p flui-view --features testing --test view_it --locked --
+          global_key::global_key_state_migrates global_key_duplication::a_second_parent_grafts
+          global_key_duplication::two_parents_declaring_one_key global_key_reparent::
 
       # The surface-ownership drop order (ADR-0063, issue #1043): a generic
       # `SurfaceLease` fixture observes the surface dropping before its target.

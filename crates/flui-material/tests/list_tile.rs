@@ -7,17 +7,17 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use flui_material::{ListTile, Radio, Theme, ThemeData};
+use flui_material::{AppBar, ListTile, Radio, Theme, ThemeData};
 use flui_objects::RenderPhysicalModel;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::tree::{Node, outline};
 use flui_protocol::wire::{ActionName, Role};
 use flui_rendering::layout::Mounted;
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{MergeSemantics, Text};
+use flui_sdk::widgets::{Column, MergeSemantics, RawButton, SizedBox, Text};
 use flui_testing::scenario::gesture::tap_at;
 use flui_testing::scenario::tree::nodes_below_window;
-use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find, matcher::exists};
 
 /// The window a tile fills: 400 by 56.
 fn tile_window() -> TestWindow {
@@ -286,7 +286,7 @@ fn a_tile_is_disabled_only_when_it_says_so_and_operable_with_a_handler() {
 /// ```
 #[test]
 fn turning_a_tile_off_and_on_keeps_its_handler_and_builds_the_well_once() {
-    let enabled = flui_testing::widgets::SharedSignal::new(true);
+    let enabled = flui_testing::fixture::SharedSignal::new(true);
     let taps = Arc::new(AtomicUsize::new(0));
     let mut t = Tester::mount_in(
         themed(SwitchedTile {
@@ -325,7 +325,7 @@ fn turning_a_tile_off_and_on_keeps_its_handler_and_builds_the_well_once() {
 /// A `ListTile` whose switch a test turns, its handler kept.
 #[derive(Clone, StatefulView)]
 struct SwitchedTile {
-    enabled: flui_testing::widgets::SharedSignal<bool>,
+    enabled: flui_testing::fixture::SharedSignal<bool>,
     taps: Arc<AtomicUsize>,
 }
 
@@ -383,6 +383,60 @@ fn the_default_insets_follow_the_reading_direction() {
         assert_eq!((leading.x, leading.width), (leading_x, 24.0), "{case}");
         let trailing = t.rect(&find::text("T"));
         assert_eq!((trailing.x, trailing.width), (trailing_x, 30.0), "{case}");
+        t.finish();
+    }
+}
+
+/// A title that counts its presses.
+#[component]
+fn CountingTitle(
+    ctx: &dyn BuildContext,
+    #[state(ctx.signal(0))] presses: Signal<u32>,
+) -> impl IntoView {
+    RawButton::new(Text::new(format!("title {}", presses.get(ctx))))
+        .on_pressed(move |ctx| presses.update(ctx, |n| *n += 1))
+}
+
+/// A tile and an app bar whose title stands after a leading view, and after the press of "turn"
+/// before a trailing one.
+#[component]
+fn TurnedTitles(
+    ctx: &dyn BuildContext,
+    bar: bool,
+    #[state(ctx.signal(false))] turned: Signal<bool>,
+) -> impl IntoView {
+    let is_turned = turned.get(ctx);
+    let side = || Text::new("side");
+    let titled = if bar {
+        let mut bar = AppBar::new().title(CountingTitle);
+        if is_turned {
+            bar = bar.actions(vec![side().boxed()]);
+        } else {
+            bar = bar.leading(side());
+        }
+        SizedBox::height(56.0).child(bar)
+    } else {
+        let mut tile = ListTile::new().title(CountingTitle);
+        if is_turned {
+            tile = tile.trailing(side());
+        } else {
+            tile = tile.leading(side());
+        }
+        SizedBox::height(56.0).child(tile)
+    };
+    Column::new((
+        titled,
+        RawButton::new(Text::new("turn")).on_pressed(move |ctx| turned.set(ctx, true)),
+    ))
+}
+
+#[test]
+fn a_title_keeps_its_state_when_both_its_sides_change() {
+    for bar in [false, true] {
+        let mut t = Tester::mount(themed(TurnedTitles { bar }));
+        t.tap(&find::button("title 0"));
+        t.tap(&find::button("turn"));
+        t.expect(&find::text("title 1"), exists());
         t.finish();
     }
 }

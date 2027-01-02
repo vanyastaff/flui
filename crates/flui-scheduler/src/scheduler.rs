@@ -331,7 +331,7 @@ impl Future for FrameCompletionFuture {
             // nobody is listening on.
             //
             // Pinned by `a_frame_completing_while_poll_clones_the_waker_
-            // still_resolves_it` in `tests/integration_tests.rs`, which
+            // still_resolves_it` in `tests/frame_phases.rs`, which
             // opens the window deterministically with a hand-rolled
             // `RawWakerVTable` whose `clone` drives a frame, the only way a
             // frame can run inside that window: the future is `!Send`, so
@@ -1325,7 +1325,7 @@ impl UpdateScheduler {
     /// subsequent plain load on the SAME thread already executes — not
     /// merely a hypothetical one. Any single race instance touches four
     /// accesses: this method's swap and load, plus the lifecycle edge's
-    /// (`handle_app_lifecycle_state_change`) `frames_enabled` swap and
+    /// (`handle_app_lifecycle_state_changed`) `frames_enabled` swap and
     /// `request_frame_anew`'s `frame_scheduled` swap. `SeqCst` marks all four,
     /// which puts every access on one global total order and rules that
     /// outcome out. `frames_run` reads `frames_withheld` too, which the
@@ -1474,7 +1474,7 @@ impl UpdateScheduler {
     /// let scheduler = UpdateScheduler::new();
     ///
     /// // Platform notifies app is going to background
-    /// scheduler.handle_app_lifecycle_state_change(AppLifecycleState::Hidden);
+    /// scheduler.handle_app_lifecycle_state_changed(AppLifecycleState::Hidden);
     ///
     /// // Check if we should render
     /// if !scheduler.lifecycle_state().is_visible() {
@@ -1482,7 +1482,7 @@ impl UpdateScheduler {
     /// }
     /// ```
     #[tracing::instrument(skip(self))]
-    pub fn handle_app_lifecycle_state_change(&self, new_state: AppLifecycleState) {
+    pub fn handle_app_lifecycle_state_changed(&self, new_state: AppLifecycleState) {
         let old_state = self.inner.binding.lifecycle_state.replace(new_state);
 
         // Auto-toggle frames_enabled. Resumed/Inactive keep rendering active
@@ -1544,7 +1544,7 @@ impl UpdateScheduler {
     /// let subscription = scheduler.listen_lifecycle_state(|state| {
     ///     println!("App lifecycle changed to: {state}");
     /// });
-    /// scheduler.handle_app_lifecycle_state_change(AppLifecycleState::Inactive);
+    /// scheduler.handle_app_lifecycle_state_changed(AppLifecycleState::Inactive);
     /// // Dropping the subscription detaches the listener.
     /// drop(subscription);
     /// ```
@@ -1599,7 +1599,7 @@ impl UpdateScheduler {
     /// The demand honors `frames_enabled`: a scheduler whose owner disabled
     /// frames (the lifecycle hid the app) is not forced awake, and a future
     /// registered there resolves only once frames come back; see
-    /// [`handle_app_lifecycle_state_change`](Self::handle_app_lifecycle_state_change).
+    /// [`handle_app_lifecycle_state_changed`](Self::handle_app_lifecycle_state_changed).
     ///
     /// Two further consequences worth knowing before calling this:
     ///
@@ -1910,6 +1910,7 @@ mod tests {
     ///          {
     /// -            self.request_frame();
     /// ```
+    #[test]
     fn finish_async_pump_reissues_a_stranded_live_waiters_demand() {
         let scheduler = UpdateScheduler::new();
         let hook_fires = Arc::new(AtomicU64::new(0));
@@ -1924,8 +1925,8 @@ mod tests {
         let _waiter = scheduler.end_of_frame();
         assert_eq!(hook_fires.load(Ordering::Relaxed), 1);
 
-        scheduler.handle_app_lifecycle_state_change(AppLifecycleState::Hidden);
-        scheduler.handle_app_lifecycle_state_change(AppLifecycleState::Resumed);
+        scheduler.handle_app_lifecycle_state_changed(AppLifecycleState::Hidden);
+        scheduler.handle_app_lifecycle_state_changed(AppLifecycleState::Resumed);
         assert_eq!(
             hook_fires.load(Ordering::Relaxed),
             2,
@@ -1952,6 +1953,7 @@ mod tests {
     /// silent, and `handle_begin_frame` re-arms the edge. A ticker that
     /// asks for a frame during the frame therefore wakes the
     /// platform for the NEXT frame — the self-sustaining animation loop.
+    #[test]
     fn frame_scheduled_hook_fires_once_per_transition() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1995,6 +1997,7 @@ mod tests {
     /// The disabled→enabled edge must actually schedule a frame,
     /// through the real `request_frame` path so `on_frame_scheduled` fires —
     /// otherwise a resumed app never wakes an idle event loop.
+    #[test]
     fn lifecycle_reenable_edge_schedules_exactly_one_frame() {
         let scheduler = UpdateScheduler::new();
         let wakes = Arc::new(AtomicU64::new(0));
@@ -2006,12 +2009,12 @@ mod tests {
         // Go to Hidden first: frames_enabled false->false transition here
         // (Resumed -> Hidden) does not schedule (frames are being disabled,
         // not enabled), and consumes no wake.
-        scheduler.handle_app_lifecycle_state_change(AppLifecycleState::Hidden);
+        scheduler.handle_app_lifecycle_state_changed(AppLifecycleState::Hidden);
         assert_eq!(wakes.load(Ordering::Relaxed), 0);
         assert!(!scheduler.is_frame_scheduled());
 
         // Hidden -> Resumed is the disabled->enabled edge: exactly one wake.
-        scheduler.handle_app_lifecycle_state_change(AppLifecycleState::Resumed);
+        scheduler.handle_app_lifecycle_state_changed(AppLifecycleState::Resumed);
         assert_eq!(
             wakes.load(Ordering::Relaxed),
             1,
@@ -2025,6 +2028,7 @@ mod tests {
     /// A waker that panics must not starve waiters registered after it: the
     /// panic is caught, logged, and re-raised only once every waiter has
     /// been notified.
+    #[test]
     fn notify_frame_completion_still_wakes_a_later_waiter_when_an_earlier_waker_panics() {
         use flui_foundation::testing::{CountingWaker, panicking_waker};
         let scheduler = UpdateScheduler::new();
@@ -2076,6 +2080,7 @@ mod tests {
     /// the scheduler that would have resolved it is gone: dropping the last
     /// strong `UpdateScheduler` handle must resolve every registered waiter
     /// with `Err(SchedulerClosed)` and wake it exactly once.
+    #[test]
     fn scheduler_drop_resolves_a_pending_waiter_with_scheduler_closed() {
         use flui_foundation::testing::CountingWaker;
 
@@ -2111,6 +2116,7 @@ mod tests {
     /// `callback_result`/`notify_result` merge propagates the post-frame
     /// callback's panic when the notify step ALSO panicked, and still resets
     /// the phase.
+    #[test]
     fn end_frame_impl_keeps_the_callback_panic_over_a_notify_panic() {
         use flui_foundation::testing::panicking_waker;
 
@@ -2144,40 +2150,6 @@ mod tests {
             SchedulerPhase::Idle,
             "the phase reset must still run even though the notify side's own \
              panic was caught alongside it"
-        );
-    }
-
-    #[test]
-    fn scheduler_frame_contract_matrix() {
-        crate::table_test::run_table(
-            "scheduler_frame_contract_matrix",
-            &[
-                (
-                    "finish_async_pump_reissues_a_stranded_live_waiters_demand",
-                    finish_async_pump_reissues_a_stranded_live_waiters_demand as fn(),
-                ),
-                (
-                    "frame_scheduled_hook_fires_once_per_transition",
-                    frame_scheduled_hook_fires_once_per_transition as fn(),
-                ),
-                (
-                    "lifecycle_reenable_edge_schedules_exactly_one_frame",
-                    lifecycle_reenable_edge_schedules_exactly_one_frame as fn(),
-                ),
-                (
-                    "notify_frame_completion_still_wakes_a_later_waiter_when_an_earlier_waker_panics",
-                    notify_frame_completion_still_wakes_a_later_waiter_when_an_earlier_waker_panics
-                        as fn(),
-                ),
-                (
-                    "scheduler_drop_resolves_a_pending_waiter_with_scheduler_closed",
-                    scheduler_drop_resolves_a_pending_waiter_with_scheduler_closed as fn(),
-                ),
-                (
-                    "end_frame_impl_keeps_the_callback_panic_over_a_notify_panic",
-                    end_frame_impl_keeps_the_callback_panic_over_a_notify_panic as fn(),
-                ),
-            ],
         );
     }
 

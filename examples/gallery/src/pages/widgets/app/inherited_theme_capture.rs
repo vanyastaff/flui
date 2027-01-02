@@ -64,35 +64,25 @@ impl InheritedTheme for AccentTheme {
 }
 
 /// Reads the ambient `AccentTheme` color and draws a swatch for it.
-#[derive(Clone, StatelessView)]
-struct AccentBadge {
-    label: &'static str,
-}
-
-impl StatelessView for AccentBadge {
-    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        let color = AccentTheme::of(ctx);
-        Row::new((stage::tile(color, 20.0, 20.0), Text::new(self.label)))
-            .spacing(8.0)
-            .cross_axis_alignment(CrossAxisAlignment::Center)
-    }
+#[component]
+fn AccentBadge(ctx: &dyn BuildContext, label: &'static str) -> impl IntoView {
+    let color = AccentTheme::of(ctx);
+    Row::new((stage::tile(color, 20.0, 20.0), Text::new(label)))
+        .spacing(8.0)
+        .cross_axis_alignment(CrossAxisAlignment::Center)
 }
 
 /// Captures the local `AccentTheme` and replays it inside a detached subtree.
-#[derive(Clone, StatelessView)]
-struct ReplayPreview;
-
-impl StatelessView for ReplayPreview {
-    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        let captured = CapturedThemes::capture(ctx);
-        captured.wrap(
-            ctx,
-            AccentBadge {
-                label: "Replayed in popup",
-            }
-            .boxed(),
-        )
-    }
+#[component]
+fn ReplayPreview(ctx: &dyn BuildContext) -> impl IntoView {
+    let captured = CapturedThemes::capture(ctx);
+    captured.wrap(
+        ctx,
+        AccentBadge {
+            label: "Replayed in popup",
+        }
+        .boxed(),
+    )
 }
 
 fn captured_accent() -> BoxedView {

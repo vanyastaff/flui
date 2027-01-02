@@ -27,7 +27,7 @@ use flui_protocol::{
     overlay::MAX_DIAGNOSTICS, overlay::SourceLocation, reload::CodeVersion, reload::ProcessOutcome,
     reload::ViewsBehind, session::AppDescription, session::Epoch, tree::WindowId, wire::ActionName,
 };
-use flui_runtime::agent::{Limits, Refused, Service, ServiceConfig, Session, Status};
+use flui_runtime::agent::{AcceptRefusal, Limits, Service, ServiceConfig, Session, Status};
 use flui_runtime::ui_runtime::{NativeForms, NativeLines};
 use flui_testing::host::{HeadlessDevAgent, HeadlessHost, HeadlessWindow};
 use flui_view::CloseReason;
@@ -322,7 +322,7 @@ fn the_service_takes_conversations_up_to_its_limit_and_none_once_stopped() {
     let first = greeted(&service, now, &waker);
     let mut second = service.accept(now).expect("a second conversation");
     second.poll(now, &waker);
-    assert_eq!(service.accept(now).err(), Some(Refused::Full));
+    assert_eq!(service.accept(now).err(), Some(AcceptRefusal::Full));
     drop(first);
     let mut third = service.accept(now).expect("the first one's place");
     third.poll(now, &waker);
@@ -337,7 +337,7 @@ fn the_service_takes_conversations_up_to_its_limit_and_none_once_stopped() {
         session.poll(now, &waker);
         assert_eq!(session.status(), Status::Closed);
     }
-    assert_eq!(service.accept(now).err(), Some(Refused::Stopped));
+    assert_eq!(service.accept(now).err(), Some(AcceptRefusal::Stopped));
 }
 
 /// One development session attaches all its tools at once: `flui run` with its build reports and
@@ -360,7 +360,7 @@ fn the_tools_of_one_development_session_attach_at_once() {
     ] {
         let mut session = service
             .accept(now)
-            .unwrap_or_else(|refused| panic!("{tool} finds no place: {refused:?}"));
+            .unwrap_or_else(|accept_refusal| panic!("{tool} finds no place: {accept_refusal:?}"));
         session.receive(&hello_as(TOKEN, Some("observer")), now);
         session.poll(now, &waker);
         assert_eq!(transmitted(&mut session).len(), 1, "{tool} is greeted");

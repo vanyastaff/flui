@@ -137,7 +137,8 @@ pub(crate) fn what_a_bounded_drawing_reads_does_not_unbound_its_row() {
         let expected = if bounded {
             [window + shown, window]
         } else {
-            [window + shown + hidden, window + 1]
+            // The marked row is painted where it lies, without the window.
+            [window + shown + hidden, 1]
         };
         assert_eq!(painted, expected, "bounded: {bounded}");
     }

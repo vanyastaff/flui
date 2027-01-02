@@ -1,7 +1,7 @@
 # flui-preview: tasks
 
 - **Status:** design proposed, no task started. FP4 can start: ADR-0400 §6's `Rasterize` and
-  `Settled::screenshot` are on main (`flui::testing::golden`).
+  `StillFrame::screenshot` are on main (`flui::testing::golden`).
 - **Requirements:** [requirements.md](requirements.md). **Design:** [design.md](design.md)
 
 | Task | What | Done when |

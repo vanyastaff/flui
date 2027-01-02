@@ -20,7 +20,7 @@ mod android_package;
 /// The one PNG `flui.toml` names as the application's icon.
 pub(crate) mod app_icon;
 /// The icon of an iOS bundle, compiled by `actool`.
-mod apple_icon;
+mod apple_assets;
 /// The languages an Apple bundle names.
 mod apple_languages;
 /// What an Apple bundle's `Info.plist` states about what the application opens.
@@ -71,20 +71,26 @@ pub(crate) mod app_version;
 
 mod gradle_project;
 
+mod android_icon;
 /// The resource that lists an Android application's languages.
 pub(crate) mod android_locales;
 /// The generated `AndroidManifest.xml`
 pub(crate) mod android_manifest;
+mod android_resources;
 mod android_theme;
 
 pub(crate) mod platform;
 /// Platform scaffolding for new projects
 pub(crate) mod scaffold;
 
+/// PNG headers and pixels, read and written for icons
+pub(crate) mod png;
 /// The rustflags cargo is given on top of the author's
 pub(crate) mod rustflags;
-/// Utility functions and helpers
-pub(crate) mod util;
+/// Cargo, the host tools a build runs and where they stand
+pub(crate) mod toolchain;
+/// Text in XML
+pub(crate) mod xml;
 
 #[cfg(test)]
 mod tests;

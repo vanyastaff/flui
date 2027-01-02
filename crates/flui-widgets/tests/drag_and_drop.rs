@@ -24,16 +24,16 @@ use flui_interaction::events::{
 use flui_interaction::pointer::HitTestBehavior;
 use flui_objects::{RenderPopup, StackFit};
 use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
-use flui_platform::transfer::data::{TransferActions, TransferFormat};
 use flui_platform::transfer::drag::OsDragEnd;
+use flui_platform::transfer::{TransferActions, TransferFormat};
 use flui_platform::{Cursor, CursorIcon, EventTime, HapticFeedback, TargetPlatform};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::PointerDevice;
 use flui_rendering::protocol::BoxProtocol;
 use flui_testing::a11y::{Action, ActionData, ActionRequest, Role, TreeId};
+use flui_testing::fixture::SharedSignal;
 use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{HeldPointer, Tester};
-use flui_testing::widgets::SharedSignal;
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
 use flui_view::{Child, ConfiguredView, RenderObjectContext};

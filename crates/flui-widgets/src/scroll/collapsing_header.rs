@@ -50,7 +50,7 @@ use crate::interaction::focus_reveal::{
 };
 use crate::{AnimatedBuilder, ClipRect, Column, Expanded, Focus, OverflowBox, Semantics, SizedBox};
 use flui_semantics::SemanticsRole;
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 
 /// Why [`HeaderExtents::try_new`] refused a pair of extents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -151,8 +151,8 @@ pub enum HeaderOrder {
 ///
 /// The header publishes a labelled banner landmark whose scroll actions
 /// expand it (up) and collapse it (down), and it expands when keyboard or
-/// assistive focus moves onto content it hides. A [`VsyncScope`] above it animates its settles;
-/// without one it jumps to where a settle would rest.
+/// assistive focus moves onto content it hides. An [`AnimationRegistryScope`] above it animates its
+/// settles; without one it jumps to where a settle would rest.
 ///
 /// ```rust
 /// use flui_widgets::{CollapsingHeader, HeaderExtents, SingleChildScrollView, SizedBox};
@@ -587,7 +587,10 @@ impl StatefulView for CollapsingHeader {
 
 impl CollapsingHeaderState {
     fn acquire(&mut self, ctx: &dyn LifecycleContext) {
-        if let Err(error) = self.settle.rebind(VsyncScope::maybe_of(ctx).as_ref()) {
+        if let Err(error) = self
+            .settle
+            .rebind(AnimationRegistryScope::maybe_of(ctx).as_ref())
+        {
             tracing::error!(%error, "CollapsingHeader lost its frame registry");
         }
         self.model.clocked.set(self.settle.is_bound());

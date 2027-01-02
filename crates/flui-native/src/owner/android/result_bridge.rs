@@ -42,11 +42,11 @@ use crate::android_sdk::android::content::Intent;
 
 use super::activity::with_activity;
 use super::activity_results::{
-    ANSWER_NUMBERS, Answer, Carried, HAND_OFF_LIMIT, Issuer, ResultRouter, Routed,
+    ANSWER_NUMBERS, Answer, AnswerIntent, AnswerRoute, HAND_OFF_LIMIT, Issuer, ResultRouter,
 };
 use super::java_host::host_class;
 use super::main_thread::{self, PostFailure};
-use super::posted_work::{Admitted, PostedQueue, refuse_unrun, take_and_run};
+use super::posted_work::{PostOutcome, PostedQueue, refuse_unrun, take_and_run};
 use crate::PlatformError;
 use crate::owner::signal::OwnerSignal;
 
@@ -199,15 +199,15 @@ impl ResultBridge {
             self.post_cancel(token);
         }
         for answer in answers {
-            let (routed, delivery) = self.router.borrow_mut().answer(answer);
+            let (answer_route, delivery) = self.router.borrow_mut().answer(answer);
             delivery.deliver();
-            match routed {
-                Routed::Settled | Routed::Reattached | Routed::Waiting => {}
-                Routed::Stale => tracing::debug!(
+            match answer_route {
+                AnswerRoute::Settled | AnswerRoute::Reattached | AnswerRoute::Waiting => {}
+                AnswerRoute::Stale => tracing::debug!(
                     target: "flui_native::android",
                     "an answer came for a request already answered or cancelled"
                 ),
-                Routed::LetGo => tracing::warn!(
+                AnswerRoute::LetGo => tracing::warn!(
                     target: "flui_native::android",
                     "an earlier Activity's answer has nobody to reach; it is let go"
                 ),
@@ -473,11 +473,11 @@ impl ActivityBridge for ResultBridge {
             work.refuse(MainThreadRefused::ActivityEnded);
             return;
         }
-        let admitted = self.posted.borrow_mut().admit(work, Instant::now());
-        let slot = match admitted {
-            Admitted::Posted(slot) => slot,
+        let post_outcome = self.posted.borrow_mut().admit(work, Instant::now());
+        let slot = match post_outcome {
+            PostOutcome::Posted(slot) => slot,
             // Refused once a place frees (`answer`), never at once.
-            Admitted::Deferred => return,
+            PostOutcome::Deferred => return,
         };
         let (on_main, on_failure) = (Arc::clone(&slot), slot);
         let app = self.app.clone();
@@ -608,7 +608,7 @@ fn key_part<'local>(
 /// The oldest answers `FluiHost` queued, at most [`MAX_DRAINED`], each read
 /// on its own, the exception a failed read leaves cleared before the next:
 /// a key part longer than a key is not copied, a part that cannot be read is
-/// `None`, and an `Intent` that cannot be kept is [`Carried::Lost`], so one
+/// `None`, and an `Intent` that cannot be kept is [`AnswerIntent::Lost`], so one
 /// record never holds the others back. Each `Intent` is held as it is, never
 /// read. `FluiHost` then
 /// lets go of exactly the answers read; where its arrays disagree in length,
@@ -676,21 +676,21 @@ pub(crate) fn drain_answers(
             }
         });
         clear_pending(env);
-        let carried = match held {
-            Ok(Some(held)) => Carried::Held(held),
-            Ok(None) => Carried::Nothing,
+        let answer_intent = match held {
+            Ok(Some(held)) => AnswerIntent::Held(held),
+            Ok(None) => AnswerIntent::Nothing,
             Err(error) => {
                 tracing::warn!(
                     target: "flui_native::android",
                     %error,
                     "an answer's Intent could not be kept; its request ends as data lost"
                 );
-                Carried::Lost
+                AnswerIntent::Lost
             }
         };
         read_capabilities.push(capability.ok().flatten());
         read_keys.push(key.ok().flatten());
-        read_data.push(carried);
+        read_data.push(answer_intent);
     }
     let committed = i32::try_from(count).expect("BUG: at most MAX_DRAINED answers");
     let remaining = env

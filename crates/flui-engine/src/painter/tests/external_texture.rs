@@ -69,7 +69,8 @@ pub(super) fn external_pixels_in_format(
     texture
 }
 
-pub(super) fn external_draw_sampling_overrides_registration() {
+#[test]
+fn external_draw_sampling_overrides_registration() {
     use flui_painting::paint::{FilterQuality, TextureId};
     let (device, queue) = test_device_and_queue();
     for (quality, default_linear, expected) in [
@@ -111,7 +112,8 @@ pub(super) fn external_draw_sampling_overrides_registration() {
     }
 }
 
-pub(super) fn external_recorded_draw_survives_update_and_rebind() {
+#[test]
+fn external_recorded_draw_survives_update_and_rebind() {
     use flui_painting::paint::{FilterQuality, TextureId};
     let (device, queue) = test_device_and_queue();
     for rebind in [false, true] {
@@ -186,7 +188,8 @@ pub(super) fn external_descriptor(
     )
 }
 
-pub(super) fn external_resource_sampling_survives_update() {
+#[test]
+fn external_resource_sampling_survives_update() {
     use flui_painting::paint::TextureId;
     let (device, queue) = test_device_and_queue();
     for (sampling, expected) in [
@@ -241,7 +244,8 @@ fn assert_external_pixel(actual: [u8; 4], expected: [u8; 4]) {
     }
 }
 
-pub(super) fn external_alpha_contract_scales_opacity() {
+#[test]
+fn external_alpha_contract_scales_opacity() {
     use flui_painting::paint::{FilterQuality, TextureId};
     let (device, queue) = test_device_and_queue();
     for (alpha, source_alpha, opacity, expected) in [
@@ -307,7 +311,8 @@ pub(super) fn external_alpha_contract_scales_opacity() {
     }
 }
 
-pub(super) fn external_invalid_registration_and_update_preserve_old_resource() {
+#[test]
+fn external_invalid_registration_and_update_preserve_old_resource() {
     use crate::{Error, ExternalTextureError};
     use flui_painting::paint::{FilterQuality, TextureId};
     let (device, queue) = test_device_and_queue();
@@ -424,7 +429,8 @@ pub(super) fn external_invalid_registration_and_update_preserve_old_resource() {
     assert_eq!(pixel_at(&pixels, 32, 16, 16), [255, 0, 0, 255]);
 }
 
-pub(super) fn external_missing_id_and_unregister_recover() {
+#[test]
+fn external_missing_id_and_unregister_recover() {
     use crate::{Error, ExternalTextureError};
     use flui_painting::paint::{FilterQuality, TextureId};
     let (device, queue) = test_device_and_queue();
@@ -539,7 +545,8 @@ pub(super) fn external_missing_id_and_unregister_recover() {
     );
 }
 
-pub(super) fn external_contents_are_live_within_the_same_allocation() {
+#[test]
+fn external_contents_are_live_within_the_same_allocation() {
     use flui_painting::paint::{FilterQuality, TextureId};
     let (device, queue) = test_device_and_queue();
     let texture = external_pixels(&device, &queue, 1, &[255, 0, 0, 255]);
@@ -590,7 +597,8 @@ pub(super) fn external_contents_are_live_within_the_same_allocation() {
     );
 }
 
-pub(super) fn external_nested_opacity_preserves_recorded_allocation() {
+#[test]
+fn external_nested_opacity_preserves_recorded_allocation() {
     use flui_painting::{
         paint::Paint,
         paint::{FilterQuality, TextureId},
@@ -630,7 +638,8 @@ pub(super) fn external_nested_opacity_preserves_recorded_allocation() {
     assert_external_pixel(pixel_at(&pixels, 32, 16, 16), [64, 0, 0, 255]);
 }
 
-pub(super) fn external_competing_recording_failures() {
+#[test]
+fn external_competing_recording_failures() {
     use flui_painting::{
         paint::Paint,
         paint::{FilterQuality, TextureId},
@@ -696,7 +705,8 @@ pub(super) fn external_competing_recording_failures() {
 
 // Private lifetime observation is required here: wgpu itself retaining a texture
 // backing would let a pixel-only test pass without the engine's completion lease.
-pub(super) fn external_repeated_submission_keeps_allocation() {
+#[test]
+fn external_repeated_submission_keeps_allocation() {
     use flui_painting::paint::{FilterQuality, TextureId};
     let (device, queue) = test_device_and_queue();
     let (_, view) = crate::tests::support::create_target(
@@ -767,7 +777,8 @@ pub(super) fn external_repeated_submission_keeps_allocation() {
     }
 }
 
-pub(super) fn external_straight_linear_filtering_has_no_halo() {
+#[test]
+fn external_straight_linear_filtering_has_no_halo() {
     use flui_painting::paint::{FilterQuality, TextureId};
     let (device, queue) = test_device_and_queue();
     // Pixel centre x=12.5 on a 32px quad gives source coordinate 0.28125:

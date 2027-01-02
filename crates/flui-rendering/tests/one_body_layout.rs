@@ -14,8 +14,8 @@ use flui_rendering::context::{
     BoxDryBaselineContext, BoxDryLayoutContext, BoxIntrinsicsContext, BoxLayoutContext,
 };
 use flui_rendering::layout::{
-    BoxLayout, Cx, End, Hooks, Kid, KidsOf, Limit, Line, Many, Mounted, One, Render, RenderConfig,
-    Room, Through,
+    BoxLayout, End, Hooks, Kid, KidsOf, LayoutContext, Limit, Line, Many, Mounted, One, Render,
+    RenderConfig, Room, Through,
 };
 use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::protocol::BoxProtocol;
@@ -201,7 +201,7 @@ impl BoxLayout for Runs {
         &self,
         room: Room,
         child: KidsOf<'_, Self>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         Calls::count(&self.asked.questions);
         child.map_or(Ok(Size::ZERO), |child| (self.body.0)(room, child))
@@ -479,6 +479,64 @@ fn a_child_that_refuses_a_height_does_not_take_the_width() {
             "{name}: a size in an open room is refused as a layout there would be"
         );
     }
+}
+
+/// The width of its child at the most, asked before the child is laid out in it.
+#[derive(Debug)]
+struct AsWideAsAsked;
+
+impl Inspect for AsWideAsAsked {
+    fn kind(&self) -> &'static str {
+        "AsWideAsAsked"
+    }
+
+    fn inspect(&self, _: &mut Fields<'_>) {}
+}
+
+impl RenderBox for AsWideAsAsked {
+    type Arity = Single;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Single, BoxParentData>,
+    ) -> RenderResult<Size> {
+        let width = ctx.child_max_intrinsic_width(0, INF)?;
+        ctx.layout_child(0, tight(width, 40.0))
+    }
+}
+
+thread_local! {
+    static WIDTH: Cell<f64> = const { Cell::new(100.0) };
+}
+
+/// An answer used and not kept, over a child that refused a dry layout, is asked again when what
+/// gave it changes, though the box that gave it keeps its size in the room it has.
+#[test]
+fn a_width_that_was_not_kept_is_asked_again() {
+    let as_wide: Body = |room, child| {
+        let width = WIDTH.get();
+        let own = room.within(Axis::Horizontal, width..=width);
+        let child = child.layout(own)?;
+        let size = child.size();
+        child.place(Offset::ZERO);
+        Ok(own.clamp(size))
+    };
+    let mut run = RenderTester::mount(
+        box_node(AsWideAsAsked).label("reader").child(
+            runs(as_wide)
+                .label("runs")
+                .child(box_node(NeedsBounds(no_height))),
+        ),
+    )
+    .with_constraints(BoxConstraints::loose(Size::new(400.0, 400.0)))
+    .run_layout();
+    let (reader, id) = (run.id("reader"), run.id("runs"));
+    assert_eq!(run.box_geometry(reader).width, 100.0);
+    WIDTH.set(120.0);
+    run.owner_mut().mark_needs_layout(id);
+    run.relayout();
+    assert_eq!(run.box_geometry(reader).width, 120.0);
 }
 
 /// Only an object that has no size for its limits counts as empty: a defect of the tree reaches the
@@ -863,7 +921,7 @@ impl<const HAS_LINE: bool> BoxLayout for Pile<HAS_LINE> {
         &self,
         room: Room,
         children: KidsOf<'_, Self>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         assert_eq!(children.len(), 3, "each child is given");
         let children: Vec<_> = children.enumerate().collect();

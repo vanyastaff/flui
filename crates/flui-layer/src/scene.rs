@@ -25,7 +25,10 @@ mod view;
 mod watched;
 
 pub use background::SceneBackground;
-pub use content::{BoundaryContent, Bounds, Chunk, ContentBuilder, ContentMark, Entry, EntryIndex};
+pub use content::{
+    BoundaryContent, Chunk, ContentBuilder, ContentEntries, ContentEntriesIter, ContentExtent,
+    ContentMark, Entry, EntryIndex,
+};
 pub use cull::{SubtreeCull, SubtreeCullScratch};
 pub use footprint::RedrawScratch;
 // Its one reader outside `geometry` is the reference differ, which is test support.
@@ -35,8 +38,8 @@ pub use geometry::{ClipEdges, GridStep};
 pub use id::{ContentVersion, Lineage, SceneNodeId, SceneNodeMarker, SceneVersionId};
 pub use native_views::{DrawnView, ShownViews};
 pub use owner::{
-    Applied, MovedFollowers, Placement, Reclaimed, ReleasedContents, SceneError, SceneOp,
-    SceneOwner, ScenePublication, SceneWriter, SurfaceKey,
+    AppliedPatch, MovedFollowers, Placement, ReleasedContents, SceneError, SceneOp, SceneOwner,
+    ScenePublication, SceneWriter, SpareStorage, SurfaceKey,
 };
 #[cfg(feature = "testing")]
 pub use version::SubtreeBounds;

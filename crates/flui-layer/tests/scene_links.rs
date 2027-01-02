@@ -8,7 +8,7 @@ use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_foundation::inspect::SnapshotQuery;
 use flui_foundation::testing::goals::Goals;
 use flui_foundation::{RenderId, TextDirection};
-use flui_layer::Effect;
+use flui_layer::EffectLayer;
 use flui_layer::testing::inspect::structure;
 use flui_layer::{
     AnnotatedRegionLayer, BoundaryContent, Chunk, ClipRectLayer, ContentVersion, FollowerLayer,
@@ -72,9 +72,14 @@ fn range(rng: &mut Rng) -> LeaderParts {
 
 /// One random effect, with each link led and followed at most once so a
 /// layer of the flattened tree is named by its link alone.
-fn effect(rng: &mut Rng, links: &[LayerLink], led: &mut [bool], followed: &mut [bool]) -> Effect {
+fn effect(
+    rng: &mut Rng,
+    links: &[LayerLink],
+    led: &mut [bool],
+    followed: &mut [bool],
+) -> EffectLayer {
     match rng.below(8) {
-        0 => Effect::from(OffsetLayer::new(Offset::new(
+        0 => EffectLayer::from(OffsetLayer::new(Offset::new(
             rng.signed(50.0),
             rng.signed(50.0),
         ))),
@@ -89,7 +94,7 @@ fn effect(rng: &mut Rng, links: &[LayerLink], led: &mut [bool], followed: &mut [
             } else {
                 Matrix4::rotation_z(rng.signed(1.0))
             };
-            Effect::from(TransformLayer::at_rest(
+            EffectLayer::from(TransformLayer::at_rest(
                 Matrix4::translation(rng.signed(40.0), rng.signed(40.0), 0.0)
                     * turn
                     * Matrix4::scaling(scale, scale, depth),
@@ -97,7 +102,7 @@ fn effect(rng: &mut Rng, links: &[LayerLink], led: &mut [bool], followed: &mut [
         }
         2 => {
             let (x, y) = (rng.signed(60.0), rng.signed(60.0));
-            Effect::from(ClipRectLayer::new(
+            EffectLayer::from(ClipRectLayer::new(
                 Rect::from_xywh(x, y, 20.0 + rng.unit() * 80.0, 20.0 + rng.unit() * 80.0),
                 Clip::HardEdge,
             ))
@@ -105,7 +110,7 @@ fn effect(rng: &mut Rng, links: &[LayerLink], led: &mut [bool], followed: &mut [
         3 => {
             let link = rng.below(LINKS);
             if led[link] {
-                return Effect::from(OffsetLayer::zero());
+                return EffectLayer::from(OffsetLayer::zero());
             }
             led[link] = true;
             let leader = LeaderLayer::with_offset(
@@ -113,23 +118,23 @@ fn effect(rng: &mut Rng, links: &[LayerLink], led: &mut [bool], followed: &mut [
                 Size::new(10.0 + rng.unit() * 40.0, 10.0 + rng.unit() * 40.0),
                 Offset::new(rng.signed(30.0), rng.signed(30.0)),
             );
-            Effect::from(if rng.chance(50) {
+            EffectLayer::from(if rng.chance(50) {
                 leader.with_parts(Arc::new(range(rng)))
             } else {
                 leader
             })
         }
-        7 => Effect::from(PopupLayer::new(
+        7 => EffectLayer::from(PopupLayer::new(
             flui_foundation::IdMint::new().next().expect("an id"),
             Rect::from_xywh(0.0, 0.0, 20.0 + rng.unit() * 80.0, 20.0 + rng.unit() * 80.0),
         )),
         6 => {
             let value = Arc::new(u32::try_from(rng.below(1_000)).expect("below 1 000"));
             if rng.chance(30) {
-                Effect::from(AnnotatedRegionLayer::sized_by_parent(value))
+                EffectLayer::from(AnnotatedRegionLayer::sized_by_parent(value))
             } else {
                 let (x, y) = (rng.signed(60.0), rng.signed(60.0));
-                Effect::from(AnnotatedRegionLayer::new(
+                EffectLayer::from(AnnotatedRegionLayer::new(
                     Rect::from_xywh(x, y, 10.0 + rng.unit() * 90.0, 10.0 + rng.unit() * 90.0),
                     value,
                 ))
@@ -138,7 +143,7 @@ fn effect(rng: &mut Rng, links: &[LayerLink], led: &mut [bool], followed: &mut [
         _ => {
             let link = rng.below(LINKS);
             if followed[link] {
-                return Effect::from(OffsetLayer::zero());
+                return EffectLayer::from(OffsetLayer::zero());
             }
             followed[link] = true;
             let clip = if rng.chance(50) {
@@ -146,7 +151,7 @@ fn effect(rng: &mut Rng, links: &[LayerLink], led: &mut [bool], followed: &mut [
             } else {
                 LeaderClip::Escape
             };
-            Effect::from(
+            EffectLayer::from(
                 FollowerLayer::new(links[link])
                     .with_leader_clip(clip)
                     .with_show_when_unlinked(rng.chance(50))

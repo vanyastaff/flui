@@ -5,7 +5,7 @@ use super::{BuildOwner, BuildScopeTarget, raise};
 use crate::tree::{ElementNode, ElementTree, SeatedReplacement};
 use crate::view::{ChildViews, NoErrorViewAbove};
 use flui_foundation::panic::FirstPanic;
-use flui_foundation::trail::Ran;
+use flui_foundation::trail::TrailStep;
 use flui_foundation::{ElementId, RebuildReason, RebuildReasons, SlotSet};
 use std::sync::Arc;
 use web_time::Duration;
@@ -424,14 +424,15 @@ impl BuildOwner {
         let mut scope_memo = if matches!(target, BuildScopeTarget::All) {
             None
         } else {
-            let mut memo = self
-                .build_scope_queues
-                .as_mut()
-                .map_or_else(Default::default, |queues| {
-                    std::mem::take(&mut queues.scope_memo)
-                });
-            memo.clear();
-            Some(memo)
+            // Retain the memoized answers `repartition_dirty` just populated against
+            // this exact `live_scopes` snapshot so the drain walks no ancestor twice.
+            Some(
+                self.build_scope_queues
+                    .as_mut()
+                    .map_or_else(Default::default, |queues| {
+                        std::mem::take(&mut queues.scope_memo)
+                    }),
+            )
         };
         loop {
             let absorbed_this_pop =
@@ -449,7 +450,19 @@ impl BuildOwner {
                 if matches!(target, BuildScopeTarget::All) {
                     self.rekey_dirty_depths(tree);
                 } else {
+                    if let (Some(queues), Some(memo)) =
+                        (self.build_scope_queues.as_mut(), scope_memo.take())
+                    {
+                        queues.scope_memo = memo;
+                    }
                     self.repartition_for(tree, target);
+                    scope_memo = Some(
+                        self.build_scope_queues
+                            .as_mut()
+                            .map_or_else(Default::default, |queues| {
+                                std::mem::take(&mut queues.scope_memo)
+                            }),
+                    );
                 }
             }
             let Some(dirty) = self.dirty_elements.pop() else {
@@ -530,33 +543,44 @@ impl BuildOwner {
             //
             // It drops copies of the application's keys, and a span is the
             // subscriber's code. The element is off the queue and has not
-            // built, so a panic of either puts it back.
-            let mut caught = FirstPanic::new();
-            let entered = caught.contain(|| {
-                self.global_key_reservations.note_parent_rebuild(id);
+            // built, so a panic of either puts it back. When no reservations,
+            // reactive trail, or trace-level subscribers are active, skip the
+            // guard. `level_enabled!` only reads the static max-level atomic
+            // (zero subscriber code, cannot panic, and respects span filters).
+            let needs_pre_build_guard = !self.global_key_reservations.is_empty()
+                || (has_a_cause_of_its_own(reasons_at_start) && self.reactive.is_followed())
+                || tracing::level_enabled!(tracing::Level::TRACE);
+            let _rebuild_entered = if needs_pre_build_guard {
+                let mut caught = FirstPanic::new();
+                let entered = caught.contain(|| {
+                    self.global_key_reservations.note_parent_rebuild(id);
 
-                if has_a_cause_of_its_own(reasons_at_start)
-                    && self.reactive.is_followed()
-                    && let Some(node) = tree.get(id)
-                {
-                    let element = node.element();
-                    let (site, view) = (element.creation_site(), element.view_type_name());
-                    self.reactive.ran(site, Ran::Build { view });
-                }
+                    if has_a_cause_of_its_own(reasons_at_start)
+                        && self.reactive.is_followed()
+                        && let Some(node) = tree.get(id)
+                    {
+                        let element = node.element();
+                        let (site, view) = (element.creation_site(), element.view_type_name());
+                        self.reactive.ran(site, TrailStep::Build { view });
+                    }
 
-                // A per-node span: TRACE, primitives only (the element's packed id, the reasons as
-                // a bitmask over the `RebuildReason` variants in declaration order).
-                tracing::trace_span!(
-                    target: "flui.tree",
-                    "element_rebuild",
-                    element = id.as_u64(),
-                    reasons = u64::from(reasons_at_start.bits()),
-                )
-                .entered()
-            });
-            let Some(_rebuild_entered) = entered else {
-                self.dirty_elements.requeue(dirty);
-                raise(caught)
+                    // A per-node span: TRACE, primitives only (the element's packed id, the reasons as
+                    // a bitmask over the `RebuildReason` variants in declaration order).
+                    tracing::trace_span!(
+                        target: "flui.tree",
+                        "element_rebuild",
+                        element = id.name().as_u64(),
+                        reasons = u64::from(reasons_at_start.bits()),
+                    )
+                    .entered()
+                });
+                let Some(entered) = entered else {
+                    self.dirty_elements.requeue(dirty);
+                    raise(caught)
+                };
+                Some(entered)
+            } else {
+                None
             };
 
             let replacement_location = tree
@@ -593,10 +617,19 @@ impl BuildOwner {
                     result.any_rebuilt = true;
 
                     if !matches!(target, BuildScopeTarget::All) {
+                        if let (Some(queues), Some(memo)) =
+                            (self.build_scope_queues.as_mut(), scope_memo.take())
+                        {
+                            queues.scope_memo = memo;
+                        }
                         self.repartition_for(tree, target);
-                    }
-                    if let Some(memo) = scope_memo.as_mut() {
-                        memo.clear();
+                        scope_memo = Some(
+                            self.build_scope_queues
+                                .as_mut()
+                                .map_or_else(Default::default, |queues| {
+                                    std::mem::take(&mut queues.scope_memo)
+                                }),
+                        );
                     }
                     continue;
                 }
@@ -614,6 +647,7 @@ impl BuildOwner {
 
             self.refresh_provided_scope(tree, id);
 
+            let inactive_before = self.inactive_elements.len();
             // An element without children has nothing to reconcile: its
             // children are mounted, and the subtree under them built, here.
             if tree.get(id).is_some_and(|node| node.child_ids().is_empty()) {
@@ -624,7 +658,10 @@ impl BuildOwner {
                     views,
                     &mut capped_leftover.owed_frame,
                 );
-                if let Some(memo) = scope_memo.as_mut() {
+                if (self.inactive_elements.len() != inactive_before
+                    || self.dirty_elements.has_subtree_moved())
+                    && let Some(memo) = scope_memo.as_mut()
+                {
                     memo.clear();
                 }
                 continue;
@@ -646,7 +683,11 @@ impl BuildOwner {
                     &mut self.element_owner_in_pass(&mut capped_leftover.owed_frame),
                 );
             });
-            if let Some(memo) = scope_memo.as_mut() {
+            if (reconcile_outcome.is_none()
+                || self.inactive_elements.len() != inactive_before
+                || self.dirty_elements.has_subtree_moved())
+                && let Some(memo) = scope_memo.as_mut()
+            {
                 memo.clear();
             }
             if reconcile_outcome.is_none() {

@@ -8,8 +8,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_native::WindowOpen;
-use flui_platform::{FrameOutcome, WindowOptions};
-use flui_testing::window_handler::RecordingWindowHandler;
+use flui_platform::testing::RecordingWindowHandler;
+use flui_platform::{FrameRequestOutcome, WindowOptions};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_test::wasm_bindgen_test;
 
@@ -68,10 +68,10 @@ async fn web_wake_deadline_requests_a_frame_while_idle() {
         if step == 1 {
             log_for_frame
                 .answer_deadline(Some(web_time::Instant::now() + Duration::from_millis(15)));
-            FrameOutcome::Failed
+            FrameRequestOutcome::Failed
         } else {
             log_for_frame.answer_deadline(None);
-            FrameOutcome::Produced
+            FrameRequestOutcome::Produced
         }
     });
 

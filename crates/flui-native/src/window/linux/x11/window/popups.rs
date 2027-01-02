@@ -32,7 +32,7 @@ use x11rb::wrapper::ConnectionExt as _;
 use super::X11Window;
 use crate::owner::linux::x11::{DriverConnection, LoopPopup, X11Connection};
 use crate::owner::window_delivery::{Retirement, WindowDelivery};
-use crate::window::popups::{self, Placed, PopupHost};
+use crate::window::popups::{self, PopupHost, PopupPosition};
 
 pub(crate) type Popups = popups::Popups<HeldPopup>;
 
@@ -116,15 +116,15 @@ impl PopupHost for X11Window {
         self.popup_visual().is_some()
     }
 
-    fn open_popup(&self, show: &PopupShow, placed: Placed) -> Option<(HeldPopup, bool)> {
-        let place = place_of(placed)?;
-        let native = PopupWindow::open(self, self.popup_visual(), place, placed.page).ok()?;
+    fn open_popup(&self, show: &PopupShow, position: PopupPosition) -> Option<(HeldPopup, bool)> {
+        let place = place_of(position)?;
+        let native = PopupWindow::open(self, self.popup_visual(), place, position.page).ok()?;
         let taken_away = Rc::new(Cell::new(None));
         let heard = LoopPopup {
             window: self.window_ref(),
             id: show.id,
             xid: native.xid.get(),
-            page: placed.page,
+            page: position.page,
             taken_away: Rc::clone(&taken_away),
         };
         // The menu ends the hold of the pointer a window has, this one or another.
@@ -144,13 +144,13 @@ impl PopupHost for X11Window {
         Some((HeldPopup { window, taken_away }, stays))
     }
 
-    fn move_popup(&self, popup: &HeldPopup, placed: Placed) -> bool {
-        let Some(place) = place_of(placed) else {
+    fn move_popup(&self, popup: &HeldPopup, position: PopupPosition) -> bool {
+        let Some(place) = place_of(position) else {
             return false;
         };
-        popup.window.place(place, placed.page);
+        popup.window.place(place, position.page);
         let xid = popup.window.xid.get();
-        self.input.popup_placed(xid, placed.page);
+        self.input.popup_placed(xid, position.page);
         true
     }
 
@@ -179,9 +179,9 @@ impl PopupHost for X11Window {
 /// Where the X window of a popup is on the root window, and its size.
 type Place = ((i16, i16), (u16, u16));
 
-/// The place of `placed`; `None` past the numbers X11 holds.
-fn place_of(placed: Placed) -> Option<Place> {
-    let Bounds { origin, size } = placed.surface;
+/// The place of `position`; `None` past the numbers X11 holds.
+fn place_of(position: PopupPosition) -> Option<Place> {
+    let Bounds { origin, size } = position.surface;
     let at = (origin.x.try_into().ok()?, origin.y.try_into().ok()?);
     Some((
         at,
@@ -217,8 +217,8 @@ struct PopupWindow {
 }
 
 impl PopupWindow {
-    /// The popup of `window` at `placed`, mapped: the server gives a grab only to a window on the
-    /// screen. Until the first frame it shows what is behind it.
+    /// The popup of `window` at its [`Place`], mapped: the server gives a grab only to a window on
+    /// the screen. Until the first frame it shows what is behind it.
     fn open(
         window: &X11Window,
         visual: Option<xproto::Visualid>,

@@ -188,16 +188,13 @@ fn the_displays_and_the_preferences_hear_every_change_in_either_order() {
 fn dpi_change_invalidates_the_snapshot() {
     use windows::Win32::{
         Foundation::{LPARAM, RECT, WPARAM},
-        UI::{
-            HiDpi::GetDpiForWindow,
-            WindowsAndMessaging::{GetWindowRect, SendMessageW, WM_DPICHANGED},
-        },
+        UI::WindowsAndMessaging::{GetWindowRect, SendMessageW, WM_DPICHANGED},
     };
     let platform = WindowsPlatform::try_new().expect("native platform");
     let window = platform
         .open_window(
             WindowOptions::default().visible(false),
-            flui_testing::window_handler::RecordingWindowHandler::new(),
+            flui_platform::testing::RecordingWindowHandler::new(),
         )
         .expect("hidden window");
     let hwnd = (&*window as &dyn std::any::Any)
@@ -206,10 +203,13 @@ fn dpi_change_invalidates_the_snapshot() {
         .hwnd();
     platform.display_snapshot().expect("first sample");
     let sampled = platform.owner().displays.sample_count();
+    let dpi = crate::owner::windows::imports::Win32Dpi::for_build(
+        crate::version::gate::windows::WindowsBuild::read(),
+    )
+    .window_dpi(hwnd);
     // SAFETY: the window is live on this thread; `rect` outlives the
     // synchronous send, which is the pointer WM_DPICHANGED's lparam carries.
     unsafe {
-        let dpi = GetDpiForWindow(hwnd);
         let mut rect = RECT::default();
         GetWindowRect(hwnd, &raw mut rect).expect("window rect");
         SendMessageW(

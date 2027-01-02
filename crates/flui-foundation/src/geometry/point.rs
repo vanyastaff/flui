@@ -22,8 +22,8 @@ use std::{
 
 use super::{
     Offset, Vec2,
+    coordinate::{CoordinateSpace, FloatUnit, NumericUnit},
     error::GeometryError,
-    traits::{CoordinateSpace, FloatUnit, NumericUnit},
 };
 
 /// Absolute position in 2D space.
@@ -991,7 +991,7 @@ pub const fn point(x: f64, y: f64) -> Point<f64> {
 // Along trait - Axis-based access (generic)
 // ============================================================================
 
-impl<T> super::traits::Along for Point<T>
+impl<T> super::coordinate::Along for Point<T>
 where
     T: CoordinateSpace + Clone + fmt::Debug + Default + PartialEq,
 {
@@ -1022,9 +1022,9 @@ where
 // Half trait - Compute half value (generic)
 // ============================================================================
 
-impl<T: CoordinateSpace> super::traits::Half for Point<T>
+impl<T: CoordinateSpace> super::coordinate::Half for Point<T>
 where
-    T: super::traits::Half,
+    T: super::coordinate::Half,
 {
     #[inline]
     fn half(self) -> Self {
@@ -1041,9 +1041,9 @@ where
 // IsZero trait - Zero check (generic)
 // ============================================================================
 
-impl<T: CoordinateSpace> super::traits::IsZero for Point<T>
+impl<T: CoordinateSpace> super::coordinate::IsZero for Point<T>
 where
-    T: super::traits::IsZero,
+    T: super::coordinate::IsZero,
 {
     #[inline]
     fn is_zero(&self) -> bool {
@@ -1055,9 +1055,9 @@ where
 // Double trait - Compute double value (generic)
 // ============================================================================
 
-impl<T: CoordinateSpace> super::traits::Double for Point<T>
+impl<T: CoordinateSpace> super::coordinate::Double for Point<T>
 where
-    T: super::traits::Double,
+    T: super::coordinate::Double,
 {
     #[inline]
     fn double(self) -> Self {
@@ -1100,9 +1100,9 @@ where
 // ApproxEq trait - Approximate equality (generic)
 // ============================================================================
 
-impl<T: CoordinateSpace> super::traits::ApproxEq for Point<T>
+impl<T: CoordinateSpace> super::coordinate::ApproxEq for Point<T>
 where
-    T: super::traits::ApproxEq,
+    T: super::coordinate::ApproxEq,
 {
     #[inline]
     fn approx_eq_eps(&self, other: &Self, epsilon: f64) -> bool {
@@ -1114,9 +1114,9 @@ where
 // Sign trait - Sign operations (generic)
 // ============================================================================
 
-impl<T: CoordinateSpace> super::traits::Sign for Point<T>
+impl<T: CoordinateSpace> super::coordinate::Sign for Point<T>
 where
-    T: super::traits::Sign + Clone + std::fmt::Debug + Default + PartialEq,
+    T: super::coordinate::Sign + Clone + std::fmt::Debug + Default + PartialEq,
 {
     #[inline]
     fn is_positive(&self) -> bool {
@@ -1131,8 +1131,8 @@ where
     #[inline]
     fn signum(self) -> Self {
         Self {
-            x: super::traits::Sign::signum(self.x),
-            y: super::traits::Sign::signum(self.y),
+            x: super::coordinate::Sign::signum(self.x),
+            y: super::coordinate::Sign::signum(self.y),
         }
     }
 }
@@ -1210,6 +1210,7 @@ where
 mod tests {
     use super::*;
 
+    #[test]
     fn new_clamped_maps_nan_to_zero_and_infinity_to_the_finite_range() {
         let p = Point::<f64>::new_clamped(f64::NAN, 2.0);
         assert_eq!((p.x, p.y), (0.0, 2.0));
@@ -1217,25 +1218,12 @@ mod tests {
         assert_eq!((p.x, p.y), (f64::MAX, f64::MIN));
     }
 
+    #[test]
     fn checked_operations_reject_non_finite_results() {
         let p = Point::new(1.0, 2.0);
         assert_eq!(p.checked_add_vec(3.0, 4.0), Some(Point::new(4.0, 6.0)));
         assert!(p.checked_add_vec(f64::NAN, 4.0).is_none());
         assert_eq!(p.checked_mul(2.0), Some(Point::new(2.0, 4.0)));
         assert!(p.checked_mul(f64::INFINITY).is_none());
-    }
-
-    #[test]
-    fn point_contract() {
-        crate::test_cases::run_cases(&[
-            (
-                "new clamped maps nan to zero and infinity to the finite range",
-                new_clamped_maps_nan_to_zero_and_infinity_to_the_finite_range,
-            ),
-            (
-                "checked operations reject non finite results",
-                checked_operations_reject_non_finite_results,
-            ),
-        ]);
     }
 }

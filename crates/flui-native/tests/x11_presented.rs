@@ -16,13 +16,13 @@ use flui_foundation::{FrameLatency, FrameStamp, PresentedMode};
 use flui_native::testing::app::with_log;
 use flui_native::testing::x11::run_for;
 use flui_native::{HostWindow, Platform as _, PlatformProxy, X11Platform};
+use flui_platform::testing::RecordingWindowHandler;
 use flui_platform::{
     CapabilityAbsence, EventTime, FramePresented, NewSwapChain, SettledFrames, SwapChainStatistics,
     WindowCapability, WindowCommand, WindowOptions,
 };
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_conformance::fixture_frame;
-use flui_testing::window_handler::RecordingWindowHandler;
 use raw_window_handle::{HasDisplayHandle as _, RawDisplayHandle};
 use x11rb::connection::Connection as _;
 use x11rb::protocol::Event;
@@ -433,7 +433,7 @@ fn ask_to_resize(fixture: &X11Fixture, value: i64) -> f64 {
 /// ```diff linux
 /// src/window/linux/x11/window_presents.rs
 /// -if self.drawn == drawn && (asks || self.turns.newest_sent().is_some()) {
-/// -    return Drawn::NotYet;
+/// -    return DrawnFrame::NotYet;
 /// -}
 /// ```
 fn a_resize_waits_past_the_frames_from_before_it() {
@@ -719,19 +719,19 @@ fn time_on_processor() -> Duration {
 
 /// The frames a window drew: how many, and when the last one was.
 #[derive(Default)]
-struct Drawn {
+struct FrameTally {
     frames: Cell<u32>,
     last: Cell<Option<Instant>>,
 }
 
-impl Drawn {
+impl FrameTally {
     /// A handler that counts into `drawn`.
     fn handler(drawn: &Rc<Self>) -> Rc<RecordingWindowHandler> {
         let handler = RecordingWindowHandler::new();
-        let drawn = Rc::clone(drawn);
+        let frame_tally = Rc::clone(drawn);
         handler.react_to_frame(move |_| {
-            drawn.frames.set(drawn.frames.get() + 1);
-            drawn.last.set(Some(Instant::now()));
+            frame_tally.frames.set(frame_tally.frames.get() + 1);
+            frame_tally.last.set(Some(Instant::now()));
         });
         handler
     }
@@ -760,12 +760,12 @@ impl Drawn {
 /// +let chain = self.in_flight.chain();
 /// ```
 fn a_frame_starts_once_the_swap_chain_has_room_for_it() {
-    let window = Rc::new(Drawn::default());
-    let fixture = X11Fixture::open_with("room", Drawn::handler(&window));
-    let others = Rc::new(Drawn::default());
+    let window = Rc::new(FrameTally::default());
+    let fixture = X11Fixture::open_with("room", FrameTally::handler(&window));
+    let others = Rc::new(FrameTally::default());
     let other = fixture
         .platform
-        .open_window(WindowOptions::default(), Drawn::handler(&others))
+        .open_window(WindowOptions::default(), FrameTally::handler(&others))
         .expect("an X11 window opens");
     let driver = StandInDriver::new(fixture.xid);
     let target = fixture.window.surface_target();

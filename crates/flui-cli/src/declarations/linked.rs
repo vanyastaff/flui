@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use cargo_metadata::{Metadata, Node, Package, PackageId};
 
 use crate::build::error::{BuildError, BuildResult};
-use crate::build::util::cargo_config;
+use crate::build::toolchain::cargo_config;
 
 /// The dependency edges the built artifact links its crates by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,7 +154,7 @@ impl LinkedCrates {
         // depth.
         let mut ancestors: Vec<&Package> = Vec::new();
         for line in listing.lines().filter(|line| !line.trim().is_empty()) {
-            let (depth, listed) = Listed::parse(line).ok_or_else(|| {
+            let (depth, listing_line) = ListingLine::parse(line).ok_or_else(|| {
                 format!(
                     "the line `{line}` is not \
                      `<depth>|<name> v<version>[ (proc-macro)][ (<source>)]|<features>`"
@@ -167,12 +167,12 @@ impl LinkedCrates {
             }
             ancestors.truncate(depth);
             let package = match ancestors.last() {
-                None => listed.one_of(
+                None => listing_line.one_of(
                     std::iter::once(root),
                     "the package the build compiles",
                     registries,
                 )?,
-                Some(parent) => listed.one_of(
+                Some(parent) => listing_line.one_of(
                     nodes
                         .get(&parent.id)
                         .into_iter()
@@ -188,7 +188,7 @@ impl LinkedCrates {
                 .entry(package.id.clone())
                 .or_default()
                 .extend(
-                    listed
+                    listing_line
                         .features
                         .split(',')
                         .map(str::trim)
@@ -218,7 +218,7 @@ impl LinkedCrates {
 /// `<name> v<version>[ (proc-macro)][ (<source>)]|<feature>,…`, which
 /// `cargo tree` ends in ` (*)` when it repeats a crate.
 #[derive(Debug, Clone, Copy)]
-struct Listed<'a> {
+struct ListingLine<'a> {
     name: &'a str,
     version: &'a str,
     /// What cargo prints of where the crate comes from; nothing for a crate
@@ -227,7 +227,7 @@ struct Listed<'a> {
     features: &'a str,
 }
 
-impl<'a> Listed<'a> {
+impl<'a> ListingLine<'a> {
     /// The line's depth in the tree and what it lists.
     fn parse(line: &'a str) -> Option<(usize, Self)> {
         // No package name holds a `|`, though one may start with a digit,

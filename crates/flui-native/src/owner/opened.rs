@@ -1,20 +1,21 @@
 //! Where a host bounds what the operating system opened the application with
 //! and reports what bounding dropped.
 //!
-//! The contract bounds ([`Opened::bounded`]) and hands the count back; the host
+//! The contract bounds ([`OpenedItems::bounded`]) and hands the count back; the host
 //! logs it here, at the site that bounds, so nothing the operating system
 //! offered is dropped unseen: a launch whose every item was dropped reports
 //! it too. A later launch that opens more than the running instance keeps is
 //! not handed on (`launch_arguments::handed_on`): it runs, and reports here.
 
 use flui_platform::{
-    Launch, MAX_OPENED_ITEMS, MAX_OPENED_URL_LEN, OpenTarget, Opened, OpenedFile, OpenedOverflow,
+    Launch, MAX_OPENED_ITEMS, MAX_OPENED_URL_LEN, OpenTarget, OpenedFile, OpenedItems,
+    OpenedOverflow,
 };
 
 /// The target of the log line [`report`] writes, which a test counts.
 pub(crate) const LOG_TARGET: &str = "flui_native::opened";
 
-/// What the operating system opened, bounded ([`Opened::bounded`]), with
+/// What the operating system opened, bounded ([`OpenedItems::bounded`]), with
 /// what bounding dropped reported. `unread` counts the items past the bound
 /// the host never turned into files (an Android document it does not open
 /// once no room is left); they are reported as past the limit.
@@ -24,14 +25,14 @@ pub(crate) fn bounded(
     unread: usize,
     target: OpenTarget,
     launch: Launch,
-) -> Opened {
-    let (opened, mut overflow) = Opened::bounded(urls, files, target, launch);
+) -> OpenedItems {
+    let (opened_items, mut overflow) = OpenedItems::bounded(urls, files, target, launch);
     overflow.past_limit = overflow.past_limit.saturating_add(unread);
     report(overflow);
-    opened
+    opened_items
 }
 
-/// The room an [`Opened`] leaves for files after `urls`: the items it takes
+/// The room an [`OpenedItems`] leaves for files after `urls`: the items it takes
 /// less the URLs it keeps (an over-long URL takes no room).
 #[cfg(any(target_os = "android", all(test, not(target_arch = "wasm32"))))]
 pub(crate) fn room_for_files<'a>(urls: impl IntoIterator<Item = &'a String>) -> usize {
@@ -77,16 +78,16 @@ mod tests {
     #[test]
     fn a_launch_reports_what_bounding_its_arguments_dropped() {
         let launch = |count: usize| {
-            let mut opened = None;
+            let mut opened_items = None;
             let reports = reports_in(|| {
-                opened = Some(opened_by_arguments(
+                opened_items = Some(opened_by_arguments(
                     (0..count).map(|n| OsString::from(format!("notes:///note/{n}"))),
                     PathConvention::Unix,
                     |_| false,
                     |path| Some(path.to_owned()),
                 ));
             });
-            (opened.expect("bounded").urls.len(), reports)
+            (opened_items.expect("bounded").urls.len(), reports)
         };
         assert_eq!(launch(MAX_OPENED_ITEMS + 36), (MAX_OPENED_ITEMS, 1));
         assert_eq!(launch(MAX_OPENED_ITEMS), (MAX_OPENED_ITEMS, 0));

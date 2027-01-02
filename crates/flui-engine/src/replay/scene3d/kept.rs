@@ -28,7 +28,8 @@ use crate::{
     device::slot::SlotId,
     resources::{
         memory::{
-            DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder, MemoryLedger,
+            DrawTick, DroppedBytes, EvictionResult, HolderReport, MemoryClass, MemoryHolder,
+            MemoryLedger,
         },
         texture_pool::{IDLE_EVICTION_DRAWS, PooledTexture},
     },
@@ -417,7 +418,7 @@ impl MemoryHolder for SceneImageHolder {
         oldest_in(self.caches(), class, now)
     }
 
-    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted {
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> EvictionResult {
         evict_oldest_in(&mut self.caches_mut(), class, before, need)
     }
 
@@ -445,7 +446,7 @@ impl MemoryHolder for UnlentCaches<'_> {
         oldest_in(self.0.iter().map(|cache| &**cache), class, now)
     }
 
-    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted {
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> EvictionResult {
         evict_oldest_in(&mut self.0, class, before, need)
     }
 
@@ -484,9 +485,9 @@ fn evict_oldest_in(
     class: MemoryClass,
     before: DrawTick,
     need: u64,
-) -> Evicted {
+) -> EvictionResult {
     if class != MemoryClass::Cache {
-        return Evicted::default();
+        return EvictionResult::default();
     }
     let mut released = 0_u64;
     while released < need {
@@ -504,7 +505,7 @@ fn evict_oldest_in(
         }
         released = released.saturating_add(step);
     }
-    Evicted { bytes: released }
+    EvictionResult { bytes: released }
 }
 
 /// A kept image unused for [`IDLE_EVICTION_DRAWS`] draws goes whatever the budget.

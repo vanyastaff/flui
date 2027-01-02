@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use super::{Kept, Placing};
+use super::{KeptGlyphCounts, Placing};
 use crate::record::budget::{BudgetVec, RecordingBudget};
 use crate::record::cache::capture::{ArenaBases, ChunkRecording};
 use crate::record::clip_chain::ClipChain;
@@ -52,7 +52,10 @@ trait SplicedBatch: Sized {
 
 impl SplicedBatch for TessellatedBatch {
     fn captured(recording: &ChunkRecording) -> (&[Self], Option<PixelBox>) {
-        (&recording.tess_batches, recording.grown_batch)
+        recording
+            .cold
+            .as_deref()
+            .map_or((&[], None), |cold| (&cold.tess_batches, cold.grown_batch))
     }
 
     fn arena(segment: &mut DrawSegment) -> (&mut RecordingBudget, &mut BudgetVec<Self>) {
@@ -82,10 +85,9 @@ impl SplicedBatch for TessellatedBatch {
 
 impl SplicedBatch for ResidentMeshBatch {
     fn captured(recording: &ChunkRecording) -> (&[Self], Option<PixelBox>) {
-        (
-            &recording.resident_mesh_batches,
-            recording.grown_resident_batch,
-        )
+        recording.cold.as_deref().map_or((&[], None), |cold| {
+            (&cold.resident_mesh_batches, cold.grown_resident_batch)
+        })
     }
 
     fn arena(segment: &mut DrawSegment) -> (&mut RecordingBudget, &mut BudgetVec<Self>) {
@@ -224,7 +226,10 @@ impl DrawSegment {
         let mut first = runs.next();
         // A batch that grew the one before the chunk was drawn before every run
         // of the recording, the first of the other kind's among them.
-        let mesh_grew = recording.grown_resident_batch.is_some();
+        let mesh_grew = recording
+            .cold
+            .as_deref()
+            .is_some_and(|cold| cold.grown_resident_batch.is_some());
         if mesh_grew || !tess.lead(self, at, &mut first) {
             resident.lead(self, at, &mut first);
         }
@@ -236,7 +241,13 @@ impl DrawSegment {
             } else if let Some(named) = ResidentMeshBatch::named_by(&mut run) {
                 resident.follow(self, at, named, ink, &mut joins);
             }
-            match rebased_run(&run, bases, tess.absorbed, resident.absorbed, at.kept) {
+            match rebased_run(
+                &run,
+                bases,
+                tess.absorbed,
+                resident.absorbed,
+                at.kept_glyph_counts,
+            ) {
                 None if run.is_of_glyphs() => {
                     joins = Joins::AfterCull;
                 }
@@ -278,7 +289,7 @@ impl DrawSegment {
 }
 
 /// `run` rebased by `bases`, a tessellated range moved down by the
-/// `absorbed` batches before it; a glyph range takes the glyphs `kept` keeps
+/// `absorbed` batches before it; a glyph range takes the glyphs `kept_glyph_counts` keeps
 /// of it, and one that keeps none leaves no run (`None`), as does an empty
 /// range.
 fn rebased_run(
@@ -286,10 +297,10 @@ fn rebased_run(
     bases: ArenaBases,
     absorbed: usize,
     resident_absorbed: usize,
-    kept: Option<Kept<'_>>,
+    kept_glyph_counts: Option<KeptGlyphCounts<'_>>,
 ) -> Option<DrawRun> {
-    let range = kept
-        .and_then(|kept| kept.of(run))
+    let range = kept_glyph_counts
+        .and_then(|kept_glyph_counts| kept_glyph_counts.of(run))
         .unwrap_or_else(|| run.range());
     if range.is_empty() {
         return None;

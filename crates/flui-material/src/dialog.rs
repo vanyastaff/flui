@@ -490,57 +490,47 @@ fn resolve_content_style(theme: &ThemeData) -> TextStyle {
 impl StatelessView for AlertDialog {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         let theme = Theme::of(ctx);
-        let mut children: Vec<BoxedView> = Vec::new();
         // Created per build, for both ends at once: the title's node and the
         // dialog naming itself by it (ADR-0205).
         let title_anchor = self.title.as_ref().map(|_| SemanticsAnchor::new());
 
-        if let (Some(title), Some(anchor)) = (&self.title, &title_anchor) {
+        let title = self.title.clone().zip(title_anchor.clone());
+        let title = title.map(|(title, anchor)| {
             let title_bottom = if self.content.is_some() { 0.0 } else { 20.0 };
-            children.push(
-                Padding::new(EdgeInsets::new(24.0, 24.0, title_bottom, 24.0))
-                    // Merged into one node with the anchor, so the node the
-                    // dialog is named by carries the title's text even when
-                    // the title forms semantics boundaries of its own.
-                    .child(
-                        MergeSemantics::new().child(Semantics::new().anchor(anchor.clone()).child(
-                            DefaultTextStyle::new(resolve_title_style(&theme), title.clone()),
-                        )),
-                    )
-                    .boxed(),
-            );
-        }
-
-        if let Some(content) = &self.content {
-            // The default loose fit lets content taller than the Dialog's
-            // available height shrink instead of overflowing.
-            children.push(
-                Flexible::new(Padding::new(EdgeInsets::new(16.0, 24.0, 24.0, 24.0)).child(
-                    DefaultTextStyle::new(resolve_content_style(&theme), content.clone()),
-                ))
-                .boxed(),
-            );
-        }
-
-        if !self.actions.is_empty() {
-            children.push(
-                Padding::new(EdgeInsets::new(0.0, 24.0, 24.0, 24.0))
-                    .child(
-                        OverflowBar::new(self.actions.clone())
-                            .alignment(MainAxisAlignment::End)
-                            .spacing(ACTION_SPACING)
-                            .overflow_alignment(OverflowBarAlignment::End),
-                    )
-                    .boxed(),
-            );
-        }
+            Padding::new(EdgeInsets::new(24.0, 24.0, title_bottom, 24.0))
+                // Merged into one node with the anchor, so the node the
+                // dialog is named by carries the title's text even when
+                // the title forms semantics boundaries of its own.
+                .child(
+                    MergeSemantics::new().child(
+                        Semantics::new()
+                            .anchor(anchor)
+                            .child(DefaultTextStyle::new(resolve_title_style(&theme), title)),
+                    ),
+                )
+        });
+        // The default loose fit lets content taller than the Dialog's
+        // available height shrink instead of overflowing.
+        let content = self.content.clone().map(|content| {
+            Flexible::new(Padding::new(EdgeInsets::new(16.0, 24.0, 24.0, 24.0)).child(
+                DefaultTextStyle::new(resolve_content_style(&theme), content),
+            ))
+        });
+        let actions = (!self.actions.is_empty()).then(|| {
+            Padding::new(EdgeInsets::new(0.0, 24.0, 24.0, 24.0)).child(
+                OverflowBar::new(self.actions.clone())
+                    .alignment(MainAxisAlignment::End)
+                    .spacing(ACTION_SPACING)
+                    .overflow_alignment(OverflowBarAlignment::End),
+            )
+        });
 
         Dialog {
             role: SemanticsRole::AlertDialog,
             labelled_by: title_anchor,
             ..Dialog::new().child(
                 IntrinsicWidth::new().child(
-                    Column::new(children)
+                    Column::new((title, content, actions))
                         .main_axis_size(MainAxisSize::Min)
                         .cross_axis_alignment(CrossAxisAlignment::Stretch),
                 ),

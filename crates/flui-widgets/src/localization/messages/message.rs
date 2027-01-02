@@ -317,14 +317,14 @@ impl From<MessageText> for String {
 /// (ADR-0550 §5).
 #[derive(Clone, PartialEq)]
 #[non_exhaustive]
-pub enum Localized {
+pub enum LocalizedLabel {
     /// The application's own text, shown as it is.
     Literal(Rc<str>),
     /// A message, resolved in the language of the scope it is built in.
     Message(Message),
 }
 
-impl fmt::Debug for Localized {
+impl fmt::Debug for LocalizedLabel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Literal(text) => f.debug_tuple("Literal").field(text).finish(),
@@ -333,7 +333,7 @@ impl fmt::Debug for Localized {
     }
 }
 
-impl Localized {
+impl LocalizedLabel {
     /// The text, registering the scope as a dependency where it is a
     /// message.
     #[must_use]
@@ -345,31 +345,31 @@ impl Localized {
     }
 }
 
-impl From<&str> for Localized {
+impl From<&str> for LocalizedLabel {
     fn from(text: &str) -> Self {
         Self::Literal(Rc::from(text))
     }
 }
 
-impl From<String> for Localized {
+impl From<String> for LocalizedLabel {
     fn from(text: String) -> Self {
         Self::Literal(Rc::from(text))
     }
 }
 
-impl From<Rc<str>> for Localized {
+impl From<Rc<str>> for LocalizedLabel {
     fn from(text: Rc<str>) -> Self {
         Self::Literal(text)
     }
 }
 
-impl From<Message> for Localized {
+impl From<Message> for LocalizedLabel {
     fn from(message: Message) -> Self {
         Self::Message(message)
     }
 }
 
-impl flui_view::ViewValue for Localized {
+impl flui_view::ViewValue for LocalizedLabel {
     fn same(&self, other: &Self) -> bool {
         self == other
     }

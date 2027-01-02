@@ -14,8 +14,10 @@ use flui_protocol::emulation::TextScale;
 use flui_protocol::error::ErrorCode;
 use flui_protocol::verdict::Verdict;
 use flui_testing::scenario::matcher::exists;
-use flui_testing::scenario::{Emulated, Motion, TestError, TestWindow, Tester, WindowSpec, find};
-use flui_view::environment::{MediaQuery, VsyncScope};
+use flui_testing::scenario::{
+    EmulatedSettings, Motion, TestError, TestWindow, Tester, WindowSpec, find,
+};
+use flui_view::environment::{AnimationRegistryScope, MediaQuery};
 use flui_view::prelude::*;
 use flui_widgets::{
     Align, AnimatedPadding, GestureCommand, Intent, MenuAnchor, MenuStyle, MotionBuilder as _,
@@ -187,7 +189,7 @@ impl StatefulView for Restless {
 impl ViewState<Restless> for RestlessState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
         self.controller
-            .rebind(VsyncScope::maybe_of(ctx).as_ref())
+            .rebind(AnimationRegistryScope::maybe_of(ctx).as_ref())
             .expect("the window's frame registry takes the controller");
         let _ = self.controller.controller().repeat(RepeatMode::Restart);
     }
@@ -275,7 +277,7 @@ fn a_menu_opens_and_is_judged_at_twice_the_text() {
         .style(MenuStyle::new().width(44.0))
         .boxed(),
     ));
-    t.emulate(Emulated::new().text_scale(2.0));
+    t.emulate(EmulatedSettings::new().text_scale(2.0));
     t.tap(&find::text("File"));
     let item = find::text("W");
     let large = t.rect(&item).height;
@@ -286,7 +288,7 @@ fn a_menu_opens_and_is_judged_at_twice_the_text() {
         report.findings[0].detail.contains("the text \"W\""),
         "{report:?}"
     );
-    t.emulate(Emulated::new());
+    t.emulate(EmulatedSettings::new());
     t.pump();
     let authored = t.rect(&item).height;
     assert!(
@@ -298,9 +300,9 @@ fn a_menu_opens_and_is_judged_at_twice_the_text() {
 
 /// What the media query tells the views, as text.
 #[derive(Clone, StatelessView)]
-struct Told;
+struct ScaleText;
 
-impl StatelessView for Told {
+impl StatelessView for ScaleText {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         Text::new(format!(
             "{} {:?} {:?} {:?}",
@@ -316,25 +318,29 @@ impl StatelessView for Told {
 /// it, stands again after an audit, and ends with the empty set.
 #[test]
 fn an_emulated_preference_is_what_the_views_are_told() {
-    fn shows(t: &mut Tester, emulated: Option<Emulated>, told: &str) {
-        if let Some(emulated) = emulated {
-            t.emulate(emulated);
+    fn shows(t: &mut Tester, emulated_settings: Option<EmulatedSettings>, told: &str) {
+        if let Some(emulated_settings) = emulated_settings {
+            t.emulate(emulated_settings);
             t.pump();
         }
         t.expect(&find::text(told), exists());
     }
 
-    let mut t = mounted(Told);
+    let mut t = mounted(ScaleText);
     shows(&mut t, None, "1 Light false Full");
-    let dark = Emulated::new().text_scale(1.3).brightness(Brightness::Dark);
+    let dark = EmulatedSettings::new()
+        .text_scale(1.3)
+        .brightness(Brightness::Dark);
     shows(&mut t, Some(dark), "1.3 Dark false Full");
-    let reduced = Emulated::new().high_contrast(true).motion(Motion::Reduce);
+    let reduced = EmulatedSettings::new()
+        .high_contrast(true)
+        .motion(Motion::Reduce);
     shows(&mut t, Some(reduced), "1 Light true Reduce");
     shows(&mut t, Some(dark), "1.3 Dark false Full");
     t.audit_text_scale(&[2.0]);
     t.pump();
     shows(&mut t, None, "1.3 Dark false Full");
-    shows(&mut t, Some(Emulated::new()), "1 Light false Full");
+    shows(&mut t, Some(EmulatedSettings::new()), "1 Light false Full");
     t.finish();
 }
 
@@ -343,12 +349,15 @@ fn an_emulated_preference_is_what_the_views_are_told() {
 #[test]
 fn a_scale_the_protocol_refuses_is_an_error_of_the_call() {
     let nine = [1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8];
-    let mut t = mounted(Told);
+    let mut t = mounted(ScaleText);
     let refused = [
         ("no number", t.try_audit_text_scale(&[f64::NAN]).map(drop)),
         ("none at all", t.try_audit_text_scale(&[0.0]).map(drop)),
         ("nine", t.try_audit_text_scale(&nine).map(drop)),
-        ("a set", t.try_emulate(Emulated::new().text_scale(-1.0))),
+        (
+            "a set",
+            t.try_emulate(EmulatedSettings::new().text_scale(-1.0)),
+        ),
     ];
     for (name, refused) in refused {
         let Err(TestError::Agent { error, .. }) = refused else {

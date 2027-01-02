@@ -14,51 +14,33 @@ use flui::prelude::*;
 use flui::view::{NewWindow, Windows};
 use flui::widgets::SafeArea;
 
-#[derive(Clone, StatefulView)]
-struct WindowView;
-
-struct WindowState {
-    presses: Signal<usize>,
+#[component]
+fn WindowView(
+    ctx: &dyn BuildContext,
+    #[state(ctx.signal(0))] presses: Signal<usize>,
     /// Why the last open failed, shown under the buttons.
+    #[state(ctx.signal(String::new()))]
     status: Signal<String>,
     /// `None` on a host that opens no second window: a phone or a browser
     /// tab.
+    #[state(ctx.windows())]
     windows: Option<Windows>,
-}
-
-impl StatefulView for WindowView {
-    type State = WindowState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        WindowState {
-            presses: ctx.signal(0),
-            status: ctx.signal(String::new()),
-            windows: ctx.windows(),
-        }
-    }
-}
-
-impl ViewState<WindowView> for WindowState {
-    fn build(&self, _view: &WindowView, ctx: &dyn BuildContext) -> impl IntoView {
-        let presses = self.presses;
-        let status = self.status;
-        let windows = self.windows.clone();
-        SafeArea::new(
-            Center::new().child(
-                Column::new((
-                    Text::new(format!("Pressed {} times", presses.get(ctx))),
-                    SizedBox::height(16.0),
-                    RawButton::new(Text::new("Press"))
-                        .on_pressed(move |ctx| presses.update(ctx, |n| *n += 1)),
-                    SizedBox::height(16.0),
-                    RawButton::new(Text::new("Open another window"))
-                        .on_pressed(move |ctx| status.set(ctx, open_another(windows.as_ref()))),
-                    Text::new(status.get(ctx)),
-                ))
-                .main_axis_alignment(MainAxisAlignment::Center),
-            ),
-        )
-    }
+) -> impl IntoView {
+    SafeArea::new(
+        Center::new().child(
+            Column::new((
+                Text::new(format!("Pressed {} times", presses.get(ctx))),
+                SizedBox::height(16.0),
+                RawButton::new(Text::new("Press"))
+                    .on_pressed(move |ctx| presses.update(ctx, |n| *n += 1)),
+                SizedBox::height(16.0),
+                RawButton::new(Text::new("Open another window"))
+                    .on_pressed(move |ctx| status.set(ctx, open_another(windows.as_ref()))),
+                Text::new(status.get(ctx)),
+            ))
+            .main_axis_alignment(MainAxisAlignment::Center),
+        ),
+    )
 }
 
 /// Open one more window beside this one, and answer why it did not open.

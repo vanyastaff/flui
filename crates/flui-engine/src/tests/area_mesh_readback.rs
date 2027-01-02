@@ -129,8 +129,8 @@ fn an_area_is_full_inside_and_smooth_past_its_edge() {
 /// Red-check: a mesh that goes leaves its triangles behind.
 /// ```diff
 /// src/record/line_cache.rs
-/// -        if let Some(triangles) = placed.triangles {
-/// +        if let Some(triangles) = placed.triangles.filter(|_| false) {
+/// -        if let Some(triangles) = mesh_upload.triangles {
+/// +        if let Some(triangles) = mesh_upload.triangles.filter(|_| false) {
 /// ```
 #[test]
 fn an_area_goes_to_the_gpu_once() {

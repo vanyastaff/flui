@@ -7,7 +7,7 @@ use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 use smallvec::SmallVec;
 
 use super::children::InBox;
-use super::{Cx, Render, Room, Through};
+use super::{LayoutContext, Render, Room, Through};
 use crate::constraints::BoxConstraints;
 use crate::context::{AskChild, DryLayoutChildRequest, Route};
 use crate::error::{RenderError, RenderResult};
@@ -30,7 +30,7 @@ pub type KidsOf<'p, T> = <<T as Render>::Children as InBox>::Kids<'p>;
 /// use flui_foundation::geometry::{Offset, Size};
 /// use flui_foundation::inspect::Inspect;
 /// use flui_rendering::RenderResult;
-/// use flui_rendering::layout::{BoxLayout, Cx, KidsOf, One, Render, RenderConfig, Room};
+/// use flui_rendering::layout::{BoxLayout, KidsOf, LayoutContext, One, Render, RenderConfig, Room};
 /// use flui_rendering::protocol::BoxProtocol;
 ///
 /// /// Shows its child twice as high as it is, at the bottom.
@@ -42,7 +42,12 @@ pub type KidsOf<'p, T> = <<T as Render>::Children as InBox>::Kids<'p>;
 /// }
 ///
 /// impl BoxLayout for RenderHeadroom {
-///     fn layout(&self, room: Room, child: KidsOf<'_, Self>, _: &mut Cx<'_, Self>) -> RenderResult<Size> {
+///     fn layout(
+///         &self,
+///         room: Room,
+///         child: KidsOf<'_, Self>,
+///         _: &mut LayoutContext<'_, Self>,
+///     ) -> RenderResult<Size> {
 ///         let Some(child) = child else {
 ///             return Ok(room.clamp(Size::ZERO));
 ///         };
@@ -55,7 +60,7 @@ pub type KidsOf<'p, T> = <<T as Render>::Children as InBox>::Kids<'p>;
 /// ```
 ///
 /// The configuration is all a body reads beside its arguments, and its result and what it leaves in
-/// [`Cx`] are all it answers with: a run
+/// [`LayoutContext`] are all it answers with: a run
 /// may be repeated, or thrown away with a question.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` has no layout as a box",
@@ -72,7 +77,7 @@ pub trait BoxLayout: Render<Children: InBox> {
         &self,
         room: Room,
         children: KidsOf<'_, Self>,
-        cx: &mut Cx<'_, Self>,
+        cx: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size>;
 }
 
@@ -82,7 +87,7 @@ impl<T: Render<Children = Through>> BoxLayout for T {
         &self,
         room: Room,
         child: Option<Kid<'_>>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         let Some(child) = child else {
             return Ok(if T::HOOKS.fills_without_child {
@@ -248,21 +253,9 @@ impl Laid<'_> {
 
     /// Shows the child with its top left corner at `at`, in the coordinates of the box.
     pub fn place(self, at: Offset) {
-        self.show(at, None);
-    }
-
-    /// The same for a child aligned in `area`, a part of the box in its coordinates. A box that
-    /// keeps where its child lies ([`Kept`](super::Kept)) keeps the area too, for its hooks to read
-    /// by [`Shown::child_area`](super::Shown::child_area).
-    pub fn place_in(self, area: Rect, at: Offset) {
-        self.show(at, Some(area));
-    }
-
-    fn show(self, at: Offset, area: Option<Rect>) {
         let rect = Rect::from_origin_size(Point::new(at.dx, at.dy), self.size);
-        let shown = Placed {
+        let shown = RunPlacement {
             rect,
-            area,
             is_sound: self.is_sound(),
         };
         self.walk.place(self.slot as usize, self.run, shown);
@@ -271,10 +264,8 @@ impl Laid<'_> {
 
 /// Where a run puts a child, or the children it puts, in the bounds of them all.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Placed {
+pub(super) struct RunPlacement {
     pub(super) rect: Rect,
-    /// The area it was aligned in.
-    pub(super) area: Option<Rect>,
     /// Whether the size is what each child takes, by [`Laid::is_sound`].
     pub(super) is_sound: bool,
 }
@@ -313,7 +304,7 @@ pub(super) trait Walk: std::fmt::Debug {
     fn device_pixel_ratio(&self) -> DevicePixelRatio;
 
     /// Shows child `slot`, which `run` laid out, in `shown`.
-    fn place(&self, slot: usize, run: Run, shown: Placed);
+    fn place(&self, slot: usize, run: Run, shown: RunPlacement);
 }
 
 /// The run whose result is shown.
@@ -321,7 +312,7 @@ pub(super) struct Commit<'a> {
     /// Borrowed for one call at a time: the layout of a child has a context of its own.
     walk: RefCell<&'a mut (dyn ErasedBoxLayoutContext + 'a)>,
     /// Where the run placed the children: the first, and the bounds of them all from the second on.
-    placed: Cell<Option<Placed>>,
+    placement: Cell<Option<RunPlacement>>,
     /// The kind of the box, for the error that blames it.
     kind: &'static str,
 }
@@ -336,14 +327,14 @@ impl<'a> Commit<'a> {
     ) -> Self {
         Self {
             walk: RefCell::new(walk),
-            placed: Cell::new(None),
+            placement: Cell::new(None),
             kind,
         }
     }
 
     /// Where the run placed the children; `None` where it hid each.
-    pub(super) fn placed(&self) -> Option<Placed> {
-        self.placed.get()
+    pub(super) fn placement(&self) -> Option<RunPlacement> {
+        self.placement.get()
     }
 }
 
@@ -411,14 +402,13 @@ impl Walk for Commit<'_> {
         self.walk.borrow().device_pixel_ratio()
     }
 
-    fn place(&self, slot: usize, _: Run, shown: Placed) {
+    fn place(&self, slot: usize, _: Run, shown: RunPlacement) {
         let at = shown.rect.origin();
         let at = Offset::new(at.x, at.y);
         self.walk.borrow_mut().position_child(slot, at);
-        self.placed.set(Some(match self.placed.get() {
-            Some(before) => Placed {
+        self.placement.set(Some(match self.placement.get() {
+            Some(before) => RunPlacement {
                 rect: before.rect.union(&shown.rect),
-                area: before.area,
                 is_sound: before.is_sound && shown.is_sound,
             },
             None => shown,
@@ -596,7 +586,7 @@ impl Walk for Question<'_> {
         read_ratio(self.text)
     }
 
-    fn place(&self, slot: usize, run: Run, shown: Placed) {
+    fn place(&self, slot: usize, run: Run, shown: RunPlacement) {
         if self
             .reader
             .is_some_and(|reader| !matches!(reader, Reader::Of(read) if read != slot))

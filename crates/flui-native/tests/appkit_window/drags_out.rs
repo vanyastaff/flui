@@ -12,20 +12,20 @@ use std::sync::Arc;
 use flui_foundation::generation::Generation;
 use flui_foundation::{DragSessionId, UiRuntimeId};
 use flui_platform::input::pointer::PointerEvent;
-use flui_platform::transfer::data::{
-    Mime, RepresentationDescriptor, TransferActions, TransferFormat, TransferPayload,
-};
+use flui_platform::testing::HandlerCall;
 use flui_platform::transfer::drag::{
     DragError, DragSessionKey, OsDragEnd, OsDragRequest, OsDragTerms, ProcessNonce,
 };
+use flui_platform::transfer::{
+    Mime, RepresentationDescriptor, TransferActions, TransferFormat, TransferPayload,
+};
 use flui_platform::{PlatformInput, UnsupportedReason};
-use flui_testing::window_handler::HandlerCall;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSEventType, NSPasteboard, NSPasteboardNameDrag};
 use objc2_foundation::{NSPoint, NSString};
 
 use super::cases::{ns_view_of, run_until};
-use super::popups::{Shown, mouse};
+use super::popups::{PopupWindow, mouse};
 
 /// What the source heard of the end of its drag.
 type Ends = Rc<RefCell<Vec<OsDragEnd>>>;
@@ -66,10 +66,14 @@ fn request() -> (OsDragRequest, Rc<Cell<usize>>, Ends) {
 }
 
 pub(super) fn a_drag_out_of_a_window_starts_from_its_press_and_ends_once() {
-    let shown = Shown::open();
-    let window = &shown.0.ns_window;
-    let view = ns_view_of(&*shown.0.window);
-    let source = shown.0.window.drag_source().expect("a window drags out");
+    let popup_window = PopupWindow::open();
+    let window = &popup_window.0.ns_window;
+    let view = ns_view_of(&*popup_window.0.window);
+    let source = popup_window
+        .0
+        .window
+        .drag_source()
+        .expect("a window drags out");
     let at = NSPoint::new(60.0, 60.0);
 
     let refused = |state: &str| {
@@ -90,7 +94,7 @@ pub(super) fn a_drag_out_of_a_window_starts_from_its_press_and_ends_once() {
 
     view.mouseDown(&mouse(NSEventType::LeftMouseDown, window, at));
     view.mouseDragged(&mouse(NSEventType::LeftMouseDragged, window, at));
-    shown.0.handler.take_calls();
+    popup_window.0.handler.take_calls();
     let (first, texts, ends) = request();
     source.start(first).expect("AppKit starts the drag");
     refused("while a drag runs");
@@ -116,7 +120,7 @@ pub(super) fn a_drag_out_of_a_window_starts_from_its_press_and_ends_once() {
     NSApplication::sharedApplication(main).postEvent_atStart(&release, false);
     assert!(run_until(|| !ends.borrow().is_empty()), "the drag ends");
     assert_eq!(*ends.borrow(), [OsDragEnd::Cancelled], "nobody took it");
-    let cancelled = shown.0.handler.take_calls().into_iter().any(|call| {
+    let cancelled = popup_window.0.handler.take_calls().into_iter().any(|call| {
         matches!(
             call,
             HandlerCall::Input(PlatformInput::Pointer(PointerEvent::Cancel(_)))

@@ -404,8 +404,8 @@ impl PlatformAccessibility for WindowsAccessibility {
         }
         // Inside the activation's own call the adapter is taken out, and the
         // update is its answer instead ([`BridgeShared::publish`]).
-        if let Some(handed) = self.shared.publish(update) {
-            self.with_adapter(|adapter| adapter.update_if_active(move || handed.take()));
+        if let Some(offered_update) = self.shared.publish(update) {
+            self.with_adapter(|adapter| adapter.update_if_active(move || offered_update.take()));
         }
     }
 

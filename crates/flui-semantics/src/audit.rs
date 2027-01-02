@@ -95,7 +95,7 @@ use flui_protocol::{
 use rustc_hash::FxHashMap;
 
 use crate::agent::{
-    AgentFilter, Placement, Published, WireReadError, element_id, popup_page_of, shown_bounds,
+    AgentFilter, NoTreeReason, Placement, WireReadError, element_id, popup_page_of, shown_bounds,
     wire_node,
 };
 use crate::owner::SemanticsOwner;
@@ -503,9 +503,9 @@ impl SemanticsOwner {
     /// Runs `rule` over the published tree.
     fn audit<R>(&self, rule: impl FnOnce(&TreeState, bool) -> R) -> Result<R, WireReadError> {
         self.with_published(rule)
-            .map_err(|published| match published {
-                Published::NoTree => WireReadError::NoTree,
-                Published::Malformed => WireReadError::Malformed,
+            .map_err(|no_tree_reason| match no_tree_reason {
+                NoTreeReason::NoTree => WireReadError::NoTree,
+                NoTreeReason::Malformed => WireReadError::Malformed,
             })
     }
 }

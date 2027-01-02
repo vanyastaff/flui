@@ -99,7 +99,8 @@ const FIVE: &[(&str, f64)] = &[
 /// and c would pass 100 − 13), c and d the second after the back button (11 + 40 + 1 + 30 + 13
 /// = 95), and e the third. Counting the back button twice, as Flutter 3.50.2 does, would leave
 /// d off the second page (106 > 100). Every child shown is 30 high, the next button's height.
-pub(crate) fn harness_toolbar_pages_fill_each_page_and_step_between_them() {
+#[test]
+fn harness_toolbar_pages_fill_each_page_and_step_between_them() {
     let report = ToolbarPagesReport::new();
     assert_eq!(report.page_count(), None, "nothing is laid out yet");
     let mut run = mount(&report, 0, FIVE);
@@ -188,7 +189,8 @@ pub(crate) fn harness_toolbar_pages_fill_each_page_and_step_between_them() {
 /// page. The last item keeps none either: 300 wide on the second page, it takes the 89 left
 /// after the back button. At its maximum intrinsic width a toolbar shows one page, whatever
 /// order its sums add fractional widths in.
-pub(crate) fn harness_toolbar_pages_keep_no_room_for_a_button_the_rest_does_not_need() {
+#[test]
+fn harness_toolbar_pages_keep_no_room_for_a_button_the_rest_does_not_need() {
     let report = ToolbarPagesReport::new();
     let narrow = &[("a", 40.0), ("b", 40.0), ("c", 5.0)];
     let run = RenderTester::mount(toolbar(&report, 0, narrow))
@@ -254,7 +256,8 @@ pub(crate) fn harness_toolbar_pages_keep_no_room_for_a_button_the_rest_does_not_
 /// A room narrower than the next button and its divider: the first item stays on the first
 /// page at no width, the toolbar is as wide as the room and clips the next button, which
 /// answers no touch past the toolbar's edge.
-pub(crate) fn harness_toolbar_pages_clip_a_page_wider_than_its_room() {
+#[test]
+fn harness_toolbar_pages_clip_a_page_wider_than_its_room() {
     let report = ToolbarPagesReport::new();
     let run = RenderTester::mount(toolbar(&report, 0, &[("a", 40.0), ("b", 20.0)]))
         .with_constraints(BoxConstraints::new(0.0, 10.0, 0.0, 100.0))
@@ -278,7 +281,8 @@ pub(crate) fn harness_toolbar_pages_clip_a_page_wider_than_its_room() {
 /// A tight height lays every child out at it, so a button answers a touch over the whole row;
 /// a divider that is not a positive finite number draws nothing and keeps no room; a change of
 /// the divider's colour repaints it, a change of its width moves the items.
-pub(crate) fn harness_toolbar_pages_fill_their_height_and_hold_their_divider() {
+#[test]
+fn harness_toolbar_pages_fill_their_height_and_hold_their_divider() {
     let report = ToolbarPagesReport::new();
     let mut run = RenderTester::mount(toolbar(&report, 1, FIVE))
         .with_constraints(BoxConstraints::new(0.0, 100.0, 44.0, 44.0))
@@ -316,7 +320,8 @@ pub(crate) fn harness_toolbar_pages_fill_their_height_and_hold_their_divider() {
 /// Everything fits: one page, no button, a divider only between items; the last item keeps no
 /// room for a next button, so 49 + 1 + 50 fills 100 exactly. The hidden next button still sets
 /// the height, 30, so a toolbar keeps its height whichever page shows.
-pub(crate) fn harness_toolbar_pages_show_no_button_when_one_page_holds_every_item() {
+#[test]
+fn harness_toolbar_pages_show_no_button_when_one_page_holds_every_item() {
     let report = ToolbarPagesReport::new();
     let run = mount(&report, 0, &[("a", 49.0), ("b", 50.0)]);
     assert_eq!(report.page_count(), Some(1));
@@ -329,7 +334,8 @@ pub(crate) fn harness_toolbar_pages_show_no_button_when_one_page_holds_every_ite
 
 /// An item wider than its page's room is laid out in the room left rather than pushed onto a
 /// page of its own forever: the first takes 100 − 13 beside the next button.
-pub(crate) fn harness_toolbar_pages_fit_an_item_wider_than_its_page() {
+#[test]
+fn harness_toolbar_pages_fit_an_item_wider_than_its_page() {
     let report = ToolbarPagesReport::new();
     let run = mount(&report, 0, &[("wide", 300.0), ("b", 20.0)]);
     assert_eq!(report.page_count(), Some(2));
@@ -339,7 +345,8 @@ pub(crate) fn harness_toolbar_pages_fit_an_item_wider_than_its_page() {
 
 /// A right-to-left toolbar mirrors its page: the back button on the right, the next button on
 /// the left, dividers beside them.
-pub(crate) fn harness_toolbar_pages_mirror_a_right_to_left_page() {
+#[test]
+fn harness_toolbar_pages_mirror_a_right_to_left_page() {
     let report = ToolbarPagesReport::new();
     let mut run = mount(&report, 1, FIVE);
     let root = run.root();
@@ -365,7 +372,8 @@ pub(crate) fn harness_toolbar_pages_mirror_a_right_to_left_page() {
 /// The intrinsics: the narrowest is the widest item between the two buttons (10 + 1 + 40 + 1 +
 /// 12), and no more than every item on one page, which two items 40 and 5 wide need (46); the widest
 /// every item on one page with its dividers, the height the tallest child's.
-pub(crate) fn harness_toolbar_pages_report_their_intrinsics() {
+#[test]
+fn harness_toolbar_pages_report_their_intrinsics() {
     let report = ToolbarPagesReport::new();
     let mut run = mount(&report, 0, FIVE);
     let root = run.root();

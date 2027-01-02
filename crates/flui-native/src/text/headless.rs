@@ -177,7 +177,7 @@ mod tests {
                     let window = owner
                         .open_window(
                             WindowOptions::default(),
-                            flui_testing::window_handler::RecordingWindowHandler::new(),
+                            flui_platform::testing::RecordingWindowHandler::new(),
                         )
                         .expect("headless window")
                         .try_ready()

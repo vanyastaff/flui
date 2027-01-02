@@ -13,7 +13,7 @@ use crate::{AnimatedBuilder, Padding};
 
 /// Animates its child's padding with independent component velocities.
 /// The initial build rests at the configured insets; later targets flow from
-/// the last layout sample. An ambient `VsyncScope` drives the motion.
+/// the last layout sample. An ambient `AnimationRegistryScope` drives the motion.
 #[derive(Clone, StatefulView)]
 pub struct AnimatedPadding {
     padding: EdgeInsets,

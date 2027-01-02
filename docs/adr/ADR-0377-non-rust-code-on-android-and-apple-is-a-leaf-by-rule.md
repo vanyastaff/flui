@@ -121,7 +121,7 @@ library module of its crate, and the crate's platform row says "Android (Gradle)
 Each workspace crate that declares `android.dex` and `android.java` (at the top or under a
 feature) has an `android_dex` test that reads its own manifest's declarations and checks that the
 record's digests match the sources and the dex, with no JDK; the check is one file
-(`crates/flui-native/tests/support/declared_dex.rs`) that each such crate mounts, so a crate that
+(`crates/flui-native/tests/common/declared_dex.rs`) that each such crate mounts, so a crate that
 starts shipping a dex mounts it in the same change. No list is kept by hand and no path
 convention is assumed: the `Android dex` workflow runs on a change to any Java source or dex,
 lists the declared dex from `cargo metadata`, compiles them and uploads them under their paths.

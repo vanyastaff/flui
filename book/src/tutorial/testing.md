@@ -17,54 +17,39 @@ hidden above it:
 ```rust
 # use flui::prelude::*;
 #
-# #[derive(Clone, StatefulView)]
-# struct NotesScreen;
-#
-# struct NotesState {
-#     notes: Signal<Vec<String>>,
-#     title: TextEditingController,
-# }
-#
-# impl StatefulView for NotesScreen {
-#     type State = NotesState;
-#
-#     fn create_state(&self, ctx: &dyn LifecycleContext) -> NotesState {
-#         NotesState {
-#             notes: ctx.signal(Vec::new()),
-#             title: TextEditingController::new(),
+# #[component]
+# fn NotesScreen(
+#     ctx: &dyn BuildContext,
+#     #[state(ctx.signal(Vec::new()))] notes: Signal<Vec<String>>,
+#     #[state(TextEditingController::new())] title: TextEditingController,
+# ) -> impl IntoView {
+#     let field = title.clone();
+#     let add = move |ctx: &mut EventContext<'_>| {
+#         let text = title.text().trim().to_owned();
+#         title.clear();
+#         if text.is_empty() {
+#             return Ok(());
 #         }
-#     }
-# }
-#
-# impl ViewState<NotesScreen> for NotesState {
-#     fn build(&self, _view: &NotesScreen, ctx: &dyn BuildContext) -> impl IntoView {
-#         let notes = self.notes;
-#         let title = self.title.clone();
-#         let add = move |ctx: &mut EventContext<'_>| {
-#             let text = title.text().trim().to_owned();
-#             title.clear();
-#             if text.is_empty() {
-#                 return Ok(());
-#             }
-#             notes.update(ctx, |list| list.push(text.clone()))
-#         };
-#         let titles = notes.get(ctx);
-#         let submit = add.clone();
-#         Column::new((
-#             Semantics::new()
-#                 .label("New note")
-#                 .identifier("new-note")
-#                 .child(RawTextField::new(self.title.clone())
+#         notes.update(ctx, |list| list.push(text.clone()))
+#     };
+#     let titles = notes.get(ctx);
+#     let submit = add.clone();
+#     Column::new((
+#         Semantics::new()
+#             .label("New note")
+#             .identifier("new-note")
+#             .child(
+#                 RawTextField::new(field)
 #                     // Enter in the field adds the note too.
-#                     .on_submitted(move |ctx, _text| submit(ctx))),
-#             RawButton::new(Text::new("Add note")).on_pressed(add),
-#             Text::new(format!("Notes: {}", titles.len())),
-#             Column::new(titles.into_iter().map(Text::new).collect::<Vec<Text>>()),
-#         ))
-#     }
+#                     .on_submitted(move |ctx, _text| submit(ctx)),
+#             ),
+#         RawButton::new(Text::new("Add note")).on_pressed(add),
+#         Text::new(format!("Notes: {}", titles.len())),
+#         Column::new(titles.into_iter().map(Text::new).collect::<Vec<Text>>()),
+#     ))
 # }
-use flui::testing::scenario::matcher::{exists, value};
-use flui::testing::scenario::{TestWindow, Tester, WindowSpec, find};
+use flui::testing::matcher::{exists, value};
+use flui::testing::{TestWindow, Tester, WindowSpec, find};
 
 // In an application this is the body of a `#[test] fn adds_a_note()`.
 let mut t = Tester::mount_in(NotesScreen, TestWindow::new(WindowSpec::new(360, 640)));

@@ -15,7 +15,7 @@
   - [ADR-0115](ADR-0115-image-source-affine-paint-boundary.md) for the
     modes an image isolates and those the portable compositor mixes only.
 - **Revised:** 2026-12-24: §2 and §3 take in images and layers, whose shaders have the second source too.
-  2026-12-30: §4, a gradient that lays a mask over whole pixels has no edge to mix apart.
+  2026-12-30: §4, a gradient that lays a mask over whole pixels has no edge to mix apart; 2027-01-01: the tests are named by the module that holds them.
 - **Superseded-by:** [ADR-0559](ADR-0559-a-picture-between-pixels-covers-its-sides-in-its-own-draw.md)
   for §2's statement that an image's coverage is its clip's alone only.
 - **Related:** [ADR-0103](ADR-0103-portable-independent-primitive-coverage.md) (the portable compositor, which keeps coverage
@@ -58,7 +58,7 @@ neighbours, and by how many pipelines?
 | What a sheet under `Screen`, `Plus` or `SrcAtop` costs beside one under `SrcOver`, on an RTX 3070 Ti and a UHD 770 | under 1.5 times | a run on both cards (Confirmation) |
 | Pipelines for those modes, a sample count, on a device with two blend sources | 7 of a shape and 6 of each gradient kind (8 and 7 for fourteen modes before) | `the_modes_of_a_source_factor_share_a_pipeline` |
 | Ten operations of every kind and mode at random over each other, on a device with two sources and on one with one | what `Color::blend` gives one after another, within six levels of 255: half a level an operation, and one more | `operations_of_every_mode_in_any_order_leave_what_color_blend_does` |
-| Pixels at coverage 0, a fringe and 1, translucent source and destination, on both devices | within 2 of 255 levels | `coverage_blend_reads_back_as_specified`, `gradients_read_back_as_specified` |
+| Pixels at coverage 0, a fringe and 1, translucent source and destination, on both devices | within 2 of 255 levels | `coverage_blend_reads_back_as_specified`, `tests::gradient_blend_readback` |
 
 ## Decision drivers
 

@@ -4,8 +4,8 @@
 //! the soft keyboard over it.
 //! Runs on Node in the wasm lane; nothing here touches a real browser.
 
+use flui_platform::testing::RecordingWindowHandler;
 use flui_testing::window_commands::AdmitAndApply as _;
-use flui_testing::window_handler::RecordingWindowHandler;
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::rc::Rc;

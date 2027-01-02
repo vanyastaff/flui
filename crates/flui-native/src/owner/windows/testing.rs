@@ -12,11 +12,11 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 
 use flui_foundation::geometry::Point;
 use flui_foundation::{DataTransferId, PopupId};
-use flui_platform::transfer::data::{
+use flui_platform::transfer::drag::{DragError, OsDragRequest, OsDragStart, PlatformDragSource};
+use flui_platform::transfer::{
     DragTransport, DropConclusion, DropFeedback, NullDragTransport, RepresentationIndex,
     TransferLimits, TransferRequest,
 };
-use flui_platform::transfer::drag::{DragError, OsDragRequest, OsDragStart, PlatformDragSource};
 use flui_platform::{DisplayId, DisplaySnapshot, SystemPreferences};
 
 use super::broadcast::Subscriber;
@@ -70,6 +70,7 @@ impl<C: ClassHooks> WindowsHost for QuietHost<C> {
             text: Rc::new(NoTexts),
             chrome: Rc::new(NoChrome),
             accessibility: Rc::new(NoBridges),
+            haptics: Rc::new(()),
             modal_loops: Rc::default(),
             held_paints: Rc::default(),
         }
@@ -336,7 +337,7 @@ pub(crate) fn created_window() -> CreatedWindow {
         client_size: (0, 0),
         scale: super::WindowScale::unscaled(),
         delivery: Rc::new(crate::owner::window_delivery::WindowDelivery::new(
-            flui_testing::window_handler::RecordingWindowHandler::new(),
+            flui_platform::testing::RecordingWindowHandler::new(),
             flui_platform::input::capabilities::InputCapabilities::UNAVAILABLE,
         )),
         app_hooks: Rc::new(std::cell::RefCell::new(super::AppHooks::new(

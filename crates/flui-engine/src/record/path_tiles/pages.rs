@@ -5,12 +5,12 @@ use std::ops::Range;
 
 use super::{PathTiles, TileSegment};
 use crate::{
-    record::gpu_pages::{self, Held, PageGpu, PageUploads, SHEET_WIDTH, Shelf, Span},
+    record::gpu_pages::{self, PageGpu, PageUploads, SHEET_WIDTH, Shelf, ShelfContents, Span},
     resources::memory::DroppedBytes,
 };
 
 /// The most pieces one fill may place: what the largest sheet holds.
-pub(crate) const LARGEST_SHEET: usize = Held::Pieces.largest_capacity() as usize;
+pub(crate) const LARGEST_SHEET: usize = ShelfContents::Pieces.largest_capacity() as usize;
 
 /// What the ledger is asked for when a page is made.
 const PAGE_BYTES: &str = "path tile page bytes";
@@ -68,9 +68,9 @@ pub(crate) struct TilePages {
 impl Default for TilePages {
     fn default() -> Self {
         Self {
-            pieces: Shelf::new(Held::Pieces),
-            vertices: Shelf::new(Held::Vertices),
-            indices: Shelf::new(Held::Indices),
+            pieces: Shelf::new(ShelfContents::Pieces),
+            vertices: Shelf::new(ShelfContents::Vertices),
+            indices: Shelf::new(ShelfContents::Indices),
         }
     }
 }
@@ -144,11 +144,13 @@ impl TilePages {
     ) -> crate::error::Result<u64> {
         let sheet = |device: &wgpu::Device, capacity| sheet(device, sheet_layout, capacity);
         let mut uploaded = self.pieces.prepare(uploads, PAGE_BYTES, sheet)?;
-        for (held, shelf) in [
-            (Held::Vertices, &mut self.vertices),
-            (Held::Indices, &mut self.indices),
+        for (shelf_contents, shelf) in [
+            (ShelfContents::Vertices, &mut self.vertices),
+            (ShelfContents::Indices, &mut self.indices),
         ] {
-            let make = |device: &wgpu::Device, capacity| gpu_pages::buffer(device, held, capacity);
+            let make = |device: &wgpu::Device, capacity| {
+                gpu_pages::buffer(device, shelf_contents, capacity)
+            };
             uploaded += shelf.prepare(uploads, PAGE_BYTES, make)?;
         }
         Ok(uploaded)
@@ -166,11 +168,17 @@ impl TilePages {
         let mut uploaded =
             self.pieces
                 .prepare_span(placement.pieces, uploads, PAGE_BYTES, sheet)?;
-        for (held, shelf, span) in [
-            (Held::Vertices, &mut self.vertices, placement.vertices),
-            (Held::Indices, &mut self.indices, placement.indices),
+        for (shelf_contents, shelf, span) in [
+            (
+                ShelfContents::Vertices,
+                &mut self.vertices,
+                placement.vertices,
+            ),
+            (ShelfContents::Indices, &mut self.indices, placement.indices),
         ] {
-            let make = |device: &wgpu::Device, capacity| gpu_pages::buffer(device, held, capacity);
+            let make = |device: &wgpu::Device, capacity| {
+                gpu_pages::buffer(device, shelf_contents, capacity)
+            };
             uploaded += shelf.prepare_span(span, uploads, PAGE_BYTES, make)?;
         }
         Ok(uploaded)
@@ -207,7 +215,7 @@ impl TilePages {
 
 fn sheet(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, capacity: u32) -> PageGpu {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(Held::Pieces.label()),
+        label: Some(ShelfContents::Pieces.label()),
         size: wgpu::Extent3d {
             width: SHEET_WIDTH,
             height: capacity / SHEET_WIDTH,
@@ -273,14 +281,14 @@ mod tests {
 
         // More indices than any page holds: the pieces and vertices placed
         // for it go back.
-        let too_many = Held::Indices.largest_capacity() as usize + 1;
+        let too_many = ShelfContents::Indices.largest_capacity() as usize + 1;
         assert_eq!(pages.place(&mut tiles(10, 8, too_many), &mut dropped), None);
         let after = pages.place(&mut tiles(10, 8, 12), &mut dropped).unwrap();
         assert_eq!((after.vertices.start, after.indices.range()), (16, 24..36));
         assert_eq!(after.pieces.start, 20);
 
         // More vertices than the first page has left open a second one.
-        let more = Held::Vertices.first_capacity() as usize;
+        let more = ShelfContents::Vertices.first_capacity() as usize;
         let large = pages.place(&mut tiles(10, more, 12), &mut dropped).unwrap();
         assert_eq!(pages_of(&large), [0, 1, 0]);
 

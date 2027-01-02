@@ -9,9 +9,21 @@
 use flui_foundation::Subscription;
 use std::time::Duration;
 
-use crate::common::tight;
+use crate::common::in_window;
 use flui_animation::{Animation, AnimationController, AnimationStatus};
-use flui_widgets::{FadeTransition, SizedBox};
+use flui_painting::DrawOp;
+use flui_painting::styling::Color;
+use flui_testing::scenario::Tester;
+use flui_widgets::{ColoredBox, FadeTransition, SizedBox};
+
+/// The opacity the window shows the one rectangle at, 0 where it shows none.
+fn shown_opacity(t: &mut Tester) -> f64 {
+    let shown = t.frame().shown_commands();
+    let mut rects = shown
+        .iter()
+        .filter(|shown| matches!(shown.command.op, DrawOp::Rect { .. }));
+    rects.next().map_or(0.0, |shown| shown.opacity)
+}
 
 #[test]
 pub(crate) fn a_fade_shows_a_source_whose_first_read_failed_at_the_next_update() {
@@ -58,22 +70,18 @@ pub(crate) fn a_fade_shows_a_source_whose_first_read_failed_at_the_next_update()
         .set_value(0.75)
         .expect("no build is running");
     let view = |animation: Rc<dyn Animation<f64>>| {
-        FadeTransition::new(animation).child(SizedBox::new(40.0, 40.0))
+        FadeTransition::new(animation).child(ColoredBox::new(Color::RED))
     };
-    let mut laid = crate::common::lay_out(view(Rc::new(first)), tight(40.0, 40.0));
-    let nodes = laid.find_all_by_render_type("RenderAnimatedOpacity");
-    assert_eq!(nodes.len(), 1);
-    assert_eq!(laid.opacity(nodes[0]), 0.25);
-    laid.pump_widget(view(second.clone()));
+    let mut t = in_window(view(Rc::new(first)), 40, 40);
+    assert_eq!(shown_opacity(&mut t), 0.25);
+    t.replace_root(view(second.clone()));
     assert!(
         !second.armed.get(),
         "the source's one-shot refusal was reached and contained"
     );
-    laid.pump_widget(view(second.clone()));
-    let nodes = laid.find_all_by_render_type("RenderAnimatedOpacity");
-    assert_eq!(nodes.len(), 1);
+    t.replace_root(view(second.clone()));
     assert_eq!(
-        laid.opacity(nodes[0]),
+        shown_opacity(&mut t),
         0.75,
         "the next update shows the source whose first read failed"
     );
@@ -81,32 +89,29 @@ pub(crate) fn a_fade_shows_a_source_whose_first_read_failed_at_the_next_update()
         .controller
         .set_value(0.5)
         .expect("no build is running");
-    laid.tick();
+    t.pump();
     assert_eq!(
-        laid.opacity(nodes[0]),
+        shown_opacity(&mut t),
         0.5,
         "the accepted replacement remains subscribed"
     );
+    t.finish();
 }
 
 /// A registered, running controller drives a `FadeTransition`'s opacity upward
 /// frame-to-frame as `pump_for` advances virtual time.
 #[test]
 pub(crate) fn registered_controller_advances_fade_opacity_frame_to_frame() {
-    let vsync = flui_animation::Vsync::new();
-    let owner = AnimationController::builder(Duration::from_millis(100)).build_on(Some(&vsync));
+    let mut t = in_window(SizedBox::shrink(), 100, 50);
+    let owner = AnimationController::builder(Duration::from_millis(100))
+        .build_on(Some(&t.platform().animation_registry()));
     let controller = owner.controller();
     // The `Arc<dyn Animation>` handed to the FadeTransition and the clone
     // registered with the binding share the same inner notifier, so a binding
     // tick notifies the transition's listener.
     let opacity: std::rc::Rc<dyn Animation<f64>> = std::rc::Rc::new(controller.clone());
 
-    let mut laid = flui_testing::widgets::lay_out_animated(
-        FadeTransition::new(opacity).child(SizedBox::new(100.0, 50.0)),
-        tight(100.0, 50.0),
-        vsync,
-    );
-    let render_opacity = laid.root();
+    t.replace_root(FadeTransition::new(opacity).child(ColoredBox::new(Color::RED)));
 
     // Register before starting, then start: the binding re-anchors this run's
     // `t = 0` on the first pump that observes the new run-generation.
@@ -114,19 +119,19 @@ pub(crate) fn registered_controller_advances_fade_opacity_frame_to_frame() {
 
     // The detection frame (first pump after `forward`) holds the run-start value
     // — a ticker's first tick delivers elapsed 0. Movement begins next pump.
-    laid.pump_for(Duration::from_millis(20));
+    t.pump_for(Duration::ZERO);
     assert!(
-        laid.opacity(render_opacity).abs() < 1e-4,
+        shown_opacity(&mut t).abs() < 1e-4,
         "first pump holds the run-start opacity (0.0), got {}",
-        laid.opacity(render_opacity),
+        shown_opacity(&mut t),
     );
 
     // Five more 20ms pumps over a 100ms run: opacity climbs 0.2, 0.4, 0.6, 0.8,
     // 1.0 (the controller's default tween is linear).
     let mut samples = Vec::new();
     for _ in 0..5 {
-        laid.pump_for(Duration::from_millis(20));
-        samples.push(laid.opacity(render_opacity));
+        t.pump_for(Duration::from_millis(20));
+        samples.push(shown_opacity(&mut t));
     }
 
     // Strictly increasing — proves the value is re-read each frame, not stuck.
@@ -154,4 +159,5 @@ pub(crate) fn registered_controller_advances_fade_opacity_frame_to_frame() {
         AnimationStatus::ForwardSettled,
         "a fully pumped forward run completes",
     );
+    t.finish();
 }

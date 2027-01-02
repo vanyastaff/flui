@@ -339,77 +339,70 @@ mod tests {
         /// A thread of another process: a different id, since thread ids are
         /// unique across the system while their threads live.
         const OTHER_PROCESS: u32 = 4242;
-        crate::table_test::run_table(
-            "a_handle_names_its_wrappers_window_only_while_its_slot_is_the_wrappers",
-            &[
-                ("dead_handle", || {
-                    assert_eq!(
-                        handle_names(OWNER_GONE, HW_OWNER, false, 0, INSTALLED),
-                        HandleNames::Nothing
-                    );
-                }),
-                ("recycled_for_a_foreign_class", || {
-                    assert_eq!(
-                        handle_names(HW_OWNER, HW_OWNER, false, INSTALLED, INSTALLED),
-                        HandleNames::AnotherWindow
-                    );
-                }),
-                ("slot_cleared_by_wm_destroy", || {
-                    assert_eq!(
-                        handle_names(HW_OWNER, HW_OWNER, true, 0, INSTALLED),
-                        HandleNames::AnotherWindow
-                    );
-                }),
-                ("recycled_for_another_flui_window", || {
-                    assert_eq!(
-                        handle_names(HW_OWNER, HW_OWNER, true, 0x2000, INSTALLED),
-                        HandleNames::AnotherWindow
-                    );
-                }),
-                ("recycled_for_a_window_of_another_thread", || {
-                    assert_eq!(
-                        handle_names(HW_FOREIGN, HW_OWNER, true, INSTALLED, INSTALLED),
-                        HandleNames::AnotherWindow
-                    );
-                }),
-                ("recycled_for_a_window_of_another_process", || {
-                    assert_eq!(
-                        handle_names(OTHER_PROCESS, HW_OWNER, true, INSTALLED, INSTALLED),
-                        HandleNames::AnotherWindow
-                    );
-                }),
-                ("retired_and_kept_hidden_is_not_the_wrappers", || {
-                    // A granted close cleared the slot and kept the window
-                    // alive, hidden: the wrapper reaches nothing through it.
-                    assert_eq!(
-                        handle_names(HW_OWNER, HW_OWNER, true, 0, INSTALLED),
-                        HandleNames::AnotherWindow
-                    );
-                }),
-                ("retired_window_as_its_retirement_names_it", || {
-                    // The retirement settles the window whose cleared slot
-                    // it left, on its own thread, and nothing else.
-                    assert_eq!(
-                        handle_names(HW_OWNER, HW_OWNER, true, 0, 0),
-                        HandleNames::ItsWindow
-                    );
-                    assert_eq!(
-                        handle_names(HW_OWNER, HW_OWNER, true, INSTALLED, 0),
-                        HandleNames::AnotherWindow
-                    );
-                    assert_eq!(
-                        handle_names(HW_FOREIGN, HW_OWNER, true, 0, 0),
-                        HandleNames::AnotherWindow
-                    );
-                }),
-                ("its_own_window", || {
-                    assert_eq!(
-                        handle_names(HW_OWNER, HW_OWNER, true, INSTALLED, INSTALLED),
-                        HandleNames::ItsWindow
-                    );
-                }),
-            ],
-        );
+        let handles = [
+            (
+                "dead_handle",
+                handle_names(OWNER_GONE, HW_OWNER, false, 0, INSTALLED),
+                HandleNames::Nothing,
+            ),
+            (
+                "recycled_for_a_foreign_class",
+                handle_names(HW_OWNER, HW_OWNER, false, INSTALLED, INSTALLED),
+                HandleNames::AnotherWindow,
+            ),
+            (
+                "slot_cleared_by_wm_destroy",
+                handle_names(HW_OWNER, HW_OWNER, true, 0, INSTALLED),
+                HandleNames::AnotherWindow,
+            ),
+            (
+                "recycled_for_another_flui_window",
+                handle_names(HW_OWNER, HW_OWNER, true, 0x2000, INSTALLED),
+                HandleNames::AnotherWindow,
+            ),
+            (
+                "recycled_for_a_window_of_another_thread",
+                handle_names(HW_FOREIGN, HW_OWNER, true, INSTALLED, INSTALLED),
+                HandleNames::AnotherWindow,
+            ),
+            (
+                "recycled_for_a_window_of_another_process",
+                handle_names(OTHER_PROCESS, HW_OWNER, true, INSTALLED, INSTALLED),
+                HandleNames::AnotherWindow,
+            ),
+            // A granted close cleared the slot and kept the window alive,
+            // hidden: the wrapper reaches nothing through it.
+            (
+                "retired_and_kept_hidden_is_not_the_wrappers",
+                handle_names(HW_OWNER, HW_OWNER, true, 0, INSTALLED),
+                HandleNames::AnotherWindow,
+            ),
+            // The retirement settles the window whose cleared slot it left, on
+            // its own thread, and nothing else.
+            (
+                "retired_window_as_its_retirement_names_it",
+                handle_names(HW_OWNER, HW_OWNER, true, 0, 0),
+                HandleNames::ItsWindow,
+            ),
+            (
+                "another_wrappers_window_as_a_retirement_names_it",
+                handle_names(HW_OWNER, HW_OWNER, true, INSTALLED, 0),
+                HandleNames::AnotherWindow,
+            ),
+            (
+                "another_threads_window_as_a_retirement_names_it",
+                handle_names(HW_FOREIGN, HW_OWNER, true, 0, 0),
+                HandleNames::AnotherWindow,
+            ),
+            (
+                "its_own_window",
+                handle_names(HW_OWNER, HW_OWNER, true, INSTALLED, INSTALLED),
+                HandleNames::ItsWindow,
+            ),
+        ];
+        for (handle, names, expected) in handles {
+            assert_eq!(names, expected, "{handle}");
+        }
     }
 
     #[test]

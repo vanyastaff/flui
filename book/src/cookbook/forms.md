@@ -4,7 +4,7 @@ Flutter counterpart: `Form`, `TextFormField`, `GlobalKey<FormState>`.
 
 A `Form` groups fields that validate, save and reset together. Each field takes a validator that
 returns the error to show, or `None` when the value is valid. The form is driven through a
-`FormHandle` the state creates, where Flutter uses a `GlobalKey<FormState>`: `submit` runs every
+`FormHandle` the screen keeps as state, where Flutter uses a `GlobalKey<FormState>`: `submit` runs every
 validator and shows each error; when all pass it hands each field's value to its `on_saved`, and
 otherwise it moves the focus to the first field that has an error. `validate` and `save` are its two
 halves.
@@ -15,23 +15,28 @@ The screen below asks for an email address and shows an inline error until it is
 use flui::prelude::*;
 use flui::widgets::{AutovalidateMode, Form, FormHandle, RawTextFormField};
 
-#[derive(Clone, StatefulView)]
-struct SignUp;
-
-struct SignUpState {
-    form: FormHandle,
-    saved: Signal<Option<String>>,
-}
-
-impl StatefulView for SignUp {
-    type State = SignUpState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> SignUpState {
-        SignUpState {
-            form: FormHandle::new(),
-            saved: ctx.signal(None),
-        }
-    }
+#[component]
+fn SignUp(
+    ctx: &dyn BuildContext,
+    #[state(FormHandle::new())] form: FormHandle,
+    #[state(ctx.signal(None))] saved: Signal<Option<String>>,
+) -> impl IntoView {
+    let submitted = form.clone();
+    let status = match saved.get(ctx) {
+        Some(email) => format!("Signed up as {email}"),
+        None => "Not signed up".to_owned(),
+    };
+    Form::new(Column::new((
+        Semantics::new().label("Email").identifier("email").child(
+            RawTextFormField::with_initial_value("")
+                .validator(email_error)
+                .on_saved(move |ctx, value| saved.set(ctx, Some(value.trim().to_owned()))),
+        ),
+        RawButton::new(Text::new("Sign up")).on_pressed(move |ctx| submitted.submit(ctx).map(drop)),
+        Text::new(status),
+    )))
+    .handle(form)
+    .autovalidate_mode(AutovalidateMode::OnUserInteractionIfError)
 }
 
 fn email_error(value: &String) -> Option<String> {
@@ -44,30 +49,7 @@ fn email_error(value: &String) -> Option<String> {
     }
 }
 
-impl ViewState<SignUp> for SignUpState {
-    fn build(&self, _view: &SignUp, ctx: &dyn BuildContext) -> impl IntoView {
-        let saved = self.saved;
-        let form = self.form.clone();
-        let status = match saved.get(ctx) {
-            Some(email) => format!("Signed up as {email}"),
-            None => "Not signed up".to_owned(),
-        };
-        Form::new(Column::new((
-            Semantics::new().label("Email").identifier("email").child(
-                RawTextFormField::with_initial_value("")
-                    .validator(email_error)
-                    .on_saved(move |ctx, value| saved.set(ctx, Some(value.trim().to_owned()))),
-            ),
-            RawButton::new(Text::new("Sign up")).on_pressed(move |ctx| {
-                form.submit(ctx).map(drop)
-            }),
-            Text::new(status),
-        )))
-        .handle(self.form.clone())
-        .autovalidate_mode(AutovalidateMode::OnUserInteractionIfError)
-    }
-}
-# use flui::testing::scenario::{Tester, find, matcher::{exists, gone}};
+# use flui::testing::{Tester, find, matcher::{exists, gone}};
 # // Submitting the empty form shows the first error and saves nothing.
 # let mut t = Tester::mount(SignUp);
 # t.tap(&find::button("Sign up"));

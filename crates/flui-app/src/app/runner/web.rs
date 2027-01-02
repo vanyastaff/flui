@@ -183,6 +183,7 @@ where
             raster,
             attached: false,
             built: false,
+            drawn: false,
             window,
             textures,
             gpu_loss,
@@ -249,6 +250,8 @@ pub(super) struct WebFrameDriver {
     /// Whether a context ever reached the canvas: a build before that is the
     /// first, whose arrival asks for the first frame.
     built: bool,
+    /// Whether a frame ever reached the canvas, which the page was told of.
+    drawn: bool,
     window: std::rc::Rc<dyn flui_platform::PlatformWindow>,
     /// The external textures the page's widgets register.
     textures: Option<flui_layer::TextureRegistry>,
@@ -397,7 +400,11 @@ impl WebFrameDriver {
             .and_then(|display| display.color);
         let now = crate::app::runner::run_now();
         self.raster.show(ui_runtime, true);
-        let _presented = caught.contain(|| self.raster.pump(ui_runtime, now, display));
+        let presented = caught.contain(|| self.raster.pump(ui_runtime, now, display));
+        if presented == Some(true) && !self.drawn {
+            self.drawn = true;
+            flui_native::page_start::announce(flui_native::page_start::PageStart::FirstFrame);
+        }
         let _hidden = caught.contain(|| {
             if !self.window.state().is_seen() {
                 self.raster.show(ui_runtime, false);
@@ -502,6 +509,9 @@ impl WebFrameDriver {
                         // (ADR-0244 §3). No rebuild is owed and, with no slot, no
                         // frame runs.
                         tracing::error!(%unsupported, "FLUI cannot run on this system");
+                        flui_native::page_start::announce(
+                            flui_native::page_start::PageStart::NoGraphics,
+                        );
                         return;
                     }
                     log_failed_build(&error);
@@ -515,6 +525,7 @@ impl WebFrameDriver {
             // the wake asks for the next animation frame, which retires the
             // context; a visible tab runs it at once, a hidden one when shown.
             bootstrap.context.on_device_lost(Arc::clone(&wake));
+            (bootstrap.context).set_host_glyphs(Arc::new(flui_native::fonts::BrowserGlyphs::new()));
             // Read now: the page's screen may have changed while the device
             // was asked for.
             let display = super::host::display_color_of(window.as_ref());

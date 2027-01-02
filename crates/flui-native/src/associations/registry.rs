@@ -9,10 +9,8 @@
 )]
 
 use windows::Win32::Foundation::{
-    APPMODEL_ERROR_NO_PACKAGE, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS,
-    WIN32_ERROR,
+    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, WIN32_ERROR,
 };
-use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE,
     KEY_WRITE, REG_CREATE_KEY_DISPOSITION, REG_CREATED_NEW_KEY, REG_NONE, REG_OPTION_NON_VOLATILE,
@@ -22,7 +20,7 @@ use windows::Win32::System::Registry::{
 use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
-use super::{Claim, Classes, Entry, FILE_TYPE, Found, MARKER, Marked, Wrote};
+use super::{Claim, Classes, Entry, FILE_TYPE, MARKER, MarkedKey, RegistryValue, Wrote};
 
 /// Where the user's classes are, under `HKEY_CURRENT_USER`.
 const USER_CLASSES: &str = "Software\\Classes";
@@ -210,17 +208,17 @@ fn has_value(key: &Key, name: &str) -> std::io::Result<bool> {
 }
 
 impl Classes for UserClasses {
-    fn find(&self, name: &str) -> std::io::Result<Found> {
+    fn find(&self, name: &str) -> std::io::Result<RegistryValue> {
         let Some(key) = open(HKEY_CLASSES_ROOT, name, KEY_READ)? else {
-            return Ok(Found::Absent);
+            return Ok(RegistryValue::Absent);
         };
         Ok(match string(&key, "", MARKER)? {
-            Some(app_id) => Found::Marked {
+            Some(app_id) => RegistryValue::Marked {
                 app_id,
                 command: string(&key, super::COMMAND, "")?,
                 file_type: string(&key, "", FILE_TYPE)?,
             },
-            None => Found::Unmarked,
+            None => RegistryValue::Unmarked,
         })
     }
 
@@ -265,7 +263,7 @@ impl Classes for UserClasses {
         checked(status)
     }
 
-    fn marked_by(&self, app_id: &str) -> std::io::Result<Vec<Marked>> {
+    fn marked_by(&self, app_id: &str) -> std::io::Result<Vec<MarkedKey>> {
         let Some(classes) = open(HKEY_CURRENT_USER, USER_CLASSES, KEY_READ)? else {
             return Ok(Vec::new());
         };
@@ -302,7 +300,7 @@ impl Classes for UserClasses {
                 .is_some_and(|marker| marker == app_id)
             {
                 let file_type = string(&classes, &key_name, FILE_TYPE).ok().flatten();
-                marked.push(Marked {
+                marked.push(MarkedKey {
                     name: key_name,
                     file_type,
                 });
@@ -348,9 +346,5 @@ impl Classes for UserClasses {
 /// Whether the process has a package identity: `GetCurrentPackageFullName`
 /// answers `APPMODEL_ERROR_NO_PACKAGE` for one without.
 pub(super) fn runs_packaged() -> bool {
-    let mut len = 0_u32;
-    // SAFETY: with no buffer the call only writes the name's length to the
-    // stack-local `len`.
-    let status = unsafe { GetCurrentPackageFullName(&raw mut len, None) };
-    status != APPMODEL_ERROR_NO_PACKAGE
+    crate::owner::windows::runs_packaged()
 }

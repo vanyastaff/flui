@@ -9,18 +9,18 @@
 //!
 //! ## The five steps, and which public API answers each one
 //!
-//! 1. **Mount**: [`flui::testing::scenario::Tester::mount`], which mounts the
+//! 1. **Mount**: [`flui::testing::Tester::mount`], which mounts the
 //!    tree as `run_app` does.
-//! 2. **Inspect structure**: [`flui::testing::scenario::Tester::frame`], the
+//! 2. **Inspect structure**: [`flui::testing::Tester::frame`], the
 //!    render tree of the presented frame read in process through types (the
 //!    `render_tree` module).
-//! 3. **Inspect semantics**: [`flui::testing::scenario::find::button`], a
+//! 3. **Inspect semantics**: [`flui::testing::find::button`], a
 //!    `Find` over the semantics tree, read with
-//!    [`flui::testing::scenario::Tester::read`].
-//! 4. **Drive**: [`flui::testing::scenario::Tester::tap`], which checks the
+//!    [`flui::testing::Tester::read`].
+//! 4. **Drive**: [`flui::testing::Tester::tap`], which checks the
 //!    button is visible, enabled and not covered, then delivers a press and
 //!    release through the window's own input path, as the driver does.
-//! 5. **Assert**: [`flui::testing::scenario::Tester::expect`] on the shown
+//! 5. **Assert**: [`flui::testing::Tester::expect`] on the shown
 //!    count, and the render tree again, read for the `RenderParagraph` under
 //!    the count, whose text advanced from `0` to `1`: the rendered output, not
 //!    an internal counter field.
@@ -31,8 +31,8 @@
 
 use flui::prelude::*;
 use flui::testing::Role;
-use flui::testing::scenario::matcher::{enabled, exists, gone};
-use flui::testing::scenario::{Tester, find};
+use flui::testing::matcher::{enabled, exists, gone};
+use flui::testing::{Tester, find};
 
 #[derive(Clone, StatefulView)]
 struct AgentCounter;
@@ -95,7 +95,7 @@ mod render_tree {
     use flui::prelude::*;
     use flui::rendering::layout::Mounted;
     use flui::rendering::objects::{RenderParagraph, RenderPhysicalModel};
-    use flui::testing::scenario::{Find, Tester, find};
+    use flui::testing::{Find, Tester, find};
 
     use super::AgentCounter;
 

@@ -33,8 +33,8 @@ use super::desktop::OpeningWindow;
 use super::host::{APP_RUNTIME, with_owner_platform};
 use crate::app::AppConfig;
 use crate::app::placement_recorder::{
-    FlushState, HandOver, PlacementRecall, PlacementRecorder, Recalled, Succession, earliest_due,
-    restore_into, settle,
+    FlushState, HandOver, PlacementRecall, PlacementRecorder, RestoredPlacement, Succession,
+    earliest_due, restore_into, settle,
 };
 
 /// How long the end of a session waits, at most, for the window placements
@@ -278,7 +278,10 @@ impl RememberedPlacement {
         let storage = acquire_storage(capabilities.as_deref(), name)?;
         let (recall, succession) = match handed {
             HandOver::Taken(succession) => (
-                PlacementRecall::settled(name, Recalled::of_bytes(&succession.latest, &name)),
+                PlacementRecall::settled(
+                    name,
+                    RestoredPlacement::of_bytes(&succession.latest, &name),
+                ),
                 Some(succession),
             ),
             HandOver::Nothing | HandOver::Busy => (
@@ -319,7 +322,7 @@ impl RememberedPlacement {
         options: &mut WindowOptions,
         owner: &flui_native::OwnerPlatform,
     ) {
-        let Some(placement) = self.recall.outcome().and_then(Recalled::placement) else {
+        let Some(placement) = self.recall.outcome().and_then(RestoredPlacement::placement) else {
             return;
         };
         let Ok(displays) = owner.display_snapshot() else {
@@ -349,9 +352,10 @@ impl RememberedPlacement {
             succession,
         } = self;
         let name = recall.name();
-        let stored = recall
-            .outcome()
-            .map_or(Recalled::TimedOut.stored(), Recalled::stored);
+        let stored = recall.outcome().map_or(
+            RestoredPlacement::TimedOut.stored(),
+            RestoredPlacement::stored,
+        );
         drop_contained(recall);
         let handle = APP_RUNTIME.with(|slot| {
             slot.try_borrow()

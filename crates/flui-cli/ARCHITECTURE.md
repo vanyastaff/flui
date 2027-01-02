@@ -43,7 +43,7 @@ packager without Gradle links against the highest installed `android.jar`,
 which must not be below it, and checks that, with the build-tools, before the
 native build; a missing platform is `BuildError::AndroidPlatformMissing`, naming
 the levels installed and the one needed (`a_platform_older_than_the_target_is_refused`
-in `the_apk_meets_the_store_levels`). A failed build with hot reload disabled exits as a build failure;
+in `android_package::tests`). A failed build with hot reload disabled exits as a build failure;
 there is no watcher that could repair it. `android_run_builds_the_selected_device_native_abi`
 pins the target argument, missing-target admission and bounded failure through the CLI process.
 
@@ -349,7 +349,7 @@ simulator target declares (`apple.privacy.accessed-apis`), joined per category w
 application's own `<project>/platforms/ios/PrivacyInfo.xcprivacy`; tracking and collected data stay the
 application's. Rust links statically, so no per-SDK privacy bundle exists and the application's
 manifest carries the union. `flui-native` declares `systemUptime` (`35F9.1`) and file timestamps
-(`C617.1`), `flui-assets` file timestamps (`publication_contract`).
+(`C617.1`), `flui-assets` file timestamps (`ios_package::tests`).
 
 What the application opens (schema 3: `url-schemes`, `associated-domains`, `file-types`, each
 value checked in `declarations/opening.rs`) becomes `FluiActivity`'s intent filters, a verified
@@ -526,7 +526,7 @@ to the author's in the one source cargo reads them from
 (`CARGO_ENCODED_RUSTFLAGS`, then `RUSTFLAGS`, then the target's tables in the cargo
 configuration, `cfg(…)` keys matched against `rustc --print cfg`, then `build.rustflags`), so a
 project's linker and CPU flags stay. The configuration is read as cargo layers it, each file's
-`include`s too (`build/util/cargo_config.rs`, which the registry lookup of linked declarations
+`include`s too (`build/toolchain/cargo_config.rs`, which the registry lookup of linked declarations
 reads as well); a value given as a string, which cargo will not merge with a `--config` array, is
 read and passed whole in `CARGO_ENCODED_RUSTFLAGS` (`the_rustflags_source_is_the_one_cargo_reads`,
 `added_flags_join_the_authors`).
@@ -639,7 +639,7 @@ the signal, which rebuilds the element that read it in `build`; `build` only
 describes the current count, and there is no message type.
 
 The generated tests (`GENERATED_COUNTER_TESTS` in `tests/cli_create.rs`) drive
-the view with `flui::testing::scenario::Tester`, locate widgets with its `find` and
+the view with `flui::testing::Tester`, locate widgets with its `find` and
 check them with its matchers (`t.expect(&find::text("1"), exists())`). Two are
 scenarios over any connection, listed by `flui::testing::scenarios!` with the
 root they mount and a 480 by 320 window, so each runs as the headless test
@@ -967,7 +967,7 @@ SDK-required build-pipeline tests (`src/build/tests/`) verify actual application
 `xcodebuild archive` and `-exportArchive` would write the archive, the icon and the SDK keys, and
 need a project FLUI does not have; a generated one is a second statement of everything `flui.toml`
 says. The bundle asks the tools under them instead. `actool` compiles the one PNG of `[app] icon`
-into `Assets.car` and states the `Info.plist` keys that name it (`build/apple_icon.rs`); a catalog it
+into `Assets.car` and states the `Info.plist` keys that name it (`build/apple_assets.rs`); a catalog it
 only warns about compiles to nothing, so the build is refused unless both the catalog and the keys
 are there (`a_catalog_that_compiled_no_icon_is_refused`). `xcrun`, `xcodebuild` and `sw_vers` name
 the SDK, the Xcode and the Mac, written under the keys Xcode uses, into a device bundle alone
@@ -978,9 +978,21 @@ it back with Apple's own tools (`an_ios_release_is_archived_with_what_app_store_
 
 The icon is one file for the application, not one per platform: it is checked once
 (`build/app_icon.rs`) for the strictest reader, the App Store, which wants 1024 pixels and no alpha
-channel, and every smaller size scales down from it: a Linux package has three
+channel, and every smaller size scales down from it: the web page has four (a tab, an iPhone, and the
+two of an installed page), an Android package five, one for each density, in an adaptive icon whose
+layers stay around the picture in the colour of its edge (`build/android_icon.rs`), and a Linux
+package three
 (`the_entry_names_the_icon_the_theme_keeps`), averaged in linear light
 (`a_smaller_icon_keeps_the_light_of_the_whole_one`).
+
+`[app] launch_color` is the colour behind the application until its first frame, one for both modes or one
+for each (`src/launch_color.rs`). Android takes it as the window's and the splash screen's background
+(`build/android_theme.rs`), iOS as a colour of the catalog that `UILaunchScreen` names, which
+`flui-native` gives the window too, so that the launch screen seems to stay, and a page in the rules
+after its stylesheet's own (`web_page::stylesheet`). What the system or the page writes over it is dark
+or light as the colour needs, not as the mode says: an application that is always dark starts with
+light marks on a light phone. A name CSS alone knows or a transparent colour is refused, since no form
+but `#rrggbb` means the same in all three.
 
 ### The two Linux packages are one tree, laid out here and packed by each format's tool
 
@@ -1102,7 +1114,7 @@ reference or not, and drops no change for that no test of it did (ADR-0610 §4).
 would prompt (the `create` wizard) or read hot-keys (`run`) consults it and
 fails with `CliError::NonInteractive` (exit 7) and a hint instead of blocking.
 A CI job that forgot the project name gets a one-line fix, not a hung runner.
-`flui test --review` lists what it would have asked of, says by `ui::unattended()` why it did not ask, and
+`flui test --review` lists what it would have asked of, says by `ui::no_prompt_reason()` why it did not ask, and
 exits 1.
 
 ### Exit codes are a contract
@@ -1128,7 +1140,7 @@ browser versions are now read from `Info.plist` and every probe is killed at
 its deadline and reported as a timeout. A `Problem` row, not an error, is the
 result of a missing or hung tool: discovery never fails the command. The
 builders' own probes run through the same deadline (`PROBE_TIMEOUT`):
-`rustc --print target-libdir` and `rustc -vV` in `build/util/environment.rs`,
+`rustc --print target-libdir` and `rustc -vV` in `build/toolchain/environment.rs`,
 `cargo ndk --version` in `build/android.rs`. The MSIX packager and `signtool` run through
 `output_with_timeout` too, under ten and five minutes (`build/msix/tools.rs`).
 
@@ -1168,10 +1180,20 @@ segments, no escape: it cannot name another site), states `[web] description`
 and `[web] theme_color` escaped for their context, and asks for
 `viewport-fit=cover`, which the host's safe area needs, and for
 `<meta name="text-scale" content="scale">`, which gives the host the system's text
-scale and turns off the page zoom Chromium on Windows applies in its place. The manifest a build
-writes for a project that keeps none and the one `flui platform add web`
-scaffolds come from one renderer (`web_page::manifest`), which writes JSON
-through `serde_json`.
+scale and turns off the page zoom Chromium on Windows applies in its place. The manifest is
+written from `flui.toml` through `serde_json` (`web_page::manifest`) for a project that keeps none;
+one it keeps is given the icons of `[app] icon` where it names no icons
+(`a_kept_manifest_gets_only_the_icons_it_lacks`).
+
+The page asks for the module and its code as it is read (`modulepreload`, `preload`) rather than one
+after the other once each has arrived, which at a round trip of 150 ms starts the download of the
+code 550 ms earlier. `flui.js` (`templates/web/flui.js`) shows the page loading until the event
+`flui-first-frame` and says why it cannot start at `flui-start-failed`. It fetches the code itself, so
+a file that did not arrive is told from code the browser cannot run, and raises the second event for
+either and for a trap before the first frame; the runtime raises both for what only it
+knows (`flui_native::page_start`). Events rather than calls, so a page of the application's own hears
+them and may answer the second with `preventDefault()`
+(`a_page_loads_until_its_first_frame_and_says_why_it_cannot_start`).
 
 The page's code is one bundle, `pkg/<hash>/` (`build::web_bundle`):
 `wasm-bindgen` writes `app.js`, `app_bg.wasm` and its snippets into
@@ -1245,7 +1267,7 @@ hold the place for good. A file of the build is copied from disk as it is
 written, so a large module is never held in memory once per connection; the
 page, read whole to carry the reload script, is answered 500 past `MAX_PAGE`
 before it is read. It sends `X-Content-Type-Options: nosniff`. A missing asset
-and a request that is not a navigation get a 404 (`dev_server_contract`).
+and a request that is not a navigation get a 404 (`serve::tests`).
 
 ## The watcher is dev-machine code
 
@@ -1284,7 +1306,7 @@ holds the byte cap and post-finish/drop discard.
 Web builds forward `--example` and `--package` through the existing Cargo target
 resolver. Android APK builds compile the current package's library as its cdylib;
 unsupported selectors are rejected before SDK probing rather than ignored.
-`platform_build_selectors_reach_the_selected_cargo_unit_or_refuse` drives the
+`tests/cli_build.rs` drives the
 public CLI. Its portable fixture delegates metadata and project discovery to
 real Cargo, substitutes tool availability, and refuses compilation while
 reporting the actual selected Cargo arguments. It verifies selection without
@@ -1295,5 +1317,5 @@ claiming a wasm compilation or Android delivery run.
 
 Project names become bare crate identifiers in generated application source,
 so validation refuses `gen` and `try` along with the other reserved keywords.
-`create_with_an_invalid_project_name_is_rejected` includes public CLI rows for both names;
+`tests/cli_errors.rs` includes public CLI rows for both names;
 accepting either would create source that the selected Rust edition rejects.

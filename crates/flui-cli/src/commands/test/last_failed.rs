@@ -48,11 +48,11 @@ impl std::fmt::Display for TestName {
 #[derive(Debug, Default)]
 pub(super) struct LastFailed {
     file: PathBuf,
-    kept: Kept,
+    kept: FailedTests,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
-struct Kept {
+struct FailedTests {
     tests: BTreeSet<TestName>,
     /// Tests of a program built for another target failed. Cargo's runner starts them, so they are
     /// not run by name.

@@ -15,14 +15,14 @@ use flui_native::{HostWindow, Platform as _};
 use flui_platform::DragDropEvent;
 use flui_platform::WindowOptions;
 use flui_platform::input::pointer::PressId;
-use flui_platform::transfer::data::{
-    DragTransport, DropConclusion, DropFeedback, RepresentationDescriptor, RepresentationIndex,
-    TransferActions, TransferError, TransferFormat, TransferLimits, TransferPayload,
-    TransferRequest,
-};
 use flui_platform::transfer::drag::{
     DragError, DragSessionKey, OsDragEnd, OsDragProvider, OsDragRequest, OsDragStart, OsDragTerms,
     ProcessNonce,
+};
+use flui_platform::transfer::{
+    DragTransport, DropConclusion, DropFeedback, RepresentationDescriptor, RepresentationIndex,
+    TransferActions, TransferError, TransferFormat, TransferLimits, TransferPayload,
+    TransferRequest,
 };
 use flui_platform::{DispatchEventResult, PlatformInput};
 
@@ -55,7 +55,7 @@ fn desktop(accept: Option<TransferActions>) -> Desktop {
         .expect("headless owner");
     let owner: flui_native::OwnerPlatform = saved.borrow_mut().take().expect("started owner");
     let transfer = owner.data_transfer();
-    let handler = flui_testing::window_handler::RecordingWindowHandler::new();
+    let handler = flui_platform::testing::RecordingWindowHandler::new();
     let window = owner
         .open_window(WindowOptions::default(), handler.clone())
         .expect("open")
@@ -191,6 +191,7 @@ impl Desktop {
 /// -if request.press().is_some_and(|press| !self.held.holds(press)) {
 /// +if false {
 /// ```
+#[test]
 fn a_request_from_a_press_the_window_does_not_hold_is_refused() {
     let desktop = desktop(Some(COPY));
     let mint = IdMint::<PressId>::new();
@@ -230,6 +231,7 @@ fn text(text: &str) -> Vec<(TransferFormat, TransferPayload)> {
 
 /// A drop takes one action, as the OS reports one effect: what the target
 /// accepts among what the source permits, copy before move before link.
+#[test]
 fn a_drop_takes_one_action_the_source_permits() {
     for (allowed, accept, taken) in [
         (COPY | MOVE, Some(COPY | MOVE), Some(COPY)),
@@ -264,6 +266,7 @@ fn a_drop_takes_one_action_the_source_permits() {
 
 /// A source hears how its drop ended once the target is done with it, and of the action
 /// only where the target has the data.
+#[test]
 fn a_source_is_told_what_became_of_its_drop() {
     for (conclusion, end) in [
         (DropConclusion::Taken, OsDragEnd::Dropped(COPY)),
@@ -284,6 +287,7 @@ fn a_source_is_told_what_became_of_its_drop() {
 
 /// A test that drives the double out of order gets an error, never a panic,
 /// and the session already running is untouched.
+#[test]
 fn driving_the_double_out_of_order_is_an_error() {
     let desktop = desktop(Some(COPY));
     assert_eq!(
@@ -317,6 +321,7 @@ fn driving_the_double_out_of_order_is_an_error() {
 
 /// A provider that panics fails the request it was serving, as a native
 /// source fails it, and still serves the next one.
+#[test]
 fn a_provider_that_panics_fails_its_request_and_serves_the_next() {
     let desktop = desktop(Some(COPY));
     let mut calls = 0;
@@ -341,6 +346,7 @@ fn a_provider_that_panics_fails_its_request_and_serves_the_next() {
 
 /// The target concluding a drop releases the provider's last owner: its
 /// captures retire with no lock of the double held, so they may call it.
+#[test]
 fn a_concluded_drop_retires_its_provider_outside_the_double() {
     struct Reentrant {
         dnd: HeadlessDragAndDrop,
@@ -380,6 +386,7 @@ fn a_concluded_drop_retires_its_provider_outside_the_double() {
     );
 }
 
+#[test]
 fn concluding_a_hovering_offer_clears_hover_and_prevents_stale_drop() {
     let desktop = desktop(Some(COPY));
     desktop.start(Box::new(|_| {
@@ -427,7 +434,7 @@ fn concluding_a_hovering_offer_clears_hover_and_prevents_stale_drop() {
         .owner
         .open_window(
             WindowOptions::default(),
-            flui_testing::window_handler::RecordingWindowHandler::new(),
+            flui_platform::testing::RecordingWindowHandler::new(),
         )
         .expect("second window")
         .try_ready()
@@ -451,41 +458,4 @@ fn concluding_a_hovering_offer_clears_hover_and_prevents_stale_drop() {
         desktop.seen.borrow()
     );
     desktop.dnd.cancel();
-}
-
-#[test]
-fn headless_drag_contracts() {
-    crate::run_table(
-        "headless_drag_contracts",
-        &[
-            (
-                "a_source_is_told_what_became_of_its_drop",
-                a_source_is_told_what_became_of_its_drop,
-            ),
-            (
-                "a_drop_takes_one_action_the_source_permits",
-                a_drop_takes_one_action_the_source_permits,
-            ),
-            (
-                "driving_the_double_out_of_order_is_an_error",
-                driving_the_double_out_of_order_is_an_error,
-            ),
-            (
-                "a_provider_that_panics_fails_its_request_and_serves_the_next",
-                a_provider_that_panics_fails_its_request_and_serves_the_next,
-            ),
-            (
-                "a_concluded_drop_retires_its_provider_outside_the_double",
-                a_concluded_drop_retires_its_provider_outside_the_double,
-            ),
-            (
-                "a_request_from_a_press_the_window_does_not_hold_is_refused",
-                a_request_from_a_press_the_window_does_not_hold_is_refused,
-            ),
-            (
-                "concluding_a_hovering_offer_clears_hover_and_prevents_stale_drop",
-                concluding_a_hovering_offer_clears_hover_and_prevents_stale_drop,
-            ),
-        ],
-    );
 }

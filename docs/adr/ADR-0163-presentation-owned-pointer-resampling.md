@@ -2,8 +2,9 @@
 
 - **Status:** Accepted (2026-10-07)
 - **Date:** 2026-10-07
-- **Revised:** 2026-12-31: widget confirmation scenario runs directly in `crates/flui-widgets/tests/listener.rs`; 2027-01-01: Validation names `crates/flui-testing/tests/runtime_input_lifecycle.rs` directly.
-- **Amended:** 2026-10-11 — current clock ownership uses the UI runtime vocabulary of ADR-0171.
+- **Revised:** 2027-01-02: the sections on clocks, samples and future samples are ADR-0648's and left here
+- **Superseded-by:** [ADR-0648](ADR-0648-a-finger-is-drawn-where-it-was-five-milliseconds-before-the-frame.md)
+  for how motion is sampled for a frame and for the policy an application starts with
 - **Related:** [ADR-0027](ADR-0027-owner-affine-ui-realms.md),
   [ADR-0037](ADR-0037-presentation-ownership-domains.md),
   [ADR-0083](ADR-0083-one-frame-transaction-in-flui-runtime.md),
@@ -26,9 +27,9 @@ binding, cached contact route and frame transaction.
 
 ### Explicit policy per presentation
 
-`PointerResampling::Disabled` is the default and retains frame coalescing.
-`PointerResampling::FrameAligned` opts a presentation into measured-motion
-interpolation. `PresentationWindow::with_pointer_resampling` supplies its
+`PointerResampling::Disabled` retains frame coalescing.
+`PointerResampling::FrameAligned` draws a finger where it is for the frame (ADR-0648).
+`PresentationWindow::with_pointer_resampling` supplies its
 initial policy; app configuration forwards it during presentation assembly.
 `UiRuntime::set_pointer_resampling` addresses an existing presentation, and
 `HeadlessHost` forwards the same runtime operation.
@@ -42,37 +43,13 @@ and policy even when both presentations share a UI runtime clock.
 This is an application choice, not an inferred system preference. It does not
 introduce process-wide configuration or fabricate display-refresh metadata.
 
-### Clock authority and measured samples
-
-The binding supplies arrival from the UI runtime's `ClockSource`. The resampler
-maps owned `EventTime` onto that Instant timeline using the earliest consistent
-clock base observed, preserving measured spacing when packets arrive together.
-Clock-base installation and enqueue share one borrow of the owner-thread queue;
-diagnostics and delivery run after it is released. Unrepresentable mappings use the
-existing arrival fallback, and zero remains a valid hardware timestamp.
-
-`UiRuntime::pump` publishes the one frame Instant read from its
-`FrameClockSource`. The frame-aligned path samples at that Instant minus the
-38 ms lookback and supplies an explicit next-sample window using the binding's
-configured positive period. It does not independently read the wall clock to
-choose this window. A manual host supplies the same clock to frame production
-and input admission, so advancing that clock advances both timelines.
-
-Interpolation uses the last measured point and the next buffered measured
-point. The synthesized sample carries its interpolated time and position;
-predicted hardware samples are not substituted for measured history. The
-lookback is a deliberate latency cost, and the existing default period is
-16,667 microseconds rather than an assertion about the host display.
-
 ### Measured motion before observing input
 
 Keyboard and IME observe their resolved presentation's accepted motion before
 their own dispatch. The runtime calls `GestureBinding::flush_pending_input`,
-which drains measured packets without advancing frame time, interpolating a
-synthetic frame sample or ending contacts. Default coalescing retains its latest
-pending move; opted-in resampling retains its measured prefix. Tracking,
-interpolation anchors, exact contact generations and capture selection remain
-owned by the admitted contact.
+which drains measured packets without advancing frame time or ending contacts.
+Coalescing keeps the latest pending move with its history. Tracking, exact
+contact generations and capture selection remain owned by the admitted contact.
 
 The binding freezes every contact prefix before the first callback. Reentrant
 motion belongs to a later operation or frame; it cannot be pulled into another
@@ -97,54 +74,33 @@ cannot suppress accepted healthy tails or the following edit, and competing
 failures cannot replace the first one. Rendering geometry still changes at the
 ordinary frame boundary; this is an input-state observation barrier.
 
-### Pending delivery and containment
+### Containment
 
-An accepted future sample is a delivery obligation distinct from an active
-contact. Pending sampling work requests the owning presentation's next frame
-both before propagating an input failure and after the current render
-acknowledgement. Once the queue is empty, the contact alone creates no
-resampling demand.
-
-Sampling commits its queue changes before invoking callbacks. The binding and
-runtime retain the first callback failure while completing the accepted batch,
-deferred arena work, sibling presentation delivery and pending wake attempt.
-They resume that first failure only after the applicable containment round.
-A later healthy pump can deliver the retained future tail.
+The binding and runtime retain the first callback failure while completing the
+accepted batch, deferred arena work, sibling presentation delivery and pending
+wake attempt. They resume that first failure only after the applicable
+containment round.
 
 Up and Cancel remain synchronous. Terminal handling detaches the exact contact
-generation, flushes its accepted buffered movement, delivers its terminal and
-finishes arena retirement while preserving the first failure. A stale sampling
-snapshot cannot publish into a replacement contact. Presentation suspension and
+generation, flushes its accepted movement, delivers its terminal and finishes
+arena retirement while preserving the first failure. Presentation suspension and
 close retain their existing input cancellation ownership.
 
 ## Validation
 
-The public widget test
-`listener::presentation_resampling_uses_the_owner_frame_clock`
-(`crates/flui-widgets/tests/listener.rs`) uses a real `HeadlessHost` and
-Listener. A measured 100 ms segment with the 38 ms lookback emits x=72 at
-62 ms, then a later owner frame delivers the accepted x=110 tail. The same row
-pins the disabled control, active-policy refusal, idempotent policy and
-synchronous Up.
+`listener::a_listener_hears_each_frames_reading_once`
+(`crates/flui-widgets/tests/listener.rs`) pins the disabled control, active-policy
+refusal, idempotent policy and synchronous Up through a real `HeadlessHost`.
 
-The runtime table
-`resampling_is_presentation_local_and_preserves_delivery_after_failure` uses
-the private forest-installation seam because sibling bindings are internal to
-the runtime. Each tree is acknowledged by a real sink pump before input; input
-then uses addressed ingress and the actual owner pump. Its healthy, single and
-competing callback-failure rows pin frame-aligned A versus default B, first
-failure authority, sibling progress, next-frame redraw demand, tail recovery
-and quiescence after the queue drains.
-
-These behavioral tables establish owner-clock sampling and delivery behavior.
-No race of clock-base installation against resampler stop exists: the queue
-is owner-thread state (ADR-0323 §5), and no user code runs between the two.
-Native hardware timing and display cadence are
-not implied by the headless tests.
+The runtime table `ui_runtime::tests::pump_transaction` uses the private
+forest-installation seam because sibling bindings are internal to the runtime.
+Its healthy, single and competing callback-failure rows pin a frame-aligned
+presentation beside a default one: first failure authority, sibling progress,
+next-frame redraw demand and quiescence once the finger rests.
 
 The public tests in `crates/flui-testing/tests/runtime_input_lifecycle.rs` also mount
 `mouse_motion_precedes_keyboard_without_a_frame`,
-`touch_motion_precedes_keyboard_without_a_frame`, their resampled counterparts,
+`touch_motion_precedes_keyboard_without_a_frame`, their frame-aligned counterparts,
 `motion_failure_keeps_following_keyboard_and_contact_terminal`,
 `keyboard_failure_keeps_preceding_motion_and_contact_terminal` and
 `motion_failure_precedes_competing_keyboard_failure_and_recovers`.

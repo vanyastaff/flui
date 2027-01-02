@@ -15,8 +15,7 @@
   The `TabBar` on the controller is their single-pointer path.
 - **`flui-testing`**: `assert_gesture_alternatives` drives a companion's node with assistive
   technology and a mouse, a finger and a virtual pointer, and fails when no companion is
-  registered or none has a node for a command; `LaidOut::a11y_nodes_named_by` finds the
-  published nodes a `SemanticsAnchor` names.
+  registered or none has a node for a command.
 
 ### Changed
 

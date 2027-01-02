@@ -23,7 +23,8 @@ impl Drop for Bomb {
 
 fn graph_of(ui_runtime: &UiRuntime, id: flui_foundation::PresentationId) -> Reactive {
     ui_runtime
-        .presentation_widgets_for_test(id)
+        .probe()
+        .widgets(id)
         .with_build_owner(|owner| owner.signal_graph().clone())
 }
 
@@ -57,7 +58,8 @@ impl tracing::Subscriber for PanicsOnTarget {
 /// A full inbox refuses a command while the retried wake fails: the refused command's
 /// destructor panics, and the wake's failure is the one that resumes. The inbox keeps the
 /// accepted command and serves the next one.
-pub(crate) fn a_refused_command_with_a_panicking_destructor_keeps_the_wake_failure() {
+#[test]
+fn a_refused_command_with_a_panicking_destructor_keeps_the_wake_failure() {
     let failing = Arc::new(AtomicBool::new(false));
     let ui_runtime = new_runtime_with_capacity(1, wake_failing_while(&failing)).expect("runtime");
     let graph = graph_of(&ui_runtime, ui_runtime.presentation_id());
@@ -99,7 +101,8 @@ pub(crate) fn a_refused_command_with_a_panicking_destructor_keeps_the_wake_failu
 /// stale write's diagnostic, the rearm wake after it, or the callback of a write to a live
 /// signal: the first failure resumes, the capture is destroyed once, and the FIFO tail behind
 /// the command runs at the next drain.
-pub(crate) fn a_signal_write_with_a_panicking_destructor_keeps_its_first_failure() {
+#[test]
+fn a_signal_write_with_a_panicking_destructor_keeps_its_first_failure() {
     for case in ["diagnostics", "wake", "callback"] {
         let failing = Arc::new(AtomicBool::new(false));
         let mut ui_runtime = new_runtime(wake_failing_while(&failing)).expect("runtime");
@@ -213,7 +216,7 @@ fn deliver_one_failure_to(end: HandlerEnd) -> (usize, usize, bool) {
         })
         .count();
     assert!(!presented, "the failed frame is not presented");
-    assert!(ui_runtime.wait_out_failure_retry_for_test());
+    assert!(ui_runtime.probe().wait_out_failure_retry());
     assert!(
         ui_runtime.render_frame(&mut backend),
         "the next frame presents"
@@ -223,7 +226,8 @@ fn deliver_one_failure_to(end: HandlerEnd) -> (usize, usize, bool) {
 
 /// A frame-failure handler whose callback panics, or whose last owner's destructor panics, is
 /// destroyed under containment and reported as a failed delivery; a healthy one is not.
-pub(crate) fn a_failed_frame_failure_handler_is_retired_and_reported() {
+#[test]
+fn a_failed_frame_failure_handler_is_retired_and_reported() {
     let (logged, destroyed, ran) = deliver_one_failure_to(HandlerEnd::CallbackPanics);
     assert!(ran, "the callback ran once");
     assert_eq!(destroyed, 1, "the handler's capture is destroyed once");

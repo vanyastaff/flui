@@ -117,7 +117,7 @@ fn guide(name: &str, is_library: bool, skills: &[Skill]) -> String {
          ## Rules\n\
          \n\
          - A change to what a user sees comes with a scenario that fails without it.\n\
-         - Signals and handles are created in `create_state`; `build` reads them and never\n  \
+         - Signals and handles are created in `#[state(..)]`; the body reads them and never\n  \
          writes them.\n\
          - Every control a user acts on has a name a test can find: its text or\n  \
          `Semantics::label`.\n\

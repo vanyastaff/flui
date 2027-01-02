@@ -7,7 +7,7 @@ use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Rect, Size};
 
 use super::blocks::{Block, LaidBlock, LinesMemo};
-use super::{Laid, LongTextPainter, first_baseline};
+use super::{LayoutValidity, LongTextPainter, first_baseline};
 use crate::parley_text::{Beside, RunBeside};
 use crate::text_boundaries::word_at;
 use crate::typography::{
@@ -36,9 +36,9 @@ impl LongTextPainter {
     /// How large the last layout made the text.
     #[expect(clippy::panic, reason = "documented precondition: layout() runs first")]
     fn measured(&self, query: &str) -> Size<f64> {
-        match &self.laid {
-            Laid::Whole(_, size) => *size,
-            Laid::InPart(_) | Laid::No => panic!(
+        match &self.layout_validity {
+            LayoutValidity::Whole(_, size) => *size,
+            LayoutValidity::InPart(_) | LayoutValidity::No => panic!(
                 "BUG: LongTextPainter::layout() must be called before {query}() and after every \
                  change of the text or a setting that shapes it"
             ),

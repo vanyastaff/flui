@@ -18,10 +18,8 @@
 //! ([`PointerScript::inputs`]), the same input a recording holds; it prints as
 //! a readable timeline ([`Display`](std::fmt::Display)) and writes as a
 //! recording ([`PointerScript::write_recording`]).
-//! [`HeadlessHost::run_script`](crate::host::HeadlessHost::run_script) delivers it to a
-//! UI runtime, a frame step as a frame;
-//! [`LaidOut::replay`](crate::widgets::LaidOut::replay) pumps a frame of the
-//! UI runtime before each event.
+//! [`HeadlessHost::run_script`](crate::host::HeadlessHost::run_script) delivers it to a UI
+//! runtime, a frame step as a frame.
 //!
 //! ```
 //! use std::time::Duration;
@@ -968,7 +966,7 @@ macro_rules! timing {
             self
         }
 
-        /// A frame at the current time: its vsync paces resampled motion and
+        /// A frame at the current time: a finger is followed to its vsync and it
         /// fires due deadlines. Steps between two frames share one frame.
         pub fn frame(mut self) -> Self {
             self.timeline.frame();

@@ -27,7 +27,7 @@ use flui_painting::typography::TextStyle;
 use flui_platform::input::capabilities::PointerKindSet;
 use flui_semantics::SemanticsAction;
 use flui_view::prelude::*;
-use flui_view::{BoxedView, Provided, ProvidedValue};
+use flui_view::{BoxedView, ProvidedSlot, ProvidedValue};
 
 use crate::anchored_box::AnchoredBox;
 use crate::interaction::{GestureRecognizerFactory, RecognizerContext};
@@ -36,7 +36,7 @@ use crate::observe::ObservedLeader;
 use crate::overlay::Overlay;
 use crate::{Container, Focus, Listener, MouseRegion, RawGestureDetector, Semantics, Text};
 pub(crate) use tip::Tips;
-use tip::{Said, Site, Tip};
+use tip::{Site, Tip, TipText};
 
 /// Draws a tip that says the words it is given.
 type TooltipLook = Rc<dyn Fn(&str, &dyn BuildContext) -> BoxedView>;
@@ -127,8 +127,8 @@ impl RawTooltip {
         self
     }
 
-    fn said(&self, ctx: &dyn BuildContext) -> Said {
-        Said {
+    fn tip_text(&self, ctx: &dyn BuildContext) -> TipText {
+        TipText {
             message: Rc::clone(&self.message),
             look: Rc::clone(&self.look),
             // A tip needs one, and a view that shows none may stand where there is none.
@@ -178,7 +178,7 @@ impl StatefulView for RawTooltip {
     type State = RawTooltipState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        let tip = Tip::new(self.said(ctx));
+        let tip = Tip::new(self.tip_text(ctx));
         let node = FocusNode::with_debug_label("RawTooltip");
         let (weak, around) = (Rc::downgrade(&tip), Rc::downgrade(&node));
         let focus = node.subscribe(move || {
@@ -214,14 +214,14 @@ impl ViewState<RawTooltip> for RawTooltipState {
     }
 
     /// The tip of the tooltip around, which keeps back while this one has the user.
-    fn provide(&self, _view: &RawTooltip, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(&self, _view: &RawTooltip, _ctx: &dyn BuildContext, values: &mut ProvidedSlot<'_>) {
         values.value(AroundTip(Rc::downgrade(&self.tip)));
     }
 
     fn apply_view(&mut self, view: &RawTooltip, ctx: &dyn BuildContext) {
         self.tip
             .inside(ctx.depend_on::<AroundTip, _>(|around| Weak::clone(&around.0)));
-        self.tip.say(view.said(ctx));
+        self.tip.say(view.tip_text(ctx));
     }
 
     fn build(&self, view: &RawTooltip, _ctx: &dyn BuildContext) -> impl IntoView {

@@ -2,8 +2,8 @@
 
 - **Status:** Accepted (2026-10-11)
 - **Date:** 2026-10-10
-- **Revised:** 2027-01-01: Verification names `crates/flui-animation/tests/contracts/{ownership,vsync}.rs` directly.
-- **Supersedes:** [ADR-0175](ADR-0175-owner-local-scheduling-and-animation.md), shared descendant topology only; [ADR-0125](ADR-0125-vsync-registration-authority.md), child attachment returning `Option` only.
+- **Revised:** 2027-01-01: Verification names `crates/flui-animation/tests/contracts/{ownership,animation_registry}.rs` directly.
+- **Supersedes:** [ADR-0175](ADR-0175-owner-local-scheduling-and-animation.md), shared descendant topology only; [ADR-0125](ADR-0125-animation-registration-authority.md), child attachment returning `Option` only.
 - **Related:** [ADR-0179](ADR-0179-controller-registration-ownership.md), [ADR-0195](ADR-0195-presentation-motion-policy.md).
 
 ## Context
@@ -12,7 +12,7 @@ A child receives its parent's frame timestamp and motion policy. Two parents
 can apply conflicting reduced-motion and mute policies to the same controllers.
 Attaching the same child twice under one parent also samples its controllers
 twice per frame. Production callers already form a tree: `TickerMode` mirrors
-widget ancestry, and the widget harness adopts a registry under its runtime root.
+widget ancestry, and a test attaches a registry under its window's.
 
 ## Decision
 
@@ -20,7 +20,7 @@ A registry has at most one live parent. It stores one optional weak registration
 backreference; its parent holds the child strongly. Releasing a parent does not
 retain it or prevent later attachment of a surviving child.
 
-`Vsync::attach_child` returns `Result<VsyncRegistration, VsyncRegistrationError>`.
+`AnimationRegistry::attach_child` returns `Result<AnimationRegistration, AnimationRegistrationError>`.
 Closed registries, ancestor cycles, an already attached child and permanent
 identity exhaustion have distinct refusals. Topology refusal changes no edge and
 consumes no identity. Existing backend-and-slot tokens remain the authority for
@@ -56,11 +56,6 @@ per ancestor; re-anchoring visits resident controllers only when authority chang
 Refused admission uses its detached scope: finite motion follows missing-clock
 settlement instead of waiting indefinitely. Diagnostics run outside borrows.
 
-The widget harness treats re-adopting its current registry as a no-op.
-`LaidOut::adopt_vsync` returns a refusal while retaining its current driver.
-Initial `lay_out_animated` setup asserts an admissible registry, as other harness
-setup assertions do; expected refusals use the fallible replacement operation.
-
 ## Alternatives
 
 - A shared graph requiring equal clock identity and policy would introduce
@@ -74,7 +69,7 @@ setup assertions do; expected refusals use the fallible replacement operation.
 
 ## Verification
 
-`crates/flui-animation/tests/contracts/{ownership,vsync}.rs` check policy isolation, duplicate refusal and one
+`crates/flui-animation/tests/contracts/{ownership,animation_registry}.rs` check policy isolation, duplicate refusal and one
 sample, cycles without mutation, reattachment after detach or parent release,
 stale tokens, and recovery after a failed attachment wake. Its transfer rows
 cover earlier and later clock origins, nested controllers, expired parents and
@@ -85,9 +80,10 @@ in-flight ancestor, mute an ancestor, and verify progress under the live driver.
 first-failure custody and independent presentation progress. Private terminal
 capacity rows continue pinning permanent exhaustion.
 
-`widget_registry_adoption_preserves_its_driver_on_refusal` checks same-registry
-adoption, foreign and closed refusal, retained-driver progress and later successful
-replacement. `a_detached_ticker_mode_lands_an_implicit_run` and
+`second_parent_cannot_apply_its_motion_policy_to_an_existing_owner` and
+`cycles_are_refused_without_changing_the_tree` check foreign and closed refusal with
+the resident run still driven, and `a_surviving_child_can_move_after_parent_release` a later
+attachment. `a_detached_ticker_mode_lands_an_implicit_run` and
 `reparenting_across_ticker_mode_moves_the_registration` cover absent/refused ambient
 clocks and moving mounted owners between real ticker modes.
 

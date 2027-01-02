@@ -10,9 +10,9 @@ use flui_protocol::locator::Locator;
 use flui_protocol::method::AuditScreen;
 use flui_protocol::tree::ElementId;
 
-use super::run::Run;
-use super::screen::{Place, Screen, Shown};
-use super::step::{Named, Step, text_scale_after};
+use super::run::RunningApp;
+use super::screen::{Place, Screen, WindowView};
+use super::step::{LocatorName, Step, text_scale_after};
 use crate::error::Result;
 
 /// Something wrong with a screen that nothing failed on: what one rule says of the elements it finds,
@@ -46,7 +46,7 @@ impl Defect {
     /// The element of the first finding, in words, such as `button "Save"`.
     #[must_use]
     pub fn named(&self) -> Option<String> {
-        Some(Named(self.element.as_ref()?).to_string())
+        Some(LocatorName(self.element.as_ref()?).to_string())
     }
 }
 
@@ -87,13 +87,13 @@ pub struct Audits {
     /// The rules that did not run in some of them, or not over all of a screen: that such a rule names no defect
     /// is not that there is none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub not_checked: Vec<Unchecked>,
+    pub not_checked: Vec<UncheckedRule>,
 }
 
 /// A rule some of the [`Audits`] did not carry through.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
-pub struct Unchecked {
+pub struct UncheckedRule {
     /// Which.
     pub rule: AuditRule,
     /// How many of them did not.
@@ -116,7 +116,7 @@ impl Audits {
             let mut known = self.not_checked.iter_mut();
             match known.find(|known| known.rule == skipped.rule) {
                 Some(known) => known.audits += 1,
-                None => self.not_checked.push(Unchecked {
+                None => self.not_checked.push(UncheckedRule {
                     rule: skipped.rule,
                     audits: 1,
                     reason: skipped.reason.clone(),
@@ -165,8 +165,8 @@ impl Defects {
     pub(super) fn look(
         &mut self,
         rules: &[AuditRule],
-        run: &mut Run<'_, '_>,
-        here: &Shown,
+        run: &mut RunningApp<'_, '_>,
+        here: &WindowView,
         path: &[Step],
         sought: Option<usize>,
     ) -> Result<bool> {
@@ -244,7 +244,7 @@ impl Defects {
     }
 
     /// Whether a screen like `here` was not laid out with larger text yet: from now on it was.
-    pub(super) fn is_new_at_larger_text(&mut self, here: &Shown) -> bool {
+    pub(super) fn is_new_at_larger_text(&mut self, here: &WindowView) -> bool {
         self.laid_out_larger.insert(here.screen)
     }
 

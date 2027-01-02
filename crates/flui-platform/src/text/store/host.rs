@@ -6,6 +6,7 @@ use super::contract::TextStore;
 use super::lock::{LockOutcome, TextStoreError};
 use super::projection::edit_async;
 use crate::Unsupported;
+use crate::text::autofill::AutofillHost;
 
 /// A pull-model platform's side of one window's text input: the object a
 /// window's input-method integration (Win32 text services) hands the
@@ -83,6 +84,16 @@ pub trait TextStoreHost {
     /// the field.
     fn selection_ui(&self) -> SelectionUi {
         SelectionUi::Field
+    }
+
+    /// The platform's autofill for this window, which is told of every field
+    /// the system may fill, not of the focused one alone.
+    ///
+    /// The default is none: the platform fills nothing, or fills the
+    /// focused field through what its store asks for
+    /// ([`Autofill`](super::Autofill)), as iOS does.
+    fn autofill(&self) -> Option<Rc<dyn AutofillHost>> {
+        None
     }
 }
 

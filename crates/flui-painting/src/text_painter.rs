@@ -22,12 +22,13 @@ use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
 
 use crate::display_list::ShapedParagraph;
-use crate::parley_text::{GlyphFills, Moved, ParagraphLayout};
+use crate::parley_text::{GlyphFills, ParagraphLayout, ReflowOutcome};
 
 mod constraints;
 mod decor;
 mod decoration;
 mod footprint;
+mod laid_out;
 mod long_text;
 mod measure;
 mod measurement;
@@ -41,6 +42,7 @@ use placeholders::PlaceholderRects;
 use probe::NextShaping;
 
 pub use constraints::TextConstraints;
+pub use laid_out::LaidOutText;
 pub use long_text::{LineLayouts, LinesMemo, LongTextPainter};
 pub use measurement::TextMeasurement;
 pub use sizing::{
@@ -202,13 +204,13 @@ impl TextLayoutCache {
         let moved = self
             .layout
             .move_to_box(shaped.min_width, shaped.max_width, shaped.max_height);
-        if moved == Moved::Unknown {
+        if moved == ReflowOutcome::Unknown {
             return false;
         }
         let metrics = TextPainter::metrics_from(&self.layout.metrics(), constraints.min_width);
         self.constraints = constraints;
         self.size = metrics.size;
-        if moved == Moved::Lines {
+        if moved == ReflowOutcome::Lines {
             self.paragraph = OnceLock::new();
             self.placeholders = PlaceholderRects::default();
             if let Some(decor) = &mut self.decor {
@@ -374,6 +376,20 @@ impl TextPainter {
     #[must_use]
     pub fn has_layout(&self) -> bool {
         self.layout_cache.is_some()
+    }
+
+    /// Returns a panic-free [`LaidOutText`] witness if [`layout`](Self::layout)
+    /// has committed geometry for the current text, or `None` before layout or
+    /// after a layout-invalidating edit.
+    #[inline]
+    #[must_use]
+    pub fn as_laid_out(&self) -> Option<LaidOutText<'_>> {
+        let (text, cache) = self.text.as_ref().zip(self.layout_cache.as_ref())?;
+        Some(LaidOutText {
+            painter: self,
+            text,
+            cache,
+        })
     }
 
     /// Returns the text alignment.

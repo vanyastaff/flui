@@ -4,7 +4,9 @@ use flui_foundation::geometry::{Axis, Offset, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_rendering::RenderResult;
 use flui_rendering::constraints::BoxConstraints;
-use flui_rendering::layout::{BoxLayout, Cx, Hooks, KidsOf, One, Render, RenderConfig, Room};
+use flui_rendering::layout::{
+    BoxLayout, Hooks, KidsOf, LayoutContext, One, Render, RenderConfig, Room,
+};
 use flui_rendering::protocol::BoxProtocol;
 
 /// A render object that holds its child to limits of its own, as far as the room allows them.
@@ -84,7 +86,7 @@ impl BoxLayout for RenderConstrainedBox {
         &self,
         room: Room,
         child: KidsOf<'_, Self>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         let own = self.within(room);
         let Some(child) = child else {

@@ -13,7 +13,7 @@ use flui_rendering::protocol::BoxProtocol;
 use flui_view::ViewSeq;
 use flui_view::{BoxedView, IntoView, ParentDataView, ViewExt, impl_parent_data_view};
 
-use crate::support::generic_render_view_element;
+use crate::generic_render_view::generic_render_view_element;
 
 /// Metadata for identifying one child inside a [`CustomMultiChildLayout`].
 #[derive(Clone, Debug)]

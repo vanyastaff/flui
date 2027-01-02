@@ -42,8 +42,8 @@ const DIGITS: &str = "0123456789";
 
 /// More glyphs than one tile of a [`GROWABLE`] page holds, so that a tile stands full while a later
 /// one is written. The two share none, and neither has any of [`DIGITS`].
-const MANY_UPPER: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ!?&%$#@+=*";
-const MANY_LOWER: &str = "abcdefghijklmnopqrstuvwxyz()[]{}<>/;";
+const MANY_UPPER: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ!?&%$#@+=*ÀÁÂÃÄÅÆÇ";
+const MANY_LOWER: &str = "abcdefghijklmnopqrstuvwxyz()[]{}<>/;àáâãäåæç";
 
 /// Frames a window stays idle while the other draws: more than the 128
 /// frames Skia lets an atlas go unused (`kAtlasRecentlyUsedCount`), an age
@@ -281,7 +281,7 @@ fn region(rect: Rect<f64>) -> DamageRegion {
 /// +            };
 /// ```
 #[test]
-fn two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once() {
+fn two_windows_grow_a_full_glyph_page_once() {
     let mut atlas = SharedAtlas::new(GROWABLE);
     let mut a = atlas.window(ScriptedAcquire::Success);
     let mut b = atlas.window(ScriptedAcquire::Success);
@@ -291,13 +291,13 @@ fn two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_
     let first = atlas.draw(&mut a, &upper, full());
     assert_eq!(
         (first.misses, first.color_grows),
-        (36, 1),
+        (44, 1),
         "A's glyphs fit the page alone"
     );
     let second = atlas.draw(&mut b, &lower, full());
     assert_eq!(
         (second.misses, second.evictions, second.color_grows),
-        (36, 0, 1),
+        (44, 0, 1),
         "B's frame grows the page and evicts none of A's glyphs"
     );
     for round in 0..8 {
@@ -315,7 +315,7 @@ fn two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_
     let churn = atlas.churn();
     assert_eq!(
         (churn.misses, churn.evictions, churn.color_grows),
-        (72, 0, 2),
+        (88, 0, 2),
         "each glyph rasterized once, and a page made for each window's"
     );
 }
@@ -380,7 +380,7 @@ fn the_recordings_each_window_keeps_survive_the_other_windows_misses_below_the_p
     );
     assert_eq!(
         (overflow.misses, overflow.evictions, overflow.color_grows),
-        (36, 0, 1),
+        (44, 0, 1),
         "B's glyphs grew the page and evicted none of A's"
     );
 

@@ -189,6 +189,9 @@ pub struct RawSensors {
     pub angles: Option<PenAngles>,
     /// Clockwise twist in degrees within `[0, 360)`.
     pub twist_degrees: Option<f64>,
+    /// Normalized hover height above the surface in `[0, 1]` (`0` at contact,
+    /// `1` at maximum detectable range).
+    pub hover_distance: Option<f32>,
     /// Contact width and height in the reading's raw unit (see [`RawPoint`]).
     pub contact_size: Option<(f64, f64)>,
 }
@@ -229,6 +232,10 @@ impl RawSensors {
                 let wrapped = v.rem_euclid(360.0);
                 if wrapped >= 360.0 { 0.0 } else { wrapped }
             }),
+            hover_distance: self
+                .hover_distance
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(0.0, 1.0)),
             contact_size: self
                 .contact_size
                 .filter(|(w, h)| w.is_finite() && h.is_finite())
@@ -390,6 +397,7 @@ impl NativeReading {
                 tangential_pressure: None,
                 angles: None,
                 twist_degrees: None,
+                hover_distance: None,
                 contact_size: None,
             },
         }

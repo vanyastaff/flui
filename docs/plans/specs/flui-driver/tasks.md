@@ -10,8 +10,7 @@
   [ADR-0241](../../../adr/ADR-0241-driver-trace-format.md),
   [ADR-0242](../../../adr/ADR-0242-typed-inspect-and-tracing-conventions.md),
   [ADR-0400](../../../adr/ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
-  (a test is written through `Tester`; the plan is
-  [testing-platform](../testing-platform/tasks.md))
+  (a test is written through `Tester`)
 - **Base:** `main` @ `0afed8f`.
 - **Names:** the methods, tiers and tools here are spelled as
   [ADR-0403](../../../adr/ADR-0403-a-protocol-method-is-named-for-its-subject-or-its-instrument.md)
@@ -45,7 +44,7 @@
 | FD21 | Accessibility audit | done | `crates/flui-runtime/src/ui_runtime/agent_audit.rs`, `crates/flui-semantics/src/audit.rs`; the runtime's part moved to testing-platform TP2; `Explore::audits` in `crates/flui-driver/src/explore/defects.rs`; `no_alternative` (ADR-0596); `same_name` and `covered` in `crates/flui-semantics/src/audit/crowding.rs` |
 | FD22 | Exploration | done | `crates/flui-driver/src/explore.rs`, `tests/explore.rs`: the search, what must hold, shortening, a failure written as a test; `flui drive explore` (`crates/flui-cli/src/commands/drive/explore.rs`); `app.explore` of a run (`crates/flui-cli/src/agent/explorer.rs`), so `app_explore` through MCP |
 | FD23 | Layout facts, assertions and lint | partly | WCAG text contrast, overflowing content and cut text in `crates/flui-rendering/src/audit.rs`, unreachable controls in `crates/flui-semantics/src/audit.rs`, all by `audit.screen`; where an element stands and by whose doing in `layout.explain` (ADR-0582, `crates/flui-rendering/src/standing.rs`); a label off the middle of its control by `audit.screen`; `Tester::expect_centred` and `Tester::expect_even_gaps` in place of `layout.expect`; what breaks as the text grows by `audit.text_scale` (ADR-0605, `crates/flui-protocol/src/client/text_scale.rs`) and, on each screen an exploration comes by, by `Explore::at_larger_text`; neighbours that nearly line up in `crates/flui-rendering/src/standing/near_miss.rs`; waivers an application states are missing |
-| FD24 | A layout kept and compared | done | ADR-0589: `LayoutPin`, `Settled::expect_layout`, `window.layout_shifts` |
+| FD24 | A layout kept and compared | done | ADR-0589: `LayoutPin`, `StillFrame::expect_layout`, `window.layout_shifts` |
 | FD25 | Parity coverage | partly | the matrix is held by `crates/flui-native/src/testing/parity.rs`; that the named tests ran by `tools/nightly-tests.sh`; the sections without `held_nightly` are missing |
 | FD26 | Self-contained: review of changed references | done | ADR-0610: `crates/flui-driver/src/references.rs`, `tests/references.rs`; `flui test --review`, `flui drive references`, `references_*` of `flui mcp`; captures: `a_capture_that_differs_waits_and_is_what_a_bless_writes` (`crates/flui-driver/tests/pixels.rs`); JUnit: `a_passing_test_says_in_the_report_what_it_did_not_verify` (`crates/flui-cli/tests/cli_test_goldens.rs`) |
 | FD27 | `Inspect` core | done | #1773; `crates/flui-foundation/tests/inspect.rs` |
@@ -258,7 +257,7 @@ graph LR
 ### FD24. A layout kept and compared
 
 - **Changes:**
-  - built (ADR-0589): `LayoutPin` and `LayoutPin::shifts_to` in `flui-protocol`; `Settled::expect_layout`;
+  - built (ADR-0589): `LayoutPin` and `LayoutPin::shifts_to` in `flui-protocol`; `StillFrame::expect_layout`;
     `window.layout_shifts`, for a model that edited.
 - **Done when:**
   - a model that edits a padding and reloads reads one line with its size and the elements it moved,

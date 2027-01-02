@@ -41,7 +41,7 @@ use flui_foundation::panic::FirstPanic;
 use flui_foundation::{PopupId, PressId};
 use flui_platform::text::store::utf16::{Utf16Offset, Utf16Range};
 use flui_platform::text::store::{EditCommand, TextStoreHost};
-use flui_platform::transfer::data::DragTransport;
+use flui_platform::transfer::DragTransport;
 use flui_platform::transfer::drag::PlatformDragSource;
 use flui_platform::{Brightness, PlatformInput};
 use objc2::rc::{Retained, Weak as ViewWeak};
@@ -267,7 +267,16 @@ impl ContentView<'_> {
             tracing::trace!("Input event received after window delivery were dropped");
             return;
         };
-        match (input, self.context().keys.press()) {
+        let press = self.context().keys.press();
+        let composing = self.context().text.marked_range().is_some()
+            || press.as_ref().is_some_and(|p| p.composing);
+        let input = match input {
+            PlatformInput::Keyboard(key) if composing => PlatformInput::Keyboard(
+                key.with_composition(flui_platform::input::keyboard::ImeComposition::Active),
+            ),
+            other => other,
+        };
+        match (input, press) {
             (PlatformInput::Keyboard(key), Some(press)) if press.given(&key) => {
                 let view = self.view.retain();
                 let left = move || {
@@ -733,7 +742,8 @@ define_class!(
                         waits: self.waits_for_room(),
                         saves: context.low_power.is_some_and(LowPowerMode::is_on),
                     };
-                    let request = (context.room).starts(&context.frames, starts, Instant::now());
+                    let now = Instant::now();
+                    let request = (context.room).start_frame(&context.frames, starts, now);
                     let _runs_now = delivery.dispatch_frame(request);
                 } else {
                     // The window's callbacks are gone (torn down, or the view

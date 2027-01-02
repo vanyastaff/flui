@@ -4,7 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flui_animation::{AnimationController, DrivenController, RepeatMode};
 use flui_foundation::geometry::Size;
@@ -14,38 +14,38 @@ use flui_protocol::client::{Connection as _, EndChecks};
 use flui_protocol::input::{ActionSequence, GestureOptions};
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 use flui_testing::drop_ledger::DropSentinel;
+use flui_testing::fixture::SharedSignal;
 use flui_testing::log_capture::{CapturedLog, capture};
 use flui_testing::scenario::gesture::{Gesture, Keys};
 use flui_testing::scenario::{
     Headless, Target, TestError, TestReport, TestWindow, Tester, find, matcher,
 };
-use flui_testing::widgets::SharedSignal;
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 use flui_view::prelude::*;
 use flui_widgets::{Center, Column, CustomPaint, SizedBox, Text};
 
 /// Shows the number a test sets, as text.
 #[derive(Clone, StatefulView)]
-struct Shown {
+struct NumberText {
     number: SharedSignal<u32>,
 }
 
-struct ShownState {
+struct NumberTextState {
     number: Signal<u32>,
 }
 
-impl StatefulView for Shown {
-    type State = ShownState;
+impl StatefulView for NumberText {
+    type State = NumberTextState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        ShownState {
+        NumberTextState {
             number: self.number.bind(ctx),
         }
     }
 }
 
-impl ViewState<Shown> for ShownState {
-    fn build(&self, _view: &Shown, ctx: &dyn BuildContext) -> impl IntoView {
+impl ViewState<NumberText> for NumberTextState {
+    fn build(&self, _view: &NumberText, ctx: &dyn BuildContext) -> impl IntoView {
         Text::new(self.number.get(ctx).to_string())
     }
 }
@@ -80,7 +80,7 @@ impl ViewState<LeftTicking> for LeftTickingState {
             .as_mut()
             .expect("the controller is held until disposal");
         controller
-            .rebind(VsyncScope::maybe_of(ctx).as_ref())
+            .rebind(AnimationRegistryScope::maybe_of(ctx).as_ref())
             .expect("the window's frame registry takes the controller");
         let _ = controller.controller().repeat(RepeatMode::Restart);
     }
@@ -196,7 +196,7 @@ fn skipped_because(log: &CapturedLog) -> Option<String> {
 #[test]
 fn a_read_leaves_the_frame_number_unchanged() {
     let number = SharedSignal::new(10);
-    let mut t = Tester::mount(Shown {
+    let mut t = Tester::mount(NumberText {
         number: number.clone(),
     });
     number.set(12);
@@ -1166,6 +1166,31 @@ fn an_applied_motion_policy_reaches_a_reader_at_the_next_pump() {
     t.finish();
 }
 
+/// A move of the clock by zero is a frame: an animation started before it counts from there, so
+/// the time moved after it is the animation's own.
+///
+/// Fails where a move by zero runs nothing: the run then starts at the first frame that follows,
+/// and is a frame behind.
+#[test]
+fn a_move_by_zero_is_a_frame_an_animation_counts_from() {
+    use flui_animation::Animation as _;
+
+    let mut t = Tester::mount(SizedBox::new(10.0, 10.0));
+    let owner = AnimationController::builder(Duration::from_millis(100))
+        .build_on(Some(&t.platform().animation_registry()));
+    let controller = owner.controller();
+    controller.forward().expect("a fresh controller forwards");
+    t.pump_for(Duration::ZERO);
+    assert_eq!(controller.value(), 0.0, "the run starts here");
+    t.pump_for(Duration::from_millis(50));
+    assert!(
+        (controller.value() - 0.5).abs() < 1e-9,
+        "half of the run has passed: {}",
+        controller.value()
+    );
+    t.finish();
+}
+
 /// Records every lifecycle state its window's lifecycle reports after the mount.
 #[derive(Clone, StatefulView)]
 struct HearsLifecycle {
@@ -2059,4 +2084,257 @@ fn a_name_nobody_published_fails_the_end() {
     let mut unread = renamed();
     let connection = unread.connection_mut();
     assert_eq!(connection.finish(&EndChecks::none()), []);
+}
+
+#[test]
+fn press_keys_presses_each_chord_in_turn_and_releases_it_in_reverse() {
+    let (mut t, log) = key_log();
+    t.press_keys(&["Control+a", "Enter", "Shift++"]);
+    assert_eq!(
+        *log.borrow(),
+        [
+            "down Control^",
+            "down a^",
+            "up a^",
+            "up Control",
+            "down Enter",
+            "up Enter",
+            "down Shift^",
+            "down +^",
+            "up +^",
+            "up Shift",
+        ]
+    );
+    t.finish();
+}
+
+/// A chord is read as the protocol reads it: one that does not read (a `+` with no key after it,
+/// a key after a `+` key with no `+` between, a key name with space around it, no key at all) is
+/// refused `invalid_argument`, and nothing of the call is pressed, the chords before it included.
+#[test]
+fn a_chord_that_does_not_read_presses_nothing() {
+    for chord in ["Control+", "Shift+", "+a", "a++b", "Control + a", ""] {
+        let (mut t, log) = key_log();
+        let code = match t.try_press_keys(&["Enter", chord]) {
+            Err(TestError::Agent { error, .. }) => error.code,
+            other => panic!("{chord:?}: {other:?}"),
+        };
+        assert_eq!(
+            code,
+            flui_protocol::error::ErrorCode::InvalidArgument,
+            "{chord:?}"
+        );
+        assert!(log.borrow().is_empty(), "{chord:?}: {:?}", log.borrow());
+        t.finish();
+    }
+}
+
+/// A `+` where a key stands is the plus key, alone or after modifiers; a space is the space key.
+#[test]
+fn the_plus_key_and_the_space_key_are_pressed_as_keys() {
+    let cases: [(&str, &[&str]); 4] = [
+        ("+", &["down +", "up +"]),
+        (
+            "Control++",
+            &["down Control^", "down +^", "up +^", "up Control"],
+        ),
+        (
+            "Shift+Control++",
+            &[
+                "down Shift^",
+                "down Control^^",
+                "down +^^",
+                "up +^^",
+                "up Control^",
+                "up Shift",
+            ],
+        ),
+        (" ", &["down  ", "up  "]),
+    ];
+    for (chord, heard) in cases {
+        let (mut t, log) = key_log();
+        t.press_keys(&[chord]);
+        assert_eq!(*log.borrow(), heard, "{chord:?}");
+        t.finish();
+    }
+}
+
+/// A `FutureBuilder` that shows "waiting" until the returned call wakes it
+/// with 7.
+fn pending_future() -> (Tester, impl FnOnce()) {
+    use std::cell::RefCell;
+    use std::task::{Context, Poll, Waker};
+
+    use flui_widgets::{FutureBuilder, FutureFactory, SnapshotBuilder};
+
+    let waker: Rc<RefCell<Option<Waker>>> = Rc::default();
+    let ready: Rc<RefCell<bool>> = Rc::default();
+    let factory: FutureFactory<u32, ()> = {
+        let waker = Rc::clone(&waker);
+        let ready = Rc::clone(&ready);
+        Rc::new(move || {
+            let waker = Rc::clone(&waker);
+            let ready = Rc::clone(&ready);
+            Box::pin(std::future::poll_fn(move |ctx: &mut Context<'_>| {
+                if *ready.borrow() {
+                    return Poll::Ready(Ok(7));
+                }
+                *waker.borrow_mut() = Some(ctx.waker().clone());
+                Poll::Pending
+            }))
+        })
+    };
+    let builder: SnapshotBuilder<u32, ()> = Rc::new(|_ctx, snapshot| {
+        let text = snapshot
+            .data()
+            .map_or_else(|| "waiting".to_owned(), |value| format!("got {value}"));
+        Text::new(text).into_view().boxed()
+    });
+    let mut t = Tester::mount(FutureBuilder::keyed(Some(1_u32), factory, builder));
+    t.expect(&find::text("waiting"), matcher::exists());
+    let wake = move || {
+        *ready.borrow_mut() = true;
+        waker
+            .borrow_mut()
+            .take()
+            .expect("the first poll stored its waker")
+            .wake();
+    };
+    (t, wake)
+}
+
+/// A completion the test wakes between frames is polled by a frame the expectation runs before it
+/// reads; the expectation reads the tree that frame committed before it calls the application idle.
+#[test]
+fn an_expectation_reads_the_tree_a_ready_completion_committed() {
+    let (mut t, wake) = pending_future();
+    wake();
+    t.expect(&find::text("got 7"), matcher::exists());
+    t.finish();
+}
+
+const DEBOUNCE: Duration = Duration::from_millis(100);
+
+/// Sleeps [`DEBOUNCE`] on the runtime's clock from `init_state`, recording
+/// when it started, then sets `done`.
+#[derive(Clone, StatefulView)]
+struct Debounce {
+    started: Rc<Cell<Option<Instant>>>,
+    done: Rc<Cell<bool>>,
+}
+
+struct DebounceState {
+    view: Debounce,
+    task: Option<flui_scheduler::TaskToken>,
+}
+
+impl StatefulView for Debounce {
+    type State = DebounceState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        DebounceState {
+            view: self.clone(),
+            task: None,
+        }
+    }
+}
+
+impl ViewState<Debounce> for DebounceState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        let timer: flui_scheduler::TimerHandle = ctx.timer().expect("a hosted tree has a timer");
+        self.view.started.set(Some(timer.now()));
+        let sleep = timer.sleep(DEBOUNCE);
+        let done = Rc::clone(&self.view.done);
+        self.task = ctx.async_driver().map(|driver| {
+            driver.spawn_local(Box::pin(async move {
+                sleep.await;
+                done.set(true);
+            }))
+        });
+    }
+
+    fn build(&self, _view: &Debounce, _ctx: &dyn BuildContext) -> impl IntoView {
+        Text::new("debouncing")
+    }
+}
+
+/// An expectation lives on the connection's clock: a timer the application waits for fires while it
+/// holds out, and once nothing is left to wait for it ends idle, without spending its limit.
+#[test]
+fn an_expectation_waits_for_a_timer_and_ends_once_nothing_is_due() {
+    let view = Debounce {
+        started: Rc::default(),
+        done: Rc::default(),
+    };
+    let (started, done) = (Rc::clone(&view.started), Rc::clone(&view.done));
+    let mut t = Tester::mount(view);
+    assert!(started.get().is_some(), "init_state ran");
+    let short = Duration::from_millis(5);
+    // The sleep began by the time the mount returned, so it is at most `DEBOUNCE` away.
+    t.pump_for(DEBOUNCE.saturating_sub(short * 4));
+    assert!(!done.get(), "the deadline is still to come");
+
+    let before = t.connection().now();
+    let error = t
+        .try_expect(&find::text("settled"), matcher::exists())
+        .expect_err("nothing shows it");
+    assert!(
+        matches!(
+            error,
+            TestError::Unsatisfied {
+                end: flui_protocol::wait::WaitEnd::Idle,
+                ..
+            }
+        ),
+        "{error}"
+    );
+    drop(error);
+    let waited = t.connection().now().time.saturating_sub(before.time);
+    assert!(done.get(), "the timer fired");
+    assert!(
+        waited <= short * 5,
+        "it ended with the timer, not at its limit: {waited:?}"
+    );
+    t.finish();
+}
+
+/// A find searches the whole built tree: a row a list keeps in its cache past its viewport is
+/// found, though the window shows the spot it lies on, and a tap on it fails its `visible` check.
+#[test]
+fn a_row_past_a_lists_viewport_is_found_and_a_tap_on_it_is_not_visible() {
+    use flui_protocol::act::ActionabilityCheck;
+    use flui_testing::scenario::WindowSpec;
+    use flui_widgets::ListView;
+
+    let items: Vec<_> = (0..40)
+        .map(|index| Text::new(format!("Item {index}")))
+        .collect();
+    let list = Center::new().child(SizedBox::new(100.0, 100.0).child(ListView::new(50.0, items)));
+    let mut t = Tester::mount_in(list, WindowSpec::new(400, 400));
+    assert!(t.is_visible(&find::text("Item 1")), "in view");
+    for row in ["Item 2", "Item 4"] {
+        let past = find::text(row);
+        assert_eq!(
+            t.find_all(&past.clone().all()).len(),
+            1,
+            "{row} is built and found"
+        );
+        assert!(!t.is_visible(&past), "{row} lies past the viewport's edge");
+        let tapped = t.try_tap(&past);
+        assert!(
+            matches!(
+                tapped,
+                Err(TestError::NotActionable {
+                    check: Some(ActionabilityCheck::Visible),
+                    ..
+                })
+            ),
+            "{row}: a tap on it is not visible: {tapped:?}"
+        );
+    }
+    assert!(
+        t.find_all(&find::text("Item 39").all()).is_empty(),
+        "never built"
+    );
+    t.finish();
 }

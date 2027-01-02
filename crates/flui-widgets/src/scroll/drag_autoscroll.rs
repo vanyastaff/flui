@@ -19,7 +19,7 @@ use flui_foundation::geometry::{Axis, Vec2};
 use flui_interaction::drag::{Autoscroll, DragPoint, DragView, DropReceiver, DropReceiverSlot};
 use flui_interaction::pointer::{HitMetadata, HitTestBehavior, LocalPayloadTarget};
 use flui_objects::RenderMetadata;
-use flui_platform::transfer::data::{DropFeedback, TransferActions};
+use flui_platform::transfer::{DropFeedback, TransferActions};
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::{Child, ConfiguredView, RenderObjectContext, impl_render_view};
 

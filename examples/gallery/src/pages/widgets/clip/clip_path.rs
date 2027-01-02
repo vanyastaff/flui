@@ -36,41 +36,23 @@ fn ticket(size: Size) -> Path {
 
 /// A clip whose state holds its source token, so that the clip each rebuild makes is the same
 /// clip to its render object.
-#[derive(Clone, StatefulView)]
-struct KeptClip;
-
-struct Kept {
-    source: ClipSourceToken,
-    rebuilds: Signal<u32>,
-}
-
-impl StatefulView for KeptClip {
-    type State = Kept;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        Kept {
-            source: ClipSourceToken::fresh(),
-            rebuilds: ctx.signal(0),
-        }
-    }
-}
-
-impl ViewState<KeptClip> for Kept {
-    fn build(&self, _view: &KeptClip, ctx: &dyn BuildContext) -> impl IntoView {
-        let rebuilds = self.rebuilds;
-        let count = rebuilds.get(ctx);
-        Column::new((
-            FilledButton::new(Text::new(format!("Rebuilt {count} times")))
-                .on_pressed(move |ctx| rebuilds.update(ctx, |count| *count += 1)),
-            stage::window(
-                ClipPath::with_source(self.source.clone(), stage::triangle)
-                    .child(stage::spilling()),
-            ),
-        ))
-        .main_axis_size(MainAxisSize::Min)
-        .cross_axis_alignment(CrossAxisAlignment::Start)
-        .spacing(8.0)
-    }
+#[component]
+fn KeptClip(
+    ctx: &dyn BuildContext,
+    #[state(ClipSourceToken::fresh())] source: &ClipSourceToken,
+    #[state(ctx.signal(0))] rebuilds: Signal<u32>,
+) -> impl IntoView {
+    let count = rebuilds.get(ctx);
+    Column::new((
+        FilledButton::new(Text::new(format!("Rebuilt {count} times")))
+            .on_pressed(move |ctx| rebuilds.update(ctx, |count| *count += 1)),
+        stage::window(
+            ClipPath::with_source(source.clone(), stage::triangle).child(stage::spilling()),
+        ),
+    ))
+    .main_axis_size(MainAxisSize::Min)
+    .cross_axis_alignment(CrossAxisAlignment::Start)
+    .spacing(8.0)
 }
 
 pub(super) const PAGE: Page = Page {

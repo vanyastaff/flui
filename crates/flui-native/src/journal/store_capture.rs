@@ -21,6 +21,7 @@ use std::rc::Rc;
 use flui_foundation::IdMint;
 use flui_foundation::geometry::{Bounds, Point};
 use flui_foundation::panic::FirstPanic;
+use flui_platform::text::autofill::AutofillHost;
 use flui_platform::text::store::{
     CommitGate, Composition, CompositionEnd, EditCommand, LockGrant, LockKind, LockOutcome,
     LockTiming, OwnerCalls, PointMode, PressTarget, RangeRect, Selection, SelectionUi, StandIn,
@@ -29,7 +30,7 @@ use flui_platform::text::store::{
     utf16::{Utf16Offset, Utf16Range},
 };
 
-use super::capture::{Captured, Journal};
+use super::capture::{CapturedCall, Journal};
 use super::store::{
     MAX_STORE_STEPS, MAX_STORE_TEXT_BYTES, RecordedStore, StoreDocument, StoreError, StoreFocus,
     StoreLock, StoreStep, error_kind,
@@ -96,10 +97,11 @@ impl JournaledHost {
         };
         let key = RecordedStore::from_raw(raw);
         failure.contain(|| {
-            self.journal.record(Captured::StoreFocus(Some(StoreFocus {
-                store: key,
-                status: store.status(),
-            })));
+            self.journal
+                .record(CapturedCall::StoreFocus(Some(StoreFocus {
+                    store: key,
+                    status: store.status(),
+                })));
         })?;
         Some(Rc::new(JournaledStore {
             inner: Rc::clone(store),
@@ -122,7 +124,7 @@ impl TextStoreHost for JournaledHost {
         let (pair, served): (_, Option<Rc<dyn TextStore>>) = match store {
             None => {
                 if self.state.focused.is_focused() {
-                    failure.contain(|| self.journal.record(Captured::StoreFocus(None)));
+                    failure.contain(|| self.journal.record(CapturedCall::StoreFocus(None)));
                 }
                 (None, None)
             }
@@ -160,6 +162,11 @@ impl TextStoreHost for JournaledHost {
 
     fn selection_ui(&self) -> SelectionUi {
         self.inner.selection_ui()
+    }
+
+    /// What the system fills is not recorded: it is a saved secret.
+    fn autofill(&self) -> Option<Rc<dyn AutofillHost>> {
+        self.inner.autofill()
     }
 }
 
@@ -217,7 +224,7 @@ impl TextStore for JournaledStore {
         };
         // Every lock that runs unrecorded, for whatever reason, leaves the
         // recording without the document it leaves behind.
-        let forget = Unrecorded {
+        let forget = UnrecordedLock {
             document: Rc::clone(&self.document),
             held: Rc::clone(&self.held),
         };
@@ -352,7 +359,7 @@ impl LockTap {
                     incomplete: false,
                     protected: true,
                 };
-                contain_owner_callback(|| self.journal.record(Captured::StoreLock(&lock)));
+                contain_owner_callback(|| self.journal.record(CapturedCall::StoreLock(&lock)));
             }
             return None;
         }
@@ -374,12 +381,12 @@ impl LockTap {
 
 /// What a lock that runs unrecorded (no sink wants it, the store is
 /// protected, or the journal's own calls failed) has to forget.
-struct Unrecorded {
+struct UnrecordedLock {
     document: Rc<Cell<HeldDocument>>,
     held: Rc<RefCell<Option<StoreDocument>>>,
 }
 
-impl Unrecorded {
+impl UnrecordedLock {
     fn forget(&self) {
         forget_document(&self.document, &self.held);
     }
@@ -644,7 +651,7 @@ impl Drop for LockLog {
         };
         // A sink that panics ends its capture; neither the lock's body nor an
         // unwind already under way is disturbed by it.
-        contain_owner_callback(|| self.journal.record(Captured::StoreLock(&lock)));
+        contain_owner_callback(|| self.journal.record(CapturedCall::StoreLock(&lock)));
     }
 }
 

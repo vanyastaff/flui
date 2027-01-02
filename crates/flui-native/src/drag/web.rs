@@ -46,11 +46,11 @@
 /// while the data itself is still out of reach.
 #[forbid(unsafe_code)]
 mod mapping {
-    use flui_platform::transfer::data::{
+    use flui_platform::transfer::drag::{OsDragProvider, OsDragTerms};
+    use flui_platform::transfer::{
         DropConclusion, DropFeedback, Mime, RepresentationDescriptor, TransferActions,
         TransferFormat, TransferPayload,
     };
-    use flui_platform::transfer::drag::{OsDragProvider, OsDragTerms};
 
     use crate::drag::offers::{
         MAX_OFFERED_TYPES, MAX_TYPE_LEN, format_of, offered_types, payload_of_bytes,
@@ -311,13 +311,13 @@ use flui_foundation::{DataTransferId, geometry::Point};
 #[cfg(target_arch = "wasm32")]
 use flui_platform::{
     DragDropEvent, PlatformInput, Unsupported, UnsupportedReason,
-    transfer::data::{
+    transfer::drag::{
+        DragError, OsDragEnd, OsDragParts, OsDragRequest, OsDragStart, PlatformDragSource,
+    },
+    transfer::{
         DataTransferOffer, DragTransport, DropConclusion, DropFeedback, Mime,
         RepresentationDescriptor, RepresentationIndex, TransferActions, TransferError,
         TransferFormat, TransferLimits, TransferPayload, TransferRequest,
-    },
-    transfer::drag::{
-        DragError, OsDragEnd, OsDragParts, OsDragRequest, OsDragStart, PlatformDragSource,
     },
 };
 #[cfg(target_arch = "wasm32")]
@@ -344,7 +344,7 @@ const FILES_TYPE: &str = "Files";
 
 /// One announced representation, before and after the drop.
 #[cfg(target_arch = "wasm32")]
-enum Held {
+enum AnnouncedItem {
     /// Hovering: where it will come from.
     Announced(DomSource),
     /// Copied out at the drop.
@@ -363,7 +363,7 @@ struct Offers {
     /// The answer each live offer's target last cached.
     feedback: FxHashMap<DataTransferId, DropFeedback>,
     /// What each live offer holds, by representation index.
-    held: FxHashMap<DataTransferId, Vec<Held>>,
+    announced_items: FxHashMap<DataTransferId, Vec<AnnouncedItem>>,
 }
 
 /// The platform's HTML drag-and-drop transport (see the module doc).
@@ -394,9 +394,10 @@ impl WebTransfer {
         let mut offers = self.offers.borrow_mut();
         let id = offers.table.mint(Arc::clone(&representations));
         offers.feedback.insert(id, DropFeedback::default());
-        offers
-            .held
-            .insert(id, sources.into_iter().map(Held::Announced).collect());
+        offers.announced_items.insert(
+            id,
+            sources.into_iter().map(AnnouncedItem::Announced).collect(),
+        );
         DataTransferOffer::new(id, representations)
     }
 
@@ -414,13 +415,14 @@ impl WebTransfer {
     fn materialize(&self, id: DataTransferId, transfer: &web_sys::DataTransfer) {
         let sources: Vec<(usize, DomSource)> = {
             let offers = self.offers.borrow();
-            let Some(held) = offers.held.get(&id) else {
+            let Some(announced_items) = offers.announced_items.get(&id) else {
                 return;
             };
-            held.iter()
+            announced_items
+                .iter()
                 .enumerate()
-                .filter_map(|(index, held)| match held {
-                    Held::Announced(source) => Some((index, source.clone())),
+                .filter_map(|(index, announced_item)| match announced_item {
+                    AnnouncedItem::Announced(source) => Some((index, source.clone())),
                     _ => None,
                 })
                 .collect()
@@ -434,26 +436,28 @@ impl WebTransfer {
         };
         // DOM reads run outside the borrow: a getter can reach page script.
         let files = transfer.files();
-        let read: Vec<(usize, Held)> = sources
+        let read: Vec<(usize, AnnouncedItem)> = sources
             .into_iter()
             .map(|(index, source)| {
-                let held = match source {
+                let announced_item = match source {
                     DomSource::Data(dom_type) => match transfer.get_data(&dom_type) {
-                        Ok(text) => Held::Payload(payload_of(&representations[index].format, text)),
-                        Err(_) => Held::Missing,
+                        Ok(text) => {
+                            AnnouncedItem::Payload(payload_of(&representations[index].format, text))
+                        }
+                        Err(_) => AnnouncedItem::Missing,
                     },
                     DomSource::File(at) => files
                         .as_ref()
                         .and_then(|files| files.get(u32::try_from(at).ok()?))
-                        .map_or(Held::Missing, Held::File),
+                        .map_or(AnnouncedItem::Missing, AnnouncedItem::File),
                 };
-                (index, held)
+                (index, announced_item)
             })
             .collect();
         let mut offers = self.offers.borrow_mut();
-        if let Some(held) = offers.held.get_mut(&id) {
+        if let Some(announced_items) = offers.announced_items.get_mut(&id) {
             for (index, value) in read {
-                held[index] = value;
+                announced_items[index] = value;
             }
         }
     }
@@ -467,7 +471,7 @@ impl WebTransfer {
             let mut offers = self.offers.borrow_mut();
             let _ = offers.table.retire(id);
             offers.feedback.remove(&id);
-            offers.held.remove(&id)
+            offers.announced_items.remove(&id)
         };
         drop(removed);
     }
@@ -496,24 +500,24 @@ impl DragTransport for WebTransfer {
         representation: RepresentationIndex,
         limits: TransferLimits,
     ) -> TransferRequest {
-        enum Found {
+        enum DroppedItem {
             Payload(TransferPayload),
             File(web_sys::File, TransferFormat),
         }
-        let found = {
+        let dropped_item = {
             let offers = self.offers.borrow();
-            let Some(held) = offers.held.get(&id) else {
+            let Some(announced_items) = offers.announced_items.get(&id) else {
                 return TransferRequest::ready(Err(TransferError::StaleOffer(id)));
             };
-            match held.get(usize::from(representation.0)) {
+            match announced_items.get(usize::from(representation.0)) {
                 None => {
                     return TransferRequest::ready(Err(TransferError::UnknownRepresentation {
                         id,
                         index: representation,
                     }));
                 }
-                Some(Held::Payload(payload)) => Found::Payload(payload.clone()),
-                Some(Held::File(file)) => {
+                Some(AnnouncedItem::Payload(payload)) => DroppedItem::Payload(payload.clone()),
+                Some(AnnouncedItem::File(file)) => {
                     // The format the file was announced as, image or bytes.
                     let format = offers
                         .table
@@ -526,20 +530,20 @@ impl DragTransport for WebTransfer {
                         .unwrap_or_else(|| TransferFormat::Custom {
                             mime: Mime::new("application/octet-stream"),
                         });
-                    Found::File(file.clone(), format)
+                    DroppedItem::File(file.clone(), format)
                 }
                 // Before the drop the browser keeps the data from every
                 // page; a missing one was announced but not delivered.
-                Some(Held::Announced(_) | Held::Missing) => {
+                Some(AnnouncedItem::Announced(_) | AnnouncedItem::Missing) => {
                     return TransferRequest::ready(Err(TransferError::SourceGone));
                 }
             }
         };
-        match found {
-            Found::Payload(payload) => {
+        match dropped_item {
+            DroppedItem::Payload(payload) => {
                 TransferRequest::ready(limits.enforce(payload.byte_len()).map(|()| payload))
             }
-            Found::File(file, format) => {
+            DroppedItem::File(file, format) => {
                 // `File.size` is a non-negative double; the cast saturates.
                 if let Err(error) = limits.enforce(file.size() as u64) {
                     return TransferRequest::ready(Err(error));

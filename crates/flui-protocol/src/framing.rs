@@ -173,6 +173,10 @@ impl Frame {
         let room = String::with_capacity(base64_len((header.len() + payload.len()) as u64));
         let mut message = EncoderStringWriter::from_consumer(room, &STANDARD);
         for run in [header, payload] {
+            #[expect(
+                clippy::expect_used,
+                reason = "EncoderStringWriter over an in-memory String never fails with I/O errors"
+            )]
             message
                 .write_all(&run)
                 .expect("BUG: a string takes every byte written to it");

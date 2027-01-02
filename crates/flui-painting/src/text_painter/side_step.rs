@@ -9,7 +9,7 @@ use std::ops::Range;
 
 use flui_foundation::TextDirection;
 
-use super::{LongTextPainter, TextPainter};
+use super::{LaidOutText, LongTextPainter, TextPainter};
 use crate::parley_text::{Beside, RunBeside};
 use crate::typography::{LineSide, TextLineBounds, TextPosition};
 
@@ -209,26 +209,41 @@ impl Way {
     }
 }
 
-struct Paragraph<'a>(&'a TextPainter);
+pub(super) struct Paragraph<'a>(pub(super) LaidOutText<'a>);
+
+impl Paragraph<'_> {
+    pub(super) fn step_caret(
+        &self,
+        from: TextPosition,
+        side: LineSide,
+        unit: impl Fn(&str, usize, bool) -> usize,
+    ) -> TextPosition {
+        self.step(from, side, unit)
+    }
+
+    pub(super) fn reading_at(&self, line: usize) -> TextDirection {
+        self.reading(line).unwrap_or_else(|| self.direction())
+    }
+}
 
 impl Lines for Paragraph<'_> {
     fn text(&self) -> &str {
-        self.0.laid_out("step_to_side").layout.text()
+        self.0.cache.layout.text()
     }
 
     fn direction(&self) -> TextDirection {
-        self.0.text_direction().unwrap_or(TextDirection::Ltr)
+        self.0
+            .painter
+            .text_direction()
+            .unwrap_or(TextDirection::Ltr)
     }
 
     fn beside(&self, position: TextPosition, side: LineSide) -> Beside {
-        self.0
-            .laid_out("step_to_side")
-            .layout
-            .beside(position, side)
+        self.0.cache.layout.beside(position, side)
     }
 
     fn line_edge(&self, line: usize, side: LineSide) -> Option<TextPosition> {
-        self.0.laid_out("step_to_side").layout.line_edge(line, side)
+        self.0.cache.layout.line_edge(line, side)
     }
 
     fn bounds(&self, line: usize) -> Option<TextLineBounds> {
@@ -240,10 +255,7 @@ impl Lines for Paragraph<'_> {
     }
 
     fn reading(&self, line: usize) -> Option<TextDirection> {
-        self.0
-            .laid_out("reading_direction")
-            .layout
-            .paragraph_reading(line)
+        self.0.cache.layout.paragraph_reading(line)
     }
 }
 
@@ -305,7 +317,8 @@ impl TextPainter {
         side: LineSide,
         unit: impl Fn(&str, usize, bool) -> usize,
     ) -> TextPosition {
-        Paragraph(self).step(from, side, unit)
+        self.expect_laid_out("step_to_side")
+            .step_to_side(from, side, unit)
     }
 
     /// Where a caret stands at the `side` end of what is painted of `range`; `None` for a range over
@@ -316,8 +329,7 @@ impl TextPainter {
     /// Panics if [`layout`](Self::layout) has not been called.
     #[must_use]
     pub fn painted_edge(&self, range: Range<usize>, side: LineSide) -> Option<TextPosition> {
-        self.laid_out("painted_edge")
-            .layout
+        self.expect_laid_out("painted_edge")
             .painted_edge(range, side)
     }
 
@@ -332,10 +344,8 @@ impl TextPainter {
     /// Panics if [`layout`](Self::layout) has not been called.
     #[must_use]
     pub fn reading_direction(&self, position: TextPosition) -> TextDirection {
-        let lines = Paragraph(self);
-        lines
-            .reading(self.line_of(position))
-            .unwrap_or_else(|| lines.direction())
+        self.expect_laid_out("reading_direction")
+            .reading_direction(position)
     }
 }
 

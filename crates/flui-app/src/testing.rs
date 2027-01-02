@@ -361,8 +361,8 @@ impl HeadlessRunHandle {
     /// application's handler hears it in order with the other reports, and
     /// the runner routes it ([`Application::declares`],
     /// [`Application::on_open_files`]).
-    pub fn open(&self, opened: flui_platform::Opened) {
-        self.host_events.open(opened);
+    pub fn open(&self, opened_items: flui_platform::OpenedItems) {
+        self.host_events.open(opened_items);
     }
 
     /// Report one phase of the user's session ending, as the operating system

@@ -13,7 +13,7 @@ use flui_view::prelude::*;
 use flui_view::{BoxedView, WriterSource};
 
 use super::row::{
-    ContactOrigin, OutWatch, RowGeometry, Stop, UncoverWatch, Uncovered, edge_strip,
+    ContactOrigin, OutWatch, RowGeometry, Stop, UncoverWatch, UncoveredEdge, edge_strip,
     nothing_behind, return_to,
 };
 use crate::context_menu::ContextMenuArea;
@@ -172,7 +172,7 @@ enum Host {
 /// horizontal swipe moves the row and a vertical one scrolls the list. A
 /// touch that goes down in the window's system-gesture strip at either side
 /// belongs to the operating system's edge swipe and a navigator's swipe
-/// back, never to the row. An ambient `flui_view::environment::VsyncScope` runs it
+/// back, never to the row. An ambient `flui_view::environment::AnimationRegistryScope` runs it
 /// the settle.
 #[derive(Clone, StatefulView)]
 pub struct SwipeActions {
@@ -505,10 +505,10 @@ impl ViewState<SwipeActions> for SwipeActionsState {
         // The uncovered edge's actions sit under the content, mounted while
         // it is uncovered: the content's slide reveals them without a
         // rebuild, and they are hit where the content moved away.
-        let edge = Uncovered::at(controller.offset());
+        let edge = UncoveredEdge::at(controller.offset());
         let actions = match edge {
-            Some(Uncovered::Leading) => &view.leading,
-            Some(Uncovered::Trailing) => &view.trailing,
+            Some(UncoveredEdge::Leading) => &view.leading,
+            Some(UncoveredEdge::Trailing) => &view.trailing,
             None => &view.trailing[..0],
         };
         // The content keeps its place in the stack either way, so a contact
@@ -523,7 +523,7 @@ impl ViewState<SwipeActions> for SwipeActionsState {
                     Some(reach(actions)),
                     // Declared first to lie under the content; read after it on the trailing edge.
                     Semantics::new()
-                        .reading_rank(i32::from(edge == Uncovered::Trailing))
+                        .reading_rank(i32::from(edge == UncoveredEdge::Trailing))
                         .child(Row::new(buttons).cross_axis_alignment(CrossAxisAlignment::Stretch))
                         .boxed(),
                 )
@@ -550,7 +550,7 @@ fn reach(actions: &[SwipeAction]) -> f64 {
 /// inside out to the row's edge.
 fn tray_buttons(
     actions: &[SwipeAction],
-    edge: Uncovered,
+    edge: UncoveredEdge,
     ctx: &dyn BuildContext,
     controller: &AnchoredDragController<Stop>,
     motion: &Rc<Cell<Option<MotionPolicy>>>,
@@ -572,7 +572,7 @@ fn tray_buttons(
         SizedBox::width(ACTION_EXTENT).child(pressed).boxed()
     };
     match edge {
-        Uncovered::Leading => actions.iter().map(button).collect(),
-        Uncovered::Trailing => actions.iter().rev().map(button).collect(),
+        UncoveredEdge::Leading => actions.iter().map(button).collect(),
+        UncoveredEdge::Trailing => actions.iter().rev().map(button).collect(),
     }
 }

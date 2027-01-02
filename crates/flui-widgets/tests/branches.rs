@@ -172,7 +172,7 @@ fn at(location: &str) -> AppRoute {
 
 /// What the pages and the guard saw.
 #[derive(Default)]
-struct Seen {
+struct PageLog {
     app: RefCell<Option<RouterHandle<AppRoute>>>,
     tabs: RefCell<Option<RouterHandle<TabRoute>>>,
     library: RefCell<Option<RouterHandle<LibraryRoute>>>,
@@ -226,7 +226,7 @@ struct Seen {
     causes: RefCell<Vec<(String, NavigationCause)>>,
 }
 
-impl Seen {
+impl PageLog {
     fn rebuild(&self) -> Rc<ValueNotifier<u32>> {
         let rebuild = self.rebuild.get_or_init(|| Rc::new(ValueNotifier::new(0)));
         Rc::clone(rebuild)
@@ -238,7 +238,7 @@ impl Seen {
 #[view(always_rebuild)]
 struct Mounted {
     name: String,
-    seen: Rc<Seen>,
+    page_log: Rc<PageLog>,
 }
 
 /// What a page reads of itself and of what is around it.
@@ -251,20 +251,20 @@ struct Answers {
 
 struct MountedState {
     name: String,
-    seen: Rc<Seen>,
+    page_log: Rc<PageLog>,
 }
 
 impl StatefulView for Mounted {
     type State = MountedState;
 
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> MountedState {
-        let mount = self.seen.mounts.get() + 1;
-        self.seen.mounts.set(mount);
-        let mut mounted = self.seen.mounted.borrow_mut();
+        let mount = self.page_log.mounts.get() + 1;
+        self.page_log.mounts.set(mount);
+        let mut mounted = self.page_log.mounted.borrow_mut();
         mounted.insert(self.name.clone(), mount);
         MountedState {
             name: self.name.clone(),
-            seen: Rc::clone(&self.seen),
+            page_log: Rc::clone(&self.page_log),
         }
     }
 }
@@ -278,41 +278,45 @@ impl ViewState<Mounted> for MountedState {
             ticks: TickerMode::is_enabled(ctx),
         };
         let name = &self.name;
-        self.seen.answers.borrow_mut().insert(name.clone(), answers);
-        let (seen, name) = (Rc::clone(&self.seen), name.clone());
+        self.page_log
+            .answers
+            .borrow_mut()
+            .insert(name.clone(), answers);
+        let (page_log, name) = (Rc::clone(&self.page_log), name.clone());
         Listener::new()
             .behavior(HitTestBehavior::Opaque)
-            .on_pointer_down(move |_, _| seen.pressed.borrow_mut().push(name.clone()))
+            .on_pointer_down(move |_, _| page_log.pressed.borrow_mut().push(name.clone()))
             .child(SizedBox::new(10.0, 10.0))
     }
 
     fn dispose(&mut self) {
-        self.seen.mounted.borrow_mut().remove(&self.name);
+        self.page_log.mounted.borrow_mut().remove(&self.name);
     }
 }
 
-fn pages(seen: &Rc<Seen>, branch: impl Into<String>) -> BoxedView {
+fn pages(page_log: &Rc<PageLog>, branch: impl Into<String>) -> BoxedView {
     let branch = branch.into();
-    let vetoed = seen.vetoes.borrow().contains(&branch.as_str());
-    let (heard, told) = (branch.clone(), Rc::clone(seen));
-    let seen = Rc::clone(seen);
+    let vetoed = page_log.vetoes.borrow().contains(&branch.as_str());
+    let (heard, told) = (branch.clone(), Rc::clone(page_log));
+    let page_log = Rc::clone(page_log);
     let outlet = Outlet::new(move |route: &PageRoute, ctx: &dyn BuildContext| {
         let run = Router::<PageRoute>::of(ctx).expect("a run's handle");
-        seen.runs.borrow_mut().insert(branch.clone(), run);
+        page_log.runs.borrow_mut().insert(branch.clone(), run);
         let page = PageHandle::of(ctx).expect("a page of a Router");
         let name = format!("{branch}{}", route.to_path());
-        seen.pages
+        page_log
+            .pages
             .borrow_mut()
             .entry(name.clone())
             .or_default()
             .push(page);
-        let vetoed = seen.vetoes.borrow().contains(&name.as_str());
-        let (told, blocks) = (Rc::clone(&seen), Rc::clone(&seen.blocks));
-        let blocked = Rc::clone(&seen.blocked);
+        let vetoed = page_log.vetoes.borrow().contains(&name.as_str());
+        let (told, blocks) = (Rc::clone(&page_log), Rc::clone(&page_log.blocks));
+        let blocked = Rc::clone(&page_log.blocked);
         let heard = name.clone();
         let content = NavigationBlocker::<AppRoute>::new(Mounted {
             name,
-            seen: Rc::clone(&seen),
+            page_log: Rc::clone(&page_log),
         })
         .on_blocked(move |_, _| blocked.set(blocked.get() + 1))
         .when_fn(move |_| {
@@ -344,22 +348,22 @@ fn pages(seen: &Rc<Seen>, branch: impl Into<String>) -> BoxedView {
 }
 
 /// What shows the branches of a run: `Branches`, or an `Outlet`.
-fn branches<C: flui_widgets::__derive::Branched>(
-    seen: &Rc<Seen>,
+fn branches<C: flui_widgets::__derive::BranchedRoute>(
+    page_log: &Rc<PageLog>,
     page: impl Fn(&C, &dyn BuildContext) -> BoxedView + 'static,
 ) -> BoxedView {
-    if seen.keeps.get() {
+    if page_log.keeps.get() {
         Branches::new(page).boxed()
     } else {
         Outlet::new(page).boxed()
     }
 }
 
-fn sections(seen: &Rc<Seen>, under: &str) -> BoxedView {
+fn sections(page_log: &Rc<PageLog>, under: &str) -> BoxedView {
     let under = under.to_owned();
-    let inner = Rc::clone(seen);
+    let inner = Rc::clone(page_log);
     branches(
-        seen,
+        page_log,
         move |route: &SectionRoute, _: &dyn BuildContext| match route {
             SectionRoute::New(_) => pages(&inner, format!("{under}new")),
             SectionRoute::Sale(_) => pages(&inner, format!("{under}sale")),
@@ -367,32 +371,32 @@ fn sections(seen: &Rc<Seen>, under: &str) -> BoxedView {
     )
 }
 
-fn tabs(seen: &Rc<Seen>) -> BoxedView {
-    let inner = Rc::clone(seen);
-    branches(seen, move |route: &TabRoute, ctx: &dyn BuildContext| {
-        let seen = &inner;
-        *seen.tabs.borrow_mut() = Router::<TabRoute>::of(ctx).ok();
+fn tabs(page_log: &Rc<PageLog>) -> BoxedView {
+    let inner = Rc::clone(page_log);
+    branches(page_log, move |route: &TabRoute, ctx: &dyn BuildContext| {
+        let page_log = &inner;
+        *page_log.tabs.borrow_mut() = Router::<TabRoute>::of(ctx).ok();
         let shell = route.to_path().to_string();
-        *seen.shells.borrow_mut().entry(shell).or_default() += 1;
+        *page_log.shells.borrow_mut().entry(shell).or_default() += 1;
         match route {
-            TabRoute::Feed(_) => pages(seen, "feed"),
-            TabRoute::Search(_) => pages(seen, "search"),
-            TabRoute::User { user, .. } => pages(seen, format!("user/{}", user.0)),
-            TabRoute::Team { team, .. } => sections(seen, &format!("team/{team}/")),
-            TabRoute::Shop(_) => sections(seen, ""),
+            TabRoute::Feed(_) => pages(page_log, "feed"),
+            TabRoute::Search(_) => pages(page_log, "search"),
+            TabRoute::User { user, .. } => pages(page_log, format!("user/{}", user.0)),
+            TabRoute::Team { team, .. } => sections(page_log, &format!("team/{team}/")),
+            TabRoute::Shop(_) => sections(page_log, ""),
             TabRoute::Find(_) => {
                 Outlet::new(|_: &FindRoute, _| SizedBox::new(10.0, 10.0).boxed()).boxed()
             }
             TabRoute::Library(_) => {
-                let seen = Rc::clone(seen);
+                let page_log = Rc::clone(page_log);
                 Outlet::new(move |route: &LibraryRoute, ctx: &dyn BuildContext| {
-                    *seen.library.borrow_mut() = Router::<LibraryRoute>::of(ctx).ok();
+                    *page_log.library.borrow_mut() = Router::<LibraryRoute>::of(ctx).ok();
                     match route {
                         LibraryRoute::Detail => {
-                            *seen.between.borrow_mut() = PageHandle::of(ctx);
+                            *page_log.between.borrow_mut() = PageHandle::of(ctx);
                             SizedBox::new(10.0, 10.0).boxed()
                         }
-                        LibraryRoute::Shelves(_) => sections(&seen, ""),
+                        LibraryRoute::Shelves(_) => sections(&page_log, ""),
                     }
                 })
                 .boxed()
@@ -403,7 +407,7 @@ fn tabs(seen: &Rc<Seen>) -> BoxedView {
 
 struct App {
     t: Tester,
-    seen: Rc<Seen>,
+    page_log: Rc<PageLog>,
 }
 
 impl App {
@@ -414,15 +418,15 @@ impl App {
 
     /// [`open`](Self::open) with what `restore` holds.
     fn restoring(restore: Restore<AppRoute>) -> Self {
-        Self::opening(restore, Seen::default())
+        Self::opening(restore, PageLog::default())
     }
 
-    /// [`restoring`](Self::restoring), with a guard that answers as `seen` says
+    /// [`restoring`](Self::restoring), with a guard that answers as `page_log` says
     /// from the start.
-    fn opening(restore: Restore<AppRoute>, seen: Seen) -> Self {
-        let seen = Rc::new(seen);
-        seen.keeps.set(KEEPS.get());
-        let (built, asked) = (Rc::clone(&seen), Rc::clone(&seen));
+    fn opening(restore: Restore<AppRoute>, page_log: PageLog) -> Self {
+        let page_log = Rc::new(page_log);
+        page_log.keeps.set(KEEPS.get());
+        let (built, asked) = (Rc::clone(&page_log), Rc::clone(&page_log));
         let router = Router::new(at("/"), move |route: &AppRoute, ctx: &dyn BuildContext| {
             *built.app.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
             match route {
@@ -435,9 +439,9 @@ impl App {
                     *built.outer.borrow_mut() = NavigatorHandle::maybe_of(ctx);
                     *built.tabs_page.borrow_mut() = PageHandle::of(ctx);
                     *built.shell.borrow_mut() = Some(route.to_path().to_string());
-                    let seen = Rc::clone(&built);
+                    let page_log = Rc::clone(&built);
                     let rebuild = built.rebuild() as Rc<dyn ValueListenable<u32>>;
-                    ValueListenableBuilder::new(rebuild, move |_, _, _| tabs(&seen)).boxed()
+                    ValueListenableBuilder::new(rebuild, move |_, _, _| tabs(&page_log)).boxed()
                 }
             }
         })
@@ -461,10 +465,10 @@ impl App {
         });
         let window = TestWindow::new(WindowSpec::new(200, 200));
         let t = Tester::mount_in(router, window);
-        let mut app = Self { t, seen };
+        let mut app = Self { t, page_log };
         app.settle();
-        app.seen.asked.take();
-        app.seen.opened.replace(app.seen.causes.take());
+        app.page_log.asked.take();
+        app.page_log.opened.replace(app.page_log.causes.take());
         app
     }
 
@@ -475,11 +479,15 @@ impl App {
     }
 
     fn router(&self) -> RouterHandle<AppRoute> {
-        self.seen.app.borrow().clone().expect("a page was built")
+        self.page_log
+            .app
+            .borrow()
+            .clone()
+            .expect("a page was built")
     }
 
     fn run(&self, branch: &str) -> RouterHandle<PageRoute> {
-        self.seen.runs.borrow()[branch].clone()
+        self.page_log.runs.borrow()[branch].clone()
     }
 
     fn go(&mut self, location: &str) {
@@ -513,7 +521,7 @@ impl App {
                 .on_pop_invoked(move |_, _| leaves())
                 .boxed()
         });
-        let page = self.seen.pages.borrow()[name].last().cloned();
+        let page = self.page_log.pages.borrow()[name].last().cloned();
         let shown = page.expect("the page").push_popup(popup);
         drop(shown.expect("a popup"));
         self.settle();
@@ -522,9 +530,9 @@ impl App {
     /// Every entry, those of the branches not shown included, as a `recheck`
     /// asks about them.
     fn all(&self) -> Vec<String> {
-        self.seen.asked.take();
+        self.page_log.asked.take();
         assert_eq!(self.router().recheck(), Ok(Recheck::Unchanged));
-        self.seen.asked.take()
+        self.page_log.asked.take()
     }
 
     fn back(&mut self) -> bool {
@@ -540,7 +548,7 @@ impl App {
 
     /// The pages of branches that are current.
     fn current(&self) -> Vec<String> {
-        let pages = self.seen.pages.borrow();
+        let pages = self.page_log.pages.borrow();
         let current = pages
             .iter()
             .filter(|(_, built)| built.iter().any(PageHandle::is_current));
@@ -549,7 +557,7 @@ impl App {
 
     /// The routes on the outer navigator.
     fn outer(&self) -> Vec<flui_widgets::RouteId> {
-        let outer = self.seen.outer.borrow();
+        let outer = self.page_log.outer.borrow();
         outer.as_ref().expect("the shell was built").route_ids()
     }
 }
@@ -576,7 +584,7 @@ fn a_branch_switch_parks_the_leaving_run_and_restores_it() {
         assert_eq!(app.stack(), ["/search"], "{name}");
         assert_eq!(app.current(), ["search/"], "{name}");
         assert_eq!(app.outer(), outer, "{name}: the tabs' shell stays");
-        let shell = app.seen.shell.borrow().clone();
+        let shell = app.page_log.shell.borrow().clone();
         assert_eq!(shell.as_deref(), Some("/search"), "{name}: and hears it");
 
         app.push("/search/item/2");
@@ -678,7 +686,12 @@ fn a_parked_runs_handle_is_not_current() {
 fn the_branched_runs_handle_switches_its_branches() {
     let mut app = App::open(&["/about", "/"]);
     app.push("/item/1");
-    let tabs = app.seen.tabs.borrow().clone().expect("the shell was built");
+    let tabs = app
+        .page_log
+        .tabs
+        .borrow()
+        .clone()
+        .expect("the shell was built");
     tabs.go("/search").expect("a switch");
     app.settle();
     assert_eq!(app.stack(), ["/about", "/search"]);
@@ -741,9 +754,9 @@ fn a_recheck_cuts_what_is_parked() {
     app.go("/search");
     app.go("/");
     let router = app.router();
-    app.seen.asked.take();
+    app.page_log.asked.take();
     assert_eq!(router.recheck(), Ok(Recheck::Unchanged));
-    let asked = app.seen.asked.take();
+    let asked = app.page_log.asked.take();
     assert_eq!(asked[0], "/", "the stack is asked about first");
     let place = |location: &str| {
         let place = asked.iter().position(|it| it == location);
@@ -754,8 +767,8 @@ fn a_recheck_cuts_what_is_parked() {
         "an outer branch before the one parked in it"
     );
 
-    app.seen.refuses.borrow_mut().push("/shop/item/1");
-    app.seen.redirects.set(true);
+    app.page_log.refuses.borrow_mut().push("/shop/item/1");
+    app.page_log.redirects.set(true);
     assert_eq!(router.recheck(), Ok(Recheck::Cut));
     app.settle();
     assert_eq!(
@@ -767,7 +780,7 @@ fn a_recheck_cuts_what_is_parked() {
     assert_eq!(app.run("new").stack(), [PageRoute::Index]);
     assert_eq!(app.run("sale").stack().len(), 2);
 
-    app.seen.refuses.borrow_mut().push("/shop/sale");
+    app.page_log.refuses.borrow_mut().push("/shop/sale");
     let (new, sale) = (app.run("new"), app.run("sale"));
     assert_eq!(router.recheck(), Ok(Recheck::Cut));
     for run in [new, sale] {
@@ -783,8 +796,8 @@ fn a_returning_branch_is_guarded_entry_by_entry() {
     app.push("/search/item/2");
     app.go("/");
     app.push("/item/1");
-    app.seen.refuses.borrow_mut().push("/search/item/2");
-    app.seen.asked.take();
+    app.page_log.refuses.borrow_mut().push("/search/item/2");
+    app.page_log.asked.take();
     let refused = |location| {
         let to = flui_view::navigation::RoutePath::parse(location).expect("a location");
         Err(RouterError::Refused { to })
@@ -798,15 +811,15 @@ fn a_returning_branch_is_guarded_entry_by_entry() {
         assert_eq!(edit, refused("/search/item/2"));
     }
     assert_eq!(app.stack(), ["/", "/item/1"]);
-    let asked = app.seen.asked.take();
+    let asked = app.page_log.asked.take();
     assert_eq!(asked, ["/search", "/search/item/2"].repeat(3));
 
-    app.seen.redirects.set(true);
+    app.page_log.redirects.set(true);
     router.push(at("/search")).expect("a redirect");
     app.settle();
     assert_eq!(app.stack(), ["/", "/item/1", "/about"]);
     assert!(app.back());
-    app.seen.refuses.take();
+    app.page_log.refuses.take();
     app.go("/search");
     assert_eq!(
         app.stack(),
@@ -879,7 +892,7 @@ fn a_router_opens_on_one_branch() {
 #[test]
 fn a_switch_dismisses_the_popups_of_the_page_it_leaves() {
     let mut app = App::open(&[]);
-    let page = app.seen.pages.borrow()["feed/"].last().cloned();
+    let page = app.page_log.pages.borrow()["feed/"].last().cloned();
     let popup = PopupRoute::<()>::new(|_, _, _| SizedBox::new(5.0, 5.0).boxed());
     let shown = page
         .expect("the front page")
@@ -1041,7 +1054,7 @@ fn a_guard_that_fails_as_a_branch_returns_changes_nothing() {
     let mut app = App::open(&[]);
     app.push("/item/13");
     app.go("/search");
-    app.seen.fails.set(true);
+    app.page_log.fails.set(true);
     let router = app.router();
     for edit in [RouterHandle::go, |router: &RouterHandle<_>, to: &str| {
         router.push(at(to))
@@ -1050,7 +1063,7 @@ fn a_guard_that_fails_as_a_branch_returns_changes_nothing() {
         assert!(failed.is_err(), "the guard is asked about what comes back");
         assert_eq!(app.stack(), ["/search"]);
     }
-    app.seen.fails.set(false);
+    app.page_log.fails.set(false);
     app.go("/");
     assert_eq!(app.stack(), ["/", "/item/13"]);
 }
@@ -1204,7 +1217,7 @@ fn a_recheck_that_cuts_a_parked_branch_tells_its_handle() {
     let told = Rc::new(Cell::new(0));
     let tells = Rc::clone(&told);
     let _listens = feed.listen(Rc::new(move || tells.set(tells.get() + 1)));
-    app.seen.refuses.borrow_mut().push("/item/1");
+    app.page_log.refuses.borrow_mut().push("/item/1");
     assert_eq!(app.router().recheck(), Ok(Recheck::Cut));
     app.settle();
     assert_eq!(feed.stack(), [PageRoute::Index]);
@@ -1249,9 +1262,9 @@ fn a_go_after_a_popup_cut_what_was_parked_brings_back_what_is_left() {
     app.push("/search/item/2");
     app.go("/");
     let router = app.router();
-    let (seen, leaves) = (Rc::clone(&app.seen), router.clone());
+    let (page_log, leaves) = (Rc::clone(&app.page_log), router.clone());
     app.popup("feed/", move || {
-        seen.refuses.borrow_mut().push("/search/item/2");
+        page_log.refuses.borrow_mut().push("/search/item/2");
         assert_eq!(leaves.recheck(), Ok(Recheck::Cut));
     });
     router.go("/search").expect("an edit");
@@ -1281,9 +1294,9 @@ fn a_tab_tap_asks_the_guard_once_for_each_entry() {
     let mut app = App::open(&[]);
     app.go("/search");
     app.go("/");
-    app.seen.asked.take();
+    app.page_log.asked.take();
     app.go("/search");
-    assert_eq!(app.seen.asked.take(), ["/search"]);
+    assert_eq!(app.page_log.asked.take(), ["/search"]);
 }
 
 #[test]

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use flui_driver::coordinates::DevicePoint;
 use flui_driver::lane::android::adb::{
-    AdbCommand, AdbReply, Framing, Printed, RunFailure, Splitter,
+    AdbCommand, AdbReply, CommandOutput, Framing, RunFailure, Splitter,
 };
 use flui_driver::lane::android::device;
 use flui_driver::lane::android::getevent::{self, Line, Watch};
@@ -24,7 +24,7 @@ use flui_driver::lane::{self, ActivityGuard, Lane as _};
 use flui_driver::protocol::input::{PointerButton, PointerDevice};
 use flui_driver::steps::OsEvent;
 use flui_driver::testing::ScriptedAdb;
-use flui_driver::{Awaited, Error, Isolation};
+use flui_driver::{AwaitedCondition, Error, Isolation};
 
 use crate::android_lane::{
     FOCUSED, GETEVENT, PACKAGE, PROBED, USAGE, WINDOWS, abilities, answer_syncs, capability,
@@ -523,13 +523,13 @@ fn a_failure_is_read_from_its_first_words_and_a_vanished_device_is_unavailable()
     assert!(
         AdbReply::new(0, "")
             .stderr("error: closed")
-            .failure(Printed::Data)
+            .failure(CommandOutput::Data)
             .is_some()
     );
     assert_eq!(
         AdbReply::new(0, "")
             .stderr("the last word is error:")
-            .failure(Printed::Data),
+            .failure(CommandOutput::Data),
         None
     );
     // A press the device refused: unavailable when the device went, a lane failure otherwise.
@@ -569,7 +569,7 @@ fn a_failure_is_read_from_its_first_words_and_a_vanished_device_is_unavailable()
     let long = "z".repeat(400);
     let failure = AdbReply::new(3, "")
         .stderr(long)
-        .failure(Printed::Data)
+        .failure(CommandOutput::Data)
         .expect("a failure");
     assert_eq!(
         failure.matches('z').count(),
@@ -579,11 +579,11 @@ fn a_failure_is_read_from_its_first_words_and_a_vanished_device_is_unavailable()
     assert!(failure.ends_with('…'));
     let exact = AdbReply::new(3, "")
         .stderr("y".repeat(300))
-        .failure(Printed::Data)
+        .failure(CommandOutput::Data)
         .expect("a failure");
     assert!(!exact.ends_with('…'), "300 characters are kept whole");
     assert_eq!(
-        AdbReply::new(2, "").failure(Printed::Data).as_deref(),
+        AdbReply::new(2, "").failure(CommandOutput::Data).as_deref(),
         Some("it exited with 2")
     );
     assert!(AdbCommand::Shell(String::new()).names_device());
@@ -1271,7 +1271,7 @@ fn a_lane_that_started_no_app_stops_nothing_when_it_ends() {
     assert!(matches!(
         lane.start(&app),
         Err(Error::Timeout {
-            awaited: Awaited::Host,
+            awaited: AwaitedCondition::Host,
             ..
         })
     ));
@@ -1336,11 +1336,11 @@ fn a_forward_never_takes_over_another_sessions_port() {
         .reply("forward --no-rebind", AdbReply::new(0, ""));
     let app = AndroidApp::try_new(PACKAGE, "a.B").expect("an app");
     let mut lane = AndroidLane::connect(adb.device(), PACKAGE).expect("connects");
-    let started = lane.start(&app).expect("the third port is free");
+    let started_app = lane.start(&app).expect("the third port is free");
     let asked = adb.commands("forward --no-rebind");
     assert_eq!(asked.len(), 3, "{asked:?}");
     let made = local_spec(&asked[2]);
-    let flui_driver::Endpoint::Forwarded(address) = started.endpoint else {
+    let flui_driver::Endpoint::Forwarded(address) = started_app.endpoint else {
         panic!("a forwarded endpoint");
     };
     assert_eq!(made, format!("tcp:{}", address.port()));

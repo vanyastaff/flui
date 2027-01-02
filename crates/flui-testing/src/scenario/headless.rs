@@ -7,12 +7,14 @@ use std::time::Duration;
 use flui_foundation::geometry::{Size, WindowMetrics};
 use flui_foundation::panic::FirstPanic;
 use flui_protocol::client::{
-    Advanced, CallError, ClockReading, Connection, EndChecks, FRAME, Performed, SETTLE_LIMIT,
-    VirtualClock,
+    ActionReport, CallError, ClockAdvance, ClockReading, Connection, EndChecks, FRAME,
+    SETTLE_LIMIT, VirtualClock,
 };
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::input::{ActionSequence, InputParams};
-use flui_protocol::method::{Addressed, InputInject, InputReleaseActions, WaitUntil, WindowMethod};
+use flui_protocol::method::{
+    InputInject, InputReleaseActions, TargetsWindow, WaitUntil, WindowMethod,
+};
 use flui_protocol::report::{Check, Outcome, UnpassedCheck};
 use flui_protocol::session::{ClientRole, WindowParams};
 use flui_protocol::tree::WindowId;
@@ -29,11 +31,12 @@ use super::window::{TestWindow, WindowStorage};
 use crate::FrameReport;
 use crate::drop_ledger::DropLedger;
 use crate::host::{HeadlessDevAgent, HeadlessHost, KitStorage};
-use flui_platform::testing::MemoryStorage;
+use flui_platform::TargetPlatform;
+use flui_platform::testing::{MemoryStorage, RunId};
 
 /// How much of the connection's clock a call that the window serves at once may still take to
 /// be answered, past what its parameters say the window may hold it for
-/// ([`Addressed::holds_for`]).
+/// ([`TargetsWindow::holds_for`]).
 const ANSWER_LIMIT: Duration = Duration::from_secs(1);
 
 /// The owner turns the end of a test runs for what the unmount and the release queued, at most.
@@ -41,19 +44,19 @@ const RELEASE_TURNS: usize = 16;
 
 /// What a [`Headless`] connection attaches to its window: the development agent it is handed.
 #[derive(Debug)]
-pub struct Observed {
+pub struct ObservedWindow {
     /// The window's driver lease, through which every call goes; `None` once the test ended.
     lease: Option<WindowLease>,
     /// The window the lease drives: a clone keeps its semantics collected while it lives.
     _window: AgentWindow,
-    /// Kept alive so the window keeps its agent: dropping it detaches.
+    /// WindowHandles alive so the window keeps its agent: dropping it detaches.
     agent: Option<HeadlessDevAgent>,
 }
 
 /// What a [`Headless`] host with no agent attaches to its window: nothing, the state a cost
 /// baseline holds (ADR-0400 §1, ADR-0396 §1).
 ///
-/// Nothing resolves a locator, so `Headless<Unobserved>` is no
+/// Nothing resolves a locator, so `Headless<UnobservedWindow>` is no
 /// [`Connection`]: its tester pumps, reads its frame in process
 /// ([`Tester::frame`](super::Tester::frame)), measures
 /// ([`Tester::measure`](super::Tester::measure)) and plays a gesture as it was built
@@ -61,16 +64,16 @@ pub struct Observed {
 /// `Connection` does not compile for it. The window collects no semantics, as no assistive
 /// technology asked for them.
 #[derive(Debug)]
-pub struct Unobserved {
+pub struct UnobservedWindow {
     _private: (),
 }
 
 /// The connection of a view mounted in process, as `run_app` mounts it, on a virtual clock
 /// (ADR-0400 §1).
 ///
-/// The connection owns a private [`HeadlessHost`] and, on [`Observed`], the window's development
-/// agent: every call goes to the agent through the window's one driver lease, so a scenario's
-/// finders, input and conditions are evaluated in the application, as on a device.
+/// The connection owns a private [`HeadlessHost`] and, on [`ObservedWindow`], the window's
+/// development agent: every call goes to the agent through the window's one driver lease, so a
+/// scenario's finders, input and conditions are evaluated in the application, as on a device.
 ///
 /// - A read is one owner turn with no frame (`HeadlessHost::owner_turn`): it applies the
 ///   commands queued since the last turn and presents nothing, so it does not change the frame
@@ -85,8 +88,9 @@ pub struct Unobserved {
 ///   semantics node, so [`Tester::replace_root`](super::Tester::replace_root) is a rebuild of that
 ///   root and a frame.
 ///
-/// `S` is what is attached to the window: [`Observed`], its agent, or [`Unobserved`], nothing.
-pub struct Headless<S = Observed> {
+/// `S` is what is attached to the window: [`ObservedWindow`], its agent, or [`UnobservedWindow`],
+/// nothing.
+pub struct Headless<S = ObservedWindow> {
     /// The host; `None` once the end of the test closed its window and retired its runtime.
     host: Option<HeadlessHost>,
     /// The view under test, which the root attached to the host builds.
@@ -104,6 +108,15 @@ pub struct Headless<S = Observed> {
     /// destructor panic,
     /// which the end raises once after them ([`Headless::raise_contained_panic`]).
     ending: bool,
+    /// The storage backing this run and its per-run id (`None` when mounted
+    /// [`without_storage`](TestWindow::without_storage) or after the test has ended).
+    storage: Option<(MemoryStorage, RunId)>,
+    /// The platform whose conventions the window follows, if fixed.
+    platform: Option<TargetPlatform>,
+    /// Whether the window plays a browser's page.
+    in_browser: bool,
+    /// Whether the application is currently in the mobile background.
+    in_background: bool,
 }
 
 impl<S: std::fmt::Debug> std::fmt::Debug for Headless<S> {
@@ -136,13 +149,18 @@ impl DevAgentHook for Windows {
 /// # Panics
 ///
 /// When a registration of `window` conflicts with another, or its launch URL is refused.
-fn open(window: &TestWindow) -> HeadlessHost {
+fn open(window: &TestWindow) -> (HeadlessHost, Option<(MemoryStorage, RunId)>) {
     let storage = match &window.storage {
         WindowStorage::Fresh => Some(MemoryStorage::new()),
         WindowStorage::Given(storage) => Some(storage.clone()),
         WindowStorage::Absent => None,
     };
-    let run_storage = storage.as_ref().map(|storage| storage.for_run().0);
+    let mut storage_run = None;
+    let run_storage = storage.map(|storage| {
+        let (for_run, handle) = storage.for_run();
+        storage_run = Some((storage, handle));
+        for_run
+    });
     let mut host = HeadlessHost::with_application(
         window.headless(),
         run_storage.map(|storage| KitStorage {
@@ -163,10 +181,10 @@ fn open(window: &TestWindow) -> HeadlessHost {
     {
         panic!("the application was launched with a URL it refuses, {url:?}: {refused}");
     }
-    host
+    (host, storage_run)
 }
 
-impl Headless<Observed> {
+impl Headless<ObservedWindow> {
     /// Mount `view` in `window`, as `run_app` mounts it: the window is handed to its agent before
     /// the root attaches, and two frames are presented, since semantics publish from the frame
     /// after the agent took the window.
@@ -177,7 +195,8 @@ impl Headless<Observed> {
     pub(crate) fn mount(view: impl IntoView, window: &TestWindow) -> Self {
         let (opened, windows): (Sender<AgentWindow>, Receiver<AgentWindow>) = channel();
         let mut agent = HeadlessDevAgent::attach(Windows(opened));
-        let mut host = open(window).with_dev_agent(&mut agent);
+        let (host, storage) = open(window);
+        let mut host = host.with_dev_agent(&mut agent);
         let (root, slot_root) = RootSlot::new(view.into_view().boxed());
         host.attach_root(slot_root)
             .expect("BUG: a fresh host has no root attached");
@@ -200,7 +219,7 @@ impl Headless<Observed> {
             window: agent_window.id(),
             host: Some(host),
             root,
-            attached: Observed {
+            attached: ObservedWindow {
                 lease: Some(lease),
                 _window: agent_window,
                 agent: Some(agent),
@@ -209,6 +228,10 @@ impl Headless<Observed> {
             advanced: FrameReport::reserved(),
             per_frame: FrameReport::reserved(),
             ending: false,
+            storage,
+            platform: window.platform(),
+            in_browser: window.in_browser,
+            in_background: false,
         }
     }
 
@@ -235,31 +258,35 @@ impl Headless<Observed> {
     }
 }
 
-impl Headless<Unobserved> {
+impl Headless<UnobservedWindow> {
     /// Mount `view` in `window` with no agent attached, and present its first frame.
     ///
     /// # Panics
     ///
     /// When a registration of `window` conflicts with another, or the first frame fails.
     pub(crate) fn mount_unobserved(view: impl IntoView, window: &TestWindow) -> Self {
-        let mut host = open(window);
+        let (mut host, storage) = open(window);
         let (root, slot_root) = RootSlot::new(view.into_view().boxed());
         host.attach_root(slot_root)
             .expect("BUG: a fresh host has no root attached");
         let _ = host.pump(FRAME);
         // The agent names a window by its presentation (`w<n>` on the wire): the same name, so a
         // diagnosis reads alike at both depths.
-        let window = WindowId::from_u64(host.ui_runtime().presentation_id().as_u64())
+        let window_id = WindowId::from_u64(host.ui_runtime().presentation_id().as_u64())
             .expect("BUG: a presentation id packs a non-zero generation");
         Self {
             host: Some(host),
             root,
-            attached: Unobserved { _private: () },
-            window,
+            attached: UnobservedWindow { _private: () },
+            window: window_id,
             ledger: DropLedger::new(),
             advanced: FrameReport::reserved(),
             per_frame: FrameReport::reserved(),
             ending: false,
+            storage,
+            platform: window.platform(),
+            in_browser: window.in_browser,
+            in_background: false,
         }
     }
 }
@@ -281,7 +308,7 @@ impl<S> Headless<S> {
         let mut outcome = WaitOutcome::default();
         outcome.scope = SettleScope::Complete;
         outcome.end = loop {
-            let unsettled = host.unsettled();
+            let unsettled = host.unsettled_causes();
             if unsettled.is_empty() {
                 break WaitEnd::Satisfied;
             }
@@ -333,6 +360,52 @@ impl<S> Headless<S> {
     /// The host, `None` once the end of the test retired it.
     pub(crate) fn host(&self) -> Option<&HeadlessHost> {
         self.host.as_ref()
+    }
+
+    /// The storage backing this run, or `None` when mounted without storage or ended.
+    pub(crate) fn storage(&self) -> Option<&MemoryStorage> {
+        self.storage.as_ref().map(|(storage, _)| storage)
+    }
+
+    /// Whether the window has closed (or the test has already ended).
+    pub(crate) fn is_closed(&self) -> bool {
+        self.host
+            .as_ref()
+            .is_none_or(|host| host.is_closed(host.primary_window()))
+    }
+
+    /// The platform whose conventions the window follows, if fixed.
+    pub(crate) fn platform(&self) -> Option<TargetPlatform> {
+        self.platform
+    }
+
+    /// Whether the window plays a browser's page.
+    pub(crate) fn in_browser(&self) -> bool {
+        self.in_browser
+    }
+
+    /// Whether the application is currently in the mobile background.
+    pub(crate) fn in_background(&self) -> bool {
+        self.in_background
+    }
+
+    /// Record whether the application is in the mobile background.
+    pub(crate) fn set_in_background(&mut self, value: bool) {
+        self.in_background = value;
+    }
+
+    /// Kill the running application without normal quit, close-guard, or session-end delivery,
+    /// cancelling uncommitted writes before dropping the runtime and returning the storage.
+    pub(crate) fn kill(&mut self) -> Option<MemoryStorage> {
+        let storage = self.storage.take().map(|(storage, run)| {
+            storage.kill_run(run);
+            storage
+        });
+        let mut first = FirstPanic::new();
+        first.retire(self.root.release());
+        first.retire(self.host.take());
+        first.resume();
+        storage
     }
 
     /// What the frames of the last [`VirtualClock::advance`], or the frame of the last
@@ -436,9 +509,7 @@ impl<S> Headless<S> {
             return None;
         }
         let window = host.primary_window().presentation_id();
-        let pipeline = runtime
-            .presentation_widgets_for_test(window)
-            .pipeline_owner()?;
+        let pipeline = runtime.probe().widgets(window).pipeline_owner()?;
         let parted = pipeline.with_mut(PipelineOwner::stale_semantics)?;
         UnpassedCheck::try_from_check(Check::new(
             "semantics",
@@ -527,7 +598,7 @@ impl<S> Headless<S> {
         if checks.left_behind
             && let Some(host) = &self.host
         {
-            let unsettled = host.unsettled();
+            let unsettled = host.unsettled_causes();
             if !unsettled.is_empty() {
                 let check = Check::new(
                     "left_behind",
@@ -561,6 +632,7 @@ impl<S> Headless<S> {
         unpassed: Vec<UnpassedCheck>,
     ) -> Vec<UnpassedCheck> {
         first.retire(self.host.take());
+        self.storage = None;
         first.retire(agent);
         if first.is_held() {
             write_report(&TestReport {
@@ -583,7 +655,7 @@ fn ended() -> CallError {
     ))
 }
 
-impl Connection for Headless<Observed> {
+impl Connection for Headless<ObservedWindow> {
     fn window(&mut self) -> Result<WindowId, CallError> {
         Ok(self.window)
     }
@@ -621,9 +693,9 @@ impl Connection for Headless<Observed> {
         )
     }
 
-    fn perform(&mut self, actions: &ActionSequence) -> Result<Performed, CallError> {
+    fn perform(&mut self, actions: &ActionSequence) -> Result<ActionReport, CallError> {
         self.call::<InputInject>(InputParams::new(self.window, actions.clone()))
-            .map(Performed::from)
+            .map(ActionReport::from)
     }
 
     fn now(&self) -> ClockReading {
@@ -682,7 +754,7 @@ impl Connection for Headless<Observed> {
     }
 }
 
-impl Ends for Headless<Unobserved> {
+impl Ends for Headless<UnobservedWindow> {
     fn reading(&self) -> ClockReading {
         Headless::reading(self)
     }
@@ -714,7 +786,7 @@ impl Ends for Headless<Unobserved> {
     /// The end of ADR-0400 §7 a host with no agent can run: the settle, on the host's own list
     /// and its loop; the unmount; the drops; the ledger; what is left behind. Neither the audit nor
     /// the published semantics are among them, since nothing collects them: the tree a cost scenario measures
-    /// is audited by the scenario's test over an [`Observed`] connection.
+    /// is audited by the scenario's test over an [`ObservedWindow`] connection.
     fn end(&mut self, checks: &EndChecks) -> Vec<UnpassedCheck> {
         let mut unpassed = Vec::new();
         if self.host.is_none() {
@@ -754,20 +826,25 @@ impl Ends for Headless<Unobserved> {
 }
 
 impl<S> VirtualClock for Headless<S> {
-    fn advance(&mut self, by: Duration) -> Result<Advanced, CallError> {
+    fn advance(&mut self, by: Duration) -> Result<ClockAdvance, CallError> {
         self.raise_contained_panic();
         let host = self.host.as_mut().ok_or_else(ended)?;
         let before = host.sink().submits();
         self.advanced.clear();
         let mut left = by;
-        while !left.is_zero() {
+        // A move by zero is one frame too: it shows what was asked since the last one, at the
+        // same time, and a run started since then counts from here.
+        loop {
             let step = left.min(FRAME);
             host.pump_reported_into(step, &mut self.per_frame);
             self.advanced += &self.per_frame;
             left = left.saturating_sub(step);
+            if left.is_zero() {
+                break;
+            }
         }
         let frames = host.sink().submits().saturating_sub(before);
-        Ok(Advanced::new(frames))
+        Ok(ClockAdvance::new(frames))
     }
 }
 
@@ -822,7 +899,7 @@ mod tests {
 
     /// What [`WindowKeeper`] took from the window it is built in.
     #[derive(Default)]
-    struct Kept {
+    struct WindowHandles {
         window: Option<flui_view::WindowHandle>,
         background: Option<flui_view::background::Background>,
     }
@@ -830,7 +907,7 @@ mod tests {
     /// Keeps the handle of the window it is built in and the application's background work,
     /// so the test closes that window and queues work as the application would.
     #[derive(Clone, flui_view::StatefulView)]
-    struct WindowKeeper(Rc<RefCell<Kept>>);
+    struct WindowKeeper(Rc<RefCell<WindowHandles>>);
 
     struct WindowKept;
 
@@ -861,9 +938,9 @@ mod tests {
     /// A mounted [`WindowKeeper`] whose window the application closed while a second window
     /// keeps the runtime running, and what it kept.
     fn closed_while_another_stays_open(
-        before_close: impl FnOnce(&mut crate::host::HeadlessHost, &Kept),
-    ) -> (Headless<super::Observed>, Rc<RefCell<Kept>>) {
-        let kept = Rc::new(RefCell::new(Kept::default()));
+        before_close: impl FnOnce(&mut crate::host::HeadlessHost, &WindowHandles),
+    ) -> (Headless<super::ObservedWindow>, Rc<RefCell<WindowHandles>>) {
+        let kept = Rc::new(RefCell::new(WindowHandles::default()));
         let mut connection =
             Headless::mount(WindowKeeper(Rc::clone(&kept)), &TestWindow::default());
         let host = connection

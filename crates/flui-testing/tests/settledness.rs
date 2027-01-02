@@ -20,13 +20,13 @@ use flui_protocol::wait::{
     WaitOutcome, WaitParams,
 };
 use flui_runtime::owner_turn::{CloseRequestHandler, CloseResponse};
-use flui_runtime::settledness::Unsettled;
+use flui_runtime::settledness::UnsettledCauses;
 use flui_runtime::ui_runtime::DEFAULT_REFRESH_PERIOD;
 use flui_scheduler::Instant;
+use flui_testing::fixture::SharedSignal;
 use flui_testing::host::{
     HeadlessDevAgent, HeadlessHost, HeadlessWindow, HeadlessWindowId, UnshownFrame,
 };
-use flui_testing::widgets::SharedSignal;
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_view::background::BackgroundCapability;
 use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook, WindowLease};
@@ -278,26 +278,26 @@ impl ViewState<Awaiting> for AwaitingState {
 
 /// A widget that shows the number a test sets.
 #[derive(Clone, StatefulView)]
-struct Shown {
+struct NumberText {
     number: SharedSignal<u32>,
 }
 
-struct ShownState {
+struct NumberTextState {
     number: Signal<u32>,
 }
 
-impl StatefulView for Shown {
-    type State = ShownState;
+impl StatefulView for NumberText {
+    type State = NumberTextState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        ShownState {
+        NumberTextState {
             number: self.number.bind(ctx),
         }
     }
 }
 
-impl ViewState<Shown> for ShownState {
-    fn build(&self, _view: &Shown, ctx: &dyn BuildContext) -> impl IntoView {
+impl ViewState<NumberText> for NumberTextState {
+    fn build(&self, _view: &NumberText, ctx: &dyn BuildContext) -> impl IntoView {
         SizedBox::square(f64::from(self.number.get(ctx)))
     }
 }
@@ -362,8 +362,11 @@ fn two_windows(
 }
 
 /// The windows the list names for `reason`, in order.
-fn windows_named(unsettled: &Unsettled, reason: UnsettledReason) -> Vec<Option<WindowId>> {
-    unsettled
+fn windows_named(
+    unsettled_causes: &UnsettledCauses,
+    reason: UnsettledReason,
+) -> Vec<Option<WindowId>> {
+    unsettled_causes
         .causes()
         .filter(|cause| cause.reason == reason)
         .map(|cause| cause.window)
@@ -454,7 +457,7 @@ fn written_rows() -> Vec<Row> {
                 let number = SharedSignal::new(10);
                 let mut served = Served::mounted(
                     HeadlessWindow::new(40, 40),
-                    &Shown {
+                    &NumberText {
                         number: number.clone(),
                     },
                 );
@@ -605,7 +608,7 @@ fn covered_with_a_change() -> Served {
     let number = SharedSignal::new(10);
     let mut served = Served::mounted(
         HeadlessWindow::new(40, 40).with_occlusion_reports(),
-        &Shown {
+        &NumberText {
             number: number.clone(),
         },
     );
@@ -658,7 +661,7 @@ fn the_host_settle_and_wait_settled_agree_on_every_cause() {
 fn check(row: &Row, seen: &RefCell<Vec<UnsettledReason>>) {
     let mut served = (row.state)();
     let label = format!("{:?}/{:?}", row.reason, row.cleared_by);
-    let listed = served.host.unsettled();
+    let listed = served.host.unsettled_causes();
     let listed_causes: Vec<UnsettledCause> = listed.causes().cloned().collect();
     seen.borrow_mut()
         .extend(listed_causes.iter().map(|cause| cause.reason));
@@ -710,9 +713,9 @@ fn held_background_work_never_wakes_the_loop_and_ends_a_false_wait_idle() {
         .expect("the headless host runs background work");
     served.host.hold_background();
     assert!(
-        served.host.unsettled().is_empty(),
+        served.host.unsettled_causes().is_empty(),
         "a hold with nothing queued keeps nothing: {:?}",
-        served.host.unsettled().causes().collect::<Vec<_>>()
+        served.host.unsettled_causes().causes().collect::<Vec<_>>()
     );
     let _task = background.compute(|| 1);
     assert_eq!(
@@ -830,7 +833,7 @@ fn a_wait_on_the_virtual_clock_reaches_each_deadline_exactly() {
 fn a_redraw_while_a_retry_is_armed_wakes_at_the_retry() {
     let number = SharedSignal::new(10);
     let mut host = HeadlessHost::new(HeadlessWindow::new(40, 40));
-    host.attach(&Shown {
+    host.attach(&NumberText {
         number: number.clone(),
     })
     .expect("a fresh host has no root");
@@ -846,7 +849,7 @@ fn a_redraw_while_a_retry_is_armed_wakes_at_the_retry() {
         .expect("the headless window takes every frame");
 
     let cleared_by = |host: &HeadlessHost, reason| {
-        let listed = host.unsettled();
+        let listed = host.unsettled_causes();
         let found = listed.causes().find(|cause| cause.reason == reason);
         let Some(cause) = found else {
             panic!(
@@ -920,7 +923,7 @@ fn a_pump_answers_its_settled_waits_behind_the_frame_s_failure() {
         let number = SharedSignal::new(10);
         let mut served = Served::mounted(
             HeadlessWindow::new(40, 40),
-            &Shown {
+            &NumberText {
                 number: number.clone(),
             },
         );
@@ -1069,7 +1072,7 @@ fn a_hidden_window_is_named_for_no_frame_whether_or_not_another_window_animates(
     let number = SharedSignal::new(10);
     let spinning = SharedSignal::new(true);
     let (mut served, _, [hidden_id, animating_id]) = two_windows(
-        &Shown {
+        &NumberText {
             number: number.clone(),
         },
         &Spinning {
@@ -1085,7 +1088,7 @@ fn a_hidden_window_is_named_for_no_frame_whether_or_not_another_window_animates(
     let answer_on_hidden = |served: &mut Served, phase: &str| {
         let named: Vec<_> = served
             .host
-            .unsettled()
+            .unsettled_causes()
             .causes()
             .filter(|cause| cause.window == Some(hidden_id))
             .cloned()
@@ -1107,7 +1110,7 @@ fn a_hidden_window_is_named_for_no_frame_whether_or_not_another_window_animates(
     };
 
     assert!(
-        windows_named(&served.host.unsettled(), UnsettledReason::Ticker)
+        windows_named(&served.host.unsettled_causes(), UnsettledReason::Ticker)
             .contains(&Some(animating_id)),
         "the other window animates"
     );
@@ -1124,7 +1127,7 @@ fn a_hidden_window_is_named_for_no_frame_whether_or_not_another_window_animates(
     assert!(
         served
             .host
-            .unsettled()
+            .unsettled_causes()
             .causes()
             .any(|cause| cause.window == Some(hidden_id)),
         "seen again, the window is named for its frame"
@@ -1159,7 +1162,7 @@ fn a_woken_task_is_listed_for_the_application_whatever_a_window_holds() {
                 let awaiting = Awaiting::new(parked);
                 let resolved = Rc::clone(&awaiting.resolved);
                 let (mut served, _, _) = two_windows(
-                    &Shown {
+                    &NumberText {
                         number: number.clone(),
                     },
                     &awaiting,
@@ -1169,14 +1172,20 @@ fn a_woken_task_is_listed_for_the_application_whatever_a_window_holds() {
                 let _ = served.host.pump(FRAME);
                 number.set(12);
                 assert!(
-                    windows_named(&served.host.unsettled(), UnsettledReason::FrameScheduled)
-                        .is_empty(),
+                    windows_named(
+                        &served.host.unsettled_causes(),
+                        UnsettledReason::FrameScheduled
+                    )
+                    .is_empty(),
                     "the frame the hidden window's change scheduled is listed for nobody"
                 );
                 let _ = served.host.pump(FRAME);
                 assert!(
-                    windows_named(&served.host.unsettled(), UnsettledReason::PendingWork)
-                        .is_empty(),
+                    windows_named(
+                        &served.host.unsettled_causes(),
+                        UnsettledReason::PendingWork
+                    )
+                    .is_empty(),
                     "the hidden window's work is named for no frame"
                 );
                 served.kept.push(Box::new(number));
@@ -1201,14 +1210,14 @@ fn a_woken_task_is_listed_for_the_application_whatever_a_window_holds() {
         let parked = Parked::default();
         let (mut served, resolved) = (row.state)(&parked);
         assert!(
-            served.host.unsettled().is_empty(),
+            served.host.unsettled_causes().is_empty(),
             "{}: nothing is listed before the task wakes: {:?}",
             row.name,
-            served.host.unsettled().causes().collect::<Vec<_>>()
+            served.host.unsettled_causes().causes().collect::<Vec<_>>()
         );
         parked.release();
         assert_eq!(
-            windows_named(&served.host.unsettled(), row.reason),
+            windows_named(&served.host.unsettled_causes(), row.reason),
             [None],
             "{}: the woken task is the application's",
             row.name
@@ -1269,7 +1278,7 @@ fn the_list_names_exactly_what_each_state_holds() {
                 let number = SharedSignal::new(10);
                 let mut served = Served::mounted(
                     HeadlessWindow::new(40, 40),
-                    &Shown {
+                    &NumberText {
                         number: number.clone(),
                     },
                 );
@@ -1340,7 +1349,7 @@ fn the_list_names_exactly_what_each_state_holds() {
         let (served, expected) = (row.state)();
         let listed: Listed = served
             .host
-            .unsettled()
+            .unsettled_causes()
             .causes()
             .map(|cause| (cause.reason, cause.cleared_by, cause.window))
             .collect();
@@ -1372,7 +1381,7 @@ fn an_agent_frame_of_one_window_wakes_the_loop_beside_a_window_that_asks_none() 
         .call::<flui_protocol::method::WaitFrames>(params)
         .expect("the inbox has room");
     let _ = served.host.pump(Duration::ZERO);
-    let listed = served.host.unsettled();
+    let listed = served.host.unsettled_causes();
     assert!(
         listed.is_empty(),
         "the agent's frames are no cause: {:?}",
@@ -1422,7 +1431,7 @@ fn a_frame_s_demand_names_the_window_whose_work_it_is() {
         let number = SharedSignal::new(10);
         let (mut served, _, ids) = two_windows(
             &still(),
-            &Shown {
+            &NumberText {
                 number: number.clone(),
             },
         );
@@ -1510,8 +1519,8 @@ fn a_frame_s_demand_names_the_window_whose_work_it_is() {
     let mut wrong = Vec::new();
     for row in rows {
         let (served, [still_id, other_id]) = (row.state)();
-        let unsettled = served.host.unsettled();
-        let named = windows_named(&unsettled, row.reason);
+        let unsettled_causes = served.host.unsettled_causes();
+        let named = windows_named(&unsettled_causes, row.reason);
         let expected = match row.named {
             Named::Other => Some(other_id),
             Named::Application => None,
@@ -1588,7 +1597,7 @@ fn a_runtime_that_sees_no_window_lists_its_deadlines_alone() {
         &Column::new((
             Sleeper::new(Duration::from_secs(60)),
             Ticking,
-            Shown {
+            NumberText {
                 number: number.clone(),
             },
         )),
@@ -1596,7 +1605,7 @@ fn a_runtime_that_sees_no_window_lists_its_deadlines_alone() {
     // The task spawned at the mount sleeps once polled.
     let _ = served.host.pump(FRAME);
     let reasons = |host: &HeadlessHost| {
-        host.unsettled()
+        host.unsettled_causes()
             .causes()
             .map(|cause| cause.reason)
             .collect::<Vec<_>>()
@@ -1640,7 +1649,10 @@ fn a_runtime_that_sees_no_window_lists_its_deadlines_alone() {
 fn a_covered_window_s_frame_request_wakes_the_loop_at_its_instant() {
     let served = covered_with_a_change();
     assert_eq!(
-        windows_named(&served.host.unsettled(), UnsettledReason::FrameRequest),
+        windows_named(
+            &served.host.unsettled_causes(),
+            UnsettledReason::FrameRequest
+        ),
         [Some(served.window().id())],
         "the request names the covered window"
     );
@@ -1715,11 +1727,11 @@ fn a_parked_wait_and_a_held_act_wake_the_loop_at_the_sooner_deadline() {
         let _act = lease.call::<ElementTap>(tap).expect("the inbox has room");
         let _ = served.host.pump(Duration::ZERO);
 
-        let unsettled = served.host.unsettled();
+        let unsettled_causes = served.host.unsettled_causes();
         assert_eq!(
-            unsettled
+            unsettled_causes
                 .next_deadline()
-                .map(|due| due.saturating_duration_since(unsettled.at())),
+                .map(|due| due.saturating_duration_since(unsettled_causes.at())),
             Some(Duration::from_millis(100)),
             "wait {} ms, act {} ms: the sooner deadline",
             row.wait_ms,
@@ -1771,7 +1783,7 @@ fn a_drag_over_a_spring_loaded_target_lists_the_spring_s_deadline() {
     use flui_interaction::events::{PointerKind, make_down_event_for_id, make_move_event_for_id};
     use flui_interaction::ids::PointerId;
     use flui_platform::PlatformInput;
-    use flui_platform::transfer::data::TransferActions;
+    use flui_platform::transfer::TransferActions;
     use flui_widgets::{
         CommandAppearance, DragCommands, Draggable, DropCommands, DropTarget, Text,
     };
@@ -1816,7 +1828,7 @@ fn a_drag_over_a_spring_loaded_target_lists_the_spring_s_deadline() {
         let _ = served.host.pump(FRAME);
     }
 
-    let listed = served.host.unsettled();
+    let listed = served.host.unsettled_causes();
     assert!(
         listed
             .causes()
@@ -1830,7 +1842,7 @@ fn a_drag_over_a_spring_loaded_target_lists_the_spring_s_deadline() {
     // At its wake the spring is work a runner runs a frame for: a wake with nothing due is
     // skipped, and the deadline, still past, wakes the loop again at once.
     let due = |served: &mut Served| {
-        let listed = served.host.unsettled();
+        let listed = served.host.unsettled_causes();
         listed
             .causes()
             .any(|cause| cause.reason == UnsettledReason::PendingWork)
@@ -1893,7 +1905,7 @@ fn an_act_the_agent_holds_asks_for_frames_as_a_wake_not_a_cause() {
         served.host.pump_until_settled(FRAME, 0),
         Ok(0),
         "the host settles while the act is held: {:?}",
-        served.host.unsettled().causes().collect::<Vec<_>>()
+        served.host.unsettled_causes().causes().collect::<Vec<_>>()
     );
     assert_eq!(
         served.host.time_to_next_frame(),
@@ -1923,7 +1935,7 @@ fn a_retry_holds_only_its_own_window_s_causes() {
     let number = SharedSignal::new(10);
     let spinning = SharedSignal::new(false);
     let (mut served, animating, [retrying_id, animating_id]) = two_windows(
-        &Shown {
+        &NumberText {
             number: number.clone(),
         },
         &Spinning {
@@ -1947,7 +1959,7 @@ fn a_retry_holds_only_its_own_window_s_causes() {
         .expect("the headless window takes every frame");
     served.host.request_frame();
 
-    let listed = served.host.unsettled();
+    let listed = served.host.unsettled_causes();
     let cleared_by = |reason, window| {
         listed
             .causes()
@@ -1993,7 +2005,7 @@ fn a_window_opened_with_nothing_to_show_keeps_the_loop_asleep() {
         .pump_until_settled(FRAME, 8)
         .expect("a still root settles");
     let _opened = served.host.open_window(HeadlessWindow::new(40, 40));
-    let listed = served.host.unsettled();
+    let listed = served.host.unsettled_causes();
     assert!(
         listed.is_empty(),
         "nothing is listed: {:?}",

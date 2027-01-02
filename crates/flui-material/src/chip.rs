@@ -950,23 +950,13 @@ fn build_chip_row(
     label_style: TextStyle,
     label_padding: EdgeInsets,
     delete: Option<BoxedView>,
-) -> Row {
-    let mut children: Vec<BoxedView> = Vec::new();
-    if let Some(leading) = leading {
-        children.push(leading);
-    }
-    children.push(
-        Flexible::new(Padding::new(label_padding).child(DefaultTextLimits::new(
-            1,
-            TextOverflow::Ellipsis,
-            DefaultTextStyle::new(label_style, label),
-        )))
-        .boxed(),
-    );
-    if let Some(delete) = delete {
-        children.push(delete);
-    }
-    Row::new(children)
+) -> impl View + Clone {
+    let label = Flexible::new(Padding::new(label_padding).child(DefaultTextLimits::new(
+        1,
+        TextOverflow::Ellipsis,
+        DefaultTextStyle::new(label_style, label),
+    )));
+    Row::new((leading, label, delete))
         .main_axis_size(MainAxisSize::Min)
         .cross_axis_alignment(CrossAxisAlignment::Center)
 }

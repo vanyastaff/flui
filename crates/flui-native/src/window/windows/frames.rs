@@ -21,8 +21,8 @@ use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
 use super::frame_timing::{RefreshTiming, refresh_timing};
 use super::proc::{REQUEST_FRAME, WindowContext, WindowPost};
 use crate::owner::frame_asked::FrameAsked;
-use crate::owner::frame_hold::{Begun, FrameHold, RoomWait};
-use crate::owner::frame_lead::{Asked, ChainState};
+use crate::owner::frame_hold::{FrameHold, FrameStart, RoomWait};
+use crate::owner::frame_lead::{ChainState, StartQuery};
 use crate::owner::frame_pace::FramePace;
 use crate::owner::frame_timing::frame_request_of;
 use crate::owner::windows::WindowIdentity;
@@ -96,7 +96,7 @@ pub(crate) struct FrameRoom {
     chain: Arc<SwapChainRoom>,
     wait: RefCell<RoomWait>,
     /// How the frame started that the window is about to be asked for.
-    started: Cell<Option<Begun>>,
+    started: Cell<Option<FrameStart>>,
 }
 
 impl FrameRoom {
@@ -126,7 +126,7 @@ impl FrameRoom {
         if presents {
             return self.chain.holds(&mut wait, wanted, now);
         }
-        let asked = Asked {
+        let start_query = StartQuery {
             chain: ChainState::Unawaited,
             refreshed: None,
             left: None,
@@ -134,29 +134,29 @@ impl FrameRoom {
             wanted,
             drawn_between: false,
         };
-        wait.hold(asked, [], now)
+        wait.hold(start_query, [], now)
     }
 
     /// A frame starts at `now` in a window of that `pace`: with room in the chain, or without
     /// once its grace is over.
-    fn starts(&self, now: Instant, pace: Option<FramePace>) {
-        let begun = self.wait.borrow_mut().starts(pace, now);
-        self.started.set(Some(begun));
-        self.chain.frame_starts(begun, now);
+    fn on_frame_started(&self, now: Instant, pace: Option<FramePace>) {
+        let frame_start = self.wait.borrow_mut().start_frame(pace, now);
+        self.started.set(Some(frame_start));
+        self.chain.on_frame_started(frame_start, now);
     }
 }
 
-/// The request of a frame that starts now as `begun` says, where that knows its refresh; with the
-/// compositor's last and next one, where the desktop window manager reports them, and the event
+/// The request of a frame that starts now as `frame_start` says, where that knows its refresh; with
+/// the compositor's last and next one, where the desktop window manager reports them, and the event
 /// clock's reading otherwise.
-fn frame_request(begun: Option<Begun>) -> FrameRequest {
+fn frame_request(frame_start: Option<FrameStart>) -> FrameRequest {
     let otherwise = || {
         compositor_refresh().map_or_else(crate::frame_request_now, |timing| {
             crate::frame_request_timed(timing.since_refresh, Some(timing.until_refresh))
         })
     };
-    match begun {
-        Some(begun) => frame_request_of(begun, otherwise),
+    match frame_start {
+        Some(frame_start) => frame_request_of(frame_start, otherwise),
         None => otherwise(),
     }
 }
@@ -196,6 +196,9 @@ impl WindowContext {
     /// and next where it waited for none, and the event clock's reading where
     /// DWM reports none either.
     pub(crate) fn request_frame(&self) {
+        if let Some(windows) = self.windows.upgrade() {
+            windows.boost.note_frame(Instant::now());
+        }
         self.dispatch_frame(frame_request(self.frame_room.started.take()));
     }
 
@@ -258,7 +261,7 @@ impl WindowContext {
                     let period = self.snapshot.refresh_period(&self.displays.published());
                     let saves = self.preferences.saves_energy();
                     self.frame_post.asked.take();
-                    room.starts(now, period.map(|period| FramePace::of(period, saves)));
+                    room.on_frame_started(now, period.map(|period| FramePace::of(period, saves)));
                     return true;
                 }
             };

@@ -19,7 +19,7 @@ use flui::view::SignalError;
 use flui_driver::protocol::geometry::{LogicalPoint, LogicalRect, LogicalSize};
 
 use super::{Notice, POINTED};
-use crate::look::{Chosen, Look, SceneNow};
+use crate::look::{ChosenItem, Look, SceneNow};
 use crate::subject::Scene;
 use crate::tree::{Pick, Tree};
 
@@ -209,10 +209,10 @@ impl Picture {
         is_again: bool,
     ) -> Result<(), SignalError> {
         let found = self.nodes_at(ctx, at)?;
-        let chosen = self.look.chosen.peek(ctx, Clone::clone)?;
-        let selected = chosen.and_then(|chosen| match chosen {
-            Chosen::Node(node) => Some(node),
-            Chosen::Frame(_) => None,
+        let chosen_item = self.look.chosen_item.peek(ctx, Clone::clone)?;
+        let selected = chosen_item.and_then(|chosen_item| match chosen_item {
+            ChosenItem::Node(node) => Some(node),
+            ChosenItem::Frame(_) => None,
         });
         let next = selected
             .filter(|_| is_again)

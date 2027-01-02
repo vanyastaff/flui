@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use flui_protocol::method::Addressed;
+use flui_protocol::method::TargetsWindow;
 use flui_protocol::{
     geometry::LogicalPoint, input::ActionSequence, input::InputParams, input::InputSource,
     input::KeyAction, input::PointerAction, input::PointerDevice, input::STEP, tree::WindowId,

@@ -693,7 +693,7 @@ impl FrameRun {
     /// Serializes the most recent frame's layer tree to a stable indented
     /// text form, or returns `"<no layer tree>"` when nothing was painted.
     ///
-    /// Use with `insta::assert_snapshot!` to pin the layer structure over
+    /// Compare it with a text in the test to pin the layer structure over
     /// time. The format is stable across runs (2-decimal floats,
     /// insertion-order children, no hash iteration).
     #[must_use]
@@ -842,7 +842,7 @@ impl PaintRun {
     /// Serializes the painted layer tree to a stable indented text form, or
     /// returns `"<no layer tree>"` when nothing was painted.
     ///
-    /// Use with `insta::assert_snapshot!` to pin layer structure over time.
+    /// Compare it with a text in the test to pin layer structure over time.
     #[must_use]
     pub fn snapshot(&self) -> String {
         super::snapshot::snapshot_tree(self.layer_tree.as_ref())

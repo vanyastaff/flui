@@ -7,7 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Animation primitives for FLUI: controllers, curves, tweens, springs, keyframes and the vsync registry"
+description = "Animation primitives for FLUI: controllers, curves, tweens, springs, keyframes and the animation registry"
 keywords = ["ui", "animation", "flutter", "rust"]
 categories = ["gui"]
 # The integration suites compile as modules of ONE test binary (tests/main.rs);
@@ -70,7 +70,7 @@ name = "animation_bench"
 harness = false
 
 [[bench]]
-name = "vsync_registry"
+name = "animation_registry"
 harness = false
 
 [package.metadata.flui]

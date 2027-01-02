@@ -24,16 +24,17 @@
 - **Superseded-by:** [ADR-0375](ADR-0375-before-the-first-release-a-pull-request-runs-a-fixed-gate-and-no-api-contract-gate.md)
   for the `api/flui.txt` snapshot only (Confirmation): the rule stands and its reader confirms it.
 - **Related:** [ADR-0175](ADR-0175-owner-local-scheduling-and-animation.md) (animation time is the runtime's
-  `Vsync` controllers, not scheduler tickers), [ADR-0083](ADR-0083-one-frame-transaction-in-flui-runtime.md)
+  `AnimationRegistry` controllers, not scheduler tickers), [ADR-0083](ADR-0083-one-frame-transaction-in-flui-runtime.md)
   (one frame transaction), [ADR-0257](ADR-0257-frame-timing-and-latency.md) (where the idle bound
   came from)
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 
 ## Context and problem statement
 
 `UpdateScheduler` carried Flutter's `SchedulerBinding` lanes: one-shot ("transient") frame
 callbacks, persistent frame callbacks, a microtask queue, a priority task queue with an idle
 deadline, and a frame-timings callback lane. FLUI fills none of them. Animation time comes from the
-runtime's `Vsync` controllers (ADR-0175), the pipeline is the closure the runtime hands
+runtime's `AnimationRegistry` controllers (ADR-0175), the pipeline is the closure the runtime hands
 `drive_frame`, deferred work is an async task on the owner's `AsyncDriver`, and per-frame cost is
 `FrameClock`'s `FrameSnapshot`. Outside the scheduler's own tests, no production path registered a
 transient or persistent callback, queued a microtask or a priority task, or subscribed to timings.
@@ -51,7 +52,7 @@ Which phases does a frame have, and which lanes does the scheduler keep?
 
 - One way to do each thing: a second registration path for frame work is the next change's copy.
 - The frame path is synchronous and does only work it has (ADR-0083).
-- Animation reads one clock: the runtime's `Vsync` controllers and `MotionClock` (ADR-0175).
+- Animation reads one clock: the runtime's `AnimationRegistry` controllers and `MotionClock` (ADR-0175).
 - Accepted work is delivered or refused on every exit; a lane nobody fills is a lane whose failure
   paths nobody exercises.
 - Flutter's shape is the reference: its transient callbacks are tickers, its persistent callback
@@ -76,7 +77,7 @@ Option 1.
    without passing through the phase machine.
 2. **The scheduler keeps no other lane.** There is no one-shot or persistent frame callback, no
    microtask queue, no priority task queue and no timings callback. Work for a later frame is an
-   async task (`AsyncDriver::spawn_local`), a dirty mark on the tree, a `Vsync` controller of the
+   async task (`AsyncDriver::spawn_local`), a dirty mark on the tree, an `AnimationRegistry` controller of the
    runtime, or a post-frame callback; the lifecycle listeners and the completion futures stay.
    The agent protocol's unsettled causes name only what the runtime reads: protocol 0.26 drops
    `transient_callbacks` with the lane, and `image_loads` and a cause's `count`, which no
@@ -86,7 +87,7 @@ Option 1.
    in `HostInput::Frame`, so a recording keeps what the platform said; no step of the frame reads
    them, and `FrameClock` keeps no refresh grid of its own.
 4. **The lifecycle alone enables frames.** `frames_enabled` is written only by
-   `handle_app_lifecycle_state_change`, which requests a frame on the disabled→enabled edge; there
+   `handle_app_lifecycle_state_changed`, which requests a frame on the disabled→enabled edge; there
    is no public setter. `ensure_visual_update` honours it, `request_frame` does not.
 
 ### Consequences
@@ -97,7 +98,7 @@ Option 1.
   second clock.
 - Good, because a host no longer computes an idle deadline per frame.
 - Bad, because a port of Flutter code that called `scheduleFrameCallback` or `scheduleTask` is
-  rewritten against a `Vsync` controller or an async task.
+  rewritten against an `AnimationRegistry` controller or an async task.
 - Bad, because an app speaking protocol 0.26 refuses an agent client of 0.25 or older, which
   could read a cause the app no longer sends.
 - Neutral, because `target_present` and the presentation reports have no consumer in the frame
@@ -116,7 +117,7 @@ Option 1.
 - `lifecycle_reenable_edge_schedules_exactly_one_frame` pins decision 4.
 - `every_published_schema_is_additive_to_the_next` (flui-protocol) lets 0.26 lose exactly the
   two unsettled reasons and the `count` its `BREAKING` entry names.
-- `callbacks_run_with_no_scheduler_lock_held` destructures the scheduler's state with no trailing
+- `scheduler::lock_discipline_tests` destructures the scheduler's state with no trailing
   `..`, so a lane added back fails to compile there until it is classified.
 
 ## Pros and cons of the options

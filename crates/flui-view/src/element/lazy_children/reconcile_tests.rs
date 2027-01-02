@@ -155,6 +155,7 @@ impl View for PlainBox {
 /// is still reconciled — here its data moved into the band, so it is
 /// relocated rather than rebuilt fresh. Nothing is mounted outside the
 /// band, even when the builder has a view for the index.
+#[test]
 fn keyless_residents_outside_the_band_are_carried_over_not_rebuilt() {
     let mut fx = fixture();
     // Keyless residents at 0 and 1, a keyed one (id 7) at 2; the band
@@ -212,6 +213,7 @@ fn keyless_residents_outside_the_band_are_carried_over_not_rebuilt() {
 /// which the band eviction was to drop. The mover takes the index, and the
 /// other one leaves the tree in this pass: no child stands where the residency
 /// map does not know it.
+#[test]
 fn a_keyed_resident_moves_onto_the_index_of_a_carried_over_one() {
     let mut fx = fixture();
     let plain = [0, 1].map(|index| ensure_at(&mut fx, index, &PlainBox.boxed()));
@@ -276,6 +278,7 @@ impl View for EqualBox {
 /// The sliver is laid out again after a reconcile that did something: one that
 /// moved or evicted a resident, and not one that found every resident in its
 /// place with an equal view.
+#[test]
 fn a_reconcile_reports_what_changes_the_layout() {
     let mut fx = fixture();
     let before = [(4, 1), (5, 2)].map(|(index, id)| {
@@ -328,6 +331,7 @@ impl View for Unmountable {
 /// error view, has given every survivor its new index in the render tree as
 /// well as in the map, so the layout that comes before the retry finds one
 /// child an index.
+#[test]
 fn a_reconcile_that_stops_has_moved_every_survivor() {
     let mut fx = fixture();
     let moved = seed(&mut fx, &[(4, 1), (5, 2), (6, 3)]);
@@ -420,6 +424,7 @@ fn reconcile_from(
 /// The keyless resident at the render object's kept index is reconciled
 /// like an in-band one, so its data reaches it; its keyless neighbour
 /// outside the band is carried over, unbuilt.
+#[test]
 fn the_kept_index_is_rebuilt_not_carried_over() {
     let mut fx = fixture();
     let plain = [0, 1].map(|index| ensure_at(&mut fx, index, &PlainBox.boxed()));
@@ -447,6 +452,7 @@ fn the_kept_index_is_rebuilt_not_carried_over() {
 /// A view of another type at the kept index replaces its resident in the
 /// pass that built it, though the index lies outside the band: the eviction
 /// spares the kept index, so the view is mounted as an in-band one is.
+#[test]
 fn the_kept_index_is_mounted_outside_the_band() {
     let mut fx = fixture();
     let old = ensure_at(&mut fx, 0, &PlainBox.boxed());
@@ -487,6 +493,7 @@ fn lazy_host_fixture() -> Fixture {
 /// A hold taken while the reconcile runs, as a `did_update_view` or a build takes one, keeps its
 /// child through the eviction of the same service: the eviction resolves the holds again. The
 /// unheld child beside it goes.
+#[test]
 fn the_eviction_spares_a_child_held_during_the_reconcile() {
     let mut fx = lazy_host_fixture();
     let held = ensure_at(&mut fx, 0, &PlainBox.boxed());
@@ -520,41 +527,4 @@ fn the_eviction_spares_a_child_held_during_the_reconcile() {
         "the held child is kept"
     );
     assert_eq!(child_at(&fx.children, 1), None);
-}
-
-#[test]
-fn sparse_reconcile_containment_matrix() {
-    crate::table_test::run_table(
-        "sparse_reconcile_containment_matrix",
-        &[
-            (
-                "keyless_residents_outside_the_band_are_carried_over_not_rebuilt",
-                keyless_residents_outside_the_band_are_carried_over_not_rebuilt as fn(),
-            ),
-            (
-                "a_keyed_resident_moves_onto_the_index_of_a_carried_over_one",
-                a_keyed_resident_moves_onto_the_index_of_a_carried_over_one as fn(),
-            ),
-            (
-                "a_reconcile_that_stops_has_moved_every_survivor",
-                a_reconcile_that_stops_has_moved_every_survivor as fn(),
-            ),
-            (
-                "a_reconcile_reports_what_changes_the_layout",
-                a_reconcile_reports_what_changes_the_layout as fn(),
-            ),
-            (
-                "the_kept_index_is_rebuilt_not_carried_over",
-                the_kept_index_is_rebuilt_not_carried_over as fn(),
-            ),
-            (
-                "the_kept_index_is_mounted_outside_the_band",
-                the_kept_index_is_mounted_outside_the_band as fn(),
-            ),
-            (
-                "the_eviction_spares_a_child_held_during_the_reconcile",
-                the_eviction_spares_a_child_held_during_the_reconcile as fn(),
-            ),
-        ],
-    );
 }

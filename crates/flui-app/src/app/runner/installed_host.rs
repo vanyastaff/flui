@@ -93,10 +93,10 @@ struct Installing(RefCell<Vec<Rc<ListedWindow>>>);
 struct ListedWindow(Weak<dyn flui_platform::PlatformWindow>);
 
 impl Installing {
-    fn list(self: &Rc<Self>, window: &InstallationWindow) -> Listed {
+    fn list(self: &Rc<Self>, window: &InstallationWindow) -> InstallingEntry {
         let entry = Rc::new(ListedWindow(Rc::downgrade(window.native())));
         self.0.borrow_mut().push(Rc::clone(&entry));
-        Listed {
+        InstallingEntry {
             list: Rc::clone(self),
             entry,
         }
@@ -119,12 +119,12 @@ impl Installing {
 ///
 /// It goes before the window does: a window that closes while it is listed would be told that the
 /// application may not exit, and nothing would ask again.
-struct Listed {
+struct InstallingEntry {
     list: Rc<Installing>,
     entry: Rc<ListedWindow>,
 }
 
-impl Drop for Listed {
+impl Drop for InstallingEntry {
     fn drop(&mut self) {
         let mut listed = self.list.0.borrow_mut();
         listed.retain(|entry| !Rc::ptr_eq(entry, &self.entry));
@@ -153,7 +153,7 @@ impl Drop for Answer {
 pub(super) struct WindowHalf {
     // Field order is significant, here and in the receipt: a value that is only dropped leaves the
     // list and answers before its window is discarded.
-    listed: Listed,
+    installing_entry: InstallingEntry,
     answer: Answer,
     native: PreparedNativeWindow,
     initial: InstallInitialization,
@@ -192,7 +192,7 @@ impl SplitInstall {
             closed: window.cancellation(),
         };
         let native = WindowHalf {
-            listed: host.0.installing.list(&window),
+            installing_entry: host.0.installing.list(&window),
             answer: Answer(result),
             native,
             initial,
@@ -223,11 +223,11 @@ impl NativeInstall for WindowHalf {
             initial,
             native,
             answer,
-            listed,
+            installing_entry,
             host: _,
         } = *self;
         if window.is_closed() {
-            drop(listed);
+            drop(installing_entry);
             answer.settle(Err(InstallError::WindowClosed));
             drop(prepared);
             return None;
@@ -236,14 +236,14 @@ impl NativeInstall for WindowHalf {
         let permit = match host.logical.publication(prepared) {
             Ok(permit) => permit,
             Err(refused) => {
-                drop(listed);
+                drop(installing_entry);
                 answer.settle(Err(InstallError::Logical(refused.error)));
                 drop(refused);
                 return None;
             }
         };
         if let Err((error, native)) = host.native.publish(address, native) {
-            drop(listed);
+            drop(installing_entry);
             answer.settle(Err(InstallError::Native(error)));
             drop(permit);
             drop(native);
@@ -254,7 +254,7 @@ impl NativeInstall for WindowHalf {
         Some(CommittedInstall {
             initial,
             receipt: Box::new(WindowReceipt {
-                listed,
+                installing_entry,
                 answer,
                 address,
                 window,
@@ -269,10 +269,10 @@ impl NativeInstall for WindowHalf {
             initial: _,
             native,
             answer,
-            listed,
+            installing_entry,
             host: _,
         } = *self;
-        drop(listed);
+        drop(installing_entry);
         answer.settle(Err(InstallError::Logical(PublicationError::Closed)));
         drop(prepared);
         drop(native);
@@ -282,7 +282,7 @@ impl NativeInstall for WindowHalf {
 
 /// A published window whose initialization has not been settled.
 struct WindowReceipt {
-    listed: Listed,
+    installing_entry: InstallingEntry,
     answer: Answer,
     address: PresentationAddress,
     window: InstallationWindow,
@@ -296,10 +296,10 @@ impl InstallReceipt for WindowReceipt {
             mut window,
             address,
             answer,
-            listed,
+            installing_entry,
             host,
         } = *self;
-        drop(listed);
+        drop(installing_entry);
         // The turn that finishes this is the host's own.
         let Some(host) = host.upgrade() else {
             return;
@@ -680,6 +680,9 @@ impl OwnerEffects for HostState {
                 if turn_recovery == RecoveryState::Healthy && !first.is_held() {
                     first.contain(super::main_window::drive_main_window);
                 }
+            }
+            if turn_recovery == RecoveryState::Healthy && !first.is_held() {
+                first.contain(super::host::answer_settled_waits);
             }
         }
         first.resume();

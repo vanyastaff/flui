@@ -89,7 +89,7 @@ use std::sync::{Arc, Weak};
 use flui_foundation::geometry::{Bounds, DevicePixelRatio};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{PopupId, PressId};
-use flui_platform::transfer::data::DragTransport;
+use flui_platform::transfer::DragTransport;
 use flui_platform::{
     DisplayRevision, DisplaySnapshot, SessionEndAnswer, SessionEndPhase, SystemNotice,
     SystemPreferences, WindowId,
@@ -413,7 +413,7 @@ pub(crate) trait LoopDrag: DragTransport {
     /// its requests [`TransferError::SourceGone`], and the `INCR` answers
     /// the session wrote to it are let go of.
     ///
-    /// [`TransferError::SourceGone`]: flui_platform::transfer::data::TransferError::SourceGone
+    /// [`TransferError::SourceGone`]: flui_platform::transfer::TransferError::SourceGone
     fn window_destroyed(&self, window: xproto::Window);
 
     /// The windows whose press a session took since the last call, which
@@ -522,7 +522,7 @@ pub(crate) trait LoopInput: KeyTypist {
 
     /// A run of one pointer's motions over one window, delivered as one move
     /// through them; `true` when it was input's alone.
-    fn motions(&self, run: &Heard<'_>) -> bool;
+    fn motions(&self, run: &CoalescedEvent<'_>) -> bool;
 
     /// The turn's events are heard: what they marked changed and left to be
     /// read once (the keymap) is read now.
@@ -1227,7 +1227,7 @@ impl X11Loop {
     /// Hand one event to the features that hear it, in their order: a run
     /// of motions is its last to every feature but the input, which reads
     /// the whole run.
-    fn hear(&self, heard: &Heard<'_>) {
+    fn hear(&self, heard: &CoalescedEvent<'_>) {
         let event = heard.event();
         if let Event::Error(error) = event {
             // A request on a window the server no longer has (a property
@@ -1312,7 +1312,7 @@ impl X11Loop {
             };
             if crate::owner::single_instance::hand_on_forwarded(
                 &self.app,
-                forwarded.opened(),
+                forwarded.opened_items(),
                 delivery,
                 || self.windows.shows_any(),
             ) {
@@ -1433,12 +1433,12 @@ fn read_turn_events<S: WaitSource>(
 /// One event of a turn as the features hear it, with the motions a pointer
 /// made on its way to it. Only [`heard_events`] makes one.
 #[derive(Debug)]
-pub(crate) struct Heard<'a> {
+pub(crate) struct CoalescedEvent<'a> {
     passed: &'a [Event],
     last: &'a Event,
 }
 
-impl<'a> Heard<'a> {
+impl<'a> CoalescedEvent<'a> {
     /// The motions before the last that one pointer made over one window with
     /// nothing between them, oldest first; none for any other event.
     pub(crate) fn passed(&self) -> &'a [Event] {
@@ -1455,11 +1455,11 @@ impl<'a> Heard<'a> {
 /// pointer's motions as its last: every feature hears where the pointer is,
 /// once, and the input alone reads what it passed through. Any other event
 /// between two motions keeps them apart, so nothing is heard out of its order.
-fn heard_events(events: &[Event]) -> impl Iterator<Item = Heard<'_>> {
+fn heard_events(events: &[Event]) -> impl Iterator<Item = CoalescedEvent<'_>> {
     events
         .chunk_by(one_pointers_motions)
         .filter_map(<[Event]>::split_last)
-        .map(|(last, passed)| Heard { passed, last })
+        .map(|(last, passed)| CoalescedEvent { passed, last })
 }
 
 /// Whether `later` is the next motion of the pointer that made `earlier`:
@@ -1778,7 +1778,7 @@ mod tests {
         platform: &crate::X11Platform,
     ) -> (std::rc::Rc<dyn crate::host_window::HostWindow>, u32) {
         use flui_platform::WindowOptions;
-        use flui_testing::window_handler::RecordingWindowHandler;
+        use flui_platform::testing::RecordingWindowHandler;
         use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 
         use crate::platform::Platform as _;
@@ -1938,9 +1938,9 @@ mod tests {
         use std::cell::RefCell;
         use std::rc::{Rc, Weak};
 
+        use flui_platform::testing::RecordingWindowHandler;
         use flui_platform::{WindowCommand, WindowOptions};
         use flui_testing::window_commands::AdmitAndApply as _;
-        use flui_testing::window_handler::RecordingWindowHandler;
         use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
         use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _};
 

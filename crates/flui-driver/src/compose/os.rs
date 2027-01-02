@@ -104,7 +104,7 @@ pub(super) fn perform(
         _ => Announcement::new(devices_of(&events), played(&events), isolation),
     };
     driver.announce_once(|| announcement.to_string());
-    let expected = Expected::of(&events);
+    let expected = ExpectedDelivery::of(&events);
     let tree_before = match snapshot {
         Snapshot::Delta => Some(TreeSnapshot::new(window, tree(driver, window)?)),
         _ => None,
@@ -187,15 +187,15 @@ fn counted(driver: &mut Driver, window: WindowId) -> Result<Journal> {
     driver.agent::<method::InputJournal>(params, Duration::ZERO)
 }
 
-/// What the input `expected` stands for did, by what `window` was delivered since `before`: waits
-/// for all of it to arrive, at most [`DELIVERED_WITHIN`].
+/// What the input `expected_delivery` stands for did, by what `window` was delivered since
+/// `before`: waits for all of it to arrive, at most [`DELIVERED_WITHIN`].
 fn arrived(
     driver: &mut Driver,
     window: WindowId,
-    expected: &Expected,
+    expected_delivery: &ExpectedDelivery,
     before: &Journal,
 ) -> Result<ActOutcome> {
-    let held = match expected.condition(before) {
+    let held = match expected_delivery.condition(before) {
         Some(condition) => {
             wait_until(driver, window, condition, DELIVERED_WITHIN)?.end == WaitEnd::Satisfied
         }
@@ -209,10 +209,10 @@ fn arrived(
     };
     // The last of it can arrive as the wait ends, so what the wait did not see is looked for once
     // more.
-    let effect = if held || expected.arrived(before, &after) {
+    let effect = if held || expected_delivery.arrived(before, &after) {
         Effect::new(EffectKind::Ran)
     } else {
-        Effect::new(EffectKind::MayHaveRun).detail(expected.delivered(before, &after))
+        Effect::new(EffectKind::MayHaveRun).detail(expected_delivery.delivered(before, &after))
     };
     let mut outcome = ActOutcome::new(InputPath::Os, effect);
     outcome.observed = (after.last > before.last).then(|| JournalSpan {
@@ -231,14 +231,14 @@ fn arrived(
 ///   that scrolling arrived, not that all of it did;
 /// - moves, pauses and the steps of a composition count nothing.
 #[derive(Default)]
-struct Expected {
+struct ExpectedDelivery {
     /// Of each kind, how many.
     counts: Vec<InputCount>,
     /// How much text, in UTF-16 code units, a line break as the one key that types it.
     typed: u64,
 }
 
-impl Expected {
+impl ExpectedDelivery {
     fn of(events: &[OsEvent]) -> Self {
         let mut expected = Self::default();
         // The keys held after the events counted so far.

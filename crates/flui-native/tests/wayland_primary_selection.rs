@@ -18,11 +18,11 @@ fn main() {
 }
 
 #[cfg(target_os = "linux")]
-#[path = "support/sway_x11.rs"]
+#[path = "common/sway_x11.rs"]
 mod sway_x11;
 
 #[cfg(target_os = "linux")]
-#[path = "support/wayland_clients.rs"]
+#[path = "common/wayland_clients.rs"]
 mod wayland_clients;
 
 #[cfg(target_os = "linux")]
@@ -204,7 +204,7 @@ mod cases {
             let window = platform
                 .open_window(
                     flui_platform::WindowOptions::default().title("opened by a drop"),
-                    flui_testing::window_handler::RecordingWindowHandler::new() as _,
+                    flui_platform::testing::RecordingWindowHandler::new() as _,
                 )
                 .expect("a window opens from a dropped capture");
             window.close_for_cleanup();

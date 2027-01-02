@@ -19,8 +19,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
+use flui_foundation::testing::goals::Goals;
 use flui_foundation::{RenderId, Variable};
-use flui_layer::{Layer, ResyncReason};
+use flui_layer::{Layer, ResyncReason, StaysWithin};
 use flui_objects::{
     RenderBlendGroup, RenderColorFiltered, RenderImageFiltered, RenderOpacity,
     RenderRepaintBoundary, RenderTransform,
@@ -74,8 +75,13 @@ const SIGMAS: [f64; 4] = [0.0, 3.0, 15.0, 100.0];
 /// What a node of the random tree is.
 #[derive(Clone, Debug)]
 enum Kind {
-    /// A leaf that draws a rect from `rise` px above its box, and `stated` px as its bound says.
-    Strip { rise: f64, stated: Option<f64> },
+    /// A leaf that draws a rect of `color` from `rise` px above its box, and `stated` px as its
+    /// bound says.
+    Strip {
+        rise: f64,
+        stated: Option<f64>,
+        color: Color,
+    },
     /// A leaf that clips to its box and fills whatever the clip leaves it.
     Fill,
     /// A repaint boundary of one child.
@@ -176,9 +182,11 @@ fn column(pitch: f64, paints: Paints) -> Column {
                 ctx.with_clip_rect(half, Clip::HardEdge, |ctx| paint(ctx, 20..count));
             }
             Paints::Some => paint(ctx, 8..30),
-            Paints::Apart => (0..count).for_each(|row| ctx.paint_child_in_own_space(row)),
+            Paints::Apart => {
+                (0..count).for_each(|row| ctx.paint_child_in_own_space(row, StaysWithin::ALWAYS));
+            }
             Paints::SomeApart => (0..count).for_each(|row| match row % 2 {
-                0 => ctx.paint_child_in_own_space(row),
+                0 => ctx.paint_child_in_own_space(row, StaysWithin::ALWAYS),
                 _ => ctx.paint_child(row),
             }),
             Paints::Reversed => ctx.paint_children_reverse(),
@@ -217,7 +225,7 @@ fn mode(erases: bool) -> BlendMode {
     }
 }
 
-fn strip(rise: f64, stated: Option<f64>) -> Strip {
+pub(crate) fn strip(rise: f64, stated: Option<f64>) -> Strip {
     Strip {
         paints: Arc::default(),
         rise,
@@ -230,6 +238,7 @@ fn strip(rise: f64, stated: Option<f64>) -> Strip {
         fails: false,
         by_ratio: false,
         stated,
+        color: Color::rgb(255, 0, 0),
     }
 }
 
@@ -303,6 +312,12 @@ impl Model {
         (rise, stated)
     }
 
+    /// The colour of a strip: [`Kind::Strip`].
+    fn color(&mut self) -> Color {
+        let red = u8::try_from(self.rng.next(200)).expect("below 200");
+        Color::rgb(red, 0, 0)
+    }
+
     /// How a node blurs: [`Kind::Blurred`].
     fn blurred(&mut self) -> (f64, bool) {
         (self.one_of(SIGMAS), self.rng.next(4) == 0)
@@ -320,7 +335,15 @@ impl Model {
             0 | 1 if self.rng.next(4) == 0 => (Kind::Fill, 0),
             0 | 1 => {
                 let (rise, stated) = self.risen();
-                (Kind::Strip { rise, stated }, 0)
+                let color = self.color();
+                (
+                    Kind::Strip {
+                        rise,
+                        stated,
+                        color,
+                    },
+                    0,
+                )
             }
             2..=4 => (Kind::Boundary, 1),
             5 => {
@@ -363,7 +386,14 @@ impl Model {
     /// The render objects of `item` and what is under it, each labelled by its number.
     fn spec(&self, item: usize, labels: &[&'static str]) -> TreeNode {
         let node = match &self.items[item].kind {
-            Kind::Strip { rise, stated } => box_node(strip(*rise, *stated)),
+            Kind::Strip {
+                rise,
+                stated,
+                color,
+            } => box_node(Strip {
+                color: *color,
+                ..strip(*rise, *stated)
+            }),
             Kind::Fill => box_node(Strip {
                 flood: true,
                 ruled: false,
@@ -486,7 +516,7 @@ impl Retained {
 
     /// Makes one random edit, of the model and of the retained owner alike.
     fn edit(&mut self) {
-        let roll = self.model.rng.next(35);
+        let roll = self.model.rng.next(45);
         let done = match roll {
             0..=2 => self.mark(),
             3..=5 => self.scroll(),
@@ -502,6 +532,7 @@ impl Retained {
             24..=27 => self.blur(),
             28 | 29 => self.tint(),
             33 | 34 => self.regroup(),
+            35..=44 => self.recolor(),
             _ => self.scale(),
         };
         if let Some(done) = done {
@@ -627,12 +658,40 @@ impl Retained {
             .model
             .pick(|item| matches!(item.kind, Kind::Strip { .. }))?;
         let (rise, stated) = self.model.risen();
-        self.model.items[item].kind = Kind::Strip { rise, stated };
+        if let Kind::Strip {
+            rise: old,
+            stated: bound,
+            ..
+        } = &mut self.model.items[item].kind
+        {
+            (*old, *bound) = (rise, stated);
+        }
         update_render_object::<Strip>(&mut self.owner, self.model.live(item), |strip| {
             (strip.rise, strip.stated) = (rise, stated);
             RenderUpdateImpact::PAINT
         });
         Some(format!("rise {item} to {rise}, stated {stated:?}"))
+    }
+
+    /// Draws one to three strips in other colours: each reaches as far as it did, so that its
+    /// boundary can be painted in place.
+    fn recolor(&mut self) -> Option<String> {
+        let mut done = String::from("recolor");
+        for _ in 0..=self.model.rng.next(3) {
+            let item = self
+                .model
+                .pick(|item| matches!(item.kind, Kind::Strip { .. }))?;
+            let to = self.model.color();
+            if let Kind::Strip { color, .. } = &mut self.model.items[item].kind {
+                *color = to;
+            }
+            update_render_object::<Strip>(&mut self.owner, self.model.live(item), |strip| {
+                strip.color = to;
+                RenderUpdateImpact::PAINT
+            });
+            let _ = write!(done, " {item}");
+        }
+        Some(done)
     }
 
     /// Removes a child of a list, with everything under it.
@@ -741,14 +800,14 @@ impl Retained {
     }
 
     /// What a fresh owner shows of the model's tree.
-    fn afresh(&self) -> (Vec<Seen>, Shown) {
+    fn afresh(&self) -> (Vec<Seen>, SceneSummary) {
         let mut owner = owner();
         let mut scene = SceneHost::new();
         let spec = self.model.spec(0, &self.labels);
         let (root, _) = tree::mount(&mut owner, spec);
         owner.set_root_id(Some(root));
         let _ = scene.run_frame(&mut owner).expect("a fresh owner's frame");
-        (seen(&scene, &owner), Shown::read(&scene, &owner))
+        (seen(&scene, &owner), SceneSummary::read(&scene, &owner))
     }
 }
 
@@ -853,21 +912,20 @@ fn seen(scene: &SceneHost, owner: &PipelineOwner) -> Vec<Seen> {
 
 /// A scene, as far as a retained one that owes no frame and a fresh one have to agree.
 #[derive(Debug, PartialEq)]
-struct Shown {
+struct SceneSummary {
     layers: Vec<(usize, String)>,
-    rects: Vec<Rect<f64>>,
+    rects: Vec<(Rect<f64>, Color)>,
     scene_nodes: usize,
     records: usize,
 }
 
-impl Shown {
+impl SceneSummary {
     fn read(scene: &SceneHost, owner: &PipelineOwner) -> Self {
-        let rects = DrawList::of_scene(Some(scene.version()), |_| true).rects();
         Self {
             layers: scene
                 .frame_tree(owner)
                 .map_or_else(Vec::new, |layers| fingerprint(&layers)),
-            rects: rects.into_iter().map(|(rect, _)| rect).collect(),
+            rects: DrawList::of_scene(Some(scene.version()), |_| true).rects(),
             scene_nodes: scene.version().len(),
             records: owner.boundary_record_count(),
         }
@@ -883,12 +941,23 @@ fn a_retained_scene_is_a_fresh_one_after_random_edits() {
         .map(|item| &*Box::leak(format!("item {item}").into_boxed_str()))
         .collect();
     let (mut hidden, mut boundaries) = (0, 0);
+    let goals = Goals::new();
+    let in_place = goals.must_times(200, "a part was painted in place");
+    let taken_over = goals.must_times(50, "a walk took over a part painted for it");
+    let left = goals.must("a part was taken over with a change in it that its paint did not reach");
+    let apart = goals.must("one boundary was patched in the frame another took its parts over");
     for seed in 0..APART.end {
         let mut retained = Retained::mount(seed, labels.clone());
         for frame in 0..FRAMES {
             let (fresh_seen, fresh) = retained.afresh();
             let after = format!("seed {seed}, frame {frame}, after{}", retained.log);
+            let before = retained.owner.probes();
             retained.frame();
+            let done = retained.owner.probes().since(before);
+            in_place.reach_if(done.parts_painted_in_place > 0);
+            taken_over.reach_if(done.parts_taken_over > 0);
+            left.reach_if(done.parts_taken_over_with_a_change_left > 0);
+            apart.reach_if(done.parts_taken_over > 0 && done.parts_painted_in_place > 0);
             // Of a boundary that a bound says is hidden, the frame before it is left out shows the
             // ink outside the bound.
             if !retained.model.careless {
@@ -905,9 +974,9 @@ fn a_retained_scene_is_a_fresh_one_after_random_edits() {
                 owed += 1;
                 assert!(owed < 4, "{after}: every frame owes another");
             }
-            let shown = Shown::read(&retained.scene, &retained.owner);
+            let scene_summary = SceneSummary::read(&retained.scene, &retained.owner);
             assert_eq!(
-                shown, fresh,
+                scene_summary, fresh,
                 "{after}: the retained scene is not a fresh one of {:#?}",
                 retained.model.items,
             );
@@ -918,7 +987,7 @@ fn a_retained_scene_is_a_fresh_one_after_random_edits() {
                 .filter(|&&item| matches!(retained.model.items[item].kind, Kind::Boundary))
                 .count();
             boundaries += mounted;
-            hidden += mounted - shown.records;
+            hidden += mounted - scene_summary.records;
             for _ in 0..=retained.model.rng.next(3) {
                 retained.edit();
             }

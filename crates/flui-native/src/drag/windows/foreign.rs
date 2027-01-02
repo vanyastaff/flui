@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use flui_foundation::DataTransferId;
 use flui_foundation::sync::CrossThreadMutex;
-use flui_platform::transfer::data::{
+use flui_platform::transfer::{
     DropConclusion, RepresentationDescriptor, TransferError, TransferLimits, TransferPayload,
     TransferRequest,
 };
@@ -89,11 +89,11 @@ pub(super) fn is_foreign(object: &IDataObject) -> bool {
 /// The calling thread's stay in the multithreaded apartment, where a call may
 /// block without a message loop. On a thread that is in an apartment of its
 /// own it changes nothing.
-struct Multithreaded {
+struct MultithreadedApartment {
     entered: bool,
 }
 
-impl Multithreaded {
+impl MultithreadedApartment {
     fn enter() -> Self {
         // SAFETY: no pointer argument; the result says whether this call must
         // be balanced, which `Drop` does.
@@ -102,7 +102,7 @@ impl Multithreaded {
     }
 }
 
-impl Drop for Multithreaded {
+impl Drop for MultithreadedApartment {
     fn drop(&mut self) {
         if self.entered {
             // SAFETY: balances the success of `enter` on this thread: the
@@ -326,7 +326,7 @@ struct LastCalls {
 
 impl Drop for LastCalls {
     fn drop(&mut self) {
-        let _apartment = Multithreaded::enter();
+        let _apartment = MultithreadedApartment::enter();
         if let Some(ending) = self.operation {
             end_operation(self.cookie, ending, self.patience);
         }
@@ -434,7 +434,7 @@ impl ForeignReads {
         let asking = std::thread::Builder::new()
             .name("flui-drop-start".to_owned())
             .spawn(move || {
-                let _apartment = Multithreaded::enter();
+                let _apartment = MultithreadedApartment::enter();
                 dropped.ask_to_outlive(effect);
                 // Nobody listens past the grace.
                 let _ = told.send(());
@@ -522,7 +522,7 @@ impl ReadSource for ForeignReads {
     }
 
     fn read(&self, ticket: NonZeroU64, read: ObjectRead) -> Result<TransferPayload, TransferError> {
-        let _apartment = Multithreaded::enter();
+        let _apartment = MultithreadedApartment::enter();
         let _cancellable = Cancellable::enter(&self.0, ticket);
         let object = read
             .object

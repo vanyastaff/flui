@@ -430,21 +430,16 @@ impl BackParticipant for BackRoot {
             PredictiveBackEvent::Cancelled => {
                 let active = {
                     let mut guard = root.back().predictive_back.borrow_mut();
-                    match &mut *guard {
+                    match std::mem::take(&mut *guard) {
                         PredictiveBackSession::Idle => return false,
-                        PredictiveBackSession::Superseded => {
-                            *guard = PredictiveBackSession::Idle;
-                            return true;
-                        }
-                        PredictiveBackSession::Settling(s) => {
+                        PredictiveBackSession::Superseded => return true,
+                        PredictiveBackSession::Settling(mut s) => {
                             let was_superseded = s.superseded;
                             s.superseded = false;
+                            *guard = PredictiveBackSession::Settling(s);
                             return was_superseded;
                         }
-                        PredictiveBackSession::Active(_) => match std::mem::take(&mut *guard) {
-                            PredictiveBackSession::Active(active) => active,
-                            _ => unreachable!(),
-                        },
+                        PredictiveBackSession::Active(active) => active,
                     }
                 };
                 let mut first = flui_foundation::panic::FirstPanic::new();
@@ -460,21 +455,16 @@ impl BackParticipant for BackRoot {
             PredictiveBackEvent::Committed => {
                 let active = {
                     let mut guard = root.back().predictive_back.borrow_mut();
-                    match &mut *guard {
+                    match std::mem::take(&mut *guard) {
                         PredictiveBackSession::Idle => return false,
-                        PredictiveBackSession::Superseded => {
-                            *guard = PredictiveBackSession::Idle;
-                            return true;
-                        }
-                        PredictiveBackSession::Settling(s) => {
+                        PredictiveBackSession::Superseded => return true,
+                        PredictiveBackSession::Settling(mut s) => {
                             let was_superseded = s.superseded;
                             s.superseded = false;
+                            *guard = PredictiveBackSession::Settling(s);
                             return was_superseded;
                         }
-                        PredictiveBackSession::Active(_) => match std::mem::take(&mut *guard) {
-                            PredictiveBackSession::Active(active) => active,
-                            _ => unreachable!(),
-                        },
+                        PredictiveBackSession::Active(active) => active,
                     }
                 };
                 let mut first = flui_foundation::panic::FirstPanic::new();

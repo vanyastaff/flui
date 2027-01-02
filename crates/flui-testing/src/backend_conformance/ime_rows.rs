@@ -35,13 +35,17 @@ struct Field {
 
 /// What a step leaves in the field: [`Field`] as the table writes it.
 #[derive(Debug, Clone, Copy)]
-struct Expected {
+struct ExpectedField {
     text: &'static str,
     composing: Option<(usize, usize)>,
     caret: usize,
 }
-const fn field(text: &'static str, composing: Option<(usize, usize)>, caret: usize) -> Expected {
-    Expected {
+const fn field(
+    text: &'static str,
+    composing: Option<(usize, usize)>,
+    caret: usize,
+) -> ExpectedField {
+    ExpectedField {
         text,
         composing,
         caret,
@@ -50,7 +54,7 @@ const fn field(text: &'static str, composing: Option<(usize, usize)>, caret: usi
 
 /// The composition and the field after each of its steps: に, にほ, the
 /// candidate 日本, then its commit.
-const COMMITTED: [(CompositionStep, Expected); 4] = [
+const COMMITTED: [(CompositionStep, ExpectedField); 4] = [
     (
         CompositionStep::Preedit {
             text: "に",
@@ -79,7 +83,7 @@ const COMMITTED: [(CompositionStep, Expected); 4] = [
 ];
 
 /// A composition of か, cancelled.
-const CANCELLED: [(CompositionStep, Expected); 2] = [
+const CANCELLED: [(CompositionStep, ExpectedField); 2] = [
     (
         CompositionStep::Preedit {
             text: "か",
@@ -92,12 +96,12 @@ const CANCELLED: [(CompositionStep, Expected); 2] = [
 
 /// The reference store, counting the read-write sessions that change the
 /// field: a session that leaves it as it was is no edit of it.
-struct Counted {
+struct CountingStore {
     store: Rc<InMemoryTextStore>,
     edits: Rc<Cell<usize>>,
 }
 
-impl TextStore for Counted {
+impl TextStore for CountingStore {
     fn status(&self) -> TextStoreStatus {
         self.store.status()
     }
@@ -158,11 +162,11 @@ fn focused<B: BackendUnderTest>(
 ) -> Result<(Rc<InMemoryTextStore>, Rc<Cell<usize>>), RowOutcome> {
     let store = InMemoryTextStore::new(FIELD);
     let edits = Rc::new(Cell::new(0));
-    let counted = Rc::new(Counted {
+    let counting_store = Rc::new(CountingStore {
         store: Rc::clone(&store),
         edits: Rc::clone(&edits),
     });
-    match backend.focus_text_store(counted) {
+    match backend.focus_text_store(counting_store) {
         TextInputPath::Focused => Ok((store, edits)),
         TextInputPath::Gap(gap) => Err(RowOutcome::Gap(gap)),
         TextInputPath::None(why) => Err(RowOutcome::NotApplicable(why)),
@@ -205,7 +209,7 @@ fn read(session: &dyn TextStoreRead) -> Field {
 /// step names, and when `one_session` is set, the step was one edit of it.
 fn compose<B: BackendUnderTest>(
     backend: &mut B,
-    steps: &[(CompositionStep, Expected)],
+    steps: &[(CompositionStep, ExpectedField)],
     one_session: bool,
 ) -> Outcome {
     let (store, edits) = match focused(backend) {
@@ -214,7 +218,7 @@ fn compose<B: BackendUnderTest>(
     };
     for &(
         step,
-        Expected {
+        ExpectedField {
             text,
             composing,
             caret,

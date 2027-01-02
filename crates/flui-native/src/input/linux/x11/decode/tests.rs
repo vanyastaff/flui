@@ -1328,16 +1328,16 @@ fn a_run_of_motions_is_one_move_through_them() {
     /// What a run delivers: each move's position and the positions it
     /// carries, and each scroll's detents.
     #[derive(Debug, PartialEq)]
-    enum Heard {
+    enum DecodedInput {
         Move(f64, Vec<f64>),
         Scroll(f64),
     }
-    let moved = |x: f64, through: &[f64]| Heard::Move(x, through.to_vec());
+    let moved = |x: f64, through: &[f64]| DecodedInput::Move(x, through.to_vec());
     // The positions a long burst's move keeps: the latest before its own.
     let kept = u32::try_from(flui_platform::input::pointer::PointerMove::COALESCED_HISTORY_LIMIT)
         .expect("the limit fits");
     // (case, the run, what the window hears)
-    let table: [(&str, Vec<XiEvent>, Vec<Heard>); 5] = [
+    let table: [(&str, Vec<XiEvent>, Vec<DecodedInput>); 5] = [
         ("one motion", vec![at(1.0)], vec![moved(1.0, &[])]),
         (
             "a burst",
@@ -1354,7 +1354,11 @@ fn a_run_of_motions_is_one_move_through_them() {
                 at(3.0),
                 at(4.0),
             ],
-            vec![moved(2.0, &[1.0]), Heard::Scroll(1.0), moved(4.0, &[3.0])],
+            vec![
+                moved(2.0, &[1.0]),
+                DecodedInput::Scroll(1.0),
+                moved(4.0, &[3.0]),
+            ],
         ),
         (
             "an emulated motion is no input",
@@ -1387,11 +1391,11 @@ fn a_run_of_motions_is_one_move_through_them() {
                 scrolled(0.0, 100.0),
             ],
         );
-        let heard: Vec<Heard> =
+        let decoded_inputs: Vec<DecodedInput> =
             pointer_events(pointers.motions(SURFACE, DevicePixelRatio::ONE, &run))
                 .into_iter()
                 .map(|event| match event {
-                    PointerEvent::Move(movement) => Heard::Move(
+                    PointerEvent::Move(movement) => DecodedInput::Move(
                         movement.current().position.get().x,
                         movement
                             .coalesced()
@@ -1399,11 +1403,11 @@ fn a_run_of_motions_is_one_move_through_them() {
                             .map(|sample| sample.position.get().x)
                             .collect(),
                     ),
-                    PointerEvent::Scroll(scroll) => Heard::Scroll(scroll.delta.y()),
+                    PointerEvent::Scroll(scroll) => DecodedInput::Scroll(scroll.delta.y()),
                     other => panic!("{case}: neither a move nor a scroll: {other:?}"),
                 })
                 .collect();
-        assert_eq!(heard, expected, "{case}");
+        assert_eq!(decoded_inputs, expected, "{case}");
     }
 }
 
@@ -1465,4 +1469,105 @@ fn the_devices_and_valuators_known_are_bounded() {
     assert!(known <= super::MAX_DEVICES, "{known} devices known");
     let scrolls = pointers.devices[&XiSlave(TOUCHPAD)].scrolls.len();
     assert!(scrolls <= super::MAX_VALUATORS, "{scrolls} valuators read");
+}
+
+#[test]
+fn x11_pen_extended_valuators_and_touchscreen_sensors_decode() {
+    let time = EventTime::from_nanos(5);
+    let mut pointers = X11Pointers::new(NativeClock::epoch_only());
+    let axis = |number, label, min, max| Axis {
+        number,
+        label,
+        min,
+        max,
+    };
+    let pen = DeviceDescription {
+        axes: vec![
+            axis(2, AxisLabel::Pressure, 0.0, 1000.0),
+            axis(3, AxisLabel::Distance, 0.0, 64.0),
+            axis(4, AxisLabel::Wheel, 0.0, 100.0),
+            axis(5, AxisLabel::Rotation, 0.0, 360.0),
+        ],
+        ..device(STYLUS, "Wacom Art Pen stylus")
+    };
+    let touch = DeviceDescription {
+        axes: vec![
+            axis(2, AxisLabel::Pressure, 0.0, 255.0),
+            axis(3, AxisLabel::TouchMajor, 0.0, 100.0),
+            axis(4, AxisLabel::TouchMinor, 0.0, 100.0),
+        ],
+        ..screen()
+    };
+    let _ = pointers.devices(&[master(), pen, touch], time);
+
+    let pen_events = pointers.event(
+        SURFACE,
+        DevicePixelRatio::ONE,
+        &XiEvent {
+            valuators: vec![(2, 500.0), (3, 32.0), (4, 75.0), (5, 90.0)],
+            time: at_ms(10),
+            ..event(XiAction::Motion, STYLUS, (15.0, 25.0))
+        },
+    );
+    let pen_move = pen_events
+        .inputs
+        .iter()
+        .find_map(|(_, input)| match input {
+            PlatformInput::Pointer(PointerEvent::Move(m)) => Some(m),
+            _ => None,
+        })
+        .expect("pen move");
+    assert_eq!(
+        pen_move
+            .current()
+            .pressure
+            .map(flui_platform::input::pointer::Pressure::get),
+        Some(0.5)
+    );
+    assert_eq!(
+        pen_move
+            .current()
+            .hover_distance
+            .map(flui_platform::input::pointer::HoverDistance::get),
+        Some(0.5)
+    );
+    assert_eq!(
+        pen_move
+            .current()
+            .tangential_pressure
+            .map(flui_platform::input::pointer::TangentialPressure::get),
+        Some(0.5)
+    );
+    assert!(
+        (pen_move.current().twist.expect("twist").radians() - std::f64::consts::FRAC_PI_2).abs()
+            < 1e-6
+    );
+
+    let touch_events = pointers.event(
+        SURFACE,
+        DevicePixelRatio::ONE,
+        &XiEvent {
+            detail: 1,
+            valuators: vec![(2, 127.5), (3, 18.0), (4, 12.0)],
+            time: at_ms(12),
+            ..event(XiAction::TouchBegin, SCREEN, (30.0, 40.0))
+        },
+    );
+    let touch_down = touch_events
+        .inputs
+        .iter()
+        .find_map(|(_, input)| match input {
+            PlatformInput::Pointer(PointerEvent::Down(d)) => Some(d),
+            _ => None,
+        })
+        .expect("touch down");
+    assert_eq!(
+        touch_down
+            .sample
+            .pressure
+            .map(flui_platform::input::pointer::Pressure::get),
+        Some(0.5)
+    );
+    let size = touch_down.sample.contact_size.expect("contact size").get();
+    assert_eq!((size.width, size.height), (18.0, 12.0));
 }

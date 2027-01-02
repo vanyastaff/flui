@@ -20,7 +20,7 @@ pub use preorder::{Place, Places, Preorder, PreorderWriter, Siblings};
 
 use crate::arguments::ActionForm;
 use crate::version::{PROTOCOL_VERSION, ProtocolVersion};
-use crate::wire::{ActionName, Checked, Role};
+use crate::wire::{ActionName, CheckedState, Role};
 
 /// Why a string is not a handle of the kind asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -282,6 +282,10 @@ impl TreeRevision {
     /// When the revision space is spent, which a window cannot reach at any publish rate:
     /// a revision that stopped growing would let two different trees read as one.
     #[must_use]
+    #[expect(
+        clippy::panic,
+        reason = "a window cannot exhaust 2^64 tree revisions, and wrapping would alias distinct trees"
+    )]
     pub const fn next(self) -> Self {
         match self.0.checked_add(1) {
             Some(next) => Self(next),
@@ -410,7 +414,7 @@ pub struct Node {
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
     )]
-    pub checked: Option<Checked>,
+    pub checked: Option<CheckedState>,
     /// Whether an expandable element is expanded.
     #[cfg_attr(
         feature = "serde",
@@ -671,7 +675,11 @@ impl Tree {
 
 /// `window.snapshot`: a window's semantics tree, or a subtree of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct ReadParams {
@@ -702,7 +710,11 @@ impl ReadParams {
 
 /// How much of a tree a read returns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct ReadQuery {

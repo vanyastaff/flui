@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use flui_foundation::geometry::{DevicePixelRatio, Offset, Rect, Size};
 use flui_foundation::{RenderId, Variable};
+use flui_painting::styling::Color;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::{BoxHitTestContext, BoxLayoutContext, PaintContext};
 use flui_rendering::parent_data::BoxParentData;
@@ -116,6 +117,7 @@ impl Page {
             fails: false,
             by_ratio: false,
             stated: None,
+            color: Color::rgb(255, 0, 0),
         };
         let column = (0..rows).fold(
             box_node(Column::new(STRIP_HEIGHT, draw)).label("column"),
@@ -191,10 +193,11 @@ pub(crate) fn a_repaint_of_a_long_column_looks_at_the_rows_of_the_blocks_in_view
     let mut page = Page::new(3000, paint_rows);
     assert_eq!(page.frame(), (vec![0.0, 20.0, 40.0], 3002), "each is new");
     page.owner.mark_needs_paint(page.column);
-    // The two children of the window are among them.
-    assert_eq!(page.frame(), (vec![0.0, 20.0, 40.0], 2 + 16));
+    // The column is painted alone: neither child of the window is looked at.
+    assert_eq!(page.frame(), (vec![0.0, 20.0, 40.0], 16));
     page.sink(2000, 5.0);
-    assert_eq!(page.frame(), (vec![0.0, 20.0, 40.0], 2 + 16 + 16));
+    assert_eq!(page.frame(), (vec![0.0, 20.0, 40.0], 16 + 16));
+    // The two children of the window are among them.
     page.scroll(20_010.0);
     assert_eq!(page.frame(), (vec![-10.0, 10.0, 30.0], 2 + 16));
     // Rows 1 007 and 1 008 are of two blocks.
@@ -345,10 +348,11 @@ pub(crate) fn a_second_sibling_marked_under_a_coarse_block_wakes_its_fine_block(
 
     // Row 1 marks the column first; row 400 (inside coarse block 256..512) marks while the column
     // already carries `NEEDS_PAINT`, and this frame stops at row 16 before reaching 256..512.
+    // The column is painted alone: neither child of the window is looked at.
     band.set((0, 16));
     page.sink(1, 5.0);
     page.sink(400, -7_990.0);
-    assert_eq!(page.frame(), (vec![0.0, 25.0, 40.0], 2 + 16));
+    assert_eq!(page.frame(), (vec![0.0, 25.0, 40.0], 16));
 
     // Restoring the full range and moving the anchor repaints the column unmarked: it steps over
     // every clean fine and coarse block and still walks 400..416 so row 400's ink appears.

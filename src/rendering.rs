@@ -9,13 +9,17 @@
 //! element's owner); the render tree they own and the GPU compositor are the runtime's, not
 //! authoring contracts.
 
-pub use flui_foundation::{Arity, AtLeast, Exact, Leaf, Never, Optional, Range, Single, Variable};
+pub use flui_foundation::{
+    Arity, AtLeast, Exact, Fin, Leaf, Never, NonLeafArity, Optional, Range, Single, Variable,
+};
 pub use flui_interaction::pointer::{
     HitMetadata, HitTestBehavior, MouseTrackerAnnotation, PanZoomTarget, PointerTarget,
     ScrollTarget, SmartZoomTarget,
 };
+// What keeps its place in the window says so to `PaintContext::paint_child_in_own_space`.
+pub use flui_layer::StaysWithin;
 pub use flui_rendering::constraints::{
-    BoxConstraints, GrowthDirection, SliverConstraints, SliverGeometry,
+    BoxConstraints, GrowthDirection, MovesAlong, SliverConstraints, SliverGeometry,
 };
 pub use flui_rendering::context::{
     BoxDryBaselineContext, BoxDryLayoutContext, BoxHitTestContext, BoxIntrinsicsContext,
@@ -55,8 +59,8 @@ pub use flui_rendering::protocol::{
 };
 // The scroll state a `ScrollController` hands out and a `Viewport` takes.
 pub use flui_rendering::traits::{
-    HitTestOutcome, Motion, PaintClip, PaintEffects, PaintFilter, PaintOpacity, PaintTransform,
-    RenderBox, RenderObject, RenderSliver, SemanticsClip, TextBaseline,
+    HitTestOutcome, PaintClip, PaintEffects, PaintFilter, PaintOpacity, PaintTransform, RenderBox,
+    RenderObject, RenderSliver, SemanticsClip, TextBaseline, TransformMotion,
 };
 pub use flui_rendering::view::ScrollPosition;
 pub use flui_rendering::{

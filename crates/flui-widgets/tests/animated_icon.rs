@@ -4,18 +4,20 @@
 
 use std::time::Duration;
 
-use crate::common::{LaidOut, lay_out, lay_out_animated, loose};
-use flui_animation::{AnimationController, ConstantAnimation, Cubic, MotionOverride, Vsync};
+use crate::common::loosely;
+use flui_animation::{AnimationController, ConstantAnimation, Cubic, MotionOverride};
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::Point;
+use flui_foundation::geometry::{Point, Size};
+use flui_objects::RenderIcon;
 use flui_painting::DrawOp;
 use flui_painting::paint::PathCommand;
 use flui_painting::styling::Color;
 use flui_testing::a11y::Role;
-use flui_view::environment::VsyncScope;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::Tester;
 use flui_widgets::{
     AnimatedIcon, AnimatedIconData, Directionality, Icon, IconCommand, IconCommandBuf, IconData,
-    IconDataError, IconPath, IconPathBuf, IconTheme, IconThemeData,
+    IconDataError, IconPath, IconPathBuf, IconTheme, IconThemeData, SizedBox,
 };
 
 /// A bar that slides down: its corner moves from (4, 4) to (4, 14) over two frames, the second
@@ -41,17 +43,17 @@ const BAR: AnimatedIconData = AnimatedIconData::from_static(
     true,
 );
 
-fn mount(view: impl flui_view::View) -> LaidOut {
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(VsyncScope::new(vsync.clone(), view), loose(200.0), vsync);
-    laid.pump_for(Duration::ZERO);
-    laid
+fn mount(view: impl flui_view::View) -> Tester {
+    let mut t = loosely(view, 200.0);
+    t.pump_for(Duration::ZERO);
+    t
 }
 
 /// The one path drawn: its points, and its color.
-fn drawn(laid: &LaidOut) -> (Vec<Point<f64>>, Color) {
-    let mut paths: Vec<_> = laid
-        .draw_ops()
+fn drawn(t: &mut Tester) -> (Vec<Point<f64>>, Color) {
+    let mut paths: Vec<_> = t
+        .frame()
+        .draw_list()
         .into_iter()
         .filter_map(|command| match &command.op {
             DrawOp::Path { path, paint } => Some((
@@ -157,10 +159,12 @@ pub(crate) fn icon_data_is_checked() {
 /// finite frame.
 #[test]
 pub(crate) fn the_frame_follows_the_progress() {
-    let corner = |laid: &LaidOut| drawn(laid).0[0];
+    let corner = |t: &mut Tester| drawn(t).0[0];
     let at = |progress: f64| {
-        let laid = mount(icon_at(progress).size(48.0));
-        corner(&laid)
+        let mut t = mount(icon_at(progress).size(48.0));
+        let corner = corner(&mut t);
+        t.finish();
+        corner
     };
     assert_eq!(at(0.0), Point::new(8.0, 8.0));
     assert_eq!(
@@ -180,19 +184,15 @@ pub(crate) fn the_frame_follows_the_progress() {
 
     let controller = AnimationController::builder(Duration::from_millis(100)).build();
     controller.set_value(1.0).expect("no build is running");
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(
-        VsyncScope::new(vsync.clone(), AnimatedIcon::new(BAR, controller).size(48.0)),
-        loose(200.0),
-        vsync,
-    );
-    laid.pump_for(Duration::ZERO);
-    assert_eq!(corner(&laid), Point::new(8.0, 28.0));
-    let (_, color) = drawn(&laid);
+    let mut t = loosely(AnimatedIcon::new(BAR, controller).size(48.0), 200.0);
+    t.pump_for(Duration::ZERO);
+    assert_eq!(corner(&mut t), Point::new(8.0, 28.0));
+    let (_, color) = drawn(&mut t);
     assert!(
         (color.opacity() - 0.5).abs() < 0.01,
         "the path's opacity at the last frame"
     );
+    t.finish();
 }
 
 /// The icon's size and color come from the ambient theme; data that matches the text
@@ -200,20 +200,20 @@ pub(crate) fn the_frame_follows_the_progress() {
 #[test]
 pub(crate) fn theme_and_direction_shape_the_icon() {
     let red = Color::rgb(255, 0, 0);
-    let laid = mount(IconTheme::new(
+    let mut t = mount(IconTheme::new(
         IconThemeData::default().size(24.0).color(red),
         icon_at(0.0),
     ));
-    let (points, color) = drawn(&laid);
+    let (points, color) = drawn(&mut t);
     assert_eq!(points[0], Point::new(4.0, 4.0), "24 px: the view box as is");
     assert_eq!(color, red);
 
-    let rtl = mount(Directionality::new(
+    let mut rtl = mount(Directionality::new(
         TextDirection::Rtl,
         icon_at(0.0).size(24.0),
     ));
     assert_eq!(
-        drawn(&rtl).0[0],
+        drawn(&mut rtl).0[0],
         Point::new(20.0, 4.0),
         "mirrored about the centre"
     );
@@ -230,15 +230,18 @@ pub(crate) fn theme_and_direction_shape_the_icon() {
         )],
         false,
     );
-    let unmirrored = mount(Directionality::new(
+    let mut unmirrored = mount(Directionality::new(
         TextDirection::Rtl,
         AnimatedIcon::new(STILL, ConstantAnimation::new(0.0)).size(24.0),
     ));
     assert_eq!(
-        drawn(&unmirrored).0[0],
+        drawn(&mut unmirrored).0[0],
         Point::new(4.0, 4.0),
         "not mirrored"
     );
+    unmirrored.finish();
+    rtl.finish();
+    t.finish();
 }
 
 /// Under reduced motion a controller's run lands at its target on the next tick, and the icon
@@ -246,26 +249,21 @@ pub(crate) fn theme_and_direction_shape_the_icon() {
 #[test]
 pub(crate) fn reduced_motion_shows_the_target_frame() {
     let run = |reduce: bool| {
-        let vsync = Vsync::new();
-        let controller =
-            AnimationController::builder(Duration::from_millis(400)).build_on(Some(&vsync));
-        let mut laid = lay_out_animated(
-            VsyncScope::new(
-                vsync.clone(),
-                AnimatedIcon::new(BAR, controller.controller().clone()).size(48.0),
-            ),
-            loose(200.0),
-            vsync,
-        );
+        let mut t = loosely(SizedBox::shrink(), 200.0);
+        let controller = AnimationController::builder(Duration::from_millis(400))
+            .build_on(Some(&t.platform().animation_registry()));
+        let icon = AnimatedIcon::new(BAR, controller.controller().clone()).size(48.0);
+        t.replace_root(Constrain::loose(Size::new(200.0, 200.0)).child(icon));
         if reduce {
-            laid.set_motion_override(MotionOverride::Reduce);
+            t.platform().set_motion(MotionOverride::Reduce);
         }
-        laid.pump_for(Duration::ZERO);
+        t.pump_for(Duration::ZERO);
         let _ = controller.controller().forward();
-        laid.pump_for(Duration::from_millis(16));
-        laid.pump_for(Duration::from_millis(16));
-        let corner = drawn(&laid).0[0];
+        t.pump_for(Duration::from_millis(16));
+        t.pump_for(Duration::from_millis(16));
+        let corner = drawn(&mut t).0[0];
         drop(controller);
+        t.finish();
         corner
     };
     assert_eq!(run(true), Point::new(8.0, 28.0), "the target frame");
@@ -279,10 +277,9 @@ pub(crate) fn reduced_motion_shows_the_target_frame() {
 /// The label lives on the icon, with no role of its own; the animation is not announced.
 #[test]
 pub(crate) fn the_label_lives_on_the_icon() {
-    let mut laid = mount(icon_at(0.5).semantic_label("Menu"));
-    laid.enable_semantics();
-    laid.tick();
-    let tree = laid.a11y_tree().expect("semantics enabled");
+    let mut t = mount(icon_at(0.5).semantic_label("Menu"));
+    t.pump();
+    let tree = t.platform().accessibility_tree();
     let node = tree.find_by_label("Menu").expect("the label");
     assert_ne!(node.role(), Role::Image, "an icon names what holds it");
     // A labelled node with no role is read as text: its value is its label,
@@ -292,6 +289,7 @@ pub(crate) fn the_label_lives_on_the_icon() {
         "no progress is announced: {:?}",
         node.value()
     );
+    t.finish();
 }
 
 /// `IconData::match_text_direction` flips the glyph in paint under RTL: the painted glyph is
@@ -306,19 +304,21 @@ pub(crate) fn icon_mirrors_under_rtl() {
             match_text_direction,
             ..IconData::new(u32::from('A'))
         };
-        let laid = lay_out(
+        let mut t = loosely(
             Directionality::new(direction, Icon::new(data).size(24.0)),
-            loose(200.0),
+            200.0,
         );
-        let icon = laid.find_by_render_type("RenderIcon");
-        let origin = laid.absolute_offset(icon).dx;
-        let transforms: Vec<_> = laid
-            .draw_ops()
+        let icon = t.frame().only::<RenderIcon>().expect("one icon");
+        let origin = icon.rect().expect("laid out").left();
+        let transforms: Vec<_> = t
+            .frame()
+            .draw_list()
             .into_iter()
             .filter(|command| matches!(command.op, DrawOp::Paragraph { .. }))
             .map(|command| command.transform)
             .collect();
         assert_eq!(transforms.len(), 1, "one glyph paragraph is painted");
+        t.finish();
         (transforms[0].m[0], transforms[0].m[12] - origin)
     }
 

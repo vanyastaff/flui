@@ -20,7 +20,7 @@ use flui_app::{
     ServiceDefinition, ServiceLifetime,
 };
 use flui_view::NewWindow;
-use flui_view::dev_reload::{CodeVersion, LayoutEpoch, Revision, Unapplied};
+use flui_view::dev_reload::{CodeVersion, LayoutEpoch, Revision, UnappliedConfiguration};
 use flui_widgets::SizedBox;
 
 fn version(layout: u64, revision: u64) -> CodeVersion {
@@ -33,7 +33,7 @@ fn version(layout: u64, revision: u64) -> CodeVersion {
 /// A restart to `version` that applied everything the application
 /// configured.
 fn restarted(version: CodeVersion) -> ScriptedOutcome {
-    ScriptedOutcome::Restarted(version, Unapplied::default())
+    ScriptedOutcome::Restarted(version, UnappliedConfiguration::default())
 }
 
 /// How many states of one [`Note`] were created and disposed.
@@ -978,6 +978,58 @@ fn a_restart_keeps_the_window_and_registers_the_fonts_again() {
     run.join().expect("the run ends");
 }
 
+/// The kept window stops saying that it holds unsaved work, which was the
+/// earlier application's. Fails if the later application's window control is
+/// attached without a word to the window.
+#[test]
+fn a_restart_takes_back_the_kept_windows_mark_of_unsaved_work() {
+    #[derive(Clone, flui_view::StatefulView)]
+    struct HoldsItsWindow;
+
+    struct Held {
+        _hold: flui_view::CloseHold,
+    }
+
+    impl flui_view::StatefulView for HoldsItsWindow {
+        type State = Held;
+
+        fn create_state(&self, ctx: &dyn flui_view::LifecycleContext) -> Self::State {
+            let guard = ctx.close_guard().expect("the window has a close guard");
+            Held {
+                _hold: guard.hold(),
+            }
+        }
+    }
+
+    impl flui_view::ViewState<HoldsItsWindow> for Held {
+        fn build(
+            &self,
+            _: &HoldsItsWindow,
+            _: &dyn flui_view::BuildContext,
+        ) -> impl flui_view::IntoView {
+            SizedBox::square(10.0)
+        }
+    }
+
+    let hook = ScriptedReload::new();
+    hook.entry(runs(note(&Lives::new())));
+    let application = Application::new().config(development(&hook));
+    let run = running_with(&hook, application, HoldsItsWindow);
+    let marks = || {
+        run.open_windows()
+            .iter()
+            .map(flui_native::testing::HeadlessHostWindow::marks_unsaved_work)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(marks(), [true]);
+
+    hook.load(version(2, 2));
+    turns(&run);
+    assert_eq!(hook.take_outcomes(), [restarted(version(2, 2))]);
+    assert_eq!(marks(), [false]);
+    run.join().expect("the run ends");
+}
+
 /// §4 step 1: the font collection is add-only, so the later application
 /// shapes over a fresh one, and a face only the earlier application
 /// registered is not in it. Fails if the restart keeps the collection.
@@ -1027,7 +1079,7 @@ fn opened_files_after_a_restart_reach_the_later_application() {
     }
     fn open(run: &HeadlessRunHandle) {
         run.open(
-            flui_platform::Opened::bounded(
+            flui_platform::OpenedItems::bounded(
                 [],
                 [flui_platform::OpenedFile::new("/a.note")],
                 flui_platform::OpenTarget::Application,
@@ -1089,7 +1141,7 @@ fn a_restart_reports_the_executors_it_did_not_apply() {
         hook.take_outcomes(),
         [ScriptedOutcome::Restarted(
             version(2, 2),
-            Unapplied::default().executors(true)
+            UnappliedConfiguration::default().executors(true)
         )]
     );
     assert_eq!(later.created(), 1, "composed on the loop's pools");

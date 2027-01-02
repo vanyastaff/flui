@@ -23,8 +23,9 @@ use std::time::Duration;
 use flui_foundation::CreationSite;
 use flui_protocol::app::{AppMemoryReading, HeapReading};
 use flui_protocol::method::{
-    Addressed, AppBuild, AppConfig, AppMemory, AppTrail, EventsSubscribe, EventsUnsubscribe,
-    Method, SessionHolds, WindowList, WindowMethod, WindowRenderedScreenshot, WindowScreenshot,
+    AppBuild, AppConfig, AppMemory, AppTrail, EventsSubscribe, EventsUnsubscribe, Method,
+    SessionHolds, TargetsWindow, WindowList, WindowMethod, WindowRenderedScreenshot,
+    WindowScreenshot,
 };
 use flui_protocol::{
     act::Effect, act::EffectKind, envelope::RequestId, error::ErrorCode, error::ErrorObject,
@@ -39,7 +40,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use web_time::Instant;
 
-use super::payload::{Answered, Payloads, capture};
+use super::payload::{Payloads, RequestAnswer, capture};
 use super::process_events::{Cursor, ProcessEvents};
 use super::registry::{Lookup, Registry};
 use super::service::Shared;
@@ -72,7 +73,7 @@ pub(super) fn serves(shared: &Shared, method: &MethodRow) -> bool {
         return CreationSite::KEPT;
     }
     if method.name == AppConfig::NAME {
-        return shared.described.has_config();
+        return shared.description.has_config();
     }
     APPS_OWN.contains(&method.name) || crate::ui_runtime::window_answers(method.name)
 }
@@ -119,7 +120,7 @@ pub(super) fn not_supported(method: &MethodRow) -> ErrorObject {
 }
 
 /// A request admitted to a conversation, waiting for its turn.
-pub(super) struct Admitted {
+pub(super) struct AdmittedRequest {
     pub(super) id: RequestId,
     pub(super) method: &'static MethodRow,
     /// Whether its client is told once it is queued.
@@ -166,7 +167,7 @@ impl Withdrawn {
 
 enum Work {
     /// Answered when it started.
-    Done(Option<Result<Answered, ErrorObject>>),
+    Done(Option<Result<RequestAnswer, ErrorObject>>),
     /// A window method, waiting for the conversation's lease on the window and then for the
     /// window's answer.
     Window(Box<dyn WindowAnswer>),
@@ -223,7 +224,7 @@ impl Running {
         payloads: &mut Payloads,
         now: Instant,
         waker: &Waker,
-    ) -> Option<Result<Answered, ErrorObject>> {
+    ) -> Option<Result<RequestAnswer, ErrorObject>> {
         let why = if self.is_cancelled {
             Some(Why::Cancelled)
         } else if self.deadline().is_some_and(|deadline| now >= deadline) {
@@ -231,17 +232,17 @@ impl Running {
         } else {
             None
         };
-        let answered = match &mut self.work {
+        let request_answer = match &mut self.work {
             Work::Done(outcome) => outcome.take(),
             // Its lease may have come meanwhile: nothing is sent that nobody waits for.
             Work::Window(answer) if why.is_some() && !answer.is_sent() => None,
             Work::Window(answer) => answer.poll(leases, payloads, waker),
             Work::Holds(asked) => asked
                 .poll(leases, waker)
-                .map(|holds| holds.map(Answered::from)),
+                .map(|holds| holds.map(RequestAnswer::from)),
         };
-        if answered.is_some() {
-            return answered;
+        if request_answer.is_some() {
+            return request_answer;
         }
         let why = why?;
         let was_taken = self.withdraw(leases);
@@ -326,84 +327,88 @@ fn read_memory(shared: &Shared) -> AppMemoryReading {
     ))
 }
 
-/// Start `admitted` at `now`, for a conversation admitted as `role`.
+/// Start `admitted_request` at `now`, for a conversation admitted as `role`.
 pub(super) fn start(
     shared: &Shared,
     role: ClientRole,
     app: &mut AppSubscriptions,
     leases: &mut Leases,
-    admitted: Admitted,
+    admitted_request: AdmittedRequest,
     now: Instant,
 ) -> Running {
-    let Admitted {
+    let AdmittedRequest {
         id,
         method,
         tells_queued,
         params,
-    } = admitted;
-    let routed = match method.name {
-        AppTrail::NAME => Routed::done(serve::<AppTrail>(params, |asked| {
+    } = admitted_request;
+    let route_target = match method.name {
+        AppTrail::NAME => RouteTarget::done(serve::<AppTrail>(params, |asked| {
             let trail = shared.registry.trail();
             Ok(trail.map_or_default(|trail| crate::ui_runtime::read_trail(&trail, asked)))
         })),
-        AppBuild::NAME => Routed::done(serve::<AppBuild>(params, |_| Ok(shared.described.app()))),
-        AppConfig::NAME => Routed::done(serve::<AppConfig>(params, |_| {
+        AppBuild::NAME => {
+            RouteTarget::done(serve::<AppBuild>(params, |_| Ok(shared.description.app())))
+        }
+        AppConfig::NAME => RouteTarget::done(serve::<AppConfig>(params, |_| {
             shared
-                .described
+                .description
                 .config()
                 .ok_or_else(|| not_supported(method))
         })),
-        AppMemory::NAME => Routed::done(serve::<AppMemory>(params, |_| Ok(read_memory(shared)))),
+        AppMemory::NAME => {
+            RouteTarget::done(serve::<AppMemory>(params, |_| Ok(read_memory(shared))))
+        }
         WindowList::NAME => {
-            Routed::done(serve::<WindowList>(params, |_| Ok(shared.registry.list())))
+            RouteTarget::done(serve::<WindowList>(params, |_| Ok(shared.registry.list())))
         }
         SessionHolds::NAME => match parse::<SessionHolds>(params) {
-            Ok(Empty {}) => Routed {
+            Ok(Empty {}) => RouteTarget {
                 work: Work::Holds(HoldsAsked::new(app, leases)),
                 holds_for: Duration::ZERO,
                 window: None,
                 repeats: SessionHolds::repeats(&Empty {}),
             },
-            Err(error) => Routed::done(Err(error)),
+            Err(error) => RouteTarget::done(Err(error)),
         },
         EventsSubscribe::NAME => match parse::<EventsSubscribe>(params.clone()) {
             Ok(asked) => match app_events(&asked.events) {
-                Ok(true) => Routed::done(app.subscribe(shared)),
+                Ok(true) => RouteTarget::done(app.subscribe(shared)),
                 Ok(false) => window_route(shared, role, leases, method, params),
-                Err(error) => Routed::done(Err(error)),
+                Err(error) => RouteTarget::done(Err(error)),
             },
-            Err(error) => Routed::done(Err(error)),
+            Err(error) => RouteTarget::done(Err(error)),
         },
         EventsUnsubscribe::NAME => match parse::<EventsUnsubscribe>(params.clone()) {
             Ok(asked) if asked.window.is_none() => {
-                Routed::done(app.unsubscribe(asked.subscription))
+                RouteTarget::done(app.unsubscribe(asked.subscription))
             }
             Ok(_) => window_route(shared, role, leases, method, params),
-            Err(error) => Routed::done(Err(error)),
+            Err(error) => RouteTarget::done(Err(error)),
         },
         _ => window_route(shared, role, leases, method, params),
     };
     // A timeout too long to reach is no deadline at all.
     let reply_timeout = shared.limits.reply_timeout;
     let queued_by = now.checked_add(reply_timeout);
-    let answered_by = now.checked_add(reply_timeout.saturating_add(routed.holds_for));
+    let answered_by = now.checked_add(reply_timeout.saturating_add(route_target.holds_for));
     Running {
         id,
         method,
         started: now,
         queued_by,
         answered_by,
-        window: routed.window,
-        repeats: routed.repeats,
+        window: route_target.window,
+        repeats: route_target.repeats,
         is_cancelled: false,
         tells_queued,
-        work: routed.work,
+        work: route_target.work,
         left: Withdrawn::default(),
     }
 }
 
 /// Where a request was routed.
-struct Routed {
+struct RouteTarget {
     work: Work,
     /// How long the window may hold it past the reply timeout.
     holds_for: Duration,
@@ -413,10 +418,10 @@ struct Routed {
     repeats: bool,
 }
 
-impl Routed {
+impl RouteTarget {
     fn done(outcome: Result<Value, ErrorObject>) -> Self {
         Self {
-            work: Work::Done(Some(outcome.map(Answered::from))),
+            work: Work::Done(Some(outcome.map(RequestAnswer::from))),
             holds_for: Duration::ZERO,
             window: None,
             repeats: true,
@@ -459,7 +464,7 @@ fn window_route(
     leases: &mut Leases,
     method: &MethodRow,
     params: Value,
-) -> Routed {
+) -> RouteTarget {
     macro_rules! routes {
         ($($ty:ident = $name:literal, $effect:ident, $($leaves:ident)+, $tier:ident, $params:ty => $output:ty;)+) => {
             match method.name {
@@ -470,7 +475,7 @@ fn window_route(
                     ask_as_sent::<WindowRenderedScreenshot>(shared, role, leases, params, capture)
                 }
                 $($name => ask_as_sent::<flui_protocol::method::$ty>(shared, role, leases, params, plain::<flui_protocol::method::$ty>),)+
-                _ => Routed::done(Err(not_supported(method))),
+                _ => RouteTarget::done(Err(not_supported(method))),
             }
         };
     }
@@ -484,14 +489,14 @@ fn ask_as_sent<M: WindowMethod>(
     leases: &mut Leases,
     params: Value,
     finish: Finish<M>,
-) -> Routed
+) -> RouteTarget
 where
     M::Params: DeserializeOwned,
     M::Output: Serialize,
 {
     match parse::<M>(params) {
         Ok(params) => ask::<M>(shared, role, leases, params, finish),
-        Err(error) => Routed::done(Err(error)),
+        Err(error) => RouteTarget::done(Err(error)),
     }
 }
 
@@ -503,7 +508,7 @@ fn ask<M: WindowMethod>(
     leases: &mut Leases,
     params: M::Params,
     finish: Finish<M>,
-) -> Routed
+) -> RouteTarget
 where
     M::Params: DeserializeOwned,
     M::Output: Serialize,
@@ -514,15 +519,15 @@ where
     };
     let window = match window {
         Ok(window) => window,
-        Err(error) => return Routed::done(Err(error)),
+        Err(error) => return RouteTarget::done(Err(error)),
     };
     let holds_for = params.holds_for();
     let repeats = M::repeats(&params);
     if let Err(error) = leases.open(&window, role) {
-        return Routed::done(Err(error));
+        return RouteTarget::done(Err(error));
     }
-    Routed {
-        work: Work::Window(Box::new(Leased::<M> {
+    RouteTarget {
+        work: Work::Window(Box::new(LeasedCall::<M> {
             window: window.id(),
             params: Some(params),
             answer: None,
@@ -548,15 +553,15 @@ trait WindowAnswer: Send {
         leases: &mut Leases,
         payloads: &mut Payloads,
         waker: &Waker,
-    ) -> Option<Result<Answered, ErrorObject>>;
+    ) -> Option<Result<RequestAnswer, ErrorObject>>;
 }
 
 /// How a window method's output becomes the answer the conversation writes.
-type Finish<M> = fn(<M as Method>::Output, &mut Payloads) -> Result<Answered, ErrorObject>;
+type Finish<M> = fn(<M as Method>::Output, &mut Payloads) -> Result<RequestAnswer, ErrorObject>;
 
 /// A window method asked through the conversation's lease: its parameters until the lease is
 /// open, then its answer.
-struct Leased<M: WindowMethod> {
+struct LeasedCall<M: WindowMethod> {
     window: WindowId,
     params: Option<M::Params>,
     answer: Option<AgentAnswer<M::Output>>,
@@ -564,7 +569,7 @@ struct Leased<M: WindowMethod> {
     finish: Finish<M>,
 }
 
-impl<M: WindowMethod> WindowAnswer for Leased<M>
+impl<M: WindowMethod> WindowAnswer for LeasedCall<M>
 where
     M::Output: Serialize,
 {
@@ -581,7 +586,7 @@ where
         leases: &mut Leases,
         payloads: &mut Payloads,
         waker: &Waker,
-    ) -> Option<Result<Answered, ErrorObject>> {
+    ) -> Option<Result<RequestAnswer, ErrorObject>> {
         if self.answer.is_none() {
             let lease = match leases.ready(self.window, waker)? {
                 Ok(lease) => lease,
@@ -723,11 +728,11 @@ where
 }
 
 /// `M`'s output with nothing following it.
-fn plain<M: Method>(output: M::Output, _: &mut Payloads) -> Result<Answered, ErrorObject>
+fn plain<M: Method>(output: M::Output, _: &mut Payloads) -> Result<RequestAnswer, ErrorObject>
 where
     M::Output: Serialize,
 {
-    encode::<M>(output).map(Answered::from)
+    encode::<M>(output).map(RequestAnswer::from)
 }
 
 /// Parse `M`'s parameters, run `body`, and write its output.
@@ -778,7 +783,7 @@ fn only_window(registry: &Registry) -> Result<AgentWindow, ErrorObject> {
 }
 
 /// What one drain of a conversation's streams found.
-pub(super) struct Drained {
+pub(super) struct DrainOutcome {
     /// The lines taken, oldest first per stream.
     pub(super) events: Vec<Event>,
     /// The drain stopped at its room with lines still queued.
@@ -836,8 +841,8 @@ impl AppSubscriptions {
     }
 
     /// Up to `room` events of the app's log, taken in turn from each subscription's cursor.
-    pub(super) fn drain(&mut self, process_events: &ProcessEvents, room: usize) -> Drained {
-        let mut drained = Drained {
+    pub(super) fn drain(&mut self, process_events: &ProcessEvents, room: usize) -> DrainOutcome {
+        let mut drain_outcome = DrainOutcome {
             events: Vec::new(),
             held: false,
         };
@@ -845,19 +850,19 @@ impl AppSubscriptions {
         'drain: while taken {
             taken = false;
             for cursor in self.live.values_mut() {
-                if drained.events.len() >= room {
+                if drain_outcome.events.len() >= room {
                     // Held only for an event that waits, so a full connection does not keep
                     // polling for a log it has read out.
-                    drained.held |= process_events.pending(*cursor);
+                    drain_outcome.held |= process_events.pending(*cursor);
                     break 'drain;
                 }
                 if let Some(event) = process_events.next(cursor) {
-                    drained.events.push(event);
+                    drain_outcome.events.push(event);
                     taken = true;
                 }
             }
         }
-        drained
+        drain_outcome
     }
 }
 
@@ -958,8 +963,8 @@ impl Leases {
     /// Up to `room` lines the open leases' streams hold, taken in turn from each, oldest first
     /// per stream; `waker` is registered with each. A lease whose stream ended and is read out
     /// is let go.
-    pub(super) fn drain(&mut self, room: usize, waker: &Waker) -> Drained {
-        let mut drained = Drained {
+    pub(super) fn drain(&mut self, room: usize, waker: &Waker) -> DrainOutcome {
+        let mut drain_outcome = DrainOutcome {
             events: Vec::new(),
             held: false,
         };
@@ -976,42 +981,42 @@ impl Leases {
                 let Slot::Open(lease) = slot else {
                     continue;
                 };
-                if drained.events.len() >= room {
+                if drain_outcome.events.len() >= room {
                     // Held only for a line that waits, so a connection whose streams are read
                     // out does not keep polling while it has no room.
-                    drained.held = self.0.values().any(
+                    drain_outcome.held = self.0.values().any(
                         |slot| matches!(slot, Slot::Open(lease) if !lease.stream().is_empty()),
                     );
                     break 'drain;
                 }
                 if let Some(event) = lease.stream().try_next() {
-                    drained.events.push(event);
+                    drain_outcome.events.push(event);
                     taken = true;
                 }
             }
         }
         self.0.retain(|_, slot| !slot.is_spent());
-        drained
+        drain_outcome
     }
 
     /// Up to `room` lines of `window`'s lease stream.
-    pub(super) fn drain_window(&mut self, window: WindowId, room: usize) -> Drained {
-        let mut drained = Drained {
+    pub(super) fn drain_window(&mut self, window: WindowId, room: usize) -> DrainOutcome {
+        let mut drain_outcome = DrainOutcome {
             events: Vec::new(),
             held: false,
         };
         let Some(Slot::Open(lease)) = self.0.get(&window) else {
-            return drained;
+            return drain_outcome;
         };
-        while let Some(event) = (drained.events.len() < room)
+        while let Some(event) = (drain_outcome.events.len() < room)
             .then(|| lease.stream().try_next())
             .flatten()
         {
-            drained.events.push(event);
+            drain_outcome.events.push(event);
         }
         // Held only while a line is still queued: an answer waits for no room it does not need.
-        drained.held = !lease.stream().is_empty();
-        drained
+        drain_outcome.held = !lease.stream().is_empty();
+        drain_outcome
     }
 
     /// Ends every lease: the owners release what each held.

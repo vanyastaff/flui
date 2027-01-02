@@ -569,17 +569,6 @@ pub(crate) mod refresh_estimate {
 
         use super::{MIN_INTERVALS, RefreshEstimator, WINDOW};
 
-        /// Runs every row even after one fails, then panics listing the failing
-        /// rows.
-        fn run_table(table: &str, rows: &[(&str, fn())]) {
-            let failed: Vec<&str> = rows
-                .iter()
-                .filter(|(_, row)| flui_foundation::panic::catch(*row).is_err())
-                .map(|(name, _)| *name)
-                .collect();
-            assert!(failed.is_empty(), "{table}: failing rows: {failed:?}");
-        }
-
         /// Feed `intervals` (milliseconds) as consecutive frames starting at
         /// `start`; the last timestamp and the changes published on the way.
         fn feed(
@@ -606,6 +595,7 @@ pub(crate) mod refresh_estimate {
             );
         }
 
+        #[test]
         fn median_of_thirty_samples() {
             // Thirty intervals in three values, ten of each, interleaved. The
             // estimate is the mean of the sorted intervals without the three
@@ -618,6 +608,7 @@ pub(crate) mod refresh_estimate {
             assert!((millis - 16.729_17).abs() < 0.001, "{millis}");
         }
 
+        #[test]
         fn only_the_last_thirty_intervals_count() {
             let mut estimator = RefreshEstimator::new();
             let (now, _) = feed(&mut estimator, 0.0, &[16.0; WINDOW]);
@@ -626,6 +617,7 @@ pub(crate) mod refresh_estimate {
             assert_millis(estimator.published(), 8.0);
         }
 
+        #[test]
         fn background_outlier_is_dropped() {
             // A backgrounded tab resumes with one very long interval and a few
             // slow ones; none of them is a frame time, and the estimate stays.
@@ -645,6 +637,7 @@ pub(crate) mod refresh_estimate {
             assert_millis(estimator.published(), 16.7);
         }
 
+        #[test]
         fn too_few_usable_intervals_publish_nothing() {
             // Enough intervals, but once the long gaps are left out fewer than the
             // minimum remain.
@@ -655,6 +648,7 @@ pub(crate) mod refresh_estimate {
             assert_eq!(estimator.published(), None);
         }
 
+        #[test]
         fn too_few_frames_publish_nothing() {
             let mut estimator = RefreshEstimator::new();
             let (_, published) = feed(&mut estimator, 0.0, &[16.7; MIN_INTERVALS - 1]);
@@ -662,6 +656,7 @@ pub(crate) mod refresh_estimate {
             assert_eq!(estimator.published(), None);
         }
 
+        #[test]
         fn re_estimates_after_visibility() {
             let mut estimator = RefreshEstimator::new();
             let (now, _) = feed(&mut estimator, 0.0, &[16.7; 30]);
@@ -675,6 +670,7 @@ pub(crate) mod refresh_estimate {
             assert_millis(estimator.published(), 8.33);
         }
 
+        #[test]
         fn measures_until_a_window_and_again_after_a_restart() {
             let mut estimator = RefreshEstimator::new();
             assert!(estimator.measuring(), "a new estimator wants frames");
@@ -693,6 +689,7 @@ pub(crate) mod refresh_estimate {
             assert!(estimator.measuring(), "a restart measures again");
         }
 
+        #[test]
         fn the_old_period_stays_until_a_new_estimate_exists() {
             let mut estimator = RefreshEstimator::new();
             let (now, _) = feed(&mut estimator, 0.0, &[16.7; 30]);
@@ -702,6 +699,7 @@ pub(crate) mod refresh_estimate {
             assert_millis(estimator.published(), 16.7);
         }
 
+        #[test]
         fn forgetting_leaves_no_period_until_a_new_estimate() {
             let mut estimator = RefreshEstimator::new();
             let (now, _) = feed(&mut estimator, 0.0, &[16.7; 30]);
@@ -714,6 +712,7 @@ pub(crate) mod refresh_estimate {
             assert_millis(estimator.published(), 16.7);
         }
 
+        #[test]
         fn jitter_inside_the_band_publishes_once() {
             let mut estimator = RefreshEstimator::new();
             // 60 Hz with timestamps scattered over 16.1 to 17.1 ms (a fixed
@@ -730,6 +729,7 @@ pub(crate) mod refresh_estimate {
             assert_eq!(published.len(), 1, "republished on jitter: {published:?}");
         }
 
+        #[test]
         fn a_rate_outside_the_band_republishes() {
             let mut estimator = RefreshEstimator::new();
             let (now, first) = feed(&mut estimator, 0.0, &[16.667; 40]);
@@ -749,6 +749,7 @@ pub(crate) mod refresh_estimate {
             assert!((published - 13.333).abs() < 13.333 * 0.03, "{published}");
         }
 
+        #[test]
         fn a_144_to_100_step_publishes_once_near_100() {
             // Real timestamps scatter by a few tenths of a millisecond; a fixed
             // pseudo-random sequence stands in for them.
@@ -781,6 +782,7 @@ pub(crate) mod refresh_estimate {
                 .collect()
         }
 
+        #[test]
         fn a_one_millisecond_clock_still_reads_the_real_rate() {
             // 120 Hz reads as 8 and 9 ms intervals (two to one); the median of those
             // is 8, the mean 8.33.
@@ -799,6 +801,7 @@ pub(crate) mod refresh_estimate {
             }
         }
 
+        #[test]
         fn timestamps_that_do_not_advance_add_no_interval() {
             let mut estimator = RefreshEstimator::new();
             let (now, _) = feed(&mut estimator, 0.0, &[16.7; 5]);
@@ -811,78 +814,13 @@ pub(crate) mod refresh_estimate {
             assert_millis(estimator.published(), 16.7);
         }
 
+        #[test]
         fn a_period_outside_one_millisecond_to_one_second_is_unknown() {
             for interval in [0.4, 1500.0] {
                 let mut estimator = RefreshEstimator::new();
                 feed(&mut estimator, 0.0, &[interval; 40]);
                 assert_eq!(estimator.published(), None, "{interval} ms");
             }
-        }
-
-        #[test]
-        fn web_refresh_estimate_table() {
-            run_table(
-                "web_refresh_estimate_table",
-                &[
-                    ("median_of_thirty_samples", median_of_thirty_samples),
-                    (
-                        "only_the_last_thirty_intervals_count",
-                        only_the_last_thirty_intervals_count,
-                    ),
-                    (
-                        "background_outlier_is_dropped",
-                        background_outlier_is_dropped,
-                    ),
-                    (
-                        "too_few_usable_intervals_publish_nothing",
-                        too_few_usable_intervals_publish_nothing,
-                    ),
-                    (
-                        "too_few_frames_publish_nothing",
-                        too_few_frames_publish_nothing,
-                    ),
-                    (
-                        "re_estimates_after_visibility",
-                        re_estimates_after_visibility,
-                    ),
-                    (
-                        "measures_until_a_window_and_again_after_a_restart",
-                        measures_until_a_window_and_again_after_a_restart,
-                    ),
-                    (
-                        "the_old_period_stays_until_a_new_estimate_exists",
-                        the_old_period_stays_until_a_new_estimate_exists,
-                    ),
-                    (
-                        "forgetting_leaves_no_period_until_a_new_estimate",
-                        forgetting_leaves_no_period_until_a_new_estimate,
-                    ),
-                    (
-                        "jitter_inside_the_band_publishes_once",
-                        jitter_inside_the_band_publishes_once,
-                    ),
-                    (
-                        "a_rate_outside_the_band_republishes",
-                        a_rate_outside_the_band_republishes,
-                    ),
-                    (
-                        "a_144_to_100_step_publishes_once_near_100",
-                        a_144_to_100_step_publishes_once_near_100,
-                    ),
-                    (
-                        "a_one_millisecond_clock_still_reads_the_real_rate",
-                        a_one_millisecond_clock_still_reads_the_real_rate,
-                    ),
-                    (
-                        "timestamps_that_do_not_advance_add_no_interval",
-                        timestamps_that_do_not_advance_add_no_interval,
-                    ),
-                    (
-                        "a_period_outside_one_millisecond_to_one_second_is_unknown",
-                        a_period_outside_one_millisecond_to_one_second_is_unknown,
-                    ),
-                ],
-            );
         }
     }
 }
@@ -2292,7 +2230,7 @@ mod events {
         permission: RefCell<Option<(JsValue, Option<Listener>)>>,
         /// The `ScreenDetails` object being followed and the screen it named as
         /// current when last looked at.
-        followed: RefCell<Option<Followed>>,
+        followed_screen: RefCell<Option<FollowedScreen>>,
         /// The listeners on the `ScreenDetails` object.
         details: RefCell<Vec<Listener>>,
         /// The listeners on each listed screen: its size or pixel ratio changed.
@@ -2305,7 +2243,7 @@ mod events {
     const PERMISSION_NAMES: [&str; 2] = ["window-management", "window-placement"];
 
     /// A `ScreenDetails` object and the `currentScreen` it last named.
-    struct Followed {
+    struct FollowedScreen {
         details: JsValue,
         current: Option<JsValue>,
     }
@@ -2325,7 +2263,7 @@ mod events {
                 signal,
                 active: Rc::clone(active),
                 permission: RefCell::new(None),
-                followed: RefCell::new(None),
+                followed_screen: RefCell::new(None),
                 details: RefCell::new(Vec::new()),
                 screens: RefCell::new(Vec::new()),
                 generation: Cell::new(0),
@@ -2370,7 +2308,7 @@ mod events {
                 self.set_details(None);
                 return;
             }
-            if self.followed.borrow().is_none() {
+            if self.followed_screen.borrow().is_none() {
                 let Some(details) = self.get_screen_details().await else {
                     return;
                 };
@@ -2433,7 +2371,7 @@ mod events {
 
         /// Follow the screen list and the screen the window is on.
         fn watch_details(&self, this: &Rc<Self>, details: &JsValue) {
-            *self.followed.borrow_mut() = Some(Followed {
+            *self.followed_screen.borrow_mut() = Some(FollowedScreen {
                 details: details.clone(),
                 current: get(details, "currentScreen"),
             });
@@ -2467,10 +2405,10 @@ mod events {
         /// pixel ratio without the list changing is otherwise never seen.
         fn watch_screens(&self) {
             let listed = self
-                .followed
+                .followed_screen
                 .borrow()
                 .as_ref()
-                .and_then(|followed| get(&followed.details, "screens"))
+                .and_then(|followed_screen| get(&followed_screen.details, "screens"))
                 .map_or_default(|screens| js_sys::Array::from(&screens).to_vec());
             let listeners: Vec<Listener> = listed
                 .iter()
@@ -2510,17 +2448,17 @@ mod events {
         /// metrics changed and the cadence it was measured at still holds.
         fn current_screen_changed(&self) {
             let moved = {
-                let mut followed = self.followed.borrow_mut();
-                let Some(followed) = followed.as_mut() else {
+                let mut followed_screen = self.followed_screen.borrow_mut();
+                let Some(followed_screen) = followed_screen.as_mut() else {
                     return;
                 };
-                let now = get(&followed.details, "currentScreen");
-                let moved = match (&followed.current, &now) {
+                let now = get(&followed_screen.details, "currentScreen");
+                let moved = match (&followed_screen.current, &now) {
                     (Some(before), Some(now)) => !js_sys::Object::is(before, now),
                     (None, None) => false,
                     _ => true,
                 };
-                followed.current = now;
+                followed_screen.current = now;
                 moved
             };
             if let Some(displays) = self.displays.upgrade() {
@@ -2544,7 +2482,7 @@ mod events {
                 let old = (
                     std::mem::take(&mut *self.details.borrow_mut()),
                     std::mem::take(&mut *self.screens.borrow_mut()),
-                    self.followed.borrow_mut().take(),
+                    self.followed_screen.borrow_mut().take(),
                 );
                 drop(old);
             }

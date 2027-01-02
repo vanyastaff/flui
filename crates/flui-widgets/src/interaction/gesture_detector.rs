@@ -442,22 +442,32 @@ impl std::fmt::Debug for ForcePressSlot {
     }
 }
 
-/// The single-contact press callbacks: tap, secondary tap, long press and
-/// double tap. They share one composition, so they are one recognizer group.
+/// The press callbacks few controls set: tap edges, secondary tap, long press
+/// and double tap. Kept behind one shared allocation so a lone tap costs two
+/// words for its callback and two for `pressed` and `extras`.
 #[derive(Clone, Default)]
-pub(super) struct PressCallbacks {
-    pub(super) tap: Option<EventCallback>,
+pub(super) struct PressExtras {
     pub(super) tap_down: Option<ValueCallback<TapDownDetails>>,
     pub(super) tap_up: Option<ValueCallback<TapUpDetails>>,
     pub(super) tap_cancel: Option<ValueCallback<TapDetails>>,
     pub(super) secondary_tap: Option<EventCallback>,
     pub(super) long_press: Option<EventCallback>,
     pub(super) double_tap: Option<EventCallback>,
-    double_tap_down: Option<ValueCallback<DoubleTapDetails>>,
+    pub(super) double_tap_down: Option<ValueCallback<DoubleTapDetails>>,
+}
+
+/// The single-contact press callbacks: tap, secondary tap, long press and
+/// double tap. They share one composition, so they are one recognizer group.
+#[derive(Clone, Default)]
+pub(super) struct PressCallbacks {
+    pub(super) tap: Option<EventCallback>,
     /// Where the tap writes [`WidgetState::Pressed`](crate::WidgetState::Pressed): set at its down,
     /// cleared at its up or cancel, before the callback of that edge runs.
     pressed: Option<WidgetStatesController>,
+    extras: Option<Rc<PressExtras>>,
 }
+
+const _: () = assert!(std::mem::size_of::<PressCallbacks>() <= 32);
 
 impl PressCallbacks {
     /// The lone tap.
@@ -466,6 +476,42 @@ impl PressCallbacks {
             tap,
             ..Self::default()
         }
+    }
+
+    pub(super) fn extras(&self) -> Option<&PressExtras> {
+        self.extras.as_deref()
+    }
+
+    pub(super) fn extras_mut(&mut self) -> &mut PressExtras {
+        Rc::make_mut(self.extras.get_or_insert_with(Default::default))
+    }
+
+    pub(super) fn tap_down(&self) -> Option<&ValueCallback<TapDownDetails>> {
+        self.extras()?.tap_down.as_ref()
+    }
+
+    pub(super) fn tap_up(&self) -> Option<&ValueCallback<TapUpDetails>> {
+        self.extras()?.tap_up.as_ref()
+    }
+
+    pub(super) fn tap_cancel(&self) -> Option<&ValueCallback<TapDetails>> {
+        self.extras()?.tap_cancel.as_ref()
+    }
+
+    pub(super) fn secondary_tap(&self) -> Option<&EventCallback> {
+        self.extras()?.secondary_tap.as_ref()
+    }
+
+    pub(super) fn long_press(&self) -> Option<&EventCallback> {
+        self.extras()?.long_press.as_ref()
+    }
+
+    pub(super) fn double_tap(&self) -> Option<&EventCallback> {
+        self.extras()?.double_tap.as_ref()
+    }
+
+    pub(super) fn double_tap_down(&self) -> Option<&ValueCallback<DoubleTapDetails>> {
+        self.extras()?.double_tap_down.as_ref()
     }
 
     /// Whether a slot set now gives `member` something to do with a press of
@@ -481,25 +527,33 @@ impl PressCallbacks {
         match member {
             PressMember::Tap if primary => {
                 self.tap.is_some()
-                    || self.tap_down.is_some()
-                    || self.tap_up.is_some()
-                    || self.tap_cancel.is_some()
+                    || self.tap_down().is_some()
+                    || self.tap_up().is_some()
+                    || self.tap_cancel().is_some()
             }
-            PressMember::Tap => button == PointerButton::SECONDARY && self.secondary_tap.is_some(),
-            PressMember::LongPress => primary && self.long_press.is_some(),
+            PressMember::Tap => {
+                button == PointerButton::SECONDARY && self.secondary_tap().is_some()
+            }
+            PressMember::LongPress => primary && self.long_press().is_some(),
             PressMember::DoubleTap => {
-                primary && (self.double_tap.is_some() || self.double_tap_down.is_some())
+                primary && (self.double_tap().is_some() || self.double_tap_down().is_some())
             }
         }
     }
 
     /// The gestures the slots set now take that ask more than a press.
     fn gestures(&self) -> PointerGestures {
+        let Some(extras) = self.extras() else {
+            return PointerGestures::NONE;
+        };
         let slots = [
-            (self.secondary_tap.is_some(), PointerGestures::SECONDARY_TAP),
-            (self.long_press.is_some(), PointerGestures::LONG_PRESS),
             (
-                self.double_tap.is_some() || self.double_tap_down.is_some(),
+                extras.secondary_tap.is_some(),
+                PointerGestures::SECONDARY_TAP,
+            ),
+            (extras.long_press.is_some(), PointerGestures::LONG_PRESS),
+            (
+                extras.double_tap.is_some() || extras.double_tap_down.is_some(),
                 PointerGestures::DOUBLE_TAP,
             ),
         ];
@@ -510,14 +564,21 @@ impl PressCallbacks {
     }
 
     pub(super) fn shape(&self) -> PressShape {
+        let Some(extras) = self.extras() else {
+            return PressShape {
+                tap: self.tap.is_some(),
+                long_press: false,
+                double_tap: false,
+            };
+        };
         PressShape {
             tap: self.tap.is_some()
-                || self.tap_down.is_some()
-                || self.tap_up.is_some()
-                || self.tap_cancel.is_some()
-                || self.secondary_tap.is_some(),
-            long_press: self.long_press.is_some(),
-            double_tap: self.double_tap.is_some() || self.double_tap_down.is_some(),
+                || extras.tap_down.is_some()
+                || extras.tap_up.is_some()
+                || extras.tap_cancel.is_some()
+                || extras.secondary_tap.is_some(),
+            long_press: extras.long_press.is_some(),
+            double_tap: extras.double_tap.is_some() || extras.double_tap_down.is_some(),
         }
     }
 }
@@ -708,34 +769,39 @@ struct MultiTapSlot {
 #[derive(Clone, StatefulView)]
 pub struct GestureDetector {
     press: PressCallbacks,
-    multi_tap: Option<MultiTapSlot>,
-    force_press: Option<ForcePressSlot>,
     drag: Option<DragSlot>,
-    transform: Option<TransformSlot>,
-    smart_zoom: Option<ValueCallback<SmartZoomDetails>>,
+    rare: Option<Rc<RareGestureSlots>>,
     /// How the underlying listener participates in hit-testing.
     behavior: HitTestBehavior,
-    recognizer_owner: Option<Rc<()>>,
-    admission: Option<ContactAdmission>,
     told_gestures: PointerGestures,
     child: Child,
     #[view(site)]
     site: CreationSite,
 }
 
+/// The gesture slots few detectors set, kept out of line so a press-or-drag
+/// [`GestureDetector`] stays compact (`<= 160 B`) without adding a heap
+/// allocation when a detector with `on_tap` and `drag` rebuilds.
+#[derive(Clone, Default)]
+struct RareGestureSlots {
+    multi_tap: Option<MultiTapSlot>,
+    force_press: Option<ForcePressSlot>,
+    transform: Option<TransformSlot>,
+    smart_zoom: Option<ValueCallback<SmartZoomDetails>>,
+    recognizer_owner: Option<Rc<()>>,
+    admission: Option<ContactAdmission>,
+}
+
+const _: () = assert!(std::mem::size_of::<GestureDetector>() <= 160);
+
 impl Default for GestureDetector {
     #[track_caller]
     fn default() -> Self {
         Self {
             press: PressCallbacks::default(),
-            multi_tap: None,
-            force_press: None,
             drag: None,
-            transform: None,
-            smart_zoom: None,
+            rare: None,
             behavior: HitTestBehavior::DeferToChild,
-            recognizer_owner: None,
-            admission: None,
             told_gestures: PointerGestures::ALL,
             child: Child::empty(),
             site: CreationSite::here(),
@@ -745,23 +811,30 @@ impl Default for GestureDetector {
 
 impl std::fmt::Debug for GestureDetector {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let rare = self.rare.as_deref();
         f.debug_struct("GestureDetector")
             .field("on_tap", &self.press.tap.is_some())
-            .field("on_tap_down", &self.press.tap_down.is_some())
-            .field("on_tap_up", &self.press.tap_up.is_some())
-            .field("on_tap_cancel", &self.press.tap_cancel.is_some())
-            .field("on_secondary_tap", &self.press.secondary_tap.is_some())
-            .field("on_long_press", &self.press.long_press.is_some())
-            .field("on_double_tap", &self.press.double_tap.is_some())
-            .field("on_double_tap_down", &self.press.double_tap_down.is_some())
+            .field("on_tap_down", &self.press.tap_down().is_some())
+            .field("on_tap_up", &self.press.tap_up().is_some())
+            .field("on_tap_cancel", &self.press.tap_cancel().is_some())
+            .field("on_secondary_tap", &self.press.secondary_tap().is_some())
+            .field("on_long_press", &self.press.long_press().is_some())
+            .field("on_double_tap", &self.press.double_tap().is_some())
+            .field(
+                "on_double_tap_down",
+                &self.press.double_tap_down().is_some(),
+            )
             .field(
                 "multi_tap",
-                &self.multi_tap.as_ref().map(|slot| slot.pointers),
+                &rare.and_then(|r| r.multi_tap.as_ref().map(|slot| slot.pointers)),
             )
-            .field("force_press", &self.force_press)
+            .field("force_press", &rare.and_then(|r| r.force_press.as_ref()))
             .field("drag", &self.drag)
-            .field("transform", &self.transform)
-            .field("on_smart_zoom", &self.smart_zoom.is_some())
+            .field("transform", &rare.and_then(|r| r.transform.as_ref()))
+            .field(
+                "on_smart_zoom",
+                &rare.is_some_and(|r| r.smart_zoom.is_some()),
+            )
             .field("behavior", &self.behavior)
             .finish_non_exhaustive()
     }
@@ -775,10 +848,14 @@ impl GestureDetector {
         Self::default()
     }
 
+    fn rare_mut(&mut self) -> &mut RareGestureSlots {
+        Rc::make_mut(self.rare.get_or_insert_with(Default::default))
+    }
+
     /// Replace every recognizer when a consumer's actual owner changes.
     #[must_use]
     pub(crate) fn recognizer_owner(mut self, owner: Rc<()>) -> Self {
-        self.recognizer_owner = Some(owner);
+        self.rare_mut().recognizer_owner = Some(owner);
         self
     }
 
@@ -786,7 +863,7 @@ impl GestureDetector {
     /// a refused contact reaches whatever else is hit.
     #[must_use]
     pub fn admission(mut self, admission: ContactAdmission) -> Self {
-        self.admission = Some(admission);
+        self.rare_mut().admission = Some(admission);
         self
     }
 
@@ -817,7 +894,7 @@ impl GestureDetector {
         F: Fn(&mut EventContext<'_>, TapDownDetails) -> R + 'static,
         R: EventOutcome,
     {
-        self.press.tap_down = Some(value_callback(callback));
+        self.press.extras_mut().tap_down = Some(value_callback(callback));
         self
     }
 
@@ -830,7 +907,7 @@ impl GestureDetector {
         F: Fn(&mut EventContext<'_>, TapUpDetails) -> R + 'static,
         R: EventOutcome,
     {
-        self.press.tap_up = Some(value_callback(callback));
+        self.press.extras_mut().tap_up = Some(value_callback(callback));
         self
     }
 
@@ -850,7 +927,7 @@ impl GestureDetector {
         F: Fn(&mut EventContext<'_>, TapDetails) -> R + 'static,
         R: EventOutcome,
     {
-        self.press.tap_cancel = Some(value_callback(callback));
+        self.press.extras_mut().tap_cancel = Some(value_callback(callback));
         self
     }
 
@@ -862,7 +939,7 @@ impl GestureDetector {
         F: Fn(&mut EventContext<'_>) -> R + 'static,
         R: EventOutcome,
     {
-        self.press.secondary_tap = Some(event_callback(callback));
+        self.press.extras_mut().secondary_tap = Some(event_callback(callback));
         self
     }
 
@@ -875,7 +952,7 @@ impl GestureDetector {
         F: Fn(&mut EventContext<'_>) -> R + 'static,
         R: EventOutcome,
     {
-        self.press.long_press = Some(event_callback(callback));
+        self.press.extras_mut().long_press = Some(event_callback(callback));
         self
     }
 
@@ -892,7 +969,7 @@ impl GestureDetector {
         F: Fn(&mut EventContext<'_>) -> R + 'static,
         R: EventOutcome,
     {
-        self.press.double_tap = Some(event_callback(callback));
+        self.press.extras_mut().double_tap = Some(event_callback(callback));
         self
     }
 
@@ -912,7 +989,7 @@ impl GestureDetector {
         F: Fn(&mut EventContext<'_>, DoubleTapDetails) -> R + 'static,
         R: EventOutcome,
     {
-        self.press.double_tap_down = Some(value_callback(callback));
+        self.press.extras_mut().double_tap_down = Some(value_callback(callback));
         self
     }
 
@@ -925,7 +1002,7 @@ impl GestureDetector {
         F: Fn(&mut EventContext<'_>, MultiTapDetails) -> R + 'static,
         R: EventOutcome,
     {
-        self.multi_tap = Some(MultiTapSlot {
+        self.rare_mut().multi_tap = Some(MultiTapSlot {
             pointers,
             callback: value_callback(callback),
         });
@@ -946,14 +1023,14 @@ impl GestureDetector {
         F: Fn(&mut EventContext<'_>, SmartZoomDetails) -> R + 'static,
         R: EventOutcome,
     {
-        self.smart_zoom = Some(value_callback(callback));
+        self.rare_mut().smart_zoom = Some(value_callback(callback));
         self
     }
 
     /// Recognize a force press with `slot`'s thresholds and callbacks.
     #[must_use]
     pub fn force_press(mut self, slot: ForcePressSlot) -> Self {
-        self.force_press = Some(slot);
+        self.rare_mut().force_press = Some(slot);
         self
     }
 
@@ -968,7 +1045,7 @@ impl GestureDetector {
     /// Recognize scale and rotation with `slot`'s callbacks.
     #[must_use]
     pub fn transform(mut self, slot: TransformSlot) -> Self {
-        self.transform = Some(slot);
+        self.rare_mut().transform = Some(slot);
         self
     }
 
@@ -1027,6 +1104,17 @@ impl GestureDetector {
 // Live callbacks
 // ============================================================================
 
+/// Cold callbacks of [`LiveCallbacks`], allocated only when a detector mounts
+/// a multi-tap, force-press, transform, or smart-zoom slot, and updated in
+/// place across rebuilds.
+#[derive(Default)]
+struct ColdLiveCallbacks {
+    multi_tap: Option<ValueCallback<MultiTapDetails>>,
+    force_press: ForcePressCallbacks,
+    transform: TransformCallbacks,
+    smart_zoom: Option<ValueCallback<SmartZoomDetails>>,
+}
+
 /// The callbacks the mounted recognizers invoke, refreshed from the view on
 /// every `build`. Recognizers read them at event time, so a rebuild with new
 /// closures is honored without replacing the recognizer, and a cleared slot's
@@ -1034,39 +1122,58 @@ impl GestureDetector {
 #[derive(Default)]
 struct LiveCallbacks {
     press: RefCell<PressCallbacks>,
-    multi_tap: RefCell<Option<ValueCallback<MultiTapDetails>>>,
-    force_press: RefCell<ForcePressCallbacks>,
     drag: RefCell<DragCallbacks>,
-    transform: RefCell<TransformCallbacks>,
-    smart_zoom: RefCell<Option<ValueCallback<SmartZoomDetails>>>,
+    cold: RefCell<Option<Box<ColdLiveCallbacks>>>,
 }
+
+const _: () = assert!(std::mem::size_of::<LiveCallbacks>() <= 144);
 
 impl LiveCallbacks {
     fn refresh(&self, view: &GestureDetector) {
+        let outgoing_press = self.press.replace(view.press.clone());
+        let outgoing_drag = self.drag.replace(
+            view.drag
+                .as_ref()
+                .map_or_default(|slot| slot.callbacks.clone()),
+        );
+        let outgoing_cold = {
+            let mut cold_slot = self.cold.borrow_mut();
+            match view.rare.as_deref() {
+                Some(rare)
+                    if rare.multi_tap.is_some()
+                        || rare.force_press.is_some()
+                        || rare.transform.is_some()
+                        || rare.smart_zoom.is_some() =>
+                {
+                    let next = ColdLiveCallbacks {
+                        multi_tap: rare.multi_tap.as_ref().map(|slot| slot.callback.clone()),
+                        force_press: rare
+                            .force_press
+                            .as_ref()
+                            .map_or_default(|slot| slot.callbacks.clone()),
+                        transform: rare
+                            .transform
+                            .as_ref()
+                            .map_or_default(|slot| slot.callbacks.clone()),
+                        smart_zoom: rare.smart_zoom.clone(),
+                    };
+                    if let Some(existing) = cold_slot.as_deref_mut() {
+                        Some(std::mem::replace(existing, next))
+                    } else {
+                        *cold_slot = Some(Box::new(next));
+                        None
+                    }
+                }
+                _ => cold_slot.take().map(|boxed| *boxed),
+            }
+        };
         // Outgoing closures drop after every borrow is released: a capture's
         // `Drop` may reenter the detector.
-        let outgoing = (
-            self.press.replace(view.press.clone()),
-            self.multi_tap
-                .replace(view.multi_tap.as_ref().map(|slot| slot.callback.clone())),
-            self.force_press.replace(
-                view.force_press
-                    .as_ref()
-                    .map_or_default(|slot| slot.callbacks.clone()),
-            ),
-            self.drag.replace(
-                view.drag
-                    .as_ref()
-                    .map_or_default(|slot| slot.callbacks.clone()),
-            ),
-            self.transform.replace(
-                view.transform
-                    .as_ref()
-                    .map_or_default(|slot| slot.callbacks.clone()),
-            ),
-            self.smart_zoom.replace(view.smart_zoom.clone()),
-        );
-        drop(outgoing);
+        drop((outgoing_press, outgoing_drag, outgoing_cold));
+    }
+
+    fn read_cold<R>(&self, f: impl FnOnce(&ColdLiveCallbacks) -> Option<R>) -> Option<R> {
+        self.cold.borrow().as_deref().and_then(f)
     }
 }
 
@@ -1259,7 +1366,7 @@ impl PressMembers {
                         &*down,
                         &down_writer,
                         details.press,
-                        |press| press.tap_down.clone(),
+                        |press| press.tap_down().cloned(),
                         details,
                     );
                 })
@@ -1269,7 +1376,7 @@ impl PressMembers {
                         &*up,
                         &up_writer,
                         details.press,
-                        |press| press.tap_up.clone(),
+                        |press| press.tap_up().cloned(),
                         details,
                     );
                 })
@@ -1279,13 +1386,13 @@ impl PressMembers {
                         &*cancel,
                         &cancel_writer,
                         details.press,
-                        |press| press.tap_cancel.clone(),
+                        |press| press.tap_cancel().cloned(),
                         details,
                     );
                 })
                 .on_secondary_tap(move |details| {
                     deliver_press_event(&*secondary, &secondary_writer, details.press, |press| {
-                        press.secondary_tap.clone()
+                        press.secondary_tap().cloned()
                     });
                 })
                 .build()
@@ -1297,7 +1404,7 @@ impl PressMembers {
                 .settings(settings.clone())
                 .on_long_press_start(move |details| {
                     deliver_press_event(&*live, &writer, details.press, |press| {
-                        press.long_press.clone()
+                        press.long_press().cloned()
                     });
                 })
                 .build()
@@ -1309,7 +1416,7 @@ impl PressMembers {
                 .settings(settings.clone())
                 .on_double_tap(move |details| {
                     deliver_press_event(&*done, &done_writer, details.press, |press| {
-                        press.double_tap.clone()
+                        press.double_tap().cloned()
                     });
                 })
                 .on_double_tap_down(move |details| {
@@ -1317,7 +1424,7 @@ impl PressMembers {
                         &*down,
                         &down_writer,
                         details.press,
-                        |press| press.double_tap_down.clone(),
+                        |press| press.double_tap_down().cloned(),
                         details,
                     );
                 })
@@ -1648,7 +1755,7 @@ impl TapSlot {
                 .borrow()
                 .tap
                 .as_deref()
-                .and_then(|source| source.callbacks().long_press);
+                .and_then(|source| source.callbacks().long_press().cloned());
             run(callback, ctx)
         }
     }
@@ -1686,7 +1793,7 @@ impl GestureRecognizerFactory for MultiTapFactory {
                     &live,
                     &writer,
                     details.press,
-                    |live| live.multi_tap.borrow().clone(),
+                    |live| live.read_cold(|cold| cold.multi_tap.clone()),
                     details,
                 );
             })
@@ -1727,7 +1834,7 @@ impl GestureRecognizerFactory for ForcePressFactory {
                 deliver(
                     &start,
                     &start_writer,
-                    |live| live.force_press.borrow().start.clone(),
+                    |live| live.read_cold(|cold| cold.force_press.start.clone()),
                     details,
                 );
             })
@@ -1735,7 +1842,7 @@ impl GestureRecognizerFactory for ForcePressFactory {
                 deliver(
                     &update,
                     &update_writer,
-                    |live| live.force_press.borrow().update.clone(),
+                    |live| live.read_cold(|cold| cold.force_press.update.clone()),
                     details,
                 );
             })
@@ -1743,7 +1850,7 @@ impl GestureRecognizerFactory for ForcePressFactory {
                 deliver(
                     &peak,
                     &peak_writer,
-                    |live| live.force_press.borrow().peak.clone(),
+                    |live| live.read_cold(|cold| cold.force_press.peak.clone()),
                     details,
                 );
             })
@@ -1751,7 +1858,7 @@ impl GestureRecognizerFactory for ForcePressFactory {
                 deliver(
                     &end,
                     &end_writer,
-                    |live| live.force_press.borrow().end.clone(),
+                    |live| live.read_cold(|cold| cold.force_press.end.clone()),
                     details,
                 );
             })
@@ -1878,7 +1985,7 @@ impl GestureRecognizerFactory for TransformFactory {
                 deliver(
                     &start,
                     &start_writer,
-                    |live| live.transform.borrow().start.clone(),
+                    |live| live.read_cold(|cold| cold.transform.start.clone()),
                     details,
                 );
             })
@@ -1886,7 +1993,7 @@ impl GestureRecognizerFactory for TransformFactory {
                 deliver(
                     &update,
                     &update_writer,
-                    |live| live.transform.borrow().update.clone(),
+                    |live| live.read_cold(|cold| cold.transform.update.clone()),
                     details,
                 );
             })
@@ -1894,13 +2001,13 @@ impl GestureRecognizerFactory for TransformFactory {
                 deliver(
                     &end,
                     &end_writer,
-                    |live| live.transform.borrow().end.clone(),
+                    |live| live.read_cold(|cold| cold.transform.end.clone()),
                     details,
                 );
             })
             .on_cancel(move || {
                 deliver_event(&cancel, &cancel_writer, |live| {
-                    live.transform.borrow().cancel.clone()
+                    live.read_cold(|cold| cold.transform.cancel.clone())
                 });
             })
             .build();
@@ -1965,7 +2072,13 @@ struct NativeScaleGate<'a> {
 
 impl NativeScaleGate<'_> {
     fn active(&self) -> bool {
-        self.mounted.get() && self.live.transform.borrow().is_active()
+        self.mounted.get()
+            && self
+                .live
+                .cold
+                .borrow()
+                .as_deref()
+                .is_some_and(|cold| cold.transform.is_active())
     }
 }
 
@@ -2074,7 +2187,9 @@ fn claim_native_scale(
                 if !matches!(dispatch.global.phase, PanZoomPhase::Update(_)) {
                     return EventPropagation::Continue;
                 }
-                let admission = gate.live.transform.borrow().native_admission.clone();
+                let admission = gate
+                    .live
+                    .read_cold(|cold| cold.transform.native_admission.clone());
                 if admission.is_some_and(|admit| !admit(event, translation)) {
                     return EventPropagation::Continue;
                 }
@@ -2206,10 +2321,10 @@ impl GestureDetectorState {
             semantics = semantics
                 .on_click(move |ctx| activate(&live, &mounted, ctx, |press| press.tap.clone()));
         }
-        if view.press.long_press.is_some() {
+        if view.press.long_press().is_some() {
             let (live, mounted) = (Rc::clone(&self.live), Rc::clone(&self.mounted));
             semantics = semantics.on_show_context_menu(move |ctx| {
-                activate(&live, &mounted, ctx, |press| press.long_press.clone())
+                activate(&live, &mounted, ctx, |press| press.long_press().cloned())
             });
         }
         semantics
@@ -2219,11 +2334,12 @@ impl GestureDetectorState {
     /// keyed by the configuration its recognizer is built with.
     fn raw_detector(&self, view: &GestureDetector) -> RawGestureDetector {
         let owner = self.owner_generation;
+        let rare = view.rare.as_deref();
         let mut raw = RawGestureDetector::new()
             .behavior(view.behavior)
             .told_gestures(view.told_gestures)
             .contact_input();
-        if let Some(admission) = &view.admission {
+        if let Some(admission) = rare.and_then(|r| r.admission.as_ref()) {
             raw = raw.admission(admission.clone());
         }
         let shape = view.press.shape();
@@ -2236,7 +2352,7 @@ impl GestureDetectorState {
                     }),
             );
         }
-        if let Some(slot) = &view.multi_tap {
+        if let Some(slot) = rare.and_then(|r| r.multi_tap.as_ref()) {
             raw = raw.entry(
                 self.factories
                     .entry(ValueKey::new((owner, slot.pointers)), || MultiTapFactory {
@@ -2245,7 +2361,7 @@ impl GestureDetectorState {
                     }),
             );
         }
-        if let Some(slot) = &view.force_press {
+        if let Some(slot) = rare.and_then(|r| r.force_press.as_ref()) {
             raw = raw.entry(self.factories.entry(
                 ValueKey::new((
                     owner,
@@ -2277,7 +2393,7 @@ impl GestureDetectorState {
                 },
             ));
         }
-        if let Some(slot) = &view.transform {
+        if let Some(slot) = rare.and_then(|r| r.transform.as_ref()) {
             raw = raw
                 .entry(self.factories.entry(
                     ValueKey::new((owner, slot.start_mode, slot.axis_lock, slot.transform_lock)),
@@ -2311,7 +2427,7 @@ impl GestureDetectorState {
                     }
                 });
         }
-        if view.smart_zoom.is_some() {
+        if rare.is_some_and(|r| r.smart_zoom.is_some()) {
             let live = Rc::clone(&self.live);
             let mounted = Rc::clone(&self.mounted);
             raw = raw.smart_zoom_claim(move |dispatch, writer| {
@@ -2319,7 +2435,7 @@ impl GestureDetectorState {
                     return EventPropagation::Continue;
                 }
                 // The slot borrow ends before the callback runs.
-                let callback = live.smart_zoom.borrow().clone();
+                let callback = live.read_cold(|cold| cold.smart_zoom.clone());
                 let Some(callback) = callback else {
                     return EventPropagation::Continue;
                 };
@@ -2334,7 +2450,15 @@ impl GestureDetectorState {
 
 impl ViewState<GestureDetector> for GestureDetectorState {
     fn did_update_view(&mut self, old_view: &GestureDetector, new_view: &GestureDetector) {
-        let owner_changed = match (&old_view.recognizer_owner, &new_view.recognizer_owner) {
+        let old_owner = old_view
+            .rare
+            .as_deref()
+            .and_then(|r| r.recognizer_owner.as_ref());
+        let new_owner = new_view
+            .rare
+            .as_deref()
+            .and_then(|r| r.recognizer_owner.as_ref());
+        let owner_changed = match (old_owner, new_owner) {
             (None, None) => false,
             (Some(old), Some(new)) => !Rc::ptr_eq(old, new),
             _ => true,

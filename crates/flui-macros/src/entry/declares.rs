@@ -17,12 +17,12 @@ use crate::hygiene::local;
 /// One list the manifest declares: the crate's own entries, then each
 /// feature's, which count when the crate is compiled with that feature.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Declared<T> {
+pub(super) struct DeclaredList<T> {
     pub(super) always: Vec<T>,
     pub(super) by_feature: Vec<(String, Vec<T>)>,
 }
 
-impl<T> Default for Declared<T> {
+impl<T> Default for DeclaredList<T> {
     fn default() -> Self {
         Self {
             always: Vec::new(),
@@ -31,7 +31,7 @@ impl<T> Default for Declared<T> {
     }
 }
 
-impl<T> Declared<T> {
+impl<T> DeclaredList<T> {
     fn is_empty(&self) -> bool {
         self.always.is_empty() && self.by_feature.iter().all(|(_, list)| list.is_empty())
     }
@@ -68,9 +68,9 @@ pub(super) struct FileType {
 /// The URL schemes, web domains and file types a manifest declares.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Opens {
-    pub(super) url_schemes: Declared<String>,
-    pub(super) associated_domains: Declared<String>,
-    pub(super) file_types: Declared<FileType>,
+    pub(super) url_schemes: DeclaredList<String>,
+    pub(super) associated_domains: DeclaredList<String>,
+    pub(super) file_types: DeclaredList<FileType>,
 }
 
 impl Opens {
@@ -86,15 +86,15 @@ impl Opens {
             return Ok(Self::default());
         };
         let mut opens = Self {
-            url_schemes: Declared {
+            url_schemes: DeclaredList {
                 always: strings(declares, "declares", "url-schemes")?,
                 by_feature: Vec::new(),
             },
-            associated_domains: Declared {
+            associated_domains: DeclaredList {
                 always: strings(declares, "declares", "associated-domains")?,
                 by_feature: Vec::new(),
             },
-            file_types: Declared {
+            file_types: DeclaredList {
                 always: file_types(declares, "declares")?,
                 by_feature: Vec::new(),
             },
@@ -270,7 +270,7 @@ fn file_types(table: &dyn TableLike, name: &str) -> Result<Vec<FileType>, String
 
 #[cfg(test)]
 mod tests {
-    use super::{Declared, FileType, Opens};
+    use super::{DeclaredList, FileType, Opens};
 
     fn note() -> FileType {
         FileType {
@@ -297,21 +297,21 @@ mod tests {
                  [package.metadata.flui.declares.features.share.android]\npermissions = []\n\
                  [package.metadata.flui.declares.features.links]\nurl-schemes = [\"notes-beta\"]\n",
                 Ok(Opens {
-                    url_schemes: Declared {
+                    url_schemes: DeclaredList {
                         always: vec!["notes".to_owned()],
                         by_feature: vec![
                             ("share".to_owned(), Vec::new()),
                             ("links".to_owned(), vec!["notes-beta".to_owned()]),
                         ],
                     },
-                    associated_domains: Declared {
+                    associated_domains: DeclaredList {
                         always: vec!["notes.example".to_owned()],
                         by_feature: vec![
                             ("share".to_owned(), Vec::new()),
                             ("links".to_owned(), Vec::new()),
                         ],
                     },
-                    file_types: Declared {
+                    file_types: DeclaredList {
                         always: vec![note()],
                         by_feature: vec![
                             ("share".to_owned(), Vec::new()),
@@ -327,15 +327,15 @@ mod tests {
                  file-types = [{ extension = \"note\", mime = \"application/x-notes-note\", \
                  name = \"Note\" }] } } }\n",
                 Ok(Opens {
-                    url_schemes: Declared {
+                    url_schemes: DeclaredList {
                         always: Vec::new(),
                         by_feature: vec![("links".to_owned(), Vec::new())],
                     },
-                    associated_domains: Declared {
+                    associated_domains: DeclaredList {
                         always: Vec::new(),
                         by_feature: vec![("links".to_owned(), vec!["a.example".to_owned()])],
                     },
-                    file_types: Declared {
+                    file_types: DeclaredList {
                         always: Vec::new(),
                         by_feature: vec![("links".to_owned(), vec![note()])],
                     },
@@ -397,11 +397,11 @@ mod tests {
     // case's manifest declares nothing, so what a feature's part expands to is read here.
     #[test]
     fn a_features_part_tests_its_feature_through_core() {
-        let declared = Declared {
+        let declared_list = DeclaredList {
             always: Vec::new(),
             by_feature: vec![("links".to_owned(), vec!["notes".to_owned()])],
         };
-        let part = declared
+        let part = declared_list
             .parts(
                 &quote::quote!(&'static str),
                 |scheme| quote::quote!(#scheme),

@@ -10,8 +10,8 @@ use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::DispatchEventResult;
 use flui_platform::input::capabilities::InputCapabilities;
 use flui_platform::{
-    CloseDecision, Cursor, FrameOutcome, FrameRequest, PlatformInput, SurfaceChange, WindowHandler,
-    WindowId,
+    CloseDecision, Cursor, FrameRequest, FrameRequestOutcome, PlatformInput, SurfaceChange,
+    WindowHandler, WindowId,
 };
 
 use super::X11Input;
@@ -35,8 +35,8 @@ impl WindowHandler for ResetsTheCursor {
 
     fn state_changed(&self) {}
 
-    fn frame_requested(&self, _request: FrameRequest) -> FrameOutcome {
-        FrameOutcome::Declined
+    fn frame_requested(&self, _request: FrameRequest) -> FrameRequestOutcome {
+        FrameRequestOutcome::Declined
     }
 
     fn close_requested(&self) -> CloseDecision {
@@ -207,7 +207,7 @@ fn a_burst_of_keymap_changes_reads_the_keymap_once() {
 
     /// An event of a turn.
     #[derive(Clone, Copy)]
-    enum Heard {
+    enum LiveEvent {
         /// The server's keymap changed.
         Change,
         /// A key was pressed, in no window of the input's.
@@ -227,16 +227,16 @@ fn a_burst_of_keymap_changes_reads_the_keymap_once() {
         probes.set(probes.get() + 1);
         sequence - probes.get()
     };
-    let hear = |heard: Heard| {
-        let event = match heard {
-            Heard::Change => Event::XkbMapNotify(MapNotifyEvent::default()),
-            Heard::Key => Event::XinputKeyPress(KeyPressEvent::default()),
+    let hear = |live_event: LiveEvent| {
+        let event = match live_event {
+            LiveEvent::Change => Event::XkbMapNotify(MapNotifyEvent::default()),
+            LiveEvent::Key => Event::XinputKeyPress(KeyPressEvent::default()),
         };
         input.event(&event);
     };
 
     let before = requests_made();
-    hear(Heard::Change);
+    hear(LiveEvent::Change);
     assert_eq!(requests_made(), before, "a change reads nothing");
     input.settle();
     let one_read = requests_made() - before;
@@ -247,10 +247,10 @@ fn a_burst_of_keymap_changes_reads_the_keymap_once() {
         return;
     }
 
-    use Heard::{Change, Key};
+    use LiveEvent::{Change, Key};
     // (case, the events of a turn, the reads of the keymap before the events
     //  end, the reads in all)
-    let table: [(&str, Vec<Heard>, u64, u64); 3] = [
+    let table: [(&str, Vec<LiveEvent>, u64, u64); 3] = [
         ("a burst of changes", vec![Change; 1_000], 0, 1),
         (
             "keys after a burst of changes",
@@ -309,8 +309,8 @@ impl WindowHandler for KeysHeard {
 
     fn state_changed(&self) {}
 
-    fn frame_requested(&self, _request: FrameRequest) -> FrameOutcome {
-        FrameOutcome::Declined
+    fn frame_requested(&self, _request: FrameRequest) -> FrameRequestOutcome {
+        FrameRequestOutcome::Declined
     }
 
     fn close_requested(&self) -> CloseDecision {
@@ -435,7 +435,7 @@ fn a_forwarded_key_reaches_its_window_as_the_input_method_made_it() {
 fn a_device_a_gesture_brings_is_every_windows() {
     use flui_platform::input::capabilities::PointerKindSet;
     use flui_platform::input::pointer::{PointerEvent, PointerKind};
-    use flui_testing::window_handler::RecordingWindowHandler;
+    use flui_platform::testing::RecordingWindowHandler;
     use x11rb::connection::Connection as _;
     use x11rb::protocol::xinput::{ConnectionExt as _, Device, DeviceType, GesturePinchBeginEvent};
     use x11rb::protocol::xproto::{ConnectionExt as _, CreateWindowAux, WindowClass};

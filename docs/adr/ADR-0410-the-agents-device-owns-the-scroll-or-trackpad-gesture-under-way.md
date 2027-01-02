@@ -113,7 +113,7 @@ enum Streams {
 
 The agent keeps one `AgentDevice` for each window, which the window's leases share
 (`AgentInput`), and `input_lowering::host_input` keeps one for the sequence it plays. A lease's
-`Held` keeps its contacts and keys as before and no gesture.
+`PressedInput` keeps its contacts and keys as before and no gesture.
 
 A trackpad's `Begin` opens a gesture and its `End` closes it; the lowering makes the phases of
 its two streams, so it keeps their order. A wheel's phases are its device's report and are
@@ -134,8 +134,8 @@ whose fingers are still down.
 | A step of its source ends it | the device has none under way |
 | A sequence ends with the gesture under way, through a lease | it stays the device's, and a later sequence's step of the same source goes on with it or closes it |
 | The same, on a host with no lease (`host_input`) | refused whole, `LoweringError::LeftHeld`, which counts `gestures` beside `pointers` and `keys` |
-| `input.release`, or the end, of the lease whose source began it | `AgentDevice::take_back`: each stream the window was told of is cancelled (a pan-zoom `Cancelled`, a phased scroll `Cancelled` with no delta), before the lease's contacts are cancelled and its keys lifted; `Released::gestures` is 1 |
-| A release of the next driver lease, after the end of the one whose source began it | the gesture was taken back at that end; `Released::gestures` is 0 |
+| `input.release`, or the end, of the lease whose source began it | `AgentDevice::take_back`: each stream the window was told of is cancelled (a pan-zoom `Cancelled`, a phased scroll `Cancelled` with no delta), before the lease's contacts are cancelled and its keys lifted; `ReleasedInput::gestures` is 1 |
+| A release of the next driver lease, after the end of the one whose source began it | the gesture was taken back at that end; `ReleasedInput::gestures` is 0 |
 | A pointer's cancel by the window's driver lease, each of a contact held down: a `Cancel` in a sequence, a release, an act cut short | the gesture is taken back ahead of the cancel, since the cancel withdraws it in the window; a release counts it |
 | An act cut short that cancelled no contact | the gesture stays |
 | The window ends its own record: a latch idle past its time, focus lost, a pause | the gesture stays under way in the device. Its source's next step is passed on, another source is still refused (§4), and a release cancels it as above |
@@ -159,7 +159,7 @@ sequence reached the window: a first tick that sent an input ahead of the one th
 answers a partial effect of no ticks, and a sequence that sent nothing answers the failure
 alone. What the sequence pressed or
 began stays held after an `input.inject` until a release, and an act lets go of what it pressed
-(`Held::let_go_since`). A sequence the plan refuses (its bounds, a point out of range) is still
+(`PressedInput::let_go_since`). A sequence the plan refuses (its bounds, a point out of range) is still
 refused whole.
 
 ### Consequences
@@ -266,7 +266,7 @@ cannot be driven through it.
 ### 6. A dry run over a copy of the held state when the job starts
 
 - Good, because every failure of §4 and §5 that the state at the job's start decides is refused
-  whole, before a tick goes out: `Held::step` reads only the held state, the device, the step
+  whole, before a tick goes out: `PressedInput::step` reads only the held state, the device, the step
   and a time, and a window plays one injection at a time.
 - Bad, because the copy is a lease's contacts, a `String` each, and the device, made for every
   injection.

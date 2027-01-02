@@ -67,7 +67,7 @@ const MAX_FIELDS: usize = 32;
 /// Upper bound on threads with an in-flight `event_enabled` handoff on one layer.
 const MAX_PREPARED_THREADS: usize = 16;
 
-type PreparedEntry = (ThreadId, Identifier, Vec<(Field, Recorded)>);
+type PreparedEntry = (ThreadId, Identifier, Vec<(Field, RecordedValue)>);
 
 /// Redacts private fields before `inner` can observe them.
 ///
@@ -116,7 +116,7 @@ impl fmt::Debug for PreRendered {
 
 /// One field's value, owned so it can outlive the borrowed visit and be
 /// replayed into the synthesized value set with its original `Visit` callback.
-enum Recorded {
+enum RecordedValue {
     I64(i64),
     I128(i128),
     U64(u64),
@@ -130,7 +130,7 @@ enum Recorded {
     Debugged(DebugValue<PreRendered>),
 }
 
-impl Recorded {
+impl RecordedValue {
     fn redacted() -> Self {
         Self::Debugged(tracing::field::debug(PreRendered(Cow::Borrowed(
             REDACTED_VALUE,
@@ -227,7 +227,7 @@ impl Visit for PrivacyScan {
 /// with each private value replaced by the placeholder.
 struct ClassifyingVisitor {
     origin: EventOrigin,
-    entries: Vec<(Field, Recorded)>,
+    entries: Vec<(Field, RecordedValue)>,
 }
 
 impl ClassifyingVisitor {
@@ -238,58 +238,60 @@ impl ClassifyingVisitor {
         }
     }
 
-    fn scalar(&mut self, field: &Field, value: Recorded) {
-        let recorded = match FieldPrivacy::classify(field.name(), FieldKind::Scalar, self.origin) {
-            FieldPrivacy::Public => value,
-            FieldPrivacy::Private => Recorded::redacted(),
-        };
-        self.entries.push((field.clone(), recorded));
+    fn scalar(&mut self, field: &Field, value: RecordedValue) {
+        let recorded_value =
+            match FieldPrivacy::classify(field.name(), FieldKind::Scalar, self.origin) {
+                FieldPrivacy::Public => value,
+                FieldPrivacy::Private => RecordedValue::redacted(),
+            };
+        self.entries.push((field.clone(), recorded_value));
     }
 
     /// `render` is deferred so a redacted value is never even formatted.
-    fn dynamic(&mut self, field: &Field, render: impl FnOnce() -> Recorded) {
-        let recorded = match FieldPrivacy::classify(field.name(), FieldKind::Dynamic, self.origin) {
-            FieldPrivacy::Public => render(),
-            FieldPrivacy::Private => Recorded::redacted(),
-        };
-        self.entries.push((field.clone(), recorded));
+    fn dynamic(&mut self, field: &Field, render: impl FnOnce() -> RecordedValue) {
+        let recorded_value =
+            match FieldPrivacy::classify(field.name(), FieldKind::Dynamic, self.origin) {
+                FieldPrivacy::Public => render(),
+                FieldPrivacy::Private => RecordedValue::redacted(),
+            };
+        self.entries.push((field.clone(), recorded_value));
     }
 }
 
 impl Visit for ClassifyingVisitor {
     fn record_i64(&mut self, field: &Field, value: i64) {
-        self.scalar(field, Recorded::I64(value));
+        self.scalar(field, RecordedValue::I64(value));
     }
 
     fn record_i128(&mut self, field: &Field, value: i128) {
-        self.scalar(field, Recorded::I128(value));
+        self.scalar(field, RecordedValue::I128(value));
     }
 
     fn record_u64(&mut self, field: &Field, value: u64) {
-        self.scalar(field, Recorded::U64(value));
+        self.scalar(field, RecordedValue::U64(value));
     }
 
     fn record_u128(&mut self, field: &Field, value: u128) {
-        self.scalar(field, Recorded::U128(value));
+        self.scalar(field, RecordedValue::U128(value));
     }
 
     fn record_f64(&mut self, field: &Field, value: f64) {
-        self.scalar(field, Recorded::F64(value));
+        self.scalar(field, RecordedValue::F64(value));
     }
 
     fn record_bool(&mut self, field: &Field, value: bool) {
-        self.scalar(field, Recorded::Bool(value));
+        self.scalar(field, RecordedValue::Bool(value));
     }
 
     fn record_str(&mut self, field: &Field, value: &str) {
-        self.dynamic(field, || Recorded::Str(value.to_owned()));
+        self.dynamic(field, || RecordedValue::Str(value.to_owned()));
     }
 
     // `record_error` and `record_bytes` funnel here through `Visit`'s default
     // methods, so every free-form representation lands in the dynamic bucket.
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
         self.dynamic(field, || {
-            Recorded::Debugged(tracing::field::debug(PreRendered(Cow::Owned(format!(
+            RecordedValue::Debugged(tracing::field::debug(PreRendered(Cow::Owned(format!(
                 "{value:?}"
             )))))
         });
@@ -303,7 +305,7 @@ impl Visit for ClassifyingVisitor {
 /// callback.
 fn with_value_set<R>(
     metadata: &'static Metadata<'static>,
-    entries: &[(Field, Recorded)],
+    entries: &[(Field, RecordedValue)],
     then: impl FnOnce(&tracing::field::ValueSet<'_>) -> R,
 ) -> R {
     let (pad_field, _) = entries
@@ -320,7 +322,7 @@ fn with_value_set<R>(
     then(&metadata.fields().value_set(&pairs))
 }
 
-fn classify_event(event: &Event<'_>) -> Option<Vec<(Field, Recorded)>> {
+fn classify_event(event: &Event<'_>) -> Option<Vec<(Field, RecordedValue)>> {
     // `is_log` matches on the bridge's callsite identity, so a first-party
     // event cannot impersonate its way to a different message default.
     let origin = if event.is_log() {
@@ -338,7 +340,7 @@ fn classify_event(event: &Event<'_>) -> Option<Vec<(Field, Recorded)>> {
 
 fn dispatch_redacted_event<S, R>(
     event: &Event<'_>,
-    entries: &[(Field, Recorded)],
+    entries: &[(Field, RecordedValue)],
     context: Context<'_, S>,
     call: impl FnOnce(&Event<'_>, Context<'_, S>) -> R,
 ) -> R
@@ -522,7 +524,7 @@ mod tests {
     /// callback the value arrived through — the oracle for "scalars stay
     /// typed" and "redaction replaces the value, not the callback".
     #[derive(Debug, Clone, PartialEq)]
-    enum Seen {
+    enum RecordedField {
         I64(i64),
         I128(i128),
         U64(u64),
@@ -534,41 +536,49 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct SeenVisitor(Vec<(String, Seen)>);
+    struct SeenVisitor(Vec<(String, RecordedField)>);
 
     impl Visit for SeenVisitor {
         fn record_i64(&mut self, field: &Field, value: i64) {
-            self.0.push((field.name().to_owned(), Seen::I64(value)));
+            self.0
+                .push((field.name().to_owned(), RecordedField::I64(value)));
         }
         fn record_i128(&mut self, field: &Field, value: i128) {
-            self.0.push((field.name().to_owned(), Seen::I128(value)));
+            self.0
+                .push((field.name().to_owned(), RecordedField::I128(value)));
         }
         fn record_u64(&mut self, field: &Field, value: u64) {
-            self.0.push((field.name().to_owned(), Seen::U64(value)));
+            self.0
+                .push((field.name().to_owned(), RecordedField::U64(value)));
         }
         fn record_u128(&mut self, field: &Field, value: u128) {
-            self.0.push((field.name().to_owned(), Seen::U128(value)));
+            self.0
+                .push((field.name().to_owned(), RecordedField::U128(value)));
         }
         fn record_f64(&mut self, field: &Field, value: f64) {
-            self.0.push((field.name().to_owned(), Seen::F64(value)));
+            self.0
+                .push((field.name().to_owned(), RecordedField::F64(value)));
         }
         fn record_bool(&mut self, field: &Field, value: bool) {
-            self.0.push((field.name().to_owned(), Seen::Bool(value)));
+            self.0
+                .push((field.name().to_owned(), RecordedField::Bool(value)));
         }
         fn record_str(&mut self, field: &Field, value: &str) {
-            self.0
-                .push((field.name().to_owned(), Seen::Str(value.to_owned())));
+            self.0.push((
+                field.name().to_owned(),
+                RecordedField::Str(value.to_owned()),
+            ));
         }
         fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
             self.0.push((
                 field.name().to_owned(),
-                Seen::Debugged(format!("{value:?}")),
+                RecordedField::Debugged(format!("{value:?}")),
             ));
         }
     }
 
     /// The `(name, value)` pairs one payload delivered to the sink.
-    type SeenFields = Vec<(String, Seen)>;
+    type SeenFields = Vec<(String, RecordedField)>;
 
     #[derive(Debug, Clone, PartialEq)]
     struct CapturedEvent {
@@ -627,7 +637,7 @@ mod tests {
         capture
     }
 
-    fn field<'event>(event: &'event CapturedEvent, name: &str) -> &'event Seen {
+    fn field<'event>(event: &'event CapturedEvent, name: &str) -> &'event RecordedField {
         &event
             .fields
             .iter()
@@ -636,12 +646,13 @@ mod tests {
             .1
     }
 
-    /// `Seen::Debugged("<private>")` without repeating the literal in every
+    /// `RecordedField::Debugged("<private>")` without repeating the literal in every
     /// assertion.
-    fn redacted() -> Seen {
-        Seen::Debugged(REDACTED_VALUE.to_owned())
+    fn redacted() -> RecordedField {
+        RecordedField::Debugged(REDACTED_VALUE.to_owned())
     }
 
+    #[test]
     fn the_private_marker_wins_over_the_public_marker() {
         // `a.public.private` ends with `.private`, and only the trailing
         // segment is the marker; deny beats allow when both could match.
@@ -651,6 +662,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn a_dynamic_string_field_is_redacted_by_default() {
         let capture = behind_redaction(|| {
             tracing::info!(path = "/home/user/secret.txt", "asset loaded");
@@ -661,11 +673,12 @@ mod tests {
         assert_eq!(*field(&events[0], "path"), redacted());
         assert_eq!(
             *field(&events[0], "message"),
-            Seen::Debugged("asset loaded".to_owned()),
+            RecordedField::Debugged("asset loaded".to_owned()),
             "the message is the format-string analogue and stays published"
         );
     }
 
+    #[test]
     fn a_public_marker_publishes_a_dynamic_field_verbatim() {
         let capture = behind_redaction(|| {
             tracing::info!(phase.public = "commit", detail.public = ?(1, 2), "ok");
@@ -675,16 +688,17 @@ mod tests {
         let event = &events[0];
         assert_eq!(
             *field(event, "phase.public"),
-            Seen::Str("commit".to_owned()),
+            RecordedField::Str("commit".to_owned()),
             "an opted-in string must arrive through record_str, unchanged"
         );
         assert_eq!(
             *field(event, "detail.public"),
-            Seen::Debugged("(1, 2)".to_owned()),
+            RecordedField::Debugged("(1, 2)".to_owned()),
             "an opted-in debug value must keep its record_debug rendering"
         );
     }
 
+    #[test]
     fn a_bridged_log_message_is_redacted_by_default() {
         // Writes the process-global `log` logger slot — the only unit test in
         // this crate that touches it (the `tests/` bridge scenarios each own a
@@ -717,7 +731,7 @@ mod tests {
         );
         assert_eq!(
             *field(event, "log.target"),
-            Seen::Str("third_party_dep".to_owned()),
+            RecordedField::Str("third_party_dep".to_owned()),
             "the normalization fields must keep passing so the logcat tag survives"
         );
     }
@@ -732,6 +746,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn a_public_debug_value_is_rendered_once_with_no_private_sibling() {
         let renders = core::cell::Cell::new(0);
         let capture = behind_redaction(|| {
@@ -742,7 +757,7 @@ mod tests {
         assert_eq!(events.len(), 1, "exactly one event: {events:?}");
         assert_eq!(
             *field(&events[0], "state.public"),
-            Seen::Debugged("rendered".to_owned())
+            RecordedField::Debugged("rendered".to_owned())
         );
         assert_eq!(
             renders.get(),
@@ -751,6 +766,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn a_public_debug_value_is_rendered_once_beside_a_private_one() {
         let renders = core::cell::Cell::new(0);
         let capture = behind_redaction(|| {
@@ -762,7 +778,7 @@ mod tests {
         assert_eq!(*field(&events[0], "path"), redacted());
         assert_eq!(
             *field(&events[0], "state.public"),
-            Seen::Debugged("rendered".to_owned())
+            RecordedField::Debugged("rendered".to_owned())
         );
         assert_eq!(
             renders.get(),
@@ -771,6 +787,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn event_enabled_redacts_private_fields_before_inner_layer_observes_them() {
         #[derive(Clone, Default)]
         struct EnabledInspectingSink {
@@ -805,39 +822,5 @@ mod tests {
             redacted(),
             "RedactLayer::event_enabled must not leak unredacted private fields to inner layers"
         );
-    }
-
-    #[test]
-    fn redaction_contract() {
-        crate::test_support::run_cases(&[
-            (
-                "the private marker wins over the public marker",
-                the_private_marker_wins_over_the_public_marker,
-            ),
-            (
-                "a dynamic string field is redacted by default",
-                a_dynamic_string_field_is_redacted_by_default,
-            ),
-            (
-                "a public marker publishes a dynamic field verbatim",
-                a_public_marker_publishes_a_dynamic_field_verbatim,
-            ),
-            (
-                "a bridged log message is redacted by default",
-                a_bridged_log_message_is_redacted_by_default,
-            ),
-            (
-                "a public Debug value is rendered once with no private sibling",
-                a_public_debug_value_is_rendered_once_with_no_private_sibling,
-            ),
-            (
-                "a public Debug value is rendered once beside a private one",
-                a_public_debug_value_is_rendered_once_beside_a_private_one,
-            ),
-            (
-                "event_enabled redacts private fields before inner layer observes them",
-                event_enabled_redacts_private_fields_before_inner_layer_observes_them,
-            ),
-        ]);
     }
 }

@@ -1,11 +1,11 @@
-error[E0599]: the method `keep` exists for mutable reference `&mut Cx<'_, RenderForgetful>`, but its trait bounds were not satisfied
-  --> tests/compile_fail/a_body_keeps_what_its_type_names.rs:18:12
+error[E0599]: the method `keep` exists for mutable reference `&mut flui_rendering::layout::LayoutContext<'_, RenderForgetful>`, but its trait bounds were not satisfied
+  --> tests/compile_fail/a_body_keeps_what_its_type_names.rs:23:12
    |
 10 | struct RenderForgetful {}
    | ---------------------- doesn't satisfy `<_ as RenderConfig>::Left = Option<_>`
 ...
-18 |         cx.keep(1.0);
-   |            ^^^^ method cannot be called on `&mut Cx<'_, RenderForgetful>` due to unsatisfied trait bounds
+23 |         cx.keep(1.0);
+   |            ^^^^ method cannot be called due to unsatisfied trait bounds
    |
    = note: the following trait bounds were not satisfied:
            `<RenderForgetful as RenderConfig>::Left = Option<_>`

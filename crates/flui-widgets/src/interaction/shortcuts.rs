@@ -42,7 +42,7 @@ use super::actions::{
     TextHistoryIntent, chain_at, platform_at, resolve,
 };
 use super::focus::Focus;
-use crate::support::command_modifiers;
+use crate::command_modifiers::command_modifiers;
 use flui_view::handler::event_callback;
 
 /// A callback bound to a [`SingleActivator`] in [`CallbackShortcuts`]: it
@@ -353,7 +353,7 @@ fn trigger_matches(trigger: &Key, pressed: &Key) -> bool {
 /// direct-callback shortcut for when an `Intent` would be ceremony (ADR-0023).
 #[derive(Clone)]
 pub struct CallbackShortcuts {
-    bindings: Vec<(SingleActivator, ShortcutCallback)>,
+    bindings: Rc<Vec<(SingleActivator, ShortcutCallback)>>,
     child: BoxedView,
     site: CreationSite,
 }
@@ -363,7 +363,7 @@ impl CallbackShortcuts {
     #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
-            bindings: Vec::new(),
+            bindings: Rc::new(Vec::new()),
             child: BoxedView::new(child.into_view()),
             site: CreationSite::here(),
         }
@@ -379,7 +379,7 @@ impl CallbackShortcuts {
         F: Fn(&mut EventContext<'_>) -> R + 'static,
         R: EventOutcome,
     {
-        self.bindings.push((activator, event_callback(callback)));
+        Rc::make_mut(&mut self.bindings).push((activator, event_callback(callback)));
         self
     }
 }
@@ -413,13 +413,13 @@ impl StatelessView for CallbackShortcuts {
     /// `Focus(canRequestFocus: false, onKeyEvent: …)` around the child,
     /// so it sees only the keys the focused subtree ignored.
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        let bindings = self.bindings.clone();
+        let bindings = Rc::clone(&self.bindings);
         Focus::new(self.child.clone())
             .can_request_focus(false)
             .debug_label("CallbackShortcuts")
             .on_key_event(move |ctx, event| {
                 let mut handled = false;
-                for (activator, callback) in &bindings {
+                for (activator, callback) in bindings.iter() {
                     if activator.matches(event) {
                         callback(ctx);
                         handled = true;
@@ -457,7 +457,7 @@ impl StatelessView for CallbackShortcuts {
 /// match, or no enabled action: the key keeps bubbling.
 #[derive(Clone, StatefulView)]
 pub struct Shortcuts {
-    bindings: Vec<Binding>, // ADR-0023 — activator-to-intent pairs; read back only through its own TypeId.
+    bindings: Rc<Vec<Binding>>, // ADR-0023: activator-to-intent pairs; read back only through its own TypeId.
     child: BoxedView,
     /// The node its key handler lives on, when the owner needs to name it.
     focus_node: Option<Rc<FocusNode>>,
@@ -473,7 +473,7 @@ impl Shortcuts {
     #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
-            bindings: Vec::new(),
+            bindings: Rc::new(Vec::new()),
             child: BoxedView::new(child.into_view()),
             focus_node: None,
             by_convention: None,
@@ -498,7 +498,7 @@ impl Shortcuts {
     /// Bind `activator` to `intent`. Earlier bindings match first.
     #[must_use]
     pub fn shortcut(mut self, activator: SingleActivator, intent: impl Intent) -> Self {
-        self.bindings.push((activator, Rc::new(intent)));
+        Rc::make_mut(&mut self.bindings).push((activator, Rc::new(intent)));
         self
     }
 
@@ -508,7 +508,7 @@ impl Shortcuts {
         activator: SingleActivator,
         intent: Rc<dyn Intent>,
     ) -> Self {
-        self.bindings.push((activator, intent));
+        Rc::make_mut(&mut self.bindings).push((activator, intent));
         self
     }
 }
@@ -555,7 +555,7 @@ impl ViewState<Shortcuts> for ShortcutsState {
     fn build(&self, view: &Shortcuts, ctx: &dyn BuildContext) -> impl IntoView {
         let own_chain = EnclosingActions::depend_on(ctx);
         let focus_manager = Rc::clone(&self.focus_manager);
-        let shortcuts = view.bindings.clone();
+        let shortcuts = Rc::clone(&view.bindings);
         let by_convention = view.by_convention.clone();
         let mut focus = Focus::new(view.child.clone());
         if let Some(node) = &view.focus_node {
@@ -857,12 +857,16 @@ pub(crate) fn offer_text_chord(
     platform: TargetPlatform,
     event: &KeyEvent,
 ) -> Option<KeyEventResult> {
+    thread_local! {
+        static TEXT_BINDINGS: ConventionBindings = ConventionBindings::new(text_bindings);
+    }
     let chain = chain_at(node)?;
     let platform = platform_at(node).unwrap_or(platform);
-    let (_, intent) = text_bindings(platform)
-        .into_iter()
+    let bindings = TEXT_BINDINGS.with(|cache| cache.for_platform(platform));
+    let (_, intent) = bindings
+        .iter()
         .find(|(activator, _)| activator.matches(event))?;
-    let intent: &dyn Any = &*intent;
+    let intent: &dyn Any = &**intent;
     let _bound = chain.get(intent.type_id())?;
     Some(match resolve(&chain, intent) {
         Some(action) => action.invoke_for_key(ctx, intent),
@@ -1317,5 +1321,24 @@ mod collision_tests {
                 "{platform:?}: {activator:?}"
             );
         }
+    }
+
+    #[test]
+    fn cloning_shortcuts_and_callback_shortcuts_shares_binding_tables() {
+        use std::rc::Rc;
+
+        use super::{ActivateIntent, CallbackShortcuts, NextFocusIntent, Shortcuts};
+
+        let callbacks = CallbackShortcuts::new(crate::SizedBox::shrink())
+            .binding(SingleActivator::character("s").control(), |_ctx| {})
+            .binding(SingleActivator::character("o").control(), |_ctx| {});
+        let cloned_callbacks = callbacks.clone();
+        assert!(Rc::ptr_eq(&callbacks.bindings, &cloned_callbacks.bindings));
+
+        let shortcuts = Shortcuts::new(crate::SizedBox::shrink())
+            .shortcut(SingleActivator::character("s").control(), ActivateIntent)
+            .shortcut(SingleActivator::character("n").control(), NextFocusIntent);
+        let cloned_shortcuts = shortcuts.clone();
+        assert!(Rc::ptr_eq(&shortcuts.bindings, &cloned_shortcuts.bindings));
     }
 }

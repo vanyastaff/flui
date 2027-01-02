@@ -5,11 +5,8 @@
 
 use windows::Win32::{
     Foundation::{HWND, POINT, RECT},
-    UI::{
-        HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
-        WindowsAndMessaging::{
-            MINMAXINFO, SM_CXMAXTRACK, SM_CXMINTRACK, SM_CYMAXTRACK, SM_CYMINTRACK,
-        },
+    UI::WindowsAndMessaging::{
+        MINMAXINFO, SM_CXMAXTRACK, SM_CXMINTRACK, SM_CYMAXTRACK, SM_CYMINTRACK,
     },
 };
 
@@ -23,8 +20,8 @@ impl WindowContext {
     pub(crate) fn cursor_grab(&self) -> flui_platform::CursorGrab {
         match self.pointer_hold.get() {
             None => flui_platform::CursorGrab::None,
-            Some(super::cursor::Held::Confined) => flui_platform::CursorGrab::Confined,
-            Some(super::cursor::Held::Locked { .. }) => flui_platform::CursorGrab::Locked,
+            Some(super::cursor::PointerHold::Confined) => flui_platform::CursorGrab::Confined,
+            Some(super::cursor::PointerHold::Locked { .. }) => flui_platform::CursorGrab::Locked,
         }
     }
 
@@ -76,10 +73,10 @@ impl WindowContext {
     /// window's keyboard. Whether the window held it: a covering its hold kept
     /// back is then the caller's to settle, which runs user code.
     pub(super) fn release_pointer(&self, hwnd: HWND) -> bool {
-        let Some(held) = self.pointer_hold.take() else {
+        let Some(pointer_hold) = self.pointer_hold.take() else {
             return false;
         };
-        let locked = matches!(held, super::cursor::Held::Locked { .. });
+        let locked = matches!(pointer_hold, super::cursor::PointerHold::Locked { .. });
         super::cursor::let_go(locked);
         if locked {
             self.step(hwnd, WindowStep::PointerLocked(false));
@@ -99,8 +96,8 @@ impl WindowContext {
     /// display can show, or one Win32 refuses, lets the grab go, which the
     /// next snapshot says.
     pub(crate) fn hold_again(&self, hwnd: HWND) {
-        if let Some(held) = self.pointer_hold.get()
-            && super::cursor::clip(hwnd, held, self.scale.ratio()).is_err()
+        if let Some(pointer_hold) = self.pointer_hold.get()
+            && super::cursor::clip(hwnd, pointer_hold, self.scale.ratio()).is_err()
         {
             self.let_pointer_go(hwnd);
         }
@@ -175,15 +172,12 @@ impl WindowContext {
     /// The least and the most the user may drag `hwnd` to, as `WM_GETMINMAXINFO` has them: the
     /// system's own sizes for a window with a frame, held to the application's limits.
     fn sizes_the_user_may_give(&self, hwnd: HWND) -> MINMAXINFO {
-        // SAFETY: reads the scale of a window and four numbers of the system.
-        let (least, most) = unsafe {
-            let dpi = GetDpiForWindow(hwnd);
-            let metric = |metric| GetSystemMetricsForDpi(metric, dpi);
-            (
-                (metric(SM_CXMINTRACK), metric(SM_CYMINTRACK)),
-                (metric(SM_CXMAXTRACK), metric(SM_CYMAXTRACK)),
-            )
-        };
+        let dpi = self.dpi.window_dpi(hwnd);
+        let metric = |metric| self.dpi.system_metrics(metric, dpi);
+        let (least, most) = (
+            (metric(SM_CXMINTRACK), metric(SM_CYMINTRACK)),
+            (metric(SM_CXMAXTRACK), metric(SM_CYMAXTRACK)),
+        );
         let mut info = MINMAXINFO {
             ptMinTrackSize: POINT {
                 x: least.0,

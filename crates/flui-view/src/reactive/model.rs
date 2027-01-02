@@ -11,7 +11,7 @@ use std::ops::Deref;
 use flui_foundation::CreationSite;
 
 use super::writer::sealed::Token;
-use super::{FirstPanic, Reactive, WriteTarget, raise};
+use super::{Reactive, WriteTarget};
 use crate::view::{FieldMask, FieldOf, FieldSet, Observable};
 use crate::{Field, Model, SignalError};
 
@@ -38,12 +38,12 @@ impl<M: Observable, T: 'static> sealed::Sealed for Field<M, T> {}
 
 /// A model under a write: it reads as `M`, and lends a field mutably only through that field's
 /// [`FieldOf`], which marks the field. There is no `DerefMut`, so no field changes unmarked.
-pub struct Tracked<'a, M> {
+pub struct ModelWrite<'a, M> {
     value: &'a mut M,
     marks: &'a Cell<FieldSet>,
 }
 
-impl<M: 'static> Tracked<'_, M> {
+impl<M: 'static> ModelWrite<'_, M> {
     /// The field `field` names, mutably; the field is marked whether it changes or not.
     pub fn get_mut<T: 'static>(&mut self, field: &FieldOf<M, T>) -> &mut T {
         self.marks.set(self.marks.get().union(bit_of(field)));
@@ -56,7 +56,7 @@ impl<M: 'static> Tracked<'_, M> {
     }
 }
 
-impl<M> Deref for Tracked<'_, M> {
+impl<M> Deref for ModelWrite<'_, M> {
     type Target = M;
 
     fn deref(&self) -> &M {
@@ -64,9 +64,9 @@ impl<M> Deref for Tracked<'_, M> {
     }
 }
 
-impl<M: std::fmt::Debug> std::fmt::Debug for Tracked<'_, M> {
+impl<M: std::fmt::Debug> std::fmt::Debug for ModelWrite<'_, M> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Tracked")
+        f.debug_struct("ModelWrite")
             .field("value", &self.value)
             .field("marked", &format_args!("{:#x}", self.marks.get().bits()))
             .finish()
@@ -157,37 +157,31 @@ impl<M: Observable, T: 'static> FieldWriteExt<T> for Field<M, T> {
     {
         let graph = w.graph(Token::new());
         let field = self.field();
+        let marks = Cell::new(FieldSet::NONE);
+        let marking = &marks;
         let mut pending = Some(value);
-        // A comparison's panic leaves no loan held, and the proposed value is destroyed after
-        // the panic is caught.
-        let mut first = FirstPanic::new();
-        let Some(compared) = first.contain(|| {
-            graph.refuse_if_building(self.slot())?;
-            graph.read(self.slot(), |model: &M| {
-                field.of(model)
-                    == pending
-                        .as_ref()
-                        .expect("BUG: comparison does not consume the proposed value")
-            })
-        }) else {
-            crate::drop_contained(pending.take());
-            raise(first);
-        };
-        if compared? {
-            return Ok(false);
-        }
-        self.set(
-            w,
-            pending
-                .take()
-                .expect("BUG: a field replacement is consumed only once"),
-        )
-        .map(|()| true)
+        let (changed, retired) = graph.write_marking(
+            self.slot(),
+            CreationSite::here(),
+            &marks,
+            move |model: &mut M| {
+                let Some(value) = pending.take() else {
+                    return (false, None);
+                };
+                if *field.of(model) == value {
+                    return (false, Some(value));
+                }
+                marking.set(bit_of(field));
+                (true, Some(std::mem::replace(field.of_mut(model), value)))
+            },
+        )?;
+        drop(retired);
+        Ok(changed)
     }
 }
 
 /// The write side of a [`Model`]: a whole value replaced, compared, or changed field by field
-/// through [`Tracked`], against the graph that minted it, through a [`WriteTarget`].
+/// through [`ModelWrite`], against the graph that minted it, through a [`WriteTarget`].
 ///
 /// Sealed: the model handles of this graph are the only implementors. It is in
 /// [`crate::prelude`]; without the prelude, import `flui_view::ModelWriteExt`.
@@ -224,7 +218,7 @@ pub trait ModelWriteExt<M: Observable>: Copy + sealed::Sealed {
     fn update<W: WriteTarget + ?Sized, R>(
         self,
         w: &W,
-        f: impl FnMut(&mut Tracked<'_, M>) -> R,
+        f: impl FnMut(&mut ModelWrite<'_, M>) -> R,
     ) -> Result<R, SignalError>;
 }
 
@@ -275,7 +269,7 @@ impl<M: Observable> ModelWriteExt<M> for Model<M> {
     fn update<W: WriteTarget + ?Sized, R>(
         self,
         w: &W,
-        mut f: impl FnMut(&mut Tracked<'_, M>) -> R,
+        mut f: impl FnMut(&mut ModelWrite<'_, M>) -> R,
     ) -> Result<R, SignalError> {
         let graph = w.graph(Token::new());
         let marks = Cell::new(FieldSet::NONE);
@@ -285,7 +279,7 @@ impl<M: Observable> ModelWriteExt<M> for Model<M> {
             CreationSite::here(),
             &marks,
             move |model: &mut M| {
-                f(&mut Tracked {
+                f(&mut ModelWrite {
                     value: model,
                     marks: marking,
                 })

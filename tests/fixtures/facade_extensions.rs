@@ -8,8 +8,8 @@ use flui::rendering::{
     BoxConstraints, BoxDryLayoutContext, BoxLayoutContext, BoxParentData, BoxProtocol, Leaf,
     PaintContext, RenderBox, RenderUpdateImpact, Single,
 };
-use flui::testing::scenario::gesture::{Gesture, Pointer};
-use flui::testing::scenario::{Tester, find};
+use flui::testing::gesture::{Gesture, Pointer};
+use flui::testing::{Tester, find};
 use flui::view::{RenderObjectContext, RenderView};
 use flui::widgets::AnimatedBuilder;
 use std::cell::Cell;
@@ -128,7 +128,7 @@ impl StatefulView for MotionCard {
     type State = MotionCardState;
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         use flui::animation::{AnimatedValue, Linear, MotionSpec, SharedCurve};
-        let vsync = flui::view::environment::VsyncScope::maybe_of(ctx);
+        let animation_registry = flui::view::environment::AnimationRegistryScope::maybe_of(ctx);
         let owner = AnimatedValue::try_new(
             CardMotion(
                 Appearance {
@@ -141,7 +141,7 @@ impl StatefulView for MotionCard {
                 duration: Duration::from_secs(1),
                 curve: SharedCurve::new(Linear),
             },
-            vsync.as_ref(),
+            animation_registry.as_ref(),
         )
         .expect("finite custom motion");
         let animation = owner.animation();
@@ -1019,7 +1019,7 @@ impl ViewState<LifecycleProbe> for LifecycleProbeState {
 
 #[test]
 fn presentation_lifecycle_subscription_runs_through_the_facade() {
-    use flui::testing::scenario::Tester;
+    use flui::testing::Tester;
     use flui::view::{AppLifecycleState, CloseReason, LifecycleClosed};
     let view = LifecycleProbe {
         captured: Rc::default(),

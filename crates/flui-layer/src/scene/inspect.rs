@@ -17,7 +17,7 @@ use flui_foundation::inspect::{
     Fields, Inspect, InspectId, InspectTree, Level, Link, Links, NodeView, SceneLayer, Unit,
 };
 
-use super::content::{Bounds, Chunk, Entry, EntryIndex};
+use super::content::{Chunk, ContentExtent, Entry, EntryIndex};
 use super::id::{NodeKey, SceneNodeId};
 use super::version::{NodeRecord, SceneVersion};
 
@@ -46,7 +46,7 @@ impl Inspect for Chunk {
 
 /// What a [`SceneLayer`] names in one version.
 #[derive(Clone, Copy)]
-struct Named<'v> {
+struct NamedResources<'v> {
     node: SceneNodeId,
     record: &'v NodeRecord,
     entry: Option<usize>,
@@ -68,7 +68,7 @@ fn link_of(node: SceneNodeId, entry: Option<usize>) -> InspectId {
 
 impl SceneVersion {
     /// What `id` names here: a live node of this lineage, or an effect or chunk of its content.
-    fn named(&self, id: InspectId) -> Option<Named<'_>> {
+    fn named(&self, id: InspectId) -> Option<NamedResources<'_>> {
         let Link::Layer(layer) = id.link() else {
             return None;
         };
@@ -89,7 +89,7 @@ impl SceneVersion {
                 }
             }
         };
-        Some(Named {
+        Some(NamedResources {
             node,
             record,
             entry,
@@ -109,10 +109,10 @@ impl SceneVersion {
 }
 
 /// A content bound as an inspect rect: `None` when it is unbounded.
-fn rect_of(bounds: Bounds) -> Option<flui_foundation::geometry::Rect<f64>> {
+fn rect_of(bounds: ContentExtent) -> Option<flui_foundation::geometry::Rect<f64>> {
     match bounds {
-        Bounds::Finite(rect) => Some(rect),
-        Bounds::Unbounded => None,
+        ContentExtent::Finite(rect) => Some(rect),
+        ContentExtent::Unbounded => None,
     }
 }
 
@@ -125,7 +125,7 @@ impl InspectTree for SceneVersion {
     }
 
     fn node(&self, id: InspectId) -> Option<NodeView<'_, dyn Inspect>> {
-        let Named { record, entry, .. } = self.named(id)?;
+        let NamedResources { record, entry, .. } = self.named(id)?;
         let layer = match id.link() {
             Link::Layer(layer) => Some(layer),
             _ => None,
@@ -141,7 +141,7 @@ impl InspectTree for SceneVersion {
             });
         };
         let content = record.content();
-        Some(match &content.entries()[position] {
+        Some(match content.entries().get(position)? {
             Entry::Effect { owner, .. } => {
                 let layer_of_effect = content
                     .effect_layer(EntryIndex::at(position))
@@ -171,7 +171,7 @@ impl InspectTree for SceneVersion {
 
     fn children(&self, id: InspectId) -> impl Iterator<Item = InspectId> + '_ {
         self.named(id).into_iter().flat_map(
-            move |Named {
+            move |NamedResources {
                       node,
                       record,
                       entry,

@@ -25,7 +25,7 @@ use flui_protocol::timeline::{
 };
 use flui_protocol::tree::WindowId;
 
-pub use self::breakdown::{Breakdown, Longest, LongestStep, Placed, Share, StepShare};
+pub use self::breakdown::{Breakdown, Longest, LongestStep, PlacedBar, Share, StepShare};
 pub use self::call_tree::{CallNode, CallTree};
 pub use self::input::{Input, KEPT_INPUTS};
 pub use self::stages::Stages;

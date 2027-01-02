@@ -6,9 +6,7 @@
 use std::any::TypeId;
 
 use flui_foundation::{ElementId, RenderId};
-use flui_rendering::{
-    pipeline::PipelineCell, storage::RenderNode, view::RenderView as RenderViewObject,
-};
+use flui_rendering::{pipeline::PipelineCell, storage::RenderNode, view::RenderRoot};
 
 use crate::{
     element::{Lifecycle, RenderTreeRootElement},
@@ -22,9 +20,9 @@ use crate::{
 /// The root View that bootstraps a render tree.
 ///
 /// `RootRenderView` wraps the application's widget tree and:
-/// 1. Creates a `RenderViewObject` (the root RenderObject)
+/// 1. Creates a `RenderRoot` (the root RenderObject)
 /// 2. Sets it as the pipeline owner's root node
-/// 3. Renders child widgets into the RenderView
+/// 3. Renders child widgets into the RenderRoot
 ///
 /// The child is held shared, as a [`BoxedView`]: the root hands it to the
 /// reconciler as it is, and the child's element keeps that very allocation.
@@ -46,7 +44,7 @@ impl RootRenderView {
 
 impl View for RootRenderView {
     fn create_element(self: std::rc::Rc<Self>) -> crate::element::ElementKind {
-        crate::element::ElementKind::Root(Box::new(RootRenderElement::new(self)))
+        crate::element::ElementKind::from_root(Box::new(RootRenderElement::new(self)))
     }
 }
 
@@ -58,7 +56,7 @@ impl View for RootRenderView {
 ///
 /// This element:
 /// 1. Creates a PipelineOwner (or uses a provided one)
-/// 2. Creates RenderViewObject as the root RenderObject in RenderTree
+/// 2. Creates RenderRoot as the root RenderObject in RenderTree
 /// 3. Sets `pipelineOwner.root_id = render_id`
 /// 4. Builds child widgets
 pub struct RootRenderElement {
@@ -113,7 +111,7 @@ impl RootRenderElement {
         self.pipeline_owner.as_ref()
     }
 
-    /// Get the RenderView ID.
+    /// Get the RenderRoot ID.
     pub fn render_id(&self) -> Option<RenderId> {
         self.render_id
     }
@@ -177,7 +175,7 @@ impl ElementBase for RootRenderElement {
         // runtime sets each frame from the window.
         if let Some(pipeline_owner) = &self.pipeline_owner {
             let render_id = pipeline_owner.with_mut(|owner| {
-                let node = RenderNode::new_box(Box::new(RenderViewObject::new()));
+                let node = RenderNode::new_box(Box::new(RenderRoot::new()));
                 let render_id = owner.insert_render_node(node);
                 owner.set_root_id(Some(render_id));
                 render_id
@@ -185,7 +183,7 @@ impl ElementBase for RootRenderElement {
             self.render_id = Some(render_id);
 
             tracing::debug!(
-                "RootRenderElement::mount created RenderView render_id={:?}",
+                "RootRenderElement::mount created RenderRoot render_id={:?}",
                 render_id
             );
         }
@@ -257,7 +255,7 @@ impl ElementBase for RootRenderElement {
         // The root's single child is a slab-resident node. Return the child
         // view: `BuildOwner::build_scope` mounts it under this root, handing
         // on this element's `PipelineOwner`, and builds the subtree below it,
-        // which attaches its `RenderObject` under the RenderView. On a later
+        // which attaches its `RenderObject` under the RenderRoot. On a later
         // build it updates the child the root has.
         //
         // `build_scope` only calls this when `is_dirty()` is true, so the
@@ -271,7 +269,7 @@ impl ElementBase for RootRenderElement {
         self.pipeline_owner.clone()
     }
 
-    /// The root's own `RenderId`, once `mount` has created its `RenderView`.
+    /// The root's own `RenderId`, once `mount` has created its `RenderRoot`.
     ///
     /// The `ElementBase` trait default is `None`: every non-render behavior
     /// keeps it, while `RootRenderElement` owns a render node and overrides
@@ -306,7 +304,7 @@ impl RenderTreeRootElement for RootRenderElement {
     }
 
     // Attach / detach to the PipelineOwner is handled inline in `mount()`
-    // and `unmount()` above: mount inserts the `RenderView` into
+    // and `unmount()` above: mount inserts the `RenderRoot` into
     // the render tree (`PipelineOwner::insert_render_node`), calls `set_root_id`, and
     // requests a visual update; unmount inverts that sequence.
 }

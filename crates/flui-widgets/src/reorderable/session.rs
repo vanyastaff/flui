@@ -15,7 +15,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::{
-    Animation, AnimationController, DrivenController, MotionSpec, Vsync, VsyncUpdate,
+    Animation, AnimationController, AnimationRegistry, AnimationRegistryUpdate, DrivenController,
+    MotionSpec,
 };
 
 use flui_foundation::TextDirection;
@@ -25,15 +26,16 @@ use flui_interaction::drag::DragView;
 use flui_objects::{PlacedBand, Placement, PlacementSlot, SubtreeAnchor};
 use flui_painting::styling::Color;
 use flui_rendering::pipeline::WeakPipelineCell;
-use flui_rendering::traits::Motion;
+use flui_rendering::traits::TransformMotion;
+use smallvec::SmallVec;
 
 use crate::__private::AnchoredBox;
 use crate::localization::Directionality;
 use crate::scroll::ScrollView;
 use crate::{AnimatedBuilder, PhysicalModel, Transform};
-use flui_platform::transfer::data::TransferActions;
+use flui_platform::transfer::TransferActions;
 use flui_semantics::{Announcer, Urgency};
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 use flui_view::prelude::*;
 use flui_view::{EventContext, RebuildHandle, WriterSource};
 
@@ -41,9 +43,9 @@ use crate::localization::{Messages, WidgetsMessages};
 use crate::{DropTarget, GridView, ListView};
 
 use super::config::{Config, Layout};
+use super::reorder::{Reorder, ReorderCause, ReorderPreview};
 use super::row::ReorderRow;
 use super::steps::{GridShape, ShapeRecorder};
-use super::types::{Reorder, ReorderCause, ReorderPreview};
 
 /// What one drag of a row carries: its list, so only that list's rows take
 /// it, and the dragged item's key, so a drop finds where the item is now.
@@ -109,22 +111,31 @@ impl Gap {
     }
 }
 
-/// What the list keeps for one item while the item is in it: the record its
-/// slides read, and the node its row's content is published in. Both follow
-/// the item wherever it is shown.
+/// How many sparse item records may accumulate during pure viewport scrolling
+/// before unmounted records are reclaimed.
+const PRUNE_RECORD_THRESHOLD: usize = 64;
+/// Grace window (in record allocations) protecting newly built rows before
+/// their render objects attach during a pure scroll pass.
+const RECENT_RECORD_GRACE: u64 = 32;
+
+/// What the list keeps for one item while the item is mounted or dragged: the
+/// record its slides read, and the node its row's content is published in.
+/// Both follow the item wherever it is shown.
 #[derive(Clone)]
 pub(super) struct ItemRecord {
     pub(super) key: Rc<dyn ViewKey>,
     pub(super) slot: Rc<PlacementSlot>,
     pub(super) anchor: SubtreeAnchor,
+    pub(super) last_index: Rc<Cell<usize>>,
+    born_tick: u64,
 }
 
-/// The items' records by the hash of their keys.
+/// The active items' records by the hash of their keys.
 #[expect(
     clippy::disallowed_types,
     reason = "keys are hashes of the application's item keys"
 )]
-pub(super) type Records = HashMap<u64, Vec<ItemRecord>>;
+pub(super) type Records = HashMap<u64, SmallVec<[ItemRecord; 1]>>;
 
 /// The record of `key` among `records`.
 pub(super) fn record_in(records: &Records, key: &dyn ViewKey) -> Option<ItemRecord> {
@@ -187,9 +198,11 @@ pub(super) struct Shared {
     pub(super) band: Rc<PlacedBand>,
     /// The node of the drop target around the rows.
     pub(super) target: SubtreeAnchor,
-    /// Each item's record, rebuilt from the keys by each build.
+    /// Sparse records for mounted or actively dragged items.
     pub(super) records: RefCell<Records>,
-    pub(super) vsync: RefCell<Option<Vsync>>,
+    pub(super) records_len: Cell<usize>,
+    pub(super) record_tick: Cell<u64>,
+    pub(super) animation_registry: RefCell<Option<AnimationRegistry>>,
     pub(super) rebuild: RebuildHandle,
     pub(super) writer: WriterSource,
     pub(super) announcer: RefCell<Option<Announcer>>,
@@ -253,9 +266,21 @@ impl Shared {
             .filter(|at| at.dx.is_finite() && at.dy.is_finite())
     }
 
-    /// The record of the item keyed `key`, while it is in the list.
+    /// The record of the item keyed `key`, while it is tracked.
     pub(super) fn record(&self, key: &dyn ViewKey) -> Option<ItemRecord> {
         record_in(&self.records.borrow(), key)
+    }
+
+    /// The current model index of `key`, probing its last known index first
+    /// with no borrow held while `view`'s key closure runs.
+    pub(super) fn index_of(&self, view: &Config, key: &dyn ViewKey) -> Option<usize> {
+        let record = self.record(key);
+        let hint = record.as_ref().map(|r| r.last_index.get());
+        let found = view.index_of_near(key, hint);
+        if let (Some(record), Some(index)) = (record, found) {
+            record.last_index.set(index);
+        }
+        found
     }
 
     /// Where the lead drag shows its item now; `None` while no drag is over
@@ -266,7 +291,7 @@ impl Shared {
             let lead = drags.first()?;
             (Rc::clone(&lead.key), lead.over?)
         };
-        let from = view.index_of(&*key)?;
+        let from = self.index_of(view, &*key)?;
         // Rows may have left since: past the last place is the last.
         let over = over.min(view.item_count.checked_sub(1)?);
         Some(Gap { from, over })
@@ -284,10 +309,10 @@ impl Shared {
     /// forgotten, and its lift begins.
     pub(super) fn started(&self, key: &Rc<dyn ViewKey>) {
         let lift = {
-            let vsync = self.vsync.borrow();
+            let animation_registry = self.animation_registry.borrow();
             AnimationController::builder(LIFT)
                 .debug_label("Reorderable.lift")
-                .build_on(vsync.as_ref())
+                .build_on(animation_registry.as_ref())
         };
         if let Err(error) = lift.controller().forward() {
             tracing::warn!(%error, "a reorderable item's lift did not start; it shows lifted");
@@ -366,8 +391,10 @@ impl Shared {
             self.reshown();
         }
         let view = self.view.borrow().clone();
-        let (Some(preview), Some(from)) = (view.on_reorder_preview.clone(), view.index_of(&**key))
-        else {
+        let (Some(preview), Some(from)) = (
+            view.on_reorder_preview.clone(),
+            self.index_of(&view, &**key),
+        ) else {
             return;
         };
         self.write(|ctx| preview(ctx, ReorderPreview { from, over }));
@@ -388,7 +415,7 @@ impl Shared {
             return false;
         };
         let over = if lead {
-            let Some(item) = view.index_of(&**key) else {
+            let Some(item) = self.index_of(&view, &**key) else {
                 return false;
             };
             let own = Gap::slot_of(laid, item);
@@ -476,8 +503,10 @@ impl Shared {
         // The preview hears that the drag is over no row now.
         let view = self.view.borrow().clone();
         if preview
-            && let (Some(callback), Some(from)) =
-                (view.on_reorder_preview.clone(), view.index_of(&**key))
+            && let (Some(callback), Some(from)) = (
+                view.on_reorder_preview.clone(),
+                self.index_of(&view, &**key),
+            )
         {
             self.write(|ctx| callback(ctx, ReorderPreview { from, over: None }));
         }
@@ -498,7 +527,7 @@ impl Shared {
         cause: ReorderCause,
     ) -> bool {
         let view = self.view.borrow().clone();
-        let Some(from) = view.index_of(key) else {
+        let Some(from) = self.index_of(&view, key) else {
             return false;
         };
         // Rows may have left since: past the last place is the last.
@@ -548,7 +577,9 @@ impl Shared {
             band: Rc::new(PlacedBand::new()),
             target: SubtreeAnchor::new(),
             records: RefCell::new(Records::default()),
-            vsync: RefCell::new(None),
+            records_len: Cell::new(0),
+            record_tick: Cell::new(0),
+            animation_registry: RefCell::new(None),
             rebuild: ctx.rebuild_handle(),
             writer: ctx.writer_source(),
             announcer: RefCell::new(None),
@@ -561,14 +592,14 @@ impl Shared {
     pub(super) fn acquire(&self, ctx: &dyn LifecycleContext) {
         *self.announcer.borrow_mut() = ctx.announcer();
         *self.pipeline.borrow_mut() = ctx.pipeline_owner().map(|owner| owner.downgrade());
-        let vsync = VsyncScope::maybe_of(ctx);
+        let animation_registry = AnimationRegistryScope::maybe_of(ctx);
         let publication = {
             let mut clock = self.clock.borrow_mut();
             let mut drags = self.drags.borrow_mut();
-            VsyncUpdate::prepare(|update| {
-                update.rebind_controller(&mut clock, vsync.as_ref());
+            AnimationRegistryUpdate::prepare(|update| {
+                update.rebind_controller(&mut clock, animation_registry.as_ref());
                 for drag in drags.iter_mut() {
-                    update.rebind_controller(&mut drag.lift, vsync.as_ref());
+                    update.rebind_controller(&mut drag.lift, animation_registry.as_ref());
                 }
             })
         };
@@ -577,7 +608,7 @@ impl Shared {
         if let Err(error) = rebound {
             tracing::error!(%error, "a reorderable list lost its frame registry");
         }
-        *self.vsync.borrow_mut() = vsync;
+        *self.animation_registry.borrow_mut() = animation_registry;
     }
 
     /// Stop every clock: the list leaves the tree.
@@ -589,28 +620,83 @@ impl Shared {
         self.clock.borrow_mut().dispose();
     }
 
-    /// The items' records in the order the rows are shown in, kept for the
-    /// items still in the list and made for the new ones.
-    pub(super) fn records_in(&self, view: &Config, gap: Option<Gap>) -> Rc<[Rc<PlacementSlot>]> {
-        let previous = std::mem::take(&mut *self.records.borrow_mut());
-        let mut records = Records::with_capacity(view.item_count);
-        let slots = (0..view.item_count)
-            .map(|slot| {
-                let key = (view.key_of)(Gap::item_at(gap, slot));
-                let record = record_in(&previous, &*key).unwrap_or_else(|| ItemRecord {
-                    key: Rc::clone(&key),
-                    slot: Rc::new(PlacementSlot::new()),
-                    anchor: SubtreeAnchor::new(),
-                });
-                let placement = Rc::clone(&record.slot);
-                records.entry(key.key_hash()).or_default().push(record);
-                placement
-            })
-            .collect();
-        *self.records.borrow_mut() = records;
-        // Dropped once the cell is released: a key's destructor is app code.
-        drop(previous);
-        slots
+    /// Return the existing [`ItemRecord`] for `key`, or insert a fresh one on
+    /// demand for a visible or laid-out row. When `allow_prune` is set and the
+    /// sparse table grew past [`PRUNE_RECORD_THRESHOLD`] during pure scrolling,
+    /// unmounted records outside the recent-birth grace window are reclaimed.
+    pub(super) fn ensure_record(
+        &self,
+        key: &Rc<dyn ViewKey>,
+        index: usize,
+        allow_prune: bool,
+    ) -> ItemRecord {
+        let hash = key.key_hash();
+        if let Some(existing) = self
+            .records
+            .borrow()
+            .get(&hash)
+            .and_then(|bucket| bucket.iter().find(|r| r.key.key_eq(&**key)).cloned())
+        {
+            existing.last_index.set(index);
+            return existing;
+        }
+        let tick = self.record_tick.get().saturating_add(1);
+        self.record_tick.set(tick);
+        let record = ItemRecord {
+            key: Rc::clone(key),
+            slot: Rc::new(PlacementSlot::new()),
+            anchor: SubtreeAnchor::new(),
+            last_index: Rc::new(Cell::new(index)),
+            born_tick: tick,
+        };
+        let len = {
+            let mut records = self.records.borrow_mut();
+            records.entry(hash).or_default().push(record.clone());
+            let len = self.records_len.get() + 1;
+            self.records_len.set(len);
+            len
+        };
+        if allow_prune && len >= PRUNE_RECORD_THRESHOLD {
+            self.prune_records(Some(tick.saturating_sub(RECENT_RECORD_GRACE)));
+        }
+        record
+    }
+
+    /// Reclaim unmounted records that carry no active drag and no pending
+    /// landing push. When `keep_born_since` is `Some(cutoff)`, records minted
+    /// at or after `cutoff` are kept so newly built rows are not evicted
+    /// before their render objects attach.
+    fn prune_records(&self, keep_born_since: Option<u64>) {
+        if self.records_len.get() == 0 {
+            return;
+        }
+        let generation = self.generation.get();
+        let mut evicted: Vec<ItemRecord> = Vec::new();
+        {
+            let drags = self.drags.borrow();
+            let mut records = self.records.borrow_mut();
+            let mut kept_count = 0usize;
+            records.retain(|_, bucket| {
+                let mut i = 0;
+                while i < bucket.len() {
+                    let record = &bucket[i];
+                    let keep = record.anchor.is_anchored()
+                        || record.slot.has_pending_push(generation)
+                        || keep_born_since.is_some_and(|cutoff| record.born_tick >= cutoff)
+                        || drags.iter().any(|drag| drag.key.key_eq(&*record.key));
+                    if keep {
+                        kept_count += 1;
+                        i += 1;
+                    } else {
+                        evicted.push(bucket.swap_remove(i));
+                    }
+                }
+                !bucket.is_empty()
+            });
+            self.records_len.set(kept_count);
+        }
+        // Dropped once every borrow is released: a key's destructor is app code.
+        drop(evicted);
     }
 
     /// The list or grid of `view`'s rows in its scrollable, as one drop
@@ -618,12 +704,33 @@ impl Shared {
     pub(super) fn build(self: &Rc<Self>, view: &Config, ctx: &dyn BuildContext) -> BoxedView {
         *self.messages.borrow_mut() = Some(Messages::of(ctx));
         let _prev = self.view.replace(view.clone());
+        self.prune_records(None);
         let gap = self.gap(view);
         self.laid.set(gap);
-        let placement = Placement::new(
+        let slot_shared = Rc::clone(self);
+        let slot_keys = Rc::clone(&view.key_of);
+        let slot_count = view.item_count;
+        let slot_memo: RefCell<rustc_hash::FxHashMap<usize, Rc<PlacementSlot>>> =
+            RefCell::new(rustc_hash::FxHashMap::default());
+        let placement = Placement::from_fn(
             self.clock.borrow().controller().clone(),
             MotionSpec::default().duration(SLIDE),
-            self.records_in(view, gap),
+            move |slot| {
+                (slot < slot_count).then(|| {
+                    if let Some(cached) = slot_memo.borrow().get(&slot) {
+                        return Rc::clone(cached);
+                    }
+                    let index = Gap::item_at(gap, slot);
+                    let key = (slot_keys)(index);
+                    let resolved = slot_shared.ensure_record(&key, index, false).slot;
+                    let mut memo = slot_memo.borrow_mut();
+                    if memo.len() >= PRUNE_RECORD_THRESHOLD {
+                        memo.clear();
+                    }
+                    memo.insert(slot, Rc::clone(&resolved));
+                    resolved
+                })
+            },
             self.generation.get(),
         )
         .band(Rc::clone(&self.band));
@@ -631,24 +738,28 @@ impl Shared {
         let config = view.clone();
         let rows = config.clone();
         let keys = config.clone();
+        let find_shared = Rc::clone(self);
         let grid = Rc::clone(&shared.grid);
         let row = move |slot: usize| {
             (slot < rows.item_count).then(|| {
                 let index = Gap::item_at(gap, slot);
                 let key = (rows.key_of)(index);
-                let record = shared.record(&*key);
+                let record = shared.ensure_record(&key, index, true);
                 ReorderRow {
                     index,
                     hidden: shared.is_gap(&*key),
-                    anchor: record.map_or_else(SubtreeAnchor::new, |record| record.anchor),
+                    anchor: record.anchor,
                     key,
                     list: Rc::clone(&shared),
                 }
                 .boxed()
             })
         };
-        let find =
-            move |key: &dyn ViewKey| keys.index_of(key).map(|index| Gap::slot_of(gap, index));
+        let find = move |key: &dyn ViewKey| {
+            find_shared
+                .index_of(&keys, key)
+                .map(|index| Gap::slot_of(gap, index))
+        };
         let scrollable = match &config.layout {
             Layout::List {
                 item_extent_estimate,
@@ -720,7 +831,7 @@ pub(super) fn lifted(proxy: BoxedView, lift: Rc<dyn Animation<f64>>) -> BoxedVie
             .child(
                 Transform::scale(scale, scale)
                     .alignment(flui_painting::Alignment::CENTER)
-                    .motion(Motion::when(lift.is_animating()))
+                    .motion(TransformMotion::when(lift.is_animating()))
                     .child(proxy.clone()),
             )
     })

@@ -42,7 +42,7 @@ gestures (Android `setSystemGestureExclusionRects`, iOS deferred screen edges).
    |---|---|
    | 0 | `events`, `ids`, `retain` |
    | 1 | `close`, `containment` (they name `retain`, and modules in one layer name none of each other) |
-   | 2 | `pointer`: hit test, interaction lane, router, capture, mouse tracker, `resampler` (out of `processing`), `wheel_preferences`, `InputSequenceId` minting; it consumes the input `flui-runtime` routes from `HostInput` (ADR-0207) and owns no boundary of its own |
+   | 2 | `pointer`: hit test, interaction lane, router, capture, mouse tracker, `contact_path`, `wheel_preferences`, `InputSequenceId` minting; it consumes the input `flui-runtime` routes from `HostInput` (ADR-0207) and owns no boundary of its own |
    | 2 | `focus` (`focus`, `focus_scope`, `traversal`, moved out of `routing`); `text_input` (`text_input`, `clipboard`) |
    | 3 | `gesture`: `arena`, `recognizers`, `velocity`, `lsq_solver`, `one_euro` (out of `processing`; `Velocity` by one path), `settings`, `details`, `traits`, `observability`; `drag` (DnD sessions, over pointer capture and hit testing) |
    | 4 | `binding` |

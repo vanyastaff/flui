@@ -517,7 +517,7 @@ exploration, which starts the app many times on a virtual clock.
 pub trait Connection {
     fn call<M: WindowMethod>(&mut self, params: M::Params) -> Result<M::Output, CallError>;
     fn wait(&mut self, condition: &Condition, limit: Duration) -> Result<WaitOutcome, CallError>;
-    fn perform(&mut self, actions: &ActionSequence) -> Result<Performed, CallError>;
+    fn perform(&mut self, actions: &ActionSequence) -> Result<ActionReport, CallError>;
     fn now(&self) -> ClockReading;
 }
 ```
@@ -816,7 +816,7 @@ them. Its README reports the lint's results and, as a measured contrast, the sam
 screenshot-only vision check. That turns the claim that vision misses these defects into a number.
 
 **A layout kept and compared** is ADR-0589: the boxes of the semantics tree in a file a test names
-(`Settled::expect_layout`), and what moved said as the places that changed, those that changed alike as
+(`StillFrame::expect_layout`), and what moved said as the places that changed, those that changed alike as
 one. Colours stay with `audit.screen` and the golden picture. No picture with distances drawn on it is made.
 
 **Claim discipline.** `audit.screen` (core in MCP as `audit_screen`) runs the rules of layout and
@@ -858,7 +858,7 @@ composed from public methods, so it works on every target:
   fresh start, and makes the steps that are left plainer, within a budget of runs. A step names its
   element by a locator, never by a point. The answer says how often the short list failed when it was
   run again;
-- **what is kept** is the steps, as data or as a Rust test (`Found::to_test`). The seed repeats a search
+- **what is kept** is the steps, as data or as a Rust test (`FoundDefect::to_test`). The seed repeats a search
   only on an unchanged app;
 - leaving the app is excluded by `Explore::stay_within`, and an element that must not be touched by
   `Explore::avoid`, which holds before every step, those that shorten or replay a failure included.

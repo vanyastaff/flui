@@ -84,7 +84,7 @@ fn closing_the_last_window_asks_the_handler_whether_to_quit() {
         let window = owner
             .open_window(
                 WindowOptions::default(),
-                flui_testing::window_handler::RecordingWindowHandler::new(),
+                flui_platform::testing::RecordingWindowHandler::new(),
             )
             .expect("headless platform should create a window")
             .try_ready()
@@ -108,7 +108,7 @@ fn closing_the_last_window_before_run_never_quits() {
     let window = flui_native::Platform::open_window(
         &platform,
         WindowOptions::default(),
-        flui_testing::window_handler::RecordingWindowHandler::new(),
+        flui_platform::testing::RecordingWindowHandler::new(),
     )
     .expect("headless platform should create a window");
     window.close_now();

@@ -39,7 +39,7 @@ The failure model has two narrower containment layers below the frame seam:
 
 1. **Build phase:** a panicking user `build()` is caught per element and the
    broken widget is replaced by an `ErrorView`
-   (`crates/flui-view/src/element/behavior_commons.rs`; Flutter's
+   (`crates/flui-view/src/element/build_recovery.rs`; Flutter's
    `ComponentElement.performRebuild` → `ErrorWidget.builder`).
 2. **Layout/paint:** the pipeline catches `perform_layout_raw` and `paint` panics. A layout
    panic surfaces as `RenderError::Poisoned`; geometry is validated **before** it is committed to

@@ -124,7 +124,7 @@ pub(super) fn leave(
     candidate: &Candidate<'_>,
 ) -> Result<(), String> {
     let holder = Holder::running(package);
-    let reference = placed(candidate.reference)?;
+    let reference = location(candidate.reference)?;
     let slot = holder.slot(store, &reference.whole);
     try_leave(store, &slot, &holder, &reference, candidate).map_err(|why| match discard(&slot) {
         Ok(()) => why,
@@ -140,7 +140,7 @@ fn try_leave(
     store: &Path,
     slot: &Path,
     holder: &Holder<'_>,
-    reference: &Placed,
+    reference: &FileLocation,
     candidate: &Candidate<'_>,
 ) -> Result<(), String> {
     let depended = candidate.depends_on.iter().map(|(_, read)| read.len());
@@ -206,7 +206,7 @@ fn replace(staged: &Path, slot: &Path) -> io::Result<()> {
 
 /// Takes away what the running test of `package` left in `store` for `reference`.
 pub(super) fn withdraw(store: &Path, package: Option<&Path>, reference: &Path) {
-    let Ok(reference) = placed(reference) else {
+    let Ok(reference) = location(reference) else {
         return;
     };
     let slot = Holder::running(package).slot(store, &reference.whole);
@@ -297,14 +297,14 @@ fn make_room(store: &Path) {
 }
 
 /// Where a file is, which may not be there yet, nor its directory.
-struct Placed {
+struct FileLocation {
     /// The one path of it: that of the nearest directory there is, links followed, and the rest.
     whole: String,
     /// That directory.
     within: String,
 }
 
-fn placed(path: &Path) -> Result<Placed, String> {
+fn location(path: &Path) -> Result<FileLocation, String> {
     let shown = path.display();
     let path = std::path::absolute(path).map_err(|error| format!("{shown}: {error}"))?;
     for there in path.ancestors() {
@@ -325,7 +325,7 @@ fn placed(path: &Path) -> Result<Placed, String> {
             (Some(whole), Some(within))
                 if rest.components().all(is_plain) && !whole.contains(char::is_control) =>
             {
-                Ok(Placed {
+                Ok(FileLocation {
                     whole: whole.to_owned(),
                     within: within.to_owned(),
                 })
@@ -339,12 +339,12 @@ fn placed(path: &Path) -> Result<Placed, String> {
 /// What the record of `candidate`, which `holder` leaves, says, with its bytes in `file`.
 fn record(
     holder: &Holder<'_>,
-    reference: &Placed,
+    reference: &FileLocation,
     file: &str,
     candidate: &Candidate<'_>,
 ) -> Result<String, String> {
     let before = candidate.before.map_or_else(|| "none".to_owned(), stamp);
-    let Placed { whole, within } = reference;
+    let FileLocation { whole, within } = reference;
     let mut record = format!(
         "format\t{FORMAT}\nid\t{:016x}\nkind\t{}\nheld_by\t{}\nreference\t{whole}\nwithin\t{within}\n\
          before\t{before}\ncandidate\t{}\t{file}\n",
@@ -359,7 +359,7 @@ fn record(
             record,
             "depends_on\t{}\t{}",
             stamp(read),
-            placed(path)?.whole
+            location(path)?.whole
         );
     }
     Ok(record)

@@ -141,7 +141,7 @@ impl BuildOwner {
             let rebuild_span = tracing::trace_span!(
                 target: "flui.tree",
                 "element_rebuild",
-                element = id.as_u64(),
+                element = id.name().as_u64(),
                 reasons = u64::from(FIRST_BUILD.bits()),
             );
             let _rebuild_entered = rebuild_span.enter();

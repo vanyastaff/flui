@@ -1,5 +1,5 @@
 //! ADR-0074: UI runtime-scoped signals driven through the real widget pipeline
-//! (`lay_out` mounts a tree on a UI runtime; `tick` pumps one frame
+//! (a `Tester` mounts a tree on a UI runtime; `pump` runs one frame
 //! without dirtying anything itself).
 //!
 //! Every test counts `build` calls per element, because the claim under test
@@ -10,11 +10,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::common::{lay_out, loose, size};
+use crate::common::box_widths;
+use flui_testing::scenario::Tester;
 use flui_view::InheritedView;
 use flui_view::{BuildContextExt, Signal, SignalError, StatelessView};
 use flui_widgets::prelude::*;
-use flui_widgets::{Column, SizedBox};
+use flui_widgets::{Center, Column, SizedBox};
 
 type Builds = Arc<AtomicU32>;
 
@@ -130,13 +131,13 @@ impl ViewState<WriterInBuild> for WriterInBuildState {
 pub(crate) fn writing_a_signal_rebuilds_exactly_its_readers() {
     // Mount a placeholder first: the tree's own graph is the one the build
     // contexts hand out, so the signals must be minted there.
-    let mut laid = lay_out(SizedBox::square(1.0), loose(1000.0));
-    let r = laid.with_build_owner_mut(|owner| owner.signal_graph().clone());
-    let w = laid.with_build_owner_mut(|owner| owner.writer_source());
-    let a = r.signal(10u32);
-    let b = r.signal(20u32);
+    let mut t = Tester::mount(SizedBox::square(1.0));
+    let graph = t.platform().signals();
+    let writer = t.platform().writer();
+    let a = graph.signal(10u32);
+    let b = graph.signal(20u32);
     let (builds_a, builds_b) = (builds(), builds());
-    laid.pump_widget(Column::new((
+    t.replace_root(Column::new((
         Reader {
             sig: a,
             builds: Arc::clone(&builds_a),
@@ -147,12 +148,13 @@ pub(crate) fn writing_a_signal_rebuilds_exactly_its_readers() {
         },
     )));
     let (before_a, before_b) = (count(&builds_a), count(&builds_b));
-    assert_eq!(r.readers_of(a.slot()).len(), 1, "one element reads a");
-    assert_eq!(r.readers_of(b.slot()).len(), 1, "one element reads b");
+    assert_eq!(graph.readers_of(a.slot()).len(), 1, "one element reads a");
+    assert_eq!(graph.readers_of(b.slot()).len(), 1, "one element reads b");
 
-    w.write(|ctx| a.set(ctx, 30))
+    writer
+        .write(|ctx| a.set(ctx, 30))
         .expect("writer writes signal a");
-    laid.tick();
+    t.pump();
 
     assert_eq!(
         count(&builds_a),
@@ -164,14 +166,14 @@ pub(crate) fn writing_a_signal_rebuilds_exactly_its_readers() {
         before_b,
         "the reader of b did not rebuild"
     );
-    let root = laid.current_root();
-    assert_eq!(laid.size(laid.child(root, 0)), size(30.0, 30.0));
-    assert_eq!(laid.size(laid.child(root, 1)), size(20.0, 20.0));
+
+    assert_eq!(box_widths(&mut t), [30.0, 20.0]);
 
     // Equality is opt-in: an equal plain write still rebuilds the reader.
-    w.write(|ctx| a.set(ctx, 30))
+    writer
+        .write(|ctx| a.set(ctx, 30))
         .expect("writer writes signal a");
-    laid.tick();
+    t.pump();
     assert_eq!(
         count(&builds_a),
         before_a + 2,
@@ -179,15 +181,17 @@ pub(crate) fn writing_a_signal_rebuilds_exactly_its_readers() {
     );
 
     assert!(
-        !w.write(|ctx| a.set_if_changed(ctx, 30))
+        !writer
+            .write(|ctx| a.set_if_changed(ctx, 30))
             .expect("writer checks signal a")
     );
-    laid.tick();
+    t.pump();
     assert_eq!(
         count(&builds_a),
         before_a + 2,
         "set_if_changed on an equal value marks nobody"
     );
+    t.finish();
 }
 
 /// Logs its index each build after reading a signal and the [`Level`]
@@ -244,8 +248,8 @@ const ORDERED_READERS: usize = 8;
 /// The order eight sibling readers rebuild in after a signal write, then
 /// after a provider change, in a fresh mount.
 fn reader_rebuild_orders() -> (Vec<usize>, Vec<usize>) {
-    let mut laid = lay_out(SizedBox::square(1.0), loose(1000.0));
-    let r = laid.with_build_owner_mut(|owner| owner.signal_graph().clone());
+    let mut t = Tester::mount(SizedBox::square(1.0));
+    let r = t.platform().signals();
     let sig = r.signal(0u32);
     let log = Rc::new(RefCell::new(Vec::new()));
     let page = |value| Level {
@@ -264,17 +268,20 @@ fn reader_rebuild_orders() -> (Vec<usize>, Vec<usize>) {
         )
         .boxed(),
     };
-    laid.pump_widget(page(0));
+    t.replace_root(page(0));
     log.borrow_mut().clear();
 
-    laid.with_build_owner_mut(|owner| owner.writer_source())
+    t.platform()
+        .writer()
         .write(|ctx| sig.set(ctx, 1))
         .expect("writer writes ordered signal");
-    laid.tick();
+    t.pump();
     let after_write = log.take();
 
-    laid.pump_widget(page(1));
-    (after_write, log.take())
+    t.replace_root(page(1));
+    let after_provider_change = log.take();
+    t.finish();
+    (after_write, after_provider_change)
 }
 
 /// Same-depth readers rebuild in child order whether a signal write or a
@@ -298,37 +305,41 @@ pub(crate) fn same_depth_readers_rebuild_in_child_order() {
 
 #[test]
 pub(crate) fn a_stale_handle_read_in_build_is_a_typed_error_through_try_get() {
-    let mut laid = lay_out(SizedBox::square(1.0), loose(1000.0));
-    let r = laid.with_build_owner_mut(|owner| owner.signal_graph().clone());
+    let mut t = Tester::mount(SizedBox::square(1.0));
+    let r = t.platform().signals();
     let sig = r.signal(4u32);
     let outcome = Rc::new(Cell::new(None));
-    laid.pump_widget(TolerantReader {
-        sig,
-        outcome: Rc::clone(&outcome),
-    });
+    let reader = || {
+        Center::new().child(TolerantReader {
+            sig,
+            outcome: Rc::clone(&outcome),
+        })
+    };
+    t.replace_root(reader());
     assert_eq!(outcome.get(), Some(Ok(4)));
-    assert_eq!(laid.size(laid.current_root()), size(4.0, 4.0));
+    assert_eq!(box_widths(&mut t), [4.0]);
 
     // The handle goes stale while the reader stays mounted (eviction of the
     // owner, a popped route): the next build sees a typed error, not a panic.
     r.release(sig.slot());
-    laid.pump();
+    t.replace_root(reader());
 
     assert!(matches!(
         outcome.get(),
         Some(Err(SignalError::Released { .. }))
     ));
-    assert_eq!(laid.size(laid.current_root()), size(1.0, 1.0));
+    assert_eq!(box_widths(&mut t), [1.0]);
+    t.finish();
 }
 
 #[test]
 pub(crate) fn writes_and_creations_inside_build_are_refused_by_the_runtime() {
-    let mut laid = lay_out(SizedBox::square(1.0), loose(1000.0));
-    let r = laid.with_build_owner_mut(|owner| owner.signal_graph().clone());
+    let mut t = Tester::mount(SizedBox::square(1.0));
+    let r = t.platform().signals();
     let sig = r.signal(1u32);
     let outcome = Rc::new(Cell::new(None));
     let created = Rc::new(Cell::new(None));
-    laid.pump_widget(WriterInBuild {
+    t.replace_root(WriterInBuild {
         sig,
         graph: r.clone(),
         outcome: Rc::clone(&outcome),
@@ -360,8 +371,10 @@ pub(crate) fn writes_and_creations_inside_build_are_refused_by_the_runtime() {
         "the refused creation leaked nothing"
     );
 
-    laid.with_build_owner_mut(|owner| owner.writer_source())
+    t.platform()
+        .writer()
         .write(|ctx| sig.set(ctx, 2))
         .expect("writer writes signal outside build");
     assert_eq!(sig.peek(&r, |v| *v), Ok(2));
+    t.finish();
 }

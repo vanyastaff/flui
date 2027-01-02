@@ -511,7 +511,7 @@ impl SeatText for SeatTexts {
     /// Apply one recorded event to the client of the window its text input
     /// is in, with no cell borrowed.
     fn deliver(&self, wire: TextWire) {
-        let routed = (|| {
+        let routed_event = (|| {
             let mut objects = self.objects.borrow_mut();
             let TextWire { input, event } = wire;
             let event = match event {
@@ -523,13 +523,13 @@ impl SeatText for SeatTexts {
                     held.wire.corner.replace(corner);
                     let wire = Rc::clone(&held.wire);
                     let client = objects.window(window)?.client()?;
-                    return Some(Routed::Enter(client, wire));
+                    return Some(RoutedEvent::Enter(client, wire));
                 }
                 TextEvent::Leave => {
                     let held = objects.input_mut(&input)?;
                     let window = held.window.take()?;
                     let wire = Rc::clone(&held.wire);
-                    return objects.leaving(window, wire).map(Routed::Leave);
+                    return objects.leaving(window, wire).map(RoutedEvent::Leave);
                 }
                 TextEvent::Retired => {
                     let index = objects
@@ -537,19 +537,21 @@ impl SeatText for SeatTexts {
                         .iter()
                         .position(|held| held.wire.object.id() == input)?;
                     let held = objects.inputs.remove(index);
-                    return objects.leaving(held.window?, held.wire).map(Routed::Leave);
+                    return objects
+                        .leaving(held.window?, held.wire)
+                        .map(RoutedEvent::Leave);
                 }
                 event => event,
             };
             let held = objects.input(&input)?;
             let wire = Rc::clone(&held.wire);
             let client = objects.window(held.window?)?.client()?;
-            Some(Routed::Event(client, wire, event))
+            Some(RoutedEvent::Event(client, wire, event))
         })();
-        match routed {
-            Some(Routed::Enter(client, wire)) => client.entered(wire),
-            Some(Routed::Leave(left)) => left.deliver(),
-            Some(Routed::Event(client, wire, event)) => match event {
+        match routed_event {
+            Some(RoutedEvent::Enter(client, wire)) => client.entered(wire),
+            Some(RoutedEvent::Leave(left)) => left.deliver(),
+            Some(RoutedEvent::Event(client, wire, event)) => match event {
                 TextEvent::Preedit { text, begin, end } => client.preedit(&*wire, text, begin, end),
                 TextEvent::Commit(text) => client.commit_string(&*wire, text),
                 TextEvent::Delete { before, after } => {
@@ -579,22 +581,22 @@ impl SeatText for SeatTexts {
 }
 
 /// A delivered event and the client it goes to.
-enum Routed {
+enum RoutedEvent {
     Enter(Rc<TextInputClient>, Rc<SeatWire>),
-    Leave(Left),
+    Leave(DepartingTextInput),
     Event(Rc<TextInputClient>, Rc<SeatWire>, TextEvent),
 }
 
 /// A seat's text input leaving a window: the window's client, the text
 /// input that left, and another seat's still in the window, which the
 /// client serves next when the one that left was the one it served.
-struct Left {
+struct DepartingTextInput {
     client: Rc<TextInputClient>,
     wire: Rc<SeatWire>,
     next: Option<Rc<SeatWire>>,
 }
 
-impl Left {
+impl DepartingTextInput {
     /// Tell the client, with no cell borrowed.
     fn deliver(self) {
         // The client reaches the field's store, application code: a panic
@@ -612,7 +614,7 @@ impl Left {
 impl TextObjects {
     /// `wire` left window `window`, no longer holding it: what the window's
     /// client hears.
-    fn leaving(&self, window: WindowId, wire: Rc<SeatWire>) -> Option<Left> {
+    fn leaving(&self, window: WindowId, wire: Rc<SeatWire>) -> Option<DepartingTextInput> {
         let client = self.window(window)?.client()?;
         let next = self
             .inputs
@@ -621,7 +623,7 @@ impl TextObjects {
                 held.window == Some(window) && !held.retired && !Rc::ptr_eq(&held.wire, &wire)
             })
             .map(|held| Rc::clone(&held.wire));
-        Some(Left { client, wire, next })
+        Some(DepartingTextInput { client, wire, next })
     }
 }
 

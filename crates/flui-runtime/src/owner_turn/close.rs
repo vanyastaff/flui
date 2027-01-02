@@ -642,6 +642,7 @@ mod tests {
     /// Two presentations, two answers, one router: the addressing that lets
     /// a document window refuse a close while the preferences window beside
     /// it closes normally. The sibling's handler must not even be consulted.
+    #[test]
     fn one_presentations_veto_does_not_reach_its_sibling() {
         let router = CloseRequestRouter::new();
         let keeps_open = address(1, 1);
@@ -692,6 +693,7 @@ mod tests {
     /// work, so it vetoes -- the same conservative answer
     /// a host's window delivery gives a close request raised inside a handler method --
     /// and stays registered, so a handler that stops panicking works again.
+    #[test]
     fn a_panicking_handler_vetoes_and_stays_registered() {
         let router = CloseRequestRouter::new();
         let a = address(1, 1);
@@ -747,6 +749,7 @@ mod tests {
     /// The handler reads why the close was asked for: a close the
     /// application's own quit asks for reaches it as `Program`, not as the
     /// user's.
+    #[test]
     fn a_close_request_carries_its_reason() {
         let router = CloseRequestRouter::new();
         let a = address(1, 1);
@@ -772,46 +775,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn close_request_matrix() {
-        crate::table_test::run_table(
-            "close_request_matrix",
-            &[
-                (
-                    "one_presentations_veto_does_not_reach_its_sibling",
-                    one_presentations_veto_does_not_reach_its_sibling as fn(),
-                ),
-                (
-                    "retiring_a_handler_preserves_its_reentrant_registration",
-                    retiring_a_handler_preserves_its_reentrant_registration as fn(),
-                ),
-                (
-                    "a_panicking_handler_vetoes_and_stays_registered",
-                    a_panicking_handler_vetoes_and_stays_registered as fn(),
-                ),
-                (
-                    "a_window_that_cannot_close_says_so",
-                    a_window_that_cannot_close_says_so as fn(),
-                ),
-                (
-                    "a_held_guard_keeps_the_close_before_the_handler_is_asked",
-                    a_held_guard_keeps_the_close_before_the_handler_is_asked as fn(),
-                ),
-                (
-                    "a_close_request_carries_its_reason",
-                    a_close_request_carries_its_reason as fn(),
-                ),
-                (
-                    "a_kept_open_close_is_recorded_for_its_reason",
-                    a_kept_open_close_is_recorded_for_its_reason as fn(),
-                ),
-            ],
-        );
-    }
-
     /// A close the presentation's guard holds is kept open before the
     /// handler is asked, and recorded on the guard; once the hold is
     /// released, the handler answers again.
+    #[test]
     fn a_held_guard_keeps_the_close_before_the_handler_is_asked() {
         let router = CloseRequestRouter::new();
         let at = address(1, 1);
@@ -861,6 +828,7 @@ mod tests {
     /// A handler's `KeepOpen` records the close on the guard for the
     /// request's reason, once however often it is asked; a handler that
     /// panics records nothing.
+    #[test]
     fn a_kept_open_close_is_recorded_for_its_reason() {
         let router = CloseRequestRouter::new();
         let at = address(1, 1);
@@ -919,6 +887,7 @@ mod tests {
     /// A window whose window system lets the application close none of its
     /// windows (Android's) refuses the programmatic close, and the caller
     /// hears why instead of an `Ok` for a window that stays.
+    #[test]
     fn a_window_that_cannot_close_says_so() {
         let router = CloseRequestRouter::new();
         let at = address(1, 1);
@@ -958,6 +927,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn retiring_a_handler_preserves_its_reentrant_registration() {
         for whole_runtime in [false, true] {
             let router = Rc::new(CloseRequestRouter::new());

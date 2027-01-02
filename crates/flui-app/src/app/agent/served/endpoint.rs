@@ -15,7 +15,7 @@ use std::time::Duration;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_protocol::events::ReloadEvent;
 use flui_protocol::session::Epoch;
-use flui_runtime::agent::{Refused, Service, ServiceConfig};
+use flui_runtime::agent::{AcceptRefusal, Service, ServiceConfig};
 use flui_view::dev_agent::AgentWindow;
 use interprocess::local_socket::traits::Listener as _;
 use interprocess::local_socket::{
@@ -24,7 +24,7 @@ use interprocess::local_socket::{
 use web_time::Instant;
 
 use super::super::Disconnect;
-use super::account::Composed;
+use super::account::ServedApplication;
 use super::connection::{self, Closer};
 #[cfg(unix)]
 use super::launch::abstract_name;
@@ -187,7 +187,7 @@ impl Drop for Running {
 pub(super) fn listen(
     launch: &Launch,
     epoch: Epoch,
-    composed: Composed,
+    served_application: ServedApplication,
     disconnect: Option<Arc<Disconnect>>,
     records_native: bool,
 ) -> io::Result<Running> {
@@ -196,12 +196,12 @@ pub(super) fn listen(
         .map(|disconnect| -> Box<dyn Fn() + Send + Sync> { Box::new(move || disconnect.fire()) });
     let service = Service::new(ServiceConfig {
         records_native,
-        config: composed.config,
+        config: served_application.config,
         serves_window_screenshot: true,
         read_heap: Some(super::read_heap),
         token: launch.token.clone(),
         epoch,
-        app: composed.app,
+        app: served_application.app,
         limits: launch.limits,
         on_driver_gone,
     });
@@ -279,8 +279,8 @@ fn admit(
     }
     let session = match service.accept(Instant::now()) {
         Ok(session) => session,
-        Err(refused) => {
-            if refused == Refused::Full {
+        Err(accept_refusal) => {
+            if accept_refusal == AcceptRefusal::Full {
                 super::trace(|| {
                     tracing::debug!("agent endpoint full; closing a connection unread");
                 });

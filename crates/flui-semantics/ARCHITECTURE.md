@@ -89,7 +89,7 @@ Invocation and intentional snapshot destruction retire each callback separately
 outside pipeline borrows. The first failure remains authoritative, and it
 retains nothing: the remaining callbacks are destroyed too (ADR-0281), and live
 ancestor delivery continues. Public family
-`descendant_reveal_snapshots_preserve_identity_failure_and_recovery` checks stale
+`tests/incremental_flush.rs` checks stale
 paths, single/competing body failure, recovery and healthy/failed capture
 retirement, including an uninvoked last-owner snapshot.
 
@@ -105,7 +105,7 @@ differs from the delivered mirror and therefore retries. Focus claimant bookkeep
 tree state rather than delivered state and may likewise advance before delivery.
 The callback may have accepted an update before panicking, so retries can repeat
 delivery; this boundary promises progress, not exactly-once delivery.
-`failed_incremental_delivery_preserves_retry_and_progress` checks failed label,
+`tests/incremental_flush.rs` checks failed label,
 focus, and removal updates, a retry without further mutation, an idle flush,
 and a subsequent independent change.
 
@@ -160,7 +160,7 @@ projects the current tree, so across a failed publication an agent can be
 refused an action it read; that is the safe direction, and it clears with the
 same publication.
 
-`a_failed_publication_admits_only_what_both_nodes_offer` (`tests/incremental_flush.rs`)
+`tests/incremental_flush.rs`
 rejects an incremental update for a disclosure whose state changed, a button
 replaced by a paragraph, a moved numeric range, a text field turned into a
 numeric-only range, an added child and a reveal target whose visibility
@@ -475,10 +475,10 @@ through again, and a request for it then is refused as one of an element that is
 
 **Test.** `every_wire_action_routes_to_a_semantics_action` (one row per `ActionName::ALL`) in
 `src/agent/tests.rs`; `every_action_round_trips_through_accesskit` and `platform_requests_decode_to_their_typed_call` in
-`accesskit_translation.rs`; `disclosure_requests_follow_the_expanded_state` in
+`accesskit_translation.rs`; `agent::tests` in
 `src/agent/tests.rs`, whose rows drive explicit and click-only nodes in both states through the
 wire and platform paths to the handler that runs; `set_value_reaches_the_handler_with_its_payload`
-for text and numeric `set_value`; `set_value_follows_the_value_pattern_precedence` in
+for text and numeric `set_value`; `agent::tests` in
 `src/agent/tests.rs` for the handler each value shape runs;
 `a_numeric_range_is_writable_only_through_the_handler_a_write_reaches`
 in `accesskit_translation.rs` for range writability.
@@ -805,7 +805,7 @@ adapter and desktop sources, and checked to cover every role FLUI publishes),
 `the_role_fold_was_transcribed_from_the_locked_windows_adapter` (fails when `Cargo.lock` moves
 `accesskit_windows` off the release the fold was transcribed from),
 `generic_containers_are_lifted_and_hidden_subtrees_dropped`,
-`advertised_actions_follow_the_uia_patterns`, `disclosure_requests_follow_the_expanded_state`,
+`advertised_actions_follow_the_uia_patterns`, `agent::tests`,
 `set_value_reaches_the_handler_with_its_payload`, `a_disabled_node_refuses_with_disabled`,
 `read_honours_max_depth_and_max_nodes_and_says_truncated`,
 `a_read_tree_round_trips_through_json`, `a_read_carries_the_heading_level_the_selection_and_the_context_menu`
@@ -914,8 +914,8 @@ and `a_range_is_supported_on_a_separator_only_when_focusable` in `src/applicabil
 and `a_filter_chip_announces_its_selection_as_pressed` in `crates/flui-material/tests/`;
 `a_frame_reports_its_semantics_diagnostics` and `a_panicking_semantics_report_schedules_its_retry` in
 `crates/flui-runtime/src/ui_runtime/tests/frame_failure_containment.rs`;
-`a_headless_frame_fails_on_an_attribute_its_role_does_not_support` in
-`crates/flui-testing/tests/a11y_query.rs`.
+`a_bare_host_frame_fails_on_an_attribute_its_role_does_not_support` in
+`crates/flui-testing/tests/semantics_errors.rs`.
 
 ### A role ARIA forbids a name carries its label as its description
 
@@ -974,11 +974,10 @@ parent (no role, label or text, or the `Generic` or `Presentation` role) takes i
 it, so no agent or OS automation locator selects it (the web mirror still writes `data-flui-id`).
 `read_wire` lists a `TreeDiagnostic::UnpublishedIdentifier` for each identifier and node it is
 lifted into, at most 4 nodes per identifier (a row template names its first rows) and 256 in all,
-and the deprecated `flui_testing::tester::TestError::UnpublishedIdentifier` (the scenario
-tester does not raise it yet) gives the form that is found (a role on
-the node, or the identifier on the control). The kit raises it when a locator matches nothing and
-names a lifted identifier: its own, or a scope's that no published node carries. It only explains
-a failure, so `to_be_gone` still passes on a lifted identifier. Past the cap a
+and `flui_testing::scenario::TestError::UnpublishedIdentifier` gives the form that is found (a
+role on the node, or the identifier on the control). The kit raises it when a locator matches
+nothing and names a lifted identifier: its own, or a scope's that no published node carries. It
+only explains a failure, so `matcher::gone()` still passes on a lifted identifier. Past the cap a
 lookup falls back to `NotFound`.
 
 **Why.** An identifier that annotated or split nodes would change the tree, and so what a screen
@@ -1135,6 +1134,6 @@ values and positive finite steps, and `set_numeric_range` marks the node as a
 slider. Whole-request platform translation preserves numeric payloads, and
 `SemanticsOwner::resolve_action` refuses a numeric setter whose value is
 missing, non-finite or outside the node's current range
-(`numeric_setters_are_checked_against_the_current_range`), or outside the range
+(`tests/incremental_flush.rs`), or outside the range
 the last delivered update showed (mapping decisions, "Action resolution admits
 what the current tree serves and the delivered update offered").

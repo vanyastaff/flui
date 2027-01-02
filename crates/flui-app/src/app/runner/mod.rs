@@ -371,7 +371,7 @@ fn text_store_host_of(
 }
 
 /// The control handle of the window presented at `address`, for the thread
-/// that runs the application: the address a [`WindowRequest`](crate::WindowRequest)
+/// that runs the application: the address a [`MainWindowReceipt`](crate::MainWindowReceipt)
 /// delivers names the new window, and this turns it into the handle its
 /// widgets get from `LifecycleContext::window`.
 ///
@@ -819,6 +819,7 @@ mod tests {
     /// `AppBinding` is gone entirely and every `UiRuntime` owns its own fresh
     /// `UpdateScheduler` value — and because a per-test-thread thread-local needs
     /// no cross-test lock in the first place.
+    #[test]
     fn desktop_bootstrap_stores_the_window_before_the_first_synchronous_redraw_observes_it() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -855,7 +856,7 @@ mod tests {
                     })
                     .unwrap_or(false);
                 saw_marker_window_cb.store(matches_marker, Ordering::SeqCst);
-                flui_platform::FrameOutcome::Produced
+                flui_platform::FrameRequestOutcome::Produced
             },
         );
 
@@ -884,6 +885,7 @@ mod tests {
     // Owner-platform host tests (ADR-0039 §6)
     // ========================================================================
 
+    #[test]
     fn owner_platform_host_panic_in_on_ready_still_clears() {
         use flui_native::headless_platform;
 
@@ -950,6 +952,7 @@ mod tests {
     /// -        .with_text_store_host(text_store_host)
     /// +        .with_text_store_host(None)
     /// ```
+    #[test]
     fn presentation_window_hands_a_pull_window_s_host_to_its_presentation() {
         use std::sync::Arc;
 
@@ -984,24 +987,6 @@ mod tests {
         );
     }
 
-    /// Keeps the background of each scene a frame published.
-    struct Backgrounds(std::rc::Rc<std::cell::RefCell<Vec<flui_layer::SceneBackground>>>);
-
-    impl flui_runtime::sink::FrameSink for Backgrounds {
-        fn surface_size(&mut self) -> (u32, u32) {
-            (40, 40)
-        }
-
-        fn submit(
-            &mut self,
-            _epoch: flui_foundation::FrameEpoch,
-            publication: flui_layer::ScenePublication,
-        ) -> flui_runtime::sink::SubmitVerdict {
-            self.0.borrow_mut().push(publication.scene.background());
-            flui_runtime::sink::SubmitVerdict::Presented
-        }
-    }
-
     /// The colour an application configures is the one its window's first
     /// frame clears to, through the window every runner builds.
     ///
@@ -1011,6 +996,7 @@ mod tests {
     /// src/app/runner/mod.rs
     /// -        .with_background(config.background)
     /// ```
+    #[test]
     fn a_configured_background_is_the_first_frame_s() {
         let platform = flui_native::testing::HeadlessPlatform::new();
         let published = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -1041,7 +1027,10 @@ mod tests {
                     .expect("mount");
                 let _ = ui_runtime.pump(
                     &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
-                    &mut Backgrounds(std::rc::Rc::clone(&seen)),
+                    &mut flui_runtime::testing::ScriptedSink::new(move |_, publication| {
+                        seen.borrow_mut().push(publication.scene.background());
+                        flui_runtime::sink::SubmitVerdict::Presented
+                    }),
                 );
                 Ok(())
             }))
@@ -1051,19 +1040,6 @@ mod tests {
             Some(&flui_layer::SceneBackground::Opaque(
                 flui_painting::styling::OpaqueColor::BLACK
             )),
-        );
-    }
-
-    #[test]
-    fn runner_bootstrap_matrix() {
-        crate::table_test::run_table(
-            "runner_bootstrap_matrix",
-            &[
-                ("desktop_bootstrap_stores_the_window_before_the_first_synchronous_redraw_observes_it", desktop_bootstrap_stores_the_window_before_the_first_synchronous_redraw_observes_it as fn()),
-                ("owner_platform_host_panic_in_on_ready_still_clears", owner_platform_host_panic_in_on_ready_still_clears as fn()),
-                ("presentation_window_hands_a_pull_window_s_host_to_its_presentation", presentation_window_hands_a_pull_window_s_host_to_its_presentation as fn()),
-                ("a_configured_background_is_the_first_frame_s", a_configured_background_is_the_first_frame_s as fn()),
-            ],
         );
     }
 }

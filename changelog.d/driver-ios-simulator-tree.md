@@ -39,7 +39,7 @@
   element refused it.
 - **The accessibility walks mark a vanished element's level cut** (`flui-driver`): on Windows,
   macOS and Linux (`lane::walk::read`), and in the iOS Simulator's screen walk, one rule with its cause
-  (`lane::walk::Cut`): a step to a next child that finds an element gone (the parent, or the
+  (`lane::walk::WalkCutoff`): a step to a next child that finds an element gone (the parent, or the
   sibling the step is asked from), or an element gone while its properties are read (left out,
   its siblings read on), leaves the parent's children marked unread (`children_unread`) and the
   read truncated (`Tree::truncated`, whose remedy then is to read again), and a search that

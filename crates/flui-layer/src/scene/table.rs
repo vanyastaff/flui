@@ -294,11 +294,33 @@ impl<T: Clone> Table<T> {
     where
         T: Default,
     {
-        if self.get(key).is_none() {
-            self.insert(key, T::default(), spares);
+        self.grow_to(height_for(key), spares);
+        let Self {
+            root, height, len, ..
+        } = self;
+        let mut slot = root;
+        let mut level = *height - 1;
+        loop {
+            let node = slot.get_or_insert_with(|| {
+                spares.cost.created += 1;
+                spares.empty(level)
+            });
+            match node {
+                Node::Branch(branch) => {
+                    slot = &mut unshare(branch, &mut spares.cost, &mut spares.branches).0
+                        [digit(key, level)];
+                    level -= 1;
+                }
+                Node::Leaf(leaf) => {
+                    let entry = &mut unshare(leaf, &mut spares.cost, &mut spares.leaves).0
+                        [digit(key, level)];
+                    return entry.get_or_insert_with(|| {
+                        *len += 1;
+                        T::default()
+                    });
+                }
+            }
         }
-        self.get_mut(key, spares)
-            .expect("BUG: a value just inserted is in the table")
     }
 
     /// The value at `key`, unshared for writing in place.

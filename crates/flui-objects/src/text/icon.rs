@@ -2,13 +2,13 @@
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Size};
-use flui_foundation::inspect::{Fields, Inspect, Unit, Untyped, Value};
+use flui_foundation::inspect::{DebugField, Fields, Inspect, Unit, Value};
 use flui_foundation::{Leaf, TextScaleProfile, TextSize, TextSizeRequest, TextSizingIntent};
 use flui_painting::styling::Color;
 use flui_painting::typography::{InlineSpan, TextSpan, TextStyle};
 use flui_painting::{
-    Canvas, Invalidation, PaintValue, TextConstraints, TextPainter, TextResolvedSize, TextSizing,
-    typography::TextBaseline as PainterBaseline,
+    Canvas, Invalidation, LaidOutText, PaintValue, TextConstraints, TextPainter, TextResolvedSize,
+    TextSizing, typography::TextBaseline as PainterBaseline,
 };
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::{
@@ -40,6 +40,9 @@ pub struct RenderIcon {
     live_color: LiveColor,
     opacity: f64,
     resolved_side: Option<TextResolvedSize>,
+    /// `(glyph, side.to_bits())` currently installed in `painter`, so relayouts
+    /// at an unchanged side skip cloning `TextStyle` and rebuilding `TextSpan`.
+    applied_span: Option<(Option<char>, u64)>,
 }
 
 impl RenderIcon {
@@ -64,6 +67,7 @@ impl RenderIcon {
             live_color: LiveColor::default(),
             opacity: 1.0,
             resolved_side: None,
+            applied_span: None,
         }
     }
 
@@ -122,13 +126,13 @@ impl RenderIcon {
         }
     }
 
-    fn paint_glyph(&self, painter: &TextPainter, canvas: &mut Canvas) {
+    fn paint_glyph(&self, glyph: LaidOutText<'_>, canvas: &mut Canvas) {
         match self.live_color.get() {
             Some(color) => {
                 let alpha = f64::from(color.opacity()) * self.opacity;
-                painter.paint_with_root_color(canvas, self.glyph_offset, color.with_opacity(alpha));
+                glyph.paint_with_root_color(canvas, self.glyph_offset, color.with_opacity(alpha));
             }
-            None => painter.paint(canvas, self.glyph_offset),
+            None => glyph.paint(canvas, self.glyph_offset),
         }
     }
 
@@ -158,15 +162,18 @@ impl RenderIcon {
         self.glyph = glyph;
         self.style = style;
         self.weight_adjustment = weight_adjustment;
+        self.applied_span = None;
         let laid_out = self.resolved_side.as_ref().map(TextResolvedSize::value);
         let Some(side) = laid_out.filter(|_| shapes_alike) else {
             return RenderUpdateImpact::LAYOUT;
         };
-        match self.painter.set_text(self.glyph_span(side)) {
+        let impact = match self.painter.set_text(self.glyph_span(side)) {
             Invalidation::None => RenderUpdateImpact::NONE,
             Invalidation::Paint => RenderUpdateImpact::PAINT,
             Invalidation::Layout => RenderUpdateImpact::LAYOUT,
-        }
+        };
+        self.applied_span = Some((self.glyph, side.to_bits()));
+        impact
     }
 
     fn resolve_side(&self, text: &TextContextMut<'_>) -> RenderResult<Option<TextResolvedSize>> {
@@ -191,16 +198,15 @@ impl RenderIcon {
         ))
     }
 
-    /// The painter with the glyph of the layout committed last, if there is a glyph and that
-    /// layout ended well.
-    fn shown(&self) -> Option<&TextPainter> {
-        (self.resolved_side.is_some() && self.painter.has_layout()).then_some(&self.painter)
+    /// Committed layout witness for the current glyph, if a glyph is set and laid out.
+    fn shown(&self) -> Option<LaidOutText<'_>> {
+        self.resolved_side.as_ref().and(self.painter.as_laid_out())
     }
 
     fn glyph_span(&self, side: f64) -> Option<InlineSpan> {
         self.glyph.map(|glyph| {
             let style = self.style.clone().with_font_size(side);
-            TextSpan::styled(glyph.to_string(), style).into()
+            TextSpan::styled(flui_painting::typography::SharedText::from(glyph), style).into()
         })
     }
 
@@ -215,7 +221,7 @@ impl RenderIcon {
 
     /// Where a box of `size` has the line of its glyph, laid out by `glyph`: centred, and as much
     /// lower as a line of the face that draws it has it, where that is not the face the line is of.
-    fn glyph_offset(size: Size, glyph: &TextPainter) -> Offset {
+    fn glyph_offset(size: Size, glyph: LaidOutText<'_>) -> Offset {
         let line = glyph.size();
         Offset::new(
             (size.width - line.width.min(size.width)) * 0.5,
@@ -225,7 +231,7 @@ impl RenderIcon {
 
     /// The `baseline` of a glyph painted at `offset`. The ideographic one is the foot of the line,
     /// whichever face the glyph is of, so it stays where the glyph moves in the line.
-    fn glyph_baseline(glyph: &TextPainter, offset: Offset, baseline: TextBaseline) -> f64 {
+    fn glyph_baseline(glyph: LaidOutText<'_>, offset: Offset, baseline: TextBaseline) -> f64 {
         let (kind, still) = match baseline {
             TextBaseline::Alphabetic => (PainterBaseline::Alphabetic, 0.0),
             TextBaseline::Ideographic => (PainterBaseline::Ideographic, glyph.first_glyph_drop()),
@@ -249,7 +255,7 @@ impl Inspect for RenderIcon {
             deprecated,
             reason = "TextStyle is a many-field record with no typed value"
         )]
-        out.value("style", Value::Debug(Untyped::new(&self.style)));
+        out.value("style", Value::Debug(DebugField::new(&self.style)));
     }
 }
 
@@ -283,15 +289,19 @@ impl RenderBox for RenderIcon {
         let resolved_side = self.resolve_side(&text)?;
         let side = resolved_side.as_ref().map_or(0.0, TextResolvedSize::value);
         let size = constraints.constrain(Size::new(side, side));
-        self.painter.set_text(self.glyph_span(side));
+        let span_key = (self.glyph, side.to_bits());
+        if self.applied_span != Some(span_key) {
+            self.painter.set_text(self.glyph_span(side));
+            self.applied_span = Some(span_key);
+        }
         self.painter
             .set_font_weight_adjustment(self.weight_adjustment);
         if self.glyph.is_some() {
-            text.measurement().layout(
+            let laid = text.measurement().layout_checked(
                 &mut self.painter,
                 TextConstraints::of_width(0.0, size.width),
             )?;
-            self.glyph_offset = Self::glyph_offset(size, &self.painter);
+            self.glyph_offset = Self::glyph_offset(size, laid);
         }
         // The committed square also owns its answer when no glyph is painted.
         self.resolved_side = resolved_side;
@@ -368,11 +378,12 @@ impl RenderBox for RenderIcon {
         }
         let size = constraints.constrain(Size::new(side, side));
         let mut painter = self.glyph_painter(side);
-        text.measurement()
-            .layout(&mut painter, TextConstraints::of_width(0.0, size.width))?;
+        let laid = text
+            .measurement()
+            .layout_checked(&mut painter, TextConstraints::of_width(0.0, size.width))?;
         Ok(Some(Self::glyph_baseline(
-            &painter,
-            Self::glyph_offset(size, &painter),
+            laid,
+            Self::glyph_offset(size, laid),
             baseline,
         )))
     }
@@ -383,11 +394,11 @@ impl RenderBox for RenderIcon {
     ) -> RenderResult<Option<f64>> {
         Ok(self
             .shown()
-            .map(|painter| Self::glyph_baseline(painter, self.glyph_offset, baseline)))
+            .map(|glyph| Self::glyph_baseline(glyph, self.glyph_offset, baseline)))
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Leaf>) {
-        if let Some(painter) = self.shown() {
+        if let Some(glyph) = self.shown() {
             if self.mirrored {
                 // Flip about the box's vertical centre: x -> width - x.
                 let size = ctx.size();
@@ -395,10 +406,10 @@ impl RenderBox for RenderIcon {
                 canvas.save();
                 canvas.translate(size.width, 0.0);
                 canvas.scale(-1.0, 1.0);
-                self.paint_glyph(painter, canvas);
+                self.paint_glyph(glyph, canvas);
                 canvas.restore();
             } else {
-                self.paint_glyph(painter, ctx.canvas());
+                self.paint_glyph(glyph, ctx.canvas());
             }
         }
     }

@@ -87,7 +87,7 @@ impl DevAgentHook for DriverAgent {
         match transport::listen(
             &self.launch,
             epoch,
-            self.app.composed(),
+            self.app.served_application(),
             self.disconnect.clone(),
             self.records_native,
         ) {
@@ -141,9 +141,11 @@ fn reload_event(outcome: &ReloadOutcome<'_>) -> Option<ReloadEvent> {
             (version, ProcessOutcome::reassembled(behind))
         }
         ReloadOutcome::Restarted {
-            version, unapplied, ..
+            version,
+            unapplied_configuration,
+            ..
         } => {
-            let unapplied = unapplied
+            let unapplied = unapplied_configuration
                 .executors
                 .then_some(UnappliedSetting::Executors)
                 .into_iter()
@@ -209,7 +211,7 @@ mod tests {
         ProcessOutcome, RestartFailureKind, UnappliedSetting, ViewsBehind,
     };
     use flui_view::dev_reload::{
-        CodeVersion, LayoutEpoch, ReloadOutcome, RestartFailure, Revision, Unapplied,
+        CodeVersion, LayoutEpoch, ReloadOutcome, RestartFailure, Revision, UnappliedConfiguration,
     };
 
     use super::{ERROR_TEXT_BYTES, reload_event};
@@ -253,7 +255,7 @@ mod tests {
         assert_eq!(
             outcome(&ReloadOutcome::restarted(
                 version(),
-                Unapplied::default().executors(true),
+                UnappliedConfiguration::default().executors(true),
                 None,
             )),
             ProcessOutcome::Restarted {
@@ -263,7 +265,7 @@ mod tests {
         assert_eq!(
             outcome(&ReloadOutcome::restarted(
                 version(),
-                Unapplied::default(),
+                UnappliedConfiguration::default(),
                 None
             )),
             ProcessOutcome::Restarted {

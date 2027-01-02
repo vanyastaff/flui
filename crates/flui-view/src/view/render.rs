@@ -922,14 +922,14 @@ macro_rules! single_child_view_children {
         }
 
         fn visit_child_views(&self, visitor: &mut dyn FnMut(&$crate::BoxedView)) {
-            if let Some(child) = self.$field.as_ref() {
-                visitor(child);
+            if let Some(child) = $crate::__private::OnlyChild::only_child(&self.$field) {
+                visitor(&child);
             }
         }
     };
 }
 
 // NOTE: RenderElement implementation has been moved to unified Element
-// architecture. See crates/flui-view/src/element/unified.rs and
+// architecture. See crates/flui-view/src/element/typed_element.rs and
 // element/behavior.rs The type alias is exported from element/mod.rs:
 //   pub type RenderElement<V> = Element<V, Variable, RenderBehavior<V>>;

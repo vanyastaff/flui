@@ -10,10 +10,10 @@ pub(super) struct PageTexture {
     format: wgpu::TextureFormat,
     label: &'static str,
     /// `None` while the page has no cells.
-    made: Option<Made>,
+    allocated_page: Option<AllocatedPage>,
 }
 
-struct Made {
+struct AllocatedPage {
     grid: Grid,
     texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -26,21 +26,23 @@ impl PageTexture {
         Self {
             format,
             label,
-            made: None,
+            allocated_page: None,
         }
     }
 
     pub(super) fn view(&self) -> Option<&wgpu::TextureView> {
-        Some(&self.made.as_ref()?.view)
+        Some(&self.allocated_page.as_ref()?.view)
     }
 
     #[cfg(all(test, feature = "testing"))]
     pub(super) fn texture(&self) -> Option<&wgpu::Texture> {
-        Some(&self.made.as_ref()?.texture)
+        Some(&self.allocated_page.as_ref()?.texture)
     }
 
     fn grid(&self) -> Grid {
-        self.made.as_ref().map_or(Grid::EMPTY, |made| made.grid)
+        self.allocated_page
+            .as_ref()
+            .map_or(Grid::EMPTY, |allocated_page| allocated_page.grid)
     }
 
     /// Whether the texture has another size than the page, or a tile lies
@@ -58,7 +60,7 @@ impl PageTexture {
         page: &mut Page<K>,
         copies: &mut Option<FrameEncoder>,
     ) -> u64 {
-        let old = self.made.take();
+        let old = self.allocated_page.take();
         let released = old.as_ref().map_or(0, |old| page.bytes_of(old.grid));
         let grid = page.grid();
         if grid == Grid::EMPTY {
@@ -104,7 +106,7 @@ impl PageTexture {
             tile.sent = Some(tile.block);
             used = used.with(tile.block.cells());
         }
-        self.made = Some(Made {
+        self.allocated_page = Some(AllocatedPage {
             grid,
             view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
             texture,
@@ -116,7 +118,7 @@ impl PageTexture {
     /// Writes what the texture lacks of the tiles, and lets the CPU texels of
     /// every tile but the open one go. Answers the bytes written.
     pub(super) fn write<K: Copy>(&mut self, queue: &wgpu::Queue, page: &mut Page<K>) -> u64 {
-        let Some(made) = &mut self.made else {
+        let Some(allocated_page) = &mut self.allocated_page else {
             return 0;
         };
         let cell = page.cell;
@@ -126,7 +128,7 @@ impl PageTexture {
                 continue;
             };
             let cells = tile.block.cells();
-            if tile.sent.is_none() && made.used.meets(cells) {
+            if tile.sent.is_none() && allocated_page.used.meets(cells) {
                 // A tile that went left its texels here.
                 texels.owe_all();
             }
@@ -134,7 +136,10 @@ impl PageTexture {
             for patch in texels.send() {
                 written += u64::from(patch.size[0]) * u64::from(patch.size[1]);
                 queue.write_texture(
-                    at(&made.texture, [left + patch.at[0], top + patch.at[1]]),
+                    at(
+                        &allocated_page.texture,
+                        [left + patch.at[0], top + patch.at[1]],
+                    ),
                     patch.data,
                     wgpu::TexelCopyBufferLayout {
                         offset: 0,
@@ -149,7 +154,7 @@ impl PageTexture {
                 );
             }
             tile.sent = Some(tile.block);
-            made.used = made.used.with(cells);
+            allocated_page.used = allocated_page.used.with(cells);
             if !open {
                 tile.texels = None;
             }

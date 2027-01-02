@@ -117,9 +117,14 @@ impl<'r, 't, 'p> ParagraphRecorder<'r, 't, 'p> {
         fill: RunFill,
     ) {
         let GlyphDraw { ink, cull, stripes } = self.draw;
+        let has_vector_color = key.has_vector_color();
         for glyph in run.placed_glyphs(key, grid.whole, grid.offset, grid.scale) {
             let glyph_key = glyph.key.with_subpixels(stripes);
-            let glyph_key = ink_key(self.atlas, ink, glyph_key, fill.foreground);
+            let glyph_key = if has_vector_color {
+                ink_key(self.atlas, ink, glyph_key, fill.foreground)
+            } else {
+                glyph_key
+            };
             let Some(slot) = self.atlas.slot(glyph_key) else {
                 continue;
             };
@@ -169,6 +174,7 @@ impl<'r, 't, 'p> ParagraphRecorder<'r, 't, 'p> {
             edge_bias: field_edge_bias(run.synthesis(), font_size, linear),
         };
         let resting = grid.map(|grid| run.grid_placement(key, grid.whole, grid.offset, grid.scale));
+        let has_color = key.has_color();
         for (at, glyph) in run.glyphs().iter().enumerate() {
             if !glyph.x.is_finite() || !glyph.dy.is_finite() {
                 continue;
@@ -176,7 +182,8 @@ impl<'r, 't, 'p> ParagraphRecorder<'r, 't, 'p> {
             // Asked of the face before any key: the field key would leave a 48 px entry for a
             // glyph drawn at its device size.
             let mut unplaced = false;
-            if let Some(placement) = &resting
+            if has_color
+                && let Some(placement) = &resting
                 && (self.atlas.rasterizer_mut().fonts_mut()).is_color_glyph(key.face(), glyph.id)
             {
                 match self.resting_color(placement, glyph, fill) {
@@ -231,7 +238,11 @@ impl<'r, 't, 'p> ParagraphRecorder<'r, 't, 'p> {
             .with_variation(key.variation())
             .with_synthesis(run.synthesis())
             .with_msdf(true);
-        let field_key = ink_key(self.atlas, self.draw.ink, field_key, fill.foreground);
+        let field_key = if key.has_vector_color() {
+            ink_key(self.atlas, self.draw.ink, field_key, fill.foreground)
+        } else {
+            field_key
+        };
         let Some(slot) = self.atlas.slot(field_key) else {
             return false;
         };

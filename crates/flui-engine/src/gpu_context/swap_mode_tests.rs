@@ -258,7 +258,7 @@ fn a_surface_lost_under_immediate_keeps_immediate_after_recovery() {
 ///
 /// ```diff
 /// src/surface/slot.rs
-///          if resolved == configured.chain.config.present_mode {
+///          if resolved == surface_settings.chain.config.present_mode {
 /// -            self.swap = swap;
 /// ```
 #[test]
@@ -331,9 +331,9 @@ fn a_presented_paced_window() -> super::tests::WindowUnderTest {
 /// ```diff
 /// src/surface/slot.rs
 ///          config.present_mode = resolved;
-///          let reconfigured = self.reconfigure(gpu, config, swap);
-/// -        self.commit(reconfigured);
-/// +        let _ = reconfigured;
+///          let reconfigure_outcome = self.reconfigure(gpu, config, swap);
+/// -        self.commit(reconfigure_outcome);
+/// +        let _ = reconfigure_outcome;
 /// ```
 ///
 /// Red-check: drop the slot's `surface_changed` from `WindowSlot::commit` and the unchanged
@@ -341,7 +341,7 @@ fn a_presented_paced_window() -> super::tests::WindowUnderTest {
 ///
 /// ```diff
 /// src/surface/slot.rs
-///              configured.owed_configures.configured();
+///              surface_settings.owed_configures.configured();
 ///          }
 /// -        self.frame.surface_changed();
 /// ```

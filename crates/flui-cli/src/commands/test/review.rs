@@ -60,8 +60,8 @@ pub(super) fn review(project: &Project, page: Option<&Path>) -> CliResult<()> {
             .with_context(|| format!("failed to write {}", file.display()))?;
         ui::success(format!("Wrote the page to {}", here.name(file)))?;
     }
-    let unattended = ui::unattended();
-    let done = if unattended.is_some() {
+    let no_prompt_reason = ui::no_prompt_reason();
+    let done = if no_prompt_reason.is_some() {
         let mut out = io::stderr().lock();
         list(&pending, waiting, &here, &mut out).context("failed to list them")?;
         None
@@ -73,7 +73,7 @@ pub(super) fn review(project: &Project, page: Option<&Path>) -> CliResult<()> {
             .context("failed to ask of the changes")?;
         Some(walked.line())
     };
-    if let Some(why) = left_undone(waiting.len(), changes.unreadable.len(), unattended) {
+    if let Some(why) = left_undone(waiting.len(), changes.unreadable.len(), no_prompt_reason) {
         if let Some(done) = done {
             ui::info(done)?;
         }
@@ -88,9 +88,9 @@ pub(super) fn review(project: &Project, page: Option<&Path>) -> CliResult<()> {
 fn left_undone(
     waiting: usize,
     unreadable: usize,
-    unattended: Option<ui::Unattended>,
+    no_prompt_reason: Option<ui::NoPromptReason>,
 ) -> Option<String> {
-    let untaken = unattended
+    let untaken = no_prompt_reason
         .filter(|_| waiting > 0)
         .map(|why| format!("{}, and nothing is taken {why}", counted(waiting)));
     let unread = match unreadable {
@@ -374,7 +374,7 @@ mod tests {
     use std::path::Path;
     use std::time::{Duration, SystemTime};
 
-    use flui_driver::testing::references::{Drawn, Scene};
+    use flui_driver::testing::references::{ReferenceCase, Scene};
 
     use super::*;
 
@@ -406,7 +406,7 @@ mod tests {
         let names = ["a.jsonl", "b.jsonl", "c.jsonl"];
         let files = names.map(|name| scene.write(name, "old"));
         for file in &files {
-            scene.differs("cart::empty", file, Drawn::MOVED);
+            scene.differs("cart::empty", file, ReferenceCase::MOVED);
         }
         let candidate = scene.waiting()[0].candidate();
         let (shown, came) = walked(&scene, "A\nwhat\n\nrefuse\ns\n");
@@ -442,7 +442,7 @@ mod tests {
     #[test]
     fn a_reader_asks_for_the_page_and_is_asked_again() {
         let scene = Scene::new();
-        scene.differs("a", &scene.write("a.jsonl", "old"), Drawn::MOVED);
+        scene.differs("a", &scene.write("a.jsonl", "old"), ReferenceCase::MOVED);
         let own = scene.write("own.txt", "own");
         let page = scene.pending().directory().join(PAGE);
         #[cfg(unix)]
@@ -456,7 +456,7 @@ mod tests {
         assert_eq!(read(&own), "own");
         std::fs::remove_file(&page).expect("removed");
         std::fs::create_dir(&page).expect("a directory in its place");
-        scene.differs("a", &scene.write("a.jsonl", "old"), Drawn::MOVED);
+        scene.differs("a", &scene.write("a.jsonl", "old"), ReferenceCase::MOVED);
         let (shown, came) = walked(&scene, "p\na\n");
         assert!(shown.contains("    no page: "), "{shown}");
         assert_eq!(came.taken, 1);
@@ -467,8 +467,8 @@ mod tests {
         for typed in ["q\n", "", "quit\na\n"] {
             let scene = Scene::new();
             let file = scene.write("a.jsonl", "old");
-            scene.differs("a", &file, Drawn::MOVED);
-            scene.differs("b", &scene.write("b.jsonl", "old"), Drawn::MOVED);
+            scene.differs("a", &file, ReferenceCase::MOVED);
+            scene.differs("b", &scene.write("b.jsonl", "old"), ReferenceCase::MOVED);
             let (_, came) = walked(&scene, typed);
             assert_eq!((came.taken, came.left), (0, 2), "{typed:?}");
             assert_eq!(scene.waiting().len(), 2);
@@ -476,7 +476,7 @@ mod tests {
         }
         // The end of a long line is no answer of its own.
         let scene = Scene::new();
-        scene.differs("a", &scene.write("a.jsonl", "old"), Drawn::MOVED);
+        scene.differs("a", &scene.write("a.jsonl", "old"), ReferenceCase::MOVED);
         let (_, came) = walked(&scene, &format!("{}a\n", "x".repeat(64)));
         assert_eq!(came.taken, 0);
     }
@@ -485,7 +485,7 @@ mod tests {
     fn a_change_out_of_date_is_said_to_be_before_and_after_the_answer() {
         let scene = Scene::new();
         let file = scene.write("a.jsonl", "old");
-        scene.differs("a", &file, Drawn::MOVED);
+        scene.differs("a", &file, ReferenceCase::MOVED);
         std::fs::write(&file, "own").expect("edited");
         let (shown, came) = walked(&scene, "a\n");
         assert_eq!((came.taken, came.left), (0, 1));
@@ -502,9 +502,9 @@ mod tests {
             "first\u{1b}[2J\r\u{202e}\n{}last",
             "button moved\n".repeat(300)
         );
-        let drawn = Drawn {
+        let drawn = ReferenceCase {
             summary: &long,
-            ..Drawn::MOVED
+            ..ReferenceCase::MOVED
         };
         scene.differs("a", &scene.write("a.jsonl", "old"), drawn);
         let (shown, _) = walked(&scene, "s\n");
@@ -519,10 +519,10 @@ mod tests {
     fn tests_that_do_not_agree_are_said_not_to() {
         let scene = Scene::new();
         let file = scene.write("a.jsonl", "old");
-        scene.differs("wide", &file, Drawn::MOVED);
-        let narrow = Drawn {
+        scene.differs("wide", &file, ReferenceCase::MOVED);
+        let narrow = ReferenceCase {
             now: "narrower",
-            ..Drawn::MOVED
+            ..ReferenceCase::MOVED
         };
         scene.differs("narrow", &file, narrow);
         let (shown, came) = walked(&scene, "a\na\n");
@@ -536,7 +536,7 @@ mod tests {
     fn a_list_shows_what_a_walk_does_and_takes_nothing() {
         let scene = Scene::new();
         let file = scene.write("a.jsonl", "old");
-        scene.differs("a", &file, Drawn::MOVED);
+        scene.differs("a", &file, ReferenceCase::MOVED);
         std::fs::write(&file, "own").expect("edited");
         let mut out = Vec::new();
         let root = file.parent().expect("the workspace");
@@ -560,7 +560,7 @@ mod tests {
     #[test]
     fn a_reader_is_told_how_old_a_change_is() {
         let scene = Scene::new();
-        scene.differs("gone", &scene.write("a.jsonl", "old"), Drawn::MOVED);
+        scene.differs("gone", &scene.write("a.jsonl", "old"), ReferenceCase::MOVED);
         let slot = scene.only().candidate().with_file_name("change");
         let two_days_ago = SystemTime::now() - Duration::from_hours(49);
         std::fs::File::options()
@@ -583,7 +583,7 @@ mod tests {
     /// What cannot be read is no change: it is counted by its own words, whether anyone is asked or not.
     #[test]
     fn a_slot_that_cannot_be_read_fails_a_review_that_asks_too() {
-        let ci = Some(ui::Unattended::Ci);
+        let ci = Some(ui::NoPromptReason::Ci);
         assert_eq!(left_undone(3, 0, None), None);
         assert_eq!(left_undone(0, 0, ci), None);
         let unread = Some("2 slots of the store cannot be read".to_owned());

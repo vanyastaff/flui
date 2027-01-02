@@ -246,7 +246,7 @@ fn refuse_item_attributes(attrs: &[Attribute], refusals: &mut Refusals) {
 }
 
 /// One field to describe.
-struct Described<'a> {
+struct DescribedField<'a> {
     attrs: FieldAttrs,
     ty: &'a Type,
     /// The name the field reports under: its `name` attribute, or else its identifier
@@ -259,8 +259,8 @@ struct Described<'a> {
 
 /// What the derive describes: a struct's fields, or the fields of each of an enum's variants.
 enum Shape<'a> {
-    Struct(Vec<Described<'a>>),
-    Enum(Vec<(&'a syn::Variant, Vec<Described<'a>>)>),
+    Struct(Vec<DescribedField<'a>>),
+    Enum(Vec<(&'a syn::Variant, Vec<DescribedField<'a>>)>),
 }
 
 impl<'a> Shape<'a> {
@@ -480,8 +480,8 @@ fn described<'a>(
     reserved: Option<&str>,
     access: impl Fn(&Member, usize) -> TokenStream,
     refusals: &mut Refusals,
-) -> Vec<Described<'a>> {
-    let mut out: Vec<Described<'a>> = Vec::with_capacity(fields.len());
+) -> Vec<DescribedField<'a>> {
+    let mut out: Vec<DescribedField<'a>> = Vec::with_capacity(fields.len());
     for (index, (field, member)) in fields.iter().zip(fields.members()).enumerate() {
         let Some(attrs) = refusals.value(FieldAttrs::parse(field)) else {
             continue;
@@ -514,7 +514,7 @@ fn described<'a>(
             ));
             continue;
         }
-        out.push(Described {
+        out.push(DescribedField {
             access: access(&member, index),
             attrs,
             ty: &field.ty,
@@ -526,7 +526,7 @@ fn described<'a>(
 }
 
 fn field_calls(
-    fields: &[Described<'_>],
+    fields: &[DescribedField<'_>],
     runtime: &Path,
     type_params: &[&Ident],
     out: &Ident,
@@ -546,7 +546,7 @@ fn field_calls(
                 if generic {
                     bounds.push(quote!(#ty: ::core::fmt::Debug));
                 }
-                quote_spanned!(field.span=> #out.value(#name, #runtime::Value::Debug(#runtime::Untyped::new(#access))))
+                quote_spanned!(field.span=> #out.value(#name, #runtime::Value::Debug(#runtime::DebugField::new(#access))))
             } else {
                 if generic {
                     bounds.push(quote!(#ty: #runtime::FieldValue));

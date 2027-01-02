@@ -36,12 +36,12 @@ use super::keys::KeyStep;
 use super::order::ReadingOrder;
 use super::shown::LaidParagraph;
 use super::{HandleSide, SelectableEntry, SelectionChangeCause, SelectionInput, SelectionModel};
+use crate::command_modifiers::command_modifiers;
 use crate::interaction::actions::ErasedAction;
 use crate::interaction::recognizer_attachment::RecognizerAttachment;
 use crate::interaction::{
     Action, ActionOutcome, CopySelectionTextIntent, DismissIntent, Listener, SelectAllTextIntent,
 };
-use crate::support::command_modifiers;
 use crate::surface_point::surface_point_in_root;
 use crate::text::editable_text::is_apple;
 use flui_view::environment::GesturePolicy;
@@ -102,11 +102,11 @@ impl CaretMemory {
     }
 
     /// What a pointer selection whose moving end is `extent` leaves: the
-    /// affinity of `hit` when the end is where the pointer hit, so an end
+    /// affinity of `text_hit` when the end is where the pointer hit, so an end
     /// dropped at a soft wrap stays on the line it ends.
-    fn after_hit(extent: &DocumentPosition, hit: &Hit) -> Self {
+    fn after_hit(extent: &DocumentPosition, text_hit: &TextHit) -> Self {
         Self {
-            upstream: *extent == hit.at && hit.affinity == TextAffinity::Upstream,
+            upstream: *extent == text_hit.at && text_hit.affinity == TextAffinity::Upstream,
             column: None,
             sides: None,
         }
@@ -114,7 +114,7 @@ impl CaretMemory {
 }
 
 /// Where the pointer hit a text, and on which side of a soft wrap.
-pub(super) struct Hit {
+pub(super) struct TextHit {
     pub(super) at: DocumentPosition,
     affinity: TextAffinity,
 }
@@ -285,20 +285,22 @@ impl SelectionModel {
             HandleSide::End => HandleSide::Start,
             _ => HandleSide::End,
         };
-        let (Some(hit), Some((_, _, fixed))) = (self.position_at(&ordered, held), self.end(other))
+        let (Some(text_hit), Some((_, _, fixed))) =
+            (self.position_at(&ordered, held), self.end(other))
         else {
             return;
         };
         let keeps_side = match side {
-            HandleSide::End => ordered.compare(&fixed, &hit.at) == Ordering::Less,
-            _ => ordered.compare(&hit.at, &fixed) == Ordering::Less,
+            HandleSide::End => ordered.compare(&fixed, &text_hit.at) == Ordering::Less,
+            _ => ordered.compare(&text_hit.at, &fixed) == Ordering::Less,
         };
         if !keeps_side {
             return;
         }
-        let caret = CaretMemory::after_hit(&hit.at, &hit);
+        let caret = CaretMemory::after_hit(&text_hit.at, &text_hit);
+        *self.cached_order.borrow_mut() = Some(ordered);
         self.select_from_input(
-            Some(DocumentSelection::new(fixed, hit.at)),
+            Some(DocumentSelection::new(fixed, text_hit.at)),
             caret,
             SelectionInput::Touch,
         );
@@ -309,11 +311,11 @@ impl SelectionModel {
     /// moves, keeping that word selected.
     fn long_pressed(self: &Rc<Self>, pointer: Offset<f64>) {
         let ordered = self.ordered();
-        let Some(hit) = self.position_under(&ordered, pointer) else {
+        let Some(text_hit) = self.position_under(&ordered, pointer) else {
             return;
         };
-        let (start, end) = self.unit_at(&ordered, &hit.at, Unit::Word);
-        let caret = CaretMemory::after_hit(&end, &hit);
+        let (start, end) = self.unit_at(&ordered, &text_hit.at, Unit::Word);
+        let caret = CaretMemory::after_hit(&end, &text_hit);
         let held = Drag {
             input: SelectionInput::Touch,
             unit: Unit::Word,
@@ -342,7 +344,7 @@ impl SelectionModel {
         &self,
         ordered: &ReadingOrder,
         pointer: Offset<f64>,
-    ) -> Option<Hit> {
+    ) -> Option<TextHit> {
         let pipeline = self.pipeline.borrow().clone()?;
         let global = surface_point_in_root(&pipeline, &self.anchor, pointer)?;
         self.position_at(ordered, global)
@@ -352,49 +354,73 @@ impl SelectionModel {
     /// under it, the innermost where one is nested in another, else in the nearest text, nearer by
     /// line first. A text is where the paragraphs around it show it, so one a paragraph clips away
     /// is under no pointer.
-    pub(super) fn position_at(&self, ordered: &ReadingOrder, global: Offset<f64>) -> Option<Hit> {
+    pub(super) fn position_at(
+        &self,
+        ordered: &ReadingOrder,
+        global: Offset<f64>,
+    ) -> Option<TextHit> {
         let pipeline = self.pipeline.borrow().clone()?;
         let nearest = pipeline.try_with_layout(|owner| {
-            ordered
-                .iter()
-                .enumerate()
-                .filter(|(_, text)| text.presented)
-                .filter_map(|(rank, text)| {
-                    let laid = LaidParagraph::of(owner, &text.entry.subtree)?;
-                    // Texts are ranked by distance in root coordinates, so
-                    // a scaled ancestor does not shrink its texts' gaps.
-                    let shown = laid.shown_box(owner)?;
-                    let bounds = shown.rect;
-                    let gap = |at: f64, low: f64, high: f64| {
-                        if at < low {
-                            low - at
-                        } else if at > high {
-                            at - high
-                        } else {
-                            0.0
-                        }
-                    };
-                    let distance = (
-                        gap(global.dy, bounds.top(), bounds.bottom()),
-                        gap(global.dx, bounds.left(), bounds.right()),
-                    );
+            let candidates = || {
+                ordered
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, text)| text.presented)
+                    .filter_map(|(rank, text)| {
+                        let laid = LaidParagraph::of(owner, &text.entry.subtree)?;
+                        // Texts are ranked by distance in root coordinates, so
+                        // a scaled ancestor does not shrink its texts' gaps.
+                        let shown = laid.shown_box(owner)?;
+                        let bounds = shown.rect;
+                        let gap = |at: f64, low: f64, high: f64| {
+                            if at < low {
+                                low - at
+                            } else if at > high {
+                                at - high
+                            } else {
+                                0.0
+                            }
+                        };
+                        let distance = (
+                            gap(global.dy, bounds.top(), bounds.bottom()),
+                            gap(global.dx, bounds.left(), bounds.right()),
+                        );
+                        Some((distance, rank, text, laid, shown))
+                    })
+            };
+            let cmp_rank = |(a, inner): &((f64, f64), usize), (b, other): &((f64, f64), usize)| {
+                (a.0.total_cmp(&b.0))
+                    .then(a.1.total_cmp(&b.1))
+                    .then(ordered.depth(*other).cmp(&ordered.depth(*inner)))
+            };
+            let best = candidates().min_by(|a, b| cmp_rank(&(a.0, a.1), &(b.0, b.1)))?;
+            let at = best.4.nearest(global);
+            if let Some(inv) = best.3.to_root.try_inverse() {
+                let (x, y) = inv.transform_point(at.dx, at.dy);
+                let hit = best
+                    .3
+                    .paragraph
+                    .shown_position(Offset::new(x, y), best.3.size);
+                return Some(TextHit {
+                    at: best.2.at(hit.offset),
+                    affinity: hit.affinity,
+                });
+            }
+            candidates()
+                .filter_map(|(distance, rank, text, laid, shown)| {
                     let at = shown.nearest(global);
                     let (x, y) = laid.to_root.try_inverse()?.transform_point(at.dx, at.dy);
                     let hit = laid.paragraph.shown_position(Offset::new(x, y), laid.size);
                     Some((
                         distance,
                         rank,
-                        Hit {
+                        TextHit {
                             at: text.at(hit.offset),
                             affinity: hit.affinity,
                         },
                     ))
                 })
-                .min_by(|(a, inner, _), (b, other, _)| {
-                    (a.0.total_cmp(&b.0))
-                        .then(a.1.total_cmp(&b.1))
-                        .then(ordered.depth(*other).cmp(&ordered.depth(*inner)))
-                })
+                .min_by(|a, b| cmp_rank(&(a.0, a.1), &(b.0, b.1)))
                 .map(|(_, _, at)| at)
         });
         nearest.flatten()
@@ -408,7 +434,7 @@ impl SelectionModel {
         unit: Unit,
     ) -> (DocumentPosition, DocumentPosition) {
         let within = |byte: usize| DocumentPosition::new(at.text().clone(), byte);
-        let Some(text) = ordered.iter().find(|text| text.entry.anchor == *at.text()) else {
+        let Some(text) = ordered.rank_of(at).map(|rank| &ordered[rank]) else {
             return (at.clone(), at.clone());
         };
         match unit {
@@ -467,6 +493,8 @@ impl SelectionModel {
         // blur listener that panics still lets the selection commit and be
         // reported.
         if !self.focus.has_primary_focus() {
+            // Focus/blur listeners are user code and may mutate texts before `commit`.
+            self.cached_order.borrow_mut().take();
             failure.contain(|| {
                 let _outcome = self.focus.request_focus();
             });
@@ -512,17 +540,18 @@ impl SelectionModel {
             });
             return;
         }
-        let Some(hit) = self.position_under(&ordered, pressed) else {
+        let Some(text_hit) = self.position_under(&ordered, pressed) else {
             return;
         };
-        let (start, end) = self.unit_at(&ordered, &hit.at, unit);
+        let (start, end) = self.unit_at(&ordered, &text_hit.at, unit);
         *self.pointer.drag.borrow_mut() = Some(Drag {
             input: SelectionInput::Pointer,
             unit,
             start: start.clone(),
             end: end.clone(),
         });
-        let caret = CaretMemory::after_hit(&end, &hit);
+        let caret = CaretMemory::after_hit(&end, &text_hit);
+        *self.cached_order.borrow_mut() = Some(ordered);
         self.select_from_input(
             Some(DocumentSelection::new(start, end)),
             caret,
@@ -538,16 +567,17 @@ impl SelectionModel {
             return;
         };
         let ordered = self.ordered();
-        let Some(hit) = self.position_under(&ordered, pointer) else {
+        let Some(text_hit) = self.position_under(&ordered, pointer) else {
             return;
         };
-        let (start, end) = self.unit_at(&ordered, &hit.at, drag.unit);
+        let (start, end) = self.unit_at(&ordered, &text_hit.at, drag.unit);
         let selection = if ordered.compare(&start, &drag.start) == Ordering::Less {
             DocumentSelection::new(drag.end, start)
         } else {
             DocumentSelection::new(drag.start, end)
         };
-        let caret = CaretMemory::after_hit(selection.focus(), &hit);
+        let caret = CaretMemory::after_hit(selection.focus(), &text_hit);
+        *self.cached_order.borrow_mut() = Some(ordered);
         self.select_from_input(Some(selection), caret, input);
     }
 
@@ -612,9 +642,13 @@ impl SelectionModel {
             .filter(|_| self.pointer.shift.get())
             .map(|selection| selection.anchor().clone());
         if let Some(anchor) = anchor {
-            if let Some(hit) = self.position_under(&ordered, pointer) {
-                let caret = CaretMemory::after_hit(&hit.at, &hit);
-                self.select_from_input(Some(DocumentSelection::new(anchor, hit.at)), caret, input);
+            if let Some(text_hit) = self.position_under(&ordered, pointer) {
+                let caret = CaretMemory::after_hit(&text_hit.at, &text_hit);
+                self.select_from_input(
+                    Some(DocumentSelection::new(anchor, text_hit.at)),
+                    caret,
+                    input,
+                );
             }
             return;
         }
@@ -623,9 +657,9 @@ impl SelectionModel {
             self.select_from_input(None, CaretMemory::default(), input);
             return;
         }
-        if let Some(hit) = self.position_under(&ordered, pointer) {
-            let (start, end) = self.unit_at(&ordered, &hit.at, unit);
-            let caret = CaretMemory::after_hit(&end, &hit);
+        if let Some(text_hit) = self.position_under(&ordered, pointer) {
+            let (start, end) = self.unit_at(&ordered, &text_hit.at, unit);
+            let caret = CaretMemory::after_hit(&end, &text_hit);
             self.select_from_input(Some(DocumentSelection::new(start, end)), caret, input);
         }
     }
@@ -748,6 +782,7 @@ impl SelectionModel {
             }
             next_memory.sides = Some(direction);
             let selection = DocumentSelection::new(anchor.clone(), focus);
+            *self.cached_order.borrow_mut() = Some(ordered);
             self.commit(
                 ctx,
                 Some(&selection),

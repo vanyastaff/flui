@@ -8,7 +8,7 @@ use std::time::Duration;
 use super::identity::Architecture;
 use super::signing::Signer;
 use crate::build::error::{BuildError, BuildResult};
-use crate::build::util::process::{rendered, run_captured};
+use crate::build::toolchain::process::{rendered, run_captured};
 
 /// How long `makeappx` or `makemsix` may take to pack the layout.
 const PACK_DEADLINE: Duration = Duration::from_secs(600);

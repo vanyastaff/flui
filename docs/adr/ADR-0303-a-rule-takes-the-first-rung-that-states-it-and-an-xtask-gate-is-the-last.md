@@ -185,8 +185,8 @@ through `flui_foundation::panic::os_entry` (ADR-0151 §16).
 
 ### §7. The `inspect` escape hatch is deprecated at its constructor
 
-`Value::Debug` of `flui_foundation::inspect` holds an `Untyped`, whose one public constructor,
-`Untyped::new`, is `#[deprecated]` with a note that names the typed values of ADR-0242. Each
+`Value::Debug` of `flui_foundation::inspect` holds an `DebugField`, whose one public constructor,
+`DebugField::new`, is `#[deprecated]` with a note that names the typed values of ADR-0242. Each
 remaining hand-written site carries `#[expect(deprecated, reason = "…")]`. A field of a
 `#[derive(Inspect)]` type opts in with `#[inspect(debug)]`, which is that field's written
 exception; the derive allows the constructor in the code it generates. The variant stays

@@ -59,9 +59,9 @@ use flui_rendering::{constraints::BoxConstraints, protocol::BoxProtocol};
 use super::{
     Variable,
     behavior::{ElementBehavior, RenderBehavior, make_build_ctx},
-    behavior_commons::{build_or_recover, should_build_with_trace, single_child_views},
+    build_recovery::{build_or_recover, should_build_with_trace, single_child_views},
     generic::ElementCore,
-    unified::Element,
+    typed_element::Element,
 };
 use crate::{
     BoxedView, ElementOwner,
@@ -187,7 +187,7 @@ impl View for LayoutBuilder {
         // Custom behavior (not the generic `RenderBehavior`) so the first build
         // registers the cell in `BuildOwner::layout_builder_registry` and every
         // build reads the published constraints.
-        crate::element::ElementKind::RenderVariable(Box::new(LayoutBuilderElement::new(
+        crate::element::ElementKind::from_render(Box::new(LayoutBuilderElement::new(
             self,
             LayoutBuilderBehavior::new(),
         )))
@@ -207,7 +207,7 @@ impl View for LayoutBuilder {
 }
 
 /// `LayoutBuilder` uses a custom behavior, so it needs its own
-/// `RenderElementBase` tag to route into `ElementKind::RenderVariable` — the
+/// `RenderElementBase` tag to route into `ElementKind::from_render`: the
 /// `RenderBehavior` blanket impl does not cover this behavior.
 impl crate::element::RenderElementBase for LayoutBuilderElement {}
 
@@ -451,8 +451,7 @@ mod tests {
             );
 
             // Reconcile + mount the whole subtree, so a `StatelessView` root
-            // has produced its render-object descendants. Same shape as
-            // `flui-widgets`' `tests/common::lay_out`.
+            // has produced its render-object descendants.
             owner.schedule_build_for(root, 0, crate::RebuildReason::InitialMount);
             owner.build_scope(&mut tree);
 

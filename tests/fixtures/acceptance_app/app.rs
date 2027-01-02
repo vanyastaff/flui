@@ -175,7 +175,7 @@ impl From<Fault> for Faults {
 /// A kind of value the application keeps, for a test that plants a drop
 /// sentinel in each one to prove the value was dropped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kept {
+pub enum KeptValue {
     /// A screen's or the root's state.
     State,
     /// A page the router keeps for a route.
@@ -184,10 +184,10 @@ pub enum Kept {
     Listener,
 }
 
-/// Hands the application a value to keep in each value of a [`Kept`] kind it
+/// Hands the application a value to keep in each value of a [`KeptValue`] kind it
 /// makes. The application only holds what it is given and drops it with the
 /// value it is kept in.
-pub type Planter = Rc<dyn Fn(Kept) -> Box<dyn Any>>;
+pub type Planter = Rc<dyn Fn(KeptValue) -> Box<dyn Any>>;
 
 /// Counts each change the Note screen's form reports: a change of a field's
 /// value, the text the user committed, not each keystroke an input method
@@ -263,7 +263,7 @@ impl FirstScreens {
 }
 
 /// What `planter` gives for `kind`, when there is a planter.
-fn plant(planter: Option<&Planter>, kind: Kept) -> Option<Rc<dyn Any>> {
+fn plant(planter: Option<&Planter>, kind: KeptValue) -> Option<Rc<dyn Any>> {
     planter.map(|planter| Rc::<dyn Any>::from(planter(kind)))
 }
 
@@ -341,7 +341,7 @@ impl AcceptanceApp {
         self
     }
 
-    /// Keep what `planter` gives in each value of a [`Kept`] kind.
+    /// Keep what `planter` gives in each value of a [`KeptValue`] kind.
     #[must_use]
     pub fn with_planter(mut self, planter: Planter) -> Self {
         self.planter = Some(planter);
@@ -768,7 +768,7 @@ struct RootState {
     /// Set by Start over: the next load starts from the initial notes, which
     /// the data document is storing over the unreadable ones.
     fresh: Rc<Cell<bool>>,
-    _kept: Option<Rc<dyn Any>>,
+    _kept_value: Option<Rc<dyn Any>>,
 }
 
 /// Why the notes did not load.
@@ -821,7 +821,7 @@ impl StatefulView for Root {
             },
             attempt: ctx.signal(self.first_attempt),
             fresh: Rc::new(Cell::new(false)),
-            _kept: plant(self.planter.as_ref(), Kept::State),
+            _kept_value: plant(self.planter.as_ref(), KeptValue::State),
         }
     }
 }
@@ -959,7 +959,7 @@ struct LoadedState {
     stack: Vec<Route>,
     /// What writes the session; stopped at dispose.
     place: Rc<Place>,
-    _kept: Option<Rc<dyn Any>>,
+    _kept_value: Option<Rc<dyn Any>>,
 }
 
 impl StatefulView for Loaded {
@@ -982,7 +982,7 @@ impl StatefulView for Loaded {
         if let Some(Draft { title, .. }) = &restored.draft {
             draft.set_text(title.clone());
         }
-        if let Some(kept) = plant(self.planter.as_ref(), Kept::Listener) {
+        if let Some(kept) = plant(self.planter.as_ref(), KeptValue::Listener) {
             // The sentinel lives in the listener: the registration stays for
             // the draft's own lifetime, as the id form's abandoned
             // registration did. The subscription is forgotten on purpose (a
@@ -1032,7 +1032,7 @@ impl StatefulView for Loaded {
             shared,
             stack: restored.stack,
             place,
-            _kept: plant(self.planter.as_ref(), Kept::State),
+            _kept_value: plant(self.planter.as_ref(), KeptValue::State),
         }
     }
 }
@@ -1044,7 +1044,7 @@ impl ViewState<Loaded> for LoadedState {
             Screen {
                 route: route.clone(),
                 shared: shared.clone(),
-                _kept: plant(shared.planter.as_ref(), Kept::Page),
+                _kept_value: plant(shared.planter.as_ref(), KeptValue::Page),
             }
             .boxed()
         })
@@ -1061,7 +1061,7 @@ impl ViewState<Loaded> for LoadedState {
 struct Screen {
     route: Route,
     shared: Shared,
-    _kept: Option<Rc<dyn Any>>,
+    _kept_value: Option<Rc<dyn Any>>,
 }
 
 struct ScreenState {
@@ -1071,7 +1071,7 @@ struct ScreenState {
     /// On Home's page, the bottom one: what writes the session, which
     /// follows the router while the page is mounted.
     place: Option<Weak<Place>>,
-    _kept: Option<Rc<dyn Any>>,
+    _kept_value: Option<Rc<dyn Any>>,
 }
 
 impl StatefulView for Screen {
@@ -1095,7 +1095,7 @@ impl StatefulView for Screen {
             panic_on_dispose: self.shared.faults.contains(Fault::Dispose)
                 && matches!(self.route, Route::Note { .. }),
             place,
-            _kept: plant(self.shared.planter.as_ref(), Kept::State),
+            _kept_value: plant(self.shared.planter.as_ref(), KeptValue::State),
         }
     }
 }

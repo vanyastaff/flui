@@ -52,7 +52,7 @@ pub(super) type RunPath = SmallVec<[RunKey; 3]>;
 
 /// What one page of a Router shows, at whichever level its navigator is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum Shown {
+pub(super) enum PageContents {
     /// One entry of the stack.
     Entry(EntryKey),
     /// The shell of a run, whose `Outlet` shows the run's entries.
@@ -61,7 +61,7 @@ pub(super) enum Shown {
     Blank,
 }
 
-impl Shown {
+impl PageContents {
     /// Whether `entry` leaves the stack with the page that shows this.
     pub(super) fn stands_for<R>(self, entry: &RouterEntry<R>) -> bool {
         match self {

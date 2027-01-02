@@ -89,7 +89,7 @@ struct InstanceInput {
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
-    @location(0) color: vec4<f32>,
+    @location(0) @interpolate(flat) color: vec4<f32>,
     // `stepsThrough` the map of the disk of radius 1.
     @location(1) @interpolate(flat) steps: vec4<f32>,
     // Where the arc begins and how far it sweeps.

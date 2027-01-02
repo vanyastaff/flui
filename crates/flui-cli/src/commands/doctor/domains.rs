@@ -23,7 +23,7 @@ use super::{Check, Fix, Status};
 use crate::build::apple_signing::{ProfilePrefix, Settings, TeamId};
 use crate::build::error::{BuildError, BuildResult};
 use crate::build::platform::BuiltPackage;
-use crate::build::util::cargo;
+use crate::build::toolchain::cargo;
 use crate::commands::build::UnitSelection;
 use crate::config::FluiConfig;
 use crate::declarations::verify::ManifestKind;

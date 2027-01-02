@@ -73,6 +73,21 @@ impl InlineSpan {
         semantics_pieces(self).collect()
     }
 
+    /// [`Self::to_semantics_text`] as a [`SharedText`]: shares the root span's
+    /// existing buffer in `O(1)` without heap allocation when the span has no
+    /// children and no accessibility override.
+    #[must_use]
+    pub fn to_semantics_shared_text(&self) -> SharedText {
+        match self {
+            Self::Text(span) if span.children.is_empty() => match span.semantics_label() {
+                Some(label) => SharedText::from(label),
+                None => span.text.clone().unwrap_or_default(),
+            },
+            Self::Placeholder(_) => SharedText::default(),
+            Self::Text(_) => SharedText::from(self.to_semantics_text()),
+        }
+    }
+
     /// Whether [`Self::to_semantics_text`] is empty, without building it.
     #[must_use]
     pub fn semantics_text_is_empty(&self) -> bool {
@@ -819,4 +834,45 @@ pub enum PlaceholderAlignment {
     /// Its middle half an x-height above the baseline, as CSS centres an inline box: on the
     /// lowercase letters rather than on the middle of the ascent and descent.
     Middle,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{InlineSpan, PlaceholderAlignment, PlaceholderSpan, SharedText, TextSpan};
+
+    #[test]
+    fn to_semantics_shared_text_shares_leaf_buffer_and_matches_semantics_text() {
+        let long = "a".repeat(128);
+        let shared = SharedText::from(long.as_str());
+        let ptr = shared.as_ptr();
+        let leaf: InlineSpan = TextSpan::new(shared).into();
+        let out = leaf.to_semantics_shared_text();
+        assert_eq!(out.as_str(), long);
+        assert_eq!(
+            out.as_ptr(),
+            ptr,
+            "leaf TextSpan without override shares the existing heap buffer"
+        );
+
+        let labeled: InlineSpan = TextSpan::new("raw")
+            .with_semantics_label("spoken override")
+            .into();
+        assert_eq!(
+            labeled.to_semantics_shared_text().as_str(),
+            labeled.to_semantics_text()
+        );
+
+        let placeholder: InlineSpan =
+            PlaceholderSpan::measured(PlaceholderAlignment::Baseline).into();
+        assert!(placeholder.to_semantics_shared_text().is_empty());
+
+        let nested: InlineSpan = TextSpan::new("Hello ")
+            .with_child(TextSpan::new("world").with_semantics_label("planet"))
+            .with_child(PlaceholderSpan::measured(PlaceholderAlignment::Baseline))
+            .into();
+        assert_eq!(
+            nested.to_semantics_shared_text().as_str(),
+            nested.to_semantics_text()
+        );
+    }
 }

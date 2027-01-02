@@ -422,7 +422,7 @@ pub(crate) async fn package_application(
 }
 
 /// The `Info.plist` keys Xcode's tools state of the bundle staged at
-/// `staged` for `sdk`: its icon, compiled into it when `flui.toml` names one,
+/// `staged` for `sdk`: its icon and launch colour, compiled into it when `flui.toml` names them,
 /// and in a device bundle, the one App Store Connect reads, the SDK.
 fn toolchain_keys(
     bundle: &crate::build::AppBundle,
@@ -433,12 +433,12 @@ fn toolchain_keys(
 ) -> BuildResult<serde_json::Map<String, serde_json::Value>> {
     let scratch = work.path().to_path_buf();
     let mut run = |program: &str, args: &[OsString]| work.run(program, args);
-    let mut keys = match &bundle.icon {
-        Some(icon) => {
-            crate::build::apple_icon::compile(icon, staged, sdk, minimum, &scratch, &mut run)?
-        }
-        None => serde_json::Map::new(),
+    let assets = crate::build::apple_assets::Assets {
+        icon: bundle.icon.as_ref(),
+        launch_color: bundle.launch_color.as_ref(),
     };
+    let mut keys =
+        crate::build::apple_assets::compile(assets, staged, sdk, minimum, &scratch, &mut run)?;
     if sdk == IosSdk::Device {
         keys.extend(sdk.info_plist_keys(&mut run)?);
     }
@@ -606,7 +606,7 @@ fn application_base_plist(
 }
 fn validate_bundle(bundle: &crate::build::AppBundle) -> BuildResult<()> {
     if bundle.name.is_empty()
-        || !crate::build::util::xml::is_xml_name_text(&bundle.name)
+        || !crate::build::xml::is_xml_name_text(&bundle.name)
         || bundle.name.contains(['/', '\\'])
         || !matches!(
             Path::new(&bundle.name)
@@ -665,6 +665,7 @@ fn macho_minimum(text: &str, expected: &str) -> BuildResult<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
     fn the_info_plist_registers_what_the_application_opens() {
         let bundle = crate::build::AppBundle::new("Notes", "com.example.notes".to_owned());
         let declarations = Declarations::of_table(
@@ -704,10 +705,11 @@ mod tests {
 
     /// The bundle states the declared build number as `CFBundleVersion` and
     /// the display name as `CFBundleDisplayName`, as the macOS bundle does.
+    #[test]
     fn info_plist_states_the_build_number_and_the_display_name() {
         let mut bundle = crate::build::AppBundle::new("notes", "com.example.notes".to_owned());
         bundle.display_name =
-            Some(crate::types::DisplayName::try_new("My Notes").expect("a display name"));
+            Some(crate::project_names::DisplayName::try_new("My Notes").expect("a display name"));
         bundle.build =
             Some(crate::build::app_version::BuildNumber::try_new(17).expect("a build number"));
         let numbers = numbers_of(&bundle, "1.4.0-beta.2");
@@ -724,6 +726,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn info_plist_lifts_the_phone_frame_duration_cap_and_reads_the_pointer() {
         let bundle = crate::build::AppBundle::new("Demo", "dev.flui.demo".to_owned());
         let numbers = numbers_of(&bundle, "1.2.3");
@@ -778,6 +781,7 @@ mod tests {
         Declarations::collect(Build::at(&workspace), &["aarch64-apple-ios"])
             .expect("the facade's declarations")
     }
+    #[test]
     fn privacy_manifest_declares_what_flui_calls() {
         let manifest = privacy_manifest(None, &framework_declarations()).expect("manifest");
         assert_eq!(
@@ -803,6 +807,7 @@ mod tests {
             ]
         );
     }
+    #[test]
     fn privacy_manifest_joins_the_applications_own() {
         let app = serde_json::json!({
             "NSPrivacyTracking": true,
@@ -868,7 +873,7 @@ mod tests {
     fn the_info_plist_matches_its_golden() {
         let mut bundle = crate::build::AppBundle::new("Notes", "com.example.notes".to_owned());
         bundle.display_name =
-            Some(crate::types::DisplayName::try_new("My Notes").expect("a display name"));
+            Some(crate::project_names::DisplayName::try_new("My Notes").expect("a display name"));
         bundle.build =
             Some(crate::build::app_version::BuildNumber::try_new(17).expect("a build number"));
         bundle.languages = Some(
@@ -931,30 +936,5 @@ mod tests {
                 Some(4)
             );
         }
-    }
-    #[test]
-    fn publication_contract() {
-        crate::test_cases::run_cases(&[
-            (
-                "privacy manifest declares what flui calls",
-                privacy_manifest_declares_what_flui_calls,
-            ),
-            (
-                "privacy manifest joins the application's own",
-                privacy_manifest_joins_the_applications_own,
-            ),
-            (
-                "the info plist registers what the application opens",
-                the_info_plist_registers_what_the_application_opens,
-            ),
-            (
-                "info plist lifts the phone frame duration cap and reads the pointer",
-                info_plist_lifts_the_phone_frame_duration_cap_and_reads_the_pointer,
-            ),
-            (
-                "info plist states the build number and the display name",
-                info_plist_states_the_build_number_and_the_display_name,
-            ),
-        ]);
     }
 }

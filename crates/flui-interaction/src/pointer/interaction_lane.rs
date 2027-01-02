@@ -190,6 +190,30 @@ pub struct MouseRegionTarget {
 
 impl_lane_ticket!(MouseRegionTarget, target_id);
 
+impl MouseRegionTarget {
+    pub(super) fn resolve(
+        &self,
+    ) -> Result<(Rc<MouseRegionCell>, OwnerLatch), InteractionDispatchError> {
+        let lane = self
+            .lane
+            .upgrade()
+            .ok_or(InteractionDispatchError::OwnerGone)?;
+        if lane.owner.is_closed() {
+            return Err(InteractionDispatchError::OwnerGone);
+        }
+        if lane.entered_depth.get() == 0 {
+            return Err(InteractionDispatchError::InactiveRuntime);
+        }
+        let cell = lane
+            .mouse_targets
+            .borrow()
+            .get(&self.target_id)
+            .cloned()
+            .ok_or(InteractionDispatchError::TargetGone)?;
+        Ok((cell, lane.owner_latch(self.target_id)))
+    }
+}
+
 /// Opaque owner-local identity for a scroll/pointer-signal target.
 ///
 /// Hit-test entries store this value instead of storing executable scroll
@@ -944,9 +968,13 @@ impl ShaderMaskCell {
 }
 
 /// How a resolved entry maps the dispatched global event into its local space.
-enum LocalEventTransform {
+#[derive(Clone, Copy)]
+pub(super) enum LocalEventTransform {
     /// The entry captured no transform; it receives the global event.
     Global,
+    /// A pure finite 2D translation `(dx, dy)` (determinant is 1.0, avoiding
+    /// both 4x4 cofactor inversion and projective ray-plane unprojection).
+    Offset(Offset<f64>),
     /// The already-composed global-to-local transform, applied directly.
     Local(Matrix4),
     /// The captured transform is singular; the entry is skipped, matching the
@@ -954,14 +982,58 @@ enum LocalEventTransform {
     NonInvertible,
 }
 
+/// Whether `transform` is a pure finite 2D translation (`z = 0`, unit linear
+/// part, no perspective).
+#[inline]
+fn is_pure_2d_translation(transform: &Matrix4) -> bool {
+    let m = &transform.m;
+    m[0] == 1.0
+        && m[1] == 0.0
+        && m[2] == 0.0
+        && m[3] == 0.0
+        && m[4] == 0.0
+        && m[5] == 1.0
+        && m[6] == 0.0
+        && m[7] == 0.0
+        && m[8] == 0.0
+        && m[9] == 0.0
+        && m[10] == 1.0
+        && m[11] == 0.0
+        && m[14] == 0.0
+        && m[15] == 1.0
+        && m[12].is_finite()
+        && m[13].is_finite()
+}
+
 impl LocalEventTransform {
-    fn capture(transform: Option<&Matrix4>) -> Self {
+    #[inline]
+    pub(super) fn capture_entry(transform: &super::hit_test::EntryTransform) -> Self {
+        use super::hit_test::EntryTransform;
+        match transform {
+            EntryTransform::None | EntryTransform::Identity => Self::Global,
+            EntryTransform::Offset(offset) => {
+                if offset.dx == 0.0 && offset.dy == 0.0 {
+                    Self::Global
+                } else if offset.dx.is_finite() && offset.dy.is_finite() {
+                    Self::Offset(*offset)
+                } else {
+                    Self::NonInvertible
+                }
+            }
+            EntryTransform::Matrix(matrix) => Self::capture(Some(matrix.as_ref())),
+        }
+    }
+
+    pub(super) fn capture(transform: Option<&Matrix4>) -> Self {
         match transform {
             None => Self::Global,
             // A composed root identity changes no source reading. Borrow the
             // original event, including both histories, instead of owning a
             // localized copy. Approximate identity would erase real motion.
             Some(transform) if *transform == Matrix4::IDENTITY => Self::Global,
+            Some(transform) if is_pure_2d_translation(transform) => {
+                Self::Offset(Offset::new(transform.m[12], transform.m[13]))
+            }
             // `HitTestResult` composes `transform` by left-multiplying each
             // ancestor level's own inverse as the walk descends (see
             // `HitTestEntry::transform`'s doc), so it already maps global to
@@ -977,6 +1049,10 @@ impl LocalEventTransform {
                 }
             }
         }
+    }
+
+    pub(super) fn is_local(&self) -> bool {
+        matches!(self, Self::Offset(_) | Self::Local(_))
     }
 }
 
@@ -1045,8 +1121,16 @@ impl ResolvedHitRoute {
             if entry.owner.is_closed() || !entry.handler_cell.hears(event) {
                 continue;
             }
+            let mut translation_matrix = Matrix4::IDENTITY;
             let local = match &entry.local_transform {
                 LocalEventTransform::Global => None,
+                LocalEventTransform::Offset(offset) => {
+                    let Some(event) = local_event.localize_offset(event, *offset) else {
+                        continue;
+                    };
+                    translation_matrix = Matrix4::translation(offset.dx, offset.dy, 0.0);
+                    Some(event)
+                }
                 LocalEventTransform::Local(local) => {
                     let Some(event) = local_event.localize(event, local) else {
                         continue;
@@ -1066,6 +1150,7 @@ impl ResolvedHitRoute {
                     target: &entry.target,
                 }),
                 root_to_local: match &entry.local_transform {
+                    LocalEventTransform::Offset(_) => Some(&translation_matrix),
                     LocalEventTransform::Local(local) => Some(local),
                     LocalEventTransform::Global | LocalEventTransform::NonInvertible => None,
                 },
@@ -1668,8 +1753,8 @@ impl PressProbe {
             PointerButtons::NONE,
             PointerSample::new(flui_platform::EventTime::from_nanos(0), position),
         ));
-        let local = match &entry.transform {
-            Some(transform) => match transform_pointer_event(&down, transform) {
+        let local = match entry.transform() {
+            Some(transform) => match transform_pointer_event(&down, &transform) {
                 Some(local) => local,
                 None => return Ok(false),
             },
@@ -2347,7 +2432,7 @@ impl InteractionDispatchHandle {
 
     pub(super) fn resolve_mouse_region(
         &self,
-        target: MouseRegionTarget,
+        target: &MouseRegionTarget,
     ) -> Result<(Rc<MouseRegionCell>, OwnerLatch), InteractionDispatchError> {
         let lane = self.active_lane()?;
         self.validate_lane(target.lane_id)?;
@@ -3047,7 +3132,7 @@ impl InteractionDispatchHandle {
                         target,
                         owner: lane.owner_latch(target_id),
                         handler_cell: Rc::clone(cell),
-                        local_transform: LocalEventTransform::capture(entry.transform.as_ref()),
+                        local_transform: LocalEventTransform::capture_entry(&entry.transform),
                     });
                 } else {
                     misses.push(RouteResolutionMiss::TargetGone { path_index });
@@ -3151,6 +3236,115 @@ impl InteractionDispatchHandle {
         Ok(())
     }
 
+    /// Dispatch an ephemeral pointer event directly along `path` without
+    /// inserting or removing a `ResolvedHitRoute` in `lane.routes`.
+    pub(super) fn dispatch_ephemeral_pointer(
+        &self,
+        path: &[HitTestEntry],
+        event: &PointerEvent,
+    ) -> FirstPanic {
+        if !path.iter().any(|entry| entry.pointer_target.is_some()) {
+            return FirstPanic::new();
+        }
+        let lane = match self.active_lane() {
+            Ok(lane) => lane,
+            Err(error) => {
+                tracing::error!(
+                    ?error,
+                    "pointer dispatch outside an active interaction lane; event not delivered"
+                );
+                return FirstPanic::new();
+            }
+        };
+        for entry in path {
+            if let Some(target) = entry.pointer_target.as_ref()
+                && let Err(error) = self.validate_lane(target.lane_id)
+            {
+                tracing::error!(
+                    ?error,
+                    "pointer route resolution failed; event not delivered"
+                );
+                return FirstPanic::new();
+            }
+        }
+        let mut misses: smallvec::SmallVec<[usize; 4]> = smallvec::SmallVec::new();
+        let resolved: smallvec::SmallVec<[(Rc<HandlerCell>, LocalEventTransform, OwnerLatch); 8]> = {
+            let targets = lane.targets.borrow();
+            path.iter()
+                .enumerate()
+                .filter_map(|(path_index, entry)| {
+                    let target = entry.pointer_target.as_ref()?;
+                    if let Some(cell) = targets.get(&target.target_id).cloned() {
+                        Some((
+                            cell,
+                            LocalEventTransform::capture_entry(&entry.transform),
+                            lane.owner_latch(target.target_id),
+                        ))
+                    } else {
+                        misses.push(path_index);
+                        None
+                    }
+                })
+                .collect()
+        };
+        for path_index in misses {
+            tracing::debug!(path_index, "hit path target unregistered before resolution");
+        }
+        let mut first_panic = FirstPanic::new();
+        let mut local_event = LocalEvent::default();
+        for (cell, transform, latch) in resolved {
+            if !latch.is_closed()
+                && cell.hears(event)
+                && !matches!(transform, LocalEventTransform::NonInvertible)
+            {
+                let mut translation_matrix = Matrix4::IDENTITY;
+                let heard = match &transform {
+                    LocalEventTransform::Offset(offset) => {
+                        translation_matrix = Matrix4::translation(offset.dx, offset.dy, 0.0);
+                        local_event.localize_offset(event, *offset)
+                    }
+                    LocalEventTransform::Local(local) => local_event.localize(event, local),
+                    LocalEventTransform::Global | LocalEventTransform::NonInvertible => None,
+                };
+                if !transform.is_local() || heard.is_some() {
+                    let handler = cell.snapshot();
+                    let dispatch = match heard {
+                        Some(local) => {
+                            let dispatch = PointerDispatch::new(local, event);
+                            match &transform {
+                                LocalEventTransform::Offset(_) => {
+                                    dispatch.with_root_to_local(&translation_matrix)
+                                }
+                                LocalEventTransform::Local(matrix) => {
+                                    dispatch.with_root_to_local(matrix)
+                                }
+                                _ => dispatch,
+                            }
+                        }
+                        None => PointerDispatch::at_root(event),
+                    };
+                    let delivered = caught(|| {
+                        handler.deliver(dispatch);
+                    });
+                    keep_first(&mut first_panic, delivered, "pointer target (ephemeral)");
+                    let snapshot_cleanup = caught(|| drop(handler));
+                    keep_first(
+                        &mut first_panic,
+                        snapshot_cleanup,
+                        "pointer target snapshot cleanup (ephemeral)",
+                    );
+                }
+            }
+            let cell_cleanup = caught(|| drop(cell));
+            keep_first(
+                &mut first_panic,
+                cell_cleanup,
+                "pointer target cell cleanup (ephemeral)",
+            );
+        }
+        first_panic
+    }
+
     /// Resolve and invoke a hit path's pointer targets and mouse-hover
     /// regions together, leaf-first, in a single per-entry pass — so a
     /// `Listener` and a nested `MouseRegion` on the same path fire in
@@ -3182,10 +3376,9 @@ impl InteractionDispatchHandle {
         path: &[HitTestEntry],
         event: &PointerEvent,
     ) -> FirstPanic {
-        if !path
-            .iter()
-            .any(|entry| entry.pointer_target.is_some() || entry.mouse_annotation.is_some())
-        {
+        if !path.iter().any(|entry| {
+            entry.pointer_target.is_some() || entry.mouse_tracker_annotation().is_some()
+        }) {
             return FirstPanic::new();
         }
         let lane = match self.active_lane() {
@@ -3225,11 +3418,11 @@ impl InteractionDispatchHandle {
         // Resolve pointer cells first and drop the `targets` borrow before
         // resolving mouse regions or emitting tracing events, which may reenter
         // the lane.
-        struct StagedHoverInterleavedEntry {
+        struct StagedHoverInterleavedEntry<'a> {
             pointer: Option<(Rc<HandlerCell>, LocalEventTransform, OwnerLatch)>,
-            mouse_target: Option<(crate::ids::RegionId, MouseRegionTarget)>,
+            mouse_target: Option<(crate::ids::RegionId, &'a MouseRegionTarget)>,
         }
-        let staged: Vec<StagedHoverInterleavedEntry> = {
+        let staged: smallvec::SmallVec<[StagedHoverInterleavedEntry<'_>; 8]> = {
             let targets = lane.targets.borrow();
             path.iter()
                 .filter_map(|entry| {
@@ -3237,15 +3430,15 @@ impl InteractionDispatchHandle {
                         targets.get(&target.target_id).cloned().map(|cell| {
                             (
                                 cell,
-                                LocalEventTransform::capture(entry.transform.as_ref()),
+                                LocalEventTransform::capture_entry(&entry.transform),
                                 lane.owner_latch(target.target_id),
                             )
                         })
                     });
                     let mouse_target = hover_qualifies
-                        .then_some(entry.mouse_annotation.as_ref())
+                        .then_some(entry.mouse_tracker_annotation())
                         .flatten()
-                        .map(|annotation| (annotation.region_id, annotation.target.clone()));
+                        .map(|annotation| (annotation.region_id, &annotation.target));
                     (pointer.is_some() || mouse_target.is_some()).then_some(
                         StagedHoverInterleavedEntry {
                             pointer,
@@ -3257,7 +3450,7 @@ impl InteractionDispatchHandle {
         };
         let mut seen_regions: smallvec::SmallVec<[crate::ids::RegionId; 8]> =
             smallvec::SmallVec::new();
-        let resolved: Vec<ResolvedHoverInterleavedEntry> = staged
+        let resolved: smallvec::SmallVec<[ResolvedHoverInterleavedEntry; 8]> = staged
             .into_iter()
             .filter_map(|staged| {
                 let StagedHoverInterleavedEntry {
@@ -3297,7 +3490,12 @@ impl InteractionDispatchHandle {
         let mut local_event = LocalEvent::default();
         for entry in resolved {
             if let Some((cell, transform, latch)) = entry.pointer {
+                let mut translation_matrix = Matrix4::IDENTITY;
                 let heard = match &transform {
+                    LocalEventTransform::Offset(offset) => {
+                        translation_matrix = Matrix4::translation(offset.dx, offset.dy, 0.0);
+                        local_event.localize_offset(event, *offset)
+                    }
                     LocalEventTransform::Local(local) => local_event.localize(event, local),
                     LocalEventTransform::Global | LocalEventTransform::NonInvertible => None,
                 };
@@ -3306,13 +3504,16 @@ impl InteractionDispatchHandle {
                 if !latch.is_closed()
                     && cell.hears(event)
                     && !matches!(transform, LocalEventTransform::NonInvertible)
-                    && (!matches!(transform, LocalEventTransform::Local(_)) || heard.is_some())
+                    && (!transform.is_local() || heard.is_some())
                 {
                     let handler = cell.snapshot();
                     let dispatch = match heard {
                         Some(local) => {
                             let dispatch = PointerDispatch::new(local, event);
                             match &transform {
+                                LocalEventTransform::Offset(_) => {
+                                    dispatch.with_root_to_local(&translation_matrix)
+                                }
                                 LocalEventTransform::Local(matrix) => {
                                     dispatch.with_root_to_local(matrix)
                                 }
@@ -3480,25 +3681,6 @@ mod tests {
 
     // Lane isolation matrix: per-target panics and reentrant replacement drops.
     #[test]
-    fn lane_isolation_matrix() {
-        let cases: &[(&str, fn())] = &[
-            (
-                "invoke_isolates_per_target_panics_and_returns_the_first_payload",
-                invoke_isolates_per_target_panics_and_returns_the_first_payload,
-            ),
-            (
-                "replacement_drop_can_reenter_public_registration_api",
-                replacement_drop_can_reenter_public_registration_api,
-            ),
-        ];
-        for &(name, case) in cases {
-            if let Err(payload) = flui_foundation::panic::catch(case) {
-                eprintln!("matrix case `{name}` failed");
-                payload.raise();
-            }
-        }
-    }
-
     fn invoke_isolates_per_target_panics_and_returns_the_first_payload() {
         let lane = InteractionLane::try_new().expect("lane");
         let handle = lane.dispatch_handle();
@@ -3551,41 +3733,6 @@ mod tests {
     // Owner-local payload tickets: identity, replacement, removal, ui_runtime
     // checks and lane-drop release, each alone.
     #[test]
-    fn local_payload_matrix() {
-        let cases: &[(&str, fn())] = &[
-            (
-                "resolve_returns_the_registered_payload",
-                resolve_returns_the_registered_payload,
-            ),
-            (
-                "replace_keeps_the_ticket_and_swaps_the_payload",
-                replace_keeps_the_ticket_and_swaps_the_payload,
-            ),
-            (
-                "an_unregistered_payload_is_target_gone",
-                an_unregistered_payload_is_target_gone,
-            ),
-            (
-                "resolving_outside_any_lane_is_inactive_ui_runtime",
-                resolving_outside_any_lane_is_inactive_ui_runtime,
-            ),
-            (
-                "another_lanes_ticket_is_wrong_ui_runtime",
-                another_lanes_ticket_is_wrong_ui_runtime,
-            ),
-            (
-                "dropping_the_lane_releases_its_payloads",
-                dropping_the_lane_releases_its_payloads,
-            ),
-        ];
-        for &(name, case) in cases {
-            if let Err(payload) = flui_foundation::panic::catch(case) {
-                eprintln!("matrix case `{name}` failed");
-                payload.raise();
-            }
-        }
-    }
-
     fn resolve_returns_the_registered_payload() {
         let lane = InteractionLane::try_new().expect("lane");
         let handle = lane.dispatch_handle();
@@ -3599,6 +3746,7 @@ mod tests {
         });
     }
 
+    #[test]
     fn replace_keeps_the_ticket_and_swaps_the_payload() {
         let lane = InteractionLane::try_new().expect("lane");
         let handle = lane.dispatch_handle();
@@ -3614,6 +3762,7 @@ mod tests {
         });
     }
 
+    #[test]
     fn an_unregistered_payload_is_target_gone() {
         let lane = InteractionLane::try_new().expect("lane");
         let handle = lane.dispatch_handle();
@@ -3635,6 +3784,7 @@ mod tests {
         });
     }
 
+    #[test]
     fn resolving_outside_any_lane_is_inactive_ui_runtime() {
         let lane = InteractionLane::try_new().expect("lane");
         let handle = lane.dispatch_handle();
@@ -3649,6 +3799,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn another_lanes_ticket_is_wrong_ui_runtime() {
         let first = InteractionLane::try_new().expect("first lane");
         let second = InteractionLane::try_new().expect("second lane");
@@ -3671,6 +3822,7 @@ mod tests {
         });
     }
 
+    #[test]
     fn dropping_the_lane_releases_its_payloads() {
         let lane = InteractionLane::try_new().expect("lane");
         let handle = lane.dispatch_handle();
@@ -3702,6 +3854,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn replacement_drop_can_reenter_public_registration_api() {
         let lane = InteractionLane::try_new().expect("lane");
         let handle = lane.dispatch_handle();

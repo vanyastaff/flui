@@ -13,7 +13,7 @@ use flui_platform::menu::{
 };
 
 use super::key_route::Chord;
-use super::standard_menus::{Beside, Column, Named, Row};
+use super::standard_menus::{Beside, Column, MenuRole, Row};
 
 /// One row of a menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,7 +107,7 @@ impl BarOwner {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct JoinedColumn {
     pub(crate) title: Arc<str>,
-    pub(crate) named: Option<Named>,
+    pub(crate) role: Option<MenuRole>,
     pub(crate) rows: Vec<JoinedRow>,
 }
 
@@ -228,7 +228,7 @@ pub(crate) fn joined(
         }
         columns.push(JoinedColumn {
             title: column.title.into(),
-            named: column.named,
+            role: column.role,
             rows,
         });
     }
@@ -276,7 +276,7 @@ fn own_columns(picture: &MenuBarPicture) -> impl Iterator<Item = JoinedColumn> +
     let own = own.filter(|menu| menu.place == BarPlace::Own);
     own.map(|menu| JoinedColumn {
         title: Arc::clone(&menu.title),
-        named: None,
+        role: None,
         rows: own_rows(menu.menu.entries()),
     })
 }

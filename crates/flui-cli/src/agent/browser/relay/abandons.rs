@@ -20,7 +20,7 @@ pub(in super::super) const MAX_OWED: usize = 64;
 
 /// The abandons owed, each ID with the tries made for it.
 pub(super) struct Abandons {
-    owed: BTreeMap<u64, Owed>,
+    pending: BTreeMap<u64, PendingAbandon>,
     /// The pause after the first unanswered try of an ID.
     backoff: Duration,
     /// When the next try is due.
@@ -29,7 +29,7 @@ pub(super) struct Abandons {
 
 /// One ID owed.
 #[derive(Clone, Copy, Debug)]
-struct Owed {
+struct PendingAbandon {
     /// The tries made for it that the page did not answer.
     tries: u32,
     /// Whether a try naming it reached the link: the page runs it behind the ID's connect call,
@@ -40,7 +40,7 @@ struct Owed {
 impl Abandons {
     pub(super) fn new(backoff: Duration) -> Self {
         Self {
-            owed: BTreeMap::new(),
+            pending: BTreeMap::new(),
             backoff,
             next_try: Instant::now(),
         }
@@ -49,12 +49,12 @@ impl Abandons {
     /// Owes the abandon of `id`, tried at once with every ID owed. IDs are minted in order, so
     /// the oldest owed is the first.
     pub(super) fn owe(&mut self, id: u64, now: Instant) {
-        if self.owed.len() >= MAX_OWED && self.owed.pop_first().is_some() {
+        if self.pending.len() >= MAX_OWED && self.pending.pop_first().is_some() {
             crate::ui::debug("the relay owes the page too many abandons; gave up the oldest");
         }
-        self.owed.insert(
+        self.pending.insert(
             id,
-            Owed {
+            PendingAbandon {
                 tries: 0,
                 sent: false,
             },
@@ -64,13 +64,13 @@ impl Abandons {
 
     /// The argument of the try to make now, if one is due.
     pub(super) fn due(&self, now: Instant) -> Option<String> {
-        (!self.owed.is_empty() && now >= self.next_try).then(|| self.argument())
+        (!self.pending.is_empty() && now >= self.next_try).then(|| self.argument())
     }
 
     /// The argument of a try of every ID owed, if any is: a JSON array of the IDs as strings.
     pub(super) fn argument(&self) -> String {
         serde_json::Value::from(
-            self.owed
+            self.pending
                 .keys()
                 .map(u64::to_string)
                 .collect::<Vec<String>>(),
@@ -80,7 +80,7 @@ impl Abandons {
 
     /// Whether any abandon is owed.
     pub(super) fn is_empty(&self) -> bool {
-        self.owed.is_empty()
+        self.pending.is_empty()
     }
 
     /// The page did not answer the try that ended at `now`, which is on the link when `sent` (it
@@ -88,12 +88,17 @@ impl Abandons {
     /// [`ABANDON_TRIES`] are given up, and the rest are tried again after a pause twice the
     /// last of the newest ID's.
     pub(super) fn unanswered(&mut self, now: Instant, sent: bool) {
-        self.owed.retain(|_, owed| {
-            owed.tries = owed.tries.saturating_add(1);
-            owed.sent |= sent;
-            owed.tries < ABANDON_TRIES
+        self.pending.retain(|_, pending_abandon| {
+            pending_abandon.tries = pending_abandon.tries.saturating_add(1);
+            pending_abandon.sent |= sent;
+            pending_abandon.tries < ABANDON_TRIES
         });
-        let Some(fewest) = self.owed.values().map(|owed| owed.tries).min() else {
+        let Some(fewest) = self
+            .pending
+            .values()
+            .map(|pending_abandon| pending_abandon.tries)
+            .min()
+        else {
             crate::ui::debug("the page answered none of the relay's abandons; given up");
             return;
         };
@@ -103,20 +108,21 @@ impl Abandons {
 
     /// Nothing is owed any more: the page answered, or the relay ends.
     pub(super) fn clear(&mut self) {
-        self.owed.clear();
+        self.pending.clear();
     }
 
     /// The document went: every ID a try reached the link for is settled, since the page runs
     /// that try behind the ID's connect call, in whichever document the call lands. An ID whose
     /// every try the browser refused stays owed to the next document.
     pub(super) fn clear_sent(&mut self) {
-        self.owed.retain(|_, owed| !owed.sent);
+        self.pending
+            .retain(|_, pending_abandon| !pending_abandon.sent);
     }
 
     /// When the next try is due, while anything is owed.
     #[cfg(test)]
     fn next_try(&self) -> Option<Instant> {
-        (!self.owed.is_empty()).then_some(self.next_try)
+        (!self.pending.is_empty()).then_some(self.next_try)
     }
 }
 

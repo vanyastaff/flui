@@ -26,7 +26,7 @@ use std::str::FromStr as _;
 use cargo_platform::{Cfg, Platform};
 
 use crate::build::error::BuildResult;
-use crate::build::util::{cargo_config, environment};
+use crate::build::toolchain::{cargo_config, environment};
 
 /// The separator cargo puts between the flags of `CARGO_ENCODED_RUSTFLAGS`.
 const ENCODED_SEPARATOR: char = '\x1f';

@@ -13,9 +13,9 @@ use flui_foundation::{
 };
 use flui_layer::{
     BackdropFilterLayer, BoundaryContent, Chunk, ClipPathLayer, ClipRRectLayer, ClipRectLayer,
-    ClipSuperellipseLayer, ColorFilterLayer, ContentBuilder, DamageRegion, Effect, GroupComposite,
-    ImageFilterLayer, OpacityLayer, Placement, Scene, SceneNodeId, SceneOp, SceneOwner,
-    SceneWriter, ShaderMaskLayer, SurfaceKey, TransformLayer,
+    ClipSuperellipseLayer, ColorFilterLayer, ContentBuilder, DamageRegion, EffectLayer,
+    GroupComposite, ImageFilterLayer, OpacityLayer, Placement, Scene, SceneNodeId, SceneOp,
+    SceneOwner, SceneWriter, ShaderMaskLayer, SurfaceKey, TransformLayer,
 };
 use flui_painting::{
     AreaMesh, BlurSigma, BoxShadowSide, Canvas, FontCollection, ShapedParagraph,
@@ -71,11 +71,11 @@ pub(super) struct Stage {
     contents: Contents,
     /// The commands of each ink shown, beside the description they were recorded from.
     chunks: BTreeMap<usize, (String, Arc<Chunk>)>,
-    nodes: BTreeMap<usize, Shown>,
+    nodes: BTreeMap<usize, PublishedNode>,
 }
 
 /// A node of the scene as it was published last.
-struct Shown {
+struct PublishedNode {
     node: SceneNodeId,
     content: String,
     at: (f64, f64),
@@ -87,7 +87,7 @@ const ROOT: usize = 0;
 impl Stage {
     pub(super) fn new(renderer: &HeadlessRenderer, contents: &Contents) -> Self {
         let owner = SceneOwner::new();
-        let root = Shown {
+        let root = PublishedNode {
             node: owner.current().root(),
             content: String::new(),
             at: (0.0, 0.0),
@@ -114,9 +114,11 @@ impl Stage {
             seen: &mut seen,
         };
         hand.publish(ROOT, page);
-        for (id, shown) in &self.nodes {
+        for (id, published_node) in &self.nodes {
             if !seen.contains(id) {
-                writer.push(SceneOp::Retire { node: shown.node });
+                writer.push(SceneOp::Retire {
+                    node: published_node.node,
+                });
             }
         }
         self.nodes.retain(|id, _| seen.contains(id));
@@ -148,7 +150,7 @@ struct Publisher<'a, 'owner> {
     writer: &'a mut SceneWriter<'owner>,
     contents: &'a Contents,
     chunks: &'a mut BTreeMap<usize, (String, Arc<Chunk>)>,
-    nodes: &'a mut BTreeMap<usize, Shown>,
+    nodes: &'a mut BTreeMap<usize, PublishedNode>,
     seen: &'a mut BTreeSet<usize>,
 }
 
@@ -159,14 +161,14 @@ impl Publisher<'_, '_> {
         let mut content = BoundaryContent::builder();
         let mut told = String::new();
         self.fill(items, &mut content, &mut told);
-        let shown = self
+        let published_node = self
             .nodes
             .get_mut(&id)
             .expect("a node is minted by its parent");
-        if shown.content != told {
-            shown.content = told;
+        if published_node.content != told {
+            published_node.content = told;
             self.writer.push(SceneOp::Publish {
-                node: shown.node,
+                node: published_node.node,
                 content: Arc::new(content.finish()),
             });
         }
@@ -208,14 +210,15 @@ impl Publisher<'_, '_> {
                 Kind::Node { at, items } => {
                     write!(told, "{};", item.id).expect("a string takes it");
                     let writer = &mut *self.writer;
-                    let shown = self.nodes.entry(item.id).or_insert_with(|| Shown {
-                        node: writer.mint_node(),
-                        content: "not published".to_owned(),
-                        at: (f64::NAN, f64::NAN),
-                    });
-                    let node = shown.node;
-                    let moved = shown.at != *at;
-                    shown.at = *at;
+                    let published_node =
+                        self.nodes.entry(item.id).or_insert_with(|| PublishedNode {
+                            node: writer.mint_node(),
+                            content: "not published".to_owned(),
+                            at: (f64::NAN, f64::NAN),
+                        });
+                    let node = published_node.node;
+                    let moved = published_node.at != *at;
+                    published_node.at = *at;
                     content.slot(node);
                     self.publish(item.id, items);
                     if moved {
@@ -229,7 +232,7 @@ impl Publisher<'_, '_> {
     }
 }
 
-fn effect(under: Under, contents: &Contents) -> Effect {
+fn effect(under: Under, contents: &Contents) -> EffectLayer {
     let length = FilterLength::new;
     match under {
         Under::Group {

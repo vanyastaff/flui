@@ -316,7 +316,7 @@ impl<C: Routable> Outlet<C> {
   the same variant and printed prefix at each level gives it that run's key; one that starts a run
   mints a key. A branch switch (§4) keeps the branched run's key, since its shell stays.
 - **One map of pages.** The Router's state owns the only record of which page shows what:
-  `pages: FxHashMap<RouteId, Shown>`, with `enum Shown { Entry(EntryKey), Shell(RunKey) }`, and
+  `pages: FxHashMap<RouteId, PageContents>`, with `enum PageContents { Entry(EntryKey), Shell(RunKey) }`, and
   `runs: FxHashMap<RunKey, RunRecord>`, where a `RunRecord` holds the run's depth, the `Outlet`
   that shows it, the `Outlet`s waiting for it, and the results of pushes made into it before an
   `Outlet` registered. A branched run's parked runs
@@ -326,7 +326,7 @@ impl<C: Routable> Outlet<C> {
   stack or in a parked run, at any depth (§4).
 - **How an `Outlet` finds its run.** Whoever places a shell builds it under `RunScope`, an
   inherited scope (crate-private) that holds the run's `RunKey` and its handle core: a level
-  placing a `Shown::Shell` page, or `Branches` placing a branch (§4). An `Outlet` reads the
+  placing a `PageContents::Shell` page, or `Branches` placing a branch (§4). An `Outlet` reads the
   nearest `RunScope` in `init_state`, and again in `did_change_dependencies` when the scope names
   another run; the scope's level reaches the run only for an `Outlet` of the run's child type
   `C`, and the `Outlet` registers in `runs[key]` and places one page per entry or deeper

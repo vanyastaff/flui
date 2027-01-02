@@ -13,7 +13,7 @@
 
 #![cfg_attr(fuzzing, no_main)]
 
-#[path = "../tests/support/foreign_image.rs"]
+#[path = "../tests/common/foreign_image.rs"]
 mod foreign_image;
 
 /// The property bounds the largest block a decode asks for.

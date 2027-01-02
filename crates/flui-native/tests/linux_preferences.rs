@@ -3,7 +3,7 @@
 #[cfg(target_os = "linux")]
 use flui_native::testing::app;
 #[cfg(target_os = "linux")]
-#[path = "support/linux_preferences.rs"]
+#[path = "common/linux_preferences.rs"]
 mod fixture;
 
 /// The code a process ends with once the case it was started for came to its end.
@@ -29,7 +29,7 @@ fn main() {
                         .arg(concat!(
                             "--config-file=",
                             env!("CARGO_MANIFEST_DIR"),
-                            "/tests/support/private_bus.conf"
+                            "/tests/common/private_bus.conf"
                         ))
                         .arg("--")
                         .arg(std::env::current_exe()?)

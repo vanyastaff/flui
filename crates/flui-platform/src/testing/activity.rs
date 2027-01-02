@@ -85,12 +85,12 @@ struct Live {
 struct Script {
     tokens: ResultTokenMint,
     live: RefCell<Option<Live>>,
-    taken: RefCell<Vec<Taken>>,
+    launched_requests: RefCell<Vec<LaunchedRequest>>,
     /// Reattachments whose answer is still to come, oldest first.
     waiting: RefCell<Vec<Open>>,
     /// Answers to requests of earlier Activities, oldest first.
     earlier: RefCell<VecDeque<Earlier>>,
-    held: RefCell<Vec<Held>>,
+    unclaimed_intents: RefCell<Vec<UnclaimedIntent>>,
     refuse_next: Cell<Option<ResultRefused>>,
     post_refusals: RefCell<VecDeque<MainThreadRefused>>,
     intents_read: Cell<usize>,
@@ -108,7 +108,7 @@ struct Open {
 }
 
 /// One request a provider launched.
-struct Taken {
+struct LaunchedRequest {
     key: RequestKey,
     stage: Stage,
 }
@@ -130,7 +130,7 @@ struct Earlier {
 }
 
 /// An answer's `Intent` nobody took yet.
-struct Held {
+struct UnclaimedIntent {
     capability: CapabilityId,
     token: ResultToken,
     hold: ResultIntentHold,
@@ -184,7 +184,7 @@ impl ScriptedActivity {
     /// How many requests were taken.
     #[must_use]
     pub fn taken(&self) -> usize {
-        self.0.taken.borrow().len()
+        self.0.launched_requests.borrow().len()
     }
 
     /// The key request `index` was taken under.
@@ -194,7 +194,7 @@ impl ScriptedActivity {
     /// When fewer requests were taken.
     #[must_use]
     pub fn key(&self, index: usize) -> RequestKey {
-        self.0.taken.borrow()[index].key
+        self.0.launched_requests.borrow()[index].key
     }
 
     /// Whether the provider let request `index`'s ticket go before its answer.
@@ -205,7 +205,10 @@ impl ScriptedActivity {
     #[must_use]
     pub fn is_cancelled(&self, index: usize) -> bool {
         self.0.sweep();
-        matches!(self.0.taken.borrow()[index].stage, Stage::Cancelled)
+        matches!(
+            self.0.launched_requests.borrow()[index].stage,
+            Stage::Cancelled
+        )
     }
 
     /// The activity request `index` started finishes with `answer`. If the
@@ -250,7 +253,7 @@ impl ScriptedActivity {
     #[must_use]
     pub fn intents_held(&self) -> usize {
         self.0.sweep();
-        self.0.held.borrow().len()
+        self.0.unclaimed_intents.borrow().len()
     }
 
     /// How many times a provider reattached, answered or not.
@@ -297,13 +300,16 @@ impl Script {
     fn end(self: &Rc<Self>, index: usize, outcome: Result<ScriptedAnswer, ResultRefused>) {
         self.sweep();
         let (key, stage) = {
-            let mut taken = self.taken.borrow_mut();
-            let taken = &mut taken[index];
-            let over = match taken.stage {
+            let mut launched_requests = self.launched_requests.borrow_mut();
+            let launched_request = &mut launched_requests[index];
+            let over = match launched_request.stage {
                 Stage::Cancelled => Stage::Cancelled,
                 Stage::Open(_) | Stage::Outlived | Stage::Ended => Stage::Ended,
             };
-            (taken.key, std::mem::replace(&mut taken.stage, over))
+            (
+                launched_request.key,
+                std::mem::replace(&mut launched_request.stage, over),
+            )
         };
         match stage {
             Stage::Open(open) => self.settle_with(open, outcome),
@@ -318,9 +324,10 @@ impl Script {
     /// `Intent`s as released.
     fn sweep(&self) {
         let mut gone = Vec::new();
-        for taken in self.taken.borrow_mut().iter_mut() {
-            if matches!(&taken.stage, Stage::Open(open) if open.ticket.is_released())
-                && let Stage::Open(open) = std::mem::replace(&mut taken.stage, Stage::Cancelled)
+        for launched_request in self.launched_requests.borrow_mut().iter_mut() {
+            if matches!(&launched_request.stage, Stage::Open(open) if open.ticket.is_released())
+                && let Stage::Open(open) =
+                    std::mem::replace(&mut launched_request.stage, Stage::Cancelled)
             {
                 gone.push(open);
             }
@@ -330,9 +337,9 @@ impl Script {
                 .borrow_mut()
                 .extract_if(.., |open| open.ticket.is_released()),
         );
-        self.held
+        self.unclaimed_intents
             .borrow_mut()
-            .retain(|held| !held.hold.is_released());
+            .retain(|unclaimed_intent| !unclaimed_intent.hold.is_released());
         for open in gone {
             settle(open.answer, Err(ResultRefused::Cancelled));
         }
@@ -378,7 +385,7 @@ impl Script {
         let outcome = outcome.map(|answer| {
             let data = answer.carries_intent.then(|| {
                 let (data, hold) = self.mint().data(open.token, self.let_go());
-                self.held.borrow_mut().push(Held {
+                self.unclaimed_intents.borrow_mut().push(UnclaimedIntent {
                     capability: open.capability.clone(),
                     token: open.token,
                     hold,
@@ -415,16 +422,17 @@ impl Script {
         live.ended.set(true);
         self.sweep();
         let mut ended = Vec::new();
-        for taken in self.taken.borrow_mut().iter_mut() {
-            if matches!(taken.stage, Stage::Open(_))
-                && let Stage::Open(open) = std::mem::replace(&mut taken.stage, Stage::Outlived)
+        for launched_request in self.launched_requests.borrow_mut().iter_mut() {
+            if matches!(launched_request.stage, Stage::Open(_))
+                && let Stage::Open(open) =
+                    std::mem::replace(&mut launched_request.stage, Stage::Outlived)
             {
                 ended.push(open);
             }
         }
         ended.append(&mut self.waiting.borrow_mut());
         self.earlier.borrow_mut().clear();
-        self.held.borrow_mut().clear();
+        self.unclaimed_intents.borrow_mut().clear();
         for open in ended {
             settle(open.answer, Err(ResultRefused::ActivityEnded));
         }
@@ -433,11 +441,12 @@ impl Script {
     /// How many requests `counts` holds for, a request of an earlier Activity
     /// included.
     fn unanswered(&self, counts: impl Fn(&RequestKey) -> bool) -> usize {
-        self.taken
+        self.launched_requests
             .borrow()
             .iter()
-            .filter(|taken| {
-                matches!(taken.stage, Stage::Open(_) | Stage::Outlived) && counts(&taken.key)
+            .filter(|launched_request| {
+                matches!(launched_request.stage, Stage::Open(_) | Stage::Outlived)
+                    && counts(&launched_request.key)
             })
             .count()
     }
@@ -461,12 +470,13 @@ impl OfferedActivity {
             return Err(ResultRefused::ActivityEnded);
         }
         self.script.sweep();
-        let held = self.script.held.borrow();
-        let mine = held
+        let unclaimed_intents = self.script.unclaimed_intents.borrow();
+        let mine = unclaimed_intents
             .iter()
-            .filter(|held| held.capability == *capability)
+            .filter(|unclaimed_intent| unclaimed_intent.capability == *capability)
             .count();
-        if held.len() >= MAX_OPEN_REQUESTS || mine >= MAX_OPEN_REQUESTS_PER_CAPABILITY {
+        if unclaimed_intents.len() >= MAX_OPEN_REQUESTS || mine >= MAX_OPEN_REQUESTS_PER_CAPABILITY
+        {
             return Err(ResultRefused::TooManyOpen);
         }
         Ok(())
@@ -516,7 +526,7 @@ impl ActivityBridge for OfferedActivity {
         if too_many {
             settle(open.answer, Err(ResultRefused::TooManyOpen));
         } else {
-            script.taken.borrow_mut().push(Taken {
+            script.launched_requests.borrow_mut().push(LaunchedRequest {
                 key,
                 stage: Stage::Open(open),
             });
@@ -543,10 +553,12 @@ impl ActivityBridge for OfferedActivity {
         };
         if earlier.is_none() {
             let to_come = script
-                .taken
+                .launched_requests
                 .borrow()
                 .iter()
-                .filter(|taken| matches!(taken.stage, Stage::Outlived) && taken.key == key)
+                .filter(|launched_request| {
+                    matches!(launched_request.stage, Stage::Outlived) && launched_request.key == key
+                })
                 .count();
             let waiting = script.waiting.borrow();
             if waiting.iter().filter(|open| open.key == key).count() >= to_come {
@@ -572,15 +584,15 @@ impl ActivityBridge for OfferedActivity {
             return Err(DataRefused::NotHeld);
         }
         {
-            let mut held = script.held.borrow_mut();
-            let at = held
+            let mut unclaimed_intents = script.unclaimed_intents.borrow_mut();
+            let at = unclaimed_intents
                 .iter()
-                .position(|held| held.token == data.token())
+                .position(|unclaimed_intent| unclaimed_intent.token == data.token())
                 .ok_or(DataRefused::NotHeld)?;
-            if held[at].capability != *capability {
+            if unclaimed_intents[at].capability != *capability {
                 return Err(DataRefused::OtherCapability);
             }
-            held.swap_remove(at);
+            unclaimed_intents.swap_remove(at);
         }
         script.intents_read.set(script.intents_read.get() + 1);
         f(empty_frame());

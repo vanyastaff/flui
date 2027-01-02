@@ -12,7 +12,7 @@ use flui_view::prelude::*;
 use flui_view::{WindowHandle, WriterSource, impl_render_view};
 
 use super::Video;
-use super::picture::{Place, Shown};
+use super::picture::{Place, VideoPlaceState};
 use crate::{
     ExcludeFocus, KeepScreenOn, ObservedVisibility, Semantics, SizedBox, TickerMode,
     VisibilityObserver,
@@ -108,7 +108,7 @@ pub struct VideoViewState {
     window: Option<WindowHandle>,
     /// None where there is no player, or no window.
     place: Option<Rc<Place>>,
-    shown: Signal<Shown>,
+    shown: Signal<VideoPlaceState>,
     writer: WriterSource,
 }
 
@@ -144,7 +144,7 @@ impl StatefulView for VideoView {
             stands: SubtreeAnchor::new(),
             window: ctx.window(),
             place: None,
-            shown: ctx.signal(Shown::default()),
+            shown: ctx.signal(VideoPlaceState::default()),
             writer: ctx.writer_source(),
         };
         state.begin(&self.video);
@@ -163,9 +163,9 @@ impl ViewState<VideoView> for VideoViewState {
     fn build(&self, view: &VideoView, ctx: &dyn BuildContext) -> impl IntoView {
         let shown = self.shown.get(ctx);
         let mut filling = SizedBox::expand();
-        if let Some(placeholder) = view.placeholder.as_ref() {
+        if let Some(placeholder) = view.placeholder.get() {
             // Under the picture it neither moves nor takes the focus.
-            let still = TickerMode::new(placeholder.clone()).enabled(!shown.is_placed);
+            let still = TickerMode::new(placeholder).enabled(!shown.is_placed);
             filling = filling.child(ExcludeFocus::new(still).excluding(shown.is_placed));
         }
         let picture = PicturePlace {
@@ -199,7 +199,7 @@ impl ViewState<VideoView> for VideoViewState {
 #[derive(Clone, Debug)]
 struct PicturePlace {
     stands: SubtreeAnchor,
-    shown: Shown,
+    shown: VideoPlaceState,
     fit: BoxFit,
     alignment: Alignment,
     child: Child,

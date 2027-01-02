@@ -20,8 +20,8 @@ workspace = true
 
 [features]
 # Test hooks (`ExecutionServices::with_limits`/`default_pools_started`, the
-# UI runtime's `for_test` constructors and `*_for_test` probes), and the
-# `testing` module's `ScriptedHost`, `ScriptedInstall`, `ScriptedSink` and
+# UI runtime's `for_test` constructors), and the
+# `testing` module's `ScriptedHost`, `ScriptedInstall`, `ScriptedSink`, `RuntimeProbe` and
 # `SceneTotals`, and decoding a recording's rows (`__runtime::record_from_wire`,
 # which names a window by value), for this crate's own tests, `flui-app`'s dev
 # edge, and `flui-testing`, the host of the headless test loop (ADR-0083 §4).
@@ -70,9 +70,9 @@ flui-assets = { workspace = true, optional = true }
 # The UI runtime core (ADR-0083 move 4): the widget tree a presentation hosts
 # (`WidgetsBinding`, `GlobalKeyScope`; `flui_view::__runtime` is the seam a
 # UI runtime drives it through), its render pipeline, the UI runtime-owned scheduler,
-# the vsync the root's animations tick on, and the root wrappers the UI runtime
+# the registry the root's animations tick on, and the root wrappers the UI runtime
 # installs above every root widget (`FocusTreeRoot`, `GestureArenaScope`,
-# `VsyncScope`).
+# `AnimationRegistryScope`).
 flui-view = { workspace = true }
 flui-rendering = { workspace = true }
 flui-scheduler = { workspace = true }

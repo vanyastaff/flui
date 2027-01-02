@@ -7,7 +7,7 @@ use flui_driver::protocol::input::InputKind;
 use flui_driver::time_line::{Bar, Input, Lane, Segment};
 use rustc_hash::FxHashMap;
 
-use crate::work::Shown;
+use crate::work::VisiblePart;
 
 /// One of the rows that stay over those of the owners' work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,12 +68,12 @@ pub(crate) enum Answer {
 
 /// One input, and what answered it.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Answered {
+pub(crate) struct AnsweredInput {
     pub(crate) input: Input,
     pub(crate) answer: Answer,
 }
 
-impl Answered {
+impl AnsweredInput {
     /// When it came.
     pub(crate) const fn began_us(&self) -> f64 {
         self.input.began_us as f64
@@ -114,7 +114,7 @@ pub(crate) struct Level {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Tracks {
     /// In the order the app was given them.
-    inputs: Arc<[Answered]>,
+    inputs: Arc<[AnsweredInput]>,
     heap: Arc<[Level]>,
     gpu_memory: Arc<[Level]>,
 }
@@ -188,8 +188,8 @@ impl Tracks {
             levels.collect()
         };
         let frames = segments.iter().enumerate();
-        let mut frames: FxHashMap<u64, Drawn> = frames
-            .filter_map(|(place, segment)| Some((segment.frame?, Drawn::At(place))))
+        let mut frames: FxHashMap<u64, FrameDrawTime> = frames
+            .filter_map(|(place, segment)| Some((segment.frame?, FrameDrawTime::At(place))))
             .collect();
         let answered = inputs.map(|input| {
             let answer = match input.frame {
@@ -206,7 +206,7 @@ impl Tracks {
                     }
                 },
             };
-            Answered { input, answer }
+            AnsweredInput { input, answer }
         });
         Self {
             inputs: answered.collect(),
@@ -228,34 +228,38 @@ impl Tracks {
         always.into_iter().chain(counted.map(Track::Memory))
     }
 
-    pub(crate) fn inputs(&self) -> &[Answered] {
+    pub(crate) fn inputs(&self) -> &[AnsweredInput] {
         &self.inputs
     }
 
     /// From when the first of the inputs came to when the last did; they are in the order the app
     /// was given them, which may be another.
     pub(crate) fn inputs_from_to(&self) -> Option<(f64, f64)> {
-        let began = self.inputs.iter().map(Answered::began_us);
+        let began = self.inputs.iter().map(AnsweredInput::began_us);
         Some((began.clone().reduce(f64::min)?, began.reduce(f64::max)?))
     }
 
     /// The input numbered `seq`.
-    pub(crate) fn input(&self, seq: u64) -> Option<&Answered> {
-        let numbered = |answered: &Answered| answered.input.seq;
+    pub(crate) fn input(&self, seq: u64) -> Option<&AnsweredInput> {
+        let numbered = |answered_input: &AnsweredInput| answered_input.input.seq;
         let at = self.inputs.binary_search_by_key(&seq, numbered).ok()?;
         self.inputs.get(at)
     }
 
-    /// The inputs that a chart `width` wide that shows `shown` draws, each with its left and its
-    /// right edge, and those over the others last: the places a pointer went by are under what a
-    /// person waits on.
-    pub(crate) fn inputs_drawn(&self, shown: &Shown, width: f64) -> Vec<(&Answered, f64, f64)> {
+    /// The inputs that a chart `width` wide that shows `visible_part` draws, each with its left and
+    /// its right edge, and those over the others last: the places a pointer went by are under what
+    /// a person waits on.
+    pub(crate) fn inputs_drawn(
+        &self,
+        visible_part: &VisiblePart,
+        width: f64,
+    ) -> Vec<(&AnsweredInput, f64, f64)> {
         let mut drawn = Vec::new();
         for is_move in [true, false] {
             let inputs = self.inputs.iter();
             let inputs = inputs.filter(|one| (one.input.kind == InputKind::PointerMove) == is_move);
             let bars = inputs.map(|one| (one, one.began_us(), one.began_us() + one.drawn_us()));
-            drawn.extend(bars_drawn(bars, shown, width));
+            drawn.extend(bars_drawn(bars, visible_part, width));
         }
         drawn
     }
@@ -276,29 +280,29 @@ impl Tracks {
             .ok()
     }
 
-    /// The stretches that a chart `width` wide that shows `shown` draws of `memory`, which was told
-    /// `until_us`: the left and the right edge of each, and the level between them, the most of
-    /// those that were each held for less than a pixel, so that none is missed.
+    /// The stretches that a chart `width` wide that shows `visible_part` draws of `memory`, which
+    /// was told `until_us`: the left and the right edge of each, and the level between them, the
+    /// most of those that were each held for less than a pixel, so that none is missed.
     pub(crate) fn levels_drawn(
         &self,
         memory: Memory,
-        shown: &Shown,
+        visible_part: &VisiblePart,
         width: f64,
         until_us: f64,
     ) -> Vec<(f64, f64, Level)> {
         let levels = self.levels(memory);
-        let first = levels.partition_point(|level| level.from_us <= shown.us_at(0.0));
+        let first = levels.partition_point(|level| level.from_us <= visible_part.us_at(0.0));
         let first = first.saturating_sub(1);
         let mut drawn = Vec::new();
         // Where the levels that are too short for a pixel of their own began, and the most of them.
         let mut short: Option<(f64, Level)> = None;
         for (place, &level) in levels.iter().enumerate().skip(first) {
-            let mut left = shown.x_of(level.from_us).max(0.0);
+            let mut left = visible_part.x_of(level.from_us).max(0.0);
             if left > width {
                 break;
             }
             let next = levels.get(place + 1).map(|next| next.from_us);
-            let right = shown.x_of(next.unwrap_or(until_us)).min(width);
+            let right = visible_part.x_of(next.unwrap_or(until_us)).min(width);
             if right - left < 1.0 {
                 let (from, most) = short.unwrap_or((left, level));
                 let most = if most.bytes < level.bytes {
@@ -332,13 +336,13 @@ impl Tracks {
 
 /// When a frame was drawn: read off its segment once, for all the inputs that it answers.
 #[derive(Clone, Copy)]
-enum Drawn {
+enum FrameDrawTime {
     /// It is the one of the segment at this place.
     At(usize),
     Told(usize, f64),
 }
 
-impl Drawn {
+impl FrameDrawTime {
     /// The place of its segment, and when it was drawn as far as is known.
     fn told(&mut self, segments: &[Arc<Segment>]) -> (usize, f64) {
         match *self {
@@ -357,17 +361,18 @@ impl Drawn {
 }
 
 /// Those of `bars`, each from one time to another, that are drawn on a chart `width` wide that
-/// shows `shown`, with their left and their right edge: a pixel wide at the least. One that begins
-/// in the pixel the one before it began in and goes on no longer adds nothing a person could see.
+/// shows `visible_part`, with their left and their right edge: a pixel wide at the least. One that
+/// begins in the pixel the one before it began in and goes on no longer adds nothing a person could
+/// see.
 pub(crate) fn bars_drawn<T>(
     bars: impl Iterator<Item = (T, f64, f64)>,
-    shown: &Shown,
+    visible_part: &VisiblePart,
     width: f64,
 ) -> impl Iterator<Item = (T, f64, f64)> {
     let mut last = (f64::NEG_INFINITY, f64::NEG_INFINITY);
     bars.filter_map(move |(bar, from, to)| {
-        let left = shown.x_of(from);
-        let right = shown.x_of(to).max(left + 1.0);
+        let left = visible_part.x_of(from);
+        let right = visible_part.x_of(to).max(left + 1.0);
         let is_seen = left >= last.0 + 0.5 || right > last.1 + 0.5;
         if right < 0.0 || left > width || !is_seen {
             return None;
@@ -388,7 +393,7 @@ mod tests {
     use flui_driver::time_line::TimeLine;
 
     use crate::work::tests::take;
-    use crate::work::{AXIS, Mark, Marked, ROW, Sheet};
+    use crate::work::{AXIS, Mark, MarkTarget, ROW, Sheet};
 
     use super::*;
 
@@ -521,14 +526,14 @@ mod tests {
     }
 
     /// What is said of `what`, in the row that it is drawn in.
-    fn told(sheet: &Sheet, shown: &Shown, x: f64, track: Track) -> Option<String> {
+    fn told(sheet: &Sheet, visible_part: &VisiblePart, x: f64, track: Track) -> Option<String> {
         let y = sheet.top_of_track(track).expect("a row") + 2.0;
-        let told = sheet.told_of(sheet.mark_at(shown, x, y)?)?;
+        let told = sheet.told_of(sheet.mark_at(visible_part, x, y)?)?;
         Some(format!("{}: {}; {}", told.what, told.value, told.of))
     }
 
     /// One pixel for a hundred microseconds from the making of the time line on.
-    const SHOWN: Shown = Shown {
+    const SHOWN: VisiblePart = VisiblePart {
         from_us: 0.0,
         us_per_px: 100.0,
         top: 0.0,
@@ -684,7 +689,7 @@ mod tests {
         sheet.segments = worked.collect();
         let input = |seq| Mark {
             take: take(),
-            what: Marked::Input { seq },
+            what: MarkTarget::Input { seq },
         };
         let beside = |seq, on| {
             let mark = sheet.frame_beside(Some(input(seq)), on)?;

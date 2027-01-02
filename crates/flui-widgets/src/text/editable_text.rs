@@ -39,6 +39,7 @@ use flui_platform::text::store::{Correction, OwnerCalls, TextInputOptions};
 use flui_rendering::pipeline::PipelineCell;
 use flui_view::prelude::*;
 
+use crate::command_modifiers::command_modifiers;
 use crate::interaction::actions::{
     ActionChain, ActivateIntent, ActivationPressIntent, AppleTextKeyIntent,
     CopySelectionTextIntent, CutInFieldIntent, DismissIntent, EnclosingActions, FocusRecord,
@@ -46,7 +47,6 @@ use crate::interaction::actions::{
     layered_chain, shared_action,
 };
 use crate::scroll::ScrollReveal;
-use crate::support::command_modifiers;
 use crate::text::anchor::{AnchorClaims, AnchoredPlaces, TextAnchor};
 use crate::text::controller::TextEditingController;
 use crate::text::placeholder_press::PlaceholderPress;
@@ -57,6 +57,7 @@ use crate::text::text_store::EditableTextStore;
 use crate::{ScrollController, SelectionHandles};
 use flui_view::handler::ref_callback;
 mod apple_keys;
+mod autofill;
 mod clipboard;
 mod cursor_area;
 mod drag_claim;
@@ -76,7 +77,8 @@ mod pointer;
 mod press;
 mod view_state;
 use crate::text::{MagnifierChoice, MenuSettings, ShowSelectionMenu};
-use apple_keys::{AppleTextKeys, Killed};
+use apple_keys::{AppleTextKeys, KilledText};
+use autofill::{AutofillParts, FieldAutofill};
 use cursor_area::CursorAreaLoop;
 pub(super) use edit_commands::FieldCommands;
 use edit_commands::{HistoryAction, SelectAllTextAction};
@@ -777,7 +779,7 @@ pub struct EditableTextState {
     /// Made once, with the pipeline.
     key_rules: OnceCell<Rc<KeyRules>>,
     /// What Ctrl+K took out, kept though the chords' action is recorded anew.
-    killed: Rc<RefCell<Killed>>,
+    killed_text: Rc<RefCell<KilledText>>,
     /// The node this field's node hangs under — the nearest enclosing focus
     /// parent at mount, or the root scope's backing node. Detached from in
     /// `dispose`.
@@ -951,6 +953,8 @@ pub struct EditableTextState {
     platform_selection: Rc<PlatformSelection>,
     /// The misspelled words of the field, which its paint underlines.
     spelling: Rc<FieldSpelling>,
+    /// The field's offer to the system that fills fields.
+    autofill: FieldAutofill,
 }
 
 impl std::fmt::Debug for EditableTextState {
@@ -994,6 +998,7 @@ impl StatefulView for EditableText {
         });
         EditableTextState {
             spelling,
+            autofill: FieldAutofill::default(),
             focus_node: Rc::clone(&focus_node),
             chip_reveal,
             page_reveal,
@@ -1009,7 +1014,7 @@ impl StatefulView for EditableText {
             press_probe: Rc::new(RefCell::new(None)),
             pipeline_owner: None,
             key_rules: OnceCell::new(),
-            killed: Rc::default(),
+            killed_text: Rc::default(),
             parent: None,
             controller,
             controller_listener_id: None,
@@ -1068,12 +1073,12 @@ impl EditableText {
 }
 
 impl EditableTextState {
-    /// Follows the overlay the touch handles go in, the vsync that times
+    /// Follows the overlay the touch handles go in, the registry that times
     /// the caret's, and the gesture arena the long press competes in.
     fn follow_handle_scope(&mut self, ctx: &dyn LifecycleContext) {
         self.touch_handles.set_scope(
             crate::Overlay::maybe_of(ctx),
-            flui_view::environment::VsyncScope::maybe_of(ctx),
+            flui_view::environment::AnimationRegistryScope::maybe_of(ctx),
             ctx.haptics(),
         );
         let policy = flui_view::environment::GesturePolicy::of(ctx);
@@ -1089,6 +1094,23 @@ impl EditableTextState {
                     drag.set(None);
                 }
             }),
+        );
+    }
+
+    /// Offer the field to the system while it names what it may be filled
+    /// with.
+    fn follow_autofill(&mut self) {
+        let wanted = self.text_input.get().autofill.is_some();
+        self.autofill.follow(
+            wanted,
+            &AutofillParts {
+                handle: self.ime_handle.as_ref(),
+                store: self.text_store.as_ref(),
+                controller: &self.controller,
+                focus_node: &self.observed_focus_node,
+                enabled: &self.accepts_semantics_actions,
+                read_only: &self.read_only,
+            },
         );
     }
 
@@ -1263,7 +1285,7 @@ impl EditableTextState {
             obscure: Rc::clone(&self.obscure),
             rules: self.key_rules(),
             edits: self.edit_observer(),
-            killed: Rc::clone(&self.killed),
+            killed_text: Rc::clone(&self.killed_text),
         }
     }
 

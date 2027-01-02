@@ -131,15 +131,17 @@ impl PendingClose {
   only: a cancelled log-off withdraws `SessionEnd`, and the user's earlier `User` close stays
   pending.
 - **Where the platform cannot wait** (`can_veto(reason) == false`: a session that is already ending,
-  the web, Android, iOS), holds are not consulted; only the framework's flush writes what was
+  the web, Android, iOS), holds refuse nothing (a browser asks its user while there is one,
+  ADR-0645); only the framework's flush writes what was
   published, and a document hidden or paused writes at once.
 
 ### §3. Transitions signal the owner and settle on its turn
 
 A transition (a close recorded, withdrawn or due; a write finished) commits its state, releases its
-borrow or lock, and calls `OwnerNotify` with a `LifecycleEvent` (`CloseChanged`, `CloseDue`,
+borrow or lock, and calls `OwnerNotify` with a `LifecycleEvent` (`CloseChanged`, `CloseDue`, `HoldsChanged`,
 `FlushChanged`). The callback only signals: it wakes the owner's loop. On its turn the owner calls
-`CloseGuardSource::settle` and `FlushHost::settle`, which hand back the due close and the wakers of
+`CloseGuardSource::settle` and `FlushHost::settle`, which hand back the due close, whether the
+presentation came to hold anything or holds nothing any more (its window is told, ADR-0645), and the wakers of
 the futures the change resolved; the owner carries the close out and wakes the wakers itself, one by
 one, inside its containment boundary. A signal that cannot be delivered (`Undeliverable`) loses
 nothing: the transition stays recorded and the next settle finds it. A waker that panics loses
@@ -259,7 +261,7 @@ it, `CloseGuardSource` takes its `OwnerNotify` and calls it outside its state, a
 
 ### Confirmation
 
-- §2, §3 (`crates/flui-view/tests/lifecycle_tests.rs`): `a_hold_and_a_decision_refuse_by_reason`,
+- §2, §3 (`crates/flui-view/tests/element_lifecycle.rs`): `a_hold_and_a_decision_refuse_by_reason`,
   `a_repeated_request_records_one_close`, `releasing_the_last_hold_queues_one_close`,
   `a_recorded_close_runs_when_the_last_hold_goes_unless_kept_open`,
   `discarding_a_recorded_close_makes_it_due`, `a_cancelled_logoff_withdraws_only_the_session_entry`,

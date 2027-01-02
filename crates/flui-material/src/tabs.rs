@@ -5,7 +5,7 @@ use std::any::Any;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use flui_sdk::animation::Vsync;
+use flui_sdk::animation::AnimationRegistry;
 use flui_sdk::foundation::panic::FirstPanic;
 use flui_sdk::foundation::{CreationSite, TextDirection};
 use flui_sdk::foundation::{Listenable, Subscription};
@@ -16,7 +16,7 @@ use flui_sdk::painting::typography::TextStyle;
 use flui_sdk::painting::{CustomPaintContext, CustomPainter};
 use flui_sdk::rendering::objects::{CrossAxisAlignment, MainAxisSize};
 use flui_sdk::semantics::{SemanticsAnchor, SemanticsRole};
-use flui_sdk::view::environment::VsyncScope;
+use flui_sdk::view::environment::AnimationRegistryScope;
 use flui_sdk::view::handler::{ValueCallback, value_callback};
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{BoxedView, RebuildHandle};
@@ -492,8 +492,8 @@ pub struct TabBarState {
     listener_id: RefCell<Option<Subscription>>,
     rebuild: RebuildHandle,
     /// The ambient clock the controller's position runs on, `None` with no
-    /// `VsyncScope` above; re-read in `did_change_dependencies`.
-    vsync: Option<Vsync>,
+    /// `AnimationRegistryScope` above; re-read in `did_change_dependencies`.
+    animation_registry: Option<AnimationRegistry>,
     /// This bar's registration of that clock with the subscribed controller.
     clock: RefCell<Option<ClockLease>>,
     /// The anchor each tab's node declares, made with the subscribed
@@ -525,7 +525,7 @@ impl StatefulView for TabBar {
             controller: RefCell::new(None),
             listener_id: RefCell::new(None),
             rebuild: ctx.rebuild_handle(),
-            vsync: VsyncScope::maybe_of(ctx),
+            animation_registry: AnimationRegistryScope::maybe_of(ctx),
             clock: RefCell::new(None),
             companion: RefCell::new(None),
         }
@@ -574,7 +574,7 @@ impl TabBarState {
                 rebuild.schedule(flui_sdk::view::RebuildReason::AnimationTick);
             });
             *self.listener_id.borrow_mut() = Some(listening);
-            let lease = resolved.lease_clock(self.vsync.clone());
+            let lease = resolved.lease_clock(self.animation_registry.clone());
             let _previous_lease = self.clock.borrow_mut().replace(lease);
             let _prev = self.controller.borrow_mut().replace(resolved.clone());
 
@@ -599,9 +599,9 @@ impl ViewState<TabBar> for TabBarState {
     /// Follows a replaced ambient clock, rebinding the subscribed
     /// controller's position to it.
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        self.vsync = VsyncScope::maybe_of(ctx);
+        self.animation_registry = AnimationRegistryScope::maybe_of(ctx);
         if let Some(clock) = self.clock.get_mut() {
-            clock.set(self.vsync.clone());
+            clock.set(self.animation_registry.clone());
         }
     }
 
@@ -703,22 +703,20 @@ impl ViewState<TabBar> for TabBarState {
                 .bottom(0.0)
                 .height(view.indicator_weight);
 
-        let mut layers = Vec::with_capacity(3);
-        if resolved.divider_height > 0.0 && resolved.divider_color != Color::TRANSPARENT {
-            let divider = Positioned::new(
-                Container::new()
-                    .color(resolved.divider_color)
-                    .height(resolved.divider_height),
-            )
-            .left(0.0)
-            .right(0.0)
-            .bottom(0.0);
-            layers.push(divider.boxed());
-        }
-        layers.push(row.boxed());
-        layers.push(indicator.boxed());
+        let divider = (resolved.divider_height > 0.0
+            && resolved.divider_color != Color::TRANSPARENT)
+            .then(|| {
+                Positioned::new(
+                    Container::new()
+                        .color(resolved.divider_color)
+                        .height(resolved.divider_height),
+                )
+                .left(0.0)
+                .right(0.0)
+                .bottom(0.0)
+            });
 
-        let bar = SizedBox::height(height).child(Stack::new(layers));
+        let bar = SizedBox::height(height).child(Stack::new((divider, row, indicator)));
         Semantics::new()
             .role(SemanticsRole::TabList)
             .container(true)

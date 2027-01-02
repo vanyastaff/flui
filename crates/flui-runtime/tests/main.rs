@@ -86,7 +86,7 @@ mod error_view;
 mod agent_queued;
 #[path = "contracts/agent_service.rs"]
 mod agent_service;
-#[path = "support/agent_wire.rs"]
+#[path = "common/agent_wire.rs"]
 mod agent_wire;
 #[path = "contracts/agent_withdrawal.rs"]
 mod agent_withdrawal;
@@ -150,12 +150,10 @@ mod input_tap;
 #[path = "contracts/io_runtime.rs"]
 #[cfg(not(target_arch = "wasm32"))]
 mod io_runtime;
+#[path = "contracts/later_tick.rs"]
+mod later_tick;
 #[path = "contracts/motion_tracks.rs"]
 mod motion_tracks;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "contracts/not_shown_retry.rs"]
 mod not_shown_retry;
 #[path = "contracts/numeric_text_answers.rs"]
@@ -178,6 +176,8 @@ mod owner_publication;
 mod owner_registry;
 #[path = "contracts/owner_sampling.rs"]
 mod owner_sampling;
+#[path = "contracts/painted_text.rs"]
+mod painted_text;
 #[path = "contracts/quit_consultation.rs"]
 mod quit_consultation;
 #[path = "contracts/recovered_panic_context.rs"]
@@ -199,7 +199,7 @@ mod window_background;
 
 /// The vsync these contracts deliver frames at: past the last instant the clock represents, so the
 /// pump runs each frame at its host's own reading, as when no vsync is reported. None of them
-/// resamples pointer motion. `frame_clock` pins what a representable vsync does.
+/// follows a finger. `frame_clock` pins what a representable vsync does.
 pub(crate) const VSYNC: flui_platform::EventTime = flui_platform::EventTime::from_nanos(u64::MAX);
 
 /// Window metrics from a logical size and scale, as a platform reports them.

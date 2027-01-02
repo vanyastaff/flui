@@ -16,11 +16,11 @@ fn main() {
 }
 
 #[cfg(target_os = "linux")]
-#[path = "support/weston_x11.rs"]
+#[path = "common/weston_x11.rs"]
 mod weston_x11;
 
 #[cfg(target_os = "linux")]
-#[path = "support/wayland_clients.rs"]
+#[path = "common/wayland_clients.rs"]
 mod wayland_clients;
 
 #[cfg(target_os = "linux")]
@@ -33,7 +33,7 @@ mod cases {
     };
     use flui_native::testing::wayland::selection_offers_concealed_hint;
     use flui_native::{ExpiredClear, ExpiredEntry, Platform as _};
-    use flui_platform::transfer::data::{Mime, TransferLimits, TransferPayload};
+    use flui_platform::transfer::{Mime, TransferLimits, TransferPayload};
     use flui_platform::{
         ClipboardAsk, ClipboardError, ClipboardExpiry, ClipboardFormat, ClipboardPayloadRead,
         ClipboardWrite,

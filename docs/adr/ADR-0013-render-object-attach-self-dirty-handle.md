@@ -36,8 +36,8 @@ consumed exactly once, either by reattaching (fresh epochs) or by releasing for 
 Neither method runs per frame.
 
 **D2 — The render object never sees a ticker.** `attach` carries only the self-dirty handle —
-never a scheduler, ticker provider or vsync. The owning view creates the `AnimationController`
-(where every other animated widget reaches its vsync) and passes it into the render object's
+never a scheduler, ticker provider or registry. The owning view creates the `AnimationController`
+(where every other animated widget reaches its registry) and passes it into the render object's
 constructor, mirroring Flutter's `vsync:`-at-construction. The render object treats it as a
 `Listenable`. `flui-rendering` takes no dependency on `flui-scheduler` or `flui-animation`.
 

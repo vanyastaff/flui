@@ -8,7 +8,7 @@ use std::{
 
 use super::{
     Point, Size, Vec2,
-    traits::{CoordinateSpace, NumericUnit},
+    coordinate::{CoordinateSpace, NumericUnit},
 };
 
 /// An immutable 2D offset in Cartesian coordinates.
@@ -746,7 +746,7 @@ impl<T: CoordinateSpace> Default for Offset<T> {
 // Along trait - Axis-based access
 // ============================================================================
 
-impl<T: CoordinateSpace> super::traits::Along for Offset<T> {
+impl<T: CoordinateSpace> super::coordinate::Along for Offset<T> {
     type Unit = T;
 
     #[inline]
@@ -774,9 +774,9 @@ impl<T: CoordinateSpace> super::traits::Along for Offset<T> {
 // Half trait - Compute half value
 // ============================================================================
 
-impl<T: CoordinateSpace> super::traits::Half for Offset<T>
+impl<T: CoordinateSpace> super::coordinate::Half for Offset<T>
 where
-    T: super::traits::Half,
+    T: super::coordinate::Half,
 {
     #[inline]
     fn half(self) -> Self {
@@ -793,9 +793,9 @@ where
 // IsZero trait - Zero check
 // ============================================================================
 
-impl<T: CoordinateSpace> super::traits::IsZero for Offset<T>
+impl<T: CoordinateSpace> super::coordinate::IsZero for Offset<T>
 where
-    T: super::traits::IsZero,
+    T: super::coordinate::IsZero,
 {
     #[inline]
     fn is_zero(&self) -> bool {
@@ -807,9 +807,9 @@ where
 // Double trait - Compute double value
 // ============================================================================
 
-impl<T: CoordinateSpace> super::traits::Double for Offset<T>
+impl<T: CoordinateSpace> super::coordinate::Double for Offset<T>
 where
-    T: super::traits::Double,
+    T: super::coordinate::Double,
 {
     #[inline]
     fn double(self) -> Self {
@@ -824,9 +824,9 @@ where
 // ApproxEq trait - Approximate equality for floating-point
 // ============================================================================
 
-impl<T: CoordinateSpace> super::traits::ApproxEq for Offset<T>
+impl<T: CoordinateSpace> super::coordinate::ApproxEq for Offset<T>
 where
-    T: super::traits::ApproxEq,
+    T: super::coordinate::ApproxEq,
 {
     #[inline]
     fn approx_eq_eps(&self, other: &Self, epsilon: f64) -> bool {
@@ -838,9 +838,9 @@ where
 // Sign trait - Sign operations
 // ============================================================================
 
-impl<T: NumericUnit> super::traits::Sign for Offset<T>
+impl<T: NumericUnit> super::coordinate::Sign for Offset<T>
 where
-    T: super::traits::Sign,
+    T: super::coordinate::Sign,
 {
     #[inline]
     fn is_positive(&self) -> bool {

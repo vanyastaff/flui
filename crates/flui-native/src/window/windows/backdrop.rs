@@ -34,7 +34,6 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::Controls::MARGINS;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::core::w;
 
 use super::WindowsWindow;
@@ -57,7 +56,7 @@ use crate::version::gate::Since;
 /// use flui_native::os::windows::{WindowsBackdrop, WindowsWindowExt};
 /// use flui_native::{HostWindow, headless_platform};
 /// use flui_platform::WindowOptions;
-/// use flui_testing::window_handler::RecordingWindowHandler;
+/// use flui_platform::testing::RecordingWindowHandler;
 ///
 /// /// Mica behind the window, if it is a Win32 window that took it.
 /// fn mica(window: &dyn HostWindow) -> bool {
@@ -605,9 +604,7 @@ impl Win32Window<'_> {
     /// The window is closed.
     pub fn dpi(self) -> Result<u32, Win32WindowError> {
         let hwnd = self.live()?;
-        // SAFETY: takes the live handle by value; `0` means it names no
-        // window, which `live` ruled out unless it closed in between.
-        match unsafe { GetDpiForWindow(hwnd) } {
+        match self.0.dpi_api().window_dpi(hwnd) {
             0 => Err(Win32WindowError::CLOSED),
             dpi => Ok(dpi),
         }
@@ -660,12 +657,12 @@ mod material_tests {
 
     use std::rc::Rc;
 
+    use flui_platform::testing::{HandlerCall, RecordingWindowHandler};
     use flui_platform::{
         AdmissionError, ApplyError, Availability, CommandRefusal, PlatformFailure, Unsupported,
         UnsupportedReason, WindowCommand, WindowMaterial, WindowOptions,
     };
     use flui_testing::window_commands::AdmitAndApply as _;
-    use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{DWMSBT_AUTO, DWMSBT_MAINWINDOW};
 

@@ -23,14 +23,14 @@ type On = Option<PopupId>;
 pub(super) struct AgentSurfaces {
     /// The contacts and gestures under way, and the corner the popup's page had last: a page that
     /// left the tree has none. What a lease holds bounds them.
-    begun: SmallVec<[Begun; 1]>,
+    begun_gestures: SmallVec<[BegunGesture; 1]>,
     /// The surface the agent's cursor is on, once it was somewhere. The agent is one device, and
     /// its mice and pens one cursor, as a system's are. With the source it was moved by, whose hover ends.
     cursor: Option<(On, PointerSource)>,
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Begun {
+struct BegunGesture {
     pointer: PointerId,
     course: Course,
     on: On,
@@ -72,8 +72,8 @@ impl AgentSurfaces {
             && step != Step::Begins
             && let Some(at) = self.position(event, course)
         {
-            let begun = self.begun[at];
-            return Aim::On(begun.on, begun.corner);
+            let begun_gesture = self.begun_gestures[at];
+            return Aim::On(begun_gesture.on, begun_gesture.corner);
         }
         match event.position() {
             Some(position) => Aim::At(position),
@@ -93,7 +93,7 @@ impl AgentSurfaces {
         let popup = on.map(|(popup, _)| popup);
         if let (Some((course, step)), Some(pointer)) = (course_of(event), event.pointer_id()) {
             let at = self.position(event, course);
-            let began = at.map(|at| self.begun.remove(at)).is_some();
+            let began = at.map(|at| self.begun_gestures.remove(at)).is_some();
             let opens = match step {
                 Step::Begins => true,
                 // A pointer moves with no contact as well. A gesture that goes on with none open opens it,
@@ -102,7 +102,7 @@ impl AgentSurfaces {
                 Step::Ends => false,
             };
             if opens {
-                self.begun.push(Begun {
+                self.begun_gestures.push(BegunGesture {
                     pointer,
                     course,
                     on: popup,
@@ -136,9 +136,9 @@ impl AgentSurfaces {
 
     fn position(&self, event: &PointerEvent, course: Course) -> Option<usize> {
         let pointer = event.pointer_id()?;
-        self.begun
-            .iter()
-            .position(|begun| (begun.pointer, begun.course) == (pointer, course))
+        self.begun_gestures.iter().position(|begun_gesture| {
+            (begun_gesture.pointer, begun_gesture.course) == (pointer, course)
+        })
     }
 }
 

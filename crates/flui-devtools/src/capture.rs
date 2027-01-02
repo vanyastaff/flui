@@ -36,7 +36,7 @@
 
 mod telemetry;
 
-pub use telemetry::{FrameOutcome, ProducedFrame};
+pub use telemetry::{PresentationOutcome, ProducedFrame};
 
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
@@ -771,11 +771,11 @@ struct FrameState {
     runtime: Option<u64>,
     period: Option<Duration>,
     outermost: bool,
-    ended: Vec<Ended>,
+    finished_phases: Vec<FinishedPhase>,
 }
 
 /// A phase or segment that ended inside a frame, until the frame closes and names its runtime.
-struct Ended {
+struct FinishedPhase {
     target: &'static str,
     name: &'static str,
     phase: Option<Phase>,
@@ -796,7 +796,7 @@ struct SpanVisit {
 struct SegmentPresentation(Option<u64>);
 
 /// A span whose measurement is over; entering a retained clone again cannot restart it.
-struct Closed;
+struct ClosedSpan;
 
 /// Reads the `u64` fields the layer cares about.
 #[derive(Default)]
@@ -973,7 +973,7 @@ where
                     runtime: fields.runtime,
                     period: fields.period(),
                     outermost,
-                    ended: Vec::new(),
+                    finished_phases: Vec::new(),
                 },
             );
         } else if is_segment(metadata) {
@@ -1014,7 +1014,7 @@ where
         if !is_segment(metadata) && Phase::of(metadata).is_none() {
             return;
         }
-        if slot_has::<Closed, S>(&span, owner) {
+        if slot_has::<ClosedSpan, S>(&span, owner) {
             return;
         }
         // Only spans inside an entered frame count: a phase outside any frame is not a frame.
@@ -1082,18 +1082,18 @@ where
         let visit = match last {
             Some(true) => {
                 let visit = slot_take::<SpanVisit, S>(&span, owner);
-                slot_put(&span, owner, Closed);
+                slot_put(&span, owner, ClosedSpan);
                 visit
             }
             Some(false) => None,
             // Covered or unowned visits must not become new work later.
             None => {
-                slot_put(&span, owner, Closed);
+                slot_put(&span, owner, ClosedSpan);
                 None
             }
         };
         let Some(visit) = visit else { return };
-        let ended = Ended {
+        let finished_phase = FinishedPhase {
             target: metadata.target(),
             name: metadata.name(),
             phase,
@@ -1104,7 +1104,7 @@ where
         };
         if let Some(frame) = owning_frame(&span) {
             slot_modify(&frame, owner, |state: &mut FrameState| {
-                state.ended.push(ended);
+                state.finished_phases.push(finished_phase);
             });
         }
     }
@@ -1129,17 +1129,19 @@ impl CaptureLayer {
         let Some(start) = state.start else { return };
         let epoch = self.capture.shared.epoch;
         let runtime = state.runtime.and_then(UiRuntimeId::from_u64);
-        let span_of = |ended: &Ended| CapturedSpan {
-            target: ended.target,
-            name: ended.name,
-            phase: ended.phase,
+        let span_of = |finished_phase: &FinishedPhase| CapturedSpan {
+            target: finished_phase.target,
+            name: finished_phase.name,
+            phase: finished_phase.phase,
             partition: Partition::new(
                 runtime,
-                ended.presentation.and_then(PresentationId::from_u64),
+                finished_phase
+                    .presentation
+                    .and_then(PresentationId::from_u64),
             ),
-            start: ended.start.saturating_duration_since(epoch),
-            duration: ended.duration,
-            thread: ended.thread,
+            start: finished_phase.start.saturating_duration_since(epoch),
+            duration: finished_phase.duration,
+            thread: finished_phase.thread,
         };
         let frame = CapturedFrame {
             span: CapturedSpan {
@@ -1152,7 +1154,7 @@ impl CaptureLayer {
                 thread: state.thread,
             },
             period: state.period,
-            spans: state.ended.iter().map(span_of).collect(),
+            spans: state.finished_phases.iter().map(span_of).collect(),
             outermost: state.outermost,
         };
         self.capture.publish(frame);
@@ -1699,7 +1701,7 @@ mod tests {
         let frame = &first[0];
         assert_eq!(frame.partition(), Partition::new(Some(r1), Some(p1)));
         assert_eq!(frame.number().get(), 1);
-        assert_eq!(frame.outcome(), FrameOutcome::Presented);
+        assert_eq!(frame.outcome(), PresentationOutcome::Presented);
         assert_eq!(frame.segment(), Duration::from_micros(900));
         assert_eq!(
             [

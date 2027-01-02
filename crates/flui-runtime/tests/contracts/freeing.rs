@@ -11,7 +11,7 @@ use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 use flui_runtime::frame_failure::{FailureDisposition, FrameFailureHandler, FrameFailureKind};
 use flui_runtime::sink::SubmitVerdict;
 use flui_runtime::testing::ScriptedSink;
-use flui_runtime::ui_runtime::{FreeBudget, Freed, UiRuntime};
+use flui_runtime::ui_runtime::{FreeBudget, FreeingProgress, UiRuntime};
 use flui_view::{
     BoxedView, BuildContext, GlobalKey, IntoView, KeyLookup, LifecycleContext, RebuildHandle,
     RebuildReason, StatefulView, StatelessView, UnmountHook, View, ViewExt, ViewState,
@@ -36,14 +36,14 @@ fn logging(log: &Log, entry: &'static str) -> OnDrop {
 
 /// What the root shows and its handle to build again.
 #[derive(Clone)]
-struct Shown {
+struct RootContents {
     rows: Rc<RefCell<Vec<BoxedView>>>,
     handle: Rc<RefCell<Option<RebuildHandle>>>,
     key: GlobalKey<Root>,
     builds: Rc<Cell<u32>>,
 }
 
-impl Shown {
+impl RootContents {
     fn new(rows: Vec<BoxedView>) -> Self {
         Self {
             rows: Rc::new(RefCell::new(rows)),
@@ -67,7 +67,7 @@ impl Shown {
 }
 
 #[derive(Clone)]
-struct Root(Shown);
+struct Root(RootContents);
 
 struct RootState;
 
@@ -151,20 +151,20 @@ impl TreeObserver for Unmounts {
     }
 }
 
-/// A runtime that shows `shown` after its first frame.
-fn runtime(shown: &Shown) -> UiRuntime {
+/// A runtime that shows `root_contents` after its first frame.
+fn runtime(root_contents: &RootContents) -> UiRuntime {
     show(
         crate::owner_publication::runtime_with_wake(Arc::new(|| {})),
-        shown,
+        root_contents,
     )
 }
 
-/// `runtime` after its first frame, which shows `shown`. Each of its operations destroys all
-/// that waits, however slow the machine; a test of the portions sets its own budget.
-fn show(mut runtime: UiRuntime, shown: &Shown) -> UiRuntime {
+/// `runtime` after its first frame, which shows `root_contents`. Each of its operations destroys
+/// all that waits, however slow the machine; a test of the portions sets its own budget.
+fn show(mut runtime: UiRuntime, root_contents: &RootContents) -> UiRuntime {
     runtime.set_free_budget(FreeBudget::EVERYTHING);
     runtime
-        .attach_root_widget(&Root(shown.clone()))
+        .attach_root_widget(&Root(root_contents.clone()))
         .expect("mount the root");
     assert!(pump(&mut runtime, &mut ScriptedSink::always_presents()));
     runtime
@@ -197,13 +197,13 @@ fn a_removed_view_is_destroyed_after_the_scene_is_handed_over() {
         SubmitVerdict::Failed,
     ] {
         let log = Log::default();
-        let shown = Shown::new(vec![row(&log, logging(&log, "view"))]);
-        let mut runtime = runtime(&shown);
+        let root_contents = RootContents::new(vec![row(&log, logging(&log, "view"))]);
+        let mut runtime = runtime(&root_contents);
         runtime
             .widgets()
             .install_tree_observer(Rc::new(Unmounts(Rc::clone(&log))));
 
-        shown.clear();
+        root_contents.clear();
         let _ = pump(&mut runtime, &mut sink(&log, verdict));
         assert_eq!(
             *log.borrow(),
@@ -235,13 +235,13 @@ fn a_late_destructor_that_panics_fails_no_frame() {
             panic!("the view's destructor fails");
         }))
     };
-    let shown = Shown::new(vec![
+    let root_contents = RootContents::new(vec![
         row(&Log::default(), logging(&log, "first")),
         row(&Log::default(), failing()),
         row(&Log::default(), failing()),
         row(&Log::default(), logging(&log, "last")),
     ]);
-    let mut runtime = runtime(&shown);
+    let mut runtime = runtime(&root_contents);
     let reports: Rc<RefCell<Vec<(&str, String)>>> = Rc::default();
     let seen = Rc::clone(&reports);
     runtime.set_frame_failure_detail(flui_runtime::frame_failure::FrameFailureDetail::Verbatim);
@@ -260,7 +260,7 @@ fn a_late_destructor_that_panics_fails_no_frame() {
         seen.borrow_mut().push((*destroyed, message.to_string()));
     })));
 
-    shown.clear();
+    root_contents.clear();
     let mut sink = ScriptedSink::always_presents();
     let (shown_frame, traced) =
         flui_testing::log_capture::capture(|| pump(&mut runtime, &mut sink));
@@ -286,11 +286,11 @@ fn a_late_destructor_that_panics_fails_no_frame() {
         )]
     );
 
-    shown
+    root_contents
         .rows
         .borrow_mut()
         .push(SizedBox::new(10.0, 10.0).boxed());
-    shown.build_again();
+    root_contents.build_again();
     assert!(pump(&mut runtime, &mut sink), "and so is the next");
 }
 
@@ -298,19 +298,22 @@ fn a_late_destructor_that_panics_fails_no_frame() {
 /// schedules a build, which the next frame runs.
 #[test]
 fn a_late_destructor_may_come_back_to_the_tree() {
-    let shown = Shown::new(Vec::new());
+    let root_contents = RootContents::new(Vec::new());
     let found: Rc<Cell<Option<KeyLookup>>> = Rc::default();
     let late = {
-        let (shown, found) = (shown.clone(), Rc::clone(&found));
+        let (root_contents, found) = (root_contents.clone(), Rc::clone(&found));
         OnDrop(Box::new(move || {
-            found.set(Some(shown.key.current_element()));
-            shown.build_again();
+            found.set(Some(root_contents.key.current_element()));
+            root_contents.build_again();
         }))
     };
-    shown.rows.borrow_mut().push(row(&Log::default(), late));
-    let mut runtime = runtime(&shown);
+    root_contents
+        .rows
+        .borrow_mut()
+        .push(row(&Log::default(), late));
+    let mut runtime = runtime(&root_contents);
 
-    shown.clear();
+    root_contents.clear();
     let mut sink = ScriptedSink::always_presents();
     let _ = pump(&mut runtime, &mut sink);
     assert!(
@@ -318,28 +321,32 @@ fn a_late_destructor_may_come_back_to_the_tree() {
         "the root is found by its key: {:?}",
         found.get()
     );
-    let builds = shown.builds.get();
+    let builds = root_contents.builds.get();
     let _ = pump(&mut runtime, &mut sink);
-    assert_eq!(shown.builds.get(), builds + 1, "the build it asked for ran");
+    assert_eq!(
+        root_contents.builds.get(),
+        builds + 1,
+        "the build it asked for ran"
+    );
 }
 
 /// A close destroys the views it removes before the presentation's owners are gone.
 #[test]
 fn a_close_destroys_what_it_removes_while_its_trees_stand() {
     let log = Log::default();
-    let shown = Shown::new(Vec::new());
+    let root_contents = RootContents::new(Vec::new());
     let late = {
-        let (log, shown) = (Rc::clone(&log), shown.clone());
+        let (log, root_contents) = (Rc::clone(&log), root_contents.clone());
         OnDrop(Box::new(move || {
             // Its owner is there to take the request; there is no element left to build.
-            shown.build_again();
+            root_contents.build_again();
             log.borrow_mut().push("view");
         }))
     };
-    shown.rows.borrow_mut().push(row(&log, late));
-    let mut runtime = runtime(&shown);
+    root_contents.rows.borrow_mut().push(row(&log, late));
+    let mut runtime = runtime(&root_contents);
     // The view the test built holds nothing the elements share.
-    shown.rows.borrow_mut().clear();
+    root_contents.rows.borrow_mut().clear();
 
     assert!(runtime.close_presentation_entered(runtime.presentation_id()));
     assert_eq!(*log.borrow(), ["dispose", "hook", "state", "view"]);
@@ -402,17 +409,17 @@ impl StatelessView for Nested {
 fn a_nested_view_is_destroyed_one_level_at_a_time() {
     const LEVELS: u32 = 100;
     let depth = Rc::new(Depth::default());
-    let shown = Shown::new(Vec::new());
+    let root_contents = RootContents::new(Vec::new());
     let mut nested = SizedBox::new(10.0, 10.0).boxed();
     for level in 0..LEVELS {
         let key = (level == LEVELS / 2).then(GlobalKey::new);
         nested = Nested::new(&depth, nested, key).boxed();
     }
-    shown.rows.borrow_mut().push(nested);
-    let mut runtime = runtime(&shown);
+    root_contents.rows.borrow_mut().push(nested);
+    let mut runtime = runtime(&root_contents);
     assert_eq!(depth.destroyed.get(), 0);
 
-    shown.clear();
+    root_contents.clear();
     let _ = pump(&mut runtime, &mut ScriptedSink::always_presents());
     assert_eq!(depth.destroyed.get(), LEVELS);
     assert_eq!(depth.most.get(), 1);
@@ -455,23 +462,23 @@ fn every_turn_frees_what_left_the_trees() {
         ]
     };
 
-    let shown = Shown::new(rows());
-    let mut detached = runtime(&shown);
-    shown.rows.borrow_mut().clear();
+    let root_contents = RootContents::new(rows());
+    let mut detached = runtime(&root_contents);
+    root_contents.rows.borrow_mut().clear();
     detached.enter(|runtime| runtime.widgets().detach_root_widget());
     assert!(log.borrow().is_empty(), "nothing is destroyed yet");
     detached.pump_background();
     assert_eq!(*log.borrow(), ["view", "render object"]);
     log.borrow_mut().clear();
 
-    let shown = Shown::new(rows());
-    let mut unwinding = runtime(&shown);
+    let root_contents = RootContents::new(rows());
+    let mut unwinding = runtime(&root_contents);
     unwinding
         .owner_frame()
         .post_frame_handle()
         .schedule(|_| panic!("the callback fails"))
         .expect("the owner takes it");
-    shown.clear();
+    root_contents.clear();
     let unwound = flui_foundation::panic::catch(|| {
         pump(&mut unwinding, &mut ScriptedSink::always_presents())
     })
@@ -500,20 +507,21 @@ fn a_close_that_fails_still_destroys_what_left_while_its_trees_stand() {
         }
     }
 
-    let shown = Shown::new(Vec::new());
+    let root_contents = RootContents::new(Vec::new());
     let found: Rc<RefCell<Vec<KeyLookup>>> = Rc::default();
     let late = || {
-        let (key, found) = (shown.key.clone(), Rc::clone(&found));
+        let (key, found) = (root_contents.key.clone(), Rc::clone(&found));
         OnDrop(Box::new(move || {
             found.borrow_mut().push(key.current_element());
         }))
     };
-    shown
-        .rows
-        .borrow_mut()
-        .extend([row(&Log::default(), late()), Fails.boxed(), painted(late())]);
-    let mut runtime = runtime(&shown);
-    shown.rows.borrow_mut().clear();
+    root_contents.rows.borrow_mut().extend([
+        row(&Log::default(), late()),
+        Fails.boxed(),
+        painted(late()),
+    ]);
+    let mut runtime = runtime(&root_contents);
+    root_contents.rows.borrow_mut().clear();
 
     let closing = runtime.presentation_id();
     let unwound = flui_foundation::panic::catch(|| runtime.close_presentation_entered(closing))
@@ -527,12 +535,12 @@ fn a_close_that_fails_still_destroys_what_left_while_its_trees_stand() {
 fn a_close_ends_with_the_panic_of_a_late_destructor() {
     let log = Log::default();
     let panics = OnDrop(Box::new(|| panic!("the view's destructor fails")));
-    let shown = Shown::new(vec![
+    let root_contents = RootContents::new(vec![
         row(&Log::default(), logging(&log, "other")),
         row(&Log::default(), panics),
     ]);
-    let mut runtime = runtime(&shown);
-    shown.rows.borrow_mut().clear();
+    let mut runtime = runtime(&root_contents);
+    root_contents.rows.borrow_mut().clear();
 
     let closing = runtime.presentation_id();
     let unwound = flui_foundation::panic::catch(|| runtime.close_presentation_entered(closing))
@@ -573,9 +581,9 @@ fn a_close_ends_with_the_dispose_that_failed_before_its_late_destructors() {
             panic!("the view's destructor fails");
         }))
     };
-    let shown = Shown::new(vec![Fails.boxed(), row(&Log::default(), late)]);
-    let mut runtime = runtime(&shown);
-    shown.rows.borrow_mut().clear();
+    let root_contents = RootContents::new(vec![Fails.boxed(), row(&Log::default(), late)]);
+    let mut runtime = runtime(&root_contents);
+    root_contents.rows.borrow_mut().clear();
 
     let closing = runtime.presentation_id();
     let unwound = flui_foundation::panic::catch(|| runtime.close_presentation_entered(closing))
@@ -585,13 +593,13 @@ fn a_close_ends_with_the_dispose_that_failed_before_its_late_destructors() {
 }
 
 /// `count` rows, each of which counts itself in the cell as its view is destroyed.
-fn counted(count: usize) -> (Shown, Rc<Cell<usize>>) {
+fn counted(count: usize) -> (RootContents, Rc<Cell<usize>>) {
     let destroyed = Rc::new(Cell::new(0));
     let rows = (0..count).map(|_| {
         let destroyed = Rc::clone(&destroyed);
         painted(OnDrop(Box::new(move || destroyed.set(destroyed.get() + 1))))
     });
-    (Shown::new(rows.collect()), destroyed)
+    (RootContents::new(rows.collect()), destroyed)
 }
 
 fn values(count: usize) -> FreeBudget {
@@ -605,10 +613,10 @@ fn values(count: usize) -> FreeBudget {
 /// of the two that hold it.
 #[test]
 fn what_a_portion_leaves_the_next_ones_free() {
-    let (shown, destroyed) = counted(3);
-    let mut runtime = runtime(&shown);
+    let (root_contents, destroyed) = counted(3);
+    let mut runtime = runtime(&root_contents);
     runtime.set_free_budget(values(1));
-    shown.clear();
+    root_contents.clear();
     assert!(pump(&mut runtime, &mut ScriptedSink::always_presents()));
     assert!(runtime.has_retired());
     let frame_asked = runtime.needs_redraw();
@@ -616,31 +624,38 @@ fn what_a_portion_leaves_the_next_ones_free() {
     let mut portions = 1;
     while runtime.has_retired() {
         let before = destroyed.get();
-        let freed = runtime.free_retired();
-        assert_eq!(freed == Freed::Waiting, runtime.has_retired());
+        let freeing_progress = runtime.free_retired();
+        assert_eq!(
+            freeing_progress == FreeingProgress::Waiting,
+            runtime.has_retired()
+        );
         assert!(destroyed.get() - before <= 1, "one value a portion");
         portions += 1;
     }
     assert_eq!((portions, destroyed.get()), (6, 3));
     assert_eq!(runtime.needs_redraw(), frame_asked, "no frame for it");
-    assert_eq!(runtime.free_retired(), Freed::All);
+    assert_eq!(runtime.free_retired(), FreeingProgress::All);
 }
 
 /// A portion whose time is over at once frees the 64 values it reads the clock after, and no
 /// more.
 #[test]
 fn a_portion_of_time_reads_its_clock_every_64_values() {
-    let (shown, destroyed) = counted(100);
-    let mut runtime = runtime(&shown);
+    let (root_contents, destroyed) = counted(100);
+    let mut runtime = runtime(&root_contents);
     runtime.set_free_budget(FreeBudget::Time(std::time::Duration::ZERO));
-    shown.clear();
+    root_contents.clear();
     assert!(pump(&mut runtime, &mut ScriptedSink::always_presents()));
     assert_eq!(destroyed.get(), 0, "64 of the 100 elements");
     let portions: Vec<_> =
         std::iter::from_fn(|| runtime.has_retired().then(|| runtime.free_retired())).collect();
     assert_eq!(
         portions,
-        [Freed::Waiting, Freed::Waiting, Freed::All],
+        [
+            FreeingProgress::Waiting,
+            FreeingProgress::Waiting,
+            FreeingProgress::All
+        ],
         "36 and 64 more of the render objects"
     );
     assert_eq!(destroyed.get(), 100);
@@ -649,10 +664,10 @@ fn a_portion_of_time_reads_its_clock_every_64_values() {
 /// An operation leaves at most 65 536 values of a tree waiting, whatever the budget.
 #[test]
 fn no_operation_leaves_more_than_the_bound_waiting() {
-    let shown = Shown::new(vec![SizedBox::new(1.0, 1.0).boxed(); 65_600]);
-    let mut runtime = runtime(&shown);
+    let root_contents = RootContents::new(vec![SizedBox::new(1.0, 1.0).boxed(); 65_600]);
+    let mut runtime = runtime(&root_contents);
     runtime.set_free_budget(values(1));
-    shown.clear();
+    root_contents.clear();
     assert!(pump(&mut runtime, &mut ScriptedSink::always_presents()));
     runtime.enter(|runtime| {
         assert_eq!(runtime.widgets().retired_count(), Some(65_535));
@@ -662,10 +677,10 @@ fn no_operation_leaves_more_than_the_bound_waiting() {
 /// A notice that memory is short destroys all that waits, whatever the budget.
 #[test]
 fn a_notice_that_memory_is_short_frees_everything() {
-    let (shown, destroyed) = counted(3);
-    let mut runtime = runtime(&shown);
+    let (root_contents, destroyed) = counted(3);
+    let mut runtime = runtime(&root_contents);
     runtime.set_free_budget(values(1));
-    shown.clear();
+    root_contents.clear();
     assert!(pump(&mut runtime, &mut ScriptedSink::always_presents()));
     assert_eq!(destroyed.get(), 0);
     let notice = flui_platform::HostNotice::MemoryPressure(
@@ -692,10 +707,10 @@ fn a_pump_that_leaves_values_waiting_asks_for_a_turn() {
                 }))
             },
         );
-        let (shown, _) = counted(3);
-        let mut runtime = show(empty, &shown);
+        let (root_contents, _) = counted(3);
+        let mut runtime = show(empty, &root_contents);
         runtime.set_free_budget(budget);
-        shown.clear();
+        root_contents.clear();
         turns.store(0, std::sync::atomic::Ordering::Relaxed);
         assert!(pump(&mut runtime, &mut ScriptedSink::always_presents()));
         let count = turns.load(std::sync::atomic::Ordering::Relaxed);
@@ -707,17 +722,17 @@ fn a_pump_that_leaves_values_waiting_asks_for_a_turn() {
 /// leaves a build another one asks for to the next frame.
 #[test]
 fn a_portion_of_its_own_contains_a_panic_and_wakes_for_a_build() {
-    let shown = Shown::new(Vec::new());
+    let root_contents = RootContents::new(Vec::new());
     let log = Log::default();
     let (first, last) = (logging(&log, "first"), logging(&log, "last"));
     let asks = {
-        let shown = shown.clone();
+        let root_contents = root_contents.clone();
         OnDrop(Box::new(move || {
             let _last = &last;
-            shown.build_again();
+            root_contents.build_again();
         }))
     };
-    shown.rows.borrow_mut().extend([
+    root_contents.rows.borrow_mut().extend([
         painted(first),
         painted(asks),
         painted(OnDrop(Box::new(|| {
@@ -730,7 +745,7 @@ fn a_portion_of_its_own_contains_a_panic_and_wakes_for_a_build() {
         crate::owner_publication::runtime_with_wake(Arc::new(move || {
             host_wakes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         })),
-        &shown,
+        &root_contents,
     );
     runtime.set_free_budget(values(1));
     let reports: Rc<Cell<u32>> = Rc::default();
@@ -742,15 +757,15 @@ fn a_portion_of_its_own_contains_a_panic_and_wakes_for_a_build() {
         ));
         seen.set(seen.get() + 1);
     })));
-    shown.clear();
+    root_contents.clear();
     let mut sink = ScriptedSink::always_presents();
     assert!(pump(&mut runtime, &mut sink));
     assert_eq!((reports.get(), log.borrow().len()), (0, 0));
-    let builds = shown.builds.get();
+    let builds = root_contents.builds.get();
 
     runtime.set_free_budget(FreeBudget::EVERYTHING);
     wakes.store(0, std::sync::atomic::Ordering::Relaxed);
-    assert_eq!(runtime.free_retired(), Freed::All);
+    assert_eq!(runtime.free_retired(), FreeingProgress::All);
     assert_eq!(reports.get(), 1);
     assert_eq!(*log.borrow(), ["last", "first"]);
     assert!(
@@ -758,16 +773,16 @@ fn a_portion_of_its_own_contains_a_panic_and_wakes_for_a_build() {
         "the host is woken for the build a destructor asked for"
     );
     let _ = pump(&mut runtime, &mut sink);
-    assert_eq!(shown.builds.get(), builds + 1);
+    assert_eq!(root_contents.builds.get(), builds + 1);
 }
 
 /// A close destroys what an earlier portion left waiting too.
 #[test]
 fn a_close_destroys_what_earlier_portions_left() {
-    let (shown, destroyed) = counted(3);
-    let mut runtime = runtime(&shown);
+    let (root_contents, destroyed) = counted(3);
+    let mut runtime = runtime(&root_contents);
     runtime.set_free_budget(values(1));
-    shown.clear();
+    root_contents.clear();
     assert!(pump(&mut runtime, &mut ScriptedSink::always_presents()));
     assert_eq!(destroyed.get(), 0);
     assert!(runtime.close_presentation_entered(runtime.presentation_id()));
@@ -789,10 +804,10 @@ fn the_owner_names_the_runtimes_that_have_something_to_free() {
     install(runtime(&kept));
     assert_eq!(owner.runtimes_to_free(), Ok(Vec::new()));
 
-    let (shown, _) = counted(1);
-    let mut leaves = runtime(&shown);
+    let (root_contents, _) = counted(1);
+    let mut leaves = runtime(&root_contents);
     leaves.set_free_budget(values(1));
-    shown.clear();
+    root_contents.clear();
     assert!(pump(&mut leaves, &mut ScriptedSink::always_presents()));
     let leaves = install(leaves);
     assert_eq!(owner.runtimes_to_free(), Ok(vec![leaves]));

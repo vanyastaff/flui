@@ -12,8 +12,8 @@ use flui_rendering::protocol::BoxProtocol;
 use flui_view::BoxedView;
 use flui_view::{ConfiguredView, RenderObjectContext, ViewSeq};
 
+use crate::generic_render_view::generic_render_view_element;
 use crate::localization::Directionality;
-use crate::support::generic_render_view_element;
 
 /// A flex along `direction` as a widget sets it up: its children are centered across it.
 const fn set_up(direction: FlexDirection) -> RenderFlex {

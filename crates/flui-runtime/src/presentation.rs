@@ -12,7 +12,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use flui_animation::__runtime::{VsyncDriver, VsyncRetirement};
+use flui_animation::__runtime::{AnimationRegistryDriver, AnimationRegistryRetirement};
 use flui_animation::{FrameTick, MotionClock};
 use flui_foundation::PresentationId;
 use flui_interaction::{
@@ -175,15 +175,21 @@ pub(crate) struct RuntimeCapabilities<'a> {
     pub(crate) drag: flui_interaction::drag::DragHandle,
 }
 
-/// Pointer interpolation policy owned by one presentation.
+/// Where a presentation puts what a finger drags.
+///
+/// Either way a route hears a contact once a frame with every reading, and the
+/// recognizers decide on the readings alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum PointerResampling {
-    /// Preserve ordinary frame coalescing without interpolation.
+    /// At the latest reading, which is older at one frame than at the next.
+    /// The default of a presentation built by hand, so that a headless test
+    /// reads back the positions it sent.
     #[default]
     Disabled,
-    /// Interpolate measured samples at the owner's frame time with the
-    /// interaction layer's standard lookback and sampling window.
+    /// Where the finger is for the frame
+    /// ([`ContactPath`](flui_interaction::pointer::ContactPath)), at the same
+    /// age each time. The default of an application.
     FrameAligned,
 }
 
@@ -477,9 +483,8 @@ pub struct PresentationState {
     /// The display this presentation's window is on, and how often its frames
     /// follow one another.
     pub(super) pace: Rc<window_pace::WindowPace>,
-    /// Where the raster side shows the tracks of this presentation's scene, which a pointer
-    /// event's time is mapped through (ADR-0439 §4).
-    tracks_shown: Cell<tracks::TracksShown>,
+    /// The times of this presentation's frames and tracks.
+    track_times: Rc<tracks::TrackTimes>,
     /// What the scene submitted last stated of its tracks; `None` for one with none.
     tracks_stated: Cell<Option<tracks::TracksStated>>,
     pub(super) window_execution: Cell<flui_platform::WindowExecutionState>,
@@ -751,13 +756,16 @@ pub struct PresentationState {
     pub(crate) opening_background: flui_painting::styling::OpaqueColor,
     /// The driver of this presentation's controller registry; its tree holds
     /// only handles, and the presentation keeps the binding for its whole lifetime.
-    vsync_driver: VsyncDriver,
+    registry_driver: AnimationRegistryDriver,
     /// Kernels close before any teardown callout; delivery outlives opaque trees.
-    animation_retirement: RefCell<Option<VsyncRetirement>>,
+    animation_retirement: RefCell<Option<AnimationRegistryRetirement>>,
     /// This presentation's animation clock: maps the UI runtime's raw frame time
-    /// to the monotonic animation time [`Self::vsync_driver`] ticks with.
+    /// to the monotonic animation time [`Self::registry_driver`] ticks with.
     /// Borrowed only inside [`Self::motion_tick`], never across user code.
     motion_clock: RefCell<MotionClock>,
+    /// Until when the window shows each running animation by itself, as the last frame left it
+    /// ([`Self::settle_next_tick`]); none once one of them asks for a frame.
+    sleeps_until: Rc<Cell<Option<Instant>>>,
     /// This presentation's own physical-time produce-gate state machine
     /// — the per-presentation half of the `UpdateScheduler`/
     /// `FrameClock`/raster three-owner split. `UiRuntime::draw_frame_entered`'s
@@ -1374,13 +1382,16 @@ mod tests {
             pipeline.clone(),
             None,
         );
-        assert_eq!(presentation.vsync().device_pixel_ratio(), three);
+        assert_eq!(
+            presentation.animation_registry().device_pixel_ratio(),
+            three
+        );
         assert_eq!(presentation.media_query.snapshot().device_pixel_ratio, 3.0);
 
         let two = DevicePixelRatio::try_new(2.0).expect("a ratio in range");
         pipeline.with_mut(|owner| owner.set_device_pixel_ratio(two));
         assert_eq!(
-            presentation.vsync().device_pixel_ratio(),
+            presentation.animation_registry().device_pixel_ratio(),
             two,
             "a write to the owner reaches the registry"
         );

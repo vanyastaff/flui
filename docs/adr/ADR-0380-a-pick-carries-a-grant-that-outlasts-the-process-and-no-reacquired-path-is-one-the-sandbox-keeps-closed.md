@@ -11,6 +11,7 @@
   classes are called from Rust),
   [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md)
   §1 (owner-thread state, and what crosses a thread names it)
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 
 ## Context and problem statement
 
@@ -244,7 +245,7 @@ manifest does not expose.
   `the_calls_that_waited_for_a_find_that_panicked_find_again`,
   `a_call_takes_the_outcome_of_the_find_it_waited_for`,
   `a_store_call_that_waits_holds_no_io_worker` and
-  `a_write_the_shutdown_lets_finish_answers_what_landed` (`flui-app`'s `host_storage_matrix`),
+  `a_write_the_shutdown_lets_finish_answers_what_landed` (`flui-app`'s `storage_host::tests`),
   `a_new_root_that_cannot_be_read_stays_the_store`,
   `a_staging_folder_already_there_is_an_error_not_a_shared_folder`,
   `a_store_that_was_not_copied_stays_the_store_and_no_new_root_is_made`,

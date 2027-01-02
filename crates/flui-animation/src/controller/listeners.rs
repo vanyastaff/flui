@@ -29,12 +29,10 @@ impl AnimationController {
         // source stays borrowable (ADR-0379). A dispose that lands between
         // the check and the admission is answered by the channel's own
         // disposed gate, which admits nothing and names no ticket.
+        let status_channel = inner.status_channel.clone();
         drop(inner);
         let observer = listener.take();
-        let id = self
-            .inner
-            .borrow()
-            .status_channel
+        let id = status_channel
             .add_with_recovery(Rc::new(move |status, recovery| observer(*status, recovery)));
         Some(id)
     }
@@ -57,8 +55,9 @@ impl AnimationController {
                 .push_back(ControllerDelivery::Retire(sources));
             return None;
         }
+        let status_channel = inner.status_channel.clone();
         drop(inner);
-        source.borrow().status_channel.inherit_failure(recovery);
+        status_channel.inherit_failure(recovery);
         taken
     }
 }

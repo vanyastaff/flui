@@ -1,6 +1,6 @@
 ### Added
 
-- **`flui-protocol`**: `Qualified` is a handle with the run of the app it is of, written `w1/e12@7f2m`:
+- **`flui-protocol`**: `QualifiedHandle` is a handle with the run of the app it is of, written `w1/e12@7f2m`:
   a `RunMark`, the last four characters of the run's `Epoch` (`Epoch::mark`).
 - **`flui-driver`**: `Row::read` reads a call's parameters as a front end's caller wrote them, and the
   `Arguments` it answers give them out for the run their handles are of alone (`Arguments::for_run`),

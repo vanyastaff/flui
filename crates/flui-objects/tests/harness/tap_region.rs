@@ -32,8 +32,7 @@ fn member_of(path: &HitTestResult, target: RenderId) -> Option<TapRegionMember> 
     path.path()
         .iter()
         .find(|entry| entry.target == target)
-        .and_then(|entry| entry.metadata.as_ref())
-        .and_then(|mark| mark.downcast_ref::<TapRegionMember>())
+        .and_then(flui_interaction::pointer::HitTestEntry::metadata_as::<TapRegionMember>)
         .copied()
 }
 
@@ -42,7 +41,8 @@ fn member_of(path: &HitTestResult, target: RenderId) -> Option<TapRegionMember> 
 /// takes the hit. A region over a translucent child joins that child's path. A point
 /// outside the region's box puts no entry of it on the path. While mounted the region
 /// publishes its own id into its anchor.
-pub(crate) fn harness_tap_region_marks_its_hit_entry_and_joins_the_hits_below() {
+#[test]
+fn harness_tap_region_marks_its_hit_entry_and_joins_the_hits_below() {
     let registry = TapRegionRegistry::new();
     let region = ScriptedTapRegion::register(&registry);
     let anchor = SubtreeAnchor::new();
@@ -133,7 +133,8 @@ pub(crate) fn harness_tap_region_marks_its_hit_entry_and_joins_the_hits_below() 
 
 /// A scope over a box marks its own entry on every path through that box, and puts no
 /// entry on a path that misses it.
-pub(crate) fn harness_tap_region_scope_marks_its_hit_entry() {
+#[test]
+fn harness_tap_region_scope_marks_its_hit_entry() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderStack::new()))
             .child(box_node(RenderColoredBox::red(200.0, 200.0)).label("below"))
@@ -153,11 +154,7 @@ pub(crate) fn harness_tap_region_scope_marks_its_hit_entry() {
         .find(|entry| entry.target == scope)
         .expect("a hit in the scope's child passes the scope");
     assert!(
-        entry
-            .metadata
-            .as_ref()
-            .and_then(|mark| mark.downcast_ref::<TapRegionScopeMark>())
-            .is_some(),
+        entry.metadata_as::<TapRegionScopeMark>().is_some(),
         "the scope's entry carries its mark"
     );
     let outside = path_at(&run, 150.0, 150.0);

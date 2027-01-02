@@ -328,7 +328,7 @@ fn filled_paragraph(
     crate::tests::support::shaped_and_filled(fonts, text)
 }
 
-struct Drawn {
+struct PassReadback {
     work: flui_foundation::GpuWork,
     pixels: Vec<[u8; 4]>,
     kind: (&'static str, Compare),
@@ -357,7 +357,7 @@ fn draw_frame(
     painter: &mut FramePainter,
     draw: impl FnOnce(&mut FramePainter) -> (&'static str, Compare),
     with_path: bool,
-) -> Drawn {
+) -> PassReadback {
     let device = Arc::clone(painter.device());
     let queue = Arc::clone(painter.queue());
     let (texture, _view) = crate::tests::support::create_sampleable_target(
@@ -386,7 +386,7 @@ fn draw_frame(
     let work = encoder.work();
     painter.submit_encoder(encoder).expect("the frame submits");
     painter.finish_frame();
-    Drawn {
+    PassReadback {
         work,
         pixels: crate::tests::support::readback_pixels(&device, &queue, &texture, SIZE, SIZE),
         kind,
@@ -846,7 +846,7 @@ fn a_refused_early_z_depth_leaves_the_boxes_to_the_ordered_route() {
     // 4,000 B budgets, and inside that of four 1 MiB ones.
     let [refused, granted] = [(4_000, 0), (1024 * 1024, 1)].map(|(budget, depths)| {
         let mut painter = painter_with_budget(&device, &queue, budget, SIZE);
-        let drawn = draw_frame(
+        let pass_readback = draw_frame(
             &mut painter,
             |painter| {
                 four_opaque_boxes(painter);
@@ -859,7 +859,7 @@ fn a_refused_early_z_depth_leaves_the_boxes_to_the_ordered_route() {
             depths,
             "a budget of {budget} B"
         );
-        drawn.pixels
+        pass_readback.pixels
     });
     assert_eq!(refused, granted);
 }

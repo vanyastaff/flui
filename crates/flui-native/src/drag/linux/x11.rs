@@ -71,12 +71,12 @@ use std::sync::Arc;
 use flui_foundation::DataTransferId;
 use flui_foundation::geometry::Point;
 use flui_foundation::panic::{CaughtPanic, FirstPanic, catch};
-use flui_platform::transfer::data::{
+use flui_platform::transfer::drag::PlatformDragSource;
+use flui_platform::transfer::{
     DataTransferOffer, DragTransport, DropConclusion, DropFeedback, RepresentationDescriptor,
     RepresentationIndex, TransferActions, TransferCompleter, TransferError, TransferLimits,
     TransferPayload, TransferRequest,
 };
-use flui_platform::transfer::drag::PlatformDragSource;
 use flui_platform::{DragDropEvent, PlatformInput};
 use web_time::Instant;
 use x11rb::connection::Connection as _;
@@ -117,7 +117,7 @@ const MAX_ACTIONS: u32 = 16;
 pub(crate) mod model {
     use std::rc::Rc;
 
-    use flui_platform::transfer::data::TransferActions;
+    use flui_platform::transfer::TransferActions;
     use web_time::Instant;
     use x11rb::NONE;
     use x11rb::protocol::xproto::{Atom, Timestamp, Window};
@@ -808,7 +808,7 @@ struct Offer {
 
 /// A request for one representation.
 #[derive(Debug)]
-struct Wanted {
+struct RepresentationRequest {
     id: DataTransferId,
     target: xproto::Atom,
     kind: Kind,
@@ -823,14 +823,14 @@ struct Wanted {
 #[derive(Debug)]
 struct Fetch {
     requestor: xproto::Window,
-    wanted: Wanted,
+    representation_request: RepresentationRequest,
     /// The bytes of an `INCR` transfer, once announced.
     incremental: Option<Vec<u8>>,
     deadline: Instant,
 }
 
 /// What a fetch's read of its property came to.
-enum Read {
+enum PropertyRead {
     /// The whole payload, or an `INCR` transfer's last (empty) chunk.
     Done(Vec<u8>),
     /// The owner goes `INCR`, announcing this many bytes.
@@ -852,7 +852,7 @@ struct State {
     /// The fetches converting, at most [`MAX_TRANSFERS`].
     fetches: Vec<Fetch>,
     /// Requests waiting for a fetch to end.
-    waiting: VecDeque<Wanted>,
+    waiting: VecDeque<RepresentationRequest>,
     /// What the server answered for each atom a source offered, at most
     /// [`MAX_NAMES`]: its name, or `None` for one it cannot name or names
     /// past [`MAX_NAME_LEN`], so a source repeating it costs no lookup.
@@ -927,7 +927,8 @@ impl After {
         if let Err(error) = wire.close(fetch.requestor) {
             self.notes.push(Note::Unclosed(error));
         }
-        self.completions.push((fetch.wanted.completer, outcome));
+        self.completions
+            .push((fetch.representation_request.completer, outcome));
     }
 }
 
@@ -1002,17 +1003,20 @@ impl State {
     fn end_requests(&mut self, id: DataTransferId, wire: &Wire<'_>, after: &mut After) {
         let (stale, kept): (Vec<Fetch>, Vec<Fetch>) = std::mem::take(&mut self.fetches)
             .into_iter()
-            .partition(|fetch| fetch.wanted.id == id);
+            .partition(|fetch| fetch.representation_request.id == id);
         self.fetches = kept;
         for fetch in stale {
             after.end(wire, fetch, Err(TransferError::SourceGone));
         }
-        let (stale, kept): (VecDeque<Wanted>, VecDeque<Wanted>) = std::mem::take(&mut self.waiting)
+        let (stale, kept): (
+            VecDeque<RepresentationRequest>,
+            VecDeque<RepresentationRequest>,
+        ) = std::mem::take(&mut self.waiting)
             .into_iter()
-            .partition(|wanted| wanted.id == id);
+            .partition(|representation_request| representation_request.id == id);
         self.waiting = kept;
-        for wanted in stale {
-            after.gone(wanted.completer);
+        for representation_request in stale {
+            after.gone(representation_request.completer);
         }
         self.start_waiting(wire, after);
     }
@@ -1088,11 +1092,11 @@ impl State {
     /// requestor of its own.
     fn start_waiting(&mut self, wire: &Wire<'_>, after: &mut After) {
         while self.fetches.len() < MAX_TRANSFERS {
-            let Some(wanted) = self.waiting.pop_front() else {
+            let Some(representation_request) = self.waiting.pop_front() else {
                 return;
             };
-            if wanted.completer.is_cancelled() {
-                after.gone(wanted.completer);
+            if representation_request.completer.is_cancelled() {
+                after.gone(representation_request.completer);
                 continue;
             }
             // An id is the client's to number: no round trip but when its
@@ -1101,18 +1105,22 @@ impl State {
                 Ok(requestor) => requestor,
                 Err(error) => {
                     after.notes.push(Note::NoId(error));
-                    after.gone(wanted.completer);
+                    after.gone(representation_request.completer);
                     continue;
                 }
             };
-            if let Err(error) = wire.open(requestor, wanted.target, wanted.time) {
+            if let Err(error) = wire.open(
+                requestor,
+                representation_request.target,
+                representation_request.time,
+            ) {
                 // The fetch times out.
                 after.notes.push(Note::Unopened(error));
             }
             after.wake = true;
             self.fetches.push(Fetch {
                 requestor,
-                wanted,
+                representation_request,
                 incremental: None,
                 deadline: Instant::now() + TRANSFER_TIMEOUT,
             });
@@ -1805,18 +1813,18 @@ impl X11Drag {
         }
     }
 
-    /// The fetch converting into `requestor` read `read`, or failed.
-    fn fetched(&self, requestor: xproto::Window, read: Result<Read, TransferError>) {
+    /// The fetch converting into `requestor` read `property`, or failed.
+    fn fetched(&self, requestor: xproto::Window, property: Result<PropertyRead, TransferError>) {
         let mut after = After::default();
         {
             let mut state = self.state.borrow_mut();
             let Some(fetch) = state.fetch(requestor) else {
                 return;
             };
-            let limit = fetch.wanted.limit;
-            let outcome = match read {
+            let limit = fetch.representation_request.limit;
+            let outcome = match property {
                 Err(error) => Some(Err(error)),
-                Ok(Read::Incremental(announced)) => {
+                Ok(PropertyRead::Incremental(announced)) => {
                     if let Some(error) = too_large(announced, limit) {
                         Some(Err(error))
                     } else {
@@ -1827,7 +1835,7 @@ impl X11Drag {
                         None
                     }
                 }
-                Ok(Read::Chunk(chunk)) => {
+                Ok(PropertyRead::Chunk(chunk)) => {
                     let bytes = fetch
                         .incremental
                         .as_mut()
@@ -1840,14 +1848,16 @@ impl X11Drag {
                         None
                     }
                 }
-                Ok(Read::Done(bytes)) => {
+                Ok(PropertyRead::Done(bytes)) => {
                     let bytes = fetch.incremental.take().unwrap_or(bytes);
                     // Measured before it is made, which can take more than
                     // the bytes read.
-                    let len = fetch.wanted.kind.decoded_len(&bytes);
+                    let len = fetch.representation_request.kind.decoded_len(&bytes);
                     Some(
-                        too_large(len, limit)
-                            .map_or_else(|| Ok(fetch.wanted.kind.payload(bytes)), Err),
+                        too_large(len, limit).map_or_else(
+                            || Ok(fetch.representation_request.kind.payload(bytes)),
+                            Err,
+                        ),
                     )
                 }
             };
@@ -1869,18 +1879,18 @@ impl X11Drag {
             let Some(fetch) = state.fetch(event.requestor) else {
                 return;
             };
-            if fetch.incremental.is_some() || fetch.wanted.target != event.target {
+            if fetch.incremental.is_some() || fetch.representation_request.target != event.target {
                 return;
             }
-            fetch.wanted.limit
+            fetch.representation_request.limit
         };
-        let read = if event.property == NONE {
+        let property = if event.property == NONE {
             // The source refuses a type it offered.
             Err(TransferError::SourceGone)
         } else {
             self.read_property(event.requestor, None, limit)
         };
-        self.fetched(event.requestor, read);
+        self.fetched(event.requestor, property);
     }
 
     /// The source wrote an `INCR` chunk.
@@ -1892,14 +1902,14 @@ impl X11Drag {
             let mut state = self.state.borrow_mut();
             state.fetch(event.window).and_then(|fetch| {
                 let held = fetch.incremental.as_ref()?.len();
-                Some((held, fetch.wanted.limit))
+                Some((held, fetch.representation_request.limit))
             })
         };
         let Some((held, limit)) = found else {
             return;
         };
-        let read = self.read_property(event.window, Some(held), limit);
-        self.fetched(event.window, read);
+        let property = self.read_property(event.window, Some(held), limit);
+        self.fetched(event.window, property);
     }
 
     /// Read and delete the property of `requestor`, refusing it when it
@@ -1910,7 +1920,7 @@ impl X11Drag {
         requestor: xproto::Window,
         held: Option<usize>,
         limit: u64,
-    ) -> Result<Read, TransferError> {
+    ) -> Result<PropertyRead, TransferError> {
         let first = held.is_none();
         let held = held.unwrap_or_default();
         let xcb = self.connection.xcb();
@@ -1940,7 +1950,7 @@ impl X11Drag {
                 .value32()
                 .and_then(|mut words| words.next())
                 .ok_or(TransferError::SourceGone)?;
-            return Ok(Read::Incremental(
+            return Ok(PropertyRead::Incremental(
                 usize::try_from(announced).unwrap_or(usize::MAX),
             ));
         }
@@ -1955,9 +1965,9 @@ impl X11Drag {
         }
         let bytes = reply.value;
         Ok(if first || bytes.is_empty() {
-            Read::Done(bytes)
+            PropertyRead::Done(bytes)
         } else {
-            Read::Chunk(bytes)
+            PropertyRead::Chunk(bytes)
         })
     }
 }
@@ -2104,7 +2114,9 @@ impl LoopDrag for X11Drag {
             let mut state = self.state.borrow_mut();
             let (ended, live): (Vec<Fetch>, Vec<Fetch>) = std::mem::take(&mut state.fetches)
                 .into_iter()
-                .partition(|fetch| fetch.deadline <= now || fetch.wanted.completer.is_cancelled());
+                .partition(|fetch| {
+                    fetch.deadline <= now || fetch.representation_request.completer.is_cancelled()
+                });
             state.fetches = live;
             if !ended.is_empty() {
                 for fetch in ended {
@@ -2149,11 +2161,11 @@ impl DragTransport for X11Drag {
             // cancelled completers after the borrow ends (ADR-0287).
             let mut pruned_completers = Vec::new();
             let mut kept = std::collections::VecDeque::with_capacity(state.waiting.len());
-            while let Some(wanted) = state.waiting.pop_front() {
-                if wanted.completer.is_cancelled() {
-                    pruned_completers.push(wanted.completer);
+            while let Some(representation_request) = state.waiting.pop_front() {
+                if representation_request.completer.is_cancelled() {
+                    pruned_completers.push(representation_request.completer);
                 } else {
-                    kept.push_back(wanted);
+                    kept.push_back(representation_request);
                 }
             }
             state.waiting = kept;
@@ -2161,7 +2173,7 @@ impl DragTransport for X11Drag {
                 TransferRequest::ready(Err(TransferError::Busy))
             } else {
                 let (request, completer) = TransferRequest::pending();
-                state.waiting.push_back(Wanted {
+                state.waiting.push_back(RepresentationRequest {
                     id,
                     target,
                     kind,

@@ -168,7 +168,9 @@ fn text_of_a_magnified_surface_is_a_distance_field() {
         render_to_rgba(&device, &queue, 128, wgpu::Color::WHITE, |painter| {
             let bounds = Rect::from_xywh(0.0, 0.0, 64.0, 64.0);
             let around_it = Matrix4::scaling(around, around, 1.0);
-            painter.state.concat(&around_it, flui_layer::Motion::AtRest);
+            painter
+                .state
+                .concat(&around_it, flui_layer::TransformMotion::AtRest);
             for zoom in zooms {
                 let surface = MeshSurfaceLayer::new(MeshSurfaceId::mint(), bounds, bounds)
                     .with_zoom([*zoom; 2]);
@@ -225,7 +227,7 @@ fn a_field_glyph_outside_the_scissor_records_no_instance() {
 /// whole paragraph the scissor holds a pixel of, whatever the transform: the runs asked for reach
 /// every row the scissor shows, a letter many lines tall among them.
 ///
-/// Red-check: let `InkReach::add` keep the smaller reach, or `Shown::of` map the scissor by the
+/// Red-check: let `InkReach::add` keep the smaller reach, or `VisibleText::of` map the scissor by the
 /// transform instead of its inverse.
 ///
 /// ```diff

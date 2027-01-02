@@ -970,9 +970,9 @@ impl Damage {
 /// Whether the compositor holds a buffer: from the commit that carries it to
 /// its `release`. Shared with the buffer's dispatch, which hears the release.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Lent(Arc<AtomicBool>);
+pub(crate) struct BufferLease(Arc<AtomicBool>);
 
-impl Lent {
+impl BufferLease {
     /// The compositor released the buffer.
     pub(crate) fn release(&self) {
         self.0.store(false, Ordering::Release);
@@ -989,11 +989,11 @@ impl Lent {
 
 /// One buffer a frame surface drew into.
 #[derive(Debug)]
-struct Kept<B> {
+struct SurfaceBuffer<B> {
     buffer: B,
     width: u32,
     height: u32,
-    lent: Lent,
+    buffer_lease: BufferLease,
 }
 
 /// The buffers one frame surface draws into, oldest first: at most
@@ -1003,7 +1003,7 @@ struct Kept<B> {
 /// two draws back at least.
 #[derive(Debug)]
 pub(crate) struct BufferSet<B> {
-    kept: Vec<Kept<B>>,
+    kept: Vec<SurfaceBuffer<B>>,
     /// How many buffers it made, for a test.
     #[cfg(any(test, feature = "testing"))]
     made: usize,
@@ -1028,38 +1028,41 @@ impl<B> BufferSet<B> {
     pub(crate) fn lend(
         &mut self,
         (width, height): (u32, u32),
-        make: impl FnOnce(&Lent) -> Option<B>,
+        make: impl FnOnce(&BufferLease) -> Option<B>,
         mut destroy: impl FnMut(B),
     ) -> Option<&B> {
-        let fits = |kept: &Kept<B>| kept.width == width && kept.height == height;
+        let fits = |kept: &SurfaceBuffer<B>| kept.width == width && kept.height == height;
         if let Some(index) = self
             .kept
             .iter()
-            .position(|kept| !kept.lent.is_lent() && fits(kept))
+            .position(|kept| !kept.buffer_lease.is_lent() && fits(kept))
         {
             let reused = self.kept.remove(index);
-            reused.lent.lend();
+            reused.buffer_lease.lend();
             self.kept.push(reused);
         } else {
             // A released buffer of another size is drawn into no more.
-            for stale in self.kept.extract_if(.., |kept| !kept.lent.is_lent()) {
+            for stale in self
+                .kept
+                .extract_if(.., |kept| !kept.buffer_lease.is_lent())
+            {
                 destroy(stale.buffer);
             }
             while self.kept.len() >= MAX_BUFFERS {
                 destroy(self.kept.remove(0).buffer);
             }
-            let lent = Lent::default();
-            let buffer = make(&lent)?;
+            let buffer_lease = BufferLease::default();
+            let buffer = make(&buffer_lease)?;
             #[cfg(any(test, feature = "testing"))]
             {
                 self.made = self.made.saturating_add(1);
             }
-            lent.lend();
-            self.kept.push(Kept {
+            buffer_lease.lend();
+            self.kept.push(SurfaceBuffer {
                 buffer,
                 width,
                 height,
-                lent,
+                buffer_lease,
             });
         }
         self.kept.last().map(|kept| &kept.buffer)
@@ -1700,9 +1703,9 @@ pub(crate) mod surfaces {
 
     use super::title::TitleText;
     use super::{
-        Action, BufferScale, BufferSet, Button, ContentAnswer, ContentChrome, ContentPress, Damage,
-        Frame, FramePointers, FramelessChrome, HeaderLook, Lent, Look, Piece, Pixels, Rect,
-        TitleMask, margin_size, paint_header, paint_margin, rounded,
+        Action, BufferLease, BufferScale, BufferSet, Button, ContentAnswer, ContentChrome,
+        ContentPress, Damage, Frame, FramePointers, FramelessChrome, HeaderLook, Look, Piece,
+        Pixels, Rect, TitleMask, margin_size, paint_header, paint_margin, rounded,
     };
     use crate::executor::NativeExecutor;
     use crate::input::regions::presses::DOUBLE_CLICK_INTERVAL;
@@ -1752,7 +1755,7 @@ pub(crate) mod surfaces {
     /// A move, a resize or a window menu the frame asked for, with the
     /// seat and serial of the press that asked.
     #[derive(Debug, Clone)]
-    pub(crate) struct Asked {
+    pub(crate) struct PressRequest {
         pub(crate) action: Action,
         pub(crate) seat: WlSeat,
         pub(crate) serial: u32,
@@ -1769,7 +1772,7 @@ pub(crate) mod surfaces {
         frame: Option<Frame>,
         /// Each seat's pointer, over the frame and over the content.
         pointers: FramePointers<WlSeat>,
-        asked: Option<Asked>,
+        asked: Option<PressRequest>,
         /// The chrome regions a press on the window's own surface is
         /// answered from, where the application draws the title bar.
         chrome: ContentChrome,
@@ -1820,7 +1823,7 @@ pub(crate) mod surfaces {
         }
 
         /// The action the pointer asked for since the last look.
-        pub(crate) fn take_asked(&self) -> Option<Asked> {
+        pub(crate) fn take_asked(&self) -> Option<PressRequest> {
             self.pointing.borrow_mut().asked.take()
         }
 
@@ -1884,7 +1887,7 @@ pub(crate) mod surfaces {
                     .pointers
                     .button(seat, &frame, code, pressed, time, double_click)
             {
-                pointing.asked = Some(Asked {
+                pointing.asked = Some(PressRequest {
                     action,
                     seat: seat.clone(),
                     serial,
@@ -1898,7 +1901,7 @@ pub(crate) mod surfaces {
                 pointers, chrome, ..
             } = &mut *pointing;
             if let Some(serial) = pointers.content_moved(seat, chrome, x, y) {
-                pointing.asked = Some(Asked {
+                pointing.asked = Some(PressRequest {
                     action: Action::Move,
                     seat: seat.clone(),
                     serial,
@@ -1932,7 +1935,7 @@ pub(crate) mod surfaces {
                 ContentAnswer::App => false,
                 ContentAnswer::Taken(None) => true,
                 ContentAnswer::Taken(Some(action)) => {
-                    pointing.asked = Some(Asked {
+                    pointing.asked = Some(PressRequest {
                         action,
                         seat: seat.clone(),
                         serial,
@@ -1970,7 +1973,7 @@ pub(crate) mod surfaces {
 
     /// What a piece shows: drawn again only when this changes.
     #[derive(Debug, Clone, PartialEq)]
-    struct Shown {
+    struct PieceAppearance {
         rect: Rect,
         scale: BufferScale,
         /// The title bar's look; `None` for a margin.
@@ -1994,7 +1997,7 @@ pub(crate) mod surfaces {
         surface: WlSurface,
         subsurface: WlSubsurface,
         viewport: Option<WpViewport>,
-        shown: Option<Shown>,
+        shown: Option<PieceAppearance>,
         /// The buffers it draws into.
         buffers: BufferSet<ShmBuffer>,
     }
@@ -2004,12 +2007,12 @@ pub(crate) mod surfaces {
     pub(crate) struct FramePiece;
 
     /// A frame buffer's user data: the mark its `release` clears.
-    pub(crate) struct FrameBuffer(Lent);
+    pub(crate) struct FrameBuffer(BufferLease);
 
     impl FrameBuffer {
-        /// The user data of a buffer whose release clears `lent`.
-        fn new(lent: &Lent) -> Self {
-            Self(lent.clone())
+        /// The user data of a buffer whose release clears `buffer_lease`.
+        fn new(buffer_lease: &BufferLease) -> Self {
+            Self(buffer_lease.clone())
         }
     }
 
@@ -2022,12 +2025,12 @@ pub(crate) mod surfaces {
 
     impl ShmBuffer {
         /// A buffer of `width` by `height` ARGB8888 pixels, whose release
-        /// clears `lent`; `None` where the memory cannot be had.
+        /// clears `buffer_lease`; `None` where the memory cannot be had.
         fn try_new(
             shm: &WlShm,
             queue: &QueueHandle<WaylandState>,
             (width, height): (u32, u32),
-            lent: &Lent,
+            buffer_lease: &BufferLease,
         ) -> Option<Self> {
             let width = i32::try_from(width).ok()?;
             let height = i32::try_from(height).ok()?;
@@ -2046,7 +2049,7 @@ pub(crate) mod surfaces {
                 stride,
                 wl_shm::Format::Argb8888,
                 queue,
-                FrameBuffer::new(lent),
+                FrameBuffer::new(buffer_lease),
             );
             // The buffer keeps the pool's memory mapped in the compositor.
             pool.destroy();
@@ -2164,7 +2167,7 @@ pub(crate) mod surfaces {
                 let piece = self.pieces[index].piece;
                 let shown = frame.and_then(|frame| {
                     let rect = frame.rect(piece)?;
-                    Some(Shown {
+                    Some(PieceAppearance {
                         rect,
                         scale,
                         header: (piece == Piece::Header).then(|| HeaderShown {
@@ -2195,7 +2198,7 @@ pub(crate) mod surfaces {
         /// Draw piece `index` as `shown` and commit it; `None` where it
         /// could not be drawn (no size, past the largest area, no
         /// shared memory).
-        fn draw(&mut self, index: usize, shown: &Shown) -> Option<()> {
+        fn draw(&mut self, index: usize, shown: &PieceAppearance) -> Option<()> {
             let rect = shown.rect;
             let pixels = if let Some(header) = &shown.header {
                 let room = header.frame.title_room();
@@ -2219,7 +2222,7 @@ pub(crate) mod surfaces {
             let size = (pixels.width, pixels.height);
             let drawn = part.buffers.lend(
                 size,
-                |lent| ShmBuffer::try_new(shm, queue, size, lent),
+                |buffer_lease| ShmBuffer::try_new(shm, queue, size, buffer_lease),
                 |replaced| replaced.buffer.destroy(),
             )?;
             drawn.write(&pixels)?;
@@ -2308,12 +2311,12 @@ pub(crate) mod surfaces {
             _: &mut Self,
             _: &WlBuffer,
             event: wl_buffer::Event,
-            FrameBuffer(lent): &FrameBuffer,
+            FrameBuffer(buffer_lease): &FrameBuffer,
             _: &Connection,
             _: &QueueHandle<Self>,
         ) {
             if let wl_buffer::Event::Release = event {
-                lent.release();
+                buffer_lease.release();
             }
         }
     }
@@ -2383,7 +2386,7 @@ pub(crate) mod surfaces {
                 (Action::Menu { x: 4, y: 5 }, false),
             ] {
                 let record = FrameRecord::default();
-                record.pointing.borrow_mut().asked = Some(Asked {
+                record.pointing.borrow_mut().asked = Some(PressRequest {
                     action,
                     seat: seat.clone(),
                     serial: 7,

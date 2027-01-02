@@ -9,7 +9,7 @@ use flui_semantics::platform::{
     AccessibilityActionListener, AccessibilityActivationListener, AssistiveFocusListener,
     PlatformAccessibility,
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// The accessibility bridge of a [`HeadlessHost`]'s window: assistive
 /// technology attaches when a test asks, published updates are folded into
@@ -56,6 +56,11 @@ impl PlatformAccessibility for HeadlessAccessibility {
     /// adds the rest, and drops those no longer reachable from the root, which
     /// only an update that lists other children can leave.
     fn publish(&self, update: &accesskit::TreeUpdate) {
+        let mut named = FxHashSet::default();
+        assert!(
+            update.nodes.iter().all(|(id, _)| named.insert(*id)),
+            "a published update names a node twice"
+        );
         let mut published = self.published.borrow_mut();
         let Some(tree) = published.as_mut().filter(|_| update.tree.is_none()) else {
             *published = Some(update.clone());

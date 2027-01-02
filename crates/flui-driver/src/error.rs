@@ -20,7 +20,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// failure, kept with its message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum Awaited {
+pub enum AwaitedCondition {
     /// The app's agent, which did not answer within the call's budget.
     Agent,
     /// What the app was to come to, a frame or a turn at its input, say: its agent answered
@@ -158,7 +158,7 @@ pub enum Error {
     #[error("timeout: {message}")]
     Timeout {
         /// What did not come in time: the agent's answer, what the app was to come to, or a host tool's.
-        awaited: Awaited,
+        awaited: AwaitedCondition,
         /// How much of a call that does not repeat may have reached the app.
         effect: Option<Effect>,
         /// For people.
@@ -421,7 +421,7 @@ impl Error {
             ErrorCode::FocusElsewhere => Self::FocusElsewhere { message, retry },
             ErrorCode::OutsideTarget => Self::OutsideTarget { message, retry },
             ErrorCode::Timeout => Self::Timeout {
-                awaited: Awaited::App,
+                awaited: AwaitedCondition::App,
                 effect,
                 message,
                 retry,

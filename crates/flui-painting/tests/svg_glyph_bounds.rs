@@ -104,7 +104,7 @@ fn fan_out(fan: usize, levels: usize) -> String {
 /// What drawing glyph 1 of a face holding `document` showed: its image's
 /// centre where it drew in colour, the refusals counted, whether the face
 /// names it a colour glyph, and the most bytes the draw held at once.
-struct Drawn {
+struct GlyphRender {
     centre: Option<[u8; 4]>,
     outline: bool,
     refused: u64,
@@ -112,10 +112,10 @@ struct Drawn {
     peak: u64,
 }
 
-fn drawn(document: SvgDocument) -> Drawn {
+fn glyph_render(document: SvgDocument) -> GlyphRender {
     let mut raster = rasterizer(svg_glyph_font(&[document], &[]));
     let (peak, image) = peak_live_bytes_during(|| draw(&mut raster, 1, 32.0));
-    Drawn {
+    GlyphRender {
         centre: centre(&image),
         outline: image.content() == GlyphContent::Mask && image.width() > 0,
         refused: raster.take_svg_glyphs_drawn_as_fallback(),
@@ -124,15 +124,17 @@ fn drawn(document: SvgDocument) -> Drawn {
     }
 }
 
-/// Whether `drawn` is the red square in colour, read once.
-fn draws_red(drawn: &Drawn) -> bool {
-    drawn.centre == Some([255, 0, 0, 255]) && drawn.refused == 0 && drawn.colour
+/// Whether `glyph_render` is the red square in colour, read once.
+fn draws_red(glyph_render: &GlyphRender) -> bool {
+    glyph_render.centre == Some([255, 0, 0, 255])
+        && glyph_render.refused == 0
+        && glyph_render.colour
 }
 
-/// Whether `drawn` is the outline of a glyph refused once, the face naming
+/// Whether `glyph_render` is the outline of a glyph refused once, the face naming
 /// it no colour glyph.
-fn refused(drawn: &Drawn) -> bool {
-    drawn.outline && drawn.refused == 1 && !drawn.colour
+fn refused(glyph_render: &GlyphRender) -> bool {
+    glyph_render.outline && glyph_render.refused == 1 && !glyph_render.colour
 }
 
 /// Each bound draws the glyph at its limit and refuses it one past: the
@@ -248,14 +250,14 @@ pub(crate) fn each_bound_draws_at_its_limit_and_refuses_past_it() {
     ];
     let mut failed = Vec::new();
     for (bound, at, past) in rows {
-        let at = drawn(at);
+        let at = glyph_render(at);
         if !draws_red(&at) {
             failed.push(format!(
                 "{bound}, at the limit: centre {:?}, refusals {}, colour {}",
                 at.centre, at.refused, at.colour
             ));
         }
-        let past = drawn(past);
+        let past = glyph_render(past);
         if !refused(&past) {
             failed.push(format!(
                 "{bound}, one past: outline {}, refusals {}, colour {}",
@@ -359,15 +361,15 @@ pub(crate) fn svg_bounds_refuse_before_their_work() {
     ];
     let mut failed = Vec::new();
     for (row, document) in rows {
-        let drawn = drawn(document);
-        if !refused(&drawn) {
+        let glyph_render = glyph_render(document);
+        if !refused(&glyph_render) {
             failed.push(format!(
                 "{row}: outline {}, refusals {}, colour {}",
-                drawn.outline, drawn.refused, drawn.colour
+                glyph_render.outline, glyph_render.refused, glyph_render.colour
             ));
         }
-        if drawn.peak > 12 << 20 {
-            failed.push(format!("{row}: held {} bytes at once", drawn.peak));
+        if glyph_render.peak > 12 << 20 {
+            failed.push(format!("{row}: held {} bytes at once", glyph_render.peak));
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
@@ -437,16 +439,16 @@ pub(crate) fn a_gzip_document_is_read_by_its_header() {
     ];
     let mut failed = Vec::new();
     for (row, stored, draws) in rows {
-        let drawn = drawn(SvgDocument::stored(1..=1, stored));
+        let glyph_render = glyph_render(SvgDocument::stored(1..=1, stored));
         let as_wanted = if draws {
-            draws_red(&drawn)
+            draws_red(&glyph_render)
         } else {
-            refused(&drawn)
+            refused(&glyph_render)
         };
         if !as_wanted {
             failed.push(format!(
                 "{row}: centre {:?}, outline {}, refusals {}, want drawn {draws}",
-                drawn.centre, drawn.outline, drawn.refused
+                glyph_render.centre, glyph_render.outline, glyph_render.refused
             ));
         }
     }

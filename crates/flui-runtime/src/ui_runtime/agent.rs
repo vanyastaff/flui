@@ -931,7 +931,7 @@ pub(super) fn send_reply<T>(
 const MAX_OWED_READINGS: usize = 256;
 
 /// What serving an action that owes a reading came to.
-pub(super) enum Served {
+pub(super) enum ServeOutcome {
     /// The action ran and nothing is owed.
     Answered(ActOutcome),
     /// The action ran; the reading is owed once its effect has settled.
@@ -1625,7 +1625,7 @@ pub(super) fn act(
     snapshot: Snapshot,
     issued: bool,
     if_panics: &PanicAnswer,
-) -> Result<Served, AgentError> {
+) -> Result<ServeOutcome, AgentError> {
     let before = tree_before(state, window, snapshot)?;
     let resolved = state.pipeline().with(|pipeline| {
         pipeline
@@ -1661,11 +1661,11 @@ pub(super) fn act(
     outcome.element = Some(ElementRef::new(window, element));
     Ok(match snapshot {
         Snapshot::Delta | Snapshot::Full => {
-            Served::Reading(ReadingOwed::new(outcome, snapshot, before, trail))
+            ServeOutcome::Reading(ReadingOwed::new(outcome, snapshot, before, trail))
         }
         _ => {
             outcome.trail = trail.map(|trail| trail.answer(state));
-            Served::Answered(outcome)
+            ServeOutcome::Answered(outcome)
         }
     })
 }

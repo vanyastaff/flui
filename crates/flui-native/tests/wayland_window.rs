@@ -32,13 +32,13 @@ use flui_platform::popup::{
     PlacementAlignment, PlacementSide, PopupArea, PopupCommand, PopupEvent, PopupGeneration,
     PopupPage, PopupPlacement, PopupShow, PopupSurfaceChange,
 };
+use flui_platform::testing::{HandlerCall, RecordingWindowHandler};
 use flui_platform::{
     IconImage, PlatformWindow, UnsupportedReason, WindowCapability, WindowCommand, WindowExtent,
     WindowIcon, WindowOptions,
 };
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_conformance::{self, Readback, WindowFixture};
-use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 
 use crate::placement::{self, Place};
 
@@ -1469,11 +1469,11 @@ mod optional {
         };
 
         #[derive(Default)]
-        pub(super) struct Heard {
+        pub(super) struct ImporterClient {
             destroyed: bool,
         }
 
-        impl Dispatch<WlRegistry, GlobalListContents> for Heard {
+        impl Dispatch<WlRegistry, GlobalListContents> for ImporterClient {
             fn event(
                 _: &mut Self,
                 _: &WlRegistry,
@@ -1485,7 +1485,7 @@ mod optional {
             }
         }
 
-        impl Dispatch<ZxdgImporterV2, ()> for Heard {
+        impl Dispatch<ZxdgImporterV2, ()> for ImporterClient {
             fn event(
                 _: &mut Self,
                 _: &ZxdgImporterV2,
@@ -1497,7 +1497,7 @@ mod optional {
             }
         }
 
-        impl Dispatch<ZxdgImportedV2, ()> for Heard {
+        impl Dispatch<ZxdgImportedV2, ()> for ImporterClient {
             fn event(
                 heard: &mut Self,
                 _: &ZxdgImportedV2,
@@ -1514,8 +1514,8 @@ mod optional {
 
         /// The other client.
         pub(super) struct ForeignClient {
-            queue: EventQueue<Heard>,
-            heard: Heard,
+            queue: EventQueue<ImporterClient>,
+            heard: ImporterClient,
             /// The compositor announces `zxdg_exporter_v2`.
             pub(super) exporter_offered: bool,
             importer: Option<ZxdgImporterV2>,
@@ -1530,8 +1530,8 @@ mod optional {
             )]
             pub(super) fn connect() -> Self {
                 let connection = Connection::connect_to_env().expect("the compositor answers");
-                let (globals, queue) =
-                    registry_queue_init::<Heard>(&connection).expect("the registry is read");
+                let (globals, queue) = registry_queue_init::<ImporterClient>(&connection)
+                    .expect("the registry is read");
                 let exporter_offered = globals.contents().with_list(|list| {
                     list.iter()
                         .any(|global| global.interface == "zxdg_exporter_v2")
@@ -1541,7 +1541,7 @@ mod optional {
                     .ok();
                 Self {
                     queue,
-                    heard: Heard::default(),
+                    heard: ImporterClient::default(),
                     exporter_offered,
                     importer,
                     imported: None,
@@ -1596,11 +1596,11 @@ mod optional {
         }
 
         #[derive(Default)]
-        pub(super) struct Heard {
+        pub(super) struct ToplevelListener {
             toplevels: Vec<Toplevel>,
         }
 
-        impl Heard {
+        impl ToplevelListener {
             fn of(&mut self, handle: &ZwlrForeignToplevelHandleV1) -> &mut Toplevel {
                 let id = handle.id();
                 if let Some(index) = self
@@ -1618,7 +1618,7 @@ mod optional {
             }
         }
 
-        impl Dispatch<WlRegistry, GlobalListContents> for Heard {
+        impl Dispatch<WlRegistry, GlobalListContents> for ToplevelListener {
             fn event(
                 _: &mut Self,
                 _: &WlRegistry,
@@ -1630,7 +1630,7 @@ mod optional {
             }
         }
 
-        impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for Heard {
+        impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for ToplevelListener {
             fn event(
                 heard: &mut Self,
                 _: &ZwlrForeignToplevelManagerV1,
@@ -1644,12 +1644,12 @@ mod optional {
                 }
             }
 
-            event_created_child!(Heard, ZwlrForeignToplevelManagerV1, [
+            event_created_child!(ToplevelListener, ZwlrForeignToplevelManagerV1, [
                 zwlr_foreign_toplevel_manager_v1::EVT_TOPLEVEL_OPCODE => (ZwlrForeignToplevelHandleV1, ()),
             ]);
         }
 
-        impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Heard {
+        impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for ToplevelListener {
             fn event(
                 heard: &mut Self,
                 handle: &ZwlrForeignToplevelHandleV1,
@@ -1678,8 +1678,8 @@ mod optional {
 
         /// The other client.
         pub(super) struct ToplevelList {
-            queue: EventQueue<Heard>,
-            heard: Heard,
+            queue: EventQueue<ToplevelListener>,
+            heard: ToplevelListener,
             _manager: ZwlrForeignToplevelManagerV1,
         }
 
@@ -1692,14 +1692,14 @@ mod optional {
             )]
             pub(super) fn connect() -> Option<Self> {
                 let connection = Connection::connect_to_env().expect("the compositor answers");
-                let (globals, queue) =
-                    registry_queue_init::<Heard>(&connection).expect("the registry is read");
+                let (globals, queue) = registry_queue_init::<ToplevelListener>(&connection)
+                    .expect("the registry is read");
                 let manager = globals
                     .bind::<ZwlrForeignToplevelManagerV1, _, _>(&queue.handle(), 1..=3, ())
                     .ok()?;
                 Some(Self {
                     queue,
-                    heard: Heard::default(),
+                    heard: ToplevelListener::default(),
                     _manager: manager,
                 })
             }

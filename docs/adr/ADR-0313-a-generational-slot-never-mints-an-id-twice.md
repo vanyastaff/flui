@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-11-04)
 - **Date:** 2026-11-04
+- **Revised:** 2027-01-01: `GenSlots::seed_generation` is gated behind `cfg(any(test, feature = "testing"))`
 - **Superseded-by:** [ADR-0320](ADR-0320-packed-keys-reserve-their-top-bit-and-synthetic-semantics-ids-set-it.md) for §1's range of a generation (`u32` up to `u32::MAX`) and its "minted only by the ledger" entry; §1's checked step remains in force
 - **Superseded-by:** [ADR-0565](ADR-0565-a-render-id-carries-its-owners-seal-above-its-count-and-resolves-in-no-other-owner.md)
   for §2's `GenSlots` as the one ledger and a slot's first and last value, for the row of the
@@ -9,6 +10,9 @@
   arena keeps a `SealedGenSlots` that mints from its lease's floor and closes a slot at
   `Count::LAST`, and a resolve compares seal and count. `GenSlots` with its `Release`, the peek
   and the commit, and the other rows of §3, remain in force
+- **Superseded-by:** [ADR-0636](ADR-0636-an-element-id-carries-its-owners-seal-above-its-count-and-resolves-in-no-other-owner.md)
+  for §2 and §3 for the element tree row only: `ElementTree` keeps a `SealedGenSlots` and retires
+  an exhausted slot instead of refusing its removal with a panic
 - **Related:** [ADR-0207](ADR-0207-host-input-boundary-and-timeline.md) §4 (the counter ids'
   issuance stays `flui_foundation`, the `IdMint` family); [ADR-0209](ADR-0209-nested-scroll-connection.md)
   (the input sequence's id and the mint contract it rests on);
@@ -16,6 +20,7 @@
   turn may not re-mint a released identity); [ADR-0098](ADR-0098-owned-f64-geometry-values.md)
   (checked values, the rule the packed keys inherit); the **ID offset** rule of
   [rust.md](../agents/rust.md), which this record's first section states as a type
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 - **Sources:** the workspace on main `1bac2457b` (2026-11-03), whose per-arena bookkeeping this
   record's table lists with its evidence
 
@@ -140,21 +145,21 @@ checks the ledger.
 
 ### Confirmation
 
-- The compiler: no `GenSlots` or `Generation` constructor takes a raw generation except
-  `seed_generation`, whose doc states it is a test's claim; `Generation::next` is `const` and
-  checked, so no arena can compile a wrapping step.
+- The compiler: no `GenSlots` or `Generation` constructor takes a raw generation in a non-testing
+  build (`seed_generation` is gated behind `cfg(any(test, feature = "testing"))`);
+  `Generation::next` is `const` and checked, so no arena can compile a wrapping step.
 - The tests: `crates/flui-foundation/tests/generation.rs` (`a_fresh_slot_starts_at_its_first_generation`,
   `a_recycled_slot_steps_to_the_generation_it_mints_next`,
   `an_exhausted_slot_has_no_release_step_and_closes_forever`,
   `a_release_commit_applies_only_what_its_peek_minted`,
   `slots_the_bookkeeping_does_not_carry_yet_grow_in_as_fresh_firsts`); the signal graph's
-  `reactive_graph_contract_matrix` rows `a_signal_slot_at_its_last_generation_is_retired_not_reused`
+  `reactive::tests`: `a_signal_slot_at_its_last_generation_is_retired_not_reused`
   and `unmounting_an_element_releases_what_it_owned_and_its_reads`
   (`crates/flui-view/src/reactive/mod.rs`); the element tree's
   `exhaustion_refusal_matrix` (`crates/flui-view/src/tree/element_tree/tests/exhaustion_refusal_tests.rs`):
   an exhausted removal refuses twice with the occupant live, per removal mode and per subtree
   position, through the public tree, and the parent tree's
-  `element_tree_contract_matrix` row `stale_id_after_slot_reuse_resolves_none` still names the
+  `element_tree::tests`, `stale_id_after_slot_reuse_resolves_none` still names the
   release's compare.
 
 An accepted record whose every section is built becomes `Implemented` — the gaps entry below is

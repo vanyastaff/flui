@@ -659,3 +659,204 @@ fn checks_raise_every_soft_failure_once_the_body_returns() {
         "{message}"
     );
 }
+
+/// Every `Tester` verb is classified by ADR-0403 §3 as either a method verb (sending one
+/// protocol method whose name is its `member` or `group_member`) or a kit verb (composing
+/// methods, moving the clock, or projecting an answer).
+///
+/// Fails if a method verb sends a protocol method whose wire name does not match the verb's
+/// name (`member` or `group_member`), or if a kit verb collides with a method verb.
+#[test]
+fn every_method_verb_is_its_methods_member() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use flui_protocol::audit::AuditRule;
+    use flui_protocol::client::{ActionReport, CallError, ClockReading, Connection, EndChecks};
+    use flui_protocol::error::{ErrorCode, ErrorObject};
+    use flui_protocol::input::{ActionSequence, Direction};
+    use flui_protocol::inspect::InspectLevel;
+    use flui_protocol::method::WindowMethod;
+    use flui_protocol::report::UnpassedCheck;
+    use flui_protocol::tree::WindowId;
+    use flui_protocol::wait::{Condition, WaitOutcome};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum VerbKind {
+        Method,
+        Kit,
+    }
+
+    struct Recording {
+        methods: Rc<RefCell<Vec<&'static str>>>,
+    }
+
+    impl Connection for Recording {
+        fn window(&mut self) -> Result<WindowId, CallError> {
+            Ok(WindowId::nth(1).expect("window id"))
+        }
+
+        fn call<M: WindowMethod>(&mut self, _params: M::Params) -> Result<M::Output, CallError> {
+            self.methods.borrow_mut().push(M::NAME);
+            Err(CallError::Failed(ErrorObject::new(
+                ErrorCode::NotSupported,
+                "recording stub",
+            )))
+        }
+
+        fn wait(
+            &mut self,
+            condition: &Condition,
+            _limit: Duration,
+        ) -> Result<WaitOutcome, CallError> {
+            let name = match condition {
+                Condition::Settled => "wait.settled",
+                _ => "wait.until",
+            };
+            self.methods.borrow_mut().push(name);
+            Err(CallError::Failed(ErrorObject::new(
+                ErrorCode::NotSupported,
+                "recording stub",
+            )))
+        }
+
+        fn perform(&mut self, _actions: &ActionSequence) -> Result<ActionReport, CallError> {
+            self.methods.borrow_mut().push("input.inject");
+            Err(CallError::Failed(ErrorObject::new(
+                ErrorCode::NotSupported,
+                "recording stub",
+            )))
+        }
+
+        fn now(&self) -> ClockReading {
+            ClockReading::new(Duration::ZERO, true)
+        }
+
+        fn finish(&mut self, _checks: &EndChecks) -> Vec<UnpassedCheck> {
+            Vec::new()
+        }
+    }
+
+    type Drive = fn(&mut Tester<Recording>);
+
+    // Method verbs (ADR-0403 §3): each sends its single protocol method directly.
+    let method_verbs: &[(&str, VerbKind, Drive)] = &[
+        ("snapshot", VerbKind::Method, |t| {
+            let _ = t.try_snapshot();
+        }),
+        ("inspect_widget_tree", VerbKind::Method, |t| {
+            let _ = t.try_inspect_widget_tree(InspectLevel::Summary);
+        }),
+        ("inspect_render_tree", VerbKind::Method, |t| {
+            let _ = t.try_inspect_render_tree(InspectLevel::Summary);
+        }),
+        ("tap", VerbKind::Method, |t| {
+            let _ = t.try_tap(&find::button("Go"));
+        }),
+        ("double_tap", VerbKind::Method, |t| {
+            let _ = t.try_double_tap(&find::button("Go"));
+        }),
+        ("long_press", VerbKind::Method, |t| {
+            let _ = t.try_long_press(&find::button("Go"));
+        }),
+        ("swipe", VerbKind::Method, |t| {
+            let _ = t.try_swipe(&find::button("Go"), Direction::Up);
+        }),
+        ("fling", VerbKind::Method, |t| {
+            let _ = t.try_fling(&find::button("Go"), Direction::Down);
+        }),
+        ("scroll_into_view", VerbKind::Method, |t| {
+            let _ = t.try_scroll_into_view(&find::button("Go"));
+        }),
+        ("scroll_until_visible", VerbKind::Method, |t| {
+            let _ = t.try_scroll_until_visible(&find::text("List"), &find::button("Go"));
+        }),
+        ("type_text", VerbKind::Method, |t| {
+            let _ = t.try_type_text(&find::text("Field"), "abc");
+        }),
+        ("press_keys", VerbKind::Method, |t| {
+            let _ = t.try_press_keys(&["Enter"]);
+        }),
+        ("wait_settled", VerbKind::Method, |t| {
+            let _ = t.try_wait_settled();
+        }),
+        ("audit", VerbKind::Method, |t| {
+            let _ = t.try_audit(&[AuditRule::Unnamed]);
+        }),
+    ];
+
+    // Kit verbs (ADR-0403 §3): compose methods, move the clock, or project an answer.
+    let kit_verbs: &[(&str, VerbKind)] = &[
+        ("read", VerbKind::Kit),
+        ("find_all", VerbKind::Kit),
+        ("is_visible", VerbKind::Kit),
+        ("rect", VerbKind::Kit),
+        ("explain", VerbKind::Kit),
+        ("explain_against", VerbKind::Kit),
+        ("expect_centred", VerbKind::Kit),
+        ("expect_even_gaps", VerbKind::Kit),
+        ("secondary_tap", VerbKind::Kit),
+        ("drag", VerbKind::Kit),
+        ("semantics_action", VerbKind::Kit),
+        ("semantics_action_with", VerbKind::Kit),
+        ("command", VerbKind::Kit),
+        ("set_value", VerbKind::Kit),
+        ("audit_text_scale", VerbKind::Kit),
+        ("emulate", VerbKind::Kit),
+        ("type_text_with", VerbKind::Kit),
+        ("press_keys_on", VerbKind::Kit),
+        ("compose", VerbKind::Kit),
+        ("commit_composition", VerbKind::Kit),
+        ("cancel_composition", VerbKind::Kit),
+        ("expect", VerbKind::Kit),
+        ("checks", VerbKind::Kit),
+        ("pump", VerbKind::Kit),
+        ("pump_for", VerbKind::Kit),
+        ("settle", VerbKind::Kit),
+        ("freeze_at", VerbKind::Kit),
+        ("perform", VerbKind::Kit),
+        ("replace_root", VerbKind::Kit),
+        ("resize", VerbKind::Kit),
+        ("measure", VerbKind::Kit),
+        ("kill", VerbKind::Kit),
+        ("storage", VerbKind::Kit),
+        ("is_closed", VerbKind::Kit),
+    ];
+
+    let methods = Rc::new(RefCell::new(Vec::new()));
+    let mut t = Tester::attach_any(Recording {
+        methods: Rc::clone(&methods),
+    });
+
+    for &(verb, kind, drive) in method_verbs {
+        assert_eq!(kind, VerbKind::Method);
+        methods.borrow_mut().clear();
+        drive(&mut t);
+        let sent = methods.borrow();
+        let method = sent
+            .first()
+            .copied()
+            .unwrap_or_else(|| panic!("method verb `{verb}` sent no protocol method"));
+        let (group, member) = method
+            .split_once('.')
+            .unwrap_or_else(|| panic!("protocol method `{method}` has no group.member form"));
+        let group_member = format!("{group}_{member}");
+        // `audit` maps to `audit.screen` (the group is the verb; `screen` is its only target).
+        let matches_rule =
+            verb == member || verb == group_member || (verb == "audit" && group == "audit");
+        assert!(
+            matches_rule,
+            "method verb `{verb}` sent `{method}`, which is neither `{member}` nor `{group_member}`"
+        );
+    }
+
+    for &(kit_verb, kind) in kit_verbs {
+        assert_eq!(kind, VerbKind::Kit);
+        assert!(
+            !method_verbs.iter().any(|&(mv, _, _)| mv == kit_verb),
+            "verb `{kit_verb}` cannot be both a method verb and a kit verb"
+        );
+    }
+
+    t.finish_unchecked("recording stub has no live window");
+}

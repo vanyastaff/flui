@@ -25,47 +25,29 @@ counter:
 ```rust
 use flui::prelude::*;
 
-#[derive(Clone, StatefulView)]
-struct SoundSettings;
+#[component]
+fn SoundSettings(
+    ctx: &dyn BuildContext,
+    #[state(ctx.signal(50.0))] volume: Signal<f64>,
+    #[state(ctx.signal(ExpansionState::Collapsed))] expansion: Signal<ExpansionState>,
+) -> impl IntoView {
+    let range = match NumericRange::try_new(volume.get(ctx), 0.0, 100.0, 5.0) {
+        Ok(range) => range,
+        Err(error) => return Text::new(format!("Invalid volume range: {error}")).boxed(),
+    };
 
-struct SoundSettingsState {
-    volume: Signal<f64>,
-    expansion: Signal<ExpansionState>,
-}
-
-impl StatefulView for SoundSettings {
-    type State = SoundSettingsState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> SoundSettingsState {
-        SoundSettingsState {
-            volume: ctx.signal(50.0),
-            expansion: ctx.signal(ExpansionState::Collapsed),
-        }
-    }
-}
-
-impl ViewState<SoundSettings> for SoundSettingsState {
-    fn build(&self, _view: &SoundSettings, ctx: &dyn BuildContext) -> impl IntoView {
-        let volume = self.volume;
-        let expansion = self.expansion;
-        let range = match NumericRange::try_new(volume.get(ctx), 0.0, 100.0, 5.0) {
-            Ok(range) => range,
-            Err(error) => return Text::new(format!("Invalid volume range: {error}")).boxed(),
-        };
-
-        Column::new((
-            Semantics::new().label("Volume").child(
-                Slider::new(range).on_changed(move |ctx, proposed| volume.set(ctx, proposed)),
-            ),
-            Disclosure::new(
-                expansion.get(ctx),
-                Text::new("Details"),
-                Text::new("Additional settings"),
-            )
-            .on_changed(move |ctx, proposed| expansion.set(ctx, proposed)),
-        ))
-        .boxed()
-    }
+    Column::new((
+        Semantics::new()
+            .label("Volume")
+            .child(Slider::new(range).on_changed(move |ctx, proposed| volume.set(ctx, proposed))),
+        Disclosure::new(
+            expansion.get(ctx),
+            Text::new("Details"),
+            Text::new("Additional settings"),
+        )
+        .on_changed(move |ctx, proposed| expansion.set(ctx, proposed)),
+    ))
+    .boxed()
 }
 ```
 

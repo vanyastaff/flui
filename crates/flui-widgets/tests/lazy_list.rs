@@ -16,16 +16,14 @@
 //! So the two frames a mount presents build the visible band and lay it out, and a change the
 //! test makes settles in the frame that presents it.
 //!
-//! `lazy_list_view_builder_exhausted_pass_budget_defers_the_rest_to_the_next_frame` stays on the
-//! widget harness: it sets the build owner's lazy-band pass budget and reads an unlaid item's
-//! size, which the Tester does not expose (the `lay_out` entry of `docs/gaps.md`).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use crate::common::{LaidOut, lay_out, tight};
+use crate::common::{in_window, texts_at};
 use flui_foundation::geometry::Size;
 use flui_objects::{RenderConstrainedBox, RenderSliverList};
+use flui_protocol::audit::AuditRule;
 use flui_rendering::delegates::SliverGridDelegateWithFixedCrossAxisCount;
 use flui_rendering::layout::Mounted;
 use flui_testing::fixture::Constrain;
@@ -256,8 +254,7 @@ pub(crate) fn lazy_list_view_builder_pathological_extents_defer_instead_of_panic
 /// the band share the frame's fixpoint, and neither the nine builder passes
 /// nor the band's passes count against its bound (ADR-0308).
 #[test]
-pub(crate) fn lazy_list_view_builder_pathological_extents_under_nested_layout_builders_defer_instead_of_panicking()
- {
+pub(crate) fn extreme_extents_under_nested_layout_builders_do_not_panic() {
     if crate::common::is_not_for_recomputation("the list makes its scroll position at each build") {
         return;
     }
@@ -356,33 +353,33 @@ pub(crate) fn lazy_list_view_builder_exhausted_pass_budget_defers_the_rest_to_th
         })
         .repaint_boundaries(false)
     };
-    let mut laid = lay_out(SizedBox::square(10.0), tight(200.0, 600.0));
-    laid.with_build_owner_mut(|owner| owner.set_lazy_band_pass_budget_for_test(1));
+    let mut t = in_window(SizedBox::square(10.0), 200, 600);
+    t.platform().set_lazy_passes(1);
 
-    laid.pump_widget(list());
-    // `try_size`: a deferred item exists in the render tree (the safety net
-    // built it) but has no geometry until the next frame lays it out.
-    let laid_out = |laid: &LaidOut, i: usize| -> Option<f64> {
-        laid.find_text(&format!("item{i}"))
-            .and_then(|id| laid.try_size(id))
-            .map(|size| size.height)
-    };
+    t.replace_root(list());
+    // A deferred item is built and has no geometry until the next frame lays it out.
+    let laid_out = |t: &mut Tester, i: usize| !texts_at(t, &format!("item{i}")).is_empty();
     assert!(
-        laid_out(&laid, 0).is_some_and(|h| h > 0.0),
+        laid_out(&mut t, 0),
         "the first band generation is serviced and laid out within the budget"
     );
-    let deferred = laid_out(&laid, 30);
+
     assert!(
-        deferred.is_none_or(|h| h == 0.0),
+        !laid_out(&mut t, 30),
         "an item the widened band requested past the budget must not be laid out \
-         this frame (deferred, not panicked); item30 height={deferred:?}"
+         this frame (deferred, not panicked)"
     );
 
-    laid.tick();
+    t.pump();
     assert!(
-        laid_out(&laid, 30).is_some_and(|h| h > 0.0),
+        laid_out(&mut t, 30),
         "the deferred generation completes on the next frame"
     );
+    t.expect_finding(
+        AuditRule::ContentOverflow,
+        "a row is shorter than its text on purpose",
+    );
+    t.finish();
 }
 
 // ============================================================================

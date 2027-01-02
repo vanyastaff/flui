@@ -274,7 +274,7 @@ impl PlatformAccessibility for MacosAccessibility {
         // Inside the activation's own call the adapter's view state is
         // borrowed, and the update is its answer instead
         // (`BridgeShared::publish`).
-        let Some(handed) = self.shared.publish(update) else {
+        let Some(offered_update) = self.shared.publish(update) else {
             return;
         };
         // AccessKit's contract: `QueuedEvents` are raised OUTSIDE the
@@ -283,7 +283,7 @@ impl PlatformAccessibility for MacosAccessibility {
         // drops the update instead — see the `adapter` field doc.
         let events = self
             .adapter
-            .with(|adapter| adapter.update_if_active(move || handed.take()))
+            .with(|adapter| adapter.update_if_active(move || offered_update.take()))
             .flatten();
         if let Some(events) = events {
             events.raise();

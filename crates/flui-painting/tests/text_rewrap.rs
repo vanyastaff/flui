@@ -86,16 +86,23 @@ pub(crate) fn everything(
             painter.max_intrinsic_width(ctx)
         ),
     ];
-    out.extend(paragraph.runs().map(|run| {
-        format!(
-            "{:?} {:?} {:?} {:?} {:?}",
+    // A line whose letters Parley shaped again at its edges is a few runs, which draw as one does.
+    let mut drawn: Vec<(String, Vec<_>)> = Vec::new();
+    for run in paragraph.runs() {
+        let like = format!(
+            "{:?} {:?} {:?} {:?}",
             run.face().key(),
             run.font_size(),
             run.baseline(),
             run.fill(),
-            run.glyphs()
-        )
-    }));
+        );
+        match drawn.last_mut() {
+            Some((last, glyphs)) if *last == like => glyphs.extend_from_slice(run.glyphs()),
+            _ => drawn.push((like, run.glyphs().to_vec())),
+        }
+    }
+    let drawn = drawn.into_iter();
+    out.extend(drawn.map(|(like, glyphs)| format!("{like} {glyphs:?}")));
     out
 }
 
@@ -1652,7 +1659,7 @@ pub(crate) fn a_measure_places_no_line_for_what_is_beside_its_glyphs() {
 }
 
 /// A text taken from box to box, as `any_text_dragged_lays_out_what_a_fresh_one_does` takes one.
-struct Taken {
+struct RewrapCase {
     /// What the last box shows that a box before it did not, or that is easy to measure wrong.
     what: &'static str,
     /// Each piece with its size and how far apart its letters and words stand.
@@ -1677,7 +1684,7 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
     use TextOverflow::{Ellipsis, StartEllipsis, Visible};
     use TextWrap::{Balance, NoWrap, Wrap};
     let cases = [
-        Taken {
+        RewrapCase {
             what: "a line of two fonts, the last its box may have and then not",
             spans: &[("illTo. \u{304b}\u{306a}\u{3002}", 15.4, 0.0, 0.0)],
             align: Start,
@@ -1686,7 +1693,7 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
             indent: TextIndent::None,
             boxes: &[(169.245, 1.2), (169.245, 49.2)],
         },
-        Taken {
+        RewrapCase {
             what: "a space that hangs past the left end of its line",
             spans: &[(" ", 10.0, 0.0, 0.0)],
             align: Start,
@@ -1695,7 +1702,7 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
             indent: TextIndent::None,
             boxes: &[(0.0, ANY_HEIGHT)],
         },
-        Taken {
+        RewrapCase {
             what: "a mark whose letter is spaced closer than it is wide",
             spans: &[(" \u{301}", 10.0, -0.5, 0.0)],
             align: Start,
@@ -1704,7 +1711,7 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
             indent: TextIndent::None,
             boxes: &[(1.0, ANY_HEIGHT), (2.0, ANY_HEIGHT)],
         },
-        Taken {
+        RewrapCase {
             what: "an indented line that ends at the right",
             spans: &[(" ", 15.4, 0.0, 0.0)],
             align: Start,
@@ -1713,7 +1720,7 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
             indent: TextIndent::FirstLine(1.5),
             boxes: &[(60.0, 1.2), (60.25, ANY_HEIGHT)],
         },
-        Taken {
+        RewrapCase {
             what: "letters that run back into the box they left",
             spans: &[("\u{6f22}\u{5b57}", 10.0, -8.0, 0.0)],
             align: Start,
@@ -1722,7 +1729,7 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
             indent: TextIndent::FirstLine(1.5),
             boxes: &[(0.0, 1.2), (0.0, 24.0)],
         },
-        Taken {
+        RewrapCase {
             what: "letters set far back over each other",
             spans: &[("  -1,234.5n\u{3000}", 11.3, -8.0, -10.0)],
             align: Start,
@@ -1731,7 +1738,7 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
             indent: TextIndent::Hanging(2.3),
             boxes: &[(0.0, ANY_HEIGHT)],
         },
-        Taken {
+        RewrapCase {
             what: "a ligature in the last line of a lower box",
             spans: &[("(or)(or)waffle", 15.4, 0.0, 0.0)],
             align: Start,
@@ -1740,7 +1747,7 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
             indent: TextIndent::None,
             boxes: &[(60.0, 49.2), (120.0, 49.2), (120.25, 24.0)],
         },
-        Taken {
+        RewrapCase {
             what: "marks that move the pen themselves",
             spans: &[(
                 "e\u{301}(or)\u{85}waffleAV\u{304b}\u{306a}\u{3002}\u{e01}\u{e25}\u{e49}\u{e27}\u{e22}",
@@ -1760,7 +1767,7 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
                 (241.0, 24.0),
             ],
         },
-        Taken {
+        RewrapCase {
             what: "a mark an edge had parted from its space",
             spans: &[
                 (" \u{301}\u{5e9}\u{5dc}", 10.0, 0.0, 0.0),
@@ -1772,7 +1779,7 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
             indent: TextIndent::None,
             boxes: &[(1.0, ANY_HEIGHT), (61.0, ANY_HEIGHT)],
         },
-        Taken {
+        RewrapCase {
             what: "a space that runs back into the box its word left",
             spans: &[(
                 "(or)\u{b}\t\ta long word\u{e01}\u{e25}\u{e49}\u{e27}\u{e22}  ",
@@ -1789,7 +1796,7 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
                 (113.576_640_984_187_72, ANY_HEIGHT),
             ],
         },
-        Taken {
+        RewrapCase {
             what: "a space no longer kerned to the word after it",
             spans: &[("\nAV\u{b}To.wafflewaffleill To.", 10.0, 0.0, 0.0)],
             align: Start,
@@ -1802,7 +1809,7 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
                 (100.138_772_914_163_62, ANY_HEIGHT),
             ],
         },
-        Taken {
+        RewrapCase {
             what: "a letter wider than the last line its box may have",
             spans: &[("n", 16.0, 0.0, 0.0)],
             align: Start,
@@ -1811,7 +1818,7 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
             indent: TextIndent::None,
             boxes: &[(0.0, ANY_HEIGHT), (0.0, 24.0)],
         },
-        Taken {
+        RewrapCase {
             what: "letters that run back into a wider and higher box",
             spans: &[("\u{304b}\u{306a}\u{3002}", 10.0, -8.0, 0.0)],
             align: Start,
@@ -1820,7 +1827,7 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
             indent: TextIndent::EachParagraph(0.7),
             boxes: &[(0.0, 1.2), (1.0, 24.0)],
         },
-        Taken {
+        RewrapCase {
             what: "a hard break past the last line its box may have",
             spans: &[("a long word\n", 16.0, 0.0, 0.0)],
             align: Start,
@@ -1829,7 +1836,7 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
             indent: TextIndent::None,
             boxes: &[(400.0, 24.0), (300.0, 24.0), (200.0, 24.0), (150.0, 24.0)],
         },
-        Taken {
+        RewrapCase {
             what: "a stretched line above the one that is cut",
             spans: &[("a long word", 16.0, 0.0, 0.0)],
             align: Justify,
@@ -1838,7 +1845,7 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
             indent: TextIndent::None,
             boxes: &[(64.552_750_134_669, ANY_HEIGHT), (65.552_750_134_669, 49.2)],
         },
-        Taken {
+        RewrapCase {
             what: "lines wider than their box, which round as they are placed",
             spans: &[("\u{b}AVnna long wordn1,234.5\r\n", 15.4, 0.0, 0.0)],
             align: Start,
@@ -1847,7 +1854,7 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
             indent: TextIndent::Hanging(2.3),
             boxes: &[(0.0, 49.2)],
         },
-        Taken {
+        RewrapCase {
             what: "a mark on a space that words set far back",
             spans: &[("n \u{301}", 11.3, 0.0, -10.0)],
             align: Start,
@@ -1856,7 +1863,7 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
             indent: TextIndent::None,
             boxes: &[(1.0, ANY_HEIGHT)],
         },
-        Taken {
+        RewrapCase {
             what: "a last line that is not stretched",
             spans: &[(
                 "\u{e01}\u{e25}\u{e49}\u{e27}\u{e22}\u{6f22}\u{5b57}",

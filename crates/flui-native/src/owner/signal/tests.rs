@@ -10,6 +10,7 @@ use super::{OwnerSignal, OwnerTurnSlot};
 /// An owner-local wake registered in [`OwnerTurnSlot`] stays on the owner
 /// thread, runs when woken from another thread, and drops on the owner thread
 /// when its cross-thread handle drops elsewhere.
+#[test]
 fn an_owner_wake_runs_on_the_owner_and_retires_there_when_dropped_off_thread() {
     let slot = OwnerTurnSlot::default();
     let signal = OwnerSignal::new(Arc::new(|| Ok(())));
@@ -49,6 +50,7 @@ fn an_owner_wake_runs_on_the_owner_and_retires_there_when_dropped_off_thread() {
     signal.close_in(&slot);
 }
 
+#[test]
 fn worker_burst_coalesces_and_reentrant_wake_gets_a_later_finite_turn() {
     let posts = Arc::new(AtomicUsize::new(0));
     let recorded = Arc::clone(&posts);
@@ -95,6 +97,7 @@ fn worker_burst_coalesces_and_reentrant_wake_gets_a_later_finite_turn() {
 /// drives. A wake that lands while it reads posts the next turn, and the
 /// loop reads again there: a change recorded during the first read is not
 /// left for an unrelated later wake.
+#[test]
 fn a_wake_while_the_loop_reads_gets_a_turn_that_reads_again() {
     let posts = Arc::new(AtomicUsize::new(0));
     let recorded = Arc::clone(&posts);
@@ -148,6 +151,7 @@ fn a_wake_while_the_loop_reads_gets_a_turn_that_reads_again() {
 /// A turn begun and dropped before it was driven (a read that unwinds, a
 /// loop that returns early) posts the next turn for the work still owed,
 /// so the application's turn never waits for an unrelated wake.
+#[test]
 fn an_undriven_turn_posts_the_next_one() {
     let posts = Arc::new(AtomicUsize::new(0));
     let recorded = Arc::clone(&posts);
@@ -188,6 +192,7 @@ fn an_undriven_turn_posts_the_next_one() {
 /// Work that reaches code the owner does not own runs once the turn released
 /// its state, as a message taken from the queue would: a modal loop it opens
 /// (a turn it drives) still runs the owner's work.
+#[test]
 fn work_outside_the_turn_runs_after_it_released_its_state() {
     thread_local! {
         static SLOT: OwnerTurnSlot = OwnerTurnSlot::default();
@@ -226,6 +231,7 @@ fn work_outside_the_turn_runs_after_it_released_its_state() {
 /// An unwoken owner-wake handle dropped on another thread retires its
 /// owner-local closure on the owner thread, both when an idle turn is driven
 /// and when the next wake is registered.
+#[test]
 fn an_unwoken_owner_wake_dropped_off_thread_retires_on_the_owner() {
     struct DropRecorder(Arc<CrossThreadMutex<Option<std::thread::ThreadId>>>);
     impl Drop for DropRecorder {
@@ -274,38 +280,4 @@ fn an_unwoken_owner_wake_dropped_off_thread_retires_on_the_owner() {
         "swept on the owner thread when the next wake registers"
     );
     signal.close_in(&slot);
-}
-
-/// The owner signal's contracts: an owner-local wake stays and drops on the
-/// owner thread; a burst coalesces and a re-entrant wake gets a later turn; a
-/// wake that lands while the loop reads gets a turn that reads again; a begun
-/// turn dropped undriven posts the next one.
-#[test]
-fn the_owner_signal_honours_its_contracts() {
-    crate::table_test::run_table(
-        "owner signal",
-        &[
-            (
-                "an owner wake runs and retires on the owner thread",
-                an_owner_wake_runs_on_the_owner_and_retires_there_when_dropped_off_thread,
-            ),
-            (
-                "an unwoken owner wake dropped off thread retires on the owner",
-                an_unwoken_owner_wake_dropped_off_thread_retires_on_the_owner,
-            ),
-            (
-                "worker burst and reentrant wake",
-                worker_burst_coalesces_and_reentrant_wake_gets_a_later_finite_turn,
-            ),
-            (
-                "a wake while the loop reads",
-                a_wake_while_the_loop_reads_gets_a_turn_that_reads_again,
-            ),
-            ("an undriven turn", an_undriven_turn_posts_the_next_one),
-            (
-                "work outside the turn",
-                work_outside_the_turn_runs_after_it_released_its_state,
-            ),
-        ],
-    );
 }

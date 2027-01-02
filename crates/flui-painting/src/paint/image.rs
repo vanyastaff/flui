@@ -338,7 +338,7 @@ impl Image {
     pub fn from_rgba8(width: u32, height: u32, data: Vec<u8>) -> Self {
         match Self::try_from_rgba8(width, height, data) {
             Ok(image) => image,
-            Err(error) => panic!("Image::from_rgba8: {error}"),
+            Err(error) => panic!("Image::from_rgba8: {error}; use Image::try_from_rgba8"),
         }
     }
 
@@ -750,7 +750,7 @@ impl Image {
     pub fn solid_color(width: u32, height: u32, color: Color) -> Self {
         match Self::try_solid_color(width, height, color) {
             Ok(image) => image,
-            Err(error) => panic!("Image::solid_color: {error}"),
+            Err(error) => panic!("Image::solid_color: {error}; use Image::try_solid_color"),
         }
     }
 

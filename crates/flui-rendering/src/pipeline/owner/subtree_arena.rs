@@ -27,7 +27,7 @@ use crate::storage::{ChildTransforms, EnterRefusal, EnteredNode, TreeLease};
 use std::marker::PhantomData;
 
 use flui_foundation::geometry::{Matrix4, Offset};
-use flui_foundation::{RenderId, SlotSet};
+use flui_foundation::{RenderId, SlotSet, ensure_stack};
 
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
@@ -120,6 +120,9 @@ trait WalkedChild {
     fn offset(&self) -> Offset;
     fn standing(&self) -> ChildStanding;
 
+    /// Whether this pass laid the child out more than once.
+    fn is_sized_again(&self) -> bool;
+
     /// What the parent decided about the transform the child is placed under. Only a sliver
     /// places a child under one.
     fn transform(&self) -> StagedTransform {
@@ -143,6 +146,10 @@ impl WalkedChild for crate::protocol::ErasedChildState {
     fn standing(&self) -> ChildStanding {
         self.standing
     }
+
+    fn is_sized_again(&self) -> bool {
+        self.is_sized_again
+    }
 }
 
 impl WalkedChild for crate::protocol::ErasedSliverChildState {
@@ -160,6 +167,10 @@ impl WalkedChild for crate::protocol::ErasedSliverChildState {
 
     fn standing(&self) -> ChildStanding {
         self.standing
+    }
+
+    fn is_sized_again(&self) -> bool {
+        self.is_sized_again
     }
 
     fn transform(&self) -> StagedTransform {
@@ -250,6 +261,7 @@ impl<'a, 'tree, T: WalkedChild> LentChildren<'a, 'tree, T> {
                 continue;
             };
             let node = entered.node();
+            node.record_sized_again(state.is_sized_again());
             let transform = match state.transform() {
                 StagedTransform::Unplaced => {
                     if node.is_placed_by_another(frame.id()) {
@@ -676,7 +688,7 @@ impl<'tree> SubtreeArena<'tree> {
         ) -> crate::error::RenderResult<T>,
     ) -> crate::error::RenderResult<T> {
         let mut ctx = QueryPoisonContext::new(self.layout_poison, self.text, Memo::Cache);
-        let result = query(&QueryWalk::over(&self.lease), &mut ctx);
+        let result = query(&QueryWalk::over(&self.lease, Memo::Cache), &mut ctx);
         let QueryPoisonContext {
             failures,
             successes,
@@ -832,7 +844,7 @@ pub(super) struct ChainLine {
 
 /// What the boxes [`distance_to_actual_baseline`] entered are to its reader.
 #[derive(Debug, Clone, Copy, Default)]
-struct Crossed {
+struct CrossedBoxes {
     boundary: bool,
     unbuilt: bool,
 }
@@ -851,12 +863,12 @@ pub(super) fn distance_to_actual_baseline(
     id: RenderId,
     baseline: crate::traits::TextBaseline,
 ) -> ChainLine {
-    let mut crossed = Crossed::default();
-    let line = line_below(lease, id, None, baseline, &mut crossed);
+    let mut crossed_boxes = CrossedBoxes::default();
+    let line = line_below(lease, id, None, baseline, &mut crossed_boxes);
     ChainLine {
         line,
-        crosses_boundary: crossed.boundary,
-        holds_unbuilt: crossed.unbuilt,
+        crosses_boundary: crossed_boxes.boundary,
+        holds_unbuilt: crossed_boxes.unbuilt,
     }
 }
 
@@ -867,7 +879,7 @@ fn line_below(
     id: RenderId,
     mut above: Option<(RenderId, u32)>,
     baseline: crate::traits::TextBaseline,
-    crossed: &mut Crossed,
+    crossed_boxes: &mut CrossedBoxes,
 ) -> crate::error::RenderResult<Option<f64>> {
     let mut node_id = id;
     let mut offset_y = 0.0;
@@ -876,6 +888,7 @@ fn line_below(
             return Ok(None);
         };
         let node = entered.node();
+        node.note_line_read();
         let Some(entry) = node.as_box() else {
             return Ok(None);
         };
@@ -886,8 +899,8 @@ fn line_below(
             }
             offset_y += node.offset().dy;
         }
-        crossed.boundary |= node.is_relayout_boundary();
-        crossed.unbuilt |= entry.state().holds_unbuilt();
+        crossed_boxes.boundary |= node.is_relayout_boundary();
+        crossed_boxes.unbuilt |= entry.state().holds_unbuilt();
         let here = (node_id, node.layout_generation());
         above = Some(here);
         let seen = |line: Option<f64>| line.and_then(|line| line_seen_from_above(line, offset_y));
@@ -917,7 +930,7 @@ fn line_below(
                 if !others.is_empty() {
                     for &child in node.children() {
                         let line = ensure_stack(|| {
-                            line_below(lease, child, Some(here), baseline, crossed)
+                            line_below(lease, child, Some(here), baseline, crossed_boxes)
                         })?;
                         if line.is_some() {
                             return Ok(seen(line));
@@ -930,8 +943,9 @@ fn line_below(
             LineOwner::HighestChild => {
                 let mut highest: Option<f64> = None;
                 for &child in node.children() {
-                    let line =
-                        ensure_stack(|| line_below(lease, child, Some(here), baseline, crossed))?;
+                    let line = ensure_stack(|| {
+                        line_below(lease, child, Some(here), baseline, crossed_boxes)
+                    })?;
                     if let Some(line) = line {
                         highest = Some(highest.map_or(line, |highest| highest.min(line)));
                     }
@@ -953,19 +967,26 @@ fn line_below(
 #[derive(Clone, Copy)]
 pub(super) struct QueryWalk<'lease, 'tree> {
     lease: &'lease TreeLease<'tree>,
+    memo: Memo,
 }
 
 impl<'lease, 'tree> QueryWalk<'lease, 'tree> {
     /// A walk over `lease`: one taken for the query alone, or a layout walk's, whose entered nodes
     /// the query is refused as the layout walk is.
-    pub(super) fn over(lease: &'lease TreeLease<'tree>) -> Self {
-        Self { lease }
+    pub(super) fn over(lease: &'lease TreeLease<'tree>, memo: Memo) -> Self {
+        Self { lease, memo }
     }
 
     /// Enters `id`: sets its in-flight bit and lends its node until the entry drops.
+    /// The answer the walk gives may rest on it from now on (`RenderFlags::ANSWER_TAKEN`), but for a
+    /// walk that leaves no trace.
     #[inline]
     pub(super) fn enter(&self, id: RenderId) -> Result<EnteredNode<'lease, 'tree>, EnterRefusal> {
-        self.lease.enter(id)
+        let entered = self.lease.enter(id)?;
+        if self.memo == Memo::Cache {
+            entered.node().note_answer_taken();
+        }
+        Ok(entered)
     }
 
     /// A copy of `child`'s committed parent data, or `None` when it has none or is entered up the
@@ -973,42 +994,6 @@ impl<'lease, 'tree> QueryWalk<'lease, 'tree> {
     pub(super) fn child_parent_data(&self, child: RenderId) -> Option<Box<dyn ParentData>> {
         let entered = self.lease.enter(child).ok()?;
         entered.node().parent_data().map(CloneParentData::clone_box)
-    }
-}
-
-// ============================================================================
-// Stack guard
-// ============================================================================
-
-/// Grows the stack ahead of each pipeline-walk recursion level so
-/// arbitrarily deep render trees cannot overflow the fixed OS stack
-/// (the Windows main thread gets 1 MiB by default; a ~1000-level
-/// single-child chain blew it in the `layout/deep/1000` bench, and a
-/// production tree of that depth would crash the app identically).
-///
-/// Same discipline as rustc's `ensure_sufficient_stack`: when fewer
-/// than the red-zone bytes remain, the continuation runs on a fresh
-/// heap-allocated stack segment.  Cost on the hot path is one
-/// stack-pointer probe per recursion level (sub-ns next to the
-/// per-node layout/paint work).
-///
-/// Falls back to a direct call under miri (psm's stack-switching
-/// assembly cannot be interpreted) and on wasm32 (no stack switching;
-/// the dependency is compiled out in Cargo.toml) — those environments
-/// keep plain recursion and its pre-existing depth limits.
-#[inline]
-pub(super) fn ensure_stack<R>(f: impl FnOnce() -> R) -> R {
-    #[cfg(any(miri, target_arch = "wasm32"))]
-    {
-        f()
-    }
-    #[cfg(not(any(miri, target_arch = "wasm32")))]
-    {
-        // 128 KiB red zone: covers the deepest single-level frame
-        // chain between two probes (driver frame + typed ctx + the
-        // render object's own perform_layout/paint locals).  2 MiB
-        // segments amortize one allocation across many levels.
-        stacker::maybe_grow(128 * 1024, 2 * 1024 * 1024, f)
     }
 }
 
@@ -1621,6 +1606,7 @@ fn box_intrinsic_query_borrowed_impl(
     extent: f64,
 ) -> crate::error::RenderResult<f64> {
     let mut frame = LayoutFrame::enter(arena, id)?;
+    frame.node().note_answer_taken();
 
     // Layout-poison skip: a node that exhausted its retry budget is not
     // re-measured until freshly invalidated. Its last-good cached value
@@ -2073,7 +2059,7 @@ mod tests {
             tree.remove_shallow(stale);
 
             let lease = tree.lease();
-            let walk = QueryWalk::over(&lease);
+            let walk = QueryWalk::over(&lease, Memo::Cache);
             let held = walk.enter(root).expect("BUG: first entry of a live node");
             assert!(held.node().children().contains(&child));
             assert!(matches!(walk.enter(root), Err(EnterRefusal::InFlight)));

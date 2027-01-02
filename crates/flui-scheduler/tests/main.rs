@@ -20,8 +20,8 @@ mod end_of_frame_lifecycle;
 #[path = "frame_panic_recovery.rs"]
 mod frame_panic_recovery;
 
-#[path = "integration_tests.rs"]
-mod integration_tests;
+#[path = "frame_phases.rs"]
+mod frame_phases;
 
 #[path = "post_frame_callback_ordering.rs"]
 mod post_frame_callback_ordering;

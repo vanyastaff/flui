@@ -19,45 +19,45 @@ use flui_platform::{
 };
 
 use super::rows::Outcome;
-use super::{BackendUnderTest, Recorded, RecordingReplay, RowFailure, RowOutcome};
+use super::{BackendUnderTest, RecordedJournalEntry, RecordingReplay, RowFailure, RowOutcome};
 
 /// One composition: the input method turns on, a preedit grows into a picked candidate, which
 /// commits, and the input method turns off.
-fn composition() -> Vec<Recorded> {
+fn composition() -> Vec<RecordedJournalEntry> {
     vec![
-        Recorded::Ime(ImeEvent::Enabled),
-        Recorded::Ime(ImeEvent::Preedit {
+        RecordedJournalEntry::Ime(ImeEvent::Enabled),
+        RecordedJournalEntry::Ime(ImeEvent::Preedit {
             text: "に".to_owned(),
             cursor: Some((0, 3)),
         }),
-        Recorded::Ime(ImeEvent::Preedit {
+        RecordedJournalEntry::Ime(ImeEvent::Preedit {
             text: "日本".to_owned(),
             cursor: Some((6, 6)),
         }),
-        Recorded::Ime(ImeEvent::Commit("日本".to_owned())),
-        Recorded::Ime(ImeEvent::Disabled),
+        RecordedJournalEntry::Ime(ImeEvent::Commit("日本".to_owned())),
+        RecordedJournalEntry::Ime(ImeEvent::Disabled),
     ]
 }
 
 /// What a host reports of the application's lifecycle: the machine sleeps and wakes, a session
 /// end is asked about and cancelled, the user reopens the application, memory runs short and
 /// the session locks.
-fn host_notices() -> Vec<Recorded> {
+fn host_notices() -> Vec<RecordedJournalEntry> {
     vec![
-        Recorded::Notice(SystemNotice::Sleep),
-        Recorded::Notice(SystemNotice::Wake),
-        Recorded::SessionEnd(SessionEndPhase::Query),
-        Recorded::SessionEnd(SessionEndPhase::Cancelled),
-        Recorded::Reopen,
-        Recorded::Notice(SystemNotice::MemoryPressure(MemoryPressureLevel::Critical)),
-        Recorded::Notice(SystemNotice::SessionLocked),
+        RecordedJournalEntry::Notice(SystemNotice::Sleep),
+        RecordedJournalEntry::Notice(SystemNotice::Wake),
+        RecordedJournalEntry::SessionEnd(SessionEndPhase::Query),
+        RecordedJournalEntry::SessionEnd(SessionEndPhase::Cancelled),
+        RecordedJournalEntry::Reopen,
+        RecordedJournalEntry::Notice(SystemNotice::MemoryPressure(MemoryPressureLevel::Critical)),
+        RecordedJournalEntry::Notice(SystemNotice::SessionLocked),
     ]
 }
 
 /// A window's snapshots as its window system reports them: it takes the keyboard, is
 /// maximized, and is given a title. Each is a snapshot its successor rules leave as it is, so
 /// the window publishes it unchanged.
-fn window_snapshots() -> Vec<Recorded> {
+fn window_snapshots() -> Vec<RecordedJournalEntry> {
     let size = Size::new(800.0, 600.0);
     let scale = DevicePixelRatio::try_new(2.0).expect("BUG: two is a device pixel ratio");
     let metrics = WindowMetrics::try_new(Size::new(1600, 1200), scale)
@@ -72,12 +72,12 @@ fn window_snapshots() -> Vec<Recorded> {
     let titled = maximized.clone().with_title(Some("Notes".to_owned()));
     [opened, maximized, titled]
         .into_iter()
-        .map(|state| Recorded::WindowState(Box::new(state.into_parts())))
+        .map(|state| RecordedJournalEntry::WindowState(Box::new(state.into_parts())))
         .collect()
 }
 
 /// Two reads of the system preferences: high contrast and larger text, then an accent colour.
-fn preference_reads() -> Vec<Recorded> {
+fn preference_reads() -> Vec<RecordedJournalEntry> {
     let contrast = SystemPreferences::default()
         .with_high_contrast(true)
         .with_text_scale(1.5)
@@ -88,8 +88,8 @@ fn preference_reads() -> Vec<Recorded> {
             order: Some(SubpixelOrder::Bgr),
         });
     vec![
-        Recorded::Preferences(Box::new(contrast)),
-        Recorded::Preferences(Box::new(accent)),
+        RecordedJournalEntry::Preferences(Box::new(contrast)),
+        RecordedJournalEntry::Preferences(Box::new(accent)),
     ]
 }
 
@@ -124,7 +124,7 @@ fn display(
 /// Three reads of the displays: the built-in one alone, then with an external one beside it,
 /// then with a second external one of the same model, which only its id, key and place tell
 /// apart.
-fn display_reads() -> Vec<Recorded> {
+fn display_reads() -> Vec<RecordedJournalEntry> {
     let built_in = (
         0,
         display("Built-in", "EDID-0610-A050", 0, (1440.0, 900.0), 2.0, true),
@@ -152,9 +152,9 @@ fn display_reads() -> Vec<Recorded> {
         ),
     );
     vec![
-        Recorded::Displays(vec![built_in.clone()]),
-        Recorded::Displays(vec![built_in.clone(), left.clone()]),
-        Recorded::Displays(vec![built_in, left, right]),
+        RecordedJournalEntry::Displays(vec![built_in.clone()]),
+        RecordedJournalEntry::Displays(vec![built_in.clone(), left.clone()]),
+        RecordedJournalEntry::Displays(vec![built_in, left, right]),
     ]
 }
 
@@ -164,7 +164,7 @@ fn display_reads() -> Vec<Recorded> {
 fn replays<B: BackendUnderTest>(
     backend: &mut B,
     kind: &str,
-    sessions: &[Vec<Recorded>],
+    sessions: &[Vec<RecordedJournalEntry>],
 ) -> Outcome {
     for session in sessions {
         match backend.replay_recording(session) {

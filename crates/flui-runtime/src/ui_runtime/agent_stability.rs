@@ -21,7 +21,7 @@ use crate::epoch::TreeRevision;
 
 /// The bounds one element had when the check last read it.
 #[derive(Debug, Clone, Copy)]
-struct Seen {
+struct BoundsReading {
     revision: TreeRevision,
     rect: LogicalRect,
     /// The bounds it had at the read before the frame that brought `revision`, when a read at an
@@ -36,7 +36,7 @@ struct Seen {
 /// The bounds of the elements the check read lately, bounded in size.
 #[derive(Debug, Default)]
 pub(crate) struct AgentStability {
-    seen: FxHashMap<ElementRef, Seen>,
+    bounds_readings: FxHashMap<ElementRef, BoundsReading>,
     /// How many reads the table has taken.
     reads: u64,
 }
@@ -68,28 +68,28 @@ impl AgentStability {
         rect: Option<LogicalRect>,
     ) -> Option<LogicalRect> {
         let Some(rect) = rect else {
-            self.seen.remove(&element);
+            self.bounds_readings.remove(&element);
             return None;
         };
         self.reads = self.reads.saturating_add(1);
         let read = self.reads;
-        let Some(before) = self.seen.get_mut(&element) else {
-            if self.seen.len() >= Self::MAX {
+        let Some(before) = self.bounds_readings.get_mut(&element) else {
+            if self.bounds_readings.len() >= Self::MAX {
                 self.forget_oldest();
             }
-            let first = Seen {
+            let first = BoundsReading {
                 revision,
                 rect,
                 across_frame: None,
                 read,
             };
-            self.seen.insert(element, first);
+            self.bounds_readings.insert(element, first);
             return None;
         };
         let earlier = before.rect;
         before.read = read;
         if revision > before.revision {
-            *before = Seen {
+            *before = BoundsReading {
                 revision,
                 rect,
                 across_frame: Some(earlier),
@@ -111,12 +111,12 @@ impl AgentStability {
     /// Forget the element read longest ago.
     fn forget_oldest(&mut self) {
         let oldest = self
-            .seen
+            .bounds_readings
             .iter()
-            .min_by_key(|(_, seen)| seen.read)
+            .min_by_key(|(_, bounds_reading)| bounds_reading.read)
             .map(|(element, _)| *element);
         if let Some(oldest) = oldest {
-            self.seen.remove(&oldest);
+            self.bounds_readings.remove(&oldest);
         }
     }
 }

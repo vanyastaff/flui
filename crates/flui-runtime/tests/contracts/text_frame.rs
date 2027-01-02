@@ -4,8 +4,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
+use flui_runtime::testing::ScriptedSink;
 use flui_scheduler::__runtime::DriveFrame as _;
 use flui_view::prelude::*;
+
+use crate::painted_text::{assert_text_size, painting_sink, paragraphs};
 
 #[derive(Clone, StatefulView)]
 struct AuthoredText {
@@ -33,24 +36,6 @@ impl ViewState<AuthoredText> for AuthoredTextState {
             flui_painting::typography::TextStyle::new()
                 .with_font_size(f64::from_bits(view.font_size.load(Ordering::SeqCst))),
         )
-    }
-}
-
-#[derive(Default)]
-struct Sink(usize);
-
-impl flui_runtime::sink::FrameSink for Sink {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (400, 400)
-    }
-
-    fn submit(
-        &mut self,
-        _epoch: flui_foundation::FrameEpoch,
-        _: flui_layer::ScenePublication,
-    ) -> flui_runtime::sink::SubmitVerdict {
-        self.0 += 1;
-        flui_runtime::sink::SubmitVerdict::Presented
     }
 }
 
@@ -99,27 +84,27 @@ fn rejected_text_recovers(recovery: Recovery) {
             }
         },
     )));
-    let mut sink = Sink::default();
+    let mut sink = ScriptedSink::always_presents().with_size(400, 400);
     let mut now = web_time::Instant::now();
-    let mut pump = |runtime: &mut flui_runtime::ui_runtime::UiRuntime, sink: &mut Sink| {
+    let mut pump = |runtime: &mut flui_runtime::ui_runtime::UiRuntime, sink: &mut ScriptedSink| {
         now += std::time::Duration::from_millis(16);
         runtime.pump(&mut flui_runtime::pump::SampledClock(now), sink)
     };
     assert!(!pump(&mut runtime, &mut sink).presented());
     assert_eq!(failures.load(Ordering::SeqCst), 1);
-    assert_eq!(sink.0, 0, "invalid text never reaches the sink");
+    assert_eq!(sink.submit_calls, 0, "invalid text never reaches the sink");
     if matches!(recovery, Recovery::FailureHandler) {
         assert!(
             pump(&mut runtime, &mut sink).presented(),
             "diagnostic-time rebuild remains deliverable"
         );
-        assert_eq!(sink.0, 1);
+        assert_eq!(sink.submit_calls, 1);
         assert_eq!(failures.load(Ordering::SeqCst), 1);
         return;
     }
     let controller = matches!(recovery, Recovery::AnimationThenRebuild).then(|| {
         let owner = flui_animation::AnimationController::builder(std::time::Duration::from_secs(1))
-            .build_on(Some(&runtime.vsync()));
+            .build_on(Some(&runtime.animation_registry()));
         owner.controller().forward().expect("fresh controller runs");
         owner
     });
@@ -145,7 +130,7 @@ fn rejected_text_recovers(recovery: Recovery) {
             "rejected input does not keep waking the host"
         );
     }
-    assert_eq!(sink.0, 0, "invalid text never reaches the sink");
+    assert_eq!(sink.submit_calls, 0, "invalid text never reaches the sink");
 
     font_size.store(16.0_f64.to_bits(), Ordering::SeqCst);
     let handle = rebuild
@@ -158,7 +143,7 @@ fn rejected_text_recovers(recovery: Recovery) {
         pump(&mut runtime, &mut sink).presented(),
         "corrected input resumes retained layout"
     );
-    assert_eq!(sink.0, 1);
+    assert_eq!(sink.submit_calls, 1);
     assert_eq!(failures.load(Ordering::SeqCst), 1);
 }
 
@@ -205,17 +190,20 @@ fn a_competing_text_loan_waits_for_an_explicit_input_change() {
             rebuild: Rc::clone(&rebuild),
         })
         .expect("mount real text before its competing measurement");
-    let text = runtime.text_context_for_test().clone();
-    let mut sink = Sink::default();
+    let text = runtime.probe().text_context().clone();
+    let mut sink = ScriptedSink::always_presents().with_size(400, 400);
     let mut now = web_time::Instant::now();
-    let mut pump = |runtime: &mut flui_runtime::ui_runtime::UiRuntime, sink: &mut Sink| {
+    let mut pump = |runtime: &mut flui_runtime::ui_runtime::UiRuntime, sink: &mut ScriptedSink| {
         now += std::time::Duration::from_millis(16);
         runtime.pump(&mut flui_runtime::pump::SampledClock(now), sink)
     };
     text.with(|_| {
         assert!(!pump(&mut runtime, &mut sink).presented());
         assert_eq!(failures.load(Ordering::SeqCst), 1);
-        assert_eq!(sink.0, 0, "busy measurement cannot submit text geometry");
+        assert_eq!(
+            sink.submit_calls, 0,
+            "busy measurement cannot submit text geometry"
+        );
         wakes.store(0, Ordering::SeqCst);
         for _ in 0..4 {
             assert!(!pump(&mut runtime, &mut sink).presented());
@@ -236,7 +224,7 @@ fn a_competing_text_loan_waits_for_an_explicit_input_change() {
         "releasing an unrelated loan does not authorize an automatic retry"
     );
     assert_eq!(failures.load(Ordering::SeqCst), 1);
-    assert_eq!(sink.0, 0);
+    assert_eq!(sink.submit_calls, 0);
 
     font_size.store(18.0_f64.to_bits(), Ordering::SeqCst);
     let handle = rebuild
@@ -249,7 +237,7 @@ fn a_competing_text_loan_waits_for_an_explicit_input_change() {
         pump(&mut runtime, &mut sink).presented(),
         "an explicit changed-input rebuild resumes retained text layout"
     );
-    assert_eq!(sink.0, 1);
+    assert_eq!(sink.submit_calls, 1);
     assert_eq!(failures.load(Ordering::SeqCst), 1);
 }
 
@@ -327,7 +315,7 @@ fn text_frame_completion_waits_for_measurement(pending: bool) {
             rebuild: Rc::new(std::cell::RefCell::new(None)),
         })
         .expect("mount text with lifecycle completion callback");
-    let mut sink = Sink::default();
+    let mut sink = ScriptedSink::always_presents().with_size(400, 400);
     let outcome = runtime.pump(
         &mut flui_runtime::pump::SampledClock(
             web_time::Instant::now() + std::time::Duration::from_millis(16),
@@ -335,7 +323,7 @@ fn text_frame_completion_waits_for_measurement(pending: bool) {
         &mut sink,
     );
     assert_eq!(outcome.presented(), !pending);
-    assert_eq!(sink.0, usize::from(!pending));
+    assert_eq!(sink.submit_calls, u32::from(!pending));
     assert_eq!(
         preparation_reports.load(Ordering::SeqCst),
         usize::from(pending)
@@ -390,9 +378,9 @@ fn an_unregistered_capture_parks_until_its_provider_changes() {
             rebuild: Rc::clone(&rebuild),
         })
         .expect("mount explicit provider and lifecycle completion callback");
-    let mut sink = Sink::default();
+    let mut sink = ScriptedSink::always_presents().with_size(400, 400);
     let mut now = web_time::Instant::now();
-    let mut pump = |runtime: &mut flui_runtime::ui_runtime::UiRuntime, sink: &mut Sink| {
+    let mut pump = |runtime: &mut flui_runtime::ui_runtime::UiRuntime, sink: &mut ScriptedSink| {
         now += std::time::Duration::from_millis(16);
         runtime.pump(&mut flui_runtime::pump::SampledClock(now), sink)
     };
@@ -409,7 +397,7 @@ fn an_unregistered_capture_parks_until_its_provider_changes() {
         "an unavailable capture cannot progress by repeating unchanged preparation"
     );
     assert_eq!(wakes.load(Ordering::SeqCst), 0);
-    assert_eq!(sink.0, 0);
+    assert_eq!(sink.submit_calls, 0);
     assert_eq!(completed.load(Ordering::SeqCst), 0);
 
     *sizing.borrow_mut() = flui_painting::TextSizing::fixed();
@@ -420,7 +408,7 @@ fn an_unregistered_capture_parks_until_its_provider_changes() {
         .clone();
     handle.schedule(flui_foundation::RebuildReason::StateChange);
     assert!(pump(&mut runtime, &mut sink).presented());
-    assert_eq!(sink.0, 1);
+    assert_eq!(sink.submit_calls, 1);
     assert_eq!(failures.load(Ordering::SeqCst), 1);
     assert_eq!(
         completed.load(Ordering::SeqCst),
@@ -479,15 +467,15 @@ fn a_clean_presentation_delivers_successor_callbacks_without_rebuilding() {
             builds: Arc::clone(&builds),
         })
         .expect("mount real text and retain its lifecycle capability");
-    let mut sink = Sink::default();
+    let mut sink = ScriptedSink::always_presents().with_size(400, 400);
     let mut now = web_time::Instant::now();
-    let mut pump = |runtime: &mut flui_runtime::ui_runtime::UiRuntime, sink: &mut Sink| {
+    let mut pump = |runtime: &mut flui_runtime::ui_runtime::UiRuntime, sink: &mut ScriptedSink| {
         now += std::time::Duration::from_millis(16);
         runtime.pump(&mut flui_runtime::pump::SampledClock(now), sink)
     };
     assert!(pump(&mut runtime, &mut sink).presented());
     let builds_before = builds.load(Ordering::SeqCst);
-    let submits_before = sink.0;
+    let submits_before = sink.submit_calls;
     wakes.store(0, Ordering::SeqCst);
     let handle = handle
         .borrow()
@@ -530,7 +518,7 @@ fn a_clean_presentation_delivers_successor_callbacks_without_rebuilding() {
     assert!(!pump(&mut runtime, &mut sink).presented());
     assert_eq!(completed.load(Ordering::SeqCst), 1);
     assert_eq!(builds.load(Ordering::SeqCst), builds_before);
-    assert_eq!(sink.0, submits_before);
+    assert_eq!(sink.submit_calls, submits_before);
     assert!(!runtime.has_pending_work());
 }
 
@@ -664,7 +652,7 @@ fn parked_partial_text_geometry_is_unavailable_to_the_real_ime_store() {
         utf16::{Utf16Offset, Utf16Range},
     };
 
-    let native_store_host = flui_testing::text_store_host::RecordingTextStoreHost::new();
+    let native_store_host = flui_platform::testing::RecordingTextStoreHost::new();
     let mut runtime = flui_runtime::ui_runtime::UiRuntime::try_new(
         crate::owner_publication::window().with_text_store_host(Some(native_store_host.clone())),
         1.0,
@@ -703,9 +691,9 @@ fn parked_partial_text_geometry_is_unavailable_to_the_real_ime_store() {
             lock_outcome: Rc::clone(&lock_outcome),
         })
         .expect("mount ordered editable and sibling text");
-    let mut sink = Sink::default();
+    let mut sink = ScriptedSink::always_presents().with_size(400, 400);
     let mut now = web_time::Instant::now();
-    let mut pump = |runtime: &mut flui_runtime::ui_runtime::UiRuntime, sink: &mut Sink| {
+    let mut pump = |runtime: &mut flui_runtime::ui_runtime::UiRuntime, sink: &mut ScriptedSink| {
         now += std::time::Duration::from_millis(16);
         runtime.pump(&mut flui_runtime::pump::SampledClock(now), sink)
     };
@@ -774,9 +762,12 @@ fn parked_partial_text_geometry_is_unavailable_to_the_real_ime_store() {
         .expect("lifecycle rebuild handle")
         .clone();
     handle.schedule(flui_foundation::RebuildReason::StateChange);
-    let submitted = sink.0;
+    let submitted = sink.submit_calls;
     assert!(!pump(&mut runtime, &mut sink).presented());
-    assert_eq!(sink.0, submitted, "the partial frame is not submitted");
+    assert_eq!(
+        sink.submit_calls, submitted,
+        "the partial frame is not submitted"
+    );
     assert_eq!(pending_reports.load(Ordering::SeqCst), 1);
     assert_eq!(*lock_outcome.borrow(), Some(Ok(LockOutcome::Deferred)));
     let observed = grant
@@ -872,72 +863,6 @@ fn parked_partial_text_geometry_is_unavailable_to_the_real_ime_store() {
     assert!((initial_height - recovered_height).abs() < 0.001);
 }
 
-#[derive(Default)]
-struct PreparedTextSink {
-    submitted: usize,
-    glyph_sizes: Vec<(String, Vec<f64>)>,
-}
-
-impl flui_runtime::sink::FrameSink for PreparedTextSink {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (400, 400)
-    }
-
-    fn submit(
-        &mut self,
-        _epoch: flui_foundation::FrameEpoch,
-        scene: flui_layer::ScenePublication,
-    ) -> flui_runtime::sink::SubmitVerdict {
-        let tree = scene.scene.flatten();
-        let mut registry = flui_painting::glyphs::FontRegistry::new();
-        self.glyph_sizes.clear();
-        for (_, node) in tree.iter() {
-            let flui_layer::Layer::Picture(picture) = node.layer() else {
-                continue;
-            };
-            for command in picture.picture() {
-                let flui_painting::DrawOp::Paragraph { paragraph, .. } = &command.op else {
-                    continue;
-                };
-                let mut sizes = Vec::new();
-                for run in paragraph.runs() {
-                    let key = registry.prepare_run(&run).expect("submitted portable font");
-                    for glyph in run.placed_glyphs(key, (0.0, 0.0), (0.0, 0.0), 1.0) {
-                        assert_ne!(glyph.key.glyph_id(), 0, "the text must paint actual glyphs");
-                        // The painted key holds the run's size, rounded to
-                        // the key's step.
-                        assert_eq!(
-                            glyph.key.size(),
-                            flui_painting::glyphs::GlyphKey::rounded_size(run.font_size()),
-                            "the painted glyph is keyed at its run's size"
-                        );
-                        sizes.push(f64::from(run.font_size()));
-                    }
-                }
-                self.glyph_sizes.push((paragraph.text().to_owned(), sizes));
-            }
-        }
-        self.submitted += 1;
-        flui_runtime::sink::SubmitVerdict::Presented
-    }
-}
-
-impl PreparedTextSink {
-    fn assert_text_size(&self, text: &str, expected: f64) {
-        let sizes = &self
-            .glyph_sizes
-            .iter()
-            .find(|(painted, _)| painted == text)
-            .expect("the intended text reaches the actual submitted scene")
-            .1;
-        assert_ne!(sizes.as_slice(), [] as [f64; 0]);
-        assert!(
-            sizes.iter().all(|size| (*size - expected).abs() < 0.001),
-            "submitted {text:?}: wanted {expected}, got {sizes:?}"
-        );
-    }
-}
-
 #[derive(Clone, StatefulView)]
 struct PreparedTextProbe {
     child: BoxedView,
@@ -976,9 +901,9 @@ fn prepared_runtime(
     clock: &flui_foundation::ManualClock,
 ) -> (
     flui_runtime::ui_runtime::UiRuntime,
-    std::rc::Rc<flui_testing::text_store_host::RecordingTextStoreHost>,
+    std::rc::Rc<flui_platform::testing::RecordingTextStoreHost>,
 ) {
-    let host = flui_testing::text_store_host::RecordingTextStoreHost::new();
+    let host = flui_platform::testing::RecordingTextStoreHost::new();
     let runtime = flui_runtime::ui_runtime::UiRuntime::try_new(
         crate::owner_publication::window().with_text_store_host(Some(host.clone())),
         1.0,
@@ -1019,11 +944,11 @@ fn finish_prepared_text(
     stage: &str,
     runtime: &mut flui_runtime::ui_runtime::UiRuntime,
     clock: &mut flui_foundation::ManualClock,
-    sink: &mut PreparedTextSink,
+    sink: &mut ScriptedSink,
     writer: &mut flui_painting::TextSizingAdmission,
 ) {
     for attempt in 0..8 {
-        let before = sink.submitted;
+        let before = sink.submit_calls;
         let outcome = runtime.pump(clock, sink);
         if outcome.presented() {
             return;
@@ -1032,7 +957,7 @@ fn finish_prepared_text(
         assert!(
             !work.is_empty(),
             "{stage}, attempt {attempt}: no presented scene or registered frontier; outcome={outcome:?}, submitted={before}->{}, runtime_pending={}",
-            sink.submitted,
+            sink.submit_calls,
             runtime.has_pending_work()
         );
         for frontier in work {
@@ -1078,7 +1003,7 @@ fn animated_preparation_retains_its_tick(failing_deadline: bool) {
     let source = writer.source();
     assert!(runtime.install_captured_text_sizing_for(runtime.presentation_id(), source.clone()));
     let owner = flui_animation::AnimationController::builder(Duration::from_millis(100))
-        .build_on(Some(&runtime.vsync()));
+        .build_on(Some(&runtime.animation_registry()));
     let animation = owner.controller().clone();
     let samples = Rc::new(RefCell::new(Vec::new()));
     let recorded = Rc::clone(&samples);
@@ -1120,7 +1045,7 @@ fn animated_preparation_retains_its_tick(failing_deadline: bool) {
             post_frame: Rc::clone(&post_frame),
         })
         .expect("mount actual animated editable and mixed role text");
-    let mut sink = PreparedTextSink::default();
+    let mut sink = painting_sink().with_size(400, 400);
     finish_prepared_text(
         "initial mount",
         &mut runtime,
@@ -1151,7 +1076,7 @@ fn animated_preparation_retains_its_tick(failing_deadline: bool) {
         "forward anchors at the current time"
     );
     let entries_before = samples.borrow().len();
-    let scenes_before = sink.submitted;
+    let scenes_before = sink.submit_calls;
     let completed = Rc::new(Cell::new(0));
     let completed_read = Rc::clone(&completed);
     let caret = Rc::new(RefCell::new(None));
@@ -1248,7 +1173,7 @@ fn animated_preparation_retains_its_tick(failing_deadline: bool) {
         assert!((animation.value() - 0.3125).abs() < 0.000_001);
         assert_eq!(completed.get(), 0);
         assert!(caret.borrow().is_none());
-        assert_eq!(sink.submitted, scenes_before);
+        assert_eq!(sink.submit_calls, scenes_before);
         assert!(
             runtime.take_text_sizing_frontiers().is_empty(),
             "Waiting requires an explicit host readiness cue"
@@ -1304,9 +1229,9 @@ fn animated_preparation_retains_its_tick(failing_deadline: bool) {
         "continuation does not enter widgets again"
     );
     assert!((animation.value() - 0.3125).abs() < 0.000_001);
-    assert_eq!(sink.submitted, scenes_before + 1);
-    sink.assert_text_size("abcd", 27.75);
-    sink.assert_text_size("role", 30.5);
+    assert_eq!(sink.submit_calls, scenes_before + 1);
+    assert_text_size(&sink, "abcd", 27.75);
+    assert_text_size(&sink, "role", 30.5);
     assert_eq!(completed.get(), 1);
     assert_eq!(*lock_outcome.borrow(), Some(Ok(LockOutcome::Deferred)));
     let baseline_height = baseline.bounds.size.height;
@@ -1381,9 +1306,9 @@ fn a_same_queued_rebuild_admission_cancels_the_old_preparation_premise() {
             rebuild: Rc::clone(&rebuild),
         })
         .expect("mount real reentrant text producer");
-    let mut sink = PreparedTextSink::default();
+    let mut sink = painting_sink().with_size(400, 400);
     assert!(runtime.pump(&mut clock, &mut sink).presented());
-    let scenes_before = sink.submitted;
+    let scenes_before = sink.submit_calls;
     let (_policy, mut writer) = flui_painting::TextSizing::captured();
     assert!(runtime.install_captured_text_sizing_for(runtime.presentation_id(), writer.source()));
     reschedule.set(true);
@@ -1414,7 +1339,7 @@ fn a_same_queued_rebuild_admission_cancels_the_old_preparation_premise() {
         !runtime.pump(&mut clock, &mut sink).presented(),
         "the old 20-pixel text cannot commit after a new admission"
     );
-    assert_eq!(sink.submitted, scenes_before);
+    assert_eq!(sink.submit_calls, scenes_before);
     let mut replacement = runtime.take_text_sizing_frontiers();
     assert_eq!(replacement.len(), 1);
     let work = replacement
@@ -1434,14 +1359,14 @@ fn a_same_queued_rebuild_admission_cancels_the_old_preparation_premise() {
         &mut sink,
         &mut writer,
     );
-    assert_eq!(sink.submitted, scenes_before + 1);
-    sink.assert_text_size("replacement", 34.125);
+    assert_eq!(sink.submit_calls, scenes_before + 1);
+    assert_text_size(&sink, "replacement", 34.125);
 }
 
 struct PendingEditable {
     clock: flui_foundation::ManualClock,
     runtime: flui_runtime::ui_runtime::UiRuntime,
-    sink: PreparedTextSink,
+    sink: ScriptedSink,
     writer: flui_painting::TextSizingAdmission,
     store: std::rc::Rc<dyn flui_platform::text::store::TextStore>,
     completed: std::rc::Rc<std::cell::Cell<usize>>,
@@ -1468,7 +1393,7 @@ fn pending_editable() -> PendingEditable {
             post_frame: Rc::clone(&post_frame),
         })
         .expect("mount real receipt field");
-    let mut sink = PreparedTextSink::default();
+    let mut sink = painting_sink().with_size(400, 400);
     assert!(runtime.pump(&mut clock, &mut sink).presented());
     let _ = focus.request_focus();
     let _ = runtime.pump(&mut clock, &mut sink);
@@ -1562,7 +1487,7 @@ fn retained_deadline_failure_case(background: bool, fail_query: bool) {
         completed,
         work,
     } = pending_editable();
-    let before = sink.submitted;
+    let before = sink.submit_calls;
     if background {
         runtime.update_host_lifecycle(flui_scheduler::AppLifecycleState::Paused);
         assert!(!runtime.scheduler().frames_enabled());
@@ -1616,7 +1541,7 @@ fn retained_deadline_failure_case(background: bool, fail_query: bool) {
     );
     attempt.expect("unknown deadline failure is presentation-local");
     assert_eq!(
-        sink.submitted, before,
+        sink.submit_calls, before,
         "withdrawal cannot publish old geometry"
     );
     assert_eq!(completed.get(), 0);
@@ -1650,7 +1575,7 @@ fn retained_deadline_failure_case(background: bool, fail_query: bool) {
     if background {
         runtime.pump_background();
         assert_eq!(effects.get(), 1, "the same failing revision stays parked");
-        assert_eq!(sink.submitted, before);
+        assert_eq!(sink.submit_calls, before);
         assert_eq!(completed.get(), 0);
         assert!(geometry.borrow().is_none());
         runtime.update_host_lifecycle(flui_scheduler::AppLifecycleState::Resumed);
@@ -1687,8 +1612,8 @@ fn retained_deadline_failure_case(background: bool, fail_query: bool) {
         &mut writer,
     );
     assert_eq!(effects.get(), 1, "same deadline revision stays quarantined");
-    assert_eq!(sink.submitted, before + 1);
-    sink.assert_text_size("receipt", 24.0);
+    assert_eq!(sink.submit_calls, before + 1);
+    assert_text_size(&sink, "receipt", 24.0);
     assert_eq!(
         completed.get(),
         1,
@@ -1734,7 +1659,7 @@ fn a_dropped_receipt_retries_only_after_its_deadline_and_completes() {
         work,
         ..
     } = pending_editable();
-    let before = sink.submitted;
+    let before = sink.submit_calls;
     drop(work);
     clock.advance(Duration::from_millis(99));
     assert!(!runtime.pump(&mut clock, &mut sink).presented());
@@ -1754,8 +1679,8 @@ fn a_dropped_receipt_retries_only_after_its_deadline_and_completes() {
         &mut sink,
         &mut writer,
     );
-    assert_eq!(sink.submitted, before + 1);
-    sink.assert_text_size("receipt", 24.0);
+    assert_eq!(sink.submit_calls, before + 1);
+    assert_text_size(&sink, "receipt", 24.0);
     assert_eq!(completed.get(), 1);
 }
 
@@ -1779,7 +1704,7 @@ fn a_held_receipt_parks_geometry_but_a_late_answer_heals_it() {
         completed,
         work,
     } = pending_editable();
-    let before = sink.submitted;
+    let before = sink.submit_calls;
     let geometry = Rc::new(RefCell::new(None));
     let observed = Rc::clone(&geometry);
     assert_eq!(
@@ -1811,7 +1736,7 @@ fn a_held_receipt_parks_geometry_but_a_late_answer_heals_it() {
     assert!(matches!(bounds, Err(TextStoreError::NoLayout)));
     drop(parked);
     assert_eq!(completed.get(), 0);
-    assert_eq!(sink.submitted, before);
+    assert_eq!(sink.submit_calls, before);
     answer_prepared_frontier(&work, &mut writer);
     assert!(
         runtime.settle_text_sizing(work, TextSizingSettlement::Ready),
@@ -1825,7 +1750,7 @@ fn a_held_receipt_parks_geometry_but_a_late_answer_heals_it() {
         &mut writer,
     );
     assert_eq!(completed.get(), 1);
-    sink.assert_text_size("receipt", 24.0);
+    assert_text_size(&sink, "receipt", 24.0);
     assert_eq!(
         store.request_lock(
             LockGrant::read(|session| {
@@ -1857,7 +1782,7 @@ fn repeated_lost_receipts_stop_retrying_until_explicit_service() {
         ..
     } = pending_editable();
     let source = writer.source();
-    let before = sink.submitted;
+    let before = sink.submit_calls;
     drop(work);
     for _ in 1..8 {
         clock.advance(Duration::from_millis(100));
@@ -1874,7 +1799,7 @@ fn repeated_lost_receipts_stop_retrying_until_explicit_service() {
             "bounded lost ownership must not spin"
         );
     }
-    assert_eq!(sink.submitted, before);
+    assert_eq!(sink.submit_calls, before);
     assert_eq!(completed.get(), 0);
     assert!(runtime.service_text_sizing_source_for(runtime.presentation_id(), &source));
     let mut repaired = runtime.take_text_sizing_frontiers();
@@ -1889,7 +1814,7 @@ fn repeated_lost_receipts_stop_retrying_until_explicit_service() {
         &mut sink,
         &mut writer,
     );
-    sink.assert_text_size("receipt", 24.0);
+    assert_text_size(&sink, "receipt", 24.0);
     assert_eq!(completed.get(), 1);
 }
 
@@ -1907,14 +1832,14 @@ fn a_background_answer_waits_for_resume_before_paint_and_completion() {
         work,
         ..
     } = pending_editable();
-    let before = sink.submitted;
+    let before = sink.submit_calls;
     runtime.update_host_lifecycle(AppLifecycleState::Paused);
     answer_prepared_frontier(&work, &mut writer);
     assert!(runtime.settle_text_sizing(work, TextSizingSettlement::Ready));
     for _ in 0..3 {
         runtime.pump_background();
     }
-    assert_eq!(sink.submitted, before);
+    assert_eq!(sink.submit_calls, before);
     assert_eq!(
         completed.get(),
         0,
@@ -1928,7 +1853,7 @@ fn a_background_answer_waits_for_resume_before_paint_and_completion() {
         &mut sink,
         &mut writer,
     );
-    sink.assert_text_size("receipt", 24.0);
+    assert_text_size(&sink, "receipt", 24.0);
     assert_eq!(completed.get(), 1);
 }
 
@@ -1985,10 +1910,10 @@ fn a_lazy_child_adds_a_frontier_without_reentering_the_root_or_partial_paint() {
             lazy_entries: Arc::clone(&lazy_entries),
         })
         .expect("mount actual layout-built text");
-    let mut sink = PreparedTextSink::default();
+    let mut sink = painting_sink().with_size(400, 400);
     assert!(!runtime.pump(&mut clock, &mut sink).presented());
     assert_eq!(entries.get(), 1);
-    assert_eq!(sink.submitted, 0);
+    assert_eq!(sink.submit_calls, 0);
     let mut frontiers = runtime.take_text_sizing_frontiers();
     assert_eq!(frontiers.len(), 1);
     let first = frontiers.pop().expect("first real measurement frontier");
@@ -2009,7 +1934,7 @@ fn a_lazy_child_adds_a_frontier_without_reentering_the_root_or_partial_paint() {
     assert!(runtime.settle_text_sizing(first, TextSizingSettlement::Ready));
     assert!(!runtime.pump(&mut clock, &mut sink).presented());
     assert_eq!(
-        sink.submitted, 0,
+        sink.submit_calls, 0,
         "known first text does not publish a partial scene"
     );
     assert_eq!(entries.get(), 1);
@@ -2036,9 +1961,9 @@ fn a_lazy_child_adds_a_frontier_without_reentering_the_root_or_partial_paint() {
     );
     assert_eq!(entries.get(), 1);
     assert_eq!(lazy_entries.load(Ordering::SeqCst), 1);
-    assert_eq!(sink.submitted, 1);
-    sink.assert_text_size("before lazy", 27.75);
-    sink.assert_text_size("lazy child", 41.25);
+    assert_eq!(sink.submit_calls, 1);
+    assert_text_size(&sink, "before lazy", 27.75);
+    assert_text_size(&sink, "lazy child", 41.25);
 }
 
 #[derive(Clone, StatefulView)]
@@ -2072,11 +1997,11 @@ impl StatefulView for PreparedSibling {
 
 impl ViewState<PreparedSibling> for PreparedSiblingState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        let vsync = flui_view::environment::VsyncScope::maybe_of(ctx)
+        let animation_registry = flui_view::environment::AnimationRegistryScope::maybe_of(ctx)
             .expect("sibling's actual inherited registry");
         let driven =
             flui_animation::AnimationController::builder(std::time::Duration::from_millis(100))
-                .build_on(Some(&vsync));
+                .build_on(Some(&animation_registry));
         *self.animation.borrow_mut() = Some(driven.controller().clone());
         self.driven = Some(driven);
         *self.post_frame.borrow_mut() = ctx.post_frame_handle();
@@ -2128,7 +2053,7 @@ fn a_sibling_animation_admission_replaces_ready_text_before_geometry_publication
             post_frame: Rc::clone(&post_frame),
         })
         .expect("mount target text with its lifecycle rebuild handle");
-    let mut sink = PreparedTextSink::default();
+    let mut sink = painting_sink().with_size(400, 400);
     assert!(runtime.pump(&mut clock, &mut sink).presented());
     let sibling = runtime
         .assemble_presentation(crate::owner_publication::window())
@@ -2234,7 +2159,7 @@ fn a_sibling_animation_admission_replaces_ready_text_before_geometry_publication
     answer_prepared_frontier(&work, &mut writer);
     assert!(runtime.settle_text_sizing(work, TextSizingSettlement::Ready));
     let _ = runtime.pump(&mut clock, &mut sink);
-    sink.assert_text_size("replacement", 34.125);
+    assert_text_size(&sink, "replacement", 34.125);
     assert_eq!(
         completed.get(),
         1,
@@ -2277,7 +2202,7 @@ impl StatefulView for AuthorityAnimatedText {
 
 impl ViewState<AuthorityAnimatedText> for AuthorityAnimatedTextState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        let registry = flui_view::environment::VsyncScope::maybe_of(ctx)
+        let registry = flui_view::environment::AnimationRegistryScope::maybe_of(ctx)
             .expect("actual authority presentation animation registry");
         let owner =
             flui_animation::AnimationController::builder(std::time::Duration::from_millis(100))
@@ -2353,7 +2278,7 @@ impl Drop for AuthorityReportScope {
 fn drive_shared_prepared_frame(
     runtime: &flui_runtime::ui_runtime::UiRuntime,
     clock: &flui_foundation::ManualClock,
-    sink: &mut PreparedTextSink,
+    sink: &mut ScriptedSink,
 ) -> bool {
     use flui_foundation::MonotonicClock as _;
     let now = clock.now();
@@ -2365,7 +2290,7 @@ fn drive_shared_prepared_frame(
                 || {
                     runtime.drain_owner_inbox();
                 },
-                || runtime.render_frame_for_test(sink),
+                || runtime.probe().render_frame(sink),
             )
             .expect("public shared owner admits the complete frame")
     })
@@ -2435,7 +2360,7 @@ fn authority_report_case(late: bool, replace: bool, retained: bool) {
         )
         .expect("mount actual authority target");
     let runtime = Rc::new(runtime);
-    let mut sink = PreparedTextSink::default();
+    let mut sink = painting_sink().with_size(400, 400);
     assert!(drive_shared_prepared_frame(&runtime, &clock, &mut sink));
     let primary = primary_animation
         .borrow()
@@ -2592,7 +2517,9 @@ fn authority_report_case(late: bool, replace: bool, retained: bool) {
             "the report frame cannot rebuild using its obsolete retained tick"
         );
         assert!(
-            !sink.glyph_sizes.iter().any(|(text, _)| text == "authority"),
+            !paragraphs(&sink)
+                .iter()
+                .any(|paragraph| paragraph.text() == "authority"),
             "the report frame cannot publish withdrawn target geometry"
         );
         assert!(
@@ -2620,14 +2547,14 @@ fn authority_report_case(late: bool, replace: bool, retained: bool) {
             answer_prepared_frontier(&work, &mut replacement_writer);
             assert!(runtime.settle_text_sizing(work, TextSizingSettlement::Ready));
             let _ = drive_shared_prepared_frame(&runtime, &clock, &mut sink);
-            sink.assert_text_size("authority", 37.5);
+            assert_text_size(&sink, "authority", 37.5);
         } else {
-            sink.assert_text_size("authority", 25.0);
+            assert_text_size(&sink, "authority", 25.0);
         }
     } else {
         assert_eq!(target.controller.value(), 0.5);
         assert_eq!(samples.borrow().last().copied(), Some(0.5));
-        sink.assert_text_size("authority", 25.0);
+        assert_text_size(&sink, "authority", 25.0);
     }
     assert_eq!(
         completed.get(),
@@ -2693,7 +2620,7 @@ fn sampling_report_replacement_case(late_preparation: bool) {
             post_frame: Rc::clone(&post_frame),
         })
         .expect("mount target text with its ordinary cross-thread rebuild handle");
-    let mut sink = PreparedTextSink::default();
+    let mut sink = painting_sink().with_size(400, 400);
     assert!(runtime.pump(&mut clock, &mut sink).presented());
     let sibling = runtime
         .assemble_presentation(crate::owner_publication::window())
@@ -2880,7 +2807,7 @@ fn sampling_report_replacement_case(late_preparation: bool) {
         &mut sink,
         &mut writer,
     );
-    sink.assert_text_size("measured", 34.125);
+    assert_text_size(&sink, "measured", 34.125);
     assert_eq!(completed.get(), 1, "replacement completes once");
     assert_eq!(reports.borrow_mut().len(), expected.len());
 }
@@ -2906,7 +2833,7 @@ fn a_waiting_presentation_does_not_suspend_sibling_animation_completion_or_ime()
         ..
     } = pending_editable();
     assert!(runtime.settle_text_sizing(work, TextSizingSettlement::Waiting));
-    let sibling_host = flui_testing::text_store_host::RecordingTextStoreHost::new();
+    let sibling_host = flui_platform::testing::RecordingTextStoreHost::new();
     let sibling = runtime
         .assemble_presentation(
             crate::owner_publication::window().with_text_store_host(Some(sibling_host.clone())),
@@ -2972,7 +2899,7 @@ fn a_waiting_presentation_does_not_suspend_sibling_animation_completion_or_ime()
         "healthy sibling still presents through aggregate sink"
     );
     assert!((animation.value() - 0.2).abs() < 0.000_001);
-    sink.assert_text_size("sibling", 22.0);
+    assert_text_size(&sink, "sibling", 22.0);
     assert_eq!(sibling_completed.get(), 1);
     assert!(
         geometry
@@ -3020,7 +2947,7 @@ fn stalled_text_sizing_deferred_grant_panic_does_not_deadlock_owner_host() {
             post_frame: Rc::new(RefCell::new(None)),
         })
         .expect("mount editable");
-    let mut sink = PreparedTextSink::default();
+    let mut sink = painting_sink().with_size(400, 400);
     assert!(runtime.pump(&mut clock, &mut sink).presented());
     let _ = focus.request_focus();
     let _ = runtime.pump(&mut clock, &mut sink);

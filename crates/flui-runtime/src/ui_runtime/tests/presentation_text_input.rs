@@ -154,7 +154,8 @@ fn drive_one_frame_with(
 /// +                )
 /// +                .expect("a live frame owner");
 /// ```
-pub(crate) fn a_text_store_lock_requested_during_a_frame_is_granted_after_the_drive_returns() {
+#[test]
+fn a_text_store_lock_requested_during_a_frame_is_granted_after_the_drive_returns() {
     let (_ui_runtime, requester) = drive_one_frame_with(|_| Rc::new(|| {}));
 
     assert_eq!(
@@ -215,7 +216,8 @@ impl flui_platform::text::store::TextStoreHost for FocusLog {
 /// +            (Some(_), Some(platform)) => TextInputBackend::Push(platform),
 /// +            (Some(_), None) => TextInputBackend::Unsupported,
 /// ```
-pub(crate) fn a_window_with_a_text_store_host_takes_input_through_it() {
+#[test]
+fn a_window_with_a_text_store_host_takes_input_through_it() {
     let log = Rc::new(FocusLog::default());
     let host: Rc<dyn flui_platform::text::store::TextStoreHost> = log.clone();
     let ui_runtime = UiRuntime::try_new(
@@ -300,7 +302,8 @@ fn unwound_frame_with_a_queued_grant() -> (
 /// src/ui_runtime/pump.rs
 /// -            self.enter(UiRuntime::pay_owed_anchor);
 /// ```
-pub(crate) fn a_grant_deferred_by_a_panicking_frame_runs_without_another_frame() {
+#[test]
+fn a_grant_deferred_by_a_panicking_frame_runs_without_another_frame() {
     /// An owner turn that runs no frame of its own, or a pump.
     type Turn = fn(&mut UiRuntime, &Rc<std::cell::RefCell<Vec<SchedulerPhase>>>);
     let turns: [(&str, Turn); 3] = [
@@ -370,7 +373,8 @@ pub(crate) fn a_grant_deferred_by_a_panicking_frame_runs_without_another_frame()
 /// -        if !self.owes_anchor() {
 /// +        if true {
 /// ```
-pub(crate) fn a_failed_anchor_stays_owed_and_asks_for_a_wake() {
+#[test]
+fn a_failed_anchor_stays_owed_and_asks_for_a_wake() {
     let (ui_runtime, store, phases) = unwound_frame_with_a_queued_grant();
     assert!(
         ui_runtime.owes_anchor(),
@@ -441,7 +445,8 @@ impl Drop for TextCommitsHeld<'_> {
 /// -                .any(|presentation| presentation.text_input().holds_failure());
 /// +        let owed = self.anchor_owed.get();
 /// ```
-pub(crate) fn a_failure_parked_by_a_platform_grant_reaches_the_next_owner_turn() {
+#[test]
+fn a_failure_parked_by_a_platform_grant_reaches_the_next_owner_turn() {
     let (_fake, text_input) = headless_text_input();
     let ui_runtime = UiRuntime::for_test_with_text_input(Some(text_input));
     let (store, client) = in_memory_client("abc");
@@ -487,7 +492,8 @@ type SeenAtPress = Rc<std::cell::RefCell<Vec<(String, bool)>>>;
 /// -        if !begins_contact(&input) {
 /// +        if true {
 /// ```
-pub(crate) fn a_press_outside_the_field_commits_the_composition_before_its_handlers() {
+#[test]
+fn a_press_outside_the_field_commits_the_composition_before_its_handlers() {
     let (_fake, text_input) = headless_text_input();
     let ui_runtime = UiRuntime::for_test_with_text_input(Some(text_input));
     let id = ui_runtime.presentation_id();
@@ -560,7 +566,8 @@ impl Drop for NamedPayload {
 
 /// A pump whose owed anchor fails and whose frame then fails too resumes the anchor's failure,
 /// which came first, and destroys the frame's once; the next pump pays the debt.
-pub(crate) fn a_pump_whose_owed_anchor_and_frame_both_fail_resumes_the_anchors_failure() {
+#[test]
+fn a_pump_whose_owed_anchor_and_frame_both_fail_resumes_the_anchors_failure() {
     let (mut ui_runtime, store, _phases) = unwound_frame_with_a_queued_grant();
     ui_runtime.mark_rendered();
     let blocked = TextCommitsHeld::shut(&ui_runtime);
@@ -611,7 +618,8 @@ pub(crate) fn a_pump_whose_owed_anchor_and_frame_both_fail_resumes_the_anchors_f
 /// A press on an embedded surface that the composition's commit releases is
 /// refused after the commit: the surface shows nothing by then, so the press
 /// opens no contact.
-pub(crate) fn a_press_on_a_surface_the_composition_commit_releases_is_refused() {
+#[test]
+fn a_press_on_a_surface_the_composition_commit_releases_is_refused() {
     let (_fake, text_input) = headless_text_input();
     let ui_runtime = Rc::new(UiRuntime::for_test_with_text_input(Some(text_input)));
     let id = ui_runtime.presentation_id();

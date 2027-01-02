@@ -26,7 +26,7 @@ use flui_engine::{
 };
 use flui_foundation::{PresentationAddress, panic::FirstPanic};
 
-use super::{Placed, RasterFactory};
+use super::{PlacedExecutor, RasterFactory};
 
 /// The wait before each try by the clock, from the give-up or the last failed
 /// answer. After the last one only an act of the user or the application tries.
@@ -111,7 +111,7 @@ enum Attempt {
 /// What the owner lends the record for one turn.
 pub(super) struct Turn<'a, F> {
     pub(super) factory: &'a RasterFactory,
-    pub(super) placed: &'a mut Placed,
+    pub(super) placed: &'a mut PlacedExecutor,
     pub(super) now: Instant,
     /// Sends a command, making room in a full queue.
     pub(super) send: F,
@@ -211,7 +211,7 @@ impl DeviceReturn {
     /// the application moves it.
     pub(super) fn deadline(
         &self,
-        placed: &Placed,
+        placed: &PlacedExecutor,
         address: PresentationAddress,
         now: Instant,
     ) -> Option<Instant> {
@@ -249,7 +249,7 @@ impl DeviceReturn {
     /// failed try, and goes on to the caller.
     pub(super) fn turn<F>(&mut self, mut turn: Turn<'_, F>)
     where
-        F: FnMut(&mut Placed, RasterCommand) -> Result<SendOutcome, RasterSendError>,
+        F: FnMut(&mut PlacedExecutor, RasterCommand) -> Result<SendOutcome, RasterSendError>,
     {
         let Some(waits) = &mut self.given_up else {
             return;
@@ -269,7 +269,7 @@ impl DeviceReturn {
                     return self.observe(device.health, turn.now);
                 }
                 // Served and still given up: its adoption panicked.
-                Err(Failed::NotAdopted)
+                Err(RestoreFailure::NotAdopted)
             }
             Attempt::Surface(step) => {
                 // The act that asked for this step is answered by it.
@@ -279,16 +279,16 @@ impl DeviceReturn {
             Attempt::Driver { mut worker, until } => {
                 let mut caught = FirstPanic::new();
                 match caught.contain(|| worker.try_answer()) {
-                    Some(Some(answer)) => answer.map_err(Failed::NoDevice),
+                    Some(Some(answer)) => answer.map_err(RestoreFailure::NoDevice),
                     Some(None) if turn.now < until => {
                         waits.attempt = Attempt::Driver { worker, until };
                         return;
                     }
                     Some(None) => {
                         self.hanging.push(worker.abandon());
-                        Err(Failed::Late)
+                        Err(RestoreFailure::Late)
                     }
-                    None => Err(Failed::Panicked(caught)),
+                    None => Err(RestoreFailure::Panicked(caught)),
                 }
             }
         };
@@ -303,7 +303,7 @@ impl DeviceReturn {
 
     /// Record where `step`, run on the owner, brought the try; one that
     /// panicked failed, and its panic is resumed once that is recorded.
-    fn settle(&mut self, now: Instant, step: impl FnOnce() -> Result<Attempt, Failed>) {
+    fn settle(&mut self, now: Instant, step: impl FnOnce() -> Result<Attempt, RestoreFailure>) {
         let mut caught = FirstPanic::new();
         match caught.contain(step) {
             Some(Ok(attempt)) => {
@@ -314,9 +314,9 @@ impl DeviceReturn {
                     waits.attempt = attempt;
                 }
             }
-            Some(Err(failed)) => self.failed(failed, now),
+            Some(Err(restore_failure)) => self.failed(restore_failure, now),
             None => {
-                caught.contain(|| self.failed(Failed::OwnerStep, now));
+                caught.contain(|| self.failed(RestoreFailure::OwnerStep, now));
             }
         }
         caught.resume();
@@ -346,17 +346,17 @@ impl DeviceReturn {
         let held = self.hanging.len();
         self.settle(now, || {
             if held >= HANGING_WORKERS {
-                return Err(Failed::Hanging);
+                return Err(RestoreFailure::Hanging);
             }
             first_step(turn.factory, &turn.placed.redraws)
                 .map(|worker| driver(worker, now))
-                .map_err(Failed::NoDevice)
+                .map_err(RestoreFailure::NoDevice)
         });
     }
 
     /// The try came to nothing: the next delay runs from here, and so does an
     /// act's pause.
-    fn failed(&mut self, failed: Failed, now: Instant) {
+    fn failed(&mut self, restore_failure: RestoreFailure, now: Instant) {
         let used = self.used;
         let Some(waits) = &mut self.given_up else {
             return;
@@ -368,7 +368,7 @@ impl DeviceReturn {
         let told = !asked.is_empty();
         waits.refused.extend(asked);
         self.news |= told;
-        failed.log(told);
+        restore_failure.log(told);
     }
 }
 
@@ -386,15 +386,16 @@ fn driver(worker: ProbeWorker, now: Instant) -> Attempt {
 
 impl<F> Turn<'_, F>
 where
-    F: FnMut(&mut Placed, RasterCommand) -> Result<SendOutcome, RasterSendError>,
+    F: FnMut(&mut PlacedExecutor, RasterCommand) -> Result<SendOutcome, RasterSendError>,
 {
     /// Send the probed device for the executor to adopt. From here on the
     /// windows' surfaces are made with the probe's factory.
-    fn send(&mut self, probe: DeviceProbe) -> Result<Attempt, Failed> {
+    fn send(&mut self, probe: DeviceProbe) -> Result<Attempt, RestoreFailure> {
         let DeviceProbe {
             device, factory, ..
         } = probe;
-        (self.send)(self.placed, RasterCommand::RetryDevice { device }).map_err(Failed::Refused)?;
+        (self.send)(self.placed, RasterCommand::RetryDevice { device })
+            .map_err(RestoreFailure::Refused)?;
         self.placed.surfaces = factory;
         Ok(Attempt::Sent)
     }
@@ -402,7 +403,7 @@ where
     /// Ask a window that gives a surface which adapters present to it, and the
     /// driver for a device on them; with no such window the step waits. A
     /// window that is going away gives none, and the next is asked.
-    fn present(&mut self, mut step: SurfaceStep) -> Result<Attempt, Failed> {
+    fn present(&mut self, mut step: SurfaceStep) -> Result<Attempt, RestoreFailure> {
         let windows: Vec<_> = self
             .placed
             .slots
@@ -413,7 +414,7 @@ where
         for (slot, window) in windows {
             if ONE_PRODUCER {
                 (self.send)(self.placed, RasterCommand::Release { slot })
-                    .map_err(Failed::Refused)?;
+                    .map_err(RestoreFailure::Refused)?;
                 self.placed.turn_executor();
             }
             step = match step.over(&window) {
@@ -421,7 +422,7 @@ where
                     return next
                         .run_on_worker(wake_of(&self.placed.redraws))
                         .map(|worker| driver(worker, self.now))
-                        .map_err(Failed::NoDevice);
+                        .map_err(RestoreFailure::NoDevice);
                 }
                 Err(step) => step,
             };
@@ -432,7 +433,7 @@ where
 
 /// Why a try came to nothing.
 #[derive(Debug)]
-enum Failed {
+enum RestoreFailure {
     /// No backend gave a device, or the system gave no thread to ask on.
     NoDevice(EngineError),
     /// The driver did not answer in time.
@@ -449,7 +450,7 @@ enum Failed {
     NotAdopted,
 }
 
-impl Failed {
+impl RestoreFailure {
     /// Log it: a warning when an application asked, and at `debug` for a try
     /// nobody asked for.
     fn log(self, asked: bool) {

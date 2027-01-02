@@ -39,7 +39,7 @@ enum Do {
 }
 
 #[derive(Default)]
-struct Heard {
+struct WatcherState {
     /// The connections whose icon was registered, in order.
     items: CrossThreadMutex<Vec<String>>,
     has_panel: AtomicBool,
@@ -53,7 +53,7 @@ struct Heard {
     panel_comes_when_asked: AtomicBool,
 }
 
-struct Watcher(Arc<Heard>);
+struct Watcher(Arc<WatcherState>);
 
 #[zbus::interface(name = "org.kde.StatusNotifierWatcher")]
 impl Watcher {
@@ -129,24 +129,29 @@ async fn get(
 /// A desktop's watcher and its panel, on one connection.
 struct Desktop {
     connection: zbus::Connection,
-    heard: Arc<Heard>,
+    watcher_state: Arc<WatcherState>,
 }
 
 impl Desktop {
     fn start(bus: &PrivateBus, has_panel: bool, looks_first: bool) -> Self {
-        let heard = Arc::new(Heard::default());
-        heard.has_panel.store(has_panel, Ordering::Relaxed);
-        heard.looks_first.store(looks_first, Ordering::Relaxed);
+        let watcher_state = Arc::new(WatcherState::default());
+        watcher_state.has_panel.store(has_panel, Ordering::Relaxed);
+        watcher_state
+            .looks_first
+            .store(looks_first, Ordering::Relaxed);
         let connection = zruntime::block_on(async {
             zbus::connection::Builder::address(bus.address.as_str())
-                .serve_at(WATCHER_PATH, Watcher(Arc::clone(&heard)))
+                .serve_at(WATCHER_PATH, Watcher(Arc::clone(&watcher_state)))
                 .name(WATCHER)
                 .method_timeout(Duration::from_secs(5))
                 .build()
                 .await
                 .expect("the stand-in watcher")
         });
-        Self { connection, heard }
+        Self {
+            connection,
+            watcher_state,
+        }
     }
 
     /// Say that a panel registered.
@@ -161,7 +166,7 @@ impl Desktop {
     }
 
     fn item(&self) -> Option<String> {
-        self.heard.items.lock().last().cloned()
+        self.watcher_state.items.lock().last().cloned()
     }
 
     fn call<B, R>(&self, path: &str, interface: &str, method: &str, body: &B) -> zbus::Result<R>
@@ -370,7 +375,10 @@ fn the_application_hears_whether_a_panel_shows_the_icon() {
 
     let desktop = Desktop::start(&bus, false, false);
     assert_eq!(next(&mut host, &mut item, "a watcher alone"), absent);
-    desktop.heard.has_panel.store(true, Ordering::Relaxed);
+    desktop
+        .watcher_state
+        .has_panel
+        .store(true, Ordering::Relaxed);
     desktop.panel_came();
     assert_eq!(next(&mut host, &mut item, "a panel"), present);
 
@@ -378,7 +386,7 @@ fn the_application_hears_whether_a_panel_shows_the_icon() {
     assert_eq!(next(&mut host, &mut item, "the watcher ended"), absent);
     let again = Desktop::start(&bus, true, false);
     assert_eq!(next(&mut host, &mut item, "the watcher is back"), present);
-    assert_eq!(again.heard.items.lock().len(), 1);
+    assert_eq!(again.watcher_state.items.lock().len(), 1);
 }
 
 /// A watcher that goes while it is asked whether a panel shows the icon answers that
@@ -392,8 +400,10 @@ fn an_answer_of_a_watcher_that_went_tells_nothing() {
     assert_eq!(next(&mut host, &mut item, "no watcher"), absent);
     let gone = Desktop::start(&bus, false, false);
     assert_eq!(next(&mut host, &mut item, "a watcher alone"), absent);
-    gone.heard.has_panel.store(true, Ordering::Relaxed);
-    gone.heard.goes_when_asked.store(true, Ordering::Relaxed);
+    gone.watcher_state.has_panel.store(true, Ordering::Relaxed);
+    gone.watcher_state
+        .goes_when_asked
+        .store(true, Ordering::Relaxed);
     gone.panel_came();
     assert_eq!(next(&mut host, &mut item, "the watcher went"), absent);
     let _next = Desktop::start(&bus, false, false);
@@ -413,7 +423,7 @@ fn a_panel_that_comes_during_a_question_shows_the_icon() {
     assert_eq!(next(&mut host, &mut item, "no watcher"), absent);
     let desktop = Desktop::start(&bus, false, false);
     assert_eq!(next(&mut host, &mut item, "a watcher alone"), absent);
-    (desktop.heard.panel_comes_when_asked).store(true, Ordering::Relaxed);
+    (desktop.watcher_state.panel_comes_when_asked).store(true, Ordering::Relaxed);
     desktop.panel_came();
     // Of two answers that wait only the newest is told.
     let mut heard = next(&mut host, &mut item, "the answer under way");
@@ -433,7 +443,7 @@ fn a_watcher_that_hangs_keeps_the_icon_from_no_other() {
     assert_eq!(next(&mut host, &mut item, "no watcher"), absent);
     let hung = Desktop::start(&bus, false, false);
     assert_eq!(next(&mut host, &mut item, "a watcher alone"), absent);
-    hung.heard.hangs.store(true, Ordering::Relaxed);
+    hung.watcher_state.hangs.store(true, Ordering::Relaxed);
     // The second waits for the answer to the first.
     hung.panel_came();
     hung.panel_came();

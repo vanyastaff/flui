@@ -157,11 +157,11 @@ struct Observation {
     /// Whether [`Self::catch_up`] waits in the post-frame lane.
     queued: Cell<bool>,
     /// What the callback was told last.
-    told: RefCell<Told>,
+    reported_anchor: RefCell<ReportedAnchor>,
 }
 
 /// What the callback of an observer was told last, and what it was read from.
-struct Told {
+struct ReportedAnchor {
     /// The place, `None` before the first report.
     place: Option<TextAnchorGeometry>,
     /// The absences ([`LeaderWatch::absence_epoch`]) of the watch it was read from: a text that
@@ -190,7 +190,7 @@ impl Observation {
             anchor: RefCell::new(Self::hold(observation, &view.anchor)),
             watch: RefCell::new(None),
             queued: Cell::new(false),
-            told: RefCell::new(Told {
+            reported_anchor: RefCell::new(ReportedAnchor {
                 place: None,
                 absences: 0,
                 anchor: view.anchor.clone(),
@@ -245,7 +245,7 @@ impl Observation {
                     observation.report_followed();
                 }
             }));
-            self.told.borrow_mut().absences = watch.absence_epoch();
+            self.reported_anchor.borrow_mut().absences = watch.absence_epoch();
             let replaced = self.watch.replace(Some((watch, listening)));
             drop(replaced);
         }
@@ -275,15 +275,16 @@ impl Observation {
         let anchor = self.anchor.borrow().0.clone();
         let site = anchor.site;
         let (before, unchanged) = {
-            let mut told = self.told.borrow_mut();
-            let anew = place.is_some() && (told.anchor != anchor || told.absences != absences);
-            let unchanged = told.place == place && !anew;
-            let now = Told {
+            let mut reported_anchor = self.reported_anchor.borrow_mut();
+            let anew = place.is_some()
+                && (reported_anchor.anchor != anchor || reported_anchor.absences != absences);
+            let unchanged = reported_anchor.place == place && !anew;
+            let now = ReportedAnchor {
                 place: place.clone(),
                 absences,
                 anchor,
             };
-            (std::mem::replace(&mut *told, now), unchanged)
+            (std::mem::replace(&mut *reported_anchor, now), unchanged)
         };
         drop(before);
         if unchanged {

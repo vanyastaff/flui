@@ -14,7 +14,7 @@ use std::fmt;
 
 use super::sizing::Policy;
 use super::{TextResolvedSize, TextSizing};
-use crate::parley_text::{Dropped, ParagraphLayout, ShapingBuffers};
+use crate::parley_text::{ParagraphLayout, ReusableShaping, ShapingBuffers};
 use crate::text_layout::FontsKey;
 use crate::typography::TextLanguage;
 
@@ -83,12 +83,12 @@ impl NextShaping {
         fonts: &FontsKey,
         sizing: &TextSizing,
         language: Option<TextLanguage>,
-    ) -> Option<Dropped> {
+    ) -> Option<ReusableShaping> {
         if let Some(probe) = self.take_measured(fonts, sizing, language) {
-            return Some(Dropped::Shaping(probe.layout));
+            return Some(ReusableShaping::Shaping(probe.layout));
         }
         match self.0.take() {
-            Start::Buffers(buffers) => Some(Dropped::Buffers(buffers)),
+            Start::Buffers(buffers) => Some(ReusableShaping::Buffers(buffers)),
             Start::Nothing | Start::Measured(_) => None,
         }
     }

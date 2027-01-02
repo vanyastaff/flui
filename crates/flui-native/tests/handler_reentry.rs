@@ -9,8 +9,8 @@
 //! worker thread and is reported after [`TIMEOUT`]: the worker stays parked
 //! for the rest of the process.
 
+use flui_platform::testing::{HandlerCall, RecordingWindowHandler};
 use flui_testing::window_commands::AdmitAndApply as _;
-use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 use std::cell::{Cell, RefCell};
 use std::mem::DropGuard;
 use std::rc::{Rc, Weak as RcWeak};
@@ -375,6 +375,7 @@ fn mock(window: &Rc<dyn HostWindow>) -> flui_native::testing::HeadlessHostWindow
 
 /// Each method of a window's handler opens a window, changes its own and
 /// quits from inside its call, on the headless host, which calls every one.
+#[test]
 fn headless_handler_methods_reenter() {
     within("headless window handler", || {
         let rows: [(Method, Box<Trigger>); 6] = [
@@ -442,6 +443,7 @@ fn headless_handler_methods_reenter() {
 }
 
 /// A close request simulated from inside `input` on the headless window.
+#[test]
 fn headless_close_request_inside_input_waits_for_it() {
     within("headless close request inside input", || {
         let (_log, owner) = running_headless();
@@ -471,6 +473,7 @@ type AppTrigger = fn(&flui_native::testing::HeadlessHostEvents, &OwnerPlatform);
 /// window, reports a notice and quits from inside its call: the window opens
 /// at once, and the notice and the quit, which are reports, are heard after
 /// the method returns.
+#[test]
 fn headless_app_handler_methods_reenter() {
     within("headless application handler", || {
         let rows: [(AppCall, AppTrigger); 5] = [
@@ -542,6 +545,7 @@ fn headless_app_handler_methods_reenter() {
 
 /// A method that reports, then panics: its caller gets the panic, the report
 /// it made is still heard, and the next call is answered.
+#[test]
 fn headless_failing_method_keeps_the_first_failure() {
     within("headless failing application handler", || {
         let platform = HeadlessPlatform::new();
@@ -583,6 +587,7 @@ fn headless_failing_method_keeps_the_first_failure() {
 /// -failure.contain(|| self.delivery.dispatch_close());
 /// +self.delivery.dispatch_close();
 /// ```
+#[test]
 fn headless_close_whose_handler_panics_still_releases_the_window() {
     within("headless close whose handler panics", || {
         let platform = HeadlessPlatform::new();
@@ -620,6 +625,7 @@ fn headless_close_whose_handler_panics_still_releases_the_window() {
 
 /// The exit policy, asked when the last window closes, opens a window and
 /// allows the exit: the window it opened keeps the platform running.
+#[test]
 fn headless_exit_policy_that_opens_a_window_keeps_the_platform() {
     within("headless exit policy", || {
         let (log, owner) = running_headless();
@@ -662,6 +668,7 @@ fn headless_exit_policy_that_opens_a_window_keeps_the_platform() {
 
 /// A platform run from inside another's handler binds a handler of its own:
 /// each platform's reports reach its own handler, once.
+#[test]
 fn headless_a_run_inside_a_handler_binds_its_own() {
     within("headless nested run", || {
         let outer_platform = HeadlessPlatform::new();
@@ -707,6 +714,7 @@ fn headless_a_run_inside_a_handler_binds_its_own() {
 /// A second keyboard layout callback replaces the first, which never hears
 /// a change again; a callback that panics is the turn's failure, raised to
 /// the caller after the platform let go of it, and stays registered.
+#[test]
 fn headless_a_layout_callback_registered_twice_is_replaced() {
     within(
         "headless keyboard layout callback, registered twice",
@@ -739,55 +747,11 @@ fn headless_a_layout_callback_registered_twice_is_replaced() {
     );
 }
 
+#[test]
 fn headless_replaced_keyboard_layout_callback_reaches_the_platform() {
     within("headless keyboard layout callback", || {
         a_replaced_keyboard_layout_callback_reaches_the_platform(&Rc::new(HeadlessPlatform::new()));
     });
-}
-
-#[test]
-fn handlers_run_outside_every_lock_of_the_headless_platform() {
-    crate::run_table(
-        "handlers_run_outside_every_lock_of_the_headless_platform",
-        &[
-            (
-                "every window handler method opens a window and quits",
-                headless_handler_methods_reenter,
-            ),
-            (
-                "a close request raised inside input waits for it",
-                headless_close_request_inside_input_waits_for_it,
-            ),
-            (
-                "every application handler method opens a window, reports and quits",
-                headless_app_handler_methods_reenter,
-            ),
-            (
-                "a failing method keeps the first failure",
-                headless_failing_method_keeps_the_first_failure,
-            ),
-            (
-                "a close whose handler panics still releases the window",
-                headless_close_whose_handler_panics_still_releases_the_window,
-            ),
-            (
-                "an exit policy that opens a window keeps the platform",
-                headless_exit_policy_that_opens_a_window_keeps_the_platform,
-            ),
-            (
-                "a run inside a handler binds its own",
-                headless_a_run_inside_a_handler_binds_its_own,
-            ),
-            (
-                "a replaced keyboard layout callback reaches the platform",
-                headless_replaced_keyboard_layout_callback_reaches_the_platform,
-            ),
-            (
-                "a layout callback registered twice is replaced",
-                headless_a_layout_callback_registered_twice_is_replaced,
-            ),
-        ],
-    );
 }
 
 // --- Win32 ----------------------------------------------------------------

@@ -21,10 +21,10 @@ use flui_platform::native_view::{
     FocusSide, NativeViewEvents, NativeViewMessage, NativeViewMounting,
 };
 use flui_platform::web_page::{
-    EngineEnd, EnginePage, GoingBy, GoingTo, MayGo, NavigationEnd, PageChannel, PageFacts,
-    PageStep, PageTarget, Shown, WebPageCapability, WebPageEngine,
+    EngineEnd, EnginePage, GoingBy, GoingTo, NavigationDecision, NavigationEnd, PageChannel,
+    PageFacts, PageStep, PageTarget, WebContent, WebPageCapability, WebPageEngine,
 };
-use flui_platform::{Told, Unsupported, UnsupportedReason};
+use flui_platform::{EngineValue, Unsupported, UnsupportedReason};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_MOUSE_EVENT_KIND, COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS,
     COREWEBVIEW2_MOVE_FOCUS_REASON_NEXT, COREWEBVIEW2_MOVE_FOCUS_REASON_PREVIOUS,
@@ -291,7 +291,7 @@ impl Page {
             |added, _| {
                 if let Some(page) = this.upgrade() {
                     match added {
-                        Ok(()) => page.arrives(&web),
+                        Ok(()) => page.on_created(&web),
                         Err(error) => page.or_ends(Err(error)),
                     }
                 }
@@ -308,7 +308,7 @@ impl Page {
         }
     }
 
-    fn arrives(&self, web: &Web) {
+    fn on_created(&self, web: &Web) {
         self.end.made();
         self.tell_facts(web);
     }
@@ -343,13 +343,14 @@ impl Page {
         }
         let mut token = 0;
         let starts = self.starting();
-        let comes = told!(ContentLoadingEventHandler, |page, came| page.comes(&came));
+        let comes = told!(ContentLoadingEventHandler, |page, came| page
+            .on_content_loading(&came));
         let paints = told!(DOMContentLoadedEventHandler, |page, _came| {
-            page.paints();
+            page.on_painted();
             Ok(())
         });
         let ends = told!(NavigationCompletedEventHandler, |page, over| page
-            .ends(&over));
+            .on_navigation_completed(&over));
         let windows = told!(NewWindowRequestedEventHandler, |page, asked| page
             .window(&asked));
         let says = told!(WebMessageReceivedEventHandler, |page, said| page
@@ -372,7 +373,7 @@ impl Page {
                 asked.SetHandled(true)?;
             }
             if let Some(events) = page.events() {
-                events.leaves(if reason == COREWEBVIEW2_MOVE_FOCUS_REASON_PREVIOUS {
+                events.left(if reason == COREWEBVIEW2_MOVE_FOCUS_REASON_PREVIOUS {
                     FocusSide::Start
                 } else {
                     FocusSide::End
@@ -488,7 +489,7 @@ impl Page {
             (false, _) if kind == COREWEBVIEW2_NAVIGATION_KIND_BACK_OR_FORWARD => GoingBy::History,
             (false, _) => {
                 // The address that is shown already may be a reload to Edge where it was ordered.
-                let ordered = (self.orders.borrow_mut()).begins(&uri, is_a_text);
+                let ordered = (self.orders.borrow_mut()).take(&uri, is_a_text);
                 ordered.unwrap_or(match (is_pressed, is_form) {
                     _ if kind == COREWEBVIEW2_NAVIGATION_KIND_RELOAD => GoingBy::Reload,
                     (true, true) => GoingBy::Form,
@@ -502,24 +503,24 @@ impl Page {
         } else {
             GoingTo::Address(&uri)
         };
-        let MayGo::Go(page, channel) = self.end.may_go(to, by) else {
+        let NavigationDecision::Go(page, channel) = self.end.may_go(to, by) else {
             // Edge asks for no page by itself that is sent something, or is a text.
             if !is_a_text && !is_form {
-                self.kept_back.borrow_mut().stays(uri, Instant::now());
+                self.kept_back.borrow_mut().keep(uri, Instant::now());
             }
             return Ok(false);
         };
-        self.kept_back.borrow_mut().goes(&uri);
+        self.kept_back.borrow_mut().release(&uri);
         // SAFETY: a call on an object of this thread. A setting of this moment holds from the
         // document on that is on its way.
         unsafe { (web.Settings()?).SetIsWebMessageEnabled(channel == PageChannel::Open)? };
-        self.navigations.borrow_mut().goes_on(edge, page);
+        self.navigations.borrow_mut().record_navigation(edge, page);
         self.is_a_download.set(false);
         self.end.began(page);
         Ok(true)
     }
 
-    fn comes(&self, came: &ICoreWebView2ContentLoadingEventArgs) -> Result<()> {
+    fn on_content_loading(&self, came: &ICoreWebView2ContentLoadingEventArgs) -> Result<()> {
         let mut edge = 0;
         // SAFETY: calls on an object of this thread, whose out-parameters are stack locals.
         let is_an_error = unsafe {
@@ -528,10 +529,10 @@ impl Page {
         };
         self.shows_an_error.set(is_an_error);
         if is_an_error {
-            self.paints();
+            self.on_painted();
             return Ok(());
         }
-        let page = self.navigations.borrow_mut().comes(edge);
+        let page = self.navigations.borrow_mut().commit(edge);
         if let Some(page) = page {
             self.has_shown.set(true);
             self.end.committed(page);
@@ -539,7 +540,10 @@ impl Page {
         Ok(())
     }
 
-    fn ends(&self, over: &ICoreWebView2NavigationCompletedEventArgs) -> Result<()> {
+    fn on_navigation_completed(
+        &self,
+        over: &ICoreWebView2NavigationCompletedEventArgs,
+    ) -> Result<()> {
         let mut edge = 0;
         let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
         let mut http = 0;
@@ -551,7 +555,7 @@ impl Page {
                 .HttpStatusCode(&raw mut http)?;
             answer(|is| over.IsSuccess(is))?
         };
-        let page = self.navigations.borrow_mut().ends(edge);
+        let page = self.navigations.borrow_mut().finish(edge);
         if let Some((page, has_come)) = page {
             // A server's own page of an error is a page, as on every other engine.
             let is_there = is_success
@@ -568,13 +572,13 @@ impl Page {
                 None => NavigationEnd::Failed("the connection failed"),
             };
             if has_come {
-                self.paints();
+                self.on_painted();
             }
             self.end.ended(page, end);
         }
         if let Some(web) = self.web() {
             self.tell_facts(&web);
-            self.sleeps(&web);
+            self.suspend(&web);
         }
         Ok(())
     }
@@ -592,7 +596,8 @@ impl Page {
         };
         let by = GoingBy::Link { pressed };
         let may_go = self.end.may_go(GoingTo::Address(&uri), by);
-        let (MayGo::Go(..), Ok(address), Some(web)) = (may_go, HttpUrl::try_new(&uri), self.web())
+        let (NavigationDecision::Go(..), Ok(address), Some(web)) =
+            (may_go, HttpUrl::try_new(&uri), self.web())
         else {
             return Ok(());
         };
@@ -622,7 +627,7 @@ impl Page {
         // SAFETY: `kind` is a stack local out-parameter.
         unsafe { failed.ProcessFailedKind(&raw mut kind)? };
         if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
-            self.runtime.has_ended();
+            self.runtime.on_process_ended();
             self.end.lost("the browser's process ended");
         } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
             self.end.lost("the page's process ended");
@@ -631,7 +636,7 @@ impl Page {
         Ok(())
     }
 
-    fn paints(&self) {
+    fn on_painted(&self) {
         self.is_painted.set(true);
         if let Some(events) = self.events() {
             events.ready();
@@ -657,11 +662,11 @@ impl Page {
         let mut facts = PageFacts::new();
         if self.has_shown.get() && !self.shows_an_error.get() {
             let address = HttpUrl::try_new(&source);
-            facts.shown = Told::Is(address.map_or(Shown::Text, Shown::Address));
-            facts.title = Told::Is(navigation::title(&title, &source).into());
+            facts.shown = EngineValue::Is(address.map_or(WebContent::Text, WebContent::Address));
+            facts.title = EngineValue::Is(navigation::title(&title, &source).into());
         }
-        facts.can_go_back = Told::Is(back);
-        facts.can_go_forward = Told::Is(forward);
+        facts.can_go_back = EngineValue::Is(back);
+        facts.can_go_forward = EngineValue::Is(forward);
         Ok(facts)
     }
 
@@ -684,7 +689,7 @@ impl Page {
             PageTarget::Address(address) => GoingTo::Address(address.as_str()),
             _ => GoingTo::Text,
         };
-        if let MayGo::Go(page, _) = self.end.may_go(asked, GoingBy::Other) {
+        if let NavigationDecision::Go(page, _) = self.end.may_go(asked, GoingBy::Other) {
             self.end.began(page);
             (self.end).ended(page, NavigationEnd::Failed(&error.message()));
         }
@@ -722,13 +727,13 @@ impl Page {
             web.composition.SetRootVisualTarget(None::<&IUnknown>)?;
             web.controller.SetParentWindow(parking)?;
         }
-        self.sleeps(web);
+        self.suspend(web);
         Ok(())
     }
 
     /// A page that rests takes no processor. Edge lets one that loads or plays go on, so this is
     /// said again as a navigation is over, which wakes it.
-    fn sleeps(&self, web: &Web) {
+    fn suspend(&self, web: &Web) {
         if self.view.borrow().is_some() {
             return;
         }

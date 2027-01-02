@@ -20,7 +20,7 @@ use flui_view::dev_agent::AgentWindow;
 use web_time::Instant;
 
 use super::super::super::Disconnect;
-use super::super::account::Composed;
+use super::super::account::ServedApplication;
 use super::super::launch::Launch;
 use super::{Conversation, Peer, converse};
 
@@ -87,7 +87,7 @@ impl Drop for Running {
 pub(in super::super) fn listen(
     launch: &Launch,
     epoch: Epoch,
-    composed: Composed,
+    served_application: ServedApplication,
     disconnect: Option<Arc<Disconnect>>,
     records_native: bool,
 ) -> Result<Running, PlatformError> {
@@ -95,12 +95,12 @@ pub(in super::super) fn listen(
         .map(|disconnect| -> Box<dyn Fn() + Send + Sync> { Box::new(move || disconnect.fire()) });
     let service = Service::new(ServiceConfig {
         records_native,
-        config: composed.config,
+        config: served_application.config,
         serves_window_screenshot: true,
         read_heap: Some(super::super::read_heap),
         token: launch.token.clone(),
         epoch,
-        app: composed.app,
+        app: served_application.app,
         limits: launch.limits,
         on_driver_gone,
     });
@@ -146,7 +146,7 @@ impl PageExportHandler for Accepting {
         // The page's clock, which its timer runs on.
         let clock: Rc<dyn MonotonicClock> = Rc::new(SystemClock);
         let conversation = Conversation::accept(&self.service, Rc::clone(&clock))
-            .map_err(|refused| refused.to_string())?;
+            .map_err(|accept_refusal| accept_refusal.to_string())?;
         let woken = Rc::downgrade(&conversation);
         let timer = PageTimer::try_new(move || {
             if let Some(conversation) = woken.upgrade() {

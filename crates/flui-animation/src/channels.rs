@@ -27,7 +27,7 @@ pub(crate) struct Channels {
 /// Every callback a disposed [`Channels`] held, for its owner to retire after
 /// detaching from parents.
 #[must_use = "disposed callbacks must be retired"]
-pub(crate) struct Disposed {
+pub(crate) struct DisposedCallbacks {
     statuses: Vec<Withdrawn<AnimationStatus>>,
     values: Vec<Withdrawn<()>>,
 }
@@ -81,8 +81,8 @@ impl Channels {
 
     /// Close both channels and take every registered callback. Later
     /// registrations and notifications are inert.
-    pub(crate) fn dispose(&self) -> Disposed {
-        Disposed {
+    pub(crate) fn dispose(&self) -> DisposedCallbacks {
+        DisposedCallbacks {
             statuses: self.statuses.dispose_and_take_callbacks(),
             values: self.values.dispose_and_take_listeners(),
         }
@@ -97,7 +97,7 @@ impl Channels {
     }
 }
 
-impl Disposed {
+impl DisposedCallbacks {
     /// Retire status observers, then value listeners, each channel in its own
     /// registration order: the order of owners whose parent can change
     /// (proxy, switch).

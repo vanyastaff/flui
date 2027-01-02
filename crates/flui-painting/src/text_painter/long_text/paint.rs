@@ -7,13 +7,13 @@ use flui_foundation::geometry::Offset;
 use smallvec::SmallVec;
 
 use super::blocks::LaidBlock;
-use super::{Block, Laid, LongTextPainter};
+use super::{Block, LayoutValidity, LongTextPainter};
 use crate::canvas::Canvas;
 use crate::display_list::{PlacedFills, ShapedParagraph, UNFILLED};
 use crate::parley_text::GlyphFills;
 use crate::text_layout::drawn_fill;
 use crate::text_painter::decor::{SpanDecor, paint_shadow, shadow_reach};
-use crate::text_painter::decoration::{self, Fills, Pass, Ruled};
+use crate::text_painter::decoration::{self, Fills, Pass, RuledStretch};
 use crate::text_painter::footprint::Footprint;
 use crate::typography::SpanPaint;
 use crate::typography::TextDecoration;
@@ -47,7 +47,7 @@ const GLYPH_REACH: f64 = 4.0;
 const DECORATION_REACH: f64 = 0.5;
 
 /// A block in view, and where it is drawn.
-struct Shown<'a> {
+struct VisibleBlock<'a> {
     block: &'a Block,
     laid: &'a LaidBlock,
     decor: Option<&'a SpanDecor>,
@@ -59,7 +59,7 @@ struct Shown<'a> {
     place: Offset<f64>,
 }
 
-impl Shown<'_> {
+impl VisibleBlock<'_> {
     /// How far its glyphs reach from their place.
     fn footprint(&self) -> Footprint {
         Footprint::of(&self.laid.layout).lowered(self.lead)
@@ -92,20 +92,20 @@ impl LongTextPainter {
         shown: Range<f64>,
         ranges: &[(Range<usize>, TextDecoration)],
     ) {
-        let Laid::Whole(laid_as, _) = &self.laid else {
+        let LayoutValidity::Whole(laid_as, _) = &self.layout_validity else {
             panic!("BUG: LongTextPainter::layout() must be called before paint()");
         };
         let paint = SpanPaint::of(&self.style);
-        let ink = ink_reach(f64::from(laid_as.resolved.font_size), &paint, ranges);
+        let ink = ink_reach(f64::from(laid_as.resolved_style.font_size), &paint, ranges);
         let (first, end) = self.blocks.reaching(shown.start - ink, shown.end + ink);
         let mut place = f64::NEG_INFINITY;
-        let blocks: SmallVec<[Shown<'_>; INLINE_BLOCKS]> = (first..end)
+        let blocks: SmallVec<[VisibleBlock<'_>; INLINE_BLOCKS]> = (first..end)
             .map(|index| {
                 let (block, laid) = self.laid(index);
                 if block.top - place >= 2.0 * PLACES {
                     place = (block.top / PLACES).floor() * PLACES;
                 }
-                Shown {
+                VisibleBlock {
                     block,
                     laid,
                     decor: laid.decor(paint),
@@ -116,18 +116,18 @@ impl LongTextPainter {
             })
             .collect();
 
-        for shown in &blocks {
-            if let Some(decor) = shown.decor {
-                decor.paint_backgrounds(canvas, &shown.laid.layout, shown.at);
+        for visible_block in &blocks {
+            if let Some(decor) = visible_block.decor {
+                decor.paint_backgrounds(canvas, &visible_block.laid.layout, visible_block.at);
             }
         }
         for shadow in paint.shadows.unwrap_or_default() {
-            for shown in &blocks {
+            for visible_block in &blocks {
                 paint_shadow(
                     canvas,
-                    || shown.footprint(),
-                    || Some(shown.glyphs()).filter(|glyphs| glyphs.runs().len() > 0),
-                    shown.place,
+                    || visible_block.footprint(),
+                    || Some(visible_block.glyphs()).filter(|glyphs| glyphs.runs().len() > 0),
+                    visible_block.place,
                     shadow,
                 );
             }
@@ -137,18 +137,18 @@ impl LongTextPainter {
         let fill = drawn_fill(Some(&self.style), UNFILLED, || self.blocks.box_of_text());
         let decorated: SmallVec<[_; INLINE_BLOCKS]> = blocks
             .iter()
-            .map(|shown| {
-                let layout = &shown.laid.layout;
-                let mut stretches: std::borrow::Cow<'_, [Ruled]> = shown
+            .map(|visible_block| {
+                let layout = &visible_block.laid.layout;
+                let mut stretches: std::borrow::Cow<'_, [RuledStretch]> = visible_block
                     .decor
                     .map_or(std::borrow::Cow::Borrowed(&[]), |decor| {
                         decor.decorated(layout, &GlyphFills::default(), &fill)
                     });
-                let text = shown.block.text();
+                let text = visible_block.block.text();
                 let from = ranges.partition_point(|(range, _)| range.end <= text.start);
                 let ranges = &ranges[from..];
                 let to = ranges.partition_point(|(range, _)| range.start < text.end);
-                let ranged = Ruled::along_ranges(
+                let ranged = RuledStretch::along_ranges(
                     layout,
                     text.start,
                     &ranges[..to],
@@ -172,13 +172,22 @@ impl LongTextPainter {
         // Glyphs are drawn from their place down the text, and what they are filled with
         // stands above it by as much.
         let mut from = (offset, fill.clone());
-        for shown in &blocks {
-            if from.0 != shown.place {
-                from = (shown.place, fill.raised(shown.place.dy - offset.dy));
+        for visible_block in &blocks {
+            if from.0 != visible_block.place {
+                from = (
+                    visible_block.place,
+                    fill.raised(visible_block.place.dy - offset.dy),
+                );
             }
             canvas.draw_or_measure(
-                || shown.footprint().glyphs_at(shown.place),
-                |canvas| canvas.draw_paragraph(&shown.glyphs(), shown.place, from.1.clone()),
+                || visible_block.footprint().glyphs_at(visible_block.place),
+                |canvas| {
+                    canvas.draw_paragraph(
+                        &visible_block.glyphs(),
+                        visible_block.place,
+                        from.1.clone(),
+                    );
+                },
             );
         }
         for (stretches, shown) in decorated.iter().zip(&blocks) {

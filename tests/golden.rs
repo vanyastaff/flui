@@ -1,4 +1,4 @@
-//! `Settled::golden` and `Settled::screenshot` draw the frame a tester holds with the engine's
+//! `StillFrame::golden` and `StillFrame::screenshot` draw the frame a tester holds with the engine's
 //! headless renderer, in device pixels, and hold it exactly against its reference on the
 //! adapter `tests/goldens/goldens.toml` names (ADR-0400 §6). A host without a usable GPU skips
 //! both, and fails them where the run requires goldens (`FLUI_REQUIRE_GOLDENS`, as CI's
@@ -6,8 +6,8 @@
 
 use flui::prelude::*;
 use flui::testing::frame::{CapturedRenderer, Seam};
-use flui::testing::golden::{self, Held};
-use flui::testing::scenario::{TestError, TestWindow, Tester, WindowSpec};
+use flui::testing::golden::{self, GoldenMatch};
+use flui::testing::{TestError, TestWindow, Tester, WindowSpec};
 use flui_foundation::geometry::DevicePixelRatio;
 
 mod crossing_planes_readback;
@@ -61,9 +61,9 @@ fn a_held_frame_is_drawn_in_device_pixels_and_the_same_bytes_twice() {
         return;
     };
     let mut t = Tester::mount_in(card(), window());
-    let settled = t.settle();
-    let first = settled.screenshot(renderer);
-    let second = settled.screenshot(renderer);
+    let still_frame = t.settle();
+    let first = still_frame.screenshot(renderer);
+    let second = still_frame.screenshot(renderer);
     assert_eq!((first.width(), first.height()), (320, 200));
     assert!(first == second, "two draws of one held frame differ");
 
@@ -93,9 +93,13 @@ fn a_held_frame_is_drawn_in_device_pixels_and_the_same_bytes_twice() {
 fn a_held_frame_holds_its_golden() {
     let goldens = golden::goldens!();
     let mut t = Tester::mount_in(card(), window());
-    let held = t.settle().golden(&goldens, "facade_card");
+    let golden_match = t.settle().golden(&goldens, "facade_card");
     if required() && std::env::var_os("FLUI_BLESS").is_none() {
-        assert_eq!(held, Held::Matches, "the run requires a verified golden");
+        assert_eq!(
+            golden_match,
+            GoldenMatch::Matches,
+            "the run requires a verified golden"
+        );
     }
 }
 

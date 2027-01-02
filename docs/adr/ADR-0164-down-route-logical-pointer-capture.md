@@ -51,7 +51,7 @@ retirement: ordinary failure propagates after debt is committed, while an active
 unwind keeps its earlier failure authoritative. Failed waking never erases debt.
 
 The binding settles release debt at its next input or frame entry. It checks the
-exact generation, detaches it, delivers already accepted queued or resampled
+exact generation, detaches it, delivers already accepted queued
 motion over the frozen selected route, emits one `Cancel(CaptureLost)`, and
 finishes arena, route and sampling cleanup before propagating the first failure.
 A committed frame batch remains deliverable if another callback releases its

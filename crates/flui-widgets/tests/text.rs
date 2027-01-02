@@ -1,16 +1,10 @@
 //! Layout test for [`Text`] — proves the widget measures real text headlessly
 //! through `RenderParagraph` (a non-empty box), and that it composes as a leaf
 //! inside other widgets.
-//!
-//! The tests run on the scenario tester, except those that need a read it does
-//! not give: a paragraph's intrinsics, the window's cursor and an assistive
-//! technology's focus request. Those stay
-//! on the `lay_out` harness, and each says which read it waits for.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::common::{lay_out, loose};
 use flui_foundation::geometry::{Rect, Size};
 use flui_objects::RenderParagraph;
 use flui_painting::typography::TextStyle;
@@ -207,9 +201,9 @@ pub(crate) fn icon_text_sizing_keeps_box_and_glyph_together() {
                 // BoxProtocol normalizes constraints to hundredths. The actual
                 // raster size must retain the authored fractional value below.
                 let allocated = if tight {
-                    crate::common::size(40.25, 33.75)
+                    Size::new(40.25, 33.75)
                 } else {
-                    crate::common::size(expected, expected)
+                    Size::new(expected, expected)
                 };
                 assert!(
                     (box_size.width - allocated.width).abs() <= 0.005 + f64::EPSILON
@@ -324,9 +318,6 @@ pub(crate) fn icon_labels_reach_the_assembled_accessibility_tree() {
 /// sit under the runtime's root policy with no provider of their own. The
 /// paragraph's intrinsics agree with its layout under every scale, and
 /// clearing the observation restores the authored geometry.
-///
-/// Stays on the widget harness: the scenario tester reads no intrinsic
-/// dimension of a render object.
 #[test]
 pub(crate) fn the_system_text_scale_grows_each_span_once() {
     use flui_foundation::TextSizingIntent;
@@ -334,8 +325,8 @@ pub(crate) fn the_system_text_scale_grows_each_span_once() {
     use flui_painting::glyphs::FontRegistry;
     use flui_painting::typography::TextSpan;
     use flui_platform::SystemPreferences;
-    use flui_rendering::storage::IntrinsicDimension;
     use flui_view::ViewExt;
+    use flui_widgets::{Column, IntrinsicHeight, IntrinsicWidth};
 
     fn fixed(size: f64) -> TextStyle {
         sized(size).with_sizing(TextSizingIntent::Fixed)
@@ -377,11 +368,11 @@ pub(crate) fn the_system_text_scale_grows_each_span_once() {
     ];
     // Painted glyph sizes span by span: runs come in visual order, and a
     // fallback face can split one span into neighbouring runs of one size.
-    let glyph_sizes = |laid: &crate::common::LaidOut| {
+    let glyph_sizes = |t: &mut Tester| {
         let mut registry = FontRegistry::new();
         let mut sizes = Vec::new();
-        for command in laid.draw_ops() {
-            let DrawOp::Paragraph { paragraph, .. } = command.op else {
+        for command in &t.frame().draw_list() {
+            let DrawOp::Paragraph { paragraph, .. } = &command.op else {
                 continue;
             };
             for run in paragraph.runs() {
@@ -395,33 +386,39 @@ pub(crate) fn the_system_text_scale_grows_each_span_once() {
         sizes.dedup();
         sizes
     };
-    // Intrinsics and layout must measure the same resolved sizes.
-    let geometry = |laid: &crate::common::LaidOut, id| {
-        let size = laid.size(id);
-        let max_width = laid.intrinsic_dimension(id, IntrinsicDimension::MaxWidth, f64::INFINITY);
-        let height = laid.intrinsic_dimension(id, IntrinsicDimension::MinHeight, size.width);
+    // Each case is shown twice: as it lays out, and at the size its intrinsics answer, which must be
+    // the same size.
+    let twice_of = |sizes: &[f32]| {
+        let mut twice = [sizes, sizes].concat();
+        twice.dedup();
+        twice
+    };
+    let geometry = |t: &mut Tester| {
+        let shown = t.frame().render_all::<RenderParagraph>();
+        let [laid_out, measured] = shown.as_slice() else {
+            panic!("the case and its measured twin: {shown:?}");
+        };
+        let size = laid_out.size.expect("laid out");
+        let by_intrinsics = measured.size.expect("laid out");
         assert!(
-            (max_width - size.width).abs() < 0.01 && (height - size.height).abs() < 0.01,
-            "intrinsics measure what layout laid out: size={size:?}, max width={max_width}, height={height}"
+            (by_intrinsics.width - size.width).abs() < 0.01
+                && (by_intrinsics.height - size.height).abs() < 0.01,
+            "intrinsics measure what layout laid out: {size:?}, by intrinsics {by_intrinsics:?}"
         );
-        size
+        (laid_out.render, size)
     };
 
     for (case, view, authored, doubled) in cases {
-        let mut laid = lay_out(view, loose(10_000.0));
-        let id = laid.find_by_render_type("RenderParagraph");
-        assert_eq!(glyph_sizes(&laid), authored, "{case}");
-        let original = geometry(&laid, id);
+        let twin = IntrinsicWidth::new().child(IntrinsicHeight::new().child(view.clone()));
+        let twice = Column::new(vec![view, twin.boxed()]);
+        let mut t = Tester::mount(loose_space(10_000.0, twice));
+        assert_eq!(glyph_sizes(&mut t), twice_of(&authored), "{case}");
+        let (id, original) = geometry(&mut t);
 
-        laid.set_system_preferences(
-            SystemPreferences::default()
-                .with_text_scale(2.0)
-                .expect("supported scale"),
-        );
-        laid.tick();
-        assert_eq!(laid.find_by_render_type("RenderParagraph"), id, "{case}");
-        assert_eq!(glyph_sizes(&laid), doubled, "{case}");
-        let scaled = geometry(&laid, id);
+        scale_system_text(&mut t, 2.0);
+        assert_eq!(glyph_sizes(&mut t), twice_of(&doubled), "{case}");
+        let (kept, scaled) = geometry(&mut t);
+        assert_eq!(kept, id, "{case}");
         if authored == doubled {
             assert_eq!(scaled, original, "{case}");
         } else {
@@ -431,10 +428,12 @@ pub(crate) fn the_system_text_scale_grows_each_span_once() {
             );
         }
 
-        laid.set_system_preferences(SystemPreferences::default());
-        laid.tick();
-        assert_eq!(glyph_sizes(&laid), authored, "{case}");
-        assert_eq!(geometry(&laid, id), original, "{case}");
+        t.platform()
+            .set_system_preferences(SystemPreferences::default());
+        t.pump();
+        assert_eq!(glyph_sizes(&mut t), twice_of(&authored), "{case}");
+        assert_eq!(geometry(&mut t), (id, original), "{case}");
+        t.finish();
     }
 }
 
@@ -823,65 +822,6 @@ fn linked_paragraph(opened: &Rc<RefCell<Vec<String>>>) -> flui_widgets::LinkedTe
     .on_link(move |_ctx, link| opened.borrow_mut().push(link.to_string()))
 }
 
-/// The window rectangles of the paragraph's glyphs for the plain-text bytes
-/// `range`, one per line, as the paragraph laid them out last.
-fn glyph_boxes(
-    laid: &crate::common::LaidOut,
-    paragraph: flui_foundation::RenderId,
-    range: std::ops::Range<usize>,
-) -> Vec<flui_foundation::geometry::Rect<f64>> {
-    use flui_objects::RenderParagraph;
-
-    let boxes = laid.pipeline_owner().with(|owner| {
-        // The one concrete render object a text mounts, reached through
-        // the storage layer's erasure.
-        let render = owner
-            .render_tree()
-            .get(paragraph)
-            .and_then(|node| node.as_box())
-            .and_then(|node| node.render_object().downcast_ref::<RenderParagraph>())
-            .expect("a mounted paragraph");
-        render.painter().boxes_for_selection(range.start, range.end)
-    });
-    let origin = laid.absolute_offset(paragraph);
-    boxes
-        .into_iter()
-        .map(|text_box| {
-            let rect = text_box.rect;
-            flui_foundation::geometry::Rect::from_ltwh(
-                origin.dx + rect.left(),
-                origin.dy + rect.top(),
-                rect.width(),
-                rect.height(),
-            )
-        })
-        .collect()
-}
-
-/// The window position of the middle of the paragraph's glyphs for the
-/// plain-text bytes `range`, as the paragraph laid them out last.
-fn glyph_center(
-    laid: &crate::common::LaidOut,
-    paragraph: flui_foundation::RenderId,
-    range: std::ops::Range<usize>,
-) -> (f64, f64) {
-    let center = glyph_boxes(laid, paragraph, range)
-        .into_iter()
-        .reduce(|bounds, rect| bounds.union(&rect))
-        .expect("the range has glyphs")
-        .center();
-    (center.x, center.y)
-}
-
-fn scale_text(laid: &mut crate::common::LaidOut, scale: f64) {
-    laid.set_system_preferences(
-        flui_platform::SystemPreferences::default()
-            .with_text_scale(scale)
-            .expect("supported scale"),
-    );
-    laid.tick();
-}
-
 /// An icon theme's shadows paint under the glyph, and its opacity scales the
 /// icon colour's alpha: half of an explicit colour's, half of the default
 /// black's, none when out of range or not finite (ADR-0309 §1, §5).
@@ -1019,24 +959,28 @@ pub(crate) fn a_link_shows_a_pointing_hand_and_a_span_its_own_cursor() {
     use flui_platform::{Cursor, CursorIcon};
 
     let opened = Rc::new(RefCell::new(Vec::new()));
-    let mut laid = lay_out(linked_paragraph(&opened), loose(10_000.0));
-    scale_text(&mut laid, 1.5);
-    let paragraph = laid.find_by_render_type("RenderParagraph");
-    for (range, expected) in [
-        (LINK, CursorIcon::Pointer),
-        (PLAIN, CursorIcon::Default),
-        (HELP, CursorIcon::Help),
-        (LINK, CursorIcon::Pointer),
+    let mut t = Tester::mount(loose_space(10_000.0, linked_paragraph(&opened)));
+    scale_system_text(&mut t, 1.5);
+    let link = selection::<{ LINK.start }, { LINK.end }>;
+    let plain = selection::<{ PLAIN.start }, { PLAIN.end }>;
+    let help = selection::<{ HELP.start }, { HELP.end }>;
+    let mouse = HeldPointer::mouse();
+    for (glyphs, expected) in [
+        (link as fn(&_) -> _, CursorIcon::Pointer),
+        (plain, CursorIcon::Default),
+        (help, CursorIcon::Help),
+        (link, CursorIcon::Pointer),
     ] {
-        let (x, y) = glyph_center(&laid, paragraph, range.clone());
-        laid.dispatch_pointer_hover(x, y);
+        let at = glyph_middle(&mut t, 0, glyphs);
+        mouse.move_to(&mut t, at);
         assert_eq!(
-            laid.cursor(),
+            t.platform().cursor(),
             Cursor::Icon(expected),
-            "hovering bytes {range:?}"
+            "hovering {at:?}"
         );
     }
     assert!(opened.borrow().is_empty(), "hovering opens nothing");
+    t.finish();
 }
 
 /// A paragraph with a handled link publishes the link as a link node that
@@ -1156,13 +1100,6 @@ fn links_between_buttons(
             .on_pressed(move |_ctx| after.set(after.get() + 1))
             .boxed(),
     ])
-}
-
-/// Press `key` as the platform delivers it; then a frame.
-fn press_key(laid: &mut crate::common::LaidOut, pressed: flui_platform::input::keyboard::Key) {
-    let manager = laid.focus_manager();
-    laid.enter_owner_scope(|| crate::keyboard_focus::to_manager::press(&manager, &pressed));
-    laid.pump();
 }
 
 /// Tab stops on each link of a paragraph in reading order between the
@@ -1330,39 +1267,37 @@ pub(crate) fn a_focused_link_rings_each_line_of_its_glyphs() {
 ///
 /// Red-check: drop the Focus action from the link node (the request is
 /// refused and Enter opens nothing).
-///
-/// Stays on the widget harness: the scenario tester has no accessibility
-/// focus action.
 /// ```diff
 /// /crates/flui-objects/src/text/paragraph/links.rs
 /// -config.add_action(SemanticsAction::Focus, handler.clone());
 /// ```
 #[test]
 pub(crate) fn assistive_technology_focuses_a_link() {
-    use flui_platform::input::keyboard::{Key, NamedKey};
     use flui_testing::a11y::{Action, ActionRequest, Role, TreeId};
 
     let opened = Rc::new(RefCell::new(Vec::new()));
     let after = Rc::new(std::cell::Cell::new(0));
-    let mut laid = lay_out(links_between_buttons(&opened, &after, 400.0), loose(400.0));
-    laid.enable_semantics();
-    laid.pump();
-    let tree = laid.a11y_tree().expect("semantics enabled");
+    let mut t = Tester::mount(loose_space(
+        400.0,
+        links_between_buttons(&opened, &after, 400.0),
+    ));
+    let tree = t.platform().accessibility_tree();
     let second = tree
         .find_by_role_and_label(Role::Link, "second link")
         .unwrap_or_else(|error| panic!("{error}\n{}", tree.describe()));
     assert!(second.supports_action(Action::Focus), "{}", tree.describe());
     let node = second.id();
 
-    laid.invoke_semantics_action(ActionRequest {
-        action: Action::Focus,
-        target_tree: TreeId::ROOT,
-        target_node: node,
-        data: None,
-    })
-    .expect("a focus request on a link node resolves");
-    laid.pump();
-    let tree = laid.a11y_tree().expect("semantics enabled");
+    t.platform()
+        .accessibility_action(ActionRequest {
+            action: Action::Focus,
+            target_tree: TreeId::ROOT,
+            target_node: node,
+            data: None,
+        })
+        .expect("a focus request on a link node resolves");
+    t.pump();
+    let tree = t.platform().accessibility_tree();
     let focused = tree
         .focus()
         .map(|focused| focused.label().map(str::to_owned));
@@ -1372,12 +1307,13 @@ pub(crate) fn assistive_technology_focuses_a_link() {
         "the link node holds the focus:\n{}",
         tree.describe()
     );
-    press_key(&mut laid, Key::Named(NamedKey::Enter));
+    t.press_keys(&["Enter"]);
     assert_eq!(
         *opened.borrow(),
         ["app://second"],
         "Enter opens the focused link"
     );
+    t.finish();
 }
 
 /// The words between the two links of

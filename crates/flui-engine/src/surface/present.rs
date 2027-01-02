@@ -58,7 +58,7 @@ impl From<wgpu::CurrentSurfaceTexture> for SurfaceAcquireOutcome<wgpu::SurfaceTe
 /// What a request for the surface's next texture came to, once the acquire
 /// path reconfigured where that could help ([`acquire_surface_texture_with`]).
 #[derive(Debug)]
-pub(crate) enum Acquired<F> {
+pub(crate) enum AcquireOutcome<F> {
     /// A texture to draw into, and what its surface is owed once the frame
     /// has presented it.
     Texture(F, AfterPresent),
@@ -206,7 +206,7 @@ pub(crate) trait SurfaceAcquireBackend {
 pub(crate) fn acquire_surface_texture_with<B>(
     backend: &mut B,
     owed: &mut OwedConfigures,
-) -> Result<Acquired<B::Frame>>
+) -> Result<AcquireOutcome<B::Frame>>
 where
     B: SurfaceAcquireBackend,
 {
@@ -230,7 +230,7 @@ where
             SurfaceAcquireOutcome::Timeout => return Err(Error::Timeout),
             SurfaceAcquireOutcome::Occluded => {
                 tracing::trace!("Surface occluded; skipping frame");
-                return Ok(Acquired::Occluded);
+                return Ok(AcquireOutcome::Occluded);
             }
             SurfaceAcquireOutcome::Outdated | SurfaceAcquireOutcome::Lost if may_reconfigure => {
                 backend.reconfigure();
@@ -257,7 +257,10 @@ where
                 return Err(Error::SurfaceValidation);
             }
         };
-        return Ok(Acquired::Texture(frame, AfterPresent { owes_configure }));
+        return Ok(AcquireOutcome::Texture(
+            frame,
+            AfterPresent { owes_configure },
+        ));
     }
 }
 
@@ -392,7 +395,9 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
 
 #[cfg(all(test, feature = "testing"))]
 mod surface_acquisition_tests {
-    use super::{Acquired, OwedConfigures, SurfaceAcquireOutcome, acquire_surface_texture_with};
+    use super::{
+        AcquireOutcome, OwedConfigures, SurfaceAcquireOutcome, acquire_surface_texture_with,
+    };
     use crate::error::Error;
     use crate::testing::ScriptedSurface;
 
@@ -645,14 +650,14 @@ mod surface_acquisition_tests {
                     // A frame that fails before its present drops what its
                     // acquisition left owed, as `WindowSlot::draw_and_present` does
                     // when its draw fails.
-                    Ok(Acquired::Texture(texture, _)) if frame.fails_before_present => {
+                    Ok(AcquireOutcome::Texture(texture, _)) if frame.fails_before_present => {
                         Answer::Unpresented(texture)
                     }
-                    Ok(Acquired::Texture(texture, after_present)) => Answer::Presented {
+                    Ok(AcquireOutcome::Texture(texture, after_present)) => Answer::Presented {
                         texture,
                         configured: after_present.settle(&mut surface, &mut owed),
                     },
-                    Ok(Acquired::Occluded) => Answer::Occluded,
+                    Ok(AcquireOutcome::Occluded) => Answer::Occluded,
                     Err(Error::Timeout) => Answer::Timeout,
                     Err(Error::SurfaceLost) => Answer::SurfaceLost,
                     Err(Error::SurfaceValidation) => Answer::SurfaceValidation,
@@ -698,14 +703,14 @@ mod surface_acquisition_tests {
             for _failed in 0..2 {
                 let answer = acquire_surface_texture_with(&mut surface, &mut owed);
                 assert!(
-                    matches!(answer, Ok(Acquired::Texture(..))),
+                    matches!(answer, Ok(AcquireOutcome::Texture(..))),
                     "{backend:?}: {answer:?}"
                 );
             }
             assert_eq!(surface.calls, ["acquire", "acquire"], "{backend:?}");
 
             surface.calls.clear();
-            let Ok(Acquired::Texture(3, after_present)) =
+            let Ok(AcquireOutcome::Texture(3, after_present)) =
                 acquire_surface_texture_with(&mut surface, &mut owed)
             else {
                 panic!("{backend:?}: the third image is lent");
@@ -754,7 +759,7 @@ mod surface_acquisition_tests {
             let mut caught = FirstPanic::new();
             tracing::subscriber::with_default(PanicAtEvent::new(ANY), || {
                 let answer = acquire_surface_texture_with(&mut surface, &mut owed);
-                let Ok(Acquired::Texture(1, after_present)) = answer else {
+                let Ok(AcquireOutcome::Texture(1, after_present)) = answer else {
                     panic!("{backend:?}: the image is lent");
                 };
                 let settled = caught.contain(|| after_present.settle(&mut surface, &mut owed));
@@ -764,7 +769,7 @@ mod surface_acquisition_tests {
             assert_eq!(surface.calls, CONFIGURED_AFTER, "{backend:?}");
 
             let answer = acquire_surface_texture_with(&mut surface, &mut owed);
-            let Ok(Acquired::Texture(2, after_present)) = answer else {
+            let Ok(AcquireOutcome::Texture(2, after_present)) = answer else {
                 panic!("{backend:?}: the next image is lent");
             };
             assert!(

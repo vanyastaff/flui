@@ -13,7 +13,8 @@ use flui_sdk::animation::Animatable;
 use flui_sdk::foundation::CreationSite;
 
 use flui_sdk::animation::{
-    Animation, AnimationController, CurvedAnimation, DrivenController, Tween, Vsync, curves,
+    Animation, AnimationController, AnimationRegistry, CurvedAnimation, DrivenController, Tween,
+    curves,
 };
 use flui_sdk::geometry::EdgeInsets;
 use flui_sdk::painting::Alignment;
@@ -22,7 +23,7 @@ use flui_sdk::platform::Brightness;
 use flui_sdk::rendering::objects::SurfaceOutline;
 use flui_sdk::semantics::SemanticsRole;
 use flui_sdk::view::RebuildHandle;
-use flui_sdk::view::environment::VsyncScope;
+use flui_sdk::view::environment::AnimationRegistryScope;
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{BoxedView, StatefulView, ViewState};
 use flui_sdk::widgets::__private::node::{
@@ -451,9 +452,9 @@ struct ButtonCore {
     controller: RefCell<Option<DrivenController>>,
     /// The ambient clock that a controller made later is driven by: read as
     /// the state is created and again at each dependency change. `None`
-    /// while no [`VsyncScope`] is above the button: a controller made then
+    /// while no [`AnimationRegistryScope`] is above the button: a controller made then
     /// holds no registry seat until a scope arrives.
-    vsync: RefCell<Option<Vsync>>,
+    animation_registry: RefCell<Option<AnimationRegistry>>,
     /// Rebuilds the button once its controller exists, so the fade
     /// transition reads it (ADR-0018: scheduled from a press, never from
     /// `build`).
@@ -472,7 +473,7 @@ impl ButtonCore {
         }
         let owner = AnimationController::builder(Duration::from_millis(200))
             .debug_label("CupertinoButton.press")
-            .build_on(self.vsync.borrow().as_ref());
+            .build_on(self.animation_registry.borrow().as_ref());
         let controller = owner.controller().clone();
         *slot = Some(owner);
         drop(slot);
@@ -609,13 +610,13 @@ impl StatefulView for CupertinoButton {
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         let rebuild = ctx.rebuild_handle();
-        let vsync = VsyncScope::maybe_of(ctx);
+        let animation_registry = AnimationRegistryScope::maybe_of(ctx);
         let core = Rc::new_cyclic(|this| ButtonCore {
             press: RefCell::new(None),
             fades: Cell::new(false),
             held: Cell::new(false),
             controller: RefCell::new(None),
-            vsync: RefCell::new(vsync),
+            animation_registry: RefCell::new(animation_registry),
             rebuild,
             this: Weak::clone(this),
         });
@@ -629,13 +630,13 @@ impl StatefulView for CupertinoButton {
 
 impl ViewState<CupertinoButton> for CupertinoButtonState {
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        let vsync = VsyncScope::maybe_of(ctx);
+        let animation_registry = AnimationRegistryScope::maybe_of(ctx);
         if let Some(controller) = self.core.controller.borrow_mut().as_mut()
-            && let Err(error) = controller.rebind(vsync.as_ref())
+            && let Err(error) = controller.rebind(animation_registry.as_ref())
         {
             tracing::error!(%error, "CupertinoButton lost its frame registry");
         }
-        *self.core.vsync.borrow_mut() = vsync;
+        *self.core.animation_registry.borrow_mut() = animation_registry;
     }
 
     fn build(&self, view: &CupertinoButton, ctx: &dyn BuildContext) -> impl IntoView {

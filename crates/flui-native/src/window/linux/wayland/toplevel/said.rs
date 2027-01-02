@@ -90,7 +90,7 @@ impl WaylandWindow {
     pub(crate) fn client_frame_said(&self) -> ClientFrameSaid {
         let client_frame = self.client_frame.borrow();
         ClientFrameSaid {
-            geometry: self.applied.borrow().geometry,
+            geometry: self.applied_state.borrow().geometry,
             pieces: client_frame.as_ref().map_or_default(ClientFrame::shown),
             carried: self.frame_record.carried_out(),
             buffers: client_frame
@@ -115,7 +115,7 @@ impl WaylandWindow {
             .suspended_by_test
             .store(suspended, Ordering::Release);
         {
-            let mut applied = self.applied.borrow_mut();
+            let mut applied = self.applied_state.borrow_mut();
             if !applied.configured {
                 return false;
             }

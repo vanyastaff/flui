@@ -88,7 +88,7 @@ struct SyncPoint {
 /// The two are handed on as they are. What a stamp ahead of the reading means is decided where
 /// every host's reports pass (`PresentationReports`), not here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Placed {
+pub(crate) struct PresentTime {
     /// When the refresh it was shown at began.
     pub(crate) shown_at: Duration,
     /// When the statistics were read.
@@ -225,12 +225,12 @@ impl PresentTracker {
                     now,
                     frequency,
                 )
-                .and_then(|placed| {
+                .and_then(|present_time| {
                     Some(ShownPresent {
                         frame: self.frames.shown(shown.present_count)?,
-                        shown_at: placed.shown_at,
-                        read_at: placed.read_at,
-                        refresh: placed
+                        shown_at: present_time.shown_at,
+                        read_at: present_time.read_at,
+                        refresh: present_time
                             .refresh
                             .and_then(|period| RefreshPeriod::try_from(period).ok()),
                     })
@@ -257,7 +257,7 @@ impl PresentTracker {
         sync_ticks: i64,
         now: u64,
         frequency: NonZeroU64,
-    ) -> Option<Placed> {
+    ) -> Option<PresentTime> {
         if self
             .last
             .is_some_and(|last| last.present == present || last.refresh == sync_refresh)
@@ -278,7 +278,7 @@ impl PresentTracker {
             refresh: sync_refresh,
             ticks,
         });
-        Some(Placed {
+        Some(PresentTime {
             shown_at: to_duration(ticks),
             read_at: to_duration(now),
             refresh,

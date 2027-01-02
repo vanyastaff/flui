@@ -102,14 +102,14 @@ impl DevAgentHook for Windows {
 }
 
 /// The desk shown to an agent that drives it.
-struct Shown {
+struct DeskSession {
     host: HeadlessHost,
     window: AgentWindow,
     lease: WindowLease,
     _agent: HeadlessDevAgent,
 }
 
-impl Shown {
+impl DeskSession {
     fn new() -> Self {
         Self::of(&Desk)
     }
@@ -185,10 +185,10 @@ fn adding() -> [(TrailKind, u32); 3] {
 /// builds.
 #[test]
 fn a_press_answers_with_the_lines_that_ran_for_it() {
-    let mut shown = Shown::new();
+    let mut desk_session = DeskSession::new();
     for trail in [
-        shown.tap("Add"),
-        shown.act::<method::ElementPerformAction>(
+        desk_session.tap("Add"),
+        desk_session.act::<method::ElementPerformAction>(
             ActParams::new(named("Add"), ActionName::Invoke).snapshot(Snapshot::Delta),
         ),
     ] {
@@ -207,24 +207,24 @@ fn a_press_answers_with_the_lines_that_ran_for_it() {
     }
 
     let asked = ActParams::new(named("Add"), ActionName::Invoke);
-    let trail = shown.act::<method::ElementPerformAction>(asked);
+    let trail = desk_session.act::<method::ElementPerformAction>(asked);
     assert_eq!(lines(&trail), adding());
 }
 
 /// An act's trail begins at the act: nothing of the press before it is in the next one's.
 #[test]
 fn an_input_nobody_takes_says_so() {
-    let mut shown = Shown::new();
-    let pressed = shown.tap("Add");
+    let mut desk_session = DeskSession::new();
+    let pressed = desk_session.tap("Add");
     let last = pressed.entries.last().expect("a press runs code").id;
 
-    let inert = shown.tap("Nothing");
+    let inert = desk_session.tap("Nothing");
     assert!(inert.is_unhandled(), "{inert:?}");
     assert_eq!(lines(&inert), []);
     assert_eq!(inert.since, Some(last));
 
-    let window = shown.window.id();
-    let key = shown
+    let window = desk_session.window.id();
+    let key = desk_session
         .act::<method::ElementPressKeys>(PressKeysParams::new(window, vec!["Shift+F5".to_owned()]));
     assert_eq!(lines(&key), [(TrailKind::Key, 0)], "Shift says nothing");
     assert_eq!(key.entries[0].taken, Some(false));
@@ -234,11 +234,11 @@ fn an_input_nobody_takes_says_so() {
 /// Keys pressed to an element: what focusing it ran is of the act too.
 #[test]
 fn a_key_somebody_takes_says_so() {
-    let mut shown = Shown::new();
-    let mut keys = PressKeysParams::new(shown.window.id(), vec!["F5".to_owned()]);
+    let mut desk_session = DeskSession::new();
+    let mut keys = PressKeysParams::new(desk_session.window.id(), vec!["F5".to_owned()]);
     keys.target = Some(named("Keys"));
     keys.options.via = Some(InputPolicy::prefer(InputPath::Semantic));
-    let trail = shown.act::<method::ElementPressKeys>(keys);
+    let trail = desk_session.act::<method::ElementPressKeys>(keys);
     let key = trail
         .entries
         .iter()
@@ -263,9 +263,9 @@ fn typing_answers_with_what_the_focus_and_the_text_ran() {
     .semantic_label("Note")
     .on_changed(|_ctx, _text| {}); // changed
     let row = Focus::new(SizedBox::new(200.0, 30.0).child(field)).on_focus_change(|_ctx, _on| {}); // entered
-    let mut shown = Shown::of(&row.into_view().boxed());
+    let mut desk_session = DeskSession::of(&row.into_view().boxed());
     let typed = TypeTextParams::new(named("Note"), "ab");
-    let trail = shown.act::<method::ElementTypeText>(typed);
+    let trail = desk_session.act::<method::ElementTypeText>(typed);
     let ran = lines(&trail);
     let at = |tag| {
         let entry = (TrailKind::Handler, line_of(tag));
@@ -279,15 +279,15 @@ fn typing_answers_with_what_the_focus_and_the_text_ran() {
 /// nobody took it; two run the handler.
 #[test]
 fn a_gesture_that_still_waits_is_not_called_unhandled() {
-    let mut shown = Shown::new();
-    let once = shown.tap("Twice");
+    let mut desk_session = DeskSession::new();
+    let once = desk_session.tap("Twice");
     assert_eq!(lines(&once), []);
     assert!(once.input_waits && !once.is_unhandled(), "{once:?}");
 
     for _ in 0..60 {
-        let _ = shown.host.pump(Duration::from_millis(16));
+        let _ = desk_session.host.pump(Duration::from_millis(16));
     }
-    let twice = shown.act::<method::ElementDoubleTap>(TapParams::new(named("Twice")));
+    let twice = desk_session.act::<method::ElementDoubleTap>(TapParams::new(named("Twice")));
     assert_eq!(lines(&twice), [(TrailKind::Handler, line_of("twice"))]);
     assert!(!twice.input_waits, "{twice:?}");
 }
@@ -296,11 +296,16 @@ fn a_gesture_that_still_waits_is_not_called_unhandled() {
 /// of the second is a wheel gesture that has ended, so no input of it waits.
 #[test]
 fn a_scroll_answers_its_trail() {
-    let mut shown = Shown::new();
-    let last = shown.tap("Add").entries.last().expect("a press runs").id;
+    let mut desk_session = DeskSession::new();
+    let last = desk_session
+        .tap("Add")
+        .entries
+        .last()
+        .expect("a press runs")
+        .id;
     for name in ["Item 0", "Item 12"] {
         let search = ScrollUntilVisibleParams::new(named("Items"), Locator::named(name));
-        let trail = shown.act::<method::ElementScrollUntilVisible>(search);
+        let trail = desk_session.act::<method::ElementScrollUntilVisible>(search);
         assert_eq!(trail.since, Some(last), "{name}: {trail:?}");
         assert_eq!(lines(&trail), [], "{name}");
         assert!(trail.is_unhandled(), "{name}: {trail:?}");
@@ -331,9 +336,9 @@ fn a_context_menus_presenter_is_named() {
         (menu.into_view().boxed(), "spec's"),
         (swiped.into_view().boxed(), "one of its own"),
     ] {
-        let mut shown = Shown::of(&row);
+        let mut desk_session = DeskSession::of(&row);
         let asked = ActParams::new(named("Alice"), ActionName::ShowContextMenu);
-        let trail = shown.act::<method::ElementPerformAction>(asked);
+        let trail = desk_session.act::<method::ElementPerformAction>(asked);
         let presenter = (TrailKind::Handler, line_of(tag));
         assert_eq!(lines(&trail), [presenter], "{tag}: {trail:?}");
     }

@@ -15,7 +15,7 @@ use flui_protocol::tree::WindowId;
 use flui_protocol::verdict::Verdict;
 use flui_protocol::version::{PROTOCOL_VERSION, ProtocolVersion};
 use flui_protocol::wait::{Condition, Expectation, WaitEnd};
-use flui_protocol::wire::{ActionName, Checked, Role};
+use flui_protocol::wire::{ActionName, CheckedState, Role};
 use serde_json::Value;
 
 use super::format::Privacy;
@@ -69,6 +69,15 @@ impl CodegenOptions {
     pub fn kit(mut self, path: impl Into<String>) -> Self {
         self.kit = path.into();
         self
+    }
+
+    /// Where the names a scenario uses are: the root of the facade's `testing`, the module `scenario` of
+    /// `flui-testing` itself.
+    fn names_path(&self) -> String {
+        match self.kit.as_str() {
+            "flui_testing" => "flui_testing::scenario".to_owned(),
+            kit => kit.to_owned(),
+        }
     }
 
     /// The packages the test is built with.
@@ -377,7 +386,7 @@ fn write_scenario(
         of_the_driver.insert("call_by_name");
     }
     import(out, "flui_driver", &of_the_driver);
-    import(out, &format!("{kit}::scenario"), &of_the_kit);
+    import(out, &options.names_path(), &of_the_kit);
 
     let t = if body.iter().all(|line| line.starts_with("//")) {
         "_t"
@@ -1352,7 +1361,7 @@ fn state_matcher(state: &StateFilter) -> Option<&'static str> {
         set(&mut required);
         *state == required
     };
-    if only(|state| state.checked = Some(Checked::True)) {
+    if only(|state| state.checked = Some(CheckedState::True)) {
         Some("checked()")
     } else if only(|state| state.disabled = Some(false)) {
         Some("enabled()")

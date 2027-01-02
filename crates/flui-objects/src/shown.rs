@@ -131,6 +131,7 @@ use std::ops::Range;
 
 use flui_foundation::geometry::{Offset, PRECISION_ERROR_TOLERANCE, Point, Rect, Size};
 use flui_foundation::{Arity, Variable};
+use flui_layer::StaysWithin;
 use flui_painting::paint::Clip;
 use flui_rendering::constraints::{
     AxisDirection, GrowthDirection, SliverConstraints, SliverFrame, SliverGeometry,
@@ -244,9 +245,9 @@ pub(crate) struct Part {
     clip: Option<Rect>,
     /// How opaque the children are drawn, from 0 to 1.
     opacity: f64,
-    /// Whether each is drawn in a space of its own, as one that moves against the others is
+    /// Where each keeps its place against the others that scroll, drawn in a space of its own
     /// ([`PaintContext::paint_child_in_own_space`]).
-    in_own_space: bool,
+    stays: Option<StaysWithin>,
 }
 
 impl Part {
@@ -262,15 +263,15 @@ impl Part {
 
     /// Whether the children are drawn whole and opaque, in the space of the sliver.
     fn is_plain(&self) -> bool {
-        self.clip.is_none() && self.opacity == 1.0 && !self.in_own_space
+        self.clip.is_none() && self.opacity == 1.0 && self.stays.is_none()
     }
 
     /// Paints the children in the order of their slots, under the clip and without the opacity.
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
         let slots = self.slots.clone();
         let paint_child = |ctx: &mut PaintContext<'_, Variable>, slot| {
-            if self.in_own_space {
-                ctx.paint_child_in_own_space(slot);
+            if let Some(within) = self.stays {
+                ctx.paint_child_in_own_space(slot, within);
             } else {
                 ctx.paint_child(slot);
             }
@@ -289,7 +290,7 @@ impl Part {
         let joins = self.clip.is_none()
             && next.clip.is_none()
             && self.opacity == next.opacity
-            && self.in_own_space == next.in_own_space
+            && self.stays == next.stays
             && self.slots.end == next.slots.start;
         if joins {
             self.slots.end = next.slots.end;
@@ -312,10 +313,37 @@ struct Parts {
     spill: Option<Box<Spill>>,
 }
 
-#[derive(Debug, Clone, Default)]
+/// Result of looking up a shown child slot in [`Parts`].
+#[derive(Clone, Copy)]
+struct ShownSlot {
+    clip: Option<Rect>,
+}
+
+/// Threshold above which unordered spilled parts build a slot-sorted lookup
+/// table on [`SliverParts::commit`] so `publishes` and `clip_of` stay `O(log P)`.
+const UNORDERED_INDEX_THRESHOLD: usize = 8;
+
+#[derive(Debug, Clone)]
 struct Spill {
     parts: Vec<Part>,
     announced: Vec<usize>,
+    /// True while `parts` are disjoint and strictly ascending by `slots.start`
+    /// (and all come after `Parts::first`).
+    slot_ordered: bool,
+    /// Sorted `(slots, clip)` index built on commit when `!slot_ordered` and
+    /// `parts.len() > UNORDERED_INDEX_THRESHOLD`.
+    by_slot: Vec<(Range<usize>, Option<Rect>)>,
+}
+
+impl Default for Spill {
+    fn default() -> Self {
+        Self {
+            parts: Vec::new(),
+            announced: Vec::new(),
+            slot_ordered: true,
+            by_slot: Vec::new(),
+        }
+    }
 }
 
 impl Parts {
@@ -325,6 +353,8 @@ impl Parts {
         if let Some(spill) = &mut self.spill {
             spill.parts.clear();
             spill.announced.clear();
+            spill.slot_ordered = true;
+            spill.by_slot.clear();
         }
     }
 
@@ -348,7 +378,7 @@ impl Parts {
             slots,
             clip: None,
             opacity: 1.0,
-            in_own_space: false,
+            stays: None,
         })
     }
 
@@ -377,9 +407,18 @@ impl Parts {
                 return;
             }
         }
-        let parts = &mut self.spill().parts;
-        if !parts.last_mut().is_some_and(|last| last.absorb(&part)) {
-            parts.push(part);
+        let first_end = self.first.end as usize;
+        let spill = self.spill();
+        if !spill
+            .parts
+            .last_mut()
+            .is_some_and(|last| last.absorb(&part))
+        {
+            let prev_end = spill.parts.last().map_or(first_end, |last| last.slots.end);
+            if part.slots.start < prev_end {
+                spill.slot_ordered = false;
+            }
+            spill.parts.push(part);
         }
     }
 
@@ -388,8 +427,67 @@ impl Parts {
     fn spill_first(&mut self) {
         if let Some(first) = self.first() {
             self.first = 0..0;
-            self.spill().parts.insert(0, first);
+            let spill = self.spill();
+            if spill
+                .parts
+                .first()
+                .is_some_and(|head| head.slots.start < first.slots.end)
+            {
+                spill.slot_ordered = false;
+            }
+            spill.parts.insert(0, first);
         }
+    }
+
+    /// Finalizes sorted lookup invariants on commit (`O(log P)` `publishes` and `clip_of`).
+    fn prepare_lookup(&mut self) {
+        let Some(spill) = self.spill.as_deref_mut() else {
+            return;
+        };
+        if spill.announced.len() > 1 && !spill.announced.is_sorted() {
+            spill.announced.sort_unstable();
+            spill.announced.dedup();
+        }
+        spill.by_slot.clear();
+        if !spill.slot_ordered && spill.parts.len() > UNORDERED_INDEX_THRESHOLD {
+            spill
+                .by_slot
+                .extend(spill.parts.iter().map(|p| (p.slots.clone(), p.clip)));
+            spill.by_slot.sort_unstable_by_key(|(slots, _)| slots.start);
+        }
+    }
+
+    /// Looks up whether `slot` is shown in any part, and its clip if so.
+    fn find_shown(&self, slot: usize) -> Option<ShownSlot> {
+        if (self.first.start as usize..self.first.end as usize).contains(&slot) {
+            return Some(ShownSlot { clip: None });
+        }
+        let spill = self.spill.as_deref()?;
+        if spill.slot_ordered {
+            let idx = spill.parts.partition_point(|part| part.slots.end <= slot);
+            let part = spill.parts.get(idx)?;
+            return part
+                .slots
+                .contains(&slot)
+                .then_some(ShownSlot { clip: part.clip });
+        }
+        if !spill.by_slot.is_empty() {
+            let idx = spill
+                .by_slot
+                .partition_point(|(slots, _)| slots.end <= slot);
+            let (slots, clip) = spill.by_slot.get(idx)?;
+            return slots.contains(&slot).then_some(ShownSlot { clip: *clip });
+        }
+        spill
+            .parts
+            .iter()
+            .find(|part| part.slots.contains(&slot))
+            .map(|part| ShownSlot { clip: part.clip })
+    }
+
+    fn is_announced(&self, slot: usize) -> bool {
+        let announced = self.announced();
+        announced.binary_search(&slot).is_ok()
     }
 }
 
@@ -415,19 +513,19 @@ impl PartsBuilder {
             slots: slot..slot + 1,
             clip,
             opacity: 1.0,
-            in_own_space: false,
+            stays: None,
         });
     }
 
     /// Shows the child in `slot` whole, as one that moves against what is shown beside it: a header
     /// kept at the edge of the viewport while the rows scroll under it. It keeps its recording as it
-    /// moves (ADR-0622 §5).
-    pub(crate) fn show_in_own_space(&mut self, slot: usize) {
+    /// moves (ADR-0622 §5), and the raster side holds it over `within` of a scroll (ADR-0639 §4).
+    pub(crate) fn show_in_own_space(&mut self, slot: usize, within: StaysWithin) {
         self.parts.push(Part {
             slots: slot..slot + 1,
             clip: None,
             opacity: 1.0,
-            in_own_space: true,
+            stays: Some(within),
         });
     }
 
@@ -438,7 +536,7 @@ impl PartsBuilder {
             slots: slot..slot + 1,
             clip: None,
             opacity,
-            in_own_space: false,
+            stays: None,
         });
     }
 
@@ -458,9 +556,10 @@ impl PartsBuilder {
             return;
         }
         self.parts.spill_first();
-        let parts = &mut self.parts.spill().parts;
-        parts.sort_short_by_key(|part| part.slots.start);
-        parts.dedup_by(|next, last| last.absorb(next));
+        let spill = self.parts.spill();
+        spill.parts.sort_short_by_key(|part| part.slots.start);
+        spill.parts.dedup_by(|next, last| last.absorb(next));
+        spill.slot_ordered = true;
     }
 }
 
@@ -515,7 +614,9 @@ impl SliverParts {
     ) -> RenderResult<SliverGeometry> {
         let (geometry, mut pass) = laid_out?;
         let accepted = geometry.validation_error().is_none();
-        if !accepted {
+        if accepted {
+            pass.parts.prepare_lookup();
+        } else {
             pass.parts.clear();
         }
         self.parts = pass.parts;
@@ -534,16 +635,12 @@ impl SliverParts {
 
     /// Whether the child in `slot` is published: shown or announced.
     pub(crate) fn publishes(&self, slot: usize) -> bool {
-        self.parts.iter().any(|part| part.slots.contains(&slot))
-            || self.parts.announced().contains(&slot)
+        self.parts.find_shown(slot).is_some() || self.parts.is_announced(slot)
     }
 
     /// The clip the child in `slot` is drawn under, when it is shown under one.
     pub(crate) fn clip_of(&self, slot: usize) -> Option<Rect> {
-        self.parts
-            .iter()
-            .find(|part| part.slots.contains(&slot))
-            .and_then(|part| part.clip)
+        self.parts.find_shown(slot).and_then(|shown| shown.clip)
     }
 
     /// Paints the children in order, each part's under its clip as a hard edge. Consecutive parts
@@ -595,26 +692,28 @@ impl SliverParts {
 pub(crate) struct InlineParts {
     /// `None` until a pass places children: a page holds a text object for each of its texts,
     /// and nearly all of them embed none.
-    placed: Option<Box<Placed>>,
+    placed_children: Option<Box<PlacedChildren>>,
 }
 
 /// Whether the last committed pass placed each child; empty when none has committed since the
 /// last one began.
 #[derive(Debug, Clone, Default)]
-struct Placed(Vec<bool>);
+struct PlacedChildren(Vec<bool>);
 
 const _: () = assert!(std::mem::size_of::<InlineParts>() == std::mem::size_of::<usize>());
 
 impl InlineParts {
     /// A record no layout has written: no child is shown.
     pub(crate) const fn new() -> Self {
-        Self { placed: None }
+        Self {
+            placed_children: None,
+        }
     }
 
     /// Starts a layout: no child is shown until [`Self::commit`].
     pub(crate) fn begin(&mut self) {
-        if let Some(placed) = &mut self.placed {
-            placed.0.clear();
+        if let Some(placed_children) = &mut self.placed_children {
+            placed_children.0.clear();
         }
     }
 
@@ -628,16 +727,16 @@ impl InlineParts {
         if ctx.descendant_layout_degraded() || rects.is_empty() {
             return;
         }
-        let placed = &mut self.placed.get_or_insert_default().0;
+        let placed = &mut self.placed_children.get_or_insert_default().0;
         placed.clear();
         placed.extend(rects.iter().map(Option::is_some));
     }
 
     /// Whether the last committed pass placed the child at `slot`.
     pub(crate) fn shows(&self, slot: usize) -> bool {
-        self.placed
+        self.placed_children
             .as_ref()
-            .and_then(|placed| placed.0.get(slot).copied())
+            .and_then(|placed_children| placed_children.0.get(slot).copied())
             .unwrap_or(false)
     }
 }
@@ -821,6 +920,84 @@ mod tests {
             let parts: Vec<Range<usize>> = shown.parts.iter().map(|part| part.slots).collect();
             assert_eq!(parts, vec![far - 1..far + 1], "one part, from the spill");
             assert!(shown.publishes(far) && shown.publishes(far - 1));
+        }
+    }
+
+    /// Both slot-ordered spilled parts and unordered spilled parts past the
+    /// index threshold answer `publishes` and `clip_of` via binary search
+    /// (`by_slot` / `announced`) identically to a linear scan, while
+    /// preserving paint order for unordered parts.
+    #[test]
+    fn spilled_ordered_and_unordered_parts_and_announcements_resolve_clips_and_publication() {
+        let geometry = SliverGeometry::new(100.0, 100.0, 0.0);
+        let mut shown = SliverParts::new();
+
+        // 1. Unordered parts (> UNORDERED_INDEX_THRESHOLD = 8) + unsorted duplicate announcements.
+        let mut pass = shown.begin(&at_the_top());
+        let unordered_slots: Vec<usize> = (0..20).rev().map(|i| i * 3 + 1).collect();
+        for &slot in &unordered_slots {
+            let clip =
+                (slot % 2 == 0).then(|| Rect::from_ltrb(0.0, slot as f64, 10.0, slot as f64 + 5.0));
+            pass.show(slot, clip);
+        }
+        for announced in [90, 2, 44, 2, 90, 0] {
+            pass.announce(announced);
+        }
+        shown.commit(Ok((geometry, pass))).expect("handed on");
+
+        // Paint order must remain the exact reverse-slot show order.
+        let paint_slots: Vec<usize> = shown.parts.iter().flat_map(|part| part.slots).collect();
+        assert_eq!(paint_slots, unordered_slots);
+        assert!(
+            !shown
+                .parts
+                .spill
+                .as_ref()
+                .expect("spilled")
+                .by_slot
+                .is_empty(),
+            "unordered parts above threshold build by_slot lookup table"
+        );
+
+        for slot in 0..100 {
+            let in_unordered = unordered_slots.contains(&slot);
+            let in_announced = [0, 2, 44, 90].contains(&slot);
+            assert_eq!(
+                shown.publishes(slot),
+                in_unordered || in_announced,
+                "unordered publishes({slot})"
+            );
+            let expected_clip = (in_unordered && slot % 2 == 0)
+                .then(|| Rect::from_ltrb(0.0, slot as f64, 10.0, slot as f64 + 5.0));
+            assert_eq!(
+                shown.clip_of(slot),
+                expected_clip,
+                "unordered clip_of({slot})"
+            );
+        }
+
+        // 2. Slot-ordered spilled parts (clipped, so they cannot merge into `first`).
+        let mut pass = shown.begin(&at_the_top());
+        for i in 0..16 {
+            let slot = i * 2;
+            let clip = Rect::from_ltrb(0.0, i as f64, 20.0, i as f64 + 10.0);
+            pass.show(slot, Some(clip));
+        }
+        shown.commit(Ok((geometry, pass))).expect("handed on");
+        let spill = shown.parts.spill.as_ref().expect("spilled");
+        assert!(spill.slot_ordered && spill.by_slot.is_empty());
+        for slot in 0..35 {
+            if slot < 32 && slot % 2 == 0 {
+                let i = slot / 2;
+                assert!(shown.publishes(slot));
+                assert_eq!(
+                    shown.clip_of(slot),
+                    Some(Rect::from_ltrb(0.0, i as f64, 20.0, i as f64 + 10.0))
+                );
+            } else {
+                assert!(!shown.publishes(slot));
+                assert_eq!(shown.clip_of(slot), None);
+            }
         }
     }
 }

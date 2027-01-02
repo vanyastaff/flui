@@ -10,7 +10,7 @@ use parley::{InlineBox, Layout, LineBreakContext, RangedBuilder, VerticalAlign};
 
 use smallvec::SmallVec;
 
-use super::shape::Unpainted;
+use super::shape::NoBrush;
 use crate::text_boundaries::{OBJECT_REPLACEMENT, line_break_between};
 use crate::text_layout::TextLayoutError;
 use crate::typography::{PlaceholderAlignment, PlaceholderDimensions, SharedText, TextStyle};
@@ -178,11 +178,7 @@ fn validate_lengths(dimensions: PlaceholderDimensions) -> Result<(), TextLayoutE
 ///
 /// A U+FFFC with no box is made a cluster of its own too, as the boundaries carets snap to have
 /// it: UAX #29 would join a mark beside it to it.
-pub(super) fn push(
-    builder: &mut RangedBuilder<'_, Unpainted>,
-    boxes: &[InlineBoxSpec],
-    text: &str,
-) {
+pub(super) fn push(builder: &mut RangedBuilder<'_, NoBrush>, boxes: &[InlineBoxSpec], text: &str) {
     let mut boxes = (0..).zip(boxes).peekable();
     for (at, object) in text.match_indices(OBJECT_REPLACEMENT) {
         if let Some((id, placed)) = boxes.next_if(|(_, placed)| placed.offset == at) {
@@ -211,14 +207,14 @@ pub(super) fn breaks_beside_an_object(pair: LineBreakContext) -> Option<bool> {
 }
 
 /// Whether the boxes of `layout` stand where `boxes` do.
-pub(super) fn stand_as(layout: &Layout<Unpainted>, boxes: &[InlineBoxSpec]) -> bool {
+pub(super) fn stand_as(layout: &Layout<NoBrush>, boxes: &[InlineBoxSpec]) -> bool {
     let set = layout.inline_boxes();
     set.len() == boxes.len() && set.zip(boxes).all(|(set, spec)| set.index == spec.offset)
 }
 
 /// Whether the boxes of `layout`, which stand where `boxes` do, are as large and aligned as they
 /// are.
-pub(super) fn are_as(layout: &Layout<Unpainted>, boxes: &[InlineBoxSpec]) -> bool {
+pub(super) fn are_as(layout: &Layout<NoBrush>, boxes: &[InlineBoxSpec]) -> bool {
     layout
         .inline_boxes()
         .zip(boxes)
@@ -227,7 +223,7 @@ pub(super) fn are_as(layout: &Layout<Unpainted>, boxes: &[InlineBoxSpec]) -> boo
 
 /// Gives the boxes of `layout`, which stand where `boxes` do, the sizes and alignments of those.
 /// Whether any differed: its lines are then to be broken again.
-pub(super) fn edit(layout: &mut Layout<Unpainted>, boxes: &[InlineBoxSpec]) -> bool {
+pub(super) fn edit(layout: &mut Layout<NoBrush>, boxes: &[InlineBoxSpec]) -> bool {
     let differing: SmallVec<[usize; 8]> = layout
         .inline_boxes()
         .zip(boxes)
@@ -242,7 +238,7 @@ pub(super) fn edit(layout: &mut Layout<Unpainted>, boxes: &[InlineBoxSpec]) -> b
 }
 
 /// Whether a box of `layout`, a layout of `text`, stands at byte `at`.
-pub(super) fn is_at(layout: &Layout<Unpainted>, text: &str, at: usize) -> bool {
+pub(super) fn is_at(layout: &Layout<NoBrush>, text: &str, at: usize) -> bool {
     layout.inline_boxes().len() > 0
         && text
             .get(at..)

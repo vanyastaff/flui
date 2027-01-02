@@ -26,7 +26,7 @@ note: erroneous constant encountered
   | |_________^
 
 note: the above error was encountered while instantiating `fn layout::node::<impl RenderObject<BoxProtocol> for Mounted<Ruled>>::hit_test_raw_with_child_rects`
-  --> tests/compile_fail/a_box_has_one_hook_for_its_line.rs:29:49
+  --> tests/compile_fail/a_box_has_one_hook_for_its_line.rs:34:49
    |
-29 |     let _: Box<dyn RenderObject<BoxProtocol>> = Box::new(Mounted::new(Ruled {}));
+34 |     let _: Box<dyn RenderObject<BoxProtocol>> = Box::new(Mounted::new(Ruled {}));
    |                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

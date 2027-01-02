@@ -9,7 +9,7 @@ use super::{CheckedWindow, DeviceProbe};
 use crate::{
     device::{
         DeviceRequestId, DeviceWaker, GpuDevice,
-        backend::{Attempt, BackendRefusal, Refused, Walk},
+        backend::{Attempt, AttemptRefusal, BackendRefusal, Walk},
         request::DEVICE_REQUEST_DEADLINE,
     },
     error::{Error, Result},
@@ -154,13 +154,13 @@ impl DriverStep {
                         display: probe.display,
                     }));
                 }
-                Err(refused) => probe.walk.refused(attempt, refused),
+                Err(attempt_refusal) => probe.walk.refused(attempt, attempt_refusal),
             }
         }
         while let Some(attempt) = probe.walk.next_attempt() {
             match Candidates::list(attempt, &probe.display).await {
                 Ok(listed) => return Ok(DriverAnswer::Adapters(SurfaceStep { probe, listed })),
-                Err(refused) => probe.walk.refused(attempt, refused),
+                Err(attempt_refusal) => probe.walk.refused(attempt, attempt_refusal),
             }
         }
         super::log_answer(probe.started, None);
@@ -307,7 +307,7 @@ impl SurfaceStep {
         mut self,
         target: &Arc<dyn WindowTarget>,
     ) -> (DriverStep, Option<wgpu::Surface<'static>>) {
-        let refused = match super::surface_on(&self.listed.instance, target) {
+        let attempt_refusal = match super::surface_on(&self.listed.instance, target) {
             Ok(surface) => {
                 self.listed
                     .adapters
@@ -315,14 +315,16 @@ impl SurfaceStep {
                 if !self.listed.adapters.is_empty() {
                     return (self.any(), Some(surface));
                 }
-                Refused::new(
+                AttemptRefusal::new(
                     BackendRefusal::NoAdapter,
                     "no adapter presents to the window",
                 )
             }
-            Err(refused) => refused,
+            Err(attempt_refusal) => attempt_refusal,
         };
-        self.probe.walk.refused(self.listed.attempt, refused);
+        self.probe
+            .walk
+            .refused(self.listed.attempt, attempt_refusal);
         let next = DriverStep {
             probe: self.probe,
             chosen: None,
@@ -359,12 +361,12 @@ impl Candidates {
     async fn list(
         attempt: Attempt,
         display: &Arc<dyn DisplayConnection>,
-    ) -> std::result::Result<Self, Refused> {
+    ) -> std::result::Result<Self, AttemptRefusal> {
         let instance = super::instance_for(attempt, display);
         let mut adapters = instance.enumerate_adapters(attempt.backends).await;
         adapters.retain(|adapter| serves(attempt, adapter.get_info().device_type));
         if adapters.is_empty() {
-            return Err(Refused::new(
+            return Err(AttemptRefusal::new(
                 BackendRefusal::NoAdapter,
                 "the backend lists no adapter",
             ));
@@ -378,12 +380,12 @@ impl Candidates {
     }
 
     /// The device of the first adapter that gives one, or the last refusal.
-    async fn device(self) -> std::result::Result<GpuDevice, Refused> {
-        let mut last = Refused::new(BackendRefusal::NoAdapter, "no adapter was chosen");
+    async fn device(self) -> std::result::Result<GpuDevice, AttemptRefusal> {
+        let mut last = AttemptRefusal::new(BackendRefusal::NoAdapter, "no adapter was chosen");
         for adapter in self.adapters {
             match super::device_of(&self.instance, adapter, self.attempt).await {
                 Ok(device) => return Ok(device),
-                Err(refused) => last = refused,
+                Err(attempt_refusal) => last = attempt_refusal,
             }
         }
         Err(last)

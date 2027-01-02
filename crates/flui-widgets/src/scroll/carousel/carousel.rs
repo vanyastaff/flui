@@ -36,8 +36,8 @@ use crate::{
     Semantics, SizedBox, TickerMode,
 };
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
+use flui_view::environment::AnimationRegistryScope;
 use flui_view::environment::MediaQuery;
-use flui_view::environment::VsyncScope;
 
 /// What an item's content reads of the item while it scrolls: its index, the part of it the
 /// carousel shows, and how far it has travelled between keylines.
@@ -277,7 +277,7 @@ struct Shared {
     /// Set while the state lives: a delivery queued past its teardown finds it gone.
     alive: Cell<bool>,
     /// Whether the carousel currently has `autoplay` configured (even if
-    /// temporarily suspended by `TickerMode`, reduced motion, or missing vsync).
+    /// temporarily suspended by `TickerMode`, reduced motion, or missing registry).
     has_autoplay: Cell<bool>,
     /// Whether the autoplay timer is bound to frames: a timer with none settles at once, and
     /// a step it ends must not restart it.
@@ -431,7 +431,7 @@ pub struct CarouselState {
     rebuild: RebuildHandle,
     timer: DrivenController,
     timer_status: Option<flui_foundation::Subscription>,
-    vsync: Option<flui_animation::Vsync>,
+    animation_registry: Option<flui_animation::AnimationRegistry>,
     moves: bool,
     autoplay: Option<CarouselAutoplay>,
     reduced_motion: bool,
@@ -491,7 +491,7 @@ impl StatefulView for Carousel {
                 .debug_label("Carousel.autoplay")
                 .build_on(None),
             timer_status: None,
-            vsync: None,
+            animation_registry: None,
             moves: false,
             autoplay: self.autoplay,
             reduced_motion: false,
@@ -592,16 +592,19 @@ impl CarouselState {
     /// Binds the autoplay timer while autoplay may run, and releases it otherwise; a bound
     /// timer runs unless paused.
     fn run_autoplay(&mut self) {
-        let vsync = self.autoplay_runs().then(|| self.vsync.clone()).flatten();
+        let animation_registry = self
+            .autoplay_runs()
+            .then(|| self.animation_registry.clone())
+            .flatten();
         self.shared.autoplays.set(false);
-        if vsync.is_none() {
+        if animation_registry.is_none() {
             let _ = self.timer.controller().stop();
         }
-        if let Err(error) = self.timer.rebind(vsync.as_ref()) {
+        if let Err(error) = self.timer.rebind(animation_registry.as_ref()) {
             tracing::error!(%error, "a carousel's autoplay lost its frame registry");
             return;
         }
-        if vsync.is_none() {
+        if animation_registry.is_none() {
             return;
         }
         self.shared.autoplays.set(true);
@@ -698,7 +701,7 @@ impl ViewState<Carousel> for CarouselState {
     }
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        self.vsync = VsyncScope::maybe_of(ctx);
+        self.animation_registry = AnimationRegistryScope::maybe_of(ctx);
         self.reduced_motion = MediaQuery::motion_of(ctx) == Some(MotionPolicy::Reduce);
         self.moves = TickerMode::is_enabled(ctx);
         let view = self.view.clone();

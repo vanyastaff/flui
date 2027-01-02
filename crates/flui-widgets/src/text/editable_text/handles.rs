@@ -28,7 +28,9 @@ use crate::text::{
     ToolbarAnchors, editing_commands,
 };
 use crate::{HandleInfo, HandleSide, Positioned, SelectionHandles, Stack};
-use flui_animation::{Animation, AnimationController, AnimationStatus, DrivenController, Vsync};
+use flui_animation::{
+    Animation, AnimationController, AnimationRegistry, AnimationStatus, DrivenController,
+};
 use flui_foundation::geometry::Offset;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ChangeNotifier, Listenable, TextDirection};
@@ -146,7 +148,7 @@ impl LongPressSelection {
 
 /// Which handles a field shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Shown {
+pub(super) enum ShownHandles {
     /// The one under the caret.
     Caret,
     /// One under each end of the selection.
@@ -237,7 +239,7 @@ pub(super) struct HandleParts {
 /// A field's handles: which are shown, the links the field publishes its
 /// ends under, and the overlay entry that holds them while shown.
 pub(super) struct FieldHandles {
-    shown: Cell<Option<Shown>>,
+    shown_handles: Cell<Option<ShownHandles>>,
     links: [LayerLink; 2],
     overlay: RefCell<Option<OverlayHandle>>,
     entry: RefCell<Option<OverlayEntry>>,
@@ -259,7 +261,7 @@ pub(super) struct FieldHandles {
     /// Hides the caret handle once its time without a touch is up.
     timer: RefCell<DrivenController>,
     timer_status: RefCell<Option<Subscription>>,
-    vsync: RefCell<Option<Vsync>>,
+    animation_registry: RefCell<Option<AnimationRegistry>>,
     /// What a long press, or the drag of a double tap, selected, which the same touch moves.
     press: RefCell<Option<Press>>,
     /// What a long press selects, resolved at the field's last build.
@@ -290,7 +292,7 @@ pub(super) struct FieldHandles {
 impl FieldHandles {
     pub(super) fn new() -> Rc<Self> {
         Rc::new(Self {
-            shown: Cell::new(None),
+            shown_handles: Cell::new(None),
             links: [LayerLink::new(), LayerLink::new()],
             overlay: RefCell::new(None),
             entry: RefCell::new(None),
@@ -307,7 +309,7 @@ impl FieldHandles {
                     .build_on(None),
             ),
             timer_status: RefCell::new(None),
-            vsync: RefCell::new(None),
+            animation_registry: RefCell::new(None),
             press: RefCell::new(None),
             press_selects: Cell::new(LongPressSelection::Word),
             pressing: Cell::new(None),
@@ -330,7 +332,7 @@ impl FieldHandles {
     /// Shows the menu's toolbar over shown handles, when the field has a
     /// menu; it follows its items' enablement while it shows.
     fn show_toolbar(self: &Rc<Self>, failure: &mut FirstPanic) {
-        if self.shown.get().is_none() {
+        if self.shown_handles.get().is_none() {
             return;
         }
         let handles = Rc::downgrade(self);
@@ -393,7 +395,7 @@ impl FieldHandles {
     /// The toolbar was dismissed (an item chosen, a tap away): a caret
     /// published for it alone goes with it.
     fn toolbar_dismissed(&self, failure: &mut FirstPanic) {
-        if self.shown.get() == Some(Shown::CaretToolbar) {
+        if self.shown_handles.get() == Some(ShownHandles::CaretToolbar) {
             self.hide(failure);
         } else {
             self.hide_toolbar(failure);
@@ -403,7 +405,9 @@ impl FieldHandles {
     /// A caret published for the toolbar alone goes when no toolbar shows
     /// over it: the menu has none, or a wake failed before it showed.
     fn drop_bare_caret(&self, failure: &mut FirstPanic) {
-        if self.shown.get() == Some(Shown::CaretToolbar) && !self.menu.toolbar_shown() {
+        if self.shown_handles.get() == Some(ShownHandles::CaretToolbar)
+            && !self.menu.toolbar_shown()
+        {
             self.hide(failure);
         }
     }
@@ -464,7 +468,7 @@ impl FieldHandles {
                         let at = geometry.and_then(|geometry| geometry.transform);
                         let moved = stands.replace(at) != at;
                         let placed = rebuilt || (moved && handles.menu.toolbar_shown());
-                        if handles.shown.get().is_some() && placed {
+                        if handles.shown_handles.get().is_some() && placed {
                             let mut failure = FirstPanic::new();
                             handles.refresh(&mut failure);
                             failure.resume();
@@ -492,7 +496,7 @@ impl FieldHandles {
                     // A stopped timer settles too: only one whose time
                     // ran out, with no finger on the handle, hides it.
                     let ran_out = handles.timer.borrow().controller().value() >= 1.0;
-                    if handles.shown.get() == Some(Shown::Caret)
+                    if handles.shown_handles.get() == Some(ShownHandles::Caret)
                         && handles.grip.get().is_none()
                         && !handles.held.get()
                         && ran_out
@@ -519,21 +523,23 @@ impl FieldHandles {
     /// first while the caret handle shows, both while the selection's do
     /// or a long press shows the magnifier over the end it moves.
     pub(super) fn published_links(&self) -> (Option<LayerLink>, Option<LayerLink>) {
-        match (self.shown.get(), self.pressing.get()) {
-            (Some(Shown::Caret | Shown::CaretToolbar), _) => (Some(self.links[0]), None),
-            (Some(Shown::Selection), _) | (None, Some(_)) => {
+        match (self.shown_handles.get(), self.pressing.get()) {
+            (Some(ShownHandles::Caret | ShownHandles::CaretToolbar), _) => {
+                (Some(self.links[0]), None)
+            }
+            (Some(ShownHandles::Selection), _) | (None, Some(_)) => {
                 (Some(self.links[0]), Some(self.links[1]))
             }
             (None, None) => (None, None),
         }
     }
 
-    /// Follows the overlay the handles go in and the vsync their timer
+    /// Follows the overlay the handles go in and the registry their timer
     /// runs on; a moved overlay takes shown handles away.
     pub(super) fn set_scope(
         &self,
         overlay: Option<OverlayHandle>,
-        vsync: Option<Vsync>,
+        animation_registry: Option<AnimationRegistry>,
         haptics: Option<HapticsHandle>,
     ) {
         *self.haptics.borrow_mut() = haptics;
@@ -547,10 +553,10 @@ impl FieldHandles {
             self.hide(&mut failure);
             *self.overlay.borrow_mut() = overlay;
         }
-        if let Err(error) = self.timer.borrow_mut().rebind(vsync.as_ref()) {
+        if let Err(error) = self.timer.borrow_mut().rebind(animation_registry.as_ref()) {
             tracing::error!(%error, "an editable text's caret handle lost its frame registry");
         }
-        *self.vsync.borrow_mut() = vsync;
+        *self.animation_registry.borrow_mut() = animation_registry;
         failure.resume();
     }
 
@@ -561,7 +567,7 @@ impl FieldHandles {
             self.caret_handle.replace(caret_handle).hides_after() != caret_handle.hides_after();
         let old = self.look.borrow_mut().replace(look.clone());
         let mut failure = FirstPanic::new();
-        if self.shown.get() == Some(Shown::Caret) && !caret_handle.shows_on_tap() {
+        if self.shown_handles.get() == Some(ShownHandles::Caret) && !caret_handle.shows_on_tap() {
             self.hide(&mut failure);
         } else {
             // A shown caret handle runs on the new timeout from now, or
@@ -630,17 +636,17 @@ impl FieldHandles {
         let Some((selection, caret, revision)) = self.controller_state() else {
             return;
         };
-        let shown = if selection.is_empty() {
+        let shown_handles = if selection.is_empty() {
             if self.caret_handle.get().shows_on_tap() {
-                Shown::Caret
+                ShownHandles::Caret
             } else if bare_caret {
-                Shown::CaretToolbar
+                ShownHandles::CaretToolbar
             } else {
                 self.hide(failure);
                 return;
             }
         } else {
-            Shown::Selection
+            ShownHandles::Selection
         };
         // A new touch takes the toolbar the last one showed.
         self.menu.stop_toolbar();
@@ -652,7 +658,7 @@ impl FieldHandles {
             return;
         };
         *self.expected.borrow_mut() = Some((selection, caret, revision));
-        self.shown.set(Some(shown));
+        self.shown_handles.set(Some(shown_handles));
         self.restart_timer();
         let entry = self.entry_to_insert();
         // The handles are recorded before the overlay and the field hear of
@@ -744,7 +750,7 @@ impl FieldHandles {
         self.menu.stop_toolbar();
         self.menu.give_up_opening();
         // A long press's magnifier counts: the field stops publishing its ends.
-        let was_shown = self.shown.replace(None).is_some() | self.pressing.take().is_some();
+        let was_shown = self.shown_handles.replace(None).is_some() | self.pressing.take().is_some();
         let entry = self.entry.borrow_mut().take();
         if let Some(entry) = entry {
             failure.contain(|| entry.remove());
@@ -762,7 +768,7 @@ impl FieldHandles {
         // An edit during a long press or the drag of a double tap, whose handles show only once
         // it lifts, ends the press and its magnifier: what it holds is the old text's. The press
         // goes first, so the cancel finds nothing to show handles for.
-        if self.shown.get().is_none() {
+        if self.shown_handles.get().is_none() {
             if self.press.borrow_mut().take().is_some() {
                 let recognizer = self.long_press.borrow().upgrade();
                 if let Some(recognizer) = recognizer {
@@ -930,9 +936,9 @@ impl FieldHandles {
                 .controller_state()
                 .is_some_and(|(selection, _, _)| selection.is_empty());
             self.show_for_touch(caret && toolbar, failure);
-            let over = match self.shown.get() {
-                Some(Shown::Selection) => true,
-                Some(Shown::Caret | Shown::CaretToolbar) => caret,
+            let over = match self.shown_handles.get() {
+                Some(ShownHandles::Selection) => true,
+                Some(ShownHandles::Caret | ShownHandles::CaretToolbar) => caret,
                 None => false,
             };
             if toolbar && over {
@@ -941,7 +947,7 @@ impl FieldHandles {
             self.drop_bare_caret(failure);
         }
         if magnified {
-            if self.shown.get().is_none() {
+            if self.shown_handles.get().is_none() {
                 // No handles took over the magnifier's entry.
                 self.take_down(failure);
                 self.repaint_field(failure);
@@ -1001,13 +1007,13 @@ impl FieldHandles {
         self.own_revision.set(outer);
         // A listener that edited in reply already took the handles down;
         // they only follow a controller left as their own change made it.
-        if self.shown.get().is_some() && controller.revision() == own {
+        if self.shown_handles.get().is_some() && controller.revision() == own {
             *self.expected.borrow_mut() = self.controller_state();
-            let shown = match self.expected.borrow().as_ref() {
-                Some((selection, _, _)) if !selection.is_empty() => Shown::Selection,
-                _ => Shown::Caret,
+            let shown_handles = match self.expected.borrow().as_ref() {
+                Some((selection, _, _)) if !selection.is_empty() => ShownHandles::Selection,
+                _ => ShownHandles::Caret,
             };
-            if self.shown.replace(Some(shown)) != Some(shown) {
+            if self.shown_handles.replace(Some(shown_handles)) != Some(shown_handles) {
                 self.repaint_field(&mut failure);
             }
             self.refresh(&mut failure);
@@ -1160,8 +1166,8 @@ impl FieldHandles {
     /// second (`End`): the first holds the caret's handle while no
     /// selection's handles show.
     fn shown_side(&self, link: HandleSide) -> HandleSide {
-        match (link, self.shown.get()) {
-            (HandleSide::Start, Some(Shown::Selection)) | (HandleSide::End, _) => link,
+        match (link, self.shown_handles.get()) {
+            (HandleSide::Start, Some(ShownHandles::Selection)) | (HandleSide::End, _) => link,
             _ => HandleSide::Collapsed,
         }
     }
@@ -1254,9 +1260,9 @@ impl FieldHandles {
         let controller = timer.controller();
         match self.caret_handle.get().hides_after() {
             Some(timeout)
-                if self.shown.get() == Some(Shown::Caret)
+                if self.shown_handles.get() == Some(ShownHandles::Caret)
                     && !self.held.get()
-                    && self.vsync.borrow().is_some() =>
+                    && self.animation_registry.borrow().is_some() =>
             {
                 controller.set_duration(timeout);
                 let _ = controller.forward_from(0.0);
@@ -1390,10 +1396,10 @@ impl View for HandlesView {
 impl StatelessView for HandlesView {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         let shown: Vec<BoxedView> = self.handles.upgrade().map_or_default(|handles| {
-            let sides: &[(HandleSide, usize)] = match handles.shown.get() {
-                Some(Shown::Caret) => &[(HandleSide::Collapsed, 0)],
-                Some(Shown::Selection) => &[(HandleSide::Start, 0), (HandleSide::End, 1)],
-                Some(Shown::CaretToolbar) | None => &[],
+            let sides: &[(HandleSide, usize)] = match handles.shown_handles.get() {
+                Some(ShownHandles::Caret) => &[(HandleSide::Collapsed, 0)],
+                Some(ShownHandles::Selection) => &[(HandleSide::Start, 0), (HandleSide::End, 1)],
+                Some(ShownHandles::CaretToolbar) | None => &[],
             };
             let mut shown: Vec<BoxedView> = sides
                 .iter()
@@ -1527,9 +1533,11 @@ fn drag_magnifier(handles: &Rc<FieldHandles>, ctx: &dyn BuildContext) -> Option<
 /// handle, while there is no room above: see [`crate::text::toolbar`].
 /// Choosing an item takes it away.
 fn toolbar(handles: &Rc<FieldHandles>) -> Option<BoxedView> {
-    let (first, last) = match handles.shown.get()? {
-        Shown::Caret | Shown::CaretToolbar => (HandleSide::Collapsed, HandleSide::Collapsed),
-        Shown::Selection => (HandleSide::Start, HandleSide::End),
+    let (first, last) = match handles.shown_handles.get()? {
+        ShownHandles::Caret | ShownHandles::CaretToolbar => {
+            (HandleSide::Collapsed, HandleSide::Collapsed)
+        }
+        ShownHandles::Selection => (HandleSide::Start, HandleSide::End),
     };
     let start = handles.end_line(first)?;
     let end = handles.end_line(last)?;

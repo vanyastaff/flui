@@ -128,7 +128,7 @@
 //! use flui_native::headless_platform;
 //! use flui_platform::{WindowExtent, WindowOptions};
 //! use flui_foundation::geometry::Size;
-//! use flui_testing::window_handler::RecordingWindowHandler;
+//! use flui_platform::testing::RecordingWindowHandler;
 //!
 //! fn test_window_creation() {
 //!     let platform = headless_platform();
@@ -263,13 +263,15 @@ pub mod os;
 mod owner;
 #[cfg(target_arch = "wasm32")]
 pub mod page_export;
+#[cfg(target_arch = "wasm32")]
+pub mod page_start;
 mod platform;
 mod preferences;
 #[cfg(any(windows, unix))]
 mod process;
 mod refused_links;
 pub mod storage;
-#[cfg(test)]
+#[cfg(all(test, target_os = "windows"))]
 mod table_test;
 // The headless host's doubles and controls with `scripted`; the kit of the
 // hosts' own tests with `testing` (ADR-0243).
@@ -344,8 +346,8 @@ pub use refused_links::RefusedLinks;
 // The owner-thread capability (ADR-0039 §1): minted only by a backend,
 // handed to `on_ready`, never re-exported with a public minting seam.
 pub use owner::{
-    OpenWindowError, OpenedWindow, OwnerPlatform, PendingWindow, PlatformProxy, ProxySendError,
-    WaitError, WindowHandlerFactory, WindowOpen, WindowRequest,
+    MainWindowReceipt, OpenWindowError, OpenedWindow, OwnerPlatform, PendingWindow, PlatformProxy,
+    ProxySendError, WaitError, WindowHandlerFactory, WindowOpen,
 };
 
 /// Get the current platform implementation
@@ -693,7 +695,7 @@ impl CurrentHost {
         let identified = Some(app_id);
         #[cfg(linux_host)]
         if matches!(self, Self::Wayland | Self::X11) {
-            use owner::linux::single_instance::{self, Claim, Forwarded};
+            use owner::linux::single_instance::{self, Claim, ForwardedLaunch};
 
             // An application id is a D-Bus well-known name as it is.
             let bus_name = app_id.as_str();
@@ -702,7 +704,7 @@ impl CurrentHost {
             let launch = hands_on.then(|| {
                 owner::launch_arguments::handed_on(owner::launch_arguments::process_arguments())
                     .map(|opened| {
-                        Forwarded::of_launch(
+                        ForwardedLaunch::of_launch(
                             opened,
                             single_instance::launch_token(
                                 std::env::var_os("XDG_ACTIVATION_TOKEN"),
@@ -710,7 +712,7 @@ impl CurrentHost {
                             ),
                         )
                     })
-                    .filter(Forwarded::fits)
+                    .filter(ForwardedLaunch::fits)
             });
             let too_much = matches!(launch, Some(None));
             let instance = match single_instance::claim(&executor, None, bus_name, launch.flatten())
@@ -756,7 +758,7 @@ impl CurrentHost {
         }
         #[cfg(windows)]
         if self == Self::Windows {
-            use owner::windows::single_instance::{self, Claim, Forwarded};
+            use owner::windows::single_instance::{self, Claim, ForwardedLaunch};
 
             // An application id holds no character a mutex or pipe name reserves.
             let name = app_id.as_str();
@@ -764,7 +766,7 @@ impl CurrentHost {
             // `Some(None)` opens more than the running instance would take.
             let launch = hands_on.then(|| {
                 owner::launch_arguments::handed_on(owner::launch_arguments::process_arguments())
-                    .map(Forwarded::of_launch)
+                    .map(ForwardedLaunch::of_launch)
                     .filter(|launch| launch.encode().is_some())
             });
             let too_much = matches!(launch, Some(None));
@@ -814,8 +816,8 @@ impl CurrentHost {
             .map(HostStart::Started)
     }
 
-    /// The host, built on `executor` where it runs IO, its Linux windows carrying `app_id`. The
-    /// browser host has no tokio runtime and takes none.
+    /// The host, built on `executor` where it runs IO, its Linux and unpackaged Windows windows
+    /// carrying `app_id`. The browser host has no tokio runtime and takes none.
     #[allow(
         clippy::unnecessary_wraps,
         reason = "a target whose only hosts cannot fail to start still answers through `start`'s `Result`"
@@ -827,13 +829,18 @@ impl CurrentHost {
         #[cfg(not(target_arch = "wasm32"))] app_id: Option<&AppId>,
     ) -> Result<Box<dyn Platform>, PlatformError> {
         #[cfg(not(any(target_os = "linux", target_arch = "wasm32")))]
-        let _ = (executor, app_id);
+        let _ = executor;
         #[cfg(not(any(target_os = "linux", windows, target_arch = "wasm32")))]
-        let _ = instance;
+        let _ = (instance, app_id);
         match self {
             Self::Headless => Ok(Box::new(hosts::HeadlessPlatform::new())),
             #[cfg(windows)]
-            Self::Windows => Ok(Box::new(WindowsPlatform::try_new_with(instance)?)),
+            Self::Windows => {
+                if let Some(id) = app_id {
+                    owner::windows::set_process_app_id(id);
+                }
+                Ok(Box::new(WindowsPlatform::try_new_with(instance, app_id)?))
+            }
             #[cfg(target_os = "macos")]
             Self::MacOs => Ok(Box::new(MacOSPlatform::try_new()?)),
             #[cfg(target_os = "linux")]

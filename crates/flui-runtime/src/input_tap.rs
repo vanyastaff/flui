@@ -117,9 +117,9 @@ impl std::fmt::Debug for InputTaps {
 
 struct TapState {
     /// Rows admitted for the next pass.
-    queue: RefCell<VecDeque<Admitted>>,
+    queue: RefCell<VecDeque<AdmittedRow>>,
     /// The rows of the running delivery pass not yet offered.
-    in_flight: RefCell<VecDeque<Admitted>>,
+    in_flight: RefCell<VecDeque<AdmittedRow>>,
     /// The row the running pass is offering, and to which registration.
     offering: Cell<Option<Offering>>,
     /// The registrations in the order they were installed, so by generation.
@@ -134,7 +134,7 @@ struct TapState {
 }
 
 /// A row admitted for delivery, numbered in the order it was admitted.
-struct Admitted {
+struct AdmittedRow {
     number: u64,
     record: InputRecord,
 }
@@ -273,7 +273,7 @@ impl InputTaps {
             self.state
                 .queue
                 .borrow_mut()
-                .push_back(Admitted { number, record });
+                .push_back(AdmittedRow { number, record });
         }
     }
 
@@ -291,12 +291,12 @@ impl TapState {
         }
         let batch = std::mem::take(&mut *self.queue.borrow_mut());
         *self.in_flight.borrow_mut() = batch;
-        while let Some(admitted) = self.next_in_flight() {
+        while let Some(admitted_row) = self.next_in_flight() {
             let mut after = None;
             while let Some(registration) = self.registration_after(after) {
                 after = Some(registration.generation);
-                if registration.wants(admitted.number) {
-                    self.offer(&registration, &admitted);
+                if registration.wants(admitted_row.number) {
+                    self.offer(&registration, &admitted_row);
                 }
                 self.retire(registration);
             }
@@ -311,7 +311,7 @@ impl TapState {
         }
     }
 
-    fn next_in_flight(&self) -> Option<Admitted> {
+    fn next_in_flight(&self) -> Option<AdmittedRow> {
         self.in_flight.borrow_mut().pop_front()
     }
 
@@ -347,7 +347,7 @@ impl TapState {
     /// not started) and rows admitted for a later pass. The other
     /// registrations are still offered them.
     fn skip_undelivered(&self, registration: &Registration) {
-        let wanted = |admitted: &&Admitted| registration.wants(admitted.number);
+        let wanted = |admitted_row: &&AdmittedRow| registration.wants(admitted_row.number);
         let ahead = self.in_flight.borrow().iter().filter(wanted).count()
             + self.queue.borrow().iter().filter(wanted).count();
         let running = self.offering.get().is_some_and(|offering| {
@@ -362,12 +362,12 @@ impl TapState {
         );
     }
 
-    /// Offer `admitted` to `registration`, after the gap it still owes; a
+    /// Offer `admitted_row` to `registration`, after the gap it still owes; a
     /// panic loses the row for that registration alone and sends the loss as
     /// a `Gap` right away.
-    fn offer(&self, registration: &Registration, admitted: &Admitted) {
+    fn offer(&self, registration: &Registration, admitted_row: &AdmittedRow) {
         let mut offering = Offering {
-            row: admitted.number,
+            row: admitted_row.number,
             generation: registration.generation,
             row_call: false,
         };
@@ -375,7 +375,7 @@ impl TapState {
         self.deliver_pending_gap(registration);
         offering.row_call = true;
         self.offering.set(Some(offering));
-        if self.call(registration, &admitted.record, TapFailureSite::Row) == Some(false) {
+        if self.call(registration, &admitted_row.record, TapFailureSite::Row) == Some(false) {
             registration.lose(1);
             self.deliver_pending_gap(registration);
         }
@@ -383,7 +383,7 @@ impl TapState {
             registration
                 .unoffered
                 .get()
-                .max(admitted.number.saturating_add(1)),
+                .max(admitted_row.number.saturating_add(1)),
         );
     }
 
@@ -395,9 +395,9 @@ impl TapState {
             return;
         }
         let batch = std::mem::take(&mut *self.queue.borrow_mut());
-        for admitted in &batch {
-            if registration.wants(admitted.number) {
-                self.offer(registration, admitted);
+        for admitted_row in &batch {
+            if registration.wants(admitted_row.number) {
+                self.offer(registration, admitted_row);
             }
         }
         self.offering.set(None);

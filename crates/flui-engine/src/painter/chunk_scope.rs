@@ -163,12 +163,9 @@ impl FramePainter {
         policy: crate::record::cache::CachePolicy,
     ) -> ChunkStart {
         use crate::record::cache::{
-            Admission, AmbientKey, CachePolicy, CaptureWindow, Kept, RasterKey,
+            Admission, AmbientKey, CachePolicy, CachedRecording, CaptureWindow, RasterKey,
         };
         self.capture_window = None;
-        self.hold_budget();
-        #[cfg(test)]
-        self.note_chunk_boundary();
         if policy == CachePolicy::Bypass
             || !chunk.textures().is_empty()
             || chunk.draws_a_native_view()
@@ -194,13 +191,13 @@ impl FramePainter {
         // Whether the chunk is captured now, whatever its admission says.
         let mut again = false;
         let kept = match self.recording_cache.kept(&key, shown, origin) {
-            Kept::Here(recording) => Some(recording),
-            Kept::Nothing => None,
+            CachedRecording::Here(recording) => Some(recording),
+            CachedRecording::Nothing => None,
             // It stands at two places of this frame further apart than a window:
             // the recording stays the first one's.
-            Kept::Elsewhere { drawn: true } => return self.record_settled(None),
+            CachedRecording::Elsewhere { drawn: true } => return self.record_settled(None),
             // It scrolled out of its window, and is drawn frame after frame.
-            Kept::Elsewhere { drawn: false } => {
+            CachedRecording::Elsewhere { drawn: false } => {
                 self.recording_cache.remove(&key);
                 again = true;
                 None
@@ -263,9 +260,6 @@ impl FramePainter {
         if !again && self.recording_cache.admission(key) == Admission::RecordOnly {
             return self.record_settled(None);
         }
-        let _ = self.state.take_clip_opened();
-        let _ = self.state.take_cut_asked();
-        self.glyph_atlas.log_slots();
         self.capture_window = Some(CaptureWindow::around(self.size, shown));
         let capture = Capture {
             key,
@@ -279,8 +273,17 @@ impl FramePainter {
     /// its key holds ([`Ctm::settled`]): a chunk no recording is kept of draws as the replay of
     /// one that is. The scope's end gives back the transform it was entered with.
     ///
+    /// The memory budget is held here, before the chunk makes an entry of its own: a chunk replayed
+    /// makes none, and what the last one recorded made is held by the draw's own pass.
+    ///
     /// [`Ctm::settled`]: crate::record::ctm::Ctm::settled
     fn record_settled(&mut self, capture: Option<Capture>) -> ChunkStart {
+        self.hold_budget();
+        if capture.is_some() {
+            let _ = self.state.take_clip_opened();
+            let _ = self.state.take_cut_asked();
+            self.glyph_atlas.log_slots();
+        }
         let scope = self.open_scope(ScopeEnd::Closed, capture);
         self.state.set_ctm(self.state.ctm().settled());
         ChunkStart::Record(scope)
@@ -289,6 +292,7 @@ impl FramePainter {
     /// Opens the scope a picture layer's list records in: never kept.
     pub(crate) fn begin_list(&mut self) -> ChunkScope {
         self.capture_window = None;
+        self.hold_budget();
         self.open_scope(ScopeEnd::Closed, None)
     }
 

@@ -29,7 +29,9 @@ use flui_foundation::PresentationAddress;
 use flui_foundation::panic::FirstPanic;
 use flui_native::PlatformProxy;
 use flui_platform::capability::AppLinks;
-use flui_platform::{Launch, OpenTarget, Opened, OpenedFile, PlatformWindow, UnsupportedReason};
+use flui_platform::{
+    Launch, OpenTarget, OpenedFile, OpenedItems, PlatformWindow, UnsupportedReason,
+};
 use flui_runtime::ui_runtime::UiRuntime;
 use flui_view::navigation::{OpenDeclarations, OpenedUrl};
 
@@ -370,13 +372,13 @@ impl OpenRouting {
     /// user code (the callback, each URL's navigation) runs contained, and
     /// the first panic resumes once every URL had its turn, which ends the
     /// run (ADR-0258 §4); what is held then is refused as the run ends.
-    pub(crate) fn deliver(&self, opened: Opened) {
-        let Opened {
+    pub(crate) fn deliver(&self, opened_items: OpenedItems) {
+        let OpenedItems {
             urls,
             files,
             target,
             ..
-        } = opened;
+        } = opened_items;
         let mut first = FirstPanic::new();
         self.files_to_callback(files, &mut first);
         let urls = self.admitted(urls, target);
@@ -425,8 +427,9 @@ impl OpenRouting {
     pub(crate) fn route_owed(&self) {
         let links = self.app_links.get().map(AppLinkQueue::take);
         if let Some(links) = links.filter(|links| !links.is_empty()) {
-            let (opened, _) = Opened::bounded(links, [], OpenTarget::Application, Launch::Running);
-            self.deliver(opened);
+            let (opened_items, _) =
+                OpenedItems::bounded(links, [], OpenTarget::Application, Launch::Running);
+            self.deliver(opened_items);
         }
         if !self.returned.borrow().is_empty() || !self.held.borrow().is_empty() {
             self.route_held();
@@ -539,8 +542,8 @@ impl OpenRouting {
     /// they address, which the bootstrap is about to open, and keep its
     /// files for the application, which hears them once the bootstrap
     /// returns ([`Launching::started`]).
-    pub(crate) fn hold_launch(self: &Rc<Self>, launch: Opened) -> Launching {
-        let Opened {
+    pub(crate) fn hold_launch(self: &Rc<Self>, launch: OpenedItems) -> Launching {
+        let OpenedItems {
             urls,
             files,
             target,
@@ -578,13 +581,13 @@ impl OpenRouting {
         }
     }
 
-    /// Why the application does not open each link of `opened` it refuses, by
+    /// Why the application does not open each link of `opened_items` it refuses, by
     /// the rule [`Self::deliver`] admits them by ([`Self::admission`]). It
     /// keeps nothing and routes nothing.
-    pub(crate) fn refused_links(&self, opened: &Opened) -> flui_native::RefusedLinks {
+    pub(crate) fn refused_links(&self, opened_items: &OpenedItems) -> flui_native::RefusedLinks {
         let admits = self.admission();
         flui_native::RefusedLinks::new(
-            opened
+            opened_items
                 .urls
                 .iter()
                 .filter_map(|url| admits(url).err())
@@ -1266,7 +1269,7 @@ mod tests {
 mod loan_tests {
     use std::rc::Rc;
 
-    use flui_platform::{Launch, OpenTarget, Opened};
+    use flui_platform::{Launch, OpenTarget, OpenedItems};
     use flui_view::navigation::OpenDeclarations;
 
     use super::{LoanEnd, OpenRouting, OpenSettings};
@@ -1284,7 +1287,7 @@ mod loan_tests {
     fn hold(routing: &Rc<OpenRouting>, url: &str) {
         routing
             .hold_launch(
-                Opened::bounded([url.to_owned()], [], OpenTarget::Application, Launch::Cold).0,
+                OpenedItems::bounded([url.to_owned()], [], OpenTarget::Application, Launch::Cold).0,
             )
             .started();
     }
@@ -1503,7 +1506,7 @@ mod loan_tests {
         APP_RUNTIME.with(|slot| {
             let _busy = slot.borrow_mut();
             routing.deliver(
-                Opened::bounded(
+                OpenedItems::bounded(
                     ["myapp:///a".to_owned()],
                     [],
                     OpenTarget::Application,

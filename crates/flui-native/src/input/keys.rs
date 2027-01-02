@@ -18,7 +18,7 @@ use flui_platform::input::keyboard::{Key, NamedKey};
 #[cfg(any(target_arch = "wasm32", test))]
 mod lost_under_command;
 #[cfg(target_arch = "wasm32")]
-pub(crate) use lost_under_command::{Followed, LostUnderCommand};
+pub(crate) use lost_under_command::{KeyEffect, LostUnderCommand};
 #[cfg(any(native_loop, test))]
 mod pressed_as;
 #[cfg(native_loop)]
@@ -179,6 +179,7 @@ pub(crate) mod adapter {
         use super::*;
         use std::str::FromStr;
 
+        #[test]
         fn every_named_key_and_code_round_trips_through_keyboard_types() {
             for key in NamedKey::ALL {
                 let upstream = upstream::NamedKey::from_str(key.as_str())
@@ -192,24 +193,11 @@ pub(crate) mod adapter {
             }
         }
 
+        #[test]
         #[expect(deprecated, reason = "the legacy names are what is under test")]
         fn legacy_meta_names_are_meta() {
             assert_eq!(named_key(upstream::NamedKey::Hyper), NamedKey::Meta);
             assert_eq!(named_key(upstream::NamedKey::Super), NamedKey::Meta);
-        }
-
-        #[test]
-        fn keyboard_adapter_contract() {
-            crate::table_test::run_table(
-                "keyboard_adapter_contract",
-                &[
-                    (
-                        "every_named_key_and_code_round_trips_through_keyboard_types",
-                        every_named_key_and_code_round_trips_through_keyboard_types,
-                    ),
-                    ("legacy_meta_names_are_meta", legacy_meta_names_are_meta),
-                ],
-            );
         }
     }
 }

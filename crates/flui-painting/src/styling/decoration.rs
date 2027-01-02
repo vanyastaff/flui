@@ -9,7 +9,7 @@ use crate::{
     paint::Image,
     styling::{Border, BorderRadius, BorderRadiusExt, BoxShadow, Color, Gradient, Physical, Sides},
 };
-use flui_foundation::geometry::traits::{CoordinateSpace, NumericUnit};
+use flui_foundation::geometry::coordinate::{CoordinateSpace, NumericUnit};
 
 /// An image to paint as part of a decoration.
 ///
@@ -265,6 +265,38 @@ pub struct BoxDecoration<T: CoordinateSpace = f64, S: Sides = Physical> {
 }
 
 impl<T: CoordinateSpace, S: Sides> BoxDecoration<T, S> {
+    /// If this decoration paints at most a solid rectangular background color
+    /// (no image, border, border gradient, radius, shadow, gradient, retained
+    /// lerp state, or circle shape), returns `Some(self.color)` so callers can
+    /// store it inline without boxing a full 312-byte [`BoxDecoration`].
+    #[must_use]
+    pub const fn as_color_only(&self) -> Option<Option<Color>> {
+        let Self {
+            color,
+            image,
+            border,
+            border_gradient,
+            border_radius,
+            box_shadow,
+            gradient,
+            lerp_retained,
+            shape,
+        } = self;
+        if image.is_none()
+            && border.is_none()
+            && border_gradient.is_none()
+            && border_radius.is_none()
+            && box_shadow.is_none()
+            && gradient.is_none()
+            && lerp_retained.is_none()
+            && matches!(shape, BoxShape::Rectangle)
+        {
+            Some(*color)
+        } else {
+            None
+        }
+    }
+
     /// A decoration of nothing.
     pub(super) const EMPTY: Self = Self {
         color: None,

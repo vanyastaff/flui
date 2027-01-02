@@ -279,7 +279,9 @@ fn families_that_add_no_face_ask_the_heap_for_nothing() {
     let mut asked = |listed: &[&'static str]| {
         let style = TextStyle::new()
             .with_font_family("sans-serif")
-            .with_font_family_fallback(listed);
+            .with_font_family_fallback(listed)
+            // Words set apart are laid out by Parley each time (ADR-0637).
+            .with_word_spacing(0.5);
         let mut least = u64::MAX;
         for text in ["cab", "bag", "fab"] {
             let mut painter = TextPainter::new()

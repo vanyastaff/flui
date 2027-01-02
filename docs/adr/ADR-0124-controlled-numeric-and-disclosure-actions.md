@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-10-05)
 - **Date:** 2026-10-05
-- **Revised:** 2026-12-31: widget verification scenarios run directly in `crates/flui-widgets/tests/{semantics,focus,catalog_slider,catalog_disclosure}.rs`.
+- **Revised:** 2026-12-31: widget verification scenarios run directly in `crates/flui-widgets/tests/{semantics,focus,catalog_slider,catalog_disclosure}.rs`; 2027-01-01: the tests are named by the module that holds them.
 - **Superseded-by:** [ADR-0203](ADR-0203-semantics-vocabulary.md), in part: the action bit
   assignments (bits 27–29 and the reserved bits 23–25). The meaning of the actions stands.
 - **Supersedes:** [ADR-0095](ADR-0095-agent-protocol-schema-crate.md), in part: its
@@ -42,9 +42,9 @@ user aggregate retains its own double-panic limit.
 ## Verification
 
 `crates/flui-widgets/tests/semantics.rs` exercises queued platform requests through
-actual frame producers. `numeric_setters_are_checked_against_the_current_range`
+actual frame producers. `tests/incremental_flush.rs`
 checks numeric admission against the current range, and
-`disclosure_requests_follow_the_expanded_state` drives discrete and tap-only
+`agent::tests` drives discrete and tap-only
 disclosure nodes through the wire and platform paths.
 `crates/flui-widgets/tests/focus.rs` includes real mounted platform focus.
 `crates/flui-widgets/tests/catalog_slider.rs` covers allocated geometry, RTL, finite

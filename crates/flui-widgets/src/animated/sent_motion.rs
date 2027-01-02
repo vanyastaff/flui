@@ -7,7 +7,8 @@ use std::fmt;
 use std::rc::Rc;
 
 use flui_animation::{
-    Animatable, Animation, AnimationError, MotionSpec, MotionUpdate, Vsync, VsyncUpdate,
+    Animatable, Animation, AnimationError, AnimationRegistry, AnimationRegistryUpdate, MotionSpec,
+    MotionUpdate,
 };
 use flui_foundation::geometry::Lerp;
 use flui_foundation::{ChangeNotifier, Subscription};
@@ -16,7 +17,7 @@ use flui_layer::{
 };
 use flui_painting::styling::{BoxDecoration, MeshGradient};
 use flui_scheduler::ClockSource;
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 use flui_view::prelude::LifecycleContext;
 
 use super::implicitly_animated::ImplicitMotion;
@@ -164,10 +165,10 @@ impl<T: SentTrack> Animatable for Ends<T> {
 /// The owner of one value that is sent from end to end.
 ///
 /// A new end is stated as a track, with the animation held at that end, when the motion has a form the
-/// raster side evaluates and the clock runs in real time ([`Vsync::runs_in_real_time`]): each part of
-/// the value goes on from where it is, at its speed, but a decoration sent to one of other parts is held
-/// as it stands ([`DecorationTrack::try_sent`]). Otherwise the tree moves it from the value shown,
-/// at rest.
+/// raster side evaluates and the clock runs in real time
+/// ([`AnimationRegistry::runs_in_real_time`]): each part of the value goes on from where it is, at
+/// its speed, but a decoration sent to one of other parts is held as it stands
+/// ([`DecorationTrack::try_sent`]). Otherwise the tree moves it from the value shown, at rest.
 pub(crate) struct SentMotion<T: SentTrack> {
     /// The two ends of a run the tree moves; the same one twice where a track draws the motion.
     ends: Ends<T>,
@@ -179,7 +180,7 @@ pub(crate) struct SentMotion<T: SentTrack> {
     /// Whether a track may lead from one value to another.
     may_track: fn(&T::Value, &T::Value) -> bool,
     clock: Option<ClockSource>,
-    vsync: Option<Vsync>,
+    animation_registry: Option<AnimationRegistry>,
 }
 
 impl<T: SentTrack> fmt::Debug for SentMotion<T> {
@@ -220,7 +221,7 @@ impl<T: SentTrack> SentMotion<T> {
             track: None,
             may_track: |_, _| true,
             clock,
-            vsync: None,
+            animation_registry: None,
         }
     }
 
@@ -241,13 +242,13 @@ impl<T: SentTrack> SentMotion<T> {
 
     /// Follow the ambient clock: call from `init_state` and `did_change_dependencies`.
     pub(crate) fn bind(&mut self, ctx: &dyn LifecycleContext) {
-        self.bind_to(VsyncScope::maybe_of(ctx));
+        self.bind_to(AnimationRegistryScope::maybe_of(ctx));
     }
 
-    /// Follow `vsync`.
-    pub(crate) fn bind_to(&mut self, vsync: Option<Vsync>) {
-        self.vsync = vsync;
-        self.progress.bind_to(self.vsync.as_ref());
+    /// Follow `animation_registry`.
+    pub(crate) fn bind_to(&mut self, animation_registry: Option<AnimationRegistry>) {
+        self.animation_registry = animation_registry;
+        self.progress.bind_to(self.animation_registry.as_ref());
     }
 
     /// The value the tree shows, held at the end of the motion while a track draws it.
@@ -285,7 +286,12 @@ impl<T: SentTrack> SentMotion<T> {
         motion: &MotionSpec,
         now: TrackTime,
     ) -> Option<T> {
-        if self.clock.is_none() || !self.vsync.as_ref().is_some_and(Vsync::runs_in_real_time) {
+        if self.clock.is_none()
+            || !self
+                .animation_registry
+                .as_ref()
+                .is_some_and(AnimationRegistry::runs_in_real_time)
+        {
             return None;
         }
         let whole = TrackSample {
@@ -354,11 +360,11 @@ impl<T: SentTrack> SentMotion<T> {
     /// Stages [`bind_to`](Self::bind_to) in an `update` of several values.
     pub(crate) fn stage_binding<'owners>(
         &'owners mut self,
-        update: &mut VsyncUpdate<'owners>,
-        vsync: Option<Vsync>,
+        update: &mut AnimationRegistryUpdate<'owners>,
+        animation_registry: Option<AnimationRegistry>,
     ) {
-        update.rebind(self.progress.owner_mut(), vsync.as_ref());
-        self.vsync = vsync;
+        update.rebind(self.progress.owner_mut(), animation_registry.as_ref());
+        self.animation_registry = animation_registry;
     }
 
     /// Stages [`dispose`](Self::dispose) in an `update` of several values.

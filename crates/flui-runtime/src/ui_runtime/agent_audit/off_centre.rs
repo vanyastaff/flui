@@ -9,7 +9,7 @@ use flui_foundation::RenderId;
 use flui_protocol::audit::{AuditFinding, AuditRule};
 use flui_protocol::tree::{ElementRef, WindowId};
 use flui_rendering::PipelineOwner;
-use flui_rendering::standing::Placed;
+use flui_rendering::standing::RelativePlacement;
 use rustc_hash::FxHashMap;
 
 use super::{RuleOutcome, semantics_outcome};
@@ -40,11 +40,11 @@ pub(super) fn run(state: &PresentationState, window: WindowId) -> RuleOutcome {
             .collect();
         RuleOutcome::Checked(
             off.iter()
-                .map(|(control, placed)| {
+                .map(|(control, relative_placement)| {
                     AuditFinding::new(
                         AuditRule::OffCentre,
                         named[control],
-                        detail(pipeline, placed),
+                        detail(pipeline, relative_placement),
                     )
                 })
                 .collect(),
@@ -53,19 +53,19 @@ pub(super) fn run(state: &PresentationState, window: WindowId) -> RuleOutcome {
 }
 
 /// How far off the label is, and by whose doing.
-fn detail(pipeline: &PipelineOwner, placed: &Placed) -> String {
-    let down = placed.off_centre.dy;
+fn detail(pipeline: &PipelineOwner, placement: &RelativePlacement) -> String {
+    let down = placement.off_centre.dy;
     let mut text = format!(
         "its label stands {} px {} the middle of the {} × {} px box drawn around it, {} px from its \
          top and {} px from its bottom",
         px(down.abs()),
         if down > 0.0 { "below" } else { "above" },
-        px(placed.around.width()),
-        px(placed.around.height()),
-        px(placed.insets.top),
-        px(placed.insets.bottom),
+        px(placement.around.width()),
+        px(placement.around.height()),
+        px(placement.insets.top),
+        px(placement.insets.bottom),
     );
-    for shift in (placed.shifts.iter()).filter(|shift| px(shift.offset.dy.abs()) > 0.0) {
+    for shift in (placement.shifts.iter()).filter(|shift| px(shift.offset.dy.abs()) > 0.0) {
         let part = part_of(pipeline, shift.by);
         let side = if shift.offset.dy > 0.0 { "down" } else { "up" };
         let _ = write!(

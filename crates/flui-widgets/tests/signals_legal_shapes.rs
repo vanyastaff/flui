@@ -10,7 +10,8 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use crate::common::{lay_out, loose};
+use crate::common::box_widths;
+use flui_testing::scenario::Tester;
 use flui_view::{EventContext, Signal};
 use flui_widgets::prelude::*;
 use flui_widgets::{Column, SizedBox};
@@ -96,15 +97,13 @@ impl ViewState<Counter> for CounterState {
 #[test]
 pub(crate) fn the_accepted_shapes_compile_and_run() {
     let tapped = Rc::new(Cell::new(0));
-    let mut laid = lay_out(
-        Counter {
-            seed: 3,
-            tapped: Rc::clone(&tapped),
-        },
-        loose(1000.0),
-    );
-    let root = laid.current_root();
-    assert_eq!(laid.children(root).len(), 4);
-    laid.tick();
-    assert_eq!(laid.children(root).len(), 4);
+    let mut t = Tester::mount(Counter {
+        seed: 3,
+        tapped: Rc::clone(&tapped),
+    });
+    let sides = [4.0, 7.0, 4.0, 4.0];
+    assert_eq!(box_widths(&mut t), sides);
+    t.pump();
+    assert_eq!(box_widths(&mut t), sides);
+    t.finish();
 }

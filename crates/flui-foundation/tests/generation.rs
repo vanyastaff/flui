@@ -151,8 +151,14 @@ fn a_packed_key_never_carries_or_decodes_the_reserved_domain_bit() {
     assert_eq!(name.as_u64() & DOMAIN_BIT, 0);
     assert_eq!(SlotName::from_u64(name.as_u64()), Some(name));
     assert_eq!(name.count(), Count::LAST);
-    let element = ElementId::new_gen(u32::MAX, Generation::LAST);
-    assert_eq!(element.as_u64() & DOMAIN_BIT, 0);
+    let element = ElementId::fixture((1 << SEALED_SLOT_BITS) - 1, Count::LAST);
+    let element_name = element.name();
+    assert_eq!(element_name.as_u64() & DOMAIN_BIT, 0);
+    assert_eq!(
+        SlotName::from_u64(element_name.as_u64()),
+        Some(element_name)
+    );
+    assert_eq!(element_name.count(), Count::LAST);
     let presentation = PresentationId::new_gen(u32::MAX, Generation::LAST);
     assert_eq!(
         PresentationId::from_u64(presentation.as_u64()),
@@ -631,4 +637,34 @@ fn a_tagged_sealed_count_gives_back_its_count_and_its_tag() {
         RenderId::fixture(9, count(2)).sealed_count(),
         id.sealed_count()
     );
+}
+
+/// `SealedGenSlots::holds` accepts an occupied header only when both seal and count match;
+/// an unoccupied header (`None`), a stale count, a fixture id and an id of another seal all miss.
+///
+/// Red-check: ignore the seal word when comparing the occupant's count.
+/// ```diff
+/// src/generation/sealed.rs
+/// -    (id_word ^ seal_word) >> SEALED_SLOT_BITS
+/// +    (id_word & ((1 << super::SEAL_SHIFT) - 1)) >> SEALED_SLOT_BITS
+/// ```
+#[test]
+fn holds_accepts_only_an_occupied_header_of_its_own_seal_and_count() {
+    static TABLE: SealPool<Render> = SealPool::new();
+    let mut a = ledger_on(&TABLE);
+    let mut b = ledger_on(&TABLE);
+    let minted = a.mint_fresh().expect("a fresh slot");
+    let foreign = b.mint_fresh().expect("a fresh slot on another seal");
+    let fixture = RenderId::fixture(minted.index(), minted.name().count());
+    let live_count = minted.name().count();
+    let next_count = live_count.next().expect("a second count");
+
+    assert!(a.holds(Some(live_count), minted));
+    assert!(!a.holds(None, minted), "a vacant or retired header misses");
+    assert!(!a.holds(Some(next_count), minted), "a stale count misses");
+    assert!(
+        !a.holds(Some(foreign.name().count()), foreign),
+        "another seal misses"
+    );
+    assert!(!a.holds(Some(live_count), fixture), "seal 0 misses");
 }

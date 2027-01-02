@@ -182,9 +182,9 @@ impl PressSet {
 /// which counts it beside the node's contact), runs `on_tap`, then starts the
 /// timer that drops the hold: a one-shot
 /// [`flui_sdk::animation::AnimationController`] on the ambient
-/// [`flui_sdk::view::environment::VsyncScope`]. A controller handed over
+/// [`flui_sdk::view::environment::AnimationRegistryScope`]. A controller handed over
 /// under the hold gets a hold of its own. Standalone (no
-/// `VsyncScope` above this `InkWell`) there is no clock to time it against,
+/// `AnimationRegistryScope` above this `InkWell`) there is no clock to time it against,
 /// so the hold ends at once.
 ///
 /// The ripple itself follows the pointer contact rather than this timer: a
@@ -538,8 +538,8 @@ impl Core {
     /// The activation's timer must already be empty (the caller cancels any
     /// previous timer first): this only ever installs, never cancels.
     fn begin_press_deactivation(&self) {
-        let Some(vsync) = self.indication.vsync() else {
-            // No ambient VsyncScope: no clock to time the delay against. The
+        let Some(animation_registry) = self.indication.animation_registry() else {
+            // No ambient AnimationRegistryScope: no clock to time the delay against. The
             // simplest available degrade is immediate deactivation —
             // documented in [`InkWell`]'s docs, the same shape `GestureDetector`
             // already uses for its own deadline-driven gestures without a
@@ -551,7 +551,7 @@ impl Core {
         let owner = AnimationController::builder(PRESS_DEACTIVATION_DELAY)
             .debug_label("InkWell.press")
             .behavior(flui_sdk::animation::AnimationBehavior::Preserve)
-            .build_on(Some(&vsync));
+            .build_on(Some(&animation_registry));
         let controller = owner.controller().clone();
 
         // Completion changes the pressed state, which the states listener
@@ -725,7 +725,7 @@ impl InkWellState {
         let displaced = self.core.feedback.replace(feedback);
         drop(displaced);
         let scope = MotionScope::of(ctx);
-        let has_clock = scope.vsync().is_some();
+        let has_clock = scope.animation_registry().is_some();
         let indication = &self.core.indication;
         indication.bind(scope);
         let configuration = RippleScope::of(ctx);
@@ -802,7 +802,7 @@ impl ViewState<InkWell> for InkWellState {
         self.read_ambient(ctx);
         let pending = self.core.activation.borrow_mut().timer.take();
         if let Some(mut owner) = pending {
-            if let Err(error) = owner.rebind(self.core.indication.vsync().as_ref()) {
+            if let Err(error) = owner.rebind(self.core.indication.animation_registry().as_ref()) {
                 tracing::error!(%error, "InkWell lost its frame registry");
             }
             let displaced = {
@@ -1049,9 +1049,9 @@ mod tests {
     use flui_protocol::geometry::LogicalPoint;
     use flui_rendering::layout::Mounted;
     use flui_sdk::widgets::{Actions, Focus, SizedBox, Text};
+    use flui_testing::fixture::SharedSignal;
     use flui_testing::scenario::gesture::{Gesture, Pointer};
     use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
-    use flui_testing::widgets::SharedSignal;
 
     use super::*;
 

@@ -70,7 +70,7 @@ use flui_foundation::PressId;
 use flui_view::WriterSource;
 
 use flui_animation::{
-    Animation, AnimationController, AnimationError, AnimationRunFuture, Curve, Vsync,
+    Animation, AnimationController, AnimationError, AnimationRegistry, AnimationRunFuture, Curve,
 };
 
 use super::modal_route::ModalHandle;
@@ -99,7 +99,7 @@ pub(crate) enum RouteCommand {
 /// What the mounted navigator asks of the owner of a route's transition.
 pub(crate) trait TransitionOwner {
     /// Moves the transition to the clock the navigator acquired.
-    fn rebind_clock(&self, vsync: Option<&Vsync>);
+    fn rebind_clock(&self, animation_registry: Option<&AnimationRegistry>);
 
     /// Ends the entrance or the exit under way at its end: the navigator went out of sight.
     fn finish_run(&self);
@@ -245,16 +245,16 @@ pub(crate) type TransitionRegistry = Rc<super::lifecycle::TerminalMap<RouteId, T
 
 /// The clock a route's `AnimationController` registers with.
 ///
-/// **Correction to ADR-0020.** `flui_animation::Vsync` is not a
-/// ticker provider but a *registry* its presentation's `VsyncDriver` ticks. So the
-/// seam is not "the navigator is the ticker" but "the navigator owns the `Vsync` its routes register with" —
-/// which preserves the property that matters: one clock per navigator, and
-/// transitions freeze when the navigator's binding stops ticking.
+/// **Correction to ADR-0020.** `flui_animation::AnimationRegistry` is not a
+/// ticker provider but a *registry* its presentation's `AnimationRegistryDriver` ticks. So the
+/// seam is not "the navigator is the ticker" but "the navigator owns the `AnimationRegistry` its
+/// routes register with", which preserves the property that matters: one clock per navigator,
+/// and transitions freeze when the navigator's binding stops ticking.
 ///
-/// `None` when no `VsyncScope` is above the navigator. There is no wall-clock
+/// `None` when no `AnimationRegistryScope` is above the navigator. There is no wall-clock
 /// fallback: a route owns a `DrivenController` built on this optional registry.
 /// Missing clocks settle finite runs and park infinite repeats (ADR-0175).
-pub(crate) type RouteVsync = Rc<RefCell<Option<Vsync>>>;
+pub(crate) type RouteAnimationRegistry = Rc<RefCell<Option<AnimationRegistry>>>;
 
 /// `RouteId -> OverlayEntry`, the navigator's map. A route reaches **its own**
 /// entry through it; the entries live on the navigator, not the route
@@ -526,7 +526,7 @@ pub(crate) struct RouteBinding {
     wake: super::lifecycle::Terminal<Rc<dyn Fn()>>,
     /// The navigator's clock. A cell because `NavigatorState::init_state`
     /// resolves it after the handle (and therefore any seeded binding) exists.
-    vsync: Weak<RefCell<Option<Vsync>>>,
+    animation_registry: Weak<RefCell<Option<AnimationRegistry>>>,
     /// The navigator's `RouteId`-keyed maps, each in its own cell — a
     /// different one from the history's, so a route may consult them from inside a
     /// flush.
@@ -539,7 +539,7 @@ impl Clone for RouteBinding {
             route: self.route,
             queue: self.queue.clone(),
             wake: super::lifecycle::Terminal::new(Rc::clone(&self.wake)),
-            vsync: self.vsync.clone(),
+            animation_registry: self.animation_registry.clone(),
             registries: self.registries.clone(),
         }
     }
@@ -556,14 +556,14 @@ impl RouteBinding {
         route: RouteId,
         queue: RouteCommandQueue,
         wake: Rc<dyn Fn()>,
-        vsync: RouteVsync,
+        animation_registry: RouteAnimationRegistry,
         registries: Rc<RouteRegistries>,
     ) -> Self {
         Self {
             route,
             queue: Rc::downgrade(&queue),
             wake: super::lifecycle::Terminal::new(wake),
-            vsync: Rc::downgrade(&vsync),
+            animation_registry: Rc::downgrade(&animation_registry),
             registries: Rc::downgrade(&registries),
         }
     }
@@ -665,9 +665,9 @@ impl RouteBinding {
     }
 
     /// The navigator's clock, if it has one.
-    pub(crate) fn vsync(&self) -> Option<Vsync> {
+    pub(crate) fn animation_registry(&self) -> Option<AnimationRegistry> {
         let _authority = self.active_registries()?;
-        self.vsync.upgrade()?.borrow().clone()
+        self.animation_registry.upgrade()?.borrow().clone()
     }
 
     /// Publish this route's primary animation so the route below can drive its

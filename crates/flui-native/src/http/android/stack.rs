@@ -181,11 +181,11 @@ impl Connection for UrlConnection {
     fn send(&mut self, upload: &dyn Fn(Upload)) -> Result<Head, HttpError> {
         let disconnect = &*self.disconnect;
         let body = self.body.as_bytes();
-        let answered = self
+        let send_reply = self
             .vm
             .attach_current_thread(|env| send(env, disconnect, body, upload))
             .map_err(failure)?;
-        let Some(Answered { head, stream }) = answered else {
+        let Some(SendReply { head, stream }) = send_reply else {
             return Err(HttpError::Cancelled);
         };
         self.stream = stream;
@@ -249,7 +249,7 @@ impl Drop for UrlConnection {
 
 /// What sending a request answered: its head, or the status and headers the
 /// contract refuses, and the body's stream unless the response has none.
-struct Answered {
+struct SendReply {
     head: Result<Head, HttpError>,
     stream: Option<Global<JObject<'static>>>,
 }
@@ -262,7 +262,7 @@ fn send(
     disconnect: &Disconnect,
     body: &[u8],
     upload: &dyn Fn(Upload),
-) -> jni::errors::Result<Option<Answered>> {
+) -> jni::errors::Result<Option<SendReply>> {
     let http =
         env.as_cast::<HttpURLConnection<'_>>(AsRef::<JObject<'_>>::as_ref(&disconnect.connection))?;
     let url_connection: &URLConnection<'_> = AsRef::<URLConnection<'_>>::as_ref(&*http);
@@ -312,7 +312,7 @@ fn send(
                 headers: headers?,
             })
         });
-    Ok(Some(Answered { head, stream }))
+    Ok(Some(SendReply { head, stream }))
 }
 
 /// Writes `body` to `output` a piece at a time, through one array: a second

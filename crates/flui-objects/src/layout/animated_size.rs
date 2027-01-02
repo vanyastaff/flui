@@ -3,10 +3,10 @@
 //!
 //! The box shows a size of its own, which a [`SizeMotion`] runs and the view that made the box owns.
 //! The layout only reads it: it answers the size to show, and proposes the run a change of the child
-//! needs ([`Cx::propose`](flui_rendering::layout::Cx::propose)). The motion starts it once the
-//! layout of the frame has ended, however often the body ran, and each tick then lays the box out
-//! again (ADR-0013). The size itself is what moves, not a progress between two: a resize in flight
-//! that is given another target keeps its velocity, and a spring may overshoot.
+//! needs ([`LayoutContext::propose`](flui_rendering::layout::LayoutContext::propose)). The motion
+//! starts it once the layout of the frame has ended, however often the body ran, and each tick then
+//! lays the box out again (ADR-0013). The size itself is what moves, not a progress between two: a
+//! resize in flight that is given another target keeps its velocity, and a spring may overshoot.
 //!
 //! One change of the child is moved to. A child that changes again in the very next layout is
 //! animated by somebody else, so the box follows it without a motion of its own until it rests
@@ -16,8 +16,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use flui_animation::{
-    AnimatedValue, AnimatedValueView, AnimationError, AnimationRunFuture, MotionSpec, Vsync,
-    VsyncRegistrationError,
+    AnimatedValue, AnimatedValueView, AnimationError, AnimationRegistrationError,
+    AnimationRegistry, AnimationRunFuture, MotionSpec,
 };
 use flui_foundation::geometry::Size;
 use flui_foundation::inspect::{Fields, Inspect, Unit};
@@ -25,7 +25,8 @@ use flui_painting::Alignment;
 use flui_painting::paint::Clip;
 use flui_rendering::RenderResult;
 use flui_rendering::layout::{
-    BoxLayout, Cx, Decides, Hooks, Kept, KidsOf, One, Render, RenderConfig, Room, Tracked, Verdict,
+    BoxLayout, Decides, Hooks, Kept, KidsOf, LayoutContext, One, Render, RenderConfig, Room,
+    Tracked, Verdict,
 };
 use flui_rendering::protocol::BoxProtocol;
 
@@ -84,9 +85,10 @@ enum Reach {
     Gone,
 }
 
-/// A registry move asked for while the value was out: to `vsync`, or to no registry at all.
+/// A registry move asked for while the value was out: to `animation_registry`, or to no registry at
+/// all.
 struct DeferredRebind {
-    vsync: Option<Vsync>,
+    animation_registry: Option<AnimationRegistry>,
 }
 
 /// The value is taken out of its slot for each call into it, so no `RefCell` borrow is held while it
@@ -126,7 +128,10 @@ impl Drop for ValueOut<'_> {
             }
             let moved = self.shared.rebind_to.borrow_mut().take();
             let Some(moved) = moved else { break };
-            if let Err(error) = self.shared.bind(&mut value, moved.vsync.as_ref()) {
+            if let Err(error) = self
+                .shared
+                .bind(&mut value, moved.animation_registry.as_ref())
+            {
                 refused.push(error);
             }
         }
@@ -164,10 +169,11 @@ impl SharedSize {
     fn bind(
         &self,
         value: &mut AnimatedValue<Size>,
-        vsync: Option<&Vsync>,
-    ) -> Result<(), VsyncRegistrationError> {
-        let bound = value.rebind(vsync);
-        self.is_registered.set(bound.is_ok() && vsync.is_some());
+        animation_registry: Option<&AnimationRegistry>,
+    ) -> Result<(), AnimationRegistrationError> {
+        let bound = value.rebind(animation_registry);
+        self.is_registered
+            .set(bound.is_ok() && animation_registry.is_some());
         bound
     }
 
@@ -239,20 +245,20 @@ fn start(
 }
 
 impl SizeMotion {
-    /// A motion at rest, registered with `vsync` where one is given. Without a registry a resize
-    /// lands at once.
+    /// A motion at rest, registered with `animation_registry` where one is given. Without a
+    /// registry a resize lands at once.
     #[must_use]
-    pub fn new(vsync: Option<&Vsync>) -> Self {
+    pub fn new(animation_registry: Option<&AnimationRegistry>) -> Self {
         // Each resize brings its own motion.
         let value = AnimatedValue::builder(Size::ZERO, MotionSpec::default())
             .debug_label("AnimatedSize")
-            .build_on(vsync)
+            .build_on(animation_registry)
             .expect("BUG: a zero size is finite");
         let view = Rc::new(value.animation());
         let shared = Rc::new(SharedSize {
             value: RefCell::new(Some(value)),
             disposed: Cell::new(false),
-            is_registered: Cell::new(vsync.is_some()),
+            is_registered: Cell::new(animation_registry.is_some()),
             on_complete: RefCell::new(None),
             rebind_to: RefCell::new(None),
         });
@@ -275,21 +281,25 @@ impl SizeMotion {
         drop(previous);
     }
 
-    /// Moves the registration to `vsync`, keeping the run in flight. The next resize goes by it.
+    /// Moves the registration to `animation_registry`, keeping the run in flight. The next resize
+    /// goes by it.
     ///
     /// # Errors
     /// Returns registration exhaustion after releasing the old seat. Returns
-    /// [`VsyncRegistrationError::Closed`] when `vsync`'s presentation has closed.
-    pub fn rebind(&mut self, vsync: Option<&Vsync>) -> Result<(), VsyncRegistrationError> {
+    /// [`AnimationRegistrationError::Closed`] when `animation_registry`'s presentation has closed.
+    pub fn rebind(
+        &mut self,
+        animation_registry: Option<&AnimationRegistry>,
+    ) -> Result<(), AnimationRegistrationError> {
         let shared = &self.shared;
-        if let Some(result) = shared.with_value(|value| shared.bind(value, vsync)) {
+        if let Some(result) = shared.with_value(|value| shared.bind(value, animation_registry)) {
             return result;
         }
         // The value is out for a call that is notifying: the move happens
         // when it returns, not never.
         if !self.shared.disposed.get() {
             *self.shared.rebind_to.borrow_mut() = Some(DeferredRebind {
-                vsync: vsync.cloned(),
+                animation_registry: animation_registry.cloned(),
             });
         }
         Ok(())
@@ -453,7 +463,7 @@ impl RenderAnimatedSize {
     }
 
     /// Follows a child that takes the size `child`, and answers the size to show.
-    fn follow(&self, child: Size, cx: &mut Cx<'_, Self>) -> RenderResult<Size> {
+    fn follow(&self, child: Size, cx: &mut LayoutContext<'_, Self>) -> RenderResult<Size> {
         let before = cx.memory();
         let shown = self.shown(before);
         // Asked of the motion itself: its owner may let it go without a word to the box.
@@ -494,7 +504,7 @@ impl RenderAnimatedSize {
     }
 
     /// Sends the box, which is `shown` large, to the size `to`, and answers the size to show.
-    fn go(&self, shown: Size, to: Size, cx: &mut Cx<'_, Self>) -> RenderResult<Size> {
+    fn go(&self, shown: Size, to: Size, cx: &mut LayoutContext<'_, Self>) -> RenderResult<Size> {
         let resize = Resize::Move {
             from: shown,
             to,
@@ -523,7 +533,7 @@ impl RenderAnimatedSize {
     }
 
     /// Ends whatever run there is, with the box at `size`.
-    fn rest(&self, state: Phase, size: Size, cx: &mut Cx<'_, Self>) -> RenderResult<()> {
+    fn rest(&self, state: Phase, size: Size, cx: &mut LayoutContext<'_, Self>) -> RenderResult<()> {
         if cx.memory().run.is_some() {
             cx.propose(&self.handle.0, Resize::Stop(size))?;
         }
@@ -558,7 +568,7 @@ impl BoxLayout for RenderAnimatedSize {
         &self,
         room: Room,
         child: KidsOf<'_, Self>,
-        cx: &mut Cx<'_, Self>,
+        cx: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         let least = room.clamp(Size::ZERO);
         let Some(child) = child else {

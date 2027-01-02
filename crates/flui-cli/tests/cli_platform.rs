@@ -4,13 +4,14 @@
 //! Note: cliclack writes all interactive output to stderr.
 
 use assert_cmd::Command;
-use assert_cmd::cargo::cargo_bin_cmd;
 use tempfile::TempDir;
+
+use crate::harness::write_file;
 
 /// Get a command for the `flui` binary. The project's own Cargo
 /// configuration decides its target-dir, not one the test run inherits.
 fn flui() -> Command {
-    let mut command = cargo_bin_cmd!("flui");
+    let mut command = crate::harness::flui();
     command
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_TARGET_DIR");
@@ -243,10 +244,7 @@ fn scaffolded_platforms_ignore_and_clean_what_builds_write() {
     );
 
     for path in BUILD_OUTPUTS {
-        let path = project.join(path);
-        std::fs::create_dir_all(path.parent().expect("output has a parent"))
-            .expect("create output dir");
-        std::fs::write(&path, b"").expect("write output");
+        write_file(project.join(path), b"");
     }
     for platform in ["android", "ios", "web", "desktop"] {
         flui()
@@ -270,19 +268,16 @@ fn scaffolded_platforms_ignore_and_clean_what_builds_write() {
 #[test]
 fn clean_follows_cargos_target_dir_and_keeps_other_projects_outputs() {
     let (tmp, project) = project_with_every_platform();
-    std::fs::create_dir_all(project.join(".cargo")).expect(".cargo");
-    std::fs::write(
+    write_file(
         project.join(".cargo/config.toml"),
         "[build]\ntarget-dir = \"../shared-target\"\n",
-    )
-    .expect("config.toml");
+    );
     let shared = tmp.path().join("shared-target/flui-out");
     let ours = shared.join("all-platforms/web/index.html");
     let theirs = shared.join("other-app/web/index.html");
     let unused = project.join("target/flui-out/all-platforms/web/index.html");
     for path in [&ours, &theirs, &unused] {
-        std::fs::create_dir_all(path.parent().expect("parent")).expect("output dir");
-        std::fs::write(path, b"").expect("output");
+        write_file(path, b"");
     }
 
     flui()

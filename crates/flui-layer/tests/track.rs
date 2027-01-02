@@ -9,9 +9,9 @@ use flui_foundation::geometry::{Matrix4, Offset, Point, Rect};
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_foundation::{RenderId, SurfaceGeneration};
 use flui_layer::{
-    BlurTrack, BoundaryContent, Chunk, CubicBezier, CubicBezierTrack, Effect, Motion, MotionTrack,
+    BlurTrack, BoundaryContent, Chunk, CubicBezier, CubicBezierTrack, EffectLayer, MotionTrack,
     OpacityLayer, RepeatTrack, SceneOp, SceneOwner, Spring, SpringTrack, SurfaceKey, TrackError,
-    TrackSample, TrackTime, TransformLayer, TransformTrack,
+    TrackSample, TrackTime, TransformLayer, TransformMotion, TransformTrack,
 };
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, paint::Paint};
@@ -595,8 +595,8 @@ fn slide(to: Offset<f64>) -> TransformTrack {
 fn a_tracked_layer_samples_its_matrix_and_alpha() {
     let track = slide(Offset::new(300.0, 40.0));
     let base = Matrix4::scaling(2.0, 2.0, 1.0);
-    let layer = TransformLayer::tracked(base, track);
-    assert_eq!(layer.motion(), Motion::Moving);
+    let layer = TransformLayer::tracked(base, track.clone());
+    assert_eq!(layer.motion(), TransformMotion::Moving);
     assert_eq!(layer.track(), Some(&track));
     assert_eq!(
         layer.transform(),
@@ -605,7 +605,7 @@ fn a_tracked_layer_samples_its_matrix_and_alpha() {
 
     let mid = after(40.0);
     let (matrix, motion) = layer.sample(mid);
-    assert_eq!(motion, Motion::Moving);
+    assert_eq!(motion, TransformMotion::Moving);
     let (dx, dy) = track.matrix_at(mid).transform_point(0.0, 0.0);
     assert!(dx > 1.0 && dx < 299.0, "{dx}");
     // The translation is in the parent's space: the base's scale does not scale it.
@@ -613,20 +613,20 @@ fn a_tracked_layer_samples_its_matrix_and_alpha() {
     assert!((x - (20.0 + dx)).abs() < 1e-9, "{x}");
     assert!((y - (20.0 + dy)).abs() < 1e-9, "{y}");
 
-    assert_eq!(layer.sample(START).1, Motion::Moving);
+    assert_eq!(layer.sample(START).1, TransformMotion::Moving);
     let (first, _) = layer.sample(START);
     assert_eq!(first.transform_point(0.0, 0.0), (0.0, 0.0));
     assert_eq!(
         layer.sample(track.settles_at()),
-        (layer.transform(), Motion::AtRest)
+        (layer.transform(), TransformMotion::AtRest)
     );
     assert_eq!(
         layer.sample(TrackTime::REST),
-        (layer.transform(), Motion::AtRest)
+        (layer.transform(), TransformMotion::AtRest)
     );
     // A layer that states its matrix alone answers it at every time.
     let fixed = TransformLayer::moving(base);
-    assert_eq!(fixed.sample(mid), (base, Motion::Moving));
+    assert_eq!(fixed.sample(mid), (base, TransformMotion::Moving));
     assert_eq!(fixed.track(), None);
 
     // An under-damped spring from 0 to 1 overshoots 1: the alpha is held to its range.
@@ -674,7 +674,7 @@ fn a_scene_reports_when_its_last_track_settles() {
         CubicBezierTrack::try_new(CubicBezier::EASE, START, Duration::from_secs(4), 0.0, 1.0)
             .expect("a fade"),
     );
-    let build = |effects: &[Effect], version| {
+    let build = |effects: &[EffectLayer], version| {
         let mut content = BoundaryContent::builder();
         for effect in effects {
             content.push_effect(effect.clone(), RenderId::new(2), 0);
@@ -687,7 +687,7 @@ fn a_scene_reports_when_its_last_track_settles() {
     let mut writer = owner.writer();
     let node = writer.mint_node();
     let version = writer.next_content_version().expect("a version");
-    let resting = build(&[Effect::from(TransformLayer::identity())], version);
+    let resting = build(&[EffectLayer::from(TransformLayer::identity())], version);
     assert_eq!(resting.tracks_settle_at(), None);
     writer.push(SceneOp::Publish {
         node,
@@ -707,9 +707,9 @@ fn a_scene_reports_when_its_last_track_settles() {
     let mut writer = owner.writer();
     let version = writer.next_content_version().expect("a version");
     let tracked = build(
-        &[Effect::from(TransformLayer::tracked(
+        &[EffectLayer::from(TransformLayer::tracked(
             Matrix4::IDENTITY,
-            moved,
+            moved.clone(),
         ))],
         version,
     );
@@ -726,8 +726,8 @@ fn a_scene_reports_when_its_last_track_settles() {
     let version = writer.next_content_version().expect("a version");
     let both = build(
         &[
-            Effect::from(TransformLayer::tracked(Matrix4::IDENTITY, moved)),
-            Effect::from(OpacityLayer::tracked(fade, Offset::ZERO)),
+            EffectLayer::from(TransformLayer::tracked(Matrix4::IDENTITY, moved.clone())),
+            EffectLayer::from(OpacityLayer::tracked(fade, Offset::ZERO)),
         ],
         version,
     );
@@ -781,8 +781,8 @@ pub(crate) fn sampling_a_track_allocates_nothing() {
     let version = writer.next_content_version().expect("a version");
     let root = writer.current().root();
     let mut content = BoundaryContent::builder();
-    content.push_effect(Effect::from(layer.clone()), RenderId::new(2), 0);
-    content.push_effect(Effect::from(opacity.clone()), RenderId::new(3), 0);
+    content.push_effect(EffectLayer::from(layer.clone()), RenderId::new(2), 0);
+    content.push_effect(EffectLayer::from(opacity.clone()), RenderId::new(3), 0);
     content.chunk(chunk(4, version));
     writer.push(SceneOp::Publish {
         node: root,
@@ -901,12 +901,12 @@ fn a_scale_and_a_turn_go_about_their_point() {
 
     let shrink = TransformLayer::tracked(base, TransformTrack::scale(linear(2.0, 0.0), about));
     let (half, motion) = shrink.sample(after(75.0));
-    assert_eq!(motion, Motion::Moving);
+    assert_eq!(motion, TransformMotion::Moving);
     near(half.transform_point(15.0, 10.0), (20.0, 10.0));
     near(half.transform_point(35.0, 30.0), (30.0, 20.0));
     near(shrink.transform().transform_point(35.0, 30.0), (20.0, 10.0));
     let aside = Matrix4::translation(100.0, 0.0, 0.0);
-    let elsewhere = TransformLayer::tracked(aside, *shrink.track().expect("a track"));
+    let elsewhere = TransformLayer::tracked(aside, shrink.track().expect("a track").clone());
     assert_eq!(shrink.transform(), elsewhere.transform());
     assert_ne!(shrink, elsewhere, "one place at rest, another on the way");
 
@@ -932,7 +932,7 @@ fn a_scale_and_a_turn_go_about_their_point() {
         TransformTrack::scale(linear(2.0, 0.0), about),
         TransformTrack::translation(linear(0.0, 9.0), linear(3.0, 0.0)),
     ] {
-        let placed = Arc::new(track).placed_at(origin);
+        let placed = Arc::new(track.clone()).placed_at(origin);
         let (x, y) = track.matrix_at(after(30.0)).transform_point(7.0, 8.0);
         near(
             placed.matrix_at(after(30.0)).transform_point(107.0, 208.0),
@@ -1065,7 +1065,7 @@ fn a_scene_tells_when_all_but_the_endless_rest() {
         let mut content = BoundaryContent::builder();
         for track in tracks {
             let layer = OpacityLayer::tracked(*track, Offset::ZERO);
-            content.push_effect(Effect::from(layer), RenderId::new(2), 0);
+            content.push_effect(EffectLayer::from(layer), RenderId::new(2), 0);
         }
         content.chunk(chunk(3, version));
         writer.push(SceneOp::Publish {
@@ -2536,4 +2536,87 @@ mod lines {
             Some(Rect::from_ltwh(50.0, 0.0, 25.0, 4.0))
         );
     }
+}
+
+/// An unattached node that holds a track (finite or repeating) is not reachable
+/// from the root, so `tracks_settle_at` and `tracks_rest_at` must ignore it
+/// until it is slotted into the attached tree.
+#[test]
+fn unattached_tracks_do_not_report_settle_or_rest_times() {
+    let mut owner = flui_layer::SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let orphan_finite = writer.mint_node();
+    let orphan_repeat = writer.mint_node();
+
+    let finite: MotionTrack = CubicBezierTrack::try_new(
+        CubicBezier::EASE,
+        START,
+        Duration::from_millis(200),
+        0.0,
+        10.0,
+    )
+    .expect("finite track")
+    .into();
+    let repeat: MotionTrack = RepeatTrack::try_new(START, Duration::from_millis(100), 0.0, 10.0)
+        .expect("repeat track")
+        .into();
+
+    let mut b_finite = flui_layer::BoundaryContent::builder();
+    b_finite.push_effect(
+        flui_layer::TransformLayer::tracked(
+            flui_foundation::geometry::Matrix4::IDENTITY,
+            flui_layer::TransformTrack::translation(finite, finite),
+        ),
+        flui_foundation::RenderId::new(1),
+        0,
+    );
+    b_finite.pop_effect();
+
+    let mut b_repeat = flui_layer::BoundaryContent::builder();
+    b_repeat.push_effect(
+        flui_layer::TransformLayer::tracked(
+            flui_foundation::geometry::Matrix4::IDENTITY,
+            flui_layer::TransformTrack::translation(repeat, repeat),
+        ),
+        flui_foundation::RenderId::new(2),
+        0,
+    );
+    b_repeat.pop_effect();
+
+    writer.push(flui_layer::SceneOp::Publish {
+        node: orphan_finite,
+        content: Arc::new(b_finite.finish()),
+    });
+    writer.push(flui_layer::SceneOp::Publish {
+        node: orphan_repeat,
+        content: Arc::new(b_repeat.finish()),
+    });
+    owner.apply(SURFACE).expect("orphans apply");
+
+    let unattached = owner.current();
+    assert_eq!(
+        unattached.tracks_settle_at(),
+        None,
+        "unattached tracks must not report settle time"
+    );
+    assert_eq!(
+        unattached.tracks_rest_at(),
+        None,
+        "unattached tracks must not report rest time"
+    );
+
+    // Once slotted under root, both settle and rest times are reported.
+    let mut root_builder = flui_layer::BoundaryContent::builder();
+    root_builder.slot(orphan_finite);
+    root_builder.slot(orphan_repeat);
+    owner.writer().push(flui_layer::SceneOp::Publish {
+        node: root,
+        content: Arc::new(root_builder.finish()),
+    });
+    owner.apply(SURFACE).expect("attached applies");
+
+    let attached = owner.current();
+    assert_eq!(attached.tracks_settle_at(), Some(TrackTime::REST));
+    assert_eq!(attached.tracks_rest_at(), Some(after(200.0)));
 }

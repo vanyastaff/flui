@@ -86,29 +86,29 @@ pub(crate) fn compile_graph(
     if passes.is_empty() {
         return Ok(());
     }
-    let declared = Declared {
+    let declared_graph = DeclaredGraph {
         textures,
         passes,
         reads,
     };
-    declared.check_handles()?;
-    scratch.link_passes(declared)?;
-    scratch.cull_passes(declared);
-    scratch.note_touches(declared);
-    scratch.schedule_passes(declared, out);
-    scratch.place_transients(declared, out);
+    declared_graph.check_handles()?;
+    scratch.link_passes(declared_graph)?;
+    scratch.cull_passes(declared_graph);
+    scratch.note_touches(declared_graph);
+    scratch.schedule_passes(declared_graph, out);
+    scratch.place_transients(declared_graph, out);
     Ok(())
 }
 
 /// A graph as it was declared.
 #[derive(Clone, Copy)]
-struct Declared<'a> {
+struct DeclaredGraph<'a> {
     textures: &'a [TextureNode],
     passes: &'a [PassNode],
     reads: &'a [TextureHandle],
 }
 
-impl<'a> Declared<'a> {
+impl<'a> DeclaredGraph<'a> {
     /// The textures `pass` reads.
     fn reads(self, pass: &PassNode) -> &'a [TextureHandle] {
         &self.reads[pass.reads.clone()]
@@ -134,21 +134,21 @@ impl<'a> Declared<'a> {
 impl CompileScratch {
     /// Builds the edges from each pass to those before it whose texture it reads or writes over, in
     /// declaration order: every predecessor's index is below the pass's own.
-    fn link_passes(&mut self, declared: Declared<'_>) -> Result<(), CompileError> {
+    fn link_passes(&mut self, declared_graph: DeclaredGraph<'_>) -> Result<(), CompileError> {
         self.last_writer.clear();
-        self.last_writer.resize(declared.textures.len(), None);
+        self.last_writer.resize(declared_graph.textures.len(), None);
         self.pred_edges.clear();
         self.pred_ranges.clear();
-        for (pass_idx, pass) in declared.passes.iter().enumerate() {
+        for (pass_idx, pass) in declared_graph.passes.iter().enumerate() {
             let edge_start = self.pred_edges.len();
-            for &read in declared.reads(pass) {
+            for &read in declared_graph.reads(pass) {
                 if pass.color_writes.iter().any(|write| write.target == read) {
                     return Err(CompileError::CycleDetected);
                 }
                 let slot = read.0 as usize;
                 if let Some(writer) = self.last_writer[slot] {
                     self.add_predecessor(writer, edge_start);
-                } else if declared.is_transient(slot) {
+                } else if declared_graph.is_transient(slot) {
                     return Err(CompileError::UnwrittenTransient(read));
                 }
             }
@@ -171,17 +171,17 @@ impl CompileScratch {
     }
 
     /// Marks the passes an exported texture depends on, in one walk from the last pass back.
-    fn cull_passes(&mut self, declared: Declared<'_>) {
+    fn cull_passes(&mut self, declared_graph: DeclaredGraph<'_>) {
         self.live_pass.clear();
-        self.live_pass.resize(declared.passes.len(), false);
-        for (texture, writer) in declared.textures.iter().zip(&self.last_writer) {
+        self.live_pass.resize(declared_graph.passes.len(), false);
+        for (texture, writer) in declared_graph.textures.iter().zip(&self.last_writer) {
             if matches!(texture.kind, TextureBacking::Imported { exported: true })
                 && let Some(writer) = *writer
             {
                 self.live_pass[writer] = true;
             }
         }
-        for pass_idx in (0..declared.passes.len()).rev() {
+        for pass_idx in (0..declared_graph.passes.len()).rev() {
             if self.live_pass[pass_idx] {
                 let range = self.pred_ranges[pass_idx].clone();
                 for &pred in &self.pred_edges[range] {
@@ -194,14 +194,14 @@ impl CompileScratch {
     /// Notes the first and the last step that touches each texture. The passes that are left run in
     /// declaration order: replay encodes passes in the order the lowering declared them, and
     /// liveness, aliasing and the load and store operations hold for that order.
-    fn note_touches(&mut self, declared: Declared<'_>) {
+    fn note_touches(&mut self, declared_graph: DeclaredGraph<'_>) {
         for touched in [&mut self.first_touch_step, &mut self.last_touch_step] {
             touched.clear();
-            touched.resize(declared.textures.len(), None);
+            touched.resize(declared_graph.textures.len(), None);
         }
-        let live = (declared.passes.iter().zip(&self.live_pass)).filter(|(_, live)| **live);
+        let live = (declared_graph.passes.iter().zip(&self.live_pass)).filter(|(_, live)| **live);
         for (step, (pass, _)) in live.enumerate() {
-            for texture in declared.touches(pass) {
+            for texture in declared_graph.touches(pass) {
                 let slot = texture.0 as usize;
                 self.first_touch_step[slot].get_or_insert(step);
                 self.last_touch_step[slot] = Some(step);
@@ -210,10 +210,11 @@ impl CompileScratch {
     }
 
     /// Schedules the passes that are left, each with what its attachments load and store.
-    fn schedule_passes(&mut self, declared: Declared<'_>, out: &mut Schedule) {
+    fn schedule_passes(&mut self, declared_graph: DeclaredGraph<'_>, out: &mut Schedule) {
         self.has_initialized.clear();
-        self.has_initialized.resize(declared.textures.len(), false);
-        for (pass_idx, pass) in declared.passes.iter().enumerate() {
+        self.has_initialized
+            .resize(declared_graph.textures.len(), false);
+        for (pass_idx, pass) in declared_graph.passes.iter().enumerate() {
             if !self.live_pass[pass_idx] {
                 continue;
             }
@@ -222,14 +223,14 @@ impl CompileScratch {
                 .map(|write| {
                     let slot = write.target.0 as usize;
                     let has_content = std::mem::replace(&mut self.has_initialized[slot], true)
-                        || !declared.is_transient(slot);
+                        || !declared_graph.is_transient(slot);
                     let load = match write.clear_color {
                         Some(color) => wgpu::LoadOp::Clear(color),
                         None if has_content => wgpu::LoadOp::Load,
                         None => wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                     };
                     let is_exported = matches!(
-                        declared.textures[slot].kind,
+                        declared_graph.textures[slot].kind,
                         TextureBacking::Imported { exported: true }
                     );
                     let is_needed_later =
@@ -256,12 +257,12 @@ impl CompileScratch {
 
     /// Places each transient texture in a physical one of its description that is free from its first
     /// step on, a new one where none is.
-    fn place_transients(&mut self, declared: Declared<'_>, out: &mut Schedule) {
+    fn place_transients(&mut self, declared_graph: DeclaredGraph<'_>, out: &mut Schedule) {
         for (texture, (first, last)) in
             (self.first_touch_step.iter().zip(&self.last_touch_step)).enumerate()
         {
             if let (true, Some(first_step), Some(last_step)) =
-                (declared.is_transient(texture), *first, *last)
+                (declared_graph.is_transient(texture), *first, *last)
             {
                 out.transients.push(LivenessInterval {
                     texture: TextureHandle(texture as u32),
@@ -275,7 +276,7 @@ impl CompileScratch {
             .sort_unstable_by_key(|interval| interval.first_step);
         self.physical_slots.clear();
         for interval in &mut out.transients {
-            let kind = declared.textures[interval.texture.0 as usize].kind;
+            let kind = declared_graph.textures[interval.texture.0 as usize].kind;
             let TextureBacking::Transient(desc) = kind else {
                 unreachable!("BUG: only transient textures enter out.transients");
             };

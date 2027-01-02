@@ -1,6 +1,5 @@
 use crate::gesture::GestureContest;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
 use super::*;
 use crate::events::{
@@ -42,43 +41,11 @@ fn set_resampling(binding: &GestureBinding, enabled: bool) {
 }
 
 // ========================================================================
-// Resampler wiring tests
+// Followed contacts
 // ========================================================================
 
 // Pointer-sequence routing matrix: route caching, pending moves, supersession,
-/// resampling and cancel.
 #[test]
-fn pointer_sequence_matrix() {
-    let cases: &[(&str, fn())] = &[
-        (
-            "contact_move_uses_down_route_and_fresh_mouse_tracking_route",
-            contact_move_uses_down_route_and_fresh_mouse_tracking_route,
-        ),
-        (
-            "terminal_dispatches_the_pending_move_before_up_on_the_detached_route",
-            terminal_dispatches_the_pending_move_before_up_on_the_detached_route,
-        ),
-        (
-            "superseding_down_abandons_old_arena_and_pending_move_before_hit_test",
-            superseding_down_abandons_old_arena_and_pending_move_before_hit_test,
-        ),
-        (
-            "resampling_never_crosses_a_reused_pointer_sequence",
-            resampling_never_crosses_a_reused_pointer_sequence,
-        ),
-        (
-            "cancel_active_pointers_delivers_cancel_and_demotes_following_moves_to_hover",
-            cancel_active_pointers_delivers_cancel_and_demotes_following_moves_to_hover,
-        ),
-    ];
-    for &(name, case) in cases {
-        if let Err(payload) = flui_foundation::panic::catch(case) {
-            eprintln!("matrix case `{name}` failed");
-            payload.raise();
-        }
-    }
-}
-
 fn contact_move_uses_down_route_and_fresh_mouse_tracking_route() {
     let device = crate::events::DeviceId::try_from(1_u64).expect("known mouse device");
     let from_device = |mut event: PointerEvent| {
@@ -179,6 +146,7 @@ fn contact_move_uses_down_route_and_fresh_mouse_tracking_route() {
     });
 }
 
+#[test]
 fn terminal_dispatches_the_pending_move_before_up_on_the_detached_route() {
     use std::{cell::RefCell, rc::Rc};
 
@@ -214,6 +182,7 @@ fn terminal_dispatches_the_pending_move_before_up_on_the_detached_route() {
         .remove_route(PointerId::new(core::num::NonZeroU64::MIN), &handler);
 }
 
+#[test]
 fn superseding_down_abandons_old_arena_and_pending_move_before_hit_test() {
     use std::cell::Cell;
 
@@ -236,7 +205,6 @@ fn superseding_down_abandons_old_arena_and_pending_move_before_hit_test() {
         old_sequence_gone_before_hit_test.set(
             old_member.rejects.load(Ordering::Relaxed) == 1
                 && binding.pending_move_count() == 0
-                && binding.active_resampler_count() == 0
                 && !binding
                     .arena()
                     .has_active(PointerId::new(core::num::NonZeroU64::MIN)),
@@ -251,29 +219,6 @@ fn superseding_down_abandons_old_arena_and_pending_move_before_hit_test() {
 
 // Reentrancy matrix: input arriving from inside callbacks and destructors.
 #[test]
-fn reentrancy_matrix() {
-    let cases: &[(&str, fn())] = &[
-        (
-            "same_pointer_reentry_is_blocked_during_pending_move_and_terminal_callbacks",
-            same_pointer_reentry_is_blocked_during_pending_move_and_terminal_callbacks,
-        ),
-        (
-            "cancel_all_rejects_reentrant_input_from_route_destructors",
-            cancel_all_rejects_reentrant_input_from_route_destructors,
-        ),
-        (
-            "reentrant_target_unregister_defers_owner_drop_until_terminal_cleanup",
-            reentrant_target_unregister_defers_owner_drop_until_terminal_cleanup,
-        ),
-    ];
-    for &(name, case) in cases {
-        if let Err(payload) = flui_foundation::panic::catch(case) {
-            eprintln!("matrix case `{name}` failed");
-            payload.raise();
-        }
-    }
-}
-
 fn same_pointer_reentry_is_blocked_during_pending_move_and_terminal_callbacks() {
     use std::{cell::Cell, rc::Rc};
 
@@ -287,7 +232,6 @@ fn same_pointer_reentry_is_blocked_during_pending_move_and_terminal_callbacks() 
         if matches!(event, PointerEvent::Move(_) | PointerEvent::Up(_)) {
             if binding_from_route.active_pointer_count() == 0
                 && binding_from_route.pending_move_count() == 0
-                && binding_from_route.active_resampler_count() == 0
                 && !binding_from_route
                     .arena()
                     .has_active(PointerId::new(core::num::NonZeroU64::MIN))
@@ -324,12 +268,12 @@ fn same_pointer_reentry_is_blocked_during_pending_move_and_terminal_callbacks() 
         .remove_route(PointerId::new(core::num::NonZeroU64::MIN), &handler);
 }
 
+#[test]
 fn resampling_never_crosses_a_reused_pointer_sequence() {
     use std::{cell::RefCell, rc::Rc};
 
     let binding = Rc::new(GestureBinding::new());
     set_resampling(&binding, true);
-    binding.set_sample_period(Duration::from_millis(8));
 
     let moves = Rc::new(RefCell::new(Vec::new()));
     let replaced_sequence = Rc::new(Cell::new(false));
@@ -374,8 +318,8 @@ fn resampling_never_crosses_a_reused_pointer_sequence() {
     assert_eq!(binding.flush_pending_moves(), 1);
     assert_eq!(
         moves.borrow().as_slice(),
-        [10.0],
-        "samples owned by the detached contact must not reach its replacement"
+        [20.0],
+        "the one move of the detached contact, and nothing of its replacement"
     );
     assert_eq!(
         binding.pending_move_count(),
@@ -444,6 +388,7 @@ impl Drop for ReenterDownOnDrop {
 /// arena rejects its members, and a following Move — the pointer may
 /// keep moving while the window is defocused — is a hover, not a drag
 /// update on the dead sequence's route.
+#[test]
 fn cancel_active_pointers_delivers_cancel_and_demotes_following_moves_to_hover() {
     let lane = InteractionLane::try_new().expect("lane");
     let handle = lane.dispatch_handle();
@@ -513,36 +458,7 @@ fn cancel_active_pointers_delivers_cancel_and_demotes_following_moves_to_hover()
 }
 
 // Panic containment matrix: each row is one failure point (alone, or in
-/// competition with a later one) and must leave the binding able to run the next
-/// operation.
 #[test]
-fn panic_containment_matrix() {
-    let cases: &[(&str, fn())] = &[
-        (
-            "arena_accept_panic_cleans_up_handle_pointer_event",
-            arena_accept_panic_cleans_up_handle_pointer_event,
-        ),
-        (
-            "per_target_panic_still_delivers_later_targets_and_cleans_up_the_sequence",
-            per_target_panic_still_delivers_later_targets_and_cleans_up_the_sequence,
-        ),
-        (
-            "target_panic_wins_over_a_later_route_cleanup_panic",
-            target_panic_wins_over_a_later_route_cleanup_panic,
-        ),
-        (
-            "cancel_all_pointer_sequences_finishes_after_the_first_cleanup_panic",
-            cancel_all_pointer_sequences_finishes_after_the_first_cleanup_panic,
-        ),
-    ];
-    for &(name, case) in cases {
-        if let Err(payload) = flui_foundation::panic::catch(case) {
-            eprintln!("matrix case `{name}` failed");
-            payload.raise();
-        }
-    }
-}
-
 fn per_target_panic_still_delivers_later_targets_and_cleans_up_the_sequence() {
     let lane = InteractionLane::try_new().expect("lane");
     let handle = lane.dispatch_handle();
@@ -594,6 +510,7 @@ fn per_target_panic_still_delivers_later_targets_and_cleans_up_the_sequence() {
     });
 }
 
+#[test]
 fn target_panic_wins_over_a_later_route_cleanup_panic() {
     let lane = InteractionLane::try_new().expect("lane");
     let handle = lane.dispatch_handle();
@@ -629,7 +546,6 @@ fn target_panic_wins_over_a_later_route_cleanup_panic() {
             Some(&"target first panic")
         );
         assert_eq!(binding.active_pointer_count(), 0);
-        assert_eq!(binding.active_resampler_count(), 0);
         assert!(binding.arena().is_empty());
     });
 }
@@ -649,6 +565,7 @@ impl BindingEntryPoint {
     }
 }
 
+#[test]
 fn cancel_all_pointer_sequences_finishes_after_the_first_cleanup_panic() {
     let lane = InteractionLane::try_new().expect("lane");
     let handle = lane.dispatch_handle();
@@ -741,13 +658,13 @@ fn cancel_all_pointer_sequences_finishes_after_the_first_cleanup_panic() {
             "cleanup after the first panic must still release later handler owners"
         );
         assert_eq!(binding.active_pointer_count(), 0);
-        assert_eq!(binding.active_resampler_count(), 0);
         assert_eq!(binding.pending_move_count(), 0);
         assert!(binding.arena().is_empty());
         drop(members);
     });
 }
 
+#[test]
 fn cancel_all_rejects_reentrant_input_from_route_destructors() {
     let lane = InteractionLane::try_new().expect("lane");
     let handle = lane.dispatch_handle();
@@ -775,13 +692,13 @@ fn cancel_all_rejects_reentrant_input_from_route_destructors() {
         binding.cancel_all_pointer_sequences();
 
         assert_eq!(binding.active_pointer_count(), 0);
-        assert_eq!(binding.active_resampler_count(), 0);
         assert_eq!(binding.pending_move_count(), 0);
         assert!(binding.arena().is_empty());
         assert!(!binding.has_hit_test(reentrant_pointer));
     });
 }
 
+#[test]
 fn reentrant_target_unregister_defers_owner_drop_until_terminal_cleanup() {
     let lane = InteractionLane::try_new().expect("lane");
     let handle = lane.dispatch_handle();
@@ -853,7 +770,6 @@ fn reentrant_target_unregister_defers_owner_drop_until_terminal_cleanup() {
         );
         assert_eq!(later_deliveries.get(), 2);
         assert_eq!(binding.active_pointer_count(), 0);
-        assert_eq!(binding.active_resampler_count(), 0);
         assert!(binding.arena().is_empty());
     });
 }
@@ -906,7 +822,6 @@ fn assert_arena_accept_panic_cleanup(entry_point: BindingEntryPoint) {
             Some(&"arena accept panic")
         );
         assert_eq!(binding.active_pointer_count(), 0);
-        assert_eq!(binding.active_resampler_count(), 0);
         assert!(
             binding.arena().is_empty(),
             "the arena slot must be removed before invoking its members"
@@ -918,6 +833,7 @@ fn assert_arena_accept_panic_cleanup(entry_point: BindingEntryPoint) {
     });
 }
 
+#[test]
 fn arena_accept_panic_cleans_up_handle_pointer_event() {
     assert_arena_accept_panic_cleanup(BindingEntryPoint::HitTestClosure);
 }

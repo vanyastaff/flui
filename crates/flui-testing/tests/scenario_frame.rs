@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use flui_animation::{Animatable as _, Animation, AnimationController, Tween};
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
+use flui_foundation::inspect::Inspect as _;
 use flui_interaction::pointer::{HitTestBehavior, PointerDispatch};
 use flui_objects::{RenderConstrainedBox, RenderPadding, RenderParagraph, TranslationFraction};
 use flui_painting::{Alignment, DrawOp, paint::Paint, styling::Color};
@@ -19,6 +20,7 @@ use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 use flui_rendering::layout::Mounted;
 use flui_semantics::SemanticsRole;
 use flui_testing::FrameReport;
+use flui_testing::fixture::SharedSignal;
 use flui_testing::heap::{CountingAllocator, HeapCounts};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::perf::measure;
@@ -26,7 +28,6 @@ use flui_testing::scenario::gesture::{
     Gesture, GestureError, Keys, Pointer, Trackpad, Wheel, tap_at,
 };
 use flui_testing::scenario::{FRAME, HeldPointer, TestError, TestWindow, Tester, find, matcher};
-use flui_testing::widgets::{SharedSignal, lay_out, tight};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, EventContext};
 use flui_widgets::{
@@ -224,6 +225,42 @@ fn draw_commands_read_the_elements_painting_and_leave_a_siblings_out() {
         layers.kinds().any(|kind| kind == "Picture"),
         "the scene's outline:\n{layers}"
     );
+    t.finish();
+}
+
+/// A layer without a read of its own is read through a closure, each layer once and in the order of
+/// the outline.
+#[test]
+fn a_frame_hands_each_layer_to_a_closure_depth_first() {
+    use flui_layer::Layer;
+
+    let mut t =
+        Tester::mount(Center::new().child(Opacity::new(0.5).child(
+            Transform::scale(2.0, 3.0).child(RepaintBoundary::new().child(Text::new("a"))),
+        )));
+    let frame = t.frame();
+    let kinds = frame.read_layers(|layer| Some(layer.kind()));
+    assert_eq!(kinds, frame.layers().kinds().collect::<Vec<_>>());
+    let scales = frame.read_layers(|layer| match layer {
+        Layer::Transform(layer) => Some(layer.transform().m[0]),
+        _ => None,
+    });
+    assert_eq!(scales, [2.0]);
+    // The tree itself says which layer stands under which.
+    let tree = frame.layer_tree().expect("a scene was presented");
+    let within = |id, kind: &str| {
+        tree.children(id)
+            .unwrap_or_default()
+            .iter()
+            .copied()
+            .find(|child| {
+                tree.layer(*child)
+                    .is_some_and(|layer| layer.kind_name() == kind)
+            })
+            .unwrap_or_else(|| panic!("a {kind} layer stands here"))
+    };
+    let faded = within(tree.root(), "Opacity");
+    let _scaled = within(faded, "Transform");
     t.finish();
 }
 
@@ -466,62 +503,85 @@ fn a_pen_path_through_points_reports_each_a_frame_apart_and_ends_at_the_last() {
 
 /// Shows the number a test sets, as text.
 #[derive(Clone, StatefulView)]
-struct Shown {
+struct NumberText {
     number: SharedSignal<u32>,
 }
 
-struct ShownState {
+struct NumberTextState {
     number: Signal<u32>,
 }
 
-impl StatefulView for Shown {
-    type State = ShownState;
+impl StatefulView for NumberText {
+    type State = NumberTextState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        ShownState {
+        NumberTextState {
             number: self.number.bind(ctx),
         }
     }
 }
 
-impl ViewState<Shown> for ShownState {
-    fn build(&self, _view: &Shown, ctx: &dyn BuildContext) -> impl IntoView {
+impl ViewState<NumberText> for NumberTextState {
+    fn build(&self, _view: &NumberText, ctx: &dyn BuildContext) -> impl IntoView {
         Text::new(self.number.get(ctx).to_string())
     }
 }
 
-/// What one changed frame of `Shown` costs on the widget harness: the frame's report, counted
-/// inside a perf window as the perf scenarios count it. It is built on `lay_out`, the form
-/// "Current forms" retires, on purpose: the perf scenarios that hold baselines still run there,
-/// and this is the count their move to `Tester::measure` must keep.
-#[expect(
-    deprecated,
-    reason = "ADR-0400: the count Tester::measure is held to, until the perf scenarios leave lay_out"
-)]
-fn harness_report() -> FrameReport {
+/// A frame's report counts that frame alone: the one of a change says what it built and painted,
+/// and the idle one after it says nothing.
+#[test]
+fn a_frames_report_counts_that_frame_alone() {
     let number = SharedSignal::new(0);
-    let mut laid = lay_out(
-        Shown {
-            number: number.clone(),
-        },
-        tight(800.0, 600.0),
-    );
-    let _idle = laid.pump_report(flui_testing::scenario::FRAME);
+    let number_text = NumberText {
+        number: number.clone(),
+    };
+    let mut t = Tester::mount_unobserved(number_text, TestWindow::default());
+    t.pump();
+
     number.set(1);
-    let (report, _cost) = measure(|| laid.pump_report(flui_testing::scenario::FRAME));
+    t.pump();
+    let changed = t.frame().report().clone();
+    assert!(changed.build.elements_built >= 1, "{changed:#?}");
+    assert_eq!(changed.pipeline.frames_produced, 1, "{changed:#?}");
+    assert!(changed.pipeline.nodes_painted >= 1, "{changed:#?}");
+    assert_eq!(changed.scene.damage_rects, 1, "{changed:#?}");
+
+    t.pump();
+    let idle = t.frame().report().clone();
+    assert_eq!(idle.build.elements_built, 0, "{idle:#?}");
+    assert_eq!(idle.build.builds_run, 0, "{idle:#?}");
+    assert_eq!(idle.pipeline.frames_produced, 0, "{idle:#?}");
+    assert_eq!(idle.scene.damage_rects, 0, "{idle:#?}");
+    t.finish();
+}
+
+/// What one changed frame of `NumberText` costs on a bare [`HeadlessHost`]: the frame's report,
+/// counted inside a perf window.
+fn host_report() -> FrameReport {
+    let number = SharedSignal::new(0);
+    let mut host = HeadlessHost::new(HeadlessWindow::new(800, 600));
+    let number_text = NumberText {
+        number: number.clone(),
+    };
+    host.attach(&number_text)
+        .expect("a fresh window takes a root");
+    for _ in 0..2 {
+        let _outcome = host.pump(FRAME);
+    }
+    number.set(1);
+    let (report, _cost) = measure(|| host.pump_reported(FRAME));
     report
 }
 
-/// A tester with no agent counts what the widget harness's `pump_report` counts of a frame: the same
-/// change of the same tree costs the same frame counters in each, the perf files' keys (ADR-0396),
-/// so a scenario with no agent keeps its baseline's frame counters when it moves to
-/// `Tester::measure`.
+/// A tester with no agent counts what the host under it counts of a frame: the same change of the
+/// same tree costs the same frame counters in each, the perf files' keys (ADR-0396), so a scenario
+/// may be driven by either.
 ///
 /// Fails if the frame's report is not kept for the pump the window measured, or if the tester's
-/// pump does other work than the harness's frame.
+/// pump does other work than the host's frame.
 #[test]
-fn measure_unobserved_matches_pump_report() {
-    let expected = harness_report();
+fn a_tester_counts_a_frame_as_the_host_under_it_does() {
+    let expected = host_report();
     assert!(
         expected.build.builds_run > 0 && expected.pipeline.nodes_laid_out > 0,
         "the change rebuilds and lays out: {expected:?}"
@@ -529,7 +589,7 @@ fn measure_unobserved_matches_pump_report() {
 
     let number = SharedSignal::new(0);
     let mut t = Tester::mount_unobserved(
-        Shown {
+        NumberText {
             number: number.clone(),
         },
         TestWindow::default(),
@@ -665,9 +725,9 @@ impl ViewState<HoverRow> for HoverRowState {
     }
 }
 
-/// Moves the mouse to the middle of hover row `row`, below the [`Shown`] number at the top.
+/// Moves the mouse to the middle of hover row `row`, below the [`NumberText`] number at the top.
 fn hover_row(
-    t: &mut Tester<flui_testing::scenario::Headless<flui_testing::scenario::Unobserved>>,
+    t: &mut Tester<flui_testing::scenario::Headless<flui_testing::scenario::UnobservedWindow>>,
     row: usize,
 ) {
     let at = LogicalPoint::new(10.0, 100.0 + (row as f64 + 0.5) * HOVER_ROW_HEIGHT);
@@ -688,7 +748,7 @@ fn a_measured_window_reports_the_frames_and_hit_tests_of_its_steps() {
     let number = SharedSignal::new(0);
     let mut children = vec![
         SizedBox::new(f64::INFINITY, 100.0)
-            .child(Shown {
+            .child(NumberText {
                 number: number.clone(),
             })
             .into_view()
@@ -752,7 +812,7 @@ fn set_if_changed_writes_only_a_different_value() {
     assert!(!number.set_if_changed(1), "an equal seed is not written");
 
     let mut t = Tester::mount_unobserved(
-        Shown {
+        NumberText {
             number: number.clone(),
         },
         TestWindow::default(),
@@ -780,14 +840,14 @@ fn set_if_changed_writes_only_a_different_value() {
 #[test]
 fn a_remounted_reader_keeps_the_value_the_test_set() {
     let number = SharedSignal::new(1);
-    let mut t = Tester::mount(Shown {
+    let mut t = Tester::mount(NumberText {
         number: number.clone(),
     });
     number.set(5);
     t.pump();
     t.expect(&find::text("5"), matcher::exists());
 
-    t.replace_root(Center::new().child(Shown {
+    t.replace_root(Center::new().child(NumberText {
         number: number.clone(),
     }));
     t.expect(&find::text("5"), matcher::exists());
@@ -796,7 +856,7 @@ fn a_remounted_reader_keeps_the_value_the_test_set() {
     t.expect(&find::text("7"), matcher::exists());
 
     t.replace_root(SizedBox::new(10.0, 10.0));
-    t.replace_root(Shown {
+    t.replace_root(NumberText {
         number: number.clone(),
     });
     t.expect(&find::text("7"), matcher::exists());
@@ -832,7 +892,7 @@ fn sliding_panel() -> (BoxedView, AnimationController) {
 /// `Tester::measure` counts what the application asks of the heap and none of what the tester
 /// asks (ADR-0396 §1, ADR-0400 §4): a retained scene pumped with nothing due, for more steps than
 /// the journal keeps, and an animation tick that moves a layer and rebuilds nothing each ask
-/// nothing of it, as `slide_transition_tick` asks nothing on the widget harness.
+/// nothing of it.
 ///
 /// Fails if a step's journal line is written when the step begins, if the journal's storage
 /// grows or is replaced inside the window, or if the report of a frame that built nothing is
@@ -901,7 +961,7 @@ fn a_measured_rebuild_costs_the_tester_what_it_costs_a_bare_host() {
 
     let number = SharedSignal::new(0);
     let mut host = HeadlessHost::new(HeadlessWindow::new(800, 600));
-    host.attach(&Shown {
+    host.attach(&NumberText {
         number: number.clone(),
     })
     .expect("a fresh host takes a root");
@@ -925,7 +985,7 @@ fn a_measured_rebuild_costs_the_tester_what_it_costs_a_bare_host() {
 
     let number = SharedSignal::new(0);
     let mut t = Tester::mount_unobserved(
-        Shown {
+        NumberText {
             number: number.clone(),
         },
         TestWindow::default(),
@@ -1120,7 +1180,7 @@ impl StatefulView for Animating {
 impl ViewState<Animating> for AnimatingState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
         self.controller
-            .rebind(flui_view::environment::VsyncScope::maybe_of(ctx).as_ref())
+            .rebind(flui_view::environment::AnimationRegistryScope::maybe_of(ctx).as_ref())
             .expect("the window's frame registry takes the controller");
         let controller = self.controller.controller();
         *self.kept.borrow_mut() = Some(controller.clone());
@@ -2026,6 +2086,276 @@ fn an_unobserved_tester_aims_at_the_render_object_a_read_picks() {
         taps.each_ref().map(|count| count.get()),
         [0, 1, 0],
         "the tap reached the label the read picked"
+    );
+    t.finish();
+}
+
+/// `draw_commands` lists the commands in paint order and places each in the window, across repaint
+/// boundaries: a row of a boundary, a plain painter and a boundary reads left to right, each
+/// swatch at its slot in the row.
+///
+/// Fails if the read walks the scene's layers in insertion order, where a boundary's content comes
+/// after its parent's and sibling boundaries come reversed.
+#[test]
+fn draw_commands_follow_paint_order_across_repaint_boundaries() {
+    use flui_widgets::RepaintBoundary;
+
+    let swatch = |shade: u8| {
+        CustomPaint::new()
+            .size(Size::new(10.0, 10.0))
+            .painter(Swatch(Color::rgb(shade, 0, 0)))
+    };
+    let mut t = Tester::mount(Center::new().child(group(
+        "row",
+        Row::new((
+            RepaintBoundary::new().child(swatch(1)),
+            swatch(2),
+            RepaintBoundary::new().child(swatch(3)),
+        )),
+    )));
+    let drawn = t
+        .frame()
+        .draw_commands(&find::id("row"))
+        .expect("the group is a render object's");
+    let painted: Vec<(Color, Matrix4)> = drawn
+        .iter()
+        .filter_map(|command| match &command.op {
+            DrawOp::Rect { paint, .. } => Some((paint.color, command.transform)),
+            _ => None,
+        })
+        .collect();
+    // The row fills the window's width and centres its 10 px height.
+    let top = (600.0 - 10.0) / 2.0;
+    assert_eq!(
+        painted,
+        [(1, 0.0), (2, 10.0), (3, 20.0)].map(|(shade, left)| (
+            Color::rgb(shade, 0, 0),
+            Matrix4::translation(left, top, 0.0)
+        ))
+    );
+    t.finish();
+}
+
+/// `draw_commands` reads a subtree larger than one inspection of the agent lists whole: six columns
+/// of a thousand render objects, each ending in a swatch, give all six swatches in paint order.
+#[test]
+fn draw_commands_read_a_large_subtree_whole() {
+    let column = |shade: u8| {
+        let mut children: Vec<_> = (0..1000)
+            .map(|_| SizedBox::new(1.0, 0.0).into_view().boxed())
+            .collect();
+        children.push(
+            CustomPaint::new()
+                .size(Size::new(1.0, 1.0))
+                .painter(Swatch(Color::rgb(shade, 0, 0)))
+                .into_view()
+                .boxed(),
+        );
+        Column::new(children).into_view().boxed()
+    };
+    let columns: Vec<_> = (1..=6).map(column).collect();
+    let mut t = Tester::mount(Center::new().child(group("many", Row::new(columns))));
+    let drawn = t
+        .frame()
+        .draw_commands(&find::id("many"))
+        .expect("the group is a render object's");
+    let expected: Vec<Color> = (1..=6).map(|shade| Color::rgb(shade, 0, 0)).collect();
+    assert_eq!(colors(&drawn), expected);
+    t.finish();
+}
+
+/// A painter's region of its own semantics, with a stable identifier.
+#[derive(Debug)]
+struct RegionPainter;
+
+impl CustomPainter for RegionPainter {
+    fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
+        let size = ctx.size();
+        let canvas = ctx.canvas();
+        canvas.draw_rect(
+            Rect::from_origin_size(Point::ZERO, size),
+            &Paint::fill(Color::rgb(1, 0, 0)),
+        );
+    }
+    fn should_repaint(&self, _old: &dyn CustomPainter) -> bool {
+        false
+    }
+    fn semantics_regions(&self, size: Size) -> Vec<flui_semantics::SemanticsRegion> {
+        let mut config = flui_semantics::SemanticsConfiguration::new();
+        config.set_label("dot");
+        config.set_identifier("dot");
+        vec![flui_semantics::SemanticsRegion::new(
+            flui_semantics::SemanticsRegionKey(1),
+            Rect::from_origin_size(Point::ZERO, size),
+            config,
+        )]
+    }
+}
+
+/// `draw_commands` refuses a painter's authored region, which no render object forms: its drawing
+/// is the painter's, located by the painter.
+///
+/// Fails if the read decodes the region's identity as a render object's.
+#[test]
+fn draw_commands_refuse_an_authored_region() {
+    let mut t = Tester::mount(
+        Center::new().child(
+            CustomPaint::new()
+                .size(Size::new(10.0, 10.0))
+                .painter(RegionPainter),
+        ),
+    );
+    let refused = t.frame().draw_commands(&find::id("dot"));
+    assert!(
+        matches!(refused, Err(TestError::NoRenderObject { .. })),
+        "{refused:?}"
+    );
+    drop(refused);
+    t.finish();
+}
+
+/// `Headless<UnobservedWindow>::perform` ends with an owner turn that drains work
+/// queued by its frames, matching the observed path (ADR-0400 §2).
+///
+/// Red-check: omit the trailing owner turn in `Headless<UnobservedWindow>::perform`
+/// (work queued by the gesture's post-frame callback stays undrained when
+/// `perform` returns).
+/// ```diff
+/// src/scenario/headless.rs
+///          host.play(actions)
+///              .map_err(|refused| CallError::Failed(refused.into_error(window)))?;
+/// -        host.owner_turn();
+///          Ok(())
+/// ```
+#[test]
+fn unobserved_perform_runs_an_owner_turn_to_drain_queued_work() {
+    use std::cell::RefCell;
+
+    use flui_platform::capability::{
+        Activity, Capability, CapabilityRegistrar, CompletionSource, Plugin, ProviderContext,
+        ResultCode, ResultKey, ResultTicket,
+    };
+    use flui_platform::{Unsupported, UnsupportedReason};
+    use flui_scheduler::PostFrameHandle;
+    use flui_testing::scenario::gesture::tap_at;
+    use flui_testing::scenario::{ScriptedActivity, ScriptedAnswer, WindowSpec};
+    use flui_widgets::GestureDetector;
+
+    const PICK: ResultKey = match ResultKey::try_new("pick") {
+        Ok(key) => key,
+        Err(_) => panic!("BUG: a printable key"),
+    };
+
+    enum Picker {}
+    #[derive(Clone)]
+    struct PickerService {
+        activity: Activity,
+        completions: CompletionSource,
+        heard: Rc<RefCell<Vec<ResultCode>>>,
+    }
+    impl Capability for Picker {
+        type Handle = PickerService;
+        const NAME: &'static str = "unobserved_perform_picker";
+    }
+    struct PickerPlugin;
+    impl Plugin for PickerPlugin {
+        fn register(&self, registrar: &mut CapabilityRegistrar) {
+            registrar.provide::<Picker>(|ctx: &ProviderContext<'_>| {
+                Ok(PickerService {
+                    activity: ctx.activity().ok_or(Unsupported::of::<Picker>(
+                        UnsupportedReason::NotOnThisPlatform,
+                    ))?,
+                    completions: ctx.completions().clone(),
+                    heard: Rc::default(),
+                })
+            });
+        }
+    }
+
+    type HeardResults = Rc<RefCell<Vec<ResultCode>>>;
+
+    #[derive(Clone, StatefulView)]
+    struct TapToAnswer {
+        activity: ScriptedActivity,
+        post_frame: Rc<RefCell<Option<PostFrameHandle>>>,
+        heard: Rc<RefCell<Option<HeardResults>>>,
+    }
+
+    struct TapToAnswerState {
+        _ticket: ResultTicket,
+    }
+
+    impl StatefulView for TapToAnswer {
+        type State = TapToAnswerState;
+
+        fn create_state(&self, ctx: &dyn flui_view::LifecycleContext) -> Self::State {
+            let service = ctx
+                .capability::<Picker>()
+                .expect("picker plugin registered");
+            *self.heard.borrow_mut() = Some(Rc::clone(&service.heard));
+            let request = service
+                .activity
+                .launch_for_result(&service.completions, PICK, |_| true)
+                .expect("activity admitted");
+            let (ticket, completion) = request.into_parts();
+            let heard = Rc::clone(&service.heard);
+            completion.on_complete(move |outcome| {
+                if let Ok(Ok(answer)) = outcome {
+                    heard.borrow_mut().push(answer.code());
+                }
+            });
+            TapToAnswerState { _ticket: ticket }
+        }
+    }
+
+    impl ViewState<TapToAnswer> for TapToAnswerState {
+        fn build(&self, view: &TapToAnswer, _ctx: &dyn BuildContext) -> impl IntoView {
+            let activity = view.activity.clone();
+            let post_frame = Rc::clone(&view.post_frame);
+            GestureDetector::new()
+                .on_tap(move |_| {
+                    let handle = post_frame
+                        .borrow()
+                        .clone()
+                        .expect("post_frame captured after mount");
+                    let activity = activity.clone();
+                    handle
+                        .schedule(move |_| {
+                            activity.answer(0, ScriptedAnswer::with_intent(ResultCode::Ok));
+                        })
+                        .expect("live post-frame handle");
+                })
+                .child(ColoredBox::new(Color::RED))
+        }
+    }
+
+    let activity = ScriptedActivity::new();
+    let post_frame = Rc::new(RefCell::new(None));
+    let heard = Rc::new(RefCell::new(None));
+    let window = TestWindow::new(WindowSpec::new(100, 100))
+        .plugin(PickerPlugin)
+        .activity(&activity);
+    let mut t = Tester::mount_unobserved(
+        TapToAnswer {
+            activity,
+            post_frame: Rc::clone(&post_frame),
+            heard: Rc::clone(&heard),
+        },
+        window,
+    );
+    *post_frame.borrow_mut() = Some(t.platform().post_frame_handle());
+
+    t.perform(&tap_at(LogicalPoint::new(50.0, 50.0)));
+    let results = heard
+        .borrow()
+        .as_ref()
+        .expect("service mounted")
+        .borrow()
+        .clone();
+    assert_eq!(
+        results,
+        [ResultCode::Ok],
+        "UnobservedWindow::perform must end with an owner turn that drains queued completions"
     );
     t.finish();
 }

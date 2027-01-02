@@ -9,7 +9,7 @@
 use std::ops::Range;
 
 use flui_foundation::RenderId;
-use flui_layer::Effect;
+use flui_layer::EffectLayer;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
@@ -19,6 +19,16 @@ use super::own_reach::OwnReach;
 use super::records::BoundaryRecord;
 use super::scratch::ComposerScratch;
 use crate::pipeline::PaintKind;
+
+/// What replaces a part of a boundary's content in place of a paint of the boundary.
+#[derive(Debug)]
+pub(super) enum ContentPatch {
+    /// Effect layers, for a composited-layer update.
+    Layers(LayerPatch),
+    /// Chunks, for a paint of what changed alone ([`in_place`](super::in_place)): a range of the pass's
+    /// `chunk_patches`.
+    Chunks(Range<usize>),
+}
 
 /// The patch that serves a boundary's composited-layer update.
 #[derive(Debug)]
@@ -37,7 +47,7 @@ impl PipelineOwner {
     pub(super) fn settle_layer_updates(
         &self,
         work: &mut ComposerScratch,
-        patches: &mut FxHashMap<RenderId, LayerPatch>,
+        patches: &mut FxHashMap<RenderId, ContentPatch>,
     ) {
         for queued in self.scheduler.nodes_needing_paint() {
             let PaintKind::LayerUpdate(targets) = &queued.kind else {
@@ -56,7 +66,7 @@ impl PipelineOwner {
                     layers: first..work.layer_patches.len(),
                     consumed: first_node..work.patched.len(),
                 };
-                patches.insert(queued.id, patch);
+                patches.insert(queued.id, ContentPatch::Layers(patch));
             } else {
                 work.layer_patches.truncate(first);
                 work.patched.truncate(first_node);
@@ -132,7 +142,7 @@ impl PipelineOwner {
             if work.caught.caught(render_id) {
                 return None;
             }
-            let mut fresh = SmallVec::<[Effect; OWN_EFFECTS]>::new();
+            let mut fresh = SmallVec::<[EffectLayer; OWN_EFFECTS]>::new();
             let built = flui_foundation::panic::catch(|| {
                 if let Some(effects) = node.paint_effects() {
                     own_effect_layers(effects, slots.origin, node.laid_out_size(), &mut fresh);

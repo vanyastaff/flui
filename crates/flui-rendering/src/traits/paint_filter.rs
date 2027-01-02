@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use flui_foundation::geometry::Offset;
-use flui_layer::{ColorFilterLayer, Effect, ImageFilterLayer, LayerFilter};
+use flui_layer::{ColorFilterLayer, EffectLayer, ImageFilterLayer, LayerFilter};
 use flui_painting::paint::ColorFilter;
 
 /// A filter over everything a node paints, its children included, stated in the node's own space.
@@ -66,7 +66,7 @@ impl PaintFilter {
     }
 
     /// The layer that applies it in a content the node is painted into at `origin`.
-    pub(crate) fn layer(self, origin: Offset) -> Effect {
+    pub(crate) fn layer(self, origin: Offset) -> EffectLayer {
         match self.filter {
             Filter::Color(filter) => ColorFilterLayer::new(filter).into(),
             Filter::Image(filter) => {

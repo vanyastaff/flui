@@ -10,4 +10,4 @@
   directory of its own, and `Launch::interruptible` ends the wait
   for an app that starts. `trace::is_test_name` says whether the test written of a trace can have a name.
 - **`flui-protocol`**: `Locator::describes` says whether a locator means an element, by one rule for the
-  tree an app holds and for the `Node` it sends (`locator::Described`).
+  tree an app holds and for the `Node` it sends (`locator::LocatorSubject`).

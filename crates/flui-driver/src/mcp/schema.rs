@@ -48,9 +48,9 @@ pub(super) fn taken(row: &Row) -> Value {
 
 /// The definitions the tools described so far wrote whole, each with the tool's name.
 #[derive(Debug, Default)]
-pub(super) struct Written(Vec<(String, String)>);
+pub(super) struct WrittenDefinitions(Vec<(String, String)>);
 
-impl Written {
+impl WrittenDefinitions {
     /// The schema of the method's parameters as a model writes them: a window may be left out,
     /// since the server names the app's only one, but not of a point, which is a place in one run
     /// of it; and the `os` input path is not offered, since the server has no lane to take it.
@@ -124,6 +124,7 @@ impl Written {
         });
         let_marks(&mut schema);
         rewrite(&mut schema, Of::Params);
+        strip_nested_closed_objects(&mut schema);
         self.refer(&mut schema, &row.method().tool_name());
         // The type's own description says what the tool's does.
         let entries = schema
@@ -265,6 +266,31 @@ fn rewrite(schema: &mut Value, of: Of) {
             rewrite_object(entries, of);
         }
         Value::Array(items) => items.iter_mut().for_each(|item| rewrite(item, of)),
+        _ => {}
+    }
+}
+
+/// Drops `"additionalProperties": false` from plain nested struct objects before the tool's root
+/// input object marks itself closed: `serde` refuses unknown fields at deserialization, while
+/// `join_members` unions (which carry `minProperties`/`maxProperties`) keep their closure marker.
+fn strip_nested_closed_objects(schema: &mut Value) {
+    match schema {
+        Value::Object(entries) => {
+            if entries.get("additionalProperties") == Some(&Value::Bool(false))
+                && !entries.contains_key("minProperties")
+                && !entries.contains_key("maxProperties")
+            {
+                entries.remove("additionalProperties");
+            }
+            for value in entries.values_mut() {
+                strip_nested_closed_objects(value);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                strip_nested_closed_objects(item);
+            }
+        }
         _ => {}
     }
 }

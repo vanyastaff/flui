@@ -172,7 +172,7 @@ impl fmt::Display for ActionName {
 /// enum is exhaustive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[expect(clippy::exhaustive_enums, reason = "the three states are complete")]
-pub enum Checked {
+pub enum CheckedState {
     /// Checked.
     True,
     /// Not checked.
@@ -182,7 +182,7 @@ pub enum Checked {
 }
 
 #[cfg(feature = "serde")]
-impl serde::Serialize for Checked {
+impl serde::Serialize for CheckedState {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match self {
             Self::True => s.serialize_bool(true),
@@ -193,7 +193,7 @@ impl serde::Serialize for Checked {
 }
 
 #[cfg(feature = "serde")]
-impl<'de> serde::Deserialize<'de> for Checked {
+impl<'de> serde::Deserialize<'de> for CheckedState {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         #[derive(serde::Deserialize)]
         #[serde(untagged)]
@@ -213,7 +213,7 @@ impl<'de> serde::Deserialize<'de> for Checked {
 }
 
 #[cfg(feature = "schemars")]
-impl schemars::JsonSchema for Checked {
+impl schemars::JsonSchema for CheckedState {
     fn schema_name() -> std::borrow::Cow<'static, str> {
         "Checked".into()
     }
@@ -226,7 +226,7 @@ impl schemars::JsonSchema for Checked {
     }
 }
 
-impl Checked {
+impl CheckedState {
     /// The state as an outline names it.
     pub(crate) const fn word(self) -> &'static str {
         match self {
@@ -237,7 +237,7 @@ impl Checked {
     }
 }
 
-impl fmt::Display for Checked {
+impl fmt::Display for CheckedState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.word())
     }

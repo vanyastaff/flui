@@ -4,7 +4,7 @@ error[E0046]: not all trait items implemented, missing: `element_id`, `depth`, `
 13 | impl flui_view::BuildContext for Mine {}
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ missing `element_id`, `depth`, `mounted`, `is_building`, `graph`, `depend_on_inherited`, `depend_on_inherited_fields`, `get_inherited`, `find_ancestor_element`, `find_ancestor_view`, `find_ancestor_state`, `find_root_ancestor_state`, `find_render_object`, `visit_ancestor_elements`, `visit_child_elements`, `mark_needs_build`, `dispatch_notification` in implementation
    |
-   = help: implement the missing item: `fn element_id(&self) -> ElementId { todo!() }`
+   = help: implement the missing item: `fn element_id(&self) -> GenId<flui_foundation::markers::Element> { todo!() }`
    = help: implement the missing item: `fn depth(&self) -> usize { todo!() }`
    = help: implement the missing item: `fn mounted(&self) -> bool { todo!() }`
    = help: implement the missing item: `fn is_building(&self) -> bool { todo!() }`
@@ -12,13 +12,13 @@ error[E0046]: not all trait items implemented, missing: `element_id`, `depth`, `
    = help: implement the missing item: `fn depend_on_inherited(&self, _: TypeId, _: &mut dyn for<'a> FnMut(&'a (dyn Any + 'static))) -> bool { todo!() }`
    = help: implement the missing item: `fn depend_on_inherited_fields(&self, _: flui_view::context::build_context::sealed::CrateToken, _: TypeId, _: FieldSet, _: Option<&Cell<FieldSet>>, _: &mut dyn for<'a> FnMut(&'a (dyn Any + 'static))) -> bool { todo!() }`
    = help: implement the missing item: `fn get_inherited(&self, _: TypeId, _: &mut dyn for<'a> FnMut(&'a (dyn Any + 'static))) -> bool { todo!() }`
-   = help: implement the missing item: `fn find_ancestor_element(&self, _: TypeId) -> Option<ElementId> { todo!() }`
+   = help: implement the missing item: `fn find_ancestor_element(&self, _: TypeId) -> Option<GenId<flui_foundation::markers::Element>> { todo!() }`
    = help: implement the missing item: `fn find_ancestor_view(&self, _: TypeId, _: &mut dyn for<'a> FnMut(&'a (dyn Any + 'static))) -> bool { todo!() }`
    = help: implement the missing item: `fn find_ancestor_state(&self, _: TypeId, _: &mut dyn for<'a> FnMut(&'a (dyn Any + 'static))) -> bool { todo!() }`
    = help: implement the missing item: `fn find_root_ancestor_state(&self, _: TypeId, _: &mut dyn for<'a> FnMut(&'a (dyn Any + 'static))) -> bool { todo!() }`
    = help: implement the missing item: `fn find_render_object(&self) -> Option<GenId<flui_foundation::markers::Render>> { todo!() }`
-   = help: implement the missing item: `fn visit_ancestor_elements(&self, _: &mut dyn FnMut(ElementId) -> bool) { todo!() }`
-   = help: implement the missing item: `fn visit_child_elements(&self, _: &mut dyn FnMut(ElementId)) { todo!() }`
+   = help: implement the missing item: `fn visit_ancestor_elements(&self, _: &mut dyn FnMut(GenId<flui_foundation::markers::Element>) -> bool) { todo!() }`
+   = help: implement the missing item: `fn visit_child_elements(&self, _: &mut dyn FnMut(GenId<flui_foundation::markers::Element>)) { todo!() }`
    = help: implement the missing item: `fn mark_needs_build(&self) { todo!() }`
    = help: implement the missing item: `fn dispatch_notification(&self, _: &(dyn flui_view::Notification + 'static)) { todo!() }`
 

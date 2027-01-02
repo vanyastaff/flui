@@ -11,7 +11,7 @@ use flui::material::{
 };
 use flui::prelude::*;
 use flui_protocol::geometry::LogicalPoint;
-use flui_testing::perf::Measured;
+use flui_testing::perf::WindowMeasure;
 use flui_testing::scenario::gesture::{Gesture, Pointer, Wheel};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 
@@ -96,7 +96,7 @@ fn shows(t: &mut UnobservedTester, text: &str) -> bool {
 }
 
 /// Holds `steps` over 300 rows and over 3 000 to the same work and cost.
-fn hold_flat(names: [&str; 2], steps: fn(&str, u32) -> Measured) {
+fn hold_flat(names: [&str; 2], steps: fn(&str, u32) -> WindowMeasure) {
     let [small, large] = [300, 3_000];
     let (small, large) = (steps(names[0], small), steps(names[1], large));
     let host = "the tester's window has a host at both ends of the window";

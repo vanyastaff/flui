@@ -21,15 +21,15 @@ use flui_platform::input::pointer::{
     PointerSource,
 };
 use flui_platform::native_view::NativeViewEvent;
-use flui_platform::transfer::data::{
+use flui_platform::testing::{HandlerCall, RecordingWindowHandler};
+use flui_platform::transfer::drag::{DragSessionKey, OsDragRequest, OsDragTerms, ProcessNonce};
+use flui_platform::transfer::{
     RepresentationDescriptor, TransferActions, TransferFormat, TransferPayload,
 };
-use flui_platform::transfer::drag::{DragSessionKey, OsDragRequest, OsDragTerms, ProcessNonce};
 use flui_platform::{
     Availability, CloseDecision, DispatchEventResult, EventTime, FrameRequest, ImeEvent,
     PlatformInput, SurfaceChange,
 };
-use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 
 use super::{NativeFate, WindowDelivery};
 use crate::input::assembly::{DeviceRegistry, NativeDevice};
@@ -770,8 +770,8 @@ fn a_failed_frame_counts_and_does_not_unwind() {
             DispatchEventResult::default()
         }
         fn state_changed(&self) {}
-        fn frame_requested(&self, _: FrameRequest) -> flui_platform::FrameOutcome {
-            flui_platform::FrameOutcome::Failed
+        fn frame_requested(&self, _: FrameRequest) -> flui_platform::FrameRequestOutcome {
+            flui_platform::FrameRequestOutcome::Failed
         }
         fn close_requested(&self) -> CloseDecision {
             CloseDecision::Close
@@ -1027,8 +1027,8 @@ fn the_run_hook_follows_each_run_whatever_it_delivered() {
             DispatchEventResult::default()
         }
         fn state_changed(&self) {}
-        fn frame_requested(&self, _: FrameRequest) -> flui_platform::FrameOutcome {
-            flui_platform::FrameOutcome::Failed
+        fn frame_requested(&self, _: FrameRequest) -> flui_platform::FrameRequestOutcome {
+            flui_platform::FrameRequestOutcome::Failed
         }
         fn close_requested(&self) -> CloseDecision {
             CloseDecision::Close

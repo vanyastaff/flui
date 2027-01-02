@@ -21,7 +21,7 @@ use std::{collections::VecDeque, sync::Arc};
 use flui_engine::{
     Error, PendingSurface, SurfaceFactory,
     executor::{
-        FrameOutcome, FrameStatus, PresentOutcome, RasterCommand, RasterSendError, SendOutcome,
+        FrameStatus, PresentOutcome, RasterCommand, RasterOutcome, RasterSendError, SendOutcome,
         SlotChange, SlotFailure, SlotPhase, SlotSize, SlotStatus, SlotVisibility,
     },
     surface::SurfaceState,
@@ -171,13 +171,13 @@ enum At {
     Emptied,
     /// It took a size or a frame, called the backend, and has not written what
     /// came of it into the record.
-    Drawn(Drawn),
+    Drawn(TurnRecord),
     Stopped,
 }
 
 /// What a turn is to write into the record.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Drawn {
+struct TurnRecord {
     /// The size the backend answered, and the generation the size came with.
     size: Option<(SlotSize, SurfaceGeneration)>,
     frame: Option<(u64, FrameStatus)>,
@@ -244,7 +244,7 @@ impl State {
                 None => return None,
             },
             At::Emptied => self.turn(case),
-            At::Drawn(drawn) => self.record(drawn),
+            At::Drawn(turn_record) => self.record(turn_record),
             At::Stopped => return None,
         }
         Some(self)
@@ -367,7 +367,7 @@ impl State {
             (sent.n, status)
         });
         if frame.is_some() || size.is_some() || failure.is_some() {
-            self.at = At::Drawn(Drawn {
+            self.at = At::Drawn(TurnRecord {
                 size,
                 frame,
                 loss,
@@ -376,20 +376,20 @@ impl State {
         }
     }
 
-    fn record(&mut self, drawn: Drawn) {
+    fn record(&mut self, turn_record: TurnRecord) {
         // An answer to a size counts while no newer generation was sent.
-        if let Some((size, generation)) = drawn.size
+        if let Some((size, generation)) = turn_record.size
             && generation == self.generation
         {
             self.size = size;
         }
-        if matches!(drawn.loss, Answer::Lost | Answer::Dropped) {
+        if matches!(turn_record.loss, Answer::Lost | Answer::Dropped) {
             self.generation = self.generation.next();
             if self.size.is_settled() {
                 self.applied = self.generation;
             }
         }
-        if drawn.loss == Answer::Dropped
+        if turn_record.loss == Answer::Dropped
             && !matches!(
                 self.surface,
                 SurfaceState::Released | SurfaceState::Restoring
@@ -397,10 +397,10 @@ impl State {
         {
             self.surface = SurfaceState::NeedsRestore;
         }
-        if let Some(failure) = drawn.failure {
+        if let Some(failure) = turn_record.failure {
             self.fail(failure);
         }
-        if let Some((n, status)) = drawn.frame {
+        if let Some((n, status)) = turn_record.frame {
             self.settle(n, status);
         }
     }
@@ -660,7 +660,7 @@ impl<'a> Run<'a> {
         });
         let settled: Vec<_> = outcomes
             .iter()
-            .map(|outcome: &FrameOutcome| Settled {
+            .map(|outcome: &RasterOutcome| Settled {
                 n: (1..=self.drawn)
                     .find(|n| epoch(*n) == outcome.epoch)
                     .expect("a settled frame was sent"),
@@ -867,7 +867,7 @@ fn cases() -> impl Strategy<Value = Case> {
 ///
 /// Red-check: each of these fails it with a case of two to eleven acts.
 ///
-/// Take a frame in `Taken::from` while a restore is on its way.
+/// Take a frame in `InboxBatch::from` while a restore is on its way.
 /// ```diff
 /// src/executor/turn.rs
 /// -        let frame = if !restoring && has_room {

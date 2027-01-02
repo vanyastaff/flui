@@ -84,7 +84,7 @@ Option 3.
    one allocation the control's state shares with its controller's listener: a
    `flui_painting::PaintSource<R, O>`, which is `flui_foundation::Hosted<PaintRecord<R, O>>`, the
    record beside the family's owner data `O` and the listener list of that allocation.
-   `Hosted::new` builds it with `Rc::new_cyclic` and keeps a weak reference to that allocation in
+   `SharedListenable::new` builds it with `Rc::new_cyclic` and keeps a weak reference to that allocation in
    it, which each `Subscription` holds and detaches through, so the list costs no allocation of
    its own, and the layout is `flui-foundation`'s: no code of the value runs to find the list, and
    a value moved out of its `Rc` admits no listener and drops the ones it holds at its next
@@ -217,7 +217,7 @@ Option 3.
 
 - The compiler: `PaintValue::Live` reads a field through `PaintField`, sealed in
   `flui-painting` (`paint_field_is_sealed` in `tests/compile_fail/`), so the read at paint copies
-  a field of the record and runs no application code; a `Hosted` is built only by `Hosted::new`,
+  a field of the record and runs no application code; a `SharedListenable` is built only by `SharedListenable::new`,
   so no value can hand its subscriptions a list other than its own; `IconThemeData`'s colour type
   change leaves no reader that takes a bare colour.
 - A perf scenario hovers and presses a button and a checkbox: `Frame::report` counts no build but
@@ -245,7 +245,7 @@ Option 3.
   one rebuild with the re-entered listener calls `Busy`, where a nested resolve would overflow
   the stack; a resolve that does not settle within its rounds stores nothing; a control removed
   while pressed runs none of its resolvers as it goes.
-- `flui-foundation`: a `Hosted` value moved out of its `Rc` admits no listener, releases the
+- `flui-foundation`: a `SharedListenable` value moved out of its `Rc` admits no listener, releases the
   ones it holds at its next notify and panics in a debug build; a nested round after a contained
   panic returns to its caller (`crates/flui-foundation/tests/hosted.rs`).
 - `flui-objects`: a `RenderPhysicalModel` whose live colour notifies is marked for paint and not

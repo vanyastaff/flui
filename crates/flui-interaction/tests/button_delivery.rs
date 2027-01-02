@@ -2,6 +2,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
+use flui_foundation::MonotonicClock as _;
 use flui_interaction::{
     binding::GestureBinding,
     pointer::{HitTestEntry, HitTestResult, InteractionLane, RenderId},
@@ -17,29 +18,35 @@ use flui_platform::{
 
 #[test]
 fn queued_move_precedes_button_edges_without_restarting_the_contact() {
-    assert_button_contacts(false, false, false);
+    assert_button_contacts(PointerKind::Mouse, false, false, false);
 }
 
 #[test]
 fn resampled_move_precedes_button_edges_without_restarting_the_contact() {
-    assert_button_contacts(false, false, true);
+    for kind in [PointerKind::Mouse, PointerKind::Touch] {
+        assert_button_contacts(kind, false, false, true);
+    }
 }
 
 #[test]
 fn queued_move_failure_still_delivers_button_edge_and_preserves_first_failure() {
     for (resampling, edge_panics) in [(false, false), (false, true), (true, false), (true, true)] {
-        assert_button_contacts(true, edge_panics, resampling);
+        assert_button_contacts(PointerKind::Mouse, true, edge_panics, resampling);
     }
 }
 
-fn assert_button_contacts(move_panics: bool, edge_panics: bool, resampling: bool) {
+fn assert_button_contacts(
+    kind: PointerKind,
+    move_panics: bool,
+    edge_panics: bool,
+    resampling: bool,
+) {
     let lane = InteractionLane::try_new().expect("owner lane");
     let clock = Rc::new(flui_foundation::ManualClock::new());
     let binding = GestureBinding::with_clock(clock.clone());
     binding
         .set_resampling_enabled(resampling)
         .expect("no active contact");
-    binding.set_sample_period(std::time::Duration::from_millis(16));
     let observed = Rc::new(RefCell::new(Vec::new()));
     let log = Rc::clone(&observed);
     lane.enter(|| {
@@ -53,6 +60,8 @@ fn assert_button_contacts(move_panics: bool, edge_panics: bool, resampling: bool
                         event.buttons(),
                         Vec::new(),
                     ),
+                    // A frame that puts a finger elsewhere measured nothing.
+                    PointerEvent::Move(event) if event.is_repeat() => return,
                     PointerEvent::Move(event) => (
                         "move",
                         event.current().time.as_nanos(),
@@ -101,7 +110,7 @@ fn assert_button_contacts(move_panics: bool, edge_panics: bool, resampling: bool
             observed.borrow_mut().clear();
             let pointer = PointerSource::new(
                 PointerId::try_from(identity).expect("nonzero contact"),
-                PointerKind::Mouse,
+                kind,
             )
             .with_device(DeviceId::try_from(1).expect("nonzero hardware"))
             .with_role(PointerRole::Primary);
@@ -161,6 +170,8 @@ fn assert_button_contacts(move_panics: bool, edge_panics: bool, resampling: bool
                 1,
                 "another button does not create or finish a contact"
             );
+            // A frame after the edge owes nothing of a movement that came before it.
+            binding.flush_pending_moves_at(clock.now());
             assert_eq!(
                 &*observed.borrow(),
                 &[
@@ -200,12 +211,9 @@ fn assert_button_contacts(move_panics: bool, edge_panics: bool, resampling: bool
                 )),
                 route,
             );
-            use flui_foundation::MonotonicClock as _;
             clock.advance(std::time::Duration::from_millis(40));
             let now = clock.now();
-            binding
-                .flush_pending_moves_at(now, now + std::time::Duration::from_millis(16))
-                .expect("advancing manual sample window");
+            binding.flush_pending_moves_at(now);
             assert_eq!(binding.active_pointer_count(), 0);
             assert_eq!(
                 &observed.borrow()[3..],

@@ -128,7 +128,21 @@ impl HeardOnCanvas {
         pane: &EventTarget,
         accepting: &Accepting,
     ) -> Result<Vec<CanvasListener>, OpenWindowError> {
+        self.on_kinds(pane, accepting, |_| true)
+    }
+
+    /// [`Self::on`] for the listeners of the kinds `takes` holds for.
+    ///
+    /// # Errors
+    /// What the browser reports when a listener cannot be added.
+    pub(crate) fn on_kinds(
+        &self,
+        pane: &EventTarget,
+        accepting: &Accepting,
+        takes: impl Fn(&str) -> bool,
+    ) -> Result<Vec<CanvasListener>, OpenWindowError> {
         (self.0.borrow().iter())
+            .filter(|(kind, _)| takes(kind))
             .map(|(kind, body)| CanvasListener::attach(pane, kind, accepting, false, body, None))
             .collect()
     }

@@ -32,7 +32,7 @@
 
 // A binary has one allocator, and with the feature it is the facade's, which counts nothing for a scenario.
 #![cfg(not(feature = "heap-count"))]
-// A scenario's `perf::Held` writes a bless when it drops; `let _ =` would
+// A scenario's `perf::BaselineHold` writes a bless when it drops; `let _ =` would
 // drop it before the scenario's assertions run.
 #![deny(let_underscore_drop)]
 
@@ -53,9 +53,9 @@ use flui_platform::testing::MemoryStorage;
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::heap::CountingAllocator;
 use flui_testing::heap::sites::SiteProfiler;
-use flui_testing::perf::{Baselines, MEASURED_STEPS, Measured};
+use flui_testing::perf::{Baselines, MEASURED_STEPS, WindowMeasure};
 use flui_testing::scenario::gesture::{Gesture, Pointer, tap_at};
-use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved, WindowSpec};
+use flui_testing::scenario::{Headless, TestWindow, Tester, UnobservedWindow, WindowSpec};
 
 use crate::app::{AcceptanceApp, Faults};
 
@@ -190,7 +190,7 @@ fn measured(
     t: &mut UnobservedTester,
     scenario: &str,
     steps: impl FnOnce(&mut UnobservedTester),
-) -> Measured {
+) -> WindowMeasure {
     let profiler = SiteProfiler::start(format!(
         "{}/target/dhat/{scenario}.json",
         env!("CARGO_MANIFEST_DIR")
@@ -206,7 +206,7 @@ fn measured(
 }
 
 /// The tester every scenario drives: no agent, so its counts are the application's.
-type UnobservedTester = Tester<Headless<Unobserved>>;
+type UnobservedTester = Tester<Headless<UnobservedWindow>>;
 
 /// A window of the application's size over fresh storage, as a first launch
 /// finds it.

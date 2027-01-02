@@ -3,8 +3,8 @@
 //! differs in its host.
 
 use flui::platform::SystemNotice;
-use flui::testing::scenario::matcher::exists;
-use flui::testing::scenario::{Headless, Tester, find};
+use flui::testing::matcher::exists;
+use flui::testing::{Headless, Tester, find};
 
 #[path = "fixtures/host_events_app/app.rs"]
 mod app;

@@ -167,11 +167,9 @@ impl ElementTree {
             node
         };
 
-        let slab_index = self.nodes.insert(node);
+        owner.tree_seal.get_or_insert(self.seal());
+        let (slab_index, id) = self.nodes.insert(node);
         owner.element_counts.mounted_one();
-        // Mint the generational id from the slot's current generation
-        // (fresh slot → gen 1; reused slot → the bumped post-free value).
-        let id = self.alloc_id(slab_index);
 
         // Stamp the element with its own ElementId BEFORE
         // `mount` so the Variable-arity reconciler can read it back
@@ -200,7 +198,7 @@ impl ElementTree {
         // that declared the key, and a root has none.
         if let Some(key) = global_key_of(view) {
             register_global_key_with_collision_check(self, owner, key, id);
-            self.set_registered_global_key(id, key.clone_key());
+            self.nodes.set_global_key(slab_index, key.clone_key());
         }
 
         // ADR-0040: a fresh root was minted and mounted.
@@ -409,6 +407,9 @@ impl ElementTree {
         self.get_mut(parent)
             .expect("BUG: a parent whose child is being mounted stays in the tree")
             .push_child(inserted.id(), slot);
+        if let Some(node) = self.get_mut(inserted.id()) {
+            node.set_place(view.place());
+        }
         inserted
     }
 
@@ -577,9 +578,8 @@ impl ElementTree {
             let mut node = ElementNode::new(element, Some(parent), slot);
             node.set_depth(parent_depth + 1);
 
-            let slab_index = self.nodes.insert(node);
+            let (slab_index, id) = self.nodes.insert(node);
             owner.element_counts.mounted_one();
-            let id = self.alloc_id(slab_index);
 
             // Same self-id stamping as mount_root.
             self.nodes[slab_index].element_mut().set_self_id(id);
@@ -669,10 +669,12 @@ impl ElementTree {
         owner: &mut crate::ElementOwner<'_>,
     ) {
         // Register the GlobalKey → id mapping, and record the declaration
-        // for the frame boundary's duplicate check. The node holds its key
+        // for the frame boundary's duplicate check. The tree notes the key
         // first, so that its removal unregisters whatever was registered.
         if let Some(key) = global_key_of(view) {
-            self.set_registered_global_key(id, key.clone_key());
+            if let Some(index) = self.resolve_index(id) {
+                self.nodes.set_global_key(index, key.clone_key());
+            }
             register_global_key_with_collision_check(self, owner, key, id);
             owner.reserve_global_key(parent, id, key);
         }

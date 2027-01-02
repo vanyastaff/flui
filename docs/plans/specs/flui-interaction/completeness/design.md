@@ -103,7 +103,7 @@ DnD-сессия, `HapticRequest`, запись и наблюдатель. Latch
 |---|---|
 | 0 | `events`, `ids`, `retain` |
 | 1 | `close`, `containment` (импортируют `retain`; модули одного слоя друг друга не называют) |
-| 2 | `pointer`: `hit_test`, `interaction_lane`, `pointer_router`, `pointer_capture`, `mouse_tracker`, `resampler` (из `processing`), `wheel_preferences`, выдача `InputSequenceId` |
+| 2 | `pointer`: `hit_test`, `interaction_lane`, `pointer_router`, `pointer_capture`, `mouse_tracker`, `contact_path`, `wheel_preferences`, выдача `InputSequenceId` |
 | 2 | `focus` (выносится из `routing/`: `focus`, `focus_scope`, `traversal`); `text_input` (`text_input`, `clipboard`) |
 | 3 | `gesture`: `arena`, `recognizers`, `velocity`, `lsq_solver`, `one_euro` (из `processing`; `Velocity` — один путь), `settings`, `details`, `traits` (`DragAxis`), `observability`, DnD-сессии |
 | 4 | `binding` |

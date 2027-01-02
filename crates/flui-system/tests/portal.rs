@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use flui_platform::SystemFailure;
-use flui_platform::capability::{Abandoned, Completion};
+use flui_platform::capability::{AbandonedReason, Completion};
 use flui_platform::launch::{ExternalUri, LaunchError, LaunchResult, LauncherCapability, Scheme};
 use flui_system::dialog::{
     Dialog, DialogError, FileDialogCapability, FileFilter, OpenRequest, OpenResult, PickedFile,
@@ -766,23 +766,26 @@ impl StandIn {
 
 /// What [`settle`] waits on: a launcher's completion or a dialog.
 pub(crate) trait Settles<T: 'static> {
-    fn land(self, f: impl FnMut(Result<T, Abandoned>) + 'static);
+    fn land(self, f: impl FnMut(Result<T, AbandonedReason>) + 'static);
 }
 
 impl<T: 'static> Settles<T> for Completion<T> {
-    fn land(self, f: impl FnMut(Result<T, Abandoned>) + 'static) {
+    fn land(self, f: impl FnMut(Result<T, AbandonedReason>) + 'static) {
         self.on_complete(f);
     }
 }
 
 impl<T: 'static> Settles<T> for Dialog<T> {
-    fn land(self, f: impl FnMut(Result<T, Abandoned>) + 'static) {
+    fn land(self, f: impl FnMut(Result<T, AbandonedReason>) + 'static) {
         self.on_complete(f);
     }
 }
 
 impl Settles<flui_system::grant::GrantResult> for flui_system::grant::Resolving {
-    fn land(self, f: impl FnMut(Result<flui_system::grant::GrantResult, Abandoned>) + 'static) {
+    fn land(
+        self,
+        f: impl FnMut(Result<flui_system::grant::GrantResult, AbandonedReason>) + 'static,
+    ) {
         self.on_complete(f);
     }
 }
@@ -791,8 +794,8 @@ impl Settles<flui_system::grant::GrantResult> for flui_system::grant::Resolving 
 pub(crate) fn settle<T: 'static>(
     host: &mut HeadlessHost,
     pending: impl Settles<T>,
-) -> Result<T, Abandoned> {
-    let slot = outcome_slot::<Result<T, Abandoned>>();
+) -> Result<T, AbandonedReason> {
+    let slot = outcome_slot::<Result<T, AbandonedReason>>();
     let into = Rc::clone(&slot);
     pending.land(move |outcome| *into.borrow_mut() = Some(outcome));
     eventually("the portal answers", Duration::from_secs(10), || {
@@ -1317,7 +1320,8 @@ fn without_a_portal_on_the_bus_the_services_are_unavailable() {
     let launcher = launcher.expect("the launcher is handed out before the bus is asked");
     let uri =
         ExternalUri::try_new("mailto:someone@example.com", &[Scheme::MAILTO]).expect("a mail URI");
-    let answered: Result<LaunchResult, Abandoned> = settle(&mut host, launcher.open_uri(&uri));
+    let answered: Result<LaunchResult, AbandonedReason> =
+        settle(&mut host, launcher.open_uri(&uri));
     assert!(
         matches!(answered, Ok(Err(LaunchError::Unsupported(_)))),
         "{answered:?}"
@@ -1359,7 +1363,7 @@ fn an_installed_portal_that_is_not_running_is_started_first() {
     let launcher = launcher.expect("the portal provides a launcher on Linux");
 
     let uri = ExternalUri::try_new("https://example.com/", &[Scheme::HTTPS]).expect("a web URI");
-    let slot = outcome_slot::<Result<LaunchResult, Abandoned>>();
+    let slot = outcome_slot::<Result<LaunchResult, AbandonedReason>>();
     let into = Rc::clone(&slot);
     launcher
         .open_uri(&uri)
@@ -1501,7 +1505,7 @@ fn a_response_from_another_client_is_not_heard() {
     let dialogs = dialogs.expect("the portal provides dialogs on Linux");
     portal.hold();
 
-    let slot = outcome_slot::<Result<OpenResult, Abandoned>>();
+    let slot = outcome_slot::<Result<OpenResult, AbandonedReason>>();
     let into = Rc::clone(&slot);
     dialogs
         .open(OpenRequest::files())
@@ -1547,7 +1551,7 @@ fn a_portal_that_leaves_before_answering_ends_the_dialog_and_frees_the_window() 
     let dialogs = dialogs.expect("the portal provides dialogs on Linux");
     portal.hold();
 
-    let slot = outcome_slot::<Result<OpenResult, Abandoned>>();
+    let slot = outcome_slot::<Result<OpenResult, AbandonedReason>>();
     let into = Rc::clone(&slot);
     dialogs
         .open(OpenRequest::files())
@@ -1616,7 +1620,7 @@ fn a_launch_past_the_runtimes_bound_on_requests_is_refused_at_once() {
     let mut held = Vec::new();
     let mut refused = None;
     for _ in 0..ATTEMPTS {
-        let slot = outcome_slot::<Result<LaunchResult, Abandoned>>();
+        let slot = outcome_slot::<Result<LaunchResult, AbandonedReason>>();
         let into = Rc::clone(&slot);
         launcher
             .open_uri(&uri)

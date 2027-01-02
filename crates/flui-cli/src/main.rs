@@ -59,19 +59,18 @@ mod https;
 mod interrupt;
 mod keys;
 mod languages;
+mod launch_color;
 mod orientation;
 mod output_lines;
 mod proc;
 mod process_tree;
+mod project_names;
 mod runner;
 mod serve;
 mod skills;
 mod templates;
 #[cfg(test)]
-mod test_cases;
-#[cfg(test)]
 mod testing;
-mod types;
 mod ui;
 mod watch;
 
@@ -868,7 +867,7 @@ pub(crate) enum Template {
     Basic,
     /// The smallest runnable app: one `main` that shows one `Text`
     Empty,
-    /// Reusable widget library (`--lib`): a `StatelessView` plus a widget test
+    /// Reusable widget library (`--lib`): a component plus a widget test
     Widget,
 }
 
@@ -1119,8 +1118,8 @@ fn main() {
                     let Some(name) = name else {
                         unreachable!("name is Some due to previous check")
                     };
-                    let project_name = crate::types::ProjectName::for_new_project(name)?;
-                    let org_id = crate::types::OrganizationId::new(org)?;
+                    let project_name = crate::project_names::ProjectName::for_new_project(name)?;
+                    let org_id = crate::project_names::OrganizationId::new(org)?;
                     commands::create::execute(
                         project_name,
                         org_id,

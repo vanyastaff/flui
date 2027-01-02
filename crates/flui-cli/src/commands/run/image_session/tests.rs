@@ -1,9 +1,9 @@
 use std::path::{Path, PathBuf};
 
-use flui_protocol::reload::{ReloadTier, Reloaded};
+use flui_protocol::reload::{ReloadReply, ReloadTier};
 
 use super::{ImageSession, Project};
-use crate::build::util::environment::rust_host_triple;
+use crate::build::toolchain::environment::rust_host_triple;
 use crate::commands::run::dev_dylib::Plan;
 use crate::commands::run::dev_dylib::tests::{Fixture, id};
 use crate::commands::run::{AppChild, DesktopBuild, Reload, ReloadStrategy as _, stop_and_report};
@@ -113,7 +113,7 @@ fn is_staged_image(session: &ImageSession, image: &Path) -> bool {
 /// The tier `reload` applied.
 fn tier(reload: &Reload) -> ReloadTier {
     match &reload.outcome {
-        Reloaded::Applied { tier, .. } => *tier,
+        ReloadReply::Applied { tier, .. } => *tier,
         other => panic!("the build applied nothing: {other:?}"),
     }
 }
@@ -235,7 +235,7 @@ fn a_failed_dylib_build_is_built_again_by_the_next_edit() {
     let failed = session
         .on_change(std::slice::from_ref(&dep), &mut app.0)
         .expect("the run goes on");
-    assert!(matches!(failed.outcome, Reloaded::Failed(_)));
+    assert!(matches!(failed.outcome, ReloadReply::Failed(_)));
     assert_eq!(app.pid(), pid, "a failed build leaves the app running");
     std::fs::write(&dep, source.replace("{ 1 }", "{ 3 }")).expect("fix the dependency");
     let rebuilt = session
@@ -269,8 +269,8 @@ fn a_file_outside_the_library_sources_or_one_cargo_reads_is_a_dependency_change(
             .chain(
                 [fixture.root.join("dep/src/lib.rs")].map(|path| super::canonical_or_given(&path)),
             )
-            .map(|path| super::placement::Changed::Dependency { path })
-            .collect::<Vec<super::placement::Changed>>()
+            .map(|path| super::placement::NonSourceChange::Dependency { path })
+            .collect::<Vec<super::placement::NonSourceChange>>()
     };
     let mut paths = read_by_cargo.to_vec();
     paths.extend([
@@ -320,7 +320,7 @@ fn a_file_the_image_read_is_a_read_change() {
     let notes = super::canonical_or_given(&fixture.app().join("src/notes.txt"));
     assert_eq!(
         session.changes(&[notes.clone(), fixture.app().join("src/scratch.txt")]),
-        [super::placement::Changed::Read { path: notes }]
+        [super::placement::NonSourceChange::Read { path: notes }]
     );
 }
 
@@ -360,7 +360,7 @@ fn an_image_against_a_dylib_the_process_did_not_start_with_replaces_it() {
     )
     .expect("break the image");
     let failed = session.restart(&mut app.0).expect("the run goes on");
-    assert!(matches!(failed.outcome, Reloaded::Failed(_)));
+    assert!(matches!(failed.outcome, ReloadReply::Failed(_)));
     assert_eq!(app.pid(), pid, "a failed build leaves the app running");
     std::fs::write(&lib, &source).expect("fix the library");
     let rebuilt = session
@@ -466,7 +466,7 @@ fn a_dylib_past_the_export_table_runs_the_static_build_until_the_dependencies_ch
         matches!(
             session.fallback,
             Some(super::Fallback {
-                why: super::Unserved::Dylib(_),
+                why: super::ImageUnavailable::Dylib(_),
                 ..
             })
         ),
@@ -606,7 +606,7 @@ fn an_edit_of_the_sources_runs_the_recorded_compile() {
         .on_change(&[edit_body(&fixture, 2)], &mut app.0)
         .expect("the run goes on");
     assert!(
-        matches!(failed.outcome, Reloaded::Failed(_)),
+        matches!(failed.outcome, ReloadReply::Failed(_)),
         "{:?}",
         failed.outcome
     );
@@ -723,7 +723,7 @@ fn the_cause_of_a_fallback_restart_reaches_the_report() {
         ProcessFallback, ReloadReason, RestartFailureKind, UnappliedSetting, ViewsBehind,
     };
 
-    use crate::agent::reload_outcome::Settled;
+    use crate::agent::reload_outcome::ReloadDisposition;
     use crate::commands::run::{Cause, report_reload};
 
     let edit = ReloadReason::Bodies {
@@ -744,7 +744,7 @@ fn the_cause_of_a_fallback_restart_reaches_the_report() {
     ] {
         let mut restarts = Vec::new();
         let reload = super::settled_reload(
-            Settled::RestartProcess(fallback.clone()),
+            ReloadDisposition::RestartProcess(fallback.clone()),
             Vec::new(),
             Some(edit.clone()),
             |why| {
@@ -761,20 +761,20 @@ fn the_cause_of_a_fallback_restart_reaches_the_report() {
         let report = report_reload(reload, &Cause::Requested, std::time::Instant::now());
         assert_eq!(
             report.outcome,
-            Reloaded::applied(ReloadTier::ProcessRestart)
+            ReloadReply::applied(ReloadTier::ProcessRestart)
         );
         assert_eq!(report.reason, Some(edit.clone()), "the edit's reason stays");
         assert_eq!(report.fallback, Some(fallback));
     }
 
     let applied = super::settled_reload(
-        Settled::Applied(Reloaded::reassembled(ViewsBehind::new())),
+        ReloadDisposition::Applied(ReloadReply::reassembled(ViewsBehind::new())),
         Vec::new(),
         Some(edit),
         |_| panic!("an applied image restarts nothing"),
     )
     .expect("an applied image reports");
     let report = report_reload(applied, &Cause::Requested, std::time::Instant::now());
-    assert_eq!(report.outcome, Reloaded::reassembled(ViewsBehind::new()));
+    assert_eq!(report.outcome, ReloadReply::reassembled(ViewsBehind::new()));
     assert_eq!(report.fallback, None);
 }

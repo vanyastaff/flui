@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use flui_driver::trace::{Difference, GapRow, Row, Shown, Step, Trace};
+use flui_driver::trace::{Difference, GapRow, Row, Step, Trace, WindowEvidence};
 
 use flui_protocol::tree::{Tree, outline};
 use serde_json::{Value, json};
@@ -135,7 +135,7 @@ fn line(text: &str) -> String {
 
 /// What a window held at one moment, as far as the trace reads.
 struct Moment<'a> {
-    shown: &'a Shown,
+    window_evidence: &'a WindowEvidence,
     tree: Option<Tree>,
     picture: Option<PathBuf>,
     /// Why a part of it does not read: a trace is a directory, which a copy may lack files of.
@@ -143,14 +143,14 @@ struct Moment<'a> {
 }
 
 impl<'a> Moment<'a> {
-    fn read(trace: &Trace, shown: &'a Shown) -> Self {
-        let tree = trace.tree(shown);
-        let picture = shown.picture.as_deref();
+    fn read(trace: &Trace, window_evidence: &'a WindowEvidence) -> Self {
+        let tree = trace.tree(window_evidence);
+        let picture = window_evidence.picture.as_deref();
         let picture = picture.map(|name| trace.evidence(name)).transpose();
         let unread = tree.as_ref().err().or(picture.as_ref().err());
         let unread = unread.map(ToString::to_string);
         Self {
-            shown,
+            window_evidence,
             tree: tree.unwrap_or_default(),
             picture: picture.unwrap_or_default(),
             unread,
@@ -161,12 +161,12 @@ impl<'a> Moment<'a> {
     /// the trace lacks the elements of either.
     fn difference_to(&self, after: &Self) -> Option<Difference> {
         let (was, is) = (self.tree.as_ref()?, after.tree.as_ref()?);
-        Difference::between((self.shown, was), (after.shown, is))
+        Difference::between((self.window_evidence, was), (after.window_evidence, is))
     }
 
     fn to_json(&self) -> Value {
         json!({
-            "window": self.shown.window,
+            "window": self.window_evidence.window,
             "outline": self.tree.as_ref().map(|tree| outline(&tree.nodes)),
             "truncated": self.tree.as_ref().map(|tree| tree.truncated),
             "picture": self.picture.as_ref().map(|file| file.display().to_string()),
@@ -200,7 +200,7 @@ impl<'a> Moment<'a> {
 }
 
 fn one(trace: &Trace, step: &Step<'_>) -> CliResult<()> {
-    let read = |shown| Moment::read(trace, shown);
+    let read = |window_evidence| Moment::read(trace, window_evidence);
     let before = step.before.map(read);
     let after = step.after().map(read);
     let both = before.as_ref().zip(after.as_ref());
@@ -244,7 +244,7 @@ fn one(trace: &Trace, step: &Step<'_>) -> CliResult<()> {
     }
     match &before {
         Some(before) => {
-            let _ = writeln!(text, "\n{} before the step:", before.shown.window);
+            let _ = writeln!(text, "\n{} before the step:", before.window_evidence.window);
             text.push_str(&before.text());
         }
         None => text.push_str("\nThe trace does not say what the window showed before the step\n"),
@@ -267,9 +267,13 @@ fn one(trace: &Trace, step: &Step<'_>) -> CliResult<()> {
     } else if let Some(after) = &after {
         let is_another = before
             .as_ref()
-            .is_some_and(|before| before.shown.window != after.shown.window);
+            .is_some_and(|before| before.window_evidence.window != after.window_evidence.window);
         let another = if is_another { ", another window" } else { "" };
-        let _ = writeln!(text, "\n{} after the step{another}:", after.shown.window);
+        let _ = writeln!(
+            text,
+            "\n{} after the step{another}:",
+            after.window_evidence.window
+        );
         text.push_str(&after.text());
     }
     answer::to_stdout(&text)

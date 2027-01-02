@@ -15,8 +15,8 @@
 //! of the walk. A node whose paint panicked is asked for no effect, transform or clip: it is the
 //! filled box the frame shows (ADR-0478).
 
-use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Point, Rect};
+use flui_foundation::{RenderId, ensure_stack};
 use flui_layer::TrackTime;
 
 use crate::input_regions::map_rect;
@@ -26,7 +26,6 @@ use crate::traits::with_move;
 use super::PipelineOwner;
 use super::paint::painted_box;
 use super::placement::PresentedPlacement;
-use super::subtree_arena::ensure_stack;
 
 /// The protocol a [`PresentedNode`] lays out under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -71,7 +70,7 @@ pub struct PresentedNode {
 
 /// The state the walk threads from a node to its children.
 #[derive(Clone, Copy)]
-struct Inherited {
+struct InheritedState {
     parent: Option<RenderId>,
     slot: usize,
     placement: PresentedPlacement,
@@ -104,25 +103,30 @@ impl PipelineOwner {
         let Some(placement) = self.root_placement(root) else {
             return nodes;
         };
-        let inherited = Inherited {
+        let inherited_state = InheritedState {
             parent: None,
             slot: 0,
             placement,
             opacity: 1.0,
             at,
         };
-        self.collect_presented(root, inherited, &mut nodes);
+        self.collect_presented(root, inherited_state, &mut nodes);
         nodes
     }
 
-    fn collect_presented(&self, id: RenderId, inherited: Inherited, out: &mut Vec<PresentedNode>) {
-        ensure_stack(|| self.collect_presented_impl(id, inherited, out));
+    fn collect_presented(
+        &self,
+        id: RenderId,
+        inherited_state: InheritedState,
+        out: &mut Vec<PresentedNode>,
+    ) {
+        ensure_stack(|| self.collect_presented_impl(id, inherited_state, out));
     }
 
     fn collect_presented_impl(
         &self,
         id: RenderId,
-        inherited: Inherited,
+        inherited_state: InheritedState,
         out: &mut Vec<PresentedNode>,
     ) {
         let Some(node) = self.render_tree.get(id) else {
@@ -140,10 +144,10 @@ impl PipelineOwner {
         // The node's own drawing is placed under its drawn transform (its effect layer, or an
         // offset its paint applies itself); its children reach theirs through the step to each
         // below. Its depth goes with the placement, which takes none.
-        let mut content = inherited.placement.transform;
+        let mut content = inherited_state.placement.transform;
         let effects = if hole { None } else { node.paint_effects() };
         let tracked = (effects.as_ref())
-            .and_then(|effects| effects.tracked_matrix(inherited.at))
+            .and_then(|effects| effects.tracked_matrix(inherited_state.at))
             .and_then(|matrix| with_move(Some(matrix), node.own_move()));
         if !hole && let Some(own) = tracked.or_else(|| drawn_transform(node, size)) {
             content *= own;
@@ -152,9 +156,9 @@ impl PipelineOwner {
         let Ok(rect) = map_rect(&content, own_box) else {
             return;
         };
-        let opacity = inherited.opacity
-            * (effects.as_ref()).map_or(1.0, |effects| effects.shown_alpha(inherited.at));
-        let visible = inherited
+        let opacity = inherited_state.opacity
+            * (effects.as_ref()).map_or(1.0, |effects| effects.shown_alpha(inherited_state.at));
+        let visible = inherited_state
             .placement
             .clip
             .intersect(&rect)
@@ -165,8 +169,8 @@ impl PipelineOwner {
         };
         out.push(PresentedNode {
             id,
-            parent: inherited.parent,
-            slot: inherited.slot,
+            parent: inherited_state.parent,
+            slot: inherited_state.slot,
             name: node.kind(),
             kind,
             rect,
@@ -194,14 +198,14 @@ impl PipelineOwner {
                 (id, node),
                 slot,
                 (child_id, child),
-                inherited.placement,
+                inherited_state.placement,
                 tracked,
             ) else {
                 continue;
             };
             self.collect_presented(
                 child_id,
-                Inherited {
+                InheritedState {
                     parent: Some(id),
                     slot,
                     placement,
@@ -211,7 +215,7 @@ impl PipelineOwner {
                     } else {
                         opacity * scope_opacity
                     },
-                    at: inherited.at,
+                    at: inherited_state.at,
                 },
                 out,
             );

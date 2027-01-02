@@ -14,7 +14,7 @@ use flui_native::input::assembly::{
     ClickSettings, ContactRegistry, ContactScroll, NativeClock, NativeContact, NativeReading,
     NativeSurface, RawPoint, ReadingAction, ReadingTime, decode,
 };
-use flui_native::journal::capture::{CaptureGuard, CaptureSource, Captured, capture};
+use flui_native::journal::capture::{CaptureGuard, CaptureSource, CapturedCall, capture};
 use flui_platform::input::keyboard::Modifiers;
 use flui_platform::input::pointer::{
     PointerButton, PointerEvent, PointerKind, ScrollDelta, ScrollInversion, ScrollPrecision,
@@ -522,8 +522,8 @@ pub fn a_registry_reports_to_its_own_capture_while_it_lives() {
     let calls: Arc<CrossThreadMutex<Vec<(u8, u32)>>> = Arc::default();
     let sink = |name: u8| {
         let calls = Arc::clone(&calls);
-        move |source: CaptureSource, call: Captured<'_>| {
-            if matches!(call, Captured::Reading(_)) {
+        move |source: CaptureSource, call: CapturedCall<'_>| {
+            if matches!(call, CapturedCall::Reading(_)) {
                 calls.lock().push((name, source.0));
             }
         }
@@ -561,7 +561,7 @@ pub fn a_panicking_sink_ends_its_capture_and_leaves_the_registry_unchanged() {
         let _owned = &flag;
         count.fetch_add(1, Ordering::Relaxed);
         assert!(
-            !matches!(call, Captured::Reading(_)),
+            !matches!(call, CapturedCall::Reading(_)),
             "the sink refuses readings"
         );
     });
@@ -595,13 +595,13 @@ pub fn a_sink_may_release_or_replace_its_capture_from_inside_a_call() {
         Arc::clone(&calls),
     );
     *held.lock() = Some(capture(move |source, call| {
-        if !matches!(call, Captured::Reading(_)) {
+        if !matches!(call, CapturedCall::Reading(_)) {
             return;
         }
         log.lock().push((1, source.0));
         let log = Arc::clone(&log);
         *swap.lock() = Some(capture(move |source, call| {
-            if matches!(call, Captured::Reading(_)) {
+            if matches!(call, CapturedCall::Reading(_)) {
                 log.lock().push((2, source.0));
             }
         }));
@@ -621,14 +621,14 @@ pub fn a_sink_may_release_or_replace_its_capture_from_inside_a_call() {
 /// What a line sink was handed: each line with its stream, whether it was a setup line, and its
 /// two forms.
 #[derive(Default)]
-struct Seen {
+struct SinkLog {
     wants: Forms,
     lines: Vec<(u32, bool, Option<wire::Line>, Option<wire::Line>)>,
     lost: Vec<u32>,
 }
 
 #[derive(Clone)]
-struct Shared(Arc<CrossThreadMutex<Seen>>);
+struct Shared(Arc<CrossThreadMutex<SinkLog>>);
 
 impl LineSink for Shared {
     fn wants(&self) -> Forms {
@@ -662,15 +662,15 @@ pub fn a_line_capture_sends_each_stream_s_header_then_its_rows_in_the_forms_aske
             },
             Forms::default(),
         ] {
-            let shared = Shared(Arc::new(CrossThreadMutex::new(Seen {
+            let shared = Shared(Arc::new(CrossThreadMutex::new(SinkLog {
                 wants,
-                ..Seen::default()
+                ..SinkLog::default()
             })));
             let capture = capture_lines(original.header.backend, shared.clone());
             original.replay().expect("a registry's recording replays");
             drop(capture);
-            let seen = std::mem::take(&mut *shared.0.lock());
-            assert!(seen.lost.is_empty(), "{name}: {:?}", seen.lost);
+            let sink_log = std::mem::take(&mut *shared.0.lock());
+            assert!(sink_log.lost.is_empty(), "{name}: {:?}", sink_log.lost);
 
             let mut header = original.header.clone();
             header.provenance = None;
@@ -691,7 +691,7 @@ pub fn a_line_capture_sends_each_stream_s_header_then_its_rows_in_the_forms_aske
             if original.rows.is_empty() {
                 expected.clear();
             }
-            assert_eq!(seen.lines, expected, "{name}, wanting {wants:?}");
+            assert_eq!(sink_log.lines, expected, "{name}, wanting {wants:?}");
         }
     }
 }

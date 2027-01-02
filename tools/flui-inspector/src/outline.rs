@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use flui::widgets::TreeNodeSource;
 
-use crate::tree::{Handle, Listed, Tree};
+use crate::tree::{Handle, ListedNodes, Tree};
 
 /// A tree as it is listed.
 #[derive(Debug)]
@@ -37,12 +37,12 @@ pub(crate) struct Chain {
 }
 
 impl Outline {
-    /// The nodes `listed` of `tree`.
-    pub(crate) fn new(tree: Arc<Tree>, listed: Listed) -> Self {
+    /// The nodes `listed_nodes` of `tree`.
+    pub(crate) fn new(tree: Arc<Tree>, listed_nodes: ListedNodes) -> Self {
         let count = tree.len();
-        let is_listed = |at: usize| match listed {
-            Listed::All => true,
-            Listed::Own => tree.item(at).is_own,
+        let is_listed = |at: usize| match listed_nodes {
+            ListedNodes::All => true,
+            ListedNodes::Own => tree.item(at).is_own,
         };
         // The listed node closest above each, and how many have it as theirs.
         let mut above: Vec<Option<usize>> = Vec::with_capacity(count);

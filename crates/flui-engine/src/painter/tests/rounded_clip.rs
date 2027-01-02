@@ -598,7 +598,9 @@ fn a_slot_is_near_the_area_of_its_shape_at_a_corner() {
             let rendered = stage
                 .frame(|painter| {
                     // A moving frame fits nothing to the device grid.
-                    painter.state.concat(&place, flui_layer::Motion::Moving);
+                    painter
+                        .state
+                        .concat(&place, flui_layer::TransformMotion::Moving);
                     let [tl, tr, br, bl] = corners.map(|(x, y)| Radius::elliptical(x, y));
                     if row.superellipse {
                         painter.clip_rsuperellipse(
@@ -833,9 +835,13 @@ fn a_rounded_clip_of_any_size_cuts_where_its_corners_are() {
             * Matrix4::translation(-30.3, -30.7, 0.0);
         stage
             .frame(|painter| {
-                painter.state.concat(&place, flui_layer::Motion::Moving);
+                painter
+                    .state
+                    .concat(&place, flui_layer::TransformMotion::Moving);
                 painter.clip_rrect(RRect::from_rect_circular(bounds, radius), Clip::AntiAlias);
-                painter.state.concat(&back, flui_layer::Motion::Moving);
+                painter
+                    .state
+                    .concat(&back, flui_layer::TransformMotion::Moving);
                 painter.draw_rect(
                     Rect::from_ltrb(-8.0, -8.0, 72.0, 72.0),
                     &Paint::fill(Color::WHITE).with_anti_alias(false),
@@ -933,10 +939,14 @@ fn a_rounded_clip_squeezed_to_a_line_leaves_nothing_beside_it() {
                     let place = Matrix4::translation(48.3, 48.7, 0.0)
                         * Matrix4::rotation_z(angle)
                         * Matrix4::scaling(squeezed, 1.0, 1.0);
-                    painter.state.concat(&place, flui_layer::Motion::Moving);
+                    painter
+                        .state
+                        .concat(&place, flui_layer::TransformMotion::Moving);
                     painter.clip_rrect(shape, Clip::AntiAlias);
                     let back = Matrix4::scaling(squeezed.recip(), 1.0, 1.0);
-                    painter.state.concat(&back, flui_layer::Motion::Moving);
+                    painter
+                        .state
+                        .concat(&back, flui_layer::TransformMotion::Moving);
                     painter.draw_rect(
                         Rect::from_ltrb(-96.0, -96.0, 96.0, 96.0),
                         &Paint::fill(Color::WHITE).with_anti_alias(false),
@@ -1385,7 +1395,7 @@ fn a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip() {
         (IN_A_ZOOM, |painter| {
             painter.state.concat(
                 &Matrix4::scaling(1.31, 1.27, 1.0),
-                flui_layer::Motion::Moving,
+                flui_layer::TransformMotion::Moving,
             );
         }),
     ];
@@ -1745,7 +1755,9 @@ fn hard_clips_side_by_side_draw_each_pixel_once() {
                 * Matrix4::scaling(scale, scale, 1.0);
             let strips = stage
                 .frame(|painter| {
-                    painter.state.concat(&turn, flui_layer::Motion::Moving);
+                    painter
+                        .state
+                        .concat(&turn, flui_layer::TransformMotion::Moving);
                     for sides in SIDES.windows(2) {
                         painter.save();
                         let strip = Rect::from_ltrb(sides[0], -20.0, sides[1], 20.0);
@@ -1862,7 +1874,9 @@ fn a_hard_rounded_clip_beside_a_hard_rectangle_draws_each_pixel_once() {
                 };
                 let pair = stage
                     .frame(|painter| {
-                        painter.state.concat(&turn, flui_layer::Motion::Moving);
+                        painter
+                            .state
+                            .concat(&turn, flui_layer::TransformMotion::Moving);
                         for round in [false, true] {
                             painter.save();
                             match (round, superellipse) {
@@ -1947,7 +1961,9 @@ fn a_hard_corner_leaves_out_the_centres_on_its_open_sides() {
                     };
                     // In motion and scaled, no edge is fitted to whole pixels.
                     let turn = turn * Matrix4::scaling(2.0, 2.0, 1.0);
-                    painter.state.concat(&turn, flui_layer::Motion::Moving);
+                    painter
+                        .state
+                        .concat(&turn, flui_layer::TransformMotion::Moving);
                     if superellipse {
                         painter.clip_rsuperellipse(
                             RSuperellipse::from_rect_circular(shape, radius / 2.0),

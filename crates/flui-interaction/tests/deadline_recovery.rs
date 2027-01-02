@@ -1254,7 +1254,7 @@ fn nested_public_verdict_operation(
 }
 
 #[test]
-fn nested_public_abandon_destroys_after_an_incoming_failure_then_retires_normally_next_operation() {
+fn abandon_after_a_failure_destroys_then_the_next_retires() {
     nested_public_verdict_operation(NestedVerdictAction::Abandon, true, NestedVerdictFault::None);
 }
 
@@ -1288,7 +1288,7 @@ fn nested_public_verdict_healthy_retirement_remains() {
 }
 
 #[test]
-fn nested_public_resolve_destroys_after_an_incoming_failure_then_retires_normally_next_operation() {
+fn resolve_after_a_failure_destroys_then_the_next_retires() {
     for fault in [
         NestedVerdictFault::None,
         NestedVerdictFault::RetirementThenCallback,
@@ -1316,8 +1316,7 @@ fn nested_public_resolve_retirement_precedes_later_callback_failure() {
 }
 
 #[test]
-fn nested_public_held_release_destroys_after_an_incoming_failure_then_retires_normally_next_operation()
- {
+fn held_release_after_a_failure_destroys_then_the_next_retires() {
     for fault in [
         NestedVerdictFault::None,
         NestedVerdictFault::RetirementThenCallback,

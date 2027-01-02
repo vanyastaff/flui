@@ -63,6 +63,39 @@ pub enum PathCommand {
     Close,
 }
 
+/// Shared Bézier curve storage and its lazily computed tight bounding box.
+#[derive(Default)]
+struct PathCurves {
+    bez: kurbo::BezPath,
+    bounds: OnceLock<Rect<f64>>,
+}
+
+impl Clone for PathCurves {
+    fn clone(&self) -> Self {
+        Self {
+            bez: self.bez.clone(),
+            bounds: OnceLock::new(),
+        }
+    }
+}
+
+impl PathCurves {
+    fn new(bez: kurbo::BezPath) -> Self {
+        Self {
+            bez,
+            bounds: OnceLock::new(),
+        }
+    }
+
+    #[inline]
+    fn bounds(&self) -> Rect<f64> {
+        *self.bounds.get_or_init(|| {
+            let bounds = self.bez.bounding_box();
+            Rect::from_ltrb(bounds.x0, bounds.y0, bounds.x1, bounds.y1)
+        })
+    }
+}
+
 /// A vector shape: contours of lines and Bézier curves, filled by a [`PathFillType`].
 ///
 /// A contour left open is closed implicitly when the path is filled or hit-tested, and a
@@ -88,7 +121,7 @@ pub struct Path {
     /// The curves, shared by every clone made after they exist until one of them is
     /// edited. Unset until the first read, which builds `hint`'s shape moved by `offset`
     /// (no elements for no hint), so an unread shape allocates nothing.
-    curves: OnceLock<Arc<kurbo::BezPath>>,
+    curves: OnceLock<Arc<PathCurves>>,
 
     /// The shape a constructor built, where it built it, until any further edit.
     hint: ShapeHint,
@@ -147,6 +180,9 @@ fn from_kurbo(point: kurbo::Point) -> Point<f64> {
     Point::new(point.x, point.y)
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Path>() == 144);
+
 impl Path {
     /// Creates an empty path with the default fill type (non-zero).
     #[must_use]
@@ -180,7 +216,7 @@ impl Path {
         }
         let curves = Self::build(hint, Offset::ZERO);
         Self {
-            finite: elements_are_finite(curves.elements()),
+            finite: elements_are_finite(curves.bez.elements()),
             curves: OnceLock::from(curves),
             ..path
         }
@@ -188,7 +224,7 @@ impl Path {
 
     /// The curves of `hint`'s shape as its constructor's builders lay them down, moved by
     /// `offset` as [`Self::translate`] moves built curves.
-    fn build(hint: ShapeHint, offset: Offset<f64>) -> Arc<kurbo::BezPath> {
+    fn build(hint: ShapeHint, offset: Offset<f64>) -> Arc<PathCurves> {
         let mut path = Self::new();
         match hint {
             ShapeHint::None => {}
@@ -200,15 +236,21 @@ impl Path {
         let mut built = path.curves.into_inner().unwrap_or_default();
         if offset != Offset::ZERO {
             // The path is this function's own and was never cloned: moved in place.
-            Arc::make_mut(&mut built).apply_affine(Affine::translate((offset.dx, offset.dy)));
+            let inner = Arc::make_mut(&mut built);
+            let _ = inner.bounds.take();
+            inner
+                .bez
+                .apply_affine(Affine::translate((offset.dx, offset.dy)));
         }
         built
     }
 
     /// The curves, built on the first read of a path that left them unbuilt.
     fn geometry(&self) -> &kurbo::BezPath {
-        self.curves
+        &self
+            .curves
             .get_or_init(|| Self::build(self.hint, self.offset))
+            .bez
     }
 
     /// Feeds what the path draws to a display list's fingerprint, as equality
@@ -342,7 +384,9 @@ impl Path {
         // The cell holds the curves built above; they are copied out of the clones that
         // share them.
         let mut curves = self.curves.take().unwrap_or_default();
-        let geometry = Arc::make_mut(&mut curves);
+        let inner = Arc::make_mut(&mut curves);
+        let _ = inner.bounds.take();
+        let geometry = &mut inner.bez;
         let before = geometry.elements().len();
         change(geometry);
         let elements = geometry.elements();
@@ -410,7 +454,7 @@ impl Path {
     #[inline]
     pub fn is_empty(&self) -> bool {
         match self.curves.get() {
-            Some(geometry) => geometry.elements().is_empty(),
+            Some(curves) => curves.bez.elements().is_empty(),
             None => self.hint == ShapeHint::None,
         }
     }
@@ -429,11 +473,10 @@ impl Path {
         if self.is_empty() {
             return Rect::ZERO;
         }
-        let Some(geometry) = self.curves.get() else {
+        let Some(curves) = self.curves.get() else {
             return self.shape().bounds();
         };
-        let bounds = geometry.bounding_box();
-        Rect::from_ltrb(bounds.x0, bounds.y0, bounds.x1, bounds.y1)
+        curves.bounds()
     }
 
     /// A copy of this path moved by `offset`.
@@ -458,7 +501,7 @@ impl Path {
         path.apply_affine(Affine::translate((offset.dx, offset.dy)));
         Self {
             finite: elements_are_finite(path.elements()),
-            curves: OnceLock::from(Arc::new(path)),
+            curves: OnceLock::from(Arc::new(PathCurves::new(path))),
             hint: shape,
             offset: Offset::ZERO,
             fill_type: self.fill_type,
@@ -473,7 +516,7 @@ impl Path {
     pub(super) fn from_bezpath_internal(geometry: kurbo::BezPath, fill_type: PathFillType) -> Self {
         Self {
             finite: elements_are_finite(geometry.elements()),
-            curves: OnceLock::from(Arc::new(geometry)),
+            curves: OnceLock::from(Arc::new(PathCurves::new(geometry))),
             hint: ShapeHint::None,
             offset: Offset::ZERO,
             fill_type,
@@ -802,5 +845,33 @@ mod tests {
             path.is_finite(),
             "large finite conic weight must not overflow to Inf/NaN"
         );
+    }
+
+    #[test]
+    fn cached_compute_bounds_invalidates_on_in_place_and_shared_edits() {
+        let mut path = Path::new();
+        path.move_to(Point::new(10.0, 20.0));
+        path.cubic_to(
+            Point::new(30.0, 80.0),
+            Point::new(70.0, 80.0),
+            Point::new(90.0, 20.0),
+        );
+        let initial = path.compute_bounds();
+        assert_eq!(initial.left(), 10.0);
+        assert_eq!(initial.right(), 90.0);
+        assert_eq!(path.compute_bounds(), initial);
+
+        // Mutating while `Arc::strong_count == 1` must clear the cached bounds in place.
+        path.line_to(Point::new(250.0, 300.0));
+        let grown = path.compute_bounds();
+        assert_eq!(grown.right(), 250.0);
+        assert_eq!(grown.bottom(), 300.0);
+
+        // Mutating a clone detaches copy-on-write without disturbing the original's cached box.
+        let mut branched = path.clone();
+        branched.line_to(Point::new(500.0, 600.0));
+        assert_eq!(path.compute_bounds(), grown);
+        assert_eq!(branched.compute_bounds().right(), 500.0);
+        assert_eq!(branched.compute_bounds().bottom(), 600.0);
     }
 }

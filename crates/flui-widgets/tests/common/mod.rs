@@ -1,11 +1,23 @@
-//! Thin re-export of the canonical headless harness.
-//!
-//! The harness itself lives in [`flui_testing::widgets`], so that
-//! `flui-material` and `flui-cupertino` share the exact same
-//! mount/pointer/clock machinery instead of drifted copies. Test files keep
-//! importing through `crate::common::…`; only the definition moved.
+//! What several test files of this crate share: how a view is mounted, and the reads of a frame that
+//! have no name in `flui_testing`.
 
-pub use flui_testing::widgets::*;
+#[allow(
+    unused_imports,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+pub use flui_testing::fixture::{ProbeSignals, SignalProbe};
+
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+pub mod owned_window;
+
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+pub mod article_routes;
 
 #[allow(
     dead_code,
@@ -91,21 +103,6 @@ pub fn pager_alternatives() -> flui_widgets::GestureAlternatives {
     .expect("two labelled commands")
 }
 
-/// The byte range a `RenderParagraph` paints highlighted, read from its typed
-/// `selection_start` / `selection_end` fields; `None` when it paints no selection.
-#[allow(
-    dead_code,
-    reason = "each integration-test binary includes this module and uses a different subset of it"
-)]
-pub fn painted_selection(
-    laid: &LaidOut,
-    paragraph: flui_foundation::RenderId,
-) -> Option<std::ops::Range<usize>> {
-    let node = laid.render_node(paragraph);
-    let end = |name| usize::try_from(node.get::<u64>(name).ok()?).ok();
-    Some(end("selection_start")?..end("selection_end")?)
-}
-
 /// The `RenderConstrainedBox`es (a `SizedBox`, a `ConstrainedBox`) of a view mounted under a
 /// `flui_testing::fixture::Constrain`, in tree order: every one in the frame but the first,
 /// which is the fixture's own.
@@ -159,6 +156,23 @@ pub fn in_window(
     Tester::mount_in(view, TestWindow::new(WindowSpec::new(width, height)))
 }
 
+/// `view` in a window of `width` by `height`, with what it started at mount come to rest.
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+#[track_caller]
+#[must_use]
+pub fn settled_in_window(
+    view: impl flui_view::IntoView,
+    width: u32,
+    height: u32,
+) -> flui_testing::scenario::Tester {
+    let mut t = in_window(view, width, height);
+    t.wait_settled();
+    t
+}
+
 /// How many views of type `V` the tree holds, by the name the inspector gives them.
 #[allow(
     dead_code,
@@ -167,6 +181,15 @@ pub fn in_window(
 pub fn mounted_views<V>(t: &mut flui_testing::scenario::Tester) -> usize {
     let name = std::any::type_name::<V>();
     let kind = name.rsplit("::").next().unwrap_or(name);
+    mounted_kind(t, kind)
+}
+
+/// How many live elements hold a view of the type named `kind`.
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+pub fn mounted_kind(t: &mut flui_testing::scenario::Tester, kind: &str) -> usize {
     let tree = t.inspect_widget_tree(flui_protocol::inspect::InspectLevel::Summary);
     assert!(!tree.truncated, "the whole tree is read");
     tree.nodes.iter().filter(|node| node.kind == kind).count()
@@ -196,6 +219,17 @@ pub fn texts_at(
         .collect::<Vec<_>>()
 }
 
+/// `view` as small as it asks to be, at the top left of the window: a root fills it otherwise.
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+#[must_use]
+pub fn at_the_corner(view: impl flui_view::IntoView) -> flui_testing::fixture::Constrain {
+    flui_testing::fixture::Constrain::loose(flui_foundation::geometry::Size::new(4000.0, 4000.0))
+        .child(view)
+}
+
 /// `view` at the size it asks for, up to `side` logical pixels each way, at the top left of the
 /// tester's window.
 #[allow(
@@ -218,7 +252,7 @@ pub fn loosely(view: impl flui_view::IntoView, side: f64) -> flui_testing::scena
     reason = "each integration-test binary includes this module and uses a different subset of it"
 )]
 pub struct Registry {
-    pub driver: flui_animation::__runtime::VsyncDriver,
+    pub driver: flui_animation::__runtime::AnimationRegistryDriver,
     pub clock: flui_animation::MotionClock,
     at: std::time::Duration,
 }
@@ -230,14 +264,14 @@ pub struct Registry {
 impl Registry {
     pub fn new() -> Self {
         Self {
-            driver: flui_animation::__runtime::VsyncDriver::new(),
+            driver: flui_animation::__runtime::AnimationRegistryDriver::new(),
             clock: flui_animation::MotionClock::new(),
             at: std::time::Duration::ZERO,
         }
     }
 
-    pub fn vsync(&self) -> flui_animation::Vsync {
-        self.driver.vsync().clone()
+    pub fn animation_registry(&self) -> flui_animation::AnimationRegistry {
+        self.driver.registry().clone()
     }
 
     /// One tick of the registry `after` the last, and the window's frame that shows it.
@@ -246,4 +280,150 @@ impl Registry {
         self.driver.tick_all(&self.clock.frame(self.at));
         t.pump_for(after);
     }
+}
+
+/// The width of every sized box the frame lays out, in tree order.
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+pub fn box_widths(t: &mut flui_testing::scenario::Tester) -> Vec<f64> {
+    t.frame()
+        .render_all::<flui_rendering::layout::Mounted<flui_objects::RenderConstrainedBox>>()
+        .into_iter()
+        .filter_map(|geometry| geometry.size)
+        .map(|size| size.width)
+        .collect()
+}
+
+/// Added to the clock of a tester just mounted before times that 60 Hz meets are read off the window:
+/// the mount leaves the clock at 32 ms, and the tick of the display at 33.3 ms is due 0.12 ms late.
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+pub const TICK_DUE: std::time::Duration = std::time::Duration::from_micros(1_600);
+
+/// The opacity the window shows a rectangle of `color` at; `None` where it shows none.
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+pub fn fill_opacity(
+    t: &mut flui_testing::scenario::Tester,
+    color: flui_painting::styling::Color,
+) -> Option<f64> {
+    let shown = t.frame().shown_commands();
+    shown.iter().find_map(|shown| match &shown.command.op {
+        flui_painting::DrawOp::Rect { paint, .. } if paint.color == color => Some(shown.opacity),
+        _ => None,
+    })
+}
+
+/// The size of each image the window draws, in paint order.
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+pub fn drawn_image_sizes(
+    t: &mut flui_testing::scenario::Tester,
+) -> Vec<flui_foundation::geometry::Size> {
+    let drawn = t.frame().draw_list();
+    drawn
+        .iter()
+        .filter_map(|command| match &command.op {
+            flui_painting::DrawOp::ImageRegion { region, .. } => {
+                Some(command.payload(*region).dst.size())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A field in a window whose input method reads and edits it through its store, as the text
+/// services of Windows, macOS and iOS do. `platform` is the one whose conventions it follows.
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+#[track_caller]
+#[must_use]
+pub fn served_on(
+    view: impl flui_view::IntoView,
+    platform: impl Into<Option<flui_platform::TargetPlatform>>,
+) -> flui_testing::scenario::Tester {
+    use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
+
+    let mut spec = WindowSpec::default();
+    if let Some(platform) = platform.into() {
+        spec = spec.platform(platform);
+    }
+    let window =
+        TestWindow::new(spec).text_services(flui_platform::text::store::SelectionUi::Field);
+    Tester::mount_in(view, window)
+}
+
+/// [`served_on`], in a window that follows no platform's conventions.
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+#[track_caller]
+#[must_use]
+pub fn served(view: impl flui_view::IntoView) -> flui_testing::scenario::Tester {
+    served_on(view, None)
+}
+
+/// Whether the last frame drew `text` as a text of its own.
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+#[track_caller]
+pub fn shows(t: &mut flui_testing::scenario::Tester, text: &str) -> bool {
+    !texts_at(t, text).is_empty()
+}
+
+/// `field` with a name, as an application gives each of its fields one.
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+pub fn named_field(field: impl flui_view::IntoView) -> flui_widgets::Semantics {
+    flui_widgets::Semantics::new().label("Field").child(field)
+}
+
+/// `view` in a window that follows the conventions of `platform` and is told its field's text.
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+pub fn mounted_on(
+    view: impl flui_view::IntoView,
+    platform: flui_platform::TargetPlatform,
+) -> flui_testing::scenario::Tester {
+    use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
+
+    Tester::mount_in(
+        view,
+        TestWindow::new(WindowSpec::default().platform(platform)),
+    )
+}
+
+/// `view` filling a `platform` window of `width` by `height` whose input method serves the focused
+/// field through its store and answers `ui` for who draws the selection.
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+pub fn selection_drawn_by(
+    ui: flui_platform::text::store::SelectionUi,
+    view: impl flui_view::IntoView,
+    (width, height): (u32, u32),
+    platform: flui_platform::TargetPlatform,
+) -> flui_testing::scenario::Tester {
+    use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
+
+    let window = TestWindow::new(WindowSpec::new(width, height).platform(platform));
+    Tester::mount_in(view, window.text_services(ui))
 }

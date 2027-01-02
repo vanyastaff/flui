@@ -68,7 +68,7 @@ effects "never ran in the product", because `run_effects` was called only from
 `HeadlessBinding::pump_frame` (ADR-0075, "What the prototype got wrong", item 1).
 
 The UI runtime's own composition names no widget. The scopes it installs above each root are
-`flui_view::environment`'s (`FocusTreeRoot`, `GestureArenaScope`, `VsyncScope`, in
+`flui_view::environment`'s (`FocusTreeRoot`, `GestureArenaScope`, `AnimationRegistryScope`, in
 `crates/flui-runtime/src/ui_runtime/attach.rs`); the catalog's keyboard bindings are the
 composition root's, which `flui-app`'s runners and `HeadlessHost` install through
 `flui_widgets::app_root`. `flui-runtime` names `flui-widgets` only on a dev edge, and its
@@ -116,7 +116,7 @@ before `flui-testing` and `flui-sdk`. It owns:
 - the UI runtime (`UiRuntime`, its command vocabulary and dispatcher) and each presentation's
   `PresentationState` (moved from `flui-app`);
 - **the frame transaction**: one method per UI runtime,
-  `UiRuntime::pump(&mut self, clock: &mut dyn FrameClockSource, sink: &mut dyn FrameSink) -> FrameOutcome`,
+  `UiRuntime::pump(&mut self, clock: &mut dyn FrameClockSource, sink: &mut dyn FrameSink) -> PumpOutcome`,
   whose phase order keeps the scheduler's Flutter-shaped frame (ADR-0021): apply commands → begin
   frame (`handle_begin_frame`, `scheduler.rs:1274`: transient callbacks, so animation tickers
   advance, then the microtask flush) → draw frame (`handle_draw_frame`, `scheduler.rs:1422`:
@@ -125,7 +125,7 @@ before `flui-testing` and `flui-sdk`. It owns:
   semantics → produce the `SceneSnapshot` → end frame (`end_frame_with_lane`,
   `scheduler.rs:1552`, which runs the post-frame callbacks of both queues). The
   per-presentation panic boundary of ADR-0048 moves with it unchanged. The clock is read once
-  per pump: it is the scheduler's frame timestamp and the time the UI runtime's `Vsync` controllers
+  per pump: it is the scheduler's frame timestamp and the time the UI runtime's `AnimationRegistry` controllers
   tick at, after projection through each presentation's `MotionClock` (ADR-0176/0195).
   Scheduler tickers are retired under ADR-0175; they are not a second animation clock.
   Whether a wake becomes a frame stays the runner's per-backend wake gate (ADR-0353); a wake
@@ -215,8 +215,8 @@ This owner policy does not specify downstream pointer-motion sampling in `Gestur
 
 Keyboard and IME dispatch finish pending motion on their resolved presentation before
 invoking the following input's callbacks. This is distinct from frame sampling: it drains
-accepted resampler events regardless of the next sample time, retains each contact and
-its interpolation state, and snapshots pending events before user callbacks. It neither
+accepted readings without waiting for a frame, retains each contact and
+its path, and snapshots pending events before user callbacks. It neither
 invents an Up/Cancel nor changes the sequence's resampling mode. Motion dispatch, deferred
 arena resolution and the following input have separate containment; the first failure is
 preserved while the accepted following input still gets its dispatch opportunity.
@@ -342,8 +342,8 @@ The crate is created first and filled in five moves, each independently mergeabl
 | 5b. Bounded owner batches (done; platform-target acceptance waits on CI) | Bound each continuation callback and request one sequence-stamped later opportunity when work remains. Fresh native roots and carried FIFO entries share the callback budget; a root stays synchronous while budget remains, and excess roots join the FIFO. Terminal close admission fences later work for that exact presentation incarnation. Desktop/iOS use their owner signal, Android uses a non-dirty redraw poke, and web consumes the continuation on the next RAF. Deterministic tests prove a self-enqueueing cross-UI runtime chain yields at every budget boundary and that fresh roots cannot extend a continuation beyond its budget | move 5a |
 | 5c. Closed owner operations | Replace arbitrary `RuntimeTask::Frame`/`Pump` closures with target-typed presentation, UI runtime and registry operations plus explicit pump/background-pump methods. Give lossless transitions, latest-value state and edge-coalesced wakes distinct admission rules. True cross-thread producers use a bounded typed ingress plus a wake capability; the owner-local dispatcher remains `!Send` | move 5b |
 | 5d. Transaction and host extraction (the pump has moved; acceptance of its Android, iOS and wasm sites waits on CI's `cross-typecheck` and `wasm-check`) | `UiRuntime::pump` absorbs the runners' `drive_frame_with_lane` calls: every runner's frame wake is its gate, then the pump, then its pacing; the device-recovery wrapper brackets the whole pump; the background arm is `UiRuntime::pump_background`; `flui-app`'s `RuntimeRaster` is test-only. Extract the UI runtime-neutral registry, FIFO, checkout and deferred-mutation machinery as ordinary `flui_runtime::OwnerHost`. `APP_RUNTIME` remains the sole TLS in `flui-app` and contains it beside the `WindowRegistry`, native frame drivers and other host-only state; no platform, engine, application-service or execution-pool owner moves with it. The pump verification tests remain in `flui-runtime`, where the pump lives: they reach its crate-private pipeline. Rollback: revert (no `legacy-frame-driver` feature, see `## Consequences`) | move 5c |
-| 6a. Test driver on the pump (done) | `flui-testing` moves above the runtime (`order = 6`, a normal dependent the runtime admits beside `flui-app`) and absorbs `flui_widgets::testing` as `flui_testing::widgets`; `flui-widgets` loses its `testing` feature. A UI runtime takes its clock as a `ClockSource`, so one `ManualClock` drives its frame time, gesture deadlines and produce gate. `HeadlessHost` hosts a `UiRuntime` over a headless window and sink and raises a contained frame failure after the pump, the first one authoritative. The widget harness (`lay_out`, `harness::mount`) runs every frame, the mount included, through `UiRuntime::pump`; the tests that pinned what the old driver lacked (no root `MediaQuery` or `VsyncScope`, no post-frame lanes, no text-input capability) assert the UI runtime's behaviour | move 4 |
-| 6b. Substrate suites on the pump (done) | `flui-testing` has no frame driver but `HeadlessHost::pump`: `HeadlessBinding`, with its `pump_frame`, `run_pipeline` and `pump_presentation`/`pump_all`, is deleted, its suites mount on a `HeadlessHost` or the widget harness, and presentations at independent cadences are separate UI runtimes. A crate's own suite that tests one owner (`BuildOwner`, `PipelineOwner`, a `Vsync`) drives that owner directly; it tests the owner, not a frame | move 6a |
+| 6a. Test driver on the pump (done) | `flui-testing` moves above the runtime (`order = 6`, a normal dependent the runtime admits beside `flui-app`) and absorbs `flui_widgets::testing` as `flui_testing::widgets`; `flui-widgets` loses its `testing` feature. A UI runtime takes its clock as a `ClockSource`, so one `ManualClock` drives its frame time, gesture deadlines and produce gate. `HeadlessHost` hosts a `UiRuntime` over a headless window and sink and raises a contained frame failure after the pump, the first one authoritative. The scenario tester (`Tester::mount`) runs every frame, the mount included, through `UiRuntime::pump`; the tests that pinned what the old driver lacked (no root `MediaQuery` or `AnimationRegistryScope`, no post-frame lanes, no text-input capability) assert the UI runtime's behaviour | move 4 |
+| 6b. Substrate suites on the pump (done) | `flui-testing` has no frame driver but `HeadlessHost::pump`: `HeadlessBinding`, with its `pump_frame`, `run_pipeline` and `pump_presentation`/`pump_all`, is deleted, its suites mount on a `HeadlessHost` or a `Tester`, and presentations at independent cadences are separate UI runtimes. A crate's own suite that tests one owner (`BuildOwner`, `PipelineOwner`, an `AnimationRegistry`) drives that owner directly; it tests the owner, not a frame | move 6a |
 
 §2 (sealing the entry points) and the widgets' inline test modules follow move 5d. Move 6 does
 not wait on 5c or 5d: §4 keeps the test driver off `OwnerHost`, so it needs only the pump.
@@ -378,7 +378,7 @@ The pump tests stay in `flui-runtime`, where the pump lives (`ui_runtime/tests/p
 driven through `flui_runtime::testing::ScriptedSink` and `flui_foundation::ManualClock`, which
 implements `FrameClockSource`; they reach the UI runtime's crate-private pipeline). What the test
 driver adds on top is tested in `flui-testing` (`tests/headless_host.rs`,
-`tests/runtime_driver.rs`).
+`tests/window_services.rs`).
 
 - `cargo xtask reach` (ADR-0081): `flui-runtime` and `flui-testing` reach none of the K set.
 - `cargo xtask frame-entry --self-test` (if option 2 of §2 is used): a planted call to
@@ -392,7 +392,7 @@ driver adds on top is tested in `flui-testing` (`tests/headless_host.rs`,
   is absent from `flui-widgets`' normal closure with all features, `reach-forbid = ["flui-testing"]`
   in `flui-widgets`' manifest. (`cargo tree -i` cannot state it: it errors on an absent package.)
 - The begin-frame phase: an animation controller driven through `UiRuntime::pump` with a manual
-  clock advances its value between two frames; and the pump publishing its clock: a `Vsync`
+  clock advances its value between two frames; and the pump publishing its clock: an `AnimationRegistry`
   controller lands exactly halfway after two pumps 50 ms apart on the manual clock.
   **Unasserted:** no test pins this.
 - The owner-turn regression test installs UI runtimes A and B, dispatches an A operation whose user

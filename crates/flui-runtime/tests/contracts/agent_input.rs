@@ -32,7 +32,7 @@ use flui_protocol::{
     geometry::LogicalPoint, input::ActionSequence, input::DeviceClass, input::InputCount,
     input::InputKind, input::InputParams, input::InputPath, input::InputPolicy, input::InputSource,
     input::Journal, input::JournalEntry, input::JournalParams, input::KeyAction,
-    input::PointerAction, input::PointerButton, input::PointerDevice, input::Released,
+    input::PointerAction, input::PointerButton, input::PointerDevice, input::ReleasedInput,
     input::TrackpadAction, session::ClientRole, session::WindowParams, wait::Condition,
     wait::WaitEnd, wait::WaitParams,
 };
@@ -152,15 +152,19 @@ fn inject(lease: &WindowLease, sources: Vec<InputSource>) -> AgentAnswer<ActOutc
         .expect("the inbox has room")
 }
 
-fn release(lease: &WindowLease) -> AgentAnswer<Released> {
+fn release(lease: &WindowLease) -> AgentAnswer<ReleasedInput> {
     lease
         .call::<InputReleaseActions>(WindowParams::new(lease.window()))
         .expect("the inbox has room")
 }
 
 /// The contacts, gestures and keys a release let go.
-fn counts(released: &Released) -> (u32, u32, u32) {
-    (released.pointers, released.gestures, released.keys)
+fn counts(released_input: &ReleasedInput) -> (u32, u32, u32) {
+    (
+        released_input.pointers,
+        released_input.gestures,
+        released_input.keys,
+    )
 }
 
 /// Pumps 16 ms frames until `answer` is answered, at most `frames` of them; the frames it took.
@@ -256,11 +260,11 @@ fn held_input_stays_down_until_the_lease_releases_it() {
         "the contact stays down between calls"
     );
 
-    let mut released = release(&lease);
-    let released = answered(&mut host, &mut released, 4)
+    let mut released_input = release(&lease);
+    let released_input = answered(&mut host, &mut released_input, 4)
         .0
         .expect("the release runs");
-    assert_eq!(counts(&released), (1, 0, 1), "{released:?}");
+    assert_eq!(counts(&released_input), (1, 0, 1), "{released_input:?}");
     assert_eq!(
         *seen.borrow(),
         ["down", "cancel"],
@@ -337,11 +341,11 @@ fn a_trackpad_gesture_left_begun_stays_under_way_until_its_lease_releases() {
         "the second injection goes on from the scale the first reached"
     );
 
-    let mut released = release(&lease);
-    let released = answered(&mut host, &mut released, 4)
+    let mut released_input = release(&lease);
+    let released_input = answered(&mut host, &mut released_input, 4)
         .0
         .expect("the release runs");
-    assert_eq!(counts(&released), (0, 1, 0), "{released:?}");
+    assert_eq!(counts(&released_input), (0, 1, 0), "{released_input:?}");
     let heard = seen.borrow_mut().clone();
     assert_eq!(
         heard.last().map(String::as_str),
@@ -537,8 +541,8 @@ fn an_observers_lease_lets_go_of_no_input() {
         .0
         .expect("the press plays");
 
-    let mut released = release(&observer);
-    let refused = answered(&mut host, &mut released, 4)
+    let mut released_input = release(&observer);
+    let refused = answered(&mut host, &mut released_input, 4)
         .0
         .expect_err("an observer releases nothing");
     assert_eq!(refused.code, ErrorCode::NotDriver, "{refused:?}");
@@ -770,11 +774,11 @@ fn an_injection_that_fails_part_of_the_way_says_how_far_it_got() {
         );
     }
     // The key the last case sent is held, which its partial effect is there to say.
-    let mut released = release(&lease);
-    let released = answered(&mut host, &mut released, 4)
+    let mut released_input = release(&lease);
+    let released_input = answered(&mut host, &mut released_input, 4)
         .0
         .expect("the release runs");
-    assert_eq!(counts(&released), (0, 0, 1), "{released:?}");
+    assert_eq!(counts(&released_input), (0, 0, 1), "{released_input:?}");
 }
 
 /// An input the held input refuses leaves it as it was, the name of a source that input named
@@ -868,11 +872,11 @@ fn a_trackpad_source_named_as_a_held_contact_is_refused() {
         "{refused:?}"
     );
     assert_eq!(*seen.borrow(), ["down"], "the contact is still the lease's");
-    let mut released = release(&lease);
-    let released = answered(&mut host, &mut released, 4)
+    let mut released_input = release(&lease);
+    let released_input = answered(&mut host, &mut released_input, 4)
         .0
         .expect("the release runs");
-    assert_eq!(counts(&released), (1, 0, 0), "{released:?}");
+    assert_eq!(counts(&released_input), (1, 0, 0), "{released_input:?}");
 }
 
 /// A source keeps the kind of pointer it was first used as for every input that names it: a
@@ -913,14 +917,14 @@ fn a_contact_named_again_as_another_kind_of_pointer_is_refused() {
         ["down"],
         "nothing reached the contact's pointer"
     );
-    let mut released = release(&lease);
-    let released = answered(&mut host, &mut released, 4)
+    let mut released_input = release(&lease);
+    let released_input = answered(&mut host, &mut released_input, 4)
         .0
         .expect("the release runs");
     assert_eq!(
-        counts(&released),
+        counts(&released_input),
         (1, 0, 0),
-        "the contact is still held: {released:?}"
+        "the contact is still held: {released_input:?}"
     );
 }
 
@@ -1037,11 +1041,11 @@ fn a_second_button_changes_the_buttons_of_a_pressed_pointer_and_keeps_its_place(
         .0
         .expect("a second button on the left pointer");
     assert_eq!(take(), ["left move"], "a button change, not a press");
-    let mut released = release(&lease);
-    let released = answered(&mut host, &mut released, 4)
+    let mut released_input = release(&lease);
+    let released_input = answered(&mut host, &mut released_input, 4)
         .0
         .expect("the release runs");
-    assert_eq!(counts(&released), (2, 0, 0), "{released:?}");
+    assert_eq!(counts(&released_input), (2, 0, 0), "{released_input:?}");
     assert_eq!(
         take(),
         ["right cancel", "left cancel"],
@@ -1116,11 +1120,11 @@ fn a_release_takes_back_the_gesture_under_way_and_lets_go_the_latest_contact_fir
     answered(&mut host, &mut press, 10)
         .0
         .expect("both contacts go down");
-    let mut released = release(&lease);
-    let released = answered(&mut host, &mut released, 4)
+    let mut released_input = release(&lease);
+    let released_input = answered(&mut host, &mut released_input, 4)
         .0
         .expect("the release runs");
-    assert_eq!(counts(&released), (2, 0, 0), "{released:?}");
+    assert_eq!(counts(&released_input), (2, 0, 0), "{released_input:?}");
     assert_eq!(
         take(),
         ["left cancel", "right cancel"],
@@ -1182,11 +1186,11 @@ fn a_release_takes_back_the_gesture_under_way_and_lets_go_the_latest_contact_fir
         answered(&mut host, &mut begun, 10)
             .0
             .expect("the gesture is left under way");
-        let mut released = release(&lease);
-        let released = answered(&mut host, &mut released, 4)
+        let mut released_input = release(&lease);
+        let released_input = answered(&mut host, &mut released_input, 4)
             .0
             .expect("the release runs");
-        assert_eq!(counts(&released), (0, 1, 0), "{case}");
+        assert_eq!(counts(&released_input), (0, 1, 0), "{case}");
         let journal = read_journal(&mut host, &window, from, None);
         assert_eq!(
             journal
@@ -1382,11 +1386,11 @@ fn the_agents_device_carries_one_gesture_across_the_leases_of_a_window() {
         .0
         .expect("the device the first lease left is free");
     assert_eq!(take(), ["scroll Some(Began) by 0"]);
-    let mut released = release(&second);
-    let released = answered(&mut host, &mut released, 4)
+    let mut released_input = release(&second);
+    let released_input = answered(&mut host, &mut released_input, 4)
         .0
         .expect("the second lease releases");
-    assert_eq!(counts(&released), (0, 1, 0), "{released:?}");
+    assert_eq!(counts(&released_input), (0, 1, 0), "{released_input:?}");
     assert_eq!(
         take(),
         ["scroll Some(Cancelled) by 0"],
@@ -1432,11 +1436,11 @@ fn a_gesture_taken_back_is_cancelled_where_its_pointer_last_scrolled() {
     let from = read_journal(&mut host, &window, None, None)
         .span
         .map(|span| span.to);
-    let mut released = release(&lease);
-    let released = answered(&mut host, &mut released, 4)
+    let mut released_input = release(&lease);
+    let released_input = answered(&mut host, &mut released_input, 4)
         .0
         .expect("the release runs");
-    assert_eq!(counts(&released), (0, 1, 0), "{released:?}");
+    assert_eq!(counts(&released_input), (0, 1, 0), "{released_input:?}");
     let journal = read_journal(&mut host, &window, from, None);
     assert_eq!(
         journal
@@ -2022,7 +2026,7 @@ fn each_pointer_action_plays_as_planned_one_boundary_at_a_time() {
 
 /// Whether `host`'s list names a cause only a frame clears.
 fn owes_a_frame(host: &mut HeadlessHost) -> bool {
-    host.unsettled()
+    host.unsettled_causes()
         .causes()
         .any(|cause| cause.cleared_by == flui_protocol::wait::ClearedBy::NextFrame)
 }
@@ -2076,14 +2080,14 @@ fn a_full_input_queue_refuses_an_injection_and_a_release() {
         .map(|_| inject(&lease, vec![pointer(vec![pause(60_000)])]))
         .collect();
     let mut injection = inject(&lease, vec![pointer(vec![pause(1)])]);
-    let mut released = release(&lease);
+    let mut released_input = release(&lease);
     let _ = host.pump(Duration::ZERO);
     let refused = injection
         .try_take()
         .expect("answered at the drain")
         .expect_err("the queue is full");
     assert_eq!(refused.code, ErrorCode::Busy, "{refused:?}");
-    let refused = released
+    let refused = released_input
         .try_take()
         .expect("answered at the drain")
         .expect_err("the queue is full");
@@ -2142,10 +2146,10 @@ fn queued_input_asks_for_the_frames_it_needs() {
     for _ in 0..3 {
         let _ = host.pump(Duration::from_millis(16));
     }
-    let mut released = release(&lease);
+    let mut released_input = release(&lease);
     // The frame the release asks for is drawn by the turn that queues it.
     let _ = host.pump(Duration::ZERO);
-    released
+    released_input
         .try_take()
         .expect("the release asked for the frame that plays it")
         .expect("the release runs");
@@ -2174,21 +2178,21 @@ fn a_queued_release_asks_for_the_frame_that_plays_it() {
     let mut rig = crate::agent_rig::Rig::showing(&flui_widgets::Text::new("Still"));
     let owes_a_frame = |rig: &crate::agent_rig::Rig| {
         let now = flui_foundation::MonotonicClock::now(&rig.clock);
-        let mut unsettled = flui_runtime::settledness::Unsettled::new(now);
-        rig.runtime.unsettled(&mut unsettled);
-        unsettled
+        let mut unsettled_causes = flui_runtime::settledness::UnsettledCauses::new(now);
+        rig.runtime.unsettled(&mut unsettled_causes);
+        unsettled_causes
             .causes()
             .any(|cause| cause.cleared_by == flui_protocol::wait::ClearedBy::NextFrame)
     };
     assert!(!owes_a_frame(&rig), "a still window owes no frame");
-    let mut released = rig
+    let mut released_input = rig
         .lease
         .call::<InputReleaseActions>(WindowParams::new(rig.window.id()))
         .expect("the inbox has room");
     rig.runtime.pump_background();
     assert!(owes_a_frame(&rig), "the queued release asks for its frame");
     rig.frame();
-    released
+    released_input
         .try_take()
         .expect("played at the frame it asked for")
         .expect("the release runs");

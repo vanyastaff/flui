@@ -2795,15 +2795,15 @@ fn system_backdrop(hwnd: HWND) -> Option<flui_platform::WindowMaterial> {
 /// What one `state_changed` read: the snapshot's metrics with what Win32
 /// read back at that moment.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Heard {
+struct MetricsReading {
     published: Option<WindowMetrics>,
     reported: Option<WindowMetrics>,
 }
 
 /// Record what each of `window`'s `state_changed` reads from here on.
-fn listen_for_snapshots(window: &Opened) -> Arc<CrossThreadMutex<Vec<Heard>>> {
-    let heard = Arc::new(CrossThreadMutex::new(Vec::new()));
-    let log = Arc::clone(&heard);
+fn listen_for_snapshots(window: &Opened) -> Arc<CrossThreadMutex<Vec<MetricsReading>>> {
+    let metrics_readings = Arc::new(CrossThreadMutex::new(Vec::new()));
+    let log = Arc::clone(&metrics_readings);
     let weak = Rc::downgrade(window);
     let address = hwnd_of(window).0 as isize;
     window.handler.react_to_state_change(move || {
@@ -2811,12 +2811,12 @@ fn listen_for_snapshots(window: &Opened) -> Arc<CrossThreadMutex<Vec<Heard>>> {
             return;
         };
         let hwnd = HWND(address as *mut std::ffi::c_void);
-        log.lock().push(Heard {
+        log.lock().push(MetricsReading {
             published: window.state().metrics,
             reported: win32_readback(hwnd).metrics,
         });
     });
-    heard
+    metrics_readings
 }
 
 /// `heard` saw the metrics move from `before`, and every snapshot is what
@@ -2825,20 +2825,26 @@ fn listen_for_snapshots(window: &Opened) -> Arc<CrossThreadMutex<Vec<Heard>>> {
 /// at once: the next snapshot is Win32's. `after` is what it reports past the
 /// last.
 fn the_snapshots_carry_each_resize(
-    heard: &[Heard],
+    metrics_readings: &[MetricsReading],
     before: WindowMetrics,
     after: Option<WindowMetrics>,
 ) {
     assert!(
-        heard.iter().any(|heard| heard.published != Some(before)),
-        "no resize was heard: {heard:?}"
+        metrics_readings
+            .iter()
+            .any(|metrics_reading| metrics_reading.published != Some(before)),
+        "no resize was heard: {metrics_readings:?}"
     );
-    for (at, snapshot) in heard.iter().enumerate() {
-        let mut later = (heard[at..].iter().map(|heard| heard.reported)).chain([after]);
-        let taken_back = (heard.get(at + 1)).is_some_and(|next| next.published == next.reported);
+    for (at, snapshot) in metrics_readings.iter().enumerate() {
+        let mut later = (metrics_readings[at..]
+            .iter()
+            .map(|metrics_reading| metrics_reading.reported))
+        .chain([after]);
+        let taken_back =
+            (metrics_readings.get(at + 1)).is_some_and(|next| next.published == next.reported);
         assert!(
             taken_back || later.any(|reported| reported == snapshot.published),
-            "a snapshot is of a size Win32 has or takes yet: number {at} of {heard:?}, then {after:?}"
+            "a snapshot is of a size Win32 has or takes yet: number {at} of {metrics_readings:?}, then {after:?}"
         );
     }
 }
@@ -2850,7 +2856,7 @@ fn a_dpi_change_announces_one_whole_snapshot() {
     let platform = platform();
     let window = open(&platform, options());
     settle();
-    let heard = listen_for_snapshots(&window);
+    let metrics_readings = listen_for_snapshots(&window);
     let now = rect(&window);
     let larger = RECT {
         right: now.left + (now.right - now.left) * 3 / 2,
@@ -2858,11 +2864,13 @@ fn a_dpi_change_announces_one_whole_snapshot() {
         ..now
     };
     dpi_changed(&window, 144, larger);
-    let seen = heard.lock().clone();
+    let seen = metrics_readings.lock().clone();
     assert!(!seen.is_empty(), "the DPI change published");
     assert!(
-        seen.iter()
-            .all(|heard| heard.published.map(|metrics| metrics.scale().get()) == Some(1.5)),
+        seen.iter().all(|metrics_reading| metrics_reading
+            .published
+            .map(|metrics| metrics.scale().get())
+            == Some(1.5)),
         "a snapshot was announced half made: {seen:?}"
     );
     dpi_changed(&window, 96, now);
@@ -3227,9 +3235,7 @@ impl WindowFixture for Win32Fixture {
                 .into_iter()
                 .rev()
                 .find_map(|call| match call {
-                    flui_testing::window_handler::HandlerCall::FrameRequested(request) => {
-                        Some(request)
-                    }
+                    flui_platform::testing::HandlerCall::FrameRequested(request) => Some(request),
                     _ => None,
                 });
         if let Some(request) = request {

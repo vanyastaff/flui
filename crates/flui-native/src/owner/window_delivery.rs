@@ -31,11 +31,11 @@ use flui_platform::menu::{MenuBarEvent, MenuEntryId};
 use flui_platform::native_view::NativeViewEvent;
 use flui_platform::popup::{PopupEvent, PopupSurfaceChange};
 use flui_platform::{
-    CloseDecision, DispatchEventResult, FrameOutcome, FrameRequest, PlatformInput, SurfaceChange,
-    WindowHandler,
+    CloseDecision, DispatchEventResult, FrameRequest, FrameRequestOutcome, PlatformInput,
+    SurfaceChange, WindowHandler,
 };
 
-use super::call_point::{Called, Failure, HandlerSlot, call};
+use super::call_point::{CallOutcome, Failure, HandlerSlot, call};
 use super::frame_timing::{PresentationReports, frame_request_now};
 use super::panic_boundary::contain_owner_callback;
 use super::signal::WindowWake;
@@ -296,7 +296,7 @@ struct Drain<'a> {
 }
 
 /// A delivery taken off the FIFO.
-struct Taken {
+struct TakenDelivery {
     delivery: Delivery,
     /// It is the delivery that began the drain, whose caller waits for its
     /// answer.
@@ -361,12 +361,12 @@ impl<'a> Drain<'a> {
         Self::claim(state, &mut queue, None)
     }
 
-    fn next(&mut self) -> Option<Taken> {
+    fn next(&mut self) -> Option<TakenDelivery> {
         let mut state = self.state.borrow_mut();
         if let Some(delivery) = state.pending.pop_front() {
             let began_drain = self.ahead_of_own == Some(0);
             self.ahead_of_own = self.ahead_of_own.and_then(|ahead| ahead.checked_sub(1));
-            return Some(Taken {
+            return Some(TakenDelivery {
                 delivery,
                 began_drain,
             });
@@ -544,7 +544,7 @@ impl WindowDelivery {
     /// before the delivery acts on it. A sink that panics ends its capture and
     /// does not stop the close.
     #[cfg(all(debug_assertions, feature = "native-capture"))]
-    fn journal_close(&self, call: crate::journal::capture::Captured<'_>) {
+    fn journal_close(&self, call: crate::journal::capture::CapturedCall<'_>) {
         contain_owner_callback(|| self.journal.record(call));
     }
 
@@ -814,12 +814,12 @@ impl WindowDelivery {
         let _after = AfterRun(self.run_hook.clone());
         let mut own_answer = None;
         let failure = loop {
-            let Some(taken) = drain.next() else {
+            let Some(taken_delivery) = drain.next() else {
                 return own_answer;
             };
             let outcome = catch(|| {
-                let answer = self.deliver(taken.delivery);
-                if taken.began_drain {
+                let answer = self.deliver(taken_delivery.delivery);
+                if taken_delivery.began_drain {
                     own_answer = answer;
                 }
             });
@@ -830,9 +830,9 @@ impl WindowDelivery {
         // Every delivery the platform queued was accepted: the tail is still
         // delivered, each in its own containment, and the first panic resumes
         // afterwards. A later panic does not replace it.
-        while let Some(taken) = drain.next() {
+        while let Some(taken_delivery) = drain.next() {
             contain_owner_callback(|| {
-                let _ = self.deliver(taken.delivery);
+                let _ = self.deliver(taken_delivery.delivery);
             });
         }
         failure.raise()
@@ -877,10 +877,10 @@ impl WindowDelivery {
                 match &event {
                     PlatformInput::Keyboard(key) => self
                         .journal
-                        .record(crate::journal::capture::Captured::Key(key)),
+                        .record(crate::journal::capture::CapturedCall::Key(key)),
                     PlatformInput::Ime(ime) => self
                         .journal
-                        .record(crate::journal::capture::Captured::Ime(ime)),
+                        .record(crate::journal::capture::CapturedCall::Ime(ime)),
                     _ => {}
                 }
                 // A cancel brings no device, and the cancels of one that left
@@ -896,11 +896,11 @@ impl WindowDelivery {
                 if self.input.get().told.is_none() {
                     self.tell_capabilities(&mut first);
                 }
-                let called = call(&self.handler(), |handler| match popup {
+                let call_outcome = call(&self.handler(), |handler| match popup {
                     None => handler.input(event),
                     Some(popup) => handler.popup_input(popup, event),
                 });
-                let answer = answer_or_keep(called, &mut first);
+                let answer = answer_or_keep(call_outcome, &mut first);
                 if of_a_device {
                     self.tell_capabilities(&mut first);
                 }
@@ -915,7 +915,8 @@ impl WindowDelivery {
                 return Some(answer);
             }
             Delivery::Frame(request) => {
-                let called = call(&self.handler(), |handler| handler.frame_requested(request));
+                let call_outcome =
+                    call(&self.handler(), |handler| handler.frame_requested(request));
                 // A frame that unwinds or fails counts as one that ran: it
                 // had its chance at what was due, and a wake deadline answered
                 // before it is asked for again. A declined one serviced
@@ -923,13 +924,14 @@ impl WindowDelivery {
                 // at an OS entry that would be the entry's answer or an abort
                 // (ADR-0258 §4).
                 if matches!(
-                    called,
-                    Called::Returned(FrameOutcome::Produced | FrameOutcome::Failed)
-                        | Called::Panicked(_)
+                    call_outcome,
+                    CallOutcome::Returned(
+                        FrameRequestOutcome::Produced | FrameRequestOutcome::Failed
+                    ) | CallOutcome::Panicked(_)
                 ) {
                     self.frames_run.raise();
                 }
-                called.or_resume(FrameOutcome::Declined);
+                call_outcome.or_resume(FrameRequestOutcome::Declined);
             }
             Delivery::StateChanged => call(&self.handler(), |handler| {
                 handler.state_changed();
@@ -940,7 +942,7 @@ impl WindowDelivery {
                 #[cfg(all(debug_assertions, feature = "native-capture"))]
                 {
                     use flui_protocol::native_recording::CloseCause;
-                    self.journal_close(crate::journal::capture::Captured::Closed(
+                    self.journal_close(crate::journal::capture::CapturedCall::Closed(
                         if self.close_granted.get() {
                             CloseCause::GrantedRequest
                         } else {
@@ -958,7 +960,7 @@ impl WindowDelivery {
                     // An earlier request was granted and the window is
                     // closing: there is nothing left to ask.
                     #[cfg(all(debug_assertions, feature = "native-capture"))]
-                    self.journal_close(crate::journal::capture::Captured::CloseRequest {
+                    self.journal_close(crate::journal::capture::CapturedCall::CloseRequest {
                         answer: flui_protocol::native_recording::CloseAnswer::Closing,
                         queued: later.is_some(),
                     });
@@ -967,21 +969,21 @@ impl WindowDelivery {
                     }
                     return None;
                 }
-                let called = call(&self.handler(), |handler| handler.close_requested());
+                let call_outcome = call(&self.handler(), |handler| handler.close_requested());
                 #[cfg(all(debug_assertions, feature = "native-capture"))]
                 {
                     use flui_protocol::native_recording::CloseAnswer;
-                    self.journal_close(crate::journal::capture::Captured::CloseRequest {
-                        answer: match &called {
-                            Called::Vacant => CloseAnswer::NoHandler,
-                            Called::Returned(CloseDecision::Close) => CloseAnswer::Close,
-                            Called::Returned(CloseDecision::KeepOpen) => CloseAnswer::KeepOpen,
-                            Called::Panicked(_) => CloseAnswer::Panicked,
+                    self.journal_close(crate::journal::capture::CapturedCall::CloseRequest {
+                        answer: match &call_outcome {
+                            CallOutcome::Vacant => CloseAnswer::NoHandler,
+                            CallOutcome::Returned(CloseDecision::Close) => CloseAnswer::Close,
+                            CallOutcome::Returned(CloseDecision::KeepOpen) => CloseAnswer::KeepOpen,
+                            CallOutcome::Panicked(_) => CloseAnswer::Panicked,
                         },
                         queued: later.is_some(),
                     });
                 }
-                let decision = called.or_resume(CloseDecision::Close);
+                let decision = call_outcome.or_resume(CloseDecision::Close);
                 if decision == CloseDecision::Close {
                     self.close_granted.set(true);
                 }
@@ -1038,10 +1040,10 @@ impl WindowDelivery {
         }
         front.told = Some(now);
         self.input.set(front);
-        let called = call(&self.handler(), |handler| {
+        let call_outcome = call(&self.handler(), |handler| {
             handler.input(PlatformInput::Capabilities(now))
         });
-        answer_or_keep(called, first);
+        answer_or_keep(call_outcome, first);
     }
 
     /// Deliver an input event.
@@ -1225,8 +1227,8 @@ impl WindowDelivery {
             return None;
         }
         match call(&self.handler(), |handler| handler.surface_changed(change)) {
-            Called::Panicked(failure) => Some(failure),
-            Called::Vacant | Called::Returned(()) => None,
+            CallOutcome::Panicked(failure) => Some(failure),
+            CallOutcome::Vacant | CallOutcome::Returned(()) => None,
         }
     }
 
@@ -1291,9 +1293,9 @@ impl WindowDelivery {
             return false;
         }
         match call(&self.handler(), |handler| handler.is_menu_entry_enabled(id)) {
-            Called::Returned(is_enabled) => is_enabled,
-            Called::Vacant => false,
-            Called::Panicked(failure) => failure.resume(),
+            CallOutcome::Returned(is_enabled) => is_enabled,
+            CallOutcome::Vacant => false,
+            CallOutcome::Panicked(failure) => failure.resume(),
         }
     }
 
@@ -1308,9 +1310,9 @@ impl WindowDelivery {
             return None;
         }
         match call(&self.handler(), |handler| handler.lift(press)) {
-            Called::Returned(request) => request,
-            Called::Vacant => None,
-            Called::Panicked(failure) => failure.resume(),
+            CallOutcome::Returned(request) => request,
+            CallOutcome::Vacant => None,
+            CallOutcome::Panicked(failure) => failure.resume(),
         }
     }
 
@@ -1324,8 +1326,8 @@ impl WindowDelivery {
         match call(&self.handler(), |handler| {
             handler.popup_surface_changed(id, change);
         }) {
-            Called::Panicked(failure) => failure.resume(),
-            Called::Vacant | Called::Returned(()) => {}
+            CallOutcome::Panicked(failure) => failure.resume(),
+            CallOutcome::Vacant | CallOutcome::Returned(()) => {}
         }
     }
 }
@@ -1334,14 +1336,14 @@ impl WindowDelivery {
 /// becomes `first`, the one to resume, unless an earlier one is: then it is
 /// logged and discarded.
 fn answer_or_keep(
-    called: Called<DispatchEventResult>,
+    call_outcome: CallOutcome<DispatchEventResult>,
     first: &mut Option<Failure>,
 ) -> DispatchEventResult {
-    match called {
-        Called::Returned(answer) => return answer,
-        Called::Vacant => {}
-        Called::Panicked(failure) if first.is_none() => *first = Some(failure),
-        Called::Panicked(failure) => failure.contain("a window handler's input"),
+    match call_outcome {
+        CallOutcome::Returned(answer) => return answer,
+        CallOutcome::Vacant => {}
+        CallOutcome::Panicked(failure) if first.is_none() => *first = Some(failure),
+        CallOutcome::Panicked(failure) => failure.contain("a window handler's input"),
     }
     DispatchEventResult::default()
 }

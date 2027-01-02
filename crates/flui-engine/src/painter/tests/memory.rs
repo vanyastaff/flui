@@ -135,7 +135,7 @@ fn trim_evicts_image_textures_by_level() {
     }
 }
 
-/// The painter holds the budget at each chunk boundary across every holder:
+/// The painter holds the budget before each chunk it records, across every holder:
 /// an image an earlier draw left is evicted as soon as the frame's paths put
 /// the whole over the budget, and the paths the frame drew stay, so none is
 /// tessellated again. Under a budget only the frame's own entries pass, the
@@ -147,15 +147,15 @@ fn trim_evicts_image_textures_by_level() {
 ///
 /// ```diff
 /// src/painter/memory.rs
-/// -            let evicted = evict_to(ledger, holders, budget);
-/// +            let evicted = evict_to(ledger, &mut holders[11..12], budget);
+/// -            let eviction_result = evict_to(ledger, holders, budget);
+/// +            let eviction_result = evict_to(ledger, &mut holders[11..12], budget);
 /// ```
 ///
 /// ```diff
 /// src/painter/memory.rs
-/// -            let evicted = evict_to(ledger, holders, budget);
+/// -            let eviction_result = evict_to(ledger, holders, budget);
 /// +            let _ = budget;
-/// +            let evicted = evict_class(ledger, holders, MemoryClass::Cache);
+/// +            let eviction_result = evict_class(ledger, holders, MemoryClass::Cache);
 /// ```
 #[test]
 fn the_chunk_hold_evicts_earlier_draws_across_holders_and_keeps_the_frames_paths() {
@@ -284,9 +284,9 @@ fn the_chunk_hold_evicts_earlier_draws_across_holders_and_keeps_the_frames_paths
     }
 }
 
-/// Ten thousand distinct paths in a hundred chunks: a boundary that cannot
-/// meet the budget without the frame's own entries leaves the frame over it,
-/// and the frame's report carries the most any boundary held past it.
+/// Ten thousand distinct paths in a hundred chunks: where the budget cannot be
+/// met without the frame's own entries, the frame runs over it, and its report
+/// carries the most it held past it before any chunk.
 ///
 /// Red-check: drop `note_overrun` from `FramePainter::hold_budget`, and the
 /// report says the frame fit.
@@ -294,7 +294,7 @@ fn the_chunk_hold_evicts_earlier_draws_across_holders_and_keeps_the_frames_paths
 /// ```diff
 /// src/painter/memory.rs
 /// -            note_overrun(ledger, holders);
-///              evicted
+///              eviction_result
 /// ```
 #[test]
 fn a_frame_of_ten_thousand_distinct_paths_reports_what_it_held_past_the_budget() {
@@ -366,18 +366,108 @@ fn a_frame_of_ten_thousand_distinct_paths_reports_what_it_held_past_the_budget()
         )
         .expect("the scene records");
     }
-    let (peak, boundaries) = painter.memory_mut().take_held_peak();
-    assert_eq!(boundaries, u64::from(CHUNKS), "one boundary per chunk");
+    let (peak, times) = painter.memory_mut().take_held_peak();
+    assert_eq!(times, u64::from(CHUNKS), "once before each chunk");
     let held = painter.memory_snapshot();
     assert_eq!(
         held.overrun,
         peak.saturating_sub(budget),
-        "the most a boundary held past the budget is the frame's overrun: {held:?}"
+        "the most held past the budget before a chunk is the frame's overrun: {held:?}"
     );
     assert!(
         held.holder(flui_foundation::MemoryHolderKind::Paths) > 0,
         "the paths were cached, so the hold ran, not idle"
     );
+}
+
+/// A frame that replays every chunk makes no entry, so it asks no holder what it holds until its
+/// pass at the end.
+///
+/// Red-check: hold the budget before a chunk is looked up.
+///
+/// ```diff
+/// src/painter/chunk_scope.rs
+/// +self.hold_budget();
+///  let kept = match self.recording_cache.kept(&key, shown, origin) {
+/// ```
+#[test]
+fn a_replayed_chunk_holds_no_budget() {
+    use crate::record::cache::CachePolicy;
+    use flui_foundation::{RenderId, SurfaceGeneration, geometry::Rect};
+    use flui_layer::{BoundaryContent, Chunk, SceneOp, SceneOwner};
+    use flui_painting::{Canvas, paint::Paint, styling::Color};
+
+    const CHUNKS: u32 = 12;
+    let (device, queue) = test_device_and_queue();
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut painter = FramePainter::with_shared_device(device, queue, format, (64, 64));
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let mut content = BoundaryContent::builder();
+    for index in 0..CHUNKS {
+        let mut canvas = Canvas::new();
+        let square = Rect::from_xywh(f64::from(index) * 5.0, 2.0, 4.0, 4.0);
+        canvas.draw_rect(square, &Paint::fill(Color::RED));
+        content.chunk(Arc::new(Chunk::new(
+            RenderId::new(2),
+            index,
+            writer.next_content_version().expect("a content version"),
+            canvas.finish(),
+        )));
+    }
+    writer.push(SceneOp::Publish {
+        node: writer.current().root(),
+        content: Arc::new(content.finish()),
+    });
+    let surface = flui_layer::SurfaceKey::new((64, 64), SurfaceGeneration::ZERO);
+    owner.apply(surface).expect("the scene applies");
+
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        painter.begin_frame().expect("the frame begins");
+        let _ = painter.memory_mut().take_held_peak();
+        let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(&mut painter);
+        crate::layers::recorder::record_scene(
+            owner.current(),
+            None,
+            CachePolicy::Enabled,
+            &mut dispatcher,
+        )
+        .expect("the scene records");
+        drop(dispatcher);
+        held.push(painter.memory_mut().take_held_peak().1);
+        painter.finish_frame();
+    }
+    let recorded = u64::from(CHUNKS);
+    assert_eq!(
+        held,
+        [recorded, recorded, 0],
+        "once before each chunk of the two frames that record, and never in the one that replays"
+    );
+}
+
+/// A picture layer's list is never kept, so its paths grow in a frame that replays every chunk: the
+/// budget is held before it, too.
+///
+/// Red-check: hold the budget before chunks alone.
+///
+/// ```diff
+/// src/painter/chunk_scope.rs
+///  pub(crate) fn begin_list(&mut self) -> ChunkScope {
+///  self.capture_window = None;
+/// -self.hold_budget();
+/// ```
+#[test]
+fn a_picture_layers_list_holds_the_budget() {
+    let (device, queue) = test_device_and_queue();
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut painter = FramePainter::with_shared_device(device, queue, format, (64, 64));
+    painter.begin_frame().expect("the frame begins");
+    let _ = painter.memory_mut().take_held_peak();
+    let scope = painter.begin_list();
+    assert!(scope.finish(&mut painter, None).is_none(), "no fault");
+    assert_eq!(painter.memory_mut().take_held_peak().1, 1);
+    painter.finish_frame();
 }
 
 /// An image the ledger evicts takes its bind group with it in the same

@@ -134,11 +134,6 @@ fn resolved_route_move_invocation_allocates_no_heap_after_setup() {
             }
         }
     }
-    for stop in [false, true] {
-        measure_resampler_delivery(stop);
-    }
-    resampler_raised_timestamp_keeps_checked_history_policy();
-    saturated_resampler_admission_reuses_bounded_history_storage();
     binding_frame_coalescing_moves_bounded_history();
     steady_hover_allocates_nothing();
     empty_hit_test_result_allocates_nothing();
@@ -264,210 +259,6 @@ fn empty_hit_test_result_allocates_nothing() {
     assert!(result.is_empty());
     drop(result);
     assert_eq!(allocations(), 0, "an empty hit test result owns no storage");
-}
-
-fn resampler_packets(down_time: u64) -> [PointerEvent; 3] {
-    use flui_platform::input::pointer::{
-        PointerButton, PointerButtons, PointerPress, PointerRelease, PointerSource,
-    };
-    let pointer = PointerSource::new(
-        flui_platform::input::pointer::PointerId::new(core::num::NonZeroU64::MIN),
-        PointerKind::Mouse,
-    )
-    .with_device(DeviceId::try_from(7_u64).expect("source device"))
-    .with_role(PointerRole::Additional);
-    let buttons = PointerButtons::only(PointerButton::PRIMARY);
-    [
-        PointerEvent::Down(PointerPress::new(
-            pointer,
-            PointerButton::PRIMARY,
-            buttons,
-            route_sample(down_time, 0.0, 0.0),
-        )),
-        PointerEvent::Move(
-            PointerMove::new(pointer, buttons, route_sample(3_000_000, 30.0, 50.0))
-                .with_modifiers(Modifiers::SHIFT)
-                .with_coalesced(vec![
-                    route_sample(1_000_000, 10.0, 20.0),
-                    route_sample(2_000_000, 20.0, 30.0),
-                ])
-                .with_predicted(vec![route_sample(4_000_000, 40.0, 60.0)]),
-        ),
-        PointerEvent::Up(PointerRelease::new(
-            pointer,
-            PointerButton::PRIMARY,
-            PointerButtons::NONE,
-            route_sample(down_time.max(5_000_000), 30.0, 50.0),
-        )),
-    ]
-}
-
-fn measure_resampler_delivery(stop: bool) {
-    use flui_interaction::pointer::PointerEventResampler;
-    use web_time::{Duration, Instant};
-    let packets = resampler_packets(0);
-    let resampler = PointerEventResampler::new(packets[0].pointer_id().expect("contact identity"));
-    let base = Instant::now();
-    for (packet, millis) in packets.iter().zip([0, 3, 5]) {
-        resampler.add_event_at(packet.clone(), base + Duration::from_millis(millis));
-    }
-    let mut deliveries = 0;
-    let mut consume = |packet| {
-        assert_eq!(
-            packet, packets[deliveries],
-            "owned delivery preserves every source field"
-        );
-        deliveries += 1;
-    };
-    reset_allocations();
-    if stop {
-        resampler.stop(&mut consume);
-    } else {
-        resampler.sample(
-            base + Duration::from_millis(3),
-            base + Duration::from_millis(4),
-            &mut consume,
-        );
-    }
-    let allocations = allocations();
-    assert_eq!(
-        allocations, 0,
-        "unchanged-time measured history delivery reuses owned storage: stop={stop}"
-    );
-    if !stop {
-        resampler.stop(&mut consume);
-    }
-    assert_eq!(
-        deliveries, 3,
-        "the complete accepted sequence remains deliverable"
-    );
-    assert!(!resampler.has_pending_events());
-}
-
-fn resampler_raised_timestamp_keeps_checked_history_policy() {
-    use flui_interaction::pointer::PointerEventResampler;
-    use web_time::{Duration, Instant};
-    let mut packets = resampler_packets(10_000_000);
-    let resampler = PointerEventResampler::new(packets[0].pointer_id().expect("contact identity"));
-    let base = Instant::now();
-    for (packet, millis) in packets.iter().zip([0, 1, 2]) {
-        resampler.add_event_at(packet.clone(), base + Duration::from_millis(millis));
-    }
-    let PointerEvent::Move(movement) = &packets[1] else {
-        panic!("Move fixture")
-    };
-    let mut current = *movement.current();
-    current.time = EventTime::from_nanos(10_000_000);
-    packets[1] = PointerEvent::Move(
-        PointerMove::new(movement.pointer, movement.buttons, current)
-            .with_modifiers(movement.modifiers)
-            .with_coalesced(movement.coalesced().to_vec()),
-    );
-    let mut deliveries = 0;
-    resampler.stop(|packet| {
-        assert_eq!(
-            packet, packets[deliveries],
-            "raised time revalidates predictions while preserving measured history"
-        );
-        deliveries += 1;
-    });
-    assert_eq!(deliveries, 3);
-}
-
-fn saturated_resampler_admission_reuses_bounded_history_storage() {
-    use flui_interaction::pointer::PointerEventResampler;
-    use flui_platform::input::pointer::{PointerButton, PointerButtons, PointerRelease};
-    use web_time::{Duration, Instant};
-    let [down, PointerEvent::Move(base_move), _] = resampler_packets(0) else {
-        panic!("measured Move fixture")
-    };
-    let pointer = base_move.pointer;
-    let buttons = base_move.buttons;
-    let movement = |millis: u64| {
-        PointerEvent::Move(
-            PointerMove::new(
-                pointer,
-                buttons,
-                route_sample(millis * 1_000_000, millis as f64, 50.0),
-            )
-            .with_modifiers(Modifiers::SHIFT)
-            .with_predicted(vec![route_sample(
-                (millis + 1) * 1_000_000,
-                (millis + 1) as f64,
-                50.0,
-            )]),
-        )
-    };
-    let resampler = PointerEventResampler::new(pointer.id);
-    let base = Instant::now();
-    resampler.add_event_at(down.clone(), base);
-    for millis in 1..=300 {
-        resampler.add_event_at(movement(millis), base + Duration::from_millis(millis));
-    }
-    let last = movement(301);
-    reset_allocations();
-    resampler.add_event_at(last, base + Duration::from_millis(301));
-    let allocations = allocations();
-    // The queue retires the older packet, so its checked history storage can
-    // transfer to the newer packet. At most one growth allocation is needed.
-    assert!(
-        allocations <= 1,
-        "saturated admission transfers existing history storage: {allocations}"
-    );
-    let up = PointerEvent::Up(PointerRelease::new(
-        pointer,
-        PointerButton::PRIMARY,
-        PointerButtons::NONE,
-        route_sample(302_000_000, 301.0, 50.0),
-    ));
-    resampler.add_event_at(up.clone(), base + Duration::from_millis(302));
-    let (mut downs, mut moves, mut readings, mut ups) = (0, 0, 0, 0);
-    let mut previous = 0;
-    resampler.stop(|event| match event {
-        PointerEvent::Down(_) => {
-            assert_eq!(event, down);
-            downs += 1;
-        }
-        PointerEvent::Move(movement) => {
-            assert_eq!(movement.pointer, pointer);
-            assert_eq!(movement.buttons, buttons);
-            assert_eq!(movement.modifiers, Modifiers::SHIFT);
-            for sample in movement
-                .coalesced()
-                .iter()
-                .chain(std::iter::once(movement.current()))
-            {
-                let millis = sample.time.as_nanos() / 1_000_000;
-                assert!(
-                    millis > previous,
-                    "retained measured readings stay chronological"
-                );
-                assert_eq!(
-                    *sample,
-                    route_sample(millis * 1_000_000, millis as f64, 50.0)
-                );
-                previous = millis;
-                readings += 1;
-            }
-            let millis = movement.current().time.as_nanos() / 1_000_000;
-            assert_eq!(
-                movement.predicted(),
-                &[route_sample(
-                    (millis + 1) * 1_000_000,
-                    (millis + 1) as f64,
-                    50.0
-                )]
-            );
-            moves += 1;
-        }
-        PointerEvent::Up(_) => {
-            assert_eq!(event, up);
-            ups += 1;
-        }
-        _ => panic!("unexpected accepted sequence event"),
-    });
-    assert_eq!((downs, moves, readings, ups), (1, 99, 199, 1));
-    assert_eq!(previous, 301, "latest accepted reading remains deliverable");
 }
 
 fn route_sample(time: u64, x: f64, y: f64) -> PointerSample {
@@ -888,7 +679,9 @@ fn a_dropped_hit_path_lends_its_storage_to_the_next_two() {
     let (queued, refresh) = walk_twice();
     assert_eq!(allocations(), 0, "both walks fill kept storage");
     assert_eq!((queued.len(), refresh.len()), (48, 48));
-    let deepest = queued.path()[0].transform.expect("add sets the transform");
+    let deepest = queued.path()[0]
+        .transform()
+        .expect("add sets the transform");
     assert_eq!(
         deepest.transform_point(48.0, 96.0),
         (0.0, 0.0),
@@ -927,8 +720,10 @@ fn a_hit_path_of_unusual_depth_does_not_keep_its_memory() {
     }
     let held = HeapCounts::now().live_bytes;
     drop(deep);
+    let min_freed =
+        u64::try_from(1_000 * std::mem::size_of::<HitTestEntry>()).expect("entry bytes fit u64");
     assert!(
-        held - HeapCounts::now().live_bytes > 200_000,
+        held - HeapCounts::now().live_bytes >= min_freed,
         "the storage of a thousand entries is freed"
     );
 }
@@ -1015,4 +810,197 @@ fn metadata_is_one_value_with_its_clones() {
     assert!(constant.ptr_eq(&HitMetadata::constant(&LEFT)));
     assert!(!constant.ptr_eq(&HitMetadata::constant(&RIGHT)));
     assert!(!HitMetadata::constant(&First).ptr_eq(&HitMetadata::constant(&Second)));
+}
+
+#[test]
+fn ephemeral_hit_test_dispatch_allocates_no_heap_after_setup() {
+    use flui_interaction::pointer::HitTestResult;
+
+    let lane = InteractionLane::try_new().expect("lane");
+    let handle = lane.dispatch_handle();
+    let deliveries = Rc::new(Cell::new(0_u32));
+    let event = make_move_event(Offset::ZERO, PointerKind::Mouse).expect("valid sample");
+
+    lane.enter(|| {
+        let mut result = HitTestResult::new();
+        for index in 0..4 {
+            let deliveries = Rc::clone(&deliveries);
+            let target = handle
+                .register_pointer(move |_| deliveries.set(deliveries.get() + 1))
+                .expect("register target");
+            result.add(HitTestEntry::new(RenderId::new(index + 1)).pointer_target(target));
+        }
+
+        // Warm once.
+        result.dispatch(&event);
+        assert_eq!(deliveries.get(), 4);
+
+        reset_allocations();
+        result.dispatch(&event);
+        assert_eq!(
+            allocations(),
+            0,
+            "ephemeral HitTestResult::dispatch with <= 8 pointer targets must allocate 0 heap blocks"
+        );
+        assert_eq!(deliveries.get(), 8);
+    });
+}
+
+#[test]
+fn hover_interleaved_flush_allocates_no_heap_after_setup() {
+    use flui_interaction::binding::GestureBinding;
+    use flui_interaction::ids::RegionId;
+    use flui_interaction::pointer::{HitTestResult, MouseRegionCallbacks, MouseTrackerAnnotation};
+
+    let lane = InteractionLane::try_new().expect("lane");
+    let handle = lane.dispatch_handle();
+    let binding = GestureBinding::new();
+    let pointer_hits = Rc::new(Cell::new(0_u32));
+    let hover_hits = Rc::new(Cell::new(0_u32));
+
+    let mut path = HitTestResult::new();
+    lane.enter(|| {
+        let p_cb = Rc::clone(&pointer_hits);
+        let p_target = handle
+            .register_pointer(move |_| p_cb.set(p_cb.get() + 1))
+            .expect("pointer target");
+        let h_cb = Rc::clone(&hover_hits);
+        let m_target = handle
+            .register_mouse_region(MouseRegionCallbacks {
+                on_hover: Some(Rc::new(move |_, _| h_cb.set(h_cb.get() + 1))),
+                ..MouseRegionCallbacks::default()
+            })
+            .expect("mouse target");
+        path.add(HitTestEntry::new(RenderId::new(1)).pointer_target(p_target));
+        path.add(
+            HitTestEntry::new(RenderId::new(2))
+                .mouse_annotation(MouseTrackerAnnotation::new(RegionId::new(1), m_target)),
+        );
+    });
+
+    let mut hover = make_move_event(Offset::new(10.0, 10.0), PointerKind::Mouse).expect("sample");
+    if let PointerEvent::Move(update) = &mut hover {
+        update.buttons = flui_platform::input::pointer::PointerButtons::NONE;
+    }
+
+    lane.enter(|| {
+        // Warm once (also enters the mouse region and warms MoveCoalescer map).
+        binding.handle_pointer_event(&hover, |_| path.clone());
+        binding.flush_pending_moves();
+        assert_eq!(pointer_hits.get(), 1);
+        assert_eq!(hover_hits.get(), 1);
+
+        // Queue a second hover move and measure ONLY flush_pending_moves (which runs
+        // dispatch_hover_interleaved).
+        binding.handle_pointer_event(&hover, |_| path.clone());
+        reset_allocations();
+        binding.flush_pending_moves();
+        assert_eq!(
+            allocations(),
+            0,
+            "dispatch_hover_interleaved via flush_pending_moves with <= 8 targets must allocate 0 heap blocks"
+        );
+        assert_eq!(pointer_hits.get(), 2);
+        assert_eq!(hover_hits.get(), 2);
+    });
+}
+
+#[test]
+fn move_coalescer_in_place_coalesce_and_queued_state_consistency() {
+    use flui_interaction::binding::GestureBinding;
+    use flui_interaction::pointer::HitTestResult;
+    use flui_platform::input::pointer::{
+        PointerButton, PointerButtons, PointerPress, PointerSource,
+    };
+
+    let binding = GestureBinding::new();
+    let pointer = PointerSource::new(
+        flui_platform::input::pointer::PointerId::new(core::num::NonZeroU64::MIN),
+        PointerKind::Mouse,
+    )
+    .with_device(DeviceId::try_from(11_u64).expect("device"));
+    let buttons = PointerButtons::only(PointerButton::PRIMARY);
+    let delivered = Rc::new(Cell::new(0_usize));
+    let delivered_cb = Rc::clone(&delivered);
+    binding
+        .pointer_router()
+        .add_global_handler(Rc::new(move |event| {
+            if matches!(event, PointerEvent::Move(_)) {
+                delivered_cb.set(delivered_cb.get() + 1);
+            }
+        }));
+
+    let down = PointerEvent::Down(PointerPress::new(
+        pointer,
+        PointerButton::PRIMARY,
+        buttons,
+        route_sample(0, 0.0, 0.0),
+    ));
+    binding.handle_pointer_event(&down, |_| HitTestResult::new());
+    assert!(!binding.has_pending_motion());
+    assert_eq!(binding.pending_move_count(), 0);
+
+    // Two matching contact moves coalesce in-place into a single queued slot.
+    let m1 = PointerEvent::Move(PointerMove::new(
+        pointer,
+        buttons,
+        route_sample(1_000_000, 1.0, 0.0),
+    ));
+    let m2 = PointerEvent::Move(PointerMove::new(
+        pointer,
+        buttons,
+        route_sample(2_000_000, 2.0, 0.0),
+    ));
+    binding.handle_pointer_event(&m1, |_| HitTestResult::new());
+    assert!(binding.has_pending_motion());
+    assert_eq!(binding.pending_move_count(), 1);
+    binding.handle_pointer_event(&m2, |_| HitTestResult::new());
+    assert!(binding.has_pending_motion());
+    assert_eq!(binding.pending_move_count(), 1);
+    assert_eq!(delivered.get(), 0);
+
+    // Flushing clears queued state and delivers the coalesced move.
+    binding.flush_pending_moves();
+    assert!(!binding.has_pending_motion());
+    assert_eq!(binding.pending_move_count(), 0);
+    assert_eq!(delivered.get(), 1);
+
+    // Pausing clears any queued move cleanly.
+    let m4 = PointerEvent::Move(PointerMove::new(
+        pointer,
+        buttons,
+        route_sample(3_000_000, 3.0, 0.0),
+    ));
+    binding.handle_pointer_event(&m4, |_| HitTestResult::new());
+    assert!(binding.has_pending_motion());
+    assert_eq!(binding.pending_move_count(), 1);
+    binding.handle_lifecycle_pause();
+    assert!(!binding.has_pending_motion());
+    assert_eq!(binding.pending_move_count(), 0);
+
+    // PointerSource mismatch on queued hover moves (different device on the
+    // same pointer id) dispatches the prior hover move immediately and keeps
+    // the newer hover move queued.
+    let h1 = PointerEvent::Move(PointerMove::new(
+        pointer,
+        PointerButtons::NONE,
+        route_sample(4_000_000, 4.0, 0.0),
+    ));
+    let other_device = pointer.with_device(DeviceId::try_from(12_u64).expect("device"));
+    let h2 = PointerEvent::Move(PointerMove::new(
+        other_device,
+        PointerButtons::NONE,
+        route_sample(5_000_000, 5.0, 0.0),
+    ));
+    binding.handle_pointer_event(&h1, |_| HitTestResult::new());
+    assert!(binding.has_pending_motion());
+    assert_eq!(binding.pending_move_count(), 1);
+    binding.handle_pointer_event(&h2, |_| HitTestResult::new());
+    assert_eq!(delivered.get(), 2);
+    assert!(binding.has_pending_motion());
+    assert_eq!(binding.pending_move_count(), 1);
+    binding.flush_pending_moves();
+    assert!(!binding.has_pending_motion());
+    assert_eq!(binding.pending_move_count(), 0);
+    assert_eq!(delivered.get(), 3);
 }

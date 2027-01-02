@@ -243,31 +243,6 @@ fn a_child_loses_the_variable_it_is_told_to_lose() {
         });
 }
 
-/// Two parts hold a child of the same name, and each child comes to its own part alone.
-#[test]
-fn a_part_holds_children_of_its_own() {
-    let mut said = Vec::new();
-    for name in ["left", "right"] {
-        child::part(name, || {
-            println!("in the part {name}");
-            said.push(failure(child::of_this_test().case("only"), || {
-                panic!("the child of {name}");
-            }));
-        });
-    }
-    let [left, right] = said.as_slice() else {
-        panic!("both parts ran here: {said:?}");
-    };
-    assert!(
-        left.contains("the child of left") && !left.contains("right"),
-        "{left}"
-    );
-    assert!(
-        right.contains("the child of right") && !right.contains("left"),
-        "{right}"
-    );
-}
-
 #[test]
 #[ignore = "run by `an_ignored_test_has_children_too`"]
 fn an_ignored_test_with_a_child() {

@@ -60,7 +60,7 @@ pub(crate) struct Placement {
 
 /// A file an edit changed that is not a source of the reloadable crate.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Changed {
+pub(crate) enum NonSourceChange {
     /// Another file a reloadable crate's build read (`include_str!`, a
     /// generated source).
     Read { path: PathBuf },
@@ -164,7 +164,7 @@ pub(crate) struct Version {
 /// build to succeed.
 #[derive(Debug)]
 #[must_use = "a placement is staged only once its build succeeds"]
-pub(crate) struct Placed {
+pub(crate) struct PendingEdit {
     pub(crate) placement: Placement,
     /// The changed bodies a kept value runs as they were (ADR-0394 §4): what a reassemble of
     /// this edit does not apply. Empty at a higher tier, which applies every body.
@@ -180,7 +180,7 @@ pub(crate) struct Placer {
     staged: Shapes,
     /// The other files changed since the build staged last, by edits whose
     /// build failed.
-    held: Vec<Changed>,
+    held: Vec<NonSourceChange>,
     last: Option<Version>,
 }
 
@@ -200,9 +200,9 @@ impl Placer {
     pub(crate) fn place(
         &self,
         sources: Shapes,
-        changed: &[Changed],
+        non_source_changes: &[NonSourceChange],
         requested: Option<Tier>,
-    ) -> Placed {
+    ) -> PendingEdit {
         let mut placement = Placement {
             tier: Tier::Reassemble,
             reason: Reason::Bodies,
@@ -238,12 +238,12 @@ impl Placer {
                 (None, None) => {}
             }
         }
-        for change in self.held.iter().chain(changed) {
+        for change in self.held.iter().chain(non_source_changes) {
             match change {
-                Changed::Read { path } => {
+                NonSourceChange::Read { path } => {
                     raise(Tier::Restart, Reason::Unplaced { file: path.clone() });
                 }
-                Changed::Dependency { path } => raise(
+                NonSourceChange::Dependency { path } => raise(
                     Tier::ProcessRestart,
                     Reason::Dependency { file: path.clone() },
                 ),
@@ -257,14 +257,14 @@ impl Placer {
         } else {
             Vec::new()
         };
-        Placed {
+        PendingEdit {
             placement,
             kept,
             shapes: sources,
         }
     }
 
-    /// Stages `placed`, whose build succeeded: its shapes are what the next
+    /// Stages `pending_edit`, whose build succeeded: its shapes are what the next
     /// edit is compared with, and its version is minted. A build gets a new
     /// layout exactly when it is placed at [`Tier::Restart`].
     ///
@@ -272,14 +272,17 @@ impl Placer {
     ///
     /// The session staged more builds, or more restarts, than a version can
     /// count.
-    pub(crate) fn stage(&mut self, placed: Placed) -> Result<Version, VersionsExhausted> {
+    pub(crate) fn stage(
+        &mut self,
+        pending_edit: PendingEdit,
+    ) -> Result<Version, VersionsExhausted> {
         let version = match self.last {
             None => Version {
                 layout: 1,
                 revision: 1,
             },
             Some(last) => Version {
-                layout: if placed.placement.tier == Tier::Restart {
+                layout: if pending_edit.placement.tier == Tier::Restart {
                     last.layout.checked_add(1).ok_or(VersionsExhausted)?
                 } else {
                     last.layout
@@ -287,7 +290,7 @@ impl Placer {
                 revision: last.revision.checked_add(1).ok_or(VersionsExhausted)?,
             },
         };
-        self.staged = placed.shapes;
+        self.staged = pending_edit.shapes;
         self.held.clear();
         self.last = Some(version);
         Ok(version)
@@ -297,8 +300,8 @@ impl Placer {
     /// crate's sources, so the build that next succeeds is placed with them:
     /// the sources themselves are compared whole, the other files only by
     /// the saves that named them.
-    pub(crate) fn hold(&mut self, changed: Vec<Changed>) {
-        for change in changed {
+    pub(crate) fn hold(&mut self, non_source_changes: Vec<NonSourceChange>) {
+        for change in non_source_changes {
             if !self.held.contains(&change) {
                 self.held.push(change);
             }
@@ -378,6 +381,11 @@ pub trait Step {
     }
 }
 
+#[component]
+pub fn Tally(ctx: &dyn BuildContext, #[state(ctx.signal(7))] tally: Signal<u32>) -> impl IntoView {
+    Text::new(tally.get(ctx).to_string())
+}
+
 declare_items!(Counter);
 "#;
 
@@ -408,7 +416,7 @@ declare_items!(Counter);
     fn place(edit: &Edit) -> Placement {
         let placer = Placer::new(counter_shapes(COUNTER));
         let body = || counter_shapes(&COUNTER.replacen("+= 1", "+= 2", 1));
-        let placed = match edit {
+        let pending_edit = match edit {
             Edit::Source(from, to) => {
                 assert!(COUNTER.contains(from), "the row edits the counter: {from}");
                 placer.place(counter_shapes(&COUNTER.replacen(from, to, 1)), &[], None)
@@ -421,21 +429,21 @@ declare_items!(Counter);
             Edit::Removed => placer.place(Shapes::default(), &[], None),
             Edit::Read => placer.place(
                 body(),
-                &[Changed::Read {
+                &[NonSourceChange::Read {
                     path: PathBuf::from("assets/strings.txt"),
                 }],
                 None,
             ),
             Edit::Dependency(file) => placer.place(
                 body(),
-                &[Changed::Dependency {
+                &[NonSourceChange::Dependency {
                     path: PathBuf::from(file),
                 }],
                 None,
             ),
             Edit::Requested(tier) => placer.place(body(), &[], Some(*tier)),
         };
-        placed.placement
+        pending_edit.placement
     }
 
     /// Each kind of edit ADR-0393 §2 places, against the counter above. Fails
@@ -444,7 +452,7 @@ declare_items!(Counter);
     fn an_edit_is_placed_by_its_shape() {
         use Tier::{ProcessRestart, Reassemble, Restart};
 
-        let rows: [(&str, Edit, Tier); 29] = [
+        let rows: [(&str, Edit, Tier); 31] = [
             ("a body edit", Edit::Source("+= 1", "+= 2"), Reassemble),
             (
                 "a field added",
@@ -482,6 +490,19 @@ declare_items!(Counter);
             (
                 "the file's inner attribute",
                 Edit::Source("#![allow(dead_code)]", "#![allow(unused)]"),
+                Restart,
+            ),
+            (
+                "a body of a component",
+                Edit::Source(
+                    "tally.get(ctx).to_string()",
+                    "format!(\"{}\", tally.get(ctx))",
+                ),
+                Reassemble,
+            ),
+            (
+                "a state of a component",
+                Edit::Source("ctx.signal(7)", "ctx.signal(8)"),
                 Restart,
             ),
             ("a const fn body", Edit::Source("10\n", "20\n"), Restart),
@@ -611,12 +632,16 @@ declare_items!(Counter);
                 item: "struct Counter".to_owned(),
             }
         );
-        let placed = Placer::new(counter_shapes(COUNTER)).place(
+        let pending_edit = Placer::new(counter_shapes(COUNTER)).place(
             counter_shapes(&COUNTER.replacen("count: u32,", "count: u64,", 1)),
             &[],
             Some(Tier::Reassemble),
         );
-        assert_eq!(placed.placement.tier, Tier::Restart, "never a lower tier");
+        assert_eq!(
+            pending_edit.placement.tier,
+            Tier::Restart,
+            "never a lower tier"
+        );
     }
 
     /// A restart-tier build gets a new layout, a reassemble and a process
@@ -727,7 +752,7 @@ declare_items!(Counter);
     #[test]
     fn a_failed_build_s_other_files_are_placed_with_the_next_build() {
         let mut placer = Placer::new(counter_shapes(COUNTER));
-        placer.hold(vec![Changed::Dependency {
+        placer.hold(vec![NonSourceChange::Dependency {
             path: PathBuf::from("types/src/lib.rs"),
         }]);
         let body = COUNTER.replacen("+= 1", "+= 2", 1);

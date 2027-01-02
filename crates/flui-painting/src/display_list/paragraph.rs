@@ -404,9 +404,38 @@ impl ShapedParagraph {
         // baseline of the last.
         let mut first: Option<(f32, Option<f64>)> = None;
         let mut last = f64::NEG_INFINITY;
+        #[derive(Clone)]
+        struct ParsedFace<'a> {
+            font: FontRef<'a>,
+            blank: Option<GlyphId>,
+        }
+
+        struct CachedFace<'a> {
+            slot: u32,
+            parsed: Option<ParsedFace<'a>>,
+        }
+
+        let mut cached_face: Option<CachedFace<'_>> = None;
         for run in self.runs() {
-            let bytes = (**run.face().blob().bytes()).as_ref();
-            let font = FontRef::from_index(bytes, run.face().index).ok()?;
+            let face_slot = run.data.face;
+            let parsed = match cached_face {
+                Some(ref cached) if cached.slot == face_slot => cached.parsed.clone(),
+                _ => {
+                    let bytes = (**run.face().blob().bytes()).as_ref();
+                    let parsed = FontRef::from_index(bytes, run.face().index)
+                        .ok()
+                        .map(|font| ParsedFace {
+                            blank: font.charmap().map(' '),
+                            font,
+                        });
+                    cached_face = Some(CachedFace {
+                        slot: face_slot,
+                        parsed: parsed.clone(),
+                    });
+                    parsed
+                }
+            };
+            let ParsedFace { font, blank } = parsed?;
             let coords: SmallVec<[NormalizedCoord; 4]> = run
                 .coords()
                 .iter()
@@ -414,7 +443,6 @@ impl ShapedParagraph {
                 .collect();
             let (size, at) = (FontSize::new(run.font_size()), LocationRef::new(&coords));
             let advances = font.glyph_metrics(size, at);
-            let blank = font.charmap().map(' ');
             let mut has_letters = false;
             for glyph in run.glyphs() {
                 let id = GlyphId::from(glyph.id);
@@ -939,5 +967,36 @@ mod tests {
             .letters()
             .expect("an icon is as wide as its advance");
         assert!(icon.right > icon.left && icon.down.is_none(), "{icon:?}");
+
+        // Multiple styled spans sharing one face reuse the cached `FontRef`, and a secondary run
+        // whose face bytes cannot be parsed by `skrifa` is skipped without poisoning valid runs.
+        let bold_like = TextStyle::new();
+        let multi_spans = [
+            ("Sa".into(), None),
+            ("ve".into(), Some(bold_like.clone())),
+            ("!".into(), Some(bold_like)),
+        ];
+        let mut multi = TextContext::new(&FontCollection::new())
+            .shape(&ParagraphSpec::new(&multi_spans, 100.0, TextDirection::Ltr))
+            .expect("multi-span text shapes")
+            .to_shaped();
+        let valid_before = multi.letters().and_then(|l| l.rect()).expect("letters");
+        assert!(valid_before.width() > 0.0 && valid_before.height() > 0.0);
+        // Append a synthetic secondary face with an out-of-range face index and point a run with
+        // glyphs at it: `letters()` refuses partial under-approximated bounds (`None`) so audit
+        // and label-placement callers fall back to the full text box rather than clipping drawn
+        // fallback glyphs.
+        let corrupt_face_idx = u32::try_from(multi.faces.len()).expect("small face table");
+        let existing_blob = multi.faces[0].blob().clone();
+        multi.faces.push(super::FontFace::new(existing_blob, 99));
+        if let Some(first_run) = multi.runs.first().cloned() {
+            let mut broken_run = first_run;
+            broken_run.face = corrupt_face_idx;
+            multi.runs.push(broken_run);
+        }
+        assert!(
+            multi.letters().is_none(),
+            "unreadable run refuses partial letter bounds rather than under-bounding drawn ink"
+        );
     }
 }

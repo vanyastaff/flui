@@ -126,8 +126,6 @@ mod view;
 // Re-exports
 // ============================================================================
 
-#[cfg(test)]
-mod table_test;
 // Runtime seam for flui-runtime, flui-testing and flui-app (ADR-0081 §4)
 #[doc(hidden)]
 pub mod __runtime;
@@ -135,6 +133,7 @@ pub mod __runtime;
 /// only their expansions name it.
 #[doc(hidden)]
 pub mod __private {
+    pub use crate::child::OnlyChild;
     pub use flui_foundation::CreationSite;
 }
 // Lifecycle notifications
@@ -172,7 +171,7 @@ pub use element::notification::{
     LayoutChangedNotification, Notification, SizeChangedNotification,
 };
 // Values a view or a state publishes to its subtree
-pub use element::provided::{Provided, ProvidedValue};
+pub use element::provided::{ProvidedSlot, ProvidedValue};
 // Keys
 pub use key::{GlobalKey, KeyLookup, ObjectKey, ValueKey};
 // An element's owner, and the handles a state keeps
@@ -180,13 +179,13 @@ pub use owner::{
     ElementOwner, KeepAliveHandle, KeepAliveLease, RebuildHandle, RebuildReason, UnmountHook,
 };
 pub use reactive::{
-    EventContext, EventContextError, EventError, EventOutcome, Field, FieldWriteExt, Model,
-    ModelSender, ModelWriteExt, Reactive, ReadScope, ReadSignal, Signal, SignalError, SignalSender,
-    SignalSlot, SignalWriteExt, Tracked, WriteTarget, Writer, WriterSource, callback, callback_ref,
-    callback_with,
+    ComputeScope, EventContext, EventContextError, EventError, EventOutcome, Field, FieldWriteExt,
+    Model, ModelSender, ModelWrite, ModelWriteExt, Reactive, ReadScope, ReadSignal, SelectedKey,
+    SelectedKeyWriteExt, Signal, SignalError, SignalSender, SignalSlot, SignalWriteExt,
+    WriteTarget, Writer, WriterSource, callback, callback_ref, callback_with,
 };
 // Heterogeneous children
-pub use seq::ViewSeq;
+pub use seq::{TuplePart, ViewSeq};
 // The keyed reconciler's trace stream
 pub use tree::{RECONCILE_TARGET, ReconcileEvent, ReconcileEventKind};
 #[doc(hidden)]
@@ -196,7 +195,7 @@ pub use view::{
     ErrorViewBuilder, FieldMask, FieldOf, FieldSet, Fields, FrameworkError, InheritedView,
     IntoView, Memo, Observable, ParentDataConfig, ParentDataView, ProxyView, RenderObjectContext,
     RenderObjectContextError, RenderUpdate, RenderView, RenderViewState, StatefulRenderView,
-    StatefulView, StatelessView, View, ViewExt, ViewState, ViewValue,
+    StatefulView, StatelessView, View, ViewExt, ViewState, ViewValue, component,
 };
 
 // ============================================================================
@@ -213,7 +212,7 @@ pub use view::{
 /// ```
 pub mod prelude {
     // The view traits with their derives, which share the traits' names.
-    pub use crate::{Observable, StatefulView, StatelessView, ViewValue};
+    pub use crate::{Observable, StatefulView, StatelessView, ViewValue, component};
 
     pub use crate::{BuildContext, BuildContextExt, LifecycleContext, LifecycleContextExt};
     // Signal writes (`set`/`update`/`set_if_changed`). Reads need no import:
@@ -221,7 +220,7 @@ pub mod prelude {
     // `ReadScope` is not in the prelude. `ctx.scope()` still resolves on any
     // `BuildContext` without it (a supertrait's methods do); the scope it
     // returns is opaque, so that reaches nothing but a signal read.
-    pub use crate::{FieldWriteExt, ModelWriteExt, SignalWriteExt};
+    pub use crate::{FieldWriteExt, ModelWriteExt, SelectedKeyWriteExt, SignalWriteExt};
     // The write capability an event callback receives, the handle it writes,
     // the source a widget opens it from, the outcome a callback reports, and
     // the helpers that fix a `let`-bound callback's signature (ADR-0086).
@@ -231,11 +230,13 @@ pub mod prelude {
         ParentDataConfig, ParentDataView, ProxyView, RebuildHandle, RebuildReason,
         RenderObjectContext, RenderObjectContextError, RenderView, ValueKey, View, ViewExt,
         ViewState,
-        environment::{GestureArenaScope, GesturePolicy, MediaQuery, MediaQueryData, VsyncScope},
+        environment::{
+            AnimationRegistryScope, GestureArenaScope, GesturePolicy, MediaQuery, MediaQueryData,
+        },
     };
     pub use crate::{
-        EventContext, EventContextError, EventError, EventOutcome, Signal, WriterSource, callback,
-        callback_ref, callback_with,
+        EventContext, EventContextError, EventError, EventOutcome, ReadSignal, SelectedKey, Signal,
+        WriterSource, callback, callback_ref, callback_with,
     };
 }
 

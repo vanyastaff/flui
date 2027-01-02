@@ -15,8 +15,8 @@ use flui_objects::{RenderEditable, RenderParagraph};
 use flui_painting::styling::Color;
 use flui_painting::typography::{TextBox, TextPosition};
 use flui_painting::{Alignment, AlignmentDirectional};
+use flui_testing::fixture::SharedSignal;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
-use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, GlobalKey, ViewExt};
 use flui_widgets::{
@@ -291,24 +291,24 @@ fn a_replaced_text_leaves_its_anchor_no_frame_without_a_place() {
 
 /// A text held by a global key, and moved to another parent by it.
 #[derive(Clone, StatefulView)]
-struct Kept {
+struct KeyedText {
     #[view(key)]
-    key: GlobalKey<KeptState>,
+    key: GlobalKey<KeyedTextState>,
     text: Text,
 }
 
-struct KeptState;
+struct KeyedTextState;
 
-impl StatefulView for Kept {
-    type State = KeptState;
+impl StatefulView for KeyedText {
+    type State = KeyedTextState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> KeptState {
-        KeptState
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> KeyedTextState {
+        KeyedTextState
     }
 }
 
-impl ViewState<Kept> for KeptState {
-    fn build(&self, view: &Kept, _ctx: &dyn BuildContext) -> impl IntoView {
+impl ViewState<KeyedText> for KeyedTextState {
+    fn build(&self, view: &KeyedText, _ctx: &dyn BuildContext) -> impl IntoView {
         view.text.clone()
     }
 }
@@ -318,15 +318,15 @@ impl ViewState<Kept> for KeptState {
 fn a_reparented_text_leaves_its_anchor_no_frame_without_a_place() {
     let word = TextAnchor::new();
     let reports = Reports::default();
-    let key = GlobalKey::<KeptState>::new();
+    let key = GlobalKey::<KeyedTextState>::new();
     let view = |second: bool| {
-        let kept = Kept {
+        let keyed_text = KeyedText {
             key: key.clone(),
             text: Text::new(WORDS).anchor(&word, BETA),
         };
         let slot = |held: bool| {
             Padding::all(5.0).child(if held {
-                kept.clone().boxed()
+                keyed_text.clone().boxed()
             } else {
                 SizedBox::shrink().boxed()
             })

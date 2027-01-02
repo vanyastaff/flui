@@ -16,7 +16,7 @@ fn a_window_that_cannot_close() -> Rc<dyn HostWindow> {
         .with_window_capabilities(WindowCapabilities::NONE)
         .open_window(
             WindowOptions::default(),
-            flui_testing::window_handler::RecordingWindowHandler::new(),
+            flui_platform::testing::RecordingWindowHandler::new(),
         )
         .expect("a headless window opens")
 }
@@ -64,7 +64,7 @@ fn a_closed_window_is_closed_for_both() {
     let window = HeadlessPlatform::new()
         .open_window(
             WindowOptions::default(),
-            flui_testing::window_handler::RecordingWindowHandler::new(),
+            flui_platform::testing::RecordingWindowHandler::new(),
         )
         .expect("a headless window opens");
     window.close_now();

@@ -1,5 +1,6 @@
 //! Preference-source contracts; no test changes the user's OS settings.
 
+#[test]
 fn unavailable_observations_do_not_claim_system_defaults() {
     let platform = flui_native::headless_platform();
     let observed = platform.preferences().expect("headless observation");
@@ -12,6 +13,7 @@ fn unavailable_observations_do_not_claim_system_defaults() {
     assert!(observed.wheel().horizontal_characters().is_none());
 }
 
+#[test]
 #[cfg(target_os = "windows")]
 #[allow(
     unsafe_code,
@@ -97,7 +99,7 @@ fn windows_reads_preferences_before_a_user_window_exists() {
     let window = platform
         .open_window(
             flui_platform::WindowOptions::default().visible(false),
-            flui_testing::window_handler::RecordingWindowHandler::new(),
+            flui_platform::testing::RecordingWindowHandler::new(),
         )
         .expect("native window after preference reads");
     let projected = window
@@ -151,6 +153,7 @@ fn windows_reads_preferences_before_a_user_window_exists() {
 /// A change that wakes the owner while no owner-turn callback is registered
 /// (the loop already runs; the application has not installed its callback yet,
 /// or is between two) is owed to the first callback that is: one turn runs it.
+#[test]
 fn a_change_with_no_turn_callback_reaches_the_next_one_registered() {
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -204,37 +207,6 @@ fn a_change_with_no_turn_callback_reaches_the_next_one_registered() {
 }
 
 #[test]
-fn preferences_contract() {
-    crate::run_table(
-        "preferences_contract",
-        &[
-            (
-                "unavailable_observations_do_not_claim_system_defaults",
-                unavailable_observations_do_not_claim_system_defaults as fn(),
-            ),
-            (
-                "a_change_with_no_turn_callback_reaches_the_next_one_registered",
-                a_change_with_no_turn_callback_reaches_the_next_one_registered as fn(),
-            ),
-            #[cfg(target_os = "windows")]
-            (
-                "windows_reads_preferences_before_a_user_window_exists",
-                windows_reads_preferences_before_a_user_window_exists as fn(),
-            ),
-            #[cfg(target_os = "windows")]
-            (
-                "setting_messages_wake_the_owner_without_a_user_window",
-                setting_messages_wake_the_owner_without_a_user_window as fn(),
-            ),
-            #[cfg(target_os = "windows")]
-            (
-                "a_colorization_change_wakes_the_owner_without_a_user_window",
-                a_colorization_change_wakes_the_owner_without_a_user_window as fn(),
-            ),
-        ],
-    );
-}
-
 #[cfg(target_os = "windows")]
 fn setting_messages_wake_the_owner_without_a_user_window() {
     broadcast_wakes_the_owner_without_a_user_window(
@@ -250,6 +222,7 @@ fn setting_messages_wake_the_owner_without_a_user_window() {
 /// -let changed = message == WM_SETTINGCHANGE || message == WM_DWMCOLORIZATIONCOLORCHANGED;
 /// +let changed = message == WM_SETTINGCHANGE;
 /// ```
+#[test]
 #[cfg(target_os = "windows")]
 fn a_colorization_change_wakes_the_owner_without_a_user_window() {
     broadcast_wakes_the_owner_without_a_user_window(

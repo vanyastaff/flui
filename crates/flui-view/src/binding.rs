@@ -57,7 +57,7 @@ use crate::{
 /// Application lifecycle states.
 ///
 /// Re-exported from [`flui_scheduler::AppLifecycleState`], the one lifecycle
-/// enum (`UpdateScheduler::handle_app_lifecycle_state_change`), which is tied
+/// enum (`UpdateScheduler::handle_app_lifecycle_state_changed`), which is tied
 /// to frame-scheduling behavior (`frames_enabled`) (ADR-0035).
 pub use flui_scheduler::AppLifecycleState;
 
@@ -215,12 +215,23 @@ impl WidgetsBinding {
         focus_manager: Rc<FocusManager>,
         tap_regions: Rc<TapRegionRegistry>,
     ) -> Self {
+        Self::with_focus_manager_and_tree(focus_manager, tap_regions, ElementTree::new())
+    }
+
+    /// Create a binding over an already-leased [`ElementTree`] (ADR-0636),
+    /// binding its [`BuildOwner`] to that tree's seal.
+    pub fn with_focus_manager_and_tree(
+        focus_manager: Rc<FocusManager>,
+        tap_regions: Rc<TapRegionRegistry>,
+        element_tree: ElementTree,
+    ) -> Self {
         let lifecycle = crate::lifecycle::LifecycleSource::new();
         let mut build_owner = BuildOwner::with_focus_manager(focus_manager, tap_regions);
         build_owner.set_lifecycle_handle(lifecycle.handle());
+        build_owner.bind_tree_seal(element_tree.seal());
         let inner = Rc::new(TreeCell::new(WidgetsBindingInner {
             build_owner,
-            element_tree: ElementTree::new(),
+            element_tree,
             root_element: None,
             pipeline_owner: None,
             build_scheduled: false,
@@ -477,7 +488,11 @@ impl WidgetsBinding {
         let inner = self.inner.read();
         let elements = inner.elements();
         let mut record = flui_foundation::testing::seam::Record::new();
-        record.tree(0, &elements, flui_foundation::testing::seam::Kept::kind());
+        record.tree(
+            0,
+            &elements,
+            flui_foundation::testing::seam::NodeDetails::kind(),
+        );
         record.finish()
     }
 
@@ -503,8 +518,8 @@ impl WidgetsBinding {
     /// The user `view` is not mounted directly. It is wrapped in a
     /// [`RootRenderView`], and *that* is mounted as the element-tree
     /// root. [`RootRenderView`] / `RootRenderElement` own the root
-    /// [`RenderView`](flui_rendering::view::RenderView) and bootstrap
-    /// the render tree (creating the `RenderView`, setting it as the
+    /// [`RenderRoot`](flui_rendering::view::RenderRoot) and bootstrap
+    /// the render tree (creating the `RenderRoot`, setting it as the
     /// `PipelineOwner`'s root node). This is the single root-bootstrap
     /// path — there is no parallel direct-mount of the user view.
     ///
@@ -1219,6 +1234,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn binding_is_not_a_singleton_two_instances_are_independent() {
         // The binding is ui_runtime-owned; two bindings are two
         // independent trees (the "many can exist" contract a headless test
@@ -1292,6 +1308,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn global_key_lookup_from_build_during_draw_frame_returns_instead_of_deadlocking() {
         let (during, after) = within_deadline(|| {
             let key = crate::GlobalKey::<RegistryState>::new();
@@ -1322,8 +1339,9 @@ mod tests {
 
     /// The mounted root element produces a working render-tree root
     /// when a `PipelineOwner` is wired — `RootRenderElement` inserts the
-    /// `RenderView` and sets it as the pipeline owner's root node.
-    fn test_attach_root_widget_bootstraps_render_tree() {
+    /// `RenderRoot` and sets it as the pipeline owner's root node.
+    #[test]
+    fn attaching_the_root_widget_creates_the_render_root() {
         let binding = WidgetsBinding::new();
         let pipeline_owner = PipelineCell::new(PipelineOwner::new(
             flui_rendering::TextContextHandle::standalone(),
@@ -1336,7 +1354,7 @@ mod tests {
 
         let root_id = binding.root_element().expect("root element is set");
 
-        // The RootRenderElement created a RenderView and registered it
+        // The RootRenderElement created a RenderRoot and registered it
         // as the PipelineOwner's root node.
         binding.with_element_tree(|tree| {
             let element: &dyn std::any::Any = tree.get(root_id).expect("root node").element();
@@ -1345,12 +1363,12 @@ mod tests {
                 .expect("root is RootRenderElement");
             assert!(
                 root_render_element.render_id().is_some(),
-                "RootRenderElement bootstrapped a RenderView (render_id set)"
+                "RootRenderElement bootstrapped a RenderRoot (render_id set)"
             );
         });
         assert!(
             pipeline_owner.with(|owner| owner.root_id().is_some()),
-            "PipelineOwner's root node is wired to the RenderView"
+            "PipelineOwner's root node is wired to the RenderRoot"
         );
     }
 
@@ -1403,6 +1421,7 @@ mod tests {
     /// unmount `RootRenderView`'s own element and silently leak every
     /// descendant's `State::dispose` — this test is the regression guard for
     /// that exact class of bug.
+    #[test]
     fn detach_root_widget_disposes_every_descendant_not_just_the_root() {
         #[derive(Clone)]
         struct ParentOfDisposeMarker {
@@ -1442,48 +1461,38 @@ mod tests {
         );
     }
 
-    #[test]
-    fn binding_lifecycle_matrix() {
-        crate::table_test::run_table(
-            "binding_lifecycle_matrix",
-            &[
-                (
-                    "binding_is_not_a_singleton_two_instances_are_independent",
-                    binding_is_not_a_singleton_two_instances_are_independent as fn(),
-                ),
-                (
-                    "global_key_lookup_from_build_during_draw_frame_returns_instead_of_deadlocking",
-                    global_key_lookup_from_build_during_draw_frame_returns_instead_of_deadlocking
-                        as fn(),
-                ),
-                (
-                    "test_attach_root_widget_bootstraps_render_tree",
-                    test_attach_root_widget_bootstraps_render_tree as fn(),
-                ),
-                (
-                    "detach_root_widget_disposes_every_descendant_not_just_the_root",
-                    detach_root_widget_disposes_every_descendant_not_just_the_root as fn(),
-                ),
-            ],
-        );
-    }
-
     // ========================================================================
     // did_change_app_lifecycle_state dispatch
     // ========================================================================
 
     #[test]
     fn reclaim_frees_the_build_owners_queue_room_unless_the_tree_is_held() {
+        use crate::ViewExt;
         use flui_foundation::memory::MemoryPressureLevel;
 
         let binding = WidgetsBinding::new();
-        binding.with_build_owner_mut(|owner| {
-            for raw in 1..=1_000 {
-                owner.schedule_build_for(ElementId::new(raw), 0, crate::RebuildReason::StateChange);
+        {
+            let mut inner = binding.inner.write();
+            let WidgetsBindingInner {
+                build_owner,
+                element_tree,
+                ..
+            } = &mut *inner;
+            let root =
+                element_tree.mount_root(&LeafView.boxed(), &mut build_owner.element_owner_mut());
+            build_owner.schedule_build_for(root, 0, crate::RebuildReason::StateChange);
+            for idx in 0..999 {
+                let child = element_tree.insert(
+                    &LeafView.boxed(),
+                    root,
+                    idx,
+                    &mut build_owner.element_owner_mut(),
+                );
+                build_owner.schedule_build_for(child, 1, crate::RebuildReason::StateChange);
             }
-            owner.dirty_elements.drain_entries().for_each(drop);
-            owner.dirty_reasons.clear();
-        });
+            build_owner.dirty_elements.drain_entries().for_each(drop);
+            build_owner.dirty_reasons.clear();
+        }
         let grown = binding.with_build_owner(BuildOwner::dirty_queue_room_bytes);
         assert!(grown > 0);
         let held = binding.with_build_owner(|_| binding.reclaim(MemoryPressureLevel::Critical));

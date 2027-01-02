@@ -55,13 +55,22 @@ bind_java_type! {
 }
 
 bind_java_type! {
+    pub MotionRange => "android.view.InputDevice$MotionRange",
+    methods {
+        fn get_min() -> jfloat,
+        fn get_max() -> jfloat,
+    },
+}
+
+bind_java_type! {
     pub InputDevice => "android.view.InputDevice",
     type_map = {
         crate::android_sdk::android::view::InputDevice => "android.view.InputDevice",
+        crate::android_sdk::android::view::MotionRange => "android.view.InputDevice$MotionRange",
     },
     methods {
         static fn get_device(arg0: jint) -> crate::android_sdk::android::view::InputDevice,
-        fn get_motion_range(arg0: jint, arg1: jint) -> "android.view.InputDevice$MotionRange",
+        fn get_motion_range(arg0: jint, arg1: jint) -> crate::android_sdk::android::view::MotionRange,
     },
 }
 

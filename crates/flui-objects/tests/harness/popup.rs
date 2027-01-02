@@ -451,7 +451,7 @@ fn met(run: &FrameRun, at: Point) -> Option<(RenderId, (f64, f64))> {
         .hit_test_with_popups(offset, PointerKind::Mouse, &mut result);
     assert_eq!(hit, !result.is_empty());
     let first = result.path().first()?;
-    let to_target = first.transform.expect("an entry has its transform");
+    let to_target = first.transform().expect("an entry has its transform");
     Some((first.target, to_target.transform_point(at.x, at.y)))
 }
 
@@ -574,7 +574,8 @@ fn a_page_hides_what_is_under_it() {
 /// +            => Self::Pinned,
 /// +            FragmentScope::OverPopups => Self::Through,
 /// ```
-pub(crate) fn harness_over_popups_are_painted_past_the_window() {
+#[test]
+fn harness_over_popups_are_painted_past_the_window() {
     let run_at = |x| {
         let ink = box_node(RenderColoredBox::red(30.0, 20.0)).label("ink");
         let over = box_node(Mounted::new(RenderOverPopups)).child(ink);

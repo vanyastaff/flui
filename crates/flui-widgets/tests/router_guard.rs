@@ -91,7 +91,7 @@ fn looped<const N: usize>(chain: [&str; N]) -> RouterError {
 
 /// What the pages and the guard saw.
 #[derive(Default)]
-struct Seen {
+struct PageLog {
     app: RefCell<Option<RouterHandle<AppRoute>>>,
     shop: RefCell<Option<RouterHandle<ShopRoute>>>,
     /// Each page built in the shop's `Outlet`, by its route.
@@ -102,7 +102,7 @@ struct Seen {
     asked: RefCell<Vec<(Option<AppRoute>, AppRoute, NavigationCause)>>,
 }
 
-impl Seen {
+impl PageLog {
     fn router(&self) -> RouterHandle<AppRoute> {
         self.app.borrow().clone().expect("a page was built")
     }
@@ -121,10 +121,10 @@ impl Seen {
 /// A Router over `floor` whose pages are empty boxes, asking `guard`.
 fn router(
     floor: AppRoute,
-    seen: &Rc<Seen>,
+    page_log: &Rc<PageLog>,
     guard: impl Fn(&Navigation<'_, AppRoute>) -> Guard<AppRoute> + 'static,
 ) -> Router<AppRoute> {
-    let (pages, asked) = (Rc::clone(seen), Rc::clone(seen));
+    let (pages, asked) = (Rc::clone(page_log), Rc::clone(page_log));
     Router::new(floor, move |route: &AppRoute, ctx: &dyn BuildContext| {
         *pages.app.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
         pages.built.borrow_mut().push(route.clone());
@@ -186,8 +186,8 @@ impl App {
 fn running(
     stack: Vec<AppRoute>,
     guard: impl Fn(&Navigation<'_, AppRoute>) -> Guard<AppRoute> + 'static,
-) -> (App, Rc<Seen>) {
-    let seen = Rc::new(Seen::default());
+) -> (App, Rc<PageLog>) {
+    let page_log = Rc::new(PageLog::default());
     let guarded = move |navigation: &Navigation<'_, AppRoute>| {
         if navigation.cause() == NavigationCause::Restore {
             return Guard::Allow;
@@ -196,10 +196,10 @@ fn running(
     };
     let app = App::open(
         None,
-        &router(Home, &seen, guarded).restore(Restore::new(stack)),
+        &router(Home, &page_log, guarded).restore(Restore::new(stack)),
     );
-    seen.asked.take();
-    (app, seen)
+    page_log.asked.take();
+    (app, page_log)
 }
 
 /// Sends `Admin` and what is below it to the sign-in page.
@@ -217,14 +217,18 @@ fn signed_out(navigation: &Navigation<'_, AppRoute>) -> Guard<AppRoute> {
 #[test]
 fn a_guard_redirect_keeps_the_edits_kind() {
     let page = Page { n: 1 };
-    let (mut app, seen) = running(vec![Home, page.clone()], signed_out);
-    let router = seen.router();
+    let (mut app, page_log) = running(vec![Home, page.clone()], signed_out);
+    let router = page_log.router();
 
     assert_eq!(router.push(Admin), Ok(()));
     app.settle();
-    assert_eq!(seen.stack(), [Home, page.clone(), Login], "Back returns");
     assert_eq!(
-        seen.asked.take(),
+        page_log.stack(),
+        [Home, page.clone(), Login],
+        "Back returns"
+    );
+    assert_eq!(
+        page_log.asked.take(),
         [
             (Some(page.clone()), Admin, NavigationCause::Push),
             (Some(page.clone()), Login, NavigationCause::Push),
@@ -232,12 +236,12 @@ fn a_guard_redirect_keeps_the_edits_kind() {
     );
 
     assert_eq!(router.pop(), Ok(true));
-    assert_eq!(seen.asked(), [], "a pop adds nothing");
+    assert_eq!(page_log.asked(), [], "a pop adds nothing");
     assert_eq!(router.replace(Admin), Ok(()));
     app.settle();
-    assert_eq!(seen.stack(), [Home, Login], "the top alone is replaced");
+    assert_eq!(page_log.stack(), [Home, Login], "the top alone is replaced");
     assert_eq!(
-        seen.asked.take(),
+        page_log.asked.take(),
         [
             (Some(page.clone()), Admin, NavigationCause::Replace),
             (Some(page), Login, NavigationCause::Replace),
@@ -246,28 +250,28 @@ fn a_guard_redirect_keeps_the_edits_kind() {
 
     assert_eq!(router.go("/page/2"), Ok(()));
     assert_eq!(
-        seen.asked(),
+        page_log.asked(),
         [Page { n: 2 }],
         "`Home` stays, and is not asked"
     );
     assert_eq!(router.go("/admin/users"), Ok(()));
     app.settle();
-    assert_eq!(seen.stack(), [Home, Login], "the redirect's own stack");
+    assert_eq!(page_log.stack(), [Home, Login], "the redirect's own stack");
     assert!(
-        !seen.built.borrow().contains(&Admin),
+        !page_log.built.borrow().contains(&Admin),
         "nothing refused builds"
     );
 }
 
 #[test]
 fn a_refused_push_leaves_the_stack_and_answers_refused() {
-    let (mut app, seen) = running(vec![Home, Page { n: 1 }], |navigation| {
+    let (mut app, page_log) = running(vec![Home, Page { n: 1 }], |navigation| {
         match navigation.to() {
             Admin => Guard::Refuse,
             _ => Guard::Allow,
         }
     });
-    let router = seen.router();
+    let router = page_log.router();
     let told = Rc::new(RefCell::new(0));
     let listening = {
         let told = Rc::clone(&told);
@@ -282,9 +286,9 @@ fn a_refused_push_leaves_the_stack_and_answers_refused() {
     // The page below the location is the one refused.
     assert_eq!(router.go("/admin/users"), Err(refused("/admin")));
     app.settle();
-    assert_eq!(seen.stack(), [Home, Page { n: 1 }]);
+    assert_eq!(page_log.stack(), [Home, Page { n: 1 }]);
     assert_eq!(*told.borrow(), 0, "a refused edit is not a change");
-    assert!(!seen.built.borrow().contains(&Admin));
+    assert!(!page_log.built.borrow().contains(&Admin));
     assert_eq!(
         refused("/admin").to_string(),
         "the Router's guard refuses /admin"
@@ -294,23 +298,23 @@ fn a_refused_push_leaves_the_stack_and_answers_refused() {
 
 #[test]
 fn a_deep_link_is_guarded_entry_by_entry() {
-    let (mut app, seen) = running(vec![Home], |_| Guard::Allow);
+    let (mut app, page_log) = running(vec![Home], |_| Guard::Allow);
     assert_eq!(app.navigate(NavigationOp::Go(path("/admin/users"))), Ok(()));
     let link = NavigationCause::Link;
     assert_eq!(
-        seen.asked.take(),
+        page_log.asked.take(),
         [(Some(Home), Admin, link), (Some(Home), Users, link)]
     );
     assert_eq!(app.navigate(NavigationOp::Go(path("/admin"))), Ok(()));
-    assert_eq!(seen.asked(), [], "an edit that only takes entries off");
-    assert_eq!(seen.stack(), [Home, Admin]);
+    assert_eq!(page_log.asked(), [], "an edit that only takes entries off");
+    assert_eq!(page_log.stack(), [Home, Admin]);
 }
 
 #[test]
 fn a_refused_go_names_the_entry_and_one_that_stands_keeps_the_popup() {
     let page: Rc<RefCell<Option<PageHandle>>> = Rc::default();
-    let (seen, pages) = (Rc::new(Seen::default()), Rc::clone(&page));
-    let sees = Rc::clone(&seen);
+    let (page_log, pages) = (Rc::new(PageLog::default()), Rc::clone(&page));
+    let sees = Rc::clone(&page_log);
     let printed: Rc<RefCell<String>> = Rc::default();
     let prints = Rc::clone(&printed);
     let guarded = Router::new(Home, move |_: &AppRoute, ctx: &dyn BuildContext| {
@@ -323,7 +327,7 @@ fn a_refused_go_names_the_entry_and_one_that_stands_keeps_the_popup() {
         refusing(&[Users])(navigation)
     });
     let mut app = App::open(None, &guarded);
-    let router = seen.router();
+    let router = page_log.router();
     let home = page.borrow().clone().expect("the page was built");
     let popup = PopupRoute::<()>::new(|_, _, _| SizedBox::new(5.0, 5.0).boxed());
     let popup = home.push_popup(popup).expect("the page is current");
@@ -342,14 +346,14 @@ fn a_refused_go_names_the_entry_and_one_that_stands_keeps_the_popup() {
 
 #[test]
 fn a_go_redirect_guards_each_entry_its_target_adds() {
-    let (mut app, seen) = running(vec![Home], |navigation| match navigation.to() {
+    let (mut app, page_log) = running(vec![Home], |navigation| match navigation.to() {
         Page { .. } => Guard::Redirect(Users),
         _ => Guard::Allow,
     });
-    assert_eq!(seen.router().go("/page/1"), Ok(()));
+    assert_eq!(page_log.router().go("/page/1"), Ok(()));
     app.settle();
-    assert_eq!(seen.asked(), [Page { n: 1 }, Admin, Users]);
-    assert_eq!(seen.stack(), [Home, Admin, Users]);
+    assert_eq!(page_log.asked(), [Page { n: 1 }, Admin, Users]);
+    assert_eq!(page_log.stack(), [Home, Admin, Users]);
 }
 
 /// Sends each page to the next one, up to `last`.
@@ -366,37 +370,41 @@ fn a_redirect_chain_past_five_hops_is_a_loop() {
         "/page/0", "/page/1", "/page/2", "/page/3", "/page/4", "/page/5", "/page/6",
     ]);
     for (last, answer, asked) in [(5, Ok(()), 6), (6, Err(chain), 6)] {
-        let (mut app, seen) = running(vec![Home], to_the_next(last));
-        assert_eq!(seen.router().push(Page { n: 0 }), answer, "a push, {last}");
-        assert_eq!(seen.asked().len(), asked, "a push, {last}");
+        let (mut app, page_log) = running(vec![Home], to_the_next(last));
+        assert_eq!(
+            page_log.router().push(Page { n: 0 }),
+            answer,
+            "a push, {last}"
+        );
+        assert_eq!(page_log.asked().len(), asked, "a push, {last}");
         app.settle();
         let grown = if answer.is_ok() { 2 } else { 1 };
-        assert_eq!(seen.stack().len(), grown, "a push, {last}");
+        assert_eq!(page_log.stack().len(), grown, "a push, {last}");
 
-        let (mut app, seen) = running(vec![Home], to_the_next(last));
-        assert_eq!(seen.router().go("/page/0"), answer, "a go, {last}");
-        assert_eq!(seen.asked().len(), asked, "a go, {last}");
+        let (mut app, page_log) = running(vec![Home], to_the_next(last));
+        assert_eq!(page_log.router().go("/page/0"), answer, "a go, {last}");
+        assert_eq!(page_log.asked().len(), asked, "a go, {last}");
         app.settle();
-        assert_eq!(seen.stack().len(), grown, "a go, {last}");
+        assert_eq!(page_log.stack().len(), grown, "a go, {last}");
     }
 }
 
 #[test]
 fn a_redirect_back_to_a_visited_location_is_a_loop_at_once() {
-    let (mut app, seen) = running(vec![Home], |navigation| match navigation.to() {
+    let (mut app, page_log) = running(vec![Home], |navigation| match navigation.to() {
         Admin => Guard::Redirect(Login),
         Login => Guard::Redirect(Admin),
         Page { .. } => Guard::Redirect(Page { n: 1 }),
         _ => Guard::Allow,
     });
-    let router = seen.router();
+    let router = page_log.router();
     let chain = looped(["/admin", "/login", "/admin"]);
     assert_eq!(
         chain.to_string(),
         "the Router's guard redirects in a loop: /admin -> /login -> /admin"
     );
     assert_eq!(router.push(Admin), Err(chain.clone()));
-    assert_eq!(seen.asked(), [Admin, Login]);
+    assert_eq!(page_log.asked(), [Admin, Login]);
     assert_eq!(router.go("/admin"), Err(chain));
     assert_eq!(
         router.push(Page { n: 1 }),
@@ -404,18 +412,18 @@ fn a_redirect_back_to_a_visited_location_is_a_loop_at_once() {
         "a redirect to itself"
     );
     app.settle();
-    assert_eq!(seen.stack(), [Home]);
+    assert_eq!(page_log.stack(), [Home]);
 }
 
 #[test]
 fn an_edit_from_inside_the_guard_is_refused() {
     let edits = Rc::new(RefCell::new(Vec::new()));
-    let seen = Rc::new(Seen::default());
+    let page_log = Rc::new(PageLog::default());
     let guard = {
-        let (edits, seen) = (Rc::clone(&edits), Rc::clone(&seen));
+        let (edits, page_log) = (Rc::clone(&edits), Rc::clone(&page_log));
         move |navigation: &Navigation<'_, AppRoute>| {
             if navigation.cause() == NavigationCause::Push {
-                let router = seen.router();
+                let router = page_log.router();
                 edits.borrow_mut().extend([
                     router.push(Login),
                     router.replace(Login),
@@ -429,11 +437,11 @@ fn an_edit_from_inside_the_guard_is_refused() {
     };
     let mut app = App::open(
         None,
-        &router(Home, &seen, guard).restore(Restore::new(vec![Home, Admin])),
+        &router(Home, &page_log, guard).restore(Restore::new(vec![Home, Admin])),
     );
-    assert_eq!(seen.router().push(Users), Ok(()));
+    assert_eq!(page_log.router().push(Users), Ok(()));
     app.settle();
-    assert_eq!(seen.stack(), [Home, Admin, Users]);
+    assert_eq!(page_log.stack(), [Home, Admin, Users]);
     let edits = edits.borrow();
     assert_eq!(edits.len(), 4);
     assert!(
@@ -444,11 +452,11 @@ fn an_edit_from_inside_the_guard_is_refused() {
 
 #[test]
 fn a_guard_panic_leaves_the_stack_and_the_router_usable() {
-    let (mut app, seen) = running(vec![Home, Page { n: 1 }], |navigation| {
+    let (mut app, page_log) = running(vec![Home, Page { n: 1 }], |navigation| {
         assert!(*navigation.to() != Admin, "the guard fails");
         Guard::Allow
     });
-    let router = seen.router();
+    let router = page_log.router();
     let edits: [&dyn Fn(); 3] = [
         &|| drop(router.push(Admin)),
         &|| drop(router.replace(Admin)),
@@ -456,18 +464,18 @@ fn a_guard_panic_leaves_the_stack_and_the_router_usable() {
     ];
     for edit in edits {
         assert!(flui_foundation::panic::catch(edit).is_err());
-        assert_eq!(seen.stack(), [Home, Page { n: 1 }]);
+        assert_eq!(page_log.stack(), [Home, Page { n: 1 }]);
     }
     assert_eq!(router.push(Login), Ok(()), "the next edit is not `InGuard`");
     app.settle();
-    assert_eq!(seen.stack(), [Home, Page { n: 1 }, Login]);
+    assert_eq!(page_log.stack(), [Home, Page { n: 1 }, Login]);
     assert_eq!(app.navigate(NavigationOp::Pop), Ok(()), "nor busy");
 }
 
 #[test]
 fn a_redirected_push_for_result_resolves_with_the_targets_value() {
-    let (mut app, seen) = running(vec![Home], signed_out);
-    let router = seen.router();
+    let (mut app, page_log) = running(vec![Home], signed_out);
+    let router = page_log.router();
     let result = router
         .push_for_result::<u32>(Admin)
         .expect("the redirect is admitted");
@@ -483,16 +491,16 @@ fn a_redirected_push_for_result_resolves_with_the_targets_value() {
 
 #[test]
 fn a_redirected_push_for_result_of_another_type_resolves_to_none() {
-    let (mut app, seen) = running(vec![Home], |navigation| match navigation.to() {
+    let (mut app, page_log) = running(vec![Home], |navigation| match navigation.to() {
         Admin => Guard::Redirect(shop(ShopRoute::Front)),
         _ => Guard::Allow,
     });
-    let router = seen.router();
+    let router = page_log.router();
     let result = router
         .push_for_result::<u32>(Admin)
         .expect("the redirect is admitted");
     app.settle();
-    assert_eq!(seen.stack(), [Home, shop(ShopRoute::Front)]);
+    assert_eq!(page_log.stack(), [Home, shop(ShopRoute::Front)]);
     assert!(
         matches!(router.pop_with(7_u32), Err(RouterError::ResultType { .. })),
         "the page there returns a bool"
@@ -500,17 +508,17 @@ fn a_redirected_push_for_result_of_another_type_resolves_to_none() {
     assert_eq!(result.try_take(), None);
     assert_eq!(router.pop_with(true), Ok(true));
     app.settle();
-    assert_eq!(seen.stack(), [Home]);
+    assert_eq!(page_log.stack(), [Home]);
     assert_eq!(result.try_take(), Some(None));
 }
 
 #[test]
 fn a_value_a_redirected_push_does_not_await_may_navigate_as_it_drops() {
-    let (mut app, seen) = running(vec![Home], |navigation| match navigation.to() {
+    let (mut app, page_log) = running(vec![Home], |navigation| match navigation.to() {
         Admin => Guard::Redirect(shop(ShopRoute::Gift)),
         _ => Guard::Allow,
     });
-    let router = seen.router();
+    let router = page_log.router();
     let result = router
         .push_for_result::<u32>(Admin)
         .expect("the redirect is admitted");
@@ -527,7 +535,7 @@ fn a_value_a_redirected_push_does_not_await_may_navigate_as_it_drops() {
         "the page returns that type: {log}"
     );
     app.settle();
-    assert_eq!(seen.stack(), [Home, Login]);
+    assert_eq!(page_log.stack(), [Home, Login]);
     assert_eq!(result.try_take(), Some(None));
 }
 
@@ -540,24 +548,24 @@ fn guard_map_wraps_a_child_redirect() {
             ShopRoute::Front | ShopRoute::Gift => Guard::Allow,
         }
     }
-    let (mut app, seen) = running(vec![Home], |navigation| match navigation.to() {
+    let (mut app, page_log) = running(vec![Home], |navigation| match navigation.to() {
         AppRoute::Shop(route) => shop_guard(route).map(shop),
         _ => Guard::Allow,
     });
-    let router = seen.router();
+    let router = page_log.router();
     assert_eq!(router.push(shop(ShopRoute::Vip)), Ok(()));
     app.settle();
-    assert_eq!(seen.stack(), [Home, shop(ShopRoute::Front)]);
+    assert_eq!(page_log.stack(), [Home, shop(ShopRoute::Front)]);
     assert_eq!(
         router.push(shop(ShopRoute::Closed)),
         Err(refused("/shop/closed"))
     );
     // The handle of the run asks the Router's guard too.
-    let run = seen.shop.borrow().clone().expect("the shop was built");
+    let run = page_log.shop.borrow().clone().expect("the shop was built");
     assert_eq!(run.push(ShopRoute::Closed), Err(refused("/shop/closed")));
     assert_eq!(run.replace(ShopRoute::Closed), Err(refused("/shop/closed")));
     assert_eq!(run.go("/closed"), Err(refused("/shop/closed")));
-    assert_eq!(seen.stack(), [Home, shop(ShopRoute::Front)]);
+    assert_eq!(page_log.stack(), [Home, shop(ShopRoute::Front)]);
 }
 
 #[test]
@@ -578,14 +586,15 @@ fn a_redirect_out_of_a_run_leaves_the_run() {
         ("go", |run| run.go("/vip"), vec![Home, Login]),
     ];
     for (name, edit, expected) in cases {
-        let (mut app, seen) = running(vec![Home, front()], |navigation| match navigation.to() {
-            AppRoute::Shop(route) if **route == ShopRoute::Vip => Guard::Redirect(Login),
-            _ => Guard::Allow,
-        });
-        let run = seen.shop.borrow().clone().expect("the shop was built");
+        let (mut app, page_log) =
+            running(vec![Home, front()], |navigation| match navigation.to() {
+                AppRoute::Shop(route) if **route == ShopRoute::Vip => Guard::Redirect(Login),
+                _ => Guard::Allow,
+            });
+        let run = page_log.shop.borrow().clone().expect("the shop was built");
         assert_eq!(edit(&run), Ok(()), "{name}");
         app.settle();
-        assert_eq!(seen.stack(), expected, "{name}");
+        assert_eq!(page_log.stack(), expected, "{name}");
     }
 }
 
@@ -604,10 +613,10 @@ impl NavigatorObserver for Leaves {
 #[test]
 fn a_go_puts_back_an_entry_its_guard_popped() {
     let page_1 = Page { n: 1 };
-    let seen = Rc::new(Seen::default());
+    let page_log = Rc::new(PageLog::default());
     let page: Rc<RefCell<Option<(PageHandle, NavigatorHandle)>>> = Rc::default();
     let pops: Rc<RefCell<Option<NavigatorHandle>>> = Rc::default();
-    let (pages, sees, guard_pops) = (Rc::clone(&page), Rc::clone(&seen), Rc::clone(&pops));
+    let (pages, sees, guard_pops) = (Rc::clone(&page), Rc::clone(&page_log), Rc::clone(&pops));
     let guarded = Router::new(Home, move |route: &AppRoute, ctx: &dyn BuildContext| {
         *sees.app.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
         if matches!(route, Page { .. }) {
@@ -624,7 +633,7 @@ fn a_go_puts_back_an_entry_its_guard_popped() {
         Guard::Allow
     });
     let mut app = App::open(None, &guarded);
-    let router = seen.router();
+    let router = page_log.router();
     let (top, navigator) = page.borrow().clone().expect("the page was built");
     let popup = PopupRoute::<()>::new(|_, _, _| SizedBox::new(5.0, 5.0).boxed());
     let popup = top.push_popup(popup).expect("the page is current");
@@ -639,7 +648,7 @@ fn a_go_puts_back_an_entry_its_guard_popped() {
     }))))));
     assert_eq!(router.go("/admin/users"), Ok(()));
     app.settle();
-    assert_eq!(seen.stack(), [Home, Admin, Users]);
+    assert_eq!(page_log.stack(), [Home, Admin, Users]);
     drop(popup);
 }
 
@@ -658,9 +667,9 @@ fn an_entry_a_popups_observer_took_out_is_guarded_when_the_go_adds_it_again() {
             page_1,
         ),
     ] {
-        let seen = Rc::new(Seen::default());
+        let page_log = Rc::new(PageLog::default());
         let page: Rc<RefCell<Option<(PageHandle, NavigatorHandle)>>> = Rc::default();
-        let (pages, sees, asks) = (Rc::clone(&page), Rc::clone(&seen), Rc::clone(&seen));
+        let (pages, sees, asks) = (Rc::clone(&page), Rc::clone(&page_log), Rc::clone(&page_log));
         let guarded = Router::new(Home, move |route: &AppRoute, ctx: &dyn BuildContext| {
             *sees.app.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
             if *route == Users {
@@ -680,7 +689,7 @@ fn an_entry_a_popups_observer_took_out_is_guarded_when_the_go_adds_it_again() {
             if refuse { Guard::Refuse } else { Guard::Allow }
         });
         let mut app = App::open(None, &guarded);
-        let router = seen.router();
+        let router = page_log.router();
         let (users, navigator) = page.borrow().clone().expect("the page was built");
         let popup = users
             .push_popup(PopupRoute::<()>::new(|_, _, _| {
@@ -699,17 +708,17 @@ fn an_entry_a_popups_observer_took_out_is_guarded_when_the_go_adds_it_again() {
         }))))));
 
         assert_eq!(router.go(location), answer);
-        assert_eq!(seen.asked(), asked, "{location}");
+        assert_eq!(page_log.asked(), asked, "{location}");
         app.settle();
-        assert_eq!(seen.stack(), [stack], "{location}");
+        assert_eq!(page_log.stack(), [stack], "{location}");
         drop(popup);
     }
 }
 
 /// Allocations of a push on `Home`, with `guard` or none.
 fn push_allocations(guarded: bool) -> u64 {
-    let seen = Rc::new(Seen::default());
-    let pages = Rc::clone(&seen);
+    let page_log = Rc::new(PageLog::default());
+    let pages = Rc::clone(&page_log);
     let router = Router::new(Home, move |_: &AppRoute, ctx: &dyn BuildContext| {
         *pages.app.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
         SizedBox::new(10.0, 10.0).boxed()
@@ -723,7 +732,7 @@ fn push_allocations(guarded: bool) -> u64 {
         router
     };
     let mut app = App::open(None, &router);
-    let handle = seen.router();
+    let handle = page_log.router();
     let (counts, pushed) = HeapCounts::during(|| handle.push(Login));
     assert_eq!(pushed, Ok(()));
     app.settle();
@@ -771,49 +780,59 @@ fn a_cold_link_and_a_restored_stack_are_guarded() {
         ),
         (None, None, NavigationCause::Floor, vec![Home, Admin]),
     ] {
-        let seen = Rc::new(Seen::default());
-        let mut guarded = router(Admin, &seen, signed_out);
+        let page_log = Rc::new(PageLog::default());
+        let mut guarded = router(Admin, &page_log, signed_out);
         if let Some(restore) = restore {
             guarded = guarded.restore(restore);
         }
         let _app = App::open(url, &guarded);
-        assert_eq!(seen.stack(), [Home, Login], "{cause:?}");
+        assert_eq!(page_log.stack(), [Home, Login], "{cause:?}");
         // The page that redirects, then the target's own stack.
         let expected: Vec<_> = [asked, vec![Home, Login]]
             .concat()
             .into_iter()
             .map(|to| (None, to, cause))
             .collect();
-        assert_eq!(seen.asked.take(), expected, "{cause:?}");
-        assert!(!seen.built.borrow().contains(&Admin), "{cause:?}");
+        assert_eq!(page_log.asked.take(), expected, "{cause:?}");
+        assert!(!page_log.built.borrow().contains(&Admin), "{cause:?}");
     }
 }
 
 #[test]
 fn a_refused_entry_of_a_cold_link_cuts_it_below() {
-    let seen = Rc::new(Seen::default());
-    let guarded = router(Page { n: 1 }, &seen, refusing(&[Admin]));
+    let page_log = Rc::new(PageLog::default());
+    let guarded = router(Page { n: 1 }, &page_log, refusing(&[Admin]));
     let _app = App::open(Some("myapp:///admin/users"), &guarded);
-    assert_eq!(seen.stack(), [Home]);
-    assert_eq!(seen.asked(), [Home, Admin], "nor is the page above asked");
-    assert!(seen.built.borrow().iter().all(|route| *route == Home));
+    assert_eq!(page_log.stack(), [Home]);
+    assert_eq!(
+        page_log.asked(),
+        [Home, Admin],
+        "nor is the page above asked"
+    );
+    assert!(page_log.built.borrow().iter().all(|route| *route == Home));
 }
 
 #[test]
 fn a_refused_cold_link_opens_the_floor() {
     // Its bottom page is refused, or its redirects loop.
     for looping in [false, true] {
-        let seen = Rc::new(Seen::default());
-        let guarded = router(Page { n: 1 }, &seen, move |navigation| {
-            match navigation.cause() {
+        let page_log = Rc::new(PageLog::default());
+        let guarded = router(
+            Page { n: 1 },
+            &page_log,
+            move |navigation| match navigation.cause() {
                 NavigationCause::Link if looping => Guard::Redirect(Home),
                 NavigationCause::Link => Guard::Refuse,
                 _ => Guard::Allow,
-            }
-        });
+            },
+        );
         let (app, log) = log_capture::capture(|| App::open(Some("myapp:///"), &guarded));
-        assert_eq!(seen.stack(), [Home, Page { n: 1 }], "looping: {looping}");
-        assert_eq!(seen.asked(), [Home, Home, Page { n: 1 }]);
+        assert_eq!(
+            page_log.stack(),
+            [Home, Page { n: 1 }],
+            "looping: {looping}"
+        );
+        assert_eq!(page_log.asked(), [Home, Home, Page { n: 1 }]);
         let warned = log.count_containing("redirects the location it opens at in a loop");
         assert_eq!(warned, usize::from(looping), "{log}");
         assert_eq!(log.count_containing(VACANT), 0, "{log}");
@@ -823,18 +842,19 @@ fn a_refused_cold_link_opens_the_floor() {
 
 #[test]
 fn a_refused_restored_bottom_opens_the_floor() {
-    let seen = Rc::new(Seen::default());
-    let guarded = router(Home, &seen, refusing(&[Admin])).restore(Restore::new(vec![Admin, Users]));
+    let page_log = Rc::new(PageLog::default());
+    let guarded =
+        router(Home, &page_log, refusing(&[Admin])).restore(Restore::new(vec![Admin, Users]));
     let _app = App::open(None, &guarded);
-    assert_eq!(seen.stack(), [Home]);
-    assert_eq!(seen.asked(), [Admin, Home]);
+    assert_eq!(page_log.stack(), [Home]);
+    assert_eq!(page_log.asked(), [Admin, Home]);
 }
 
 #[test]
 fn a_refused_floor_leaves_no_entry_and_is_reported() {
     for url in [None, Some("myapp:///admin")] {
-        let seen = Rc::new(Seen::default());
-        let guarded = router(Home, &seen, refusing(&[Home, Admin]));
+        let page_log = Rc::new(PageLog::default());
+        let guarded = router(Home, &page_log, refusing(&[Home, Admin]));
         let (mut app, log) = log_capture::capture(|| App::open(url, &guarded));
         assert_eq!(log.count_containing(VACANT), 1, "{log}");
         if url.is_none() {
@@ -842,8 +862,11 @@ fn a_refused_floor_leaves_no_entry_and_is_reported() {
         }
         // The floor is asked about once, whatever opened first.
         let link: &[AppRoute] = if url.is_some() { &[Home, Admin] } else { &[] };
-        assert_eq!(seen.asked(), [link, &[Home]].concat());
-        assert!(seen.built.borrow().is_empty(), "no entry's page is built");
+        assert_eq!(page_log.asked(), [link, &[Home]].concat());
+        assert!(
+            page_log.built.borrow().is_empty(),
+            "no entry's page is built"
+        );
         assert_eq!(
             app.navigate(NavigationOp::Pop),
             Err(NavigationRefused::NothingToPop)
@@ -852,19 +875,19 @@ fn a_refused_floor_leaves_no_entry_and_is_reported() {
             app.navigate(NavigationOp::Push(path("/admin"))),
             Err(NavigationRefused::Refused(path("/admin")))
         );
-        assert!(seen.built.borrow().is_empty());
+        assert!(page_log.built.borrow().is_empty());
     }
 }
 
 #[test]
 fn a_floor_whose_guard_loops_leaves_the_router_vacant() {
-    let seen = Rc::new(Seen::default());
-    let guarded = router(Home, &seen, |_| Guard::Redirect(Home));
+    let page_log = Rc::new(PageLog::default());
+    let guarded = router(Home, &page_log, |_| Guard::Redirect(Home));
     let (_app, log) = log_capture::capture(|| App::open(None, &guarded));
-    assert_eq!(seen.asked(), [Home], "one call");
+    assert_eq!(page_log.asked(), [Home], "one call");
     assert_eq!(log.count_containing(VACANT), 1, "{log}");
     assert_eq!(log.count_containing("in a loop: / -> /"), 1, "{log}");
-    assert!(seen.built.borrow().is_empty());
+    assert!(page_log.built.borrow().is_empty());
 }
 
 #[test]
@@ -882,22 +905,22 @@ fn an_admitted_push_replaces_the_blank_page() {
             vec![shop(ShopRoute::Vip)],
         ),
     ] {
-        let seen = Rc::new(Seen::default());
-        let guarded = router(Home, &seen, |navigation| match navigation.to() {
+        let page_log = Rc::new(PageLog::default());
+        let guarded = router(Home, &page_log, |navigation| match navigation.to() {
             Home if navigation.cause() == NavigationCause::Floor => Guard::Refuse,
             _ => Guard::Allow,
         });
         let mut app = App::open(None, &guarded);
-        seen.asked.take();
+        page_log.asked.take();
         assert_eq!(app.navigate(op.clone()), Ok(()), "{op:?}");
-        let asked = seen.asked.take();
+        let asked = page_log.asked.take();
         assert!(asked.iter().all(|(from, _, _)| from.is_none()), "{asked:?}");
         let mut expected = expected;
         if matches!(op, NavigationOp::Go(_)) {
             expected.insert(0, Home);
         }
-        assert_eq!(seen.stack(), expected, "{op:?}");
-        let router = seen.router();
+        assert_eq!(page_log.stack(), expected, "{op:?}");
+        let router = page_log.router();
         assert_eq!(router.can_pop(), expected.len() > 1, "{op:?}");
         assert_eq!(router.push(Login), Ok(()));
         app.settle();
@@ -916,8 +939,8 @@ fn an_admitted_push_replaces_the_blank_page() {
 
 #[test]
 fn a_refused_nest_floor_reports_no_missing_outlet() {
-    let seen = Rc::new(Seen::default());
-    let guarded = router(shop(ShopRoute::Front), &seen, |_| Guard::Refuse);
+    let page_log = Rc::new(PageLog::default());
+    let guarded = router(shop(ShopRoute::Front), &page_log, |_| Guard::Refuse);
     let (_app, log) = log_capture::capture(|| App::open(None, &guarded));
     assert_eq!(log.count_containing(VACANT), 1, "{log}");
     assert_eq!(log.count_containing("mounted no `Outlet<"), 0, "{log}");
@@ -925,11 +948,11 @@ fn a_refused_nest_floor_reports_no_missing_outlet() {
 
 #[test]
 fn a_rebuilt_router_asks_its_new_guard() {
-    let seen = Rc::new(Seen::default());
+    let page_log = Rc::new(PageLog::default());
     let rebuild = Rc::new(ValueNotifier::new(()));
     let rebuilt = Rc::new(Cell::new(false));
     let changed = Rc::clone(&rebuilt);
-    let routers = Rc::clone(&seen);
+    let routers = Rc::clone(&page_log);
     let view = ValueListenableBuilder::new(
         Rc::clone(&rebuild) as Rc<dyn ValueListenable<()>>,
         move |_ctx, (), _child| {
@@ -938,7 +961,7 @@ fn a_rebuilt_router_asks_its_new_guard() {
         },
     );
     let mut app = App::open(None, &view);
-    let handle = seen.router();
+    let handle = page_log.router();
     assert_eq!(handle.push(Admin), Err(refused("/admin")));
     rebuilt.set(true);
     rebuild.notify();
@@ -946,12 +969,12 @@ fn a_rebuilt_router_asks_its_new_guard() {
     assert_eq!(handle.push(Admin), Ok(()));
     assert_eq!(handle.push(Login), Err(refused("/login")));
     app.settle();
-    assert_eq!(seen.stack(), [Home, Admin]);
+    assert_eq!(page_log.stack(), [Home, Admin]);
 }
 
 #[test]
 fn an_intent_the_guard_refuses_is_refused() {
-    let (mut app, seen) = running(vec![Home], |navigation| match navigation.to() {
+    let (mut app, page_log) = running(vec![Home], |navigation| match navigation.to() {
         Admin => Guard::Refuse,
         Login => Guard::Redirect(Login),
         _ => Guard::Allow,
@@ -975,7 +998,7 @@ fn an_intent_the_guard_refuses_is_refused() {
             path("/login")
         ]))
     );
-    assert_eq!(seen.stack(), [Home]);
+    assert_eq!(page_log.stack(), [Home]);
 }
 
 /// Sends every page but the sign-in to it, the root included.
@@ -996,42 +1019,42 @@ fn a_guard_that_protects_the_root_opens_the_page_it_redirects_to_alone() {
         (Home, None, Some(vec![Home, Admin])),
         (Login, None, None),
     ] {
-        let seen = Rc::new(Seen::default());
-        let mut guarded = router(floor.clone(), &seen, only_login);
+        let page_log = Rc::new(PageLog::default());
+        let mut guarded = router(floor.clone(), &page_log, only_login);
         if let Some(stack) = &restore {
             guarded = guarded.restore(Restore::new(stack.clone()));
         }
         let (mut app, log) = log_capture::capture(|| App::open(url, &guarded));
         let case = format!("{floor:?} {url:?} {restore:?}");
-        assert_eq!(seen.stack(), [Login], "{case}");
+        assert_eq!(page_log.stack(), [Login], "{case}");
         assert_eq!(log.count_containing("loop"), 0, "{case}: {log}");
         assert_eq!(log.count_containing(VACANT), 0, "{case}: {log}");
-        assert!(!seen.built.borrow().contains(&Home), "{case}");
+        assert!(!page_log.built.borrow().contains(&Home), "{case}");
 
         // The same of a navigation once it runs.
         for op in ["/", "/admin/users", "/login"] {
             let applied = app.navigate(NavigationOp::Go(path(op)));
             assert_eq!(applied, Ok(()), "{case}, then {op}");
-            assert_eq!(seen.stack(), [Login], "{case}, then {op}");
+            assert_eq!(page_log.stack(), [Login], "{case}, then {op}");
         }
     }
 }
 
 #[test]
 fn a_root_that_is_refused_leaves_the_pages_above_it_to_the_guard() {
-    let seen = Rc::new(Seen::default());
-    let guarded = router(Page { n: 1 }, &seen, refusing(&[Home, Admin]));
+    let page_log = Rc::new(PageLog::default());
+    let guarded = router(Page { n: 1 }, &page_log, refusing(&[Home, Admin]));
     let mut app = App::open(None, &guarded);
-    assert_eq!(seen.stack(), [Page { n: 1 }]);
+    assert_eq!(page_log.stack(), [Page { n: 1 }]);
     // `Admin` is no root: what is above it is not opened without it.
     let go = NavigationOp::Go(path("/admin/users"));
     let refused = NavigationRefused::Refused(path("/admin"));
     assert_eq!(app.navigate(go), Err(refused));
-    assert_eq!(seen.stack(), [Page { n: 1 }]);
+    assert_eq!(page_log.stack(), [Page { n: 1 }]);
     let root = NavigationRefused::Refused(path("/"));
     assert_eq!(app.navigate(NavigationOp::Go(path("/"))), Err(root));
     assert_eq!(app.navigate(NavigationOp::Go(path("/login"))), Ok(()));
-    assert_eq!(seen.stack(), [Login]);
+    assert_eq!(page_log.stack(), [Login]);
 }
 
 #[test]
@@ -1070,23 +1093,26 @@ fn a_root_with_a_query_is_the_root() {
 
 #[test]
 fn a_redirect_from_a_run_leaves_the_root_out() {
-    let (mut app, seen) = running(
-        vec![shop(ShopRoute::Front)],
-        |navigation| match navigation.to() {
-            Login => Guard::Allow,
-            _ => Guard::Redirect(Login),
-        },
-    );
-    let shop = seen.shop.borrow().clone().expect("the outlet built a page");
+    let (mut app, page_log) = running(vec![shop(ShopRoute::Front)], |navigation| match navigation
+        .to()
+    {
+        Login => Guard::Allow,
+        _ => Guard::Redirect(Login),
+    });
+    let shop = page_log
+        .shop
+        .borrow()
+        .clone()
+        .expect("the outlet built a page");
     assert_eq!(shop.go("/vip"), Ok(()));
     app.settle();
-    assert_eq!(seen.stack(), [Login]);
+    assert_eq!(page_log.stack(), [Login]);
 }
 
 #[test]
 fn a_vacant_router_answers_no_location_and_takes_a_handles_push() {
     /// Keeps the handle of the Router whose pages it wraps.
-    struct Finds(Rc<Seen>);
+    struct Finds(Rc<PageLog>);
     impl PageTransitionBuilder for Finds {
         fn duration(&self) -> Duration {
             Duration::from_millis(100)
@@ -1103,11 +1129,11 @@ fn a_vacant_router_answers_no_location_and_takes_a_handles_push() {
             child
         }
     }
-    let seen = Rc::new(Seen::default());
-    let guarded = router(Home, &seen, refusing(&[Home]));
-    let view = PageTransitions::new(guarded).page(Rc::new(Finds(Rc::clone(&seen))));
+    let page_log = Rc::new(PageLog::default());
+    let guarded = router(Home, &page_log, refusing(&[Home]));
+    let view = PageTransitions::new(guarded).page(Rc::new(Finds(Rc::clone(&page_log))));
     let mut app = App::open(None, &view);
-    let router = seen.router();
+    let router = page_log.router();
     assert_eq!(router.stack(), []);
     assert_eq!(router.location(), None);
     assert_eq!(router.current(), None);

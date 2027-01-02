@@ -1766,14 +1766,14 @@ fn a_source_that_lists_a_node_again_shows_its_children_once() {
 
 /// What a [`Counted`] node's `Drop` asked of the tree's controller while armed.
 #[derive(Default)]
-struct Asked {
+struct DropProbe {
     controller: RefCell<Option<TreeSliverController<Counted>>>,
     armed: Cell<bool>,
     answers: Cell<usize>,
     busy: Cell<usize>,
 }
 
-impl Asked {
+impl DropProbe {
     /// Arms the nodes for `run`, and returns how many answered and how many of those `Busy`.
     fn during(&self, run: impl FnOnce()) -> (usize, usize) {
         self.answers.set(0);
@@ -1790,7 +1790,7 @@ impl Asked {
 #[derive(Clone)]
 struct Counted {
     number: u32,
-    asked: Rc<Asked>,
+    drop_probe: Rc<DropProbe>,
 }
 
 impl fmt::Debug for Counted {
@@ -1815,15 +1815,17 @@ impl std::hash::Hash for Counted {
 
 impl Drop for Counted {
     fn drop(&mut self) {
-        if !self.asked.armed.get() {
+        if !self.drop_probe.armed.get() {
             return;
         }
-        let controller = self.asked.controller.borrow().clone();
+        let controller = self.drop_probe.controller.borrow().clone();
         if let Some(controller) = controller {
             let answer = controller.is_expanded(self);
-            self.asked.answers.set(self.asked.answers.get() + 1);
+            self.drop_probe
+                .answers
+                .set(self.drop_probe.answers.get() + 1);
             if answer == Err(TreeCommandError::Busy) {
-                self.asked.busy.set(self.asked.busy.get() + 1);
+                self.drop_probe.busy.set(self.drop_probe.busy.get() + 1);
             }
         }
     }
@@ -1833,14 +1835,14 @@ impl Drop for Counted {
 /// expanded.
 struct Chain {
     length: Option<u32>,
-    asked: Rc<Asked>,
+    drop_probe: Rc<DropProbe>,
 }
 
 impl Chain {
     fn node(&self, number: u32) -> Counted {
         Counted {
             number,
-            asked: Rc::clone(&self.asked),
+            drop_probe: Rc::clone(&self.drop_probe),
         }
     }
 }
@@ -1887,22 +1889,22 @@ fn chain(
 /// not reach are dropped after, when the controller answers.
 #[test]
 fn an_expansion_stops_at_the_limit_of_rows_and_drops_no_node_while_it_changes_its_rows() {
-    let asked = Rc::new(Asked::default());
+    let drop_probe = Rc::new(DropProbe::default());
     let source = Rc::new(Chain {
         length: None,
-        asked: Rc::clone(&asked),
+        drop_probe: Rc::clone(&drop_probe),
     });
     let controller = TreeSliverController::new();
     let scroll = ScrollController::new();
     let mut t = Tester::mount(chain(&source, &controller, &scroll));
     t.pump();
     assert_eq!(row_count(&mut t), 1 << 20, "precondition: the limit");
-    *asked.controller.borrow_mut() = Some(controller.clone());
+    *drop_probe.controller.borrow_mut() = Some(controller.clone());
     let root = source.node(0);
     controller.collapse(&root).expect("attached");
     t.pump();
     assert_eq!(row_count(&mut t), 1, "precondition: collapsed");
-    let (answers, busy) = asked.during(|| controller.expand(&root).expect("attached"));
+    let (answers, busy) = drop_probe.during(|| controller.expand(&root).expect("attached"));
     assert!(answers > 0, "precondition: the walk kept nodes, {answers}");
     assert_eq!(
         busy, 0,
@@ -1910,7 +1912,7 @@ fn an_expansion_stops_at_the_limit_of_rows_and_drops_no_node_while_it_changes_it
     );
     t.pump();
     assert_eq!(row_count(&mut t), 1 << 20);
-    *asked.controller.borrow_mut() = None;
+    *drop_probe.controller.borrow_mut() = None;
     t.finish();
 }
 
@@ -1921,11 +1923,11 @@ fn an_expansion_stops_at_the_limit_of_rows_and_drops_no_node_while_it_changes_it
 /// `Detached` wherever it runs: this half pins the release, not where it runs.
 #[test]
 fn a_restart_and_a_dispose_drop_no_node_while_the_tree_changes_its_rows() {
-    let asked = Rc::new(Asked::default());
+    let drop_probe = Rc::new(DropProbe::default());
     let source = |length| {
         Rc::new(Chain {
             length: Some(length),
-            asked: Rc::clone(&asked),
+            drop_probe: Rc::clone(&drop_probe),
         })
     };
     let controller = TreeSliverController::new();
@@ -1934,9 +1936,9 @@ fn a_restart_and_a_dispose_drop_no_node_while_the_tree_changes_its_rows() {
     let mut t = Tester::mount(chain(&first, &controller, &scroll));
     t.pump();
     assert_eq!(row_count(&mut t), 6, "precondition");
-    *asked.controller.borrow_mut() = Some(controller.clone());
+    *drop_probe.controller.borrow_mut() = Some(controller.clone());
     let second = source(4);
-    let (answers, busy) = asked.during(|| {
+    let (answers, busy) = drop_probe.during(|| {
         t.replace_root(chain(&second, &controller, &scroll));
         t.pump();
     });
@@ -1958,7 +1960,7 @@ fn a_restart_and_a_dispose_drop_no_node_while_the_tree_changes_its_rows() {
     t.pump();
     controller.collapse(&second.node(1)).expect("attached");
     t.pump();
-    let (answers, busy) = asked.during(|| {
+    let (answers, busy) = drop_probe.during(|| {
         t.replace_root(SizedBox::new(10.0, 10.0));
         t.pump();
     });
@@ -1967,7 +1969,7 @@ fn a_restart_and_a_dispose_drop_no_node_while_the_tree_changes_its_rows() {
         "the disposed tree's nodes were dropped, {answers}"
     );
     assert_eq!(busy, 0, "a dispose: no node met a busy tree");
-    *asked.controller.borrow_mut() = None;
+    *drop_probe.controller.borrow_mut() = None;
     t.finish();
 }
 
@@ -2231,4 +2233,113 @@ fn a_chord_on_a_focused_tree_row_goes_on_to_the_shortcuts_above() {
     t.press_keys(&["ArrowLeft"]);
     t.expect(&find::button("A1"), matcher::gone());
     t.finish();
+}
+
+/// Rebuilding a `TreeSliver` with hundreds of expanded off-screen branches must not clone every
+/// expanded node: each visible row already records whether it is expanded in the shared revision.
+#[test]
+fn rebuilding_a_tree_with_many_expanded_nodes_does_not_clone_offscreen_nodes() {
+    #[derive(Debug)]
+    struct CountedNode {
+        id: u32,
+        clones: Rc<Cell<usize>>,
+    }
+
+    impl Clone for CountedNode {
+        fn clone(&self) -> Self {
+            self.clones.set(self.clones.get() + 1);
+            Self {
+                id: self.id,
+                clones: Rc::clone(&self.clones),
+            }
+        }
+    }
+
+    impl PartialEq for CountedNode {
+        fn eq(&self, other: &Self) -> bool {
+            self.id == other.id
+        }
+    }
+    impl Eq for CountedNode {}
+
+    impl std::hash::Hash for CountedNode {
+        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+            self.id.hash(state);
+        }
+    }
+
+    struct DeepExpanded {
+        branches: u32,
+        clones: Rc<Cell<usize>>,
+    }
+
+    impl TreeNodeSource for DeepExpanded {
+        type Node = CountedNode;
+
+        fn roots(&self) -> Vec<CountedNode> {
+            (0..self.branches)
+                .map(|id| CountedNode {
+                    id,
+                    clones: Rc::clone(&self.clones),
+                })
+                .collect()
+        }
+
+        fn children(&self, node: &CountedNode) -> Vec<CountedNode> {
+            if node.id < self.branches {
+                vec![CountedNode {
+                    id: 1000 + node.id,
+                    clones: Rc::clone(&self.clones),
+                }]
+            } else {
+                Vec::new()
+            }
+        }
+
+        fn has_children(&self, node: &CountedNode) -> bool {
+            node.id < self.branches
+        }
+
+        fn is_initially_expanded(&self, node: &CountedNode) -> bool {
+            node.id < self.branches
+        }
+    }
+
+    let rebuild_clones_for = |branches: u32| {
+        let clones = Rc::new(Cell::new(0));
+        let source = Rc::new(DeepExpanded {
+            branches,
+            clones: Rc::clone(&clones),
+        });
+        let scroll = ScrollController::new();
+        let app = |current: u32| {
+            scrolled(
+                TreeSliver::new(Rc::clone(&source), TreeRowExtent::fixed(40.0), move |row| {
+                    Text::new(format!("{}:{}:{current}", row.node.id, row.is_expanded)).boxed()
+                })
+                .duration(Duration::ZERO),
+                &scroll,
+            )
+        };
+        let mut t = Tester::mount(app(0));
+        t.pump();
+
+        clones.set(0);
+        t.replace_root(app(1));
+        t.pump();
+        let count = clones.get();
+        t.finish();
+        count
+    };
+
+    let clones_50 = rebuild_clones_for(50);
+    let clones_200 = rebuild_clones_for(200);
+    assert_eq!(
+        clones_50, clones_200,
+        "rebuild clone count must scale with the visible viewport, not expanded branch count"
+    );
+    assert!(
+        clones_200 <= 40,
+        "rebuilding a tree of 200 expanded branches cloned {clones_200} nodes instead of only visible rows"
+    );
 }

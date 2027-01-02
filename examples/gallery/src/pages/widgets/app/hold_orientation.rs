@@ -7,10 +7,20 @@ use crate::pages::stage;
 shows!(HoldOrientation);
 
 /// The subject on a phone's screen: each tap asks for the next way up.
-#[derive(Clone, StatefulView)]
-struct Turning;
-
-struct Asked(Signal<usize>);
+#[component]
+fn Turning(ctx: &dyn BuildContext, #[state(ctx.signal(0))] asked: Signal<usize>) -> impl IntoView {
+    let (orientation, line) = ASKED[asked.get(ctx) % ASKED.len()];
+    Column::new((
+        HoldOrientation::new(
+            orientation,
+            RawButton::new(Semantics::new().label("Turn").child(stage::subject()))
+                .on_pressed(move |ctx| asked.update(ctx, |at| *at = (*at + 1) % ASKED.len())),
+        ),
+        Text::new(line),
+    ))
+    .cross_axis_alignment(CrossAxisAlignment::Start)
+    .spacing(8.0)
+}
 
 const ASKED: [(Option<ScreenOrientation>, &str); 4] = [
     (None, "The screen turns with the phone"),
@@ -18,31 +28,6 @@ const ASKED: [(Option<ScreenOrientation>, &str); 4] = [
     (Some(ScreenOrientation::Portrait), "Upright"),
     (Some(ScreenOrientation::Current), "As it is now"),
 ];
-
-impl StatefulView for Turning {
-    type State = Asked;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        Asked(ctx.signal(0))
-    }
-}
-
-impl ViewState<Turning> for Asked {
-    fn build(&self, _view: &Turning, ctx: &dyn BuildContext) -> impl IntoView {
-        let asked = self.0;
-        let (orientation, line) = ASKED[asked.get(ctx) % ASKED.len()];
-        Column::new((
-            HoldOrientation::new(
-                orientation,
-                RawButton::new(Semantics::new().label("Turn").child(stage::subject()))
-                    .on_pressed(move |ctx| asked.update(ctx, |at| *at = (*at + 1) % ASKED.len())),
-            ),
-            Text::new(line),
-        ))
-        .cross_axis_alignment(CrossAxisAlignment::Start)
-        .spacing(8.0)
-    }
-}
 
 pub(super) const PAGE: Page = Page {
     slug: "hold-orientation",

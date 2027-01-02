@@ -4,7 +4,7 @@
 //! notification) names a link for each thing the user may press. Where the
 //! system hands the press back to the process, the provider opens the link
 //! through [`AppLinks`], and it takes the way of every link the system opens
-//! the application with ([`Opened`](crate::Opened)); a press after the process
+//! the application with ([`OpenedItems`](crate::OpenedItems)); a press after the process
 //! ended starts the application with the same link.
 
 use std::collections::VecDeque;

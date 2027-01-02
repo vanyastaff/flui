@@ -715,60 +715,47 @@ fn resolve_style(
 
 /// Composes the `leading`/title-column/`trailing` row — see [`ListTile`]'s
 /// "Scope" section for how this stands in for `_RenderListTile`.
-fn build_content_row(view: &ListTile, resolved: &ResolvedListTileStyle) -> Row<Vec<BoxedView>> {
-    let mut children: Vec<BoxedView> = Vec::new();
-
-    if let Some(leading) = &view.leading {
-        let leading_constraints = BoxConstraints::new(
+fn build_content_row(view: &ListTile, resolved: &ResolvedListTileStyle) -> impl View + Clone {
+    let gap = SizedBox::width(resolved.horizontal_title_gap);
+    let side_style = &resolved.leading_and_trailing_style;
+    let leading = view.leading.clone().map(|leading| {
+        let constraints = BoxConstraints::new(
             resolved.min_leading_width,
             f64::INFINITY,
             0.0,
             f64::INFINITY,
         );
-        children.push(
-            ConstrainedBox::new(leading_constraints)
-                .child(DefaultTextStyle::new(
-                    resolved.leading_and_trailing_style.clone(),
-                    leading.clone(),
-                ))
-                .boxed(),
-        );
-        children.push(SizedBox::width(resolved.horizontal_title_gap).boxed());
-    }
-
-    let title_view: BoxedView = view
+        let leading = ConstrainedBox::new(constraints)
+            .child(DefaultTextStyle::new(side_style.clone(), leading));
+        [leading.boxed(), gap.clone().boxed()]
+    });
+    let trailing = view.trailing.clone().map(|trailing| {
+        let trailing = DefaultTextStyle::new(side_style.clone(), trailing);
+        [gap.boxed(), trailing.boxed()]
+    });
+    let title = view
         .title
         .clone()
-        .unwrap_or_else(|| flui_sdk::widgets::SizedBox::shrink().boxed());
-    let mut column_children: Vec<BoxedView> =
-        vec![DefaultTextStyle::new(resolved.title_style.clone(), title_view).boxed()];
-    if let Some(subtitle) = &view.subtitle {
-        column_children
-            .push(DefaultTextStyle::new(resolved.subtitle_style.clone(), subtitle.clone()).boxed());
-    }
-    children.push(
+        .unwrap_or_else(|| SizedBox::shrink().boxed());
+    let subtitle = view
+        .subtitle
+        .clone()
+        .map(|subtitle| DefaultTextStyle::new(resolved.subtitle_style.clone(), subtitle));
+    let words = Column::new((
+        DefaultTextStyle::new(resolved.title_style.clone(), title),
+        subtitle,
+    ))
+    .cross_axis_alignment(CrossAxisAlignment::Start)
+    .main_axis_size(MainAxisSize::Min);
+
+    Row::new((
+        leading,
         Expanded::new(
-            Padding::new(EdgeInsets::symmetric(resolved.min_vertical_padding, 0.0)).child(
-                Column::new(column_children)
-                    .cross_axis_alignment(CrossAxisAlignment::Start)
-                    .main_axis_size(MainAxisSize::Min),
-            ),
-        )
-        .boxed(),
-    );
-
-    if let Some(trailing) = &view.trailing {
-        children.push(SizedBox::width(resolved.horizontal_title_gap).boxed());
-        children.push(
-            DefaultTextStyle::new(
-                resolved.leading_and_trailing_style.clone(),
-                trailing.clone(),
-            )
-            .boxed(),
-        );
-    }
-
-    Row::new(children).cross_axis_alignment(CrossAxisAlignment::Center)
+            Padding::new(EdgeInsets::symmetric(resolved.min_vertical_padding, 0.0)).child(words),
+        ),
+        trailing,
+    ))
+    .cross_axis_alignment(CrossAxisAlignment::Center)
 }
 
 impl StatelessView for ListTile {

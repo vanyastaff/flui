@@ -18,9 +18,9 @@ pub struct Scene {
 #[derive(Debug, Clone, Copy)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "a test writes the fields its case is of over those of `Drawn::MOVED`"
+    reason = "a test writes the fields its case is of over those of `ReferenceCase::MOVED`"
 )]
-pub struct Drawn<'a> {
+pub struct ReferenceCase<'a> {
     /// What it read; `None` where there is no file yet.
     pub before: Option<&'a str>,
     /// What it draws.
@@ -29,7 +29,7 @@ pub struct Drawn<'a> {
     pub summary: &'a str,
 }
 
-impl Drawn<'_> {
+impl ReferenceCase<'_> {
     /// `new` where it read `old`.
     pub const MOVED: Self = Self {
         before: Some("old"),
@@ -122,7 +122,7 @@ impl Scene {
     }
 
     /// Has the test `test` hold `drawn` against the layout `reference`, which differs.
-    pub fn differs(&self, test: &str, reference: &Path, drawn: Drawn<'_>) {
+    pub fn differs(&self, test: &str, reference: &Path, drawn: ReferenceCase<'_>) {
         self.differs_beside(test, reference, drawn, &[]);
     }
 
@@ -131,7 +131,7 @@ impl Scene {
         &self,
         test: &str,
         reference: &Path,
-        drawn: Drawn<'_>,
+        drawn: ReferenceCase<'_>,
         depends_on: &[(&Path, &[u8])],
     ) {
         self.leaves(

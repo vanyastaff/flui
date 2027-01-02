@@ -50,10 +50,10 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
-use flui_foundation::{Arity, Optional, Single, Variable};
+use flui_foundation::{Arity, AtLeast, Exact, Fin, Optional, Single, Variable};
 use flui_layer::{
     ColorTrack, CrossingLayer, DecorationTrack, FollowerLayer, LayerFilter, LeaderLayer, LensTrack,
-    MeshTrack, MotionTrack, PictureMotionLayer, TransformTrack,
+    MeshTrack, MotionTrack, PictureMotionLayer, StaysWithin, TransformTrack,
 };
 use flui_painting::paint::{BlendMode, Clip, Paint, Shader};
 use flui_painting::styling::{Color, MeshGradient};
@@ -94,7 +94,7 @@ pub enum FragmentOp {
     /// What was drawn since the operation before, a run or nothing, does not move with the
     /// node: its painter set the canvas transform outright, read where the canvas is or what
     /// is on it, or started a recording of its own, outside a bounded drawing
-    /// (`Recorded::moves_with_start`), so no reach is kept for it (ADR-0490 §1).
+    /// (`RecordedFragment::moves_with_start`), so no reach is kept for it (ADR-0490 §1).
     Unplaced,
 
     /// How far a run of ink a measuring recorder kept nothing else of reaches
@@ -104,7 +104,7 @@ pub enum FragmentOp {
 
     /// The painter of what was drawn since the operation before read what it had drawn, counted it
     /// after a draw a measure cannot count, or drew on another canvas than the one it was lent
-    /// (`Recorded::drawn_blind`): what it records in a paint may not be what it records in a
+    /// (`RecordedFragment::drawn_blind`): what it records in a paint may not be what it records in a
     /// measure, so only a paint tells how far it reaches.
     Unmeasured,
 
@@ -128,7 +128,7 @@ pub enum FragmentOp {
 
     /// Splice point for child `index`'s subtree at its laid-out offset, under a transform layer that
     /// holds the place ([`PaintContext::paint_child_in_own_space`]).
-    ChildInOwnSpace(usize),
+    ChildInOwnSpace(usize, StaysWithin),
 
     /// Opens an effect-layer scope (clip, shader mask, backdrop filter);
     /// balanced by a matching [`Self::Pop`]. Inline: no scope is larger than
@@ -141,9 +141,10 @@ pub enum FragmentOp {
     PushTransform(PaintTransform),
 
     /// Opens the scope of a transform layer that moves what is inside it by the offset; everything
-    /// inside is recorded that much back, so it shows where it stands. Balanced by a matching
+    /// inside is recorded that much back, so it shows where it stands. The track, where there is one,
+    /// scrolls it on from there with no paint ([`PaintContext::in_scrolled_space`]). Balanced by a matching
     /// [`Self::Pop`].
-    PushMove(Offset),
+    PushMove(Offset, Option<Arc<TransformTrack>>),
 
     /// Closes the innermost open scope.
     Pop,
@@ -618,14 +619,17 @@ impl FragmentRecorder {
             self.ops.extend(measured.held.map(FragmentOp::Run));
             (measured.moves_with_start, measured.drawn_blind)
         } else {
-            let recorded = self.canvas.take();
+            let canvas_recording = self.canvas.take();
             self.open = false;
-            if recorded.list.is_empty() {
-                self.spare.keep(recorded.list);
+            if canvas_recording.list.is_empty() {
+                self.spare.keep(canvas_recording.list);
             } else {
-                self.ops.push(FragmentOp::Run(recorded.list));
+                self.ops.push(FragmentOp::Run(canvas_recording.list));
             }
-            (recorded.moves_with_start, recorded.drawn_blind)
+            (
+                canvas_recording.moves_with_start,
+                canvas_recording.drawn_blind,
+            )
         };
         // Of a run that drew nothing too: a painter that read where it is may
         // draw at another place, and one that read what it drew something else.
@@ -683,9 +687,9 @@ impl FragmentRecorder {
     }
 
     /// Opens a space moved by `by`, and answers where the node stood in the one around it.
-    fn push_move(&mut self, by: Offset) -> Offset {
+    fn push_move(&mut self, by: Offset, track: Option<Arc<TransformTrack>>) -> Offset {
         self.seal();
-        self.ops.push(FragmentOp::PushMove(by));
+        self.ops.push(FragmentOp::PushMove(by, track));
         self.open_scopes += 1;
         let stood = self.origin;
         self.origin = stood - by;
@@ -733,9 +737,9 @@ impl FragmentRecorder {
         }
     }
 
-    fn child_in_own_space(&mut self, index: usize) {
+    fn child_in_own_space(&mut self, index: usize, within: StaysWithin) {
         self.seal();
-        self.ops.push(FragmentOp::ChildInOwnSpace(index));
+        self.ops.push(FragmentOp::ChildInOwnSpace(index, within));
     }
 
     /// Finishes recording, sealing any open run.
@@ -812,6 +816,7 @@ impl<'a, A: Arity> PaintContext<'a, A> {
         child_count: usize,
         size: Size,
     ) -> Self {
+        const { A::VALID };
         Self {
             rec,
             text,
@@ -1216,7 +1221,28 @@ impl<'a, A: Arity> PaintContext<'a, A> {
             f(self);
             return;
         }
-        let stood = self.rec.push_move(by);
+        let stood = self.rec.push_move(by, None);
+        f(self);
+        self.rec.pop_move(stood);
+    }
+
+    /// Paints as [`Self::in_moved_space`] does, in a space that the raster side moves on along
+    /// `track`, the scroll of a viewport's content ([`TransformTrack::scrolled`], ADR-0639 §3).
+    ///
+    /// What the track brings into the clips around the space is painted with what they show now,
+    /// slivers that only the cache laid out among it. What keeps its place in the window meanwhile is
+    /// painted with [`Self::paint_child_in_own_space`].
+    pub fn in_scrolled_space(
+        &mut self,
+        by: Offset,
+        track: Arc<TransformTrack>,
+        f: impl FnOnce(&mut Self),
+    ) {
+        if !by.is_finite() {
+            f(self);
+            return;
+        }
+        let stood = self.rec.push_move(by, Some(track));
         f(self);
         self.rec.pop_move(stood);
     }
@@ -1256,19 +1282,22 @@ impl PaintContext<'_, Single> {
     }
 
     /// Splices the single child at its laid-out offset, in a space of its own: one transform layer
-    /// holds its place, and none of it is in the recordings.
+    /// holds its place, and none of it is in the recordings. `within` says over which stretch of the
+    /// scroll around it the child keeps its place in the window.
     ///
     /// For a child that moves in the space it is painted in while it stays as it is: what a sliver
     /// keeps at the edge of a viewport moves against the content the viewport scrolls. The child
     /// keeps its recording wherever it moves, and only the layer changes (ADR-0622 §5). It costs a
-    /// layer, so a child that moves with its siblings is better in a space with them.
+    /// layer, so a child that moves with its siblings is better in a space with them, and one whose
+    /// `within` does not hold where it is now is in theirs, until the raster side scrolls it
+    /// ([`Self::in_scrolled_space`]): then the layer holds its place in the window over `within`.
     ///
     /// A repaint boundary and a child under a transform its parent gives have a layer of their own that
     /// holds the place, and a child at the origin has none to hold: those are painted as by
-    /// [`Self::paint_child`].
-    pub fn paint_child_in_own_space(&mut self) {
+    /// [`Self::paint_child`], while nothing scrolls the space.
+    pub fn paint_child_in_own_space(&mut self, within: StaysWithin) {
         if self.child_count > 0 {
-            self.rec.child_in_own_space(0);
+            self.rec.child_in_own_space(0, within);
         }
     }
 }
@@ -1279,46 +1308,130 @@ impl PaintContext<'_, Optional> {
     pub fn has_child(&self) -> bool {
         self.child_count > 0
     }
+
+    /// Splices the optional child at its laid-out offset when attached.
+    pub fn paint_child(&mut self) {
+        if self.child_count > 0 {
+            self.rec.child(0, None);
+        }
+    }
+
+    /// Splices the optional child at a custom offset when attached.
+    pub fn paint_child_at(&mut self, offset: Offset) {
+        if self.child_count > 0 {
+            self.rec.child(0, Some(offset));
+        }
+    }
+
+    /// Splices the optional child at its laid-out offset in a space of its own when attached:
+    /// see [`PaintContext::<Single>::paint_child_in_own_space`](PaintContext::paint_child_in_own_space).
+    pub fn paint_child_in_own_space(&mut self, within: StaysWithin) {
+        if self.child_count > 0 {
+            self.rec.child_in_own_space(0, within);
+        }
+    }
 }
 
-impl PaintContext<'_, Variable> {
-    /// Splices child `index` at its laid-out offset. Out-of-range
-    /// indices record nothing.
-    pub fn paint_child(&mut self, index: usize) {
+mod batch_paint {
+    use flui_foundation::{Arity, AtLeast, Exact, Variable};
+
+    pub trait Sealed: Arity {
+        fn bound(child_count: usize) -> usize {
+            child_count
+        }
+    }
+
+    impl Sealed for Variable {}
+    impl<const N: usize> Sealed for AtLeast<N> {}
+    impl<const MIN: usize, const MAX: usize> Sealed for flui_foundation::Range<MIN, MAX> {}
+    impl<const N: usize> Sealed for Exact<N> {
+        fn bound(child_count: usize) -> usize {
+            child_count.min(N)
+        }
+    }
+}
+
+/// Marker trait for arities whose children can be spliced in bulk via
+/// [`PaintContext::paint_children`] and [`PaintContext::paint_children_reverse`].
+pub trait BatchPaintArity: batch_paint::Sealed {}
+
+impl<T: batch_paint::Sealed> BatchPaintArity for T {}
+
+impl<A: BatchPaintArity> PaintContext<'_, A> {
+    /// Splices all attached children in order (first to last).
+    pub fn paint_children(&mut self) {
+        for index in 0..A::bound(self.child_count) {
+            self.rec.child(index, None);
+        }
+    }
+
+    /// Splices all attached children in reverse order (last to first).
+    pub fn paint_children_reverse(&mut self) {
+        for index in (0..A::bound(self.child_count)).rev() {
+            self.rec.child(index, None);
+        }
+    }
+}
+
+impl<const N: usize> PaintContext<'_, Exact<N>> {
+    /// Splices the bounded child slot `child` (`0..N`) at its laid-out offset.
+    pub fn paint_exact_child(&mut self, child: Fin<N>) {
+        let index = child.get();
         if index < self.child_count {
             self.rec.child(index, None);
         }
     }
 
-    /// Splices child `index` at a custom offset.
-    pub fn paint_child_at(&mut self, index: usize, offset: Offset) {
+    /// Splices the bounded child slot `child` (`0..N`) at a custom offset.
+    pub fn paint_exact_child_at(&mut self, child: Fin<N>, offset: Offset) {
+        let index = child.get();
         if index < self.child_count {
             self.rec.child(index, Some(offset));
         }
     }
 
-    /// Splices child `index` at its laid-out offset, in a space of its own: see
-    /// [`PaintContext::<Single>::paint_child_in_own_space`](PaintContext::paint_child_in_own_space).
-    pub fn paint_child_in_own_space(&mut self, index: usize) {
+    /// Splices the bounded child slot `child` (`0..N`) in a space of its own:
+    /// see [`PaintContext::<Single>::paint_child_in_own_space`](PaintContext::paint_child_in_own_space).
+    pub fn paint_exact_child_in_own_space(&mut self, child: Fin<N>, within: StaysWithin) {
+        let index = child.get();
         if index < self.child_count {
-            self.rec.child_in_own_space(index);
-        }
-    }
-
-    /// Splices all children in order (first to last).
-    pub fn paint_children(&mut self) {
-        for index in 0..self.child_count {
-            self.rec.child(index, None);
-        }
-    }
-
-    /// Splices all children in reverse order (last to first).
-    pub fn paint_children_reverse(&mut self) {
-        for index in (0..self.child_count).rev() {
-            self.rec.child(index, None);
+            self.rec.child_in_own_space(index, within);
         }
     }
 }
+
+macro_rules! impl_indexed_paint_context {
+    ([$($generics:tt)*] $arity:ty) => {
+        impl<$($generics)*> PaintContext<'_, $arity> {
+            /// Splices child `index` at its laid-out offset. Out-of-range
+            /// indices record nothing.
+            pub fn paint_child(&mut self, index: usize) {
+                if index < self.child_count {
+                    self.rec.child(index, None);
+                }
+            }
+
+            /// Splices child `index` at a custom offset.
+            pub fn paint_child_at(&mut self, index: usize, offset: Offset) {
+                if index < self.child_count {
+                    self.rec.child(index, Some(offset));
+                }
+            }
+
+            /// Splices child `index` at its laid-out offset, in a space of its own: see
+            /// [`PaintContext::<Single>::paint_child_in_own_space`](PaintContext::paint_child_in_own_space).
+            pub fn paint_child_in_own_space(&mut self, index: usize, within: StaysWithin) {
+                if index < self.child_count {
+                    self.rec.child_in_own_space(index, within);
+                }
+            }
+        }
+    };
+}
+
+impl_indexed_paint_context!([] Variable);
+impl_indexed_paint_context!([const N: usize] AtLeast<N>);
+impl_indexed_paint_context!([const MIN: usize, const MAX: usize] flui_foundation::Range<MIN, MAX>);
 
 // ============================================================================
 // Tests
@@ -1342,33 +1455,6 @@ mod tests {
 
     // Paint-context run matrix: ordered runs between child markers and baked origin.
     #[test]
-    fn paint_context_run_matrix() {
-        let cases: &[(&str, fn())] = &[
-            (
-                "draws_between_child_markers_split_into_ordered_runs",
-                draws_between_child_markers_split_into_ordered_runs,
-            ),
-            (
-                "origin_is_baked_into_run_transforms",
-                origin_is_baked_into_run_transforms,
-            ),
-            (
-                "a_nodes_first_marker_starts_an_op_of_its_own",
-                a_nodes_first_marker_starts_an_op_of_its_own,
-            ),
-            (
-                "a_measuring_recorder_keeps_the_extent_of_each_run",
-                a_measuring_recorder_keeps_the_extent_of_each_run,
-            ),
-        ];
-        for &(name, case) in cases {
-            if let Err(payload) = flui_foundation::panic::catch(case) {
-                eprintln!("matrix case `{name}` failed");
-                payload.raise();
-            }
-        }
-    }
-
     fn draws_between_child_markers_split_into_ordered_runs() {
         let mut rec = FragmentRecorder::new(Offset::ZERO, DevicePixelRatio::ONE);
         let text = crate::pipeline::TextContextHandle::standalone();
@@ -1391,10 +1477,10 @@ mod tests {
                 FragmentOp::Unmeasured => "unmeasured",
                 FragmentOp::Children(_)
                 | FragmentOp::ChildAt { .. }
-                | FragmentOp::ChildInOwnSpace(_) => "child",
+                | FragmentOp::ChildInOwnSpace(..) => "child",
                 FragmentOp::Push(_) => "push",
                 FragmentOp::PushTransform(_) => "push_transform",
-                FragmentOp::PushMove(_) => "push_move",
+                FragmentOp::PushMove(..) => "push_move",
                 FragmentOp::Pop => "pop",
             })
             .collect();
@@ -1418,6 +1504,7 @@ mod tests {
     /// buffer: the parent's ops before `start` are still being replayed, and
     /// a child whose first marker joined them would paint its own child under
     /// the parent's index.
+    #[test]
     fn a_nodes_first_marker_starts_an_op_of_its_own() {
         let mut rec = FragmentRecorder::new(Offset::ZERO, DevicePixelRatio::ONE);
         let text = crate::pipeline::TextContextHandle::standalone();
@@ -1441,6 +1528,7 @@ mod tests {
 
     /// A recorder that measures keeps, of every run, the extent the run it would have
     /// recorded reports, and every other operation as it is.
+    #[test]
     fn a_measuring_recorder_keeps_the_extent_of_each_run() {
         type Recorded = fn(&mut PaintContext<'_, Variable>);
         let cases: [(&str, Recorded); 13] = [
@@ -1541,6 +1629,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn origin_is_baked_into_run_transforms() {
         let mut rec = FragmentRecorder::new(Offset::new(7.0, 3.0), DevicePixelRatio::ONE);
         let text = crate::pipeline::TextContextHandle::standalone();

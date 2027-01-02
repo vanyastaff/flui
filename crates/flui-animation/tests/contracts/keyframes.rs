@@ -257,7 +257,7 @@ fn tiny_first_segment_keeps_its_interior() {
 // ---- build errors -----------------------------------------------------------
 
 #[test]
-fn zero_total() {
+fn track_of_zero_length_is_refused() {
     let error = Keyframes::builder(0.0, Duration::ZERO)
         .build()
         .expect_err("the track is invalid");
@@ -265,7 +265,7 @@ fn zero_total() {
 }
 
 #[test]
-fn overrun() {
+fn keyframes_past_the_total_are_refused() {
     let error = Keyframes::builder(0.0, ms(100))
         .to(1.0, ms(60), Linear)
         .to(2.0, ms(60), Linear)
@@ -282,7 +282,7 @@ fn overrun() {
 }
 
 #[test]
-fn duration_overflow() {
+fn overflowing_total_is_refused() {
     let error = Keyframes::builder(0.0, Duration::MAX)
         .hold(Duration::MAX)
         .hold(Duration::from_nanos(1))
@@ -613,7 +613,7 @@ fn cubic_borrows_the_following_eased_velocity() {
     for (curve, velocity) in [
         (flui_animation::SharedCurve::new(Square), 0.0),
         (
-            flui_animation::SharedCurve::new(flui_animation::Flipped::new(Square)),
+            flui_animation::SharedCurve::new(flui_animation::FlippedCurve::new(Square)),
             4.0,
         ),
     ] {
@@ -867,4 +867,45 @@ fn panicking_curve_leaves_track_intact() {
     assert!(failed.is_err(), "the curve panics late in the segment");
     assert_close(track.value_at(ms(40)), 0.4, "the next query samples afresh");
     assert_eq!(track.value_at(ms(100)), 1.0);
+}
+
+#[test]
+fn cubic_keyframe_f32_narrowing_overflow_falls_back_to_segment_start() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct NarrowF32(f32);
+
+    impl Lerp for NarrowF32 {
+        fn lerp_to(&self, other: &Self, t: f64) -> Self {
+            Self((f64::from(self.0) + (f64::from(other.0) - f64::from(self.0)) * t) as f32)
+        }
+    }
+
+    impl MotionValue for NarrowF32 {
+        type Vector = [f64; 1];
+
+        fn to_vector(&self) -> Self::Vector {
+            [f64::from(self.0)]
+        }
+
+        fn from_vector(vector: Self::Vector) -> Self {
+            Self(vector[0] as f32)
+        }
+
+        fn rest_distances() -> [flui_animation::RestDistance; 1] {
+            [flui_animation::RestDistance::Units(0.001)]
+        }
+    }
+
+    // Large first-segment velocity carries into a long cubic segment whose
+    // intermediate `f64` position exceeds `f32::MAX` while remaining finite in `f64`.
+    let track = Keyframes::builder(NarrowF32(0.0), Duration::from_secs(1001))
+        .to(NarrowF32(f32::MAX), Duration::from_nanos(1), Linear)
+        .cubic(NarrowF32(0.0), Duration::from_secs(1000))
+        .build()
+        .expect("finite endpoints");
+    let mid = track.value_at(Duration::from_secs(200));
+    assert!(
+        mid.0.is_finite(),
+        "narrowing f64 -> f32 overflow must fall back to finite segment start, got {mid:?}"
+    );
 }

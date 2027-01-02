@@ -18,6 +18,7 @@ use flui_platform::popup::{
     NoFit, PlacementAlignment, PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent,
     PopupGeneration, PopupPage, PopupPlacement, PopupShow, PopupSurface, PopupSurfaceChange,
 };
+use flui_platform::testing::{HandlerCall, RecordingWindowHandler};
 use flui_platform::text::store::TextStore;
 use flui_platform::{
     CloseDecision, DragDropEvent, PlatformInput, WindowCapability, WindowCommand, WindowExtent,
@@ -25,7 +26,6 @@ use flui_platform::{
 };
 use flui_testing::text_store_kit::InMemoryTextStore;
 use flui_testing::window_commands::AdmitAndApply as _;
-use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 
 use crate::cases::{Session, apply};
 
@@ -66,7 +66,7 @@ fn open(offer: Offer) -> Session {
     let session = Session::open(offer, WindowOptions::default().title("with popups"));
     session.compositor.play(Step::Enter(0));
     session.turn_until("the window on the screen", |session| {
-        session.compositor.heard().frames > 0
+        session.compositor.client_activity().frames > 0
             && matches!(
                 session.window.state().popup_area,
                 PopupArea::Compositor { .. }
@@ -77,12 +77,14 @@ fn open(offer: Offer) -> Session {
 
 /// The popup of this number, once `ready`.
 fn asked(session: &Session, number: u32, ready: impl Fn(&AskedPopup) -> bool) -> AskedPopup {
-    let of = |heard: &flui_native::testing::wayland_compositor::Heard| {
-        let mut popups = heard.popups.iter();
+    let of = |client_activity: &flui_native::testing::wayland_compositor::ClientActivity| {
+        let mut popups = client_activity.popups.iter();
         popups.find(|asked| asked.number == number).cloned()
     };
-    let heard = session.heard_until("the popup", |heard| of(heard).is_some_and(|it| ready(&it)));
-    of(&heard).expect("just heard")
+    let client_activity = session.heard_until("the popup", |client_activity| {
+        of(client_activity).is_some_and(|it| ready(&it))
+    });
+    of(&client_activity).expect("just heard")
 }
 
 /// What the handler heard of the popups, in order.
@@ -131,7 +133,7 @@ fn place(session: &Session, number: u32, placed: (i32, i32, i32, i32)) {
 
 fn no_errors(session: &Session) {
     run_for(&session.platform, Duration::from_millis(50)).expect("the loop turns");
-    assert_eq!(session.compositor.heard().errors, []);
+    assert_eq!(session.compositor.client_activity().errors, []);
 }
 
 /// The compositor is asked to place the page by its anchor, side, gap and what may give; where it
@@ -143,12 +145,12 @@ fn no_errors(session: &Session) {
 /// one is on its way.
 /// ```diff linux
 /// src/window/linux/wayland/toplevel/popups.rs
-/// -generation: shown.show.generation,
-/// +generation: self.popups.asked.borrow().as_slice().iter().find(|show| show.id == shown.id()).map_or(shown.show.generation, |show| show.generation),
+/// -                generation: shown_popup.show.generation,
+/// +generation: self.popups.asked.borrow().as_slice().iter().find(|show| show.id == shown_popup.id()).map_or(shown_popup.show.generation, |show| show.generation),
 /// ```
 /// ```diff linux
 /// src/window/linux/wayland/toplevel/popups.rs
-/// -if shown.awaited.is_none() && moved {
+/// -                if shown_popup.awaited.is_none() && moved {
 /// +if moved {
 /// ```
 pub(crate) fn a_reactive_configure_moves_the_page() {
@@ -265,8 +267,8 @@ pub(crate) fn popup_done_reaches_the_route() {
     place(&session, 0, (20, 58, 100, 50));
     session.turn_until("the place", |session| events(session).len() == 1);
     session.compositor.play(Step::DismissPopup(0));
-    session.heard_until("the end of the popup", |heard| {
-        heard.ended == [Ended::Popup(0)]
+    session.heard_until("the end of the popup", |client_activity| {
+        client_activity.ended == [Ended::Popup(0)]
     });
     let gone = PopupEvent::Dismissed(PopupDismissal::System);
     assert_eq!(
@@ -290,7 +292,11 @@ pub(crate) fn popup_done_reaches_the_route() {
 /// first.
 /// ```diff linux
 /// src/window/linux/wayland/toplevel/popups.rs
-/// -Some(parent) => &held.iter().find(|shown| shown.id() == parent)?.xdg_surface,
+/// -            Some(parent) => {
+/// -                &held
+/// -                    .iter()
+/// -                    .find(|shown_popup| shown_popup.id() == parent)?
+/// -                    .xdg_surface
 /// +Some(_) => &roles.as_ref()?.xdg_surface,
 /// ```
 /// ```diff linux
@@ -326,7 +332,7 @@ pub(crate) fn a_submenu_is_a_popup_of_its_menu() {
     session.turn_until("the menu's place", |session| events(session).len() == 1);
     run_for(&session.platform, Duration::from_millis(50)).expect("the loop turns");
     assert_eq!(
-        session.compositor.heard().popups.len(),
+        session.compositor.client_activity().popups.len(),
         1,
         "no frame of the menu is on the screen"
     );
@@ -354,8 +360,8 @@ pub(crate) fn a_submenu_is_a_popup_of_its_menu() {
     assert!(events(&session)[2..].contains(&placed(2, moved, PlacementSide::End)));
 
     session.compositor.play(Step::DismissPopup(0));
-    session.heard_until("the end of both", |heard| {
-        heard.ended == [Ended::Popup(1), Ended::Popup(0)]
+    session.heard_until("the end of both", |client_activity| {
+        client_activity.ended == [Ended::Popup(1), Ended::Popup(0)]
     });
     let gone = PopupEvent::Dismissed(PopupDismissal::System);
     session.turn_until("both dismissed", |session| events(session).len() == 6);
@@ -378,8 +384,8 @@ pub(crate) fn a_submenu_is_a_popup_of_its_menu() {
 /// ```
 /// ```diff linux
 /// src/window/linux/wayland/toplevel/popups.rs
-/// -let Some(popup) = self.popups.shown.borrow().last().map(Shown::id) else {
-/// +let Some(popup) = self.popups.shown.borrow().first().map(Shown::id) else {
+/// -            let Some(popup) = self.popups.stack.borrow().last().map(ShownPopup::id) else {
+/// +let Some(popup) = self.popups.stack.borrow().first().map(ShownPopup::id) else {
 /// ```
 pub(crate) fn a_window_closes_its_popups_before_itself() {
     let two = |session: &Session, count: u32, numbers: [u32; 2]| {
@@ -395,8 +401,8 @@ pub(crate) fn a_window_closes_its_popups_before_itself() {
     two(&session, 1, [0, 1]);
     let before = heard_of_popups(&session).len();
     apply(&session, WindowCommand::Hide);
-    session.heard_until("the hidden toplevel's end", |heard| {
-        heard.ended == [Ended::Popup(1), Ended::Popup(0), Ended::Toplevel]
+    session.heard_until("the hidden toplevel's end", |client_activity| {
+        client_activity.ended == [Ended::Popup(1), Ended::Popup(0), Ended::Toplevel]
     });
     let left = |id| {
         let gone = PopupEvent::Dismissed(PopupDismissal::WindowChanged);
@@ -418,15 +424,15 @@ pub(crate) fn a_window_closes_its_popups_before_itself() {
     });
 
     apply(&session, WindowCommand::Show);
-    let frames = session.compositor.heard().frames;
+    let frames = session.compositor.client_activity().frames;
     session.turn_until("the window shown again", |session| {
-        session.compositor.heard().frames > frames + 1
+        session.compositor.client_activity().frames > frames + 1
     });
     two(&session, 3, [2, 3]);
     let before = heard_of_popups(&session).len();
     apply(&session, WindowCommand::Close);
-    session.heard_until("the closed toplevel's end", |heard| {
-        heard.ended[3..] == [Ended::Popup(3), Ended::Popup(2), Ended::Toplevel]
+    session.heard_until("the closed toplevel's end", |client_activity| {
+        client_activity.ended[3..] == [Ended::Popup(3), Ended::Popup(2), Ended::Toplevel]
     });
     assert_eq!(
         heard_of_popups(&session)[before..],
@@ -509,8 +515,8 @@ pub(crate) fn a_press_on_the_surface_of_a_popup_is_its_input() {
         &session,
         WindowCommand::Popup(PopupCommand::Close(popup(7))),
     );
-    session.heard_until("the end of the popup", |heard| {
-        heard.ended == [Ended::Popup(0)]
+    session.heard_until("the end of the popup", |client_activity| {
+        client_activity.ended == [Ended::Popup(0)]
     });
     session.compositor.play(Step::PointerButton { down: true });
     no_errors(&session);
@@ -580,8 +586,8 @@ pub(crate) fn a_drag_over_a_popup_is_its_windows() {
         &session,
         WindowCommand::Popup(PopupCommand::Close(popup(7))),
     );
-    session.heard_until("the end of the popup", |heard| {
-        heard.ended == [Ended::Popup(0)]
+    session.heard_until("the end of the popup", |client_activity| {
+        client_activity.ended == [Ended::Popup(0)]
     });
     heard.push(("exited", None));
     session.turn_until("the drag to leave", |session| drags(session).len() == 5);
@@ -614,8 +620,8 @@ pub(crate) fn a_drag_over_a_popup_is_its_windows() {
 /// ```
 /// ```diff linux
 /// src/window/linux/wayland/toplevel/popups.rs
-/// -let Some(metrics) = metrics.filter(|metrics| shown.told != Some(*metrics)) else {
-/// +let Some(metrics) = metrics.filter(|_| shown.told.is_none()) else {
+/// -            let Some(metrics) = metrics.filter(|metrics| shown_popup.told != Some(*metrics)) else {
+/// +let Some(metrics) = metrics.filter(|_| shown_popup.told.is_none()) else {
 /// ```
 pub(crate) fn a_popup_is_drawn_at_the_scale_of_its_window() {
     let session = open(Offer::default().fractional_scale());
@@ -679,12 +685,12 @@ pub(crate) fn a_press_on_a_popup_outlives_it() {
     });
     let close = PopupCommand::Close(popup(1));
     apply(&session, WindowCommand::Popup(close));
-    session.heard_until("the end of the popup", |heard| {
-        heard.ended == [Ended::Popup(0)]
+    session.heard_until("the end of the popup", |client_activity| {
+        client_activity.ended == [Ended::Popup(0)]
     });
     apply(&session, WindowCommand::Activate);
-    session.heard_until("the request with its input", |heard| {
-        heard.activations == [true]
+    session.heard_until("the request with its input", |client_activity| {
+        client_activity.activations == [true]
     });
     no_errors(&session);
 }
@@ -790,7 +796,7 @@ pub(crate) fn a_wayland_menu_grabs_with_the_serial_of_its_press() {
     }
     session.turn_until("two presses", |session| presses(session).len() == 2);
     let pressed = presses(&session);
-    let serials = session.compositor.heard().presses;
+    let serials = session.compositor.client_activity().presses;
     let grab = |number| asked(&session, number, |_| true).grab;
 
     show(&session, 1, 1, menu(100.0, 50.0));
@@ -808,7 +814,9 @@ pub(crate) fn a_wayland_menu_grabs_with_the_serial_of_its_press() {
         &session,
         WindowCommand::Popup(PopupCommand::Close(popup(2))),
     );
-    session.heard_until("the end of both", |heard| heard.ended.len() == 2);
+    session.heard_until("the end of both", |client_activity| {
+        client_activity.ended.len() == 2
+    });
     show_opened_by(&session, 4, pressed[1]);
     assert_eq!(grab(3), Some(serials[1]), "the seat is free again");
     no_errors(&session);
@@ -855,11 +863,13 @@ pub(crate) fn a_wayland_menu_a_key_opened_grabs_with_its_serial() {
         let id = u64::from(down) + 1;
         show_opened_by(&session, id, press);
         // After the click's.
-        let serial = session.compositor.heard().presses[1 + step];
+        let serial = session.compositor.client_activity().presses[1 + step];
         assert_eq!(asked(&session, number, |_| true).grab, Some(serial));
         let close = PopupCommand::Close(popup(id));
         apply(&session, WindowCommand::Popup(close));
-        session.heard_until("the end", |heard| heard.ended.len() > step);
+        session.heard_until("the end", |client_activity| {
+            client_activity.ended.len() > step
+        });
     }
     no_errors(&session);
 }
@@ -967,7 +977,9 @@ pub(crate) fn an_input_method_writes_on_a_popup() {
     // A compositor may move the text input at the grab, before it says where the popup is.
     let enter = Step::TextInputEnterPopup { popup: 0 };
     session.compositor.play(enter);
-    session.heard_until("the caret", |heard| !heard.carets.is_empty());
+    session.heard_until("the caret", |client_activity| {
+        !client_activity.carets.is_empty()
+    });
     place(&session, 0, (20, 58, 100, 50));
     session.turn_until("its place", |session| !events(session).is_empty());
     let Some((_, PopupEvent::Placed { rect, .. })) = events(&session).pop() else {
@@ -975,8 +987,8 @@ pub(crate) fn an_input_method_writes_on_a_popup() {
     };
     let from_the_corner =
         Offset::new(f64::from(SHADOW), f64::from(SHADOW)) - Offset::from(rect.origin());
-    session.heard_until("the caret at the place", |heard| {
-        let told = heard.carets.last();
+    session.heard_until("the caret at the place", |client_activity| {
+        let told = client_activity.carets.last();
         told.map(|&(x, y)| Offset::new(f64::from(x), f64::from(y))) == Some(from_the_corner)
     });
     session.compositor.play(Step::InputMethodWrites("a"));
@@ -1022,7 +1034,9 @@ pub(crate) fn a_popup_that_went_has_no_place() {
     place(&session, 1, (20, 58, 100, 50));
     place(&session, 2, (20, 58, 100, 50));
     hold_for(Duration::from_millis(50));
-    session.heard_until("the end of the one below", |heard| heard.ended.len() == 2);
+    session.heard_until("the end of the one below", |client_activity| {
+        client_activity.ended.len() == 2
+    });
     no_errors(&session);
     let of: Vec<_> = events(&session).iter().map(|(id, _)| *id).collect();
     assert_eq!(of, [popup(1), popup(3)]);
@@ -1034,8 +1048,8 @@ pub(crate) fn a_popup_that_went_has_no_place() {
 /// Red-check: stop at the first popup the window is asked for.
 /// ```diff linux
 /// src/window/linux/wayland/toplevel/popups.rs
-/// -let Some(popup) = self.popups.shown.borrow().last().map(Shown::id) else {
-/// +let Some(popup) = self.popups.shown.borrow().last().map(Shown::id).filter(|id| !self.popups.asked.borrow().as_slice().iter().any(|show| show.id == *id)) else {
+/// -            let Some(popup) = self.popups.stack.borrow().last().map(ShownPopup::id) else {
+/// +let Some(popup) = self.popups.stack.borrow().last().map(ShownPopup::id).filter(|id| !self.popups.asked.borrow().as_slice().iter().any(|show| show.id == *id)) else {
 /// ```
 pub(crate) fn a_hidden_window_keeps_no_popup_asked_for_meanwhile() {
     let session = open(Offer::default());
@@ -1064,8 +1078,10 @@ pub(crate) fn a_hidden_window_keeps_no_popup_asked_for_meanwhile() {
         }
     });
     apply(&session, WindowCommand::Hide);
-    session.heard_until("the end of all", |heard| heard.ended.len() == 3);
-    let ended = session.compositor.heard().ended;
+    session.heard_until("the end of all", |client_activity| {
+        client_activity.ended.len() == 3
+    });
+    let ended = session.compositor.client_activity().ended;
     assert_eq!(ended, [Ended::Popup(1), Ended::Popup(0), Ended::Toplevel]);
     no_errors(&session);
 }

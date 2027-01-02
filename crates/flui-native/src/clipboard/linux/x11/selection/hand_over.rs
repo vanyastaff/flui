@@ -24,9 +24,9 @@ use x11rb::errors::ReplyOrIdError;
 use x11rb::protocol::xproto::{self, AtomEnum, ConnectionExt as _, PropMode};
 use x11rb::wrapper::ConnectionExt as _;
 
-use super::super::connection::{Replied, reply_within};
+use super::super::connection::{ReplyOutcome, reply_within};
 use super::close::CLOSE_TIMEOUT;
-use super::own::{Content, Owned};
+use super::own::{Content, SelectionOwnership};
 use super::request::MAX_CONVERSIONS;
 use super::{Phase, Selections};
 
@@ -105,7 +105,7 @@ impl Selections {
     fn save_with_manager(&mut self) -> Result<(), ReplyOrIdError> {
         // Another client's copy is newer, the last write failed, or the server
         // never gave it its time.
-        let Some(owned) = &self.clipboard.owned else {
+        let Some(ownership) = &self.clipboard.ownership else {
             return Ok(());
         };
         if self.clipboard.pending.is_some() {
@@ -127,7 +127,7 @@ impl Selections {
             self.atoms.clipboard_manager,
             self.atoms.save_targets,
             self.atoms.save_targets,
-            owned.time,
+            ownership.time,
         )?;
         self.handle_until(
             Self::hand_over_ends,
@@ -140,8 +140,8 @@ impl Selections {
     /// `TEXT` among them, then the types beside it, no more than the one
     /// `MULTIPLE` it reads them all with may name.
     pub(super) fn saved_targets(&self) -> Vec<xproto::Atom> {
-        let mut targets = match &self.clipboard.owned {
-            Some(Owned {
+        let mut targets = match &self.clipboard.ownership {
+            Some(SelectionOwnership {
                 content: Content::Text(encodings),
                 ..
             }) => encodings.targets(&self.atoms),
@@ -158,10 +158,10 @@ impl Selections {
     /// of its own, asked whatever the last step found of the server.
     fn manager_of_text(&self) -> Result<Option<xproto::Window>, ReplyOrIdError> {
         let clipboard = &self.clipboard;
-        let newest = clipboard
-            .pending
+        let newest = clipboard.pending.as_ref().or(clipboard
+            .ownership
             .as_ref()
-            .or(clipboard.owned.as_ref().map(|owned| &owned.content));
+            .map(|ownership| &ownership.content));
         if !matches!(newest, Some(Content::Text(text)) if !text.concealed) {
             return Ok(None);
         }
@@ -172,8 +172,8 @@ impl Selections {
             .connection
             .get_selection_owner(self.atoms.clipboard_manager)?;
         Ok(match reply_within(&self.connection, owner)? {
-            Replied::Reply(reply) => Some(reply.owner).filter(|owner| *owner != NONE),
-            Replied::Late | Replied::Stopping => None,
+            ReplyOutcome::Reply(reply) => Some(reply.owner).filter(|owner| *owner != NONE),
+            ReplyOutcome::Late | ReplyOutcome::Stopping => None,
         })
     }
 

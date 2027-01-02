@@ -53,7 +53,7 @@ use super::geometry::{DeviceRects, sampled_geometry, window_display};
 use super::mode::NativeMode;
 use super::record::WindowRecord;
 use super::set::{WindowSet, restore_rectangle};
-use super::standing::{Keyboard, Standing, Told};
+use super::standing::{InputChange, Keyboard, Standing};
 use super::visibility::Visibility;
 
 use crate::input::view_routes::Route;
@@ -277,6 +277,8 @@ pub(crate) struct WindowContext {
     /// The system preferences: the window's gesture geometry is measured with
     /// them.
     pub(crate) preferences: Rc<dyn OwnerPreferences>,
+    /// Build-gated Win32 DPI entry points resolved for this platform's build.
+    pub(crate) dpi: crate::owner::windows::imports::Win32Dpi,
     /// The window's DPI, for coordinate conversion: the one value the
     /// window's class hooks read too ([`CreatedWindow::scale`]).
     ///
@@ -309,6 +311,9 @@ pub(crate) struct WindowContext {
     /// chose it through `Win32Window::set_dark_mode` or `set_theme`, or opened
     /// with a theme of its own (`Win32WindowOptions::theme`).
     pub chrome_follows_system: std::cell::Cell<bool>,
+    /// Whether `PKEY_AppUserModel_ID` was stamped on this `HWND`'s property
+    /// store and must be cleared during retirement before destruction.
+    pub(crate) has_window_app_id: Cell<bool>,
     /// The owner thread's COM apartment, kept entered until the context is
     /// freed, after its window's `WM_DESTROY` ran every hook's teardown (the
     /// drop target's revoke, the text services' retirement), even when the
@@ -321,7 +326,7 @@ pub(crate) struct WindowContext {
     /// class's.
     pub(crate) icon: std::cell::RefCell<Option<super::icon::ShownIcon>>,
     /// The grab the window holds; `None` whenever it lost the focus.
-    pub(crate) pointer_hold: Cell<Option<super::cursor::Held>>,
+    pub(crate) pointer_hold: Cell<Option<super::cursor::PointerHold>>,
     /// Whether the window is kept below the others, a level Win32 has no
     /// style for: `WM_WINDOWPOSCHANGING` keeps it at the bottom.
     pub(crate) kept_below: Cell<bool>,
@@ -436,7 +441,7 @@ impl WindowContext {
     /// it: the desktop's clip before anything that can run user code. The hooks
     /// go before the rest of that end, whose callbacks may bring the window
     /// back to the front and tell them so.
-    fn stand(&self, hwnd: HWND, told: Told) {
+    fn stand(&self, hwnd: HWND, told: InputChange) {
         // SAFETY: a plain query with no arguments.
         let front = unsafe { GetForegroundWindow() };
         // None is in front on a desktop that takes no input, and for a moment
@@ -492,7 +497,7 @@ impl WindowContext {
             return self.snapshot.published();
         };
         self.snapshot.read(&self.delivery, || {
-            sample_state(hwnd, record.get(), self.tracking(hwnd))
+            sample_state(&self.dpi, hwnd, record.get(), self.tracking(hwnd))
         })
     }
 
@@ -508,7 +513,7 @@ impl WindowContext {
             return Publication::Unchanged;
         };
         self.snapshot.refresh(&self.delivery, || {
-            sample_state(hwnd, record.get(), self.tracking(hwnd))
+            sample_state(&self.dpi, hwnd, record.get(), self.tracking(hwnd))
         })
     }
 
@@ -577,7 +582,7 @@ impl WindowContext {
     /// out: read the window again, and raise `WindowHandler::state_changed`
     /// when that produced a new revision.
     pub(crate) fn publish_window_state(&self, hwnd: HWND) {
-        self.popups_follow();
+        self.schedule_popup_update();
         self.native_views_follow();
         // A change that takes several steps publishes once, when it is done:
         // a subscriber never sees the window half-changed.
@@ -589,7 +594,7 @@ impl WindowContext {
             return;
         };
         self.snapshot.publish_report(&self.delivery, || {
-            sample_state(hwnd, record.get(), self.tracking(hwnd))
+            sample_state(&self.dpi, hwnd, record.get(), self.tracking(hwnd))
         });
     }
 
@@ -1095,7 +1100,7 @@ impl WindowProc {
                 WM_ERASEBKGND => {
                     if let Some(ctx) = ctx {
                         let surface = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
-                        ctx.lays_ground(hwnd, surface);
+                        ctx.paint_background(hwnd, surface);
                     }
                     LRESULT(1)
                 }
@@ -1104,7 +1109,10 @@ impl WindowProc {
                     if let Some(ctx) = ctx {
                         ctx.step(hwnd, WindowStep::SizeMoveStarted);
                         ctx.in_size_move.set(true);
-                        ctx.starts_drag();
+                        if let Some(windows) = ctx.windows.upgrade() {
+                            windows.boost.begin_hold();
+                        }
+                        ctx.start_drag();
                         ctx.enter_modal_loop(hwnd);
                     }
                     DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -1115,7 +1123,10 @@ impl WindowProc {
                         ctx.exit_modal_loop();
                         ctx.in_size_move.set(false);
                         ctx.live_resize.set(false);
-                        ctx.ends_drag(hwnd);
+                        if let Some(windows) = ctx.windows.upgrade() {
+                            windows.boost.end_hold(web_time::Instant::now());
+                        }
+                        ctx.end_drag(hwnd);
                         ctx.step(hwnd, WindowStep::SizeMoveEnded);
                         // The snapshot ends the user's placement here: the next
                         // report that changes the placement is not the user's
@@ -1140,7 +1151,7 @@ impl WindowProc {
                         if let Some(proposed) = (lparam.0 as *mut RECT).as_mut() {
                             let held = ctx.hold_sizing(hwnd, wparam.0, proposed);
                             if ctx.in_size_move.get() {
-                                ctx.draws_ahead(hwnd, edges(*proposed));
+                                ctx.draw_ahead(hwnd, edges(*proposed));
                             }
                             if held {
                                 return Some(LRESULT(1));
@@ -1383,6 +1394,9 @@ impl WindowProc {
                     if lparam.0 == 0
                         && let Some(ctx) = ctx
                     {
+                        if wparam.0 != 0 && ctx.mode.get().is_fullscreen() {
+                            super::fullscreen::mark_fullscreen_window(hwnd, true);
+                        }
                         ctx.step(hwnd, WindowStep::PlacementChanged);
                     }
                     result
@@ -1609,8 +1623,8 @@ impl WindowProc {
                     let client = super::chrome::app_title_bar_client(
                         edges(proposed_rect),
                         defaulted,
-                        maximized.then(|| super::chrome::Maximized {
-                            frame_overhang: frame_thickness(hwnd),
+                        maximized.then(|| super::chrome::MaximizedFrame {
+                            frame_overhang: frame_thickness(&ctx.dpi, hwnd),
                             auto_hide,
                         }),
                     );
@@ -1650,7 +1664,7 @@ impl WindowProc {
                     let top_band = (ctx.draws_app_title_bar()
                         && style & WS_THICKFRAME.0 != 0
                         && !IsZoomed(hwnd).as_bool())
-                    .then(|| frame_thickness(hwnd));
+                    .then(|| frame_thickness(&ctx.dpi, hwnd));
                     let Ok(regions) = ctx.input_regions.try_borrow() else {
                         return Some(defaulted);
                     };
@@ -1700,7 +1714,7 @@ impl WindowProc {
                 WM_ACTIVATE => {
                     let active = (wparam.0 & 0xFFFF) as u32 != WA_INACTIVE;
                     if let Some(ctx) = ctx {
-                        ctx.stand(hwnd, Told::Active(active));
+                        ctx.stand(hwnd, InputChange::Active(active));
                         ctx.keep_the_views_keyboard(hwnd);
                     }
                     let answer = DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -1713,21 +1727,21 @@ impl WindowProc {
                 // The default procedure draws the title as it says.
                 WM_NCACTIVATE => {
                     if let Some(ctx) = ctx {
-                        ctx.stand(hwnd, Told::Title);
+                        ctx.stand(hwnd, InputChange::Title);
                     }
                     DefWindowProcW(hwnd, msg, wparam, lparam)
                 }
 
                 WM_SETFOCUS => {
                     if let Some(ctx) = ctx {
-                        ctx.stand(hwnd, Told::Focus(true));
+                        ctx.stand(hwnd, InputChange::Focus(true));
                     }
                     LRESULT(0)
                 }
 
                 WM_KILLFOCUS => {
                     if let Some(ctx) = ctx {
-                        ctx.stand(hwnd, Told::Focus(false));
+                        ctx.stand(hwnd, InputChange::Focus(false));
                     }
                     LRESULT(0)
                 }
@@ -1913,16 +1927,13 @@ fn has_caption(hwnd: HWND) -> bool {
 /// How thick the sizing frame of `hwnd` is at its DPI, in device pixels: the
 /// band a window without a top border resizes from, and how far a maximized
 /// window hangs its frame off the monitor.
-fn frame_thickness(hwnd: HWND) -> i32 {
-    use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+fn frame_thickness(dpi_api: &crate::owner::windows::imports::Win32Dpi, hwnd: HWND) -> i32 {
     use windows::Win32::UI::WindowsAndMessaging::{SM_CXPADDEDBORDER, SM_CYFRAME};
 
-    // SAFETY: plain queries of a window's DPI and the system's metrics at it.
-    unsafe {
-        let dpi = GetDpiForWindow(hwnd);
-        GetSystemMetricsForDpi(SM_CYFRAME, dpi)
-            .saturating_add(GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi))
-    }
+    let dpi = dpi_api.window_dpi(hwnd);
+    dpi_api
+        .system_metrics(SM_CYFRAME, dpi)
+        .saturating_add(dpi_api.system_metrics(SM_CXPADDEDBORDER, dpi))
 }
 
 /// A `RECT`'s edges as the frame rules read them.
@@ -1956,7 +1967,12 @@ fn window_text(hwnd: HWND) -> Option<String> {
 ///
 /// Rectangles that, over the window's scale, describe no window cost the
 /// sample its geometry and nothing else.
-pub(crate) fn sample_state(hwnd: HWND, record: WindowRecord, tracking: OwnerTracking) -> Sample {
+pub(crate) fn sample_state(
+    dpi_api: &crate::owner::windows::imports::Win32Dpi,
+    hwnd: HWND,
+    record: WindowRecord,
+    tracking: OwnerTracking,
+) -> Sample {
     let OwnerTracking {
         mode,
         restore_style,
@@ -2045,6 +2061,7 @@ pub(crate) fn sample_state(hwnd: HWND, record: WindowRecord, tracking: OwnerTrac
         &desktop,
         |scale| {
             super::set::outer_size(
+                dpi_api,
                 style,
                 ex_style,
                 super::set::dpi_at(scale),
@@ -2337,18 +2354,20 @@ impl WindowContext {
         if constraints.min.is_none() && constraints.max.is_none() {
             return None;
         }
-        // SAFETY: plain queries of the live window.
-        let (dpi, ex_style) = unsafe {
-            (
-                windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd),
-                GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32,
-            )
-        };
+        let dpi = self.dpi.window_dpi(hwnd);
+        // SAFETY: plain style query of the live window.
+        let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 };
         // The frame the window adds around its content at this DPI, measured
         // for the style given, not the rectangle it has.
-        let (frame_width, frame_height) =
-            super::set::outer_size(style, ex_style, dpi, (0, 0), self.draws_app_title_bar())
-                .unwrap_or((0, 0));
+        let (frame_width, frame_height) = super::set::outer_size(
+            &self.dpi,
+            style,
+            ex_style,
+            dpi,
+            (0, 0),
+            self.draws_app_title_bar(),
+        )
+        .unwrap_or((0, 0));
         // A DPI of zero, which Windows reports for a handle it cannot
         // measure, reads as the base DPI by the hosts' one rule.
         let mut streak = self.scale_streak.get();
@@ -2447,6 +2466,7 @@ mod frame_tests {
 
     /// A task bar on the top edge moves the work area down from the monitor's
     /// origin, so workspace coordinates are screen coordinates shifted up.
+    #[test]
     fn a_taskbar_on_the_top_edge_shifts_workspace_coordinates() {
         let screen = rect(100, 200, 800, 700);
         let workspace = to_workspace(screen, (0, 48));
@@ -2455,6 +2475,7 @@ mod frame_tests {
     }
 
     /// A task bar on the left edge moves the work area right.
+    #[test]
     fn a_taskbar_on_the_left_edge_shifts_workspace_coordinates() {
         let screen = rect(100, 200, 800, 700);
         let workspace = to_workspace(screen, (72, 0));
@@ -2462,6 +2483,7 @@ mod frame_tests {
         assert!(same(to_screen(workspace, (72, 0)), screen));
     }
 
+    #[test]
     fn a_rectangle_at_the_edge_of_the_range_saturates_in_both_directions() {
         let edge = rect(i32::MIN, i32::MIN, i32::MIN + 10, i32::MIN + 10);
         let moved = to_workspace(edge, (72, 48));
@@ -2471,11 +2493,13 @@ mod frame_tests {
         assert_eq!((back.right, back.bottom), (i32::MAX, i32::MAX));
     }
 
+    #[test]
     fn a_taskbar_on_the_bottom_or_right_leaves_the_origin_alone() {
         let screen = rect(-1920, 10, -1000, 500);
         assert!(same(to_workspace(screen, (0, 0)), screen));
     }
 
+    #[test]
     fn the_first_show_gives_the_opening_mode() {
         assert_eq!(first_show_command(WindowMode::Maximized), SW_SHOWMAXIMIZED);
         assert_eq!(first_show_command(WindowMode::Minimized), SW_SHOWMINIMIZED);
@@ -2484,6 +2508,7 @@ mod frame_tests {
         assert_eq!(first_show_command(WindowMode::Fullscreen), SW_SHOW);
     }
 
+    #[test]
     fn a_window_yet_to_be_shown_maximized_reads_as_maximized() {
         let maximized = WindowMode::Maximized;
         for waiting in [
@@ -2505,6 +2530,7 @@ mod frame_tests {
         assert_eq!(FirstShow::Showing(maximized).mode(), None);
     }
 
+    #[test]
     fn a_frame_has_a_caption_and_sizing_only_as_asked() {
         let sizing = WS_THICKFRAME.0 | WS_MAXIMIZEBOX.0;
         let resizable = frame_style(true, true);
@@ -2519,6 +2545,7 @@ mod frame_tests {
         }
     }
 
+    #[test]
     fn a_new_frame_keeps_the_state_bits_of_the_style() {
         let style = frame_style(true, true) | WS_VISIBLE.0 | WS_MAXIMIZE.0;
         let bare = restyled(style, false, true);
@@ -2534,47 +2561,6 @@ mod frame_tests {
         assert_eq!(
             back & (WS_VISIBLE.0 | WS_MAXIMIZE.0),
             WS_VISIBLE.0 | WS_MAXIMIZE.0
-        );
-    }
-
-    #[test]
-    fn window_frame_rules() {
-        crate::table_test::run_table(
-            "window_frame_rules",
-            &[
-                (
-                    "a_taskbar_on_the_top_edge_shifts_workspace_coordinates",
-                    a_taskbar_on_the_top_edge_shifts_workspace_coordinates as fn(),
-                ),
-                (
-                    "a_taskbar_on_the_left_edge_shifts_workspace_coordinates",
-                    a_taskbar_on_the_left_edge_shifts_workspace_coordinates as fn(),
-                ),
-                (
-                    "a_rectangle_at_the_edge_of_the_range_saturates_in_both_directions",
-                    a_rectangle_at_the_edge_of_the_range_saturates_in_both_directions as fn(),
-                ),
-                (
-                    "a_taskbar_on_the_bottom_or_right_leaves_the_origin_alone",
-                    a_taskbar_on_the_bottom_or_right_leaves_the_origin_alone as fn(),
-                ),
-                (
-                    "the_first_show_gives_the_opening_mode",
-                    the_first_show_gives_the_opening_mode as fn(),
-                ),
-                (
-                    "a_window_yet_to_be_shown_maximized_reads_as_maximized",
-                    a_window_yet_to_be_shown_maximized_reads_as_maximized,
-                ),
-                (
-                    "a_frame_has_a_caption_and_sizing_only_as_asked",
-                    a_frame_has_a_caption_and_sizing_only_as_asked as fn(),
-                ),
-                (
-                    "a_new_frame_keeps_the_state_bits_of_the_style",
-                    a_new_frame_keeps_the_state_bits_of_the_style as fn(),
-                ),
-            ],
         );
     }
 }

@@ -85,7 +85,7 @@ impl<K: PartialEq, N: Copy> Going<K, N> {
     }
 
     /// `question` was let go without an answer.
-    pub(super) fn waits(&mut self, question: Question) {
+    pub(super) fn keep_question(&mut self, question: Question) {
         self.let_go = Some(LetGo::Unasked(question));
     }
 
@@ -101,13 +101,13 @@ impl<K: PartialEq, N: Copy> Going<K, N> {
     }
 
     /// `this`, which began or was sent on, is `number` from now on, and goes to `uri`.
-    pub(super) fn goes_on(&mut self, this: K, number: N, uri: String) {
+    pub(super) fn record_navigation(&mut self, this: K, number: N, uri: String) {
         self.on_its_way = Some((this, number, uri));
     }
 
     /// The server of what is on its way sent it on: its number, and the question that waited for
     /// this. `None` where it was answered before.
-    pub(super) fn was_sent_on(&mut self, this: &K) -> Option<(N, Question)> {
+    pub(super) fn record_redirect(&mut self, this: &K) -> Option<(N, Question)> {
         let number = (self.on_its_way.as_ref())
             .and_then(|(on, number, _)| (on == this).then_some(*number))?;
         let let_go = self
@@ -120,14 +120,14 @@ impl<K: PartialEq, N: Copy> Going<K, N> {
     }
 
     /// The document of `this` is there: its number and its address.
-    pub(super) fn comes(&mut self, this: &K) -> Option<(N, String)> {
+    pub(super) fn commit(&mut self, this: &K) -> Option<(N, String)> {
         let (this, number, uri) = self.on_its_way.take_if(|(on, ..)| on == this)?;
         self.coming = Some((this, number));
         Some((number, uri))
     }
 
     /// `this` is over: its number.
-    pub(super) fn ends(&mut self, this: &K) -> Option<N> {
+    pub(super) fn finish(&mut self, this: &K) -> Option<N> {
         if let Some((_, number, _)) = self.on_its_way.take_if(|(on, ..)| on == this) {
             return Some(number);
         }
@@ -182,14 +182,14 @@ mod tests {
         going.may_go("/".to_owned(), 1);
         assert!(going.is_to_come("/"));
         assert_eq!(going.began(&'a'), (asked("/", 1), None));
-        going.goes_on('a', 1, "/".to_owned());
+        going.record_navigation('a', 1, "/".to_owned());
         assert!(going.is_to_come("/anything"));
-        assert_eq!(going.comes(&'b'), None);
+        assert_eq!(going.commit(&'b'), None);
         // Whatever the application asked for since.
-        assert_eq!(going.comes(&'a'), Some((1, "/".to_owned())));
+        assert_eq!(going.commit(&'a'), Some((1, "/".to_owned())));
         assert!(!going.is_to_come("/"));
-        assert_eq!(going.ends(&'a'), Some(1));
-        assert_eq!(going.ends(&'a'), None);
+        assert_eq!(going.finish(&'a'), Some(1));
+        assert_eq!(going.finish(&'a'), None);
         // Of one that WebKit asked nothing about.
         assert_eq!(going.began(&'b'), (Began::Unheard, None));
     }
@@ -204,7 +204,7 @@ mod tests {
         let mut going = Going::default();
         going.may_go("/".to_owned(), 1);
         let _ = going.began(&'a');
-        going.goes_on('a', 1, "/".to_owned());
+        going.record_navigation('a', 1, "/".to_owned());
 
         // Where WebKit names the navigation.
         assert_eq!(going.asked_about(Some(&'a')), Of::SentOn(1));
@@ -212,13 +212,13 @@ mod tests {
 
         // Where it does not.
         assert_eq!(going.asked_about(None), Of::Unknown);
-        going.waits(question("/on"));
-        assert_eq!(going.was_sent_on(&'b'), None);
-        assert_eq!(going.was_sent_on(&'a'), Some((1, question("/on"))));
-        going.goes_on('a', 2, "/on".to_owned());
-        assert_eq!(going.was_sent_on(&'a'), None, "it was answered");
+        going.keep_question(question("/on"));
+        assert_eq!(going.record_redirect(&'b'), None);
+        assert_eq!(going.record_redirect(&'a'), Some((1, question("/on"))));
+        going.record_navigation('a', 2, "/on".to_owned());
+        assert_eq!(going.record_redirect(&'a'), None, "it was answered");
 
-        going.waits(question("/other"));
+        going.keep_question(question("/other"));
         let began = going.began(&'b');
         assert_eq!(began, (Began::Unasked(question("/other")), Some(2)));
     }
@@ -234,9 +234,9 @@ mod tests {
         let mut going = Going::default();
         going.may_go("/".to_owned(), 1);
         let _ = going.began(&'a');
-        going.goes_on('a', 1, "/".to_owned());
+        going.record_navigation('a', 1, "/".to_owned());
         going.may_go("/other".to_owned(), 2);
-        assert_eq!(going.was_sent_on(&'a'), None);
+        assert_eq!(going.record_redirect(&'a'), None);
         assert_eq!(going.began(&'b'), (asked("/other", 2), Some(1)));
     }
 

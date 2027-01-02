@@ -58,19 +58,20 @@ fn only_an_owner_that_did_not_render_in_time_answers_timeout() {
 #[test]
 fn a_writes_text_is_encoded_straight_into_its_memory() {
     for text in ["", "plain", "a \u{1F980} crab"] {
-        let prepared = Prepared::utf16(CF_UNICODETEXT.0 as u32, text).expect("memory for it");
+        let prepared_format =
+            PreparedFormat::utf16(CF_UNICODETEXT.0 as u32, text).expect("memory for it");
         let expected: Vec<u8> = text
             .encode_utf16()
             .chain(std::iter::once(0))
             .flat_map(u16::to_le_bytes)
             .collect();
-        // SAFETY: `prepared` owns the allocation, unlocked, which this test
+        // SAFETY: `prepared_format` owns the allocation, unlocked, which this test
         // alone reaches; it is locked for the copy and unlocked after.
         let held = unsafe {
-            let ptr = GlobalLock(prepared.global);
+            let ptr = GlobalLock(prepared_format.global);
             assert!(!ptr.is_null());
             let held = std::slice::from_raw_parts(ptr.cast::<u8>(), expected.len()).to_vec();
-            let _ = GlobalUnlock(prepared.global);
+            let _ = GlobalUnlock(prepared_format.global);
             held
         };
         assert_eq!(held, expected, "{text:?}");

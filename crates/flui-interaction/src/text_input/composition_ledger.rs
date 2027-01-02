@@ -106,7 +106,7 @@ impl Run {
     }
 
     /// What the run stands for, read from `text` where it shows at `at`.
-    fn stands_for(&self, text: &str, at: usize, into: &mut String) {
+    fn append_represented_text(&self, text: &str, at: usize, into: &mut String) {
         match &self.content {
             Content::Committed(len) => into.push_str(&text[at..at + len]),
             Content::Removed(removed) => into.push_str(removed),
@@ -234,7 +234,7 @@ impl CompositionLedger {
             }
             after_members = index + 1;
             if removed_by_edit(index, run) {
-                run.stands_for(text, at[index], &mut removed);
+                run.append_represented_text(text, at[index], &mut removed);
                 rewritten.extend(run.replacement);
                 continue;
             }
@@ -371,7 +371,7 @@ impl CompositionLedger {
         let mut at = 0;
         for run in &self.runs {
             if run.region == Some(composition) {
-                run.stands_for(text, at, &mut origin);
+                run.append_represented_text(text, at, &mut origin);
             }
             at += run.content.shown();
         }

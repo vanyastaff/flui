@@ -253,7 +253,11 @@ struct ShownChild {
 
 impl ShownChild {
     fn boxed(child: BoxedView, shown: bool) -> BoxedView {
-        Self { child, shown }.into_view().boxed()
+        let scope = Self {
+            child: child.clone(),
+            shown,
+        };
+        scope.boxed().in_place_of(&child)
     }
 }
 

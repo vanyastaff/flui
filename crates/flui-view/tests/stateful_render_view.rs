@@ -8,12 +8,12 @@ use flui_objects::{RenderOpacity, RenderSizedBox, RenderWrap};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::layout::Mounted;
 use flui_rendering::protocol::BoxProtocol;
-use flui_testing::widgets::harness::{Harness, mount};
+use flui_testing::scenario::{InspectLevel, InspectNode, Tester};
 use flui_view::__runtime::{BuildOwner, ElementTree, LifecycleHook};
 use flui_view::{
-    BuildContext, BuildContextExt, ChildViews, IntoView, LifecycleContext, Provided, ProvidedValue,
-    RebuildHandle, RebuildReason, RenderObjectContext, RenderUpdate, RenderView, RenderViewState,
-    StatefulRenderView, StatelessView, View, ViewExt,
+    BuildContext, BuildContextExt, ChildViews, IntoView, LifecycleContext, ProvidedSlot,
+    ProvidedValue, RebuildHandle, RebuildReason, RenderObjectContext, RenderUpdate, RenderView,
+    RenderViewState, StatefulRenderView, StatelessView, View, ViewExt,
 };
 
 type Log = Rc<RefCell<Vec<&'static str>>>;
@@ -167,7 +167,7 @@ impl RenderViewState<Fade> for FadeState {
         apply(&mut |ctx, render_object| self.update_render_object(view, ctx, render_object));
     }
 
-    fn provide(&self, view: &Fade, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(&self, view: &Fade, _ctx: &dyn BuildContext, values: &mut ProvidedSlot<'_>) {
         self.wires.log.borrow_mut().push("provide");
         values.value(Tint(view.tint));
     }
@@ -224,9 +224,17 @@ impl RenderView for Leaf {
 
 flui_view::impl_render_view!(Leaf);
 
+/// The child elements of the one element of `kind`, in order.
+fn children_of(t: &mut Tester, kind: &str) -> Vec<InspectNode> {
+    let elements = t.inspect_widget_tree(InspectLevel::Summary).nodes;
+    let parent = elements.iter().find(|element| element.kind == kind);
+    let parent = parent.expect("the view is mounted");
+    parent.children().map(|child| (*child).clone()).collect()
+}
+
 /// The opacity of every `RenderOpacity` in the render tree.
-fn opacities(harness: &Harness) -> Vec<f64> {
-    harness.pipeline_owner().with(|owner| {
+fn opacities(t: &mut Tester) -> Vec<f64> {
+    t.platform().pipeline_owner().with(|owner| {
         owner
             .render_tree()
             .iter()
@@ -240,28 +248,27 @@ fn opacities(harness: &Harness) -> Vec<f64> {
 fn a_stateful_render_view_is_one_element_with_its_state_and_render_object() {
     let wires = Wires::new();
     wires.factor.set(0.5);
-    let mut harness = mount(Fade::new(0.5, &wires));
+    let mut t = Tester::mount(Fade::new(0.5, &wires));
 
     assert_eq!(
         wires.take_log(),
         ["init", "create", "provide", "child"],
         "the first build initializes the state, then creates the render object from it"
     );
-    assert_eq!(opacities(&harness), [0.25], "the state's part is in it");
+    assert_eq!(opacities(&mut t), [0.25], "the state's part is in it");
     assert_eq!(
         wires.seen.get(),
         Some(7),
         "the child mounts under `provide`"
     );
 
-    let root = harness.root();
-    let children = harness.children_of(root);
+    let children = children_of(&mut t, "Fade");
     assert_eq!(children.len(), 1);
     assert_eq!(
-        harness.view_type_of(children[0]),
-        std::any::TypeId::of::<Reader>(),
+        children[0].kind, "Reader",
         "no element sits between the view and the child it builds"
     );
+    t.finish();
 }
 
 /// A render object without a child, sized by its state: the view leaves
@@ -316,9 +323,9 @@ fn a_stateful_render_view_without_a_child_is_a_leaf() {
     let dot = Dot {
         side: Rc::clone(&side),
     };
-    let mut harness = mount(dot.clone());
-    let widths = |harness: &Harness| {
-        harness.pipeline_owner().with(|owner| {
+    let mut t = Tester::mount(dot.clone());
+    let widths = |t: &mut Tester| {
+        t.platform().pipeline_owner().with(|owner| {
             owner
                 .render_tree()
                 .iter()
@@ -327,15 +334,14 @@ fn a_stateful_render_view_without_a_child_is_a_leaf() {
                 .collect::<Vec<_>>()
         })
     };
-    let root = harness.root();
-    assert_eq!(harness.children_of(root), []);
-    assert_eq!(widths(&harness), [Some(10.0)]);
+    assert_eq!(children_of(&mut t, "Dot"), []);
+    assert_eq!(widths(&mut t), [Some(10.0)]);
 
     side.set(20.0);
-    harness.swap_root(dot);
-    let root = harness.root();
-    assert_eq!(harness.children_of(root), []);
-    assert_eq!(widths(&harness), [Some(20.0)]);
+    t.replace_root(dot);
+    assert_eq!(children_of(&mut t, "Dot"), []);
+    assert_eq!(widths(&mut t), [Some(20.0)]);
+    t.finish();
 }
 
 /// A leaf as wide as it says.
@@ -416,9 +422,9 @@ fn a_stateful_render_view_mounts_the_children_its_state_builds_in_order() {
         widths: widths.to_vec(),
         fail,
     };
-    let mut harness = mount(marks(&[10.0, 20.0, 30.0], false));
-    let widths = |harness: &Harness| {
-        harness.pipeline_owner().with(|owner| {
+    let mut t = Tester::mount(marks(&[10.0, 20.0, 30.0], false));
+    let widths = |t: &mut Tester| {
+        t.platform().pipeline_owner().with(|owner| {
             let tree = owner.render_tree();
             let (_, wrap) = tree
                 .iter()
@@ -437,99 +443,104 @@ fn a_stateful_render_view_mounts_the_children_its_state_builds_in_order() {
                 .collect::<Vec<_>>()
         })
     };
-    assert_eq!(widths(&harness), [Some(10.0), Some(20.0), Some(30.0)]);
-    let root = harness.root();
-    let first = harness.children_of(root);
+    assert_eq!(widths(&mut t), [Some(10.0), Some(20.0), Some(30.0)]);
+    let ids = |children: Vec<InspectNode>| {
+        children
+            .into_iter()
+            .map(|child| child.id)
+            .collect::<Vec<_>>()
+    };
+    let first = ids(children_of(&mut t, "Marks"));
 
-    harness.swap_root(marks(&[15.0, 25.0], false));
-    assert_eq!(widths(&harness), [Some(15.0), Some(25.0)]);
-    let root = harness.root();
+    t.replace_root(marks(&[15.0, 25.0], false));
+    assert_eq!(widths(&mut t), [Some(15.0), Some(25.0)]);
     assert_eq!(
-        harness.children_of(root),
+        ids(children_of(&mut t, "Marks")),
         first[..2],
         "a child keeps its element across a build"
     );
 
-    harness.swap_root(marks(&[15.0, 25.0], true));
-    let root = harness.root();
-    assert_eq!(harness.children_of(root).len(), 1);
+    t.replace_root(marks(&[15.0, 25.0], true));
+    assert_eq!(children_of(&mut t, "Marks").len(), 1);
+    t.finish();
 }
 
 #[test]
 fn a_scheduled_state_change_updates_the_render_object() {
     let wires = Wires::new();
-    let mut harness = mount(Fade::new(0.5, &wires));
+    let mut t = Tester::mount(Fade::new(0.5, &wires));
     wires.take_log();
 
-    harness.tick();
+    t.pump();
     assert!(wires.take_log().is_empty(), "a clean element runs no hook");
 
     wires.factor.set(0.5);
     wires.rebuild();
-    harness.tick();
+    t.pump();
     assert_eq!(wires.take_log(), ["update", "provide", "child"]);
-    assert_eq!(opacities(&harness), [0.25]);
+    assert_eq!(opacities(&mut t), [0.25]);
+    t.finish();
 }
 
 #[test]
 fn a_new_view_reaches_the_state_before_the_render_object() {
     let wires = Wires::new();
-    let mut harness = mount(Fade::new(0.5, &wires));
+    let mut t = Tester::mount(Fade::new(0.5, &wires));
     wires.take_log();
 
     let mut next = Fade::new(0.8, &wires);
     next.tint = 9;
-    harness.swap_root(next);
+    t.replace_root(next);
     assert_eq!(
         wires.take_log(),
         ["did_update", "update", "provide", "child"]
     );
-    assert_eq!(
-        opacities(&harness),
-        [0.8],
-        "the same render object, updated"
-    );
+    assert_eq!(opacities(&mut t), [0.8], "the same render object, updated");
     assert_eq!(
         wires.seen.get(),
         Some(9),
         "the reader follows the new value"
     );
+    t.finish();
 }
 
 #[test]
 fn unmount_disposes_the_state_and_removes_the_render_object() {
     let wires = Wires::new();
-    let mut harness = mount(Fade::new(0.5, &wires));
+    let mut t = Tester::mount(Fade::new(0.5, &wires));
     wires.take_log();
 
-    harness.swap_root(Leaf);
+    t.replace_root(Leaf);
     assert_eq!(
         wires.take_log(),
         ["dispose", "release"],
         "the view releases the render object after the state is disposed"
     );
-    assert_eq!(opacities(&harness), [] as [f64; 0]);
+    assert_eq!(opacities(&mut t), [] as [f64; 0]);
+    t.finish();
 }
 
 #[test]
 fn a_dispose_panic_still_removes_the_render_object() {
     let wires = Wires::new();
-    let mut harness = mount(Fade::new(0.5, &wires).failing(Fail::Dispose));
+    let mut t = Tester::mount(Fade::new(0.5, &wires).failing(Fail::Dispose));
     wires.take_log();
 
-    harness.swap_root(Leaf);
+    t.replace_root(Leaf);
     assert_eq!(
         wires.take_log(),
         ["dispose", "release"],
         "the view releases the render object after the state is disposed"
     );
-    assert_eq!(opacities(&harness), [] as [f64; 0]);
+    assert_eq!(opacities(&mut t), [] as [f64; 0]);
+    t.finish();
 }
 
 #[test]
 fn a_state_that_failed_to_initialize_is_not_disposed() {
     let wires = Wires::new();
-    let harness = mount(Fade::new(0.5, &wires).failing(Fail::InitState));
+    let mut t = Tester::mount(Leaf);
+    t.replace_root(Fade::new(0.5, &wires).failing(Fail::InitState));
 
     assert_eq!(
         wires.take_log(),
@@ -537,9 +548,10 @@ fn a_state_that_failed_to_initialize_is_not_disposed() {
         "nothing runs after init_state failed: no render object is created"
     );
     assert!(
-        opacities(&harness).is_empty(),
+        opacities(&mut t).is_empty(),
         "the element is replaced before it creates a render object"
     );
+    t.finish();
 }
 
 /// The state was initialized before the render object was to be created, so it is disposed, and
@@ -547,47 +559,51 @@ fn a_state_that_failed_to_initialize_is_not_disposed() {
 #[test]
 fn a_create_panic_disposes_the_state_and_releases_nothing() {
     let wires = Wires::new();
-    let mut harness = mount(Fade::new(0.5, &wires).failing(Fail::Create));
+    let mut t = Tester::mount(Leaf);
+    t.replace_root(Fade::new(0.5, &wires).failing(Fail::Create));
     assert_eq!(wires.take_log(), ["init", "create", "dispose"]);
-    assert_eq!(opacities(&harness), [] as [f64; 0]);
+    assert_eq!(opacities(&mut t), [] as [f64; 0]);
 
-    harness.swap_root(Fade::new(0.3, &wires));
+    t.replace_root(Fade::new(0.3, &wires));
     assert_eq!(wires.take_log(), ["init", "create", "provide", "child"]);
-    assert_eq!(opacities(&harness), [0.3]);
+    assert_eq!(opacities(&mut t), [0.3]);
+    t.finish();
 }
 
 #[test]
 fn an_update_panic_replaces_the_element_and_the_next_frame_runs() {
     let wires = Wires::new();
-    let mut harness = mount(Fade::new(0.5, &wires));
+    let mut t = Tester::mount(Fade::new(0.5, &wires));
     wires.take_log();
 
-    harness.swap_root(Fade::new(0.8, &wires).failing(Fail::Update));
+    t.replace_root(Fade::new(0.8, &wires).failing(Fail::Update));
     assert_eq!(
         wires.take_log(),
         ["did_update", "update", "dispose", "release"],
         "the failed update stops the build; the initialized state is disposed"
     );
-    assert_eq!(opacities(&harness), [] as [f64; 0]);
+    assert_eq!(opacities(&mut t), [] as [f64; 0]);
 
-    harness.swap_root(Fade::new(0.3, &wires));
+    t.replace_root(Fade::new(0.3, &wires));
     assert_eq!(wires.take_log(), ["init", "create", "provide", "child"]);
-    assert_eq!(opacities(&harness), [0.3]);
+    assert_eq!(opacities(&mut t), [0.3]);
+    t.finish();
 }
 
 /// An update that fails before the render object is handed to it is the failure of the element too.
 #[test]
 fn a_panic_before_the_update_replaces_the_element_and_the_next_frame_runs() {
     let wires = Wires::new();
-    let mut harness = mount(Fade::new(0.5, &wires));
-    harness.swap_root(Fade::new(0.8, &wires).failing(Fail::Lend));
-    assert_eq!(opacities(&harness), [] as [f64; 0]);
-    harness.swap_root(Fade::new(0.3, &wires));
-    assert_eq!(opacities(&harness), [0.3]);
+    let mut t = Tester::mount(Fade::new(0.5, &wires));
+    t.replace_root(Fade::new(0.8, &wires).failing(Fail::Lend));
+    assert_eq!(opacities(&mut t), [] as [f64; 0]);
+    t.replace_root(Fade::new(0.3, &wires));
+    assert_eq!(opacities(&mut t), [0.3]);
+    t.finish();
 }
 
 /// A tree with no pipeline, so the build owner's own record of a contained
-/// failure can be read: the host of a `Harness` consumes it as a frame
+/// failure can be read: the host of a window consumes it as a frame
 /// failure.
 #[test]
 fn a_state_hook_failure_is_recorded_against_its_hook() {

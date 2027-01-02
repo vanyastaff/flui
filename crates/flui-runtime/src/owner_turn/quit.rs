@@ -330,6 +330,9 @@ pub enum SettledStep {
     /// The presentation kept itself open against a deferred quit
     /// ([`QuitRequest::declined`]).
     QuitDeclined(PresentationAddress),
+    /// Tell the presentation's window whether it holds unsaved work
+    /// (`PlatformWindow::mark_unsaved_work`).
+    UnsavedWork(PresentationAddress, bool),
 }
 
 /// What the owner turn does with the closes runtime `runtime`'s guards
@@ -354,7 +357,12 @@ pub fn settled_steps(
         ui_runtime_id: runtime,
         presentation_id,
     };
-    let mut steps = Vec::with_capacity(settled.due.len() * 2 + settled.declined.len());
+    let mut steps = Vec::with_capacity(
+        settled.unsaved_work.len() + settled.due.len() * 2 + settled.declined.len(),
+    );
+    for (presentation, held) in settled.unsaved_work {
+        steps.push(SettledStep::UnsavedWork(address(presentation), held));
+    }
     for (presentation, reason) in settled.due {
         let at = address(presentation);
         if reason != CloseReason::Program {

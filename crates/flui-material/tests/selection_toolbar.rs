@@ -30,7 +30,7 @@ use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find};
 
 /// What the toolbar drew: its card and the colours of its labels.
 #[derive(Debug)]
-struct Drawn {
+struct ToolbarShapes {
     card: Vec<(Rect, SurfaceOutline, f64, Color)>,
     labels: Vec<Color>,
     /// Each button's padding beside its label, start and end, left first.
@@ -68,7 +68,11 @@ fn long_press_middle(t: &mut Tester) {
 
 /// The toolbar a long press on a word shows on `platform` under `theme`, in an
 /// app laid out in `direction`.
-fn toolbar_under(theme: ThemeData, direction: TextDirection, platform: TargetPlatform) -> Drawn {
+fn toolbar_under(
+    theme: ThemeData,
+    direction: TextDirection,
+    platform: TargetPlatform,
+) -> ToolbarShapes {
     let mut t = Tester::mount_in(
         MaterialApp::new(Center::new().child(SelectionArea::new(Text::new("alpha beta gamma"))))
             .theme(theme)
@@ -138,7 +142,7 @@ fn toolbar_under(theme: ThemeData, direction: TextDirection, platform: TargetPla
         .map(|(_, start, end)| (start, end))
         .collect::<Vec<(f64, f64)>>();
     t.finish();
-    Drawn {
+    ToolbarShapes {
         card,
         labels,
         paddings,
@@ -195,14 +199,14 @@ fn the_toolbar_is_a_card_in_the_android_menu_colours() {
             Color::rgb(20, 30, 40),
         ),
     ] {
-        let drawn = toolbar_under(theme(), direction, TargetPlatform::Android);
-        let cards: Vec<&(Rect, SurfaceOutline, f64, Color)> = drawn
+        let toolbar_shapes = toolbar_under(theme(), direction, TargetPlatform::Android);
+        let cards: Vec<&(Rect, SurfaceOutline, f64, Color)> = toolbar_shapes
             .card
             .iter()
             .filter(|(_, _, _, color)| *color == card)
             .collect();
         let [(rect, outline, elevation, _)] = cards.as_slice() else {
-            panic!("{name}: the toolbar draws one card in {card:?}, saw {drawn:?}");
+            panic!("{name}: the toolbar draws one card in {card:?}, saw {toolbar_shapes:?}");
         };
         assert!(
             (rect.height() - 44.0).abs() < 0.1 && *outline == round_ends && *elevation == 1.0,
@@ -210,31 +214,32 @@ fn the_toolbar_is_a_card_in_the_android_menu_colours() {
              outline {outline:?} elevation {elevation}"
         );
         assert!(
-            !drawn.labels.is_empty() && drawn.labels.iter().all(|color| *color == label),
+            !toolbar_shapes.labels.is_empty()
+                && toolbar_shapes.labels.iter().all(|color| *color == label),
             "{name}: every label is {label:?}: {:?}",
-            drawn.labels
+            toolbar_shapes.labels
         );
-        let [first, .., last] = drawn.paddings.as_slice() else {
-            panic!("{name}: the toolbar offers two commands or more, saw {drawn:?}");
+        let [first, .., last] = toolbar_shapes.paddings.as_slice() else {
+            panic!("{name}: the toolbar offers two commands or more, saw {toolbar_shapes:?}");
         };
         let near =
             |a: &(f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 0.1 && (a.1 - b.1).abs() < 0.1;
         assert!(
             near(first, (14.5, 9.5)) && near(last, (9.5, 14.5)),
             "{name}: buttons pad 14.5 px toward the ends and 9.5 px between: {:?}",
-            drawn.paddings
+            toolbar_shapes.paddings
         );
     }
     // Flutter shows the card on Android alone; elsewhere the plain toolbar
     // stays until the platform's own look replaces it.
     for platform in [TargetPlatform::Linux, TargetPlatform::iOS] {
-        let drawn = toolbar_under(ThemeData::light(), TextDirection::Ltr, platform);
+        let toolbar_shapes = toolbar_under(ThemeData::light(), TextDirection::Ltr, platform);
         assert!(
-            !drawn
+            !toolbar_shapes
                 .card
                 .iter()
                 .any(|(_, outline, elevation, _)| *outline == round_ends && *elevation == 1.0),
-            "{platform:?}: no Material card shows: {drawn:?}"
+            "{platform:?}: no Material card shows: {toolbar_shapes:?}"
         );
     }
 }

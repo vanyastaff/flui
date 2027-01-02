@@ -1,5 +1,5 @@
-use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
+use flui_foundation::{RenderId, SlotKey};
 use flui_painting::Canvas;
 use flui_painting::paint::{
     BlendMode, BlurAxis, Clip, FilterLength, ImageFilter, ImageSampling, ImageTransform, Paint,
@@ -64,8 +64,19 @@ impl Frame {
         at: Offset<f64>,
         size: Size<f64>,
     ) -> LayerId {
-        let node =
-            LayerNode::new(Layer::from(OffsetLayer::new(at))).with_boundary(id(raw), token.clone());
+        self.boundary_id(parent, id(raw), token, at, size)
+    }
+
+    fn boundary_id(
+        &mut self,
+        parent: LayerId,
+        render_id: RenderId,
+        token: &ContentToken,
+        at: Offset<f64>,
+        size: Size<f64>,
+    ) -> LayerId {
+        let node = LayerNode::new(Layer::from(OffsetLayer::new(at)))
+            .with_boundary(render_id, token.clone());
         let layer = self.tree.push_child(parent, node);
         self.tree.push_child(
             layer,
@@ -1094,4 +1105,145 @@ fn a_sheared_transform_backdrop_reads_on_the_surface() {
     differ.diff(&build(&ContentToken::mint(), &root), SURFACE);
     let region = differ.diff(&build(&ContentToken::mint(), &root), SURFACE);
     assert_eq!(partial(region), covering(78.0, 28.0, 222.0, 122.0));
+}
+
+/// Above `LINEAR_BOUNDARIES` (32), `LayerDiffer` promotes its boundary table to `SlotIndex`,
+/// preserves full `RenderId` identity when two distinct IDs share a slot index, and reclaims
+/// `> IDLE_BOUNDARY_CAP` (1024) record and slot buffers both when returning to a 36-boundary
+/// screen (`> 32`) and when returning to a 2-boundary screen carrying a high-slot node.
+#[test]
+fn large_boundary_scenes_promote_to_slot_index_and_recover_after_burst() {
+    let root = ContentToken::mint();
+    let burst_tokens: Vec<ContentToken> = (0..1_100).map(|_| ContentToken::mint()).collect();
+
+    let build_with_slot_base = |tokens: &[ContentToken], slot_base: u64| {
+        let mut frame = Frame::new(1.0, &root);
+        let parent = frame.root();
+        for (i, token) in tokens.iter().enumerate() {
+            let x = (i % 10) as f64 * 20.0;
+            let y = ((i / 10) % 10) as f64 * 20.0;
+            frame.boundary(
+                parent,
+                slot_base + i as u64,
+                token,
+                Offset::new(x, y),
+                Size::new(10.0, 10.0),
+            );
+        }
+        frame.scene()
+    };
+
+    let mut differ = LayerDiffer::default();
+    // Two consecutive burst frames (> 1024 records and slot > 20_000) grow both Frame buffers.
+    assert_eq!(
+        differ.diff(&build_with_slot_base(&burst_tokens, 20_000), SURFACE),
+        DamageRegion::Full(FullReason::FirstFrame)
+    );
+    assert_eq!(
+        differ.diff(&build_with_slot_base(&burst_tokens, 20_000), SURFACE),
+        DamageRegion::Unchanged
+    );
+    assert_eq!(differ.retained_boundaries(), 1_101);
+    assert!(
+        differ.max_index_capacity() >= 21_100 && differ.max_records_capacity() > 1_024,
+        "precondition: burst grew index ({}) and records ({}) past IDLE_BOUNDARY_CAP",
+        differ.max_index_capacity(),
+        differ.max_records_capacity(),
+    );
+
+    let mut updated = burst_tokens;
+    updated[45] = ContentToken::mint();
+    let region = differ.diff(&build_with_slot_base(&updated, 20_000), SURFACE);
+    assert_eq!(partial(region), covering(100.0, 80.0, 110.0, 90.0));
+
+    // Settle onto an ordinary 36-boundary screen (> LINEAR_BOUNDARIES = 32, compact slots 2..37):
+    // both index and records capacities must drop back at or below IDLE_BOUNDARY_CAP (1024).
+    let medium = &updated[..35];
+    let _ = differ.diff(&build_with_slot_base(medium, 2), SURFACE);
+    assert_eq!(differ.retained_boundaries(), 36);
+    assert!(
+        differ.max_index_capacity() <= 1_024,
+        "post-burst >32-boundary screen leaked SlotIndex capacity: {}",
+        differ.max_index_capacity(),
+    );
+    assert!(
+        differ.max_records_capacity() <= 1_024,
+        "post-burst screen leaked records capacity: {}",
+        differ.max_records_capacity(),
+    );
+    assert_eq!(
+        differ.diff(&build_with_slot_base(medium, 2), SURFACE),
+        DamageRegion::Unchanged
+    );
+
+    // Return to a 2-boundary scene carrying a high slot (50_000): linear mode must drop SlotIndex
+    // completely (`capacity == 0`) rather than re-growing `SlotIndex` to 50_001.
+    let small = &updated[..1];
+    let _ = differ.diff(&build_with_slot_base(small, 50_000), SURFACE);
+    assert_eq!(differ.retained_boundaries(), 2);
+    assert_eq!(
+        differ.max_index_capacity(),
+        0,
+        "<=32-boundary scene must not allocate or retain SlotIndex"
+    );
+    assert_eq!(
+        differ.diff(&build_with_slot_base(small, 50_000), SURFACE),
+        DamageRegion::Unchanged
+    );
+
+    // Full RenderId identity: two distinct RenderIds sharing `.slot()` (from distinct seals)
+    // must coexist without false duplicate-stamp resyncs in both linear and indexed scenes.
+    let mut ledger_a = flui_foundation::generation::SealedGenSlots::lease().expect("seal a");
+    let mut ledger_b = flui_foundation::generation::SealedGenSlots::lease().expect("seal b");
+    let id_a: RenderId = ledger_a.mint_fresh().expect("slot 0");
+    let id_b: RenderId = ledger_b.mint_fresh().expect("slot 0");
+    assert_ne!(id_a, id_b);
+    assert_eq!(id_a.slot(), id_b.slot());
+
+    let build_same_slot_collision = |extra: usize, tok_a: &ContentToken, tok_b: &ContentToken| {
+        let mut frame = Frame::new(1.0, &root);
+        let parent = frame.root();
+        frame.boundary_id(
+            parent,
+            id_a,
+            tok_a,
+            Offset::new(0.0, 0.0),
+            Size::new(10.0, 10.0),
+        );
+        frame.boundary_id(
+            parent,
+            id_b,
+            tok_b,
+            Offset::new(20.0, 0.0),
+            Size::new(10.0, 10.0),
+        );
+        for (k, tok) in updated.iter().take(extra).enumerate() {
+            frame.boundary(
+                parent,
+                100 + k as u64,
+                tok,
+                Offset::new(40.0, 0.0),
+                Size::new(10.0, 10.0),
+            );
+        }
+        frame.scene()
+    };
+
+    for extra in [0_usize, 40] {
+        let mut col_differ = LayerDiffer::default();
+        let tok_a = ContentToken::mint();
+        let tok_b = ContentToken::mint();
+        assert_eq!(
+            col_differ.diff(&build_same_slot_collision(extra, &tok_a, &tok_b), SURFACE),
+            DamageRegion::Full(FullReason::FirstFrame)
+        );
+        assert_eq!(
+            col_differ.diff(&build_same_slot_collision(extra, &tok_a, &tok_b), SURFACE),
+            DamageRegion::Unchanged,
+            "same-slot distinct RenderIds must not resync (extra={extra})"
+        );
+        let tok_b2 = ContentToken::mint();
+        let dmg = col_differ.diff(&build_same_slot_collision(extra, &tok_a, &tok_b2), SURFACE);
+        assert_eq!(partial(dmg), covering(20.0, 0.0, 30.0, 10.0));
+    }
 }

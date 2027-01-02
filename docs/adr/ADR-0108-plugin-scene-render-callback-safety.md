@@ -10,7 +10,7 @@
   [ADR-0094](ADR-0094-hot-reload-through-subsecond.md) (the rejected record that first stated the
   scene callback)
 - **Revised:** 2026-11-04 — the pair with ADR-0094 became `Related`, since ADR-0094 is rejected,
-  and the scene callback is the method of ADR-0311's scene hook.
+  and the scene callback is the method of ADR-0311's scene hook; 2027-01-01: the tests are named by the module that holds them.
 
 ## Context
 
@@ -78,7 +78,7 @@ test makes its unsafe call with a stated justification.
 `registered_fonts_release_the_source_and_keep_rasterizing` checks source
 retirement and subsequent glyph pixels in the explicit owning registry.
 `a_held_blob_keeps_its_keys_across_a_prune` preserves the ordinary registry
-contract: its shared source keeps the shaper cache's blob ID alive. `scene_frame_reset_recovery_matrix`
+contract: its shared source keeps the shaper cache's blob ID alive. `hook::tests`
 checks the actual hook's first-image, replacement, refusal and panic paths.
 Three rows of `parley_runs_read_back` render different fonts under identical
 face/glyph keys, start from `NoDamage`, and compare the transitioned frame with

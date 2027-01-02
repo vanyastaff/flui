@@ -28,6 +28,10 @@ use flui_platform::EventTime;
 
 /// One recorded host input: when it arrived, and what it was.
 #[derive(Clone)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a recording of a second: a box for each input would only add a read"
+)]
 enum Recorded {
     Pointer(PointerEvent),
     /// A frame whose vsync is its arrival time.

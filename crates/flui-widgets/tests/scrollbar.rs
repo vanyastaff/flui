@@ -17,9 +17,9 @@ use flui_platform::{
 };
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::PointerDevice;
+use flui_testing::fixture::SharedSignal;
 use flui_testing::scenario::Tester;
 use flui_testing::scenario::gesture::tap_at;
-use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, BuildContext, IntoView, ViewExt};
 use flui_widgets::{
@@ -138,7 +138,7 @@ mod the_thumb_follows_the_position_on_both_axes_and_directions {
     use super::*;
 
     #[test]
-    fn vertical() {
+    fn vertical_thumb_follows_the_right_edge() {
         let scroll = ScrollController::new();
         let mut t = mount(shown(column(&scroll, 3000.0)));
         // 300 of 3000 show: a tenth of the track, at the right edge.
@@ -177,7 +177,7 @@ mod the_thumb_follows_the_position_on_both_axes_and_directions {
     }
 
     #[test]
-    fn horizontal() {
+    fn horizontal_thumb_follows_the_bottom_edge() {
         let scroll = ScrollController::new();
         let mut t = mount(shown(row(&scroll, 3000.0, SIDE)));
         assert_eq!(
@@ -196,7 +196,7 @@ mod the_thumb_follows_the_position_on_both_axes_and_directions {
     }
 
     #[test]
-    fn reversed() {
+    fn thumb_of_a_reversed_list_starts_at_the_bottom() {
         let scroll = ScrollController::new();
         let mut t = mount(shown(column(&scroll, 3000.0).reverse(true)));
         assert_eq!(
@@ -289,7 +289,7 @@ mod the_thumb_stays_inside_short_tracks_and_shrinks_with_overscroll {
     use super::*;
 
     #[test]
-    fn short_track() {
+    fn thumb_fits_a_short_track() {
         let scroll = ScrollController::new();
         let mut t = show(
             100.0,
@@ -323,7 +323,7 @@ mod the_thumb_stays_inside_short_tracks_and_shrinks_with_overscroll {
     }
 
     #[test]
-    fn minimum_length() {
+    fn thumb_is_never_shorter_than_18() {
         let scroll = ScrollController::new();
         let mut t = mount(shown(column(&scroll, 30_000.0)));
         assert_close(thumb(&mut t, THUMB).height(), 18.0, "the minimum length");
@@ -338,7 +338,7 @@ mod the_thumb_stays_inside_short_tracks_and_shrinks_with_overscroll {
     }
 
     #[test]
-    fn overscroll() {
+    fn thumb_shrinks_past_the_end() {
         let scroll = ScrollController::new();
         let mut t = mount(shown(column(&scroll, 30_000.0)));
         // Half a viewport past the start: half of the viewport shows.
@@ -690,12 +690,12 @@ mod the_bar_fades_in_while_scrolling_and_out_after_it_stops {
     }
 
     #[test]
-    fn full() {
+    fn bar_fades_with_full_motion() {
         faded(false);
     }
 
     #[test]
-    fn reduced() {
+    fn bar_fades_with_reduced_motion() {
         faded(true);
     }
 }
@@ -1074,6 +1074,35 @@ pub(crate) fn a_bar_attached_mid_scroll_shows_for_the_run_under_way() {
     t.pump_for(Duration::from_millis(400));
     assert!(scroll.position().is_scrolling(), "still under way");
     assert_eq!(painted(&mut t, THUMB).len(), 1, "the bar shows for it");
+    t.finish();
+}
+
+/// A frame can have the finger further than it went (ADR-0648), and a pixel of
+/// the thumb is ten of this list: what takes the guess back must not pull the
+/// list off its end.
+#[test]
+pub(crate) fn a_thumb_dragged_to_its_end_stays_there_when_the_finger_stops() {
+    let scroll = ScrollController::new();
+    let mut t = mount(shown(column(&scroll, 3000.0)));
+    t.platform()
+        .set_pointer_resampling(flui_runtime::presentation::PointerResampling::FrameAligned)
+        .expect("no finger is down");
+    let finger = HeldPointer::named("thumb", PointerDevice::Touch);
+    finger.press(&mut t, at(297.0, 10.0));
+    for step in 1..=12 {
+        finger.move_to(&mut t, at(297.0, 10.0 + 30.0 * f64::from(step)));
+        t.pump();
+    }
+    assert_eq!(scroll.pixels(), 2700.0, "dragged past the end");
+    for _ in 0..5 {
+        t.pump();
+        assert_eq!(scroll.pixels(), 2700.0, "the finger rests");
+    }
+    finger.move_to(&mut t, at(297.0, 100.0));
+    t.pump();
+    t.pump();
+    assert!(scroll.pixels() < 2000.0, "the finger took the thumb back");
+    finger.release(&mut t);
     t.finish();
 }
 

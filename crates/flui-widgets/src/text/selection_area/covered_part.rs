@@ -16,7 +16,7 @@ use super::{SelectableEntry, SelectionRegistry};
 
 /// What bounds the covered part of a text on one side.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum Bound {
+pub(super) enum CoverBound {
     /// The text's own start or end, however long the text becomes.
     Edge,
     /// The selection's end, at this byte of the text.
@@ -29,15 +29,15 @@ pub(super) enum Bound {
 /// The part of a text a selection covers.
 #[derive(Debug)]
 pub(super) struct CoveredPart {
-    from: Bound,
-    to: Bound,
+    from: CoverBound,
+    to: CoverBound,
     /// The bytes it takes of the text its entry holds.
     bytes: Range<usize>,
 }
 
 impl CoveredPart {
     /// The part from `from` to `to`, which takes `bytes` of its text now.
-    pub(super) fn new(from: Bound, to: Bound, bytes: Range<usize>) -> Self {
+    pub(super) fn new(from: CoverBound, to: CoverBound, bytes: Range<usize>) -> Self {
         Self { from, to, bytes }
     }
 
@@ -48,7 +48,7 @@ impl CoveredPart {
     fn is_beside(&self, nested: &SemanticsAnchor) -> bool {
         [&self.from, &self.to]
             .into_iter()
-            .any(|bound| matches!(bound, Bound::Beside(at) if at == nested))
+            .any(|cover_bound| matches!(cover_bound, CoverBound::Beside(at) if at == nested))
     }
 
     /// Moves the bytes with what turned the text `old` into `new`.
@@ -73,16 +73,16 @@ impl CoveredPart {
     /// where it was.
     fn settle(&mut self, text: &str, standing: impl Fn(&SemanticsAnchor) -> Option<usize>) {
         let start = match &self.from {
-            Bound::Edge => 0,
-            Bound::At(byte) => *byte,
-            Bound::Beside(nested) => {
+            CoverBound::Edge => 0,
+            CoverBound::At(byte) => *byte,
+            CoverBound::Beside(nested) => {
                 standing(nested).map_or(self.bytes.start, |byte| byte + CHARACTER)
             }
         };
         let end = match &self.to {
-            Bound::Edge => text.len(),
-            Bound::At(byte) => *byte,
-            Bound::Beside(nested) => standing(nested).unwrap_or(self.bytes.end),
+            CoverBound::Edge => text.len(),
+            CoverBound::At(byte) => *byte,
+            CoverBound::Beside(nested) => standing(nested).unwrap_or(self.bytes.end),
         };
         // An end stands before the character it splits now, as it does for a copy.
         let start = text_boundaries::grapheme_floor(text, start);
@@ -100,9 +100,12 @@ impl SelectionRegistry {
         };
         let before = part.bytes();
         let entries = self.entries.borrow();
+        let by_anchor = self.by_anchor.borrow();
         let placeholders = entry.placeholders.borrow();
         part.settle(&entry.text.borrow(), |nested| {
-            let nested = entries.iter().find(|entry| entry.anchor == *nested)?;
+            let nested = by_anchor
+                .get(nested)
+                .and_then(|&index| entries.get(index))?;
             let host = nested.host.borrow();
             let host = host.as_ref().filter(|host| host.text == entry.anchor)?;
             let is_its = |&&(_, ordinal): &&(usize, _)| ordinal == Some(host.ordinal);

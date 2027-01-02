@@ -82,7 +82,7 @@ pub struct AppConfig {
     /// Animation policy for this UI runtime and its later presentations.
     pub(crate) motion_override: MotionOverride,
 
-    /// Window title.
+    /// Window title: the application's name until [`Self::title`] gives another.
     pub(crate) title: String,
 
     /// The picture of the window; see [`Self::icon`].
@@ -178,7 +178,7 @@ pub struct AppConfig {
 
     /// How much text frame-failure diagnostics retain; see [`Self::frame_failure_detail`].
     pub(crate) frame_failure_detail: FrameFailureDetail,
-    /// Pointer interpolation for this window's presentation; disabled by default.
+    /// Whether a finger is followed at frame time; it is by default.
     pub(crate) pointer_resampling: PointerResampling,
     /// The colour capability requested of this window's surface; `Srgb8` by default.
     /// The window's slot grants as much as the surface and display allow, falls
@@ -232,12 +232,30 @@ impl std::fmt::Debug for MemoryReceivers {
     }
 }
 
-/// The identity an application gets by default: the display name `FLUI App`
-/// and the identifier the build passed in `FLUI_APP_ID`, if it is one.
+/// The name of an application whose build states none: one cargo compiled
+/// outside a project of `flui create`.
+const UNNAMED: &str = "FLUI App";
+
+/// The identity an application gets by default, from what its build passed:
+/// the name in `FLUI_APP_NAME` and the identifier in `FLUI_APP_ID`, each where
+/// it is one.
 fn build_identity() -> AppIdentity {
-    let identity =
-        AppIdentity::try_new("FLUI App").expect("BUG: the default application identity is valid");
-    let Some(declared) = option_env!("FLUI_APP_ID") else {
+    identity_of(option_env!("FLUI_APP_NAME"), option_env!("FLUI_APP_ID"))
+}
+
+/// The identity of an application whose build passed `name` and `id`.
+fn identity_of(name: Option<&str>, id: Option<&str>) -> AppIdentity {
+    let named = name.and_then(|name| match AppIdentity::try_new(name) {
+        Ok(identity) => Some(identity),
+        Err(error) => {
+            tracing::warn!(%error, "FLUI_APP_NAME is not an application name; ignored");
+            None
+        }
+    });
+    let identity = named.unwrap_or_else(|| {
+        AppIdentity::try_new(UNNAMED).expect("BUG: the default application identity is valid")
+    });
+    let Some(declared) = id else {
         return identity;
     };
     match AppId::try_new(declared) {
@@ -251,11 +269,12 @@ fn build_identity() -> AppIdentity {
 
 impl Default for AppConfig {
     fn default() -> Self {
+        let application_identity = build_identity();
         Self {
-            application_identity: build_identity(),
+            title: application_identity.display_name().to_owned(),
+            application_identity,
             diagnostics_profile: DiagnosticsProfile::default(),
             motion_override: MotionOverride::FollowSystem,
-            title: "FLUI App".to_string(),
             icon: None,
             excluded_from_capture: false,
             window_material: flui_platform::WindowMaterial::Opaque,
@@ -282,7 +301,7 @@ impl Default for AppConfig {
             input_tap: None,
             error_view_builder: None,
             frame_failure_detail: FrameFailureDetail::default(),
-            pointer_resampling: PointerResampling::Disabled,
+            pointer_resampling: PointerResampling::FrameAligned,
             surface_color: flui_engine::SurfaceColor::Srgb8,
             background: flui_painting::styling::OpaqueColor::WHITE,
             close_request_handler: None,
@@ -362,7 +381,8 @@ impl AppConfig {
         }
     }
 
-    /// Opt this window's presentation into frame-aligned pointer interpolation.
+    /// Whether what a finger drags is placed where the finger is for the frame,
+    /// the default ([`PointerResampling::FrameAligned`]), or at its latest reading.
     #[must_use]
     pub fn pointer_resampling(mut self, policy: PointerResampling) -> Self {
         self.pointer_resampling = policy;
@@ -395,7 +415,8 @@ impl AppConfig {
         Self::default()
     }
 
-    /// Set the window title.
+    /// Set the window title. Without one the window carries the name `flui build` and `flui run`
+    /// compile the application with (`FLUI_APP_NAME`, from `flui.toml`'s `[app]`).
     #[must_use = "the builder returns the updated configuration; assign or chain it"]
     pub fn title(mut self, title: impl Into<String>) -> Self {
         self.title = title.into();
@@ -1187,6 +1208,32 @@ mod tests {
     use flui_runtime::{HostInput, InputRecord, InputTapFactory};
 
     use super::AppConfig;
+
+    /// An application is called what its build states; what names none leaves
+    /// the name of an unnamed one, and the identifier stands apart from it.
+    #[test]
+    fn an_application_is_called_what_its_build_says() {
+        let named = |name, id| {
+            let identity = super::identity_of(name, id);
+            (
+                identity.display_name().to_owned(),
+                identity.app_id().map(ToString::to_string),
+            )
+        };
+        let id = Some("com.example.shop");
+        let carried = id.map(str::to_owned);
+        assert_eq!(
+            named(Some("Shop"), id),
+            ("Shop".to_owned(), carried.clone())
+        );
+        assert_eq!(named(None, id), (super::UNNAMED.to_owned(), carried));
+        assert_eq!(named(Some(" "), None), (super::UNNAMED.to_owned(), None));
+        assert_eq!(
+            super::AppConfig::default().title,
+            super::build_identity().display_name(),
+            "a window given no title carries the name"
+        );
+    }
 
     /// The Android window asks for the colour mode the surface is requested
     /// in, and an application's own Android options are kept as they are.

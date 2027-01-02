@@ -9,7 +9,7 @@ use crate::clipboard::windows::WindowsClipboard;
 use crate::display::windows::{DisplayBroadcasts, WindowsDisplays};
 use crate::drag::windows::{DropTargetRegistration, OleTransfer};
 use crate::error::PlatformError;
-use crate::haptics::windows::WindowsHaptics;
+use crate::haptics::windows::{HapticWorker, WindowsHaptics};
 use crate::host::{Absent, Host, position};
 use crate::input::windows::InputWindows;
 use crate::lifecycle::notice::SystemNotices;
@@ -23,7 +23,7 @@ use crate::owner::windows::{
     HostDisplays, HostDrag, WindowClass, WindowHooks, WindowMessages, WindowsHost, WindowsLoop,
 };
 use crate::platform::HostPlatform;
-use crate::preferences::windows::preference_source;
+use crate::preferences::windows::preference_source_with;
 use crate::storage::UserDataDirs;
 use crate::text::windows::Tsf;
 use crate::version::gate::windows::WindowsBuild;
@@ -97,13 +97,17 @@ impl WindowsHost for Windows {
             text,
             chrome: window,
             accessibility,
+            haptics: HapticWorker::new(),
             modal_loops: Rc::default(),
             held_paints: Rc::default(),
         }
     }
 
     fn preferences(owner: &OwnerSeeds<'_>) -> Result<Rc<dyn OwnerPreferences>, PlatformError> {
-        Ok(Rc::new(preference_source(owner.signal)?))
+        Ok(Rc::new(preference_source_with(
+            owner.signal,
+            owner.dpi.clone(),
+        )?))
     }
 
     fn notices(app: &Rc<AppDelivery>) -> Rc<dyn NoticeChannel> {
@@ -156,28 +160,40 @@ impl HostPlatform<Windows> {
     /// [`PlatformError::Init`] when the owner thread's COM apartment, window
     /// class or owner window cannot be set up.
     pub fn try_new() -> Result<Self, PlatformError> {
-        Self::try_new_with(None)
+        Self::try_new_with(None, None)
     }
 
     /// [`try_new`](Self::try_new) as the application's one instance in the
-    /// session, which takes the launches later processes hand it, as
-    /// `CurrentHost::start_single`
-    /// starts it.
-    pub(crate) fn try_new_with(instance: Option<FirstInstance>) -> Result<Self, PlatformError> {
+    /// session, with its unpackaged top-level windows carrying `app_id`, as
+    /// `CurrentHost::start_single` and `CurrentHost::start_with` start it.
+    pub(crate) fn try_new_with(
+        instance: Option<FirstInstance>,
+        app_id: Option<&flui_foundation::AppId>,
+    ) -> Result<Self, PlatformError> {
         let build = WindowsBuild::read();
         crate::version::gate::refuse_below_floor(build)?;
-        Self::at_build(build, instance)
+        Self::at_build_for(build, instance, app_id)
     }
 
     /// The platform as it runs on `build`, which its windows' version gates
-    /// read: [`try_new`](Self::try_new) with the build the process runs on, and a
-    /// test with the build it names.
+    /// read: a test with the build it names.
+    #[cfg(test)]
     pub(crate) fn at_build(
         build: WindowsBuild,
         instance: Option<FirstInstance>,
     ) -> Result<Self, PlatformError> {
+        Self::at_build_for(build, instance, None)
+    }
+
+    /// [`at_build`](Self::at_build) carrying `app_id` onto each unpackaged top-level window.
+    pub(crate) fn at_build_for(
+        build: WindowsBuild,
+        instance: Option<FirstInstance>,
+        app_id: Option<&flui_foundation::AppId>,
+    ) -> Result<Self, PlatformError> {
+        let app_id = app_id.cloned();
         Self::try_from_parts(
-            |positions| WindowSet::new(positions, build),
+            move |positions| WindowSet::new_for(positions, build, app_id),
             |windows| WindowsLoop::try_new::<Windows>(Rc::clone(windows) as _, instance),
         )
     }

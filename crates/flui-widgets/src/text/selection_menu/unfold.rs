@@ -35,7 +35,7 @@ const SHADOW_ROOM: f64 = 64.0;
 /// side where all of it fits, and nothing moves while it grows. What has not grown yet is not
 /// painted, not hit and not told to assistive technology. Closing shows the row at once, for the
 /// commands behind it are gone. The first build grows nothing, and under reduced motion or with
-/// no `VsyncScope` above it the toolbar is whole at once.
+/// no `AnimationRegistryScope` above it the toolbar is whole at once.
 ///
 /// A design package puts it around the card of its [`SelectionMenu`](super::SelectionMenu), with
 /// the controller of its [`ToolbarItems`](super::ToolbarItems):
@@ -150,7 +150,7 @@ impl ViewState<ToolbarUnfold> for ToolbarUnfoldState {
         let grown = self.grown.stream();
         let view = view.clone();
         AnimatedBuilder::new(std::rc::Rc::new(grown.clone()), move || UnfoldClip {
-            shape: Unfolded {
+            shape: ToolbarReveal {
                 grown: grown.value(),
                 row_height: view.row_height,
                 placement: view.placement.clone(),
@@ -171,13 +171,13 @@ impl ViewState<ToolbarUnfold> for ToolbarUnfoldState {
 /// It reads the side at the cut, since the layout of the frame that opens the toolbar may move
 /// it across the selection. The layout that does moves the clip's box too, so it is cut again.
 #[derive(Debug, Clone)]
-struct Unfolded {
+struct ToolbarReveal {
     grown: f64,
     row_height: f64,
     placement: ToolbarPlacementWatch,
 }
 
-impl PartialEq for Unfolded {
+impl PartialEq for ToolbarReveal {
     fn eq(&self, other: &Self) -> bool {
         self.grown == other.grown
             && self.row_height == other.row_height
@@ -185,7 +185,7 @@ impl PartialEq for Unfolded {
     }
 }
 
-impl ClipShape for Unfolded {
+impl ClipShape for ToolbarReveal {
     const KIND: &'static str = "RenderToolbarUnfold";
 
     fn cut(&self, size: Size, behavior: Clip) -> PaintClip {
@@ -207,20 +207,20 @@ impl ClipShape for Unfolded {
 /// The clip of one moment of the growth.
 #[derive(Debug, Clone)]
 struct UnfoldClip {
-    shape: Unfolded,
+    shape: ToolbarReveal,
     open: bool,
     child: Child,
 }
 
 impl ConfiguredView for UnfoldClip {
     type Protocol = BoxProtocol;
-    type Render = RenderClip<Unfolded>;
+    type Render = RenderClip<ToolbarReveal>;
 
     fn configure(
         &self,
         _ctx: &RenderObjectContext<'_>,
-        _shown: Option<&RenderClip<Unfolded>>,
-    ) -> RenderClip<Unfolded> {
+        _shown: Option<&RenderClip<ToolbarReveal>>,
+    ) -> RenderClip<ToolbarReveal> {
         // A toolbar at rest has no clip layer, and its shadow no cut.
         let behavior = if self.open && self.shape.grown < 1.0 {
             Clip::HardEdge

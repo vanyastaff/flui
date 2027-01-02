@@ -25,10 +25,10 @@ use crate::Unsupported;
 pub trait Storage: Send + Sync + 'static {
     /// Read the value stored under `name`.
     ///
-    /// A missing value is `Ok` with [`Stored::bytes`] `None` and
+    /// A missing value is `Ok` with [`StoredValue::bytes`] `None` and
     /// [`StoredVersion::ABSENT`]. A value longer than `limit` bytes is refused
     /// with [`StorageError::TooLarge`] without being read whole.
-    fn read(&self, name: &StorageName, limit: u64) -> StorageFuture<Stored>;
+    fn read(&self, name: &StorageName, limit: u64) -> StorageFuture<StoredValue>;
 
     /// Accept `bytes` as the latest value of `name` synchronously, before
     /// returning; the returned future resolves once that value is written.
@@ -401,7 +401,7 @@ impl StoredVersionBuilder {
 
 /// What [`Storage::read`] found under a name.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Stored {
+pub struct StoredValue {
     /// The value, or `None` when the name holds none.
     pub bytes: Option<Vec<u8>>,
     /// The version of [`Self::bytes`]: [`StoredVersion::ABSENT`] for none.

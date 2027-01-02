@@ -23,10 +23,10 @@ use flui_protocol::session::{ClientRole, HelloReply};
 use serde_json::{Value, json};
 
 use super::waiting::{self, LOOK, Wire};
-use super::{Call, Events, Heard, PendingReply, Reply, Requests, Transport};
+use super::{AppFrame, Call, Events, PendingReply, Reply, Requests, Transport};
 use crate::error::{Error, Result};
 use crate::lane::chrome::devtools::{
-    COMMAND_TIMEOUT, Connected, Failure, PageEvent, PageLines, Posted, Session, returned,
+    COMMAND_TIMEOUT, ConnectReply, Failure, PageEvent, PageLines, PendingCommand, Session, returned,
 };
 
 /// The global a web app defines its agent's export as: the endpoint a launch names.
@@ -87,10 +87,10 @@ impl PageConnection {
         let connect = CONNECT.replace("VERSION", &PAGE_EXPORT_VERSION.to_string());
         let remote = loop {
             let why = match session.connect(&connect, PAGE_EXPORT, COMMAND_TIMEOUT)? {
-                Connected::To(connection) => break connection,
-                Connected::NoExport => None,
+                ConnectReply::To(connection) => break connection,
+                ConnectReply::NoExport => None,
                 // The page may load itself again as it starts.
-                Connected::NoDocument(why) => Some(why),
+                ConnectReply::NoDocument(why) => Some(why),
             };
             if Instant::now() >= deadline {
                 return Err(why.unwrap_or_else(|| {
@@ -125,8 +125,8 @@ impl PageConnection {
 
     /// Present `token`: what the agent introduces itself with.
     fn greet(&mut self, token: &str) -> Result<HelloReply> {
-        let posted = self.post(&super::hello_line(token, ClientRole::Driver)?)?;
-        self.taken(posted.answer())?;
+        let pending_command = self.post(&super::hello_line(token, ClientRole::Driver)?)?;
+        self.taken(pending_command.answer())?;
         let deadline = Instant::now() + HELLO_TIMEOUT;
         loop {
             let Some(line) = self.next_frame(deadline).map_err(|why| Error::Protocol {
@@ -141,16 +141,16 @@ impl PageConnection {
                 });
             };
             match PendingReply::default().hear(line)? {
-                Heard::Hello(hello) => return Ok(*hello),
-                Heard::Answer(Err(refused)) => return Err(refused),
-                Heard::Event(event) => self.events.push(event),
-                Heard::Queued | Heard::Answer(Ok(_)) | Heard::Other => {}
+                AppFrame::Hello(hello) => return Ok(*hello),
+                AppFrame::Answer(Err(refused)) => return Err(refused),
+                AppFrame::Event(event) => self.events.push(event),
+                AppFrame::Queued | AppFrame::Answer(Ok(_)) | AppFrame::Other => {}
             }
         }
     }
 
     /// Hand `line` over to the page, its newline dropped: the page takes a line without one.
-    fn post(&mut self, line: &[u8]) -> Result<Posted> {
+    fn post(&mut self, line: &[u8]) -> Result<PendingCommand> {
         if let Some(why) = &self.broken {
             return Err(Error::process_gone(why.clone(), None));
         }
@@ -221,11 +221,11 @@ impl Wire for PageConnection {
 impl Transport for PageConnection {
     fn call(&mut self, mut call: Call) -> Result<Reply> {
         let (id, line) = self.requests.line(&call)?;
-        let posted = self.post(&line)?;
+        let pending_command = self.post(&line)?;
         // A page that is busy takes the line when it runs again, and its caller may stop waiting
         // meanwhile.
         while !call.is_interrupted() {
-            let Some(answer) = posted.answer_by(Instant::now() + LOOK) else {
+            let Some(answer) = pending_command.answer_by(Instant::now() + LOOK) else {
                 continue;
             };
             match self.taken(answer) {
@@ -249,7 +249,7 @@ impl Transport for PageConnection {
         // Lines already handed over go to the queue first, so nothing the app sent before is left
         // out.
         while let Ok(Some(line)) = self.next_frame(Instant::now()) {
-            if let Ok(Heard::Event(event)) = PendingReply::default().hear(line) {
+            if let Ok(AppFrame::Event(event)) = PendingReply::default().hear(line) {
                 self.events.push(event);
             }
         }

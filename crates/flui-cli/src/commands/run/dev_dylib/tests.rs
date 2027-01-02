@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use cargo_metadata::{Metadata, Package, PackageId};
 
 use super::{Builds, DevDylibError, Plan, Source, units};
-use crate::build::util::cargo_messages::BuiltLibrary;
-use crate::build::util::environment::rust_host_triple;
+use crate::build::toolchain::cargo_messages::BuiltLibrary;
+use crate::build::toolchain::environment::rust_host_triple;
 
 /// A project on disk: an application whose library depends on a workspace member, on a crate
 /// outside the workspace with a feature, and on a procedural macro, with a development
@@ -150,7 +150,11 @@ fn the_dylib_holds_every_dependency_of_the_reloadable_crates() {
         plan.reloadable,
         BTreeSet::from([id(&metadata, "app"), id(&metadata, "member")])
     );
-    let held: Vec<&str> = plan.held.iter().map(|held| held.key.as_str()).collect();
+    let held: Vec<&str> = plan
+        .dylib_dependencies
+        .iter()
+        .map(|held| held.key.as_str())
+        .collect();
     assert_eq!(held, ["dep", "flui", "leaf"]);
     assert_eq!(
         plan.reload,
@@ -739,9 +743,9 @@ fn an_image_build_names_the_recorder_unless_the_author_names_a_wrapper() {
     // configuration) is the author's to the build as much as one the project names.
     let hosts_wrapper = super::image_compile::authored_wrapper(
         |name| std::env::var_os(name),
-        &crate::build::util::cargo_config::tables_by_precedence(
+        &crate::build::toolchain::cargo_config::tables_by_precedence(
             &app,
-            crate::build::util::cargo_config::cargo_home(&app),
+            crate::build::toolchain::cargo_config::cargo_home(&app),
         ),
     );
     let record = fixture.root.join("record");

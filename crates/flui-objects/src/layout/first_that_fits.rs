@@ -153,7 +153,7 @@ enum Choice {
 
 /// What the last committed layout shows: the child's slot and its baselines, where it lies.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Shown {
+struct VisibleChild {
     slot: usize,
     /// Alphabetic and ideographic, in the order of [`BASELINES`]; a non-finite one is left out.
     baselines: [Option<f64>; 2],
@@ -177,7 +177,7 @@ pub struct RenderFirstThatFits {
     axes: FitAxes,
     /// What the last committed layout shows: `None` before a layout, after one that failed or
     /// whose size the walk refused, and with no children.
-    shown: Option<Shown>,
+    visible_child: Option<VisibleChild>,
 }
 
 impl RenderFirstThatFits {
@@ -238,7 +238,7 @@ impl RenderFirstThatFits {
     fn lay_out(
         &self,
         ctx: &mut BoxLayoutContext<'_, Variable, BoxParentData>,
-    ) -> RenderResult<(Size, Option<Shown>)> {
+    ) -> RenderResult<(Size, Option<VisibleChild>)> {
         let incoming = *ctx.constraints();
         let choice = self
             .axes
@@ -259,7 +259,7 @@ impl RenderFirstThatFits {
         }
         Ok((
             incoming.constrain(child_size),
-            Some(Shown { slot, baselines }),
+            Some(VisibleChild { slot, baselines }),
         ))
     }
 }
@@ -280,15 +280,18 @@ impl RenderBox for RenderFirstThatFits {
 
     /// The slot of the child the last committed layout shows.
     fn inspect_layout(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
-        out.field("shown", &self.shown.map(|shown| shown.slot));
+        out.field(
+            "shown",
+            &self.visible_child.map(|visible_child| visible_child.slot),
+        );
     }
 
     fn perform_layout(
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Variable, BoxParentData>,
     ) -> RenderResult<Size> {
-        self.shown = None;
-        let (size, shown) = self.lay_out(ctx)?;
+        self.visible_child = None;
+        let (size, visible_child) = self.lay_out(ctx)?;
         // The walk checks the size once this returns and keeps the old geometry if it refuses
         // it; the record is committed only with a size it accepts.
         if <BoxProtocol as Protocol>::validate_layout_output(
@@ -298,7 +301,7 @@ impl RenderBox for RenderFirstThatFits {
         )
         .is_ok()
         {
-            self.shown = shown;
+            self.visible_child = visible_child;
         }
         Ok(size)
     }
@@ -345,8 +348,8 @@ impl RenderBox for RenderFirstThatFits {
         baseline: TextBaseline,
     ) -> RenderResult<Option<f64>> {
         Ok(self
-            .shown
-            .and_then(|shown| shown.baselines[baseline_slot(baseline)]))
+            .visible_child
+            .and_then(|visible_child| visible_child.baselines[baseline_slot(baseline)]))
     }
 
     fn compute_min_intrinsic_width(
@@ -394,19 +397,20 @@ impl RenderBox for RenderFirstThatFits {
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
-        if let Some(shown) = self.shown {
-            ctx.paint_child(shown.slot);
+        if let Some(visible_child) = self.visible_child {
+            ctx.paint_child(visible_child.slot);
         }
     }
 
     /// Only the shown child is published; the other alternatives are mounted and not presented.
     fn visits_child_for_semantics(&self, child_slot: usize, _size: Size) -> bool {
-        self.shown.is_some_and(|shown| shown.slot == child_slot)
+        self.visible_child
+            .is_some_and(|visible_child| visible_child.slot == child_slot)
     }
 
     /// Only the shown child is hit, where it lies: the object paints nothing of its own.
     fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Variable, BoxParentData>) -> bool {
-        self.shown
-            .is_some_and(|shown| ctx.hit_test_child_at_layout_offset(shown.slot))
+        self.visible_child
+            .is_some_and(|visible_child| ctx.hit_test_child_at_layout_offset(visible_child.slot))
     }
 }

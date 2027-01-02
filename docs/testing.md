@@ -9,7 +9,7 @@ This page documents the test, lint, format, and benchmark commands enforced for 
 An application can use the framework's test support without depending on its
 implementation crates. Add `features = ["testing"]` to the `flui` entry in
 `[dev-dependencies]`, using the same source/version as the normal dependency.
-Write the test with `flui::testing::scenario::{Tester, find, matcher}` (ADR-0400):
+Write the test with `flui::testing::{Tester, find, matcher}` (ADR-0400):
 `Tester::mount` mounts the view as `run_app` does, `find` builds the `Find`s over the `Locator`s
 the driver and an agent use (`Find<One>` for a verb aimed at one element, `Find<Many>` for a
 count), a read is a turn that runs no frame, an act goes through the window's own input path and
@@ -20,11 +20,11 @@ nothing was left behind, unless a failure is already on its way to the caller. I
 `Tester::frame` reads the frame through types (`flui::testing::frame`: a render object's geometry
 or a field it copies out at an element, the element's draw commands, the layer outline), which a
 scenario over another connection does not compile with; `Tester::perform` plays a
-`scenario::gesture::Gesture` (several pointers, keys, a press held for a stated time, a `Wheel`
+`gesture::Gesture` (several pointers, keys, a press held for a stated time, a `Wheel`
 that names each scroll's precision and phase, a `Trackpad`'s pinch, rotation and pan;
 `gesture::tap_at` is a tap at a point no element names) on the window's own input path,
 through the agent, whose driver lease keeps what the gesture leaves held for the next step, and a
-`scenario::HeldPointer` holds one contact across steps (`press`, `move_to`, `sweep`, `flick`,
+`HeldPointer` holds one contact across steps (`press`, `move_to`, `sweep`, `flick`,
 `release`, `cancel`) for an assertion between a press and its release; and
 `Tester::mount_unobserved` mounts with no agent, for a perf scenario that `Tester::measure`s its
 frames, where `perform` plays the gesture as host input and refuses one
@@ -33,16 +33,16 @@ no agent keeps nothing between gestures; the agent's device carries one scroll o
 gesture at a time (ADR-0410).
 `Tester::semantics_action` and
 `Tester::set_value` ask an element for an action by name, as assistive technology does, with no
-pointer and no key, and `Tester::audit` (`Settled::audit` on a settled frame) judges the frame
+pointer and no key, and `Tester::audit` (`StillFrame::audit` on a settled frame) judges the frame
 shown by the rules of `audit.screen` it names: a finding, or a rule that did not run, fails it.
 `Tester::audit_text_scale(&[1.5, 2.0])` lays the window out at each scale and judges it there, each defect told once with the
 smallest scale that shows it, or with none where a smaller one was not judged whole, and `Tester::emulate` shows the window as for a user with larger text, a dark
 appearance, less motion or high contrast (ADR-0605).
 `Tester::mount_in` takes a
-`TestWindow` built to a `scenario::WindowSpec` (size, scale, platform convention, safe area;
+`TestWindow` built to a `WindowSpec` (size, scale, platform convention, safe area;
 `WindowSpec::phone()` and `desktop()` are documented screens), and a view laid out under other
 constraints than the window's is written inside a `flui::testing::fixture::Constrain`. A
-scenario meant for every target is a function generic over `scenario::Connection`, and
+scenario meant for every target is a function generic over `Connection`, and
 `flui::testing::scenarios! { root: counter, window: WindowSpec::phone(), [increments] }` lists
 such scenarios once: a headless `#[test]` of each, named after it, and an `each` that visits them
 over another connection, a running application's among them:
@@ -50,12 +50,9 @@ over another connection, a running application's among them:
 that is not the spec's (`TestError::WindowMismatch`), and its `finish` checks what that connection
 can check, on a device the release of held input alone. `flui-driver`'s own list
 (`crates/flui-driver/tests/device.rs`) runs headless, in the app's window and through the X server.
-The
-`flui::testing::{Tester, find}` at the module's root are the tester this replaces, deprecated
-until their users move ([gaps](gaps.md#accepted-adr-sections-not-built-yet)).
 `flui::testing::rendering::{RenderTester,
-BoxQueryRun}` tests a render object of one's own. The framework's own harnesses
-(`flui_testing::widgets::lay_out`, `HeadlessHost`, gesture replay and the
+BoxQueryRun}` tests a render object of one's own. The framework's own instruments
+(`HeadlessHost`, gesture replay and the
 accessibility reader) stay in `flui-testing` and out of the facade.
 
 The `testing` feature is off by default. Independent consumer tests check that
@@ -79,9 +76,9 @@ the same bug found by a whole-demo snapshot names a demo.
 | Layer | Structural walkers over a `LayerTree` (built with `push_child`, or a scene's `SceneVersion::flatten`) | `flui_layer::testing::inspect` | `flui-layer/testing` |
 | Render object | A real `PipelineOwner` — layout, paint, hit-test, intrinsics | `flui_rendering::testing::{RenderTester, Probe}` | `flui-rendering/testing` |
 | **Frame** | A **whole headless frame** on a virtual clock: build → layout → paint → composite, gestures, animation, async tasks | `flui_testing::host::HeadlessHost` | dev-dependency |
-| Runtime | A `UiRuntime`'s own frame transaction, multi-presentation routing and failure containment, submitting to a scripted sink | `flui_runtime::ui_runtime::UiRuntime::for_test` with `flui_runtime::testing::ScriptedSink` and the window double `flui_platform::testing::MockWindow` (the UI runtime tests live in `crates/flui-runtime/src/ui_runtime/`) | `flui-runtime/testing` |
+| Runtime | A `UiRuntime`'s own frame transaction, multi-presentation routing and failure containment, submitting to a scripted sink | `flui_runtime::ui_runtime::UiRuntime::for_test` with `flui_runtime::testing::ScriptedSink` and the window double `flui_platform::testing::MockWindow`; what no public path answers, `UiRuntime::probe` (the UI runtime tests live in `crates/flui-runtime/src/ui_runtime/`) | `flui-runtime/testing` |
 | Owner | The order of accepted work, and what the owner asks of its host: frames, closes, the end of a turn, the installation of a window | `flui_runtime::owner::OwnerHost` with `flui_runtime::testing::ScriptedHost`, which records each call and runs the closure given for it; a window is installed with `ScriptedHost::install`. No test writes its own `OwnerEffects` (ADR-0635) | `flui-runtime/testing` |
-| **Widget** | A mounted widget tree read by render-object type, with input aimed through the window's agent, every frame the UI runtime's own `UiRuntime::pump` on a manual clock | `flui_testing::scenario::Tester` (`flui::testing::scenario`); `flui_testing::widgets::{lay_out, LaidOut}` and `flui_testing::host::HeadlessHost` only for a case the tester cannot reach yet ([gaps](gaps.md#accepted-adr-sections-not-built-yet)) | dev-dependency |
+| **Widget** | A mounted widget tree read by render-object type, with input aimed through the window's agent, every frame the UI runtime's own `UiRuntime::pump` on a manual clock | `flui_testing::scenario::Tester` (`flui::testing`) | dev-dependency |
 | **Application** | A whole `Application` with its plugins, windows, links and end, through the desktop runner on the headless platform and a virtual clock | `flui_app::testing::AppRun` (`flui::testing::app::AppRun`) under `scenario::Tester::attach_any` | `flui-app/testing` |
 | Seam records | A frame as the record of each seam, the seam two frames part at, and the frame a reassemble computes whole compared with the settled one (ADR-0406) | `flui_testing::frame::{FrameCapture, Seam}` (`write` and `try_read` for a directory), `Tester::recompute`; a stale view or render object to plant: `flui_view::testing::stale`, `flui_rendering::testing::stale` | dev-dependency |
 | Accessibility | The assembled semantics tree, queried by role | `flui_testing::a11y::{A11yTree, A11yQuery}` | dev-dependency |
@@ -89,24 +86,20 @@ the same bug found by a whole-demo snapshot names a demo.
 | Log capture | The `tracing` events a frame emitted | `flui_log::testing::capture` (`flui_testing::log_capture` re-exports it for the crates whose edges go through the testing kit) | dev-dependency (`flui-log`'s `testing` feature, which `flui-testing` turns on) |
 | GPU readback | Real pixels off a local device (adapter required) | `flui-engine`'s readback suite | `flui-engine/testing` |
 | Presented frame | What a window shows after the engine presents to it, read back from an X server the test starts (Linux; needs `Xvfb` and an adapter) | `flui-engine`'s `window_present::`, on `flui_platform::testing::xvfb` | `flui-engine/testing` |
-| Golden | A frame of each render domain, or a frame a `Tester` holds, compared exactly with its reference on the adapter `goldens.toml` names, and on another held to look alike where that file says how ([Engine goldens](#engine-goldens)) | `flui_painting::pixels::{GoldenStore, GoldenRun}`; `flui-engine`'s `golden` target; `Settled::golden` (`flui::testing::golden`) | `flui-painting/pixels`, `flui-engine/testing`; the facade's `golden` |
+| Golden | A frame of each render domain, or a frame a `Tester` holds, compared exactly with its reference on the adapter `goldens.toml` names, and on another held to look alike where that file says how ([Engine goldens](#engine-goldens)) | `flui_painting::pixels::{GoldenStore, GoldenRun}`; `flui-engine`'s `golden` target; `StillFrame::golden` (`flui::testing::golden`) | `flui-painting/pixels`, `flui-engine/testing`; the facade's `golden` |
 
 Two structural rules hold across the stack:
 
 - **Test-only APIs live in the kit of their layer** (ADR-0243, ADR-0400 §8). From the frame layer
   up that kit is `flui-testing`: it sits above the frame runtime and the widget catalog, so
-  the widget harness lives there too and drives the product frame
+  the scenario tester lives there too and drives the product frame
   transaction: `scenario::Tester::mount` mounts its tree in the headless host, whose frames are
-  `UiRuntime::pump` (ADR-0083 §4). A new test is written on `scenario::Tester`. ADR-0400 §1
-  replaces `lay_out`, `LaidOut`, `Harness` and a public `HeadlessHost` with it: they carry no
-  `#[deprecated]` yet, since the tester cannot reach every case they do, and a test stays on
-  them only for such a case, which [gaps](gaps.md#accepted-adr-sections-not-built-yet) lists
-  (`LaidOut`'s render-type finders and `pump_report`, and the older `tester::Tester`, are
-  deprecated).
+  `UiRuntime::pump` (ADR-0083 §4). A test of a widget is written on `scenario::Tester`; one of a
+  contract below the widgets, or of several windows of one runtime, on `HeadlessHost`.
   A crate below it exposes its own kit behind a
   feature named `testing`, never `test-support` or `test-utils`.
-- **A test's frames are the UI runtime's.** A tree mounts through `Tester::mount` (or, for a case
-  the tester cannot reach yet, `HeadlessHost::attach` or `lay_out`, which wraps it), and its first frame, the mount included, is `UiRuntime::pump`:
+- **A test's frames are the UI runtime's.** A tree mounts through `Tester::mount` or
+  `HeadlessHost::attach`, and its first frame, the mount included, is `UiRuntime::pump`:
   the same layout↔build fixpoint and lazy-sliver service pass every later frame runs. Frame
   loops hand-rolled over raw owners drifted once, silently: one
   bootstrapped with a bare `PipelineOwner::run_frame` and captured every `SliverAppBar`
@@ -253,7 +246,7 @@ which window is active on it and which one covers another, and on
 macOS the AppKit window cases share the desktop's foreground and its Spaces: each set runs one
 at a time (test group `desktop-foreground`).
 
-`flui_foundation::inspect::Untyped::new`, the untyped escape hatch that describes a field by its
+`flui_foundation::inspect::DebugField::new`, the untyped escape hatch that describes a field by its
 `Debug` text, is deprecated: each site outside a derive carries
 `#[expect(deprecated, reason = "…")]`, and a field of a `#[derive(Inspect)]` type opts in with
 `#[inspect(debug)]` (ADR-0303 §7). A site that gains a typed value drops its call, and the
@@ -869,7 +862,7 @@ property. A property test draws the bytes at random wherever its crate's
 tests run. A fuzz target hands the same bytes to libFuzzer, which keeps each
 input that reached new code and mutates it, so it gets past a header check
 or a method name that random bytes almost never satisfy. The property is one
-function, which both call: under the crate's `tests/support/` when the entry
+function, which both call: under the crate's `tests/common/` when the entry
 is public, and beside the parser when the entry is the crate's own, as
 flui-native's are. There the crate's `testing` feature exports each property
 for its target (`flui_native::testing::foreign_bytes`). Each of them builds
@@ -1006,16 +999,15 @@ nodes hit-tested and watched leaders read; the text context's paragraphs shaped)
 retained scene's totals (the damage is the last patch's). `Frame::report` is that
 difference across the frames of the tester's last move of its clock
 (`Tester::pump`, `pump_for`, `freeze_at`) or its last `replace_root`.
-`Tester::measure` returns a `Measured`: its `cost()` (what the steps asked of the
+`Tester::measure` returns a `WindowMeasure`: its `cost()` (what the steps asked of the
 heap, and the window a hold counts instructions in) and its `report()`, the
 difference across the whole window, so every frame a step ran (an action's, an
 `expect`'s, a settle's) and the hit test of input delivered outside any frame
 count there and not in `Frame::report`
 (`a_measured_window_reports_the_frames_and_hit_tests_of_its_steps`).
-`crates/flui-view/tests/perf.rs` reads its frames that way; the scenarios
-of `crates/flui-widgets/tests/perf.rs` still count with the deprecated
-`LaidOut::pump_report`, which counts a frame alike
-(`measure_unobserved_matches_pump_report`).
+The scenarios of `flui-view`'s and `flui-widgets`' `tests/perf.rs` read their frames that way, and a
+bare host counts a frame alike
+(`a_tester_counts_a_frame_as_the_host_under_it_does`).
 
 A window with a renderer (`TestWindow::drawn_by`) adds a section: what the renderer did over the same
 frames, the counts `Present::present` returned. `FrameReport::counters` lists them after the frame's
@@ -1369,7 +1361,7 @@ tests/benches/examples via a self dev-dependency; downstream crates opt in with
 | `flui-painting` | [crates/flui-painting/src/testing.rs](../crates/flui-painting/src/testing.rs) | `record`, `command_count`, `bounds` |
 | `flui-foundation` | [crates/flui-foundation/docs/TESTING.md](../crates/flui-foundation/docs/TESTING.md) | `inspect::{Inspect, SnapshotNode}` for structured assertions (no `testing` module) |
 | `flui-testing` | [crates/flui-testing/README.md](../crates/flui-testing/README.md) | `HeadlessHost` (`pump`, `run_script`), `replay::PointerScript`, `a11y::A11yQuery` — a **dev-dependency**, not a `testing` feature |
-| `flui-testing` (widgets) | [crates/flui-testing/ARCHITECTURE.md](../crates/flui-testing/ARCHITECTURE.md) | `scenario::Tester` for a new widget test; `widgets::{lay_out, LaidOut, settle_lazy}` and `widgets::harness::{mount, mount_with_ime}` for the `flui-widgets` cases the tester cannot reach yet |
+| `flui-testing` (widgets) | [crates/flui-testing/ARCHITECTURE.md](../crates/flui-testing/ARCHITECTURE.md) | `scenario::Tester` |
 
 | Crate | What it gives you |
 |-------|-------------------|
@@ -1394,8 +1386,8 @@ or `Probe::node_snapshot(id)`, by type: `node.get::<f64>("width")`,
 substring-matching `Probe::dump()`. In a widget test, `Tester::frame` reads a render
 object by its type (`Frame::only`, `read`, `geometry`), and `Tester::inspect_widget_tree`
 and `inspect_render_tree` answer a whole tree as an agent reads it, each render object with
-its fields and where the window shows it (`InspectNode::shown`). The tester has no read of
-one node's typed fields, so a test that needs those uses `LaidOut::render_node(id)`.
+its fields and where the window shows it (`InspectNode::shown`); `TestPlatform::snapshot` is the same
+tree with its facts and fields kept as values.
 A `Probe::dump()` is what a failing assertion should print to show *why*.
 
 ```bash
@@ -1413,7 +1405,7 @@ queries. The file header lists a per-type coverage map, which
 [manifest of the exported render types](../crates/flui-objects/tests/render_object_harness.rs);
 `catalog_covers_every_render_object_name` fails CI if any type is not named, as a
 whole identifier in code (a comment does not count, a string does), in a row (a
-column-0 `fn harness_*` under any visibility, with no attribute over it and no
+column-0 `fn harness_*` under any visibility, with no attribute over it but `#[test]` and no
 block comment opened above it) of that file or of a family file under
 `tests/harness/` that its `FAMILY_FILES` lists and that it mounts. The guard reads
 text, and those files keep to its limits: a row or mount line written at column 0
@@ -1479,9 +1471,9 @@ frame, the mount included, is `UiRuntime::pump` on a virtual `ManualClock`, and 
 reads render objects by their type.
 
 `flui_testing::host::HeadlessHost` is the frame tier under it: a non-singleton, sleep-free host
-whose `pump(dt)` runs the same frame transaction a platform runner drives. A test reaches it
-directly only for a host case the tester cannot reach yet, since ADR-0400 makes it private
-([gaps](gaps.md#accepted-adr-sections-not-built-yet)).
+whose `pump(dt)` runs the same frame transaction a platform runner drives. ADR-0400 keeps it
+public as the bench of the runtime and platform contracts, while widget and application tests
+drive `Tester` ([gaps](gaps.md#accepted-adr-sections-not-built-yet)).
 
 ```rust,ignore
 let mut host = HeadlessHost::new(HeadlessWindow::new(800, 600));
@@ -1489,18 +1481,14 @@ host.attach(&root)?;
 let _ = host.pump(Duration::from_millis(16));
 ```
 
-`flui_testing::widgets::lay_out` and its `LaidOut` are the widget harness the tester replaces
-(ADR-0400 §1): it mounts the tree in a `HeadlessHost` and adds geometry probes, shared by
-`flui-widgets` (through its `tests/common/mod.rs` re-export) and `flui-testing`'s own tests.
-A new test does not use it; an existing one stays on it only for a read or a verb
-the tester lacks, which the gaps entry lists. Two behaviours of the harness to know before
+Two behaviours of a headless window to know before
 writing an assertion on it:
 
 - **Lazy children build after paint**, not during layout, so a
   triggering change (initial mount, a root swap, a scroll) needs two ticks to
-  settle. Use `settle_lazy`.
+  settle: pump twice.
 - **A contact's route is captured on its Down** and reused for that contact's
-  remaining events, so a harness hit-test hook fires once per contact, not once
+  remaining events, so a hit-test hook fires once per contact, not once
   per event. Give each contact its own `PointerId`.
 
 ### Motion a person would notice
@@ -1509,12 +1497,11 @@ writing an assertion on it:
 would notice: something that pops in or out, jumps, snaps its opacity, flickers, overshoots,
 never settles, or keeps the window asking for frames after it ends
 ([ADR-0321](adr/ADR-0321-a-motion-gate-reads-what-the-window-shows-each-frame.md)). Drive the
-change through a `MotionRun` over a `LaidOut` (the tester records no motion yet, so a motion test
-is one of the cases that stays on the harness, as the gaps entry lists), then gate the recording:
+change through a `MotionRun` over a `Tester`, then gate the recording:
 
 ```rust,ignore
-let mut run = MotionRun::new(&mut laid);
-run.act(|laid| laid.pump_widget(tree(true)));
+let mut run = MotionRun::new(&mut t);
+run.act(|t| t.replace_root(tree(true)));
 run.play(Duration::from_secs(1), Duration::from_millis(16));
 assert_smooth(&run.finish(), &[
     Allow::new(Rule::Jump, "RenderPadding", "the inset changes at once by design"),
@@ -1533,7 +1520,7 @@ deadline-driven recognizer's verdict is part of the script, not of how the test
 process happened to be scheduled.
 
 ```rust,ignore
-laid.replay(&PointerScript::long_press(at, Duration::from_millis(600)));
+host.run_script(&PointerScript::long_press(at, Duration::from_millis(600)));
 host.run_script(&PointerScript::fling(from, to));
 ```
 
@@ -1544,7 +1531,7 @@ down and never came up. A `frame()` step is a frame, so a script states which
 events share one. `HeadlessHost::run_script` delivers a script to a UI runtime,
 `HeadlessHost::find_center` finds its target by semantics role and label, and
 `HeadlessHost::pump_until_settled` runs frames until the host's list of what keeps the
-application from being idle (`HeadlessHost::unsettled`, ADR-0400 §3) names no cause, bounded by a
+application from being idle (`HeadlessHost::unsettled_causes`, ADR-0400 §3) names no cause, bounded by a
 frame limit; `time_to_next_frame` is that list's wake, and the agent's `wait.settled` is answered
 from the same list.
 
@@ -1598,7 +1585,7 @@ is not ASCII, with nothing written for it.
 ran in the step the application ended with, which tells nothing any more.
 `Exploration::silent` lists the controls that did nothing at all, and `Exploration::refused` the operations the application refused
 with all the values they were given. A failure becomes a test of its own by
-`Found::to_test`, or by its steps kept as JSON and given to `Explore::replay`. The steps are what
+`FoundDefect::to_test`, or by its steps kept as JSON and given to `Explore::replay`. The steps are what
 reproduces it: the same seed takes the same steps only while the application stays as it is.
 
 `flui drive explore` does the same to the application of a project from the command line, with no test written
@@ -1890,7 +1877,7 @@ reported once rather than every frame, the text of a caught panic that
 `flui_log::testing::capture`:
 
 ```rust,ignore
-let (laid, log) = capture(|| harness::pump_widget(root, harness::screen()));
+let (_t, log) = capture(|| Tester::mount(root));
 assert!(!log.is_empty(), "vacuous-pass guard: the frame must have logged something");
 assert_eq!(log.count_containing("unbounded main axis declares"), 1, "{log}");
 ```
@@ -2043,12 +2030,12 @@ line, with no layer above it mounted, from the records of the seams that layer r
 (or a human, working the same way) can discover the public API, build a UI, inspect it two ways,
 drive an interaction through it, and assert the result, using only `flui::…`, the surface a
 consumer of the published crate has. It is `flui`'s own `tests/`, not `flui-testing`'s, for that
-reason. Every step runs on `flui::testing::scenario::Tester`; the render-tree reads of steps 2
+reason. Every step runs on `flui::testing::Tester`; the render-tree reads of steps 2
 and 5, in its `render_tree` module, are `Tester::frame`'s typed reads, which exist in process
 only; over a connection the agent's `inspect.render_tree` lists the same tree.
 
 The tree is a Material counter (`Center` → `Column` → prompt `Text` / count `Text` /
-`ElevatedButton`, a `Signal` created in `create_state`), the CLI `counter` template's shape with
+`ElevatedButton`, a `Signal` in its state), the CLI `counter` template's shape with
 Material in place of its `RawButton`.
 
 | Step | What it does | API |
@@ -2133,14 +2120,14 @@ and each cell has to hold something drawn. A sheet that moves names the primitiv
 changed. A new attribute of `Paint` or a new kind of draw is a row or a sheet there.
 
 An application's test holds a frame the same way. `Tester::settle` or `Tester::freeze_at` gives
-a `Settled`, and `Settled::golden(&goldens, name)` draws that frame's layer tree with the same
+a `StillFrame`, and `StillFrame::golden(&goldens, name)` draws that frame's layer tree with the same
 `HeadlessRenderer`, at the window's size in device pixels and at the instant the frame is held at, and holds it against
 `tests/goldens/<name>.png` of the crate under test. `flui::testing::golden::goldens!()` (the
 facade's `golden` feature) opens that directory with the engine's renderer, or with none on a
 host without a usable GPU. The kit cannot name the engine, so the renderer reaches it through
 `flui_layer::testing::Rasterize`, which `flui-engine`'s `testing` feature implements; a crate
 below the facade passes its dev-dependency's `HeadlessRenderer` to `Goldens::new`.
-`Settled::screenshot` draws the same frame for a page or a document and compares nothing, with
+`StillFrame::screenshot` draws the same frame for a page or a document and compares nothing, with
 the renderer `Goldens::renderer` gives. A golden's name and the held frame are checked before the
 renderer, so a host without a GPU refuses what one with a GPU refuses, and a failure is the
 step's `TestError::Golden` with its capture, as every verb of the tester raises. The

@@ -377,7 +377,7 @@ fn a_block_is_registered_on_the_visible_window() {
                 .owner
                 .open_window(
                     flui_platform::WindowOptions::default().visible(true),
-                    flui_testing::window_handler::RecordingWindowHandler::new(),
+                    flui_platform::testing::RecordingWindowHandler::new(),
                 )
                 .expect("a window")
                 .try_ready()

@@ -36,7 +36,7 @@ use flui_protocol::tree::WindowId;
 use flui_view::__runtime::{LeaseEnd, LeaseId, LeaseLines, Reply};
 use flui_view::dev_agent::WindowLease;
 
-pub(super) use hold::{Held, InputThrough, Kind};
+pub(super) use hold::{InputThrough, Kind, LeaseHold};
 
 use super::UiRuntime;
 use super::agent::{AgentError, window_of};
@@ -213,7 +213,7 @@ pub(crate) struct DriverHolds {
 }
 
 /// A lease taken out of its table, to be released.
-enum Taken {
+enum ReleasedLease {
     Driver(Lease<DriverHolds>),
     Observer(Lease<ObserverHolds>),
 }
@@ -354,21 +354,21 @@ impl Leases {
     }
 
     /// Lease `id`, taken out of the table.
-    fn take(&mut self, id: LeaseId) -> Option<Taken> {
+    fn take(&mut self, id: LeaseId) -> Option<ReleasedLease> {
         if self.driver.as_ref().is_some_and(|lease| lease.id == id) {
-            return self.driver.take().map(Taken::Driver);
+            return self.driver.take().map(ReleasedLease::Driver);
         }
         let at = self.observers.iter().position(|lease| lease.id == id)?;
-        Some(Taken::Observer(self.observers.remove(at)))
+        Some(ReleasedLease::Observer(self.observers.remove(at)))
     }
 
     /// Every lease, taken out of the table.
-    fn take_all(&mut self) -> Vec<Taken> {
+    fn take_all(&mut self) -> Vec<ReleasedLease> {
         self.driver
             .take()
-            .map(Taken::Driver)
+            .map(ReleasedLease::Driver)
             .into_iter()
-            .chain(self.observers.drain(..).map(Taken::Observer))
+            .chain(self.observers.drain(..).map(ReleasedLease::Observer))
             .collect()
     }
 
@@ -394,7 +394,7 @@ impl Leases {
     }
 }
 
-impl Taken {
+impl ReleasedLease {
     fn id(&self) -> LeaseId {
         match self {
             Self::Driver(lease) => lease.id,
@@ -580,10 +580,11 @@ impl UiRuntime {
             // The close ended it, and released what it held.
             return FirstPanic::new();
         };
-        let Some(Some(taken)) = Self::with_leases(state, |leases| leases.take(lease)) else {
+        let Some(Some(released_lease)) = Self::with_leases(state, |leases| leases.take(lease))
+        else {
             return FirstPanic::new();
         };
-        release_lease(Some(self), state, taken, Ending::Holder)
+        release_lease(Some(self), state, released_lease, Ending::Holder)
     }
 
     /// `state` closes: every lease in it ends, before the jobs parked on the window are answered
@@ -594,18 +595,18 @@ impl UiRuntime {
     /// application runs here: the recordings' taps are the runtime's, and the application's taps
     /// are offered the same rows at their next pass.
     pub(super) fn end_leases_of(state: &PresentationState) -> FirstPanic {
-        let taken = Self::with_leases(state, Leases::take_all).unwrap_or_default();
+        let released_leases = Self::with_leases(state, Leases::take_all).unwrap_or_default();
         let mut first = FirstPanic::new();
-        for lease in taken {
+        for lease in released_leases {
             first.absorb(release_lease(None, state, lease, Ending::Close));
         }
         first
     }
 }
 
-/// Release what `taken` held, out of its table already, each item under one [`FirstPanic`]: a
-/// handler of the app that panics on one keeps nothing else held, and the first panic is returned
-/// after the last release.
+/// Release what `released_lease` held, out of its table already, each item under one
+/// [`FirstPanic`]: a handler of the app that panics on one keeps nothing else held, and the first
+/// panic is returned after the last release.
 ///
 /// The table is committed before any code it does not own runs (ADR-0287): the lease is out of
 /// it, and on a holder's end the window's clock runs at its own rate again, the preferences are the
@@ -626,14 +627,14 @@ impl UiRuntime {
 fn release_lease(
     runtime: Option<&UiRuntime>,
     state: &PresentationState,
-    taken: Taken,
+    released_lease: ReleasedLease,
     ending: Ending,
 ) -> FirstPanic {
-    let id = taken.id();
+    let id = released_lease.id();
     let clears_overlay =
         UiRuntime::with_leases(state, |leases| leases.clears_overlay(id)).unwrap_or(false);
-    let (end, lines, observed, clock, dialogs, emulation) = match taken {
-        Taken::Driver(Lease {
+    let (end, lines, observed, clock, dialogs, emulation) = match released_lease {
+        ReleasedLease::Driver(Lease {
             id: _,
             end,
             lines,
@@ -645,7 +646,7 @@ fn release_lease(
                     emulation,
                 },
         }) => (end, lines, observed, Some(clock), dialogs, emulation),
-        Taken::Observer(Lease {
+        ReleasedLease::Observer(Lease {
             id: _,
             end,
             lines,

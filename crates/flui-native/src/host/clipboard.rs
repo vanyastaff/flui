@@ -11,7 +11,7 @@ use flui_platform::{
     ClipboardAsk, ClipboardEntryId, ClipboardError, ClipboardFormat, ClipboardPayloadRead,
     ClipboardRead, ClipboardWrite, ClipboardWritten, Concealment, ExpiryClearing,
     capability::Resolver,
-    transfer::data::{Mime, TransferLimits, TransferPayload},
+    transfer::{Mime, TransferLimits, TransferPayload},
 };
 
 /// The host's plain-text clipboard, owner-local: what
@@ -432,31 +432,31 @@ impl SyncClipboard for MemoryClipboard {
     }
 
     fn read_payload_now(&self, ask: &ClipboardAsk) -> ClipboardPayloadRead {
-        enum Found {
+        enum ClipboardItem {
             Text(Arc<str>),
             Html(Arc<str>),
             Media(Mime, Arc<[u8]>),
         }
-        let found = {
+        let clipboard_item = {
             let state = self.state.borrow();
             let mut matched = None;
             for fmt in ask.formats() {
                 match fmt {
                     ClipboardFormat::Text => {
                         if let Some(text) = &state.text {
-                            matched = Some(Found::Text(Arc::clone(text)));
+                            matched = Some(ClipboardItem::Text(Arc::clone(text)));
                             break;
                         }
                     }
                     ClipboardFormat::Html => {
                         if let Some(html) = &state.html {
-                            matched = Some(Found::Html(Arc::clone(html)));
+                            matched = Some(ClipboardItem::Html(Arc::clone(html)));
                             break;
                         }
                     }
                     ClipboardFormat::Media(mime) => {
                         if let Some((_, bytes)) = state.media.iter().find(|(m, _)| m == mime) {
-                            matched = Some(Found::Media(mime.clone(), Arc::clone(bytes)));
+                            matched = Some(ClipboardItem::Media(mime.clone(), Arc::clone(bytes)));
                             break;
                         }
                     }
@@ -465,16 +465,16 @@ impl SyncClipboard for MemoryClipboard {
             }
             matched
         };
-        match found {
-            Some(Found::Text(text)) => {
+        match clipboard_item {
+            Some(ClipboardItem::Text(text)) => {
                 admit_payload_bytes(text.len() as u64, ask.limits())?;
                 Ok(Some(TransferPayload::Text(text.to_string())))
             }
-            Some(Found::Html(html)) => {
+            Some(ClipboardItem::Html(html)) => {
                 admit_payload_bytes(html.len() as u64, ask.limits())?;
                 Ok(Some(TransferPayload::Html(html.to_string())))
             }
-            Some(Found::Media(mime, bytes)) => {
+            Some(ClipboardItem::Media(mime, bytes)) => {
                 admit_payload_bytes(bytes.len() as u64, ask.limits())?;
                 Ok(Some(TransferPayload::Custom { mime, bytes }))
             }
@@ -780,7 +780,7 @@ mod owned_tests {
     fn memory_clipboard_serves_rich_formats_and_enforces_limits() {
         use std::sync::Arc;
 
-        use flui_platform::transfer::data::{Mime, TransferLimits, TransferPayload};
+        use flui_platform::transfer::{Mime, TransferLimits, TransferPayload};
         use flui_platform::{ClipboardAsk, ClipboardFormat};
 
         let clipboard = MemoryClipboard::new();

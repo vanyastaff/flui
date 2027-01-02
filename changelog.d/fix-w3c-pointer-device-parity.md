@@ -1,0 +1,3 @@
+### Fixed
+
+- Improved W3C Pointer Events L3/L4 and multi-device hardware parity across `flui-native`: wired `RawSensors::hover_distance` through `ContactRegistry` to `PointerSample::hover_distance` (populated on Android `AXIS_DISTANCE`, Wayland `zwp_tablet_tool_v2::Event::Distance`, X11 `Abs Distance`, and iOS `UIHoverGestureRecognizer.zOffset`), accepted hovering inverted erasers (`PEN_FLAG_INVERTED`) and hovering barrel button (`PEN_FLAG_BARREL`) on Windows, fixed Android `AXIS_HSCROLL` sign (`WheelAmount::offset`), preserved chorded indirect mouse buttons and Apple Pencil Pro `rollAngle` on iOS, handled macOS 3-finger `NSEventType::Swipe`, and wired X11 pen wheel/rotation and touch pressure/contact-size valuators.

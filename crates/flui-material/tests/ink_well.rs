@@ -293,7 +293,7 @@ fn a_checkbox_shows_focus_with_its_halo_not_a_ring() {
 
 /// How a test's well is made.
 #[derive(Clone, Copy, Debug)]
-enum Made {
+enum WellKind {
     /// [`InkWell`].
     Well,
     /// The public wrappers a well was composed from before it mounted one
@@ -355,16 +355,16 @@ impl StatelessView for WrapperWell {
     }
 }
 
-fn well(made: Made, on_tap: Option<OnTap>, child: impl IntoView) -> BoxedView {
-    match made {
-        Made::Well => {
+fn well(kind: WellKind, on_tap: Option<OnTap>, child: impl IntoView) -> BoxedView {
+    match kind {
+        WellKind::Well => {
             let mut well = InkWell::new().child(child);
             if let Some(on_tap) = on_tap {
                 well = well.on_tap(move |ctx| on_tap(ctx));
             }
             well.boxed()
         }
-        Made::Wrappers => WrapperWell {
+        WellKind::Wrappers => WrapperWell {
             on_tap,
             child: child.into_view().boxed(),
         }
@@ -400,11 +400,11 @@ fn ink_well_a11y_tree_matches_wrappers() {
 
     for enabled in [true, false] {
         for focused in [false, true] {
-            let tree = |made: Made| {
+            let tree = |kind: WellKind| {
                 let log = TapLog::default();
                 let on_tap = enabled.then(|| logging(&log, "tap"));
                 let mut t = Tester::mount_in(
-                    Column::new((Text::new("Above"), well(made, on_tap, Text::new("Press")))),
+                    Column::new((Text::new("Above"), well(kind, on_tap, Text::new("Press")))),
                     window(400, 400),
                 );
                 if focused {
@@ -413,14 +413,14 @@ fn ink_well_a11y_tree_matches_wrappers() {
                     assert_eq!(
                         something_focused(&mut t),
                         enabled,
-                        "{made:?}: Tab reaches an enabled well only"
+                        "{kind:?}: Tab reaches an enabled well only"
                     );
                 }
                 let pressed = t.read(&find::text("Press"));
                 assert_eq!(
                     click_of(&pressed).is_some(),
                     enabled,
-                    "{made:?}: only an enabled well offers a click"
+                    "{kind:?}: only an enabled well offers a click"
                 );
                 let mut shown = t.snapshot().nodes;
                 canonical_ids(&mut shown);
@@ -428,8 +428,8 @@ fn ink_well_a11y_tree_matches_wrappers() {
                 shown
             };
             assert_eq!(
-                tree(Made::Well),
-                tree(Made::Wrappers),
+                tree(WellKind::Well),
+                tree(WellKind::Wrappers),
                 "enabled={enabled} focused={focused}: the well's tree is the wrappers' tree"
             );
         }
@@ -488,12 +488,12 @@ fn ink_well_contests_like_gesture_detector() {
         Contact::LongPress,
         Contact::Cancel,
     ] {
-        let scrolled = |made: Made| {
+        let scrolled = |kind: WellKind| {
             let log = TapLog::default();
             let scene = SizedBox::new(300.0, 200.0).child(SingleChildScrollView::new().child(
                 Column::new((
                     well(
-                        made,
+                        kind,
                         Some(logging(&log, "tap")),
                         SizedBox::new(300.0, 60.0).child(Text::new("Press")),
                     ),
@@ -514,7 +514,7 @@ fn ink_well_contests_like_gesture_detector() {
             t.finish();
             (taps, moved)
         };
-        let (on_node, wrapped) = (scrolled(Made::Well), scrolled(Made::Wrappers));
+        let (on_node, wrapped) = (scrolled(WellKind::Well), scrolled(WellKind::Wrappers));
         assert_eq!(on_node, wrapped, "{made_contact:?} in a scrollable");
         match made_contact {
             Contact::Tap => assert_eq!(on_node, (vec!["tap"], false)),
@@ -523,15 +523,15 @@ fn ink_well_contests_like_gesture_detector() {
             Contact::LongPress => {}
         }
         for (place, y) in [("inner", 60.0), ("outer", 20.0)] {
-            let nested = |made: Made| {
+            let nested = |kind: WellKind| {
                 let log = TapLog::default();
                 let inner = well(
-                    made,
+                    kind,
                     Some(logging(&log, "inner")),
                     SizedBox::new(200.0, 40.0).child(Text::new("Inner")),
                 );
                 let outer = well(
-                    made,
+                    kind,
                     Some(logging(&log, "outer")),
                     Column::new((SizedBox::new(200.0, 40.0).child(Text::new("Outer")), inner)),
                 );
@@ -547,10 +547,10 @@ fn ink_well_contests_like_gesture_detector() {
                 t.finish();
                 taps
             };
-            let on_node = nested(Made::Well);
+            let on_node = nested(WellKind::Well);
             assert_eq!(
                 on_node,
-                nested(Made::Wrappers),
+                nested(WellKind::Wrappers),
                 "{made_contact:?} over the {place} well"
             );
             if matches!(made_contact, Contact::Tap) {
@@ -666,9 +666,9 @@ fn canonical_ids(nodes: &mut Preorder<Node>) {
 /// `states`.
 #[derive(Clone, StatefulView)]
 struct ToggledWell {
-    enabled: flui_testing::widgets::SharedSignal<bool>,
-    generation: flui_testing::widgets::SharedSignal<u32>,
-    first: flui_testing::widgets::SharedSignal<bool>,
+    enabled: flui_testing::fixture::SharedSignal<bool>,
+    generation: flui_testing::fixture::SharedSignal<u32>,
+    first: flui_testing::fixture::SharedSignal<bool>,
     states: [WidgetStatesController; 2],
 }
 
@@ -720,9 +720,9 @@ impl ViewState<ToggledWell> for ToggledWellState {
 /// ```
 #[test]
 fn a_replaced_controller_keeps_no_disabled() {
-    let enabled = flui_testing::widgets::SharedSignal::new(false);
-    let generation = flui_testing::widgets::SharedSignal::new(0_u32);
-    let first = flui_testing::widgets::SharedSignal::new(true);
+    let enabled = flui_testing::fixture::SharedSignal::new(false);
+    let generation = flui_testing::fixture::SharedSignal::new(0_u32);
+    let first = flui_testing::fixture::SharedSignal::new(true);
     let [states, second] = [
         WidgetStatesController::default(),
         WidgetStatesController::default(),
@@ -773,9 +773,9 @@ fn a_replaced_controller_keeps_no_disabled() {
 /// ```
 #[test]
 fn the_press_hold_survives_a_rebuild_and_a_disable_ends_it() {
-    let enabled = flui_testing::widgets::SharedSignal::new(true);
-    let generation = flui_testing::widgets::SharedSignal::new(0_u32);
-    let first = flui_testing::widgets::SharedSignal::new(true);
+    let enabled = flui_testing::fixture::SharedSignal::new(true);
+    let generation = flui_testing::fixture::SharedSignal::new(0_u32);
+    let first = flui_testing::fixture::SharedSignal::new(true);
     let [states, second] = [
         WidgetStatesController::default(),
         WidgetStatesController::default(),
@@ -883,8 +883,8 @@ fn the_press_hold_survives_a_rebuild_and_a_disable_ends_it() {
 /// ```
 #[test]
 fn a_rebuilt_well_calls_its_new_handler_and_releases_it_when_unmounted() {
-    let generation = flui_testing::widgets::SharedSignal::new(0_u32);
-    let shown = flui_testing::widgets::SharedSignal::new(true);
+    let generation = flui_testing::fixture::SharedSignal::new(0_u32);
+    let shown = flui_testing::fixture::SharedSignal::new(true);
     let calls = Rc::new(std::cell::RefCell::new(Vec::<u32>::new()));
     let guard = Rc::new(());
     let mut t = Tester::mount_in(
@@ -921,8 +921,8 @@ fn a_rebuilt_well_calls_its_new_handler_and_releases_it_when_unmounted() {
 /// `false`. Each handler holds a clone of `guard`.
 #[derive(Clone, StatefulView)]
 struct RebuiltWell {
-    generation: flui_testing::widgets::SharedSignal<u32>,
-    shown: flui_testing::widgets::SharedSignal<bool>,
+    generation: flui_testing::fixture::SharedSignal<u32>,
+    shown: flui_testing::fixture::SharedSignal<bool>,
     calls: Rc<std::cell::RefCell<Vec<u32>>>,
     guard: Rc<()>,
 }
@@ -967,7 +967,7 @@ type SwitchedBuild = fn(bool) -> BoxedView;
 /// A control a test turns off and on, rebuilt from `build`.
 #[derive(Clone, StatefulView)]
 struct SwitchedControl {
-    enabled: flui_testing::widgets::SharedSignal<bool>,
+    enabled: flui_testing::fixture::SharedSignal<bool>,
     build: SwitchedBuild,
 }
 
@@ -1067,7 +1067,7 @@ fn a_control_turned_off_or_on_builds_each_element_once() {
         }),
     ];
     for (name, build) in cases {
-        let enabled = flui_testing::widgets::SharedSignal::new(true);
+        let enabled = flui_testing::fixture::SharedSignal::new(true);
         let mut t = Tester::mount_in(
             Theme::new(
                 ThemeData::light(),
@@ -1387,7 +1387,7 @@ fn double_tap(t: &mut Tester) {
 #[test]
 fn a_rebuild_changes_the_presses_a_well_answers() {
     let log: TapLog = Rc::default();
-    let presses = flui_testing::widgets::SharedSignal::new(Presses {
+    let presses = flui_testing::fixture::SharedSignal::new(Presses {
         tap: true,
         secondary_tap: false,
     });
@@ -1445,7 +1445,7 @@ struct Presses {
 /// secondary taps the well leaves to it.
 #[derive(Clone, StatefulView)]
 struct PressesProbe {
-    presses: flui_testing::widgets::SharedSignal<Presses>,
+    presses: flui_testing::fixture::SharedSignal<Presses>,
     log: TapLog,
 }
 

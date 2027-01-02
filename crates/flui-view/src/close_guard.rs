@@ -30,7 +30,9 @@
 //! anything where it happens; it signals the owner, and waiters wake on the
 //! owner's turn.
 //!
-//! Not yet wired: no host hands a guard to its presentations' widgets yet.
+//! Whether a presentation holds anything is also told to its window
+//! (ADR-0645): a browser, which lets no application refuse, asks its user
+//! then.
 
 use std::cell::RefCell;
 use std::fmt;
@@ -82,7 +84,7 @@ impl From<flui_platform::CloseAsker> for CloseReason {
 
 /// Which of the two kinds of hold a [`CloseHold`] is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum HoldKind {
+pub(crate) enum HoldKind {
     /// From [`CloseGuard::hold`]: work that finishes by itself.
     Work,
     /// From [`CloseGuard::require_decision`]: a state only the user resolves.
@@ -113,6 +115,9 @@ struct GuardState {
     work_holds: usize,
     /// Live holds from [`CloseGuard::require_decision`].
     decision_holds: usize,
+    /// Whether the presentation held work as its owner last settled, which is
+    /// what its window says.
+    told_held: bool,
     /// The recorded closes, earliest first, at most one per reason.
     records: Vec<Record>,
     /// The epoch the next record gets.
@@ -133,6 +138,16 @@ struct GuardState {
 }
 
 impl GuardState {
+    fn is_held(&self) -> bool {
+        self.work_holds > 0 || self.decision_holds > 0
+    }
+
+    /// The event that tells the owner of a change to whether anything is held,
+    /// unless it was told so already.
+    fn holds_changed(&self) -> Option<LifecycleEvent> {
+        (self.is_held() != self.told_held).then_some(LifecycleEvent::HoldsChanged)
+    }
+
     /// Whether a live hold refuses a close for `reason`.
     fn held_against(&self, reason: CloseReason) -> bool {
         match reason {
@@ -211,6 +226,20 @@ fn transition(
     }
 }
 
+/// What [`CloseGuard::take_unsignalled`] owes the owner.
+#[must_use = "the owner is not told of the hold until the signal is sent"]
+pub(crate) struct HoldSignal(Option<(LifecycleEvent, OwnerNotify)>);
+
+impl HoldSignal {
+    /// Tell the owner. One it cannot receive loses nothing: the hold stays
+    /// for the next settle.
+    pub(crate) fn send(&self) {
+        if let Some((event, notify)) = &self.0 {
+            let _undelivered = notify.notify(*event);
+        }
+    }
+}
+
 /// A presentation's capability to hold its close while work finishes.
 ///
 /// Cheap to clone; every clone is the same guard. Owner-thread only
@@ -248,20 +277,34 @@ impl CloseGuard {
     }
 
     fn take(&self, kind: HoldKind) -> CloseHold {
-        {
-            let mut state = self.state.borrow_mut();
-            let count = match kind {
-                HoldKind::Work => &mut state.work_holds,
-                HoldKind::Decision => &mut state.decision_holds,
-            };
-            *count = count
-                .checked_add(1)
-                .expect("BUG: more close holds than addressable memory");
-        }
-        CloseHold {
+        // The hold exists before the owner hears of it: an owner whose wake
+        // panics leaves nothing counted that no value releases.
+        let (hold, signal) = self.take_unsignalled(kind);
+        signal.send();
+        hold
+    }
+
+    /// Take a hold, and the signal the owner is owed for it. The signal runs
+    /// the host's wake, so a caller with state of its own borrowed sends it
+    /// once the borrow ended.
+    pub(crate) fn take_unsignalled(&self, kind: HoldKind) -> (CloseHold, HoldSignal) {
+        let mut state = self.state.borrow_mut();
+        let count = match kind {
+            HoldKind::Work => &mut state.work_holds,
+            HoldKind::Decision => &mut state.decision_holds,
+        };
+        *count = count
+            .checked_add(1)
+            .expect("BUG: more close holds than addressable memory");
+        let signal = state
+            .holds_changed()
+            .map(|event| (event, state.notify.clone()));
+        drop(state);
+        let hold = CloseHold {
             state: Rc::clone(&self.state),
             kind,
-        }
+        };
+        (hold, HoldSignal(signal))
     }
 
     /// The earliest close recorded and not yet carried out, withdrawn or
@@ -295,8 +338,9 @@ impl CloseGuard {
 
     /// Whether the platform lets the application refuse a close for
     /// `reason`. Where it does not (a session that is already ending, the
-    /// web, Android, iOS), holds are not consulted and only the framework's
-    /// flush writes what was published.
+    /// web, Android, iOS), holds refuse nothing: only the framework's
+    /// flush writes what was published. A browser asks its user while there
+    /// is a hold (ADR-0645).
     #[must_use]
     pub fn can_veto(&self, reason: CloseReason) -> bool {
         self.state.borrow().vetoable.contains(&reason)
@@ -334,14 +378,14 @@ impl Drop for CloseHold {
                 HoldKind::Work => state.work_holds -= 1,
                 HoldKind::Decision => state.decision_holds -= 1,
             }
-            let held = state.work_holds > 0 || state.decision_holds > 0;
+            let held = state.is_held();
             let first = state.records.first().map(|record| record.reason);
             match (held, first) {
                 (false, Some(reason)) => {
                     state.make_due(reason);
                     Some(LifecycleEvent::CloseDue)
                 }
-                _ => None,
+                _ => state.holds_changed(),
             }
         });
     }
@@ -508,6 +552,7 @@ impl CloseGuardSource {
                 notify,
                 work_holds: 0,
                 decision_holds: 0,
+                told_held: false,
                 records: Vec::new(),
                 next_epoch: 0,
                 due: None,
@@ -593,6 +638,9 @@ impl CloseGuardSource {
         let mut state = self.state.borrow_mut();
         let close = state.due.take();
         let declined = std::mem::take(&mut state.declined);
+        let held = state.is_held();
+        let unsaved_work = (held != state.told_held).then_some(held);
+        state.told_held = held;
         state.settled = state.changes;
         let settled = state.settled;
         let (wake, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut state.waiters)
@@ -602,6 +650,7 @@ impl CloseGuardSource {
         SettledClose {
             close,
             declined,
+            unsaved_work,
             wake: wake.into_iter().map(|(_, waker)| waker).collect(),
         }
     }
@@ -619,6 +668,9 @@ pub struct SettledClose {
     /// that close, as a deferred quit waits on [`CloseReason::Program`],
     /// gives it up.
     pub declined: Vec<CloseReason>,
+    /// Whether the presentation holds work now, where that is not what the
+    /// last settle said: its window is told.
+    pub unsaved_work: Option<bool>,
     /// The wakers of the [`CloseChanged`] futures a change resolved, for the
     /// owner to wake inside its containment boundary.
     pub wake: Vec<Waker>,

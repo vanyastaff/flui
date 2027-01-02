@@ -7,7 +7,7 @@ use flui_layer::SceneVersion;
 use super::{GpuContext, draw::SlotDraw};
 use crate::executor::SlotId;
 use crate::painter::FramePainter;
-use crate::painter::poisoned::{EntryKind, Poisoned};
+use crate::painter::poisoned::{EntryKind, PoisonOutcome};
 
 impl GpuContext {
     /// Swaps the entries `slot` leaves out with what `painter` holds of them: in for a draw of
@@ -33,7 +33,7 @@ impl GpuContext {
         let Some(record) = self.slots.get_mut(slot) else {
             return false;
         };
-        let Some(poisoned) = record.poisoned.poison(scene) else {
+        let Some(poison_outcome) = record.poisoned.poison(scene) else {
             return false;
         };
         let unwound = std::mem::replace(caught, FirstPanic::new())
@@ -41,14 +41,14 @@ impl GpuContext {
             .expect("BUG: a draw that unwound left its panic");
         let text = unwound.text().map(str::to_owned);
         let panic_location = unwound.location().cloned();
-        let unheld = match poisoned {
-            Poisoned::New(_) => record.left_out_panic.hold(unwound),
-            Poisoned::Again(_) => Some(unwound),
+        let unheld = match poison_outcome {
+            PoisonOutcome::New(_) => record.left_out_panic.hold(unwound),
+            PoisonOutcome::Again(_) => Some(unwound),
         };
         drop(unheld);
         // Last: a subscriber is user code, and its panic is the frame's.
-        match poisoned {
-            Poisoned::New(place) => tracing::error!(
+        match poison_outcome {
+            PoisonOutcome::New(place) => tracing::error!(
                 event = "entry_poisoned",
                 %slot,
                 render_object = ?place.owner,
@@ -59,7 +59,7 @@ impl GpuContext {
                 panic_location = ?panic_location,
                 "recording a display list or an effect layer panicked; the slot's frames leave it out"
             ),
-            Poisoned::Again(place) => tracing::debug!(
+            PoisonOutcome::Again(place) => tracing::debug!(
                 event = "entry_still_poisoned",
                 %slot,
                 render_object = ?place.owner,

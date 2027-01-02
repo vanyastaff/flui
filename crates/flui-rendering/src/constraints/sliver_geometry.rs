@@ -10,6 +10,8 @@ use std::{
 
 use flui_foundation::geometry::canonical_bits_f64;
 
+use super::MovesAlong;
+
 const PRECISION_ERROR_TOLERANCE: f64 = flui_foundation::geometry::PRECISION_ERROR_TOLERANCE;
 
 /// Layout output describing space occupied by a sliver.
@@ -93,6 +95,10 @@ pub struct SliverGeometry {
     /// Whether painting extends beyond layout bounds.
     pub has_visual_overflow: bool,
 
+    /// How far the content may scroll while a move of the picture shows this sliver as a layout would;
+    /// its viewport moves the content no farther while a frame is late (ADR-0639 §3).
+    pub moves_along: MovesAlong,
+
     /// If set, requests a scroll offset correction.
     pub scroll_offset_correction: Option<f64>,
 
@@ -123,6 +129,7 @@ impl Hash for SliverGeometry {
         canonical_bits_f64(self.hit_test_extent).hash(state);
         self.visible.hash(state);
         self.has_visual_overflow.hash(state);
+        self.moves_along.hash(state);
 
         if let Some(correction) = self.scroll_offset_correction {
             canonical_bits_f64(correction).hash(state);
@@ -152,6 +159,7 @@ impl PartialEq for SliverGeometry {
             && same(self.hit_test_extent, other.hit_test_extent)
             && self.visible == other.visible
             && self.has_visual_overflow == other.has_visual_overflow
+            && self.moves_along == other.moves_along
             && same_opt(
                 self.scroll_offset_correction,
                 other.scroll_offset_correction,
@@ -180,6 +188,7 @@ impl SliverGeometry {
         hit_test_extent: 0.0,
         visible: false,
         has_visual_overflow: false,
+        moves_along: MovesAlong::FREELY,
         scroll_offset_correction: None,
         cache_extent: 0.0,
     };
@@ -217,6 +226,7 @@ impl SliverGeometry {
             hit_test_extent: paint_extent,
             visible: paint_extent > 0.0,
             has_visual_overflow: false,
+            moves_along: MovesAlong::FREELY,
             scroll_offset_correction: None,
             cache_extent: paint_extent,
         }
@@ -243,6 +253,7 @@ impl SliverGeometry {
             hit_test_extent: paint_extent,
             visible: paint_extent > 0.0,
             has_visual_overflow: false,
+            moves_along: MovesAlong::FREELY,
             scroll_offset_correction: None,
             cache_extent,
         }
@@ -266,6 +277,7 @@ impl SliverGeometry {
             hit_test_extent: 0.0,
             visible: false,
             has_visual_overflow: false,
+            moves_along: MovesAlong::FREELY,
             scroll_offset_correction: Some(correction),
             cache_extent: 0.0,
         }
@@ -316,6 +328,15 @@ impl SliverGeometry {
     #[must_use]
     pub const fn with_visual_overflow(mut self, has_visual_overflow: bool) -> Self {
         self.has_visual_overflow = has_visual_overflow;
+        self
+    }
+
+    /// Sets how far a move of the content shows the sliver right
+    /// ([`moves_along`](Self::moves_along)).
+    #[inline]
+    #[must_use]
+    pub const fn with_moves_along(mut self, moves_along: MovesAlong) -> Self {
+        self.moves_along = moves_along;
         self
     }
 
@@ -600,6 +621,10 @@ impl fmt::Debug for SliverGeometry {
 
         if self.has_visual_overflow {
             debug.field("has_overflow", &true);
+        }
+
+        if self.moves_along != MovesAlong::FREELY {
+            debug.field("moves_along", &self.moves_along);
         }
 
         if let Some(correction) = self.scroll_offset_correction {

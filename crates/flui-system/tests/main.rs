@@ -50,7 +50,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_platform::Unsupported;
-use flui_platform::capability::{Abandoned, Capability, Completion, Plugin};
+use flui_platform::capability::{AbandonedReason, Capability, Completion, Plugin};
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{LifecycleContext, LifecycleContextExt};
 use flui_sdk::widgets::{Column, SizedBox};
@@ -269,8 +269,11 @@ fn outcome_slot<T>() -> Rc<RefCell<Option<T>>> {
 }
 
 /// `pending`'s outcome, once the host's turns settled it.
-fn settled<T: 'static>(host: &mut HeadlessHost, pending: Completion<T>) -> Result<T, Abandoned> {
-    let slot = outcome_slot::<Result<T, Abandoned>>();
+fn settled<T: 'static>(
+    host: &mut HeadlessHost,
+    pending: Completion<T>,
+) -> Result<T, AbandonedReason> {
+    let slot = outcome_slot::<Result<T, AbandonedReason>>();
     let into = Rc::clone(&slot);
     pending.on_complete(move |outcome| *into.borrow_mut() = Some(outcome));
     for _ in 0..10 {

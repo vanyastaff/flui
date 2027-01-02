@@ -199,6 +199,7 @@ fn text_put_where_the_protocol_has_none_is_redacted() {
     let dir = trace_dir(&root, "mistaken");
     let target = json!({ "locator": { "identifier": "increment" } });
     let calls = [
+        json!({ "target": target, "text": "hunter2" }),
         json!({ "target": target, "string": "hunter2" }),
         json!({ "target": target, "text": { "match": "exact", "text": "hunter2" } }),
         json!({ "target": target, "text": 4711 }),
@@ -234,7 +235,7 @@ fn text_put_where_the_protocol_has_none_is_redacted() {
         .collect();
     assert_eq!(typed.len(), calls.len());
     assert_eq!(
-        typed[3]["target"], target,
+        typed[0]["target"], target,
         "a call the app reads keeps the caller's locator"
     );
 }

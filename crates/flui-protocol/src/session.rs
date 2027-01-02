@@ -13,7 +13,9 @@ use crate::window::CaptureSource;
 
 mod run;
 
-pub use run::{Epoch, EpochUnavailable, ParseEpochError, Qualified, ReadQualifiedError, RunMark};
+pub use run::{
+    Epoch, EpochUnavailable, ParseEpochError, QualifiedHandle, ReadQualifiedError, RunMark,
+};
 
 /// Parameters of a method that takes none: `{}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -23,7 +25,11 @@ pub struct Empty {}
 
 /// Parameters naming one window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct WindowParams {
@@ -379,7 +385,11 @@ pub struct Capabilities {
 
 /// `app.launch`: start an app with the agent attached.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct LaunchParams {
@@ -428,7 +438,11 @@ impl LaunchParams {
 
 /// `session.attach`: connect to an app already running with the agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct AttachParams {
@@ -455,7 +469,7 @@ pub struct AttachParams {
     schemars(rename = "SessionInfo")
 )]
 #[non_exhaustive]
-pub struct Attached {
+pub struct AttachReply {
     /// The schema the app speaks.
     pub protocol: ProtocolVersion,
     /// The app.
@@ -466,7 +480,7 @@ pub struct Attached {
     pub capabilities: Capabilities,
 }
 
-impl Attached {
+impl AttachReply {
     /// A session with `app`, which speaks `protocol`, shows `windows` and can do what
     /// `capabilities` say.
     #[must_use]
@@ -487,7 +501,11 @@ impl Attached {
 
 /// `session.close`: end the session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct CloseParams {
@@ -504,7 +522,9 @@ pub struct CloseParams {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
-pub struct Closed {
+// The name in the published schema, which a client may have read already.
+#[cfg_attr(feature = "schemars", schemars(rename = "Closed"))]
+pub struct CloseReply {
     /// The app's exit code, when the session ended it and the OS reported one.
     #[cfg_attr(
         feature = "serde",

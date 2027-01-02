@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_platform::capability::{
-    Abandoned, CapabilityRegistrar, Plugin, ProviderContext, Resolver, WindowRef,
+    AbandonedReason, CapabilityRegistrar, Plugin, ProviderContext, Resolver, WindowRef,
 };
 use flui_platform::{PlatformWindow, SystemFailure};
 use flui_sdk::view::CloseReason;
@@ -24,10 +24,10 @@ use flui_testing::host::{HeadlessHost, HeadlessWindow};
 
 use crate::{acquire, acquire_in, acquire_twice_on, outcome_slot, turn};
 
-type Slot<T> = Rc<RefCell<Option<Result<T, Abandoned>>>>;
+type Slot<T> = Rc<RefCell<Option<Result<T, AbandonedReason>>>>;
 
 fn land<T: 'static>(dialog: Dialog<T>) -> Slot<T> {
-    let slot = outcome_slot::<Result<T, Abandoned>>();
+    let slot = outcome_slot::<Result<T, AbandonedReason>>();
     let into = Rc::clone(&slot);
     dialog.on_complete(move |outcome| *into.borrow_mut() = Some(outcome));
     slot
@@ -144,7 +144,7 @@ impl flui_sdk::view::ViewState<Picker> for PickerState {
                         Ok(Ok(Some(picks))) => format!("picked {}", picks.len()),
                         Ok(Ok(None)) => "cancelled".to_owned(),
                         Ok(Err(error)) => format!("{error:?}"),
-                        Err(abandoned) => format!("{abandoned:?}"),
+                        Err(abandoned_reason) => format!("{abandoned_reason:?}"),
                     };
                     rebuild.schedule(flui_sdk::view::RebuildReason::StateChange);
                 });
@@ -994,14 +994,14 @@ fn a_backend_that_drops_its_answer_ends_the_dialog_and_frees_the_window() {
     let first = land(handle.open(OpenRequest::files()));
     turn(&mut host);
     turn(&mut host);
-    assert_eq!(*first.borrow(), Some(Err(Abandoned::ProviderDropped)));
+    assert_eq!(*first.borrow(), Some(Err(AbandonedReason::ProviderDropped)));
 
     let second = land(handle.save(SaveRequest::new()));
     turn(&mut host);
     turn(&mut host);
     assert_eq!(
         *second.borrow(),
-        Some(Err(Abandoned::ProviderDropped)),
+        Some(Err(AbandonedReason::ProviderDropped)),
         "not Busy: the dropped answer freed the window"
     );
 }
@@ -1068,7 +1068,7 @@ fn a_backend_that_panics_while_showing_leaves_the_window_free() {
     turn(&mut host);
     assert_eq!(
         *next.borrow(),
-        Some(Err(Abandoned::ProviderDropped)),
+        Some(Err(AbandonedReason::ProviderDropped)),
         "not Busy: the unwound dialog freed the window"
     );
 }

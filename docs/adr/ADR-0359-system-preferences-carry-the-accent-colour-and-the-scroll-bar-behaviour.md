@@ -8,6 +8,7 @@
   signature may name),
   [ADR-0028](ADR-0028-design-system-decoupling-contract.md) (a design system reads the platform
   through one channel)
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 
 ## Context and problem statement
 
@@ -161,12 +162,12 @@ runtime) and `scroll_bars: ScrollBarPreferences`, with the field-scoped readers
 
 - `an_accent_colour_enters_only_as_finite_srgb_in_range` and
   `scroll_bar_observations_stay_apart_and_unknown_until_read` in `flui-platform`'s
-  `preferences_contract`; `preferences_round_trip_through_their_parts`.
+  `tests/preferences.rs`; `preferences_round_trip_through_their_parts`.
 - Windows: `windows_reads_preferences_before_a_user_window_exists` compares the snapshot with
   `UISettings`' own answers; `a_colorization_change_wakes_the_owner_without_a_user_window`;
   `failed_reads_back_off_and_stop_until_the_next_notice`,
   `an_unread_value_keeps_the_others_and_is_retried`, `every_settings_event_is_observed`.
-- Linux: `the_portals_settings` (an accent in range, "unset" outside it, scroll bars that show while
+- Linux: `settings::tests` (an accent in range, "unset" outside it, scroll bars that show while
   scrolling, a setting the answer lacks before and after the portal changed hands), and the stand-in
   portal cases `accent-color`, `overlay-scrolling` and `accent-withdrawn` of `linux_preferences`.
 - The schedule: `a_retry_schedule_doubles_and_runs_out`, `the_watchs_retries_are_bounded`.

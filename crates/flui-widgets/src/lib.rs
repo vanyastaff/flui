@@ -28,7 +28,8 @@
 //!
 //! Widgets favour a constructor + chainable-config surface. Single
 //! children are taken as `impl IntoView`; a list of children is a
-//! [`ViewSeq`](flui_view::ViewSeq): a tuple (the static path), an array
+//! [`ViewSeq`](flui_view::ViewSeq): a tuple (the static path), whose places hold a view, an
+//! `Option` or a list, an array
 //! of one type, or `Vec<BoxedView>` (the dynamic path).
 //!
 //! ```rust
@@ -78,7 +79,10 @@ extern crate self as flui_widgets;
 // (`flui::semantics`, `flui::interaction`, `flui::rendering`, …); the
 // prelude imports the ones an app author needs.
 
-mod support;
+mod command_modifiers;
+mod controller_binding;
+mod generic_render_view;
+mod retirement;
 
 // Framework seams for the sibling `flui-*` widget crates: no semver
 // guarantee, workspace-only.
@@ -129,6 +133,7 @@ mod router;
 mod scene3d_view;
 mod scroll;
 mod semantics;
+mod signal_builder;
 mod stack;
 mod surface_point;
 mod swipe;
@@ -167,8 +172,8 @@ pub use localization::messages::__catalog;
 pub use localization::{
     Arguments, BoundPack, BoxedLocalizationsDelegate, Catalog, CatalogDef, CatalogKey,
     CatalogLocale, Directionality, Integer, Localizations, LocalizationsDelegate,
-    LocalizationsState, Localized, Message, MessageText, Messages, Pack, PackSize, WidgetsMessages,
-    basic_locale_list_resolution,
+    LocalizationsState, LocalizedLabel, Message, MessageText, Messages, Pack, PackSize,
+    WidgetsMessages, basic_locale_list_resolution,
 };
 
 pub use animated::{
@@ -280,7 +285,9 @@ pub use overlay::{InsertPosition, Overlay, OverlayEntry, OverlayEntryId, Overlay
 // inside the overlay less the keyboard and the safe area, and the placement it
 // takes, which the platform states (ADR-0536 §1).
 pub use flui_platform::ScreenOrientation;
-pub use flui_platform::popup::{NoFit, Placed, PlacementAlignment, PlacementSide, PopupPlacement};
+pub use flui_platform::popup::{
+    NoFit, PlacedPopup, PlacementAlignment, PlacementSide, PopupPlacement,
+};
 pub use overlay::{AnchoredLayout, PlacementArea, PlacementMemory};
 pub use paint::{
     AnnotatedRegion, BackdropFilter, BackdropGroup, BackdropGroupState, BlendGroup, ColorFiltered,
@@ -312,8 +319,8 @@ pub use router::__derive;
 /// is to be panned and zoomed, take [`InteractiveViewer`]: this is for whoever draws the scene.
 pub mod scene {
     pub use crate::scroll::scene_gestures::{
-        DoubleTap, SceneController, SceneGestures, SceneInput, SceneReading, SceneRoute,
-        SceneRules, SceneStep, SceneStretch, Taken,
+        AppliedStep, DoubleTap, SceneController, SceneGestures, SceneInput, SceneReading,
+        SceneRoute, SceneRules, SceneStep, SceneStretch,
     };
 }
 /// The arguments of an operation (ADR-0526): what an open field of an [`Intent`] takes, the
@@ -378,6 +385,7 @@ pub use scroll::{
 pub use semantics::{
     BlockSemantics, ExcludeSemantics, IndexedSemantics, MergeSemantics, Semantics, SliverSemantics,
 };
+pub use signal_builder::SignalBuilder;
 pub use stack::{DirectionalPositioned, IndexedStack, Positioned, Stack};
 pub use swipe::{
     DismissDirection, DismissSide, DismissSideCallback, DismissThreshold, DismissThresholdError,
@@ -433,17 +441,18 @@ pub mod prelude {
     // The widget catalog.
     pub use crate::{
         AbsorbPointer, Action, ActionOutcome, Actions, ActivateIntent, Align, AnchoredText,
-        AspectRatio, AutovalidateMode, BackdropFilter, BackdropGroup, Baseline, BlendGroup,
-        BlockSemantics, Branches, ButtonActivateIntent, CallbackAction, CallbackShortcuts, Center,
-        ClipOval, ClipPath, ClipRRect, ClipRSuperellipse, ClipRect, ColorFiltered, ColoredBox,
-        Column, ConstrainedBox, Container, ContentShape, CopySelectionTextIntent,
-        CustomMultiChildLayout, CustomPaint, CustomScrollView, CustomSingleChildLayout,
-        DecoratedBox, DecoratedSliver, DefaultFocusTraversal, DefaultFocusTraversalState,
-        DefaultSelectionControls, DefaultSelectionStyle, DefaultTextBreaks, DefaultTextLimits,
-        DefaultTextStyle, Directionality, Disclosure, DisclosureState, DotHandles, DragSlot,
-        Draggable, DropTarget, EditableText, EditableTextState, ExcludeFocus, ExcludeSemantics,
-        Expanded, ExpansionState, FirstThatFits, FittedBox, Flex, Flexible, FlightDirection, Flow,
-        Focus, FocusScope, FocusTraversalGroup, Form, FormField, FormFieldHandle, FormHandle,
+        AnimatedContainer, AnimatedOpacity, AnimatedSwitcher, AspectRatio, AutovalidateMode,
+        BackdropFilter, BackdropGroup, Baseline, BlendGroup, BlockSemantics, Branches,
+        ButtonActivateIntent, CallbackAction, CallbackShortcuts, Center, ClipOval, ClipPath,
+        ClipRRect, ClipRSuperellipse, ClipRect, ColorFiltered, ColoredBox, Column, ConstrainedBox,
+        Container, ContentShape, CopySelectionTextIntent, CustomMultiChildLayout, CustomPaint,
+        CustomScrollView, CustomSingleChildLayout, DecoratedBox, DecoratedSliver,
+        DefaultFocusTraversal, DefaultFocusTraversalState, DefaultSelectionControls,
+        DefaultSelectionStyle, DefaultTextBreaks, DefaultTextLimits, DefaultTextStyle,
+        Directionality, Disclosure, DisclosureState, DotHandles, DragSlot, Draggable, DropTarget,
+        EditableText, EditableTextState, ExcludeFocus, ExcludeSemantics, Expanded, ExpansionState,
+        FieldLines, FirstThatFits, FittedBox, Flex, Flexible, FlightDirection, Flow, Focus,
+        FocusScope, FocusTraversalGroup, Form, FormField, FormFieldHandle, FormHandle,
         FractionalTranslation, FractionallySizedBox, Fullscreen, FutureBuilder, GeometryObserver,
         GestureDetector, Grid, GridCell, GridView, HandleInfo, HandleSide, Hero, HeroController,
         HeroMode, HitSlop, HoldOrientation, Icon, IconData, IconTheme, IconThemeData,
@@ -461,17 +470,17 @@ pub mod prelude {
         Scene3dView, ScrollController, ScrollListener, ScrollView, Scrollable, Scrollbar,
         SelectAllTextIntent, SelectionArea, SelectionContainer, SelectionController,
         SelectionHandles, SelectionStyle, Semantics, Shortcuts, ShrinkWrappingViewport,
-        SingleActivator, SingleChildScrollView, SizedBox, SizedOverflowBox, Slider, SliderState,
-        SliverChildBuilderDelegate, SliverClipRRect, SliverClipRect, SliverFadeTransition,
-        SliverFillRemaining, SliverFillRemainingAndOverscroll, SliverFillRemainingWithScrollable,
-        SliverFillViewport, SliverFixedExtentList, SliverGrid, SliverIgnorePointer, SliverList,
-        SliverOffstage, SliverOpacity, SliverPadding, SliverTable, SliverToBoxAdapter,
-        SliverVisibility, Space3d, Spacer, Stack, StreamBuilder, SubmitCallback, Table, TableCell,
-        TableRow, Text, TextAnchor, TextAnchorObserver, TextCut, TextEditingController,
-        TextFollower, TickerMode, Transform, Transform3d, UnconstrainedBox, ValueListenableBuilder,
-        Viewport, Visibility, VisibilityGate, VisibilityObserver, WebPage, WebView, WidgetState,
-        WidgetStateConstraint, WidgetStateProperty, WidgetStates, WidgetStatesController,
-        WidgetsApp, WidgetsMessages, Wrap,
+        SignalBuilder, SingleActivator, SingleChildScrollView, SizedBox, SizedOverflowBox, Slider,
+        SliderState, SliverChildBuilderDelegate, SliverClipRRect, SliverClipRect,
+        SliverFadeTransition, SliverFillRemaining, SliverFillRemainingAndOverscroll,
+        SliverFillRemainingWithScrollable, SliverFillViewport, SliverFixedExtentList, SliverGrid,
+        SliverIgnorePointer, SliverList, SliverOffstage, SliverOpacity, SliverPadding, SliverTable,
+        SliverToBoxAdapter, SliverVisibility, Space3d, Spacer, Stack, StreamBuilder,
+        SubmitCallback, Table, TableCell, TableRow, Text, TextAnchor, TextAnchorObserver, TextCut,
+        TextEditingController, TextFollower, TickerMode, Transform, Transform3d, UnconstrainedBox,
+        ValueListenableBuilder, Viewport, Visibility, VisibilityGate, VisibilityObserver, WebPage,
+        WebView, WidgetState, WidgetStateConstraint, WidgetStateProperty, WidgetStates,
+        WidgetStatesController, WidgetsApp, WidgetsMessages, Wrap,
     };
 
     // The implicit widgets' duration/curve/spring builders.
@@ -482,12 +491,13 @@ pub mod prelude {
 
     // Localization configuration.
     pub use crate::basic_locale_list_resolution;
-    pub use crate::{BoxedLocalizationsDelegate, Localized, Message, Messages, catalog, pack};
+    pub use crate::{BoxedLocalizationsDelegate, LocalizedLabel, Message, Messages, catalog, pack};
 
     // The value types the widgets above take, from the crates that own them, so
     // an app author needs only this import.
     pub use flui_foundation::geometry::Axis;
     pub use flui_foundation::geometry::{EdgeInsets, Matrix4};
+    pub use flui_foundation::{TextDirection, ValueKey};
     pub use flui_interaction::gesture::{
         DragDownDetails, DragEndDetails, DragStartDetails, DragUpdateDetails, GestureEndReason,
         TapDetails,
@@ -503,8 +513,10 @@ pub mod prelude {
         WrapAlignment, WrapCrossAlignment,
     };
     pub use flui_painting::paint::{Clip, FilterQuality, ImageRepeat};
-    pub use flui_painting::styling::{Color, TableBorder};
-    pub use flui_painting::typography::TextBaseline;
+    pub use flui_painting::styling::{BorderRadius, BoxDecoration, Color, TableBorder};
+    pub use flui_painting::typography::{
+        FontWeight, TextAlign, TextBaseline, TextOverflow, TextStyle,
+    };
     pub use flui_painting::{Alignment, BoxFit, ImagePlacement};
     pub use flui_platform::input::pointer::PanZoomEvent;
     pub use flui_platform::{Brightness, InvalidLocale, Locale};

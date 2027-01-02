@@ -72,23 +72,29 @@ impl<'runtime> PresentationSampling<'runtime> {
     }
 
     fn run(&mut self, stage: SamplingStage, action: impl FnOnce(&mut RecoveryScope<'_>)) {
-        let presentation = self.presentation.id();
-        // The stage's work is this presentation's, so it runs inside the presentation span. Opening
-        // the span is instrumentation: a subscriber that panics doing it is a failure of its own,
-        // and the stage's recovery work still runs.
-        let mut span = None;
-        self.recovery
-            .scope()
-            .run_classified(FailureClass::Unknown, |_| {
-                span = Some(super::frame::presentation_span(presentation).entered());
-            });
-        self.recovery
-            .scope()
-            .run_classified(FailureClass::Unknown, action);
-        // Closing it is instrumentation too, and gets the same containment.
-        self.recovery
-            .scope()
-            .run_classified(FailureClass::Unknown, |_| drop(span.take()));
+        if tracing::enabled!(target: "flui.frame", tracing::Level::DEBUG) {
+            let presentation = self.presentation.id();
+            // The stage's work is this presentation's, so it runs inside the presentation span. Opening
+            // the span is instrumentation: a subscriber that panics doing it is a failure of its own,
+            // and the stage's recovery work still runs.
+            let mut span = None;
+            self.recovery
+                .scope()
+                .run_classified(FailureClass::Unknown, |_| {
+                    span = Some(super::frame::presentation_span(presentation).entered());
+                });
+            self.recovery
+                .scope()
+                .run_classified(FailureClass::Unknown, action);
+            // Closing it is instrumentation too, and gets the same containment.
+            self.recovery
+                .scope()
+                .run_classified(FailureClass::Unknown, |_| drop(span.take()));
+        } else {
+            self.recovery
+                .scope()
+                .run_classified(FailureClass::Unknown, action);
+        }
         if self.first.is_none()
             && let Some(class) = self.recovery.first_failure_class()
         {
@@ -139,14 +145,15 @@ impl<'runtime> PresentationSampling<'runtime> {
                     // A motion the raster side draws may have to come back to the tree, or leave
                     // it, in a frame that ticks nothing too.
                     presentation
-                        .vsync_driver()
+                        .registry_driver()
                         .tell_pace_with_recovery(recovery);
                 }
                 if let Some(tick) = retained_tick {
                     presentation.sampled_motion_tick.set(Some(tick));
                     return;
                 }
-                let driver = presentation.vsync_driver();
+                let driver = presentation.registry_driver();
+                presentation.samples_at(runtime.track_time(now));
                 let tick = presentation.motion_tick(raw);
                 presentation.sampled_motion_tick.set(Some(tick));
                 let was_running =
@@ -579,7 +586,7 @@ mod tests {
         HitMetadata, HitTestEntry, HitTestHandle, HitTestProbe, HitTestResult,
         InteractionDispatchError, LocalPayloadTarget,
     };
-    use flui_platform::transfer::data::{DropFeedback, TransferActions};
+    use flui_platform::transfer::{DropFeedback, TransferActions};
 
     use super::*;
 

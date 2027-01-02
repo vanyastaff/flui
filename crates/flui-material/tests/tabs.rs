@@ -22,14 +22,14 @@ use flui_objects::{RenderConstrainedBox, RenderInteractive, RenderParagraph};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::wire::Role;
 use flui_rendering::layout::Mounted;
-use flui_sdk::animation::{MotionOverride, MotionSpec, SharedCurve, Vsync, curves};
+use flui_sdk::animation::{AnimationRegistry, MotionOverride, MotionSpec, SharedCurve, curves};
 use flui_sdk::foundation::RenderId;
 use flui_sdk::foundation::TextDirection;
 use flui_sdk::foundation::{Listenable as _, Subscription};
 use flui_sdk::painting::DrawOp;
 use flui_sdk::rendering::BoxConstraints;
 use flui_sdk::view::BoxedView;
-use flui_sdk::view::environment::VsyncScope;
+use flui_sdk::view::environment::AnimationRegistryScope;
 use flui_sdk::view::prelude::{IntoView, ViewExt as _};
 use flui_sdk::widgets::{Column, Directionality, SizedBox, Text};
 use flui_testing::fixture::Constrain;
@@ -338,7 +338,7 @@ fn on_tap_runs_beside_a_panicking_position_observer() {
 /// of its own that nothing ticks.
 #[test]
 fn the_position_follows_the_surviving_bars_clock() {
-    let other_clock = Vsync::new();
+    let other_clock = AnimationRegistry::new();
     let controller = linear_controller();
     let bar = || {
         themed(
@@ -349,7 +349,7 @@ fn the_position_follows_the_surviving_bars_clock() {
     let tree = |both: bool| {
         let mut bars = vec![bar().boxed()];
         if both {
-            bars.push(VsyncScope::new(other_clock.clone(), bar()).boxed());
+            bars.push(AnimationRegistryScope::new(other_clock.clone(), bar()).boxed());
         }
         Column::new(bars)
     };
@@ -374,11 +374,11 @@ fn the_position_follows_the_surviving_bars_clock() {
 /// its own, which nothing ticks.
 #[test]
 fn a_controller_left_by_its_last_bar_settles_without_a_clock() {
-    let other_clock = Vsync::new();
+    let other_clock = AnimationRegistry::new();
     let controller = linear_controller();
     let tree = |with_bar: bool| {
         let child: BoxedView = if with_bar {
-            VsyncScope::new(
+            AnimationRegistryScope::new(
                 other_clock.clone(),
                 themed(
                     ThemeData::light(),

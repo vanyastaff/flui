@@ -8,8 +8,9 @@ use std::fmt;
 use flui_foundation::memory::MemoryPressureLevel;
 
 use super::FontCollection;
-use crate::parley_text::Unpainted;
-use crate::typography::{SharedText, TextStyle};
+use super::drawn_faces::SeenClusters;
+use crate::parley_text::NoBrush;
+use crate::typography::{FontWeight, SharedText, TextStyle};
 
 /// How many moderate trims a loaded font file may go unused before one drops it.
 const TRIM_MAX_AGE: u64 = 4;
@@ -31,7 +32,7 @@ pub(crate) const SPARE_SPANS: usize = 128;
 ///
 /// Owner-thread state, used through `&mut`. It is `Send`, so a UI runtime can be
 /// built on one thread and run on another, and it holds no lock: two UI runtimes
-/// shape at the same time without waiting on each other.
+/// shape at the same time without waiting on each other, but for characters a host draws and none was drawn of.
 pub struct TextContext {
     pub(crate) fonts: FontCollection,
     /// How many measurements this context was lent for; read by tests
@@ -39,13 +40,15 @@ pub struct TextContext {
     #[cfg(any(test, feature = "testing"))]
     lent: u64,
     pub(crate) font_ctx: parley::FontContext,
-    pub(crate) layout_ctx: parley::LayoutContext<Unpainted>,
+    /// The clusters this context has looked for a face of ([`FontCollection::cover`]).
+    seen: SeenClusters,
+    pub(crate) layout_ctx: parley::LayoutContext<NoBrush>,
     /// The buffers a text is laid out in when its painter gives none: the painter keeps a copy
     /// that fits, and they stay for the next text.
-    pub(crate) working_layout: Option<Box<parley::Layout<Unpainted>>>,
+    pub(crate) working_layout: Option<Box<parley::Layout<NoBrush>>>,
     /// The style properties of the paragraph being shaped, its root's and then
     /// each span's in order; empty between shapings, which keep its capacity.
-    pub(crate) style_scratch: Vec<parley::StyleProperty<'static, Unpainted>>,
+    pub(crate) style_scratch: Vec<parley::StyleProperty<'static, NoBrush>>,
     /// Each span of the paragraph being shaped: its byte range and where its
     /// properties end in `style_scratch`; empty between shapings.
     pub(crate) span_scratch: Vec<(std::ops::Range<usize>, usize)>,
@@ -58,6 +61,9 @@ pub struct TextContext {
     /// Paragraphs laid out before, by everything they were laid out from, at
     /// the collection's current generation (`parley_text::shape_cache`).
     pub(crate) shape_cache: crate::parley_text::ShapeCache,
+    /// The styles labels were set in, so that the next label in one has its letters shaped alone
+    /// (`parley_text::shape::prepared`).
+    pub(crate) prepared: crate::parley_text::PreparedStyles,
     /// How many times this context has shaped spans, a paragraph its cache
     /// held not counted; read by tests through `testing::text_context_shapings`.
     #[cfg(any(test, feature = "testing"))]
@@ -78,6 +84,7 @@ impl TextContext {
             #[cfg(any(test, feature = "testing"))]
             lent: 0,
             font_ctx: fonts.font_context(),
+            seen: SeenClusters::default(),
             layout_ctx: parley::LayoutContext::new(),
             working_layout: None,
             style_scratch: Vec::new(),
@@ -85,6 +92,7 @@ impl TextContext {
             spare_spans: AuthoredSpans::new(),
             text_scratch: String::new(),
             shape_cache: crate::parley_text::ShapeCache::default(),
+            prepared: crate::parley_text::PreparedStyles::new(),
             #[cfg(any(test, feature = "testing"))]
             shaped: 0,
             #[cfg(any(test, feature = "testing"))]
@@ -125,6 +133,25 @@ impl TextContext {
         text
     }
 
+    /// Has a face for every character of `spans` that the host can draw, before they are shaped. A span is
+    /// of the weight its style asks for, else that of `default_style`, moved by `adjustment`.
+    pub(crate) fn cover(
+        &mut self,
+        spans: &[(SharedText, Option<TextStyle>)],
+        default_style: Option<&TextStyle>,
+        adjustment: i32,
+    ) {
+        let weight = |style: Option<&TextStyle>| style.and_then(TextStyle::font_weight);
+        for (text, style) in spans {
+            let asked = weight(style.as_ref()).or_else(|| weight(default_style));
+            let asked = i32::from(asked.unwrap_or(FontWeight::NORMAL).value());
+            // Past the medium weight a family of two answers with its bold face.
+            let is_bold = asked.saturating_add(adjustment) > 500;
+            let collection = &mut self.font_ctx.collection;
+            (self.fonts).cover(text, is_bold, &mut self.seen, collection);
+        }
+    }
+
     /// The collection this context was built from.
     #[must_use]
     pub fn fonts(&self) -> &FontCollection {
@@ -149,6 +176,7 @@ impl TextContext {
         self.spare_spans = AuthoredSpans::new();
         self.text_scratch = String::new();
         self.shape_cache.clear();
+        self.prepared = crate::parley_text::PreparedStyles::new();
         match level {
             MemoryPressureLevel::Moderate => self.font_ctx.source_cache.prune(TRIM_MAX_AGE, false),
             _ => self.font_ctx.source_cache.prune(0, true),

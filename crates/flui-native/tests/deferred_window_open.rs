@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use flui_native::testing::{HeadlessDeferredWindowOpens, HeadlessPlatform};
 use flui_native::{OwnerPlatform, Platform as _, WindowOpen};
+use flui_platform::testing::RecordingWindowHandler;
 use flui_platform::{WindowHandler, WindowOptions};
-use flui_testing::window_handler::RecordingWindowHandler;
 
 /// A headless owner whose window opens resolve only when the test says so.
 fn deferred_owner() -> (OwnerPlatform, HeadlessDeferredWindowOpens) {

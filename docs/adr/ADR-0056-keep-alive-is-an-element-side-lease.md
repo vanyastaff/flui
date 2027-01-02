@@ -210,7 +210,7 @@ eviction-timing contract) and folding them in would make one change four.
 | Keep the `keep_alive` parent-data field as the flag's home | Dead field, zero readers; a second writer on a struct the index stamp owns |
 | Bubbling `KeepAliveNotification` with a holder id and a liveness sweep | Foundation has zero production use; needs a four-site trait-signature change for an `&ElementTree`; index-keyed leases are relocation-unsafe; the sweep misses a `GlobalKey` retake, which reparents rather than removes |
 | A `set_keep_alive(bool)` setter or a bool on a marker view | Last-writer-wins across N independent holders — the case Flutter uses a handle *set* for |
-| An `InheritedView` `KeepAliveScope` (the `VsyncScope` idiom) | The host is a render behavior and cannot read inherited data; forces a wrapper element plus a config field on all three sliver widgets |
+| An `InheritedView` `KeepAliveScope` (the `AnimationRegistryScope` idiom) | The host is a render behavior and cannot read inherited data; forces a wrapper element plus a config field on all three sliver widgets |
 | A per-item aggregation element (porting `AutomaticKeepAlive`) | Unnecessary once the table is keyed by `ElementId`; would contend with the existing `RepaintBoundary` for the wrapper slot |
 | `drop_child` park plus a keep-alive bucket | Parentless ⇒ standalone relayout root against stale constraints; solves a problem the placed-generation stamp already solved |
 | Snapshot-and-restore into an LRU instead of parking | The only bounded-by-construction option, and the reason it is recorded here rather than dismissed. Rejected because it loses focus, in-flight animations and nested scroll offsets — most of what keep-alive is actually asked for |

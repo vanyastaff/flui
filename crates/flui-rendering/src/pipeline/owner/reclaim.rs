@@ -21,9 +21,11 @@ impl PipelineOwner {
     /// room; the next notice frees it.
     pub fn reclaim(&mut self, _level: MemoryPressureLevel) {
         self.scheduler.release_room();
+        self.pending_lazy_hosts.get_mut().shrink();
         self.release_removal_buffers();
         self.layout_buffers.release_room();
         self.transform_paths.release_room();
+        self.render_tree.release_empty_layout_caches();
     }
 
     /// The bytes the dirty queues hold, used or not.
@@ -190,5 +192,20 @@ mod tests {
         assert!(owner.layout_buffers.room_bytes() > ROWS * 24);
         owner.reclaim(MemoryPressureLevel::Moderate);
         assert_eq!(owner.layout_buffers.room_bytes(), 0);
+    }
+
+    #[test]
+    fn pending_lazy_hosts_give_back_their_room_on_reclaim() {
+        let mut owner = PipelineOwner::new(TextContextHandle::standalone());
+        {
+            let hosts = owner.pending_lazy_hosts.get_mut();
+            for raw in 1..=100 {
+                hosts.insert(RenderId::new(raw));
+            }
+            hosts.clear();
+            assert!(hosts.capacity() > 0);
+        }
+        owner.reclaim(MemoryPressureLevel::Moderate);
+        assert_eq!(owner.pending_lazy_hosts.get_mut().capacity(), 0);
     }
 }

@@ -17,7 +17,7 @@ use rustc_hash::FxHashMap;
 /// being gathered.
 #[derive(Debug, Default)]
 pub(super) struct Record {
-    composed: Composed,
+    composed_layout: ComposedLayout,
     loaded: Option<CodeVersion>,
     runtimes: FxHashMap<UiRuntimeId, Runs>,
     /// The outcome of each version a UI runtime reassembled to that is not settled yet, oldest
@@ -41,14 +41,14 @@ struct Gathering {
 /// What the UI runtimes did with a version, once each of them that reassembled to it reported:
 /// the view types still behind, across every UI runtime, each named once.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Settled {
+pub(super) struct VersionOutcome {
     pub(super) version: CodeVersion,
     pub(super) behind: Vec<&'static str>,
 }
 
 /// The layout the running application was composed from.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum Composed {
+enum ComposedLayout {
     /// Composed before the loop saw any version: the first version reported
     /// is taken as the one it was composed from.
     #[default]
@@ -66,12 +66,12 @@ struct Runs {
     /// `None` before the loop saw one.
     revision: Option<Revision>,
     /// The version the UI runtime reassembled to whose outcome it has not reported yet.
-    owes: Option<Owed>,
+    owes: Option<PendingReload>,
 }
 
 /// A reassemble's outcome a UI runtime owes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Owed {
+struct PendingReload {
     version: CodeVersion,
     /// The walk that names what is behind started: one that panicked is not started again.
     walking: bool,
@@ -97,13 +97,13 @@ impl Record {
             return None;
         }
         self.loaded = Some(version);
-        match self.composed {
-            Composed::Unversioned => {
-                self.composed = Composed::Layout(version.layout);
+        match self.composed_layout {
+            ComposedLayout::Unversioned => {
+                self.composed_layout = ComposedLayout::Layout(version.layout);
                 None
             }
-            Composed::Layout(layout) if layout == version.layout => None,
-            Composed::Layout(_) | Composed::Nothing => Some(version),
+            ComposedLayout::Layout(layout) if layout == version.layout => None,
+            ComposedLayout::Layout(_) | ComposedLayout::Nothing => Some(version),
         }
     }
 
@@ -116,22 +116,26 @@ impl Record {
         expect(dead_code, reason = "only the desktop runner restarts in the process")
     )]
     pub(super) fn composed_from(&mut self, layout: LayoutEpoch) {
-        self.composed = Composed::Layout(layout);
+        self.composed_layout = ComposedLayout::Layout(layout);
         let current = self.current();
         let mut lost = Vec::new();
         for runs in self.runtimes.values_mut() {
-            lost.extend(runs.owes.take().filter(|owed| owed.walking));
+            lost.extend(
+                runs.owes
+                    .take()
+                    .filter(|pending_reload| pending_reload.walking),
+            );
             runs.revision = current;
         }
-        for owed in lost {
-            self.gathering_of(owed.version).lost = true;
+        for pending_reload in lost {
+            self.gathering_of(pending_reload.version).lost = true;
         }
     }
 
     /// The restart for the version [`report`](Self::report) returned composed
     /// no application.
     pub(super) fn restart_failed(&mut self) {
-        self.composed = Composed::Nothing;
+        self.composed_layout = ComposedLayout::Nothing;
     }
 
     /// A UI runtime whose tree was just built, from the code loaded now. A UI
@@ -171,7 +175,7 @@ impl Record {
             .runtimes
             .get_mut(&runtime)
             .expect("BUG: `mounted` just recorded the UI runtime");
-        let lost = runs.owes.replace(Owed {
+        let lost = runs.owes.replace(PendingReload {
             version,
             walking: false,
         });
@@ -184,8 +188,8 @@ impl Record {
     /// The version whose outcome `runtime` owes, taken for the walk that names what is behind:
     /// `None` when it owes none, or the walk already started, as one that panicked did.
     pub(super) fn walk_owed(&mut self, runtime: UiRuntimeId) -> Option<CodeVersion> {
-        let owed = self.runtimes.get_mut(&runtime)?.owes.as_mut()?;
-        (!std::mem::replace(&mut owed.walking, true)).then_some(owed.version)
+        let pending_reload = self.runtimes.get_mut(&runtime)?.owes.as_mut()?;
+        (!std::mem::replace(&mut pending_reload.walking, true)).then_some(pending_reload.version)
     }
 
     /// `runtime`'s frame left `behind` after its reassemble to `version`: it adds to the outcome
@@ -197,7 +201,9 @@ impl Record {
         behind: &[&'static str],
     ) {
         if let Some(runs) = self.runtimes.get_mut(&runtime)
-            && runs.owes.is_some_and(|owed| owed.version == version)
+            && runs
+                .owes
+                .is_some_and(|pending_reload| pending_reload.version == version)
         {
             runs.owes = None;
         }
@@ -212,8 +218,8 @@ impl Record {
     /// The outcomes no UI runtime adds to any more, taken, oldest first: no UI runtime owes the
     /// version's outcome, and none will reassemble to it, since each runs it already or a later
     /// version is loaded. A lost outcome is dropped unreported.
-    pub(super) fn take_settled(&mut self) -> Vec<Settled> {
-        let mut settled = Vec::new();
+    pub(super) fn take_settled(&mut self) -> Vec<VersionOutcome> {
+        let mut version_outcomes = Vec::new();
         let mut index = 0;
         while let Some(gathering) = self.gathering.get(index) {
             if self.awaits(gathering.version) {
@@ -222,20 +228,21 @@ impl Record {
             }
             let gathering = self.gathering.remove(index);
             if !gathering.lost {
-                settled.push(Settled {
+                version_outcomes.push(VersionOutcome {
                     version: gathering.version,
                     behind: gathering.behind,
                 });
             }
         }
-        settled
+        version_outcomes
     }
 
     /// Whether a UI runtime may still add to the outcome of `version`.
     fn awaits(&self, version: CodeVersion) -> bool {
         let reassembling = self.reassembling() == Some(version);
         self.runtimes.values().any(|runs| {
-            runs.owes.is_some_and(|owed| owed.version == version)
+            runs.owes
+                .is_some_and(|pending_reload| pending_reload.version == version)
                 || (reassembling && runs.revision != Some(version.revision))
         })
     }
@@ -260,13 +267,13 @@ impl Record {
     /// `runtime` retired: an outcome it owed waits for it no longer, and one whose walk it lost
     /// stays lost.
     pub(super) fn retired(&mut self, runtime: UiRuntimeId) {
-        if let Some(owed) = self
+        if let Some(pending_reload) = self
             .runtimes
             .remove(&runtime)
             .and_then(|runs| runs.owes)
-            .filter(|owed| owed.walking)
+            .filter(|pending_reload| pending_reload.walking)
         {
-            self.gathering_of(owed.version).lost = true;
+            self.gathering_of(pending_reload.version).lost = true;
         }
     }
 
@@ -295,7 +302,7 @@ impl Record {
     /// application was composed from.
     fn reassembling(&self) -> Option<CodeVersion> {
         let version = self.loaded?;
-        (self.composed == Composed::Layout(version.layout)).then_some(version)
+        (self.composed_layout == ComposedLayout::Layout(version.layout)).then_some(version)
     }
 
     /// The revision a tree built now is built from.
@@ -388,8 +395,8 @@ mod tests {
         record.reported(runtime, version, views);
     }
 
-    fn settled(version: CodeVersion, views: &[&'static str]) -> Settled {
-        Settled {
+    fn settled(version: CodeVersion, views: &[&'static str]) -> VersionOutcome {
+        VersionOutcome {
             version,
             behind: views.to_vec(),
         }

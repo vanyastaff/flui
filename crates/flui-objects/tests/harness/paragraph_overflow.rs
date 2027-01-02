@@ -136,7 +136,8 @@ pub(super) fn routes(
 /// A paragraph clips a text to its box where some of it is laid out past the box: a longer line
 /// or a higher one than the box, and an ellipsis without room. It clips nothing where the text
 /// stands in the box or an ellipsis cuts it to the box, and nothing at all while it is `Visible`.
-pub(super) fn harness_paragraph_clips_only_what_leaves_its_box() {
+#[test]
+fn harness_paragraph_clips_only_what_leaves_its_box() {
     let text = TextSpan::new("a label that goes on");
     let whole = natural(&text);
     let (half, low) = (whole.width / 2.0, whole.height / 2.0);
@@ -188,7 +189,8 @@ pub(super) fn harness_paragraph_clips_only_what_leaves_its_box() {
 /// The blanks a line ends with stand past the box it is wrapped in. They show where a span has a
 /// background or the text is selected, and a paragraph that clips keeps both in its box. The caret
 /// and the handle behind such blanks stand where the highlight ends.
-pub(super) fn harness_paragraph_clips_the_blanks_that_show() {
+#[test]
+fn harness_paragraph_clips_the_blanks_that_show() {
     let word = natural(&TextSpan::new("word"));
     let most = Size::new(word.width + 1.0, 200.0);
     let text = |fill: Option<Color>| {
@@ -242,7 +244,8 @@ pub(super) fn harness_paragraph_clips_the_blanks_that_show() {
 
 /// A link cut by one inside it is read where the first of its stretches with words in sight is, and
 /// without a size to be shown in, where the first with words is.
-pub(super) fn harness_paragraph_places_a_cut_link_by_what_is_shown() {
+#[test]
+fn harness_paragraph_places_a_cut_link_by_what_is_shown() {
     let lane = InteractionLane::try_new().expect("interaction lane");
     let text = TextSpan::new(" ")
         .with_link("app://outer")
@@ -287,7 +290,8 @@ fn clips_at_rings(run: &FrameRun) -> Vec<usize> {
 /// A link that is cut is opened, bounded and ringed by its glyphs that are shown. Over the
 /// ellipsis there is no link, though the text it stands for is the link's. The ring stands around the
 /// glyphs, so the edge of the box does not cut it.
-pub(super) fn harness_paragraph_opens_a_link_by_its_glyphs_alone() {
+#[test]
+fn harness_paragraph_opens_a_link_by_its_glyphs_alone() {
     let lane = InteractionLane::try_new().expect("interaction lane");
     let text = TextSpan::new("go to ")
         .with_child(TextSpan::new("settings and privacy").with_link("app://settings"));
@@ -379,7 +383,8 @@ fn stretches(run: &SemanticsRun) -> Vec<(String, AccessibilityNodeId, bool)> {
 /// A link whose glyphs are all hidden is read as the text it is, in the node it had as a link, so
 /// the nodes behind it keep theirs; the ellipsis is its place. One the edge of the box cuts off is
 /// read so too.
-pub(super) fn harness_paragraph_reads_a_hidden_link_in_its_place() {
+#[test]
+fn harness_paragraph_reads_a_hidden_link_in_its_place() {
     let lane = InteractionLane::try_new().expect("interaction lane");
     let text = TextSpan::new("read ")
         .with_child(TextSpan::new("the terms").with_link("app://terms"))
@@ -439,7 +444,8 @@ pub(super) fn harness_paragraph_reads_a_hidden_link_in_its_place() {
 
 /// `Visible` and `Clip` lay a text out alike, so a change between them only paints it again, and has
 /// it read again where it has links: the overflow says which of them are read as links.
-pub(super) fn harness_paragraph_reads_its_links_again_for_another_overflow() {
+#[test]
+fn harness_paragraph_reads_its_links_again_for_another_overflow() {
     let lane = InteractionLane::try_new().expect("interaction lane");
     let linked =
         TextSpan::new("read ").with_child(TextSpan::new("the terms").with_link("app://terms"));
@@ -455,7 +461,8 @@ pub(super) fn harness_paragraph_reads_its_links_again_for_another_overflow() {
 
 /// The listener hears which links the box shows: none that an ellipsis stands for or the edge of
 /// the box cuts off whole. A text that turns from `Visible` to `Clip` keeps its layout and says so.
-pub(super) fn harness_paragraph_tells_the_links_its_box_shows() {
+#[test]
+fn harness_paragraph_tells_the_links_its_box_shows() {
     let text = TextSpan::new("")
         .with_child(TextSpan::new("first").with_link("app://first"))
         .with_child(TextSpan::new(" and some words and then the "))
@@ -494,7 +501,8 @@ pub(super) fn harness_paragraph_tells_the_links_its_box_shows() {
 /// high as what is shown of its line, and stands at the side of the box while some of the character
 /// it is beside is shown, white space that hangs there aside; one of which nothing is shown keeps its
 /// place outside. No point finds a line below the box.
-pub(super) fn harness_paragraph_shows_its_carets_in_its_box() {
+#[test]
+fn harness_paragraph_shows_its_carets_in_its_box() {
     let near = |one: f64, other: f64| (one - other).abs() < 0.01;
     let line = natural(&TextSpan::new("alpha")).height;
     let words = "alpha beta gamma delta";
@@ -622,7 +630,8 @@ pub(super) fn harness_paragraph_shows_its_carets_in_its_box() {
 /// the one after the caret where it starts its line, an ellipsis whole, and never one that other
 /// text keeps apart from the caret. A caret a rounding past the side stands at it, and a character
 /// of which a rounding is shown is not shown.
-pub(super) fn harness_paragraph_shows_a_caret_at_the_side_that_cuts_its_character() {
+#[test]
+fn harness_paragraph_shows_a_caret_at_the_side_that_cuts_its_character() {
     let hebrew = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}";
     let line = natural(&TextSpan::new("alpha")).height;
     let caret = |text: &str, direction, overflow, most: Size, position| {
@@ -699,7 +708,8 @@ pub(super) fn harness_paragraph_shows_a_caret_at_the_side_that_cuts_its_characte
 
 /// A box too low for all lines keeps those that fit with an ellipsis, and every value predicts
 /// the size and the baseline it commits there.
-pub(super) fn harness_paragraph_predicts_its_layout_in_a_low_box() {
+#[test]
+fn harness_paragraph_predicts_its_layout_in_a_low_box() {
     let text = TextSpan::new("several words that take more than two lines of a narrow box");
     let line = natural(&text).height;
     let narrow = natural(&TextSpan::new("several words")).width;
@@ -826,7 +836,8 @@ fn keeping_the_words_of_korean_lays_the_paragraph_out_again() {
 
 /// A box cuts its text where an ellipsis stands for some of it, the line limit drops some or the
 /// edge clips some: not where the text is drawn past the box, nor where only white space is.
-pub(super) fn harness_paragraph_is_cut_by_what_leaves_some_of_it_out() {
+#[test]
+fn harness_paragraph_is_cut_by_what_leaves_some_of_it_out() {
     let text = TextSpan::new("alpha beta gamma");
     let whole = natural(&text);
     let narrow = Size::new(whole.width / 2.0, whole.height);
@@ -873,7 +884,8 @@ pub(super) fn harness_paragraph_is_cut_by_what_leaves_some_of_it_out() {
 /// The listener hears whether the text is cut from the first layout and from each that changes it,
 /// a turn from `Visible` to `Clip` included, which keeps the lines. One set later hears it too, and
 /// one taken away hears nothing more.
-pub(super) fn harness_paragraph_tells_whether_it_is_cut() {
+#[test]
+fn harness_paragraph_tells_whether_it_is_cut() {
     let listener = || {
         let heard = Rc::new(RefCell::new(Vec::new()));
         let listener = TextCutListener::new({

@@ -3,7 +3,8 @@
 use flui_foundation::geometry::{Matrix4, Offset, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_rendering::layout::{
-    BoxLayout, Cx, Hooks, Kept, KidsOf, Line, One, Presented, Render, RenderConfig, Room, Shown,
+    BoxLayout, Hooks, Kept, KidsOf, LaidOutNode, LayoutContext, Line, One, Presented, Render,
+    RenderConfig, Room,
 };
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::{RenderResult, RenderUpdateImpact};
@@ -68,12 +69,12 @@ impl RenderRotatedBox {
 
 /// The turn about the centre of the child, which is brought to the centre of the box; nothing to
 /// turn without a child.
-fn turned_about_centre(shown: &Shown<'_, RenderRotatedBox>) -> Option<Presented> {
-    let size = shown.size;
-    let child = shown.child_rect()?.size();
+fn turned_about_centre(laid_out_node: &LaidOutNode<'_, RenderRotatedBox>) -> Option<Presented> {
+    let size = laid_out_node.size;
+    let child = laid_out_node.child_rect()?.size();
     Some(Presented::through(
         Matrix4::translation(size.width / 2.0, size.height / 2.0, 0.0)
-            * Matrix4::quarter_turns(shown.node.quarter_turns)
+            * Matrix4::quarter_turns(laid_out_node.node.quarter_turns)
             * Matrix4::translation(-child.width / 2.0, -child.height / 2.0, 0.0),
     ))
 }
@@ -106,7 +107,7 @@ impl BoxLayout for RenderRotatedBox {
         &self,
         room: Room,
         child: KidsOf<'_, Self>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         let Some(child) = child else {
             return Ok(room.clamp(Size::ZERO));

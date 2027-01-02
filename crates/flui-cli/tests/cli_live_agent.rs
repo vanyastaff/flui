@@ -26,6 +26,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::cli_agent::Mcp;
+use crate::harness::flui_process;
+pub(crate) use crate::harness::repo_root;
 
 /// How long the app may take to build and answer the agent: `run.app.start`
 /// comes before the build on the desktop, and a cold build of the counter
@@ -37,17 +39,9 @@ const LAUNCH: Duration = Duration::from_mins(45);
 const SETTLE: Duration = Duration::from_secs(120);
 
 pub(crate) fn flui() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_flui"));
+    let mut command = flui_process();
     command.env("NO_COLOR", "1");
     command
-}
-
-pub(crate) fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("BUG: crates/flui-cli sits two levels under the workspace root")
-        .to_path_buf()
 }
 
 /// The target directory the counter's desktop scenarios build into, held for one of them: under
@@ -596,8 +590,8 @@ fn an_edited_counter_keeps_its_count_across_two_images() {
             1,
         )
         .replacen(
-            "                    SizedBox::height(16.0),\n                    Text::new(count",
-            "                    swatch::swatch(),\n                    swatch::padded(),\n                    SizedBox::height(16.0),\n                    Text::new(count",
+            "                SizedBox::height(16.0),\n                Text::new(count",
+            "                swatch::swatch(),\n                swatch::padded(),\n                SizedBox::height(16.0),\n                Text::new(count",
             1,
         );
     assert!(
@@ -737,20 +731,13 @@ fn an_edited_counter_keeps_its_count_across_two_images() {
     // restart, which runs its entry and composes a new application, so the count starts over.
     let edited = "Pushed since the restart:";
     let source = std::fs::read_to_string(&lib).expect("read the counter's library");
-    let reshaped = source
-        .replacen(&label, edited, 1)
-        .replacen(
-            "    count: Signal<usize>,\n}",
-            "    count: Signal<usize>,\n    pub step: u8,\n}",
-            1,
-        )
-        .replacen(
-            "count: ctx.signal(0),",
-            "count: ctx.signal(0),\n            step: 1,",
-            1,
-        );
+    let reshaped = source.replacen(&label, edited, 1).replacen(
+        "count: Signal<usize>,\n) ->",
+        "count: Signal<usize>,\n    #[state(1)] _step: u8,\n) ->",
+        1,
+    );
     assert!(
-        reshaped.contains("pub step: u8") && reshaped.contains("step: 1,"),
+        reshaped.contains("_step: u8"),
         "the counter's state takes the new field"
     );
     std::fs::write(&lib, reshaped).expect("save the edit");

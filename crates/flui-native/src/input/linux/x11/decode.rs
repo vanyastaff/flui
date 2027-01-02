@@ -190,6 +190,8 @@ pub fn modifiers_of_mask(mask: u32) -> Modifiers {
             XkbModifier::Mod2 => 0x10,
             XkbModifier::Mod4 => 0x40,
             XkbModifier::Mod5 => 0x80,
+            // ScrollLock has no fixed bit in the X11 core modifier mask.
+            XkbModifier::ScrollLock => return false,
         };
         mask & bit != 0
     })
@@ -205,6 +207,16 @@ pub enum AxisLabel {
     TiltX,
     /// `Abs Tilt Y`.
     TiltY,
+    /// `Abs Distance` (stylus hover height).
+    Distance,
+    /// `Abs Wheel` (stylus airbrush / tangential wheel).
+    Wheel,
+    /// `Abs Rotation` / `Abs Z` (stylus barrel rotation).
+    Rotation,
+    /// `Abs MT Touch Major`.
+    TouchMajor,
+    /// `Abs MT Touch Minor`.
+    TouchMinor,
     /// Anything else.
     Other,
 }
@@ -269,7 +281,7 @@ pub struct HierarchyInfo {
 
 /// Which kind of device a hierarchy change takes away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Gone {
+enum RemovedDevice {
     Master,
     Slave,
 }
@@ -295,16 +307,16 @@ impl HierarchyInfo {
     /// What the change takes away, if it takes this device: a removal
     /// says which kind in its flag, and a disabled device, which the
     /// server still lists, in its use.
-    fn gone(self) -> Option<Gone> {
+    fn removed_device(self) -> Option<RemovedDevice> {
         if self.flags & Self::MASTER_REMOVED != 0 {
-            Some(Gone::Master)
+            Some(RemovedDevice::Master)
         } else if self.flags & Self::SLAVE_REMOVED != 0 {
-            Some(Gone::Slave)
+            Some(RemovedDevice::Slave)
         } else if self.flags & Self::DEVICE_DISABLED != 0 {
             Some(if self.device_use == Self::MASTER_POINTER {
-                Gone::Master
+                RemovedDevice::Master
             } else {
-                Gone::Slave
+                RemovedDevice::Slave
             })
         } else {
             None
@@ -316,7 +328,7 @@ impl HierarchyInfo {
     fn arrived(self) -> bool {
         let brought =
             Self::MASTER_ADDED | Self::SLAVE_ADDED | Self::DEVICE_ENABLED | Self::SLAVE_ATTACHED;
-        self.flags & brought != 0 && self.gone().is_none()
+        self.flags & brought != 0 && self.removed_device().is_none()
     }
 }
 
@@ -368,7 +380,7 @@ pub struct Target {
 
 /// A slave pointer the decoder knows.
 #[derive(Debug, Clone)]
-struct Known {
+struct KnownPointer {
     role: DeviceRole,
     /// Its label, for a touch screen or a pen; a cursor's contacts are
     /// its master's.
@@ -409,7 +421,7 @@ struct Master {
 /// What one event delivers: each input with the surface it belongs to, or
 /// `None` for a device change every window hears.
 #[derive(Debug, Default)]
-pub struct Decoded {
+pub struct DecodedEvent {
     /// The input, in order, each tagged with its target surface (`None` for
     /// a broadcast device change).
     pub inputs: Vec<(Option<NativeSurface>, PlatformInput)>,
@@ -443,7 +455,7 @@ pub struct X11Pointers {
     contacts: ContactRegistry,
     /// The earlier motions of a move, in buffers kept from one to the next.
     batch: MoveBatch,
-    devices: FxHashMap<XiSlave, Known>,
+    devices: FxHashMap<XiSlave, KnownPointer>,
     masters: FxHashMap<XiMaster, Master>,
     /// The last value of each scroll valuator, by device and number.
     scrolled: FxHashMap<(XiSlave, u16), f64>,
@@ -489,9 +501,9 @@ impl X11Pointers {
     ) -> DeviceChanges {
         let mut out = Vec::new();
         for slave in slaves {
-            if let Some(known) = self.devices.remove(slave) {
+            if let Some(known_pointer) = self.devices.remove(slave) {
                 self.reset_scrolling(*slave);
-                if let Some(label) = known.label {
+                if let Some(label) = known_pointer.label {
                     out.extend(self.remove(label, time));
                 }
             }
@@ -514,10 +526,10 @@ impl X11Pointers {
         let gone_slaves: Vec<XiSlave> = self
             .devices
             .iter()
-            .filter(|(slave, known)| {
+            .filter(|(slave, known_pointer)| {
                 listed(slave.0)
                     .filter(|device| device.pointer)
-                    .is_none_or(|device| role(device) != known.role)
+                    .is_none_or(|device| role(device) != known_pointer.role)
             })
             .map(|(slave, _)| *slave)
             .collect();
@@ -548,13 +560,17 @@ impl X11Pointers {
         mut query: impl FnMut(u16) -> Option<DeviceDescription>,
         time: EventTime,
     ) -> DeviceChanges {
-        let gone = |wanted: Gone| {
+        let gone = |wanted: RemovedDevice| {
             change
                 .iter()
-                .filter(move |info| info.gone() == Some(wanted))
+                .filter(move |info| info.removed_device() == Some(wanted))
         };
-        let slaves: Vec<XiSlave> = gone(Gone::Slave).map(|info| XiSlave(info.id)).collect();
-        let masters: Vec<XiMaster> = gone(Gone::Master).map(|info| XiMaster(info.id)).collect();
+        let slaves: Vec<XiSlave> = gone(RemovedDevice::Slave)
+            .map(|info| XiSlave(info.id))
+            .collect();
+        let masters: Vec<XiMaster> = gone(RemovedDevice::Master)
+            .map(|info| XiMaster(info.id))
+            .collect();
         let mut out = self.removed(&slaves, &masters, time);
         let mut asked = 0;
         for info in change.iter().filter(|info| info.arrived()) {
@@ -583,7 +599,7 @@ impl X11Pointers {
         if self
             .devices
             .get(&slave)
-            .is_some_and(|known| !device.pointer || role(device) != known.role)
+            .is_some_and(|known_pointer| !device.pointer || role(device) != known_pointer.role)
         {
             out.extend(self.removed(&[slave], &[], time));
         }
@@ -600,9 +616,9 @@ impl X11Pointers {
     /// its valuators and scroll valuators from what the event carries,
     /// and its scrolling starts over.
     pub fn classes_changed(&mut self, slave: XiSlave, axes: &[Axis], scrolls: &[ScrollAxis]) {
-        if let Some(known) = self.devices.get_mut(&slave) {
-            known.axes = first_valuators(axes);
-            known.scrolls = first_valuators(scrolls);
+        if let Some(known_pointer) = self.devices.get_mut(&slave) {
+            known_pointer.axes = first_valuators(axes);
+            known_pointer.scrolls = first_valuators(scrolls);
             self.reset_scrolling(slave);
         }
     }
@@ -637,10 +653,10 @@ impl X11Pointers {
             return;
         }
         let slave = XiSlave(device.id);
-        if let Some(known) = self.devices.get_mut(&slave) {
+        if let Some(known_pointer) = self.devices.get_mut(&slave) {
             // The same device: its classes may have changed.
-            known.axes = first_valuators(&device.axes);
-            known.scrolls = first_valuators(&device.scrolls);
+            known_pointer.axes = first_valuators(&device.axes);
+            known_pointer.scrolls = first_valuators(&device.scrolls);
             return;
         }
         if self.is_full() {
@@ -663,7 +679,7 @@ impl X11Pointers {
         }
         self.devices.insert(
             slave,
-            Known {
+            KnownPointer {
                 role,
                 label,
                 axes: first_valuators(&device.axes),
@@ -743,7 +759,7 @@ impl X11Pointers {
         if self
             .devices
             .get(&source)
-            .is_some_and(|known| known.role != DeviceRole::Cursor)
+            .is_some_and(|known_pointer| known_pointer.role != DeviceRole::Cursor)
         {
             return None;
         }
@@ -803,8 +819,8 @@ impl X11Pointers {
     /// cursor. `None` for a device the server has not listed, and for a
     /// touch screen's crossing, which is no contact.
     fn target_of(&self, event: &XiEvent) -> Option<Target> {
-        let known = self.devices.get(&event.source);
-        match known.map(|known| (known.role, known.label)) {
+        let known_pointer = self.devices.get(&event.source);
+        match known_pointer.map(|known_pointer| (known_pointer.role, known_pointer.label)) {
             Some((DeviceRole::Pen(tool), Some(device))) => Some(Target {
                 device,
                 contact: PEN,
@@ -830,36 +846,87 @@ impl X11Pointers {
         }
     }
 
-    /// The pen's sensors in `event`, from the source's valuators.
+    /// The pen or touch sensors in `event`, from the source's valuators.
     fn sensors(&self, event: &XiEvent) -> RawSensors {
-        let Some(known) = self.devices.get(&event.source) else {
+        let Some(known_pointer) = self.devices.get(&event.source) else {
             return RawSensors::default();
         };
-        if !matches!(known.role, DeviceRole::Pen(_)) {
-            return RawSensors::default();
-        }
         let value = |label| {
-            let axis = known.axes.iter().find(|axis| axis.label == label)?;
+            let axis = known_pointer.axes.iter().find(|axis| axis.label == label)?;
             let (_, value) = event
                 .valuators
                 .iter()
                 .find(|(number, _)| *number == axis.number)?;
             Some((*axis, *value))
         };
-        let pressure = value(AxisLabel::Pressure).and_then(|(axis, value)| {
-            let span = axis.max - axis.min;
-            (span.is_finite() && span > 0.0 && value.is_finite())
-                .then(|| ((value - axis.min) / span).clamp(0.0, 1.0))
-        });
-        let tilt = |label| value(label).and_then(|(axis, value)| tilt_degrees(axis, value));
-        let angles = match (tilt(AxisLabel::TiltX), tilt(AxisLabel::TiltY)) {
-            (Some(x), Some(y)) => Some(PenAngles::TiltDegrees { x, y }),
-            _ => None,
+        let normalized_unit = |label| {
+            value(label).and_then(|(axis, value)| {
+                let span = axis.max - axis.min;
+                (span.is_finite() && span > 0.0 && value.is_finite())
+                    .then(|| ((value - axis.min) / span).clamp(0.0, 1.0))
+            })
         };
-        RawSensors {
-            pressure,
-            angles,
-            ..RawSensors::default()
+        match known_pointer.role {
+            DeviceRole::Pen(_) => {
+                let pressure = normalized_unit(AxisLabel::Pressure);
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "the f32 sensor representation"
+                )]
+                let hover_distance = normalized_unit(AxisLabel::Distance).map(|v| v as f32);
+                let tangential_pressure = value(AxisLabel::Wheel).and_then(|(axis, value)| {
+                    let span = axis.max - axis.min;
+                    (span.is_finite() && span > 0.0 && value.is_finite())
+                        .then(|| (((value - axis.min) / span) * 2.0 - 1.0).clamp(-1.0, 1.0))
+                });
+                let twist_degrees = value(AxisLabel::Rotation).and_then(|(axis, value)| {
+                    let span = axis.max - axis.min;
+                    if span.is_finite() && span > 0.0 && value.is_finite() {
+                        let deg = ((value - axis.min) / span) * 360.0;
+                        let wrapped = deg.rem_euclid(360.0);
+                        Some(if wrapped >= 360.0 { 0.0 } else { wrapped })
+                    } else {
+                        None
+                    }
+                });
+                let tilt = |label| value(label).and_then(|(axis, value)| tilt_degrees(axis, value));
+                let angles = match (tilt(AxisLabel::TiltX), tilt(AxisLabel::TiltY)) {
+                    (Some(x), Some(y)) => Some(PenAngles::TiltDegrees { x, y }),
+                    _ => None,
+                };
+                RawSensors {
+                    pressure,
+                    tangential_pressure,
+                    angles,
+                    twist_degrees,
+                    hover_distance,
+                    contact_size: None,
+                }
+            }
+            DeviceRole::Touchscreen => {
+                let pressure = normalized_unit(AxisLabel::Pressure);
+                let contact_size =
+                    match (value(AxisLabel::TouchMajor), value(AxisLabel::TouchMinor)) {
+                        (Some((_, major)), Some((_, minor)))
+                            if major.is_finite()
+                                && minor.is_finite()
+                                && major >= 0.0
+                                && minor >= 0.0 =>
+                        {
+                            Some((major, minor))
+                        }
+                        (Some((_, major)), None) if major.is_finite() && major >= 0.0 => {
+                            Some((major, major))
+                        }
+                        _ => None,
+                    };
+                RawSensors {
+                    pressure,
+                    contact_size,
+                    ..RawSensors::default()
+                }
+            }
+            DeviceRole::Cursor => RawSensors::default(),
         }
     }
 
@@ -909,29 +976,29 @@ impl X11Pointers {
         surface: NativeSurface,
         scale: DevicePixelRatio,
         event: &XiEvent,
-    ) -> Decoded {
-        let mut decoded = Decoded::default();
+    ) -> DecodedEvent {
+        let mut decoded_event = DecodedEvent::default();
         if event.emulated {
-            return decoded;
+            return decoded_event;
         }
         if matches!(
             event.action,
             XiAction::PinchBegin | XiAction::PinchUpdate { .. } | XiAction::PinchEnd { .. }
         ) {
-            self.pinch(surface, scale, event, &mut decoded.inputs);
-            return decoded;
+            self.pinch(surface, scale, event, &mut decoded_event.inputs);
+            return decoded_event;
         }
         if matches!(
             event.action,
             XiAction::SwipeBegin | XiAction::SwipeUpdate { .. } | XiAction::SwipeEnd { .. }
         ) {
-            self.swipe(surface, scale, event, &mut decoded.inputs);
-            return decoded;
+            self.swipe(surface, scale, event, &mut decoded_event.inputs);
+            return decoded_event;
         }
         let Some(target) = self.target_of(event) else {
-            return decoded;
+            return decoded_event;
         };
-        let out = &mut decoded.inputs;
+        let out = &mut decoded_event.inputs;
         if target.kind != PointerKind::Touch {
             self.switch_contact(event, surface, scale, target, out);
         }
@@ -972,7 +1039,7 @@ impl X11Pointers {
             }
             XiAction::Enter => {
                 self.reset_scrolling(event.source);
-                decoded.hover = Some(true);
+                decoded_event.hover = Some(true);
                 self.assemble(&read(ReadingAction::Enter), out);
                 self.inside.insert(key);
             }
@@ -984,7 +1051,7 @@ impl X11Pointers {
                 if grabbed && pressed {
                     self.assemble(&read(ReadingAction::Cancel(NativeCancel::Platform)), out);
                 }
-                decoded.hover = Some(false);
+                decoded_event.hover = Some(false);
                 self.assemble(&read(ReadingAction::Leave), out);
                 self.inside.remove(&key);
                 if let Some(master) = self.masters.get_mut(&event.master) {
@@ -1005,11 +1072,11 @@ impl X11Pointers {
             | XiAction::SwipeUpdate { .. }
             | XiAction::SwipeEnd { .. } => {}
         }
-        decoded
+        decoded_event
     }
 
     /// What `motions`, one pointer's run over the window `surface`
-    /// (the loop's `Heard`: one device and source, nothing between
+    /// (the loop's `CoalescedEvent`: one device and source, nothing between
     /// them, oldest first), deliver there: one move at the last position,
     /// which carries the earlier ones as the positions it passed through,
     /// so a burst costs its window one move. A motion that carries
@@ -1358,14 +1425,16 @@ impl X11Pointers {
     /// Whether `event` carries a value of one of its source's scroll
     /// valuators.
     fn carries_scrolling(&self, event: &XiEvent) -> bool {
-        self.devices.get(&event.source).is_some_and(|known| {
-            known.scrolls.iter().any(|axis| {
-                event
-                    .valuators
-                    .iter()
-                    .any(|(number, _)| *number == axis.number)
+        self.devices
+            .get(&event.source)
+            .is_some_and(|known_pointer| {
+                known_pointer.scrolls.iter().any(|axis| {
+                    event
+                        .valuators
+                        .iter()
+                        .any(|(number, _)| *number == axis.number)
+                })
             })
-        })
     }
 
     /// Scroll by the source's scroll valuators in `event`.
@@ -1376,11 +1445,11 @@ impl X11Pointers {
         target: Target,
         out: &mut Vec<(Option<NativeSurface>, PlatformInput)>,
     ) {
-        let Some(known) = self.devices.get(&event.source) else {
+        let Some(known_pointer) = self.devices.get(&event.source) else {
             return;
         };
-        let mut moves = Vec::with_capacity(known.scrolls.len());
-        for axis in &known.scrolls {
+        let mut moves = Vec::with_capacity(known_pointer.scrolls.len());
+        for axis in &known_pointer.scrolls {
             let Some(&(_, value)) = event
                 .valuators
                 .iter()

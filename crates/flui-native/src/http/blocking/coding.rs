@@ -19,7 +19,7 @@ pub(crate) enum Decodes {
 
 /// What a request offered, and so what becomes of the coding its answer names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Offered {
+pub(super) enum CodingOffer {
     /// What the system decodes, before the client sees it.
     BySystem,
     /// Gzip, which the client decodes.
@@ -33,19 +33,19 @@ pub(super) enum Offered {
 ///
 /// A range and a `HEAD` are asked for uncoded: they count the bytes that are
 /// sent, which for a coded body are not the document's.
-pub(super) fn offer(request: &mut HttpRequest, decodes: Decodes) -> Offered {
+pub(super) fn offer(request: &mut HttpRequest, decodes: Decodes) -> CodingOffer {
     request.headers.remove(ACCEPT_ENCODING);
     let uncoded = request.method == Method::Head || request.headers.get("range").is_some();
-    let (named, offered) = match decodes {
+    let (named, coding_offer) = match decodes {
         // A system decodes what comes, asked for or not.
-        Decodes::System if uncoded => ("identity", Offered::BySystem),
-        Decodes::System => return Offered::BySystem,
-        Decodes::Client if uncoded => ("identity", Offered::Nothing),
-        Decodes::Client => ("gzip", Offered::Gzip),
+        Decodes::System if uncoded => ("identity", CodingOffer::BySystem),
+        Decodes::System => return CodingOffer::BySystem,
+        Decodes::Client if uncoded => ("identity", CodingOffer::Nothing),
+        Decodes::Client => ("gzip", CodingOffer::Gzip),
     };
     request.headers.append(
         HeaderName::try_new(ACCEPT_ENCODING).expect("BUG: a header's name is a token"),
         HeaderValue::try_new(named).expect("BUG: a coding's name is a header value"),
     );
-    offered
+    coding_offer
 }

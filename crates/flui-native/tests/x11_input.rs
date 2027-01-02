@@ -18,10 +18,10 @@ use flui_platform::input::keyboard::{
     Code, Key, KeyEvent, KeyPress, KeyState, Modifiers, NamedKey,
 };
 use flui_platform::input::pointer::{ButtonChange, PointerEvent};
+use flui_platform::testing::RecordingWindowHandler;
 use flui_platform::{Cursor, PlatformInput, UnsupportedReason, WindowCommand};
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_conformance::WindowFixture as _;
-use flui_testing::window_handler::RecordingWindowHandler;
 use x11rb::connection::Connection as _;
 use x11rb::protocol::xproto::{
     BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt as _, KEY_PRESS_EVENT,
@@ -584,7 +584,10 @@ impl flui_platform::WindowHandler for PanicsAtTheRelease {
         self.0.state_changed();
     }
 
-    fn frame_requested(&self, request: flui_platform::FrameRequest) -> flui_platform::FrameOutcome {
+    fn frame_requested(
+        &self,
+        request: flui_platform::FrameRequest,
+    ) -> flui_platform::FrameRequestOutcome {
         self.0.frame_requested(request)
     }
 
@@ -1542,11 +1545,11 @@ fn an_xtest_drag_from_the_window_drops_on_another_client() {
     use std::num::NonZeroU64;
 
     use flui_foundation::{DragSessionId, IdMint, UiRuntimeId};
-    use flui_platform::transfer::data::{
-        RepresentationDescriptor, TransferActions, TransferFormat, TransferPayload,
-    };
     use flui_platform::transfer::drag::{
         DragSessionKey, OsDragEnd, OsDragRequest, OsDragTerms, ProcessNonce,
+    };
+    use flui_platform::transfer::{
+        RepresentationDescriptor, TransferActions, TransferFormat, TransferPayload,
     };
 
     park_pointer();
@@ -1653,11 +1656,11 @@ fn an_xtest_escape_cancels_a_drag_after_the_focus_moved() {
     use std::num::NonZeroU64;
 
     use flui_foundation::{DragSessionId, IdMint, UiRuntimeId};
-    use flui_platform::transfer::data::{
-        RepresentationDescriptor, TransferActions, TransferFormat, TransferPayload,
-    };
     use flui_platform::transfer::drag::{
         DragSessionKey, OsDragEnd, OsDragRequest, OsDragTerms, ProcessNonce,
+    };
+    use flui_platform::transfer::{
+        RepresentationDescriptor, TransferActions, TransferFormat, TransferPayload,
     };
 
     park_pointer();

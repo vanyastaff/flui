@@ -516,7 +516,7 @@ fn closing_during_composition_commits_before_detached() {
     let application =
         Application::new().config(AppConfig::new().exit_policy(ExitPolicy::OnLastWindowClosed));
     let platform = flui_native::testing::HeadlessPlatform::new().with_text_store_host(|| {
-        flui_testing::text_store_host::RecordingTextStoreHost::new()
+        flui_platform::testing::RecordingTextStoreHost::new()
             as Rc<dyn flui_platform::text::store::TextStoreHost>
     });
     let run = HeadlessRun::start_on(application, field, platform);
@@ -918,7 +918,7 @@ fn session_end_commits_composition_before_the_flush() {
     let store = flui_interaction::testing::InMemoryTextStore::new("ab");
     let seen: SeenAtDetached = Rc::new(RefCell::new(None));
     let platform = flui_native::testing::HeadlessPlatform::new().with_text_store_host(|| {
-        flui_testing::text_store_host::RecordingTextStoreHost::new()
+        flui_platform::testing::RecordingTextStoreHost::new()
             as Rc<dyn flui_platform::text::store::TextStoreHost>
     });
     let running = Rc::new(std::cell::Cell::new(None));
@@ -990,7 +990,7 @@ fn a_notify_only_session_end_leaves_the_application_running() {
     let platform = flui_native::testing::HeadlessPlatform::new()
         .with_session_end_support(flui_platform::SessionEndSupport::NotifyOnly)
         .with_text_store_host(|| {
-            flui_testing::text_store_host::RecordingTextStoreHost::new()
+            flui_platform::testing::RecordingTextStoreHost::new()
                 as Rc<dyn flui_platform::text::store::TextStoreHost>
         });
     let run = HeadlessRun::start_on(application, field, platform);
@@ -1035,7 +1035,7 @@ const SPENT_MARGIN: Duration = Duration::from_millis(2_500);
 fn session_end_skips_detached_once_the_notice_spent_the_margin() {
     let seen: SeenAtDetached = Rc::new(RefCell::new(None));
     let platform = flui_native::testing::HeadlessPlatform::new().with_text_store_host(|| {
-        flui_testing::text_store_host::RecordingTextStoreHost::new()
+        flui_platform::testing::RecordingTextStoreHost::new()
             as Rc<dyn flui_platform::text::store::TextStoreHost>
     });
     let running = Rc::new(std::cell::Cell::new(None));

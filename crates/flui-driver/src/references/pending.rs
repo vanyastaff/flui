@@ -67,7 +67,7 @@ pub struct Changes {
 pub struct Change {
     record: Record,
     /// Never empty.
-    held: Vec<Held>,
+    pending_places: Vec<PendingPlace>,
 }
 
 /// The two contents of a reference that a change is between.
@@ -81,7 +81,7 @@ pub(super) struct Contents {
 
 /// Where a change waits, and what holds it there.
 #[derive(Debug)]
-struct Held {
+struct PendingPlace {
     slot: PathBuf,
     /// The test, in the writer's words.
     by: String,
@@ -207,9 +207,9 @@ impl Pending {
                     let by = record.held_by.clone();
                     let change = by_reference.entry(key).or_insert_with(|| Change {
                         record,
-                        held: Vec::new(),
+                        pending_places: Vec::new(),
                     });
-                    change.held.push(Held { slot, by });
+                    change.pending_places.push(PendingPlace { slot, by });
                 }
                 // One that was taken away, or that a run takes away now, is none.
                 Err(_) if !slot.exists() || is_void(&slot) => {}
@@ -323,7 +323,10 @@ impl Pending {
     /// It waits no more, or its record cannot be removed.
     pub fn refuse(&self, change: &Change) -> Result<(), Untaken> {
         self.ask_is_allowed()?;
-        let slots = change.held.iter().map(|held| &held.slot);
+        let slots = change
+            .pending_places
+            .iter()
+            .map(|pending_place| &pending_place.slot);
         let waiting: Vec<_> = slots.filter(|slot| change.is_in(slot)).collect();
         if waiting.is_empty() {
             return Err(Untaken::NotWaiting);
@@ -399,7 +402,10 @@ impl Pending {
     /// Both contents, once everything the hold read is still as it read it.
     fn checked(&self, change: &Change) -> Result<Contents, Untaken> {
         let record = &change.record;
-        let slots = change.held.iter().map(|held| &held.slot);
+        let slots = change
+            .pending_places
+            .iter()
+            .map(|pending_place| &pending_place.slot);
         let slot = slots
             .into_iter()
             .find(|slot| change.is_in(slot))
@@ -507,26 +513,31 @@ impl Change {
 
     /// The tests that left it, each with how long ago where that can be told.
     pub fn held_by(&self) -> impl Iterator<Item = (&str, Option<Duration>)> {
-        (self.held.iter()).map(|held| (&*held.by, age_of(&held.slot.join("change"))))
+        (self.pending_places.iter()).map(|pending_place| {
+            (
+                &*pending_place.by,
+                age_of(&pending_place.slot.join("change")),
+            )
+        })
     }
 
     /// The file of what the reference would be.
     #[must_use]
     pub fn candidate(&self) -> PathBuf {
-        self.held[0].slot.join(&self.record.file)
+        self.pending_places[0].slot.join(&self.record.file)
     }
 
     /// The picture that marks what differs, where there is one.
     #[must_use]
     pub fn difference(&self) -> Option<PathBuf> {
-        let picture = self.held[0].slot.join("difference.png");
+        let picture = self.pending_places[0].slot.join("difference.png");
         picture.is_file().then_some(picture)
     }
 
     /// The numbers, in the words of the hold, or that they cannot be read.
     #[must_use]
     pub fn summary(&self) -> String {
-        let file = self.held[0].slot.join("summary.txt");
+        let file = self.pending_places[0].slot.join("summary.txt");
         read_whole(&file, MAX_SUMMARY).map_or_else(
             |error| format!("(the numbers cannot be read: {error})"),
             |summary| String::from_utf8_lossy(&summary).into_owned(),
@@ -544,7 +555,7 @@ impl Change {
 
     /// Drops every slot of its reference that would write the same bytes.
     fn drop_all_alike(&self) {
-        let directory = self.held[0].slot.parent();
+        let directory = self.pending_places[0].slot.parent();
         let slots = directory.and_then(|directory| entries(directory).ok());
         for slot in slots.map_or_default(|(slots, _)| slots) {
             let is_alike = Record::read(&slot).is_ok_and(|record| {

@@ -12,19 +12,20 @@ use std::hash::Hash;
 use std::rc::Rc;
 
 use flui_animation::{
-    AnimationController, DrivenController, MotionSpec, Stagger, Vsync, VsyncUpdate,
+    AnimationController, AnimationRegistry, AnimationRegistryUpdate, DrivenController, MotionSpec,
+    Stagger,
 };
 use flui_foundation::{CreationSite, ValueKey, ViewKey};
-use flui_objects::{Placement, PlacementSlot};
+use flui_objects::Placement;
 use flui_rendering::delegates::SliverGridDelegate;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView, StatelessView};
 use flui_view::{BoxedView, IntoView, RebuildHandle, ViewExt, ViewState};
 
-use super::roster::{Entry, ItemBuilder, Items, Shown, Source, merge};
+use super::roster::{BuilderEntry, Entry, ItemBuilder, Items, Source, merge};
 use crate::motion::{Animate, Effects, Transition, Trigger};
 use crate::scroll::sliver_list::wrap_in_repaint_boundary;
 use crate::scroll::{SliverGrid, SliverList};
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 
 /// The per-item extent a list estimates before it measures its items.
 const DEFAULT_ITEM_EXTENT_ESTIMATE: f64 = 48.0;
@@ -253,17 +254,31 @@ impl<T, K: fmt::Debug> fmt::Debug for SliverAnimatedList<T, K> {
     }
 }
 
+/// Shared roster snapshot reused across rebuilds while the roster's order and
+/// membership stay put.
+struct RosterSnapshot<T, K> {
+    entries: Vec<(K, Rc<BuilderEntry<T>>)>,
+    #[expect(
+        clippy::disallowed_types,
+        reason = "keys are the application's item keys"
+    )]
+    index: HashMap<K, usize>,
+}
+
 /// The entries of a [`SliverAnimatedList`], present and leaving, in the
 /// order the sliver shows them, and the clock their slides share.
 pub struct SliverAnimatedListState<T, K> {
     /// Swept during `build`, which takes `&self`, when an exit runs out.
     roster: RefCell<Vec<Entry<T, K>>>,
+    /// Cached snapshot of `roster` for `build`; invalidated whenever `roster`
+    /// changes.
+    snapshot: RefCell<Option<Rc<RosterSnapshot<T, K>>>>,
     /// Advances whenever the roster's order or membership changes; the
     /// sliver animates placement only across a change of it.
     generation: Cell<u64>,
     /// The placement clock, restarted by the sliver's layout.
     clock: DrivenController,
-    vsync: Option<Vsync>,
+    animation_registry: Option<AnimationRegistry>,
     rebuild: RebuildHandle,
     /// Whether the mount frame's staggered entrance still plays for an item
     /// built now.
@@ -311,9 +326,10 @@ where
         let _ = clock.controller().set_value(1.0);
         SliverAnimatedListState {
             roster: RefCell::new(roster),
+            snapshot: RefCell::new(None),
             generation: Cell::new(0),
             clock,
-            vsync: None,
+            animation_registry: None,
             rebuild: ctx.rebuild_handle(),
             entrance_open: Rc::new(Cell::new(staggered)),
         }
@@ -325,16 +341,18 @@ where
     T: 'static,
     K: Clone + Eq + Hash + fmt::Debug + 'static,
 {
-    /// Bind every driver and the clock to `vsync` in one update.
+    /// Bind every active driver and the clock to `animation_registry` in one update.
     fn rebind(&mut self) {
-        let vsync = self.vsync.clone();
+        let animation_registry = self.animation_registry.clone();
         let roster = self.roster.get_mut();
         let clock = &mut self.clock;
-        if let Err(error) = VsyncUpdate::run(|update| {
+        if let Err(error) = AnimationRegistryUpdate::run(|update| {
             for entry in roster.iter_mut() {
-                update.rebind_controller(entry.driver_mut(), vsync.as_ref());
+                if let Some(driver) = entry.active_driver_mut() {
+                    update.rebind_controller(driver, animation_registry.as_ref());
+                }
             }
-            update.rebind_controller(clock, vsync.as_ref());
+            update.rebind_controller(clock, animation_registry.as_ref());
         }) {
             tracing::error!(%error, "an animated list lost its frame registry");
         }
@@ -370,7 +388,7 @@ where
                     entry
                 }
                 (Some(mut entry), Source::Ghost) => {
-                    entry.leave();
+                    entry.leave(self.animation_registry.as_ref(), self.rebuild.clone());
                     entry
                 }
                 (None, Source::Item(index)) => {
@@ -381,7 +399,7 @@ where
                         &view.motion.transition,
                         true,
                         None,
-                        self.vsync.as_ref(),
+                        self.animation_registry.as_ref(),
                     );
                     entry.watch(self.rebuild.clone());
                     entry
@@ -394,9 +412,11 @@ where
         }
         debug_assert!(by_key.is_empty(), "BUG: the merge dropped an entry");
         *self.roster.get_mut() = next;
+        let stale_snapshot = self.snapshot.get_mut().take();
         if reordered {
             self.bump();
         }
+        drop(stale_snapshot);
     }
 
     /// Mark the roster changed. The generation names no item: the sliver
@@ -413,12 +433,37 @@ where
             .borrow_mut()
             .extract_if(.., |entry| entry.is_gone())
             .collect();
-        if !gone.is_empty() {
+        let stale_snapshot = if gone.is_empty() {
+            None
+        } else {
             self.bump();
-        }
+            self.snapshot.borrow_mut().take()
+        };
         // Dropped once the roster is available again: an item's destructor is
         // user code. Each entry withdraws its driver even during an unwind.
+        drop(stale_snapshot);
         drop(gone);
+    }
+
+    fn snapshot(&self) -> Rc<RosterSnapshot<T, K>> {
+        if let Some(cached) = self.snapshot.borrow().as_ref() {
+            return Rc::clone(cached);
+        }
+        let roster = self.roster.borrow();
+        let mut entries = Vec::with_capacity(roster.len());
+        #[expect(
+            clippy::disallowed_types,
+            reason = "keys are the application's item keys"
+        )]
+        let mut index = HashMap::with_capacity(roster.len());
+        for (pos, entry) in roster.iter().enumerate() {
+            index.insert(entry.key.clone(), pos);
+            entries.push((entry.key.clone(), Rc::clone(&entry.contents)));
+        }
+        drop(roster);
+        let built = Rc::new(RosterSnapshot { entries, index });
+        *self.snapshot.borrow_mut() = Some(Rc::clone(&built));
+        built
     }
 }
 
@@ -431,7 +476,7 @@ where
         for entry in self.roster.get_mut() {
             entry.watch(self.rebuild.clone());
         }
-        self.vsync = VsyncScope::maybe_of(ctx);
+        self.animation_registry = AnimationRegistryScope::maybe_of(ctx);
         self.rebind();
         if self.entrance_open.get() {
             // The mount frame's items play the entrance; anything built
@@ -449,13 +494,13 @@ where
     }
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        self.vsync = VsyncScope::maybe_of(ctx);
+        self.animation_registry = AnimationRegistryScope::maybe_of(ctx);
         self.rebind();
     }
 
     fn did_update_view(&mut self, old: &SliverAnimatedList<T, K>, new: &SliverAnimatedList<T, K>) {
         if old.motion.transition != new.motion.transition {
-            for entry in self.roster.get_mut().iter() {
+            for entry in self.roster.get_mut().iter_mut() {
                 entry.retime(&new.motion.transition);
             }
         }
@@ -466,46 +511,33 @@ where
     fn build(&self, view: &SliverAnimatedList<T, K>, _ctx: &dyn BuildContext) -> impl IntoView {
         self.sweep();
 
-        // One snapshot per build: the closures the sliver keeps read these,
-        // never the roster.
-        let (keys, shown): (Vec<K>, Vec<Rc<Shown<T>>>) = self
-            .roster
-            .borrow()
-            .iter()
-            .map(|entry| (entry.key.clone(), Rc::clone(&entry.shown)))
-            .unzip();
-        let count = shown.len();
-        let slots: Rc<[Rc<PlacementSlot>]> =
-            shown.iter().map(|shown| Rc::clone(&shown.slot)).collect();
-        #[expect(
-            clippy::disallowed_types,
-            reason = "keys are the application's item keys"
-        )]
-        let index: HashMap<K, usize> = keys
-            .iter()
-            .enumerate()
-            .map(|(index, key)| (key.clone(), index))
-            .collect();
+        // Shared snapshot per roster revision: parent rebuilds reuse it in O(1),
+        // and off-screen items materialize neither drivers nor PlacementSlots.
+        let snapshot = self.snapshot();
+        let count = snapshot.entries.len();
 
         let item = ItemView {
             transition: view.motion.transition.clone(),
             entrance: view.motion.entrance.clone(),
             entrance_open: Rc::clone(&self.entrance_open),
         };
+        let builder_snap = Rc::clone(&snapshot);
         let builder: Rc<dyn Fn(usize) -> Option<BoxedView>> = Rc::new(move |position| {
-            let shown = shown.get(position)?;
-            Some(item.build(&keys[position], shown))
+            let (key, builder_entry) = builder_snap.entries.get(position)?;
+            Some(item.build(key, builder_entry))
         });
+        let find_snap = Rc::clone(&snapshot);
         let find = move |key: &dyn ViewKey| {
             (key as &dyn std::any::Any)
                 .downcast_ref::<ValueKey<K>>()
-                .and_then(|key| index.get(key.value()).copied())
+                .and_then(|key| find_snap.index.get(key.value()).copied())
         };
         let placement = view.motion.placement.clone().map(|motion| {
-            Placement::new(
+            let slot_snap = Rc::clone(&snapshot);
+            Placement::from_fn(
                 self.clock.controller().clone(),
                 motion,
-                slots,
+                move |idx| slot_snap.entries.get(idx).map(|(_, entry)| entry.slot()),
                 self.generation.get(),
             )
         });
@@ -533,8 +565,10 @@ where
     }
 
     fn dispose(&mut self) {
+        let snapshot = self.snapshot.get_mut().take();
         let roster = std::mem::take(self.roster.get_mut());
         self.clock.dispose();
+        drop(snapshot);
         drop(roster);
     }
 }
@@ -547,16 +581,21 @@ struct ItemView {
 }
 
 impl ItemView {
-    fn build<T, K>(&self, key: &K, shown: &Shown<T>) -> BoxedView
+    fn build<T, K>(&self, key: &K, builder_entry: &BuilderEntry<T>) -> BoxedView
     where
         K: Clone + Eq + Hash + fmt::Debug + 'static,
     {
-        let mut child = Animate::transition(self.transition.clone(), shown.view())
-            .trigger(Trigger::Controller(Rc::clone(&shown.progress)))
+        let trigger = if let Some(progress) = builder_entry.progress() {
+            Trigger::Controller(progress)
+        } else {
+            Trigger::Target(1.0)
+        };
+        let mut child = Animate::transition(self.transition.clone(), builder_entry.view())
+            .trigger(trigger)
             .boxed();
         if let Some((effects, stagger)) = &self.entrance {
-            let (index, count) = shown.entrance.unwrap_or((0, 1));
-            let trigger = if self.entrance_open.get() && shown.entrance.is_some() {
+            let (index, count) = builder_entry.entrance.unwrap_or((0, 1));
+            let trigger = if self.entrance_open.get() && builder_entry.entrance.is_some() {
                 Trigger::OnMount
             } else {
                 Trigger::Target(1.0)

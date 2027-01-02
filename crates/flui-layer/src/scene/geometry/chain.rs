@@ -265,7 +265,7 @@ impl Chain {
 
     /// Where `scope`, in the chain's space, lands before any step outside takes it: mapped,
     /// grown by its kernel and the pixels the chain's moving translations carry.
-    pub(super) fn draws(&self, scope: Scope) -> Reach {
+    pub(crate) fn draws(&self, scope: Scope) -> Reach {
         landed(&self.ctm, scope, self.carried)
     }
 
@@ -278,7 +278,7 @@ impl Chain {
 
     /// `out`, cut, spread or grown by the steps outside this chain,
     /// innermost first.
-    pub(super) fn outward(&self, geometry: Geometry<'_>, steps: &Steps, mut out: Reach) -> Reach {
+    pub(crate) fn outward(&self, geometry: Geometry<'_>, steps: &Steps, mut out: Reach) -> Reach {
         let mut next = self.innermost;
         while let Some(at) = next {
             let (step, outward) = steps.get(at);

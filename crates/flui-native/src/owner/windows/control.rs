@@ -361,6 +361,8 @@ pub(crate) struct OwnerSeeds<'a> {
     /// The door to the thread's modal loops, which the owner's queue knocks
     /// at.
     pub(crate) modal: &'a ModalWake,
+    /// Build-gated Win32 DPI entry points shared with the platform's windows.
+    pub(crate) dpi: &'a super::imports::Win32Dpi,
 }
 
 impl OwnerSeeds<'_> {
@@ -487,11 +489,20 @@ impl OwnerControl {
             Rc::clone(&app),
             Arc::downgrade(&signal),
         )));
+        let dpi = windows.upgrade().map_or_else(
+            || {
+                super::imports::Win32Dpi::for_build(
+                    crate::version::gate::windows::WindowsBuild::read(),
+                )
+            },
+            |set| set.dpi(),
+        );
         let seeds = OwnerSeeds {
             signal: &signal,
             app: &app,
             notices: &notices,
             modal: modal_loops.wake(),
+            dpi: &dpi,
         };
         let lifecycle = H::lifecycle(&seeds);
         let preferences = H::preferences(&seeds)?;

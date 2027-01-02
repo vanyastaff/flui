@@ -2,9 +2,10 @@
 //!
 //! `cargo kani -p flui-foundation`, which `weekly.yml` runs, tries every size, alignment and order
 //! these harnesses leave open, where a test tries the ones it draws. Each access is checked to stay
-//! inside a live allocation. The bounds are small, so that a proof ends: three blocks of at most
-//! [`LARGEST`] bytes, aligned to at most 32, one of which grows to three times that. A bound too
-//! small proves a broken allocator too, so a new harness is first seen to fail on a mistake it is for.
+//! inside a live allocation, and `grow` and `shrink` are checked to keep the bytes already written.
+//! The bounds are small, so that a proof ends: three blocks of at most [`LARGEST`] bytes, aligned
+//! to at most 32, one of which grows to three times that. A bound too small proves a broken
+//! allocator too, so each harness is first seen to fail on a mistake it is for.
 
 use std::alloc::{Allocator, Layout};
 use std::mem::ManuallyDrop;
@@ -15,22 +16,50 @@ use super::FrameArena;
 /// The most bytes a block is asked for.
 const LARGEST: usize = 16;
 
+/// Byte pattern stamped at `index` inside a block so `grow` and `shrink` prove byte preservation.
+const fn stamp(tag: u8, index: usize) -> u8 {
+    tag.wrapping_add((index as u8).wrapping_mul(31))
+}
+
 /// A block some owner holds.
 struct Block {
     ptr: NonNull<u8>,
     layout: Layout,
+    tag: u8,
 }
 
 impl Block {
-    /// The block is aligned, and its first and last byte can be written.
-    fn assert_usable(&self) {
-        let Self { ptr, layout } = self;
+    /// The block is aligned, and every byte in it can be written with its deterministic signature.
+    fn write_signature(&self) {
+        let Self { ptr, layout, tag } = *self;
         assert!(ptr.addr().get().is_multiple_of(layout.align()));
-        if layout.size() > 0 {
+        let mut i = 0;
+        while i < layout.size() {
             // SAFETY: the block is `layout.size()` bytes the arena handed out; Kani checks it is.
+            unsafe { ptr.add(i).write(stamp(tag, i)) };
+            i += 1;
+        }
+    }
+
+    /// Asserts the first `preserved` bytes still carry `self.tag`'s signature, and the tail is
+    /// writable. Fails if `copy_nonoverlapping` in `grow` or `shrink` is omitted or short.
+    fn assert_preserved_and_usable(&self, preserved: usize) {
+        let Self { ptr, layout, tag } = *self;
+        assert!(ptr.addr().get().is_multiple_of(layout.align()));
+        assert!(preserved <= layout.size());
+        let mut i = 0;
+        while i < preserved {
+            // SAFETY: `preserved <= layout.size()` lies inside the live block.
+            let actual = unsafe { ptr.add(i).read() };
+            assert!(actual == stamp(tag, i));
+            i += 1;
+        }
+        if layout.size() > preserved {
+            // SAFETY: `preserved` and `layout.size() - 1` lie inside the live block.
             unsafe {
-                ptr.write(1);
-                ptr.add(layout.size() - 1).write(2);
+                ptr.add(preserved).write(stamp(tag, preserved));
+                ptr.add(layout.size() - 1)
+                    .write(stamp(tag, layout.size() - 1));
             }
         }
     }
@@ -52,14 +81,14 @@ fn any_layout(largest: usize, largest_shift: u32) -> Layout {
     Layout::from_size_align(size, 1 << shift).expect("a small layout is one")
 }
 
-fn take(arena: &FrameArena) -> Block {
+fn take(arena: &FrameArena, tag: u8) -> Block {
     let layout = any_layout(LARGEST, 5);
     let ptr = arena
         .allocate(layout)
         .expect("the global allocator gives a chunk")
         .cast();
-    let block = Block { ptr, layout };
-    block.assert_usable();
+    let block = Block { ptr, layout, tag };
+    block.write_signature();
     block
 }
 
@@ -76,22 +105,51 @@ fn opened_arena() -> ManuallyDrop<FrameArena> {
     arena
 }
 
-/// Two blocks are taken, `change` is made to either, and a third is taken: those
-/// still held are apart throughout.
-fn blocks_stay_apart_through(change: impl FnOnce(&FrameArena, Block) -> Block) {
+/// Two blocks are taken and stamped, `change` transforms one and reports how many prefix bytes must
+/// survive, and a third is taken: all live blocks stay disjoint and uncorrupted throughout.
+fn blocks_stay_apart_through(change: impl FnOnce(&FrameArena, Block) -> (Block, usize)) {
     let arena = opened_arena();
-    let (first, second) = (take(&arena), take(&arena));
+    let (first, second) = (take(&arena, 0xA5), take(&arena, 0x5A));
     assert!(first.is_apart_from(&second));
     let (changed, other) = if kani::any() {
         (first, second)
     } else {
         (second, first)
     };
-    let changed = change(&arena, changed);
-    changed.assert_usable();
+    let other_len = other.layout.size();
+    let (changed, preserved) = change(&arena, changed);
+    changed.assert_preserved_and_usable(preserved);
+    other.assert_preserved_and_usable(other_len);
     assert!(changed.is_apart_from(&other));
-    let third = take(&arena);
+    let third = take(&arena, 0x3C);
     assert!(third.is_apart_from(&changed) && third.is_apart_from(&other));
+    changed.assert_preserved_and_usable(preserved);
+    other.assert_preserved_and_usable(other_len);
+}
+
+/// On a fresh `FrameArena::new()`, `capacity` is zero and `base` is dangling: `bump` never hands
+/// out a non-empty block from the dangling pointer, and `allocate` opens a properly aligned chunk
+/// even when `align > CHUNK_ALIGN`.
+#[kani::proof]
+#[kani::unwind(20)]
+fn an_unopened_arena_bumps_nothing_and_opens_aligned() {
+    let arena = ManuallyDrop::new(FrameArena::new());
+    let layout = any_layout(LARGEST, 6);
+    if layout.size() > 0 {
+        assert!(arena.bump(layout).is_none());
+        assert!(arena.cursor.get() == 0);
+    }
+    let ptr = (&*arena)
+        .allocate(layout)
+        .expect("the global allocator gives a chunk")
+        .cast::<u8>();
+    let block = Block {
+        ptr,
+        layout,
+        tag: 0x7E,
+    };
+    block.write_signature();
+    block.assert_preserved_and_usable(layout.size());
 }
 
 /// From any cursor, for any size: a block lies past the cursor and inside the
@@ -117,40 +175,60 @@ fn a_block_lies_past_the_cursor_and_inside_the_chunk() {
 }
 
 #[kani::proof]
-#[kani::unwind(4)]
+#[kani::unwind(20)]
 fn a_free_leaves_the_other_blocks_apart() {
     blocks_stay_apart_through(|arena, block| {
         // SAFETY: the arena handed the block out with this layout, and nobody uses it after.
         unsafe { arena.deallocate(block.ptr, block.layout) };
-        Block {
-            ptr: NonNull::dangling(),
-            layout: Layout::new::<()>(),
-        }
+        (
+            Block {
+                ptr: NonNull::dangling(),
+                layout: Layout::new::<()>(),
+                tag: block.tag,
+            },
+            0,
+        )
     });
 }
 
 #[kani::proof]
-#[kani::unwind(4)]
-fn a_growth_leaves_the_other_blocks_apart() {
+#[kani::unwind(20)]
+fn a_growth_preserves_bytes_and_leaves_other_blocks_apart() {
     blocks_stay_apart_through(|arena, block| {
+        let old_len = block.layout.size();
         let layout = any_layout(3 * LARGEST, 5);
-        kani::assume(layout.size() >= block.layout.size());
+        kani::assume(layout.size() >= old_len);
         // SAFETY: the arena handed the block out with its layout, and the new one is no smaller.
         let grown = unsafe { arena.grow(block.ptr, block.layout, layout) };
         let ptr = grown.expect("the global allocator gives a chunk").cast();
-        Block { ptr, layout }
+        (
+            Block {
+                ptr,
+                layout,
+                tag: block.tag,
+            },
+            old_len,
+        )
     });
 }
 
 #[kani::proof]
-#[kani::unwind(4)]
-fn a_shrink_leaves_the_other_blocks_apart() {
+#[kani::unwind(20)]
+fn a_shrink_preserves_bytes_and_leaves_other_blocks_apart() {
     blocks_stay_apart_through(|arena, block| {
         let layout = any_layout(LARGEST, 5);
         kani::assume(layout.size() <= block.layout.size());
+        let kept = layout.size();
         // SAFETY: the arena handed the block out with its layout, and the new one is no larger.
         let shrunk = unsafe { arena.shrink(block.ptr, block.layout, layout) };
         let ptr = shrunk.expect("the global allocator gives a chunk").cast();
-        Block { ptr, layout }
+        (
+            Block {
+                ptr,
+                layout,
+                tag: block.tag,
+            },
+            kept,
+        )
     });
 }

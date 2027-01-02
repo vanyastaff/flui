@@ -181,6 +181,9 @@ impl Default for AdmissionLimits {
 /// The wakers of the waits on one signal, each removed when its wait ends.
 #[derive(Default)]
 struct Waiters {
+    /// Number of registered wakers, mirrored under `inner` so
+    /// `AdmissionGuard::drop` skips locking the mutex on the uncontended path.
+    count: AtomicUsize,
     inner: flui_foundation::sync::CrossThreadMutex<WaitersInner>,
 }
 
@@ -215,6 +218,7 @@ impl Waiters {
                     let id = inner.next;
                     inner.next += 1;
                     inner.wakers.push((id, waker));
+                    self.count.store(inner.wakers.len(), Ordering::SeqCst);
                     *registration = Some(id);
                     None
                 }
@@ -231,11 +235,13 @@ impl Waiters {
         };
         let removed = {
             let mut inner = self.inner.lock();
-            inner
+            let removed = inner
                 .wakers
                 .iter()
                 .position(|(held, _)| *held == id)
-                .map(|at| inner.wakers.swap_remove(at))
+                .map(|at| inner.wakers.swap_remove(at));
+            self.count.store(inner.wakers.len(), Ordering::SeqCst);
+            removed
         };
         drop(removed);
     }
@@ -245,7 +251,12 @@ impl Waiters {
     /// that panics leaves the rest woken; the first panic is raised once
     /// every one is (ADR-0281).
     fn wake_all(&self) {
-        let waiting = std::mem::take(&mut self.inner.lock().wakers);
+        let waiting = {
+            let mut inner = self.inner.lock();
+            let waiting = std::mem::take(&mut inner.wakers);
+            self.count.store(0, Ordering::SeqCst);
+            waiting
+        };
         let mut first = flui_foundation::panic::FirstPanic::new();
         for (_, waker) in waiting {
             first.contain(|| waker.wake());
@@ -266,26 +277,58 @@ struct Admission {
     window: Arc<Window>,
 }
 
+/// Optional host wake fired after any admission slot is released (`AdmissionGuard::drop`).
+/// Fast-path atomic check avoids locking on the uncontended path when no wake is installed.
+#[derive(Default)]
+struct ReleaseWake {
+    armed: AtomicBool,
+    callback: flui_foundation::sync::CrossThreadMutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl ReleaseWake {
+    fn set(&self, wake: Option<Arc<dyn Fn() + Send + Sync>>) {
+        let previous = {
+            let mut slot = self.callback.lock();
+            self.armed.store(wake.is_some(), Ordering::SeqCst);
+            std::mem::replace(&mut *slot, wake)
+        };
+        drop(previous);
+    }
+
+    fn notify(&self) {
+        if !self.armed.load(Ordering::SeqCst) {
+            return;
+        }
+        let wake = self.callback.lock().clone();
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+}
+
 struct Window {
     in_flight: AtomicUsize,
     limit: usize,
     /// Woken, all of them, when a unit of work leaves the window.
     waiting: Waiters,
+    /// Shared host wake notified when any slot leaves the window.
+    release_wake: Arc<ReleaseWake>,
 }
 
 impl Window {
     fn has_room(&self) -> bool {
-        self.in_flight.load(Ordering::Acquire) < self.limit
+        self.in_flight.load(Ordering::SeqCst) < self.limit
     }
 }
 
 impl Admission {
-    fn new(limit: usize) -> Self {
+    fn new(limit: usize, release_wake: Arc<ReleaseWake>) -> Self {
         Self {
             window: Arc::new(Window {
                 in_flight: AtomicUsize::new(0),
                 limit,
                 waiting: Waiters::default(),
+                release_wake,
             }),
         }
     }
@@ -316,8 +359,7 @@ impl Admission {
         }
     }
 
-    /// Test-only like [`ExecutionServices::in_flight`], its one caller.
-    #[cfg(test)]
+    /// Snapshot of admitted work still in flight on this lane.
     fn in_flight(&self) -> usize {
         self.window.in_flight.load(Ordering::Acquire)
     }
@@ -360,8 +402,13 @@ struct AdmissionGuard {
 
 impl Drop for AdmissionGuard {
     fn drop(&mut self) {
-        self.window.in_flight.fetch_sub(1, Ordering::AcqRel);
-        self.window.waiting.wake_all();
+        self.window.in_flight.fetch_sub(1, Ordering::SeqCst);
+        let mut first = flui_foundation::panic::FirstPanic::new();
+        if self.window.waiting.count.load(Ordering::SeqCst) > 0 {
+            first.contain(|| self.window.waiting.wake_all());
+        }
+        first.contain(|| self.window.release_wake.notify());
+        first.resume();
     }
 }
 
@@ -449,6 +496,7 @@ pub struct ExecutionServices {
     lifecycle: Arc<Lifecycle>,
     compute_admission: Admission,
     io_admission: Admission,
+    release_wake: Arc<ReleaseWake>,
     backend: Backend,
     #[cfg(not(target_arch = "wasm32"))]
     cancel: tokio_util::sync::CancellationToken,
@@ -594,17 +642,30 @@ impl ExecutionServices {
             #[cfg(target_arch = "wasm32")]
             None => Backend::Sequential,
         };
+        let release_wake = Arc::new(ReleaseWake::default());
         Self {
             lifecycle: Arc::new(Lifecycle {
                 accepting: AtomicBool::new(true),
                 stopping: Waiters::default(),
             }),
-            compute_admission: Admission::new(limits.compute),
-            io_admission: Admission::new(limits.io),
+            compute_admission: Admission::new(limits.compute, Arc::clone(&release_wake)),
+            io_admission: Admission::new(limits.io, Arc::clone(&release_wake)),
+            release_wake,
             backend,
             #[cfg(not(target_arch = "wasm32"))]
             cancel: tokio_util::sync::CancellationToken::new(),
         }
+    }
+
+    /// Install or clear a callback invoked outside every internal lock after
+    /// any compute or IO admission slot is released (`AdmissionGuard::drop`).
+    ///
+    /// Hosts that compose [`HostHalf::Complete`](crate::settledness::HostHalf::Complete)
+    /// register their owner-loop wake here so a worker that already woke the
+    /// owner before dropping its admission guard triggers one more turn once
+    /// `in_flight` drops to zero.
+    pub fn set_release_wake(&self, wake: Option<Arc<dyn Fn() + Send + Sync>>) {
+        self.release_wake.set(wake);
     }
 
     /// The root of this loop's cancellation tree. The host's lifecycle layer
@@ -821,9 +882,9 @@ impl ExecutionServices {
     }
 
     /// Work admitted but not yet finished, per lane, `(compute, io)`.
-    /// Diagnostics only — a snapshot, immediately stale.
-    #[cfg(test)]
-    pub(crate) fn in_flight(&self) -> (usize, usize) {
+    /// Snapshot for diagnostics and host-side settledness checks.
+    #[must_use]
+    pub fn in_flight(&self) -> (usize, usize) {
         (
             self.compute_admission.in_flight(),
             self.io_admission.in_flight(),
@@ -1214,6 +1275,7 @@ mod tests {
     // queued deterministic work actually run; it is a no-op for the default
     // pools (their worker threads run the work themselves).
 
+    #[test]
     fn conformance_admission_is_bounded_and_released() {
         // Deterministic backend: queued work does not run until driven, so
         // the admission window fills deterministically.
@@ -1257,6 +1319,7 @@ mod tests {
     /// this thread) still completes immediately. This pins the structural
     /// half of "background work cannot starve frame-required compute"; the
     /// sizing half (`default_compute_worker_count`'s headroom) has no test.
+    #[test]
     fn frame_lane_makes_progress_while_background_lanes_are_saturated() {
         let services = ExecutionServices::with_limits(None, 2, 2);
         // The workers park until the test, passed or failed, drops the senders.
@@ -1299,6 +1362,7 @@ mod tests {
 
     /// The latch clears on unwind: after a driven job panics, a later
     /// drive on the same executor works instead of tripping the guard.
+    #[test]
     fn deterministic_drive_recovers_after_a_panicking_job() {
         let deterministic = DeterministicExecutors::new();
         deterministic
@@ -1331,6 +1395,7 @@ mod tests {
     // `DefaultPools`/`PoolSlot`/tokio are `cfg(not(wasm32))`: wasm32 uses
     // `Backend::Sequential` and builds no pools at all, so there is no
     // pool-start failure to simulate there.
+    #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn pool_start_failure_refuses_the_spawn_and_recovers() {
         let slot = flui_foundation::sync::CrossThreadMutex::new(PoolSlot::NotStarted);
@@ -1363,6 +1428,7 @@ mod tests {
         }
     }
 
+    #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn compaction_preserves_concurrently_admitted_future_and_next_work() {
         let executor = DeterministicExecutors::new();
@@ -1424,6 +1490,7 @@ mod tests {
     /// A full lane keeps its waits pending and wakes each once work leaves
     /// it, past a waiter whose waker panics; a wait polled again holds one
     /// place; the other lane has room meanwhile.
+    #[test]
     fn a_full_lane_wakes_its_waiters_when_work_leaves_it() {
         let deterministic = DeterministicExecutors::new();
         let services = ExecutionServices::with_limits(Some(deterministic.host_executors()), 1, 1);
@@ -1458,6 +1525,7 @@ mod tests {
     /// A wait dropped before the lane has room lets go of its waker at
     /// once, so waits started and abandoned while a lane stays full hold
     /// nothing.
+    #[test]
     fn a_dropped_wait_lets_go_of_its_waker() {
         let deterministic = DeterministicExecutors::new();
         let services = ExecutionServices::with_limits(Some(deterministic.host_executors()), 1, 1);
@@ -1476,6 +1544,7 @@ mod tests {
 
     /// Services dropped without a shutdown end a wait that outlives them,
     /// which then hears they stopped.
+    #[test]
     fn dropped_services_end_a_wait_for_room() {
         let deterministic = DeterministicExecutors::new();
         let services = ExecutionServices::with_limits(Some(deterministic.host_executors()), 1, 1);
@@ -1497,6 +1566,7 @@ mod tests {
     /// Shutdown wakes a wait for room, which then hears it is shutting
     /// down: one waiting on the admission window, and one waiting on a host
     /// pool with no room, whose lifecycle is the host's.
+    #[test]
     fn shutdown_wakes_a_waiter_for_room() {
         struct Full;
         impl HostComputePool for Full {
@@ -1537,53 +1607,6 @@ mod tests {
         assert_eq!(
             poll(&mut host_wait, &host_waker),
             Poll::Ready(Err(SpawnError::ShuttingDown))
-        );
-    }
-
-    #[test]
-    fn execution_lane_matrix() {
-        crate::table_test::run_table(
-            "execution_lane_matrix",
-            &[
-                #[cfg(not(target_arch = "wasm32"))]
-                (
-                    "compaction_preserves_concurrently_admitted_future_and_next_work",
-                    compaction_preserves_concurrently_admitted_future_and_next_work as fn(),
-                ),
-                (
-                    "conformance_admission_is_bounded_and_released",
-                    conformance_admission_is_bounded_and_released as fn(),
-                ),
-                (
-                    "a_full_lane_wakes_its_waiters_when_work_leaves_it",
-                    a_full_lane_wakes_its_waiters_when_work_leaves_it as fn(),
-                ),
-                (
-                    "shutdown_wakes_a_waiter_for_room",
-                    shutdown_wakes_a_waiter_for_room as fn(),
-                ),
-                (
-                    "dropped_services_end_a_wait_for_room",
-                    dropped_services_end_a_wait_for_room as fn(),
-                ),
-                (
-                    "a_dropped_wait_lets_go_of_its_waker",
-                    a_dropped_wait_lets_go_of_its_waker as fn(),
-                ),
-                (
-                    "frame_lane_makes_progress_while_background_lanes_are_saturated",
-                    frame_lane_makes_progress_while_background_lanes_are_saturated as fn(),
-                ),
-                (
-                    "deterministic_drive_recovers_after_a_panicking_job",
-                    deterministic_drive_recovers_after_a_panicking_job as fn(),
-                ),
-                #[cfg(not(target_arch = "wasm32"))]
-                (
-                    "pool_start_failure_refuses_the_spawn_and_recovers",
-                    pool_start_failure_refuses_the_spawn_and_recovers as fn(),
-                ),
-            ],
         );
     }
 }

@@ -12,6 +12,7 @@
   doubles with the contract), [ADR-0081](ADR-0081-workspace-tiers-and-reach-facts.md) (the gates that
   decide which crate can hold a double), [ADR-0210](ADR-0210-two-tier-haptics.md) (the haptics
   double's behaviour)
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 
 ## Context and problem statement
 
@@ -81,7 +82,7 @@ Chosen option: 1.
 `Fake*` in `flui_platform::testing` or `flui_interaction::testing` is not an exception, and one
 in `flui_platform::haptics` would be scanned as production code that a test reaches;
 `FakeHaptics` compiles only under `flui-platform`'s `testing` feature, so a consumer build that
-names it without the feature fails; `stale_haptic_source_plays_on_the_window_actuator` in
+names it without the feature fails; `degradation::tests` in
 `crates/flui-native/src/haptics/degradation/tests.rs` pins the headless receiver.
 
 ## Pros and cons of the options

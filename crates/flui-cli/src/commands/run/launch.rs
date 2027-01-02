@@ -8,7 +8,7 @@ use std::process::Command;
 
 use flui_protocol::overlay::Diagnostics;
 
-use crate::build::util::cargo_messages;
+use crate::build::toolchain::cargo_messages;
 use crate::interrupt::Stop;
 use crate::process_tree::{End, follow_stdout};
 

@@ -57,13 +57,13 @@ fn feed(assembly: &mut SeatAssembly, events: &[SeatEvent]) -> Vec<String> {
     let mut lines = Vec::new();
     for (index, event) in events.iter().enumerate() {
         let ms = 10 + 2 * u32::try_from(index).expect("few events");
-        for routed in assembly.assemble(SeatWire {
+        for input_route in assembly.assemble(SeatWire {
             time: at(ms),
             event: *event,
         }) {
-            let line = match routed {
-                Routed::To(surface, input) => format!("s{} {}", surface.0, describe(&input)),
-                Routed::Everywhere(input) => format!("all {}", describe(&input)),
+            let line = match input_route {
+                InputRoute::To(surface, input) => format!("s{} {}", surface.0, describe(&input)),
+                InputRoute::Everywhere(input) => format!("all {}", describe(&input)),
             };
             lines.push(line);
         }
@@ -437,11 +437,12 @@ fn a_scroll_carries_the_direction_the_compositor_reports() {
         let mut out = Vec::new();
         for (index, event) in wire.into_iter().enumerate() {
             let ms = 10 + 2 * u32::try_from(index).expect("few events");
-            for routed in assembly.assemble(SeatWire {
+            for input_route in assembly.assemble(SeatWire {
                 time: at(ms),
                 event,
             }) {
-                if let Routed::To(_, PlatformInput::Pointer(PointerEvent::Scroll(scroll))) = routed
+                if let InputRoute::To(_, PlatformInput::Pointer(PointerEvent::Scroll(scroll))) =
+                    input_route
                 {
                     out.push(scroll.inversion);
                 }
@@ -981,13 +982,15 @@ fn a_removed_seat_ends_its_pens() {
 #[test]
 fn modifiers_leave_with_the_keyboard() {
     let mut assembly = seated();
-    let modifiers_of_down = |routed: Vec<Routed>| {
-        routed.into_iter().find_map(|routed| match routed {
-            Routed::To(_, PlatformInput::Pointer(PointerEvent::Down(press))) => {
-                Some(press.modifiers)
-            }
-            _ => None,
-        })
+    let modifiers_of_down = |input_routes: Vec<InputRoute>| {
+        input_routes
+            .into_iter()
+            .find_map(|input_route| match input_route {
+                InputRoute::To(_, PlatformInput::Pointer(PointerEvent::Down(press))) => {
+                    Some(press.modifiers)
+                }
+                _ => None,
+            })
     };
     let mut step = |ms, event| {
         assembly.assemble(SeatWire {
@@ -1160,8 +1163,8 @@ fn a_press_keeps_the_serial_it_was_reported_by() {
     let mut presses = Vec::new();
     for (index, event) in events.into_iter().enumerate() {
         let time = at(10 + u32::try_from(index).expect("few events"));
-        for routed in assembly.assemble(SeatWire { time, event }) {
-            let Routed::To(_, input) = routed else {
+        for input_route in assembly.assemble(SeatWire { time, event }) {
+            let InputRoute::To(_, input) = input_route else {
                 continue;
             };
             let events = match input {
@@ -1210,10 +1213,16 @@ fn the_oldest_press_is_forgotten() {
                 pressed,
                 serial,
             });
-            presses.extend(input(button).iter().filter_map(|routed| match routed {
-                Routed::To(_, PlatformInput::Pointer(PointerEvent::Down(down))) => down.press(),
-                _ => None,
-            }));
+            presses.extend(
+                input(button)
+                    .iter()
+                    .filter_map(|input_route| match input_route {
+                        InputRoute::To(_, PlatformInput::Pointer(PointerEvent::Down(down))) => {
+                            down.press()
+                        }
+                        _ => None,
+                    }),
+            );
         }
     }
     let kept = (presses.iter()).filter_map(|press| Some(assembly.press_named(*press)?.serial));
@@ -1265,9 +1274,9 @@ fn overlapping_or_cross_surface_touchpad_gestures_cancel_prior_surface() {
                 }),
             ),
         ] {
-            for routed in send(ms, ev) {
-                if let Routed::To(surface, PlatformInput::Pointer(PointerEvent::PanZoom(pz))) =
-                    routed
+            for input_route in send(ms, ev) {
+                if let InputRoute::To(surface, PlatformInput::Pointer(PointerEvent::PanZoom(pz))) =
+                    input_route
                 {
                     phases.push((surface, pz.phase));
                 }
@@ -1311,7 +1320,7 @@ fn overlapping_or_cross_surface_touchpad_gestures_cancel_prior_surface() {
         let pz: Vec<_> = cross_pinch
             .into_iter()
             .filter_map(|r| match r {
-                Routed::To(s, PlatformInput::Pointer(PointerEvent::PanZoom(p))) => {
+                InputRoute::To(s, PlatformInput::Pointer(PointerEvent::PanZoom(p))) => {
                     Some((s, matches!(p.phase, PanZoomPhase::Cancelled)))
                 }
                 _ => None,
@@ -1348,7 +1357,7 @@ fn overlapping_or_cross_surface_touchpad_gestures_cancel_prior_surface() {
         let sw: Vec<_> = cross_swipe
             .into_iter()
             .filter_map(|r| match r {
-                Routed::To(s, PlatformInput::Pointer(PointerEvent::TouchpadSwipe(ev))) => {
+                InputRoute::To(s, PlatformInput::Pointer(PointerEvent::TouchpadSwipe(ev))) => {
                     Some((s, ev.phase))
                 }
                 _ => None,
@@ -1368,7 +1377,7 @@ fn overlapping_or_cross_surface_touchpad_gestures_cancel_prior_surface() {
         let hd: Vec<_> = cross_hold
             .into_iter()
             .filter_map(|r| match r {
-                Routed::To(s, PlatformInput::Pointer(PointerEvent::TouchpadHold(ev))) => {
+                InputRoute::To(s, PlatformInput::Pointer(PointerEvent::TouchpadHold(ev))) => {
                     Some((s, ev.phase))
                 }
                 _ => None,
@@ -1410,7 +1419,7 @@ fn tool_sensors_reset_on_proximity_out_and_surface_gone() {
     let reenter_moves: Vec<_> = reenter
         .iter()
         .filter_map(|r| match r {
-            Routed::To(_, PlatformInput::Pointer(PointerEvent::Move(m))) => Some(m),
+            InputRoute::To(_, PlatformInput::Pointer(PointerEvent::Move(m))) => Some(m),
             _ => None,
         })
         .collect();
@@ -1435,7 +1444,7 @@ fn tool_sensors_reset_on_proximity_out_and_surface_gone() {
     let gone_moves: Vec<_> = after_gone
         .iter()
         .filter_map(|r| match r {
-            Routed::To(_, PlatformInput::Pointer(PointerEvent::Move(m))) => Some(m),
+            InputRoute::To(_, PlatformInput::Pointer(PointerEvent::Move(m))) => Some(m),
             _ => None,
         })
         .collect();
@@ -1447,4 +1456,51 @@ fn tool_sensors_reset_on_proximity_out_and_surface_gone() {
         gone_moves.iter().all(|m| m.current().pressure.is_none()),
         "re-entering proximity after SurfaceGone must not carry stale pressure"
     );
+}
+
+#[test]
+fn tablet_tool_distance_decodes_and_clamps_overshoot() {
+    let mut assembly = seated();
+    let eraser = |event| SeatEvent::Tool {
+        device: PEN,
+        kind: ERASER,
+        event,
+    };
+    let mut send = |ms: u32, event| {
+        assembly.assemble(SeatWire {
+            time: at(ms),
+            event,
+        })
+    };
+    let _ = send(10, eraser(ToolWire::ProximityIn { surface: WINDOW }));
+    let _ = send(10, eraser(ToolWire::Motion { x: 10.0, y: 20.0 }));
+    let _ = send(10, eraser(ToolWire::Distance(32_768)));
+    let mid = send(10, eraser(ToolWire::Frame));
+    let mid_dist = mid
+        .iter()
+        .find_map(|r| match r {
+            InputRoute::To(_, PlatformInput::Pointer(PointerEvent::Move(m))) => m
+                .current()
+                .hover_distance
+                .map(flui_platform::input::pointer::HoverDistance::get),
+            _ => None,
+        })
+        .expect("hover move with distance");
+    assert!((mid_dist - (32_768.0 / 65_535.0)).abs() < 1e-4);
+
+    // Overshoot past 65_535 clamps to 1.0 instead of cancelling the pen contact.
+    let _ = send(12, eraser(ToolWire::Motion { x: 12.0, y: 20.0 }));
+    let _ = send(12, eraser(ToolWire::Distance(99_999)));
+    let clamped = send(12, eraser(ToolWire::Frame));
+    let max_dist = clamped
+        .iter()
+        .find_map(|r| match r {
+            InputRoute::To(_, PlatformInput::Pointer(PointerEvent::Move(m))) => m
+                .current()
+                .hover_distance
+                .map(flui_platform::input::pointer::HoverDistance::get),
+            _ => None,
+        })
+        .expect("clamped hover move");
+    assert_eq!(max_dist, 1.0_f32);
 }

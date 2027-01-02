@@ -25,6 +25,9 @@ impl BuildOwner {
     /// owner's tree is left with an incomplete mount. A host must not catch
     /// it and keep using this owner's tree.
     pub fn register_global_key(&mut self, key: &dyn ViewKey, element: ElementId) {
+        if !self.owns_element(element) {
+            return;
+        }
         global_key_scope::claim_and_register(
             &mut self.global_key_scope,
             self.owner_tag,

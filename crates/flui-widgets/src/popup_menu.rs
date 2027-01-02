@@ -1202,22 +1202,20 @@ impl MenuRow {
         if !self.marks && self.tail.is_none() {
             return label.boxed();
         }
-        let mut parts: Vec<BoxedView> = Vec::with_capacity(4);
-        if self.marks {
-            let mark = (self.shows.mark() == Some(true))
-                .then(|| words("\u{2713}", TextDirection::Ltr, text.label).boxed());
-            let room = ConstrainedBox::new(BoxConstraints::tight_for(Some(MARK_WIDTH), None));
-            parts.push(match mark {
-                Some(mark) => room.child(Center::new().child(mark)).boxed(),
-                None => room.boxed(),
-            });
-        }
-        parts.push(Expanded::new(label).boxed());
-        if let Some(tail) = &self.tail {
-            parts.push(ConstrainedBox::new(BoxConstraints::tight_for(Some(KEY_GAP), None)).boxed());
-            parts.push(words(tail, TextDirection::Ltr, text.key).boxed());
-        }
-        Row::new(parts).boxed()
+        let space = |width| ConstrainedBox::new(BoxConstraints::tight_for(Some(width), None));
+        let mark = self.marks.then(|| {
+            let room = space(MARK_WIDTH);
+            if self.shows.mark() != Some(true) {
+                return room;
+            }
+            let mark = words("\u{2713}", TextDirection::Ltr, text.label);
+            room.child(Center::new().child(mark))
+        });
+        let keys = self.tail.as_deref().map(|tail| {
+            let keys = words(tail, TextDirection::Ltr, text.key);
+            [space(KEY_GAP).boxed(), keys.boxed()]
+        });
+        Row::new((mark, Expanded::new(label), keys)).boxed()
     }
 }
 

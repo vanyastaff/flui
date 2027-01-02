@@ -32,6 +32,7 @@ use flui_view::{
 use super::system::SystemBar;
 use super::{BarMenu, MenuBar, MenuBarStyle};
 use crate::anchored_box::AnchoredBox;
+use crate::command_modifiers::command_modifiers;
 use crate::interaction::actions::{ActionChain, EnclosingActions, chain_at};
 use crate::interaction::page_actions::{PageMarkScope, PageMarks, ShownMarks};
 use crate::interaction::{
@@ -44,7 +45,6 @@ use crate::navigator::{Navigator, NavigatorHandle, PageRoute};
 use crate::popup_menu::{
     CloseMenu, MenuPanel, MenuSession, Presenter, Submenus, as_the_user_leaves,
 };
-use crate::support::command_modifiers;
 use crate::{
     ColoredBox, Column, ExcludeSemantics, Expanded, Padding, Positioned, Semantics, Stack, Text,
     Wrap,
@@ -58,7 +58,7 @@ pub(super) struct Bar {
     focus: RefCell<Rc<FocusManager>>,
     /// Rebuilds the strip as another menu is open.
     strip: RebuildHandle,
-    shown: RefCell<Shown>,
+    shown: RefCell<MenuBarBuild>,
     /// The menu that is open, or was last.
     open: RefCell<Option<Open>>,
     /// Where the user worked before the strip or a menu took the focus.
@@ -108,7 +108,7 @@ impl User {
 pub(super) type BoundKeys = Rc<[Box<[Vec<SingleActivator>]>]>;
 
 /// What the last build of the bar put together.
-struct Shown {
+struct MenuBarBuild {
     menus: Rc<[BarMenu]>,
     keys: BoundKeys,
     titles: Vec<Title>,
@@ -708,7 +708,7 @@ impl StatefulView for MenuBar {
             navigator,
             focus: RefCell::new(ctx.focus_manager()),
             strip: ctx.rebuild_handle(),
-            shown: RefCell::new(Shown {
+            shown: RefCell::new(MenuBarBuild {
                 menus: Rc::from([]),
                 keys: Rc::from([]),
                 titles: Vec::new(),
@@ -835,24 +835,22 @@ impl ViewState<MenuBar> for MenuBarState {
             content: PageMarkScope::new(Rc::clone(&self.bar.marks), view.child.clone()).boxed(),
             child: Navigator::new(self.bar.navigator.clone()).boxed(),
         };
-        let mut parts: Vec<BoxedView> = Vec::with_capacity(2);
-        if !titles.is_empty() {
-            let strip = Semantics::new()
+        let strip = (!titles.is_empty()).then(|| {
+            Semantics::new()
                 .container(true)
                 .role(SemanticsRole::MenuBar)
                 .child(
-                    Stack::new(vec![
-                        Positioned::fill(self.backdrop(view.style.surface)).boxed(),
-                        Wrap::new(titles).boxed(),
-                    ])
+                    Stack::new((
+                        Positioned::fill(self.backdrop(view.style.surface)),
+                        Wrap::new(titles),
+                    ))
                     // As wide as the strip, where the titles are read from the right.
                     .fit(StackFit::Passthrough),
-                );
-            parts.push(strip.boxed());
-        }
-        parts.push(Expanded::new(content).boxed());
+                )
+        });
+        let column = Column::new((strip, Expanded::new(content)));
         let bar = Rc::clone(&self.bar);
-        Focus::new(Column::new(parts).cross_axis_alignment(CrossAxisAlignment::Stretch))
+        Focus::new(column.cross_axis_alignment(CrossAxisAlignment::Stretch))
             .focus_node(Rc::clone(&self.keys))
             .can_request_focus(false)
             .debug_label("MenuBar")

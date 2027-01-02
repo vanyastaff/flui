@@ -9,9 +9,9 @@ use std::sync::Arc;
 use accesskit::{Action, ActionRequest, Node, NodeId, Rect, Role, TreeId, TreeInfo, TreeUpdate};
 use flui_native::{HostWindow, Platform, WebPlatform};
 use flui_platform::WindowOptions;
+use flui_platform::testing::RecordingWindowHandler;
 use flui_semantics::platform::PlatformAccessibility;
 use flui_testing::window_commands::AdmitAndApply as _;
-use flui_testing::window_handler::RecordingWindowHandler;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_test::wasm_bindgen_test;
 
@@ -201,7 +201,7 @@ extern "C" {
     #[wasm_bindgen(js_name = placeholderLabel)]
     fn placeholder_label() -> Option<String>;
     #[wasm_bindgen(js_name = activatePlaceholder)]
-    fn activate_placeholder();
+    pub(super) fn activate_placeholder();
     #[wasm_bindgen(js_name = semanticsSlot)]
     fn semantics_slot() -> Option<String>;
     #[wasm_bindgen(js_name = focusPlaceholder)]

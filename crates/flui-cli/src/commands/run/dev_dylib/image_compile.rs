@@ -8,7 +8,7 @@
 //! `RUSTC_WRAPPER`. Run with [`RECORD_VARIABLE`] set, `flui` is that wrapper ([`wrap`]): it runs
 //! the command cargo hands it unchanged and, for the one compile that carries the image's `cfg`,
 //! writes the command, its working directory and its environment to the file the variable names.
-//! The next edit of the library's sources runs that command again ([`Recorded::run`]), with
+//! The next edit of the library's sources runs that command again ([`CompileCommand::run`]), with
 //! the same arguments and environment, under the lock cargo takes on the same directory, and
 //! reads rustc's messages as cargo would have read them.
 //!
@@ -36,8 +36,8 @@ use flui_protocol::overlay::Diagnostics;
 use serde::{Deserialize, Serialize};
 
 use super::IMAGE_CFG;
-use crate::build::util::cargo::argument_file;
-use crate::build::util::cargo_messages;
+use crate::build::toolchain::cargo::argument_file;
+use crate::build::toolchain::cargo_messages;
 
 /// The variable that makes `flui` cargo's rustc wrapper, naming the file the image's compile is
 /// recorded in.
@@ -61,7 +61,7 @@ const CARGO_LOCK: &str = ".cargo-lock";
 
 /// The image's compile as cargo ran it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Recorded {
+pub(crate) struct CompileCommand {
     /// The program cargo ran: rustc, or a workspace wrapper whose first argument is rustc.
     program: String,
     /// Its arguments, each as given or, for an argument file cargo wrote (`@file`, which cargo
@@ -84,7 +84,7 @@ enum Argument {
 
 /// What running a recorded compile came to.
 #[derive(Debug)]
-pub(crate) enum Replayed {
+pub(crate) enum CompileReplayOutcome {
     /// The compile wrote `image`, and `dep_info`, the dependency information that names the files
     /// it read, when rustc reported one.
     Built {
@@ -98,7 +98,7 @@ pub(crate) enum Replayed {
     Unavailable(String),
 }
 
-impl Recorded {
+impl CompileCommand {
     /// The compile of `program` with `args` as this process runs it, when it is the image's: its
     /// arguments, an argument file's included, name the image's `cfg`. `None` for any other
     /// compile, for one whose package has a build script, and for an argument or a variable that
@@ -198,12 +198,14 @@ impl Recorded {
     /// Runs the compile again, its argument files written to `scratch`, and answers what it came
     /// to. It runs under the lock cargo takes on the profile's output directory the compile writes
     /// to; a build that holds it, another run's, leaves the image to cargo, which waits.
-    pub(crate) fn run(&self, scratch: &Path) -> Replayed {
+    pub(crate) fn run(&self, scratch: &Path) -> CompileReplayOutcome {
         let Some(lock) = self
             .out_dir()
             .and_then(|out| out.parent().map(|profile| profile.join(CARGO_LOCK)))
         else {
-            return Replayed::Unavailable("the compile names no output directory".to_owned());
+            return CompileReplayOutcome::Unavailable(
+                "the compile names no output directory".to_owned(),
+            );
         };
         let lock = match std::fs::OpenOptions::new()
             .read(true)
@@ -214,14 +216,16 @@ impl Recorded {
         {
             Ok(file) => file,
             Err(error) => {
-                return Replayed::Unavailable(format!(
+                return CompileReplayOutcome::Unavailable(format!(
                     "could not open {}: {error}",
                     lock.display()
                 ));
             }
         };
         if let Err(error) = lock.try_lock() {
-            return Replayed::Unavailable(format!("cargo holds the build directory: {error}"));
+            return CompileReplayOutcome::Unavailable(format!(
+                "cargo holds the build directory: {error}"
+            ));
         }
         let mut command = Command::new(&self.program);
         for (index, arg) in self.args.iter().enumerate() {
@@ -232,7 +236,7 @@ impl Recorded {
                 Argument::File(args) => {
                     let file = scratch.join(format!("image-compile-{index}.args"));
                     if let Err(error) = std::fs::write(&file, args.join("\n")) {
-                        return Replayed::Unavailable(format!(
+                        return CompileReplayOutcome::Unavailable(format!(
                             "could not write {}: {error}",
                             file.display()
                         ));
@@ -253,7 +257,10 @@ impl Recorded {
         let mut rustc = match command.spawn() {
             Ok(rustc) => rustc,
             Err(error) => {
-                return Replayed::Unavailable(format!("could not run {}: {error}", self.program));
+                return CompileReplayOutcome::Unavailable(format!(
+                    "could not run {}: {error}",
+                    self.program
+                ));
             }
         };
         let stderr = rustc
@@ -273,23 +280,27 @@ impl Recorded {
                         .map(move |(_, file)| self.cwd.join(file))
                 };
                 match emitted("link").find(|file| file.to_string_lossy().ends_with(suffix)) {
-                    Some(image) => Replayed::Built {
+                    Some(image) => CompileReplayOutcome::Built {
                         image,
                         dep_info: emitted("dep-info").next(),
                     },
-                    None => Replayed::Unavailable("the compile named no image".to_owned()),
+                    None => {
+                        CompileReplayOutcome::Unavailable("the compile named no image".to_owned())
+                    }
                 }
             }
-            (Ok(read), Ok(status)) if read.errors.kept().is_empty() => Replayed::Unavailable(
-                format!("the compile ended with {status} and reported no error"),
-            ),
-            (Ok(read), Ok(_)) => Replayed::Failed(read.errors),
-            (Err(error), _) => {
-                Replayed::Unavailable(format!("could not read the compile's messages: {error}"))
+            (Ok(read), Ok(status)) if read.errors.kept().is_empty() => {
+                CompileReplayOutcome::Unavailable(format!(
+                    "the compile ended with {status} and reported no error"
+                ))
             }
-            (_, Err(error)) => {
-                Replayed::Unavailable(format!("could not wait for the compile: {error}"))
-            }
+            (Ok(read), Ok(_)) => CompileReplayOutcome::Failed(read.errors),
+            (Err(error), _) => CompileReplayOutcome::Unavailable(format!(
+                "could not read the compile's messages: {error}"
+            )),
+            (_, Err(error)) => CompileReplayOutcome::Unavailable(format!(
+                "could not wait for the compile: {error}"
+            )),
         }
     }
 }
@@ -385,7 +396,7 @@ pub(crate) fn wrap(record: &Path) -> ! {
     };
     let args: Vec<OsString> = args.collect();
     if let Ok(cwd) = std::env::current_dir()
-        && let Some(compile) = Recorded::of(&program, &args, cwd, std::env::vars_os())
+        && let Some(compile) = CompileCommand::of(&program, &args, cwd, std::env::vars_os())
     {
         let _ = compile.write(record);
     }

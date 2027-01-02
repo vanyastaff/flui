@@ -12,8 +12,8 @@ use flui_testing::scenario::gesture::Pointer;
 use flui_testing::scenario::{Gesture, HeldPointer, TestWindow, Tester, WindowSpec, find};
 use flui_view::prelude::*;
 use flui_widgets::scene::{
-    DoubleTap, SceneController, SceneGestures, SceneInput, SceneReading, SceneRoute, SceneRules,
-    SceneStep, SceneStretch, Taken,
+    AppliedStep, DoubleTap, SceneController, SceneGestures, SceneInput, SceneReading, SceneRoute,
+    SceneRules, SceneStep, SceneStretch,
 };
 use flui_widgets::{
     Alternative, AnimatedBuilder, ControlPlacement, ControlSpec, GestureAlternatives,
@@ -21,7 +21,7 @@ use flui_widgets::{
     SizedBox, Text, TickerMode, ZoomIntent,
 };
 
-use crate::nested_scroll::{Probe, Seen};
+use crate::nested_scroll::{Probe, ScrollEvent};
 
 /// A strip that slides sideways between 0 and `end`, and has one size.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,14 +32,14 @@ struct Strip {
 impl SceneRules for Strip {
     type Place = f64;
 
-    fn after(&self, from: f64, step: SceneStep, _view: Size<f64>) -> Option<Taken<f64>> {
+    fn after(&self, from: f64, step: SceneStep, _view: Size<f64>) -> Option<AppliedStep<f64>> {
         let pan = match step {
             SceneStep::Pan(by) | SceneStep::Pinch { pan: by, .. } => by.dx,
             SceneStep::Wheel { .. } => 0.0,
             SceneStep::Notch { .. } | SceneStep::Reading { .. } => return None,
         };
         let place = (from + pan).clamp(0.0, self.end);
-        Some(Taken {
+        Some(AppliedStep {
             place,
             pan: Offset::new(place - from, 0.0),
             log_scale: 0.0,
@@ -339,7 +339,7 @@ pub(crate) fn a_way_of_no_time_ends_in_a_rest() {
 /// ```diff
 /// src/scroll/scene_gestures/controller.rs
 ///          if ahead.is_some() {
-///              self.leads_to(ahead);
+///              self.set_run_target(ahead);
 /// +            self.inner.motion.notify_listeners();
 ///          }
 /// ```
@@ -828,8 +828,8 @@ pub(crate) fn the_end_of_a_fling_is_answered_with_a_newer_way() {
     t.perform(&slide(50.0, 200.0).build());
     assert!(controller.is_moving());
     let home = controller.clone();
-    probe.set_observe(move |seen| {
-        if matches!(seen, Seen::Ended(..)) {
+    probe.set_observe(move |scroll_event| {
+        if matches!(scroll_event, ScrollEvent::Ended(..)) {
             home.go(to(50.0));
         }
     });

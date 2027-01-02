@@ -19,7 +19,7 @@ fn reload_failure(failures: usize, fail_reassemble: bool) {
     }))
     .expect("runtime");
     ui_runtime
-        .attach_root_widget_to_for_test(ui_runtime.presentation_id(), &SizedBox::square(20.0))
+        .attach_root_widget_to(ui_runtime.presentation_id(), &SizedBox::square(20.0))
         .expect("root");
     let window = ui_runtime
         .leased_window(ui_runtime.presentation_id())
@@ -27,7 +27,8 @@ fn reload_failure(failures: usize, fail_reassemble: bool) {
     let sender = ui_runtime.command_sender();
     let frame_sender = sender.clone();
     ui_runtime
-        .presentation_widgets_for_test(ui_runtime.presentation_id())
+        .probe()
+        .widgets(ui_runtime.presentation_id())
         .set_on_need_frame(move || {
             assert!(!fail_reassemble, "reassemble first");
             frame_sender.request_redraw();
@@ -89,28 +90,38 @@ fn reload_failure(failures: usize, fail_reassemble: bool) {
     assert_eq!(delivered.load(Ordering::Relaxed), before + 1);
 }
 
-pub(crate) fn failed_reload_wake_rearms_the_accepted_tail() {
+#[test]
+#[cfg(feature = "hot-reload")]
+fn failed_reload_wake_rearms_the_accepted_tail() {
     reload_failure(1, false);
 }
-pub(crate) fn competing_reload_wakes_preserve_the_first_failure_and_retry() {
+#[test]
+#[cfg(feature = "hot-reload")]
+fn competing_reload_wakes_preserve_the_first_failure_and_retry() {
     reload_failure(2, false);
 }
 
-pub(crate) fn reassemble_failure_keeps_priority_over_a_failed_rearm() {
+#[test]
+#[cfg(feature = "hot-reload")]
+fn reassemble_failure_keeps_priority_over_a_failed_rearm() {
     reload_failure(1, true);
 }
 
-pub(crate) fn reassemble_failure_rearms_the_accepted_tail() {
+#[test]
+#[cfg(feature = "hot-reload")]
+fn reassemble_failure_rearms_the_accepted_tail() {
     reload_failure(0, true);
 }
 
 /// A hot reload renews the scene of every presentation: each one starts a new
 /// lineage with no base the raster side could apply a region to, and the next
 /// frame repaints from the root and is published in full.
-pub(crate) fn a_hot_reload_renews_every_scene_lineage() {
+#[test]
+#[cfg(feature = "hot-reload")]
+fn a_hot_reload_renews_every_scene_lineage() {
     let mut ui_runtime = new_runtime(Arc::new(|| {})).expect("runtime");
     ui_runtime
-        .attach_root_widget_to_for_test(ui_runtime.presentation_id(), &SizedBox::square(20.0))
+        .attach_root_widget_to(ui_runtime.presentation_id(), &SizedBox::square(20.0))
         .expect("root");
     let window: Rc<dyn PlatformWindow> = Rc::new(flui_platform::testing::MockWindow::new());
     let assembled = ui_runtime

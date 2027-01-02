@@ -32,7 +32,7 @@ use flui_engine::{
     Error as EngineError, RasterExecutor, RasterPlacement, RasterSender, SurfaceFactory,
     executor::StepOutcome,
     executor::{
-        FrameOutcome, PainterEpoch, RasterBackend, RasterSendError, SlotId, SlotSize,
+        PainterEpoch, RasterBackend, RasterOutcome, RasterSendError, SlotId, SlotSize,
         SlotVisibility, Ticks,
     },
     surface::SurfaceState,
@@ -41,7 +41,7 @@ use flui_foundation::geometry::DeviceSize;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{FrameEpoch, PresentationAddress};
-use flui_layer::{DamageMode, RasterBase, SurfaceKey, TrackTime};
+use flui_layer::{DamageBaseline, DamageMode, SurfaceKey, TrackTime};
 use flui_platform::{DisplayColor, FramePacing, RedrawRequester, SubpixelOrder, SurfaceTarget};
 use flui_runtime::sink::{TracksDrawn, TracksRedraw};
 
@@ -120,7 +120,7 @@ pub(crate) struct RasterHost {
     factory: RasterFactory,
     placement: RasterPlacement,
     memory_budget: Option<u64>,
-    placed: Option<Placed>,
+    placed: Option<PlacedExecutor>,
     /// The report of the placed executor's device, which the application's
     /// handle reads, shared with the [`SharedRasterHost`].
     device_reports: DeviceReports,
@@ -154,7 +154,7 @@ pub(crate) struct RasterHost {
     snapshot_redraws: Vec<Arc<dyn RedrawRequester>>,
 }
 
-struct Placed {
+struct PlacedExecutor {
     executor: Executor,
     sender: RasterSender,
     surfaces: SurfaceFactory,
@@ -162,7 +162,7 @@ struct Placed {
     /// The popups of those windows that have a surface, in the order they got it.
     popups: Vec<popup_slots::PopupSlot>,
     /// Scratch for a slot's settlements, kept between frames.
-    settlements: Vec<FrameOutcome>,
+    settlements: Vec<RasterOutcome>,
     /// The windows a raster thread's settlement wakes: every attached
     /// window's redraw requester, read by the thread's wake.
     redraws: Redraws,
@@ -292,7 +292,7 @@ struct HostSlot {
     surface_target: Arc<dyn SurfaceTarget>,
     /// The version on screen, which a publication's damage starts from
     /// (ADR-0304 §7). Moved only by a frame the slot showed.
-    base: RasterBase,
+    base: DamageBaseline,
     /// Whether the platform gives the window a surface: `false` from the
     /// platform's release (Android's `Stop` and `TerminateWindow`, a UIKit
     /// scene's backgrounding) until it gives one back. Only then is a
@@ -519,7 +519,7 @@ enum SlotTurn {
     Panicked,
 }
 
-impl Placed {
+impl PlacedExecutor {
     fn new(
         executor: Executor,
         sender: RasterSender,
@@ -570,7 +570,7 @@ impl RasterHost {
     /// window's frames ([`draw_tracks`](Self::draw_tracks)). Never for a raster thread, which
     /// draws its ticks itself.
     pub(super) fn tracks_move(&self, address: PresentationAddress) -> bool {
-        let moves = |placed: &Placed| {
+        let moves = |placed: &PlacedExecutor| {
             let slot = placed.slots.get(&address)?.slot;
             Some(placed.executor.inline()?.tracks_move(slot))
         };

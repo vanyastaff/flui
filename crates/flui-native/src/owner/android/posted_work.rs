@@ -10,7 +10,7 @@
 //! takes would wait forever without the deadline.
 //!
 //! A piece posted while `capacity` wait is refused as `TooMuchPosted`, but
-//! never at once: the refusal is held ([`Admitted::Deferred`]) until a place
+//! never at once: the refusal is held ([`PostOutcome::Deferred`]) until a place
 //! frees (the main thread took a piece, or the deadline took one back), so a
 //! provider that posts again on the refusal finds room instead of spinning
 //! the owner one turn per refusal. The held refusals are as many as the
@@ -46,7 +46,7 @@ impl Work<flui_platform::capability::JniFrame> for flui_platform::capability::Po
 }
 
 /// What [`PostedQueue::admit`] did with a piece of work.
-pub(crate) enum Admitted<W: Send> {
+pub(crate) enum PostOutcome<W: Send> {
     /// Waiting in this slot for the main thread.
     Posted(Slot<W>),
     /// Refused for want of room, the refusal held until a place frees.
@@ -93,18 +93,18 @@ impl<W: Send> PostedQueue<W> {
 
     /// Hold `work`, posted at `now`: in a slot the main thread takes it
     /// from, else deferred while `capacity` pieces wait.
-    pub(crate) fn admit(&mut self, work: W, now: Instant) -> Admitted<W> {
+    pub(crate) fn admit(&mut self, work: W, now: Instant) -> PostOutcome<W> {
         self.sweep();
         if self.waiting.len() >= self.capacity {
             self.deferred.push(work);
-            return Admitted::Deferred;
+            return PostOutcome::Deferred;
         }
         let slot = Arc::new(CrossThreadMutex::new(Some(work)));
         self.waiting.push(Waiting {
             posted: now,
             slot: Arc::clone(&slot),
         });
-        Admitted::Posted(slot)
+        PostOutcome::Posted(slot)
     }
 
     /// When the oldest waiting piece is due.
@@ -203,7 +203,7 @@ mod tests {
     use flui_platform::capability::MainThreadRefused;
     use web_time::Instant;
 
-    use super::{Admitted, PostedQueue, Work, refuse_unrun, take_and_run};
+    use super::{PostOutcome, PostedQueue, Work, refuse_unrun, take_and_run};
 
     const LIMIT: Duration = Duration::from_secs(10);
 
@@ -240,10 +240,10 @@ mod tests {
         }
     }
 
-    fn posted<W: Send>(admitted: Admitted<W>) -> super::Slot<W> {
-        match admitted {
-            Admitted::Posted(slot) => slot,
-            Admitted::Deferred => panic!("expected room"),
+    fn posted<W: Send>(post_outcome: PostOutcome<W>) -> super::Slot<W> {
+        match post_outcome {
+            PostOutcome::Posted(slot) => slot,
+            PostOutcome::Deferred => panic!("expected room"),
         }
     }
 
@@ -257,7 +257,7 @@ mod tests {
         posted(queue.admit(2, now));
         for deferred in 3..=6 {
             assert!(
-                matches!(queue.admit(deferred, now), Admitted::Deferred),
+                matches!(queue.admit(deferred, now), PostOutcome::Deferred),
                 "{deferred} is deferred, past the capacity too"
             );
         }
@@ -275,7 +275,7 @@ mod tests {
         let mut queue = PostedQueue::new(1, LIMIT);
         let only = posted(queue.admit("waiting", now));
         for _ in 0..8 {
-            assert!(matches!(queue.admit("retry", now), Admitted::Deferred));
+            assert!(matches!(queue.admit("retry", now), PostOutcome::Deferred));
         }
         let mut released = 0;
         for _ in 0..100 {
@@ -297,7 +297,10 @@ mod tests {
         let taken = posted(queue.admit("taken", start));
         posted(queue.admit("old", start));
         posted(queue.admit("young", start + LIMIT / 2));
-        assert!(matches!(queue.admit("deferred", start), Admitted::Deferred));
+        assert!(matches!(
+            queue.admit("deferred", start),
+            PostOutcome::Deferred
+        ));
         assert_eq!(queue.next_deadline(), Some(start + LIMIT));
         assert_eq!(
             taken.lock().take(),

@@ -38,12 +38,14 @@
 //! switch `RenderDecoratedBox` keeps for `ColoredBox` has no sliver widget to set it.
 
 use flui_foundation::geometry::Rect;
-use flui_foundation::inspect::{Fields, Inspect, Untyped, Value};
+use flui_foundation::inspect::{DebugField, Fields, Inspect, Value};
 use flui_painting::styling::{BoxDecoration, DecorationPaintOptions};
-use flui_rendering::layout::{Hooks, Kept, Render, RenderConfig, Shown, Through};
+use flui_rendering::constraints::MovesAlong;
+use flui_rendering::layout::{Hooks, Kept, LaidOutNode, Render, RenderConfig, Through};
 
+use super::kept_place;
 use super::max_paint_rect::MaxPaintRect;
-use crate::decoration_paint::paint_decoration;
+use crate::decoration_paint::StoredDecoration;
 use crate::decoration_position::DecorationPosition;
 
 /// A sliver that paints a [`BoxDecoration`] over everything its sliver child can paint: see the
@@ -51,17 +53,19 @@ use crate::decoration_position::DecorationPosition;
 #[derive(Debug, Clone, RenderConfig)]
 pub struct RenderDecoratedSliver {
     #[affects(paint)]
-    decoration: BoxDecoration,
+    decoration: StoredDecoration,
     #[affects(paint)]
     position: DecorationPosition,
 }
 
+const _: () = assert!(std::mem::size_of::<RenderDecoratedSliver>() <= 32);
+
 impl RenderDecoratedSliver {
     /// A sliver that paints `decoration` behind its child.
     #[must_use]
-    pub const fn new(decoration: BoxDecoration) -> Self {
+    pub fn new(decoration: BoxDecoration) -> Self {
         Self {
-            decoration,
+            decoration: StoredDecoration::from(decoration),
             position: DecorationPosition::Background,
         }
     }
@@ -80,11 +84,12 @@ impl Inspect for RenderDecoratedSliver {
     }
 
     fn inspect(&self, out: &mut Fields<'_>) {
+        let dec = self.decoration.to_cow();
         #[expect(
             deprecated,
             reason = "BoxDecoration is a composite with no typed value"
         )]
-        out.value("decoration", Value::Debug(Untyped::new(&self.decoration)));
+        out.value("decoration", Value::Debug(DebugField::new(&*dec)));
         out.field("position", &self.position)
             .default(&DecorationPosition::Background);
     }
@@ -92,8 +97,8 @@ impl Inspect for RenderDecoratedSliver {
 
 /// The rectangle the decoration covers, in the sliver's paint coordinates; `None` before a layout
 /// and where the rectangle is not finite.
-fn decorated(shown: &Shown<'_, RenderDecoratedSliver>) -> Option<Rect> {
-    let laid = shown.laid()?;
+fn decorated(laid_out_node: &LaidOutNode<'_, RenderDecoratedSliver>) -> Option<Rect> {
+    let laid = laid_out_node.laid()?;
     Some(MaxPaintRect::of(&laid.constraints, &laid.geometry).rect()).filter(Rect::is_finite)
 }
 
@@ -101,20 +106,30 @@ impl Render for RenderDecoratedSliver {
     type Children = Through<Kept>;
 
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
-        .paint(|shown, ctx| {
-            let node = shown.node;
+        .paint(|laid_out_node, ctx| {
+            let node = laid_out_node.node;
             if node.position == DecorationPosition::Foreground {
                 ctx.paint_child();
             }
-            if let Some(rect) = decorated(shown) {
+            if let Some(rect) = decorated(laid_out_node) {
                 let options = DecorationPaintOptions::default();
-                paint_decoration(ctx, &node.decoration, None, rect, options);
+                node.decoration.paint(ctx, None, rect, options);
             }
             if node.position == DecorationPosition::Background {
                 ctx.paint_child();
             }
         })
-        .inspect(|shown, out| {
-            out.field("decoration_rect", &decorated(shown));
+        // It stays with what its child pins at the edge, which no move of the content shows.
+        .moves_along(|_, constraints, child| {
+            if child.pinned_extent > 0.0 {
+                let gone = child.scroll_extent - child.pinned_extent;
+                let stays = constraints.edge_distance + gone.max(0.0);
+                kept_place::moves_outside(constraints, stays, f64::INFINITY)
+            } else {
+                MovesAlong::FREELY
+            }
+        })
+        .inspect(|laid_out_node, out| {
+            out.field("decoration_rect", &decorated(laid_out_node));
         });
 }

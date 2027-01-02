@@ -178,7 +178,7 @@ mod tests {
     #[test]
     fn a_window_answer_resolves_its_request_or_tells_it_the_provider_gave_none() {
         use crate::PortalParentAnswer;
-        use crate::capability::Abandoned;
+        use crate::capability::AbandonedReason;
 
         let pending = PendingCompletions::new();
         let posted: Arc<CrossThreadMutex<Vec<OwnerJob>>> = Arc::default();
@@ -208,7 +208,7 @@ mod tests {
         run();
         assert!(matches!(
             dropped.poll(),
-            Some(Err(Abandoned::ProviderDropped))
+            Some(Err(AbandonedReason::ProviderDropped))
         ));
     }
 

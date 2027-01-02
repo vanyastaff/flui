@@ -44,14 +44,14 @@ impl RawKind {
 /// One raw event the guard saw: what it was, and whether an XTEST device sent it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub struct Observed {
+pub struct RawGuardEvent {
     /// What it was.
     pub kind: RawKind,
     /// Whether it came from one of the server's XTEST devices.
     pub from_xtest: bool,
 }
 
-impl Observed {
+impl RawGuardEvent {
     /// A raw event of `kind`, from an XTEST device when `from_xtest`.
     #[must_use]
     pub fn new(kind: RawKind, from_xtest: bool) -> Self {
@@ -91,11 +91,11 @@ impl EchoCount {
         self.seen >= self.sent
     }
 
-    /// What `observed` was, for people, when it is not the lane's own; `None` for the lane's own,
-    /// which it counts.
-    pub fn foreign(&mut self, observed: Observed) -> Option<&'static str> {
-        if !observed.from_xtest {
-            return Some(observed.kind.description());
+    /// What `raw_guard_event` was, for people, when it is not the lane's own; `None` for the lane's
+    /// own, which it counts.
+    pub fn foreign(&mut self, raw_guard_event: RawGuardEvent) -> Option<&'static str> {
+        if !raw_guard_event.from_xtest {
+            return Some(raw_guard_event.kind.description());
         }
         if self.seen >= self.sent {
             return Some("input another program faked through XTEST");

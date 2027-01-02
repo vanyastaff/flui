@@ -44,9 +44,10 @@ use web_sys::{
 };
 
 use super::aria::{self, ElementIds, ElementSpec, Placement, Scroll, Tag};
-use super::mirror::{Mirror, Op, Refused};
+use super::mirror::{Mirror, MirrorError, Op};
 use crate::accessibility::bridge::BridgeShared;
 use crate::owner::web::listener::{CanvasListener, viewport_listeners, warn_failure};
+use crate::owner::web::overlay::{self, StyleObserver, pixels};
 use crate::owner::web::{Accepting, CanvasEditor, CanvasKeys, CanvasRef, FocusedField};
 
 /// The attribute that names the node an element mirrors.
@@ -63,10 +64,6 @@ const SCROLLER_STYLE: [(&str, &str); 3] = [
     ("scrollbar-width", "none"),
     ("direction", "ltr"),
 ];
-/// How far from 1 the canvas's own scale may be before the host takes it:
-/// layout rounds a box to a fraction of a pixel.
-const SCALE_TOLERANCE: f64 = 1e-3;
-
 /// The Web's accessibility for one canvas window.
 pub struct WebAccessibility {
     shared: Arc<BridgeShared>,
@@ -121,14 +118,14 @@ impl crate::host::WindowAccessibility for WebAccessibility {
 
 impl PlatformAccessibility for WebAccessibility {
     fn publish(&self, update: &TreeUpdate) {
-        let Some(handed) = self.shared.publish(update) else {
+        let Some(offered_update) = self.shared.publish(update) else {
             return;
         };
         if !self.shared.is_active() {
             return;
         }
         if let Some(page) = self.page() {
-            page.submit(Work::Publish(handed.take()));
+            page.submit(Work::Publish(offered_update.take()));
         }
     }
 
@@ -507,6 +504,7 @@ impl Page {
             }
         };
         self.editor.set_semantics(Some(&host.element));
+        self.field.set_mirrored();
         let this = self.this.clone();
         self.field
             .on_release(Some(Rc::new(move |element: &HtmlElement| {
@@ -536,10 +534,10 @@ impl Page {
         let applied = self.tree.borrow_mut().mirror.apply(update);
         let ops = match applied {
             Ok(ops) => ops,
-            Err(refused) => {
-                tracing::warn!(%refused, "an accessibility update was not mirrored");
+            Err(mirror_error) => {
+                tracing::warn!(%mirror_error, "an accessibility update was not mirrored");
                 // The whole tree stands on its own; a subtree never will.
-                if refused != Refused::Subtree && !self.asked_again.replace(true) {
+                if mirror_error != MirrorError::Subtree && !self.asked_again.replace(true) {
                     self.shared.notify_activation(true);
                 }
                 return;
@@ -943,13 +941,6 @@ impl Page {
     /// The host stands in a `display: contents` slot after the canvas, so an
     /// ancestor that hides the canvas hides it too; the canvas's own
     /// `display` and `visibility` are copied.
-    /// The drawable box is the client box, inside the canvas's border, as the
-    /// window's layout size reads it. A transformed ancestor of the canvas
-    /// (the host's too) makes the host's `fixed` box relative to that
-    /// ancestor and scales it with the canvas: the host is measured where it
-    /// landed and moved by the difference, in its own scale. A scale on the
-    /// canvas alone is the host's own `transform`, from its top left corner.
-    /// A rotation is not followed.
     fn place(&self) {
         let (element, host) = match &*self.stage.borrow() {
             Stage::Placeholder(placeholder) => (placeholder.element.clone(), false),
@@ -957,7 +948,7 @@ impl Page {
             Stage::Retired => return,
         };
         let style = element.style();
-        let hidden = self.canvas_hidden();
+        let hidden = overlay::is_hidden(&self.canvas);
         let shown = if hidden {
             style.set_property("display", "none")
         } else if host {
@@ -977,65 +968,7 @@ impl Page {
         if self.host_hidden.replace(false) {
             self.restore_scrolls();
         }
-        let canvas = self.canvas.get_bounding_client_rect();
-        let width = f64::from(self.canvas.client_width());
-        let height = f64::from(self.canvas.client_height());
-        let ratio = |landed: f64, laid_out: f64| {
-            let ratio = landed / laid_out;
-            if ratio.is_finite() && ratio > 0.0 {
-                ratio
-            } else {
-                1.0
-            }
-        };
-        // The canvas's whole scale in the viewport, and where its client box
-        // starts there.
-        let total = (
-            ratio(canvas.width(), f64::from(self.canvas.offset_width())),
-            ratio(canvas.height(), f64::from(self.canvas.offset_height())),
-        );
-        let origin = (
-            canvas.left() + f64::from(self.canvas.client_left()) * total.0,
-            canvas.top() + f64::from(self.canvas.client_top()) * total.1,
-        );
-        let set = |left: f64, top: f64| {
-            for (property, value) in [
-                ("left", left),
-                ("top", top),
-                ("width", width),
-                ("height", height),
-            ] {
-                style.set_property(property, &pixels(value))?;
-            }
-            Ok::<(), JsValue>(())
-        };
-        let placed = style
-            .remove_property("transform")
-            .and_then(|_| set(origin.0, origin.1));
-        if let Err(error) = placed {
-            warn_failure("the semantics host could not be placed", &error);
-            return;
-        }
-        let placed = element.get_bounding_client_rect();
-        // The ancestors' scale, which the host shares, and the canvas's own.
-        let shared = (ratio(placed.width(), width), ratio(placed.height(), height));
-        let own = (total.0 / shared.0, total.1 / shared.1);
-        let left = origin.0 + (origin.0 - placed.left()) / shared.0;
-        let top = origin.1 + (origin.1 - placed.top()) / shared.1;
-        let moved = (left - origin.0).abs() > f64::EPSILON || (top - origin.1).abs() > f64::EPSILON;
-        let scaled = (own.0 - 1.0).abs() > SCALE_TOLERANCE || (own.1 - 1.0).abs() > SCALE_TOLERANCE;
-        let mut placed = Ok(());
-        if moved {
-            placed = set(left, top);
-        }
-        if scaled {
-            placed = placed
-                .and_then(|()| style.set_property("transform-origin", "0 0"))
-                .and_then(|()| {
-                    style.set_property("transform", &format!("scale({}, {})", own.0, own.1))
-                });
-        }
-        if let Err(error) = placed {
+        if let Err(error) = overlay::stand_over(&self.canvas, &element) {
             warn_failure("the semantics host could not be placed", &error);
         }
     }
@@ -1057,22 +990,6 @@ impl Page {
         for (element, scroll) in &scrollers {
             scroll_to(element, scroll);
         }
-    }
-
-    /// Whether the canvas is hidden: by its own style, or by an ancestor's
-    /// `display: none`, which leaves it no box.
-    fn canvas_hidden(&self) -> bool {
-        let Some(computed) = self
-            .document
-            .default_view()
-            .and_then(|window| window.get_computed_style(&self.canvas).ok().flatten())
-        else {
-            return false;
-        };
-        let read = |property| computed.get_property_value(property).unwrap_or_default();
-        read("display") == "none"
-            || read("visibility") != "visible"
-            || self.canvas.get_client_rects().length() == 0
     }
 
     fn host_element(&self) -> Option<HtmlElement> {
@@ -1580,50 +1497,6 @@ fn arrange(parent: &HtmlElement, children: &[&HtmlElement]) -> Result<(), JsValu
     Ok(())
 }
 
-/// A `MutationObserver` on the attributes that can show or hide the canvas,
-/// and a `ResizeObserver` on its box, which an ancestor hidden or shown
-/// takes away or gives back; both disconnected when dropped.
-struct StyleObserver {
-    observer: web_sys::MutationObserver,
-    resized: web_sys::ResizeObserver,
-    _callback: Closure<dyn Fn()>,
-}
-
-impl StyleObserver {
-    fn try_new(canvas: &HtmlCanvasElement, changed: impl Fn() + 'static) -> Result<Self, JsValue> {
-        let callback = Closure::<dyn Fn()>::new(changed);
-        let observer = web_sys::MutationObserver::new(callback.as_ref().unchecked_ref())?;
-        let options = web_sys::MutationObserverInit::new();
-        options.set_attributes(true);
-        let filter: js_sys::Array = ["style", "class", "hidden"]
-            .into_iter()
-            .map(JsValue::from_str)
-            .collect();
-        options.set_attribute_filter(&filter);
-        observer.observe_with_options(canvas, &options)?;
-        let resized = match web_sys::ResizeObserver::new(callback.as_ref().unchecked_ref()) {
-            Ok(resized) => resized,
-            Err(error) => {
-                observer.disconnect();
-                return Err(error);
-            }
-        };
-        resized.observe(canvas);
-        Ok(Self {
-            observer,
-            resized,
-            _callback: callback,
-        })
-    }
-}
-
-impl Drop for StyleObserver {
-    fn drop(&mut self) {
-        self.observer.disconnect();
-        self.resized.disconnect();
-    }
-}
-
 /// A scope for one host's element `id`s that no other host on the page
 /// shares: `kind` and a random number, as two canvases' hosts never learn of each other.
 pub(crate) fn scope(kind: &str) -> String {
@@ -1637,8 +1510,4 @@ pub(crate) fn unscrolled() -> web_sys::FocusOptions {
     let options = web_sys::FocusOptions::new();
     options.set_prevent_scroll(true);
     options
-}
-
-fn pixels(value: f64) -> String {
-    format!("{value}px")
 }

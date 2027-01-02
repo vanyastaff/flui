@@ -26,14 +26,14 @@ pub(crate) struct OverlayStyles {
 
 /// What a bar's chrome holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Told {
+enum BarStyle {
     /// Not known: the chrome detached.
     Unknown,
     /// This, told last; no style is what a chrome starts with.
     Style(Option<SystemUiOverlayStyle>),
 }
 
-impl Default for Told {
+impl Default for BarStyle {
     fn default() -> Self {
         Self::Style(None)
     }
@@ -43,8 +43,8 @@ impl Default for Told {
 #[derive(Debug, Default)]
 pub(crate) struct OverlayStyleCoalescer {
     staged: Cell<Option<OverlayStyles>>,
-    status: Cell<Told>,
-    navigation: Cell<Told>,
+    status: Cell<BarStyle>,
+    navigation: Cell<BarStyle>,
     /// The probe's working vectors, kept between frames so a probe asks the
     /// heap for nothing once they hold room for the depth of the scene.
     scratch: RefCell<AnnotationScratch>,
@@ -97,8 +97,8 @@ impl OverlayStyleCoalescer {
 
     /// Forget the last deliveries: the next probed styles are sent again.
     pub(crate) fn forget_delivery(&self) {
-        self.status.set(Told::Unknown);
-        self.navigation.set(Told::Unknown);
+        self.status.set(BarStyle::Unknown);
+        self.navigation.set(BarStyle::Unknown);
     }
 }
 
@@ -107,17 +107,17 @@ fn deliver_changed(
     chrome: &dyn PlatformSystemChrome,
     bar: SystemBar,
     style: Option<SystemUiOverlayStyle>,
-    delivered: &Cell<Told>,
+    delivered: &Cell<BarStyle>,
 ) {
-    if delivered.get() == Told::Style(style) {
+    if delivered.get() == BarStyle::Style(style) {
         return;
     }
     // Recorded before the call, so a reentrant delivery of the same
     // style is a no-op; a panic restores the previous delivery, and the
     // next accepted frame with this style tries again.
-    let previous = delivered.replace(Told::Style(style));
+    let previous = delivered.replace(BarStyle::Style(style));
     if let Err(payload) = catch(|| chrome.set_overlay_style(bar, style)) {
-        if delivered.get() == Told::Style(style) {
+        if delivered.get() == BarStyle::Style(style) {
             delivered.set(previous);
         }
         payload.raise();
@@ -131,7 +131,7 @@ mod tests {
     use flui_foundation::geometry::{Rect, Size};
     use flui_foundation::{RenderId, SurfaceGeneration};
     use flui_layer::{
-        AnnotatedRegionLayer, BoundaryContent, Effect, SceneOp, SceneOwner, SceneVersion,
+        AnnotatedRegionLayer, BoundaryContent, EffectLayer, SceneOp, SceneOwner, SceneVersion,
         SurfaceKey,
     };
     use flui_platform::SystemUiOverlayStyle;
@@ -145,7 +145,7 @@ mod tests {
         let root = writer.current().root();
         let mut content = BoundaryContent::builder();
         content.push_effect(
-            Effect::from(AnnotatedRegionLayer::new(rect, Arc::new(style))),
+            EffectLayer::from(AnnotatedRegionLayer::new(rect, Arc::new(style))),
             RenderId::new(1),
             0,
         );

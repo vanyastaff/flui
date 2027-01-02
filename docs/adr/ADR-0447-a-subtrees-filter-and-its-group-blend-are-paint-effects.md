@@ -778,7 +778,7 @@ The table states them so that the function is total and one test compares every 
 `FragmentReach` takes the class of the node's own effects where `main` takes whether the node
 has a transform of its own. It decides three things: the cull the node's content is painted
 under, the reach the walk returns, and what of the node shows under the cull above it
-(`Walked::shown`), by which a parent leaves it out:
+(`WalkReport::shown`), by which a parent leaves it out:
 
 | Class | The cull inside | The reach | What shows |
 |---|---|---|---|
@@ -799,7 +799,7 @@ under, the reach the walk returns, and what of the node shows under the cull abo
   not depend on how the reach was learned: the box a measure answers holds the one a paint
   answers, so what the measured one hides the painted one does, and a node whose measured box
   shows is painted and judged by that paint.
-- **The margin bounds a subtree a measure answers for** (`Walked::measurable`). Under the open
+- **The margin bounds a subtree a measure answers for** (`WalkReport::measurable`). Under the open
   cull a repaint boundary inside the node is slotted, and a content that slotted one is not
   returned to the mark before it (`FragmentComposer::leave_out`). So a node that holds a
   boundary, or anything else only a paint answers for, has the row of `Moved` in place of its

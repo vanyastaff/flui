@@ -8,7 +8,7 @@ use web_time::Instant;
 use super::shared_host::resume_unless_unwinding;
 #[cfg(not(target_arch = "wasm32"))]
 use super::thread_link::Leaving;
-use super::{BeforeFrame, Placed, RasterHost, RestorePace};
+use super::{BeforeFrame, PlacedExecutor, RasterHost, RestorePace};
 
 use flui_engine::{
     Error as EngineError,
@@ -283,7 +283,7 @@ impl RasterHost {
     /// device rebuild or a lost surface moves it without the owner asking,
     /// so a cached one would stamp every later frame stale.
     pub(super) fn configure(
-        placed: &mut Placed,
+        placed: &mut PlacedExecutor,
         address: PresentationAddress,
         size: (u32, u32),
     ) -> Option<SurfaceGeneration> {
@@ -355,7 +355,11 @@ impl RasterHost {
     /// on its way. A window whose native surface is not there yet (an
     /// Android `Resume` before its `InitWindow`) is taken as released by the
     /// platform until it reports one again.
-    fn restore_surface(placed: &mut Placed, address: PresentationAddress, now: Instant) -> bool {
+    fn restore_surface(
+        placed: &mut PlacedExecutor,
+        address: PresentationAddress,
+        now: Instant,
+    ) -> bool {
         // A dead executor restores nothing, whoever asks (the restore pace, a
         // surface the platform gives back, a lent frame): a surface made for
         // it would only be refused and dropped again.
@@ -696,7 +700,7 @@ impl RasterHost {
     /// Whether the device refused `surface`, the size `address`'s window is
     /// at, and nothing has asked it again since.
     pub(super) fn size_refused(
-        placed: &Placed,
+        placed: &PlacedExecutor,
         address: PresentationAddress,
         surface: (u32, u32),
     ) -> bool {

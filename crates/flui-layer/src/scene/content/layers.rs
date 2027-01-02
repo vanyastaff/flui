@@ -14,7 +14,7 @@ use flui_foundation::PopupId;
 use super::super::geometry::Scope;
 use super::{EffectScope, EntryIndex, LinkRole};
 use crate::damage::closure::FilterReads;
-use crate::layer::{Effect, Layer};
+use crate::layer::{EffectLayer, Layer};
 use crate::link::LayerLink;
 use crate::track::TrackTime;
 
@@ -25,7 +25,7 @@ const LAYERS: usize = 16;
 /// An effect's layer with what the effect and everything under it draw.
 #[derive(Debug, Clone)]
 pub(super) struct DrawnEffect {
-    effect: Effect,
+    effect: EffectLayer,
     /// In the space that holds the effect ([`Scope::out_of`]). `None` where
     /// its content alone cannot say: a child boundary or a follower in its
     /// scope draws what its version makes of it.
@@ -60,7 +60,7 @@ impl Layers {
     }
 
     /// The effect at `position` among the effects.
-    pub(super) fn effect(&self, position: usize) -> &Effect {
+    pub(super) fn effect(&self, position: usize) -> &EffectLayer {
         &self.get(position).effect
     }
 
@@ -80,7 +80,7 @@ impl Layers {
 
     /// Puts `effect` in place of the one at `position`. The layer it replaces
     /// drops here unless another content holds its block.
-    pub(super) fn replace(&mut self, position: usize, effect: Effect) {
+    pub(super) fn replace(&mut self, position: usize, effect: EffectLayer) {
         self.get_mut(position).effect = effect;
     }
 
@@ -106,7 +106,7 @@ impl Layers {
     }
 
     /// Adds the layer of the next effect, what it draws not read yet.
-    pub(super) fn push(&mut self, effect: Effect) {
+    pub(super) fn push(&mut self, effect: EffectLayer) {
         let len = self.len();
         if len == LAYERS && self.blocks.is_empty() {
             // Its room stays with `few`: the next content built in this room starts there.
@@ -129,20 +129,47 @@ impl Layers {
         });
     }
 
-    /// Drops every layer from `len` on.
-    pub(super) fn truncate(&mut self, len: usize) {
+    /// Drops every layer from `len` on, handing `dropped` each effect that
+    /// would otherwise be dropped here (not shared with another content).
+    pub(super) fn truncate_handing(&mut self, len: usize, mut dropped: impl FnMut(EffectLayer)) {
         if self.blocks.is_empty() {
-            self.few.truncate(len);
+            for drawn in self.few.drain(len..) {
+                dropped(drawn.effect);
+            }
             return;
         }
         if len <= LAYERS {
             self.few.extend_from_slice(&self.blocks[0][..len]);
-            self.let_go(0, usize::MAX);
+            for (index, mut block) in self.blocks.drain(..).enumerate() {
+                if let Some(held) = Arc::get_mut(&mut block) {
+                    if index == 0 {
+                        for drawn in held.drain(len..) {
+                            dropped(drawn.effect);
+                        }
+                        held.clear();
+                    } else {
+                        for drawn in held.drain(..) {
+                            dropped(drawn.effect);
+                        }
+                    }
+                    self.spare.push(block);
+                }
+            }
             return;
         }
-        self.let_go(len.div_ceil(LAYERS), usize::MAX);
-        self.own(len.div_ceil(LAYERS) - 1)
-            .truncate((len - 1) % LAYERS + 1);
+        let first_dropped = len.div_ceil(LAYERS);
+        for mut block in self.blocks.drain(first_dropped..) {
+            if let Some(held) = Arc::get_mut(&mut block) {
+                for drawn in held.drain(..) {
+                    dropped(drawn.effect);
+                }
+                self.spare.push(block);
+            }
+        }
+        let keep = (len - 1) % LAYERS + 1;
+        for drawn in self.own(first_dropped - 1).drain(keep..) {
+            dropped(drawn.effect);
+        }
     }
 
     /// Becomes the layers of `base`, in the room this one, emptied, holds.

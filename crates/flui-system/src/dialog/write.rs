@@ -227,9 +227,9 @@ fn write_beside(
         };
         let synced = file.write_all(contents).and_then(|()| sync_file(&file));
         drop(file);
-        let replaced = synced
-            .map_err(NotReplaced::Failed)
-            .and_then(|()| std::fs::rename(&temporary, target).map_err(not_renamed));
+        let replaced = synced.map_err(NotReplaced::Failed).and_then(|()| {
+            replace_target(&temporary, target, replaces.is_some()).map_err(not_renamed)
+        });
         if replaced.is_ok() {
             sync_folder(folder);
         } else {
@@ -336,6 +336,25 @@ fn write_into(target: &Path, contents: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Atomically move `temporary` into place at `target`.
+///
+/// On Windows, when `replacing_existing` is true, `ReplaceFileW` preserves the
+/// replaced file's explicit ACLs, owner, creation time, object ID and
+/// Alternate Data Streams, falling back to `std::fs::rename` if `target`
+/// disappeared before replacement.
+#[cfg(windows)]
+fn replace_target(temporary: &Path, target: &Path, replacing_existing: bool) -> io::Result<()> {
+    if !replacing_existing {
+        return std::fs::rename(temporary, target);
+    }
+    crate::win32::dialogs::replace_file(temporary, target)
+}
+
+#[cfg(not(windows))]
+fn replace_target(temporary: &Path, target: &Path, _replacing_existing: bool) -> io::Result<()> {
+    std::fs::rename(temporary, target)
+}
+
 /// The failure a write reports: the system's code, or a write that took no
 /// bytes without one ([`SystemFailure::MalformedAnswer`]).
 fn write_failure(error: &io::Error) -> DialogError {
@@ -344,4 +363,38 @@ fn write_failure(error: &io::Error) -> DialogError {
             .raw_os_error()
             .map_or(SystemFailure::MalformedAnswer, SystemFailure::Os),
     )
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    use super::write_replacing;
+
+    #[test]
+    fn replace_file_preserves_alternate_data_streams_on_windows() {
+        let dir =
+            std::env::temp_dir().join(format!("flui-replace-file-ads-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp directory");
+        let target = dir.join("document.txt");
+        std::fs::write(&target, b"before").expect("write initial target");
+
+        let mut ads_raw = OsString::from(target.as_os_str());
+        ads_raw.push(":flui-ads");
+        let ads_path = PathBuf::from(ads_raw);
+        let ads_supported = std::fs::write(&ads_path, b"stream-metadata").is_ok();
+
+        write_replacing(&target, b"after").expect("atomic replace succeeds");
+        assert_eq!(std::fs::read(&target).expect("read updated"), b"after");
+        if ads_supported {
+            assert_eq!(
+                std::fs::read(&ads_path).expect("ADS preserved across ReplaceFileW"),
+                b"stream-metadata"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

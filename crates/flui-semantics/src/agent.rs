@@ -49,7 +49,7 @@ use flui_foundation::geometry::{
 use flui_protocol::{
     act::ActionRequest, arguments::ActionForm, arguments::ArgumentValues, tree::ElementId,
     tree::Node, tree::Preorder, tree::PreorderWriter, tree::ReadQuery, tree::Rect, tree::Tree,
-    tree::TreeDiagnostic, tree::WindowId, wire::ActionName, wire::Checked, wire::Role,
+    tree::TreeDiagnostic, tree::WindowId, wire::ActionName, wire::CheckedState, wire::Role,
 };
 use rustc_hash::FxHashMap;
 
@@ -1002,12 +1002,12 @@ impl<'s> WireFields<'_, 's> {
         self.node.is_focused() && (!self.node.is_root() || self.root_claims_focus)
     }
 
-    fn checked(self) -> Option<Checked> {
+    fn checked(self) -> Option<CheckedState> {
         let toggled = self.node.toggled()?;
         (!offers_selection_item(self.node)).then_some(match toggled {
-            Toggled::True => Checked::True,
-            Toggled::False => Checked::False,
-            Toggled::Mixed => Checked::Mixed,
+            Toggled::True => CheckedState::True,
+            Toggled::False => CheckedState::False,
+            Toggled::Mixed => CheckedState::Mixed,
         })
     }
 
@@ -1050,32 +1050,32 @@ impl SemanticsOwner {
     pub(crate) fn with_published<R>(
         &self,
         read: impl FnOnce(&accesskit_consumer::TreeState, bool) -> R,
-    ) -> Result<R, Published> {
+    ) -> Result<R, NoTreeReason> {
         let root_claims_focus = self
             .tree()
             .root()
             .and_then(|root| self.tree().get(root))
             .is_some_and(|root| root.config().is_focused());
         let now = self.tree_stamp();
-        let wanted = if self.is_delivered() {
-            Wanted::Delivered
+        let tree_request = if self.is_delivered() {
+            TreeRequest::Delivered
         } else {
-            Wanted::Now
+            TreeRequest::Now
         };
         let trees = self.agent_trees();
-        if let Kept::Nothing = trees.read(wanted, &now) {
+        if let KeptTreeMatch::Nothing = trees.read(tree_request, &now) {
             if self.tree().root().is_none() {
-                return Err(Published::NoTree);
+                return Err(NoTreeReason::NoTree);
             }
             // A tree that cannot be published (a cycle, two nodes under one identity) is no tree
             // that has yet to come.
             let built = self.to_accesskit_tree_update(None).and_then(kept::whole);
-            trees.keep(wanted, &now, built);
+            trees.keep(tree_request, &now, built);
         }
-        match trees.read(wanted, &now) {
-            Kept::Tree(tree) => Ok(read(tree.state(), root_claims_focus)),
-            Kept::Malformed => Err(Published::Malformed),
-            Kept::Nothing => unreachable!("BUG: what was built is kept"),
+        match trees.read(tree_request, &now) {
+            KeptTreeMatch::Tree(tree) => Ok(read(tree.state(), root_claims_focus)),
+            KeptTreeMatch::Malformed => Err(NoTreeReason::Malformed),
+            KeptTreeMatch::Nothing => unreachable!("BUG: what was built is kept"),
         }
     }
 
@@ -1159,8 +1159,8 @@ impl SemanticsOwner {
         });
         match read {
             Ok(result) => result,
-            Err(Published::NoTree) => Err(WireReadError::NoTree),
-            Err(Published::Malformed) => Err(WireReadError::Malformed),
+            Err(NoTreeReason::NoTree) => Err(WireReadError::NoTree),
+            Err(NoTreeReason::Malformed) => Err(WireReadError::Malformed),
         }
     }
 
@@ -1185,7 +1185,7 @@ impl SemanticsOwner {
         request: &ActionRequest,
     ) -> Result<SemanticsActionRequest, WireActionError> {
         let element = request.element;
-        let asked = Asked::by(request)?;
+        let action_request_fields = ActionRequestFields::by(request)?;
         let checked = self.with_published(|state, root_claims_focus| {
             let node = state
                 .node_by_tree_local_id(NodeId(element.as_u64()), TreeId::ROOT)
@@ -1208,27 +1208,27 @@ impl SemanticsOwner {
                 element,
                 action: request.action,
             };
-            match asked {
-                Asked::Command(label, arguments) => {
+            match action_request_fields {
+                ActionRequestFields::Command(label, arguments) => {
                     command_labelled(&node, element, label).map(|id| ActionCall::CustomAction {
                         id,
                         arguments: arguments.clone(),
                     })
                 }
                 _ if !wire.actions.contains(&request.action) => Err(unsupported),
-                Asked::Click(arguments) => Ok(ActionCall::Click {
+                ActionRequestFields::Click(arguments) => Ok(ActionCall::Click {
                     arguments: arguments.clone(),
                 }),
-                Asked::Value(text) => value_for(&node, text),
-                Asked::Plain(action) => semantics_action_for_wire(action)
+                ActionRequestFields::Value(text) => value_for(&node, text),
+                ActionRequestFields::Plain(action) => semantics_action_for_wire(action)
                     .and_then(ActionCall::without_payload)
                     .ok_or(unsupported),
             }
         });
         let call = match checked {
             Ok(result) => result?,
-            Err(Published::NoTree) => return Err(WireActionError::NoTree),
-            Err(Published::Malformed) => return Err(WireActionError::Malformed),
+            Err(NoTreeReason::NoTree) => return Err(WireActionError::NoTree),
+            Err(NoTreeReason::Malformed) => return Err(WireActionError::Malformed),
         };
         let node_id = AccessibilityNodeId::from_u64(element.as_u64())
             .ok_or(WireActionError::NotFound { element })?;
@@ -1239,7 +1239,7 @@ impl SemanticsOwner {
 /// What a request asks for, with the fields its action takes. A request that leaves one out or fills
 /// another is wrong whatever the tree shows, so it is told that before the element is looked at.
 #[derive(Clone, Copy)]
-enum Asked<'a> {
+enum ActionRequestFields<'a> {
     /// The command of this label, with these fields of its operation set otherwise.
     Command(&'a str, &'a ArgumentValues),
     /// The value to set.
@@ -1250,7 +1250,7 @@ enum Asked<'a> {
     Plain(ActionName),
 }
 
-impl<'a> Asked<'a> {
+impl<'a> ActionRequestFields<'a> {
     fn by(request: &'a ActionRequest) -> Result<Self, WireActionError> {
         let ActionRequest {
             action,
@@ -1331,7 +1331,7 @@ fn command_labelled(
 }
 
 /// Why no published tree could be read.
-pub(crate) enum Published {
+pub(crate) enum NoTreeReason {
     NoTree,
     Malformed,
 }
@@ -1349,7 +1349,7 @@ pub use actionability::ActionabilityReading;
 pub(crate) use actionability::{is_popup_page, popup_page_of, shown_bounds};
 pub use focus::FocusReading;
 pub(crate) use kept::KeptTree;
-use kept::{Kept, Wanted};
+use kept::{KeptTreeMatch, TreeRequest};
 pub use locate::WireLocateError;
 pub use wait::{EventSet, InputCounts, WaitFacts, Watch, awaits_input, counts_frames};
 

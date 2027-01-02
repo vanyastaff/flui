@@ -21,15 +21,15 @@ use flui_native::testing::{HeadlessDragAndDrop, HeadlessHostWindow, HeadlessPlat
 use flui_native::{HostWindow, Platform};
 use flui_objects::RenderMetadata;
 use flui_platform::WindowOptions;
-use flui_platform::transfer::data::{
+use flui_platform::testing::RecordingWindowHandler;
+use flui_platform::transfer::drag::{DragError, OsDragRequest, OsDragStart, PlatformDragSource};
+use flui_platform::transfer::{
     DropFeedback, TransferActions, TransferFormat, TransferLimits, TransferPayload,
 };
-use flui_platform::transfer::drag::{DragError, OsDragRequest, OsDragStart, PlatformDragSource};
 use flui_platform::{
     DispatchEventResult, PlatformInput, PlatformWindow, Unsupported, UnsupportedReason,
     WindowExecutionState,
 };
-use flui_testing::window_handler::RecordingWindowHandler;
 
 /// A drag the OS cannot take: the window has no drag source.
 const NO_OS_DRAG: DragError =
@@ -52,7 +52,7 @@ const MOVE: TransferActions = TransferActions::MOVE;
 
 /// What a test receiver saw of each drag it was asked about.
 #[derive(Default)]
-struct Seen {
+struct ReceiverLog {
     events: RefCell<Vec<String>>,
     scopes: RefCell<Vec<DragScope>>,
     values: RefCell<Vec<Option<i32>>>,
@@ -60,23 +60,23 @@ struct Seen {
 }
 
 struct Receiver {
-    seen: Rc<Seen>,
+    log: Rc<ReceiverLog>,
     answer: Cell<Option<TransferActions>>,
     fetch_text: bool,
 }
 
 impl DropReceiver for Receiver {
     fn drag_entered(&self, drag: &DragView<'_>, _at: DragPoint) -> DropFeedback {
-        self.seen.events.borrow_mut().push("enter".to_owned());
-        self.seen.scopes.borrow_mut().push(drag.scope());
-        self.seen
+        self.log.events.borrow_mut().push("enter".to_owned());
+        self.log.scopes.borrow_mut().push(drag.scope());
+        self.log
             .values
             .borrow_mut()
             .push(drag.value::<i32>().copied());
         if self.fetch_text
             && let Some(fetch) = drag.request(&TransferFormat::Text, TransferLimits::default())
         {
-            self.seen.fetches.borrow_mut().push(fetch);
+            self.log.fetches.borrow_mut().push(fetch);
         }
         DropFeedback {
             accept: self.answer.get(),
@@ -90,15 +90,15 @@ impl DropReceiver for Receiver {
     }
 
     fn drag_left(&self, _drag: &DragView<'_>) {
-        self.seen.events.borrow_mut().push("left".to_owned());
+        self.log.events.borrow_mut().push("left".to_owned());
     }
 
     fn dropped(&self, drag: &DragView<'_>, _at: DragPoint, action: TransferActions) {
-        self.seen
+        self.log
             .events
             .borrow_mut()
             .push(format!("dropped {}", action.bits()));
-        self.seen
+        self.log
             .values
             .borrow_mut()
             .push(drag.value::<i32>().copied());
@@ -193,20 +193,23 @@ impl flui_view::ViewState<Removable> for RemovableState {
     }
 }
 
-fn receiver(answer: Option<TransferActions>, fetch_text: bool) -> (Rc<Seen>, ReceiverAnchor) {
-    let seen = Rc::new(Seen::default());
-    let anchor = receiver_into(&seen, answer, fetch_text);
-    (seen, anchor)
+fn receiver(
+    answer: Option<TransferActions>,
+    fetch_text: bool,
+) -> (Rc<ReceiverLog>, ReceiverAnchor) {
+    let receiver_log = Rc::new(ReceiverLog::default());
+    let anchor = receiver_into(&receiver_log, answer, fetch_text);
+    (receiver_log, anchor)
 }
 
-/// A receiver that records into `seen`, so several receivers share one order.
+/// A receiver that records into `receiver_log`, so several receivers share one order.
 fn receiver_into(
-    seen: &Rc<Seen>,
+    receiver_log: &Rc<ReceiverLog>,
     answer: Option<TransferActions>,
     fetch_text: bool,
 ) -> ReceiverAnchor {
     let slot = Rc::new(DropReceiverSlot(Rc::new(Receiver {
-        seen: Rc::clone(seen),
+        log: Rc::clone(receiver_log),
         answer: Cell::new(answer),
         fetch_text,
     })));
@@ -216,43 +219,12 @@ fn receiver_into(
     }
 }
 
-struct Sink;
-
-impl flui_runtime::sink::FrameSink for Sink {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (800, 600)
-    }
-    fn submit(
-        &mut self,
-        _epoch: flui_foundation::FrameEpoch,
-        _: flui_layer::ScenePublication,
-    ) -> flui_runtime::sink::SubmitVerdict {
-        flui_runtime::sink::SubmitVerdict::Presented
-    }
-}
-
-/// A sink that answers every frame with its verdict.
-struct Answering(SubmitVerdict);
-
-impl flui_runtime::sink::FrameSink for Answering {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (800, 600)
-    }
-    fn submit(
-        &mut self,
-        _epoch: flui_foundation::FrameEpoch,
-        _: flui_layer::ScenePublication,
-    ) -> SubmitVerdict {
-        self.0
-    }
-}
-
 /// A host whose frames are drawn, through a sink that answers them with `verdict`.
 fn framing(verdict: SubmitVerdict) -> ScriptedHost {
     ScriptedHost::new().on_frame(move |_, _, runtime| {
         let _ = runtime.pump(
             &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
-            &mut Answering(verdict),
+            &mut flui_runtime::testing::ScriptedSink::always(verdict),
         );
     })
 }
@@ -341,7 +313,7 @@ fn publish_at(
 ) -> (Vec<PresentationDispatcher>, PresentationAddress) {
     let _ = runtime.pump(
         &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
-        &mut Sink,
+        &mut flui_runtime::testing::ScriptedSink::always_presents(),
     );
     runtime.update_host_lifecycle(flui_scheduler::AppLifecycleState::Resumed);
     let address = owner
@@ -431,7 +403,7 @@ fn world_on<V: flui_view::View + Clone + 'static>(
     mount(&mut runtime, secondary, second);
     let _ = runtime.pump(
         &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
-        &mut Sink,
+        &mut flui_runtime::testing::ScriptedSink::always_presents(),
     );
     mount(&mut runtime, primary, first);
     let handle = runtime.drag_handle();
@@ -604,7 +576,7 @@ fn a_drag_from_another_application_reaches_the_receiver_under_it() {
 
 #[test]
 fn a_drop_stays_open_at_the_os_until_its_request_resolves() {
-    let (seen, first) = receiver(Some(COPY), true);
+    let (receiver_log, first) = receiver(Some(COPY), true);
     let (_unused, second) = receiver(None, false);
     let world = world(&first, &second, OsDragStart::OnLeavingWindow);
     world.dnd.hold_answers();
@@ -629,7 +601,11 @@ fn a_drop_stays_open_at_the_os_until_its_request_resolves() {
         "the request made on entry is outstanding"
     );
     world.dnd.answer_held();
-    let fetch = seen.fetches.borrow_mut().pop().expect("asked for the text");
+    let fetch = receiver_log
+        .fetches
+        .borrow_mut()
+        .pop()
+        .expect("asked for the text");
     assert_eq!(poll_text(fetch), "later");
     let background = world
         .owner
@@ -649,7 +625,7 @@ fn a_drop_stays_open_at_the_os_until_its_request_resolves() {
 /// over, since no turn of the runtime comes after to tell it.
 #[test]
 fn a_drop_still_being_taken_ends_with_the_last_window() {
-    let (seen, first) = receiver(Some(COPY), true);
+    let (receiver_log, first) = receiver(Some(COPY), true);
     let (_unused, second) = receiver(None, false);
     let world = world(&first, &second, OsDragStart::OnLeavingWindow);
     world.dnd.hold_answers();
@@ -659,7 +635,7 @@ fn a_drop_still_being_taken_ends_with_the_last_window() {
         .hover(world.first.id(), Point::new(10.0, 10.0))
         .expect("a session runs");
     assert_eq!(world.dnd.drop_here().expect("a session runs"), Some(COPY));
-    assert_eq!(seen.fetches.borrow().len(), 1, "asked for the text");
+    assert_eq!(receiver_log.fetches.borrow().len(), 1, "asked for the text");
     world.dispatchers[1]
         .close(&ScriptedHost::new())
         .expect("the owner admits the close");
@@ -679,9 +655,9 @@ fn a_drop_still_being_taken_ends_with_the_last_window() {
 }
 
 /// A move of the first window's item, hovering the second window, whose receiver accepts it.
-fn hovering_the_second_window() -> (World, Rc<Seen>, Rc<DragSession>) {
+fn hovering_the_second_window() -> (World, Rc<ReceiverLog>, Rc<DragSession>) {
     let (_unused, first) = receiver(None, false);
-    let (seen, second) = receiver(Some(MOVE), false);
+    let (receiver_log, second) = receiver(Some(MOVE), false);
     let world = world(&first, &second, OsDragStart::OnLeavingWindow);
     let session = world.start(
         vec![DragItem::new().with_value(42_i32)],
@@ -692,8 +668,8 @@ fn hovering_the_second_window() -> (World, Rc<Seen>, Rc<DragSession>) {
         .dnd
         .hover(world.second.id(), Point::new(10.0, 10.0))
         .expect("a session runs");
-    assert_eq!(events(&seen), ["enter"]);
-    (world, seen, session)
+    assert_eq!(events(&receiver_log), ["enter"]);
+    (world, receiver_log, session)
 }
 
 /// A window suspended under a drag takes no input, so its receiver hears of nothing but the end:
@@ -702,7 +678,7 @@ fn hovering_the_second_window() -> (World, Rc<Seen>, Rc<DragSession>) {
 #[test]
 fn a_drag_over_a_suspended_window_ends_when_it_leaves_or_drops() {
     for dropped in [true, false] {
-        let (world, seen, session) = hovering_the_second_window();
+        let (world, receiver_log, session) = hovering_the_second_window();
         let secondary = world.secondary;
         world.dispatchers[1]
             .test_callback(
@@ -724,7 +700,11 @@ fn a_drag_over_a_suspended_window_ends_when_it_leaves_or_drops() {
             world.dnd.leave();
             assert_eq!(session.outcome(), None, "the drag goes on");
         }
-        assert_eq!(events(&seen), ["enter", "left"], "dropped: {dropped}");
+        assert_eq!(
+            events(&receiver_log),
+            ["enter", "left"],
+            "dropped: {dropped}"
+        );
         assert_eq!(world.dnd.open_offers(), 0, "dropped: {dropped}");
     }
 }
@@ -733,7 +713,7 @@ fn a_drag_over_a_suspended_window_ends_when_it_leaves_or_drops() {
 /// source hears that it failed.
 #[test]
 fn a_drop_behind_the_close_of_its_window_is_told_as_failed() {
-    let (world, seen, session) = hovering_the_second_window();
+    let (world, receiver_log, session) = hovering_the_second_window();
     let (closing, dnd) = (world.dispatchers[1].clone(), world.dnd.clone());
     let dropped = Rc::new(Cell::new(None));
     let inside = Rc::clone(&dropped);
@@ -744,7 +724,7 @@ fn a_drop_behind_the_close_of_its_window_is_told_as_failed() {
         inside.set(dnd.drop_here().ok().flatten());
     });
     assert_eq!(dropped.get(), Some(MOVE), "the OS drops on the open window");
-    assert_eq!(events(&seen), ["enter", "left"]);
+    assert_eq!(events(&receiver_log), ["enter", "left"]);
     assert_eq!(session.outcome(), Some(DragOutcome::Cancelled));
     assert_eq!(world.dnd.open_offers(), 0);
 }
@@ -765,7 +745,7 @@ fn start_foreign(world: &World) {
 
 #[test]
 fn a_drag_over_a_window_whose_frame_was_withheld_waits_for_the_frame_that_shows_the_tree() {
-    let (seen, first) = receiver(Some(COPY), false);
+    let (receiver_log, first) = receiver(Some(COPY), false);
     let (_unused, second) = receiver(None, false);
     let world = world(&first, &second, OsDragStart::OnLeavingWindow);
     world.draw_first(SubmitVerdict::NotShown);
@@ -775,7 +755,7 @@ fn a_drag_over_a_window_whose_frame_was_withheld_waits_for_the_frame_that_shows_
         .hover(world.first.id(), Point::new(10.0, 10.0))
         .expect("a session runs");
     assert!(
-        events(&seen).is_empty(),
+        events(&receiver_log).is_empty(),
         "no receiver answers from a tree its window does not show"
     );
     assert_eq!(
@@ -785,7 +765,7 @@ fn a_drag_over_a_window_whose_frame_was_withheld_waits_for_the_frame_that_shows_
     );
     world.draw_first(SubmitVerdict::Presented);
     assert_eq!(
-        events(&seen),
+        events(&receiver_log),
         ["enter"],
         "the frame that shows the tree delivers the hover"
     );
@@ -795,14 +775,14 @@ fn a_drag_over_a_window_whose_frame_was_withheld_waits_for_the_frame_that_shows_
     );
     assert_eq!(world.dnd.drop_here().expect("a session runs"), Some(COPY));
     assert_eq!(
-        events(&seen),
+        events(&receiver_log),
         ["enter".to_owned(), format!("dropped {}", COPY.bits())]
     );
 }
 
 #[test]
 fn a_drop_on_a_window_whose_frame_was_withheld_lands_where_the_os_was_told() {
-    let (seen, first) = receiver(Some(COPY), false);
+    let (receiver_log, first) = receiver(Some(COPY), false);
     let (_unused, second) = receiver(None, false);
     let world = world(&first, &second, OsDragStart::OnLeavingWindow);
     start_foreign(&world);
@@ -810,21 +790,25 @@ fn a_drop_on_a_window_whose_frame_was_withheld_lands_where_the_os_was_told() {
         .dnd
         .hover(world.first.id(), Point::new(10.0, 10.0))
         .expect("a session runs");
-    assert_eq!(events(&seen), ["enter"]);
+    assert_eq!(events(&receiver_log), ["enter"]);
     world.draw_first(SubmitVerdict::NotShown);
     // Off the receiver, in the tree the window does not show yet: the move waits.
     world
         .dnd
         .hover(world.first.id(), Point::new(900.0, 700.0))
         .expect("a session runs");
-    assert_eq!(events(&seen), ["enter"], "the move waits for the tree");
+    assert_eq!(
+        events(&receiver_log),
+        ["enter"],
+        "the move waits for the tree"
+    );
     assert_eq!(
         world.dnd.drop_here().expect("a session runs"),
         Some(COPY),
         "the OS resolves the drop from the answer the window gave"
     );
     assert_eq!(
-        events(&seen),
+        events(&receiver_log),
         ["enter".to_owned(), format!("dropped {}", COPY.bits())],
         "the receiver whose answer the OS took takes the drop at once"
     );
@@ -833,7 +817,7 @@ fn a_drop_on_a_window_whose_frame_was_withheld_lands_where_the_os_was_told() {
 
 #[test]
 fn a_drag_that_leaves_a_window_whose_frame_was_withheld_leaves_its_receivers_at_once() {
-    let (seen, first) = receiver(Some(COPY), false);
+    let (receiver_log, first) = receiver(Some(COPY), false);
     let (_unused, second) = receiver(None, false);
     let world = world(&first, &second, OsDragStart::OnLeavingWindow);
     start_foreign(&world);
@@ -843,12 +827,12 @@ fn a_drag_that_leaves_a_window_whose_frame_was_withheld_leaves_its_receivers_at_
         .expect("a session runs");
     world.draw_first(SubmitVerdict::NotShown);
     world.dnd.leave();
-    assert_eq!(events(&seen), ["enter", "left"]);
+    assert_eq!(events(&receiver_log), ["enter", "left"]);
 }
 
 #[test]
 fn a_build_that_unmounts_the_accepting_receiver_withdraws_its_answer_from_the_os() {
-    let (seen, anchor) = receiver(Some(COPY), false);
+    let (receiver_log, anchor) = receiver(Some(COPY), false);
     let (_unused, second) = receiver(None, false);
     let shown = Rc::new(Cell::new(true));
     let rebuild = Rc::new(RefCell::new(None));
@@ -864,7 +848,7 @@ fn a_build_that_unmounts_the_accepting_receiver_withdraws_its_answer_from_the_os
         .dnd
         .hover(world.first.id(), Point::new(10.0, 10.0))
         .expect("a session runs");
-    assert_eq!(events(&seen), ["enter"]);
+    assert_eq!(events(&receiver_log), ["enter"]);
     assert_eq!(
         world.dnd.cached_feedback(),
         Some(DropFeedback { accept: Some(COPY) })
@@ -887,11 +871,11 @@ fn a_build_that_unmounts_the_accepting_receiver_withdraws_its_answer_from_the_os
         "so the OS refuses the drop"
     );
     assert!(
-        !events(&seen)
+        !events(&receiver_log)
             .iter()
             .any(|event| event.starts_with("dropped")),
         "{:?}",
-        events(&seen)
+        events(&receiver_log)
     );
 }
 
@@ -1048,16 +1032,16 @@ fn a_window_that_cannot_start_the_session_keeps_the_drag_in_its_window() {
     );
 }
 
-fn events(seen: &Seen) -> Vec<String> {
-    seen.events.borrow().clone()
+fn events(receiver_log: &ReceiverLog) -> Vec<String> {
+    receiver_log.events.borrow().clone()
 }
 
 #[test]
 fn a_drag_crosses_into_a_sibling_window_on_its_capture() {
     // Both receivers record into one log, so the order across windows shows.
-    let seen = Rc::new(Seen::default());
-    let first = receiver_into(&seen, Some(MOVE), false);
-    let second = receiver_into(&seen, Some(MOVE), false);
+    let receiver_log = Rc::new(ReceiverLog::default());
+    let first = receiver_into(&receiver_log, Some(MOVE), false);
+    let second = receiver_into(&receiver_log, Some(MOVE), false);
     let world = side_by_side(&first, &second);
     let session = world.start(
         vec![DragItem::new().with_value(42_i32)],
@@ -1074,12 +1058,12 @@ fn a_drag_crosses_into_a_sibling_window_on_its_capture() {
         MoveOutcome::Tracking(Some(MOVE)),
         "the sibling's receiver answers on the source's capture"
     );
-    assert_eq!(events(&seen), ["enter", "left", "enter"]);
+    assert_eq!(events(&receiver_log), ["enter", "left", "enter"]);
     assert_eq!(
-        *seen.scopes.borrow(),
+        *receiver_log.scopes.borrow(),
         [DragScope::Window, DragScope::Runtime]
     );
-    assert_eq!(*seen.values.borrow(), [Some(42), Some(42)]);
+    assert_eq!(*receiver_log.values.borrow(), [Some(42), Some(42)]);
 
     // The bare desktop between the windows is no target, and needs no OS session
     // to reach the sibling again.
@@ -1101,7 +1085,7 @@ fn a_drag_crosses_into_a_sibling_window_on_its_capture() {
         Some(DragOutcome::Dropped { action: MOVE })
     );
     assert_eq!(
-        events(&seen),
+        events(&receiver_log),
         [
             "enter".to_owned(),
             "left".to_owned(),
@@ -1112,7 +1096,7 @@ fn a_drag_crosses_into_a_sibling_window_on_its_capture() {
         ]
     );
     assert_eq!(
-        seen.values.borrow().last(),
+        receiver_log.values.borrow().last(),
         Some(&Some(42)),
         "the drop redeems the value"
     );
@@ -1431,7 +1415,7 @@ fn a_drag_over_a_picture_without_a_device_is_over_nothing() {
     use flui_runtime::frame_failure::DeviceRecovery;
 
     for dropped in [false, true] {
-        let (seen, first) = receiver(Some(COPY), false);
+        let (receiver_log, first) = receiver(Some(COPY), false);
         let (_unused, second) = receiver(None, false);
         let world = world(&first, &second, OsDragStart::OnLeavingWindow);
         let recovers = |recovery| {
@@ -1452,24 +1436,28 @@ fn a_drag_over_a_picture_without_a_device_is_over_nothing() {
         start_foreign(&world);
         hover(10.0);
         assert_eq!(
-            (events(&seen), accepted()),
+            (events(&receiver_log), accepted()),
             (vec!["enter".into()], Some(COPY))
         );
 
         recovers(Some(DeviceRecovery::Abandoned { attempts: 3 }));
-        assert_eq!(events(&seen), ["enter", "left"], "at the give-up");
+        assert_eq!(events(&receiver_log), ["enter", "left"], "at the give-up");
         assert_eq!(accepted(), None);
         hover(20.0);
-        assert_eq!(events(&seen), ["enter", "left"]);
+        assert_eq!(events(&receiver_log), ["enter", "left"]);
         if dropped {
             let _ = world.dnd.drop_here();
-            assert_eq!(events(&seen), ["enter", "left"], "nobody takes the drop");
+            assert_eq!(
+                events(&receiver_log),
+                ["enter", "left"],
+                "nobody takes the drop"
+            );
             assert_eq!(world.dnd.open_offers(), 0, "and the source hears it ended");
             continue;
         }
         recovers(None);
         hover(30.0);
-        assert_eq!(events(&seen), ["enter", "left", "enter"]);
+        assert_eq!(events(&receiver_log), ["enter", "left", "enter"]);
         assert_eq!(accepted(), Some(COPY));
     }
 }

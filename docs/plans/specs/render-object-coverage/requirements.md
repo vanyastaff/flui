@@ -78,7 +78,7 @@ grep -rhoE '^(abstract |base |final |sealed |interface |mixin )*class Render[A-Z
 
 | Answer in FLUI | Count | Which |
 |----------------|:-----:|-------|
-| Present | 79 | 74 under the same name; 4 under a FLUI name (`RenderPositionedBox` → `RenderAlign`, `RenderPointerListener` → `RenderListener`, `RenderFractionallySizedOverflowBox` → `RenderFractionallySizedBox`, `TextureBox` → `RenderTexture`); `RenderView` in `flui-rendering`. Three of the 79 have a part missing: `RenderImage` (R10), `RenderParagraph` (R13), `RenderEditable` (R14) |
+| Present | 79 | 74 under the same name; 5 under a FLUI name (`RenderView` → `RenderRoot`, `RenderPositionedBox` → `RenderAlign`, `RenderPointerListener` → `RenderListener`, `RenderFractionallySizedOverflowBox` → `RenderFractionallySizedBox`, `TextureBox` → `RenderTexture`). Three of the 79 have a part missing: `RenderImage` (R10), `RenderParagraph` (R13), `RenderEditable` (R14) |
 | No object needed | 1 | `RenderProxyBox`: a base class Dart can instantiate. A FLUI proxy implements the trait and has no base object |
 | Covered by a different design | 7 | `RenderBlockSemantics`, `RenderPerformanceOverlay`, `RenderSemanticsGestureHandler`, `RenderNestedScrollViewViewport`, `RenderSliverOverlapAbsorber`, `RenderSliverOverlapInjector`, `RenderTapRegionSurface` (R18) |
 | Absent, built by this spec | 7 | `RenderSliverClipRect`, `RenderSliverClipRRect` (R3), `RenderDecoratedSliver` (R4), `RenderSliverVariedExtentList` (R5), `RenderTreeSliver` (R6), `RenderTapRegion` (R12), `RenderListWheelViewport` (R15) |
@@ -384,7 +384,7 @@ Flutter's record:
 
 Acceptance: the shared row of R2 and
 `harness_varied_extent_list_publishes_its_pinned_child_without_painting_it`,
-`harness_varied_extent_list_keeps_the_visible_items_in_place_when_items_above_are_first_asked`,
+`harness_varied_extent_list_keeps_its_place_as_items_above_are_measured`,
 `harness_varied_extent_list_places_items_at_the_sum_of_their_extents`,
 `harness_varied_extent_list_gives_a_child_its_extent_whatever_the_child_wants` (a child that
 would be 30 high under an answer of 100: the child is 100 and the next item starts 100 later),

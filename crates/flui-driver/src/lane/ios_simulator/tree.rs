@@ -72,7 +72,7 @@ use std::collections::BTreeSet;
 use flui_protocol::error::{ErrorCode, Retry};
 use flui_protocol::geometry::LogicalSize;
 use flui_protocol::tree::{ElementId, Node, Place, Preorder, PreorderWriter, Rect, Tree};
-use flui_protocol::wire::{Checked, Role};
+use flui_protocol::wire::{CheckedState, Role};
 
 use super::accessibility::{
     HostScreen, PointFrame, ScreenElement, ScreenRequest, ScreenSource, ScreenWalk, WindowIdentity,
@@ -81,7 +81,7 @@ use super::accessibility::{
 use super::roles::{self, SCREEN_SUBROLE};
 use crate::error::{Error, Result};
 use crate::lane::ax;
-use crate::lane::walk::{Cut, MAX_DEPTH, MAX_NODES, ProviderError};
+use crate::lane::walk::{MAX_DEPTH, MAX_NODES, ProviderError, WalkCutoff};
 
 /// How far, in the window's points, an edge of an element's frame may sit from the same edge of
 /// the app node it fits: the bridge places an iOS frame in the Mac's points and the window draws
@@ -442,8 +442,8 @@ impl<E: Clone> Search<E> {
         let mut read = Children {
             chrome: Vec::new(),
             plain: Vec::new(),
-            gone: listed.cut == Some(Cut::ListGone),
-            spent: listed.cut == Some(Cut::Bound),
+            gone: listed.cutoff == Some(WalkCutoff::ListGone),
+            spent: listed.cutoff == Some(WalkCutoff::Bound),
         };
         for child in listed.children {
             let facts = match tree.facts(&child) {
@@ -895,8 +895,8 @@ pub fn describe(element: &ScreenElement, id: ElementId, placing: Placing) -> Nod
     if element.role == "AXCheckBox" {
         // A toggle's value is its state: `accesskit_ios` hands UIKit "1" or "0".
         node.checked = element.value.as_deref().and_then(|value| match value {
-            "1" | "true" => Some(Checked::True),
-            "0" | "false" => Some(Checked::False),
+            "1" | "true" => Some(CheckedState::True),
+            "0" | "false" => Some(CheckedState::False),
             _ => None,
         });
     } else if reads_value {
@@ -1003,7 +1003,7 @@ pub fn locate(screen: &HostScreen, wanted: &ScreenElement) -> Result<Vec<usize>>
             .or(wanted.title.as_deref())
             .unwrap_or_default()
     );
-    match (found.len(), screen.cut) {
+    match (found.len(), screen.cutoff) {
         (1, Some(cut)) => Err(short_read_refusal(&what, cut)),
         (1, None) => Ok(found.swap_remove(0)),
         (0, _) => Err(Error::not_found(format!(
@@ -1020,11 +1020,11 @@ pub fn locate(screen: &HostScreen, wanted: &ScreenElement) -> Result<Vec<usize>>
     }
 }
 
-/// What a press answers when the one element that reads as `what` was found on a read that `cut`
+/// What a press answers when the one element that reads as `what` was found on a read that `cutoff`
 /// stopped short: ambiguous, since a second may sit in the part not read, with a retry when a
-/// read again may see that part ([`Cut::repeats`] says it cannot).
-fn short_read_refusal(what: &str, cut: Cut) -> Error {
-    let (why, retry, remedy) = if cut.repeats() {
+/// read again may see that part ([`WalkCutoff::repeats`] says it cannot).
+fn short_read_refusal(what: &str, cutoff: WalkCutoff) -> Error {
+    let (why, retry, remedy) = if cutoff.repeats() {
         (
             format!("its budget of {MAX_NODES} elements or {MAX_DEPTH} levels ran out"),
             Retry::Never,
@@ -1085,7 +1085,7 @@ fn project(
         tree: PreorderWriter::new(),
         tolerance: bounds_tolerance(placing.scale),
         next_id: 1,
-        truncated: screen.cut.is_some(),
+        truncated: screen.cutoff.is_some(),
         used: BTreeSet::new(),
         matched: Vec::new(),
     };
@@ -1102,9 +1102,9 @@ fn project(
     // The announcers the app's read leaves out: the root's last children of their shape that no
     // app node fits, taken only from the list that holds them (the lifted container's, else the
     // screen's) read whole. A list that ended early ends where the read stopped, not at the
-    // announcers; a list with a gap (`Cut::ElementGone`) may have lost an announcer to it, so its
-    // last two of that shape need not both be announcers. Either way its last children are kept,
-    // and the read is already marked short.
+    // announcers; a list with a gap (`WalkCutoff::ElementGone`) may have lost an announcer to it,
+    // so its last two of that shape need not both be announcers. Either way its last children are
+    // kept, and the read is already marked short.
     if list_cut.is_none() {
         let announcers = elements
             .iter()
@@ -1147,7 +1147,7 @@ fn bounds_tolerance(scale: f64) -> i64 {
 /// The elements the app's root holds, the path they sit at, and why that list was cut, if it
 /// was: the screen's elements, or its one element's children when that element is the app's
 /// root read as a container (an unnamed group without an identifier).
-fn lifted(screen: &HostScreen) -> (&[ScreenElement], Vec<usize>, Option<Cut>) {
+fn lifted(screen: &HostScreen) -> (&[ScreenElement], Vec<usize>, Option<WalkCutoff>) {
     if let [only] = screen.elements.as_slice()
         && only.role == "AXGroup"
         && only.subrole.is_none()
@@ -1177,11 +1177,11 @@ fn fits(candidate: &Candidate<'_>, os: &Node, tolerance: i64) -> bool {
 
 /// Whether an element's checked state is the app node's `checked`, as the adapter reports a
 /// toggled state: on or off, a mixed one reading as on.
-fn checked_agrees(app: Option<Checked>, os: Option<Checked>) -> bool {
+fn checked_agrees(app: Option<CheckedState>, os: Option<CheckedState>) -> bool {
     match app {
         None => os.is_none(),
-        Some(Checked::False) => os == Some(Checked::False),
-        Some(Checked::True | Checked::Mixed) => os == Some(Checked::True),
+        Some(CheckedState::False) => os == Some(CheckedState::False),
+        Some(CheckedState::True | CheckedState::Mixed) => os == Some(CheckedState::True),
     }
 }
 

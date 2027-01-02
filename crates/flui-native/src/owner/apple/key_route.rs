@@ -56,7 +56,7 @@ impl PartialEq for Chord {
 
 /// What the content did with a key so far.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Heard {
+enum KeyDisposition {
     /// Nothing: an input method that passes a key over says nothing about it.
     Nothing,
     /// The input method used it: it changed the text.
@@ -77,7 +77,7 @@ pub(crate) struct Press<E> {
     /// Whether the menu bar is owed the key once the content left it: AppKit asked
     /// about a key equivalent.
     owed_to_bar: bool,
-    heard: Cell<Heard>,
+    key_disposition: Cell<KeyDisposition>,
     /// Whether the question about it was answered already.
     answered: Cell<bool>,
     /// The key as the handler was given it.
@@ -87,8 +87,8 @@ pub(crate) struct Press<E> {
 impl<E> Press<E> {
     /// The input method changed the text for this key.
     pub(crate) fn used(&self) {
-        if self.heard.get() == Heard::Nothing {
-            self.heard.set(Heard::ByInputMethod);
+        if self.key_disposition.get() == KeyDisposition::Nothing {
+            self.key_disposition.set(KeyDisposition::ByInputMethod);
         }
     }
 
@@ -99,7 +99,7 @@ impl<E> Press<E> {
         if self.was_given() || !matches!(event.state, KeyState::Down(_)) {
             return false;
         }
-        self.heard.set(Heard::ByHandler);
+        self.key_disposition.set(KeyDisposition::ByHandler);
         let before = self.given.replace(Some(Chord::of(event)));
         drop(before);
         self.owed_to_bar
@@ -108,29 +108,32 @@ impl<E> Press<E> {
     /// Whether the handler was given the key already: an input method may bind several
     /// commands to one key, which is one key for the handler still.
     pub(crate) fn was_given(&self) -> bool {
-        matches!(self.heard.get(), Heard::ByHandler | Heard::Left)
+        matches!(
+            self.key_disposition.get(),
+            KeyDisposition::ByHandler | KeyDisposition::Left
+        )
     }
 
     /// The handler left the key. `true` where the question about it was answered
     /// before, so that the caller offers it to the menu bar ([`KeyRoute::offer_late`]).
     pub(crate) fn left(&self) -> bool {
-        self.heard.set(Heard::Left);
+        self.key_disposition.set(KeyDisposition::Left);
         self.answered.get()
     }
 
     /// Whether the content is done with the key, or will answer for it later.
     fn is_the_contents(&self) -> bool {
-        match self.heard.get() {
-            Heard::Nothing => self.composing,
-            Heard::ByInputMethod | Heard::ByHandler => true,
-            Heard::Left => false,
+        match self.key_disposition.get() {
+            KeyDisposition::Nothing => self.composing,
+            KeyDisposition::ByInputMethod | KeyDisposition::ByHandler => true,
+            KeyDisposition::Left => false,
         }
     }
 }
 
 /// The last question about a key equivalent, and whether it was answered with no.
 #[derive(Debug)]
-struct Asked<E> {
+struct KeyQuestion<E> {
     event: E,
     declined: bool,
 }
@@ -174,19 +177,19 @@ impl KeyKind {
 /// One view's keys. `E` is the event, equal to itself alone.
 #[derive(Debug)]
 pub(crate) struct KeyRoute<E> {
-    asked: RefCell<Option<Asked<E>>>,
+    key_question: RefCell<Option<KeyQuestion<E>>>,
     /// Whether the content took the last key equivalent that was pressed: its repeats
     /// are the content's too, as a binding may leave them on purpose.
     took_press: Cell<bool>,
     /// The key the content is hearing on this stack.
     press: RefCell<Option<Rc<Press<E>>>>,
     /// The key the menu bar is offered now.
-    offered: RefCell<Option<Offered>>,
+    offered_key: RefCell<Option<OfferedKey>>,
 }
 
 /// A key the menu bar is offered, by what the handler had of it.
 #[derive(Debug)]
-enum Offered {
+enum OfferedKey {
     /// Nothing yet: it is given the key where the bar leaves it.
     Early,
     /// The key, which it left.
@@ -195,7 +198,7 @@ enum Offered {
     Unheard,
 }
 
-impl Offered {
+impl OfferedKey {
     fn after(given: Option<Chord>) -> Self {
         given.map_or(Self::Unheard, Self::Left)
     }
@@ -204,16 +207,16 @@ impl Offered {
 impl<E> Default for KeyRoute<E> {
     fn default() -> Self {
         Self {
-            asked: RefCell::new(None),
+            key_question: RefCell::new(None),
             took_press: Cell::new(false),
             press: RefCell::new(None),
-            offered: RefCell::new(None),
+            offered_key: RefCell::new(None),
         }
     }
 }
 
 impl<E: Clone + PartialEq> KeyRoute<E> {
-    /// AppKit asks whether the view acts for `asked`, while `current` is the event the
+    /// AppKit asks whether the view acts for `key_question`, while `current` is the event the
     /// application is handling: the answer.
     ///
     /// `content` gives the key to the input method or the handler, and `bar` offers it
@@ -230,13 +233,13 @@ impl<E: Clone + PartialEq> KeyRoute<E> {
         content: impl FnOnce(),
         bar: impl FnOnce(&E) -> bool,
     ) -> bool {
-        if let Some(asked) = &*self.asked.borrow() {
-            if asked.event == event {
-                return !asked.declined;
+        if let Some(key_question) = &*self.key_question.borrow() {
+            if key_question.event == event {
+                return !key_question.declined;
             }
             // The second key AppKit makes of a press the view left: Escape after
             // Command-period, Command-plus after Command-equals.
-            if asked.declined && current == Some(&asked.event) {
+            if key_question.declined && current == Some(&key_question.event) {
                 return false;
             }
         }
@@ -245,7 +248,7 @@ impl<E: Clone + PartialEq> KeyRoute<E> {
         let mut bar = (!is_the_contents).then_some(bar);
         if kind == KeyKind::HeldWithFn
             && let Some(bar) = bar.take()
-            && self.offer(Offered::Early, || bar(&event))
+            && self.offer(OfferedKey::Early, || bar(&event))
         {
             self.took_press.set(false);
             return true;
@@ -257,7 +260,7 @@ impl<E: Clone + PartialEq> KeyRoute<E> {
         let taken = took
             || bar.is_some_and(|bar| {
                 let given = press.given.borrow().clone();
-                self.offer(Offered::after(given), || bar(&event))
+                self.offer(OfferedKey::after(given), || bar(&event))
             });
         if !taken {
             self.record(event, true);
@@ -269,10 +272,10 @@ impl<E: Clone + PartialEq> KeyRoute<E> {
     /// equivalent already.
     pub(crate) fn key_down(&self, event: E, composing: bool, content: impl FnOnce()) {
         let heard = self
-            .asked
+            .key_question
             .borrow()
             .as_ref()
-            .is_some_and(|asked| asked.event == event);
+            .is_some_and(|key_question| key_question.event == event);
         if !heard {
             let _press = self.press_content(event, composing, false, content);
         }
@@ -281,7 +284,7 @@ impl<E: Clone + PartialEq> KeyRoute<E> {
     /// Offer the menu bar a key the handler left after the view answered for it.
     pub(crate) fn offer_late(&self, press: &Press<E>, bar: impl FnOnce(&E) -> bool) {
         let given = press.given.borrow().clone();
-        self.offer(Offered::after(given), || bar(&press.event));
+        self.offer(OfferedKey::after(given), || bar(&press.event));
     }
 
     /// The key the content is hearing on this stack.
@@ -292,18 +295,20 @@ impl<E: Clone + PartialEq> KeyRoute<E> {
     /// Whether an entry of the menu that presses `chord` presses it now: not where the
     /// bar runs the entry for that very key, which the handler has just left.
     pub(crate) fn may_press(&self, chord: &Chord) -> bool {
-        !matches!(&*self.offered.borrow(), Some(Offered::Left(left)) if left == chord)
+        !matches!(&*self.offered_key.borrow(), Some(OfferedKey::Left(left)) if left == chord)
     }
 
     /// Whether the bar is offered a key that is the handler's as well: it left the
     /// key, or is given it next.
     pub(crate) fn offers_the_handlers_key(&self) -> bool {
-        let offered = self.offered.borrow();
-        matches!(&*offered, Some(Offered::Early | Offered::Left(_)))
+        let offered_key = self.offered_key.borrow();
+        matches!(&*offered_key, Some(OfferedKey::Early | OfferedKey::Left(_)))
     }
 
     fn record(&self, event: E, declined: bool) {
-        let before = self.asked.replace(Some(Asked { event, declined }));
+        let before = self
+            .key_question
+            .replace(Some(KeyQuestion { event, declined }));
         drop(before);
     }
 
@@ -321,7 +326,7 @@ impl<E: Clone + PartialEq> KeyRoute<E> {
             event,
             composing,
             owed_to_bar,
-            heard: Cell::new(Heard::Nothing),
+            key_disposition: Cell::new(KeyDisposition::Nothing),
             answered: Cell::new(false),
             given: RefCell::new(None),
         });
@@ -330,8 +335,8 @@ impl<E: Clone + PartialEq> KeyRoute<E> {
         press
     }
 
-    fn offer(&self, key: Offered, bar: impl FnOnce() -> bool) -> bool {
-        let _before = PutBack::hold(&self.offered, Some(key));
+    fn offer(&self, key: OfferedKey, bar: impl FnOnce() -> bool) -> bool {
+        let _before = PutBack::hold(&self.offered_key, Some(key));
         bar()
     }
 }

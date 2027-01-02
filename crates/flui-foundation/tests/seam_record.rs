@@ -7,10 +7,10 @@ use std::sync::Arc;
 use flui_foundation::RenderId;
 use flui_foundation::generation::Count;
 use flui_foundation::inspect::{
-    Fields, INSPECT_FAILED, Inspect, InspectId, InspectTree, Level, Link, Links, NodeView, Rgba,
-    Shared, Untyped, Value,
+    DebugField, Fields, INSPECT_FAILED, Inspect, InspectId, InspectTree, Level, Link, Links,
+    NodeView, Rgba, SharedObject, Value,
 };
-use flui_foundation::testing::seam::{Kept, Names, Record};
+use flui_foundation::testing::seam::{Names, NodeDetails, Record};
 
 fn render(slot: u32) -> RenderId {
     RenderId::fixture(slot, Count::FIRST)
@@ -119,7 +119,7 @@ fn a_tree_prints_a_node_a_line_in_tree_order() {
     record.tree(
         2,
         &tree,
-        Kept::kind()
+        NodeDetails::kind()
             .facts(Names::Only(&["slot"]))
             .fields(Names::All),
     );
@@ -134,16 +134,16 @@ fn a_tree_prints_a_node_a_line_in_tree_order() {
     );
     // The kind alone.
     let mut kinds = Record::new();
-    kinds.tree(0, &tree, Kept::kind());
+    kinds.tree(0, &tree, NodeDetails::kind());
     assert_eq!(kinds.finish(), "Row<A, B>\n  Gap\n    Leaf\n  Gap\n");
 
     let nothing_held = Tree::<Node>(Vec::new());
     let mut empty = Record::new();
-    empty.tree(0, &nothing_held, Kept::kind());
+    empty.tree(0, &nothing_held, NodeDetails::kind());
     assert_eq!(empty.finish(), "");
 
     let mut uprooted = Record::new();
-    uprooted.tree(0, &Uprooted, Kept::kind());
+    uprooted.tree(0, &Uprooted, NodeDetails::kind());
     uprooted.line(0, format_args!("after"));
     assert_eq!(
         uprooted.finish(),
@@ -184,7 +184,7 @@ impl fmt::Debug for Broken {
 
 fn broken(out: &mut Fields<'_>) {
     #[expect(deprecated, reason = "the case is a value that only has `Debug`")]
-    out.value("shape", Value::Debug(Untyped::new(&Broken)));
+    out.value("shape", Value::Debug(DebugField::new(&Broken)));
     out.field("sides", &vec![3_u32, 4]);
     out.field("absent", &None::<u32>);
 }
@@ -197,7 +197,7 @@ fn broken(out: &mut Fields<'_>) {
 fn a_value_stays_on_its_line() {
     let shape = Node::new("Shape", broken);
     let mut record = Record::new();
-    record.node(1, &shape, Kept::kind().fields(Names::All));
+    record.node(1, &shape, NodeDetails::kind().fields(Names::All));
     record.line(0, format_args!("said\r\n{}", "so"));
     assert_eq!(
         record.finish(),
@@ -206,13 +206,13 @@ fn a_value_stays_on_its_line() {
 }
 
 /// A link the process minted `id` for.
-fn link(id: u64) -> Shared<'static> {
-    Shared::minted("Link", id)
+fn link(id: u64) -> SharedObject<'static> {
+    SharedObject::minted("Link", id)
 }
 
 /// A texture the process minted `id` for.
-fn texture(id: u64) -> Shared<'static> {
-    Shared::minted("Texture", id)
+fn texture(id: u64) -> SharedObject<'static> {
+    SharedObject::minted("Texture", id)
 }
 
 fn linked(out: &mut Fields<'_>) {
@@ -239,7 +239,7 @@ fn relinked(out: &mut Fields<'_>) {
 /// the next node, if two types share one numbering, or if `Except` keeps a field it names.
 #[test]
 fn an_identity_prints_as_where_it_was_met() {
-    let kept = Kept::kind().fields(Names::Except(&["content"]));
+    let kept = NodeDetails::kind().fields(Names::Except(&["content"]));
     let nodes = [
         Node::new("Leader", linked),
         Node::new("Follower", relinked),
@@ -277,10 +277,13 @@ fn an_address_and_a_minted_id_never_name_one_object() {
     let object = Arc::new(0_u8);
     let address = Arc::as_ptr(&object).addr() as u64;
     let mut record = Record::new();
-    let by_address = record.number(Shared::arc("Link", &object));
+    let by_address = record.number(SharedObject::arc("Link", &object));
     let by_id = record.number(link(address));
     assert_ne!(by_address, by_id);
-    assert_eq!(record.number(Shared::arc("Link", &object)), by_address);
+    assert_eq!(
+        record.number(SharedObject::arc("Link", &object)),
+        by_address
+    );
 }
 
 fn tinted(out: &mut Fields<'_>) {
@@ -304,8 +307,8 @@ fn a_colour_prints_the_channels_it_holds() {
         Node::new("Box", tinted_a_hair_more),
     ];
     let mut record = Record::new();
-    record.node(0, &nodes[0], Kept::kind().fields(Names::All));
-    record.node(0, &nodes[1], Kept::kind().fields(Names::All));
+    record.node(0, &nodes[0], NodeDetails::kind().fields(Names::All));
+    record.node(0, &nodes[1], NodeDetails::kind().fields(Names::All));
     assert_eq!(
         record.finish(),
         concat!(
@@ -324,7 +327,7 @@ impl Inspect for Grouped {
     }
 
     fn inspect(&self, out: &mut Fields<'_>) {
-        out.value("group", Value::Shared(Shared::arc("Group", &self.0)));
+        out.value("group", Value::Shared(SharedObject::arc("Group", &self.0)));
     }
 }
 
@@ -343,9 +346,9 @@ fn a_shared_object_prints_its_number_in_the_record() {
     ]);
     let alone = [Grouped(Arc::clone(&second)), Grouped(Arc::new(7))];
     let mut record = Record::new();
-    record.tree(0, &tree, Kept::kind().fields(Names::All));
-    record.node(0, &alone[0], Kept::kind().fields(Names::All));
-    record.node(0, &alone[1], Kept::kind().fields(Names::All));
+    record.tree(0, &tree, NodeDetails::kind().fields(Names::All));
+    record.node(0, &alone[0], NodeDetails::kind().fields(Names::All));
+    record.node(0, &alone[1], NodeDetails::kind().fields(Names::All));
     assert_eq!(
         record.finish(),
         concat!(
@@ -379,9 +382,9 @@ fn a_description_that_panics_keeps_its_line() {
     ]);
     let alone = Node::new("Bad", raises);
     let mut record = Record::new();
-    record.tree(0, &tree, Kept::kind());
-    record.tree(0, &tree, Kept::kind().facts(Names::Only(&["owed"])));
-    record.node(0, &alone, Kept::kind().fields(Names::All));
+    record.tree(0, &tree, NodeDetails::kind());
+    record.tree(0, &tree, NodeDetails::kind().facts(Names::Only(&["owed"])));
+    record.node(0, &alone, NodeDetails::kind().fields(Names::All));
     assert_eq!(
         record.finish(),
         concat!(
@@ -445,10 +448,10 @@ fn a_tree_that_panics_over_a_node_prints_its_message_with_the_facts() {
     record.tree(
         0,
         &tree,
-        Kept::kind().facts(Names::Only(&["owed", INSPECT_FAILED])),
+        NodeDetails::kind().facts(Names::Only(&["owed", INSPECT_FAILED])),
     );
-    record.tree(0, &tree, Kept::kind().fields(Names::All));
-    record.tree(0, &tree, Kept::kind());
+    record.tree(0, &tree, NodeDetails::kind().fields(Names::All));
+    record.tree(0, &tree, NodeDetails::kind());
     assert_eq!(
         record.finish(),
         concat!(
@@ -484,7 +487,7 @@ impl Inspect for Pretender {
 fn a_field_written_under_the_failure_s_name_is_not_recorded() {
     let pretender = Pretender;
     let mut record = Record::new();
-    record.node(0, &pretender, Kept::kind().fields(Names::All));
-    record.node(0, &pretender, Kept::kind());
+    record.node(0, &pretender, NodeDetails::kind().fields(Names::All));
+    record.node(0, &pretender, NodeDetails::kind());
     assert_eq!(record.finish(), "Pretender  width=1\nPretender\n");
 }

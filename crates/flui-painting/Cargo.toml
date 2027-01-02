@@ -78,6 +78,8 @@ yazi = { workspace = true }
 roxmltree = { workspace = true }
 svgtypes = { workspace = true }
 parley = { workspace = true }
+# The letters of a label in a style Parley has set another in (ADR-0637).
+harfrust = { workspace = true }
 # Where a word is parted with a hyphen (feature `english-hyphenation`).
 hypher = { workspace = true, optional = true }
 lru = { workspace = true }

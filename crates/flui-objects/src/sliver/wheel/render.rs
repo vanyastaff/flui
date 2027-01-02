@@ -5,7 +5,7 @@ use flui_foundation::geometry::{Axis, Matrix4, Offset, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_rendering::{
     RenderError, RenderUpdateImpact,
-    constraints::{SliverConstraints, SliverGeometry, right_way_up},
+    constraints::{MovesAlong, SliverConstraints, SliverGeometry, right_way_up},
     context::{PaintContext, SliverHitTestContext, SliverLayoutContext},
     lazy::{IndexBand, LazyDemand},
     parent_data::SliverMultiBoxAdaptorParentData,
@@ -183,6 +183,7 @@ impl RenderSliverWheel {
             .with_layout_extent(paint_extent.min(remaining))
             .with_max_paint_extent(scroll_extent)
             .with_visual_overflow(true)
+            .with_moves_along(MovesAlong::NOT)
     }
 
     /// Lays the window out, places each item in sight under its pose, and shows them from the

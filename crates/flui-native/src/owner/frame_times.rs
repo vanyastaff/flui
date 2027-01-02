@@ -25,7 +25,7 @@ const KEPT: usize = AWAIT_GPU + 2;
 
 /// A frame that started and is not measured yet.
 #[derive(Clone, Copy, Debug)]
-struct Timed {
+struct UnmeasuredFrame {
     ticket: Ticket,
     /// When it was to start.
     planned: Instant,
@@ -44,7 +44,7 @@ pub(crate) type FramesTook = SmallVec<[Took; AWAIT_GPU]>;
 #[derive(Debug, Default)]
 pub(crate) struct FrameTimes {
     /// The oldest first.
-    frames: SmallVec<[Timed; KEPT]>,
+    frames: SmallVec<[UnmeasuredFrame; KEPT]>,
     /// The newest frame named.
     newest: Option<FrameStamp>,
     /// When the GPU was done with the last frame it told of.
@@ -56,7 +56,7 @@ pub(crate) struct FrameTimes {
 impl FrameTimes {
     /// The window's thread starts a frame, whose time is measured where it was to `start`
     /// at a time. One it started before and gave no stamp has ended with nothing to show.
-    pub(crate) fn starts(&mut self, start: Option<Start>) {
+    pub(crate) fn on_frame_started(&mut self, start: Option<Start>) {
         self.frames.retain(|frame| frame.stamp.is_some());
         if self.frames.len() == KEPT {
             self.frames.remove(0);
@@ -64,7 +64,7 @@ impl FrameTimes {
         if let Some((ticket, planned)) =
             start.and_then(|start| Some((start.ticket, start.planned?)))
         {
-            self.frames.push(Timed {
+            self.frames.push(UnmeasuredFrame {
                 ticket,
                 planned,
                 stamp: None,
@@ -75,7 +75,7 @@ impl FrameTimes {
 
     /// The frame that started last is not measured.
     #[cfg(any(windows, test))]
-    pub(crate) fn leaves_out_started(&mut self) {
+    pub(crate) fn exclude_started_frame(&mut self) {
         self.frames.retain(|frame| frame.stamp.is_some());
     }
 
@@ -89,7 +89,7 @@ impl FrameTimes {
 
     /// `stamp` is presented at `now`; no frame before it is, any more. One nobody named
     /// yet is the window's thread's own, which draws and presents it in one go.
-    pub(crate) fn presents(&mut self, stamp: FrameStamp, now: Instant) {
+    pub(crate) fn on_present(&mut self, stamp: FrameStamp, now: Instant) {
         let named = (self.newest)
             .is_some_and(|newest| newest.address == stamp.address && newest.epoch >= stamp.epoch);
         if !named {
@@ -161,7 +161,7 @@ mod tests {
 
     /// What a window is told of its frames, in milliseconds.
     #[derive(Clone, Copy, Debug)]
-    enum Told {
+    enum FrameReading {
         /// A frame starts that was to at this time.
         Starts(u64),
         /// One starts whose time is not to be learned from, or a frame of an application
@@ -175,7 +175,7 @@ mod tests {
         /// The time the GPU took for it.
         Gpu(u64, u64),
     }
-    use Told::{Drawn, Gpu, HeldBack, Presents, Starts, StartsUnmeasured};
+    use FrameReading::{Drawn, Gpu, HeldBack, Presents, Starts, StartsUnmeasured};
 
     fn frame(epoch: u64) -> FrameStamp {
         let address = PresentationAddress {
@@ -196,17 +196,17 @@ mod tests {
         }
     }
 
-    /// The frames that `told` measures, as the number of the start and milliseconds.
-    fn measured(told: &[Told]) -> Vec<(u32, u64)> {
+    /// The frames that `frame_readings` measures, as the number of the start and milliseconds.
+    fn measured(frame_readings: &[FrameReading]) -> Vec<(u32, u64)> {
         let (mut times, origin) = (FrameTimes::default(), Instant::now());
         let at = |ms| origin + Duration::from_millis(ms);
         let mut started = 0;
         let mut took = Vec::new();
-        for &told in told {
+        for &told in frame_readings {
             match told {
                 Starts(planned) => {
                     started += 1;
-                    times.starts(Some(Start {
+                    times.on_frame_started(Some(Start {
                         ticket: ticket(started),
                         due: None,
                         planned: Some(at(planned)),
@@ -215,11 +215,11 @@ mod tests {
                 }
                 StartsUnmeasured => {
                     started += 1;
-                    times.starts(None);
+                    times.on_frame_started(None);
                 }
-                HeldBack => times.leaves_out_started(),
+                HeldBack => times.exclude_started_frame(),
                 Drawn(epoch) => times.stamped(frame(epoch)),
-                Presents(epoch, now) => times.presents(frame(epoch), at(now)),
+                Presents(epoch, now) => times.on_present(frame(epoch), at(now)),
 
                 Gpu(epoch, ms) => times.gpu(GpuFrameTime::new(
                     FrameEpoch::from_raw(epoch),
@@ -252,12 +252,12 @@ mod tests {
     /// too early.
     /// ```diff
     /// src/owner/frame_times.rs
-    ///  pub(crate) fn leaves_out_started(&mut self) {
+    ///  pub(crate) fn exclude_started_frame(&mut self) {
     /// -        self.frames.retain(|frame| frame.stamp.is_some());
     /// ```
     #[test]
     fn a_frame_takes_until_the_gpu_is_done_with_it() {
-        type Row<'a> = (&'a str, &'a [Told], &'a [(u32, u64)]);
+        type Row<'a> = (&'a str, &'a [FrameReading], &'a [(u32, u64)]);
         let rows: [Row<'_>; 11] = [
             (
                 "one",
@@ -408,7 +408,7 @@ mod tests {
     /// ```
     #[test]
     fn a_gpu_without_a_clock_is_not_waited_for() {
-        let told: Vec<_> = (1..=9)
+        let frame_readings: Vec<_> = (1..=9)
             .flat_map(|frame| {
                 [
                     Starts(frame * 10),
@@ -417,7 +417,10 @@ mod tests {
                 ]
             })
             .collect();
-        assert_eq!(measured(&told), [1, 2, 3, 4, 5].map(|frame| (frame, 3)));
+        assert_eq!(
+            measured(&frame_readings),
+            [1, 2, 3, 4, 5].map(|frame| (frame, 3))
+        );
     }
 
     /// Frames of which none is presented, as a covered window's, are not kept.
@@ -431,9 +434,9 @@ mod tests {
     #[test]
     fn frames_that_are_not_presented_are_given_up() {
         let unseen = (1..100).flat_map(|frame| [Starts(frame * 10), Drawn(frame)]);
-        let told: Vec<_> =
+        let frame_readings: Vec<_> =
             (unseen.chain([Starts(1000), Drawn(100), Presents(100, 1003), Gpu(100, 4)])).collect();
-        assert_eq!(measured(&told), [(100, 7)]);
+        assert_eq!(measured(&frame_readings), [(100, 7)]);
     }
 
     /// Red-check: take the GPU's time of a frame it does not name, as of one of an application

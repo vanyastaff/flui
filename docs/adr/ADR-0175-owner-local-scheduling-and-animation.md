@@ -27,7 +27,7 @@ leave callers responsible for choosing storage and interleaving rules.
 
 ## Decision
 
-`UpdateScheduler`, animation controllers, Vsync registries and
+`UpdateScheduler`, animation controllers, animation registries and
 foundation notification channels share owner state through `Rc`. Mutable owner
 state uses `Cell` or `RefCell`; borrows end before user callbacks or outgoing
 captures are invoked or retired. Callback and continuation authoring accepts
@@ -61,11 +61,11 @@ runs; an earlier cancellation failure retains that opaque registry instead of
 invoking its destructors. Healthy cancellation continuations still finish.
 
 A presentation also withdraws animation authority independently of widget tree
-destruction. `VsyncDriver::prepare_close` (ADR-0382) permanently closes the registry and attached
+destruction. `AnimationRegistryDriver::prepare_close` (ADR-0382) permanently closes the registry and attached
 descendant identities, withdraws seats and frame routes, and closes their kernels
-before returning `VsyncRetirement`. Descendants have one parent by ADR-0191;
+before returning `AnimationRegistryRetirement`. Descendants have one parent by ADR-0191;
 unrelated presentation controllers remain live. Saved handles refuse new
-registration with `VsyncRegistrationError::Closed`, and a disposed owner cannot
+registration with `AnimationRegistrationError::Closed`, and a disposed owner cannot
 revive its kernel by rebinding. Cancellation outcomes are committed during
 preparation; their callbacks and outgoing captures are delivered afterwards.
 
@@ -86,9 +86,9 @@ After a delivery failure, opaque outgoing ownership follows ADR-0178's retention
 policy. The ownership tests in `crates/flui-animation/tests/contracts/ownership.rs` cover outgoing retirement,
 competing delivery failures, healthy settlement tails and subsequent runs.
 
-An owner with several controllers stages their migrations through `VsyncUpdate`.
+An owner with several controllers stages their migrations through `AnimationRegistryUpdate`.
 All registrations commit before the first clock callout. `prepare` separates this
-commit from `VsyncPublication` delivery without exposing controller borrows;
+commit from `AnimationRegistryPublication` delivery without exposing controller borrows;
 widgets restore temporarily extracted owner storage before publication. Explicit
 publication and drop finish the accepted delivery tail. During unwind, drop
 preserves the incoming failure. Switcher and Dismissible consume this contract;

@@ -7,6 +7,7 @@
 //! | Macro | Writes | Re-exported as |
 //! |-------|--------|----------------|
 //! | [`macro@StatelessView`], [`macro@StatefulView`] | `impl View` for a type that implements the authoring trait | `flui_view::StatelessView`, `flui_view::StatefulView` |
+//! | [`macro@component`] | a view and its authoring traits from one function | `flui_view::component` |
 //! | [`macro@Observable`] | one `FieldOf` per field, `impl Observable` and the accessors of a `Model` | `flui_view::Observable` |
 //! | [`macro@Inspect`] | `impl Inspect` for a struct or an enum | `flui_foundation::inspect::Inspect` |
 //! | [`macro@MotionValue`] | `impl MotionValue` from each field's vector | `flui_animation::MotionValue` |
@@ -33,6 +34,7 @@
 #![warn(clippy::print_stdout, clippy::print_stderr)]
 
 mod catalog;
+mod component;
 mod derive;
 mod entry;
 mod generics;
@@ -200,6 +202,67 @@ pub fn derive_stateless_view(input: TokenStream) -> TokenStream {
 pub fn derive_stateful_view(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     derive::view::expand(&input, ViewKind::Stateful)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Write a view as one function (ADR-0649).
+///
+/// The parameters are the view's fields, a parameter marked `#[state(..)]` is its state, and the
+/// body is its `build`:
+///
+/// ```rust,ignore
+/// use flui::prelude::*;
+///
+/// /// Counts from `start`.
+/// #[component]
+/// fn Counter(
+///     ctx: &dyn BuildContext,
+///     start: u32,
+///     #[state(ctx.signal(start))] count: Signal<u32>,
+/// ) -> impl IntoView {
+///     RawButton::new(Text::new(format!("Pressed {} times", count.get(ctx))))
+///         .on_pressed(move |ctx| count.update(ctx, |n| *n += 1))
+/// }
+///
+/// let view = Counter { start: 3 };
+/// ```
+///
+/// It expands to the struct, its derive and the `impl StatelessView` or `impl StatefulView` with
+/// its `ViewState` that an author would write by hand. A state that needs more of its life than
+/// its creation (`did_update_view`, `dispose`) is written with the traits.
+///
+/// # Parameters
+///
+/// The body sees each parameter at the type the signature gives it. A value is a clone made for
+/// the build, which for a `Signal`, a number or an `Rc` costs nothing to speak of. A reference is
+/// borrowed from the view, which holds the value: `&T` is a field of type `T`, `&str` a `String`
+/// and `&[T]` a `Vec<T>`. A `&'static T` is a value. What the body writes into a value is gone with
+/// the build, so a `Cell` is taken by reference and refused by value.
+///
+/// `ctx: &dyn BuildContext` comes first, and may be left out where neither the body nor a state reads
+/// it. A field's visibility is the
+/// function's.
+///
+/// # State
+///
+/// `#[state(expression)]` makes the value once, when the element mounts. The expression reads the
+/// view's parameters, the states before it and `ctx`, which is the `LifecycleContext` of
+/// `StatefulView::create_state` there. The state stays for the element's life, whatever the parent
+/// gives the parameters later. A handle made in the body instead (`TextEditingController::new()`) is
+/// a new one in every build. Under `flui run` an edit of the expression restarts the application, so
+/// the new value is seen; an edit of the body keeps the state.
+///
+/// # Attributes
+///
+/// `#[view(key)]` marks a parameter as it marks a field of [`macro@StatelessView`]. Documentation,
+/// `#[derive(..)]` and `#[view(inspect)]` or `#[view(always_rebuild)]`, written below
+/// `#[component]`, go to the struct, and a derive's own attribute on a parameter to its field. A
+/// lint level holds for the structs and the code, an `#[expect(..)]` for the body. A `#[cfg(..)]`
+/// stands above `#[component]`; any other attribute is refused.
+#[proc_macro_attribute]
+pub fn component(args: TokenStream, item: TokenStream) -> TokenStream {
+    component::expand(&args.into(), item.into())
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

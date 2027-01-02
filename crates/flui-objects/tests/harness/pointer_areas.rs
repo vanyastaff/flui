@@ -92,7 +92,9 @@ fn a_sliver_listener_puts_each_of_its_targets_on_its_entry() {
         .find(|entry| entry.target == listener)
         .expect("the listener is hit where its child is");
     assert_eq!(entry.pointer_target.as_ref(), Some(&pointer));
-    let annotation = entry.mouse_annotation.as_ref().map(|region| &region.target);
+    let annotation = entry
+        .mouse_tracker_annotation()
+        .map(|region| &region.target);
     assert_eq!(annotation, Some(&mouse));
     assert_eq!(entry.cursor, cursor);
 }

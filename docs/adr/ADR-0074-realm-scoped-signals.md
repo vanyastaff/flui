@@ -24,8 +24,9 @@
   only: a read is an edge of one ledger and a write marks its source. The build-time refusals of
   §5.2, its rule that a read outside build subscribes nothing, §5.1, §5.4, §5.6 to §5.9 and the
   guidance of §5.10 remain in force
-- **Related:** [ADR-0075](ADR-0075-derived-state-and-effects.md) (derived values and effects,
-  `Computed<T>` and `Effect`, which this decision does not cover)
+- **Related:** [ADR-0640](ADR-0640-a-value-worked-out-from-others-wakes-its-readers-only-when-it-changed.md)
+  (derived values) and [ADR-0075](ADR-0075-derived-state-and-effects.md) (effects),
+  which this decision does not cover
 - **Supersedes:** the signals clause of [FOUNDATIONS](https://github.com/vanyastaff/flui/blob/083b0f75da003030e908d107825e9f4db4e54437/docs/FOUNDATIONS.md) C1 (now §7's wording) and ADR-0008's
   "signals-as-default are rejected" (ADR-0008 has since been retired).
 - **Amended-by:** [ADR-0085](ADR-0085-reactive-core-placement-and-phase-subscribers.md) — its
@@ -163,7 +164,7 @@ impl<T> Signal<T> {
 - **No bound on `T` beyond `'static`.** `set`/`update` always mark readers; `set_if_changed`
   (`T: PartialEq`) is the opt-in that skips an equal write (§5.7).
 - **Handles compare by identity** (#1251 covers `can_update`).
-- **Naming.** ADR-0075's derived value is `Computed<T>`, because `flui_view::Memo<V>` is already
+- **Naming.** A derived value is called computed (ADR-0640), because `flui_view::Memo<V>` is already
   C1's view-memoization combinator.
 
 ### 5.2 Read-is-subscribe through the existing `BuildContext`
@@ -234,7 +235,7 @@ signal.set(v)                         // owner thread, outside build
 
 ### 5.4 Effects
 
-Deferred to [ADR-0075](ADR-0075-derived-state-and-effects.md) with derived values. Until then,
+Deferred to [ADR-0075](ADR-0075-derived-state-and-effects.md). Until then,
 side effects run from callbacks, `did_update_view`, or UI runtime commands.
 
 ### 5.5 One scheduler and one discipline, two registries: `InheritedView` field masks (#1090)
@@ -323,7 +324,7 @@ impl ViewState<Counter> for CounterState {
 so toggling one row rebuilds that row (2 elements, §8.1).
 
 **Form, 20 fields** — one signal per field; each `TextField` reads its own. The Save cell reads
-all twenty and rebuilds on every keystroke until ADR-0075's `Computed` lands.
+all twenty and rebuilds on every keystroke, or reads one computed value (ADR-0640) and does not.
 
 A headless test builds the model with the binding's `reactive()`, writes with
 `fields[3].set(&r, …)`, pumps a frame, and asserts on the readers rebuilt
@@ -357,7 +358,7 @@ A headless test builds the model with the binding's `reactive()`, writes with
 
 ### 5.9 Testability
 
-The build owner's `signal_graph()` exposes the graph (`LaidOut::with_build_owner_mut`); a test creates signals, mounts a tree that reads
+The build owner's `signal_graph()` exposes the graph (`TestPlatform::signals`); a test creates signals, mounts a tree that reads
 them, writes, pumps a frame, and asserts the value seen and **which elements rebuilt**
 (`RebuildReason::SignalChange` in the build report).
 
@@ -391,12 +392,12 @@ directly; cross-thread writes reuse the UI runtime command inbox.
   widget-authoring docs.
 - A signal read in `build` and written in the same element's `did_update_view` loops until the
   mid-drain absorb budget stops it; the run-time refusal covers `build` only.
-- Until ADR-0075 lands, a cell needing a derived value reads every input and pays that rebuild.
+- A cell that derives a value in its `build` reads every input and pays that rebuild; a computed value (ADR-0640) does not.
 
 ## 7. Amendment to FOUNDATIONS C1 (applied)
 
 C1's signals clause is replaced with: *"A UI runtime-owned reactive graph (`Signal` and its reader
-registry, ADR-0074; derived values and effects in ADR-0075) is a first-class state layer of the
+registry, ADR-0074; derived values in ADR-0640, effects in ADR-0075) is a first-class state layer of the
 view crate. Reading a signal in `build` is the sanctioned subscription path (the same class as
 `depend_on`); writing or creating a signal inside `build`/`layout`/`paint` is refused at run time.
 The catalog crates may accept `Signal<T>` values as widget inputs but never own application
@@ -448,7 +449,7 @@ What the numbers say:
 - **Append is no better**: the list root legitimately rebuilds and re-emits every child. Stopping
   propagation at unchanged children is `Memo<V>`/`can_update`'s job, orthogonal to this ADR.
 
-ADR-0075's baseline: the prototype's derived-value scenario (a `Computed` invalid count read by
+The baseline of ADR-0640: the prototype's derived-value scenario (a `Computed` invalid count read by
 the Save cell) measured 4 elements / 17.9 µs against 44 / 39.2 µs.
 
 ## References
@@ -456,4 +457,4 @@ the Save cell) measured 4 elements / 17.9 µs against 44 / 39.2 µs.
 - [FOUNDATIONS](https://github.com/vanyastaff/flui/blob/083b0f75da003030e908d107825e9f4db4e54437/docs/FOUNDATIONS.md) C1, C5, C8; ADR-0018; ADR-0027 (`UiRuntime`, `UiCommandSender`);
   ADR-0078 (capability and build-phase rules); issue #1090.
 - [`docs/research/state-model-2026.md`](https://github.com/vanyastaff/flui/blob/083b0f75da003030e908d107825e9f4db4e54437/docs/research/state-model-2026.md) — market survey with sources.
-- ADR-0075 — derived values and effects; follow-ups #1248–#1254.
+- ADR-0640 (derived values), ADR-0075 (effects); follow-ups #1248–#1254.

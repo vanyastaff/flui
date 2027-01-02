@@ -30,6 +30,7 @@
   Flutter's engine-driven vsync callback is a different runtime model, not a contract FLUI
   transcribes), [ADR-0083](ADR-0083-one-frame-transaction-in-flui-runtime.md) (a wake becomes a
   frame at the runner's per-backend wake gate)
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 - **Sources:** the original frame-pacing context of retired
   [ADR-0029](https://github.com/vanyastaff/flui/blob/aaecd27847a6338538f70e230a1aa01a018b0fd6/docs/adr/ADR-0029-frame-pacing-swapchain-block-with-fallback-throttle.md),
   and the [live-smoke harness](https://github.com/vanyastaff/flui/tree/e8a42673ad23a2e88614940a266cd01224dcb25f/tools/live-smoke)
@@ -127,7 +128,7 @@ frame that armed it left tree work: `FallbackWake::arm_after_no_present` records
 `PendingWork`, split in three; their union is `has_pending_work`. Tree work
 (`has_pending_tree_work`) is what the next frame does to the tree: a pending build, a dirty render
 node, a completion the next frame takes. Input work (`has_pending_input_work`) is what a frame does
-for input still in progress: pointer motion to resample, a gesture deadline still armed. Due work
+for input still in progress: a finger still to be put where it was measured, a gesture deadline still armed. Due work
 (`has_pending_due_work`) has an instant of its own: a due task deadline, a dropped frame whose
 backoff is over, a gesture deadline that came due, a haptic delivery, a frame-rate hold that ran
 out. With `pending`, the UI runtime's own redraw echo (`needs_redraw`, which every pump with a
@@ -152,7 +153,7 @@ key is dispatched when it arrives (the platform input callback calls `handle_inp
 directly). The frame that shows its effect waits for a pending fallback when that effect is a
 redraw request, a scheduled frame or input work, and when it is tree work only while the fallback
 holds tree work.
-Pointer motion is coalesced or resampled and delivered by the frame,
+Pointer motion is coalesced and delivered by the frame,
 so on a window whose last frame showed nothing, its handlers run with that frame, at most one
 fallback (0.95 display period) late. A deadline source must be in the dirty predicate and
 self-clearing, or its wake arrives and is skipped: each
@@ -228,7 +229,7 @@ frozen. That belongs to a wall-clock timer service, not to pacing.
 
 ## Confirmation
 
-Tests in `crates/flui-app/src/app/runner/frame_pacing.rs`, rows of `desktop_pacing_matrix`:
+Tests in `crates/flui-app/src/app/runner/frame_pacing.rs`, tests of `frame_pacing::tests`:
 
 - `leftover_work_after_a_frame_that_presented_nothing_waits_for_the_fallback` (decision 4: the arm
   records the tree work its frame left; the echo and that tree work wait, a held press waits even

@@ -8,7 +8,6 @@ use std::sync::Arc;
 use flui_foundation::geometry::{Axis, AxisDirection};
 use flui_foundation::{FocusNodeId, NativeViewId, TextDirection};
 
-use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use smol_str::SmolStr;
 
@@ -29,6 +28,154 @@ mod language;
 // ============================================================================
 // SemanticsConfiguration
 // ============================================================================
+
+type ActionEntries = SmallVec<[(SemanticsAction, SemanticsActionHandler); 2]>;
+
+/// Copy-on-write standard action table: `16 B` inline (`u64` bitmask + optional
+/// shared list), `O(1)` bitmask queries, and `0` heap allocations on `.clone()`.
+#[derive(Clone, Default)]
+struct ActionTable {
+    bits: u64,
+    entries: Option<Rc<ActionEntries>>,
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<ActionTable>() == 16);
+
+impl ActionTable {
+    #[inline]
+    const fn bits(&self) -> u64 {
+        self.bits
+    }
+
+    #[inline]
+    const fn is_empty(&self) -> bool {
+        self.bits == 0
+    }
+
+    #[inline]
+    fn contains_key(&self, action: SemanticsAction) -> bool {
+        (self.bits & action.value()) != 0
+    }
+
+    #[inline]
+    fn get(&self, action: SemanticsAction) -> Option<&SemanticsActionHandler> {
+        if (self.bits & action.value()) == 0 {
+            return None;
+        }
+        self.entries
+            .as_deref()?
+            .iter()
+            .find_map(|(stored, handler)| (*stored == action).then_some(handler))
+    }
+
+    fn insert(&mut self, action: SemanticsAction, handler: SemanticsActionHandler) {
+        let bit = action.value();
+        let list = Rc::make_mut(self.entries.get_or_insert_default());
+        if (self.bits & bit) != 0
+            && let Some((_, existing)) = list.iter_mut().find(|(stored, _)| *stored == action)
+        {
+            *existing = handler;
+            return;
+        }
+        self.bits |= bit;
+        list.push((action, handler));
+    }
+
+    fn insert_if_absent(
+        &mut self,
+        action: SemanticsAction,
+        make: impl FnOnce() -> SemanticsActionHandler,
+    ) {
+        let bit = action.value();
+        if (self.bits & bit) != 0 {
+            return;
+        }
+        let list = Rc::make_mut(self.entries.get_or_insert_default());
+        self.bits |= bit;
+        list.push((action, make()));
+    }
+
+    fn remove(&mut self, action: SemanticsAction) {
+        let bit = action.value();
+        if (self.bits & bit) == 0 {
+            return;
+        }
+        self.bits &= !bit;
+        if let Some(rc) = &mut self.entries {
+            let list = Rc::make_mut(rc);
+            list.retain(|(stored, _)| *stored != action);
+            if list.is_empty() {
+                self.entries = None;
+            }
+        }
+    }
+
+    fn retain(&mut self, mut keep: impl FnMut(SemanticsAction) -> bool) {
+        if self.bits == 0 {
+            return;
+        }
+        if let Some(rc) = &mut self.entries {
+            let list = Rc::make_mut(rc);
+            let mut next_bits = 0_u64;
+            list.retain(|(action, _)| {
+                let kept = keep(*action);
+                if kept {
+                    next_bits |= action.value();
+                }
+                kept
+            });
+            self.bits = next_bits;
+            if list.is_empty() {
+                self.entries = None;
+            }
+        }
+    }
+
+    #[inline]
+    fn iter(&self) -> impl Iterator<Item = &(SemanticsAction, SemanticsActionHandler)> {
+        self.entries
+            .as_deref()
+            .map_or(&[][..], SmallVec::as_slice)
+            .iter()
+    }
+
+    #[inline]
+    fn keys(&self) -> impl Iterator<Item = SemanticsAction> + '_ {
+        self.iter().map(|(action, _)| *action)
+    }
+
+    #[inline]
+    fn values(&self) -> impl Iterator<Item = &SemanticsActionHandler> {
+        self.iter().map(|(_, handler)| handler)
+    }
+
+    fn into_owned_values(self) -> impl Iterator<Item = SemanticsActionHandler> {
+        self.entries
+            .and_then(|rc| Rc::try_unwrap(rc).ok())
+            .into_iter()
+            .flatten()
+            .map(|(_, handler)| handler)
+    }
+
+    fn is_identical(&self, other: &Self) -> bool {
+        if self.bits != other.bits {
+            return false;
+        }
+        match (&self.entries, &other.entries) {
+            (None, None) => true,
+            (Some(a), Some(b)) if Rc::ptr_eq(a, b) => true,
+            _ => {
+                self.iter().count() == other.iter().count()
+                    && self.iter().all(|(action, handler)| {
+                        other
+                            .get(*action)
+                            .is_some_and(|other_handler| handler.is(other_handler))
+                    })
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum DescendantSemanticsMerge {
@@ -140,12 +287,7 @@ pub struct SemanticsConfiguration {
 
     /// Actions that can be performed on this node. Custom actions keep their
     /// handlers out of line instead, one per action.
-    actions: FxHashMap<SemanticsAction, SemanticsActionHandler>,
-
-    /// Told when the assistive technology's cursor enters or leaves the
-    /// subtree of the node this configuration forms or merges into. Merging
-    /// keeps every contributor's.
-    assistive_focus_handlers: SmallVec<[AssistiveFocusHandler; 1]>,
+    actions: ActionTable,
 
     /// What this node publishes (ADR-0206).
     attributes: SemanticsAttributes,
@@ -163,6 +305,11 @@ struct RareParts {
     /// A merge renumbers the published id; the handler still receives this one.
     custom_handlers: SmallVec<[(CustomActionId, SemanticsActionHandler); 2]>,
 
+    /// Told when the assistive technology's cursor enters or leaves the
+    /// subtree of the node this configuration forms or merges into. Merging
+    /// keeps every contributor's.
+    assistive_focus_handlers: SmallVec<[AssistiveFocusHandler; 1]>,
+
     /// The subjects whose owner, in the fold this configuration is the
     /// result of, acted on them but offers none of their handlers (a blocked
     /// or disabled control): the fold one level up still reads this
@@ -177,13 +324,7 @@ struct RareParts {
 
 impl PartialEq for SemanticsConfiguration {
     fn eq(&self, other: &Self) -> bool {
-        let actions_are_identical = self.actions.len() == other.actions.len()
-            && self.actions.iter().all(|(action, handler)| {
-                other
-                    .actions
-                    .get(action)
-                    .is_some_and(|other_handler| handler.is(other_handler))
-            });
+        let actions_are_identical = self.actions.is_identical(&other.actions);
 
         self.has_reveal_ancestor == other.has_reveal_ancestor
             && self.has_been_annotated == other.has_been_annotated
@@ -204,11 +345,11 @@ impl PartialEq for SemanticsConfiguration {
                 .iter()
                 .zip(other.custom_handlers())
                 .all(|((a_id, a), (b_id, b))| a_id == b_id && a.is(b))
-            && self.assistive_focus_handlers.len() == other.assistive_focus_handlers.len()
+            && self.assistive_focus_handlers().len() == other.assistive_focus_handlers().len()
             && self
-                .assistive_focus_handlers
+                .assistive_focus_handlers()
                 .iter()
-                .zip(&other.assistive_focus_handlers)
+                .zip(other.assistive_focus_handlers())
                 .all(|(a, b)| Rc::ptr_eq(a, b))
             && self.attributes == other.attributes
     }
@@ -255,18 +396,24 @@ impl SemanticsConfiguration {
         let Self {
             actions,
             rare,
-            assistive_focus_handlers,
             attributes,
             ..
         } = self;
-        for handler in actions.into_values() {
+        for handler in actions.into_owned_values() {
             recovery.retire(handler);
         }
-        for (_, handler) in rare.map_or_default(|rare| rare.custom_handlers) {
-            recovery.retire(handler);
-        }
-        for handler in assistive_focus_handlers {
-            recovery.retire(handler);
+        if let Some(rare) = rare {
+            let RareParts {
+                custom_handlers,
+                assistive_focus_handlers,
+                ..
+            } = *rare;
+            for (_, handler) in custom_handlers {
+                recovery.retire(handler);
+            }
+            for handler in assistive_focus_handlers {
+                recovery.retire(handler);
+            }
         }
         drop(attributes);
     }
@@ -420,12 +567,12 @@ impl SemanticsConfiguration {
             crate::SemanticsCollectionKind::Grid => SemanticsRole::Grid,
             crate::SemanticsCollectionKind::Tree => SemanticsRole::Tree,
         });
-        self.attributes.collection.set_size = Some(
+        self.attributes.collection.set_set_size(Some(
             collection
                 .count()
                 .map_or(SetSize::Unknown, SetSize::Known)
                 .normalized(),
-        );
+        ));
     }
 
     /// The collection declared by this node itself, if any.
@@ -459,8 +606,10 @@ impl SemanticsConfiguration {
     /// the original authored or lazy declaration remains available for
     /// subsequent assembly.
     pub fn omit_collection_total(&mut self) {
-        if self.attributes.collection.set_size.is_some() {
-            self.attributes.collection.set_size = Some(SetSize::Unknown);
+        if self.attributes.collection.set_size().is_some() {
+            self.attributes
+                .collection
+                .set_set_size(Some(SetSize::Unknown));
         }
     }
 
@@ -805,6 +954,13 @@ impl SemanticsConfiguration {
         self.mark_annotated();
     }
 
+    /// Sets the label from a shared text handle without copying an already
+    /// reference-counted buffer.
+    pub fn set_shared_label(&mut self, label: impl Into<SmolStr>) {
+        self.attributes.label = Some(label.into());
+        self.mark_annotated();
+    }
+
     /// Returns the label.
     #[inline]
     pub fn label(&self) -> Option<&str> {
@@ -814,6 +970,13 @@ impl SemanticsConfiguration {
     /// Sets the value.
     pub fn set_value(&mut self, value: impl AsRef<str>) {
         self.attributes.value = Some(SmolStr::new(value));
+        self.mark_annotated();
+    }
+
+    /// Sets the value from a shared text handle without copying an already
+    /// reference-counted buffer.
+    pub fn set_shared_value(&mut self, value: impl Into<SmolStr>) {
+        self.attributes.value = Some(value.into());
         self.mark_annotated();
     }
 
@@ -1027,14 +1190,14 @@ impl SemanticsConfiguration {
                 rare.unlabelled_custom_action = false;
             }
         }
-        self.actions.remove(&action);
+        self.actions.remove(action);
         self.mark_annotated();
     }
 
     /// Returns whether an action is available.
     #[inline]
     pub fn has_action(&self, action: SemanticsAction) -> bool {
-        self.actions.contains_key(&action)
+        self.actions.contains_key(action)
             || (action == SemanticsAction::CustomAction && !self.custom_handlers().is_empty())
     }
 
@@ -1044,7 +1207,7 @@ impl SemanticsConfiguration {
     /// dispatching an action received from a platform must also verify that the
     /// action's bit is present in [`Self::effective_actions_as_bits`].
     pub fn action_handler(&self, action: SemanticsAction) -> Option<&SemanticsActionHandler> {
-        self.actions.get(&action)
+        self.actions.get(action)
     }
 
     /// What the click assistive technology is offered takes: nothing where there is no click, or one without
@@ -1059,7 +1222,7 @@ impl SemanticsConfiguration {
 
     /// The standard actions registered here, before blocking policy.
     pub(crate) fn registered_actions(&self) -> impl Iterator<Item = SemanticsAction> + '_ {
-        self.actions.keys().copied()
+        self.actions.keys()
     }
 
     /// See the field: subjects a forced merge's owner acted on but withheld.
@@ -1109,7 +1272,7 @@ impl SemanticsConfiguration {
     /// Annotates the configuration, as an action does, so a handler alone
     /// merges into the node above it.
     pub fn add_assistive_focus_handler(&mut self, handler: AssistiveFocusHandler) {
-        self.assistive_focus_handlers.push(handler);
+        self.rare_mut().assistive_focus_handlers.push(handler);
         self.mark_annotated();
     }
 
@@ -1117,7 +1280,9 @@ impl SemanticsConfiguration {
     /// leaves this node's subtree, in the order they were added and merged.
     #[must_use]
     pub fn assistive_focus_handlers(&self) -> &[AssistiveFocusHandler] {
-        &self.assistive_focus_handlers
+        self.rare
+            .as_deref()
+            .map_or(&[], |rare| rare.assistive_focus_handlers.as_slice())
     }
 
     /// Record the ancestor reveal route discovered during render assembly.
@@ -1133,9 +1298,7 @@ impl SemanticsConfiguration {
         } else {
             SemanticsAction::CustomAction.value()
         };
-        self.actions
-            .keys()
-            .fold(custom, |acc, action| acc | action.value())
+        self.actions.bits() | custom
     }
 
     /// Returns the action bits that may be exposed to assistive technology.
@@ -1333,7 +1496,7 @@ impl SemanticsConfiguration {
             self.clear_position_in_set();
         } else {
             self.index_origin = Some(crate::SemanticsIndexOrigin::Authored);
-            self.attributes.collection.position_in_set = Some(index);
+            self.attributes.collection.set_position_in_set(Some(index));
         }
         self.mark_annotated();
     }
@@ -1342,7 +1505,7 @@ impl SemanticsConfiguration {
     /// withholds a position that would be announced against a size that is
     /// not its set's.
     pub fn clear_position_in_set(&mut self) {
-        self.attributes.collection.position_in_set = None;
+        self.attributes.collection.set_position_in_set(None);
         self.index_origin = None;
     }
 
@@ -1359,19 +1522,19 @@ impl SemanticsConfiguration {
     /// Forgets where this cell or header sits in its table, for the same
     /// reason as [`Self::clear_position_in_set`].
     pub fn clear_cell_position(&mut self) {
-        self.attributes.collection.cell = None;
+        self.attributes.collection.set_cell(None);
     }
 
     /// Forgets this row's own place in its table.
     pub fn clear_row_index(&mut self) {
-        self.attributes.collection.row = None;
+        self.attributes.collection.set_row(None);
     }
 
     /// Returns this node's place among the members of its set.
     #[inline]
     #[must_use]
     pub fn position_in_set(&self) -> Option<usize> {
-        self.attributes.collection.position_in_set
+        self.attributes.collection.position_in_set()
     }
 
     /// Sets how many members the set this node contains has: the "100" of
@@ -1385,8 +1548,10 @@ impl SemanticsConfiguration {
     /// this a semantics boundary with explicit child nodes, as
     /// [`Self::set_collection`] does.
     pub fn set_size_of_set(&mut self, size: SetSize) {
-        self.attributes.collection.set_size = Some(size.normalized());
-        if self.attributes.collection.position_in_set.is_none() {
+        self.attributes
+            .collection
+            .set_set_size(Some(size.normalized()));
+        if self.attributes.collection.position_in_set().is_none() {
             self.set_semantics_boundary(true);
             self.set_explicit_child_nodes(true);
         }
@@ -1397,13 +1562,13 @@ impl SemanticsConfiguration {
     #[inline]
     #[must_use]
     pub fn size_of_set(&self) -> Option<SetSize> {
-        self.attributes.collection.set_size
+        self.attributes.collection.set_size()
     }
 
     /// Sets the depth of a tree item, a list item or a row: `1` is the top
     /// level.
     pub fn set_level(&mut self, level: NonZeroU32) {
-        self.attributes.collection.level = Some(level);
+        self.attributes.collection.set_level(Some(level));
         self.mark_annotated();
     }
 
@@ -1411,13 +1576,13 @@ impl SemanticsConfiguration {
     #[inline]
     #[must_use]
     pub fn level(&self) -> Option<NonZeroU32> {
-        self.attributes.collection.level
+        self.attributes.collection.level()
     }
 
     /// Sets the number of rows and columns of the table, grid or tree grid
     /// this node is.
     pub fn set_table_shape(&mut self, shape: TableShape) {
-        self.attributes.collection.table = Some(shape);
+        self.attributes.collection.set_table(Some(shape));
         self.mark_annotated();
     }
 
@@ -1425,7 +1590,7 @@ impl SemanticsConfiguration {
     #[inline]
     #[must_use]
     pub fn table_shape(&self) -> Option<TableShape> {
-        self.attributes.collection.table
+        self.attributes.collection.table()
     }
 
     /// The table shape publication keeps: the declared one when this node's
@@ -1443,7 +1608,7 @@ impl SemanticsConfiguration {
 
     /// Sets where this cell, row or header sits in its table.
     pub fn set_cell_position(&mut self, position: CellPosition) {
-        self.attributes.collection.cell = Some(position);
+        self.attributes.collection.set_cell(Some(position));
         self.mark_annotated();
     }
 
@@ -1451,14 +1616,14 @@ impl SemanticsConfiguration {
     #[inline]
     #[must_use]
     pub fn cell_position(&self) -> Option<CellPosition> {
-        self.attributes.collection.cell
+        self.attributes.collection.cell()
     }
 
     /// Sets this row's own place in its table, counted from one as
     /// `aria-rowindex` is. A cell or a header declares its row and column
     /// together ([`Self::set_cell_position`]).
     pub fn set_row_index(&mut self, row: NonZeroUsize) {
-        self.attributes.collection.row = Some(row);
+        self.attributes.collection.set_row(Some(row));
         self.mark_annotated();
     }
 
@@ -1466,12 +1631,12 @@ impl SemanticsConfiguration {
     #[inline]
     #[must_use]
     pub fn row_index(&self) -> Option<NonZeroUsize> {
-        self.attributes.collection.row
+        self.attributes.collection.row()
     }
 
     /// Sets the order the column or row this header heads is sorted in.
     pub fn set_sort_direction(&mut self, direction: SortDirection) {
-        self.attributes.collection.sort = Some(direction);
+        self.attributes.collection.set_sort(Some(direction));
         self.mark_annotated();
     }
 
@@ -1479,13 +1644,15 @@ impl SemanticsConfiguration {
     #[inline]
     #[must_use]
     pub fn sort_direction(&self) -> Option<SortDirection> {
-        self.attributes.collection.sort
+        self.attributes.collection.sort()
     }
 
     /// Sets whether the list, tree, grid or tab list this node is allows more
     /// than one selected member.
     pub fn set_multiselectable(&mut self, multiselectable: bool) {
-        self.attributes.collection.multiselectable = Some(multiselectable);
+        self.attributes
+            .collection
+            .set_multiselectable(Some(multiselectable));
         self.mark_annotated();
     }
 
@@ -1493,7 +1660,7 @@ impl SemanticsConfiguration {
     #[inline]
     #[must_use]
     pub fn multiselectable(&self) -> Option<bool> {
-        self.attributes.collection.multiselectable
+        self.attributes.collection.multiselectable()
     }
 
     // ========================================================================
@@ -1730,15 +1897,21 @@ impl SemanticsConfiguration {
         names_another || joining.native_view().is_some() || joining.disables_actions_of(self)
     }
 
-    /// Whether this configuration says it is disabled while `other` offers a
-    /// user action, one that a disabled node refuses.
-    fn disables_actions_of(&self, other: &SemanticsConfiguration) -> bool {
+    /// Whether this configuration offers a user action that a disabled node refuses.
+    #[inline]
+    pub(crate) fn has_disabling_user_actions(&self) -> bool {
         const STAY_AVAILABLE: u64 = SemanticsAction::Focus.value()
             | SemanticsAction::Blur.value()
             | SemanticsAction::ScrollIntoView.value()
             | SemanticsAction::ShowTooltip.value()
             | SemanticsAction::HideTooltip.value();
-        self.is_enabled() == Some(false) && other.actions_as_bits() & !STAY_AVAILABLE != 0
+        self.actions_as_bits() & !STAY_AVAILABLE != 0
+    }
+
+    /// Whether this configuration says it is disabled while `other` offers a
+    /// user action, one that a disabled node refuses.
+    fn disables_actions_of(&self, other: &SemanticsConfiguration) -> bool {
+        self.is_enabled() == Some(false) && other.has_disabling_user_actions()
     }
 
     /// Returns whether this configuration, absorbed by the configuration
@@ -1759,25 +1932,23 @@ impl SemanticsConfiguration {
 
     /// Whether this configuration's role is content that names a control
     /// it is beneath. A route scope never is.
-    fn has_naming_role(&self) -> bool {
+    #[inline]
+    pub(crate) fn has_naming_role(&self) -> bool {
         is_naming_role(self.attributes.role) && !self.scopes_route()
     }
 
-    /// The rules the predicates share, which are symmetric; `roles_fold` says that the two
-    /// roles, when both are explicit, form one node all the same.
-    fn shares_a_node_with(&self, other: &SemanticsConfiguration, roles_fold: bool) -> bool {
-        if !self.has_been_annotated || !other.has_been_annotated {
-            return true;
-        }
-        // Two handlers for one action cannot share a node; custom actions each
-        // carry their own handler, so any number of them can.
-        let shared = self.actions_as_bits() & other.actions_as_bits();
-        if shared & !SemanticsAction::CustomAction.value() != 0
-            || self.has_explicit_role() && other.has_explicit_role() && !roles_fold
-        {
-            return false;
-        }
+    /// Whether any semantic property or action has been annotated on this configuration.
+    #[inline]
+    pub(crate) const fn is_annotated(&self) -> bool {
+        self.has_been_annotated
+    }
 
+    /// Bitmask of every symmetric single-owner predicate checked by
+    /// [`Self::shares_a_node_with`] (excluding explicit-role folding):
+    /// low 64 bits hold non-custom action bits; high 64 bits pack the 18
+    /// [`States`] bits, 8 [`Collection`](crate::collection::Collection) bits,
+    /// and 7 exclusive singleton flags.
+    pub(crate) fn share_conflict_bits(&self) -> u128 {
         // Exhaustive: a new attribute does not compile until it decides here.
         let SemanticsAttributes {
             states,
@@ -1820,36 +1991,36 @@ impl SemanticsConfiguration {
             anchors: _,
             relations: _,
         } = self.attributes.rare();
-        let theirs = &other.attributes;
-        let their_rare = theirs.rare();
-        let both = |a: bool, b: bool| a && b;
-        let non_empty = |value: &Option<SmolStr>| value.as_ref().is_some_and(|v| !v.is_empty());
-        !(states.conflicts(&theirs.states)
-            // A scroll group is one scrollable's metrics: two of them never combine.
-            || both(self.declares_scroll_group(), other.declares_scroll_group())
-            // A collection group is one entry's place in one set.
-            || collection.conflicts(&theirs.collection)
-            // A live group is one region's setting and atomicity.
-            || both(
-                live.is_some() || live_atomic.is_some(),
-                theirs.live.is_some() || theirs.live_atomic.is_some(),
-            )
-            || both(non_empty(value), non_empty(&theirs.value))
-            || both(numeric_range.is_some(), theirs.numeric_range.is_some())
-            // Runs describe one field's layout.
-            || both(text.is_some(), theirs.text.is_some())
-            // Hosted runs are one region's share of one text.
-            || both(hosted_runs.is_some(), their_rare.hosted_runs.is_some())
-            // A selection is one document's.
-            || both(
-                document_selection.is_some(),
-                their_rare.document_selection.is_some(),
-            ))
+        let action_bits = self.actions_as_bits() & !SemanticsAction::CustomAction.value();
+        let non_empty_value = value.as_ref().is_some_and(|v| !v.is_empty());
+        let group_bits = u64::from(states.declared_bits())
+            | (u64::from(collection.declared_bits()) << 18)
+            | (u64::from(self.declares_scroll_group()) << 26)
+            | (u64::from(live.is_some() || live_atomic.is_some()) << 27)
+            | (u64::from(non_empty_value) << 28)
+            | (u64::from(numeric_range.is_some()) << 29)
+            | (u64::from(text.is_some()) << 30)
+            | (u64::from(hosted_runs.is_some()) << 31)
+            | (u64::from(document_selection.is_some()) << 32);
+        u128::from(action_bits) | (u128::from(group_bits) << 64)
+    }
+
+    /// The rules the predicates share, which are symmetric; `roles_fold` says that the two
+    /// roles, when both are explicit, form one node all the same.
+    fn shares_a_node_with(&self, other: &SemanticsConfiguration, roles_fold: bool) -> bool {
+        if !self.has_been_annotated || !other.has_been_annotated {
+            return true;
+        }
+        if self.has_explicit_role() && other.has_explicit_role() && !roles_fold {
+            return false;
+        }
+        (self.share_conflict_bits() & other.share_conflict_bits()) == 0
     }
 
     /// A role, or the route scope a page declares, which a second one
     /// cannot share a node with.
-    fn has_explicit_role(&self) -> bool {
+    #[inline]
+    pub(crate) fn has_explicit_role(&self) -> bool {
         self.attributes.role != SemanticsRole::None || self.scopes_route()
     }
 
@@ -1940,7 +2111,7 @@ impl SemanticsConfiguration {
         let plan = ActionPlan::new(self, parts);
         // Pinned before the fold (ADR-0223): dropping them here releases no
         // last owner.
-        self.actions.retain(|action, _| plan.admits(*action, 0));
+        self.actions.retain(|action| plan.admits(action, 0));
         ForcedMerge {
             receiver: Some(self),
             plan,
@@ -1964,7 +2135,7 @@ impl SemanticsConfiguration {
         // conflict, `shares_a_node_with`); a forced merge takes each from the
         // part its plan admits, the first one where several are admitted.
         let effective_other_actions = other.effective_actions_as_bits();
-        for (action, handler) in &other.actions {
+        for (action, handler) in other.actions.iter() {
             if (action.value() & effective_other_actions) == 0 {
                 continue;
             }
@@ -1974,9 +2145,7 @@ impl SemanticsConfiguration {
                 }
                 Some((plan, place)) => {
                     if plan.admits(*action, place) {
-                        self.actions
-                            .entry(*action)
-                            .or_insert_with(|| handler.clone());
+                        self.actions.insert_if_absent(*action, || handler.clone());
                     }
                 }
             }
@@ -2006,8 +2175,12 @@ impl SemanticsConfiguration {
         }
         // The cursor in the contributor's subtree is in the merged node's:
         // every handler goes along, blocked user actions or not.
-        self.assistive_focus_handlers
-            .extend(other.assistive_focus_handlers.iter().map(Rc::clone));
+        let other_focus_handlers = other.assistive_focus_handlers();
+        if !other_focus_handlers.is_empty() {
+            self.rare_mut()
+                .assistive_focus_handlers
+                .extend(other_focus_handlers.iter().map(Rc::clone));
+        }
 
         // Before the words are: whose they are decides.
         self.absorb_language(other);
@@ -2076,9 +2249,9 @@ impl SemanticsConfiguration {
         // folded into it. A declared collection's places stay on its own
         // boundary, and a position taken carries the declaration it came from.
         if other.declared_collection().is_none() {
-            let had_position = mine.collection.position_in_set.is_some();
+            let had_position = mine.collection.position_in_set().is_some();
             mine.collection.absorb(collection);
-            if !had_position && mine.collection.position_in_set.is_some() {
+            if !had_position && mine.collection.position_in_set().is_some() {
                 self.index_origin = other.index_origin;
             }
         }
@@ -3307,5 +3480,67 @@ mod tests {
                 action.name(),
             );
         }
+    }
+
+    #[test]
+    fn action_table_clone_shares_storage_and_detaches_on_write() {
+        let original_handler = SemanticsActionHandler::new(|_| {});
+        let replacement_handler = SemanticsActionHandler::new(|_| {});
+        let extra_handler = SemanticsActionHandler::new(|_| {});
+
+        let mut base = SemanticsConfiguration::new();
+        base.add_action(SemanticsAction::Click, original_handler.clone());
+        base.add_action(SemanticsAction::Focus, original_handler.clone());
+
+        let mut cloned = base.clone();
+        assert_eq!(base, cloned);
+
+        // Mutating the clone detaches copy-on-write without touching `base`.
+        cloned.add_action(SemanticsAction::Click, replacement_handler.clone());
+        cloned.add_action(SemanticsAction::ScrollUp, extra_handler);
+        cloned.remove_action(SemanticsAction::Focus);
+
+        assert_ne!(base, cloned);
+        assert!(base.has_action(SemanticsAction::Focus));
+        assert!(!base.has_action(SemanticsAction::ScrollUp));
+        assert!(
+            base.action_handler(SemanticsAction::Click)
+                .unwrap()
+                .is(&original_handler)
+        );
+        assert!(
+            cloned
+                .action_handler(SemanticsAction::Click)
+                .unwrap()
+                .is(&replacement_handler)
+        );
+
+        // Clearing every action on a detached configuration returns it to equality with a fresh one.
+        cloned.remove_action(SemanticsAction::Click);
+        cloned.remove_action(SemanticsAction::ScrollUp);
+        assert_eq!(cloned.actions_as_bits(), 0);
+    }
+
+    #[test]
+    fn clearing_table_place_attributes_matches_default_collection() {
+        let mut touched = SemanticsConfiguration::new();
+        let one = std::num::NonZeroUsize::new(1).unwrap();
+        let pos = crate::CellPosition::new(one, one);
+        touched.set_cell_position(pos);
+        assert_eq!(touched.cell_position(), Some(pos));
+
+        let mut cloned = touched.clone();
+        assert_eq!(touched, cloned);
+
+        // Clearing the sole table/tree attribute on the clone drops the CoW table allocation
+        // while keeping `touched` intact.
+        cloned.clear_cell_position();
+        assert_eq!(touched.cell_position(), Some(pos));
+        assert_eq!(cloned.cell_position(), None);
+
+        let mut untouched = SemanticsConfiguration::new();
+        untouched.set_label("same");
+        cloned.set_label("same");
+        assert_eq!(cloned, untouched);
     }
 }

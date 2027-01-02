@@ -413,6 +413,7 @@ pub(super) fn build_lending_ui_runtime(
     let fonts = runtime_font_collection();
     let mut host =
         crate::app::ui_runtime::RuntimeHostServices::new(wake, redraw, &fonts, super::run_clock())
+            .composes_host_half()
             .with_capabilities(runtime_capabilities());
     // While no window of the runtime is seen, the owner's turn serves it
     // (`serve_unseen_runtimes`, ADR-0507).
@@ -485,12 +486,12 @@ pub(super) fn build_lending_ui_runtime(
 fn feed_service_lifecycle(ui_runtime: &crate::app::ui_runtime::UiRuntime) {
     /// Takes the runtime out of the services' lifecycle as the listener
     /// retires: with the runtime's scheduler, or when the loop ends.
-    struct Fed {
+    struct RuntimeAttachment {
         lifecycle: Rc<crate::app::lifecycle::ServiceLifecycle>,
         runtime: flui_foundation::UiRuntimeId,
     }
 
-    impl Drop for Fed {
+    impl Drop for RuntimeAttachment {
         fn drop(&mut self) {
             self.lifecycle.forget(self.runtime);
         }
@@ -499,12 +500,14 @@ fn feed_service_lifecycle(ui_runtime: &crate::app::ui_runtime::UiRuntime) {
     let lifecycle = APP_RUNTIME.with(|slot| slot.borrow().service_lifecycle());
     let scheduler = ui_runtime.scheduler();
     lifecycle.note(ui_runtime.id(), scheduler.lifecycle_state());
-    let fed = Fed {
+    let runtime_attachment = RuntimeAttachment {
         lifecycle: Rc::clone(&lifecycle),
         runtime: ui_runtime.id(),
     };
     let subscription = scheduler.listen_lifecycle_state(move |state| {
-        fed.lifecycle.note(fed.runtime, state);
+        runtime_attachment
+            .lifecycle
+            .note(runtime_attachment.runtime, state);
     });
     lifecycle.hold(ui_runtime.id(), subscription);
 }
@@ -860,6 +863,8 @@ pub(super) fn attach_window_control(
     ui_runtime: &crate::app::ui_runtime::UiRuntime,
     window: &Rc<dyn flui_platform::PlatformWindow>,
 ) {
+    // A restart keeps its window, whose mark is of the earlier application.
+    window.mark_unsaved_work(false);
     let (queues, wake, router) = APP_RUNTIME.with(|slot| {
         let state = slot.borrow();
         (
@@ -1030,6 +1035,9 @@ pub(crate) fn install_owner_platform(owner: flui_native::OwnerPlatform) {
                         // writes ended; the headless host stands in for one.
                         #[cfg(not(target_arch = "wasm32"))]
                         release_finished_background_writes();
+                        if !first.is_held() && !commands.is_held() {
+                            first.contain(answer_settled_waits);
+                        }
                     }
                     commands.absorb(first);
                     commands.resume();
@@ -1052,7 +1060,8 @@ pub(crate) fn install_owner_platform(owner: flui_native::OwnerPlatform) {
     // The outgoing loop's raster host, whose GPU context retires below,
     // outside the composition-root borrow.
     let mut previous_raster_host = None;
-    let (previous, previous_owner_turn_wake, previous_host, previous_clipboard) =
+    let release_proxy = owner.proxy();
+    let (previous, previous_owner_turn_wake, previous_host, previous_clipboard, execution) =
         APP_RUNTIME.with(|slot| {
             let mut state = slot.borrow_mut();
             state.owner_install_generation = state
@@ -1069,6 +1078,7 @@ pub(crate) fn install_owner_platform(owner: flui_native::OwnerPlatform) {
                 std::mem::replace(&mut state.installed_host, super::InstalledHost::new());
             let previous_owner_turn_wake = state.owner_turn_wake.replace(owner_turn_wake);
             let previous = state.owner_platform.replace(std::rc::Rc::new(owner));
+            let execution = state.execution_arc();
             #[cfg(all(not(target_os = "android"), not(target_os = "ios")))]
             {
                 state.loop_identity = identity;
@@ -1092,8 +1102,14 @@ pub(crate) fn install_owner_platform(owner: flui_native::OwnerPlatform) {
                 previous_owner_turn_wake,
                 previous_host,
                 previous_clipboard,
+                execution,
             )
         });
+    if let Some(execution) = execution {
+        execution.set_release_wake(Some(Arc::new(move || {
+            let _ = release_proxy.wake();
+        })));
+    }
     // Publish the new incarnation before retiring old callbacks and native
     // resources. No outgoing destructor runs under the composition-root borrow.
     let mut first = flui_foundation::panic::FirstPanic::new();
@@ -1561,15 +1577,15 @@ impl flui_native::AppHandler for RunnerHandler {
 
     /// Files to the application's callback, URLs to the presentation they
     /// address ([`OpenRouting::deliver`](super::opened::OpenRouting::deliver)).
-    fn opened(&self, _: &flui_native::OwnerPlatform, opened: flui_platform::Opened) {
+    fn opened(&self, _: &flui_native::OwnerPlatform, opened_items: flui_platform::OpenedItems) {
         contained((), "application open", || {
             if let Some(routing) = self.route(|routes| routes.opened.clone()) {
-                routing.deliver(opened);
+                routing.deliver(opened_items);
             }
         });
     }
 
-    /// The links of `opened` the application declares no scheme or domain
+    /// The links of `opened_items` the application declares no scheme or domain
     /// for ([`OpenRouting::refused_links`](super::opened::OpenRouting::refused_links)).
     /// `None` when asking panics (a log subscriber's panic while a link is
     /// parsed): this run then ends, and the launch belongs to the process
@@ -1577,11 +1593,11 @@ impl flui_native::AppHandler for RunnerHandler {
     fn refused_links(
         &self,
         _: &flui_native::OwnerPlatform,
-        opened: &flui_platform::Opened,
+        opened_items: &flui_platform::OpenedItems,
     ) -> Option<flui_native::RefusedLinks> {
         contained(None, "application links", || {
             self.route(|routes| routes.opened.clone())
-                .map(|routing| routing.refused_links(opened))
+                .map(|routing| routing.refused_links(opened_items))
         })
     }
 
@@ -2100,7 +2116,7 @@ impl OwnerHostClearGuard {
 
 impl Drop for OwnerHostClearGuard {
     fn drop(&mut self) {
-        let (removed, owner_turn_wake, storage, windows) = APP_RUNTIME.with(|slot| {
+        let (removed, owner_turn_wake, storage, windows, execution) = APP_RUNTIME.with(|slot| {
             let mut runtime = slot.borrow_mut();
             if runtime.owner_install_generation == self.expected_generation {
                 // The thread's next loop may run on another clock.
@@ -2108,16 +2124,27 @@ impl Drop for OwnerHostClearGuard {
                 runtime.freeing_turn = super::FreeingTurn::default();
                 // Nor under another budget (`HeadlessRun`).
                 runtime.free_budget = std::cell::Cell::default();
+                let execution = runtime.execution_arc();
                 (
                     runtime.owner_platform.take(),
                     runtime.owner_turn_wake.take(),
                     runtime.application.host_storage.take(),
                     std::mem::take(&mut runtime.window_routes),
+                    execution,
                 )
             } else {
-                (None, None, None, super::window_routes::RouteBook::default())
+                (
+                    None,
+                    None,
+                    None,
+                    super::window_routes::RouteBook::default(),
+                    None,
+                )
             }
         });
+        if let Some(execution) = execution {
+            execution.set_release_wake(None);
+        }
         // The loop's handles of its windows go before the platform that
         // made them.
         super::discard_contained(|| drop(windows));
@@ -2132,6 +2159,42 @@ impl Drop for OwnerHostClearGuard {
         drop(removed);
         drop(owner_turn_wake);
         drop(storage);
+    }
+}
+
+/// Answer every resident runtime's parked settledness waits from both halves
+/// (`HostHalf::Complete`). Returns immediately with zero allocation when no
+/// runtime is awaiting a settledness answer, and drops the `APP_RUNTIME` borrow
+/// before checking out runtimes to deliver replies or platform wakes.
+pub(super) fn answer_settled_waits() {
+    let awaiting = APP_RUNTIME.with(|slot| {
+        slot.try_borrow()
+            .is_ok_and(|runtime| runtime.installed_host.logical().awaits_settled_answer())
+    });
+    if !awaiting {
+        return;
+    }
+    let now = super::run_now();
+    #[cfg(not(target_arch = "wasm32"))]
+    let Some(durable_services) = APP_RUNTIME.with(|slot| {
+        slot.try_borrow_mut()
+            .ok()
+            .map(|mut runtime| runtime.running_service_count())
+    }) else {
+        return;
+    };
+    #[cfg(target_arch = "wasm32")]
+    let durable_services = 0;
+    let gathered = APP_RUNTIME.with(|slot| {
+        let Ok(runtime) = slot.try_borrow() else {
+            return None;
+        };
+        let unsettled = runtime.gather_unsettled(now, durable_services).ok()?;
+        let logical = runtime.installed_host.logical().clone();
+        Some((logical, unsettled))
+    });
+    if let Some((logical, unsettled)) = gathered {
+        let _ = logical.answer_settled(&unsettled);
     }
 }
 

@@ -4,14 +4,13 @@
 //! takes one is asked of the hit test, by the points of each box painted over the place, so that
 //! no second rule says it.
 
-use flui_foundation::RenderId;
 use flui_foundation::geometry::{Offset, Point, Rect};
+use flui_foundation::{RenderId, ensure_stack};
 use flui_interaction::events::PointerKind;
 use flui_interaction::pointer::HitTestResult;
 
 use super::PipelineOwner;
 use super::placement::PresentedPlacement;
-use super::subtree_arena::ensure_stack;
 use crate::input_regions::map_rect;
 
 /// How many boxes over one view are asked about. A box past them is FLUI's as a whole.
@@ -41,7 +40,7 @@ impl PipelineOwner {
     /// centre and the middles of its edges, so a round button is its rectangle: the press beside
     /// its curve is FLUI's, which finds nothing there, and never the other way round.
     pub(super) fn native_view_parts(&self, place: &ViewsPlace) -> Vec<Rect> {
-        let mut cut = Cut {
+        let mut cut = NativeViewClip {
             view: place.node,
             parts: vec![place.rect],
             asked: 0,
@@ -62,7 +61,7 @@ impl PipelineOwner {
 
     /// Cuts out of the place what is painted after the view: at each ancestor, the children painted
     /// after the one the view is in.
-    fn cut_what_lies_over(&self, place: &ViewsPlace, cut: &mut Cut) -> Option<()> {
+    fn cut_what_lies_over(&self, place: &ViewsPlace, clip: &mut NativeViewClip) -> Option<()> {
         let &(root, _) = place.path.first()?;
         let mut placement = self.root_placement(root)?;
         let below = place.path.iter().skip(1).map(|&(ancestor, _)| ancestor);
@@ -72,7 +71,7 @@ impl PipelineOwner {
                 .skip_while(|&at| at != slot)
                 .skip(1)
             {
-                self.cut_child(ancestor, over, placement, None, cut);
+                self.cut_child(ancestor, over, placement, None, clip);
             }
             let parent = self.render_tree.get(ancestor)?;
             let child = self.render_tree.get(on_path)?;
@@ -100,11 +99,11 @@ impl PipelineOwner {
         parent: RenderId,
         slot: usize,
         placement: PresentedPlacement,
-        within: Option<&Asked>,
-        cut: &mut Cut,
+        within: Option<&BoxHit>,
+        clip: &mut NativeViewClip,
     ) {
         ensure_stack(|| {
-            let _ = self.cut_child_impl(parent, slot, placement, within, cut);
+            let _ = self.cut_child_impl(parent, slot, placement, within, clip);
         });
     }
 
@@ -113,11 +112,11 @@ impl PipelineOwner {
         &self,
         id: RenderId,
         placed: PresentedPlacement,
-        within: Option<&Asked>,
-        cut: &mut Cut,
+        within: Option<&BoxHit>,
+        clip: &mut NativeViewClip,
     ) {
         for inner in self.painted_slots(id) {
-            self.cut_child(id, inner, placed, within, cut);
+            self.cut_child(id, inner, placed, within, clip);
         }
     }
 
@@ -126,8 +125,8 @@ impl PipelineOwner {
         parent_id: RenderId,
         slot: usize,
         placement: PresentedPlacement,
-        within: Option<&Asked>,
-        cut: &mut Cut,
+        within: Option<&BoxHit>,
+        clip: &mut NativeViewClip,
     ) -> Option<()> {
         let parent = self.render_tree.get(parent_id)?;
         let id = *parent.children().get(slot)?;
@@ -138,8 +137,9 @@ impl PipelineOwner {
         }
         let placed =
             self.child_placement((parent_id, parent), slot, (id, node), placement, None)?;
-        let reaches = |cut: &Cut, seen: &Rect| cut.parts.iter().any(|part| overlaps(part, seen));
-        if !reaches(cut, &placed.clip) {
+        let reaches =
+            |clip: &NativeViewClip, seen: &Rect| clip.parts.iter().any(|part| overlaps(part, seen));
+        if !reaches(clip, &placed.clip) {
             return None;
         }
         // Where the hit test asks the children outside the node's box too, as a transform has it,
@@ -149,40 +149,40 @@ impl PipelineOwner {
         // One that reaches the horizon of a perspective may be anywhere in its clip.
         let bounds = map_rect(&placed.transform, own_box).unwrap_or(placed.clip);
         let seen = bounds.intersect(&placed.clip);
-        let Some(seen) = seen.filter(|seen| !seen.is_empty() && reaches(cut, seen)) else {
+        let Some(seen) = seen.filter(|seen| !seen.is_empty() && reaches(clip, seen)) else {
             if !stays_in_size {
-                self.cut_children(id, placed, None, cut);
+                self.cut_children(id, placed, None, clip);
             }
             return None;
         };
-        let asked = match within {
+        let box_hit = match within {
             Some(within) if within.of == seen => within.clone(),
             _ => {
-                cut.asked += 1;
-                if cut.asked > ASKED {
+                clip.asked += 1;
+                if clip.asked > ASKED {
                     // Nothing more is asked, so what may reach past the box takes its clip.
-                    cut.subtract(if stays_in_size { &seen } else { &placed.clip });
+                    clip.subtract(if stays_in_size { &seen } else { &placed.clip });
                     return None;
                 }
-                Asked {
+                BoxHit {
                     of: seen,
-                    is_taken: Points::of(seen).map(|point| !self.finds(cut.view, point)),
+                    is_taken: Points::of(seen).map(|point| !self.finds(clip.view, point)),
                 }
             }
         };
-        let [center, top, right, bottom, left, ..] = asked.is_taken;
+        let [center, top, right, bottom, left, ..] = box_hit.is_taken;
         if center && top && right && bottom && left {
-            cut.subtract(&seen);
+            clip.subtract(&seen);
             if stays_in_size {
                 return None;
             }
         }
-        self.cut_children(id, placed, Some(&asked), cut);
+        self.cut_children(id, placed, Some(&box_hit), clip);
         // A point none of its children explains is its own.
-        let points = Points::of(seen).into_iter().zip(asked.is_taken);
-        let mut unexplained = points.filter(|(point, is_taken)| *is_taken && cut.is_left(*point));
+        let points = Points::of(seen).into_iter().zip(box_hit.is_taken);
+        let mut unexplained = points.filter(|(point, is_taken)| *is_taken && clip.is_left(*point));
         if unexplained.next().is_some() {
-            cut.subtract(&seen);
+            clip.subtract(&seen);
         }
         None
     }
@@ -222,21 +222,21 @@ impl Points {
 
 /// What the hit test said of a box.
 #[derive(Clone)]
-struct Asked {
+struct BoxHit {
     of: Rect,
     /// Of each of its [`Points`], whether something other than the view takes a press there.
     is_taken: [bool; 9],
 }
 
 /// A view's place as it is cut.
-struct Cut {
+struct NativeViewClip {
     view: RenderId,
     /// What is left of it. No two overlap.
     parts: Vec<Rect>,
     asked: u32,
 }
 
-impl Cut {
+impl NativeViewClip {
     fn is_left(&self, point: Point) -> bool {
         self.parts.iter().any(|part| part.contains(point))
     }

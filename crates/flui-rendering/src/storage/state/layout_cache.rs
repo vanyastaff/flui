@@ -333,6 +333,10 @@ pub trait ProtocolLayoutCache: std::fmt::Debug + Default + Send + Sync + 'static
     fn clear_dry(&mut self) -> bool {
         false
     }
+
+    /// Drops the backing allocation when no cached answers remain, giving back
+    /// the room under memory pressure without altering [`Self::has_answers`].
+    fn release_empty_room(&mut self) {}
 }
 
 impl ProtocolLayoutCache for BoxLayoutCache {
@@ -361,6 +365,12 @@ impl ProtocolLayoutCache for BoxLayoutCache {
     fn clear_dry(&mut self) -> bool {
         Self::clear_dry(self)
     }
+
+    fn release_empty_room(&mut self) {
+        if self.slots.is_some() && !self.has_answers() {
+            self.slots = None;
+        }
+    }
 }
 
 /// Sliver nodes carry no layout cache yet: the sliver protocol's
@@ -384,6 +394,27 @@ mod tests {
             std::mem::size_of::<usize>()
         );
         assert!(std::mem::size_of::<InlineSlots>() <= 1024);
+    }
+
+    #[test]
+    fn release_empty_room_drops_cleared_slots_and_keeps_live_answers() {
+        let mut cache = BoxLayoutCache::default();
+        cache.insert_intrinsic(IntrinsicDimension::MinWidth, 100.0, 42.0);
+        assert!(cache.slots.is_some());
+
+        // Live answers stay intact so ancestor invalidation escalation holds.
+        cache.release_empty_room();
+        assert!(cache.slots.is_some());
+        assert_eq!(
+            cache.peek_intrinsic(IntrinsicDimension::MinWidth, 100.0),
+            Some(42.0)
+        );
+
+        // Once cleared, release_empty_room frees the boxed inline tables.
+        assert!(cache.clear());
+        assert!(cache.slots.is_some());
+        cache.release_empty_room();
+        assert!(cache.slots.is_none());
     }
 
     #[test]

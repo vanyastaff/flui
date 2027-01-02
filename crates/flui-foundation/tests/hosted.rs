@@ -1,4 +1,4 @@
-//! `Hosted`: a listener list inside its value's allocation delivers as a
+//! `SharedListenable`: a listener list inside its value's allocation delivers as a
 //! `ChangeNotifier` does (registration order, each listener contained, a
 //! re-entrant round first), its subscriptions detach through that
 //! allocation, and a value moved out of it admits nothing, keeps no
@@ -8,10 +8,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_foundation::panic::{catch, payload_text};
-use flui_foundation::{Hosted, Listenable};
+use flui_foundation::{Listenable, SharedListenable};
 
 /// A value one owner writes, which tells its readers after each write.
-type Level = Hosted<Cell<u32>>;
+type Level = SharedListenable<Cell<u32>>;
 
 /// Stores `value` in `level`, then notifies.
 fn set(level: &Level, value: u32) {
@@ -34,7 +34,7 @@ fn recording(level: &Rc<Level>, seen: &Seen, name: &'static str) -> Rc<dyn Fn()>
 
 #[test]
 fn listeners_run_in_order_and_read_the_committed_value() {
-    let level = Hosted::new(Cell::new(0));
+    let level = SharedListenable::new(Cell::new(0));
     let seen = Seen::default();
     let _first = level.listen(recording(&level, &seen, "first"));
     let _second = level.listen(recording(&level, &seen, "second"));
@@ -44,7 +44,7 @@ fn listeners_run_in_order_and_read_the_committed_value() {
 
 #[test]
 fn a_detached_listener_is_not_told_and_its_callback_goes() {
-    let level = Hosted::new(Cell::new(0));
+    let level = SharedListenable::new(Cell::new(0));
     let seen = Seen::default();
     let callback = recording(&level, &seen, "reader");
     let listening = level.listen(Rc::clone(&callback));
@@ -65,7 +65,7 @@ fn a_detached_listener_is_not_told_and_its_callback_goes() {
 
 #[test]
 fn a_panicking_listener_keeps_the_rest_of_the_round() {
-    let level = Hosted::new(Cell::new(0));
+    let level = SharedListenable::new(Cell::new(0));
     let seen = Seen::default();
     let _panics = level.listen(Rc::new(|| panic!("listener failed")));
     let _after = level.listen(recording(&level, &seen, "after"));
@@ -86,7 +86,7 @@ fn a_panicking_listener_keeps_the_rest_of_the_round() {
 
 #[test]
 fn a_listener_that_notifies_again_delivers_its_own_round_first() {
-    let level = Hosted::new(Cell::new(0));
+    let level = SharedListenable::new(Cell::new(0));
     let seen = Seen::default();
     // Clamps every value above 10 back to 10, from inside the round.
     let _clamp = level.listen({
@@ -110,7 +110,7 @@ fn a_listener_that_notifies_again_delivers_its_own_round_first() {
 
 #[test]
 fn a_listener_detached_during_a_round_is_skipped() {
-    let level = Hosted::new(Cell::new(0));
+    let level = SharedListenable::new(Cell::new(0));
     let seen = Seen::default();
     let later: Rc<RefCell<Option<flui_foundation::Subscription>>> = Rc::default();
     let _detacher = level.listen({
@@ -131,7 +131,7 @@ fn a_listener_detached_during_a_round_is_skipped() {
 
 #[test]
 fn a_subscription_outliving_its_value_detaches_quietly() {
-    let level = Hosted::new(Cell::new(0));
+    let level = SharedListenable::new(Cell::new(0));
     let seen = Seen::default();
     let callback = recording(&level, &seen, "reader");
     let listening = level.listen(Rc::clone(&callback));
@@ -159,7 +159,7 @@ fn a_subscription_outliving_its_value_detaches_quietly() {
 /// ```
 #[test]
 fn a_nested_round_after_a_contained_panic_returns_to_its_caller() {
-    let level = Hosted::new(Cell::new(0));
+    let level = SharedListenable::new(Cell::new(0));
     let seen = Seen::default();
     let _first = level.listen({
         let level = Rc::downgrade(&level);
@@ -203,7 +203,7 @@ fn a_nested_round_after_a_contained_panic_returns_to_its_caller() {
 /// the one `notify` resumes.
 #[test]
 fn of_two_panicking_listeners_the_first_resumes() {
-    let level = Hosted::new(Cell::new(0));
+    let level = SharedListenable::new(Cell::new(0));
     let seen = Seen::default();
     let _first = level.listen(Rc::new(|| panic!("first listener failed")));
     let _second = level.listen(Rc::new(|| panic!("second listener failed")));
@@ -247,7 +247,7 @@ fn of_two_panicking_listeners_the_first_resumes() {
 /// ```
 #[test]
 fn a_value_moved_out_of_its_allocation_is_refused_loudly() {
-    let level = Hosted::new(Cell::new(0));
+    let level = SharedListenable::new(Cell::new(0));
     let runs = Rc::new(Cell::new(0_u32));
     let counting = {
         let runs = Rc::clone(&runs);
@@ -262,7 +262,9 @@ fn a_value_moved_out_of_its_allocation_is_refused_loudly() {
             let failure = used.expect_err("a debug build panics on an orphan's use");
             let text = payload_text(failure.payload()).expect("a text payload");
             assert!(
-                text.contains(&format!("Hosted::{operation} on a value moved out")),
+                text.contains(&format!(
+                    "SharedListenable::{operation} on a value moved out"
+                )),
                 "{text}"
             );
         } else {

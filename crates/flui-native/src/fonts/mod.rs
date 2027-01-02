@@ -15,8 +15,13 @@ mod android;
 mod apple;
 #[cfg(all(unix, not(any(target_os = "android", apple_host))))]
 mod linux;
+#[cfg(target_arch = "wasm32")]
+mod web;
 #[cfg(target_os = "windows")]
 mod windows;
+
+#[cfg(target_arch = "wasm32")]
+pub use web::BrowserGlyphs;
 
 #[cfg(target_os = "android")]
 use android::system_fallback as host_answer;
@@ -37,7 +42,7 @@ fn host_answer(locale: &str) -> SystemFallback {
 /// tag such as `ja-JP`: DirectWrite's system fallback on Windows, CoreText's
 /// on macOS and iOS, fontconfig's order on Linux and the BSDs, and on
 /// Android `AFontMatcher` from API 29 and the system's `fonts.xml` below it.
-/// The web gives no answer.
+/// The web gives no answer: there the browser draws what the page has no face for (ADR-0644).
 ///
 /// Blocking: it reads the system's configuration and may scan its fonts,
 /// so it belongs on the font feed's thread, not the owner's.

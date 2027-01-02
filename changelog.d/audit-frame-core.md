@@ -43,5 +43,5 @@
   and each presentation is laid out at its own window's size.
 - **Performance overlay** (`flui-runtime`): frame time is the frame's work on the frame clock, not
   the gap between composites.
-- **`Vsync::has_running`** (`flui-animation`) remembers an idle registry until a run can start, so
+- **`AnimationRegistry::has_running`** (`flui-animation`) remembers an idle registry until a run can start, so
   repeated queries between frames scan no controller.

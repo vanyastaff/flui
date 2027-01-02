@@ -41,7 +41,11 @@ pub const MAX_STEPS_TO_A_DEFECT: usize = 16;
 ///
 /// `{"seconds": 60, "avoid": [{"role": "button", "name": "Sign out"}]}`.
 #[derive(Debug, Clone, Default, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct ExploreParams {

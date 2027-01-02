@@ -16,7 +16,7 @@ use flui_protocol::{
 };
 
 use super::outline::Outline;
-use super::{Placement, Published};
+use super::{NoTreeReason, Placement};
 use crate::owner::SemanticsOwner;
 use crate::stamped::Stamp;
 
@@ -256,7 +256,7 @@ impl Watch {
         } else {
             owner.with_published(|state, root_claims_focus| {
                 let outline = Outline::new(owner, state, root_claims_focus, placement);
-                let seen = Seen {
+                let tree_reading = TreeReading {
                     owner,
                     state,
                     outline,
@@ -264,11 +264,11 @@ impl Watch {
                 };
                 named
                     .iter()
-                    .map(|part| seen.meets(part, &mut observation))
+                    .map(|part| tree_reading.meets(part, &mut observation))
                     .collect()
             })
         };
-        let malformed = matches!(read, Err(Published::Malformed));
+        let malformed = matches!(read, Err(NoTreeReason::Malformed));
         self.reading = Some(Reading {
             of,
             placement,
@@ -348,14 +348,14 @@ fn holds(
 }
 
 /// One tree, as the parts of a condition read it.
-struct Seen<'o, 's> {
+struct TreeReading<'o, 's> {
     owner: &'o SemanticsOwner,
     state: &'s TreeState,
     outline: Outline<'s>,
     placement: Placement,
 }
 
-impl Seen<'_, '_> {
+impl TreeReading<'_, '_> {
     /// Whether `part` holds, what its locator names recorded into `observation`.
     fn meets(&self, part: &ElementPart<'_>, observation: &mut Observation) -> bool {
         let (ElementPart::Appears(locator)
@@ -386,14 +386,20 @@ impl Seen<'_, '_> {
                             let element = ElementRef::new(self.placement.window, id);
                             self.owner.is_shown(self.state, element, self.placement)
                         }
-                        _ => meets(expect, &self.outline.wire(index)),
+                        _ => meets(
+                            expect,
+                            &self.outline.wire(index),
+                            self.outline.entry(index).disabled,
+                        ),
                     })
             }
         }
     }
 }
 
-fn meets(expect: &Expectation, node: &Node) -> bool {
+/// Whether `expect` holds of `node`, which is `disabled` itself or through an ancestor: a node alone
+/// tells only the first.
+fn meets(expect: &Expectation, node: &Node, disabled: bool) -> bool {
     match expect {
         Expectation::Name(name) => node.name.as_deref().is_some_and(|text| name.matches(text)),
         Expectation::Value(value) => node
@@ -404,9 +410,7 @@ fn meets(expect: &Expectation, node: &Node) -> bool {
             state
                 .checked
                 .is_none_or(|checked| node.checked == Some(checked))
-                && state
-                    .disabled
-                    .is_none_or(|disabled| node.disabled == disabled)
+                && state.disabled.is_none_or(|sought| sought == disabled)
                 && state.focused.is_none_or(|focused| node.focused == focused)
                 && state
                     .expanded

@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock};
 use flui_foundation::geometry::{Offset, Rect};
 
 use super::built_once;
-use super::decoration::{Drawn, Ruled};
+use super::decoration::{DrawnDecoration, RuledStretch};
 use super::footprint::Footprint;
 use crate::canvas::Canvas;
 use crate::display_list::{BlurSigma, GlyphFill, ShapedParagraph};
@@ -25,7 +25,7 @@ type CachedBackgrounds = Box<[(Rect<f64>, Color)]>;
 struct CachedDecorations {
     /// The paragraph's colour, where a span that names it shares a line with the text beside it.
     joined: Option<Color>,
-    stretches: Box<[Ruled]>,
+    stretches: Box<[RuledStretch]>,
 }
 
 #[derive(Debug, Default)]
@@ -178,19 +178,23 @@ impl SpanDecor {
         layout: &ParagraphLayout,
         fills: &GlyphFills,
         root: &GlyphFill,
-    ) -> Cow<'_, [Ruled]> {
+    ) -> Cow<'_, [RuledStretch]> {
         if self.decorations.is_empty() {
             return Cow::Borrowed(&[]);
         }
         let stretches = |joined: Option<Color>| {
-            Ruled::along(layout, &|site| {
+            RuledStretch::along(layout, &|site| {
                 let decoration = self.decorations.get(site.span).copied().flatten()?;
-                Drawn::of(decoration, site.span, fills, joined)
+                DrawnDecoration::of(decoration, site.span, fills, joined)
             })
         };
         let root = root.color();
-        let joins = |found: &[Ruled]| {
-            root.is_some_and(|root| found.iter().any(|ruled| ruled.is_drawn_in(root)))
+        let joins = |found: &[RuledStretch]| {
+            root.is_some_and(|root| {
+                found
+                    .iter()
+                    .any(|ruled_stretch| ruled_stretch.is_drawn_in(root))
+            })
         };
         let cache = self.cache.get_or_init(Box::default);
         let cached = cache.decorations.get_or_init(|| {

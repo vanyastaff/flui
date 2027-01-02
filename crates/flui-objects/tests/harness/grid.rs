@@ -146,7 +146,8 @@ fn paragraph_size(text: &'static str, constraints: BoxConstraints) -> Size {
     run.box_geometry(run.id("text"))
 }
 
-pub(super) fn harness_grid_places_a_child_at_the_cell_its_parent_data_names() {
+#[test]
+fn harness_grid_places_a_child_at_the_cell_its_parent_data_names() {
     // One declared column and row; the child names column 2 of row 1, which adds two content
     // columns (the first holds nothing) and one content row.
     let run = lay_out(
@@ -201,7 +202,8 @@ pub(super) fn harness_grid_places_a_child_at_the_cell_its_parent_data_names() {
     assert_eq!(placed(&run, "column_only").0, Offset::new(20.0, 0.0));
 }
 
-pub(super) fn harness_grid_shares_free_space_among_fraction_tracks() {
+#[test]
+fn harness_grid_shares_free_space_among_fraction_tracks() {
     // 300 wide: the fixed column and the two gaps take 60, and the flex columns share the 240
     // left one to three. 120 tall: the gap takes 20, and the two rows share the 100 left.
     let run = lay_out(
@@ -350,7 +352,8 @@ pub(super) fn harness_grid_shares_free_space_among_fraction_tracks() {
     }
 }
 
-pub(super) fn harness_grid_sizes_a_content_track_to_its_widest_child() {
+#[test]
+fn harness_grid_sizes_a_content_track_to_its_widest_child() {
     // Column 0 takes its widest child, 70; a child whose intrinsic width is unbounded counts as
     // none and does not stretch it. Each content row takes its tallest child.
     let grid = || {
@@ -491,7 +494,8 @@ pub(super) fn harness_grid_sizes_a_content_track_to_its_widest_child() {
     assert_eq!(columns, [90.0, 50.0], "the content column shrinks at 100");
 }
 
-pub(super) fn harness_grid_shares_the_width_of_a_spanning_child_among_its_tracks() {
+#[test]
+fn harness_grid_shares_the_width_of_a_spanning_child_among_its_tracks() {
     // Two content columns of 40 and 60 and a fixed one of 20, 10 apart. A 200-wide child over
     // the two content columns needs 90 more than their 110, and each takes 45 (85 and 105). A
     // 200-wide child over the second content column and the fixed one needs 65 more than their
@@ -582,7 +586,8 @@ pub(super) fn harness_grid_shares_the_width_of_a_spanning_child_among_its_tracks
     assert_eq!(grid_size(&run).width, 80.0);
 }
 
-pub(super) fn harness_grid_sizes_rows_after_columns() {
+#[test]
+fn harness_grid_sizes_rows_after_columns() {
     // The paragraph wraps in its 80-wide column, so its row is as tall as the paragraph at 80,
     // not at the width it would take alone; the centred box beside it is centred in that row.
     const TEXT: &str = "a grid sizes its rows after its columns";
@@ -624,7 +629,8 @@ pub(super) fn harness_grid_sizes_rows_after_columns() {
     );
 }
 
-pub(super) fn harness_grid_places_unplaced_children_in_row_order() {
+#[test]
+fn harness_grid_places_unplaced_children_in_row_order() {
     // Three columns of 10. `named` takes (row 0, column 1) first. `a` takes the first free
     // cell, (0, 0); `pair` spans two, does not fit before `named` or after it, and takes the
     // first two cells of row 1; `c` the next free cell, (1, 2); `d` wraps to row 2. `row_only`
@@ -752,7 +758,8 @@ pub(super) fn harness_grid_places_unplaced_children_in_row_order() {
     );
 }
 
-pub(super) fn harness_grid_refuses_overlapping_explicit_cells() {
+#[test]
+fn harness_grid_refuses_overlapping_explicit_cells() {
     let columns = || RenderGrid::new().with_columns(vec![TrackSize::Fixed(10.0); 2]);
     let refused = try_lay_out(
         columns(),
@@ -813,7 +820,8 @@ pub(super) fn harness_grid_refuses_overlapping_explicit_cells() {
     assert_eq!(placed(&run, "below").0, Offset::new(0.0, 10.0));
 }
 
-pub(super) fn harness_grid_refuses_a_cell_past_its_track_limit() {
+#[test]
+fn harness_grid_refuses_a_cell_past_its_track_limit() {
     let refused = |data: GridParentData| {
         try_lay_out(
             RenderGrid::new(),
@@ -907,7 +915,8 @@ pub(super) fn harness_grid_refuses_a_cell_past_its_track_limit() {
     assert_eq!(placed(&run, "first").1, Size::ZERO, "a cell of 0 by 0");
 }
 
-pub(super) fn harness_grid_intrinsics_match_its_layout() {
+#[test]
+fn harness_grid_intrinsics_match_its_layout() {
     // Two content columns 8 apart, rows 4 apart, holding boxes whose widest and narrowest
     // widths differ, a child that spans both, two paragraphs, which give the grid a baseline,
     // and a box half as tall as it is wide, whose height follows its column's width.
@@ -1034,7 +1043,8 @@ pub(super) fn harness_grid_intrinsics_match_its_layout() {
     assert_eq!(run.min_intrinsic_height(id, 120.0), wrapped);
 }
 
-pub(super) fn harness_grid_mirrors_its_columns_in_rtl() {
+#[test]
+fn harness_grid_mirrors_its_columns_in_rtl() {
     // Columns of 30 and 50, 10 apart: 90 wide. In RTL column 0 is the rightmost (60..90) and a
     // directional alignment's start is a cell's right edge; an absolute alignment stays put.
     let children = || {
@@ -1086,7 +1096,8 @@ pub(super) fn harness_grid_mirrors_its_columns_in_rtl() {
     }
 }
 
-pub(super) fn harness_grid_of_flex_tracks_under_an_unbounded_axis_is_a_layout_error() {
+#[test]
+fn harness_grid_of_flex_tracks_under_an_unbounded_axis_is_a_layout_error() {
     let unbounded_width = BoxConstraints::new(0.0, f64::INFINITY, 0.0, 100.0);
     let unbounded_height = BoxConstraints::new(0.0, 100.0, 0.0, f64::INFINITY);
     let refused = |grid: RenderGrid, constraints| {
@@ -1178,7 +1189,8 @@ pub(super) fn harness_grid_of_flex_tracks_under_an_unbounded_axis_is_a_layout_er
     assert_eq!(grid_size(&run), Size::new(10.0, 10.0));
 }
 
-pub(super) fn harness_grid_marks_what_a_change_of_its_configuration_needs() {
+#[test]
+fn harness_grid_marks_what_a_change_of_its_configuration_needs() {
     type Change = fn(RenderGrid) -> RenderGrid;
     let layout = RenderUpdateImpact::LAYOUT;
     let none = RenderUpdateImpact::NONE;
@@ -1251,7 +1263,8 @@ pub(super) fn harness_grid_marks_what_a_change_of_its_configuration_needs() {
     }
 }
 
-pub(super) fn harness_grid_shares_the_height_of_a_spanning_child_among_its_rows() {
+#[test]
+fn harness_grid_shares_the_height_of_a_spanning_child_among_its_rows() {
     // Two content rows of 10 and 20 and a fixed row of 15, 5 apart. `tall` spans the two content
     // rows in column 1 and is 60 tall: it needs 25 more than their 35, and each takes 12.5 (22.5
     // and 32.5).
@@ -1325,7 +1338,8 @@ pub(super) fn harness_grid_shares_the_height_of_a_spanning_child_among_its_rows(
     assert_eq!(grid_size(&run), Size::new(10.0, 80.0));
 }
 
-pub(super) fn harness_grid_refuses_tracks_and_gaps_past_the_largest_finite_length() {
+#[test]
+fn harness_grid_refuses_tracks_and_gaps_past_the_largest_finite_length() {
     fn refused(result: Result<impl std::fmt::Debug, RenderError>, case: &str) {
         assert!(
             matches!(
@@ -1466,7 +1480,8 @@ pub(super) fn harness_grid_refuses_tracks_and_gaps_past_the_largest_finite_lengt
     }
 }
 
-pub(super) fn harness_grid_describes_its_tracks_alignment_and_direction() {
+#[test]
+fn harness_grid_describes_its_tracks_alignment_and_direction() {
     use flui_foundation::inspect::{OwnedValue, Variant};
     let columns = vec![TrackSize::Fixed(30.0), TrackSize::Flex(1.0)];
     let rows = vec![TrackSize::min(
@@ -1564,7 +1579,8 @@ pub(super) fn harness_grid_describes_its_tracks_alignment_and_direction() {
 /// spanning content cells, flex tracks, and baselines) allocates zero heap
 /// blocks, and spilling past `INLINE_TRACKS` / `INLINE_CELLS` keeps dry and
 /// intrinsic queries equal to live layout.
-pub(super) fn harness_grid_perform_layout_and_dry_queries_allocate_nothing_within_inline_budget() {
+#[test]
+fn harness_grid_perform_layout_and_dry_queries_allocate_nothing_within_inline_budget() {
     use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
     assert!(
         CountingAllocator::is_installed(),
@@ -1827,4 +1843,62 @@ pub(super) fn harness_grid_perform_layout_and_dry_queries_allocate_nothing_withi
         spill_run.max_intrinsic_height(spill_id, live_spill_size.width),
         live_spill_size.height
     );
+}
+
+#[test]
+fn harness_grid_large_row_sweep_preserves_child_order_overlap_and_scales_across_mixed_flow() {
+    // Above `INLINE_CELLS` (`16`), an overlap placed on a higher row (`row = 50`, children `0`
+    // and `18`) must still be reported ahead of a lower-row overlap (`row = 2`, children `1`
+    // and `20`), because child `18` comes before child `20`.
+    let mut conflict_cells = Vec::new();
+    conflict_cells.push(leaf("c0", 10.0, 10.0).at(GridParentData::new().row(50).column(3)));
+    conflict_cells
+        .push(leaf("c1", 20.0, 10.0).at(GridParentData::new().row(2).column(0).column_span(2)));
+    for idx in 2..18_usize {
+        let label: &'static str = Box::leak(format!("ok_{idx}").into_boxed_str());
+        conflict_cells
+            .push(leaf(label, 10.0, 10.0).at(GridParentData::new().row(10 + idx).column(0)));
+    }
+    conflict_cells.push(leaf("c18", 10.0, 10.0).at(GridParentData::new().row(50).column(3)));
+    conflict_cells.push(leaf("c19", 10.0, 10.0).at(GridParentData::new().row(40).column(0)));
+    conflict_cells.push(leaf("c20", 10.0, 10.0).at(GridParentData::new().row(2).column(1)));
+
+    let columns = || RenderGrid::new().with_columns(vec![TrackSize::Fixed(10.0); 4]);
+    let refused = try_lay_out(columns(), conflict_cells, up_to(400.0, 2000.0));
+    assert!(
+        matches!(
+            refused,
+            Err(RenderError::OverlappingChildren {
+                render_object: "RenderGrid",
+                first: 0,
+                second: 18,
+            })
+        ),
+        "child-order conflict precedence must hold past INLINE_CELLS: {refused:?}"
+    );
+
+    // Mixed 400-cell grid (10 columns x 40 rows): 200 explicit multi-row/single-row cells
+    // authored in reverse row order interleaved with 200 auto-flowed cells (including 2-row spans).
+    let ten_cols = RenderGrid::new().with_columns(vec![TrackSize::Fixed(10.0); 10]);
+    let mut mixed = Vec::new();
+    for r in (0..40_usize).rev().step_by(2) {
+        for c in (0..10_usize).step_by(2) {
+            let label: &'static str = Box::leak(format!("named_{r}_{c}").into_boxed_str());
+            mixed.push(
+                leaf(label, 10.0, 20.0).at(GridParentData::new().row(r).column(c).row_span(2)),
+            );
+        }
+    }
+    for i in 0..100_usize {
+        let label: &'static str = Box::leak(format!("flow_{i}").into_boxed_str());
+        if i % 2 == 0 {
+            mixed.push(leaf(label, 10.0, 20.0).at(GridParentData::new().row_span(2)));
+        } else {
+            mixed.push(leaf(label, 10.0, 10.0));
+        }
+    }
+    let run = lay_out(ten_cols, mixed, up_to(200.0, 2000.0));
+    let size = run.box_geometry(run.id("grid"));
+    assert_eq!(size.width, 100.0);
+    assert!(size.height >= 400.0);
 }

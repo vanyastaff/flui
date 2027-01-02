@@ -17,40 +17,23 @@ use flui::animation::curves;
 use flui::prelude::*;
 use flui::widgets::{AnimatedContainer, MotionBuilder};
 
-#[derive(Clone, StatefulView)]
-struct Panel;
-
-struct PanelState {
-    open: Signal<bool>,
+#[component]
+fn Panel(ctx: &dyn BuildContext, #[state(ctx.signal(false))] open: Signal<bool>) -> impl IntoView {
+    let width = if open.get(ctx) { 300.0 } else { 100.0 };
+    Column::new((
+        RawButton::new(Text::new("Toggle")).on_pressed(move |ctx| open.update(ctx, |o| *o = !*o)),
+        AnimatedContainer::new()
+            .width(width)
+            .height(40.0)
+            .color(Color::rgb(0x00, 0x6A, 0x6A))
+            .duration(Duration::from_millis(300))
+            .curve(curves::EASE_IN_OUT),
+    ))
 }
 
-impl StatefulView for Panel {
-    type State = PanelState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> PanelState {
-        PanelState { open: ctx.signal(false) }
-    }
-}
-
-impl ViewState<Panel> for PanelState {
-    fn build(&self, _view: &Panel, ctx: &dyn BuildContext) -> impl IntoView {
-        let open = self.open;
-        let width = if open.get(ctx) { 300.0 } else { 100.0 };
-        Column::new((
-            RawButton::new(Text::new("Toggle"))
-                .on_pressed(move |ctx| open.update(ctx, |o| *o = !*o)),
-            AnimatedContainer::new()
-                .width(width)
-                .height(40.0)
-                .color(Color::rgb(0x00, 0x6A, 0x6A))
-                .duration(Duration::from_millis(300))
-                .curve(curves::EASE_IN_OUT),
-        ))
-    }
-}
 # use flui::rendering::layout::Mounted;
 # use flui::rendering::objects::RenderContainer;
-# use flui::testing::scenario::{Tester, find};
+# use flui::testing::{Tester, find};
 # let mut t = Tester::mount(Panel);
 # let width = |t: &mut Tester<_>| {
 #     t.frame().only::<Mounted<RenderContainer>>().expect("one panel").size.expect("laid out").width

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flui_foundation::geometry::Offset;
-use flui_foundation::trail::{Ran, Trail};
+use flui_foundation::trail::{Trail, TrailStep};
 use flui_foundation::{FrameEpoch, GpuFault, ManualClock, PresentationAddress};
 use flui_interaction::events::{
     Code, PointerEvent, PointerKind, PointerSignal, PointerSource, make_down_event_for_id,
@@ -30,7 +30,7 @@ use flui_view::dev_agent::WindowLease;
 use super::agent_semantics::{act_params, answer, counter, find, frame, read};
 use super::pump_transaction::manual_clock_ui_runtime;
 use super::*;
-use crate::sink::{FrameSettlement, FrameSink, Settled};
+use crate::sink::{FrameSettlement, SettleOutcome};
 use crate::ui_runtime::agent_events::MAX_SUBSCRIPTIONS;
 use crate::ui_runtime::agent_lease::MAX_LEASE_SUBSCRIPTIONS;
 
@@ -317,7 +317,7 @@ fn a_frame_names_the_code_that_ran_since_the_last_one_that_presented() {
     });
     let mut change = || {
         tap(&ui_runtime, &window);
-        trail.add(None, None, Ran::Key { taken: true });
+        trail.add(None, None, TrailStep::Key { taken: true });
         frame(&ui_runtime, &mut skips_the_first);
         (told(&stream), trail.last_seq())
     };
@@ -345,7 +345,7 @@ fn a_queued_frame_names_no_code_that_ran_after_it_was_painted() {
         subscribe(&ui_runtime, &window, &[EventName::WindowFrame]).expect("the window admits it");
     let trail = trail(&ui_runtime);
     let ran = || {
-        trail.add(None, None, Ran::Key { taken: true });
+        trail.add(None, None, TrailStep::Key { taken: true });
         trail.last_seq()
     };
     tap(&ui_runtime, &window);
@@ -360,7 +360,7 @@ fn a_queued_frame_names_no_code_that_ran_after_it_was_painted() {
         queues.epochs[0],
         SubmitVerdict::Presented,
     );
-    assert_eq!(ui_runtime.settle_frame(settlement), Settled::Applied);
+    assert_eq!(ui_runtime.settle_frame(settlement), SettleOutcome::Applied);
     let queued = told(&stream).trail.expect("code ran");
     assert_eq!(queued.until.get(), after);
 
@@ -397,8 +397,7 @@ fn a_frame_says_what_it_took() {
     super::agent_perf::on_display(&ui_runtime, Duration::from_millis(2));
     ui_runtime
         .enter(|ui_runtime| {
-            ui_runtime
-                .attach_root_widget_to_for_test(ui_runtime.presentation_id(), &Slow(clock.clone()))
+            ui_runtime.attach_root_widget_to(ui_runtime.presentation_id(), &Slow(clock.clone()))
         })
         .expect("the view attaches");
     clock.advance(Duration::from_millis(20));
@@ -430,7 +429,7 @@ fn lose(ui_runtime: &mut UiRuntime, epoch: FrameEpoch) {
     let address = address(ui_runtime);
     let fault = GpuFault::Validation;
     let lost = ui_runtime.correct_settled_frame(address, epoch, SubmitVerdict::Retry, fault);
-    assert_eq!(lost, Settled::Applied);
+    assert_eq!(lost, SettleOutcome::Applied);
 }
 
 /// What led to a frame that was lost after it was told as presented led to the next one, which
@@ -444,7 +443,7 @@ fn what_led_to_a_lost_frame_led_to_the_next_one_that_presented() {
     let mut sink = ScriptedSink::always_presents();
     let mut change = |ui_runtime: &UiRuntime| {
         tap(ui_runtime, &window);
-        trail.add(None, None, Ran::Key { taken: true });
+        trail.add(None, None, TrailStep::Key { taken: true });
         frame(ui_runtime, &mut sink);
         let frame = told(&stream);
         let epoch = *sink.epochs.last().expect("a frame was submitted");
@@ -501,7 +500,7 @@ fn show(
 ) -> Vec<Option<JournalSpan>> {
     let show = |epoch| {
         let settlement = FrameSettlement::new(address(ui_runtime), epoch, SubmitVerdict::Presented);
-        assert_eq!(ui_runtime.settle_frame(settlement), Settled::Applied);
+        assert_eq!(ui_runtime.settle_frame(settlement), SettleOutcome::Applied);
         told(stream).inputs
     };
     std::mem::take(&mut queues.epochs)
@@ -631,7 +630,7 @@ fn a_frame_that_settles_after_its_turn_is_told_with_no_other_turn() {
         queues.epochs[0],
         SubmitVerdict::Presented,
     );
-    assert_eq!(ui_runtime.settle_frame(settlement), Settled::Applied);
+    assert_eq!(ui_runtime.settle_frame(settlement), SettleOutcome::Applied);
     assert_eq!(frames(&drain(&stream)), [(last + 1, true)]);
     let outcome: WaitOutcome = wait
         .try_take()
@@ -1498,54 +1497,36 @@ fn an_announcement_reaches_a_subscriber_that_holds_no_window() {
 }
 
 /// A sink that presents each frame, counts its raster as a backend does, and answers each
-/// frame's GPU time once the next one was handed over, as a GPU does.
-#[derive(Default)]
-struct CountingSink {
-    epochs: Vec<FrameEpoch>,
-    answered: usize,
-}
-
-impl FrameSink for CountingSink {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (800, 600)
-    }
-
-    fn submit(&mut self, epoch: FrameEpoch, _: flui_layer::ScenePublication) -> SubmitVerdict {
-        self.epochs.push(epoch);
-        SubmitVerdict::Presented
-    }
-
-    fn take_raster_counters(&mut self) -> Option<flui_foundation::RasterCounters> {
-        let mut counted = flui_foundation::RasterCounters::default();
-        counted.raster_cpu_us = 900;
-        counted.inbox_wait_us = 40;
-        counted.phases.record = flui_foundation::PhaseTime::Micros(500);
-        counted.phases.present = flui_foundation::PhaseTime::Micros(300);
-        counted.pipeline_builds = u32::try_from(self.epochs.len()).expect("a few frames");
-        counted.memory.pinned = 1_000;
-        counted.memory.cache = 200;
-        counted.memory.transient = 30;
-        counted.memory.retained = 4;
-        counted.memory.budget = 1 << 20;
-        Some(counted)
-    }
-
-    fn take_gpu_times(&mut self, into: &mut Vec<flui_foundation::GpuFrameTime>) {
-        let finished = self.epochs.len().saturating_sub(1);
-        for (place, &epoch) in self.epochs[..finished]
-            .iter()
-            .enumerate()
-            .skip(self.answered)
-        {
-            let took = Duration::from_micros(250 * (place as u64 + 1));
-            into.push(flui_foundation::GpuFrameTime::new(epoch, took));
-        }
-        self.answered = finished;
-    }
+/// frame's GPU time once the next one was submitted.
+fn counting_sink() -> ScriptedSink {
+    let mut answered = 0;
+    ScriptedSink::always_presents()
+        .with_raster_counters(|submitted| {
+            let mut counted = flui_foundation::RasterCounters::default();
+            counted.raster_cpu_us = 900;
+            counted.inbox_wait_us = 40;
+            counted.phases.record = flui_foundation::PhaseTime::Micros(500);
+            counted.phases.present = flui_foundation::PhaseTime::Micros(300);
+            counted.pipeline_builds = u32::try_from(submitted.len()).expect("a few frames");
+            counted.memory.pinned = 1_000;
+            counted.memory.cache = 200;
+            counted.memory.transient = 30;
+            counted.memory.retained = 4;
+            counted.memory.budget = 1 << 20;
+            counted
+        })
+        .with_gpu_times(move |submitted, into| {
+            let finished = submitted.len().saturating_sub(1);
+            for (place, &epoch) in submitted[..finished].iter().enumerate().skip(answered) {
+                let took = Duration::from_micros(250 * (place as u64 + 1));
+                into.push(flui_foundation::GpuFrameTime::new(epoch, took));
+            }
+            answered = finished;
+        })
 }
 
 /// One frame of `ui_runtime` into `sink`.
-fn counted_frame(ui_runtime: &UiRuntime, window: &LeasedWindow, sink: &mut CountingSink) {
+fn counted_frame(ui_runtime: &UiRuntime, window: &LeasedWindow, sink: &mut ScriptedSink) {
     tap(ui_runtime, window);
     let now = flui_scheduler::Instant::now();
     let _presented = ui_runtime
@@ -1559,7 +1540,7 @@ fn a_frame_says_what_its_raster_took() {
     let (ui_runtime, window, _sink) = shown();
     let stream =
         subscribe(&ui_runtime, &window, &[EventName::WindowFrame]).expect("the window admits it");
-    let mut sink = CountingSink::default();
+    let mut sink = counting_sink();
     counted_frame(&ui_runtime, &window, &mut sink);
     let raster = told(&stream).raster.expect("the backend counted it");
     assert_eq!((raster.took_us, raster.waited_us), (900, 40));
@@ -1594,7 +1575,7 @@ fn a_frames_gpu_time_is_told_with_a_later_frame() {
     let (ui_runtime, window, _sink) = shown();
     let stream =
         subscribe(&ui_runtime, &window, &[EventName::WindowFrame]).expect("the window admits it");
-    let mut sink = CountingSink::default();
+    let mut sink = counting_sink();
     let mut frames = Vec::new();
     for _ in 0..4 {
         counted_frame(&ui_runtime, &window, &mut sink);

@@ -1,0 +1,9 @@
+error[E0423]: cannot find value `Never` in crate `flui_foundation`
+  --> tests/ui/never_arity_is_uninhabited.rs:10:40
+   |
+10 |     let _impossible = flui_foundation::Never;
+   |                                        ^^^^^
+   |
+   = note: an enum named `flui_foundation::Never` exists in another namespace
+   = note: you might have meant to use one of the enum's variants
+

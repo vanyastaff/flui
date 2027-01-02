@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use flui_foundation::sync::CrossThreadMutex;
 
-use super::{Called, Field, call, install, retire};
+use super::{CallOutcome, Field, call, install, retire};
 
 type Handler = Box<dyn FnMut() -> u32 + Send>;
 
@@ -61,8 +61,8 @@ fn witness(state: &Arc<CrossThreadMutex<State>>, panics: bool) -> (Witness, Obse
 #[test]
 fn a_vacant_slot_runs_nothing() {
     let state = CrossThreadMutex::new(State::default());
-    let called = call(&slot(&state), |handler| handler());
-    assert!(matches!(called, Called::Vacant));
+    let call_outcome = call(&slot(&state), |handler| handler());
+    assert!(matches!(call_outcome, CallOutcome::Vacant));
     assert_eq!(call(&slot(&state), |handler| handler()).or_resume(9), 9);
 }
 
@@ -129,7 +129,7 @@ fn a_panicking_handler_keeps_its_place_and_its_payload() {
         assert_ne!(call, 0, "first call fails");
         7
     }));
-    let Called::Panicked(failure) = call(&slot(&state), |handler| handler()) else {
+    let CallOutcome::Panicked(failure) = call(&slot(&state), |handler| handler()) else {
         panic!("the handler's panic is the call's failure");
     };
     let resumed = flui_foundation::panic::catch(|| failure.resume()).expect_err("resumed");
@@ -156,8 +156,8 @@ fn a_failing_call_destroys_the_handler_it_displaced() {
         install(&slot(&inner), Box::new(|| 2));
         panic!("first failure");
     }));
-    let called = call(&slot(&state), |handler| handler());
-    let failure = flui_foundation::panic::catch(|| called.or_resume(0)).expect_err("resumed");
+    let call_outcome = call(&slot(&state), |handler| handler());
+    let failure = flui_foundation::panic::catch(|| call_outcome.or_resume(0)).expect_err("resumed");
     assert_eq!(failure.text(), Some("first failure"));
     assert!(observed.dropped.load(Ordering::SeqCst), "destroyed");
     assert!(!observed.dropped_under_lock.load(Ordering::SeqCst));

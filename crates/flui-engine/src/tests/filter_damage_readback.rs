@@ -10,8 +10,8 @@ use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Rect};
 use flui_layer::{
     BackdropFilterLayer, BoundaryContent, Chunk, ClipRRectLayer, ClipRectLayer, ColorFilterLayer,
-    DamageRegion, Effect, FullReason, GroupComposite, ImageFilterLayer, OpacityLayer, Placement,
-    Scene, SceneNodeId, SceneOp, SceneOwner, SceneWriter, SurfaceKey, TransformLayer,
+    DamageRegion, EffectLayer, FullReason, GroupComposite, ImageFilterLayer, OpacityLayer,
+    Placement, Scene, SceneNodeId, SceneOp, SceneOwner, SceneWriter, SurfaceKey, TransformLayer,
 };
 use flui_painting::paint::{
     BlendMode, Clip, ColorFilter, ColorLut, ColorMatrix, FilterLength, FragmentProgram,
@@ -49,7 +49,7 @@ struct Parts {
 
 impl Parts {
     /// Queues the filtered boundary with `filter`, or with its box alone.
-    fn filter(&self, writer: &mut SceneWriter<'_>, filter: Option<&Effect>) {
+    fn filter(&self, writer: &mut SceneWriter<'_>, filter: Option<&EffectLayer>) {
         let mut content = BoundaryContent::builder();
         if let Some(filter) = filter {
             content.push_effect(filter.clone(), RenderId::new(2), 0);
@@ -69,8 +69,11 @@ impl Parts {
         let mut content = BoundaryContent::builder();
         content.chunk(Arc::clone(&self.stripes));
         for (ordinal, effect) in [
-            (0, Effect::from(ClipRectLayer::new(CLIP, Clip::HardEdge))),
-            (1, Effect::from(TransformLayer::at_rest(map))),
+            (
+                0,
+                EffectLayer::from(ClipRectLayer::new(CLIP, Clip::HardEdge)),
+            ),
+            (1, EffectLayer::from(TransformLayer::at_rest(map))),
         ] {
             content.push_effect(effect, RenderId::new(3), ordinal);
         }
@@ -99,7 +102,7 @@ impl Parts {
 }
 
 impl Page {
-    fn new(filter: &Effect, map: Matrix4) -> Self {
+    fn new(filter: &EffectLayer, map: Matrix4) -> Self {
         let mut owner = SceneOwner::new();
         let mut writer = owner.writer();
         let [filtered, icon, beside] = std::array::from_fn(|_| writer.mint_node());
@@ -194,21 +197,21 @@ fn full() -> DamageRegion {
     DamageRegion::Full(FullReason::FirstFrame)
 }
 
-fn image(filter: ImageFilter) -> Effect {
-    Effect::from(ImageFilterLayer::new(filter))
+fn image(filter: ImageFilter) -> EffectLayer {
+    EffectLayer::from(ImageFilterLayer::new(filter))
 }
 
-fn blur(sigma: f64, edges: TileMode) -> Effect {
+fn blur(sigma: f64, edges: TileMode) -> EffectLayer {
     let sigma = FilterLength::new(sigma);
     image(ImageFilter::blur_with_tile_mode(sigma, sigma, edges))
 }
 
-fn group(composite: GroupComposite) -> Effect {
-    Effect::from(OpacityLayer::group(composite, Offset::ZERO))
+fn group(composite: GroupComposite) -> EffectLayer {
+    EffectLayer::from(OpacityLayer::group(composite, Offset::ZERO))
 }
 
 /// The effects a clip alone bounds: each writes every pixel its clip shows.
-fn bounded_by_their_clip() -> [(&'static str, Effect); 8] {
+fn bounded_by_their_clip() -> [(&'static str, EffectLayer); 8] {
     // Identity plus an offset that turns transparent black into a half red.
     let mut offset = *ColorMatrix::identity().values();
     offset[4] = 1.0;
@@ -224,7 +227,7 @@ fn bounded_by_their_clip() -> [(&'static str, Effect); 8] {
     [
         (
             "a colour filter",
-            Effect::from(ColorFilterLayer::new(ColorFilter::Mode {
+            EffectLayer::from(ColorFilterLayer::new(ColorFilter::Mode {
                 color: Color::rgba(255, 0, 255, 128),
                 blend_mode: BlendMode::SrcOver,
             })),
@@ -379,18 +382,18 @@ fn a_program_filter_draws_inside_the_clips_under_it() {
     triangle.line_to(Point::new(36.0, 42.0));
     triangle.close();
     let boxed: Draw<'_> = &|canvas| canvas.draw_rect(BOX, &filled);
-    let hard = Effect::from(ClipRectLayer::new(INNER, Clip::HardEdge));
-    let rounded = Effect::from(ClipRRectLayer::new(
+    let hard = EffectLayer::from(ClipRectLayer::new(INNER, Clip::HardEdge));
+    let rounded = EffectLayer::from(ClipRRectLayer::new(
         RRect::from_rect_circular(INNER, 1.0),
         Clip::AntiAlias,
     ));
     let frosted = |tile_mode, shown| {
         let sigma = FilterLength::new(2.0);
         let blur = ImageFilter::blur_with_tile_mode(sigma, sigma, tile_mode);
-        Effect::from(BackdropFilterLayer::new(blur, BlendMode::SrcOver, shown))
+        EffectLayer::from(BackdropFilterLayer::new(blur, BlendMode::SrcOver, shown))
     };
     let panel: Draw<'_> = &|canvas| canvas.draw_rect(INNER, &filled);
-    let cases: [(&str, Vec<Effect>, Draw<'_>); 11] = [
+    let cases: [(&str, Vec<EffectLayer>, Draw<'_>); 11] = [
         ("a box", vec![hard.clone()], boxed),
         (
             "a box mixed with a copy of the backdrop",
@@ -418,8 +421,8 @@ fn a_program_filter_draws_inside_the_clips_under_it() {
             "color filters under a rounded clip",
             vec![
                 rounded,
-                Effect::from(ColorFilterLayer::new(ColorFilter::sepia())),
-                Effect::from(ColorFilterLayer::new(ColorFilter::linear_to_srgb_gamma())),
+                EffectLayer::from(ColorFilterLayer::new(ColorFilter::sepia())),
+                EffectLayer::from(ColorFilterLayer::new(ColorFilter::linear_to_srgb_gamma())),
             ],
             boxed,
         ),
@@ -441,7 +444,7 @@ fn a_program_filter_draws_inside_the_clips_under_it() {
         (
             "a backdrop blur a clip cuts inside a translucent group",
             vec![
-                Effect::from(OpacityLayer::new(0.5)),
+                EffectLayer::from(OpacityLayer::new(0.5)),
                 hard,
                 frosted(TileMode::Clamp, BOX),
             ],
@@ -450,7 +453,7 @@ fn a_program_filter_draws_inside_the_clips_under_it() {
         (
             "a backdrop blur in a translucent group",
             vec![
-                Effect::from(OpacityLayer::new(0.5)),
+                EffectLayer::from(OpacityLayer::new(0.5)),
                 frosted(TileMode::Clamp, INNER),
             ],
             panel,
@@ -466,7 +469,7 @@ fn a_program_filter_draws_inside_the_clips_under_it() {
         let mut canvas = Canvas::new();
         draw(&mut canvas);
         let chunk = Arc::new(Chunk::new(RenderId::new(9), 0, version, canvas.finish()));
-        let clipped = |parts: &Parts, writer: &mut SceneWriter<'_>, program: &Effect| {
+        let clipped = |parts: &Parts, writer: &mut SceneWriter<'_>, program: &EffectLayer| {
             let mut content = BoundaryContent::builder();
             for (ordinal, effect) in (0..).zip([program].into_iter().chain(&effects)) {
                 content.push_effect(effect.clone(), RenderId::new(2), ordinal);
@@ -545,7 +548,7 @@ fn a_programs_uv_spans_the_panel_of_a_backdrop_filter() {
                 PANEL,
             );
             content.push_effect(image(program), RenderId::new(2), 0);
-            content.push_effect(Effect::from(frosted), RenderId::new(2), 1);
+            content.push_effect(EffectLayer::from(frosted), RenderId::new(2), 1);
             content.chunk(chunk);
             content.pop_effect();
             content.pop_effect();
@@ -591,10 +594,10 @@ fn a_backdrop_filter_reads_past_its_panel_however_deep_its_group_is() {
     let Some(renderer) = renderer_or_skip() else {
         return;
     };
-    let faded = |opacity| Effect::from(OpacityLayer::new(opacity));
+    let faded = |opacity| EffectLayer::from(OpacityLayer::new(opacity));
     let gray = || image(ImageFilter::matrix(ColorMatrix::grayscale()));
     for tile_mode in [TileMode::Clamp, TileMode::Decal, TileMode::Mirror] {
-        let frame = |effects: Vec<Effect>| {
+        let frame = |effects: Vec<EffectLayer>| {
             let mut page = Page::new(&gray(), Matrix4::IDENTITY);
             page.apply(|parts, writer| {
                 let mut chunk = |id, color| {
@@ -613,7 +616,7 @@ fn a_backdrop_filter_reads_past_its_panel_however_deep_its_group_is() {
                     content.push_effect(effect.clone(), RenderId::new(2), ordinal);
                 }
                 content.chunk(under);
-                content.push_effect(Effect::from(frosted), RenderId::new(2), 7);
+                content.push_effect(EffectLayer::from(frosted), RenderId::new(2), 7);
                 content.chunk(over);
                 for _ in 0..=effects.len() {
                     content.pop_effect();
@@ -655,7 +658,7 @@ fn a_kernel_that_is_not_exact_is_reported_once_for_its_layer() {
         return;
     };
     let sheared = Matrix4::skew_2d(0.3, 0.0);
-    let backdrop = Effect::from(BackdropFilterLayer::new(
+    let backdrop = EffectLayer::from(BackdropFilterLayer::new(
         ImageFilter::dilate(FilterLength::new(3.0)),
         BlendMode::SrcOver,
         CLIP,

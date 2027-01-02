@@ -1,7 +1,7 @@
 //! `Router` through the public surface (ADR-0330): a typed stack of route
 //! values on a navigator whose facade refuses unaddressable pages.
 //!
-//! Every page is mounted under a real `Vsync` and the transitions are driven by
+//! Every page is mounted under a real clock and the transitions are driven by
 //! pumping it, so "on the stack" is checked together with "laid out".
 //!
 //! # Scenarios
@@ -13,18 +13,18 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use crate::common::{LaidOut, lay_out_animated, tight};
-use flui_animation::Vsync;
+use crate::common::{in_window, texts_at};
 use flui_foundation::Listenable;
 use flui_foundation::testing::child;
 use flui_painting::styling::Color;
-use flui_view::environment::VsyncScope;
+use flui_testing::a11y::A11yTree;
+use flui_testing::scenario::Tester;
 use flui_view::navigation::RouteParseError;
 use flui_widgets::__test_access::{Navigator, NavigatorHandle, NavigatorObserver, SimpleRoute};
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    ColoredBox, GestureDetector, PageError, PageHandle, PopupRoute, Restore, ResultType,
-    RouteAnimation, RouteId, RouterError, Text,
+    ColoredBox, PageError, PageHandle, PopupRoute, RawButton, Restore, ResultType, RouteAnimation,
+    RouteId, RouterError, Text,
 };
 
 const FRAME: Duration = Duration::from_millis(50);
@@ -191,20 +191,19 @@ fn pages(home: &Probe) -> impl Fn(&AppRoute, &dyn BuildContext) -> BoxedView + '
             let probe = home.clone();
             page(&home, move || {
                 let probe = probe.clone();
-                flui_widgets::Semantics::new()
-                    .label("Home page")
-                    .child(
-                        GestureDetector::new()
-                            .on_tap(move |_ctx| {
-                                probe
-                                    .handle()
-                                    .push(AppRoute::Note { id: 1 })
-                                    .expect("the router is mounted");
-                            })
-                            .child(ColoredBox::new(Color::rgb(10, 20, 30))),
-                    )
-                    .into_view()
-                    .boxed()
+                RawButton::new(
+                    flui_widgets::Semantics::new()
+                        .label("Home page")
+                        .child(ColoredBox::new(Color::rgb(10, 20, 30))),
+                )
+                .on_pressed(move |_ctx| {
+                    probe
+                        .handle()
+                        .push(AppRoute::Note { id: 1 })
+                        .expect("the router is mounted");
+                })
+                .into_view()
+                .boxed()
             })
         }
         AppRoute::Note { id } => text(format!("Note {id}")),
@@ -213,47 +212,42 @@ fn pages(home: &Probe) -> impl Fn(&AppRoute, &dyn BuildContext) -> BoxedView + '
     }
 }
 
-fn mount<R: Routable>(router: Router<R>) -> LaidOut {
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(
-        VsyncScope::new(vsync.clone(), router),
-        tight(400.0, 400.0),
-        vsync,
-    );
-    laid.enable_semantics();
-    laid.pump_for(FRAME);
-    laid
+fn mount<R: Routable>(router: Router<R>) -> Tester {
+    let mut t = in_window(router, 400, 400);
+    t.pump_for(FRAME);
+    t
 }
 
 /// Pump well past the 300 ms default transition.
-fn settle(laid: &mut LaidOut) {
+fn settle(t: &mut Tester) {
     for _ in 0..10 {
-        laid.pump_for(FRAME);
+        t.pump_for(FRAME);
     }
 }
 
-fn two_screen_app() -> (LaidOut, Probe) {
+fn two_screen_app() -> (Tester, Probe) {
     let home = Probe::default();
-    let laid = mount(Router::new(AppRoute::Home, pages(&home)));
-    (laid, home)
+    let t = mount(Router::new(AppRoute::Home, pages(&home)));
+    (t, home)
 }
 
-fn laid_out_text(laid: &LaidOut, label: &str) -> bool {
-    laid.find_text(label)
-        .is_some_and(|id| laid.try_size(id).is_some_and(|size| size.width > 0.0))
+fn laid_out_text(t: &mut Tester, label: &str) -> bool {
+    !texts_at(t, label).is_empty()
 }
 
-fn assert_active_scene(laid: &LaidOut, label: &str) {
-    let tree = laid
-        .a11y_tree()
-        .expect("semantics enabled before the frame");
-    tree.find_by_label(label)
-        .expect("the active page contributes assembled semantics");
+/// Whether a node of the accessibility tree carries `label`.
+fn shown_node(tree: &A11yTree, label: &str) -> bool {
+    tree.nodes().any(|node| node.label() == Some(label))
+}
+
+fn assert_active_scene(t: &mut Tester, label: &str) {
+    let tree = t.platform().accessibility_tree();
+    assert!(
+        shown_node(&tree, label),
+        "the active page contributes assembled semantics"
+    );
     if label != "Home page" {
-        assert!(
-            tree.find_by_label("Home page").is_err(),
-            "covered Home is offstage"
-        );
+        assert!(!shown_node(&tree, "Home page"), "covered Home is offstage");
     }
 }
 
@@ -294,7 +288,7 @@ fn observe_once(navigator: &NavigatorHandle, action: impl Fn() + 'static) {
 
 #[test]
 pub(crate) fn router_push_commits_before_a_reentrant_observer_pop() {
-    let (mut laid, home) = two_screen_app();
+    let (mut t, home) = two_screen_app();
     let router = home.handle();
     let navigator = home.navigator();
     let home_id = navigator.current().expect("initial page");
@@ -305,29 +299,30 @@ pub(crate) fn router_push_commits_before_a_reentrant_observer_pop() {
         assert!(pop.pop());
     });
     assert_eq!(router.push(AppRoute::Note { id: 1 }), Ok(()));
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(router.current(), Some(AppRoute::Home));
     assert_eq!(router.location(), Some(RoutePath::root()));
     assert!(!router.can_pop());
     assert_eq!(navigator.route_ids().len(), 1);
     assert_eq!(navigator.current(), Some(home_id));
     assert_eq!(home.inits.get(), 1, "the common page retains its state");
-    assert!(laid.find_text("Note 1").is_none());
-    assert_active_scene(&laid, "Home page");
+    assert_eq!(texts_at(&mut t, "Note 1"), Vec::new());
+    assert_active_scene(&mut t, "Home page");
     assert_eq!(router.push(AppRoute::Note { id: 2 }), Ok(()));
-    settle(&mut laid);
-    assert!(laid_out_text(&laid, "Note 2"));
-    assert_active_scene(&laid, "Note 2");
+    settle(&mut t);
+    assert!(laid_out_text(&mut t, "Note 2"));
+    assert_active_scene(&mut t, "Note 2");
+    t.finish();
 }
 
 #[test]
 pub(crate) fn router_replace_commits_before_a_reentrant_observer_pop() {
-    let (mut laid, home) = two_screen_app();
+    let (mut t, home) = two_screen_app();
     let router = home.handle();
     let navigator = home.navigator();
     let home_id = navigator.current().expect("initial page");
     router.push(AppRoute::Note { id: 1 }).expect("mounted");
-    settle(&mut laid);
+    settle(&mut t);
     let during = router.clone();
     let pop = navigator.clone();
     observe_once(&navigator, move || {
@@ -335,20 +330,21 @@ pub(crate) fn router_replace_commits_before_a_reentrant_observer_pop() {
         assert!(pop.pop());
     });
     assert_eq!(router.replace(AppRoute::Note { id: 2 }), Ok(()));
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(router.current(), Some(AppRoute::Home));
     assert_eq!(router.location(), Some(RoutePath::root()));
     assert!(!router.can_pop());
     assert_eq!(navigator.route_ids().len(), 1);
     assert_eq!(navigator.current(), Some(home_id));
-    assert!(laid.find_text("Note 2").is_none());
+    assert_eq!(texts_at(&mut t, "Note 2"), Vec::new());
     assert_eq!(home.inits.get(), 1);
-    assert_active_scene(&laid, "Home page");
+    assert_active_scene(&mut t, "Home page");
+    t.finish();
 }
 
 #[test]
 pub(crate) fn router_go_commits_before_a_reentrant_observer_pop() {
-    let (mut laid, home) = two_screen_app();
+    let (mut t, home) = two_screen_app();
     let router = home.handle();
     let navigator = home.navigator();
     let home_id = navigator.current().expect("initial page");
@@ -359,18 +355,19 @@ pub(crate) fn router_go_commits_before_a_reentrant_observer_pop() {
         assert!(pop.pop());
     });
     assert_eq!(router.go("/note/1/edit"), Ok(()));
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(router.current(), Some(AppRoute::Note { id: 1 }));
     assert_eq!(router.location().expect("an entry").as_str(), "/note/1");
-    assert!(laid_out_text(&laid, "Note 1"));
-    assert_active_scene(&laid, "Note 1");
+    assert!(laid_out_text(&mut t, "Note 1"));
+    assert_active_scene(&mut t, "Note 1");
     assert_eq!(navigator.route_ids().len(), 2);
     assert_eq!(router.pop(), Ok(true));
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(router.current(), Some(AppRoute::Home));
     assert_eq!(navigator.current(), Some(home_id));
     assert_eq!(home.inits.get(), 1);
-    assert_active_scene(&laid, "Home page");
+    assert_active_scene(&mut t, "Home page");
+    t.finish();
 }
 
 struct PopupRemovalObserver {
@@ -391,16 +388,16 @@ impl NavigatorObserver for PopupRemovalObserver {
 
 #[test]
 pub(crate) fn router_go_recomputes_its_prefix_after_popup_observer_navigation() {
-    let (mut laid, home) = two_screen_app();
+    let (mut t, home) = two_screen_app();
     let router = home.handle();
     let navigator = home.navigator();
     let home_id = navigator.current().expect("initial page");
     router.push(AppRoute::Note { id: 1 }).expect("mounted");
-    settle(&mut laid);
+    settle(&mut t);
     let _popup = navigator.push(PopupRoute::<()>::new(|_ctx, _a, _s| {
         Text::new("Temporary popup").boxed()
     }));
-    settle(&mut laid);
+    settle(&mut t);
     let pop = navigator.clone();
     let observer = Rc::new(PopupRemovalObserver {
         popup: navigator.current().expect("popup"),
@@ -408,28 +405,29 @@ pub(crate) fn router_go_recomputes_its_prefix_after_popup_observer_navigation() 
     });
     navigator.add_observer(observer);
     assert_eq!(router.go("/note/1/edit"), Ok(()));
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(router.current(), Some(AppRoute::NoteEdit { id: 1 }));
     assert_eq!(
         router.location().expect("an entry").as_str(),
         "/note/1/edit"
     );
     assert_eq!(navigator.route_ids().len(), 3);
-    assert_active_scene(&laid, "Edit 1");
+    assert_active_scene(&mut t, "Edit 1");
     assert_eq!(router.pop(), Ok(true));
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(router.current(), Some(AppRoute::Note { id: 1 }));
-    assert_active_scene(&laid, "Note 1");
+    assert_active_scene(&mut t, "Note 1");
     assert_eq!(router.pop(), Ok(true));
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(router.current(), Some(AppRoute::Home));
     assert_eq!(navigator.current(), Some(home_id));
     assert_eq!(home.inits.get(), 1);
-    assert_active_scene(&laid, "Home page");
+    assert_active_scene(&mut t, "Home page");
+    t.finish();
 }
 
 fn observer_panic_recovery(edit: fn(&RouterHandle<AppRoute>), expected: AppRoute) {
-    let (mut laid, home) = two_screen_app();
+    let (mut t, home) = two_screen_app();
     let router = home.handle();
     let (heard, _listening) = listen(&router);
     let navigator = home.navigator();
@@ -444,7 +442,7 @@ fn observer_panic_recovery(edit: fn(&RouterHandle<AppRoute>), expected: AppRoute
         flui_foundation::panic::catch(|| edit(&router)).expect_err("the user observer panicked");
     assert_eq!(panic.text(), Some("observer failure"));
     assert_eq!(router.current().as_ref(), Some(&expected));
-    laid.pump();
+    t.pump();
     assert_eq!(
         *heard.borrow(),
         [vec![AppRoute::Home, expected]],
@@ -452,16 +450,17 @@ fn observer_panic_recovery(edit: fn(&RouterHandle<AppRoute>), expected: AppRoute
     );
     assert!(router.can_pop());
     assert_eq!(router.pop(), Ok(true), "the next operation remains usable");
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(router.current(), Some(AppRoute::Home));
     assert_eq!(router.location(), Some(RoutePath::root()));
     assert_eq!(navigator.route_ids().len(), 1);
     assert_eq!(navigator.current(), Some(home_id));
-    assert_active_scene(&laid, "Home page");
+    assert_active_scene(&mut t, "Home page");
     assert_eq!(router.push(AppRoute::Note { id: 3 }), Ok(()));
-    settle(&mut laid);
-    assert!(laid_out_text(&laid, "Note 3"));
-    assert_active_scene(&laid, "Note 3");
+    settle(&mut t);
+    assert!(laid_out_text(&mut t, "Note 3"));
+    assert_active_scene(&mut t, "Note 3");
+    t.finish();
 }
 
 #[test]
@@ -607,67 +606,63 @@ impl ViewState<DropPage> for DropPageState {
     }
 }
 
-fn drop_route_app() -> (LaidOut, RouterHandle<DropRoute>, NavigatorHandle) {
+fn drop_route_app() -> (Tester, RouterHandle<DropRoute>, NavigatorHandle) {
     let probe = DropProbe::default();
     let page_probe = probe.clone();
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(
-        VsyncScope::new(
-            vsync.clone(),
-            Router::new(DropRoute::new(0), move |route: &DropRoute, _ctx| {
-                DropPage {
-                    probe: page_probe.clone(),
-                    value: route.value,
-                }
-                .boxed()
-            }),
-        ),
-        tight(400.0, 400.0),
-        vsync,
+    let mut t = in_window(
+        Router::new(DropRoute::new(0), move |route: &DropRoute, _ctx| {
+            DropPage {
+                probe: page_probe.clone(),
+                value: route.value,
+            }
+            .boxed()
+        }),
+        400,
+        400,
     );
-    laid.enable_semantics();
-    laid.pump_for(FRAME);
+    t.pump_for(FRAME);
     let router = probe.router.borrow().clone().expect("mounted page");
     let navigator = probe
         .navigator
         .borrow()
         .clone()
         .expect("navigator ancestor");
-    (laid, router, navigator)
+    (t, router, navigator)
 }
 
 #[test]
 pub(crate) fn removing_a_router_value_retires_it_after_releasing_the_stack_borrow() {
-    let (mut laid, router, navigator) = drop_route_app();
+    let (mut t, router, navigator) = drop_route_app();
     let home_id = navigator.current().expect("initial page");
     let removed = DropRoute::new(1);
     let hook = removed.on_drop.clone();
     router.push(removed).expect("mounted");
-    settle(&mut laid);
+    settle(&mut t);
     let again = router.clone();
     *hook.borrow_mut() = Some(Rc::new(move || {
         assert_eq!(again.current().expect("an entry").value, 0);
         again.push(DropRoute::new(2)).expect("reentrant navigation");
     }));
     assert!(navigator.pop());
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(router.current().expect("an entry").value, 2);
     assert_eq!(router.location().expect("an entry").as_str(), "/2");
-    assert!(laid_out_text(&laid, "Drop page 2"));
-    assert_active_scene(&laid, "Drop page 2");
+    assert!(laid_out_text(&mut t, "Drop page 2"));
+    assert_active_scene(&mut t, "Drop page 2");
     assert_eq!(router.pop(), Ok(true));
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(router.current().expect("an entry").value, 0);
     assert_eq!(navigator.current(), Some(home_id));
+    t.finish();
 }
 
 fn an_observer_failure_destroys_the_replaced_router_value() {
-    let (mut laid, router, navigator) = drop_route_app();
+    let (mut t, router, navigator) = drop_route_app();
     let home_id = navigator.current().expect("initial page");
     let removed = DropRoute::new(1);
     let hook = removed.on_drop.clone();
     router.push(removed).expect("mounted");
-    settle(&mut laid);
+    settle(&mut t);
     let retired = Rc::new(Cell::new(false));
     let retired_in_drop = retired.clone();
     *hook.borrow_mut() = Some(Rc::new(move || {
@@ -685,18 +680,19 @@ fn an_observer_failure_destroys_the_replaced_router_value() {
     );
     assert_eq!(router.current().expect("an entry").value, 2);
     assert_eq!(router.pop(), Ok(true));
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(router.current().expect("an entry").value, 0);
     assert_eq!(navigator.route_ids().len(), 1);
     assert_eq!(navigator.current(), Some(home_id));
     router.push(DropRoute::new(3)).expect("recovery");
-    settle(&mut laid);
-    assert!(laid_out_text(&laid, "Drop page 3"));
-    assert_active_scene(&laid, "Drop page 3");
+    settle(&mut t);
+    assert!(laid_out_text(&mut t, "Drop page 3"));
+    assert_active_scene(&mut t, "Drop page 3");
+    t.finish();
 }
 
 fn a_go_observer_failure_destroys_temporary_route_values() {
-    let (mut laid, router, navigator) = drop_route_app();
+    let (mut t, router, navigator) = drop_route_app();
     let home_id = navigator.current().expect("initial page");
     let armed = Rc::new(Cell::new(false));
     let destroyed = Rc::new(Cell::new(0));
@@ -725,14 +721,15 @@ fn a_go_observer_failure_destroys_temporary_route_values() {
     GO_TARGET_DROP.with(|slot| *slot.borrow_mut() = None);
     assert_eq!(router.current().expect("an entry").value, 1);
     assert_eq!(router.pop(), Ok(true));
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(router.current().expect("an entry").value, 0);
     assert_eq!(navigator.current(), Some(home_id));
     assert_eq!(navigator.route_ids().len(), 1);
-    assert_active_scene(&laid, "Drop page 0");
+    assert_active_scene(&mut t, "Drop page 0");
     router.push(DropRoute::new(3)).expect("recovery");
-    settle(&mut laid);
-    assert_active_scene(&laid, "Drop page 3");
+    settle(&mut t);
+    assert_active_scene(&mut t, "Drop page 3");
+    t.finish();
 }
 /// A regression in terminal retirement can abort or deadlock, so these rows
 /// run in their own bounded processes rather than the ordinary contract table.
@@ -1220,24 +1217,19 @@ fn terminal_modal_aliases_remain_usable_until_last_release() {
             transition.controller().is_none(),
             "seeding defers install until the mount flush"
         );
-        let mut laid = if mounted {
-            let vsync = Vsync::new();
-            Some(lay_out_animated(
-                VsyncScope::new(vsync.clone(), Navigator::new(navigator.clone())),
-                tight(400.0, 400.0),
-                vsync,
-            ))
+        let mut t = if mounted {
+            Some(in_window(Navigator::new(navigator.clone()), 400, 400))
         } else {
             None
         };
-        if let Some(laid) = &mut laid {
-            laid.pump_for(FRAME);
+        if let Some(t) = &mut t {
+            t.pump_for(FRAME);
             assert!(
                 page_builds.get() > 0,
                 "the installed route built its actual page"
             );
             assert!(
-                laid_out_text(laid, "alias page"),
+                laid_out_text(t, "alias page"),
                 "the installed page was laid out"
             );
             let controller = transition
@@ -1253,12 +1245,14 @@ fn terminal_modal_aliases_remain_usable_until_last_release() {
             );
         }
         drop(navigator);
-        if let Some(laid) = &mut laid {
+        if let Some(t) = &mut t {
             // Removing the Navigator releases its last shared owner. This is
             // physical terminal retirement, not a route pop/dispose command.
-            laid.pump_widget(SizedBox::shrink());
+            t.replace_root(SizedBox::shrink());
         }
-        drop(laid);
+        if let Some(t) = t {
+            t.finish();
+        }
         assert_eq!(
             page_calls.get(),
             0,
@@ -1305,23 +1299,19 @@ fn terminal_mounted_router_retires_accepted_values() {
     let page = TerminalBomb::new("router page");
     page.armed.set(false);
     let page_calls = Rc::clone(&page.calls);
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(
-        VsyncScope::new(
-            vsync.clone(),
-            Router::new(DropRoute::new(0), move |route: &DropRoute, _| {
-                let _ = &page;
-                DropPage {
-                    probe: page_probe.clone(),
-                    value: route.value,
-                }
-                .boxed()
-            }),
-        ),
-        tight(400.0, 400.0),
-        vsync,
+    let mut t = in_window(
+        Router::new(DropRoute::new(0), move |route: &DropRoute, _| {
+            let _ = &page;
+            DropPage {
+                probe: page_probe.clone(),
+                value: route.value,
+            }
+            .boxed()
+        }),
+        400,
+        400,
     );
-    laid.pump_for(FRAME);
+    t.pump_for(FRAME);
     let router = probe.router.borrow_mut().take().expect("mounted router");
     let navigator = probe
         .navigator
@@ -1338,12 +1328,12 @@ fn terminal_mounted_router_retires_accepted_values() {
         assert!(!during_armed.get(), "accepted router value");
     }));
     router.push(route).expect("mounted router");
-    laid.pump_for(FRAME);
+    t.pump_for(FRAME);
     // Pages may have refreshed the capture slots while mounting. Empty them
     // before unmount so the test does not keep a cycle through its own probes.
     probe.router.borrow_mut().take();
     probe.navigator.borrow_mut().take();
-    laid.pump_widget(Text::new("replacement"));
+    t.replace_root(Text::new("replacement"));
     drop(navigator);
     assert_eq!(
         retired.get(),
@@ -1360,6 +1350,7 @@ fn terminal_mounted_router_retires_accepted_values() {
         1,
         "the page factory is destroyed after the first failure"
     );
+    t.finish();
 }
 
 /// Divergence (`ARCHITECTURE.md`, "A Router never pops or removes its last
@@ -1367,37 +1358,39 @@ fn terminal_mounted_router_retires_accepted_values() {
 /// the navigator facade.
 #[test]
 pub(crate) fn router_never_pops_its_last_page() {
-    let (mut laid, home) = two_screen_app();
+    let (mut t, home) = two_screen_app();
     let router = home.handle();
 
     assert_eq!(router.pop(), Ok(false));
     assert!(!home.navigator().pop(), "the facade refuses too");
     assert!(!home.navigator().pop_with(3_u8));
-    settle(&mut laid);
+    settle(&mut t);
 
     assert_eq!(router.location(), Some(RoutePath::root()));
     assert_eq!(home.navigator().route_ids().len(), 1);
     assert!(!router.can_pop());
+    t.finish();
 }
 
 #[test]
 pub(crate) fn router_opens_at_a_location_with_its_back_stack() {
     let home = Probe::default();
     let router = Router::from_location("/note/5", pages(&home)).expect("a known location");
-    let mut laid = mount(router);
-    settle(&mut laid);
+    let mut t = mount(router);
+    settle(&mut t);
 
     let router = home.handle();
     assert_eq!(router.location().expect("an entry").as_str(), "/note/5");
-    assert!(laid_out_text(&laid, "Note 5"));
+    assert!(laid_out_text(&mut t, "Note 5"));
     assert_eq!(router.pop(), Ok(true));
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(router.location(), Some(RoutePath::root()));
 
     assert!(matches!(
         Router::<AppRoute>::from_location("/settings/x", pages(&home)),
         Err(RouteParseError::NoMatch { .. })
     ));
+    t.finish();
 }
 
 // ============================================================================
@@ -1430,25 +1423,26 @@ pub(crate) fn a_restored_stack_keeps_its_back_order() {
         AppRoute::Tag { name: "x".into() },
     ];
     let router = Router::new(AppRoute::Home, recording_pages(&probe)).restore(Restore::new(stack));
-    let mut laid = mount(router);
-    settle(&mut laid);
+    let mut t = mount(router);
+    settle(&mut t);
 
     let router = probe.handle();
-    assert!(laid_out_text(&laid, "Tag x"), "the restored top is shown");
+    assert!(laid_out_text(&mut t, "Tag x"), "the restored top is shown");
     assert_eq!(router.pop(), Ok(true), "Back from the restored top");
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(router.current(), Some(AppRoute::Note { id: 5 }));
-    assert!(laid_out_text(&laid, "Note 5"));
+    assert!(laid_out_text(&mut t, "Note 5"));
     assert_eq!(router.pop(), Ok(true), "Back from the middle page");
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(router.current(), Some(AppRoute::Home));
     assert!(!router.can_pop());
+    t.finish();
 }
 
 /// `stack()` reads the whole stack after each push, replace and pop.
 #[test]
 pub(crate) fn stack_reads_every_committed_edit() {
-    let (mut laid, home) = two_screen_app();
+    let (mut t, home) = two_screen_app();
     let router = home.handle();
     assert_eq!(router.stack(), vec![AppRoute::Home]);
 
@@ -1473,12 +1467,13 @@ pub(crate) fn stack_reads_every_committed_edit() {
             AppRoute::NoteEdit { id: 1 }
         ]
     );
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(router.pop(), Ok(true));
     assert_eq!(
         router.stack(),
         vec![AppRoute::Home, AppRoute::Note { id: 1 }]
     );
+    t.finish();
 }
 
 /// An empty saved stack restores nothing: the router opens on its floor, with
@@ -1488,9 +1483,9 @@ pub(crate) fn an_empty_restore_changes_nothing() {
     let probe = Probe::default();
     let router = Router::new(AppRoute::Note { id: 5 }, recording_pages(&probe))
         .restore(Restore::new(Vec::new()));
-    let mut laid = mount(router);
-    settle(&mut laid);
-    assert!(laid_out_text(&laid, "Note 5"), "the floor is shown");
+    let mut t = mount(router);
+    settle(&mut t);
+    assert!(laid_out_text(&mut t, "Note 5"), "the floor is shown");
     assert_eq!(
         probe.handle().stack(),
         [AppRoute::Home, AppRoute::Note { id: 5 }]
@@ -1501,8 +1496,9 @@ pub(crate) fn an_empty_restore_changes_nothing() {
     let router = Router::from_location("/tag/x", recording_pages(&probe))
         .expect("a known location")
         .restore(Restore::new(Vec::new()));
-    let mut laid = mount(router);
-    settle(&mut laid);
+    t.finish();
+    let mut t = mount(router);
+    settle(&mut t);
     assert_eq!(
         probe.handle().location().expect("an entry").as_str(),
         "/tag/x"
@@ -1543,15 +1539,10 @@ pub(crate) fn a_restored_stack_opens_without_a_transition() {
     let router = Router::new(AppRoute::Home, pages)
         .restore(Restore::new(stack.clone()))
         .transitions(transitions);
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(
-        VsyncScope::new(vsync.clone(), router),
-        tight(400.0, 400.0),
-        vsync,
-    );
+    let mut t = in_window(router, 400, 400);
 
     assert!(
-        laid_out_text(&laid, "/tag/x"),
+        laid_out_text(&mut t, "/tag/x"),
         "the top is laid out on the first frame"
     );
     {
@@ -1576,34 +1567,36 @@ pub(crate) fn a_restored_stack_opens_without_a_transition() {
         .handle()
         .push(AppRoute::Note { id: 9 })
         .expect("mounted router");
-    laid.pump_for(FRAME);
-    laid.pump_for(FRAME);
+    t.pump_for(FRAME);
+    t.pump_for(FRAME);
     assert!(
         entrances.borrow().iter().any(|value| *value < 1.0),
         "a pushed page runs its entrance: {:?}",
         entrances.borrow()
     );
+    t.finish();
 }
 
 /// `stack()` lists pages only: a popup above the top page is not a route.
 #[test]
 pub(crate) fn stack_leaves_out_popups() {
-    let (mut laid, home) = two_screen_app();
+    let (mut t, home) = two_screen_app();
     let router = home.handle();
     router
         .push(AppRoute::Note { id: 1 })
         .expect("mounted router");
-    settle(&mut laid);
+    settle(&mut t);
     let _result = home
         .navigator()
         .push(PopupRoute::<()>::new(|_ctx, _a, _s| text("Dialog".into())));
-    settle(&mut laid);
+    settle(&mut t);
 
-    assert!(laid_out_text(&laid, "Dialog"));
+    assert!(laid_out_text(&mut t, "Dialog"));
     assert_eq!(
         router.stack(),
         vec![AppRoute::Home, AppRoute::Note { id: 1 }]
     );
+    t.finish();
 }
 
 /// `Debug` on a router and on its handle prints every route on the stack.
@@ -1620,9 +1613,10 @@ pub(crate) fn debug_prints_the_whole_stack() {
     let view = format!("{router:?}");
     assert!(view.contains(printed), "{view}");
 
-    let _laid = mount(router);
+    let t = mount(router);
     let handle = format!("{:?}", probe.handle());
     assert!(handle.contains(printed), "{handle}");
+    t.finish();
 }
 
 /// A route whose `Clone` or `==`, once armed, pops the router it is on.
@@ -1739,7 +1733,7 @@ impl ViewState<HandleKeeper> for HandleKeeperState {
 
 /// A mounted router on `0`, `1`, `2` whose routes pop it.
 struct PoppingRouter {
-    laid: LaidOut,
+    t: Tester,
     handle: RouterHandle<PoppingRoute>,
     /// Arms a pop from the next route `Clone`.
     pop_on_clone: Rc<Cell<bool>>,
@@ -1762,11 +1756,11 @@ fn popping_router() -> PoppingRouter {
     };
     let restored = Router::new(route(0), move |_route, _ctx| keeper.clone().boxed())
         .restore(Restore::new(vec![route(0), route(1), route(2)]));
-    let mut laid = mount(restored);
-    settle(&mut laid);
+    let mut t = mount(restored);
+    settle(&mut t);
     let handle = router.borrow().clone().expect("the page was mounted");
     PoppingRouter {
-        laid,
+        t,
         handle,
         pop_on_clone,
         pop_on_eq,
@@ -1779,7 +1773,7 @@ fn popping_router() -> PoppingRouter {
 #[test]
 pub(crate) fn a_route_eq_may_drive_its_router_during_go() {
     let PoppingRouter {
-        mut laid,
+        mut t,
         handle,
         pop_on_eq,
         ..
@@ -1788,7 +1782,7 @@ pub(crate) fn a_route_eq_may_drive_its_router_during_go() {
     pop_on_eq.set(true);
     assert_eq!(handle.go("/0/1/5"), Ok(()));
     assert!(!pop_on_eq.get(), "a comparison popped the top page");
-    settle(&mut laid);
+    settle(&mut t);
     let indices: Vec<_> = handle.stack().iter().map(|route| route.index).collect();
     assert_eq!(indices, [0, 1, 5]);
 }
@@ -1799,7 +1793,7 @@ pub(crate) fn a_route_eq_may_drive_its_router_during_go() {
 #[test]
 pub(crate) fn a_route_clone_may_drive_its_router() {
     let PoppingRouter {
-        mut laid,
+        mut t,
         handle,
         pop_on_clone: armed,
         ..
@@ -1819,7 +1813,7 @@ pub(crate) fn a_route_clone_may_drive_its_router() {
     );
     assert!(!armed.get(), "the clone popped the top page");
     assert_eq!(indices(handle.stack()), [0]);
-    settle(&mut laid);
+    settle(&mut t);
 }
 
 // ============================================================================
@@ -1828,28 +1822,29 @@ pub(crate) fn a_route_clone_may_drive_its_router() {
 
 #[test]
 pub(crate) fn popup_routes_are_admitted_and_leave_the_location_alone() {
-    let (mut laid, home) = two_screen_app();
+    let (mut t, home) = two_screen_app();
     let router = home.handle();
     let navigator = home.navigator();
 
     let _result = navigator.push(PopupRoute::<()>::new(|_ctx, _a, _s| {
         Text::new("Dialog").into_view().boxed()
     }));
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(
         navigator.route_ids().len(),
         2,
         "the popup is on the navigator"
     );
-    assert!(laid_out_text(&laid, "Dialog"));
+    assert!(laid_out_text(&mut t, "Dialog"));
     assert_eq!(router.location(), Some(RoutePath::root()));
     assert!(!router.can_pop(), "a popup is not a page");
 
     assert_eq!(router.pop(), Ok(true), "pop dismisses the popup first");
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(navigator.route_ids().len(), 1);
     assert_eq!(router.location(), Some(RoutePath::root()));
-    assert!(laid.find_text("Dialog").is_none());
+    assert_eq!(texts_at(&mut t, "Dialog"), Vec::new());
+    t.finish();
 }
 
 // ============================================================================
@@ -1858,7 +1853,7 @@ pub(crate) fn popup_routes_are_admitted_and_leave_the_location_alone() {
 
 /// What a [`BuildProbe`] saw in its last `build`.
 #[derive(Clone, Default)]
-struct Seen {
+struct ProbeLog {
     router: Rc<RefCell<Option<Acquired>>>,
     page: Rc<RefCell<Option<PageHandle>>>,
     /// Whether the probe has built at all.
@@ -1871,7 +1866,7 @@ struct Seen {
 /// navigate there, then builds `child`.
 #[derive(Clone, StatelessView)]
 struct BuildProbe {
-    seen: Seen,
+    probe_log: ProbeLog,
     edit_in_build: bool,
     child: Rc<dyn Fn() -> BoxedView>,
 }
@@ -1881,7 +1876,7 @@ impl StatelessView for BuildProbe {
         let router = Router::<AppRoute>::of(ctx);
         let page = PageHandle::of(ctx);
         if self.edit_in_build {
-            let mut edits = self.seen.edits.borrow_mut();
+            let mut edits = self.probe_log.edits.borrow_mut();
             if let Ok(router) = &router {
                 edits.push(format!("push {:?}", router.push(AppRoute::Note { id: 9 })));
             }
@@ -1892,16 +1887,16 @@ impl StatelessView for BuildProbe {
                 edits.push(format!("maybe_pop {}", page.maybe_pop()));
             }
         }
-        *self.seen.router.borrow_mut() = Some(router);
-        *self.seen.page.borrow_mut() = page;
-        self.seen.built.set(true);
+        *self.probe_log.router.borrow_mut() = Some(router);
+        *self.probe_log.page.borrow_mut() = page;
+        self.probe_log.built.set(true);
         (self.child)()
     }
 }
 
-fn build_probe(seen: &Seen, child: impl Fn() -> BoxedView + 'static) -> BoxedView {
+fn build_probe(probe_log: &ProbeLog, child: impl Fn() -> BoxedView + 'static) -> BoxedView {
     BuildProbe {
-        seen: seen.clone(),
+        probe_log: probe_log.clone(),
         edit_in_build: false,
         child: Rc::new(child),
     }
@@ -1913,7 +1908,11 @@ fn build_probe(seen: &Seen, child: impl Fn() -> BoxedView + 'static) -> BoxedVie
 /// and outside every Router the answer is `NoRouter` and no page.
 #[test]
 pub(crate) fn router_of_resolves_the_nearest_router_from_build() {
-    let (outer, inner, outside) = (Seen::default(), Seen::default(), Seen::default());
+    let (outer, inner, outside) = (
+        ProbeLog::default(),
+        ProbeLog::default(),
+        ProbeLog::default(),
+    );
     let inner_pages = {
         let inner = inner.clone();
         move |route: &AppRoute, _ctx: &dyn BuildContext| {
@@ -1930,19 +1929,20 @@ pub(crate) fn router_of_resolves_the_nearest_router_from_build() {
             })
         }
     };
-    let mut laid = mount(Router::new(AppRoute::Home, outer_pages));
-    settle(&mut laid);
+    let mut t = mount(Router::new(AppRoute::Home, outer_pages));
+    settle(&mut t);
 
-    let resolved = |seen: &Seen| {
-        seen.router
+    let resolved = |probe_log: &ProbeLog| {
+        probe_log
+            .router
             .borrow()
             .clone()
             .expect("built")
             .expect("a Router<AppRoute> is above")
     };
-    let page = |seen: &Seen| {
-        assert!(seen.built.get(), "built");
-        seen.page.borrow().clone()
+    let page = |probe_log: &ProbeLog| {
+        assert!(probe_log.built.get(), "built");
+        probe_log.page.borrow().clone()
     };
     assert_eq!(resolved(&outer).current(), Some(AppRoute::Home));
     assert_eq!(
@@ -1957,11 +1957,7 @@ pub(crate) fn router_of_resolves_the_nearest_router_from_build() {
     assert_ne!(outer_page, inner_page, "each probe names its own route");
     assert!(outer_page.is_current() && inner_page.is_current());
 
-    let _plain = lay_out_animated(
-        build_probe(&outside, || text("Alone".to_owned())),
-        tight(100.0, 100.0),
-        Vsync::new(),
-    );
+    let _plain = in_window(build_probe(&outside, || text("Alone".to_owned())), 100, 100);
     assert_eq!(
         outside.router.borrow().clone().expect("built").err(),
         Some(RouterError::NoRouter {
@@ -1969,29 +1965,30 @@ pub(crate) fn router_of_resolves_the_nearest_router_from_build() {
         })
     );
     assert_eq!(page(&outside), None, "no route above, no page");
+    t.finish();
 }
 
 /// An edit made while the UI runtime builds is refused, typed, and changes
 /// nothing: `build` describes the tree (ADR-0330 §3).
 #[test]
 pub(crate) fn a_mutation_from_build_is_refused() {
-    let seen = Seen::default();
+    let probe_log = ProbeLog::default();
     let pages = {
-        let seen = seen.clone();
+        let probe_log = probe_log.clone();
         move |route: &AppRoute, _ctx: &dyn BuildContext| {
             let label = format!("{route:?}");
             BuildProbe {
-                seen: seen.clone(),
+                probe_log: probe_log.clone(),
                 edit_in_build: true,
                 child: Rc::new(move || text(label.clone())),
             }
             .boxed()
         }
     };
-    let mut laid = mount(Router::new(AppRoute::Home, pages));
-    settle(&mut laid);
+    let mut t = mount(Router::new(AppRoute::Home, pages));
+    settle(&mut t);
 
-    let edits = seen.edits.borrow().clone();
+    let edits = probe_log.edits.borrow().clone();
     assert!(!edits.is_empty(), "the page built");
     for edit in &edits {
         assert!(
@@ -2005,7 +2002,7 @@ pub(crate) fn a_mutation_from_build_is_refused() {
             "refused from build: {edit}"
         );
     }
-    let router = seen
+    let router = probe_log
         .router
         .borrow()
         .clone()
@@ -2016,12 +2013,13 @@ pub(crate) fn a_mutation_from_build_is_refused() {
         vec![AppRoute::Home],
         "the stack is unchanged"
     );
-    assert!(laid.find_text("Built").is_none(), "no popup was pushed");
+    assert!(texts_at(&mut t, "Built").is_empty(), "no popup was pushed");
     assert_eq!(
         router.push(AppRoute::Note { id: 1 }),
         Ok(()),
         "outside build it acts"
     );
+    t.finish();
 }
 
 // ============================================================================
@@ -2045,22 +2043,22 @@ fn recording_popup<T: 'static>(
 /// popup's own handle pops it. A handle whose route has gone answers `Gone`.
 #[test]
 pub(crate) fn page_handle_pops_only_its_own_route() {
-    let (mut laid, home) = two_screen_app();
+    let (mut t, home) = two_screen_app();
     let home_page = home.page();
     let popup_page = Rc::new(RefCell::new(None));
     let _result = home_page
         .push_popup(recording_popup::<()>("Covering popup", &popup_page))
         .expect("the page is on its navigator");
-    settle(&mut laid);
-    assert!(laid_out_text(&laid, "Covering popup"));
+    settle(&mut t);
+    assert!(laid_out_text(&mut t, "Covering popup"));
     assert!(!home_page.is_current());
 
     assert_eq!(home_page.pop(), Ok(false));
     assert_eq!(home_page.pop_with(3_u32), Ok(false));
     assert!(!home_page.maybe_pop());
-    settle(&mut laid);
+    settle(&mut t);
     assert!(
-        laid_out_text(&laid, "Covering popup"),
+        laid_out_text(&mut t, "Covering popup"),
         "the page's handle left the popup"
     );
 
@@ -2070,18 +2068,19 @@ pub(crate) fn page_handle_pops_only_its_own_route() {
         popup.maybe_pop(),
         "a dismissible pop of the popup is handled"
     );
-    settle(&mut laid);
-    assert!(laid.find_text("Covering popup").is_none());
+    settle(&mut t);
+    assert_eq!(texts_at(&mut t, "Covering popup"), Vec::new());
     assert!(home_page.is_current());
     assert_eq!(popup.pop(), Err(PageError::Gone));
     assert_eq!(home.handle().stack(), vec![AppRoute::Home]);
+    t.finish();
 }
 
 /// `can_pop` follows the route below: the Router's only page has nothing to
 /// return to, a popup over it does, and a second page does.
 #[test]
 pub(crate) fn page_handle_can_pop_follows_the_route_below() {
-    let (mut laid, home) = two_screen_app();
+    let (mut t, home) = two_screen_app();
     let home_page = home.page();
     assert!(!home_page.can_pop(), "the Router's last page cannot pop");
     assert!(!home_page.maybe_pop(), "and its back request bubbles");
@@ -2090,43 +2089,45 @@ pub(crate) fn page_handle_can_pop_follows_the_route_below() {
     let _result = home_page
         .push_popup(recording_popup::<()>("Popup", &popup_page))
         .expect("mounted");
-    settle(&mut laid);
+    settle(&mut t);
     let popup = popup_page.borrow().clone().expect("the popup built");
     assert!(popup.can_pop(), "a popup returns to its page");
     assert_eq!(popup.pop(), Ok(true));
-    settle(&mut laid);
+    settle(&mut t);
     assert!(!popup.can_pop(), "a gone route cannot pop");
 
     home.handle()
         .push(AppRoute::Note { id: 1 })
         .expect("mounted");
-    settle(&mut laid);
+    settle(&mut t);
     assert!(!home_page.can_pop(), "nothing is below the bottom page");
     assert!(!home_page.is_current());
+    t.finish();
 }
 
 /// A popup a page pushes resolves to the value its own handle pops it with,
 /// and stays out of the Router's stack and location.
 #[test]
 pub(crate) fn a_popup_pushed_from_a_page_resolves_to_its_value() {
-    let (mut laid, home) = two_screen_app();
+    let (mut t, home) = two_screen_app();
     let router = home.handle();
     let popup_page = Rc::new(RefCell::new(None));
     let result = home
         .page()
         .push_popup(recording_popup::<Rc<str>>("Question", &popup_page))
         .expect("mounted");
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(router.stack(), vec![AppRoute::Home]);
     assert_eq!(router.location(), Some(RoutePath::root()));
     assert!(!result.is_completed());
 
     let popup = popup_page.borrow().clone().expect("the popup built");
     assert_eq!(popup.pop_with(Rc::<str>::from("yes")), Ok(true));
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(result.try_take(), Some(Some(Rc::<str>::from("yes"))));
-    assert!(laid.find_text("Question").is_none());
+    assert_eq!(texts_at(&mut t, "Question"), Vec::new());
     assert_eq!(router.stack(), vec![AppRoute::Home]);
+    t.finish();
 }
 
 // ============================================================================
@@ -2156,28 +2157,20 @@ pub(crate) fn a_deep_link_adds_its_lower_page_in_the_frame_its_top_settles() {
             child
         }
     };
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(
-        VsyncScope::new(
-            vsync.clone(),
-            Router::new(AppRoute::Home, pages(&home)).transitions(transitions),
-        ),
-        tight(400.0, 400.0),
-        vsync,
+    let mut t = in_window(
+        Router::new(AppRoute::Home, pages(&home)).transitions(transitions),
+        400,
+        400,
     );
-    laid.enable_semantics();
-    laid.pump_for(TICK);
+    t.pump_for(TICK);
 
     home.handle().go("/note/1/edit").expect("a known location");
     let mut covered = None;
     for _ in 0..40 {
         frame.set(frame.get() + 1);
-        laid.pump_for(TICK);
-        let home_shown = laid
-            .a11y_tree()
-            .expect("semantics enabled")
-            .find_by_label("Home page")
-            .is_ok();
+        t.pump_for(TICK);
+        let tree = t.platform().accessibility_tree();
+        let home_shown = shown_node(&tree, "Home page");
         if !home_shown && covered.is_none() {
             covered = Some(frame.get());
         }
@@ -2189,6 +2182,7 @@ pub(crate) fn a_deep_link_adds_its_lower_page_in_the_frame_its_top_settles() {
         Some(last_entering + 1),
         "the lower page is added, covering Home, in the frame the top's entrance settles"
     );
+    t.finish();
 }
 
 /// A pushed page the router names is announced when it covers the one
@@ -2197,31 +2191,29 @@ pub(crate) fn a_deep_link_adds_its_lower_page_in_the_frame_its_top_settles() {
 /// no notice of a new screen.
 #[test]
 pub(crate) fn a_named_page_is_announced_when_pushed_and_when_uncovered() {
-    let (mut laid, home) = two_screen_app();
-    laid.pipeline_owner()
-        .with_mut(flui_rendering::pipeline::PipelineOwner::announcements)
-        .expect("the presentation has an announcement queue");
-    settle(&mut laid);
+    let (mut t, home) = two_screen_app();
+    settle(&mut t);
     let router = home.handle();
-    let polite = |laid: &LaidOut| {
-        laid.a11y_tree()
-            .expect("semantics enabled")
+    let polite = |t: &mut Tester| {
+        t.platform()
+            .accessibility_tree()
             .announcement(flui_semantics::Urgency::Polite)
             .map(str::to_owned)
     };
-    assert_eq!(polite(&laid), None, "the first page is not announced");
+    assert_eq!(polite(&mut t), None, "the first page is not announced");
 
     router.push(AppRoute::Note { id: 7 }).expect("mounted");
-    settle(&mut laid);
-    assert_eq!(polite(&laid).as_deref(), Some("Note page 7"));
+    settle(&mut t);
+    assert_eq!(polite(&mut t).as_deref(), Some("Note page 7"));
 
     router.push(AppRoute::Note { id: 8 }).expect("mounted");
-    settle(&mut laid);
-    assert_eq!(polite(&laid).as_deref(), Some("Note page 8"));
+    settle(&mut t);
+    assert_eq!(polite(&mut t).as_deref(), Some("Note page 8"));
 
     assert_eq!(router.pop(), Ok(true), "a page to pop");
-    settle(&mut laid);
-    assert_eq!(polite(&laid).as_deref(), Some("Note page 7"));
+    settle(&mut t);
+    assert_eq!(polite(&mut t).as_deref(), Some("Note page 7"));
+    t.finish();
 }
 
 /// A listener that holds its router's handle keeps nothing alive once the
@@ -2243,7 +2235,7 @@ pub(crate) fn an_unmounted_router_lets_go_of_its_listeners() {
         }
     }
 
-    let (laid, home) = two_screen_app();
+    let (t, home) = two_screen_app();
     let router = home.handle();
     let alive = Rc::new(());
     let kept = Rc::downgrade(&alive);
@@ -2257,7 +2249,8 @@ pub(crate) fn an_unmounted_router_lets_go_of_its_listeners() {
         let _held = &adds;
     }));
     drop(alive);
-    drop((router, home, laid));
+    drop((router, home));
+    t.finish();
     assert!(
         kept.upgrade().is_none(),
         "the listener and the router state it holds are dropped"
@@ -2268,7 +2261,7 @@ pub(crate) fn an_unmounted_router_lets_go_of_its_listeners() {
 /// nothing stuck: the committed edit stands and is told with the next one.
 #[test]
 pub(crate) fn a_frame_hook_panic_while_queueing_leaves_later_changes_told() {
-    let (mut laid, home) = two_screen_app();
+    let (mut t, home) = two_screen_app();
     let router = home.handle();
     let (heard, _listening) = listen(&router);
     let driver = home.driver();
@@ -2281,7 +2274,7 @@ pub(crate) fn a_frame_hook_panic_while_queueing_leaves_later_changes_told() {
     router
         .push(AppRoute::Note { id: 2 })
         .expect("mounted router");
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(
         *heard.borrow(),
         [vec![
@@ -2291,6 +2284,7 @@ pub(crate) fn a_frame_hook_panic_while_queueing_leaves_later_changes_told() {
         ]],
         "the next change is told, with the one the panic interrupted"
     );
+    t.finish();
 }
 
 /// Record the stack each time `router` tells its listeners. The subscription
@@ -2313,10 +2307,10 @@ fn listen(
 /// once for the edits of one turn, and not at all for a stack that stands.
 #[test]
 pub(crate) fn stack_listeners_hear_each_committed_change_once() {
-    let (mut laid, home) = two_screen_app();
+    let (mut t, home) = two_screen_app();
     let router = home.handle();
     let (heard, _listening) = listen(&router);
-    settle(&mut laid);
+    settle(&mut t);
     assert!(
         heard.borrow().is_empty(),
         "the opening stack is not a change"
@@ -2326,7 +2320,7 @@ pub(crate) fn stack_listeners_hear_each_committed_change_once() {
         .push(AppRoute::Note { id: 1 })
         .expect("mounted router");
     assert!(heard.borrow().is_empty(), "never told from inside a push");
-    laid.pump();
+    t.pump();
     assert_eq!(
         *heard.borrow(),
         [vec![AppRoute::Home, AppRoute::Note { id: 1 }]],
@@ -2339,7 +2333,7 @@ pub(crate) fn stack_listeners_hear_each_committed_change_once() {
     router
         .replace(AppRoute::NoteEdit { id: 1 })
         .expect("mounted router");
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(
         heard.borrow()[1..],
         [vec![
@@ -2351,7 +2345,7 @@ pub(crate) fn stack_listeners_hear_each_committed_change_once() {
     );
 
     router.go("/note/2/edit").expect("a known location");
-    laid.pump();
+    t.pump();
     assert_eq!(
         heard.borrow()[2..],
         [vec![
@@ -2361,23 +2355,23 @@ pub(crate) fn stack_listeners_hear_each_committed_change_once() {
         ]],
         "a navigation that removes and adds pages is one change"
     );
-    settle(&mut laid);
+    settle(&mut t);
 
     assert_eq!(router.pop(), Ok(true));
-    laid.pump();
+    t.pump();
     assert_eq!(
         heard.borrow()[3..],
         [vec![AppRoute::Home, AppRoute::Note { id: 2 }]],
         "a pop is told once it commits, before its exit transition ends"
     );
 
-    settle(&mut laid);
+    settle(&mut t);
     router.go("/note/2").expect("a known location");
     assert_eq!(router.pop(), Ok(true));
     router
         .push(AppRoute::Note { id: 2 })
         .expect("mounted router");
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(
         heard.borrow()[4..],
         [vec![AppRoute::Home, AppRoute::Note { id: 2 }]],
@@ -2385,19 +2379,20 @@ pub(crate) fn stack_listeners_hear_each_committed_change_once() {
     );
     let told = heard.borrow().len();
     router.go("/note/2").expect("a known location");
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(
         heard.borrow().len(),
         told,
         "a stack that stands is not told"
     );
+    t.finish();
 }
 
 /// A listener may navigate: what it does is told in the next delivery, and
 /// nothing recurses.
 #[test]
 pub(crate) fn a_stack_listener_may_navigate() {
-    let (mut laid, home) = two_screen_app();
+    let (mut t, home) = two_screen_app();
     let router = home.handle();
     let (heard, _listening) = listen(&router);
     let driver = router.clone();
@@ -2411,7 +2406,7 @@ pub(crate) fn a_stack_listener_may_navigate() {
     router
         .push(AppRoute::Note { id: 1 })
         .expect("mounted router");
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(
         *heard.borrow(),
         [
@@ -2424,6 +2419,7 @@ pub(crate) fn a_stack_listener_may_navigate() {
         ],
         "the listener's push is the next delivery"
     );
+    t.finish();
 }
 
 // ============================================================================
@@ -2435,31 +2431,32 @@ pub(crate) fn a_stack_listener_may_navigate() {
 /// the last page changes nothing.
 #[test]
 pub(crate) fn push_for_result_resolves_to_the_value_the_page_is_popped_with() {
-    let (mut laid, home) = two_screen_app();
+    let (mut t, home) = two_screen_app();
     let router = home.handle();
     let result = router
         .push_for_result::<Rc<str>>(AppRoute::NoteEdit { id: 1 })
         .expect("mounted router");
-    settle(&mut laid);
-    assert!(laid_out_text(&laid, "Edit 1"));
+    settle(&mut t);
+    assert!(laid_out_text(&mut t, "Edit 1"));
     assert!(!result.is_completed(), "the page is still on the stack");
 
     assert_eq!(router.pop_with(Rc::<str>::from("saved")), Ok(true));
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(router.current(), Some(AppRoute::Home));
     assert_eq!(result.try_take(), Some(Some(Rc::<str>::from("saved"))));
     assert_eq!(result.try_take(), None, "a value is delivered once");
 
     assert_eq!(router.pop_with(()), Ok(false));
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(router.stack(), vec![AppRoute::Home]);
+    t.finish();
 }
 
 /// A push that asks for another type than its route declares is refused, and
 /// nothing is pushed.
 #[test]
 pub(crate) fn push_for_result_of_another_type_is_refused_before_the_push() {
-    let (mut laid, home) = two_screen_app();
+    let (mut t, home) = two_screen_app();
     let router = home.handle();
     let refused = |declared, asked| RouterError::ResultType { declared, asked };
     let number = ResultType::of::<u32>();
@@ -2472,12 +2469,13 @@ pub(crate) fn push_for_result_of_another_type_is_refused_before_the_push() {
     );
     let asked = router.push_for_result::<u32>(AppRoute::Tag { name: "a".into() });
     assert_eq!(asked.map(drop), Err(refused(unit, number)));
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(router.stack(), vec![AppRoute::Home]);
     assert_eq!(
         refused(number, unit).to_string(),
         "the page returns `u32`, not `()`"
     );
+    t.finish();
 }
 
 /// A pop with a value of another type than the top page or popup returns is
@@ -2485,12 +2483,12 @@ pub(crate) fn push_for_result_of_another_type_is_refused_before_the_push() {
 /// a value of the type then reaches it.
 #[test]
 pub(crate) fn pop_with_a_value_of_another_type_keeps_the_page() {
-    let (mut laid, home) = two_screen_app();
+    let (mut t, home) = two_screen_app();
     let router = home.handle();
     let result = router
         .push_for_result::<u32>(AppRoute::Note { id: 1 })
         .expect("mounted router");
-    settle(&mut laid);
+    settle(&mut t);
     let top = vec![AppRoute::Home, AppRoute::Note { id: 1 }];
     let (declared, asked) = (ResultType::of::<u32>(), ResultType::of::<&str>());
 
@@ -2506,7 +2504,7 @@ pub(crate) fn pop_with_a_value_of_another_type_keeps_the_page() {
         .page()
         .push_popup(recording_popup::<bool>("Sure?", &popup_page));
     assert_eq!(answer.map(drop), Ok(()));
-    settle(&mut laid);
+    settle(&mut t);
     let popup = popup_page.borrow().clone().expect("the popup built");
     let declared = ResultType::of::<bool>();
     let number = ResultType::of::<u32>();
@@ -2527,29 +2525,31 @@ pub(crate) fn pop_with_a_value_of_another_type_keeps_the_page() {
     );
     assert!(popup.is_current());
     assert_eq!(router.pop_with(true), Ok(true));
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(router.stack(), top);
 
     assert_eq!(router.pop_with(7_u32), Ok(true));
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(result.try_take(), Some(Some(7)));
+    t.finish();
 }
 
 /// A page nobody pushed for a result pops with a value of its type, and with
 /// no other.
 #[test]
 pub(crate) fn a_page_nobody_awaits_pops_with_its_own_type() {
-    let (mut laid, home) = two_screen_app();
+    let (mut t, home) = two_screen_app();
     let router = home.handle();
     assert_eq!(router.push(AppRoute::Note { id: 1 }), Ok(()));
-    settle(&mut laid);
+    settle(&mut t);
     assert!(matches!(
         router.pop_with("not a number"),
         Err(RouterError::ResultType { .. })
     ));
     assert_eq!(router.pop_with(7_u32), Ok(true));
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(router.stack(), vec![AppRoute::Home]);
+    t.finish();
 }
 
 /// A page that leaves without a value resolves to `None`, whichever way
@@ -2569,14 +2569,14 @@ pub(crate) fn a_page_left_without_a_value_resolves_to_none() {
         }),
     ];
     for (leave_by, leave) in leaves {
-        let (mut laid, home) = two_screen_app();
+        let (mut t, home) = two_screen_app();
         let router = home.handle();
         let result = router
             .push_for_result::<u32>(AppRoute::Note { id: 1 })
             .expect("mounted router");
-        settle(&mut laid);
+        settle(&mut t);
         leave(&router);
-        settle(&mut laid);
+        settle(&mut t);
         assert_eq!(result.try_take(), Some(None), "left by {leave_by}");
     }
 }
@@ -2594,7 +2594,7 @@ pub(crate) fn a_go_drops_a_page_holding_local_history_and_resolves_its_result() 
     let sink = Rc::new(RefCell::new(None));
     let capture = Rc::clone(&sink);
     let other_pages = pages(&home);
-    let mut laid = mount(Router::new(AppRoute::Home, move |route, ctx| match route {
+    let mut t = mount(Router::new(AppRoute::Home, move |route, ctx| match route {
         AppRoute::Note { .. } => HandleProbe {
             sink: Rc::clone(&capture),
         }
@@ -2606,7 +2606,7 @@ pub(crate) fn a_go_drops_a_page_holding_local_history_and_resolves_its_result() 
     let result = router
         .push_for_result::<u32>(AppRoute::Note { id: 1 })
         .expect("mounted router");
-    settle(&mut laid);
+    settle(&mut t);
     let local = sink
         .borrow()
         .clone()
@@ -2618,10 +2618,11 @@ pub(crate) fn a_go_drops_a_page_holding_local_history_and_resolves_its_result() 
     }));
 
     assert_eq!(router.go("/"), Ok(()));
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(removed.get(), 1, "the entry is popped once");
     assert_eq!(router.stack(), vec![AppRoute::Home], "the page left too");
     assert_eq!(result.try_take(), Some(None));
+    t.finish();
 }
 
 /// A result still awaited when its router unmounts resolves to `None` and
@@ -2633,18 +2634,19 @@ pub(crate) fn an_unmounted_router_resolves_its_pending_results_to_none() {
     use std::pin::Pin;
     use std::task::{Context, Poll};
 
-    let (mut laid, home) = two_screen_app();
+    let (mut t, home) = two_screen_app();
     let router = home.handle();
     let mut result = router
         .push_for_result::<u32>(AppRoute::Note { id: 1 })
         .expect("mounted router");
-    settle(&mut laid);
+    settle(&mut t);
     let wakes = CountingWaker::new().shared();
     let waker = wakes.waker();
     let mut context = Context::from_waker(&waker);
     assert_eq!(Pin::new(&mut result).poll(&mut context), Poll::Pending);
 
-    drop((router, home, laid));
+    drop((router, home));
+    t.finish();
     assert_eq!(wakes.count(), 1, "the awaiting task is woken");
     assert_eq!(Pin::new(&mut result).poll(&mut context), Poll::Ready(None));
 }
@@ -2657,7 +2659,7 @@ fn a_panicking_waker_leaves_the_other_unmount_results_delivered() {
     use std::pin::Pin;
     use std::task::{Context, Poll};
 
-    let (mut laid, home) = two_screen_app();
+    let (mut t, home) = two_screen_app();
     let router = home.handle();
     let mut first = router
         .push_for_result::<u32>(AppRoute::Note { id: 1 })
@@ -2665,7 +2667,7 @@ fn a_panicking_waker_leaves_the_other_unmount_results_delivered() {
     let mut second = router
         .push_for_result::<u32>(AppRoute::Note { id: 2 })
         .expect("mounted router");
-    settle(&mut laid);
+    settle(&mut t);
     let failing = CountingWaker::calling(|| panic!("waker failure")).shared();
     let healthy = CountingWaker::new().shared();
     let failing_waker = failing.waker();
@@ -2679,13 +2681,23 @@ fn a_panicking_waker_leaves_the_other_unmount_results_delivered() {
         Poll::Pending
     );
 
-    let failure = flui_foundation::panic::catch(|| drop((router, home, laid)))
-        .expect_err("the waker's panic reaches the unmount");
-    assert_eq!(failure.text(), Some("waker failure"));
+    drop((router, home));
+    let ((), log) = flui_testing::log_capture::capture(|| t.replace_root(SizedBox::shrink()));
+    assert!(
+        log.count_containing("waker failure") > 0,
+        "its message is said"
+    );
+    assert_eq!(
+        log.count_containing("lifecycle hook panicked; contained"),
+        1,
+        "the waker's panic is contained and reported once; captured:\n{}",
+        log.render_at_least(tracing::Level::WARN)
+    );
     assert_eq!(failing.count(), 1);
     assert_eq!(healthy.count(), 1, "the other task is woken");
     assert_eq!(first.try_take(), Some(None));
     assert_eq!(second.try_take(), Some(None));
+    t.finish();
 }
 
 /// The handles a page hands out: its own and its router's.
@@ -2703,7 +2715,7 @@ pub(crate) fn an_app_dropped_with_a_popup_open_frees_its_builder() {
         // keeps none of them.
         let given = Rc::new(Cell::new(false));
         let handles: Rc<RefCell<Option<PageAndRouter>>> = Rc::default();
-        let laid = {
+        let mut t = {
             let (handles, given) = (Rc::clone(&handles), Rc::clone(&given));
             mount(Router::new(
                 AppRoute::Home,
@@ -2731,11 +2743,11 @@ pub(crate) fn an_app_dropped_with_a_popup_open_frees_its_builder() {
             text("Popup".to_owned())
         });
         let result = page.push_popup(popup).expect("mounted");
-        let mut laid = laid;
-        settle(&mut laid);
-        assert!(laid_out_text(&laid, "Popup"));
+        settle(&mut t);
+        assert!(laid_out_text(&mut t, "Popup"));
 
-        drop((laid, page, result));
+        t.finish();
+        drop((page, result));
         if kept.upgrade().is_some() {
             leaked.push(if captures_router {
                 "RouterHandle"
@@ -2782,13 +2794,8 @@ pub(crate) fn a_transition_tick_rebuilds_neither_page() {
             })
         }
     };
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(
-        VsyncScope::new(vsync.clone(), router()),
-        tight(400.0, 400.0),
-        vsync.clone(),
-    );
-    settle(&mut laid);
+    let mut t = in_window(router(), 400, 400);
+    settle(&mut t);
     let pages_built = |calls: &Rc<RefCell<[usize; 3]>>| {
         let [home, note, _] = *calls.borrow();
         [home, note]
@@ -2798,10 +2805,10 @@ pub(crate) fn a_transition_tick_rebuilds_neither_page() {
 
     // Ticks a sixtieth of a second apart: the 300 ms transition takes
     // eighteen of them, and each one rebuilds the transitions.
-    let transition = |laid: &mut LaidOut| {
+    let transition = |t: &mut Tester| {
         let before = transitions_built(&calls);
         for _ in 0..30 {
-            laid.pump_for(Duration::from_nanos(16_666_667));
+            t.pump_for(Duration::from_nanos(16_666_667));
         }
         transitions_built(&calls) - before
     };
@@ -2809,8 +2816,8 @@ pub(crate) fn a_transition_tick_rebuilds_neither_page() {
     home.handle()
         .push(AppRoute::Note { id: 1 })
         .expect("the router is mounted");
-    let ticks = transition(&mut laid);
-    assert!(laid_out_text(&laid, "Note 1"), "the push finished");
+    let ticks = transition(&mut t);
+    assert!(laid_out_text(&mut t, "Note 1"), "the push finished");
     assert!(
         ticks >= 18,
         "the push rebuilt its transitions {ticks} times"
@@ -2826,8 +2833,8 @@ pub(crate) fn a_transition_tick_rebuilds_neither_page() {
     );
 
     assert_eq!(home.handle().pop(), Ok(true), "the note pops");
-    let ticks = transition(&mut laid);
-    assert!(!laid_out_text(&laid, "Note 1"), "the pop finished");
+    let ticks = transition(&mut t);
+    assert!(!laid_out_text(&mut t, "Note 1"), "the pop finished");
     assert!(ticks >= 18, "the pop rebuilt its transitions {ticks} times");
     assert_eq!(
         pages_built(&calls),
@@ -2835,12 +2842,13 @@ pub(crate) fn a_transition_tick_rebuilds_neither_page() {
         "the pop built neither the page uncovered nor the page going out"
     );
 
-    laid.pump_widget(VsyncScope::new(vsync, router()));
+    t.replace_root(router());
     assert_eq!(
         pages_built(&calls),
         [2, 1],
         "a new router view builds its page again"
     );
+    t.finish();
 }
 
 /// The floor opens with the pages below it that its path derives, and a
@@ -2861,9 +2869,10 @@ pub(crate) fn a_floor_opens_with_the_pages_its_path_derives() {
         if let Some(stack) = restore {
             router = router.restore(Restore::new(stack));
         }
-        let mut laid = mount(router);
-        settle(&mut laid);
+        let mut t = mount(router);
+        settle(&mut t);
         assert_eq!(probe.handle().stack(), opened);
+        t.finish();
     }
 }
 
@@ -2909,9 +2918,10 @@ fn names_opened_over(path: &'static str) -> Vec<&'static str> {
             text("page".to_owned())
         }
     });
-    let mut laid = mount(router);
-    settle(&mut laid);
+    let mut t = mount(router);
+    settle(&mut t);
     let handle: RouterHandle<Named> = handle.borrow().clone().expect("a page was built");
+    t.finish();
     handle.stack().iter().map(|route| route.name).collect()
 }
 

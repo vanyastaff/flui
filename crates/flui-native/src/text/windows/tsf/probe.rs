@@ -449,7 +449,7 @@ fn text_services_probe() {
     let window = platform
         .open_window(
             options,
-            flui_testing::window_handler::RecordingWindowHandler::new(),
+            flui_platform::testing::RecordingWindowHandler::new(),
         )
         .expect("window");
     let hwnd = (&*window as &dyn std::any::Any)

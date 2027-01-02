@@ -402,7 +402,7 @@ impl MapShape {
 #[derive(Default)]
 pub(crate) struct Over {
     shapes: RefCell<Rc<[MapShape]>>,
-    seen: Cell<Option<Seen>>,
+    picture_validity: Cell<Option<PictureValidity>>,
     /// Another picture of them is wanted.
     pub(crate) changed: Rc<ChangeNotifier>,
     unpainted: Cell<bool>,
@@ -410,7 +410,7 @@ pub(crate) struct Over {
 
 /// What a picture of the shapes is good for.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Seen {
+struct PictureValidity {
     /// The place that is the corner of the picture.
     corner: World,
     /// The parts of the row of worlds that may come into view before the corner is another, in eighths.
@@ -445,14 +445,16 @@ impl Over {
         ratio: f64,
     ) -> bool {
         const PARTS: f64 = 8.0;
-        let seen = Seen {
+        let picture_validity = PictureValidity {
             corner,
             west: (west * PARTS).floor() as i64,
             east: (east * PARTS).ceil() as i64,
             side,
             ratio,
         };
-        let is_other = self.seen.replace(Some(seen)) != Some(seen) && !self.is_empty();
+        let is_other = self.picture_validity.replace(Some(picture_validity))
+            != Some(picture_validity)
+            && !self.is_empty();
         if is_other {
             self.unpainted.set(true);
         }
@@ -461,7 +463,9 @@ impl Over {
 
     fn paint(&self, canvas: &mut Canvas) {
         self.unpainted.set(false);
-        let Some(seen) = self.seen.get() else { return };
+        let Some(picture_validity) = self.picture_validity.get() else {
+            return;
+        };
         for shape in self.shapes.borrow().iter() {
             if shape.color.is_transparent() {
                 continue;
@@ -472,15 +476,18 @@ impl Over {
             if is_seen_through {
                 canvas.save_layer_opacity(None, f64::from(shape.color.alpha_f32()));
             }
-            for copy in geometry.copies(seen.west as f64 / 8.0, seen.east as f64 / 8.0) {
+            for copy in geometry.copies(
+                picture_validity.west as f64 / 8.0,
+                picture_validity.east as f64 / 8.0,
+            ) {
                 let origin = geometry.0.origin;
                 canvas.save();
                 canvas.translate(
-                    (origin.x + copy as f64 - seen.corner.x) * seen.side,
-                    (origin.y - seen.corner.y) * seen.side,
+                    (origin.x + copy as f64 - picture_validity.corner.x) * picture_validity.side,
+                    (origin.y - picture_validity.corner.y) * picture_validity.side,
                 );
-                canvas.scale(seen.side / SIDE, seen.side / SIDE);
-                shape.paint(canvas, seen.ratio);
+                canvas.scale(picture_validity.side / SIDE, picture_validity.side / SIDE);
+                shape.paint(canvas, picture_validity.ratio);
                 canvas.restore();
             }
             if is_seen_through {

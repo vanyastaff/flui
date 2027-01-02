@@ -13,7 +13,7 @@ use std::rc::Rc;
 use flui_foundation::IdMint;
 use flui_platform::CursorIcon;
 use flui_platform::input::pointer::PointerSource;
-use flui_platform::transfer::data::TransferActions;
+use flui_platform::transfer::TransferActions;
 
 use crate::events::PointerKind;
 use crate::pointer::mouse_tracker::{CursorOverride, WeakMouseTracker};

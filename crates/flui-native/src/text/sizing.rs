@@ -177,13 +177,17 @@ where
 #[cfg(feature = "testing")]
 #[must_use]
 pub fn unscaled_capture(valid: Arc<AtomicBool>) -> CapturedTextSizing {
-    struct Unscaled;
-    impl NativeTextSize for Unscaled {
+    struct UnscaledTextSize;
+    impl NativeTextSize for UnscaledTextSize {
         fn query(&self, request: TextSizeRequest) -> Result<TextSize, TextSizingCaptureError> {
             Ok(request.size)
         }
     }
-    CapturedTextSizing::new(Arc::new(Unscaled), valid, std::thread::current().id())
+    CapturedTextSizing::new(
+        Arc::new(UnscaledTextSize),
+        valid,
+        std::thread::current().id(),
+    )
 }
 
 #[cfg(test)]
@@ -191,6 +195,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
 
+    #[test]
     fn rejects_withdrawn_queries_and_results() {
         let valid = Arc::new(AtomicBool::new(true));
         let calls = Arc::new(AtomicUsize::new(0));
@@ -221,17 +226,6 @@ mod tests {
             calls.load(Ordering::Relaxed),
             1,
             "a withdrawn lease must not enter native code again"
-        );
-    }
-
-    #[test]
-    fn captured_text_sizing_authority() {
-        crate::table_test::run_table(
-            "captured_text_sizing_authority",
-            &[(
-                "rejects_withdrawn_queries_and_results",
-                rejects_withdrawn_queries_and_results,
-            )],
         );
     }
 }

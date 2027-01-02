@@ -8,8 +8,8 @@
 //! composing matrices: a node's transform and clip are composed along its path from the root
 //! only when it reported a region, `depth` steps per reporter.
 
-use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
+use flui_foundation::{RenderId, ensure_stack};
 use rustc_hash::FxHashSet;
 
 use crate::input_regions::{
@@ -19,7 +19,6 @@ use crate::storage::RenderNode;
 
 use super::PipelineOwner;
 use super::native_view_parts::ViewsPlace;
-use super::subtree_arena::ensure_stack;
 
 const TARGET: &str = "flui_rendering::input_regions";
 

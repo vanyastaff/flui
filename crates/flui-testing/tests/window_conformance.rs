@@ -9,6 +9,7 @@ use std::sync::Arc;
 use flui_native::testing::{HeadlessHostWindow, HeadlessPlatform};
 use flui_native::{HostWindow, Platform};
 use flui_platform::input::capabilities::InputCapabilities;
+use flui_platform::testing::{HandlerCall, RecordingWindowHandler};
 use flui_platform::{
     AdmittedCommand, ApplyError, CommandRefusal, Cursor, CursorError, PlatformSystemChrome,
     PlatformTextInput, PlatformWindow, WindowCommand, WindowFrame, WindowId, WindowMode,
@@ -18,7 +19,6 @@ use flui_platform::{
     Availability, EventTime, FrameRequest, WindowCapabilities, WindowCapability, WindowOptions,
 };
 use flui_testing::window_conformance::{self, Readback, WindowFixture};
-use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 
 /// A headless window with a fault of its own: its snapshot claims every
 /// capability while the window takes none ([`Fault::ClaimsWhatItCannot`]),

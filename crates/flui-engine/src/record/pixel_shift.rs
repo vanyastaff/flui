@@ -224,7 +224,15 @@ impl Shift for crate::record::command_ir::ResidentMeshDraw {
     }
 }
 
+#[cfg(test)]
 const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+
+/// Whether `transform`, a linear part by column, is the identity. Asked of every box of a frame more
+/// than once, where `==` of two arrays of floats is a call.
+#[inline]
+pub(crate) const fn is_identity([a, b, c, d]: [f32; 4]) -> bool {
+    a == 1.0 && b == 0.0 && c == 0.0 && d == 1.0
+}
 
 /// The placement of an instance in one of the two layouts: `bounds` when
 /// `transform` is the identity and `translate` is zero, `translate`
@@ -235,7 +243,7 @@ fn place(
     translate: &mut [f32],
     mut visit: impl FnMut(&mut [f32]),
 ) {
-    if transform == IDENTITY && translate[0] == 0.0 && translate[1] == 0.0 {
+    if is_identity(transform) && translate[0] == 0.0 && translate[1] == 0.0 {
         visit(bounds);
     } else {
         visit(translate);

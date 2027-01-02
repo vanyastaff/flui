@@ -1,6 +1,8 @@
 use std::rc::Rc;
 
-use flui_platform::{Launch, OpenTarget, Opened, SessionEndAnswer, SessionEndPhase, SystemNotice};
+use flui_platform::{
+    Launch, OpenTarget, OpenedItems, SessionEndAnswer, SessionEndPhase, SystemNotice,
+};
 
 use super::testing::{AppCall, AppLog, Bound, bind, bound};
 use super::*;
@@ -18,23 +20,24 @@ const COLD_LINK: AppCall = AppCall::Opened {
     launch: Launch::Cold,
 };
 
-/// What bounding `urls` keeps ([`Opened::bounded`]).
+/// What bounding `urls` keeps ([`OpenedItems::bounded`]).
 fn kept(
     urls: impl IntoIterator<Item = String>,
     files: [flui_platform::OpenedFile; 0],
     target: OpenTarget,
     launch: Launch,
-) -> Opened {
-    Opened::bounded(urls, files, target, launch).0
+) -> OpenedItems {
+    OpenedItems::bounded(urls, files, target, launch).0
 }
 
 /// A link the operating system opened the application with.
-fn link(url: &str, launch: Launch) -> Opened {
+fn link(url: &str, launch: Launch) -> OpenedItems {
     kept([url.to_owned()], [], OpenTarget::Application, launch)
 }
 
 /// A report raised from inside a method is queued behind it and heard after
 /// it returns, in order, never recursed into.
+#[test]
 fn a_report_raised_inside_a_method_is_heard_after_it() {
     let app = AppLog::new();
     let run = bound(app.clone());
@@ -46,20 +49,20 @@ fn a_report_raised_inside_a_method_is_heard_after_it() {
         if call == SLEEP {
             assert!(matches!(
                 delivery.host_notice(SystemNotice::Wake),
-                Called::Vacant
+                CallOutcome::Vacant
             ));
             assert!(matches!(
                 delivery.opened(link("myapp:///a", Launch::Running)),
-                Called::Vacant
+                CallOutcome::Vacant
             ));
-            assert!(matches!(delivery.quit_requested(), Called::Vacant));
+            assert!(matches!(delivery.quit_requested(), CallOutcome::Vacant));
             seen.borrow_mut().push(("end", call));
         }
     });
 
     assert!(matches!(
         run.delivery.host_notice(SystemNotice::Sleep),
-        Called::Returned(())
+        CallOutcome::Returned(())
     ));
     assert_eq!(
         *log.borrow(),
@@ -75,6 +78,7 @@ fn a_report_raised_inside_a_method_is_heard_after_it() {
 
 /// A report raised while the handler answers a question waits for the
 /// answer, as one raised inside any method does.
+#[test]
 fn a_report_raised_inside_a_question_is_heard_after_the_answer() {
     let app = AppLog::new();
     let run = bound(app.clone());
@@ -106,6 +110,7 @@ fn a_report_raised_inside_a_question_is_heard_after_the_answer() {
 
 /// What the platform reports before the run binds its handler, and while
 /// `ready` runs, waits for `ready` and is heard once it returns.
+#[test]
 fn a_report_before_ready_waits_for_it() {
     let app = AppLog::new();
     let delivery = Rc::new(AppDelivery::new());
@@ -113,17 +118,17 @@ fn a_report_before_ready_waits_for_it() {
     // its handler, as AppKit delivers `application:openURLs:` before
     // `applicationDidFinishLaunching:`.
     let cold = link("myapp:///note/3", Launch::Cold);
-    assert!(matches!(delivery.opened(cold.clone()), Called::Vacant));
+    assert!(matches!(delivery.opened(cold.clone()), CallOutcome::Vacant));
     assert!(matches!(
         delivery.host_notice(SystemNotice::Sleep),
-        Called::Vacant
+        CallOutcome::Vacant
     ));
     let inside = Rc::clone(&delivery);
     app.react(move |call, _| {
         if call == AppCall::Ready {
             assert!(matches!(
                 inside.host_notice(SystemNotice::Wake),
-                Called::Vacant
+                CallOutcome::Vacant
             ));
         }
     });
@@ -136,14 +141,15 @@ fn a_report_before_ready_waits_for_it() {
 /// A report on the owner thread after the run binds its handler and before
 /// it calls `ready` waits for `ready`, as one before the bind does: the
 /// handler hears nothing before its bootstrap.
+#[test]
 fn a_report_between_bind_and_ready_waits_for_ready() {
     let app = AppLog::new();
     let run = bind(Rc::new(AppDelivery::new()), app.clone());
     assert!(matches!(
         run.delivery.host_notice(SystemNotice::Sleep),
-        Called::Vacant
+        CallOutcome::Vacant
     ));
-    assert!(matches!(run.delivery.deliver_queued(), Called::Vacant));
+    assert!(matches!(run.delivery.deliver_queued(), CallOutcome::Vacant));
     assert_eq!(app.calls(), [], "heard before its bootstrap");
     run.delivery.ready(run.owner()).expect("bootstrap");
     assert_eq!(app.calls(), [AppCall::Ready, SLEEP]);
@@ -153,7 +159,7 @@ fn a_report_between_bind_and_ready_waits_for_ready() {
     run.delivery.release();
     assert!(matches!(
         run.delivery.wake_deadline().answer,
-        Called::Vacant
+        CallOutcome::Vacant
     ));
 }
 
@@ -167,6 +173,7 @@ fn panic_text(run: impl FnOnce()) -> Option<String> {
 /// answered: a caller with no frame to unwind into keeps the answer and logs
 /// the report's panic, one with a frame gets the report's panic, as for the
 /// report delivered alone; nothing is parked.
+#[test]
 fn a_question_keeps_its_answer_when_a_report_after_it_panics() {
     let app = AppLog::new();
     let run = bound(app.clone());
@@ -182,7 +189,7 @@ fn a_question_keeps_its_answer_when_a_report_after_it_panics() {
     let asked = run.delivery.session_end(SessionEndPhase::Query);
     assert!(matches!(
         asked.answer,
-        Called::Returned(SessionEndAnswer::Block)
+        CallOutcome::Returned(SessionEndAnswer::Block)
     ));
     assert!(asked.after.is_some(), "the report's panic was dropped");
     assert_eq!(
@@ -211,6 +218,7 @@ fn a_question_keeps_its_answer_when_a_report_after_it_panics() {
 /// A report queued while the wake deadline answers whose handler panics takes
 /// the path it takes delivered alone: the loop's caller gets it, the answer
 /// is not lost to an OS caller, and nothing is parked for the run's end.
+#[test]
 fn a_report_after_the_wake_deadline_is_no_terminal_failure() {
     let app = AppLog::new();
     let run = bound(app.clone());
@@ -238,13 +246,14 @@ fn a_report_after_the_wake_deadline_is_no_terminal_failure() {
         "nothing parked"
     );
     // Delivered alone, the same report's panic comes back to the caller too.
-    assert!(matches!(run.delivery.reopen(), Called::Panicked(_)));
+    assert!(matches!(run.delivery.reopen(), CallOutcome::Panicked(_)));
 }
 
 /// An exit policy that panics is terminal: the host's default answers, the
 /// panic is parked as the run's first failure ahead of a later one, and the
 /// policy is not asked again, so one that panics on every call does not
 /// flood.
+#[test]
 fn a_panicking_exit_policy_is_terminal() {
     let app = AppLog::new();
     let run = bound(app.clone());
@@ -268,7 +277,7 @@ fn a_panicking_exit_policy_is_terminal() {
         Some("the policy"),
         "the first failure comes out"
     );
-    assert!(matches!(run.delivery.reopen(), Called::Returned(())));
+    assert!(matches!(run.delivery.reopen(), CallOutcome::Returned(())));
 }
 
 /// Opened URLs that wait for the handler are bounded: past
@@ -276,14 +285,18 @@ fn a_panicking_exit_policy_is_terminal() {
 /// order, and the other reports are not counted against it. A host that
 /// answers whoever handed it the launch gets the one past the bound back
 /// unanswered, and answers one with room before the handler hears it.
+#[test]
 fn opened_reports_waiting_for_ready_are_bounded() {
     let app = AppLog::new();
     let delivery = Rc::new(AppDelivery::new());
     let links = (0..=MAX_PENDING_OPENED)
         .map(|n| link(&format!("myapp:///note/{n}"), Launch::Cold))
         .collect::<Vec<_>>();
-    for opened in &links {
-        assert!(matches!(delivery.opened(opened.clone()), Called::Vacant));
+    for opened_items in &links {
+        assert!(matches!(
+            delivery.opened(opened_items.clone()),
+            CallOutcome::Vacant
+        ));
     }
     // A host that answers whoever handed it a launch gets the one past the
     // bound back, and answers nothing.
@@ -297,7 +310,7 @@ fn opened_reports_waiting_for_ready_are_bounded() {
     );
     assert!(matches!(
         delivery.host_notice(SystemNotice::Sleep),
-        Called::Vacant
+        CallOutcome::Vacant
     ));
     let run = bind(delivery, app.clone());
     run.delivery.ready(run.owner()).expect("bootstrap");
@@ -305,7 +318,7 @@ fn opened_reports_waiting_for_ready_are_bounded() {
     // report of what launched the application.
     let first = links[..MAX_PENDING_OPENED]
         .iter()
-        .flat_map(|opened| opened.urls.iter().cloned())
+        .flat_map(|opened_items| opened_items.urls.iter().cloned())
         .collect::<Vec<_>>();
     assert_eq!(
         app.opens(),
@@ -317,20 +330,20 @@ fn opened_reports_waiting_for_ready_are_bounded() {
     let next = link("myapp:///later", Launch::Running);
     assert!(matches!(
         run.delivery.opened(next.clone()),
-        Called::Returned(())
+        CallOutcome::Returned(())
     ));
     assert_eq!(app.opens().last(), Some(&next));
     // With room, the launch is answered once it is queued, before the
     // handler hears it.
     let answered_after = std::cell::Cell::new(None);
     let admitted = link("myapp:///admitted", Launch::Running);
-    let called = run
+    let call_outcome = run
         .delivery
         .try_opened(admitted.clone(), || {
             answered_after.set(Some(app.opens().len()));
         })
         .expect("room for the launch");
-    assert!(matches!(called, Called::Returned(())));
+    assert!(matches!(call_outcome, CallOutcome::Returned(())));
     assert_eq!(
         answered_after.get(),
         Some(app.opens().len() - 1),
@@ -344,6 +357,7 @@ fn opened_reports_waiting_for_ready_are_bounded() {
 /// one's target, joined in order. Taken, they are not reported again; the
 /// cold report for another target and the reports of the running
 /// application still are, after `ready`.
+#[test]
 fn ready_takes_what_launched_the_application() {
     let app = AppLog::new();
     let delivery = Rc::new(AppDelivery::new());
@@ -358,8 +372,11 @@ fn ready_takes_what_launched_the_application() {
         link("myapp:///later", Launch::Running),
         link("myapp:///note/3", Launch::Cold),
     ];
-    for opened in &reports {
-        assert!(matches!(delivery.opened(opened.clone()), Called::Vacant));
+    for opened_items in &reports {
+        assert!(matches!(
+            delivery.opened(opened_items.clone()),
+            CallOutcome::Vacant
+        ));
     }
     let taken = Rc::new(std::cell::RefCell::new(Vec::new()));
     let into = Rc::clone(&taken);
@@ -389,6 +406,7 @@ fn ready_takes_what_launched_the_application() {
 /// `MAX_OPENED_ITEMS`: the report that would not fit and the ones after it
 /// stay queued and reach the handler after `ready`, so the join drops none
 /// of what the host accepted.
+#[test]
 fn a_launch_too_large_to_join_keeps_the_rest_queued() {
     let app = AppLog::new();
     let delivery = Rc::new(AppDelivery::new());
@@ -401,8 +419,11 @@ fn a_launch_too_large_to_join_keeps_the_rest_queued() {
         )
     };
     let reports = [batch(0), batch(40), batch(80)];
-    for opened in &reports {
-        assert!(matches!(delivery.opened(opened.clone()), Called::Vacant));
+    for opened_items in &reports {
+        assert!(matches!(
+            delivery.opened(opened_items.clone()),
+            CallOutcome::Vacant
+        ));
     }
     let run = bind(delivery, app.clone());
     run.delivery.ready(run.owner()).expect("bootstrap");
@@ -414,6 +435,7 @@ fn a_launch_too_large_to_join_keeps_the_rest_queued() {
 }
 
 /// A bootstrap that fails leaves what was reported queued, not dropped.
+#[test]
 fn a_failed_bootstrap_keeps_the_reports() {
     struct Failing(Rc<AppLog>);
     impl AppHandler for Failing {
@@ -426,11 +448,15 @@ fn a_failed_bootstrap_keeps_the_reports() {
         fn quit_asked(&self, owner: &OwnerPlatform) -> QuitAnswer {
             self.0.quit_asked(owner)
         }
-        fn opened(&self, owner: &OwnerPlatform, opened: Opened) {
-            self.0.opened(owner, opened);
+        fn opened(&self, owner: &OwnerPlatform, opened_items: OpenedItems) {
+            self.0.opened(owner, opened_items);
         }
-        fn refused_links(&self, owner: &OwnerPlatform, opened: &Opened) -> Option<RefusedLinks> {
-            self.0.refused_links(owner, opened)
+        fn refused_links(
+            &self,
+            owner: &OwnerPlatform,
+            opened_items: &OpenedItems,
+        ) -> Option<RefusedLinks> {
+            self.0.refused_links(owner, opened_items)
         }
         fn reopen(&self, owner: &OwnerPlatform) {
             self.0.reopen(owner);
@@ -460,7 +486,7 @@ fn a_failed_bootstrap_keeps_the_reports() {
     assert_eq!(app.calls(), []);
     assert!(matches!(
         run.delivery.deliver_queued(),
-        Called::Returned(())
+        CallOutcome::Returned(())
     ));
     assert_eq!(app.calls(), [SLEEP], "the report waited, it was not lost");
 }
@@ -468,6 +494,7 @@ fn a_failed_bootstrap_keeps_the_reports() {
 /// A panicking method is contained: the reports queued behind it are still
 /// heard, each in its own containment, and the first panic comes back; a
 /// second one does not replace it.
+#[test]
 fn a_panicking_method_loses_no_report_and_keeps_the_first_panic() {
     let app = AppLog::new();
     let run = bound(app.clone());
@@ -482,7 +509,7 @@ fn a_panicking_method_loses_no_report_and_keeps_the_first_panic() {
         WAKE => std::panic::panic_any("second"),
         _ => {}
     });
-    let Called::Panicked(failure) = run.delivery.host_notice(SystemNotice::Sleep) else {
+    let CallOutcome::Panicked(failure) = run.delivery.host_notice(SystemNotice::Sleep) else {
         panic!("the method's panic was not returned");
     };
     let payload = flui_foundation::panic::catch(|| failure.resume()).expect_err("resumed");
@@ -493,10 +520,11 @@ fn a_panicking_method_loses_no_report_and_keeps_the_first_panic() {
         "the link queued behind two panics is heard"
     );
     // The delivery carries on.
-    assert!(matches!(run.delivery.reopen(), Called::Returned(())));
+    assert!(matches!(run.delivery.reopen(), CallOutcome::Returned(())));
 }
 
 /// The quit is one per run, however many times the platform reports it.
+#[test]
 fn the_quit_is_heard_once() {
     let app = AppLog::new();
     let run = bound(app.clone());
@@ -507,6 +535,7 @@ fn the_quit_is_heard_once() {
 
 /// A question is asked at once, from inside a running method too, and its
 /// answer comes back.
+#[test]
 fn a_question_is_asked_at_once_even_from_inside_a_method() {
     let app = AppLog::new();
     let run = bound(app.clone());
@@ -547,6 +576,7 @@ fn a_question_is_asked_at_once_even_from_inside_a_method() {
 
 /// With no handler bound, after its release, or once the platform is gone,
 /// a question is the host's to answer.
+#[test]
 fn a_question_with_no_handler_is_vacant() {
     let delivery = Rc::new(AppDelivery::new());
     assert_eq!(
@@ -559,7 +589,7 @@ fn a_question_with_no_handler_is_vacant() {
     run.delivery.release();
     assert!(matches!(
         run.delivery.wake_deadline().answer,
-        Called::Vacant
+        CallOutcome::Vacant
     ));
 
     let gone = bound(AppLog::new());
@@ -572,12 +602,13 @@ fn a_question_with_no_handler_is_vacant() {
     drop((platform, hooks));
     assert!(matches!(
         delivery.session_end(SessionEndPhase::Query).answer,
-        Called::Vacant
+        CallOutcome::Vacant
     ));
 }
 
 /// The released handler is dropped outside every lock: its destructor may
 /// reach the delivery again.
+#[test]
 fn a_released_handler_drops_outside_the_delivery_lock() {
     struct ReportsOnDrop(Rc<AppLog>, Rc<AppDelivery>);
     impl Drop for ReportsOnDrop {
@@ -595,8 +626,8 @@ fn a_released_handler_drops_outside_the_delivery_lock() {
             QuitAnswer::Quit
         }
         fn reopen(&self, _: &OwnerPlatform) {}
-        fn opened(&self, _: &OwnerPlatform, _: Opened) {}
-        fn refused_links(&self, _: &OwnerPlatform, _: &Opened) -> Option<RefusedLinks> {
+        fn opened(&self, _: &OwnerPlatform, _: OpenedItems) {}
+        fn refused_links(&self, _: &OwnerPlatform, _: &OpenedItems) -> Option<RefusedLinks> {
             Some(RefusedLinks::default())
         }
         fn session_end(&self, _: &OwnerPlatform, _: SessionEndPhase) -> SessionEndAnswer {
@@ -624,6 +655,7 @@ fn a_released_handler_drops_outside_the_delivery_lock() {
 /// A loop that ends from inside a method — the web page and the Android
 /// Activity quit, then release the handler — still delivers the quit raised
 /// there, once: the release waits for the running delivery.
+#[test]
 fn a_quit_raised_as_the_loop_ends_inside_a_method_is_heard_once() {
     // The way the web and Android loops end: report the quit, let go of the
     // handler.
@@ -645,7 +677,7 @@ fn a_quit_raised_as_the_loop_ends_inside_a_method_is_heard_once() {
     end_loop(&run.delivery);
     assert_eq!(app.count(AppCall::Quit), 1);
     assert!(
-        matches!(run.delivery.wake_deadline().answer, Called::Vacant),
+        matches!(run.delivery.wake_deadline().answer, CallOutcome::Vacant),
         "the handler was released once the delivery ended"
     );
 
@@ -670,6 +702,7 @@ fn a_quit_raised_as_the_loop_ends_inside_a_method_is_heard_once() {
 
 /// A handler that leaves the exit to the host is answered for as if no
 /// handler were bound: the host's own default decides.
+#[test]
 fn an_exit_policy_left_to_the_host_is_the_hosts() {
     let app = AppLog::new();
     let run = bound(app.clone());
@@ -693,85 +726,5 @@ fn an_exit_policy_left_to_the_host_is_the_hosts() {
             .exit_policy()
             .or_resume(ExitAnswer::HostDecides),
         ExitAnswer::KeepRunning
-    );
-}
-
-/// The delivery's contracts: order, waiting, containment, threads, the one
-/// quit, questions and release.
-#[test]
-fn app_delivery_contracts() {
-    crate::table_test::run_table(
-        "app delivery",
-        &[
-            (
-                "a report raised inside a method is heard after it",
-                a_report_raised_inside_a_method_is_heard_after_it,
-            ),
-            (
-                "a report raised inside a question is heard after the answer",
-                a_report_raised_inside_a_question_is_heard_after_the_answer,
-            ),
-            (
-                "a report before ready waits for it",
-                a_report_before_ready_waits_for_it,
-            ),
-            (
-                "a report between bind and ready waits for ready",
-                a_report_between_bind_and_ready_waits_for_ready,
-            ),
-            (
-                "a question keeps its answer when a report after it panics",
-                a_question_keeps_its_answer_when_a_report_after_it_panics,
-            ),
-            (
-                "a report after the wake deadline is no terminal failure",
-                a_report_after_the_wake_deadline_is_no_terminal_failure,
-            ),
-            (
-                "a panicking exit policy is terminal",
-                a_panicking_exit_policy_is_terminal,
-            ),
-            (
-                "opened reports waiting for ready are bounded",
-                opened_reports_waiting_for_ready_are_bounded,
-            ),
-            (
-                "ready takes what launched the application",
-                ready_takes_what_launched_the_application,
-            ),
-            (
-                "a launch too large to join keeps the rest queued",
-                a_launch_too_large_to_join_keeps_the_rest_queued,
-            ),
-            (
-                "a failed bootstrap keeps the reports",
-                a_failed_bootstrap_keeps_the_reports,
-            ),
-            (
-                "a panicking method loses no report and keeps the first panic",
-                a_panicking_method_loses_no_report_and_keeps_the_first_panic,
-            ),
-            ("the quit is heard once", the_quit_is_heard_once),
-            (
-                "a question is asked at once even from inside a method",
-                a_question_is_asked_at_once_even_from_inside_a_method,
-            ),
-            (
-                "a question with no handler is vacant",
-                a_question_with_no_handler_is_vacant,
-            ),
-            (
-                "a released handler drops outside the delivery lock",
-                a_released_handler_drops_outside_the_delivery_lock,
-            ),
-            (
-                "a quit raised as the loop ends inside a method is heard once",
-                a_quit_raised_as_the_loop_ends_inside_a_method_is_heard_once,
-            ),
-            (
-                "an exit policy left to the host is the host's",
-                an_exit_policy_left_to_the_host_is_the_hosts,
-            ),
-        ],
     );
 }

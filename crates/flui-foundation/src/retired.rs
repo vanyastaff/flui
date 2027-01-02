@@ -15,16 +15,16 @@ use crate::panic::FirstPanic;
 /// queue first: a destructor is the application's code and may come back to the owner.
 ///
 /// ```
-/// use flui_foundation::Retired;
+/// use flui_foundation::RetiredStack;
 ///
-/// let mut retired = Retired::new();
+/// let mut retired = RetiredStack::new();
 /// retired.push("child");
 /// retired.push("parent");
 /// assert_eq!(retired.take_newest(), Some("parent"));
 /// assert_eq!(retired.len(), 1);
 /// ```
 #[derive(Debug)]
-pub struct Retired<T> {
+pub struct RetiredStack<T> {
     /// In pages: the room of a removal of thousands grows by what it removes, and a page is given
     /// back as soon as it is empty, past the first.
     values: PagedVec<T>,
@@ -32,17 +32,17 @@ pub struct Retired<T> {
     pass: usize,
 }
 
-/// A position in a [`Retired`]: after the values it held when [`Retired::mark`] answered.
+/// A position in a [`RetiredStack`]: after the values it held when [`RetiredStack::mark`] answered.
 #[derive(Clone, Copy, Debug)]
 pub struct RetiredMark(usize);
 
-impl<T> Default for Retired<T> {
+impl<T> Default for RetiredStack<T> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<T> Retired<T> {
+impl<T> RetiredStack<T> {
     /// An empty queue.
     #[must_use]
     pub const fn new() -> Self {
@@ -87,9 +87,9 @@ impl<T> Retired<T> {
     /// had left first.
     ///
     /// ```
-    /// use flui_foundation::Retired;
+    /// use flui_foundation::RetiredStack;
     ///
-    /// let mut retired = Retired::new();
+    /// let mut retired = RetiredStack::new();
     /// retired.push("parent");
     /// let late = retired.mark();
     /// retired.push("kept back child");
@@ -127,7 +127,7 @@ impl<T> Retired<T> {
 
 /// Destroys the values that wait, each on its own; the first panic of a destructor goes on once
 /// all are destroyed.
-impl<T> Drop for Retired<T> {
+impl<T> Drop for RetiredStack<T> {
     fn drop(&mut self) {
         let mut failure = FirstPanic::new();
         while let Some(value) = self.values.pop() {

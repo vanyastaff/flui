@@ -124,14 +124,14 @@ impl Attachment {
 struct RestoreOnUnwind<'a> {
     attachment: &'a AtomicU8,
     previous: Attachment,
-    held: Option<(&'a CrossThreadMutex<Holding>, Held)>,
+    adapter_tree: Option<(&'a CrossThreadMutex<Holding>, AdapterTree)>,
 }
 
 impl Drop for RestoreOnUnwind<'_> {
     fn drop(&mut self) {
         self.attachment.store(self.previous as u8, Ordering::SeqCst);
-        if let Some((holding, held)) = self.held {
-            holding.lock().held = held;
+        if let Some((holding, adapter_tree)) = self.adapter_tree {
+            holding.lock().adapter_tree = adapter_tree;
         }
     }
 }
@@ -163,7 +163,7 @@ impl RootName {
 
 /// What an adapter holds of the published tree.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum Held {
+pub(crate) enum AdapterTree {
     /// Nothing: it was not asked for a tree since it was made or its last
     /// assistive technology left, and drops every update.
     #[default]
@@ -235,7 +235,7 @@ impl Answer {
 /// answered: one record, so no fragment reaches an adapter without the tree it changes.
 #[derive(Default)]
 struct Holding {
-    held: Held,
+    adapter_tree: AdapterTree,
     /// The answer to the next activation, so that a screen reader that asks once hears the
     /// application as it is.
     ///
@@ -252,24 +252,24 @@ struct Holding {
 
 /// An update offered to the adapter, copied when the adapter takes it.
 #[must_use = "the adapter applies it"]
-pub(crate) struct Handed<'a> {
+pub(crate) struct OfferedUpdate<'a> {
     shared: &'a BridgeShared,
     update: &'a TreeUpdate,
 }
 
-impl Handed<'_> {
+impl OfferedUpdate<'_> {
     /// The copy the adapter applies: the factory of its `update_if_active`, which runs with
     /// the adapter's state held and only while an assistive technology is attached.
     pub(crate) fn take(self) -> TreeUpdate {
         let mut holding = self.shared.holding.lock();
-        match (self.update.tree.is_some(), holding.held) {
-            (true, Held::Placeholder) => holding.held = Held::Tree,
+        match (self.update.tree.is_some(), holding.adapter_tree) {
+            (true, AdapterTree::Placeholder) => holding.adapter_tree = AdapterTree::Tree,
             // Taken after the last assistive technology left on the adapter's thread, a whole
             // tree is dropped by the adapter.
-            (true, Held::Nothing | Held::Tree) | (false, Held::Tree) => {}
+            (true, AdapterTree::Nothing | AdapterTree::Tree) | (false, AdapterTree::Tree) => {}
             // One left and another came between the offer and here. An empty tree leaves the
             // new placeholder as it was, and the root was told to publish the whole.
-            (false, Held::Nothing | Held::Placeholder) => return empty_tree(),
+            (false, AdapterTree::Nothing | AdapterTree::Placeholder) => return empty_tree(),
         }
         let mut copy = self.update.clone();
         holding.name.give(&mut copy);
@@ -379,16 +379,20 @@ impl BridgeShared {
         all(test, not(target_arch = "wasm32"))
     ))]
     pub(crate) fn deactivate(&self) {
-        let (previous, held, answer) = {
+        let (previous, adapter_tree, answer) = {
             let mut holding = self.holding.lock();
             let previous = self
                 .attachment
                 .swap(Attachment::Ended as u8, Ordering::SeqCst);
-            let held = std::mem::replace(&mut holding.held, Held::Nothing);
-            (Attachment::from_u8(previous), held, holding.answer.take())
+            let adapter_tree = std::mem::replace(&mut holding.adapter_tree, AdapterTree::Nothing);
+            (
+                Attachment::from_u8(previous),
+                adapter_tree,
+                holding.answer.take(),
+            )
         };
         drop(answer);
-        self.tell(false, previous, Some(held));
+        self.tell(false, previous, Some(adapter_tree));
     }
 
     /// Ask the composition root for the whole tree again, as on an
@@ -429,14 +433,14 @@ impl BridgeShared {
     /// A listener that panics leaves the state as it was before the call:
     /// the composition root did not take in the whole change, and an adapter
     /// that asks again finds the state that makes it tell the root again. An
-    /// end passes what the bridge `held` before it, which goes back too.
-    fn tell(&self, active: bool, previous: Attachment, held: Option<Held>) {
+    /// end passes what the bridge `adapter_tree` before it, which goes back too.
+    fn tell(&self, active: bool, previous: Attachment, adapter_tree: Option<AdapterTree>) {
         let listener = self.activation_listener.lock().clone();
         if let Some(listener) = listener {
             let restore = RestoreOnUnwind {
                 attachment: &self.attachment,
                 previous,
-                held: held.map(|held| (&self.holding, held)),
+                adapter_tree: adapter_tree.map(|adapter_tree| (&self.holding, adapter_tree)),
             };
             listener(active);
             #[expect(
@@ -462,7 +466,7 @@ impl BridgeShared {
         {
             let mut holding = self.holding.lock();
             // What it holds from here on, unless this call answers a tree.
-            holding.held = Held::Placeholder;
+            holding.adapter_tree = AdapterTree::Placeholder;
             holding.begun = holding.begun.saturating_add(1);
         }
         let thread = std::thread::current().id();
@@ -499,7 +503,7 @@ impl BridgeShared {
     }
 
     /// Offers a published `update` to the adapter: what comes back is copied only when the
-    /// adapter takes it ([`Handed::take`]).
+    /// adapter takes it ([`OfferedUpdate::take`]).
     ///
     /// Nothing comes back for an adapter that has not asked for a tree. While one may still
     /// ask, a whole tree (one carrying [`TreeUpdate::tree`]) and the changes to it are kept as
@@ -509,7 +513,7 @@ impl BridgeShared {
     /// Nor does anything come back for an update published on the thread running the adapter's
     /// activation, from inside the listener: the adapter holds its state across that call and
     /// would be re-entered. What is published there is the activation's answer.
-    pub(crate) fn publish<'a>(&'a self, update: &'a TreeUpdate) -> Option<Handed<'a>> {
+    pub(crate) fn publish<'a>(&'a self, update: &'a TreeUpdate) -> Option<OfferedUpdate<'a>> {
         // The web host has no adapter that calls into an activation.
         #[cfg(target_arch = "wasm32")]
         let inside = false;
@@ -519,24 +523,25 @@ impl BridgeShared {
         let mut outdated = None;
         let offered = {
             let mut holding = self.holding.lock();
-            let held = holding.held;
+            let adapter_tree = holding.adapter_tree;
             if let Some(tree) = &update.tree {
                 holding.name.root = Some(tree.root);
-                let asks =
-                    inside || (held == Held::Nothing && self.attachment() != Attachment::Ended);
+                let asks = inside
+                    || (adapter_tree == AdapterTree::Nothing
+                        && self.attachment() != Attachment::Ended);
                 let answer = asks.then(|| Answer::new(update));
                 outdated = std::mem::replace(&mut holding.answer, answer);
             } else if let Some(answer) = &mut holding.answer {
                 answer.change(update);
             }
-            match held {
-                Held::Nothing => false,
-                Held::Placeholder => update.tree.is_some(),
-                Held::Tree => true,
+            match adapter_tree {
+                AdapterTree::Nothing => false,
+                AdapterTree::Placeholder => update.tree.is_some(),
+                AdapterTree::Tree => true,
             }
         };
         drop(outdated);
-        (offered && !inside).then_some(Handed {
+        (offered && !inside).then_some(OfferedUpdate {
             shared: self,
             update,
         })
@@ -548,10 +553,10 @@ impl BridgeShared {
     pub(crate) fn answer(&self) -> Option<TreeUpdate> {
         let mut holding = self.holding.lock();
         let mut answer = holding.answer.take().map(Answer::into_tree);
-        holding.held = if answer.is_some() {
-            Held::Tree
+        holding.adapter_tree = if answer.is_some() {
+            AdapterTree::Tree
         } else {
-            Held::Placeholder
+            AdapterTree::Placeholder
         };
         if let Some(answer) = &mut answer {
             holding.name.give(answer);
@@ -582,7 +587,7 @@ impl BridgeShared {
     pub(crate) fn may_hold_a_tree(&self) -> bool {
         // The attachment ends under this lock (`deactivate`).
         let holding = self.holding.lock();
-        self.attachment() == Attachment::Attached || holding.held != Held::Nothing
+        self.attachment() == Attachment::Attached || holding.adapter_tree != AdapterTree::Nothing
     }
 
     fn attachment(&self) -> Attachment {
@@ -660,7 +665,7 @@ mod activation_tests {
     use accesskit::{ActivationHandler, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
     use flui_foundation::sync::CrossThreadMutex;
 
-    use super::{Activation, Answer, BridgeShared, Handed, RootName};
+    use super::{Activation, Answer, BridgeShared, OfferedUpdate, RootName};
 
     /// A whole tree of one button labelled `label`.
     fn tree(label: &str) -> TreeUpdate {
@@ -707,20 +712,20 @@ mod activation_tests {
 
         /// What the bridge does with each update of the composition root.
         fn publish(&mut self, shared: &BridgeShared, update: &TreeUpdate) {
-            if let Some(handed) = shared.publish(update) {
-                self.take(handed);
+            if let Some(offered_update) = shared.publish(update) {
+                self.take(offered_update);
             }
         }
 
-        fn take(&mut self, handed: Handed<'_>) {
+        fn take(&mut self, offered_update: OfferedUpdate<'_>) {
             match self {
                 Self::Inactive => {}
                 Self::Placeholder => {
-                    let tree = handed.take();
+                    let tree = offered_update.take();
                     assert!(tree.tree.is_some(), "AccessKit panics on this fragment");
                     *self = Self::Active(tree);
                 }
-                Self::Active(tree) => *tree = handed.take(),
+                Self::Active(tree) => *tree = offered_update.take(),
             }
         }
 
@@ -743,8 +748,8 @@ mod activation_tests {
     /// would).
     /// ```diff
     /// src/accessibility/bridge.rs
-    /// -        (offered && !inside).then_some(Handed {
-    /// +        offered.then_some(Handed {
+    /// -        (offered && !inside).then_some(OfferedUpdate {
+    /// +        offered.then_some(OfferedUpdate {
     /// ```
     #[test]
     fn a_tree_published_from_inside_the_activation_is_its_answer() {
@@ -799,8 +804,8 @@ mod activation_tests {
     /// ```
     /// ```diff
     /// src/accessibility/bridge.rs
-    /// -                Held::Placeholder => update.tree.is_some(),
-    /// +                Held::Placeholder => true,
+    /// -                AdapterTree::Placeholder => update.tree.is_some(),
+    /// +                AdapterTree::Placeholder => true,
     /// ```
     #[test]
     fn a_fragment_follows_the_tree_it_changes_to_the_adapter() {
@@ -841,16 +846,17 @@ mod activation_tests {
     /// first attachment, or let a late take mark the adapter as holding it.
     /// ```diff
     /// src/accessibility/bridge.rs
-    /// -                    inside || (held == Held::Nothing && self.attachment() != Attachment::Ended);
-    /// +                    inside || (held == Held::Nothing && self.attachment() == Attachment::NotYet);
+    /// -                    || (adapter_tree == AdapterTree::Nothing
+    /// -                        && self.attachment() != Attachment::Ended);
+    /// +                    || (adapter_tree == AdapterTree::Nothing && self.attachment() == Attachment::NotYet);
     /// ```
     /// ```diff
     /// src/accessibility/bridge.rs
-    /// -            (true, Held::Placeholder) => holding.held = Held::Tree,
-    /// +            (true, Held::Placeholder | Held::Nothing) => holding.held = Held::Tree,
+    /// -            (true, AdapterTree::Placeholder) => holding.adapter_tree = AdapterTree::Tree,
+    /// +            (true, AdapterTree::Placeholder | AdapterTree::Nothing) => holding.adapter_tree = AdapterTree::Tree,
     /// @@
-    /// -            (true, Held::Nothing | Held::Tree) | (false, Held::Tree) => {}
-    /// +            (true, Held::Tree) | (false, Held::Tree) => {}
+    /// -            (true, AdapterTree::Nothing | AdapterTree::Tree) | (false, AdapterTree::Tree) => {}
+    /// +            (true, AdapterTree::Tree) | (false, AdapterTree::Tree) => {}
     /// ```
     #[test]
     fn a_tree_built_before_the_question_is_its_answer_in_each_life() {
@@ -949,8 +955,8 @@ mod activation_tests {
     /// holds.
     /// ```diff
     /// src/accessibility/bridge.rs
-    /// -            (false, Held::Nothing | Held::Placeholder) => return empty_tree(),
-    /// +            (false, Held::Nothing | Held::Placeholder) => {}
+    /// -            (false, AdapterTree::Nothing | AdapterTree::Placeholder) => return empty_tree(),
+    /// +            (false, AdapterTree::Nothing | AdapterTree::Placeholder) => {}
     /// ```
     #[test]
     fn a_fragment_offered_to_an_adapter_that_started_over_changes_nothing() {
@@ -978,8 +984,8 @@ mod activation_tests {
     /// changes after that. Red-check: offer updates only to an active bridge.
     /// ```diff
     /// src/accessibility/bridge.rs
-    /// -        (offered && !inside).then_some(Handed {
-    /// +        (offered && !inside && self.is_active()).then_some(Handed {
+    /// -        (offered && !inside).then_some(OfferedUpdate {
+    /// +        (offered && !inside && self.is_active()).then_some(OfferedUpdate {
     /// ```
     #[test]
     fn an_adapter_whose_activation_panicked_still_takes_the_tree() {
@@ -1003,9 +1009,9 @@ mod activation_tests {
     /// active bridge (the root keeps building).
     /// ```diff
     /// src/accessibility/bridge.rs
-    /// -        self.tell(false, previous, Some(held));
+    /// -        self.tell(false, previous, Some(adapter_tree));
     /// +        if previous == Attachment::Attached {
-    /// +            self.tell(false, previous, Some(held));
+    /// +            self.tell(false, previous, Some(adapter_tree));
     /// +        }
     /// ```
     #[test]
@@ -1038,7 +1044,7 @@ mod activation_tests {
     /// answer `is_active` (the half-taken activation reads as none).
     /// ```diff
     /// src/accessibility/bridge.rs
-    /// -        self.attachment() == Attachment::Attached || holding.held != Held::Nothing
+    /// -        self.attachment() == Attachment::Attached || holding.adapter_tree != AdapterTree::Nothing
     /// +        self.attachment() == Attachment::Attached
     /// ```
     #[test]
@@ -1078,8 +1084,8 @@ mod activation_tests {
     /// half-taken activation no end tells the root again).
     /// ```diff
     /// src/accessibility/bridge.rs
-    /// -            holding.lock().held = held;
-    /// +            let _ = (holding, held);
+    /// -            holding.lock().adapter_tree = adapter_tree;
+    /// +            let _ = (holding, adapter_tree);
     /// ```
     #[test]
     fn an_end_the_root_did_not_take_in_is_told_again() {
@@ -1100,7 +1106,7 @@ mod activation_tests {
             let _ = Activation(Arc::clone(&shared)).request_initial_tree();
             assert_eq!(shared.is_active(), !half_taken, "half-taken {half_taken}");
 
-            let held = shared.holding.lock().held;
+            let adapter_tree = shared.holding.lock().adapter_tree;
             refuses.store(true, Ordering::SeqCst);
             let unwound = flui_foundation::panic::catch(|| {
                 shared.deactivate();
@@ -1110,8 +1116,8 @@ mod activation_tests {
                 "half-taken {half_taken}: the end panicked"
             );
             assert_eq!(
-                shared.holding.lock().held,
-                held,
+                shared.holding.lock().adapter_tree,
+                adapter_tree,
                 "half-taken {half_taken}: what the bridge held is back"
             );
             assert!(

@@ -13,7 +13,7 @@ use flui_foundation::panic::catch;
 use std::rc::Rc;
 
 use flui_foundation::panic::{FirstPanic, payload_text};
-use flui_view::dev_reload::{CodeVersion, RestartFailure, Unapplied};
+use flui_view::dev_reload::{CodeVersion, RestartFailure, UnappliedConfiguration};
 
 use super::host::APP_RUNTIME;
 use super::main_window::{KeptMain, compose};
@@ -36,8 +36,8 @@ enum Failure {
 }
 
 /// What a restart composed, until the install of its main window settles.
-pub(super) struct Composed {
-    unapplied: Unapplied,
+pub(super) struct RestartComposition {
+    unapplied_configuration: UnappliedConfiguration,
     /// The application the loop's agent answers for from then on, where the loop serves one.
     account: Option<LaterAccount>,
 }
@@ -114,12 +114,12 @@ pub(super) fn restart_if_due() {
         ),
     }
     match restart(&reload) {
-        Ok(composed) => {
+        Ok(restart_composition) => {
             // A composition runs only on a started loop (`compose`), so the
             // loop is there to hold the outcome until it settles.
             APP_RUNTIME.with(|slot| {
                 if let Some(desktop) = slot.borrow_mut().desktop_loop.as_mut() {
-                    desktop.restarting = Some((due, composed));
+                    desktop.restarting = Some((due, restart_composition));
                 }
             });
             settle_restart(&reload);
@@ -148,7 +148,7 @@ fn settle_restart(reload: &CodeReload) -> bool {
     let Some(outcome) = super::main_window::take_kept_install_outcome() else {
         return false;
     };
-    let Some((due, composed)) = APP_RUNTIME.with(|slot| {
+    let Some((due, restart_composition)) = APP_RUNTIME.with(|slot| {
         slot.borrow_mut()
             .desktop_loop
             .as_mut()
@@ -159,10 +159,10 @@ fn settle_restart(reload: &CodeReload) -> bool {
     match outcome {
         Ok(()) => {
             // Before the report: a client that hears of the restart reads the later application.
-            if let Some(account) = composed.account {
+            if let Some(account) = restart_composition.account {
                 account.take_over();
             }
-            reload.restarted(due, composed.unapplied);
+            reload.restarted(due, restart_composition.unapplied_configuration);
         }
         Err(error) => {
             // The install closed the window it was given: no window is kept,
@@ -195,7 +195,7 @@ fn request_exit_question() {
 /// over (§4 steps 1 to 3), and say what of it the loop did not apply. A
 /// failure after step 1 leaves the loop with its
 /// kept windows and no application.
-fn restart(reload: &CodeReload) -> Result<Composed, Failure> {
+fn restart(reload: &CodeReload) -> Result<RestartComposition, Failure> {
     // The loop holds the kept window from here: whatever fails after this,
     // it stays open for the next restart.
     keep(retire_application());
@@ -204,8 +204,9 @@ fn restart(reload: &CodeReload) -> Result<Composed, Failure> {
         contain(|| drop(handed));
         return Err(Failure::Launch(error));
     }
-    let unapplied = Unapplied::default().executors(handed.config.executors.is_some());
-    if unapplied.executors {
+    let unapplied_configuration =
+        UnappliedConfiguration::default().executors(handed.config.executors.is_some());
+    if unapplied_configuration.executors {
         tracing::warn!(
             "hot reload: the later application configures its executors; the loop keeps the \
              pools it started with until the process restarts"
@@ -239,7 +240,10 @@ fn restart(reload: &CodeReload) -> Result<Composed, Failure> {
             // With no window kept (an earlier restart failed installing
             // into it), the main window opens as at a start.
             super::main_window::open_main_window_after_restart();
-            return Ok(Composed { unapplied, account });
+            return Ok(RestartComposition {
+                unapplied_configuration,
+                account,
+            });
         }
         Ok(Err(error)) => Failure::Launch(error),
         Err(payload) => {

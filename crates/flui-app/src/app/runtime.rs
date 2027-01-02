@@ -117,6 +117,9 @@ impl SharedEngineServices {
         // on, and asks the host again when the app's locale changes.
         let ask_host: AskHost = Arc::new(flui_native::fonts::system_fallback);
         let (fonts, feed) = FontCollection::with_host_feed();
+        // A browser hands out no files of its faces, and draws with them.
+        #[cfg(target_arch = "wasm32")]
+        fonts.set_host_glyphs(Arc::new(flui_native::fonts::BrowserGlyphs::new()));
         let feed = feed.with_system_fallback({
             let ask = Arc::clone(&ask_host);
             move |locale: &str| ask(locale)
@@ -220,8 +223,12 @@ pub enum ExitPolicy {
 ///
 /// The window itself is the owner thread's (ADR-0254 §5): what this handle
 /// pokes is the window's redraw requester.
-type RedrawRequesters =
-    Arc<CrossThreadMutex<Vec<(flui_platform::WindowId, Arc<dyn RedrawRequester>)>>>;
+/// Immutable Copy-on-Write snapshot of registered redraw requesters so
+/// `FrameWakeHandle::wake_frame` takes one `Arc::clone` with zero heap
+/// allocations on every frame wake.
+type RedrawSnapshot = Arc<[(flui_platform::WindowId, Arc<dyn RedrawRequester>)]>;
+
+type RedrawRequesters = Arc<CrossThreadMutex<RedrawSnapshot>>;
 
 /// Window and requester handles displaced or removed from [`RedrawRegistry`],
 /// returned so callers drop them only after releasing `APP_RUNTIME` and mutex
@@ -230,7 +237,7 @@ type RedrawRequesters =
 #[derive(Default)]
 pub(super) struct ReleasedRedraw {
     windows: Vec<Rc<dyn PlatformWindow>>,
-    requesters: Vec<Arc<dyn RedrawRequester>>,
+    requesters: Vec<RedrawSnapshot>,
 }
 
 impl ReleasedRedraw {
@@ -258,7 +265,7 @@ impl Default for RedrawRegistry {
     fn default() -> Self {
         Self {
             windows: Rc::default(),
-            requesters: Arc::new(CrossThreadMutex::new(Vec::new())),
+            requesters: Arc::new(CrossThreadMutex::new(Arc::from([]))),
         }
     }
 }
@@ -269,17 +276,15 @@ impl RedrawRegistry {
         let requester = window.redraw_requester();
         let mut released = ReleasedRedraw::default();
         {
-            let mut requesters = self.requesters.lock();
-            if let Some(slot) = requesters
-                .iter_mut()
-                .find(|(existing_id, _)| *existing_id == id)
-            {
-                released
-                    .requesters
-                    .push(std::mem::replace(&mut slot.1, requester));
+            let mut slot = self.requesters.lock();
+            let mut next: Vec<_> = slot.iter().cloned().collect();
+            if let Some(existing) = next.iter_mut().find(|(existing_id, _)| *existing_id == id) {
+                existing.1 = requester;
             } else {
-                requesters.push((id, requester));
+                next.push((id, requester));
             }
+            let previous = std::mem::replace(&mut *slot, Arc::from(next));
+            released.requesters.push(previous);
         }
         {
             let mut windows = self.windows.borrow_mut();
@@ -295,12 +300,12 @@ impl RedrawRegistry {
     fn remove(&self, id: flui_platform::WindowId) -> ReleasedRedraw {
         let mut released = ReleasedRedraw::default();
         {
-            let mut requesters = self.requesters.lock();
-            if let Some(index) = requesters
-                .iter()
-                .position(|(existing_id, _)| *existing_id == id)
-            {
-                released.requesters.push(requesters.remove(index).1);
+            let mut slot = self.requesters.lock();
+            if let Some(index) = slot.iter().position(|(existing_id, _)| *existing_id == id) {
+                let mut next: Vec<_> = slot.iter().cloned().collect();
+                next.remove(index);
+                let previous = std::mem::replace(&mut *slot, Arc::from(next));
+                released.requesters.push(previous);
             }
         }
         {
@@ -313,14 +318,11 @@ impl RedrawRegistry {
     }
 
     fn take_all(&self) -> ReleasedRedraw {
-        let requesters = std::mem::take(&mut *self.requesters.lock())
-            .into_iter()
-            .map(|(_, requester)| requester)
-            .collect();
+        let previous = std::mem::replace(&mut *self.requesters.lock(), Arc::from([]));
         let windows = std::mem::take(&mut *self.windows.borrow_mut());
         ReleasedRedraw {
             windows,
-            requesters,
+            requesters: vec![previous],
         }
     }
 
@@ -339,14 +341,9 @@ struct FrameWakeHandle {
 impl FrameWakeHandle {
     fn wake_frame(&self) {
         self.needs_redraw.store(true, Ordering::Relaxed);
-        let requesters: Vec<Arc<dyn RedrawRequester>> = self
-            .redraw
-            .lock()
-            .iter()
-            .map(|(_, requester)| Arc::clone(requester))
-            .collect();
+        let requesters = Arc::clone(&*self.redraw.lock());
         let mut first = flui_foundation::panic::FirstPanic::new();
-        for redraw in requesters {
+        for (_, redraw) in requesters.iter() {
             first.contain(|| {
                 redraw.request_redraw();
                 tracing::trace!("wake_frame: platform window request_redraw sent");
@@ -378,7 +375,7 @@ pub(super) enum QuitNotification {
 /// UI runtime the host builds so their drags name one platform instance.
 #[derive(Clone)]
 pub(crate) struct PlatformDataTransfer {
-    pub(crate) source: Rc<dyn flui_platform::transfer::data::DragTransport>,
+    pub(crate) source: Rc<dyn flui_platform::transfer::DragTransport>,
     pub(crate) nonce: flui_platform::transfer::drag::ProcessNonce,
 }
 
@@ -1027,11 +1024,18 @@ impl AppRuntime {
     /// spawn, never here.
     pub(super) fn ensure_execution(&mut self) -> &Arc<ExecutionServices> {
         let host = self.pending_host_executors.take();
+        let owner_proxy = self.owner_platform.as_ref().map(|owner| owner.proxy());
         let services = self.execution.get_or_init(|| {
-            Arc::new(match host {
+            let services = match host {
                 Some(host) => ExecutionServices::with_host(host),
                 None => ExecutionServices::with_defaults(),
-            })
+            };
+            if let Some(proxy) = owner_proxy {
+                services.set_release_wake(Some(Arc::new(move || {
+                    let _ = proxy.wake();
+                })));
+            }
+            Arc::new(services)
         });
         *self.execution_slot.borrow_mut() = Some(Arc::downgrade(services));
         services
@@ -1163,20 +1167,14 @@ impl AppRuntime {
 
     /// The resolved execution services, if any. `None` before the first
     /// UI runtime install.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "production paths resolve through ensure_execution/start_service; \
-                      only tests read the resolved services back through this accessor"
-        )
-    )]
-    #[cfg_attr(
-        all(test, target_os = "android"),
-        expect(dead_code, reason = "execution accessor tests are excluded on Android")
-    )]
     pub(super) fn execution(&self) -> Option<&ExecutionServices> {
         self.execution.get().map(Arc::as_ref)
+    }
+
+    /// Cloned handle to the resolved execution services, for wiring hooks
+    /// outside the `APP_RUNTIME` borrow.
+    pub(super) fn execution_arc(&self) -> Option<Arc<ExecutionServices>> {
+        self.execution.get().cloned()
     }
 
     /// Shut down the execution services and **reset the slot**: stop
@@ -1215,6 +1213,7 @@ impl AppRuntime {
         // the next `run_*` stashes its own config's bundle if it has one.
         self.pending_host_executors = None;
         if let Some(services) = self.execution.take() {
+            services.set_release_wake(None);
             services.shutdown(deadline);
         }
     }
@@ -1283,6 +1282,84 @@ impl AppRuntime {
         .into_iter()
         .flatten()
         .min()
+    }
+
+    /// Number of durable application services still running on the IO lane.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn running_service_count(&mut self) -> usize {
+        self.application.service_registry.running_count()
+    }
+
+    /// Composes the application's unsettled causes at `now` across every resident
+    /// runtime and the runner's host half (background compute/IO work, host frame
+    /// and raster deadlines, text sizing, and pending quit or secondary-window turns).
+    ///
+    /// Returns `Err(DispatchError::Busy)` while a runtime is checked out.
+    pub(super) fn gather_unsettled(
+        &self,
+        now: web_time::Instant,
+        durable_services: usize,
+    ) -> Result<flui_runtime::settledness::UnsettledCauses, flui_runtime::owner::DispatchError>
+    {
+        use flui_protocol::wait::UnsettledReason;
+        use flui_runtime::settledness::UnsettledCauses;
+
+        let mut unsettled = UnsettledCauses::new(now);
+        self.installed_host
+            .logical()
+            .gather_unsettled(&mut unsettled)?;
+
+        // Background compute and transient IO work on the execution pools.
+        // Durable `Application::service` futures hold an IO slot for the entire
+        // app lifetime and are subtracted so they do not keep the app permanently
+        // unsettled.
+        if let Some(execution) = self.execution() {
+            let (compute, io) = execution.in_flight();
+            if compute > 0 || io > durable_services {
+                unsettled.outside(UnsettledReason::Background, None);
+            }
+        }
+
+        #[cfg(all(
+            not(target_os = "android"),
+            not(target_os = "ios"),
+            not(target_arch = "wasm32")
+        ))]
+        {
+            if let Some(at) = self
+                .installed_host
+                .native()
+                .frame_deadline(self.installed_host.logical())
+            {
+                if at <= now {
+                    unsettled.next_frame(UnsettledReason::FrameRequest, None);
+                } else {
+                    unsettled.deadline(UnsettledReason::FrameRequest, None, at);
+                }
+            }
+            if self.quit_notification == QuitNotification::Requested
+                || self.secondary_windows.has_pending()
+            {
+                unsettled.next_frame(UnsettledReason::OwedTurn, None);
+            }
+        }
+
+        if let Some(at) = self.raster_wake() {
+            if at <= now {
+                unsettled.next_frame(UnsettledReason::FrameRequest, None);
+            } else {
+                unsettled.deadline(UnsettledReason::FrameRequest, None, at);
+            }
+        }
+        if let Some(at) = self.installed_host.native().text_sizing_deadline() {
+            if at <= now {
+                unsettled.next_frame(UnsettledReason::Timer, None);
+            } else {
+                unsettled.deadline(UnsettledReason::Timer, None, at);
+            }
+        }
+
+        Ok(unsettled)
     }
 
     /// The raster work a window's own frame serves (its owed surface, the
@@ -1609,7 +1686,7 @@ impl AppRuntime {
     /// retirement outside the caller's borrow.
     pub(super) fn set_platform_data_transfer(
         &self,
-        source: Rc<dyn flui_platform::transfer::data::DragTransport>,
+        source: Rc<dyn flui_platform::transfer::DragTransport>,
     ) -> Option<PlatformDataTransfer> {
         self.platform_data_transfer
             .borrow_mut()
@@ -1891,6 +1968,7 @@ mod font_collection_tests {
     /// host-fed before the launch), launch a feed per request, build a new
     /// collection per request, or launch the feed with a wake that does not
     /// reach the loop.
+    #[test]
     fn the_runtime_launches_one_host_feed_for_every_ui_runtime() {
         let _ = take_parked_host_feeds();
         let mut runtime = AppRuntime::new();
@@ -1935,6 +2013,7 @@ mod font_collection_tests {
     /// The production launcher runs the feed on another thread and then
     /// calls the wake once, from that thread. Fails if the launcher feeds
     /// on the calling thread, which is the owner's.
+    #[test]
     fn the_host_feed_runs_off_the_owner_thread_and_wakes_once() {
         let (fonts, feed) = FontCollection::with_host_feed();
         let feed = feed_with_host(feed, host_fonts_from(&[PROBE_MONO_100]));
@@ -2009,6 +2088,7 @@ mod font_collection_tests {
     /// a locale accepted before the launch is lost, a new locale is not
     /// asked, an unchanged one is asked twice, or the change is not
     /// announced.
+    #[test]
     fn a_new_locale_asks_the_host_again_once() {
         let _ = take_parked_host_feeds();
         let mut runtime = AppRuntime::new();
@@ -2056,6 +2136,7 @@ mod font_collection_tests {
     /// asked with is not asked again, so the first preference snapshot does
     /// not ask twice. Fails if the panic escapes or ends the rescans, or the
     /// feed's own locale is asked again.
+    #[test]
     fn a_query_that_panics_leaves_later_locales_served() {
         let (fonts, feed) = FontCollection::with_host_feed();
         let order = feed_with_host(feed, host_fonts_from(&[PROBE_MONO_100])).run();
@@ -2080,6 +2161,7 @@ mod font_collection_tests {
     /// landing's wake; the thread ends when the runtime drops its end.
     /// Fails if a superseded locale is asked, the thread misses the newest,
     /// or it outlives the runtime's end.
+    #[test]
     fn the_feed_thread_asks_only_for_the_newest_locale() {
         let (fonts, feed) = FontCollection::with_host_feed();
         let feed = feed_with_host(feed, host_fonts_from(&[PROBE_MONO_100]));
@@ -2117,6 +2199,7 @@ mod font_collection_tests {
     /// contained on the feed's thread: the payload is never dropped, and the
     /// thread goes on serving locales. Fails if the thread drops a caught
     /// payload, which ends it, so the next locale is never asked.
+    #[test]
     fn a_wake_that_panics_leaves_the_feed_thread_serving() {
         struct PanicsWhenDropped;
         impl Drop for PanicsWhenDropped {
@@ -2154,6 +2237,7 @@ mod font_collection_tests {
     /// own, the newer locale stays the last one sent. Fails if the older
     /// read's locale is sent after the newer one, which the feed's thread,
     /// serving the newest request, would then install.
+    #[test]
     fn an_overtaken_preference_read_sends_nothing() {
         let _ = take_parked_host_feeds();
         let runtime = AppRuntime::new();
@@ -2186,6 +2270,7 @@ mod font_collection_tests {
     /// no UI runtime measured over it yet. Fails if the collection is kept,
     /// keeps a registered face, loses the host's, or its order stays at the
     /// feed's locale.
+    #[test]
     fn a_renewed_collection_keeps_the_hosts_faces_and_drops_the_registered() {
         let _ = take_parked_host_feeds();
         let mut runtime = AppRuntime::new();
@@ -2230,6 +2315,7 @@ mod font_collection_tests {
     /// Renewed before the feed lands, the fresh collection is the one the
     /// feed feeds, and the landing is announced as at a start. Fails if the
     /// feed feeds the earlier collection, or the landing goes unannounced.
+    #[test]
     fn a_collection_renewed_before_the_feed_lands_is_fed() {
         let _ = take_parked_host_feeds();
         let runtime = AppRuntime::new();
@@ -2253,6 +2339,7 @@ mod font_collection_tests {
     /// install on the earlier order panicked and left that order at the
     /// feed's locale: the fresh order is asked for it again. Fails if the
     /// fresh order follows the earlier order's locale instead.
+    #[test]
     fn a_renewed_order_follows_a_locale_whose_install_panicked() {
         let _ = take_parked_host_feeds();
         let mut runtime = AppRuntime::new();
@@ -2280,6 +2367,7 @@ mod font_collection_tests {
 
     /// Before the services resolve there is no collection to renew: the
     /// first UI runtime builds it.
+    #[test]
     fn nothing_is_renewed_before_the_services_resolve() {
         let runtime = AppRuntime::new();
         assert!(runtime.renew_font_collection().is_none());
@@ -2289,6 +2377,7 @@ mod font_collection_tests {
     /// tag: one the `Serve` carries, else one sent before it in the batch,
     /// else the locale the replaced order followed. Fails if the fresh order
     /// stays at the feed's locale, or a tag sent before it is dropped.
+    #[test]
     fn a_served_order_follows_the_owners_last_tag() {
         let fresh_order = || {
             let (_fonts, feed) = FontCollection::with_host_feed();
@@ -2346,6 +2435,7 @@ mod font_collection_tests {
     /// Two runtimes, as on two owner threads, each hold a collection of
     /// their own. Fails if the services share one collection between
     /// runtimes.
+    #[test]
     fn two_runtimes_hold_different_collections() {
         let one = AppRuntime::new();
         let two = AppRuntime::new();
@@ -2355,67 +2445,6 @@ mod font_collection_tests {
             &two.font_collection()
         ));
         let _ = take_parked_host_feeds();
-    }
-
-    #[test]
-    fn font_collection_contract() {
-        crate::table_test::run_table(
-            "font_collection_contract",
-            &[
-                (
-                    "the_runtime_launches_one_host_feed_for_every_ui_runtime",
-                    the_runtime_launches_one_host_feed_for_every_ui_runtime as fn(),
-                ),
-                (
-                    "the_host_feed_runs_off_the_owner_thread_and_wakes_once",
-                    the_host_feed_runs_off_the_owner_thread_and_wakes_once as fn(),
-                ),
-                (
-                    "a_new_locale_asks_the_host_again_once",
-                    a_new_locale_asks_the_host_again_once as fn(),
-                ),
-                (
-                    "a_query_that_panics_leaves_later_locales_served",
-                    a_query_that_panics_leaves_later_locales_served as fn(),
-                ),
-                (
-                    "the_feed_thread_asks_only_for_the_newest_locale",
-                    the_feed_thread_asks_only_for_the_newest_locale as fn(),
-                ),
-                (
-                    "a_wake_that_panics_leaves_the_feed_thread_serving",
-                    a_wake_that_panics_leaves_the_feed_thread_serving as fn(),
-                ),
-                (
-                    "an_overtaken_preference_read_sends_nothing",
-                    an_overtaken_preference_read_sends_nothing as fn(),
-                ),
-                (
-                    "two_runtimes_hold_different_collections",
-                    two_runtimes_hold_different_collections as fn(),
-                ),
-                (
-                    "a_renewed_collection_keeps_the_hosts_faces_and_drops_the_registered",
-                    a_renewed_collection_keeps_the_hosts_faces_and_drops_the_registered as fn(),
-                ),
-                (
-                    "a_collection_renewed_before_the_feed_lands_is_fed",
-                    a_collection_renewed_before_the_feed_lands_is_fed as fn(),
-                ),
-                (
-                    "nothing_is_renewed_before_the_services_resolve",
-                    nothing_is_renewed_before_the_services_resolve as fn(),
-                ),
-                (
-                    "a_served_order_follows_the_owners_last_tag",
-                    a_served_order_follows_the_owners_last_tag as fn(),
-                ),
-                (
-                    "a_renewed_order_follows_a_locale_whose_install_panicked",
-                    a_renewed_order_follows_a_locale_whose_install_panicked as fn(),
-                ),
-            ],
-        );
     }
 }
 

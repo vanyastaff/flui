@@ -10,7 +10,7 @@ use std::ops::Range;
 use std::sync::mpsc;
 
 use flui_foundation::panic::{catch, discard_payload};
-use flui_platform::text::spelling::{Misspelled, SpellChecker, Suggested};
+use flui_platform::text::spelling::{MisspelledReply, SpellChecker, SuggestedReply};
 
 /// What answers on the thread.
 pub(crate) trait Dictionary {
@@ -35,8 +35,8 @@ pub(crate) enum Words {
 }
 
 enum Request {
-    Check(String, Misspelled),
-    Suggest(String, Suggested),
+    Check(String, MisspelledReply),
+    Suggest(String, SuggestedReply),
     Learn(String),
 }
 
@@ -108,11 +108,11 @@ fn start(open: Open) -> Option<mpsc::SyncSender<Request>> {
 }
 
 impl SpellChecker for CheckerThread {
-    fn check(&self, text: String, answer: Misspelled) {
+    fn check(&self, text: String, answer: MisspelledReply) {
         self.send(Request::Check(text, answer));
     }
 
-    fn suggest(&self, word: String, answer: Suggested) {
+    fn suggest(&self, word: String, answer: SuggestedReply) {
         self.send(Request::Suggest(word, answer));
     }
 

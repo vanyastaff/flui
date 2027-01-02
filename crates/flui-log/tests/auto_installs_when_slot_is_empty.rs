@@ -7,11 +7,11 @@
 //! (one process per integration-test file) as well as under `cargo nextest`
 //! (one process per test).
 
-mod support;
+mod common;
 
+use common::HostSubscriber;
 use flui_log::config::LogConfig;
 use flui_log::ownership::{SubscriberOwnership, SubscriberPolicy};
-use support::HostSubscriber;
 
 #[test]
 fn auto_installs_the_platform_default_into_an_empty_slot() {

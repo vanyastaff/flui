@@ -28,6 +28,12 @@ impl SecondaryWindowQueue {
         std::mem::take(&mut *self.completions.borrow_mut())
     }
 
+    pub(in crate::app) fn has_pending(&self) -> bool {
+        self.completions
+            .try_borrow()
+            .is_ok_and(|pending| !pending.is_empty())
+    }
+
     /// Marks a drain as running, or `None` when one already is: a drain the
     /// current one reaches through user code returns at once.
     pub(super) fn begin_polling(&self) -> Option<PollingGuard<'_>> {

@@ -3,22 +3,22 @@
 use std::cell::RefCell;
 
 use flui_foundation::IdMint;
-use flui_platform::transfer::data::{
+use flui_platform::transfer::drag::OsDragEnd;
+use flui_platform::transfer::{
     DropConclusion, RepresentationIndex, TransferActions, TransferError, TransferLimits,
 };
-use flui_platform::transfer::drag::OsDragEnd;
 
 use super::super::session::tests::own_drag;
 use super::*;
 
 /// What one source heard.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Heard {
+enum SourceEvent {
     Began,
     Ended(OsDragEnd),
 }
 
-type Log = Rc<RefCell<Vec<Heard>>>;
+type Log = Rc<RefCell<Vec<SourceEvent>>>;
 
 #[derive(Clone, Copy, Debug)]
 enum Signal {
@@ -31,8 +31,8 @@ enum Signal {
 }
 
 const COPY: Option<TransferActions> = Some(TransferActions::COPY);
-const COPIED: Heard = Heard::Ended(OsDragEnd::Dropped(TransferActions::COPY));
-const CANCELLED: Heard = Heard::Ended(OsDragEnd::Cancelled);
+const COPIED: SourceEvent = SourceEvent::Ended(OsDragEnd::Dropped(TransferActions::COPY));
+const CANCELLED: SourceEvent = SourceEvent::Ended(OsDragEnd::Cancelled);
 
 fn press(session: u8) -> PressId {
     let mint = IdMint::<PressId>::new();
@@ -48,9 +48,9 @@ fn signal(lifts: &RefCell<Lifts<u8>>, session: u8, signal: Signal) -> Option<Log
         Signal::Lift => {
             let log = Log::default();
             let (began, ended) = (Rc::clone(&log), Rc::clone(&log));
-            let end = Box::new(move |end| ended.borrow_mut().push(Heard::Ended(end)));
+            let end = Box::new(move |end| ended.borrow_mut().push(SourceEvent::Ended(end)));
             let drag = Rc::new(own_drag(end));
-            let begin = Box::new(move || began.borrow_mut().push(Heard::Began));
+            let begin = Box::new(move || began.borrow_mut().push(SourceEvent::Began));
             let over = lifts.borrow_mut().asked(&session);
             for lift in over {
                 lift.drag.abandon();
@@ -61,7 +61,7 @@ fn signal(lifts: &RefCell<Lifts<u8>>, session: u8, signal: Signal) -> Option<Log
             return Some(log);
         }
         Signal::Begin => {
-            let hook = lifts.borrow_mut().begins(&session);
+            let hook = lifts.borrow_mut().on_session_started(&session);
             if let Some(hook) = hook {
                 hook();
             }
@@ -97,19 +97,19 @@ fn signal(lifts: &RefCell<Lifts<u8>>, session: u8, signal: Signal) -> Option<Log
 #[test]
 fn a_lift_is_a_drag_once_it_began() {
     use Signal::{Begin, End, Release, Retire, Return};
-    let cases: [(&[Signal], &[Heard]); 11] = [
-        (&[Begin, End(COPY)], &[Heard::Began, COPIED]),
-        (&[Begin, End(None)], &[Heard::Began, CANCELLED]),
+    let cases: [(&[Signal], &[SourceEvent]); 11] = [
+        (&[Begin, End(COPY)], &[SourceEvent::Began, COPIED]),
+        (&[Begin, End(None)], &[SourceEvent::Began, CANCELLED]),
         (&[Return], &[CANCELLED]),
         // The animation of a lift that began may still report the start it came from.
-        (&[Begin, Return], &[Heard::Began]),
-        (&[Begin, Return, End(COPY)], &[Heard::Began, COPIED]),
+        (&[Begin, Return], &[SourceEvent::Began]),
+        (&[Begin, Return, End(COPY)], &[SourceEvent::Began, COPIED]),
         (&[End(None)], &[CANCELLED]),
         (&[Release], &[CANCELLED]),
         // The finger that UIKit took: its release elsewhere is not one of the lift.
-        (&[Begin, Release, End(COPY)], &[Heard::Began, COPIED]),
+        (&[Begin, Release, End(COPY)], &[SourceEvent::Began, COPIED]),
         (&[Release, Return, End(None)], &[CANCELLED]),
-        (&[Begin, Retire], &[Heard::Began, CANCELLED]),
+        (&[Begin, Retire], &[SourceEvent::Began, CANCELLED]),
         (&[Retire], &[CANCELLED]),
     ];
     for (signals, heard) in cases {
@@ -143,12 +143,12 @@ fn each_hook_is_called_at_most_once_and_the_end_always() {
         }
         signal(&lifts, 1, Signal::Retire);
         for log in logs {
-            let heard = log.borrow();
+            let source_events = log.borrow();
             let shape = matches!(
-                heard[..],
-                [Heard::Ended(_)] | [Heard::Began, Heard::Ended(_)]
+                source_events[..],
+                [SourceEvent::Ended(_)] | [SourceEvent::Began, SourceEvent::Ended(_)]
             );
-            assert!(shape, "{signals:?}: {heard:?}");
+            assert!(shape, "{signals:?}: {source_events:?}");
         }
     }
 }
@@ -163,8 +163,8 @@ fn a_second_lift_ends_one_that_never_began_and_no_drag_under_way() {
     assert_eq!(*dropped.borrow(), [CANCELLED]);
     signal(&lifts, 3, Signal::Begin);
     signal(&lifts, 1, Signal::End(COPY));
-    assert_eq!(*carried.borrow(), [Heard::Began, COPIED]);
-    assert_eq!(*third.borrow(), [Heard::Began], "still carried");
+    assert_eq!(*carried.borrow(), [SourceEvent::Began, COPIED]);
+    assert_eq!(*third.borrow(), [SourceEvent::Began], "still carried");
 }
 
 #[test]
@@ -176,10 +176,14 @@ fn a_drop_on_a_window_of_the_application_is_concluded_after_the_session_ended() 
     target.dropped_here(TransferActions::MOVE);
     signal(&lifts, 1, Signal::End(Some(TransferActions::MOVE)));
     signal(&lifts, 1, Signal::Retire);
-    assert_eq!(*log.borrow(), [Heard::Began], "the target still reads");
+    assert_eq!(
+        *log.borrow(),
+        [SourceEvent::Began],
+        "the target still reads"
+    );
     target.concluded(DropConclusion::Taken);
-    let moved = Heard::Ended(OsDragEnd::Dropped(TransferActions::MOVE));
-    assert_eq!(*log.borrow(), [Heard::Began, moved]);
+    let moved = SourceEvent::Ended(OsDragEnd::Dropped(TransferActions::MOVE));
+    assert_eq!(*log.borrow(), [SourceEvent::Began, moved]);
 }
 
 /// UIKit asks again without a word of the lift it dropped, and is given nothing: the first is over.
@@ -214,8 +218,8 @@ fn a_move_whose_target_has_the_data_stays_one_as_the_window_goes() {
     target.dropped_here(TransferActions::MOVE);
     target.concluded(DropConclusion::Taken);
     signal(&lifts, 1, Signal::Retire);
-    let moved = Heard::Ended(OsDragEnd::Dropped(TransferActions::MOVE));
-    assert_eq!(*log.borrow(), [Heard::Began, moved]);
+    let moved = SourceEvent::Ended(OsDragEnd::Dropped(TransferActions::MOVE));
+    assert_eq!(*log.borrow(), [SourceEvent::Began, moved]);
 }
 
 /// UIKit says that the drop went as it was last answered, though the window took nothing.
@@ -227,7 +231,7 @@ fn a_drop_no_target_took_ends_cancelled() {
     let missed = Rc::clone(&lifts.borrow().0[0].drag);
     missed.missed_here();
     signal(&lifts, 1, Signal::End(Some(TransferActions::MOVE)));
-    assert_eq!(*log.borrow(), [Heard::Began, CANCELLED]);
+    assert_eq!(*log.borrow(), [SourceEvent::Began, CANCELLED]);
 }
 
 /// The source's window closes while the target of another window still reads the data.
@@ -248,13 +252,13 @@ fn a_target_reads_on_after_the_window_of_the_source_went() {
         let target = Rc::clone(&lifts.borrow().0[0].drag);
         target.dropped_here(TransferActions::MOVE);
         signal(&lifts, 1, Signal::Retire);
-        assert_eq!(*log.borrow(), [Heard::Began], "{conclusion:?}");
+        assert_eq!(*log.borrow(), [SourceEvent::Began], "{conclusion:?}");
         let read = target.serve(RepresentationIndex(0), TransferLimits::default());
         assert!(!matches!(read, Err(TransferError::SourceGone)), "{read:?}");
         if let Some(conclusion) = conclusion {
             target.concluded(conclusion);
         }
         drop(target);
-        assert_eq!(*log.borrow(), [Heard::Began, Heard::Ended(end)]);
+        assert_eq!(*log.borrow(), [SourceEvent::Began, SourceEvent::Ended(end)]);
     }
 }

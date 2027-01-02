@@ -197,7 +197,7 @@ DS10 добавляет глагол: тестер меняет логическ
 `paragraphs_shaped` не заводит второй счётчик того же события: он читает существующий
 `shaped` (`cfg(feature = "testing")`, его читают `testing::text_context_shapings` и
 `tests/shape_cache.rs`). Путь до окна: `flui-testing` включает фичу `testing` у
-`flui-painting` и читает `shaped` через существующий `UiRuntime::text_context_for_test`: у
+`flui-painting` и читает `shaped` через существующий `RuntimeProbe::text_context`: у
 UI runtime один `TextContext`, и презентации держат ручку на него же.
 
 `flui-view` не входит в список крейтов правила «Build what is accepted before designing

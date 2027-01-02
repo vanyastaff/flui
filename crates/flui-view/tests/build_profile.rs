@@ -181,11 +181,11 @@ impl StatelessView for Choice {
 
 /// A child the page hands on as the allocation it got.
 #[derive(Clone, StatelessView)]
-struct Kept {
+struct SharedChild {
     on_tap: Rc<dyn Fn()>,
 }
 
-impl StatelessView for Kept {
+impl StatelessView for SharedChild {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
         (self.on_tap)();
         Leaf
@@ -225,7 +225,7 @@ impl ViewState<Own> for OwnState {
 #[derive(Clone, StatefulView)]
 struct Page {
     handle: Rc<OnceCell<RebuildHandle>>,
-    kept: BoxedView,
+    shared_child: BoxedView,
     own: Own,
 }
 
@@ -258,7 +258,7 @@ impl ViewState<Page> for PageState {
             .boxed(),
             Declines.boxed(),
             Choice::One.boxed(),
-            view.kept.clone(),
+            view.shared_child.clone(),
             view.own.clone().boxed(),
         ])
     }
@@ -275,7 +275,7 @@ impl Window {
             binding: binding(),
             page: Page {
                 handle: Rc::default(),
-                kept: Kept {
+                shared_child: SharedChild {
                     on_tap: Rc::new(|| ()),
                 }
                 .boxed(),
@@ -385,7 +385,7 @@ fn a_view_handed_on_as_it_was_is_a_skip() {
     let window = Window::mounted();
     let profile = window.profile();
     window.rebuild();
-    let kept = only(&profile, "Kept");
+    let kept = only(&profile, "SharedChild");
     assert_eq!((kept.builds, kept.skips), (0, 1));
     assert_eq!(kept.uncompared, CreationSite::KEPT.then_some("on_tap"));
 }

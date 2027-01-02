@@ -12,9 +12,9 @@ use flui_view::BoxedView;
 use flui_view::ViewExt;
 use flui_view::{ConfiguredView, RenderObjectContext, ViewSeq};
 
+use crate::generic_render_view::generic_render_view_element;
 use crate::interaction::hidden_scope::HiddenScope;
 use crate::localization::{Directionality, resolve_alignment};
-use crate::support::generic_render_view_element;
 
 /// The stack of these values where `ctx` stands. The reading direction is read also where the
 /// alignment does not need it: it says which edge the `start` of a positioned child is.
@@ -240,7 +240,8 @@ where
         // as Flutter's `IndexedStack` wraps each child in a `_VisibilityScope`.
         self.children.for_each(|index, child| {
             let hidden = self.index != Some(index);
-            visitor(&HiddenScope::new(hidden, child.clone()).boxed());
+            let scope = HiddenScope::new(hidden, child.clone()).boxed();
+            visitor(&scope.in_place_of(child));
         });
     }
 }

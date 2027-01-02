@@ -16,10 +16,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::shelf::{Look, Next, Point, Shelf, Shell};
-use super::wanted::{IconNumber, Wanted};
+use super::wanted::{IconNumber, WantedIcons};
 use super::{Popup, StatusThread, WindowsStatusArea, menu_text, point_of, shown_text, size_u32};
 use crate::status_icon::{
-    Presence, StatusArea as _, StatusDrawing, StatusFeed, StatusIconId, StatusPicture, Told,
+    ChoiceReport, Presence, StatusArea as _, StatusDrawing, StatusFeed, StatusIconId, StatusPicture,
 };
 
 const HERE: Point = Point { x: 10, y: 20 };
@@ -121,7 +121,7 @@ impl Shell for Scripted {
 /// The icons of an application and the shell they are shown to.
 struct Run {
     script: Scripted,
-    wanted: Arc<Wanted<()>>,
+    wanted_icons: Arc<WantedIcons<()>>,
     shelf: Rc<Shelf<Scripted, ()>>,
 }
 
@@ -129,12 +129,12 @@ impl Run {
     fn new() -> Self {
         let script = Scripted::default();
         script.0.borrow_mut().side = 16;
-        let wanted = Arc::new(Wanted::new());
-        let shelf = Rc::new(Shelf::new(script.clone(), Arc::clone(&wanted)));
-        wanted.listen(());
+        let wanted_icons = Arc::new(WantedIcons::new());
+        let shelf = Rc::new(Shelf::new(script.clone(), Arc::clone(&wanted_icons)));
+        wanted_icons.listen(());
         Self {
             script,
-            wanted,
+            wanted_icons,
             shelf,
         }
     }
@@ -146,7 +146,7 @@ impl Run {
     fn show(&self, name: &str, drawing: StatusDrawing) -> (IconNumber, StatusFeed) {
         let feed = StatusFeed::for_test();
         let id = StatusIconId::try_new(name).expect("a name");
-        let (number, _) = (self.wanted.add(&id, drawing, feed.clone())).expect("wanted");
+        let (number, _) = (self.wanted_icons.add(&id, drawing, feed.clone())).expect("wanted");
         self.follow();
         (number, feed)
     }
@@ -177,9 +177,9 @@ fn with_default() -> MenuPicture {
 
 fn chosen(feed: &StatusFeed) -> Vec<MenuEntryId> {
     (feed.take().0.into_iter())
-        .filter_map(|told| match told {
-            Told::Chosen { id, .. } => Some(id),
-            Told::Missed(_) => None,
+        .filter_map(|choice_report| match choice_report {
+            ChoiceReport::Chosen { id, .. } => Some(id),
+            ChoiceReport::Missed(_) => None,
         })
         .collect()
 }
@@ -190,8 +190,11 @@ fn an_icon_changed_many_times_before_it_is_drawn_is_drawn_once() {
     let (number, feed) = run.show("app", drawing("one", plain()));
     assert_eq!(run.script.said(), ["add one 16"]);
     assert_eq!(feed.take_presence(), Some(Presence::Shown));
-    assert_eq!(run.wanted.redraw(number, drawing("two", plain())), Some(()));
-    let again = run.wanted.redraw(number, drawing("three", plain()));
+    assert_eq!(
+        run.wanted_icons.redraw(number, drawing("two", plain())),
+        Some(())
+    );
+    let again = run.wanted_icons.redraw(number, drawing("three", plain()));
     assert_eq!(again, None, "the thread knows already");
     run.follow();
     assert_eq!(run.script.said(), ["change three 16"]);
@@ -207,7 +210,7 @@ fn an_icon_shown_again_at_once_stays_on_the_taskbar_and_tells_the_new_item() {
     let (number, first) = run.show("app", drawing("one", plain()));
     run.script.said();
     assert_eq!(first.take_presence(), Some(Presence::Shown));
-    run.wanted.remove(number);
+    run.wanted_icons.remove(number);
     let (again, second) = run.show("app", drawing("two", with_default()));
     assert_eq!(
         again, number,
@@ -233,7 +236,7 @@ fn icons_go_as_the_application_is_done_with_them() {
     let run = Run::new();
     run.show("app", drawing("one", plain()));
     run.script.said();
-    run.wanted.finish();
+    run.wanted_icons.finish();
     assert_eq!(run.shelf.follow(), Next::End);
     assert_eq!(run.script.said(), ["remove"]);
 }
@@ -338,13 +341,13 @@ fn an_icon_changes_and_goes_under_its_open_menu() {
     let run = Run::new();
     let (number, feed) = run.show("app", drawing("one", plain()));
     run.script.said();
-    let (shelf, wanted) = (Rc::clone(&run.shelf), Arc::clone(&run.wanted));
+    let (shelf, wanted_icons) = (Rc::clone(&run.shelf), Arc::clone(&run.wanted_icons));
     let script = run.script.clone();
     let pick: OpenMenu = Box::new(move |menu| {
-        wanted.redraw(number, drawing("two", plain()));
+        wanted_icons.redraw(number, drawing("two", plain()));
         assert_eq!(shelf.follow(), Next::Listen);
         assert_eq!(script.said(), ["open", "change two 16"]);
-        wanted.remove(number);
+        wanted_icons.remove(number);
         assert_eq!(shelf.follow(), Next::Listen);
         assert_eq!(script.said(), ["remove", "close"]);
         Some(menu.entries()[0].id)
@@ -361,12 +364,12 @@ fn an_icon_shown_again_under_an_open_menu_closes_it() {
     let run = Run::new();
     let (number, _first) = run.show("app", drawing("one", plain()));
     run.script.said();
-    let (shelf, wanted) = (Rc::clone(&run.shelf), Arc::clone(&run.wanted));
+    let (shelf, wanted_icons) = (Rc::clone(&run.shelf), Arc::clone(&run.wanted_icons));
     let script = run.script.clone();
     let pick: OpenMenu = Box::new(move |_| {
-        wanted.remove(number);
+        wanted_icons.remove(number);
         let id = StatusIconId::from_static("app");
-        let shown = wanted.add(&id, drawing("two", plain()), StatusFeed::for_test());
+        let shown = wanted_icons.add(&id, drawing("two", plain()), StatusFeed::for_test());
         assert_eq!(shown.expect("the thread runs").0, number);
         assert_eq!(shelf.follow(), Next::Listen);
         assert_eq!(script.said(), ["open", "close", "change two 16"]);
@@ -432,8 +435,8 @@ fn the_icons_window_is_not_closed_by_others_and_its_end_is_told() {
             std::thread::sleep(Duration::from_millis(5));
         }
     };
-    within("a window", &|| thread.wanted.window().is_some());
-    let window = thread.wanted.window().expect("listening").window();
+    within("a window", &|| thread.wanted_icons.window().is_some());
+    let window = thread.wanted_icons.window().expect("listening").window();
     let send = |message| {
         // SAFETY: a message without a pointer, to a window of this process.
         unsafe { SendMessageW(window, message, None, None) };

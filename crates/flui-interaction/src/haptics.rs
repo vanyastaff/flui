@@ -111,7 +111,7 @@ enum Play {
 }
 
 #[derive(Clone)]
-struct Queued {
+struct QueuedHaptic {
     ticket: HapticTicket,
     deadline: EventTime,
     request: HapticRequest,
@@ -153,7 +153,7 @@ struct State {
     visible: Cell<bool>,
     closed: Cell<bool>,
     tickets: IdMint<NonZeroU64>,
-    queue: RefCell<VecDeque<Queued>>,
+    queue: RefCell<VecDeque<QueuedHaptic>>,
     mailbox: RefCell<VecDeque<Entry>>,
     observers: RefCell<Vec<Slot>>,
     registrations: IdMint<NonZeroU64>,
@@ -225,8 +225,8 @@ impl Drop for StagedOutcomes<'_> {
         // queued request here and merge in ticket order so nothing strands in
         // `queue`.
         if state.suppressed() {
-            let queued = std::mem::take(&mut *state.queue.borrow_mut());
-            staged.extend(queued.into_iter().map(|entry| Entry {
+            let queued_haptics = std::mem::take(&mut *state.queue.borrow_mut());
+            staged.extend(queued_haptics.into_iter().map(|entry| Entry {
                 ticket: entry.ticket,
                 outcome: HapticOutcome::Suppressed,
                 delivered: Vec::new(),
@@ -337,14 +337,14 @@ impl State {
             return self.play_now(&play, &request);
         };
         let ticket = HapticTicket::new(ordinal);
-        self.queue.borrow_mut().push_back(Queued {
+        self.queue.borrow_mut().push_back(QueuedHaptic {
             ticket,
             deadline,
             request,
             play,
         });
         struct RollbackQueued<'a> {
-            queue: &'a RefCell<VecDeque<Queued>>,
+            queue: &'a RefCell<VecDeque<QueuedHaptic>>,
             ticket: HapticTicket,
             armed: bool,
         }
@@ -376,7 +376,7 @@ impl State {
     /// no outcome resolved before it, and its request and those behind it
     /// stay queued. Requests a backend call queues stay behind for the next
     /// pass.
-    fn resolve(&self, mut resolve: impl FnMut(&Queued) -> Option<HapticOutcome>) {
+    fn resolve(&self, mut resolve: impl FnMut(&QueuedHaptic) -> Option<HapticOutcome>) {
         let tickets: Vec<HapticTicket> = self.queue.borrow().iter().map(|e| e.ticket).collect();
         for ticket in tickets {
             // Cloned out, so no borrow is held while a backend runs.
@@ -809,7 +809,13 @@ impl HapticsHost {
     /// the cut waits for the next frame or its deadline.
     #[must_use]
     pub fn frame_cut(&self) -> HapticCut {
-        HapticCut(self.state.queue.borrow().back().map(|queued| queued.ticket))
+        HapticCut(
+            self.state
+                .queue
+                .borrow()
+                .back()
+                .map(|queued_haptic| queued_haptic.ticket),
+        )
     }
 
     /// The frame cut at `cut` was presented: every request of the cut whose

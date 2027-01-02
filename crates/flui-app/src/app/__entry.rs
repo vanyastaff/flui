@@ -71,7 +71,7 @@ pub const fn join<T: Copy, const N: usize>(parts: &[&[T]], fill: T) -> [T; N] {
 /// Record `declarations` for the runs started on this thread until the
 /// returned value drops, at the end of the entry function: a run reads them
 /// as it starts when its `Application` declares nothing itself.
-pub fn declare(declarations: OpenDeclarations) -> Declared {
+pub fn declare(declarations: OpenDeclarations) -> DeclarationRecord {
     let previous = match crate::app::runner::swap_entry_declarations(Some(declarations)) {
         Ok(previous) => Restore::Previous(previous),
         Err(_busy) => {
@@ -82,7 +82,7 @@ pub fn declare(declarations: OpenDeclarations) -> Declared {
             Restore::Nothing
         }
     };
-    Declared {
+    DeclarationRecord {
         previous,
         _owner_thread: std::marker::PhantomData,
     }
@@ -90,14 +90,14 @@ pub fn declare(declarations: OpenDeclarations) -> Declared {
 
 /// The record [`declare`] made, undone when it drops.
 #[must_use = "the declarations last while this value lives"]
-pub struct Declared {
+pub struct DeclarationRecord {
     /// What drop puts back.
     previous: Restore,
     /// The record lives on the thread that made it.
     _owner_thread: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
-/// What a [`Declared`] puts back when it drops.
+/// What a [`DeclarationRecord`] puts back when it drops.
 enum Restore {
     /// Nothing was recorded, so nothing is undone.
     Nothing,
@@ -105,13 +105,13 @@ enum Restore {
     Previous(Option<OpenDeclarations>),
 }
 
-impl std::fmt::Debug for Declared {
+impl std::fmt::Debug for DeclarationRecord {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Declared").finish_non_exhaustive()
+        f.debug_struct("DeclarationRecord").finish_non_exhaustive()
     }
 }
 
-impl Drop for Declared {
+impl Drop for DeclarationRecord {
     fn drop(&mut self) {
         if let Restore::Previous(previous) = std::mem::replace(&mut self.previous, Restore::Nothing)
             && crate::app::runner::swap_entry_declarations(previous).is_err()

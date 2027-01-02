@@ -36,7 +36,7 @@ pub(crate) use self::scope::Scope;
 pub(crate) use self::to_surface::ToSurface;
 
 pub(crate) use self::followers::PaintOrder;
-use self::followers::{Unattached, Unresolved};
+use self::followers::{UnattachedNode, UnresolvedReason};
 use self::links::{Map, Moment, layer_links, standing};
 use super::bounds::SlotRuns;
 use super::content::{Entry, EntryIndex};
@@ -60,7 +60,7 @@ struct OpenEffect<'v> {
     /// The map from that space to the surface.
     under: ToSurface,
     /// The map a follower resolved to, `None` for any other layer.
-    resolution: Option<Result<Matrix4, Unresolved>>,
+    resolution: Option<Result<Matrix4, UnresolvedReason>>,
 }
 
 /// Reads one version's geometry.
@@ -160,21 +160,21 @@ impl<'v> Geometry<'v> {
         key: NodeKey,
         out: &mut Links<'v>,
         nesting: usize,
-    ) -> Result<(), Unattached> {
+    ) -> Result<(), UnattachedNode> {
         // Each node on the way up with its record, read once.
         let mut path: SmallVec<[(NodeKey, &'v NodeRecord); 16]> = SmallVec::new();
         let mut at = key;
-        let mut record = self.version.record(at).ok_or(Unattached)?;
+        let mut record = self.version.record(at).ok_or(UnattachedNode)?;
         loop {
             path.push((at, record));
             let Some(parent) = record.parent() else {
                 break;
             };
             at = parent;
-            record = self.version.record(at).ok_or(Unattached)?;
+            record = self.version.record(at).ok_or(UnattachedNode)?;
         }
         if at != self.version.root {
-            return Err(Unattached);
+            return Err(UnattachedNode);
         }
         // The root's placement offsets the whole scene, as `flatten` draws it.
         out.push(Link::Translate(record.placement().offset()));
@@ -253,7 +253,7 @@ impl<'v> Geometry<'v> {
         at: Address,
         out: &mut Links<'v>,
         nesting: usize,
-        resolution: Option<Result<Matrix4, Unresolved>>,
+        resolution: Option<Result<Matrix4, UnresolvedReason>>,
     ) {
         let follows = matches!(layer, Layer::Follower(_))
             .then(|| resolution.unwrap_or_else(|| self.resolve(at, nesting)));

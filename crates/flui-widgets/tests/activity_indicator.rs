@@ -5,19 +5,15 @@
 //! the indicator's life, and the static frame without ticks.
 //!
 //! A row mounts the indicator on the scenario tester, whose first frame anchors the repeating
-//! run at virtual time zero, and reads the arc from the frame's draw list. The rows that read
-//! the animation registry they own stay on the old host: an owner counted or withdrawn on
-//! unmount, a registry swapped mid-run or across a `TickerMode`, the session ended under a
-//! run. So do the rows that need what the tester does not give: a tree with no clock above it
-//! (the tester's runtime installs one above every root), ten hours of clock (the tester moves
-//! it in frames), the content version of a recorded scene, a render object's repaint source.
+//! run at virtual time zero, and reads the arc from the frame's draw list. A day of clock comes from
+//! a registry the test ticks itself, since the tester moves the window's clock in frames.
 
-use flui_animation::__runtime::VsyncDriver;
+use flui_animation::__runtime::AnimationRegistryDriver;
 use flui_view::LifecycleContext;
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::time::Duration;
 
-use flui_animation::Vsync;
+use flui_animation::AnimationRegistry;
 use flui_foundation::geometry::Size;
 use flui_painting::DrawOp;
 use flui_platform::{MotionPreference, SystemPreferences};
@@ -27,7 +23,7 @@ use flui_rendering::layout::Mounted;
 use flui_testing::a11y::Role;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{HeldPointer, Tester, find};
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 use flui_view::{IntoView, SignalWriteExt, ViewExt};
 use flui_widgets::{
     ActivityIndicator, Alternative, Center, ControlSpec, GestureAlternatives, RefreshController,
@@ -35,31 +31,10 @@ use flui_widgets::{
     SizedBox, TickerMode,
 };
 
-use crate::common::{LaidOut, lay_out_animated, loose, tight};
+use crate::common::in_window;
 
 fn ms(value: u64) -> Duration {
     Duration::from_millis(value)
-}
-
-/// Every arc the last frame shows, as `(start, sweep)` in radians.
-fn arcs(laid: &LaidOut) -> Vec<(f64, f64)> {
-    laid.draw_ops()
-        .into_iter()
-        .filter_map(|command| match command.op {
-            DrawOp::Arc {
-                start_angle,
-                sweep_angle,
-                ..
-            } => Some((start_angle, sweep_angle)),
-            _ => None,
-        })
-        .collect()
-}
-
-fn only_arc(laid: &LaidOut) -> (f64, f64) {
-    let arcs = arcs(laid);
-    assert_eq!(arcs.len(), 1, "one indicator paints one arc: {arcs:?}");
-    arcs[0]
 }
 
 /// `view` laid out under loose 200 × 200 constraints at the window's top-left corner.
@@ -67,9 +42,20 @@ fn shown(view: impl IntoView) -> Tester {
     Tester::mount(Constrain::loose(Size::new(200.0, 200.0)).child(view))
 }
 
+/// Shows `view` in place of what the window shows, as [`shown`] does.
+fn show(t: &mut Tester, view: impl IntoView) {
+    t.replace_root(Constrain::loose(Size::new(200.0, 200.0)).child(view));
+}
+
 /// One indicator, its run anchored by the first frame.
 fn spinning() -> Tester {
     shown(Center::new().child(ActivityIndicator::new()))
+}
+
+/// Ends a test whose indicator still spins: an endless run never settles, so it goes first.
+fn take_away(mut t: Tester) {
+    show(&mut t, SizedBox::shrink());
+    t.finish();
 }
 
 /// Every arc the window presented last, as `(start, sweep)` in radians.
@@ -118,7 +104,7 @@ fn expected_rotation(t: Duration) -> f64 {
 /// is five times as far.
 const NEAR: f64 = 0.01;
 
-/// Added to the first time asked of a [`LaidOut`], so that the tick for it is there.
+/// Added to the first time asked of a run that a later frame anchors, so that the tick for it is there.
 const TICK_DUE: Duration = Duration::from_micros(200);
 
 fn assert_angle(actual: f64, expected_degrees: f64, what: &str) {
@@ -129,18 +115,6 @@ fn assert_angle(actual: f64, expected_degrees: f64, what: &str) {
         difference < NEAR,
         "{what}: start {actual} rad, expected {expected_degrees}° ({expected} rad)"
     );
-}
-
-/// Mounts one indicator and drives its first tick, which anchors the
-/// repeating run at virtual time zero.
-fn indicator(vsync: &Vsync) -> LaidOut {
-    let mut laid = lay_out_animated(
-        VsyncScope::new(vsync.clone(), Center::new().child(ActivityIndicator::new())),
-        loose(200.0),
-        vsync.clone(),
-    );
-    laid.pump_for(Duration::ZERO);
-    laid
 }
 
 #[test]
@@ -170,6 +144,7 @@ fn arc_at_published_times() {
             _ => {}
         }
     }
+    take_away(t);
 }
 
 #[test]
@@ -183,45 +158,51 @@ fn sweep_grows_then_shrinks() {
     assert!((sweeps[0] - 0.1 * TAU).abs() < 1e-9, "starts at 10 %");
     assert!(sweeps[..=6].windows(2).all(|w| w[0] < w[1]), "{sweeps:?}");
     assert!(sweeps[6..].windows(2).all(|w| w[0] > w[1]), "{sweeps:?}");
+    take_away(t);
 }
 
 #[test]
 fn registry_migration_preserves_the_painted_phase() {
-    let vsync = Vsync::new();
-    let mut laid = indicator(&vsync);
-    laid.pump_for(ms(1200) + TICK_DUE);
-    let before = only_arc(&laid);
-    let kept = |laid: &LaidOut, what| {
-        let arc = only_arc(laid);
+    let mut t = shown(SizedBox::shrink());
+    let animation_registry = t.platform().animation_registry();
+    let under = |animation_registry: &AnimationRegistry| {
+        AnimationRegistryScope::new(
+            animation_registry.clone(),
+            Center::new().child(ActivityIndicator::new()),
+        )
+    };
+    show(&mut t, under(&animation_registry));
+    t.pump_for(Duration::ZERO);
+    t.pump_for(ms(1200) + TICK_DUE);
+    let before = the_arc(&mut t);
+    let kept = |t: &mut Tester, what| {
+        let arc = the_arc(t);
         assert_angle(arc.0, expected_rotation(ms(1200)), what);
         assert!((arc.1 - before.1).abs() < NEAR, "{what}: {arc:?}");
     };
-    let driver = VsyncDriver::new();
-    let next = driver.vsync().clone();
-    laid.pump_widget(VsyncScope::new(
-        next,
-        Center::new().child(ActivityIndicator::new()),
-    ));
-    assert!(vsync.is_empty());
-    kept(&laid, "under the new registry");
+    let driver = AnimationRegistryDriver::new();
+    show(&mut t, under(driver.registry()));
+    assert!(animation_registry.is_empty());
+    kept(&mut t, "under the new registry");
     driver.tick_all(
         &flui_animation::MotionClock::new().frame(std::time::Duration::from_secs_f64(50.0)),
     );
-    laid.pump_for(Duration::ZERO);
-    kept(&laid, "after its first tick");
+    t.pump_for(Duration::ZERO);
+    kept(&mut t, "after its first tick");
     driver.tick_all(
         &flui_animation::MotionClock::new().frame(std::time::Duration::from_secs_f64(50.6)),
     );
-    laid.pump_for(Duration::ZERO);
+    t.pump_for(Duration::ZERO);
     assert_angle(
-        only_arc(&laid).0,
+        the_arc(&mut t).0,
         expected_rotation(ms(1800)),
         "after migration",
     );
+    take_away(t);
 }
 
 #[test]
-fn zero_dt() {
+fn frame_without_elapsed_time_keeps_the_arc() {
     let mut t = spinning();
     t.pump_for(ms(700));
     let before = the_arc(&mut t);
@@ -233,75 +214,79 @@ fn zero_dt() {
         );
     }
     assert_eq!(the_arc(&mut t), before, "no time, no motion");
+    take_away(t);
 }
 
 #[test]
 fn indicator_ticks_preserve_surrounding_paint_content() {
-    use flui_painting::styling::Color;
-    use flui_widgets::ColoredBox;
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(
-        VsyncScope::new(
-            vsync.clone(),
-            Row::new((
-                SizedBox::new(160.0, 200.0).child(ColoredBox::new(Color::RED)),
-                ActivityIndicator::new(),
-            )),
-        ),
-        tight(200.0, 200.0),
-        vsync,
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
+    use flui_widgets::CustomPaint;
+
+    /// Counts how many times what stands beside the indicator is recorded.
+    #[derive(Debug)]
+    struct Counted(Rc<Cell<usize>>);
+
+    impl CustomPainter for Counted {
+        fn paint(&self, _ctx: &mut CustomPaintContext<'_>) {
+            self.0.set(self.0.get() + 1);
+        }
+
+        fn should_repaint(&self, _old: &dyn CustomPainter) -> bool {
+            true
+        }
+    }
+
+    let recorded = Rc::new(Cell::new(0));
+    let mut t = in_window(
+        Row::new((
+            CustomPaint::new()
+                .painter(Counted(Rc::clone(&recorded)))
+                .child(SizedBox::new(160.0, 200.0)),
+            ActivityIndicator::new(),
+        )),
+        200,
+        200,
     );
     // The tree paints the arc anew at each tick; the raster side would leave the whole scene be.
-    slow_down(&laid);
-    laid.pump_for(Duration::ZERO);
-    // The red box is the first run the scene records, in paint order; a tick
-    // that keeps the boundary's content keeps that run, which a recording
-    // again would give a new content version.
-    fn first_run(
-        version: &flui_layer::SceneVersion,
-        node: flui_layer::SceneNodeId,
-    ) -> Option<flui_layer::ContentVersion> {
-        version
-            .node(node)?
-            .content()
-            .entries()
-            .iter()
-            .find_map(|entry| match entry {
-                flui_layer::Entry::Chunk { chunk, .. } => Some(chunk.version()),
-                flui_layer::Entry::Slot { node, .. } => first_run(version, *node),
-                flui_layer::Entry::Effect { .. } => None,
-            })
-    }
-    let surrounding_content = |laid: &LaidOut| {
-        let version = laid.sink().version().expect("painted scene");
-        first_run(version, version.root())
-            .expect("the presentation's root paints the surrounding box")
-    };
-    let original = surrounding_content(&laid);
-    let mut previous_arc = only_arc(&laid);
+    slow_down(&mut t);
+    t.pump_for(Duration::ZERO);
+    let original = recorded.get();
+    assert!(original > 0, "the painter beside the indicator ran");
+    let mut previous_arc = the_arc(&mut t);
     for elapsed in [ms(300), ms(900), ms(1500)] {
-        laid.pump_for(elapsed);
-        let current_arc = only_arc(&laid);
+        t.pump_for(elapsed);
+        let current_arc = the_arc(&mut t);
         assert_ne!(current_arc, previous_arc, "the indicator actually moves");
         assert_eq!(
-            surrounding_content(&laid),
+            recorded.get(),
             original,
-            "an indicator tick keeps the surrounding boundary's recorded content"
+            "an indicator tick records nothing of what stands beside it"
         );
         previous_arc = current_arc;
     }
+    take_away(t);
 }
 
 #[test]
 fn a_day_later() {
-    let vsync = Vsync::new();
-    let mut laid = indicator(&vsync);
-    laid.pump_for(ms(1800) + TICK_DUE);
-    let before = only_arc(&laid);
-    // More than a day, as whole a number of cycles as of the display's ticks: the same frame,
-    // nothing accumulated.
-    laid.pump_for(Duration::from_secs(100_002));
-    let (start, sweep) = only_arc(&laid);
+    let driver = AnimationRegistryDriver::new();
+    let mut t = shown(AnimationRegistryScope::new(
+        driver.registry().clone(),
+        Center::new().child(ActivityIndicator::new()),
+    ));
+    let mut clock = flui_animation::MotionClock::new();
+    let mut at = |time: Duration| {
+        driver.tick_all(&clock.frame(time));
+        t.pump();
+        the_arc(&mut t)
+    };
+    at(Duration::ZERO);
+    let before = at(ms(1800));
+    // More than a day, a whole number of cycles: the same frame, nothing accumulated.
+    let (start, sweep) = at(ms(1800) + Duration::from_secs(100_002));
     assert_angle(start, expected_rotation(ms(1800)), "a day later");
     assert!(
         (start - before.0)
@@ -310,6 +295,8 @@ fn a_day_later() {
             < 1e-6
     );
     assert!((sweep - before.1).abs() < 1e-6, "{sweep} vs {}", before.1);
+    show(&mut t, SizedBox::shrink());
+    t.finish();
 }
 
 #[test]
@@ -321,6 +308,7 @@ fn announced_as_a_loading_spinner() {
         Some("Loading"),
         "the indicator's label"
     );
+    take_away(t);
 }
 
 mod reduced_motion_keeps_visible_loading_without_continuation {
@@ -338,53 +326,49 @@ mod reduced_motion_keeps_visible_loading_without_continuation {
     }
 
     fn policy_case(initially_reduced: bool) {
-        let vsync = Vsync::new();
-        let mut laid = lay_out_animated(
-            VsyncScope::new(vsync.clone(), SizedBox::shrink()),
-            loose(200.0),
-            vsync.clone(),
-        );
-        laid.set_motion_override(if initially_reduced {
+        let mut t = shown(SizedBox::shrink());
+        let animation_registry = t.platform().animation_registry();
+        t.platform().set_motion(if initially_reduced {
             MotionOverride::Reduce
         } else {
             MotionOverride::Full
         });
-        laid.pump_widget(VsyncScope::new(
-            vsync.clone(),
+        t.replace_root(AnimationRegistryScope::new(
+            animation_registry.clone(),
             Center::new().child(ActivityIndicator::new()),
         ));
-        laid.pump_for(Duration::ZERO);
+        t.pump_for(Duration::ZERO);
         if !initially_reduced {
-            laid.pump_for(ms(300));
-            laid.set_motion_override(MotionOverride::Reduce);
-            laid.pump_for(Duration::ZERO);
+            t.pump_for(ms(300));
+            t.platform().set_motion(MotionOverride::Reduce);
+            t.pump_for(Duration::ZERO);
         }
-        let stopped = only_arc(&laid);
+        let stopped = the_arc(&mut t);
         assert!(stopped.1 > 0.0, "static loading stays visible");
-        laid.pump_for(ms(350));
-        assert_eq!(only_arc(&laid), stopped, "Reduce stops visible motion");
+        t.pump_for(ms(350));
+        assert_eq!(the_arc(&mut t), stopped, "Reduce stops visible motion");
         assert!(
-            !vsync.has_running(),
+            !animation_registry.has_running(),
             "a parked indicator needs no continuation"
         );
-        laid.enable_semantics();
-        laid.tick();
-        let tree = laid.a11y_tree().expect("semantics enabled");
+        t.pump_for(Duration::ZERO);
+        let tree = t.platform().accessibility_tree();
         let node = tree
             .find_by_label("Loading")
             .expect("loading label retained");
         assert_eq!(node.role(), Role::ProgressIndicator);
         assert_eq!(node.value(), None, "unknown work has no percentage");
-        laid.set_motion_override(MotionOverride::Full);
-        laid.pump_for(Duration::ZERO);
-        let resumed = only_arc(&laid);
-        laid.pump_for(ms(300));
-        assert_ne!(only_arc(&laid), resumed, "Full resumes visible motion");
-        laid.pump_widget(VsyncScope::new(vsync.clone(), SizedBox::shrink()));
+        t.platform().set_motion(MotionOverride::Full);
+        t.pump_for(Duration::ZERO);
+        let resumed = the_arc(&mut t);
+        t.pump_for(ms(300));
+        assert_ne!(the_arc(&mut t), resumed, "Full resumes visible motion");
+        show(&mut t, SizedBox::shrink());
         assert!(
-            vsync.is_empty(),
+            animation_registry.is_empty(),
             "unmount releases the parked or resumed owner"
         );
+        t.finish();
     }
 }
 
@@ -393,12 +377,12 @@ struct KeyedIndicator {
     isolated: bool,
     #[view(key)]
     key: flui_view::GlobalKey<KeyedIndicatorState>,
-    registry: std::rc::Rc<std::cell::RefCell<Option<Vsync>>>,
+    registry: std::rc::Rc<std::cell::RefCell<Option<AnimationRegistry>>>,
     inits: std::rc::Rc<std::cell::Cell<usize>>,
 }
 
 struct KeyedIndicatorState {
-    registry: std::rc::Rc<std::cell::RefCell<Option<Vsync>>>,
+    registry: std::rc::Rc<std::cell::RefCell<Option<AnimationRegistry>>>,
     inits: std::rc::Rc<std::cell::Cell<usize>>,
 }
 
@@ -418,7 +402,7 @@ impl flui_view::ViewState<KeyedIndicator> for KeyedIndicatorState {
         self.did_change_dependencies(ctx);
     }
     fn did_change_dependencies(&mut self, ctx: &dyn flui_view::LifecycleContext) {
-        *self.registry.borrow_mut() = VsyncScope::maybe_of(ctx);
+        *self.registry.borrow_mut() = AnimationRegistryScope::maybe_of(ctx);
     }
     fn build(
         &self,
@@ -447,8 +431,9 @@ fn isolated_keyed_indicator_moves_between_configured_permissions_without_restart
 
 fn keyed_indicator_permission_case(isolated: bool) {
     use flui_animation::MotionOverride;
-    let root = Vsync::new();
-    let registry = std::rc::Rc::new(std::cell::RefCell::new(None::<Vsync>));
+    let mut t = shown(SizedBox::shrink());
+    let root = t.platform().animation_registry();
+    let registry = std::rc::Rc::new(std::cell::RefCell::new(None::<AnimationRegistry>));
     let inits = std::rc::Rc::new(std::cell::Cell::new(0));
     let key = flui_view::GlobalKey::new();
     let tree = |moved, enabled| {
@@ -464,7 +449,7 @@ fn keyed_indicator_permission_case(isolated: bool) {
         } else {
             (child.boxed(), empty)
         };
-        VsyncScope::new(
+        AnimationRegistryScope::new(
             root.clone(),
             Row::new((
                 TickerMode::new(left),
@@ -472,16 +457,16 @@ fn keyed_indicator_permission_case(isolated: bool) {
             )),
         )
     };
-    let mut laid = lay_out_animated(tree(false, false), loose(200.0), root.clone());
-    laid.set_motion_override(MotionOverride::Full);
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(300) + TICK_DUE);
-    let shown = only_arc(&laid);
+    show(&mut t, tree(false, false));
+    t.platform().set_motion(MotionOverride::Full);
+    t.pump_for(Duration::ZERO);
+    t.pump_for(ms(300));
+    let shown = the_arc(&mut t);
     let old = registry
         .borrow()
         .clone()
         .expect("old registry captured through lifecycle");
-    laid.pump_widget(tree(true, false));
+    show(&mut t, tree(true, false));
     let next = registry
         .borrow()
         .clone()
@@ -494,25 +479,26 @@ fn keyed_indicator_permission_case(isolated: bool) {
         1,
         "GlobalKey retains the actual indicator subtree"
     );
-    let stopped = only_arc(&laid);
+    let stopped = the_arc(&mut t);
     assert!(stopped.1 > 0.0);
-    laid.pump_for(ms(500));
-    assert_eq!(only_arc(&laid), stopped);
-    laid.pump_widget(tree(true, true));
-    laid.pump_for(Duration::ZERO);
+    t.pump_for(ms(500));
+    assert_eq!(the_arc(&mut t), stopped);
+    show(&mut t, tree(true, true));
+    t.pump_for(Duration::ZERO);
     assert_angle(
-        only_arc(&laid).0,
+        the_arc(&mut t).0,
         expected_rotation(ms(300)),
         "migration preserves the old run's phase",
     );
-    laid.pump_for(ms(300));
+    t.pump_for(ms(300));
     assert_ne!(
-        only_arc(&laid),
+        the_arc(&mut t),
         shown,
         "the retained run advances after resumption"
     );
-    laid.pump_widget(VsyncScope::new(root, SizedBox::shrink()));
+    show(&mut t, SizedBox::shrink());
     assert!(next.is_empty());
+    t.finish();
 }
 
 #[test]
@@ -521,26 +507,28 @@ fn indicator_paused_paints_static_frame() {
         assert_angle(start, 0.0, "first frame");
         assert!((sweep - 0.1 * TAU).abs() < 1e-9);
     };
-    // A detached VsyncScope: there is no registry.
-    let vsync = Vsync::new();
-    let detached = VsyncScope::detached(Center::new().child(ActivityIndicator::new()));
-    let mut laid = lay_out_animated(detached, loose(200.0), vsync);
+    // A detached AnimationRegistryScope: there is no registry.
+    let detached = AnimationRegistryScope::detached(Center::new().child(ActivityIndicator::new()));
+    let mut t = shown(detached);
     for _ in 0..2 {
-        laid.pump_for(ms(450));
-        first_frame(only_arc(&laid));
+        t.pump_for(ms(450));
+        first_frame(the_arc(&mut t));
     }
+    t.finish();
     // A disabled TickerMode mutes the registry the indicator joined.
     let mut t =
         shown(TickerMode::new(Center::new().child(ActivityIndicator::new())).enabled(false));
     t.pump_for(ms(900));
     first_frame(the_arc(&mut t));
+    t.finish();
 }
 
 /// Has the tree move the indicators, at half the speed: the raster side moves none under a host that
 /// scales durations.
-fn slow_down(laid: &LaidOut) {
+fn slow_down(t: &mut Tester) {
     let slowed = MotionPreference::from_duration_scale(2.0).expect("a valid scale");
-    laid.set_system_preferences(SystemPreferences::default().with_motion(slowed));
+    t.platform()
+        .set_system_preferences(SystemPreferences::default().with_motion(slowed));
 }
 
 fn two_indicators(count: usize) -> Row {
@@ -552,21 +540,22 @@ fn two_indicators(count: usize) -> Row {
 }
 
 #[test]
-fn two_indicators_share_one_vsync() {
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(
-        VsyncScope::new(vsync.clone(), two_indicators(2)),
-        loose(200.0),
-        vsync.clone(),
+fn two_indicators_share_one_registry() {
+    let mut t = shown(two_indicators(2));
+    let animation_registry = t.platform().animation_registry();
+    assert_eq!(
+        animation_registry.len(),
+        2,
+        "one registration per indicator"
     );
-    assert_eq!(vsync.len(), 2, "one registration per indicator");
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(300) + TICK_DUE);
-    let both = arcs(&laid);
+    t.pump_for(Duration::ZERO);
+    t.pump_for(ms(300));
+    let both = drawn_arcs(&mut t);
     assert_eq!(both.len(), 2);
     for &(start, _) in &both {
         assert_angle(start, expected_rotation(ms(300)), "each indicator ticks");
     }
+    take_away(t);
 }
 
 mod indicator_unmount_mid_frame_releases_controller {
@@ -602,27 +591,26 @@ fn indicator_callback_requests_removal(source: usize) {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(SizedBox::shrink(), loose(200.0), vsync.clone());
-    slow_down(&laid);
-    let reactive = laid.with_build_owner_mut(|owner| owner.signal_graph().clone());
+    let mut t = shown(SizedBox::shrink());
+    let animation_registry = t.platform().animation_registry();
+    slow_down(&mut t);
+    let reactive = t.platform().signals();
     let count = reactive.signal(2usize);
-    laid.pump_widget(VsyncScope::new(vsync.clone(), VisibleIndicators(count)));
-    laid.pump_for(Duration::ZERO);
+    show(&mut t, VisibleIndicators(count));
+    t.pump_for(Duration::ZERO);
     // The mounted painter's public repaint source is the indicator's real
     // animation. Copy the handles before invoking any callbacks or pumping.
-    let animations = laid.pipeline_owner().with(|owner| {
-        owner
-            .render_tree()
-            .iter()
-            .filter_map(|(id, node)| {
-                node.downcast_render_object::<Mounted<flui_objects::RenderCustomPaint>>()
-                    .and_then(|paint| paint.configuration().painter())
-                    .and_then(|painter| painter.repaint())
-                    .map(|animation| (id, animation))
-            })
-            .collect::<Vec<_>>()
-    });
+    let animations = t
+        .frame()
+        .read_all::<Mounted<flui_objects::RenderCustomPaint>, _>(|paint| {
+            paint
+                .configuration()
+                .painter()
+                .and_then(|painter| painter.repaint())
+        })
+        .into_iter()
+        .filter_map(|(placed, animation)| Some((placed.render, animation?)))
+        .collect::<Vec<_>>();
     assert_eq!(animations.len(), 2);
     let deliveries = Rc::new([Cell::new(0usize), Cell::new(0usize)]);
     let monitors = animations
@@ -636,7 +624,7 @@ fn indicator_callback_requests_removal(source: usize) {
         })
         .collect::<Vec<_>>();
     let requested = Rc::new(Cell::new(false));
-    let writer = laid.with_build_owner_mut(|owner| owner.writer_source());
+    let writer = t.platform().writer();
     let callback = animations[source].1.listen(Rc::new({
         let requested = requested.clone();
         move || {
@@ -647,26 +635,22 @@ fn indicator_callback_requests_removal(source: usize) {
             }
         }
     }));
-    laid.pump_for(ms(600));
+    t.pump_for(ms(16));
     assert!(
         requested.get(),
         "removal originates in the indicator callback"
     );
     assert_eq!(
-        vsync.len(),
+        animation_registry.len(),
         1,
         "same-frame reconciliation retires the owner"
     );
-    let retained = laid.pipeline_owner().with(|owner| {
-        owner
-            .render_tree()
-            .iter()
-            .filter_map(|(id, node)| {
-                node.downcast_render_object::<Mounted<flui_objects::RenderCustomPaint>>()
-                    .map(|_| id)
-            })
-            .collect::<Vec<_>>()
-    });
+    let retained = t
+        .frame()
+        .render_all::<Mounted<flui_objects::RenderCustomPaint>>()
+        .into_iter()
+        .map(|placed| placed.render)
+        .collect::<Vec<_>>();
     assert_eq!(retained.len(), 1);
     let survivor = animations
         .iter()
@@ -675,61 +659,72 @@ fn indicator_callback_requests_removal(source: usize) {
     let departed = 1 - survivor;
     assert_eq!(deliveries[survivor].get(), 1, "survivor receives this tick");
     assert_eq!(deliveries[departed].get(), 1, "departure follows this tick");
-    let (start, _) = only_arc(&laid);
+    t.pump_for(ms(584));
+    let (start, _) = the_arc(&mut t);
     assert_angle(
         start,
         expected_rotation(ms(300)),
-        "survivor paints this tick",
+        "survivor paints its ticks",
     );
-    laid.pump_for(ms(600));
-    assert_eq!(
-        deliveries[survivor].get(),
-        2,
-        "survivor receives the next tick"
+    assert!(
+        deliveries[survivor].get() > 1,
+        "survivor receives the next ticks"
     );
     assert_eq!(
         deliveries[departed].get(),
         1,
         "disposed source delivers nothing more"
     );
-    let (start, _) = only_arc(&laid);
+    t.pump_for(ms(600));
+    let (start, _) = the_arc(&mut t);
     assert_angle(
         start,
         expected_rotation(ms(600)),
         "survivor advances next frame",
     );
-    laid.pump_widget(VsyncScope::new(vsync.clone(), SizedBox::shrink()));
+    show(&mut t, SizedBox::shrink());
     assert!(
-        vsync.is_empty(),
+        animation_registry.is_empty(),
         "retained repaint handles do not retain registrations"
     );
     let after_teardown = deliveries.each_ref().map(Cell::get);
-    laid.pump_for(ms(600));
+    t.pump_for(ms(600));
     assert_eq!(deliveries.each_ref().map(Cell::get), after_teardown);
     assert!(
-        arcs(&laid).is_empty(),
+        drawn_arcs(&mut t).is_empty(),
         "disposed indicators paint no further arcs"
     );
     drop(callback);
     drop(monitors);
+    t.finish();
 }
 
 #[test]
 fn indicator_rebind_after_unmount() {
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(
-        VsyncScope::new(vsync.clone(), two_indicators(2)),
-        loose(200.0),
-        vsync.clone(),
+    let mut t = shown(SizedBox::shrink());
+    let animation_registry = t.platform().animation_registry();
+    show(
+        &mut t,
+        AnimationRegistryScope::new(animation_registry.clone(), two_indicators(2)),
     );
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(300) + TICK_DUE);
-    laid.pump_widget(VsyncScope::new(vsync.clone(), two_indicators(1)));
-    assert_eq!(vsync.len(), 1, "the unmounted indicator unregistered");
-    let replacement = Vsync::new();
-    laid.pump_widget(VsyncScope::new(replacement.clone(), two_indicators(1)));
+    t.pump_for(Duration::ZERO);
+    t.pump_for(ms(300) + TICK_DUE);
+    show(
+        &mut t,
+        AnimationRegistryScope::new(animation_registry.clone(), two_indicators(1)),
+    );
+    assert_eq!(
+        animation_registry.len(),
+        1,
+        "the unmounted indicator unregistered"
+    );
+    let replacement = AnimationRegistry::new();
+    show(
+        &mut t,
+        AnimationRegistryScope::new(replacement.clone(), two_indicators(1)),
+    );
     assert!(
-        vsync.is_empty(),
+        animation_registry.is_empty(),
         "the old inherited registry no longer owns the survivor"
     );
     assert_eq!(
@@ -737,25 +732,34 @@ fn indicator_rebind_after_unmount() {
         1,
         "a retained state joins its new inherited registry"
     );
-    laid.pump_widget(VsyncScope::new(vsync, two_indicators(1)));
+    show(
+        &mut t,
+        AnimationRegistryScope::new(animation_registry, two_indicators(1)),
+    );
     assert!(replacement.is_empty());
-    laid.pump_for(ms(1500) + TICK_DUE);
-    let (start, _) = only_arc(&laid);
+    t.pump_for(ms(1500) + TICK_DUE);
+    let (start, _) = the_arc(&mut t);
     assert_angle(
         start,
         expected_rotation(ms(1800)),
         "the survivor keeps ticking",
     );
+    take_away(t);
 }
 
 #[test]
 fn indicator_ui_runtime_stop_mid_repeat() {
-    let vsync = Vsync::new();
-    let mut laid = indicator(&vsync);
-    laid.pump_for(ms(450));
-    assert_eq!(vsync.len(), 1);
-    laid.end_session();
-    assert_eq!(vsync.len(), 0, "teardown releases the endless run");
+    let mut t = spinning();
+    let animation_registry = t.platform().animation_registry();
+    t.pump_for(ms(450));
+    assert_eq!(animation_registry.len(), 1);
+    t.platform().end_session();
+    assert_eq!(
+        animation_registry.len(),
+        0,
+        "teardown releases the endless run"
+    );
+    t.finish();
 }
 
 mod refresh_indicator_spins_while_refreshing {
@@ -781,68 +785,66 @@ mod refresh_indicator_spins_while_refreshing {
         let done = Rc::new(Cell::new(false));
         let waker: Rc<RefCell<Option<Waker>>> = Rc::default();
         let (gate, parked) = (Rc::clone(&done), Rc::clone(&waker));
-        let vsync = Vsync::new();
-        let mut laid = lay_out_animated(
-            VsyncScope::new(
-                vsync.clone(),
-                RefreshIndicator::new(
-                    GestureAlternatives::try_new(Alternative::VisibleControl(ControlSpec::new(
-                        RefreshIntent::command("Refresh"),
-                        SizedBox::new(24.0, 24.0),
-                    )))
-                    .expect("one labelled command"),
-                    SingleChildScrollView::new()
-                        .controller(ScrollController::new())
-                        .child(SizedBox::new(250.0, 5000.0)),
-                )
-                .controller(refresh.clone())
-                .on_refresh(move |_ctx| {
-                    let (gate, parked) = (Rc::clone(&gate), Rc::clone(&parked));
-                    std::future::poll_fn(move |ctx| {
-                        if gate.get() {
-                            return Poll::Ready(());
-                        }
-                        *parked.borrow_mut() = Some(ctx.waker().clone());
-                        Poll::Pending
-                    })
-                }),
-            ),
-            tight(300.0, 300.0),
-            vsync.clone(),
+        let mut t = in_window(
+            RefreshIndicator::new(
+                GestureAlternatives::try_new(Alternative::VisibleControl(ControlSpec::new(
+                    RefreshIntent::command("Refresh"),
+                    SizedBox::new(24.0, 24.0),
+                )))
+                .expect("one labelled command"),
+                SingleChildScrollView::new()
+                    .controller(ScrollController::new())
+                    .child(SizedBox::new(250.0, 5000.0)),
+            )
+            .controller(refresh.clone())
+            .on_refresh(move |_ctx| {
+                let (gate, parked) = (Rc::clone(&gate), Rc::clone(&parked));
+                std::future::poll_fn(move |ctx| {
+                    if gate.get() {
+                        return Poll::Ready(());
+                    }
+                    *parked.borrow_mut() = Some(ctx.waker().clone());
+                    Poll::Pending
+                })
+            }),
+            300,
+            300,
         );
-        let idle = vsync.len();
-        laid.set_motion_override(preference);
-        laid.pump_for(Duration::ZERO);
-        assert!(arcs(&laid).is_empty(), "no spinner while idle");
+        let animation_registry = t.platform().animation_registry();
+        let idle = animation_registry.len();
+        t.platform().set_motion(preference);
+        t.pump_for(Duration::ZERO);
+        assert!(drawn_arcs(&mut t).is_empty(), "no spinner while idle");
 
-        laid.dispatch_pointer_down(100.0, 40.0);
+        let finger = HeldPointer::touch();
+        finger.press(&mut t, LogicalPoint::new(100.0, 40.0));
         for y in [60.0, 100.0, 140.0, 180.0, 220.0] {
-            laid.dispatch_pointer_move_after(100.0, y, ms(16));
+            finger.move_to(&mut t, LogicalPoint::new(100.0, y));
         }
-        laid.pump_for(ms(16));
+        t.pump_for(ms(16));
         assert!(
             refresh.pull_distance_px() > 0.0,
             "the finger is still pulling"
         );
         assert_eq!(
-            arcs(&laid).len(),
+            drawn_arcs(&mut t).len(),
             1,
             "without a style the band holds the spinner while pulling (ADR-0235)"
         );
-        laid.dispatch_pointer_up(100.0, 220.0);
+        finger.release(&mut t);
         for _ in 0..30 {
-            laid.pump_for(ms(16));
+            t.pump_for(ms(16));
         }
         assert!(refresh.is_refreshing());
         assert_eq!(refresh.pull_distance_px(), 0.0, "the pull settled");
         assert_eq!(
-            vsync.len(),
+            animation_registry.len(),
             idle + 1,
             "the spinner registered its controller"
         );
-        let first = only_arc(&laid);
-        laid.pump_for(ms(300) + TICK_DUE);
-        let later = only_arc(&laid);
+        let first = the_arc(&mut t);
+        t.pump_for(ms(300));
+        let later = the_arc(&mut t);
         if preference == MotionOverride::Full {
             assert_ne!(first, later, "the spinner moves");
         } else {
@@ -857,11 +859,19 @@ mod refresh_indicator_spins_while_refreshing {
         if let Some(waker) = waker.take() {
             waker.wake();
         }
-        laid.pump_for(ms(16));
-        laid.pump_for(ms(16));
+        t.pump_for(ms(16));
+        t.pump_for(ms(16));
         assert!(!refresh.is_refreshing());
-        assert!(arcs(&laid).is_empty(), "no spinner after the refresh");
-        assert_eq!(vsync.len(), idle, "the spinner's controller is released");
+        assert!(
+            drawn_arcs(&mut t).is_empty(),
+            "no spinner after the refresh"
+        );
+        assert_eq!(
+            animation_registry.len(),
+            idle,
+            "the spinner's controller is released"
+        );
+        t.finish();
     }
 }
 
@@ -880,17 +890,17 @@ mod refresh_style_builds_the_indicator_from_the_phase {
     const STYLED: Color = Color::rgb(1, 2, 3);
 
     #[test]
-    fn threshold_80() {
+    fn pull_past_80_refreshes() {
         style_case(80.0, |pull| pull / 80.0, true);
     }
 
     #[test]
-    fn threshold_zero() {
+    fn zero_threshold_falls_back_to_80() {
         style_case(0.0, |pull| pull / 80.0, true);
     }
 
     #[test]
-    fn threshold_nan() {
+    fn non_number_threshold_falls_back_to_80() {
         style_case(f64::NAN, |pull| pull / 80.0, true);
     }
 
@@ -972,5 +982,6 @@ mod refresh_style_builds_the_indicator_from_the_phase {
                 "nothing refreshes"
             );
         }
+        take_away(t);
     }
 }

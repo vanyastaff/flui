@@ -40,7 +40,7 @@ use flui_interaction::{
 use flui_platform::haptics::{HapticRequest, HapticTiming};
 use flui_platform::input::capabilities::PointerKindSet;
 use flui_platform::input::pointer::{PointerSource, PressId};
-use flui_platform::transfer::data::TransferActions;
+use flui_platform::transfer::TransferActions;
 use flui_platform::{CursorIcon, HapticFeedback};
 use flui_view::element::ElementKind;
 use flui_view::environment::GesturePolicy;
@@ -436,7 +436,7 @@ struct Source {
     /// The cut or copy waiting for a paste.
     held: RefCell<Option<DragSession>>,
     /// The contacts pressed on the child, as their Down reported them.
-    pressed: RefCell<Vec<PressedContact>>,
+    pressed_contacts: RefCell<Vec<PressedContact>>,
     /// Held while a drag is live, so a lazy list scrolling the dragged row
     /// out of its cache band keeps its state and its drags (ADR-0211).
     kept_alive: RefCell<Option<KeepAliveLease>>,
@@ -513,17 +513,17 @@ impl Source {
         feedback: Option<Rc<Feedback>>,
         menu: Option<Rc<HeldMenu>>,
     ) -> DragStart {
-        let pressed = self
-            .pressed
+        let pressed_contact = self
+            .pressed_contacts
             .borrow()
             .iter()
             .copied()
             .find(|contact| contact.info.id == pointer);
-        let info = pressed.map_or_else(
+        let info = pressed_contact.map_or_else(
             || PointerSource::new(pointer, flui_platform::input::pointer::PointerKind::Unknown),
             |contact| contact.info,
         );
-        let press = pressed.and_then(|contact| contact.press);
+        let press = pressed_contact.and_then(|contact| contact.press);
         let observer = Rc::new(SessionObserver {
             source: Rc::downgrade(self),
             feedback,
@@ -1016,7 +1016,7 @@ impl StatefulView for Draggable {
                 keep_alive: ctx.keep_alive_handle(),
                 active: Cell::new(0),
                 held: RefCell::new(None),
-                pressed: RefCell::new(Vec::new()),
+                pressed_contacts: RefCell::new(Vec::new()),
                 kept_alive: RefCell::new(None),
             }),
             drag: None,
@@ -1138,7 +1138,7 @@ impl DraggableState {
                             let contacts: Vec<PointerId> =
                                 pressed.upgrade().map_or_default(|source| {
                                     source
-                                        .pressed
+                                        .pressed_contacts
                                         .borrow()
                                         .iter()
                                         .map(|contact| contact.info.id)
@@ -1261,7 +1261,7 @@ impl ViewState<Draggable> for DraggableState {
                 if let (Some(source), PointerEvent::Down(press)) =
                     (pressed.upgrade(), dispatch.local)
                 {
-                    let mut contacts = source.pressed.borrow_mut();
+                    let mut contacts = source.pressed_contacts.borrow_mut();
                     contacts.retain(|contact| contact.info.id != press.pointer.id);
                     contacts.push(PressedContact {
                         info: press.pointer,
@@ -1327,7 +1327,7 @@ fn forget_contact(source: &Weak<Source>, event: &PointerEvent) {
         return;
     };
     source
-        .pressed
+        .pressed_contacts
         .borrow_mut()
         .retain(|contact| contact.info.id != pointer);
 }

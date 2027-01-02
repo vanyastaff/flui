@@ -23,7 +23,7 @@ type Continuation = Box<dyn FnOnce(Result<(), RunCanceled>)>;
 /// resolution and withdraw every registered continuation before reentrant user
 /// code can register more work.
 struct FutureState {
-    resolution: Option<Resolved>,
+    resolution: Option<RunOutcome>,
     continuations: Vec<Continuation>,
     waiters: Slab<std::task::Waker>,
 }
@@ -35,7 +35,7 @@ struct AnimationRunFutureInner {
 }
 
 impl AnimationRunFutureInner {
-    fn new(resolution: Option<Resolved>) -> Self {
+    fn new(resolution: Option<RunOutcome>) -> Self {
         Self {
             state: RefCell::new(FutureState {
                 resolution,
@@ -45,26 +45,26 @@ impl AnimationRunFutureInner {
         }
     }
 
-    fn resolution(&self) -> Option<Resolved> {
+    fn resolution(&self) -> Option<RunOutcome> {
         self.state.borrow().resolution
     }
 }
 
 /// A terminal run outcome; a pending run has none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Resolved {
+enum RunOutcome {
     /// The run ended successfully.
     Complete,
     /// The run was canceled.
     Canceled,
 }
 
-impl Resolved {
+impl RunOutcome {
     /// This outcome as the value [`AnimationRunFuture`]'s `Future` impl resolves to.
     const fn as_output(&self) -> Result<(), RunCanceled> {
         match self {
-            Resolved::Complete => Ok(()),
-            Resolved::Canceled => Err(RunCanceled),
+            RunOutcome::Complete => Ok(()),
+            RunOutcome::Canceled => Err(RunCanceled),
         }
     }
 }
@@ -75,12 +75,12 @@ fn poll_resolution(
     inner: &AnimationRunFutureInner,
     registration: &mut Option<usize>,
     ctx: &mut Context<'_>,
-) -> Poll<Resolved> {
+) -> Poll<RunOutcome> {
     {
         let state = inner.state.borrow();
-        if let Some(resolved) = state.resolution {
+        if let Some(run_outcome) = state.resolution {
             *registration = None;
-            return Poll::Ready(resolved);
+            return Poll::Ready(run_outcome);
         }
         if registration.is_some_and(|index| state.waiters[index].will_wake(ctx.waker())) {
             return Poll::Pending;
@@ -90,11 +90,11 @@ fn poll_resolution(
     // if cloning fails, and recheck publication after borrowing state again.
     let replacement = ctx.waker().clone();
     let mut state = inner.state.borrow_mut();
-    if let Some(resolved) = state.resolution {
+    if let Some(run_outcome) = state.resolution {
         *registration = None;
         drop(state);
         drop(replacement);
-        return Poll::Ready(resolved);
+        return Poll::Ready(run_outcome);
     }
     let previous = if let Some(index) = *registration {
         Some(std::mem::replace(&mut state.waiters[index], replacement))
@@ -197,19 +197,19 @@ impl AnimationRunFuture {
     /// Create an already-successful run future, such as for an immediate transition.
     pub(crate) fn complete() -> Self {
         Self {
-            inner: Rc::new(AnimationRunFutureInner::new(Some(Resolved::Complete))),
+            inner: Rc::new(AnimationRunFutureInner::new(Some(RunOutcome::Complete))),
             registration: None,
         }
     }
 
     /// Whether the run resolved successfully.
     pub fn is_complete(&self) -> bool {
-        self.inner.resolution() == Some(Resolved::Complete)
+        self.inner.resolution() == Some(RunOutcome::Complete)
     }
 
     /// Whether the run resolved by cancellation.
     pub fn is_canceled(&self) -> bool {
-        self.inner.resolution() == Some(Resolved::Canceled)
+        self.inner.resolution() == Some(RunOutcome::Canceled)
     }
 
     /// Check if the run is still pending.
@@ -235,13 +235,13 @@ impl AnimationRunFuture {
         F: FnOnce(Result<(), RunCanceled>) + 'static,
     {
         let mut state = self.inner.state.borrow_mut();
-        let Some(resolved) = state.resolution else {
+        let Some(run_outcome) = state.resolution else {
             state.continuations.push(Box::new(f));
             return;
         };
         drop(state);
         let mut first = FirstPanic::new();
-        let outcome = resolved.as_output();
+        let outcome = run_outcome.as_output();
         contain_reported(&mut first, move || f(outcome));
         first.resume();
     }
@@ -266,7 +266,7 @@ impl Future for AnimationRunFuture {
     fn poll(self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
         poll_resolution(&this.inner, &mut this.registration, ctx)
-            .map(|resolved| resolved.as_output())
+            .map(|run_outcome| run_outcome.as_output())
     }
 }
 
@@ -291,8 +291,8 @@ impl std::fmt::Debug for AnimationRunFuture {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let state_str = match self.inner.resolution() {
             None => "pending",
-            Some(Resolved::Complete) => "complete",
-            Some(Resolved::Canceled) => "canceled",
+            Some(RunOutcome::Complete) => "complete",
+            Some(RunOutcome::Canceled) => "canceled",
         };
         write!(f, "AnimationRunFuture({state_str})")
     }
@@ -325,7 +325,7 @@ impl RunCompleter {
     /// performed the (once-only) transition — `None` means the future was
     /// already resolved by an earlier call, so there is nothing left to
     /// deliver.
-    fn publish(&self, target: Resolved) -> Option<(Vec<Continuation>, Slab<std::task::Waker>)> {
+    fn publish(&self, target: RunOutcome) -> Option<(Vec<Continuation>, Slab<std::task::Waker>)> {
         let mut state = self.inner.state.borrow_mut();
         if state.resolution.is_some() {
             return None;
@@ -340,21 +340,21 @@ impl RunCompleter {
     /// Publish `Ok(())` and hand back the delivery half.
     #[must_use = "a RunDelivery delivers on drop; call deliver() where continuations may run"]
     pub(crate) fn complete(self) -> RunDelivery {
-        let (continuations, waiters) = self.publish(Resolved::Complete).unwrap_or_default();
+        let (continuations, waiters) = self.publish(RunOutcome::Complete).unwrap_or_default();
         RunDelivery::new(Ok(()), continuations, waiters)
     }
 
     /// Publish `Err(RunCanceled)` and hand back the delivery half.
     #[must_use = "a RunDelivery delivers on drop; call deliver() where continuations may run"]
     pub(crate) fn cancel(self) -> RunDelivery {
-        let (continuations, waiters) = self.publish(Resolved::Canceled).unwrap_or_default();
+        let (continuations, waiters) = self.publish(RunOutcome::Canceled).unwrap_or_default();
         RunDelivery::new(Err(RunCanceled), continuations, waiters)
     }
 }
 
 impl Drop for RunCompleter {
     fn drop(&mut self) {
-        if let Some((continuations, waiters)) = self.publish(Resolved::Canceled) {
+        if let Some((continuations, waiters)) = self.publish(RunOutcome::Canceled) {
             deliver_now(Err(RunCanceled), continuations, waiters);
         }
     }

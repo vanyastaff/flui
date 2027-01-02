@@ -480,10 +480,10 @@ fn textured(ids: [u64; 3]) -> TreeNode {
             box_node(Mounted::new(RenderConstrainedBox::new(
                 BoxConstraints::tight(Size::new(8.0, 8.0)),
             )))
-            .child(box_node(RenderTexture::new(
+            .child(box_node(Mounted::new(RenderTexture::new(
                 TextureId::new(id),
                 FilterQuality::None,
-            ))),
+            )))),
         )
     })
 }
@@ -798,7 +798,7 @@ fn parent_data_describes_what_a_view_set_under_parent_names() {
     use std::num::NonZeroU32;
 
     use flui_foundation::inspect::{Fields, Inspect};
-    use flui_foundation::testing::seam::{Kept, Names};
+    use flui_foundation::testing::seam::{Names, NodeDetails};
     use flui_rendering::parent_data::{
         BoxParentData, FlexParentData, HorizontalInsets, MultiChildLayoutParentData, ParentData,
         SliverCrossAxisAllocation, SliverCrossAxisParentData, SliverPhysicalParentData,
@@ -856,7 +856,7 @@ fn parent_data_describes_what_a_view_set_under_parent_names() {
         .collect::<Vec<_>>();
     let mut record = Record::new();
     for data in &described {
-        record.node(0, data, Kept::kind().fields(Names::All));
+        record.node(0, data, NodeDetails::kind().fields(Names::All));
     }
     assert_eq!(
         record.finish(),

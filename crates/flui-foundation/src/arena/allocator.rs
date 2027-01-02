@@ -86,7 +86,8 @@ impl FrameArena {
         self.peak.set(self.peak.get().max(self.used()));
         // SAFETY: `offset + layout.size() <= capacity`, so the block lies inside the current
         // chunk's allocation (`base` is dangling only while `capacity` is zero, and `end` above
-        // zero exceeds it).
+        // zero exceeds it) [kani: a_block_lies_past_the_cursor_and_inside_the_chunk]
+        // [kani: an_unopened_arena_bumps_nothing_and_opens_aligned].
         let ptr = unsafe { self.base.get().add(offset) };
         Some(NonNull::slice_from_raw_parts(ptr, layout.size()))
     }
@@ -124,10 +125,11 @@ fn empty_block(layout: Layout) -> NonNull<[u8]> {
 
 // SAFETY: a block is handed out at most once between two resets: `bump` moves the cursor past
 // every block it returns, and the cursor moves back only over the last block, when that block is
-// freed or shrunk. A block stays valid while the `&'f FrameArena` that handed it out lives: its
-// chunk is freed only by `reset`, which needs `&mut FrameArena`, or by the arena's drop, and
-// neither can happen while `'f` lasts. Copies of the reference are the same allocator, so any
-// copy may free or grow a block another copy handed out.
+// freed or shrunk [kani: a_free_leaves_the_other_blocks_apart]. A block stays valid while the
+// `&'f FrameArena` that handed it out lives: its chunk is freed only by `reset`, which needs
+// `&mut FrameArena`, or by the arena's drop, and neither can happen while `'f` lasts. Copies of
+// the reference are the same allocator, so any copy may free or grow a block another copy handed
+// out.
 unsafe impl Allocator for &FrameArena {
     fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
         if layout.size() == 0 {
@@ -168,7 +170,8 @@ unsafe impl Allocator for &FrameArena {
         let new = self.allocate(new_layout)?;
         // SAFETY: the caller guarantees `ptr` holds `old_layout.size()` initialised bytes and
         // `new_layout.size() >= old_layout.size()`; `new` is a different block, since the old
-        // one is still handed out, so the two do not overlap.
+        // one is still handed out, so the two do not overlap
+        // [kani: a_growth_preserves_bytes_and_leaves_other_blocks_apart].
         unsafe {
             std::ptr::copy_nonoverlapping(
                 ptr.as_ptr(),
@@ -201,7 +204,8 @@ unsafe impl Allocator for &FrameArena {
         }
         let new = self.allocate(new_layout)?;
         // SAFETY: the caller guarantees `ptr` holds at least `new_layout.size()` initialised
-        // bytes; `new` is a different block, since the old one is still handed out.
+        // bytes; `new` is a different block, since the old one is still handed out
+        // [kani: a_shrink_preserves_bytes_and_leaves_other_blocks_apart].
         unsafe {
             std::ptr::copy_nonoverlapping(
                 ptr.as_ptr(),

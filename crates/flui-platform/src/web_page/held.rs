@@ -10,20 +10,20 @@ use flui_foundation::{ChangeNotifier, MonotonicClock, Subscription, SystemClock}
 
 use super::engine::{EngineEnd, EnginePage, NavigationEnd, PageStep, WebPageEngine};
 use super::rules::{
-    GoingBy, GoingTo, MayGo, NavigationId, PageTarget, Passage, Verdict, WebPageRules,
+    GoingBy, GoingTo, NavigationDecision, NavigationId, PageTarget, Passage, Verdict, WebPageRules,
 };
 use super::state::{
-    Inbox, Loading, PageEngine, PageFacts, PageMessage, PageState, Refusals, Shown,
+    Inbox, Loading, PageEngine, PageFacts, PageMessage, PageState, Refusals, WebContent,
 };
 use crate::capability::{Capability, CompletionSource};
-use crate::held_engine::{Made, OwedTurn};
+use crate::held_engine::{EngineObject, OwedTurn};
 use crate::http::HttpUrl;
 use crate::launch::{ExternalUri, Launcher, Scheme};
 use crate::native_view::{
     FocusSide, MountedNativeView, NativeViewError, NativeViewEvents, NativeViewMessage,
     NativeViewMounting, NativeViewSource,
 };
-use crate::{Told, Unsupported};
+use crate::{EngineValue, Unsupported};
 
 /// The capability of web pages: `ctx.capability::<WebPageCapability>()` hands out [`WebPages`].
 #[derive(Debug)]
@@ -151,7 +151,7 @@ impl HeldPage {
         {
             let mut state = self.0.state.borrow_mut();
             state.passage.aim(target);
-            state.asks_for_its_target();
+            state.navigate_to_target();
         }
         self.0.owe_a_turn();
         Ok(())
@@ -167,11 +167,11 @@ impl HeldPage {
             match step {
                 PageStep::Reload if state.reloads_by_its_target() => {
                     state.passage.aim_again();
-                    state.asks_for_its_target();
+                    state.navigate_to_target();
                     None
                 }
                 PageStep::Stop => {
-                    state.gives_up();
+                    state.give_up();
                     state.live_engine()
                 }
                 PageStep::Back | PageStep::Forward | PageStep::Reload => state.live_engine(),
@@ -220,7 +220,7 @@ impl HeldPage {
                 label: "".into(),
                 refused: None,
             });
-            state.goes_to_another();
+            state.move_to_another_view();
             id
         };
         self.0.changed();
@@ -311,7 +311,7 @@ impl PageShowing {
         if let Some(own) = showings.find(|showing| showing.id == self.id) {
             own.refused = Some(why);
         }
-        state.goes_to_another();
+        state.move_to_another_view();
         drop(state);
         self.core.changed();
     }
@@ -325,7 +325,7 @@ impl Drop for PageShowing {
             let had = state.has(id);
             state.showings.retain(|showing| showing.id != id);
             if had {
-                state.goes_to_another();
+                state.move_to_another_view();
             }
         }
         self.core.changed();
@@ -356,7 +356,7 @@ struct Showing {
 }
 
 /// The page an engine made.
-type MadePage = Made<dyn EnginePage>;
+type MadePage = EngineObject<dyn EnginePage>;
 
 struct State {
     passage: Passage,
@@ -460,7 +460,7 @@ impl State {
     }
 
     /// Another one shows the page from now on, or the same one anew.
-    fn goes_to_another(&mut self) {
+    fn move_to_another_view(&mut self) {
         self.view += 1;
         self.places += 1;
     }
@@ -477,14 +477,14 @@ impl State {
     }
 
     /// The target is to be shown, by another engine where the last was lost.
-    fn asks_for_its_target(&mut self) {
+    fn navigate_to_target(&mut self) {
         self.is_go_owed = true;
-        self.follows_nothing();
+        self.clear_pending();
         self.loading = Loading::Idle;
         if self.was_lost_in_sight {
             self.was_lost_in_sight = false;
             self.engine = PageEngine::None;
-            self.goes_to_another();
+            self.move_to_another_view();
         }
         self.has_changed = true;
     }
@@ -495,22 +495,22 @@ impl State {
             || matches!(self.loading, Loading::Failed(_) | Loading::Refused(_))
             || match self.facts.shown {
                 // One that is there by going back may be another than the last.
-                Told::Is(Shown::Text) => self.passage.aims_at_a_text(),
-                Told::Is(Shown::Address(_)) => false,
+                EngineValue::Is(WebContent::Text) => self.passage.aims_at_a_text(),
+                EngineValue::Is(WebContent::Address(_)) => false,
                 // Nor has an engine anything else to load that shows nothing yet, as the
                 // application stopped it, or never tells where the page is.
-                Told::NotYet | Told::Never => true,
+                EngineValue::NotYet | EngineValue::Never => true,
             }
     }
 
     /// What is on its way is of no interest, nor what the engine asked for and did not begin.
-    fn follows_nothing(&mut self) {
+    fn clear_pending(&mut self) {
         self.followed = None;
         self.passed = self.passage.last();
     }
 
     /// Nothing more is told of `navigation`. A later one, which may have been let go already, is.
-    fn is_over(&mut self, navigation: NavigationId, loading: Loading) {
+    fn finish_navigation(&mut self, navigation: NavigationId, loading: Loading) {
         self.passed = self.passed.max(navigation);
         if self.followed.is_none_or(|followed| followed <= navigation) {
             self.followed = None;
@@ -519,11 +519,11 @@ impl State {
         }
     }
 
-    fn gives_up(&mut self) {
+    fn give_up(&mut self) {
         self.is_go_owed = false;
         self.passage.give_up();
         if matches!(self.loading, Loading::Started) {
-            self.follows_nothing();
+            self.clear_pending();
             self.loading = Loading::Idle;
             self.has_changed = true;
         }
@@ -538,9 +538,9 @@ impl State {
         self.engine = now;
         self.places += 1;
         self.facts = PageFacts::new();
-        self.follows_nothing();
+        self.clear_pending();
         self.loading = Loading::Idle;
-        self.passage.starts_over();
+        self.passage.restart_for_new_engine();
         self.has_changed = true;
         placing.map(|placing| placing.events)
     }
@@ -552,7 +552,7 @@ impl State {
 }
 
 /// What a turn of the owner owes.
-struct Owed {
+struct PendingTurn {
     gone: Vec<Rc<MadePage>>,
     target: Option<(Rc<MadePage>, PageTarget)>,
     elsewhere: Option<HttpUrl>,
@@ -572,37 +572,37 @@ impl Core {
     }
 
     fn turn(self: &Rc<Self>) {
-        self.owed_turn.begins();
-        let owed = {
+        self.owed_turn.begin_turn();
+        let pending_turn = {
             let mut state = self.state.borrow_mut();
             let page = state.live_engine().filter(|_| state.is_go_owed);
             let target = page.map(|page| {
                 state.is_go_owed = false;
-                state.follows_nothing();
+                state.clear_pending();
                 state.loading = Loading::Started;
                 state.has_changed = true;
                 (page, state.passage.hand_over().clone())
             });
-            Owed {
+            PendingTurn {
                 gone: std::mem::take(&mut state.gone),
                 target,
                 elsewhere: state.elsewhere.take(),
                 has_changed: std::mem::take(&mut state.has_changed),
             }
         };
-        drop(owed.gone);
-        if let Some((page, target)) = owed.target {
+        drop(pending_turn.gone);
+        if let Some((page, target)) = pending_turn.target {
             self.contain(&page, |page| page.go(&target));
         }
         // The browser is opened and the listeners are told, whichever of them panics.
         let mut failure = FirstPanic::new();
-        if let (Some(address), Some(browser)) = (owed.elsewhere, &self.browser) {
+        if let (Some(address), Some(browser)) = (pending_turn.elsewhere, &self.browser) {
             let schemes = [Scheme::HTTP, Scheme::HTTPS];
             if let Ok(uri) = ExternalUri::try_new(address.as_str(), &schemes) {
                 failure.contain(|| drop(browser.open_uri(&uri)));
             }
         }
-        if owed.has_changed {
+        if pending_turn.has_changed {
             failure.contain(|| self.changes.notify_listeners());
         }
         failure.resume();
@@ -667,7 +667,7 @@ impl Core {
             PageEngine::Refused(why) => Err(why.into()),
             PageEngine::Lost(why) => Err(NativeViewError::Platform(why.as_ref().to_owned())),
             PageEngine::Unguarded => Err(unguarded()),
-            PageEngine::None | PageEngine::Making | PageEngine::Live => Ok(Box::new(Placed {
+            PageEngine::None | PageEngine::Making | PageEngine::Live => Ok(Box::new(PlacedPage {
                 core: Rc::clone(self),
                 number,
             })),
@@ -687,7 +687,7 @@ impl Core {
         });
         match made {
             Ok(Some(page)) => {
-                let page = Made::new(page, serial);
+                let page = EngineObject::new(page, serial);
                 let mut state = self.state.borrow_mut();
                 // It may have been refused or lost before it came.
                 if state.is_of(serial) {
@@ -795,18 +795,25 @@ impl Core {
         self.owe_a_turn();
     }
 
-    pub(super) fn may_go(self: &Rc<Self>, serial: u64, to: GoingTo<'_>, by: GoingBy) -> MayGo {
+    pub(super) fn may_go(
+        self: &Rc<Self>,
+        serial: u64,
+        to: GoingTo<'_>,
+        by: GoingBy,
+    ) -> NavigationDecision {
         let now = (self.browser.as_ref()).map(|_| self.pages.clock.now());
         {
             let mut state = self.state.borrow_mut();
             if !state.is_of(serial) {
-                return MayGo::Stay;
+                return NavigationDecision::Stay;
             }
             let verdict = state.passage.ask(to, by, now);
             // What becomes of the navigation the engine is on, which it will say did not come.
             let loading = match verdict {
-                Verdict::Go(navigation, channel) => return MayGo::Go(navigation, channel),
-                Verdict::GivenUp | Verdict::StaysAsItIs => return MayGo::Stay,
+                Verdict::Go(navigation, channel) => {
+                    return NavigationDecision::Go(navigation, channel);
+                }
+                Verdict::GivenUp | Verdict::StaysAsItIs => return NavigationDecision::Stay,
                 Verdict::Elsewhere(address) => {
                     state.elsewhere = Some(address);
                     Loading::Idle
@@ -827,12 +834,12 @@ impl Core {
             if let GoingBy::Redirect(of) = by
                 && (state.followed == Some(of) || loading != Loading::Idle)
             {
-                state.is_over(of, loading);
+                state.finish_navigation(of, loading);
             }
             state.has_changed = true;
         }
         self.owe_a_turn();
-        MayGo::Stay
+        NavigationDecision::Stay
     }
 
     pub(super) fn began(self: &Rc<Self>, serial: u64, navigation: NavigationId) {
@@ -876,7 +883,7 @@ impl Core {
                 NavigationEnd::Failed(why) => Loading::Failed(why.into()),
                 NavigationEnd::GivenUp => Loading::Idle,
             };
-            state.is_over(navigation, loading);
+            state.finish_navigation(navigation, loading);
         }
         self.changed();
     }
@@ -910,12 +917,12 @@ impl Core {
 }
 
 /// The page in one view of a window's.
-struct Placed {
+struct PlacedPage {
     core: Rc<Core>,
     number: u64,
 }
 
-impl MountedNativeView for Placed {
+impl MountedNativeView for PlacedPage {
     fn resized(&mut self, size: Size<f64>, scale: f64) {
         (self.core).in_view(self.number, |page| page.resized(size, scale));
     }
@@ -937,7 +944,7 @@ impl MountedNativeView for Placed {
     }
 }
 
-impl Drop for Placed {
+impl Drop for PlacedPage {
     fn drop(&mut self) {
         self.core.vacate(self.number);
     }

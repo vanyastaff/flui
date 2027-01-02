@@ -10,8 +10,8 @@
 use super::GpuContext;
 use super::tests::context_or_skip;
 use crate::executor::{
-    FrameOutcome, FrameStatus, RasterCommand, RasterExecutor, SendOutcome, SlotConfig, SlotFailure,
-    SlotTarget,
+    FrameStatus, RasterCommand, RasterExecutor, RasterOutcome, SendOutcome, SlotConfig,
+    SlotFailure, SlotTarget,
 };
 use crate::tests::support::PanicAtEvent;
 use flui_foundation::{
@@ -103,7 +103,7 @@ impl Window {
     }
 
     /// Draws one frame of the scene and answers how it settled.
-    fn draw(&mut self) -> FrameOutcome {
+    fn draw(&mut self) -> RasterOutcome {
         self.sender
             .send(RasterCommand::Frame {
                 slot: self.slot,

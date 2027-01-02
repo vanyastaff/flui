@@ -2,8 +2,8 @@
 //! and the macro's own paths reach the tester, the window and the connection.
 
 use flui::prelude::*;
-use flui::testing::scenario::matcher::exists;
-use flui::testing::scenario::{Connection, Headless, Tester, WindowSpec, find};
+use flui::testing::matcher::exists;
+use flui::testing::{Connection, Headless, Tester, WindowSpec, find};
 
 /// The root both scenarios mount.
 fn greeting() -> Center {

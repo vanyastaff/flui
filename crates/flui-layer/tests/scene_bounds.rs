@@ -8,10 +8,11 @@ use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_foundation::testing::goals::Goals;
 use flui_layer::{
-    BoundaryContent, Bounds, Chunk, ClipRectLayer, ContentVersion, DamageRect, DamageRegion,
-    Effect, Entry, FollowerLayer, ImageFilterLayer, Layer, LayerLink, LeaderLayer, OffsetLayer,
-    OpacityLayer, Placement, SceneError, SceneNodeId, SceneOp, SceneOwner, SceneVersion, Spring,
-    SpringTrack, SubtreeBounds, TrackSample, TrackTime, TransformLayer, TransformTrack,
+    BoundaryContent, Chunk, ClipRectLayer, ContentExtent, ContentVersion, DamageRect, DamageRegion,
+    EffectLayer, Entry, FollowerLayer, ImageFilterLayer, Layer, LayerLink, LeaderLayer,
+    OffsetLayer, OpacityLayer, Placement, SceneError, SceneNodeId, SceneOp, SceneOwner,
+    SceneVersion, Spring, SpringTrack, SubtreeBounds, TrackSample, TrackTime, TransformLayer,
+    TransformTrack,
 };
 use flui_painting::Canvas;
 use flui_painting::paint::{
@@ -43,9 +44,9 @@ fn quarter_turn() -> Matrix4 {
 /// The effects a bound crosses in every way a chain has: those the full diff
 /// bounds, two turns, an exact quarter turn, a mirror, a blur, whose kernel a
 /// clip spends, and a motion track, whose bound holds its whole way.
-fn any_effect(rng: &mut Rng) -> Effect {
+fn any_effect(rng: &mut Rng) -> EffectLayer {
     let turned = |turn: Matrix4| {
-        Effect::from(TransformLayer::at_rest(
+        EffectLayer::from(TransformLayer::at_rest(
             Matrix4::translation(300.0, 200.0, 0.0) * turn,
         ))
     };
@@ -54,12 +55,12 @@ fn any_effect(rng: &mut Rng) -> Effect {
         4 | 5 => turned(Matrix4::rotation_z(std::f64::consts::FRAC_PI_2)),
         6..=9 => turned(quarter_turn()),
         10..=13 => mirror(),
-        14..=17 => Effect::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+        14..=17 => EffectLayer::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
             3.0,
         )))),
-        18..=23 => Effect::from(ClipRectLayer::hard_edge(rng.rect())),
+        18..=23 => EffectLayer::from(ClipRectLayer::hard_edge(rng.rect())),
         24 => sliding(),
-        25 => Effect::from(ImageFilterLayer::new(turning_filter())),
+        25 => EffectLayer::from(ImageFilterLayer::new(turning_filter())),
         _ => effect(rng),
     }
 }
@@ -75,12 +76,12 @@ fn turning_filter() -> ImageFilter {
 }
 
 /// A slide on a spring from 200 pixels right and down to its rest, with no overshoot.
-fn sliding() -> Effect {
+fn sliding() -> EffectLayer {
     let spring = Spring::try_with_damping_ratio(1.0, 400.0, 1.0).expect("a spring");
     let start = TrackTime::from_nanos(5_000_000);
     let track = SpringTrack::try_released(spring, start, TrackSample::resting(200.0), 0.0, 0.5)
         .expect("a spring track");
-    Effect::from(TransformLayer::tracked(
+    EffectLayer::from(TransformLayer::tracked(
         Matrix4::IDENTITY,
         TransformTrack::translation(track.into(), track.into()),
     ))
@@ -141,7 +142,9 @@ pub(crate) fn stored_bounds_are_a_function_of_the_version() {
                     "case {case} (seed {seed:#x}) step {step}: node {node:?}"
                 );
                 let was = before.node(node).map(|node| node.subtree_bounds().bounds);
-                if let (Some(Bounds::Finite(was)), Bounds::Finite(is)) = (was, stored.bounds) {
+                if let (Some(ContentExtent::Finite(was)), ContentExtent::Finite(is)) =
+                    (was, stored.bounds)
+                {
                     drew_back.reach_if(was != is && was.contains_rect(&is));
                 }
             }
@@ -186,12 +189,12 @@ fn row_top(at: usize) -> f64 {
 }
 
 impl ListScene {
-    fn showing(rects: &[Rect<f64>], over: &[Effect]) -> Self {
+    fn showing(rects: &[Rect<f64>], over: &[EffectLayer]) -> Self {
         Self::blurring(rects, over, &vec![0.0; rects.len()])
     }
 
     /// The rows blurred each by its own of `sigmas`.
-    fn blurring(rects: &[Rect<f64>], over: &[Effect], sigmas: &[f64]) -> Self {
+    fn blurring(rects: &[Rect<f64>], over: &[EffectLayer], sigmas: &[f64]) -> Self {
         let mut owner = SceneOwner::new();
         let mut writer = owner.writer();
         let root = writer.current().root();
@@ -202,7 +205,7 @@ impl ListScene {
         for link in over.iter().filter_map(followed) {
             around.push_effect(turned(), RenderId::new(1), 0);
             around.push_effect(
-                Effect::from(LeaderLayer::new(link, Size::new(10.0, 10.0))),
+                EffectLayer::from(LeaderLayer::new(link, Size::new(10.0, 10.0))),
                 RenderId::new(2),
                 0,
             );
@@ -238,7 +241,7 @@ impl ListScene {
     }
 
     /// The same rows, each slotted under the effect `over` has for it.
-    fn each_under(mut self, over: impl Fn(usize) -> Effect) -> Self {
+    fn each_under(mut self, over: impl Fn(usize) -> EffectLayer) -> Self {
         let mut content = BoundaryContent::builder();
         for (at, &row) in self.rows.iter().enumerate() {
             content.push_effect(over(at), RenderId::new(at + 1), 0);
@@ -257,7 +260,11 @@ impl ListScene {
     }
 
     /// The rows under `over`, one after another, each that `own` has an effect for under that too.
-    fn rows_under(&self, over: &[Effect], own: impl Fn(usize) -> Option<Effect>) -> SceneOp {
+    fn rows_under(
+        &self,
+        over: &[EffectLayer],
+        own: impl Fn(usize) -> Option<EffectLayer>,
+    ) -> SceneOp {
         let mut content = BoundaryContent::builder();
         for (at, over) in (1..).zip(over) {
             content.push_effect(over.clone(), RenderId::new(at), 0);
@@ -328,7 +335,7 @@ impl ListScene {
         let dot = Rect::from_ltrb(-3.0, -2.0, 3.0, 2.0);
         let mut content = BoundaryContent::builder();
         content.push_effect(
-            Effect::from(TransformLayer::at_rest(turn)),
+            EffectLayer::from(TransformLayer::at_rest(turn)),
             RenderId::new(3),
             0,
         );
@@ -345,7 +352,7 @@ impl ListScene {
 }
 
 /// What `effect` follows, if it is a follower.
-fn followed(effect: &Effect) -> Option<LayerLink> {
+fn followed(effect: &EffectLayer) -> Option<LayerLink> {
     match effect.as_layer() {
         Layer::Follower(follower) => Some(follower.link()),
         _ => None,
@@ -353,8 +360,8 @@ fn followed(effect: &Effect) -> Option<LayerLink> {
 }
 
 /// A turn that mixes the four sides of a rect.
-fn turned() -> Effect {
-    Effect::from(TransformLayer::at_rest(Matrix4::rotation_z(0.3)))
+fn turned() -> EffectLayer {
+    EffectLayer::from(TransformLayer::at_rest(Matrix4::rotation_z(0.3)))
 }
 
 /// One row of a list repaints at a time, wider and then back, under every
@@ -364,15 +371,15 @@ fn turned() -> Effect {
 /// the rows is in the list's bound as a list published at once has it.
 #[test]
 fn rows_under_one_effect_keep_the_lists_bound() {
-    let at_rest = |matrix: Matrix4| Effect::from(TransformLayer::at_rest(matrix));
-    let filter = |filter: ImageFilter| Effect::from(ImageFilterLayer::new(filter));
-    let clip = |rect: Rect<f64>| Effect::from(ClipRectLayer::hard_edge(rect));
+    let at_rest = |matrix: Matrix4| EffectLayer::from(TransformLayer::at_rest(matrix));
+    let filter = |filter: ImageFilter| EffectLayer::from(ImageFilterLayer::new(filter));
+    let clip = |rect: Rect<f64>| EffectLayer::from(ClipRectLayer::hard_edge(rect));
     for (named, over) in [
         ("no effect", vec![]),
         ("a turn", vec![turned()]),
         (
             "a follower of a turned leader",
-            vec![Effect::from(FollowerLayer::new(LayerLink::new()))],
+            vec![EffectLayer::from(FollowerLayer::new(LayerLink::new()))],
         ),
         ("a quarter turn", vec![at_rest(quarter_turn())]),
         ("a mirror", vec![mirror()]),
@@ -473,7 +480,7 @@ fn rows_under_one_effect_keep_the_lists_bound() {
 fn rows_under_effects_of_their_own_keep_the_lists_bound() {
     let moved = |at: usize| {
         let x = if at == 3 { 50.0 } else { 0.0 };
-        Effect::from(TransformLayer::at_rest(Matrix4::translation(x, 0.0, 0.0)))
+        EffectLayer::from(TransformLayer::at_rest(Matrix4::translation(x, 0.0, 0.0)))
     };
     let mut rects = [ROW; 8];
     let mut list = ListScene::showing(&rects, &[]).each_under(moved);
@@ -497,7 +504,7 @@ fn a_row_that_draws_nothing_leaves_the_lists_clip_its_kernel() {
     let collapsed_at = |x: f64| {
         let mut list = ListScene::blurring(
             &[ROW; 4],
-            &[Effect::from(ClipRectLayer::hard_edge(clip))],
+            &[EffectLayer::from(ClipRectLayer::hard_edge(clip))],
             &[3.0, 0.0, 0.0, 0.0],
         );
         let mut writer = list.owner.writer();
@@ -505,10 +512,10 @@ fn a_row_that_draws_nothing_leaves_the_lists_clip_its_kernel() {
         let shadow = row_content(ROW, 3.0, version);
         let mut panel = BoundaryContent::builder();
         for (at, over) in (3..).zip([
-            Effect::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+            EffectLayer::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
                 3.0,
             )))),
-            Effect::from(ClipRectLayer::hard_edge(Rect::ZERO)),
+            EffectLayer::from(ClipRectLayer::hard_edge(Rect::ZERO)),
         ]) {
             panel.push_effect(over, RenderId::new(at), 0);
         }
@@ -524,12 +531,12 @@ fn a_row_that_draws_nothing_leaves_the_lists_clip_its_kernel() {
     };
     let mut list = collapsed_at(0.0);
     let collapsed = bounds(list.owner.current(), list.rows[0]);
-    assert_eq!(collapsed.bounds, Bounds::Finite(Rect::ZERO));
+    assert_eq!(collapsed.bounds, ContentExtent::Finite(Rect::ZERO));
     assert!(collapsed.kernel > 0.0, "{collapsed:?}");
     list.owner.writer().push(place(list.rows[0], 5.0, 0.0));
     list.owner.apply(SURFACE).expect("the collapsed row moves");
     assert_eq!(list.bounds(), collapsed_at(5.0).bounds());
-    assert_eq!(list.bounds().bounds, Bounds::Finite(clip));
+    assert_eq!(list.bounds().bounds, ContentExtent::Finite(clip));
 }
 
 /// Magnifiers whose product is past what `f64` holds leave a boundary under them unbounded, and
@@ -543,27 +550,27 @@ fn a_reach_past_f64_is_none() {
     };
     let huge = ImageFilter::Compose(vec![huge; 3]);
     for sigma in [0.0, 3.0] {
-        let over = [Effect::from(ImageFilterLayer::new(huge.clone()))];
+        let over = [EffectLayer::from(ImageFilterLayer::new(huge.clone()))];
         let list = ListScene::blurring(&[ROW], &over, &[sigma]).bounds();
-        assert_eq!(list.bounds, Bounds::Unbounded, "blurred by {sigma}");
+        assert_eq!(list.bounds, ContentExtent::Unbounded, "blurred by {sigma}");
     }
 
-    let over = [Effect::from(TransformLayer::at_rest(Matrix4::scaling(
-        1e300, 1e300, 1.0,
-    )))];
+    let over = [EffectLayer::from(TransformLayer::at_rest(
+        Matrix4::scaling(1e300, 1e300, 1.0),
+    ))];
     let mut sigmas = [1e6, 1e7, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     let mut list = ListScene::blurring(&[ROW; 8], &over, &sigmas);
-    assert_ne!(list.bounds().bounds, Bounds::Unbounded);
+    assert_ne!(list.bounds().bounds, ContentExtent::Unbounded);
     sigmas[0] = 1e9;
     list.reads_to_blur(0, ROW, 1e9);
     let fresh = ListScene::blurring(&[ROW; 8], &over, &sigmas).bounds();
     assert_eq!(list.bounds(), fresh);
-    assert_eq!(fresh.bounds, Bounds::Unbounded);
+    assert_eq!(fresh.bounds, ContentExtent::Unbounded);
 }
 
 /// A mirror about the block axis.
-fn mirror() -> Effect {
-    Effect::from(TransformLayer::at_rest(Matrix4::scaling(-1.0, 1.0, 1.0)))
+fn mirror() -> EffectLayer {
+    EffectLayer::from(TransformLayer::at_rest(Matrix4::scaling(-1.0, 1.0, 1.0)))
 }
 
 /// A long list keeps what runs of its rows draw between one fold and the next. Rows that repaint,
@@ -589,12 +596,12 @@ fn a_long_list_keeps_its_bound_as_its_rows_change() {
         ("some rows under their own effect", vec![], some),
         (
             "a clip and a mirror",
-            vec![Effect::from(ClipRectLayer::hard_edge(clip)), mirror()],
+            vec![EffectLayer::from(ClipRectLayer::hard_edge(clip)), mirror()],
             some,
         ),
         (
             "a follower",
-            vec![Effect::from(FollowerLayer::new(link))],
+            vec![EffectLayer::from(FollowerLayer::new(link))],
             some,
         ),
         ("a turn", vec![turned()], everywhere),
@@ -611,8 +618,9 @@ fn a_long_list_keeps_its_bound_as_its_rows_change() {
                 200 => (-300.0, 0.0),
                 _ => (0.0, 0.0),
             };
-            between(at)
-                .then(|| Effect::from(TransformLayer::at_rest(Matrix4::translation(x, y, 0.0))))
+            between(at).then(|| {
+                EffectLayer::from(TransformLayer::at_rest(Matrix4::translation(x, y, 0.0)))
+            })
         };
         let mut list = ListScene::showing(&rects, &over);
         list.patch([list.rows_under(&over, own)])
@@ -678,7 +686,7 @@ fn a_long_list_keeps_its_bound_as_its_rows_change() {
 #[test]
 fn a_run_across_the_end_of_an_effect_keeps_both_sides() {
     let mut list = ListScene::showing(&vec![ROW; 600], &[]);
-    let aside = Effect::from(TransformLayer::at_rest(Matrix4::translation(
+    let aside = EffectLayer::from(TransformLayer::at_rest(Matrix4::translation(
         -300.0, 0.0, 0.0,
     )));
     let mut content = BoundaryContent::builder();
@@ -694,7 +702,7 @@ fn a_run_across_the_end_of_an_effect_keeps_both_sides() {
     let far = place(list.rows[505], 900.0, row_top(505));
     list.patch([publish(list.list, content.finish()), far])
         .expect("some rows under an effect");
-    let shown = |top| Bounds::Finite(Rect::from_ltrb(-300.0, top, 1_000.0, 12_000.0));
+    let shown = |top| ContentExtent::Finite(Rect::from_ltrb(-300.0, top, 1_000.0, 12_000.0));
     for _ in 0..3 {
         list.show_row(10, Rect::from_ltrb(0.0, -800.0, 100.0, 20.0));
         assert_eq!(list.bounds().bounds, shown(-600.0));
@@ -743,7 +751,7 @@ fn long_lists_past_those_kept_keep_their_own_bounds() {
                 owner.apply(SURFACE).expect("the row repaints");
                 assert_eq!(
                     bounds(owner.current(), *list).bounds,
-                    Bounds::Finite(Rect::from_ltrb(
+                    ContentExtent::Finite(Rect::from_ltrb(
                         0.0,
                         0.0,
                         across + wider,
@@ -776,11 +784,11 @@ fn folded(rows: usize, effects: usize) -> u64 {
 fn a_patch_over_a_list_reads_only_what_it_has_to() {
     let inset = Rect::from_ltrb(0.0, 0.0, 90.0, 20.0);
     let wide = Rect::from_ltrb(0.0, 0.0, 200.0, 20.0);
-    let faded = |alpha: f64| Effect::from(OpacityLayer::new(alpha));
+    let faded = |alpha: f64| EffectLayer::from(OpacityLayer::new(alpha));
     let scrolled = |clip: Rect<f64>| {
         vec![
-            Effect::from(ClipRectLayer::hard_edge(clip)),
-            Effect::from(TransformLayer::at_rest(Matrix4::translation(
+            EffectLayer::from(ClipRectLayer::hard_edge(clip)),
+            EffectLayer::from(TransformLayer::at_rest(Matrix4::translation(
                 20.0, 10.0, 0.0,
             ))),
         ]
@@ -791,12 +799,12 @@ fn a_patch_over_a_list_reads_only_what_it_has_to() {
             ("an opacity", vec![faded(1.0)]),
             (
                 "a quarter turn",
-                vec![Effect::from(TransformLayer::at_rest(quarter_turn()))],
+                vec![EffectLayer::from(TransformLayer::at_rest(quarter_turn()))],
             ),
             ("a mirror", vec![mirror()]),
             (
                 "an offset",
-                vec![Effect::from(OffsetLayer::new(Offset::new(20.0, 10.0)))],
+                vec![EffectLayer::from(OffsetLayer::new(Offset::new(20.0, 10.0)))],
             ),
             (
                 "a clip over a move",
@@ -1000,9 +1008,9 @@ fn a_patch_over_a_list_reads_only_what_it_has_to() {
 #[test]
 fn a_stored_bound_keeps_the_strip_of_a_clip_nearest_to_what_it_cuts() {
     let scaled =
-        |x: f64, y: f64| Effect::from(TransformLayer::at_rest(Matrix4::scaling(x, y, 1.0)));
+        |x: f64, y: f64| EffectLayer::from(TransformLayer::at_rest(Matrix4::scaling(x, y, 1.0)));
     let clip_from = |left: f64| {
-        Effect::from(ClipRectLayer::hard_edge(Rect::from_ltrb(
+        EffectLayer::from(ClipRectLayer::hard_edge(Rect::from_ltrb(
             left, 0.0, 300.0, 20.0,
         )))
     };
@@ -1036,14 +1044,14 @@ fn a_stored_bound_keeps_the_strip_of_a_clip_nearest_to_what_it_cuts() {
             "under a quarter turn and a mirror",
             vec![
                 mirror(),
-                Effect::from(TransformLayer::at_rest(quarter_turn())),
+                EffectLayer::from(TransformLayer::at_rest(quarter_turn())),
                 clip_from(100.5),
             ],
             Rect::from_ltrb(0.0, 100.5, 20.0, 101.5),
         ),
     ] {
         let list = ListScene::showing(&[ROW], &over);
-        assert_eq!(list.bounds().bounds, Bounds::Finite(kept), "{named}");
+        assert_eq!(list.bounds().bounds, ContentExtent::Finite(kept), "{named}");
     }
     // Of a blur the clip keeps what of its reach lies in it.
     let window = Rect::from_ltrb(50.5, -40.0, 300.0, 90.0);
@@ -1051,15 +1059,17 @@ fn a_stored_bound_keeps_the_strip_of_a_clip_nearest_to_what_it_cuts() {
         (0.0, Rect::from_ltrb(50.5, 0.0, 100.0, 20.0)),
         (3.0, Rect::from_ltrb(50.5, -10.0, 110.0, 30.0)),
     ] {
-        let clip = Effect::from(ClipRectLayer::hard_edge(window));
+        let clip = EffectLayer::from(ClipRectLayer::hard_edge(window));
         let list = ListScene::blurring(&[ROW], &[clip], &[sigma]);
-        assert_eq!(list.bounds().bounds, Bounds::Finite(kept));
+        assert_eq!(list.bounds().bounds, ContentExtent::Finite(kept));
     }
-    let turned_by_a_leader = Effect::from(FollowerLayer::new(LayerLink::new()));
+    let turned_by_a_leader = EffectLayer::from(FollowerLayer::new(LayerLink::new()));
     let follows = ListScene::showing(&[ROW], &[turned_by_a_leader, clip_from(100.5)]).bounds();
     let turns = ListScene::showing(&[ROW], &[turned(), clip_from(100.5)]).bounds();
     let beside = (follows.turned, turns.turned);
-    let (Bounds::Finite(follows), Bounds::Finite(turns)) = (follows.bounds, turns.bounds) else {
+    let (ContentExtent::Finite(follows), ContentExtent::Finite(turns)) =
+        (follows.bounds, turns.bounds)
+    else {
         panic!("{follows:?} and {turns:?} are bounded");
     };
     assert!(
@@ -1084,7 +1094,7 @@ fn a_stored_bound_keeps_the_strip_of_a_clip_nearest_to_what_it_cuts() {
 #[test]
 fn how_far_a_turned_pixel_stands_is_kept_in_pixels() {
     let scaled =
-        |x: f64, y: f64| Effect::from(TransformLayer::at_rest(Matrix4::scaling(x, y, 1.0)));
+        |x: f64, y: f64| EffectLayer::from(TransformLayer::at_rest(Matrix4::scaling(x, y, 1.0)));
     let spinning = || {
         let spring = Spring::try_with_damping_ratio(1.0, 900.0, 1.0).expect("a spring");
         let start = TrackTime::from_nanos(5_000_000);
@@ -1100,16 +1110,16 @@ fn how_far_a_turned_pixel_stands_is_kept_in_pixels() {
         )
         .expect("a spring track");
         let track = TransformTrack::rotation(angle.into(), Point::ZERO);
-        Effect::from(TransformLayer::tracked(Matrix4::IDENTITY, track))
+        EffectLayer::from(TransformLayer::tracked(Matrix4::IDENTITY, track))
     };
     let clip = || {
-        Effect::from(ClipRectLayer::hard_edge(Rect::from_ltrb(
+        EffectLayer::from(ClipRectLayer::hard_edge(Rect::from_ltrb(
             50.5, 0.0, 300.0, 20.0,
         )))
     };
     let magnified = || {
         let filter = ImageFilter::try_magnify(Point::ZERO, 3.0).expect("a finite magnifier");
-        Effect::from(ImageFilterLayer::new(filter))
+        EffectLayer::from(ImageFilterLayer::new(filter))
     };
     for (named, over, pixels) in [
         ("upright", vec![scaled(4.0, 1.0), clip()], 0.0),
@@ -1151,7 +1161,7 @@ struct Scene {
 const BADGE: Rect<f64> = Rect::from_ltrb(0.0, 0.0, 10.0, 10.0);
 
 fn badge_content(
-    over: Option<Effect>,
+    over: Option<EffectLayer>,
     rect: Rect<f64>,
     version: ContentVersion,
 ) -> BoundaryContent {
@@ -1164,7 +1174,7 @@ fn badge_content(
 }
 
 impl Scene {
-    fn new(over: Option<Effect>) -> Self {
+    fn new(over: Option<EffectLayer>) -> Self {
         let mut owner = SceneOwner::new();
         let mut writer = owner.writer();
         let root = writer.current().root();
@@ -1265,7 +1275,7 @@ fn a_child_that_drew_back_shrinks_its_ancestors() {
 #[test]
 fn an_effect_update_still_holds_its_children() {
     let shifted =
-        |dx: f64| Effect::from(TransformLayer::moving(Matrix4::translation(dx, 0.0, 0.0)));
+        |dx: f64| EffectLayer::from(TransformLayer::moving(Matrix4::translation(dx, 0.0, 0.0)));
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
     let root = writer.current().root();

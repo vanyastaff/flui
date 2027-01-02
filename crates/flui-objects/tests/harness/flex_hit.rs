@@ -184,7 +184,8 @@ fn labels_of(run: &LayoutRun) -> Vec<(RenderId, String)> {
 /// walk's half-open size test admits, reads back too few children to cover a rounding step at a
 /// boundary, makes more rect reads than a binary search and that read-back need (or the bound
 /// stops being reached), or the twin did not fall back to the linear scan.
-pub fn harness_flex_hit_search_matches_the_linear_scan() {
+#[test]
+fn harness_flex_hit_search_matches_the_linear_scan() {
     let main_alignments = [
         MainAxisAlignment::Start,
         MainAxisAlignment::End,
@@ -358,7 +359,8 @@ fn assert_same_hits(
 ///
 /// Fails if a flex with negative spacing searches its children's rects, or claims a point past
 /// them.
-pub fn harness_flex_hit_with_negative_spacing_tests_every_child() {
+#[test]
+fn harness_flex_hit_with_negative_spacing_tests_every_child() {
     let mut run = RenderTester::mount(
         box_node(Mounted::new(RenderFlex::row()))
             .label("flex")
@@ -408,7 +410,8 @@ type Mover = (&'static str, fn() -> TreeNode);
 /// from the last, as a search of the laid-out rects would not.
 ///
 /// Fails if a flex searches its children's rects while one of them hits outside its size.
-pub fn harness_flex_hit_reaches_a_child_moved_out_of_its_slot() {
+#[test]
+fn harness_flex_hit_reaches_a_child_moved_out_of_its_slot() {
     let movers: [Mover; 4] = [
         ("transform", || {
             box_node(Mounted::new(RenderTransform::translate(-40.0, 0.0)))
@@ -461,7 +464,8 @@ pub fn harness_flex_hit_reaches_a_child_moved_out_of_its_slot() {
 /// the child it lies in.
 ///
 /// Fails if a flex searches its children's rects while it waits for layout.
-pub fn harness_flex_hit_after_a_reorder_tests_every_child() {
+#[test]
+fn harness_flex_hit_after_a_reorder_tests_every_child() {
     let labels = ["a", "b", "c", "d"];
     let mut node = box_node(Mounted::new(RenderFlex::row())).label("flex");
     for label in labels {
@@ -491,7 +495,8 @@ pub fn harness_flex_hit_after_a_reorder_tests_every_child() {
 ///
 /// Fails if a layout that places a child which does not declare leaves the row searching, which
 /// is the flag set by the layout before it never being cleared.
-pub fn harness_flex_hit_stops_searching_once_a_child_stops_declaring() {
+#[test]
+fn harness_flex_hit_stops_searching_once_a_child_stops_declaring() {
     let mut node = box_node(Mounted::new(RenderFlex::row())).label("flex");
     for label in &LABELS[..20] {
         node = node.child(box_node(RenderColoredBox::red(10.0, 10.0)).label(label));
@@ -583,7 +588,8 @@ impl RenderBox for PlacedRow {
 /// after it.
 ///
 /// Fails if a debug build searches children out of sequence without saying so.
-pub fn harness_flex_hit_search_out_of_sequence_is_a_debug_assertion() {
+#[test]
+fn harness_flex_hit_search_out_of_sequence_is_a_debug_assertion() {
     let mut node = box_node(PlacedRow {
         offsets: vec![0.0, 20.0, 10.0, 30.0],
     })
@@ -624,7 +630,8 @@ pub fn harness_flex_hit_search_out_of_sequence_is_a_debug_assertion() {
 ///
 /// Fails if the box bridge from `hit_test_raw` to the rects-lending entry passes the flex another
 /// child count.
-pub fn harness_flex_hit_raw_tests_each_child_from_the_last() {
+#[test]
+fn harness_flex_hit_raw_tests_each_child_from_the_last() {
     let flex = Mounted::new(RenderFlex::row());
     let mut asked = Vec::new();
     let outcome = RenderObject::<BoxProtocol>::hit_test_raw(

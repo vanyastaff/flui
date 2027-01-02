@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-11-03)
 - **Date:** 2026-11-03
-- **Revised:** 2026-12-23 (§5: a frame sent is told to its target; §9: a wait for the thread counts from the last thing it got done; §10 and Confirmation: Win32 draws on the raster thread); 2026-12-24 (§2: X11 presents on a connection of its own; §10 and Confirmation: X11 draws on the raster thread too); 2026-12-28 (§7: a panic outside a command is handed over with where it was raised); 2026-12-31 (Confirmation: a run names what it lacks in `FLUI_LACKS`)
+- **Revised:** 2026-12-23 (§5: a frame sent is told to its target; §9: a wait for the thread counts from the last thing it got done; §10 and Confirmation: Win32 draws on the raster thread); 2026-12-24 (§2: X11 presents on a connection of its own; §10 and Confirmation: X11 draws on the raster thread too); 2026-12-28 (§7: a panic outside a command is handed over with where it was raised); 2026-12-31 (Confirmation: a run names what it lacks in `FLUI_LACKS`); 2027-01-01: the tests are named by the module that holds them.
 - **Supersedes:**
   - [ADR-0045](ADR-0045-raster-lane.md) decisions 1 to 7, as the table in More information maps
     each: what stands is restated here as accepted, and the rest is replaced (one value crossing
@@ -380,7 +380,7 @@ pub enum SubmitVerdict { Presented, NoPresent, NotShown, Retry, SurfaceStale, De
 pub struct FrameSettlement { pub address: PresentationAddress, pub epoch: FrameEpoch, pub verdict: SubmitVerdict }
 pub enum Settled { Applied, Stale }
 pub trait FrameSink { fn submit(&mut self, epoch: FrameEpoch, publication: ScenePublication) -> SubmitVerdict; }
-impl UiRuntime { pub fn settle_frame(&mut self, settlement: FrameSettlement) -> Settled; }
+impl UiRuntime { pub fn settle_frame(&mut self, settlement: FrameSettlement) -> SettleOutcome; }
 ```
 
 - Inline (§10), `FrameSink::submit` runs the executor's turn and answers the frame's own verdict,
@@ -717,7 +717,7 @@ impl<B: RasterBackend + Send + 'static> RasterExecutor<B> {
   surface and retry), and its sink's in-flight limit is the slot's (§5): the placement's depth,
   or one where the compositor paces the surface. A settlement
   carries whether a call on its slot panicked since the previous settlement and the owner has
-  not taken it (`FrameOutcome::panicked`), which is how an owner that drains later
+  not taken it (`RasterOutcome::panicked`), which is how an owner that drains later
   than the turn tells the frame a slot's panic came with; a slot holds a panic in place of a
   refusal held before it, since the owner reports the one and only logs the other; a frame the
   owner held unsettled when it took a panic, one that replaced it, and one drawn after a panicked
@@ -851,7 +851,7 @@ the facade. Every production use of `with_backend` becomes:
   `surface_factory_rejects_borrowed_window`; and in `flui-runtime`'s
   `tests/main.rs`: `a_queued_frame_settles_by_its_stamp_and_a_stale_settlement_is_ignored` and
   `a_sink_holding_its_depth_gets_no_frame_until_one_settles` (the in-flight gate of §5), with
-  the floor of §5 in its `frame_failure_containment_matrix` case
+  the floor of §5 in its `ui_runtime::tests` case
   `a_frame_in_flight_bounds_the_owners_sleep`.
 - Conformance, to be added in `flui-native`: `a_surface_targets_display_equals_the_platforms_connection`,
   one row per host, in `flui-native`'s Linux suites: the Wayland row under a headless `weston`,

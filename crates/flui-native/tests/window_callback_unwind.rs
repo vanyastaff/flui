@@ -14,8 +14,8 @@ use std::{
 use flui_foundation::testing::child;
 use flui_native::testing::{HeadlessHostWindow, HeadlessPlatform};
 use flui_native::{HostWindow, Platform as _};
+use flui_platform::testing::{HandlerCall, RecordingWindowHandler};
 use flui_platform::{CloseDecision, WindowCommand, WindowOptions};
-use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 
 /// A headless window delivering to `handler`, and its platform.
 fn open(handler: &Rc<RecordingWindowHandler>) -> (HeadlessPlatform, Rc<dyn HostWindow>) {
@@ -34,6 +34,7 @@ fn mock(window: &Weak<dyn HostWindow>) -> Rc<dyn HostWindow> {
 /// A frame whose method panics after it asked for another: the nested
 /// request queued behind it is still delivered, the panic resumes to the
 /// caller, and the next request runs as usual.
+#[test]
 fn a_request_queued_behind_a_failed_frame_is_delivered() {
     let handler = RecordingWindowHandler::new();
     let (_platform, window) = open(&handler);
@@ -65,6 +66,7 @@ fn a_request_queued_behind_a_failed_frame_is_delivered() {
 /// A close asked again while the handler decides the first is kept open at
 /// once and queued behind the first answer, never asked inside it; the first
 /// granted the close, so the queued one is not asked at all.
+#[test]
 fn a_nested_close_request_keeps_the_window() {
     let handler = RecordingWindowHandler::new();
     let (_platform, window) = open(&handler);
@@ -96,6 +98,7 @@ fn a_nested_close_request_keeps_the_window() {
 /// A frame closes its own window and then panics: the state change and the
 /// close queued behind it still reach the handler, the window lets go of the
 /// handler, and the frame's panic stays the one that resumes.
+#[test]
 fn a_close_from_a_failed_method_still_finishes() {
     let handler = RecordingWindowHandler::new();
     let (_platform, window) = open(&handler);
@@ -134,30 +137,6 @@ fn a_close_from_a_failed_method_still_finishes() {
             Err(flui_platform::ApplyError::Closed)
         ),
         "the window is closed"
-    );
-}
-
-/// A panicking handler method or task never wedges what runs next: a request
-/// queued behind a failed frame is delivered, a nested close request keeps
-/// the window, and a close made from a failed method still finishes.
-#[test]
-fn panics_in_callbacks_and_tasks_leave_the_dispatcher_usable() {
-    crate::run_table(
-        "panics_in_callbacks_and_tasks_leave_the_dispatcher_usable",
-        &[
-            (
-                "a_request_queued_behind_a_failed_frame_is_delivered",
-                a_request_queued_behind_a_failed_frame_is_delivered,
-            ),
-            (
-                "a_nested_close_request_keeps_the_window",
-                a_nested_close_request_keeps_the_window,
-            ),
-            (
-                "a_close_from_a_failed_method_still_finishes",
-                a_close_from_a_failed_method_still_finishes,
-            ),
-        ],
     );
 }
 

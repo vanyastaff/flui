@@ -10,7 +10,7 @@ use flui_foundation::panic::{catch, discard_payload, drop_contained};
 use crate::capability::CompletionSource;
 
 /// What an engine made for one object of the application's.
-pub(crate) struct Made<T: ?Sized> {
+pub(crate) struct EngineObject<T: ?Sized> {
     /// `None` once it ends, which is code of the engine's: what it panics with is contained,
     /// whoever held it last.
     made: Option<Box<T>>,
@@ -18,7 +18,7 @@ pub(crate) struct Made<T: ?Sized> {
     serial: u64,
 }
 
-impl<T: ?Sized> Made<T> {
+impl<T: ?Sized> EngineObject<T> {
     pub(crate) fn new(made: Box<T>, serial: u64) -> Rc<Self> {
         Rc::new(Self {
             made: Some(made),
@@ -39,7 +39,7 @@ impl<T: ?Sized> Made<T> {
     }
 }
 
-impl<T: ?Sized> Drop for Made<T> {
+impl<T: ?Sized> Drop for EngineObject<T> {
     fn drop(&mut self) {
         drop_contained(self.made.take());
     }
@@ -72,7 +72,7 @@ impl OwedTurn {
     }
 
     /// The turn began, and what is owed from now on is the next one's.
-    pub(crate) fn begins(&self) {
+    pub(crate) fn begin_turn(&self) {
         self.0.set(false);
     }
 }

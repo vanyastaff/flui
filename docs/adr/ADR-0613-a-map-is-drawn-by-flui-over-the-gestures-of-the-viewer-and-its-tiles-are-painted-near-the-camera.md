@@ -75,7 +75,7 @@ trait SceneRules: Clone + PartialEq + 'static {
     type Place: Copy + PartialEq + 'static;
 
     /// Where `step` leads from `from`, as far as the bounds let, and what of it was taken.
-    fn after(&self, from: Self::Place, step: SceneStep, view: Size<f64>) -> Option<Taken<Self::Place>>;
+    fn after(&self, from: Self::Place, step: SceneStep, view: Size<f64>) -> Option<AppliedStep<Self::Place>>;
     /// `place` pulled past its bounds by `stretch`: what the rubber band shows.
     fn stretched(&self, place: Self::Place, stretch: SceneStretch) -> Option<Self::Place>;
     /// What a double tap does here.

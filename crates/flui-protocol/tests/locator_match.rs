@@ -114,3 +114,151 @@ fn a_locator_that_asks_of_other_elements_says_so() {
         assert_eq!(locator(asked).asks_of_one_element(), is_alone, "{said}");
     }
 }
+
+/// A misspelled field in a client filter or request parameter fails deserialization instead of
+/// dropping the criterion and acting on an unnarrowed match; server replies (`Node`) keep
+/// ignoring unknown fields from newer schemas.
+///
+/// Red-check: drop `deny_unknown_fields` on `Locator`, and `"label": "Cancel"` silently parses
+/// as an unnarrowed button locator.
+/// ```diff
+/// src/locator.rs
+///  #[derive(Debug, Clone, PartialEq, Eq, Default)]
+///  #[cfg_attr(
+///      feature = "serde",
+///      derive(serde::Serialize, serde::Deserialize),
+/// -    serde(deny_unknown_fields)
+///  )]
+///  #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+///  #[non_exhaustive]
+///  pub struct Locator {
+/// ```
+#[test]
+fn a_misspelled_criterion_in_a_locator_or_request_is_refused_while_replies_stay_open() {
+    use flui_protocol::act::ActParams;
+    use flui_protocol::events::EventFilter;
+    use flui_protocol::locator::{LocateParams, StateFilter, TextMatch};
+    use flui_protocol::tree::ReadQuery;
+    use flui_protocol::wait::WaitParams;
+
+    for bad_locator in [
+        json!({ "role": "button", "label": "Cancel", "pick": "first" }),
+        json!({ "role": "button", "id": "save" }),
+        json!({ "state": { "focus": true } }),
+        json!({ "name": { "match": "exact", "text": "Save", "case_insensitive": true } }),
+    ] {
+        assert!(
+            serde_json::from_value::<Locator>(bad_locator.clone()).is_err(),
+            "unexpectedly accepted {bad_locator}"
+        );
+    }
+
+    assert!(serde_json::from_value::<StateFilter>(json!({ "focus": true })).is_err());
+    assert!(
+        serde_json::from_value::<TextMatch>(
+            json!({ "match": "contains", "text": "ok", "ignoreCase": true })
+        )
+        .is_err()
+    );
+    assert!(serde_json::from_value::<LocateParams>(json!({ "locator": {}, "limit": 5 })).is_err());
+    assert!(serde_json::from_value::<ReadQuery>(json!({ "depth": 2 })).is_err());
+    assert!(
+        serde_json::from_value::<WaitParams>(
+            json!({ "window": "w1", "condition": "settled", "timeout": 1000 })
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<EventFilter>(
+            json!({ "event": "window.frame", "window_id": "w1" })
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<ActParams>(
+            json!({ "target": { "element": "w1/e1" }, "action": "click", "args": {} })
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<flui_protocol::act::ActionabilityParams>(
+            json!({ "element": "w1/e1", "at": { "x": 1.0, "y": 2.0 } })
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<flui_protocol::events::AnnouncementsParams>(
+            json!({ "window": "w1", "after": 5 })
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<flui_protocol::log::LogParams>(
+            json!({ "window": "w1", "after": 5 })
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<flui_protocol::trail::TrailParams>(json!({ "window_id": "w1" }))
+            .is_err()
+    );
+    assert!(
+        serde_json::from_value::<flui_protocol::wait::FramesParams>(
+            json!({ "window": "w1", "frames": 3, "timeout": 100 })
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<flui_protocol::wait::Condition>(json!({
+            "matches": {
+                "locator": { "role": "button" },
+                "expect": "visible",
+                "extra": true
+            }
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<flui_protocol::input::TapParams>(json!({
+            "target": { "element": "w1/e1" },
+            "duration": 2000
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<flui_protocol::input::PressKeysParams>(json!({
+            "keys": ["Enter"],
+            "window_id": "w1"
+        }))
+        .is_err()
+    );
+
+    // Server replies stay forward-compatible with newer schemas, including `DerivedLocator`
+    // (`element.locator`), whose embedded `Locator`, `StateFilter`, and `TextMatch` ignore
+    // unknown fields added by a newer application.
+    let future_node = json!({
+        "id": "e4",
+        "role": "button",
+        "native_role": "Button",
+        "name": "Save",
+        "actions": [],
+        "future_schema_field": true
+    });
+    assert!(serde_json::from_value::<Node>(future_node).is_ok());
+
+    let future_derived = json!({
+        "locator": {
+            "role": "button",
+            "name": { "match": "exact", "text": "Save", "future_match_flag": true },
+            "state": { "focused": true, "future_state": true },
+            "within": { "role": "dialog", "future_within_criterion": "modal" },
+            "future_locator_criterion": 7
+        },
+        "revision": 12,
+        "future_reply_field": "ignored"
+    });
+    let parsed: flui_protocol::locator::DerivedLocator =
+        serde_json::from_value(future_derived).expect("DerivedLocator ignores newer server fields");
+    assert_eq!(parsed.locator.name.as_ref().unwrap().needle(), "Save");
+    assert_eq!(parsed.locator.state.focused, Some(true));
+}

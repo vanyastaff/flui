@@ -8,7 +8,7 @@ use flui_layer::{DamageRegion, Scene, SceneBackground};
 use flui_platform::SurfaceTarget;
 use flui_platform::native_view::NativeViewsOfFrame;
 
-use super::{Configured, FontReset, SlotDevice, WindowSlot};
+use super::{FontReset, SlotDevice, SurfaceSettings, WindowSlot};
 use crate::{
     blit::SurfaceBlitter,
     device::{
@@ -28,7 +28,7 @@ use crate::{
     surface::{
         acquire::{Acquire, SwapchainTexture},
         layers::{DRAWN_WITHIN, LayeredChains, wait_for_gpu},
-        present::{Acquired, AfterPresent, SwapchainFrame, acquire_surface_texture_with},
+        present::{AcquireOutcome, AfterPresent, SwapchainFrame, acquire_surface_texture_with},
         swap_chain::{swap_chain_statistics, tell_host},
     },
 };
@@ -181,9 +181,9 @@ impl WindowSlot {
 
     /// What a frame of `background` clears to on the surface as it is configured.
     fn clear_of(&mut self, background: SceneBackground) -> ClearColor {
-        let alpha_mode = (self.configured.as_ref())
-            .map_or(wgpu::CompositeAlphaMode::Opaque, |configured| {
-                configured.chain.config.alpha_mode
+        let alpha_mode = (self.surface_settings.as_ref())
+            .map_or(wgpu::CompositeAlphaMode::Opaque, |surface_settings| {
+                surface_settings.chain.config.alpha_mode
             });
         frame_clear(
             background,
@@ -207,7 +207,7 @@ impl WindowSlot {
         };
         let shows_alpha = !layer.is_covered
             && (layer.always_shows_alpha
-                || (self.configured.as_ref()).is_some_and(Configured::shows_alpha));
+                || (self.surface_settings.as_ref()).is_some_and(SurfaceSettings::shows_alpha));
         underway.owes_views = true;
         if !shows_alpha {
             self.target
@@ -230,16 +230,16 @@ impl WindowSlot {
     fn draws_retained(&self) -> bool {
         self.keep_image
             || self
-                .configured
+                .surface_settings
                 .as_ref()
-                .is_some_and(Configured::needs_intermediate)
+                .is_some_and(SurfaceSettings::needs_intermediate)
     }
 
     /// How the frame `draw` names is drawn over what the window shows; `None` while
     /// the slot holds no configured surface, which a frame never draws without.
     fn plan(&mut self, draw: &mut WindowDraw<'_, '_>) -> Option<FramePlan> {
         self.lease.surface()?;
-        let (_, size) = self.configured.as_ref()?.target();
+        let (_, size) = self.surface_settings.as_ref()?.target();
         let _phase = trace_span(RasterStep::Plan).entered();
         let started = web_time::Instant::now();
         let at = draw.painter.track_time();
@@ -259,7 +259,8 @@ impl WindowSlot {
         lent: &mut Option<SwapchainTexture>,
         draw: &mut WindowDraw<'_, '_>,
     ) -> Result<Option<AfterPresent>> {
-        let (Some(held), Some(configured)) = (self.lease.surface(), self.configured.as_mut())
+        let (Some(held), Some(surface_settings)) =
+            (self.lease.surface(), self.surface_settings.as_mut())
         else {
             return Ok(None);
         };
@@ -267,25 +268,25 @@ impl WindowSlot {
         // leaves no image out of `lent` and no dead surface on the lease.
         let _phase = trace_span(RasterStep::Present).entered();
         let started = web_time::Instant::now();
-        let acquired = acquire_surface_texture_with(
+        let acquire_outcome = acquire_surface_texture_with(
             &mut Acquire {
                 surface: held.surface(),
-                chain: &mut configured.chain,
+                chain: &mut surface_settings.chain,
                 swap: &mut self.swap,
                 frame: &mut self.frame,
                 gpu: &draw.gpu,
                 #[cfg(feature = "testing")]
                 doubles: &mut self.doubles,
             },
-            &mut configured.owed_configures,
+            &mut surface_settings.owed_configures,
         );
         draw.clock.since(RasterStep::Present, started);
-        match acquired {
-            Ok(Acquired::Texture(output, after_present)) => {
+        match acquire_outcome {
+            Ok(AcquireOutcome::Texture(output, after_present)) => {
                 *lent = Some(output);
                 Ok(Some(after_present))
             }
-            Ok(Acquired::Occluded) => Ok(None),
+            Ok(AcquireOutcome::Occluded) => Ok(None),
             Err(error) => {
                 // A surface is made on the thread the window system serves,
                 // which the executor may not be on, so the owner makes the
@@ -312,14 +313,14 @@ impl WindowSlot {
         // Acquiring may have configured the surface again, which owes a full
         // repaint: plan again.
         let plan = self.frame.plan(self.draws_retained());
-        let (Some(output), Some(held), Some(configured)) = (
+        let (Some(output), Some(held), Some(surface_settings)) = (
             lent.as_ref(),
             self.lease.surface(),
-            self.configured.as_mut(),
+            self.surface_settings.as_mut(),
         ) else {
             unreachable!("BUG: an image was acquired from a configured surface");
         };
-        let (format, size) = configured.target();
+        let (format, size) = surface_settings.target();
         let view = output
             .texture()
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -341,10 +342,10 @@ impl WindowSlot {
             &mut SwapchainFrame {
                 painter: &mut *draw.painter,
                 offscreen: &mut *draw.offscreen,
-                output: configured.color.output(),
+                output: surface_settings.color.output(),
                 stripes: self
                     .subpixels
-                    .filter(|_| configured.shows_channels_unmixed()),
+                    .filter(|_| surface_settings.shows_channels_unmixed()),
                 scene: draw.scene,
                 clear,
             },
@@ -374,7 +375,7 @@ impl WindowSlot {
         // for a frame that presents, with no code of others between them: a host
         // counts the present as made.
         let surface = held.surface();
-        let chain = &mut configured.chain;
+        let chain = &mut surface_settings.chain;
         if chain.presents == 0 {
             tell_host(
                 &*self.target,
@@ -387,7 +388,7 @@ impl WindowSlot {
         self.target
             .pre_present_notify(frame, swap_chain_statistics(surface, chain.presents));
         chain.presents = chain.presents.saturating_add(1);
-        configured.settling.count_present();
+        surface_settings.settling.count_present();
         #[cfg(feature = "testing")]
         self.doubles.presented_damage.push(damage);
         let output = lent
@@ -426,21 +427,22 @@ impl WindowSlot {
     /// for, so the caller presents the same scene again, at most once (the episode
     /// is answered).
     fn settle(&mut self, after_present: AfterPresent, gpu: &SlotDevice<'_>) -> bool {
-        let (Some(held), Some(configured)) = (self.lease.surface(), self.configured.as_mut())
+        let (Some(held), Some(surface_settings)) =
+            (self.lease.surface(), self.surface_settings.as_mut())
         else {
             unreachable!("BUG: a presented frame had a configured surface");
         };
         after_present.settle(
             &mut Acquire {
                 surface: held.surface(),
-                chain: &mut configured.chain,
+                chain: &mut surface_settings.chain,
                 swap: &mut self.swap,
                 frame: &mut self.frame,
                 gpu,
                 #[cfg(feature = "testing")]
                 doubles: &mut self.doubles,
             },
-            &mut configured.owed_configures,
+            &mut surface_settings.owed_configures,
         )
     }
 }

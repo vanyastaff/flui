@@ -30,7 +30,7 @@ use flui_runtime::owner_turn::{CloseRequestError, CloseRequestRouter, CloseRespo
 use flui_view::CloseReason;
 
 /// One unit of queued work for a window, applied in the order it was queued.
-enum Queued {
+enum QueuedOperation {
     Command(AdmittedCommand),
     /// Ask the window to close through the application's close-request
     /// handler, which may veto.
@@ -38,12 +38,14 @@ enum Queued {
     /// Carry out a close the window's close guard recorded and has now let
     /// through, without asking again.
     DueClose,
+    /// Tell the window whether it holds unsaved work.
+    UnsavedWork(bool),
 }
 
 /// A window's queued work and the way back to the window.
 pub(crate) struct WindowQueue {
     window: std::rc::Weak<dyn PlatformWindow>,
-    pending: RefCell<VecDeque<Queued>>,
+    pending: RefCell<VecDeque<QueuedOperation>>,
     address: PresentationAddress,
     router: Rc<CloseRequestRouter>,
     /// Asks the owner for a turn; `false` when it cannot be woken.
@@ -93,17 +95,18 @@ impl WindowQueue {
         };
         while let Some(work) = batch.rest.pop_front() {
             match work {
-                Queued::Command(admitted) => {
+                QueuedOperation::Command(admitted) => {
                     if let Err(refusal) = apply_admitted(&*window, admitted) {
                         report(&*window, &refusal);
                     }
                 }
-                Queued::Close(asker) => {
+                QueuedOperation::Close(asker) => {
                     if self.close_with_veto(asker) {
                         batch.rest.clear();
                     }
                 }
-                Queued::DueClose => {
+                QueuedOperation::UnsavedWork(held) => window.mark_unsaved_work(held),
+                QueuedOperation::DueClose => {
                     if self.close_now() {
                         batch.rest.clear();
                     }
@@ -202,7 +205,7 @@ fn report(window: &dyn PlatformWindow, refusal: &CommandRefusal) {
 /// next turn applies it in the order it was submitted.
 struct UnappliedBatch<'a> {
     queue: &'a WindowQueue,
-    rest: VecDeque<Queued>,
+    rest: VecDeque<QueuedOperation>,
 }
 
 impl Drop for UnappliedBatch<'_> {
@@ -287,6 +290,16 @@ impl WindowCommandQueues {
     /// guard has let through: carried out on the next turn without asking
     /// again. Nothing happens once the window is gone.
     pub(crate) fn close_due(&self, address: PresentationAddress) {
+        self.queue_for(address, QueuedOperation::DueClose);
+    }
+
+    /// Queue what the window presented at `address` says of the work it holds,
+    /// for the next turn. Nothing happens once the window is gone.
+    pub(crate) fn unsaved_work(&self, address: PresentationAddress, held: bool) {
+        self.queue_for(address, QueuedOperation::UnsavedWork(held));
+    }
+
+    fn queue_for(&self, address: PresentationAddress, operation: QueuedOperation) {
         let queue = self
             .queues
             .borrow()
@@ -296,7 +309,7 @@ impl WindowCommandQueues {
         if let Some(queue) = queue
             && let Some(window) = queue.window.upgrade()
         {
-            queue.pending.borrow_mut().push_back(Queued::DueClose);
+            queue.pending.borrow_mut().push_back(operation);
             queue.ask_for_turn(&*window);
         }
     }
@@ -340,7 +353,7 @@ struct HostWindowControl {
 }
 
 impl HostWindowControl {
-    fn enqueue(&self, work: Queued) -> Result<(), SubmitError> {
+    fn enqueue(&self, work: QueuedOperation) -> Result<(), SubmitError> {
         let window = self.queue.window.upgrade().ok_or(SubmitError::Closed)?;
         self.queue.pending.borrow_mut().push_back(work);
         self.queue.ask_for_turn(&*window);
@@ -363,12 +376,12 @@ impl WindowControl for HostWindowControl {
     fn submit(&self, command: WindowCommand) -> Result<(), SubmitError> {
         let window = self.queue.window.upgrade().ok_or(SubmitError::Closed)?;
         let admitted = command.admit(&window.state().capabilities)?;
-        self.enqueue(Queued::Command(admitted))
+        self.enqueue(QueuedOperation::Command(admitted))
     }
 
     fn request_close(&self, asker: CloseAsker) {
         // A window that is already gone has nothing left to close.
-        let _ = self.enqueue(Queued::Close(asker));
+        let _ = self.enqueue(QueuedOperation::Close(asker));
     }
 }
 

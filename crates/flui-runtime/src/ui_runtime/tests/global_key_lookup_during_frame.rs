@@ -92,7 +92,8 @@ impl flui_view::View for ToggleReader {
     }
 }
 
-pub(crate) fn state_read_across_presentations_during_a_segment_resolves() {
+#[test]
+fn state_read_across_presentations_during_a_segment_resolves() {
     let during = within_deadline(|| {
         let mut ui_runtime = UiRuntime::for_test();
         let holder_id = ui_runtime.install_second_presentation_for_test();
@@ -101,7 +102,7 @@ pub(crate) fn state_read_across_presentations_during_a_segment_resolves() {
 
         // The second presentation holds the key and builds it first.
         ui_runtime
-            .attach_root_widget_to_for_test(
+            .attach_root_widget_to(
                 holder_id,
                 &Toggle {
                     key: key.clone(),

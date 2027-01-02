@@ -49,7 +49,7 @@ struct EventsPage;
 
 /// What the page heard, one signal for each line.
 #[derive(Clone, Copy)]
-struct Heard {
+struct EventLog {
     states: Signal<Vec<String>>,
     notices: Signal<Vec<String>>,
     presses: Signal<Vec<String>>,
@@ -58,7 +58,7 @@ struct Heard {
 }
 
 struct EventsState {
-    heard: Heard,
+    event_log: EventLog,
     writer: WriterSource,
     clipboard: Option<ClipboardHandle>,
     /// Held for the life of the page: dropping either ends its line.
@@ -69,7 +69,7 @@ impl StatefulView for EventsPage {
     type State = EventsState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        let heard = Heard {
+        let event_log = EventLog {
             states: ctx.signal(Vec::new()),
             notices: ctx.signal(Vec::new()),
             presses: ctx.signal(Vec::new()),
@@ -77,7 +77,7 @@ impl StatefulView for EventsPage {
             clipboard: ctx.signal("not read".to_owned()),
         };
         EventsState {
-            heard,
+            event_log,
             writer: ctx.writer_source(),
             clipboard: ctx.capability::<ClipboardCapability>().ok(),
             subscriptions: None,
@@ -90,26 +90,26 @@ impl ViewState<EventsPage> for EventsState {
         let lifecycle = ctx
             .lifecycle_handle()
             .expect("BUG: a mounted page has a presentation");
-        self.subscriptions = Some(subscribe(&lifecycle, self.heard, &self.writer));
+        self.subscriptions = Some(subscribe(&lifecycle, self.event_log, &self.writer));
     }
 
     fn build(&self, _view: &EventsPage, ctx: &dyn BuildContext) -> impl IntoView {
-        let heard = self.heard;
+        let event_log = self.event_log;
         let surface = MediaQuery::of(ctx);
         let journal = |signal: Signal<Vec<String>>| signal.with(ctx, |entries| entries.join(", "));
         let lines = Column::new((
-            Text::new(format!("states: {}", journal(heard.states))),
-            Text::new(format!("notices: {}", journal(heard.notices))),
+            Text::new(format!("states: {}", journal(event_log.states))),
+            Text::new(format!("notices: {}", journal(event_log.notices))),
             Text::new(format!(
                 "surface: {}x{}",
                 surface.size.width.round(),
                 surface.size.height.round()
             )),
             Text::new(format!("brightness: {:?}", surface.platform_brightness)),
-            Text::new(format!("presses: {}", journal(heard.presses))),
-            Text::new(format!("key: {}", heard.key.get(ctx))),
-            Text::new(format!("clipboard: {}", heard.clipboard.get(ctx))),
-            target(heard),
+            Text::new(format!("presses: {}", journal(event_log.presses))),
+            Text::new(format!("key: {}", event_log.key.get(ctx))),
+            Text::new(format!("clipboard: {}", event_log.clipboard.get(ctx))),
+            target(event_log),
             self.copy_button(),
             self.paste_button(),
         ));
@@ -119,7 +119,7 @@ impl ViewState<EventsPage> for EventsState {
             .include_semantics(false)
             .on_key_event(move |ctx, event| {
                 if matches!(event.state, KeyState::Down(_)) {
-                    heard.key.set(ctx, typed(&event.key)).report();
+                    event_log.key.set(ctx, typed(&event.key)).report();
                 }
                 KeyEventResult::Ignored
             })
@@ -129,7 +129,7 @@ impl ViewState<EventsPage> for EventsState {
 impl EventsState {
     fn copy_button(&self) -> RawButton {
         let clipboard = self.clipboard.clone();
-        let (writer, shown) = (self.writer.clone(), self.heard.clipboard);
+        let (writer, shown) = (self.writer.clone(), self.event_log.clipboard);
         RawButton::new(Text::new("Copy")).on_pressed(move |_ctx| {
             let Some(clipboard) = &clipboard else { return };
             let writer = writer.clone();
@@ -145,7 +145,7 @@ impl EventsState {
 
     fn paste_button(&self) -> RawButton {
         let clipboard = self.clipboard.clone();
-        let (writer, shown) = (self.writer.clone(), self.heard.clipboard);
+        let (writer, shown) = (self.writer.clone(), self.event_log.clipboard);
         RawButton::new(Text::new("Paste")).on_pressed(move |_ctx| {
             let Some(clipboard) = &clipboard else { return };
             let writer = writer.clone();
@@ -164,7 +164,7 @@ impl EventsState {
 /// application is in.
 fn subscribe(
     lifecycle: &LifecycleHandle,
-    heard: Heard,
+    event_log: EventLog,
     writer: &WriterSource,
 ) -> (LifecycleSubscription, HostNoticeSubscription) {
     let note = |signal: Signal<Vec<String>>| {
@@ -177,7 +177,7 @@ fn subscribe(
             });
         }
     };
-    let (state, notice) = (note(heard.states), note(heard.notices));
+    let (state, notice) = (note(event_log.states), note(event_log.notices));
     let (current, states) = lifecycle
         .subscribe({
             let state = state.clone();
@@ -209,14 +209,14 @@ fn typed(key: &Key) -> String {
 }
 
 /// Where the scenario presses: it journals what each press was made with.
-fn target(heard: Heard) -> Listener {
+fn target(event_log: EventLog) -> Listener {
     Listener::new()
         .on_pointer_down(move |ctx, event| {
             let PointerEvent::Down(press) = event.global else {
                 return Ok(());
             };
             let with = format!("{:?}", press.pointer.kind);
-            heard
+            event_log
                 .presses
                 .update(ctx, |presses| presses.push(with.clone()))
         })

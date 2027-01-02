@@ -13,7 +13,7 @@
 //!   linear track ends in a 4 dp stop dot that marks where the work is complete.
 //! - **Motion is never the only signal.** Assistive technology sees a progress bar: with its
 //!   percentage and a 0–100 range when determinate, without a value (unknown-total, busy work)
-//!   when indeterminate. Without a ticking [`VsyncScope`],
+//!   when indeterminate. Without a ticking [`AnimationRegistryScope`],
 //!   under a disabled `TickerMode`, or with reduced motion, an indeterminate indicator draws a
 //!   still frame that reads as activity, never as a percentage, and a wave lies flat.
 
@@ -41,7 +41,7 @@ use flui_sdk::painting::{Canvas, LitLine};
 use flui_sdk::semantics::{NumericRange, SemanticsRole};
 use flui_sdk::view::environment::MediaQuery;
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{Localized, Semantics, TickerMode, WidgetsMessages};
+use flui_sdk::widgets::{LocalizedLabel, Semantics, TickerMode, WidgetsMessages};
 
 /// The stroke of every indicator, and the height of a flat linear one: 4 dp.
 const STROKE: f64 = 4.0;
@@ -79,7 +79,7 @@ impl Fraction {
 /// The progress bar assistive technology sees: the percentage and its range when the
 /// indicator is determinate, no value when it is not.
 fn progress_semantics(
-    label: &Localized,
+    label: &LocalizedLabel,
     fraction: Option<f64>,
     ctx: &dyn BuildContext,
 ) -> Semantics {

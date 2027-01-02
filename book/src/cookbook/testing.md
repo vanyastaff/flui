@@ -7,27 +7,19 @@ uses the screen: find what they see, act on it, expect what they should see next
 
 ```rust
 use flui::prelude::*;
-use flui::testing::scenario::matcher::exists;
-use flui::testing::scenario::{Tester, find};
+use flui::testing::matcher::exists;
+use flui::testing::{Tester, find};
 
-# #[derive(Clone, StatefulView)]
-# struct CounterView;
-# struct CounterState { count: Signal<usize> }
-# impl StatefulView for CounterView {
-#     type State = CounterState;
-#     fn create_state(&self, ctx: &dyn LifecycleContext) -> CounterState {
-#         CounterState { count: ctx.signal(0) }
-#     }
-# }
-# impl ViewState<CounterView> for CounterState {
-#     fn build(&self, _view: &CounterView, ctx: &dyn BuildContext) -> impl IntoView {
-#         let count = self.count;
-#         Column::new((
-#             Text::new(count.get(ctx).to_string()),
-#             RawButton::new(Text::new("Increment"))
-#                 .on_pressed(move |ctx| count.update(ctx, |n| *n += 1)),
-#         ))
-#     }
+# #[component]
+# fn CounterView(
+#     ctx: &dyn BuildContext,
+#     #[state(ctx.signal(0))] count: Signal<usize>,
+# ) -> impl IntoView {
+#     Column::new((
+#         Text::new(count.get(ctx).to_string()),
+#         RawButton::new(Text::new("Increment"))
+#             .on_pressed(move |ctx| count.update(ctx, |n| *n += 1)),
+#     ))
 # }
 // In an application this is the body of a `#[test] fn counter_increments()`.
 let mut t = Tester::mount(CounterView);
@@ -67,7 +59,7 @@ differ from one graphics driver to another, so the pictures belong to the adapte
 `flui test --goldens` in CI, where that is a failure.
 
 The same scenario runs against the built application. Write it as a function over
-`scenario::Connection`, list it once with `flui::testing::scenarios!`, which makes the headless test,
+`Connection`, list it once with `flui::testing::scenarios!`, which makes the headless test,
 and hand each to `Tester::attach(driver, spec)` over a `flui_driver::Driver` that launched the
 application: the steps go through its real window, and a window that is not the size the scenario
 was written for is refused before the first one.

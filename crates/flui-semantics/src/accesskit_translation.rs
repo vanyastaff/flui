@@ -1212,28 +1212,28 @@ pub(crate) fn anchor_index<'a>(nodes: impl IntoIterator<Item = &'a SemanticsNode
 /// "unknown", and a number would claim the set ends where the built members do.
 fn apply_collection(node: &mut Node, collection: &Collection) {
     let fits = |count: usize| i32::try_from(count).is_ok();
-    if let Some(index) = collection.position_in_set
+    if let Some(index) = collection.position_in_set()
         && fits(index)
         && index != i32::MAX as usize
     {
         node.set_position_in_set(index);
     }
-    if let Some(SetSize::Known(count)) = collection.set_size
+    if let Some(SetSize::Known(count)) = collection.set_size()
         && fits(count)
     {
         node.set_size_of_set(count);
     }
-    if let Some(level) = collection.level
+    if let Some(level) = collection.level()
         && fits(level.get() as usize)
     {
         node.set_level(level.get() as usize - 1);
     }
-    if let Some(row) = collection.row
+    if let Some(row) = collection.row()
         && fits(row.get())
     {
         node.set_row_index(row.get() - 1);
     }
-    if let Some(shape) = collection.table {
+    if let Some(shape) = collection.table() {
         if let SetSize::Known(rows) = shape.rows()
             && fits(rows)
         {
@@ -1245,7 +1245,7 @@ fn apply_collection(node: &mut Node, collection: &Collection) {
             node.set_column_count(columns);
         }
     }
-    if let Some(cell) = collection.cell
+    if let Some(cell) = collection.cell()
         && [
             cell.row(),
             cell.column(),
@@ -1269,14 +1269,14 @@ fn apply_collection(node: &mut Node, collection: &Collection) {
             node.set_column_span(cell.column_span().get());
         }
     }
-    if let Some(direction) = collection.sort {
+    if let Some(direction) = collection.sort() {
         node.set_sort_direction(match direction {
             SortDirection::Ascending => accesskit::SortDirection::Ascending,
             SortDirection::Descending => accesskit::SortDirection::Descending,
             SortDirection::Other => accesskit::SortDirection::Other,
         });
     }
-    if collection.multiselectable == Some(true) {
+    if collection.multiselectable() == Some(true) {
         node.set_multiselectable();
     }
 }

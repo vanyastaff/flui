@@ -166,12 +166,12 @@ fn hybrid(scenes: &[Scene3d], rects: u32, cards: u32) -> flui_layer::Scene {
 }
 
 /// What one frame of `scene` encodes into, and its pixels.
-struct Drawn {
+struct EncodedFrame {
     command_buffers: usize,
     pixels: Vec<u8>,
 }
 
-fn draw(gpu: &Gpu, painter: &mut FramePainter, scene: &flui_layer::Scene) -> Drawn {
+fn draw(gpu: &Gpu, painter: &mut FramePainter, scene: &flui_layer::Scene) -> EncodedFrame {
     painter.begin_frame().expect("frame begins");
     record_scene_version(painter, scene.version()).expect("scene records");
     let mut encoder = FrameEncoder::new(&gpu.device, Some("parallel encoding frame"));
@@ -182,7 +182,7 @@ fn draw(gpu: &Gpu, painter: &mut FramePainter, scene: &flui_layer::Scene) -> Dra
     gpu.queue.submit(encoder.finish());
     let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
     painter.finish_frame();
-    Drawn {
+    EncodedFrame {
         command_buffers,
         pixels: read_back(gpu),
     }
@@ -313,8 +313,8 @@ fn a_frame_without_a_scene_records_into_one_buffer() {
         return;
     };
     let mut painter = painter(&gpu);
-    let drawn = draw(&gpu, &mut painter, &hybrid(&[], 256, 4));
-    assert_eq!(drawn.command_buffers, 1);
+    let encoded_frame = draw(&gpu, &mut painter, &hybrid(&[], 256, 4));
+    assert_eq!(encoded_frame.command_buffers, 1);
     assert_eq!(painter.worker_recordings(), 0);
 }
 

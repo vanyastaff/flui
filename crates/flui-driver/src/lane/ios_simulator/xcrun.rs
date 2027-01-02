@@ -405,12 +405,12 @@ impl Xcrun for HostXcrun {
             .env_clear()
             .envs(self.inherited())
             .envs(command.env());
-        let finished =
+        let tool_output =
             tool::run(process, limit, timeout, "xcrun").map_err(|failure| match failure {
                 tool::Failure::Start(error) => self.started(&error),
                 tool::Failure::Kept(error) | tool::Failure::Io(error) => Error::Io(error),
                 tool::Failure::Timeout => Error::Timeout {
-                    awaited: crate::error::Awaited::Host,
+                    awaited: crate::error::AwaitedCondition::Host,
                     effect: Some(Effect::new(EffectKind::MayHaveRun).detail(format!(
                         "`xcrun {command}` was ended after {} ms; the Simulator may have done it",
                         timeout.as_millis()
@@ -429,9 +429,9 @@ impl Xcrun for HostXcrun {
                 }
             })?;
         Ok(XcrunReply {
-            exit: finished.exit,
-            stdout: finished.stdout,
-            stderr: finished.stderr,
+            exit: tool_output.exit,
+            stdout: tool_output.stdout,
+            stderr: tool_output.stderr,
         })
     }
 

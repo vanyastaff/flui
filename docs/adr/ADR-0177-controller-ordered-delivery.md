@@ -20,7 +20,7 @@ Animation status listeners can reverse a controller, dispose it, or remove anoth
 listener. Recursive delivery allowed a later listener to receive Reverse before
 the ForwardSettled transition that caused the reversal. A listener failure also
 discarded the healthy tail after the transition had already been committed.
-Vsync propagated one controller's failure before ticking remaining frame peers.
+AnimationRegistry propagated one controller's failure before ticking remaining frame peers.
 
 AnimatedSwitcher and AnimatedSize use controller status to retire outgoing
 children and report completion; navigation uses the same controller-resolved
@@ -60,7 +60,7 @@ another run. This is ordering of pre-existing continuations in controller run
 deliveries: ADR-0064's immediate continuation call when subscribing to an already
 resolved future remains unchanged.
 
-Standalone Vsync ticking similarly contains each child-registry and controller
+Standalone AnimationRegistry ticking similarly contains each child-registry and controller
 failure, continues its existing registration walk, then resumes the first
 failure. Runtime sampling instead lends its enclosing custody and consumes the
 failure as an addressed typed report under ADR-0199; this does not change the
@@ -88,9 +88,9 @@ payloads in a child process, checking the healthy tail and subsequent completion
 Its rows cover removal of a newly registered subscription, continuation and
 waiter retirement after status failure, and later run delivery after sibling or
 child-registry failure.
-The existing status panic, removal, disposal and Vsync sibling/child-registry
+The existing status panic, removal, disposal and AnimationRegistry sibling/child-registry
 tests run in the normal suite. `nan_frame_time_is_skipped` checks anchoring through
-public Vsync. These regressions fail with the production changes reverted.
+public AnimationRegistry. These regressions fail with the production changes reverted.
 
 Callbacks run synchronously on the UI owner. Reentrant operations commit their
 delivery obligations before returning to the outer drain. This contract is not

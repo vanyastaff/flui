@@ -87,7 +87,8 @@ fn drop_holding<H>(ui_runtime: UiRuntime, released: &Cell<bool>, held: &H) {
 }
 
 /// A `RebuildHandle` goes inactive, and scheduling through it does nothing.
-pub(crate) fn rebuild_handle() {
+#[test]
+pub(crate) fn rebuild_handle_outlives_its_runtime() {
     let (ui_runtime, acquired, released) = mounted();
     assert!(acquired.rebuild.is_active());
     drop_holding(ui_runtime, &released, &acquired.rebuild);
@@ -97,7 +98,8 @@ pub(crate) fn rebuild_handle() {
 
 /// A `UiCommandSender` refuses every command with `OwnerGone`, handing the
 /// rejected command back.
-pub(crate) fn command_sender() {
+#[test]
+pub(crate) fn command_sender_outlives_its_runtime() {
     let (ui_runtime, _acquired, released) = mounted();
     let sender = ui_runtime.command_sender();
     drop_holding(ui_runtime, &released, &sender);
@@ -110,7 +112,8 @@ pub(crate) fn command_sender() {
 
 /// A cross-thread signal write sent after the drop is refused with
 /// `OwnerGone`; its closure is returned unrun.
-pub(crate) fn signal_write() {
+#[test]
+fn signal_write_outlives_its_runtime() {
     let (ui_runtime, acquired, released) = mounted();
     let sender = ui_runtime.command_sender();
     drop_holding(ui_runtime, &released, &sender);
@@ -126,7 +129,8 @@ pub(crate) fn signal_write() {
 }
 
 /// A write through a `WriterSource` is refused with `OwnerClosed`.
-pub(crate) fn writer_source() {
+#[test]
+pub(crate) fn writer_source_outlives_its_runtime() {
     let (ui_runtime, acquired, released) = mounted();
     drop_holding(ui_runtime, &released, &acquired.writer);
     let written = acquired.writer.write(|ctx| acquired.signal.set(ctx, 8));
@@ -135,6 +139,7 @@ pub(crate) fn writer_source() {
 
 /// A `PostFrameHandle` refuses a callback with `Closed`; the callback is
 /// never run.
+#[test]
 pub(crate) fn post_frame_handle() {
     let (ui_runtime, _acquired, released) = mounted();
     let handle = ui_runtime.owner_frame.post_frame_handle();

@@ -4,7 +4,7 @@
 - **Date:** 2026-12-25
 - **Revised:** 2026-12-28: a wheel that loops needs no signed index (§1, "More information"): it is a
   run of 2^31 slots over the index
-  ([ADR-0544](ADR-0544-a-lazy-slivers-layout-places-a-child-under-a-transform-and-a-list-wheel-is-one-such-sliver.md) §3).
+  ([ADR-0544](ADR-0544-a-lazy-slivers-layout-places-a-child-under-a-transform-and-a-list-wheel-is-one-such-sliver.md) §3); 2027-01-01: the tests are named by the module that holds them.
 - **Supersedes:** [ADR-0003](ADR-0003-virtualization-core-and-reentrant-build.md) §2 and §3 (the
   request and the eviction by index);
   [ADR-0052](ADR-0052-lazy-sliver-child-identity-and-recovery.md) items 1 and 2 only (the
@@ -83,7 +83,7 @@ this repository's at `d6253c3ed`, the head of `main` on 2026-12-25.
 | The host's contract with the build owner names children by index: `service(&[usize], retain_first, retain_last, …)`, `holds_resident(logical_index, child)`, `seat_resident(logical_index, child)` | `crates/flui-view/src/element/child_manager.rs:100-108`, `:121`, `:126` |
 | The map from position to child is `BTreeMap<usize, ElementId>`; a reconcile fills four vectors and a fresh map | `crates/flui-view/src/element/sparse_children.rs:51-53`, `:338`, `:361`, `:389`, `:411`, `:476-480` |
 | A child's index is written in four places: the map's key, the element's slot in the tree, the render child's parent data, and a table each lazy object rebuilds every pass. No element keeps a copy of it: the place of a render object is walked for when it is created (ADR-0494) | `sparse_children.rs:52`; the mount at `:675-683` and the move at `crates/flui-view/src/tree/element_tree/render_children.rs:457-466`; `crates/flui-rendering/src/parent_data/sliver_variants.rs:60-81`; `crates/flui-objects/src/sliver/logical_slot_map.rs`, rebuilt at `crates/flui-objects/src/sliver/virtualized_band.rs:796-800`; `crates/flui-view/src/tree/element_tree/render_place.rs:33-59` |
-| The walk for a place hands the tree slot of a lazy host's direct child to the host element, which answers from a field of its behaviour. The manager that owns the map cannot be asked there: it is mutably borrowed while its residents mount and update, and an update asks for the place | `render_place.rs:46-48`; `crates/flui-view/src/element/sliver_adaptor.rs:955-962`, `:1239-1241`; `crates/flui-view/src/element/unified.rs:217-219`; `crates/flui-view/src/tree/element_tree.rs:347`, `crates/flui-view/src/tree/element_tree/mounting.rs:683-693` |
+| The walk for a place hands the tree slot of a lazy host's direct child to the host element, which answers from a field of its behaviour. The manager that owns the map cannot be asked there: it is mutably borrowed while its residents mount and update, and an update asks for the place | `render_place.rs:46-48`; `crates/flui-view/src/element/sliver_adaptor.rs:955-962`, `:1239-1241`; `crates/flui-view/src/element/typed_element.rs:217-219`; `crates/flui-view/src/tree/element_tree.rs:347`, `crates/flui-view/src/tree/element_tree/mounting.rs:683-693` |
 | A lazy child's tree slot is its index, and these readers take the position from it: the walk for a place, at a creation and at a retake; the retake and the move, which write it; the replacement of a failed resident; and the records a failure, an observer, a replay of the tree, the inspector and the testing harness keep | `render_place.rs:46-48`, read at `crates/flui-view/src/element/render_custody.rs:175-177` and `render_children.rs:204-211`; `crates/flui-view/src/tree/element_tree/global_key_retake.rs:116`, `:219`, `:323`; `render_children.rs:457-466`; `crates/flui-view/src/owner/build_owner/build_pass.rs:558-560`, `:263-271`, `sparse_children.rs:765-808`, `:1026-1042`; `crates/flui-view/src/owner/recovered_panic.rs:181-195`, `:442-452`; `mounting.rs:657-676`, `global_key_retake.rs:380-387`, `:408-414`; `ElementTree::replay_mounts`; `crates/flui-view/src/inspect.rs:119`; `crates/flui-testing/src/widgets/harness.rs:464-473` |
 | The order of a host's render children, and a child's place in its semantic set, are read from one parent-data type by a downcast | `render_children.rs:56-59`, `:79`, `:229-240`; `crates/flui-rendering/src/pipeline/owner/semantics.rs:1738-1742`; `pipeline/owner/semantics/kept.rs:159`, `:209`, `:229` |
 | The pinned set is built by the host as a `BTreeSet<usize>` on every service and cloned into each of six render objects | `sliver_adaptor.rs:862-893`, `:154-157`; `crates/flui-objects/src/sliver/pinned.rs:38-52` |
@@ -516,7 +516,7 @@ and `take_pending_retain_bands` are removed.
      demand nobody read.
    - **`take` answers `None` in a building service.** No pass committed since the last `take`,
      which a host in the set contradicts unless another caller took the demand through the
-     object (§3). The service answers `Served::Settled` and the id leaves the set: the keys
+     object (§3). The service answers `ServiceResult::Settled` and the id leaves the set: the keys
      that caller took are its to build, and the next pass of the object asks for what is
      still absent.
    - **No manager is registered for the id.** The id stays in the set while its node lives, and
@@ -885,7 +885,7 @@ pub(crate) lazy_child: Option<LazyChildOf>, // { host: ElementId, child: Element
 
 | Copy | Writer | Read by |
 |---|---|---|
-| The key in the render child's parent data (`SliverMultiBoxAdaptorParentData::index` and `semantic_index`, and `CellParentData::cell` of the two-axis viewport) | `LazySlot::stamp`, the one function that writes parent data from a position. It is in flui-rendering, beside `lazy_slot_of` and the two parent-data types, and replaces `stamp_sliver_slot` of flui-view (`crates/flui-view/src/element/behavior_commons.rs:97-120`). It is called when a render object is created under a lazy child, when a child moves to another key, and when a subtree arrives under a host | the render object's layout, paint and hit test; the order of a host's render children and the semantics of a lazy child, both through `lazy_slot_of` |
+| The key in the render child's parent data (`SliverMultiBoxAdaptorParentData::index` and `semantic_index`, and `CellParentData::cell` of the two-axis viewport) | `LazySlot::stamp`, the one function that writes parent data from a position. It is in flui-rendering, beside `lazy_slot_of` and the two parent-data types, and replaces `stamp_sliver_slot` of flui-view (`crates/flui-view/src/element/build_recovery.rs:97-120`). It is called when a render object is created under a lazy child, when a child moves to another key, and when a subtree arrives under a host | the render object's layout, paint and hit test; the order of a host's render children and the semantics of a lazy child, both through `lazy_slot_of` |
 | `KeySlots<K>`, the render object's table from a key to the slot of its child (`LogicalSlotMap` on `main`) | rebuilt from the parent data at the start of every layout pass | that pass |
 
 **The match on a slot is in one crate, and it is exhaustive (the stronger of the two shapes).**
@@ -1376,7 +1376,7 @@ each names a form that is gone. Lines are those of the head "Context" names:
    - flui-view: `element/lazy_children.rs` (new, with its tests, in place of
      `sparse_children.rs`), `element/lazy_render.rs` (new), `child_manager.rs`,
      `sliver_adaptor.rs`, `sliver_tree.rs`, `sliver_varied_extent_list.rs`, `behavior.rs`,
-     `behavior_commons.rs`, `render_custody.rs`, `unified.rs`, `kind.rs`, `view/view.rs`,
+     `build_recovery.rs`, `render_custody.rs`, `typed_element.rs`, `kind.rs`, `view/view.rs`,
      `binding.rs`, `tree/element_tree.rs`,
      `tree/element_tree/{mounting,render_children,render_place,global_key_retake,removal}.rs`,
      `owner/build_owner/{child_requests,build_pass}.rs`, `owner/element_owner.rs`,
@@ -1613,7 +1613,7 @@ By tests of `flui-view`, which owns the map:
 | §4, a creation | `a_render_object_created_under_a_resident_is_stamped_with_the_hosts_answer`, with a component between the resident and its render element as a case |
 | §4, the mount and the move | `a_moved_lazy_child_is_restamped_with_its_new_key` |
 | §4, the retake and the order of render children | `a_keyed_child_grafted_into_a_lazy_host_takes_the_slot_its_host_states`, which reads the host's render children in key order after the graft; `a_subtree_grafted_under_a_resident_takes_the_residents_slot` |
-| §4, the replacement | the existing `sparse_reconcile_containment_matrix`, and `a_failed_resident_that_moved_is_replaced_where_it_sits` |
+| §4, the replacement | the existing `lazy_children::reconcile_tests`, and `a_failed_resident_that_moved_is_replaced_where_it_sits` |
 | §4, the readers of the tree slot | `the_tree_slot_of_a_lazy_child_is_zero_and_the_host_answers_its_position`; `an_observer_attached_to_a_running_tree_is_told_of_the_items_of_a_lazy_list` |
 | §5 item 1 | `a_held_child_outside_the_region_is_updated_by_a_reconcile` |
 | §5 item 3 | `two_keyed_children_moved_onto_each_other_are_swapped` |
@@ -1624,7 +1624,7 @@ By tests of `flui-view`, which owns the map:
 | §3, a source that shrank after the layout | `a_key_past_a_count_that_shrank_after_the_layout_is_not_asked_for` |
 | §6, a release | `releasing_the_last_hold_lays_its_host_out_and_the_child_leaves`, `a_release_that_leaves_its_holder_holding_marks_nothing`, `a_host_watches_from_its_mount_and_not_from_a_service` |
 | §6, many releases | `many_releases_between_two_services_mark_each_host_once`: a page of 200 holders unmounts under two lazy hosts, each host's handle is marked once, and a release after the next service pass began marks again |
-| §9, the other failure paths | the existing `lazy_children_global_key_matrix` |
+| §9, the other failure paths | the existing `lazy_children::tests` |
 | The second target | `a_settled_lazy_pass_allocates_nothing`, with three leases held, one pinned child and a demand that holds declined keys as cases |
 
 `releasing_the_last_hold_lays_its_host_out_and_the_child_leaves` parks a held child outside the
@@ -1632,7 +1632,7 @@ region, drops the lease, and pumps one frame. It scrolls nothing, resizes nothin
 nothing itself, and asserts that the child's element and its render child are gone. Without the
 mark of §6 that frame lays nothing out and the child is still attached.
 
-By a test of flui-testing, `children_of_a_lazy_host_are_in_key_order`: three residents mounted
+By a test of flui-testing, `rows_of_a_lazy_list_are_read_in_key_order`: three residents mounted
 at keys 2, 0 and 1 are read back as 0, 1, 2. Under a sort by tree slot they come back in the
 order of their ids.
 
@@ -1693,8 +1693,8 @@ child there. The same file holds a sparse table,
 `a_table_whose_first_thousand_cells_are_empty_fills`: a window of 1,600 cells whose first 1,200
 are empty holds its 400 children after one service, and comes to rest after the next.
 
-By the suites whose expectations do not change, since a list keeps its behaviour: the rows of
-`family_sliver_lists`, `harness_lazy_slivers_keep_a_pinned_child_out_of_band`,
+By the suites whose expectations do not change, since a list keeps its behaviour: the tests of
+`tests/render_object_harness.rs`, `harness_lazy_slivers_keep_a_pinned_child_out_of_band`,
 `a_pinned_row_stays_announced_until_its_pin_is_released`,
 `a_row_keeps_its_state_when_rows_are_inserted_above_it`,
 `a_stuck_header_keeps_its_state_when_a_row_is_inserted_above_it` and

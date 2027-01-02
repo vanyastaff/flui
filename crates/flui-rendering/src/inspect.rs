@@ -16,7 +16,7 @@
 
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect};
 use flui_foundation::inspect::{
-    Fields, Inspect, InspectId, InspectTree, Level, Link, Links, NodeView, Unit, Untyped, Value,
+    DebugField, Fields, Inspect, InspectId, InspectTree, Level, Link, Links, NodeView, Unit, Value,
 };
 use flui_foundation::{RenderId, SemanticsId};
 use rustc_hash::FxHashMap;
@@ -197,7 +197,7 @@ impl InspectTree for RenderInspect<'_> {
                         deprecated,
                         reason = "SliverConstraints is a twelve-field record with no single typed value"
                     )]
-                    out.value("constraints", Value::Debug(Untyped::new(constraints)))
+                    out.value("constraints", Value::Debug(DebugField::new(constraints)))
                         .level(Level::Detail);
                 }
                 if let Some(geometry) = entry.state().geometry() {
@@ -205,7 +205,7 @@ impl InspectTree for RenderInspect<'_> {
                         deprecated,
                         reason = "SliverGeometry is a twelve-field record with no single typed value"
                     )]
-                    out.value("geometry", Value::Debug(Untyped::new(&geometry)));
+                    out.value("geometry", Value::Debug(DebugField::new(&geometry)));
                 }
             }
         }

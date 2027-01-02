@@ -97,12 +97,12 @@ impl ViewState<Root> for RootState {
     }
 }
 
-struct Shown {
+struct MountedRoot {
     binding: WidgetsBinding,
     root: Root,
 }
 
-impl Shown {
+impl MountedRoot {
     fn new(content: BoxedView) -> Self {
         let binding = WidgetsBinding::new();
         binding.set_pipeline_owner(PipelineCell::new(PipelineOwner::new(
@@ -146,20 +146,20 @@ impl Shown {
 #[test]
 fn a_kept_back_child_is_freed_after_its_parent_and_before_an_older_frame() {
     let log = Log::default();
-    let shown = Shown::new(Row::new(&log, "older", Leaf.boxed()).boxed());
+    let mounted_root = MountedRoot::new(Row::new(&log, "older", Leaf.boxed()).boxed());
     let kept = Keyed {
         key: GlobalKey::new(),
         _held: Rc::new(Dropped(Rc::clone(&log), "kept back")),
     };
     // Another type at the root's child, so the row there leaves the tree.
-    shown.show(Leaf.boxed());
-    shown.show(Row::new(&log, "parent", kept.boxed()).boxed());
-    shown.show(Leaf.boxed());
+    mounted_root.show(Leaf.boxed());
+    mounted_root.show(Row::new(&log, "parent", kept.boxed()).boxed());
+    mounted_root.show(Leaf.boxed());
     assert!(log.borrow().is_empty(), "nothing is freed by the frames");
 
     let mut steps = Vec::new();
     loop {
-        let waiting = shown.free_one();
+        let waiting = mounted_root.free_one();
         steps.extend(log.borrow_mut().drain(..).map(|name| (name, waiting)));
         if waiting == 0 {
             break;
@@ -174,18 +174,18 @@ fn a_kept_back_child_is_freed_after_its_parent_and_before_an_older_frame() {
 fn a_destructor_that_panics_is_told_and_the_rest_is_freed() {
     let log = Log::default();
     let under = Row::new(&log, "child", Leaf.boxed()).boxed();
-    let shown = Shown::new(Row::new(&log, "panics", under).boxed());
-    shown.show(Leaf.boxed());
+    let mounted_root = MountedRoot::new(Row::new(&log, "panics", under).boxed());
+    mounted_root.show(Leaf.boxed());
 
     let mut told = Vec::new();
-    let freed = shown
+    let freed = mounted_root
         .binding
         .free_retired(NonZeroUsize::MAX, &mut |view, panic| {
             let message = payload_text(panic.payload()).map(str::to_owned);
             told.push((view, message));
         });
     assert_eq!(freed, 3, "the two rows and the leaf");
-    assert_eq!(shown.binding.retired_count(), Some(0));
+    assert_eq!(mounted_root.binding.retired_count(), Some(0));
     assert_eq!(*log.borrow(), ["panics", "child"]);
     let [(view, message)] = &told[..] else {
         panic!("one panic is told: {told:?}");
@@ -197,10 +197,13 @@ fn a_destructor_that_panics_is_told_and_the_rest_is_freed() {
 /// The root takes its render objects out of the tree when it is detached.
 #[test]
 fn a_detached_root_leaves_no_render_object() {
-    let shown = Shown::new(Leaf.boxed());
-    let pipeline = shown.binding.pipeline_owner().expect("the binding has one");
+    let mounted_root = MountedRoot::new(Leaf.boxed());
+    let pipeline = mounted_root
+        .binding
+        .pipeline_owner()
+        .expect("the binding has one");
     assert!(pipeline.with(|owner| owner.root_id().is_some()));
-    shown.binding.detach_root_widget();
+    mounted_root.binding.detach_root_widget();
     assert_eq!(pipeline.with(|owner| owner.render_tree().len()), 0);
     assert_eq!(pipeline.with(PipelineOwner::root_id), None);
 }

@@ -35,7 +35,7 @@ members = [
     "crates/flui-widgets", # Widget catalog
     "crates/flui-runtime", # Frame runtime a UI runtime drives (ADR-0083)
     "crates/flui-sdk",     # Package-author surface (ADR-0088)
-    "crates/flui-testing", # Headless UI runtime host, widget harness, Tester
+    "crates/flui-testing", # Headless UI runtime host, the scenario Tester
 
     # H: hosts
     "crates/flui-native", # The core host: native and headless hosts
@@ -615,6 +615,9 @@ icu_normalizer = { version = "2.4", default-features = false, features = ["compi
 # Parley shaping and measurement (ADR-0416 §1).
 # No `system`: fontique's host scan reaches `windows`, which tier S forbids.
 parley = { version = "0.14.0", default-features = false, features = ["std"] }
+# The shaper Parley shapes with, which letters of a style already set are given to (ADR-0637): the version
+# Parley builds, whose features it turns on.
+harfrust = { version = "0.16.1", default-features = false }
 # ICU4X grapheme and word segmentation for hit-testing and word boundaries on
 # the Parley layout (ADR-0416 §6): the copy Parley already builds and
 # marks its clusters with, so no second one. Its dictionaries are flui-painting's to turn on (ADR-0627).
@@ -713,11 +716,10 @@ raw_borrows_via_references = "warn"
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 # Panic policy (docs/PANIC-POLICY.md): production paths return Result or
-# assert invariants via `expect("BUG: ...")`; bare unwrap() is banned. Test
-# code is exempt via clippy.toml (allow-unwrap-in-tests). Crates predating
-# the policy carry a tracked `#![allow(clippy::unwrap_used)]` burned down in
-# ship-quality waves. `expect_used` stays off — expect() with the BUG:
-# message convention IS the sanctioned invariant idiom.
+# assert invariants via `expect("BUG: ...")`; bare unwrap() is banned across
+# every crate in the workspace. Test code is exempt via clippy.toml
+# (allow-unwrap-in-tests). `expect_used` stays off at workspace scope because
+# expect() with the BUG: message convention is the sanctioned invariant idiom.
 unwrap_used = "warn"
 # Clippy 1.101 (pedantic) asks every `#[deprecated]` for `since`. No framework crate has a
 # release whose number would mean anything there: a deprecation is a replacement still under way,
@@ -962,8 +964,8 @@ flui-interaction = { workspace = true }
 # === Platform (for examples) ===
 flui-native = { workspace = true }
 
-# === Test support (`tests/facade_smoke.rs` lays out trees with the widget harness
-# `flui_testing::widgets`) ===
+# === Test support (`tests/facade_smoke.rs` lays out trees on a headless window,
+# `flui_testing::scenario`) ===
 flui-testing = { workspace = true }
 # tests/facade_serde.rs round-trips a value from each crate `flui/serde` reaches.
 serde = { workspace = true }
@@ -1290,6 +1292,9 @@ debug = "full"
 opt-level = 3
 lto = "thin"      # Link-time optimization (good balance)
 codegen-units = 1 # Better optimization, slower compile
+# Strip local checkout and registry paths from release object files (stabilised
+# in Rust 1.101), matching `flui build --release` (`flui-cli/src/build/rustflags.rs`).
+trim-paths = "object"
 # `debuginfo`, not `symbols`: stripping the symbol table too leaves release
 # builds unprofilable and crash reports unsymbolicated — `perf`, flamegraph,
 # samply, Tracy and minidumps all resolve frames through it. Since Rust 1.97

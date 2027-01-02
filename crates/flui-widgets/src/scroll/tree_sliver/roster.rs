@@ -11,22 +11,19 @@
 
 use std::any::Any;
 use std::cell::OnceCell;
-#[expect(
-    clippy::disallowed_types,
-    reason = "a map keyed by the application's tree nodes"
-)]
-use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::fmt;
-use std::hash::Hash;
+use std::hash::{BuildHasher, Hash, RandomState};
 use std::num::NonZeroU64;
 use std::ops::Range;
 use std::rc::Rc;
 
 use flui_foundation::IdMint;
 use flui_objects::{ItemExtentDimensions, RosterEdit, RosterId, RosterRevision, TreeRowDelegate};
+use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
 
-use super::retired::Retired;
+use super::retired::RetiredModelValues;
 
 /// How many of a roster's latest edits its log keeps. A render object that applied a revision
 /// older than the log reaches forgets every extent it was told, and finds the
@@ -124,6 +121,7 @@ pub(super) struct Row<N> {
     pub(super) position: usize,
     pub(super) sibling_count: usize,
     pub(super) has_children: bool,
+    pub(super) is_expanded: bool,
 }
 
 /// A tree's visible rows, the extent rule they are laid out by, and the log of their edits.
@@ -186,20 +184,46 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Roster<N> {
     /// rows a revision still holds are copied, which clones their nodes.
     ///
     /// A `Clone` that panics leaves the rows as they were, and the copies made so far kept by
-    /// `retired`.
-    pub(super) fn unshare(&mut self, retired: &Retired) {
+    /// `retired_model_values`.
+    pub(super) fn unshare(&mut self, retired_model_values: &RetiredModelValues) {
         if let Some(current) = self.current.take() {
             // The last holder of a revision drops the nodes of its index.
-            retired.keep(current);
+            retired_model_values.keep(current);
         }
         if Rc::get_mut(&mut self.rows).is_some() {
             return;
         }
-        let mut copy = retired.hold(Vec::with_capacity(self.rows.len()));
+        let mut copy = retired_model_values.hold(Vec::with_capacity(self.rows.len()));
         for row in self.rows.iter() {
             copy.push(row.clone());
         }
         self.rows = Rc::new(copy.take());
+    }
+
+    /// Updates `is_expanded` in place on every visible row with children whose node equals `node`,
+    /// running `Eq` before unsharing so a panicking comparison or clone leaves the roster intact.
+    pub(super) fn set_expanded(
+        &mut self,
+        node: &N,
+        expanded: bool,
+        retired_model_values: &RetiredModelValues,
+    ) {
+        let matching: Vec<usize> = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(at, row)| {
+                (row.has_children && row.is_expanded != expanded && row.node == *node).then_some(at)
+            })
+            .collect();
+        if matching.is_empty() {
+            return;
+        }
+        self.unshare(retired_model_values);
+        let rows = Rc::make_mut(&mut self.rows);
+        for at in matching {
+            rows[at].is_expanded = expanded;
+        }
     }
 
     /// Replaces the rows in `removed` with `inserted`, as one edit, and returns the rows it
@@ -215,14 +239,14 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Roster<N> {
         &mut self,
         removed: Range<usize>,
         inserted: Vec<Row<N>>,
-        retired: &Retired,
+        retired_model_values: &RetiredModelValues,
     ) -> Vec<Row<N>> {
         let edit = RosterEdit::new(removed.start, removed.len(), inserted.len());
         if edit.removed == 0 && edit.inserted == 0 {
             return Vec::new();
         }
-        let inserted = retired.hold(inserted);
-        self.unshare(retired);
+        let inserted = retired_model_values.hold(inserted);
+        self.unshare(retired_model_values);
         let gone: Vec<Row<N>> = Rc::make_mut(&mut self.rows)
             .splice(removed, inserted.take())
             .collect();
@@ -267,18 +291,19 @@ fn fresh_id() -> RosterId {
     RosterId::try_new().expect("BUG: a process issues fewer than 2^64 tree rosters")
 }
 
+/// Hash-bucketed row lookup over [`RosterRevisionRows::rows`] so indexing a revision never
+/// clones the application's nodes.
+type RowIndex = (RandomState, FxHashMap<u64, SmallVec<[usize; 1]>>);
+
 /// One revision of a [`Roster`], as the render object reads it.
 pub(super) struct RosterRevisionRows<N> {
     revision: RosterRevision,
     rows: Rc<Vec<Row<N>>>,
     log: Rc<VecDeque<(NonZeroU64, RosterEdit)>>,
     extent: TreeRowExtent<N>,
-    /// Each node's row, built the first time a key is looked up.
-    #[expect(
-        clippy::disallowed_types,
-        reason = "a map keyed by the application's tree nodes"
-    )]
-    index: OnceCell<HashMap<N, usize>>,
+    /// Each node's row by hash into `rows`, built the first time a key is looked up without
+    /// cloning `N`.
+    index: OnceCell<RowIndex>,
 }
 
 impl<N: Clone + Eq + Hash + fmt::Debug + 'static> RosterRevisionRows<N> {
@@ -290,24 +315,28 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> RosterRevisionRows<N> {
     /// The row of `node` in this revision. A node listed twice answers its first row, and the
     /// duplicate is logged once.
     pub(super) fn index_of(&self, node: &N) -> Option<usize> {
-        self.index
-            .get_or_init(|| {
-                #[expect(
-                    clippy::disallowed_types,
-                    reason = "a map keyed by the application's tree nodes"
-                )]
-                let mut index = HashMap::with_capacity(self.rows.len());
-                for (at, row) in self.rows.iter().enumerate() {
-                    if let Some(first) = index.get(&row.node) {
-                        tracing::error!(node = ?row.node, first, again = at, "a tree lists one node in two rows; its key finds the first");
-                    } else {
-                        index.insert(row.node.clone(), at);
-                    }
+        let (hasher, buckets) = self.index.get_or_init(|| {
+            let hasher = RandomState::new();
+            let mut index: FxHashMap<u64, SmallVec<[usize; 1]>> =
+                FxHashMap::with_capacity_and_hasher(self.rows.len(), rustc_hash::FxBuildHasher);
+            for (at, row) in self.rows.iter().enumerate() {
+                let hash = hasher.hash_one(&row.node);
+                let bucket = index.entry(hash).or_default();
+                if let Some(&first) = bucket.iter().find(|&&first| self.rows[first].node == row.node)
+                {
+                    tracing::error!(node = ?row.node, first, again = at, "a tree lists one node in two rows; its key finds the first");
+                } else {
+                    bucket.push(at);
                 }
-                index
-            })
-            .get(node)
+            }
+            (hasher, index)
+        });
+        let hash = hasher.hash_one(node);
+        buckets
+            .get(&hash)?
+            .iter()
             .copied()
+            .find(|&at| self.rows[at].node == *node)
     }
 }
 

@@ -14,9 +14,9 @@ use super::{
 };
 use crate::{
     containment::{FirstPanic, catch, caught, keep_first},
-    events::{PointerEvent, PointerEventExt},
+    events::{PointerEvent, PointerEventExt, PointerKind},
     ids::{InputSurface, PointerId},
-    pointer::{DownHit, HitTestResult, PointerEventResampler, pointer_capture::ContactCapture},
+    pointer::{ContactPath, DownHit, HitTestResult, pointer_capture::ContactCapture},
 };
 
 impl GestureBinding {
@@ -254,10 +254,8 @@ impl GestureBinding {
             sequence.0.get(),
             self.capture_wake.borrow().clone(),
         );
-        let resampler = PointerEventResampler::new(pointer_id);
-        if self.is_resampling_enabled() {
-            resampler.start_tracking();
-        }
+        let path = (self.is_resampling_enabled() && down.pointer.kind == PointerKind::Touch)
+            .then(|| Box::new(ContactPath::new(down.sample.time, down.sample.position)));
         // Clear any stale motion latch on this pointer before admitting the fresh contact.
         self.arena.arena().release_motion_latch(pointer_id);
         // 1. `admit`. A route a callback earlier in this arm admitted for the pointer
@@ -269,7 +267,7 @@ impl GestureBinding {
                 sequence,
                 surface,
                 capture,
-                resampler,
+                path,
                 pointer: down.pointer,
                 press: down.press(),
                 time: down.sample.time,

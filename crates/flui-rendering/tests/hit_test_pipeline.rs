@@ -2,7 +2,7 @@
 //!
 //! Pins the bridge that used to be dead end-to-end (`hit_test_raw`
 //! blanket returned `false`, the ctx child recursion was a stub, the
-//! registry `RenderView::hit_test` answered `true` with no entries):
+//! registry `RenderRoot::hit_test` answered `true` with no entries):
 //!
 //! 1. hits recurse through real children with leaf-first entries;
 //! 2. children are tested at their laid-out `RenderState.offset` —
@@ -914,7 +914,7 @@ fn contained_hit_path(
     let path = result
         .path()
         .iter()
-        .map(|entry| (entry.target, entry.transform))
+        .map(|entry| (entry.target, entry.transform()))
         .collect();
     let panic = walk.err().map(|payload| {
         payload

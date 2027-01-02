@@ -37,7 +37,7 @@ use std::{
 use std::any::TypeId;
 
 use flui_foundation::panic::FirstPanic;
-use flui_foundation::{CreationSite, ElementId, RenderId, Retired, ViewKey};
+use flui_foundation::{CreationSite, ElementId, RenderId, RetiredStack, ViewKey};
 use flui_interaction::focus::FocusManager;
 
 use flui_objects::BuildDuringLayoutCell;
@@ -124,12 +124,10 @@ pub struct ElementOwner<'a> {
 
     /// Keep-alive holds, consulted by a lazy host's eviction to decide
     /// which out-of-band children survive, and cleared as holders unmount.
-    /// A clone of the owner's table (one `Rc`), not a borrow, so it does not
-    /// contend with the other split-borrow fields.
-    pub(crate) keep_alive: super::KeepAliveHolds,
+    pub(crate) keep_alive: &'a super::KeepAliveHolds,
 
     /// Unmount hooks, run by the tree right after an element's `dispose`.
-    pub(crate) unmount_hooks: super::UnmountHooks,
+    pub(crate) unmount_hooks: &'a super::UnmountHooks,
 
     /// This frame's `GlobalKey` declarations (`parent -> child -> key`),
     /// verified at the frame boundary by `BuildOwner::finalize_tree`.
@@ -160,7 +158,7 @@ pub struct ElementOwner<'a> {
     pub(crate) inactive_elements: &'a mut Vec<InactiveElement>,
 
     /// Where an element goes once it has left the tree, to be freed after the frame.
-    pub(crate) retired: &'a mut Retired<ElementNode>,
+    pub(crate) retired_stack: &'a mut RetiredStack<ElementNode>,
 
     /// Pending `did_change_dependencies` dispatch set. Populated by the
     /// drain's absorb for a reader the fan-out woke through a lookup
@@ -191,6 +189,7 @@ pub struct ElementOwner<'a> {
     /// `&mut` is load-bearing: the panic-detach policy clears the slot from
     /// inside the emission helper.
     pub(crate) tree_observer: &'a mut Option<Rc<dyn flui_foundation::observe::TreeObserver>>,
+    pub(crate) tree_seal: &'a mut Option<flui_foundation::generation::ArenaSeal>,
 
     /// Lifecycle-hook panics caught by a per-child containment seam this
     /// frame. Committed records use [`Self::push_recovered_panic`]; armed

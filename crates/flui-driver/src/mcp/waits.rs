@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use flui_protocol::error::{ErrorCode, ErrorObject, Retry};
 
-use super::calls::{CameTo, Made, Turn};
+use super::calls::{CameTo, FinishedCall, Turn};
 use super::session::{self, Answer, Picture};
 use super::{Event, result, streams};
 use crate::Driver;
@@ -115,5 +115,5 @@ fn wait(turn: Turn, mut connection: Driver, events: &SyncSender<Event>) {
         Ok(Err(error)) => result(Err(session::refusal(&error, run))),
     };
     // Nobody waits for what a server that is gone was asked.
-    let _ = events.send(Event::Made(Made { ticket, came_to }));
+    let _ = events.send(Event::Made(FinishedCall { ticket, came_to }));
 }

@@ -1,6 +1,6 @@
 ### Added
 
-- `ProvidedValue`, `Provided` and the `provide` hook of `StatelessView` and `ViewState`: a view or
+- `ProvidedValue`, `ProvidedSlot` and the `provide` hook of `StatelessView` and `ViewState`: a view or
   a state publishes values to its subtree from its own element, and descendants read them with
   `ctx.depend_on::<T, _>(..)` (ADR-0322 §5).
 

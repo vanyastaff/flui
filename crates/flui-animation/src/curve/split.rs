@@ -134,7 +134,7 @@ impl<B: Curve, E: Curve> Split<B, E> {
         let begin_curve = Terminal::new(begin_curve);
         let end_curve = Terminal::new(end_curve);
         if let Err(error) = validate_split(split) {
-            panic!("{error}");
+            panic!("Split::with_curves: {error}; use Split::try_with_curves");
         }
         Self {
             boundary: split,

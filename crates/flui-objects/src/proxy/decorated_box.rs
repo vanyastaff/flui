@@ -11,13 +11,13 @@
 
 use std::borrow::Cow;
 
-use flui_foundation::inspect::{Fields, Inspect, Untyped, Value};
+use flui_foundation::inspect::{DebugField, Fields, Inspect, Value};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_painting::styling::{BoxDecoration, DecorationPaintOptions, FillAndBorder};
 use flui_painting::{LiveValue, PaintValue};
 use flui_rendering::layout::{Hit, Hooks, Render, RenderConfig, Through, Watched};
 
-use crate::decoration_paint::{decorated, paint_around_child};
+use crate::decoration_paint::{StoredDecoration, decorated};
 use crate::decoration_position::DecorationPosition;
 
 /// A render object that paints a [`BoxDecoration`] before or after its
@@ -25,23 +25,26 @@ use crate::decoration_position::DecorationPosition;
 #[derive(Debug, RenderConfig)]
 pub struct RenderDecoratedBox {
     #[affects(paint)]
-    decoration: BoxDecoration,
+    decoration: StoredDecoration,
     #[affects(paint)]
     position: DecorationPosition,
     /// Kept on the render object rather than on the decoration.
     #[affects(paint)]
     anti_alias: bool,
-    /// The fill and the border read at paint in place of the decoration's.
+    /// The fill and the border read at paint in place of the decoration's,
+    /// boxed so plain and color-only boxes carry a single pointer slot.
     #[affects(paint)]
-    fill_and_border: Option<Watched<LiveValue<FillAndBorder>>>,
+    fill_and_border: Option<Box<Watched<LiveValue<FillAndBorder>>>>,
 }
+
+const _: () = assert!(std::mem::size_of::<RenderDecoratedBox>() <= 40);
 
 impl RenderDecoratedBox {
     /// Paints `decoration` behind the child.
     #[must_use]
-    pub const fn new(decoration: BoxDecoration) -> Self {
+    pub fn new(decoration: BoxDecoration) -> Self {
         Self {
-            decoration,
+            decoration: StoredDecoration::from(decoration),
             position: DecorationPosition::Background,
             anti_alias: true,
             fill_and_border: None,
@@ -71,10 +74,10 @@ impl RenderDecoratedBox {
     pub fn with_fill_and_border(mut self, value: impl Into<PaintValue<FillAndBorder>>) -> Self {
         match value.into() {
             PaintValue::Fixed(FillAndBorder { fill, border }) => {
-                self.decoration = self.decoration.set_color(Some(fill)).set_border(border);
+                self.decoration = self.decoration.with_fill_and_border(fill, border);
                 self.fill_and_border = None;
             }
-            PaintValue::Live(live) => self.fill_and_border = Some(Watched::new(live)),
+            PaintValue::Live(live) => self.fill_and_border = Some(Box::new(Watched::new(live))),
         }
         self
     }
@@ -82,16 +85,12 @@ impl RenderDecoratedBox {
     /// The decoration as it paints now, a live fill and border read from their source.
     #[must_use]
     pub fn decoration(&self) -> Cow<'_, BoxDecoration> {
+        let base = self.decoration.to_cow();
         let Some(live) = &self.fill_and_border else {
-            return Cow::Borrowed(&self.decoration);
+            return base;
         };
         let FillAndBorder { fill, border } = live.source().get();
-        Cow::Owned(
-            self.decoration
-                .clone()
-                .set_color(Some(fill))
-                .set_border(border),
-        )
+        Cow::Owned(base.into_owned().set_color(Some(fill)).set_border(border))
     }
 }
 
@@ -107,10 +106,11 @@ impl Inspect for RenderDecoratedBox {
         )]
         out.value(
             "decoration",
-            Value::Debug(Untyped::new(&*self.decoration())),
+            Value::Debug(DebugField::new(&*self.decoration())),
         );
         out.field("position", &self.position)
             .default(&DecorationPosition::Background);
+        out.field("anti_alias", &self.anti_alias).default(&true);
     }
 }
 
@@ -123,9 +123,10 @@ impl Render for RenderDecoratedBox {
             let options = DecorationPaintOptions::with_anti_alias(node.anti_alias);
             let live = node
                 .fill_and_border
-                .as_ref()
+                .as_deref()
                 .map(|live| live.source().get());
-            paint_around_child(ctx, &node.decoration, live.as_ref(), node.position, options);
+            node.decoration
+                .paint_around_child(ctx, live.as_ref(), node.position, options);
         })
         .hit(|_| Hit::behind_child(HitTestBehavior::Opaque))
         .hit_self(|shown, at| shown.node.decoration.hit_test(decorated(shown.size), at));

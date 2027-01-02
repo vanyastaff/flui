@@ -4,7 +4,7 @@
 - **Решение:** [ADR-0406](../../../adr/ADR-0406-a-failure-names-its-layer-every-seam-of-a-frame-has-a-record-and-a-retained-result-is-held-to-its-recomputation.md).
   Формы типов и правила записаны там; спека задаёт порядок стройки, числа и опыты.
 - **Дизайн:** [design.md](design.md); задачи: [tasks.md](tasks.md)
-- **Соседи:** [testing-platform](../testing-platform/tasks.md) строит `Tester`, `Frame` и золотые
+- **Соседи:** спека testing-platform (закрыта) построила `Tester`, `Frame` и золотые
   снимки, на которых стоит эта спека; спека render-scaling (закрыта) построила
   удержанную сцену, чьё содержимое эта спека сверяет с пересчётом.
 
@@ -56,7 +56,7 @@ reassemble горячей перезагрузки. Самые частые де
 
 | Ворота | Что | Число |
 |---|---|---|
-| W1 | Швы в слепке `Tester<Headless<Observed>>` | 6 из 8 до TP20, 8 из 8 у окна с рендерером |
+| W1 | Швы в слепке `Tester<Headless<ObservedWindow>>` | 6 из 8 до TP20, 8 из 8 у окна с рендерером |
 | W2 | Строки `a_planted_stale_result_is_named_at_its_seam` | по одной на дефект таблицы ADR-0406 §3: 7 до TP20 (кэш layout среди них), 8 после; каждая называет свой шов |
 | W3 | Строки `a_planted_change_moves_its_seam_and_its_readers` | по одной на шов; сдвинулись шов и только его читатели; каждое ребро `Seam::reads` показано строкой |
 | W4 | Ложные отказы `recompute` и перекрёстных проверок на наборах `flui-widgets`, `flui-material`, `flui-cupertino` в режиме зонда | 0 до того, как что-либо включается в конце каждого теста |

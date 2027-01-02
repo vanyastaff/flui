@@ -81,6 +81,7 @@ fn overlapping() -> HapticPattern {
         .expect("valid")
 }
 
+#[test]
 fn ios_rows() {
     let exact = [
         (
@@ -192,6 +193,7 @@ fn ios_rows() {
     assert_eq!(intensity[1].points[5], (ms(50), 0.0));
 }
 
+#[test]
 fn android_feedback_rows() {
     // (kind, API 34 constant value, outcome; API 29 constant value, outcome)
     let rows = [
@@ -271,6 +273,7 @@ fn vibrator(
 
 const ALL_PRIMITIVES: &[i32] = &[1, 2, 7, 8];
 
+#[test]
 fn android_pattern_rows() {
     let modern = vibrator(AndroidHapticsApi::Envelopes, true, ALL_PRIMITIVES, true);
     let (plan, outcome) = android_pattern(&one_envelope(), &modern);
@@ -472,6 +475,7 @@ fn android_pattern_rows() {
     );
 }
 
+#[test]
 fn windows_rows() {
     let full = PenController::new(
         vec![
@@ -543,6 +547,7 @@ fn windows_rows() {
 }
 
 /// What a pen is told to play, and that no waveform outlasts its step.
+#[test]
 fn pen_timeline_rows() {
     let stopped = PenController::new(vec![PenWaveform::Click, PenWaveform::BuzzContinuous], true);
     let timed = stopped.clone().with_play_duration(true);
@@ -615,6 +620,7 @@ fn pen_timeline_rows() {
     );
 }
 
+#[test]
 fn macos_rows() {
     assert_eq!(
         macos_feedback(HapticFeedback::Alignment),
@@ -639,6 +645,7 @@ fn macos_rows() {
     assert_eq!(macos_pattern(), FellBack);
 }
 
+#[test]
 fn web_rows() {
     assert_eq!(
         web_feedback(HapticFeedback::Vibrate, WebVibration::Available),
@@ -664,6 +671,7 @@ fn web_rows() {
     assert_eq!(web_pattern(&mixed(), WebVibration::Unavailable), None);
 }
 
+#[test]
 fn linux_rows() {
     assert_eq!(
         linux().unsupported().map(|unsupported| unsupported.reason),
@@ -672,22 +680,6 @@ fn linux_rows() {
 }
 
 #[test]
-fn haptic_degradation_table() {
-    crate::table_test::run_table(
-        "haptic degradation",
-        &[
-            ("ios", ios_rows),
-            ("android_feedback", android_feedback_rows),
-            ("android_pattern", android_pattern_rows),
-            ("windows", windows_rows),
-            ("pen_timeline", pen_timeline_rows),
-            ("macos", macos_rows),
-            ("web", web_rows),
-            ("linux", linux_rows),
-        ],
-    );
-}
-
 fn the_rule_resolves_unknown_devices_to_the_window() {
     let pen = DeviceId::new(std::num::NonZeroU64::new(7).expect("nonzero"));
     let gone = DeviceId::new(std::num::NonZeroU64::new(8).expect("nonzero"));
@@ -696,6 +688,7 @@ fn the_rule_resolves_unknown_devices_to_the_window() {
     assert_eq!(actuator_for(None, |_| true), None);
 }
 
+#[test]
 fn the_headless_window_plays_a_stale_source_on_its_actuator() {
     let saved = std::rc::Rc::new(std::cell::RefCell::new(None));
     let installed = std::rc::Rc::clone(&saved);
@@ -711,7 +704,7 @@ fn the_headless_window_plays_a_stale_source_on_its_actuator() {
     let window = owner
         .open_window(
             WindowOptions::default(),
-            flui_testing::window_handler::RecordingWindowHandler::new(),
+            flui_platform::testing::RecordingWindowHandler::new(),
         )
         .expect("open")
         .try_ready()
@@ -733,22 +726,5 @@ fn the_headless_window_plays_a_stale_source_on_its_actuator() {
         haptics.capabilities(Some(unplugged)),
         haptics.capabilities(None),
         "it plays on the window's actuator"
-    );
-}
-
-#[test]
-fn stale_haptic_source_plays_on_the_window_actuator() {
-    crate::table_test::run_table(
-        "stale haptic source",
-        &[
-            (
-                "the_rule_resolves_unknown_devices_to_the_window",
-                the_rule_resolves_unknown_devices_to_the_window,
-            ),
-            (
-                "the_headless_window_plays_a_stale_source_on_its_actuator",
-                the_headless_window_plays_a_stale_source_on_its_actuator,
-            ),
-        ],
     );
 }

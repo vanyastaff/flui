@@ -47,7 +47,7 @@ use flui_view::ConfiguredView as _;
 use flui_view::environment::PlatformConvention;
 use flui_view::prelude::*;
 use flui_view::{
-    Provided, RenderObjectContext, RenderUpdate, RenderViewState, StatefulRenderView,
+    ProvidedSlot, RenderObjectContext, RenderUpdate, RenderViewState, StatefulRenderView,
     impl_stateful_render_view,
 };
 use smallvec::SmallVec;
@@ -378,19 +378,21 @@ pub struct ControlTap {
     press: PressCallbacks,
     /// What [`on_press`](Self::on_press) was given, which the tap among the callbacks presses.
     target: Option<Rc<dyn Pressable>>,
-    contact: ContactCallbacks,
+    contact: Option<Rc<ContactCallbacks>>,
 }
+
+const _: () = assert!(std::mem::size_of::<ControlTap>() <= 56);
 
 impl std::fmt::Debug for ControlTap {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ControlTap")
             .field("tap", &self.press.tap.is_some())
-            .field("tap_down", &self.press.tap_down.is_some())
-            .field("tap_up", &self.press.tap_up.is_some())
-            .field("tap_cancel", &self.press.tap_cancel.is_some())
-            .field("long_press", &self.press.long_press.is_some())
-            .field("double_tap", &self.press.double_tap.is_some())
-            .field("secondary_tap", &self.press.secondary_tap.is_some())
+            .field("tap_down", &self.press.tap_down().is_some())
+            .field("tap_up", &self.press.tap_up().is_some())
+            .field("tap_cancel", &self.press.tap_cancel().is_some())
+            .field("long_press", &self.press.long_press().is_some())
+            .field("double_tap", &self.press.double_tap().is_some())
+            .field("secondary_tap", &self.press.secondary_tap().is_some())
             .finish_non_exhaustive()
     }
 }
@@ -400,6 +402,10 @@ impl ControlTap {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn contact_mut(&mut self) -> &mut ContactCallbacks {
+        Rc::make_mut(self.contact.get_or_insert_with(Default::default))
     }
 
     /// Press `target` on a tap, and for assistive technology and an agent, whose click may give the arguments it
@@ -436,7 +442,7 @@ impl ControlTap {
         F: Fn(&mut EventContext<'_>, TapDownDetails) -> R + 'static,
         R: EventOutcome,
     {
-        self.press.tap_down = Some(value_callback(callback));
+        self.press.extras_mut().tap_down = Some(value_callback(callback));
         self
     }
 
@@ -448,7 +454,7 @@ impl ControlTap {
         F: Fn(&mut EventContext<'_>, TapUpDetails) -> R + 'static,
         R: EventOutcome,
     {
-        self.press.tap_up = Some(value_callback(callback));
+        self.press.extras_mut().tap_up = Some(value_callback(callback));
         self
     }
 
@@ -460,7 +466,7 @@ impl ControlTap {
         F: Fn(&mut EventContext<'_>, TapDetails) -> R + 'static,
         R: EventOutcome,
     {
-        self.press.tap_cancel = Some(value_callback(callback));
+        self.press.extras_mut().tap_cancel = Some(value_callback(callback));
         self
     }
 
@@ -474,7 +480,7 @@ impl ControlTap {
         F: Fn(&mut EventContext<'_>) -> R + 'static,
         R: EventOutcome,
     {
-        self.press.long_press = Some(event_callback(callback));
+        self.press.extras_mut().long_press = Some(event_callback(callback));
         self
     }
 
@@ -488,7 +494,7 @@ impl ControlTap {
         F: Fn(&mut EventContext<'_>) -> R + 'static,
         R: EventOutcome,
     {
-        self.press.double_tap = Some(event_callback(callback));
+        self.press.extras_mut().double_tap = Some(event_callback(callback));
         self
     }
 
@@ -501,7 +507,7 @@ impl ControlTap {
         F: Fn(&mut EventContext<'_>) -> R + 'static,
         R: EventOutcome,
     {
-        self.press.secondary_tap = Some(event_callback(callback));
+        self.press.extras_mut().secondary_tap = Some(event_callback(callback));
         self
     }
 
@@ -513,7 +519,7 @@ impl ControlTap {
         F: Fn(&mut EventContext<'_>, PointerDispatch<'_>) -> R + 'static,
         R: EventOutcome,
     {
-        self.contact.up = Some(pointer_callback(callback));
+        self.contact_mut().up = Some(pointer_callback(callback));
         self
     }
 
@@ -525,7 +531,7 @@ impl ControlTap {
         F: Fn(&mut EventContext<'_>, PointerDispatch<'_>) -> R + 'static,
         R: EventOutcome,
     {
-        self.contact.moved = Some(pointer_callback(callback));
+        self.contact_mut().moved = Some(pointer_callback(callback));
         self
     }
 
@@ -537,7 +543,7 @@ impl ControlTap {
         F: Fn(&mut EventContext<'_>, PointerDispatch<'_>) -> R + 'static,
         R: EventOutcome,
     {
-        self.contact.cancel = Some(pointer_callback(callback));
+        self.contact_mut().cancel = Some(pointer_callback(callback));
         self
     }
 }
@@ -570,7 +576,7 @@ impl PressSource for ControlTap {
 
 impl NodePress for ControlTap {
     fn contact(&self) -> Option<&ContactCallbacks> {
-        let contact = &self.contact;
+        let contact = self.contact.as_deref()?;
         (contact.up.is_some() || contact.moved.is_some() || contact.cancel.is_some())
             .then_some(contact)
     }
@@ -1394,7 +1400,12 @@ impl RenderViewState<InteractiveNode> for InteractiveNodeState {
         });
     }
 
-    fn provide(&self, _view: &InteractiveNode, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(
+        &self,
+        _view: &InteractiveNode,
+        _ctx: &dyn BuildContext,
+        values: &mut ProvidedSlot<'_>,
+    ) {
         if let Some(focus) = &self.focus {
             focus.provide(values);
         }

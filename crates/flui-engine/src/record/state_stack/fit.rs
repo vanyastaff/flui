@@ -1,6 +1,6 @@
 //! The one way a rectangle reaches the device grid (ADR-0425 §4).
 //!
-//! A pipeline that bakes a rectangle parallel to the axes takes a [`Fitted`], and only
+//! A pipeline that bakes a rectangle parallel to the axes takes a [`GridRect`], and only
 //! [`GpuStateStack::fit_edges`] makes one, so no such pipeline can draw a rectangle that skipped
 //! the grid. A pipeline that draws between pixels takes the [`NotSnapped`] that sent the draw
 //! there. A bound that keeps every pixel its geometry reaches goes through
@@ -14,12 +14,12 @@ use crate::record::ctm::Ctm;
 /// A rectangle on the grid, which only a `Direct` grid yields. `device` is its image, on pixel
 /// boundaries; `local` is the rectangle the drawing transform maps onto `device`.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Fitted {
+pub(crate) struct GridRect {
     local: Rect<f64>,
     device: Rect<f64>,
 }
 
-impl Fitted {
+impl GridRect {
     /// The rectangle, in the space a draw records, that the drawing transform maps onto
     /// [`Self::device`].
     pub(crate) const fn local(&self) -> Rect<f64> {
@@ -88,7 +88,7 @@ impl GpuStateStack {
     /// before fitting still abut after it. `Err(Grid)` off a `Direct` grid or for a rectangle
     /// that is not finite, `Err(Thin)` when an axis covers less than one device pixel, by more
     /// than [`THIN_SLACK`].
-    pub(crate) fn fit_edges(&self, rect: Rect<f64>) -> Result<Fitted, NotSnapped> {
+    pub(crate) fn fit_edges(&self, rect: Rect<f64>) -> Result<GridRect, NotSnapped> {
         let (scale, device) = device_edges(&self.ctm, rect)?;
         Ok(self.fitted(scale, device))
     }
@@ -104,7 +104,7 @@ impl GpuStateStack {
         &self,
         outer: Rect<f64>,
         inner: Rect<f64>,
-    ) -> Result<(Fitted, Fitted), NotSnapped> {
+    ) -> Result<(GridRect, GridRect), NotSnapped> {
         let Some(frame) = self.ctm.pixel_frame() else {
             return Err(NotSnapped::Grid);
         };
@@ -177,7 +177,7 @@ impl GpuStateStack {
         from: Point<f64>,
         to: Point<f64>,
         cap: f64,
-    ) -> Result<Fitted, NotSnapped> {
+    ) -> Result<GridRect, NotSnapped> {
         let along = if from.y == to.y {
             0
         } else if from.x == to.x {
@@ -221,7 +221,7 @@ impl GpuStateStack {
 
     /// The fitted rectangle whose device image is `device`, every edge a whole pixel, under
     /// the drawing transform of the frame whose device scale is `scale`.
-    fn fitted(&self, scale: [f64; 2], device: Rect<f64>) -> Fitted {
+    fn fitted(&self, scale: [f64; 2], device: Rect<f64>) -> GridRect {
         let [sx, sy] = scale;
         let draw = self.ctm.draw();
         let (tx, ty) = (draw.w_axis.x, draw.w_axis.y);
@@ -231,7 +231,7 @@ impl GpuStateStack {
             (device.right() - tx) / sx,
             (device.bottom() - ty) / sy,
         );
-        Fitted { local, device }
+        GridRect { local, device }
     }
 
     /// A bound, under every grid: the bounding box of `rect`'s corners under the drawing

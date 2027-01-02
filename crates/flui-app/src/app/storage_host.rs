@@ -31,7 +31,7 @@ use std::sync::{Arc, Weak};
 use flui_foundation::sync::CrossThreadMutex;
 use flui_native::storage::DataStore;
 use flui_platform::{
-    CopiedAside, Storage, StorageError, StorageFuture, StorageName, Stored, StoredVersion,
+    CopiedAside, Storage, StorageError, StorageFuture, StorageName, StoredValue, StoredVersion,
     Unsupported, UnsupportedReason, WriteMode,
 };
 use flui_runtime::execution::{ExecutionServices, IoFuture, SpawnError};
@@ -147,7 +147,7 @@ impl HostStorage {
 }
 
 impl Storage for HostStorage {
-    fn read(&self, name: &StorageName, limit: u64) -> StorageFuture<Stored> {
+    fn read(&self, name: &StorageName, limit: u64) -> StorageFuture<StoredValue> {
         let (reply, answer) = oneshot::channel();
         let store = Arc::clone(&self.store);
         let io = Weak::clone(&self.io);
@@ -334,7 +334,9 @@ mod tests {
     use std::sync::Arc;
 
     use flui_native::storage::{DataDirs, DataStore};
-    use flui_platform::{Storage, StorageError, StorageName, Stored, StoredVersion, WriteMode};
+    use flui_platform::{
+        Storage, StorageError, StorageName, StoredValue, StoredVersion, WriteMode,
+    };
     use flui_runtime::execution::{DeterministicExecutors, ExecutionServices};
 
     const NOTES: StorageName = StorageName::from_static("notes");
@@ -375,6 +377,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn a_write_lands_under_the_roaming_root_and_reads_back() {
         let fixture = Fixture::new();
         let written = fixture
@@ -389,13 +392,14 @@ mod tests {
         let read = fixture.storage.read(&NOTES, 1024);
         assert_eq!(
             fixture.settle(read).expect("read"),
-            Stored {
+            StoredValue {
                 bytes: Some(b"first".to_vec()),
                 version,
             }
         );
     }
 
+    #[test]
     fn a_machine_local_value_lands_under_the_local_root() {
         let fixture = Fixture::new();
         let written = fixture
@@ -418,6 +422,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn a_newer_value_supersedes_one_not_yet_started() {
         let fixture = Fixture::new();
         let older = fixture
@@ -442,6 +447,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn a_drained_lane_takes_the_next_write() {
         let fixture = Fixture::new();
         let first = fixture
@@ -458,6 +464,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn a_shut_down_pool_fails_accepted_writes_instead_of_losing_them() {
         let fixture = Fixture::new();
         let accepted = fixture
@@ -477,6 +484,7 @@ mod tests {
         assert!(!fixture.roots.path().join("roaming").join("notes").exists());
     }
 
+    #[test]
     fn a_publish_after_shutdown_neither_writes_nor_supersedes() {
         let fixture = Fixture::new();
         let accepted = fixture
@@ -503,6 +511,7 @@ mod tests {
     /// A pool that, while refusing the lane's task, lets a second publish of
     /// the same name in: the race of two threads publishing before the first
     /// reaches `spawn`.
+    #[test]
     fn a_refused_lane_gives_each_request_its_own_answer() {
         use flui_foundation::sync::CrossThreadMutex;
         use flui_platform::StorageFuture;
@@ -578,6 +587,7 @@ mod tests {
         drop(services);
     }
 
+    #[test]
     fn a_storage_outliving_its_host_refuses_requests() {
         let fixture = Fixture::new();
         let Fixture {
@@ -590,59 +600,6 @@ mod tests {
         assert_eq!(
             pollster::block_on(storage.read(&NOTES, 1024)),
             Err(StorageError::Cancelled)
-        );
-    }
-
-    #[test]
-    fn host_storage_matrix() {
-        crate::table_test::run_table(
-            "host_storage_matrix",
-            &[
-                (
-                    "a_write_lands_under_the_roaming_root_and_reads_back",
-                    a_write_lands_under_the_roaming_root_and_reads_back,
-                ),
-                (
-                    "a_machine_local_value_lands_under_the_local_root",
-                    a_machine_local_value_lands_under_the_local_root,
-                ),
-                (
-                    "a_newer_value_supersedes_one_not_yet_started",
-                    a_newer_value_supersedes_one_not_yet_started,
-                ),
-                (
-                    "a_drained_lane_takes_the_next_write",
-                    a_drained_lane_takes_the_next_write,
-                ),
-                (
-                    "a_shut_down_pool_fails_accepted_writes_instead_of_losing_them",
-                    a_shut_down_pool_fails_accepted_writes_instead_of_losing_them,
-                ),
-                (
-                    "a_publish_after_shutdown_neither_writes_nor_supersedes",
-                    a_publish_after_shutdown_neither_writes_nor_supersedes,
-                ),
-                (
-                    "a_refused_lane_gives_each_request_its_own_answer",
-                    a_refused_lane_gives_each_request_its_own_answer,
-                ),
-                (
-                    "a_storage_outliving_its_host_refuses_requests",
-                    a_storage_outliving_its_host_refuses_requests,
-                ),
-                (
-                    "a_store_call_that_waits_holds_no_io_worker",
-                    a_store_call_that_waits_holds_no_io_worker,
-                ),
-                (
-                    "a_write_the_shutdown_lets_finish_answers_what_landed",
-                    a_write_the_shutdown_lets_finish_answers_what_landed,
-                ),
-                (
-                    "a_call_on_a_pool_shutting_down_never_starts",
-                    a_call_on_a_pool_shutting_down_never_starts,
-                ),
-            ],
         );
     }
 
@@ -701,6 +658,7 @@ mod tests {
     /// A call whose IO task runs once the pool shuts down never starts: it
     /// answers `Cancelled` and runs nowhere, on the pool's workers least of
     /// all.
+    #[test]
     fn a_call_on_a_pool_shutting_down_never_starts() {
         let services = Arc::new(ExecutionServices::with_defaults());
         services.shutdown(std::time::Instant::now());
@@ -728,6 +686,7 @@ mod tests {
     /// The pool shuts down while a write runs (its store's find stalls until
     /// the shutdown has cancelled the IO task): the write the shutdown lets
     /// finish answers that it landed, and the disk holds what it answers.
+    #[test]
     fn a_write_the_shutdown_lets_finish_answers_what_landed() {
         use std::time::Duration;
 
@@ -768,6 +727,7 @@ mod tests {
     /// IO lane has workers: IO work that does not touch a store still runs.
     /// Once the stalls end every call answers from the store found, the two
     /// calls of one store from its one find.
+    #[test]
     fn a_store_call_that_waits_holds_no_io_worker() {
         use std::sync::atomic::Ordering;
         use std::time::Duration;
@@ -818,8 +778,8 @@ mod tests {
             "unrelated IO work runs while the stores' calls wait"
         );
         for read in reads {
-            let stored = pollster::block_on(read).expect("answered once the stall ended");
-            assert_eq!(stored.bytes.as_deref(), Some(&b"kept"[..]));
+            let stored_value = pollster::block_on(read).expect("answered once the stall ended");
+            assert_eq!(stored_value.bytes.as_deref(), Some(&b"kept"[..]));
         }
         assert_eq!(
             one_finds.load(Ordering::Relaxed),

@@ -11,7 +11,7 @@
 use std::fmt::{self, Write as _};
 use std::ops::Range;
 
-use super::element_line::{Named, TextLimit, element_line, texts_of, written_len};
+use super::element_line::{NamedHandle, TextLimit, element_line, texts_of, written_len};
 use super::{ElementId, Node, Place, Preorder};
 use crate::session::RunMark;
 
@@ -88,7 +88,7 @@ pub fn outline_within(tree: &Preorder<Node>, run: Option<RunMark>, max_bytes: us
 struct Entry<'a> {
     node: Place<'a, Node>,
     /// As the lines name it.
-    handle: Named<ElementId>,
+    handle: NamedHandle<ElementId>,
     line: String,
     /// What the read itself left out of its children.
     unread: String,
@@ -140,7 +140,7 @@ impl<'a> Plan<'a> {
     fn of(tree: &'a Preorder<Node>, run: Option<RunMark>) -> Self {
         let entry = |node: Place<'a, Node>| Entry {
             node,
-            handle: Named(node.id, run),
+            handle: NamedHandle(node.id, run),
             line: element_line(&node, run, TextLimit::WHOLE),
             unread: unread(&node),
             children: 0..0,
@@ -285,7 +285,7 @@ enum Step {
 }
 
 /// The line that says how many elements inside one were cut.
-struct Inside(usize, Named<ElementId>);
+struct Inside(usize, NamedHandle<ElementId>);
 
 impl fmt::Display for Inside {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

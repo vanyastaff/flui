@@ -44,7 +44,8 @@ fn drawn(run: &FrameRun) -> (Vec<&'static str>, Vec<Rect<f64>>) {
     (kinds.collect(), rects)
 }
 
-pub(super) fn harness_mesh_gradient_fills_its_box_behind_its_child() {
+#[test]
+fn harness_mesh_gradient_fills_its_box_behind_its_child() {
     let run = mounted(even());
     let whole = Rect::from_origin_size(Point::ZERO, Size::new(40.0, 30.0));
     assert_eq!(drawn(&run), (vec!["mesh", "rect"], vec![whole]));
@@ -54,7 +55,8 @@ pub(super) fn harness_mesh_gradient_fills_its_box_behind_its_child() {
     assert!(!run.hit(41.0, 15.0).contains(&mesh));
 }
 
-pub(super) fn harness_mesh_gradient_is_cut_at_its_box() {
+#[test]
+fn harness_mesh_gradient_is_cut_at_its_box() {
     let past = even().with_point_at(1, 0, Point::new(0.5, -0.2));
     let (kinds, _) = drawn(&mounted(past));
     let clip = kinds.iter().position(|kind| *kind == "clip");
@@ -62,7 +64,8 @@ pub(super) fn harness_mesh_gradient_is_cut_at_its_box() {
     assert!(clip.is_some() && clip < mesh, "{kinds:?}");
 }
 
-pub(super) fn harness_mesh_gradient_paints_again_for_another_mesh() {
+#[test]
+fn harness_mesh_gradient_paints_again_for_another_mesh() {
     let mut run = mounted(even());
     let mut update = |mesh: MeshGradient| {
         let id = run.id("mesh");
@@ -79,7 +82,8 @@ pub(super) fn harness_mesh_gradient_paints_again_for_another_mesh() {
     assert_eq!(update(moved), RenderUpdateImpact::PAINT);
 }
 
-pub(super) fn harness_animated_mesh_gradient_states_its_mesh_and_its_track() {
+#[test]
+fn harness_animated_mesh_gradient_states_its_mesh_and_its_track() {
     use std::rc::Rc;
     use std::time::Duration;
 

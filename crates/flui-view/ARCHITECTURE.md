@@ -53,13 +53,14 @@ pub type RenderElement<V>    = Element<V, Variable, RenderBehavior<V>>;
 pub type StatefulRenderElement<V> = Element<V, Variable, StatefulRenderBehavior<V>>;
 ```
 
-The reconciler stores each element as an `ElementKind` closed union —
-`Stateless`, `Stateful`, `Proxy`, `Inherited`, `Notification`, `RenderVariable`,
-`Root`. The variant records the behavior family and lets a caller match on it
-(for example to reach the family's sub-trait). The shared lifecycle path does
-not match on it: `ElementKind::element` and `element_mut` erase every variant
-to `&dyn ElementBase`, so mount, update and unmount go through that one trait
-object.
+The reconciler stores each element as an `ElementKind` two-word wrapper around
+`Box<dyn ElementBase>`, gated at construction on the seven behavior-family
+sub-traits (`StatelessElementBase`, `StatefulElementBase`, `ProxyElementBase`,
+`InheritedElementBase`, `NotificationElementBase`, `RenderElementBase`,
+`RootElementBase`). `ElementKind::element` and `element_mut` dereference
+`&dyn ElementBase` directly with no enum discriminant word (`Option<ElementKind>`
+stays 16 bytes via the box pointer niche), so mount, update and unmount go
+through that one trait object.
 
 ---
 
@@ -87,8 +88,8 @@ graph before withdrawing lazy residency, then visits descendants before
 removing their host render object. It does not enqueue still-active lazy
 children for a second teardown after their render objects have disappeared.
 
-`lazy_children_global_key_matrix`,
-`sparse_reconcile_containment_matrix` and `element_tree_contract_matrix` cover
+`lazy_children::tests`,
+`lazy_children::reconcile_tests` and `element_tree::tests` cover
 retake, recovery and identity refusal.
 
 ### A lazy host keeps the keys of the region and the children a lease holds
@@ -111,7 +112,7 @@ outside the region is admitted for no key. Pinned in this crate by
 `the_kept_index_is_mounted_outside_the_band`,
 `a_kept_child_whose_item_moved_after_the_layout_stays` and
 `the_eviction_spares_a_child_held_during_the_reconcile`
-(`sparse_reconcile_containment_matrix`), and in `flui-widgets` by
+(`lazy_children::reconcile_tests`), and in `flui-widgets` by
 `a_stuck_header_outside_the_band_rebuilds_when_its_data_changes`,
 `a_stuck_header_whose_view_type_changes_is_replaced_in_one_pass`,
 `a_stuck_header_keeps_its_state_when_a_row_is_inserted_above_it`,
@@ -147,6 +148,8 @@ Element-local state is a `Signal<T>` created with `ctx.signal(value)` in
 `StatefulView::create_state`, so the state field is the handle itself;
 "Writes open through a WriterSource" and "Signal mutation is commit-on-unwind,
 not transactional" state its write admission and panic containment.
+A value worked out from others is `ctx.computed(..)`, the selection of one key among many
+`ctx.selected_key(..)` (ADR-0640).
 
 ### Clean widget frames report no builds
 
@@ -155,7 +158,7 @@ Dirty frames reset the same report through `BuildOwner::build_scope`; lazy child
 adds its builds to that frame's report. A realm pump producing no draw frame retains the
 most recent actual frame report. Clearing telemetry does not route build work or change
 the scheduler's drain budget. Pinned by
-`tests/build_owner_tests.rs::clean_binding_frames_report_no_builds`.
+`tests/build_owner.rs::clean_binding_frames_report_no_builds`.
 
 ### A child the parent hands back unchanged is not built again
 
@@ -221,8 +224,8 @@ destruction until its pins retire; logical authority is already gone by then.
 contained, and local registry callbacks and other raw build-owner fields are
 outside this boundary.
 
-**Pinned by:** `tests/support/owner_key_retirement.rs` and
-`tests/support/owner_key_lookup_reentry.rs`, `rollback_invokes_no_key_callbacks`,
+**Pinned by:** `tests/recovery/owner_key_retirement.rs` and
+`tests/recovery/owner_key_lookup_reentry.rs`, `rollback_invokes_no_key_callbacks`,
 `scope_clone_read_reentry`, `scope_clone_competing_owner_reentry`,
 `local_clone_competing_owner_reentry` and
 `key_collision_same_owner_and_stale_release`.
@@ -344,7 +347,7 @@ What leaves the tree is disposed in the removal and destroyed after the frame
 `PipelineCell`. `WidgetsBinding::free_retired` destroys them one at a time with the tree not borrowed, the
 last to leave first, so a parent lets go of the views it shares with its children before they are destroyed.
 What the sweep of the inactive elements unmounts counts as older than what the same frame's build removed
-(`Retired::end_pass`), for the same reason. A test that removes elements from a bare `BuildOwner` takes them
+(`RetiredStack::end_pass`), for the same reason. A test that removes elements from a bare `BuildOwner` takes them
 with `BuildOwner::take_retired`. Pinned by flui-runtime's
 `a_removed_view_is_destroyed_after_the_scene_is_handed_over` and
 `a_nested_view_is_destroyed_one_level_at_a_time`.
@@ -698,7 +701,7 @@ records none.
 
 A `Model<M>` of an `Observable` type is one source whose fields are its bits (ADR-0549 §2): a
 `Field` read records its bit and `Model::read` the bits its closure asked for, a field write
-marks that bit, and `ModelWriteExt::update` marks the fields its `Tracked` lent mutably, so no
+marks that bit, and `ModelWriteExt::update` marks the fields its `ModelWrite` lent mutably, so no
 field changes unmarked. `ReadSignal<T>` reads a signal or a field through a `'static` projection
 and has no write. The three handles compare by slot and fields, never by the address of a
 `FieldOf`.
@@ -721,7 +724,7 @@ ledger up to the reads it holds.
 
 **Rule.** An `InheritedView` is an element whose only job is to publish itself. A view or a state
 that already has an element publishes from it: `StatelessView::provide` and `ViewState::provide`
-run right before each build and write `ProvidedValue`s into a `Provided` sink
+run right before each build and write `ProvidedValue`s into a `ProvidedSlot` sink
 ([ADR-0322](../../docs/adr/ADR-0322-a-control-mounts-one-element-for-its-behaviours.md) §5).
 The element registers each value's type in its node's inherited scope, so `ctx.depend_on::<T, _>`
 resolves the nearest provider of `T` whichever kind of element it is, and an element's own reads
@@ -810,6 +813,14 @@ a plain model over any sequence of builds, marks, fan-outs, releases, unmounts a
 `tests/signal_reads.rs::changing_read_sets_preserves_peer_rebuild_order` exercises repeated
 reads, read-set changes in both directions, the order peers rebuild in and slot reuse.
 
+**Computed values (ADR-0640).** `reactive/computed.rs` holds the edges between sources. A write marks
+the computed values behind its source (`ComputedValues::source_changed`) and runs none; a read
+(`Reactive::lend_current`) or the drain ahead of its fan-out (`Reactive::settle_computed`) works a
+value out. Two rules hold it together: what reads a value that is behind is behind too, so a walk
+stops there, and a value an element reads that is behind stands in `listed` until the next fan-out.
+`tests/computed_values.rs::a_random_graph_answers_as_if_everything_was_worked_out_anew` checks the
+first, and the builds counted in `crates/flui-widgets/tests/computed_and_selected.rs` the second.
+
 ### Writes open through a WriterSource
 
 A local invariant (ADR-0086).
@@ -833,7 +844,7 @@ write a widget opens inside its own `build` is refused with `WrittenDuringBuild`
 not a `WriteTarget`, and no context hands it out: `BuildContext::graph` takes a crate-private
 token. Host code writes through `BuildOwner::writer_source` (`writer_source_for(slot)` routes a
 cross-thread `UiCommand::SignalWrite` to the presentation that minted the slot), and
-the widget harness's `SignalProbe` serves tests. Only the `testing` feature reaches the graph
+`flui_testing::fixture::SignalProbe` serves tests. Only the `testing` feature reaches the graph
 itself (`BuildOwner::signal_graph`, which no build context reaches), for minting test signals
 and inspecting the ledger of readers; writing still needs a source. An event callback may
 return `()` or a write's `Result`; `EventOutcome::report` logs a refused write on
@@ -1119,7 +1130,7 @@ the hidden `__runtime::agent_window`, over a `Weak<dyn __runtime::AgentPort>` th
 implements, so a package can hold and use one but cannot forge one, and a handle never keeps a
 closed window alive. Flutter has no counterpart. Pinned by
 `a_window_is_asked_through_the_lease_its_owner_delivered` and the runtime's
-`dev_agent_host_contains_its_hook`.
+`dev_agent::tests`.
 
 A window takes every method one way: through a `WindowLease` (ADR-0421 §1), which
 `AgentWindow::lease(role)` asks the owner for and the owner admits by delivering it, one driver
@@ -1268,7 +1279,7 @@ descend on their own only where `has_back_root` answers `false`.
 
 A branded `Cx<'build>` token (its role is taken by the `BuildContext`/`LifecycleContext` split,
 ADR-0078); a `Mounted<'_>` re-entry token with RAII effect scopes (async and listener re-entry go
-through `RebuildHandle` and the UI runtime inbox, ADR-0027 §3; derived state and effects are
+through `RebuildHandle` and the UI runtime inbox, ADR-0027 §3; effects are
 ADR-0075's subject); shrinking `ElementBase` into a capability-typed `Element<V, P>`.
 
 ### A scene-plugin rendering callback has an explicit unsafe lifetime contract
@@ -1300,7 +1311,7 @@ descendants; those slots require no generation advance. Under `Finalize`, every
 node is admitted before deepest-first teardown. Keyed soft removal does not
 free storage and does not advance the generation.
 
-The three exhaustion rows of `element_tree_contract_matrix` inject the otherwise
+The three exhaustion tests of `element_tree::tests` inject the otherwise
 unreachable maximum counter, then use the tree's removal, lookup and insertion
 surface. Each refuses repeated retirement while preserving the active occupant,
 and proves a subsequent ordinary sibling can be removed and replaced without
@@ -1348,7 +1359,7 @@ panicking capture destructors inside one aggregate. It neither changes the
 observer's non-reentrancy rule nor covers `replay_mounts`, whose install
 failure policy remains ADR-0040's.
 
-`tests/support/observer_recovery.rs` includes isolated observer
+`tests/recovery/observer_recovery.rs` includes isolated observer
 children for payloads, final capture envelopes, a competing payload and a
 hostile scoped tracing subscriber. Each child verifies that the real tree
 mount completes, the failed observer is disarmed and destroyed, and a healthy
@@ -1373,7 +1384,7 @@ or simultaneous panicking destructors inside one user-owned aggregate
 recoverable.
 
 Six isolated tests in
-`tests/support/build_payload_recovery.rs` exercise original payloads,
+`tests/recovery/build_payload_recovery.rs` exercise original payloads,
 subscriber failure alone and in competition, recovery-view capture ownership,
 factory failure priority and staged init-state attribution. Each child checks
 actual ErrorView or configured-view substitution where recovery commits, the
@@ -1417,7 +1428,7 @@ Rust destruction semantics. A destructor that panics while the thread is
 already unwinding aborts, as in std. Live callbacks that panic without
 cancelling remain registered, as before.
 
-`tests/support/lifecycle_recovery.rs` exercises self-cancellation,
+`tests/recovery/lifecycle_recovery.rs` exercises self-cancellation,
 competing payloads, terminal cleanup, first retirement failure, and
 subscription/source Drop during independent unwind in bounded children.
 Healthy FIFO delivery, exact destruction counts and the next source operation
@@ -1443,7 +1454,7 @@ subscription can publish again. This does not promise continued polling of the
 failed producer, arbitrary user-builder containment, or recovery from two
 panicking fields within the first ordinary retired aggregate.
 
-`tests/support/async_snapshot_recovery.rs` includes FutureBuilder and
+`tests/recovery/async_snapshot_recovery.rs` includes FutureBuilder and
 StreamBuilder children for old retirement alone, competing old/new values, and
 old retirement plus a failed rebuild wake. Each observes the committed incoming
 value on a real build without test-induced dirtiness, then changes the key and
@@ -1463,7 +1474,7 @@ catching a refusal cannot wrap the allocator into an earlier identity. This
 changes identity admission only; GlobalKey registries remain UI runtime-owned.
 
 `exhausted_global_key_counter_never_reissues_an_identity` joins the existing
-private `element_tree_contract_matrix`. It drives the production mint helper
+private `element_tree::tests`. It drives the production mint helper
 with a local terminal counter because a consumer cannot exhaust the real
 identity space. It admits both final identities, catches repeated refusal and
 checks subsequent ordinary allocation from an independent local counter.
@@ -1508,9 +1519,9 @@ operation proceed.
 **Limits:** a destructor that panics while the thread is already unwinding
 aborts, as in std (ADR-0281).
 
-**Pinned by:** `tests/support/static_children_retirement.rs`,
-`tests/support/child_payload_recovery.rs` and
-`tests/support/lifecycle_hook_payload_retirement.rs`.
+**Pinned by:** `tests/recovery/static_children_retirement.rs`,
+`tests/recovery/child_payload_recovery.rs` and
+`tests/recovery/lifecycle_hook_payload_retirement.rs`.
 
 ### Close guard and flush registry settle on the owner's turn
 
@@ -1521,7 +1532,8 @@ late never removes a newer recording of the same reason. Releasing the last hold
 makes one close due and consumes every recording; `discard_and_close` does the
 same past the holds. Every transition commits and drops its `RefCell` borrow
 before it signals `OwnerNotify`, and nothing wakes inside the transition: the
-owner's `settle` returns the due close and the wakers, and the owner wakes them
+owner's `settle` returns the due close, whether the presentation now holds
+anything where that changed (its window is told, ADR-0645), and the wakers, which it wakes
 inside its own containment boundary. A signal the owner cannot receive loses
 nothing, since the next settle finds the transition.
 
@@ -1540,11 +1552,11 @@ claimed again. `BuildOwner::drop` ends an installed tree observer's stream with
 `detached()` once, outside any borrow of the owner, and skips it while the
 thread unwinds.
 
-**Pinned by:** `tests/lifecycle_tests.rs` (`releasing_the_last_hold_queues_one_close`
-and its close-guard siblings), `flush_registry_matrix` (in-crate),
-`lifecycle_subscription_matrix` (in-crate) and
+**Pinned by:** `tests/element_lifecycle.rs` (`releasing_the_last_hold_queues_one_close`
+and its close-guard siblings), `flush_registry::tests` (in-crate),
+`lifecycle::tests` (in-crate) and
 `dropping_an_owner_with_an_observer_detaches_it_once` in
-`tests/build_owner_tests.rs`.
+`tests/build_owner.rs`.
 
 ### A window opened through `Windows` is owned by its `OpenWindow`
 

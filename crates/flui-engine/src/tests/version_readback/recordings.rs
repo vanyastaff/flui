@@ -345,12 +345,12 @@ fn a_chunk_drawn_once_is_not_captured() {
     let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
     capture.keep_recorded_ir();
     for frame in 1..DRAWS_TO_ADMIT {
-        let drawn = full_frame(&mut capture, &version, FullReason::FirstFrame);
+        let frame_readback = full_frame(&mut capture, &version, FullReason::FirstFrame);
         assert_eq!(
             (
-                drawn.counters.chunks_recorded,
-                drawn.counters.recording_cache_hits,
-                drawn
+                frame_readback.counters.chunks_recorded,
+                frame_readback.counters.recording_cache_hits,
+                frame_readback
                     .counters
                     .memory
                     .holder(flui_foundation::MemoryHolderKind::Recordings),
@@ -646,7 +646,7 @@ fn a_frame_beside_the_chunks(capture: &mut RetainedCapture, version: &SceneVersi
         "{:?}",
         capture.last_plan()
     );
-    let counters = drawn(capture).counters;
+    let counters = frame_readback(capture).counters;
     assert_eq!(
         (counters.chunks_recorded, counters.recording_cache_hits),
         (0, 0),
@@ -707,7 +707,7 @@ fn an_atlas_reset_misses_the_recordings_that_name_its_texels() {
             capture.render_scene(&scene)
         }
         .expect("the second frame renders");
-        drawn(capture)
+        frame_readback(capture)
     };
     for (row, between, plugin, expected) in rows {
         let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
@@ -774,7 +774,7 @@ fn a_frame_not_shown_is_retried_without_recording() {
         "the injected failure fails the frame"
     );
     capture.render_scene(&scene).expect("the retry renders");
-    let retry = drawn(&capture);
+    let retry = frame_readback(&capture);
     assert_eq!(
         (
             retry.counters.chunks_recorded,
@@ -811,7 +811,7 @@ fn a_frame_not_shown_is_retried_without_recording() {
     let unwound = flui_foundation::panic::catch(|| capture.render_scene(&scene));
     assert!(unwound.is_err(), "the injected panic unwinds the frame");
     capture.render_scene(&scene).expect("the retry renders");
-    let retry = drawn(&capture);
+    let retry = frame_readback(&capture);
     assert_eq!(
         (
             retry.counters.chunks_recorded,
@@ -1265,8 +1265,8 @@ fn a_stroke_is_recorded_again_where_its_clip_begins_to_cut_pixels() {
 
         let expected = full_frame(&mut recorded, &two, FullReason::DamageOff);
         let entered = full_frame(&mut cached, &two, FullReason::FirstFrame);
-        let made_and_kept = |drawn: &Drawn| {
-            let counters = &drawn.counters;
+        let made_and_kept = |frame_readback: &FrameReadback| {
+            let counters = &frame_readback.counters;
             (counters.chunks_recorded, counters.recording_cache_hits)
         };
         assert_eq!(
@@ -1305,7 +1305,7 @@ fn a_stroke_is_recorded_again_where_its_clip_begins_to_cut_pixels() {
 #[test]
 fn a_chunk_moved_by_whole_pixels_hits_the_recording_cache() {
     use flui_foundation::geometry::{Matrix4, Point, RRect, Radius};
-    use flui_layer::{ClipRectLayer, Effect, FullReason, TransformLayer};
+    use flui_layer::{ClipRectLayer, EffectLayer, FullReason, TransformLayer};
     use flui_painting::paint::{Clip, Path, Shader, TileMode};
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
@@ -1671,7 +1671,7 @@ fn a_chunk_moved_by_whole_pixels_hits_the_recording_cache() {
         };
         let clipped = |content: &mut flui_layer::ContentBuilder, rect| {
             content.push_effect(
-                Effect::from(ClipRectLayer::new(rect, Clip::HardEdge)),
+                EffectLayer::from(ClipRectLayer::new(rect, Clip::HardEdge)),
                 RenderId::new(1),
                 0,
             );
@@ -1696,7 +1696,7 @@ fn a_chunk_moved_by_whole_pixels_hits_the_recording_cache() {
         let scaled = ratio != 1.0;
         if scaled {
             top.push_effect(
-                Effect::from(TransformLayer::at_rest(Matrix4::scaling(ratio, ratio, 1.0))),
+                EffectLayer::from(TransformLayer::at_rest(Matrix4::scaling(ratio, ratio, 1.0))),
                 RenderId::new(3),
                 0,
             );
@@ -2024,7 +2024,7 @@ fn a_renderer_frame_of_another_owners_version_drops_the_first_owners_recordings(
 /// ```
 #[test]
 fn a_chunk_under_two_clips_draws_each_from_one_recording() {
-    use flui_layer::{ClipRectLayer, Effect, FullReason};
+    use flui_layer::{ClipRectLayer, EffectLayer, FullReason};
     use flui_painting::paint::Clip;
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
@@ -2059,7 +2059,7 @@ fn a_chunk_under_two_clips_draws_each_from_one_recording() {
                 .expect("a finite offset"),
         });
         top.push_effect(
-            Effect::from(ClipRectLayer::new(clip, Clip::HardEdge)),
+            EffectLayer::from(ClipRectLayer::new(clip, Clip::HardEdge)),
             RenderId::new(10 + index),
             0,
         );
@@ -2183,7 +2183,7 @@ fn publish_scrolled(
     chunk: &Arc<Chunk>,
     places: &[(f64, Within)],
 ) -> SceneVersion {
-    use flui_layer::{ClipRectLayer, Effect, ImageFilterLayer, OpacityLayer};
+    use flui_layer::{ClipRectLayer, EffectLayer, ImageFilterLayer, OpacityLayer};
     use flui_painting::paint::Clip;
 
     let mut writer = owner.writer();
@@ -2203,9 +2203,9 @@ fn publish_scrolled(
         });
         let effect = match within {
             Within::Root => None,
-            Within::Clip(clip) => Some(Effect::from(ClipRectLayer::new(clip, Clip::HardEdge))),
-            Within::Opacity => Some(Effect::from(OpacityLayer::new(0.5))),
-            Within::Filter(of, above) => Some(Effect::from(ImageFilterLayer::new(of(above)))),
+            Within::Clip(clip) => Some(EffectLayer::from(ClipRectLayer::new(clip, Clip::HardEdge))),
+            Within::Opacity => Some(EffectLayer::from(OpacityLayer::new(0.5))),
+            Within::Filter(of, above) => Some(EffectLayer::from(ImageFilterLayer::new(of(above)))),
         };
         let is_within = effect.is_some();
         if let Some(effect) = effect {
@@ -2213,7 +2213,7 @@ fn publish_scrolled(
         }
         let is_filtered = matches!(within, Within::Filter(..));
         if is_filtered {
-            let opacity = Effect::from(OpacityLayer::new(0.5));
+            let opacity = EffectLayer::from(OpacityLayer::new(0.5));
             top.push_effect(opacity, RenderId::new(20 + index), 0);
         }
         top.slot(node);
@@ -2467,7 +2467,7 @@ fn a_faded_text_is_drawn_by_one_route_while_it_is_captured() {
     let version = publish_scrolled(&mut owner, &mut Vec::new(), &chunk, &places);
     let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
     capture.keep_recorded_ir();
-    let frames: Vec<Drawn> = (0..DRAWS_TO_ADMIT + 2)
+    let frames: Vec<FrameReadback> = (0..DRAWS_TO_ADMIT + 2)
         .map(|_| full_frame(&mut capture, &version, FullReason::FirstFrame))
         .collect();
     assert!(
@@ -2482,7 +2482,7 @@ fn a_faded_text_is_drawn_by_one_route_while_it_is_captured() {
 }
 
 /// Whether a pixel of the middle rows of `frame` is drawn on.
-fn shows_ink(frame: &Drawn) -> bool {
+fn shows_ink(frame: &FrameReadback) -> bool {
     (10..110).any(|y| (0..SIDE).any(|x| px(&frame.pixels, x, y) != WHITE))
 }
 
@@ -2493,7 +2493,7 @@ fn shows_ink(frame: &Drawn) -> bool {
 /// first text ever shows.
 /// ```diff
 /// src/record/batches/text.rs
-///          let Some((drawn, runs)) = shown.runs(paragraph) else {
+///          let Some((drawn, runs)) = visible_text.runs(paragraph) else {
 /// -            return ParagraphDrawn::Part;
 /// +            return ParagraphDrawn::Whole;
 /// ```

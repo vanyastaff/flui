@@ -17,7 +17,7 @@ use std::rc::Rc;
 #[derive(Clone, Debug, StatefulView)]
 pub struct FocusTraversalGroup {
     child: BoxedView,
-    policy: Rc<dyn FocusTraversalPolicy>,
+    policy: Option<Rc<dyn FocusTraversalPolicy>>,
     edge: TraversalEdgeBehavior,
     #[view(site)]
     site: CreationSite,
@@ -30,7 +30,7 @@ impl FocusTraversalGroup {
     pub fn new(child: impl IntoView) -> Self {
         Self {
             child: child.into_view().boxed(),
-            policy: Rc::new(ReadingOrderPolicy),
+            policy: None,
             edge: TraversalEdgeBehavior::ParentScope,
             site: CreationSite::here(),
         }
@@ -38,7 +38,7 @@ impl FocusTraversalGroup {
     /// Use a custom ordering policy for this group.
     #[must_use]
     pub fn policy(mut self, policy: Rc<dyn FocusTraversalPolicy>) -> Self {
-        self.policy = policy;
+        self.policy = Some(policy);
         self
     }
     /// Select what traversal does at this group's edge.
@@ -49,12 +49,23 @@ impl FocusTraversalGroup {
     }
 }
 
+fn same_policy(
+    a: Option<&Rc<dyn FocusTraversalPolicy>>,
+    b: Option<&Rc<dyn FocusTraversalPolicy>>,
+) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
 /// Lifecycle ownership of the group's generation-checked policy registration.
 #[derive(Debug)]
 pub struct FocusTraversalGroupState {
     node: Rc<FocusNode>,
     registration: Option<FocusNodeRegistration>,
-    policy: Rc<dyn FocusTraversalPolicy>,
+    policy: Option<Rc<dyn FocusTraversalPolicy>>,
     edge: TraversalEdgeBehavior,
 }
 
@@ -67,7 +78,7 @@ impl StatefulView for FocusTraversalGroup {
         FocusTraversalGroupState {
             node,
             registration: None,
-            policy: Rc::clone(&self.policy),
+            policy: self.policy.clone(),
             edge: self.edge,
         }
     }
@@ -75,10 +86,11 @@ impl StatefulView for FocusTraversalGroup {
 
 impl FocusTraversalGroupState {
     fn register(&mut self) {
-        self.registration = Some(
-            self.node
-                .register_traversal_group(Rc::clone(&self.policy), self.edge),
-        );
+        let policy = self
+            .policy
+            .clone()
+            .unwrap_or_else(|| Rc::new(ReadingOrderPolicy));
+        self.registration = Some(self.node.register_traversal_group(policy, self.edge));
     }
 }
 
@@ -87,8 +99,11 @@ impl ViewState<FocusTraversalGroup> for FocusTraversalGroupState {
         self.register();
     }
     fn did_update_view(&mut self, _old: &FocusTraversalGroup, new: &FocusTraversalGroup) {
+        if self.edge == new.edge && same_policy(self.policy.as_ref(), new.policy.as_ref()) {
+            return;
+        }
         self.edge = new.edge;
-        let previous = std::mem::replace(&mut self.policy, Rc::clone(&new.policy));
+        let previous = std::mem::replace(&mut self.policy, new.policy.clone());
         self.register();
         drop(previous);
     }
@@ -98,5 +113,22 @@ impl ViewState<FocusTraversalGroup> for FocusTraversalGroupState {
     fn build(&self, view: &FocusTraversalGroup, _ctx: &dyn BuildContext) -> impl IntoView {
         Focus::with_external_node(Rc::clone(&self.node), view.child.clone())
             .include_semantics(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_testing::heap::HeapCounts;
+
+    use super::FocusTraversalGroup;
+    use crate::SizedBox;
+
+    #[test]
+    fn default_focus_traversal_group_defers_policy_allocation_until_mount() {
+        let child = SizedBox::shrink();
+        let (counts, group) = HeapCounts::during(|| FocusTraversalGroup::new(child));
+        assert!(group.policy.is_none());
+        // Only the boxed child view allocates (`1` allocation), with zero Rc<ReadingOrderPolicy>.
+        assert_eq!(counts.allocations, 1, "{counts:?}");
     }
 }

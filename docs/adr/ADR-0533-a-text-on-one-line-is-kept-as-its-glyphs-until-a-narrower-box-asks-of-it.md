@@ -5,6 +5,10 @@
 - **Supersedes:** [ADR-0491](ADR-0491-the-lines-of-a-paragraph-at-a-width-are-added-up-from-its-shaping-and-placed-when-something-reads-them.md)
   for a text held as a label: the first width that ends its line, or a paragraph of the same text under
   other line rules, shapes it once more (§3)
+- **Superseded-by:** [ADR-0637](ADR-0637-a-label-in-a-style-set-before-has-its-letters-shaped-alone.md) for §1 only
+  (that a `Label` is always copied from a layout Parley has built),
+  and [ADR-0638](ADR-0638-a-paragraph-in-a-style-set-before-ends-its-own-lines.md) for §2 and §3 only (that a label has
+  one line, and that a narrower box always has its text shaped again)
 - **Related:** [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md)
   (Parley shapes, and crosses no public path),
   [ADR-0490](ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md)
@@ -74,7 +78,7 @@ layout. What breaks lines (`LineEnds`, `StableWidths`, `Cutting`, `move_to_box`)
 layout, and has one answer for a label: its line fits every box as wide as its advance, and any box where
 the text does not wrap. Where an alignment places the line, `line_start` computes it from the box's
 width and the line's, so another box moves a label without a breaking. What was placed and painted of it
-goes with that move (`Moved::Lines`), and its ink is not kept in the shaping, which stands for each box.
+goes with that move (`ReflowOutcome::Lines`), and its ink is not kept in the shaping, which stands for each box.
 
 §3. **A label is made where the text stands, and once.** A painter's committed layout makes it
 (`Purpose::Commit`), out of a shaping that nothing else holds; a measurement never does, so a text

@@ -5,12 +5,12 @@ use std::rc::Rc;
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Axis, Offset, Rect, Size};
-use flui_foundation::inspect::{Fields, Inspect, Untyped, Value};
+use flui_foundation::inspect::{DebugField, Fields, Inspect, Value};
 use flui_painting::styling::{BoxDecoration, DecorationPaintOptions, TableBorder};
 use flui_rendering::context::PaintContext;
 use flui_rendering::layout::{
-    BoxLayout, Cx, End, Hooks, Kid, Kids, KidsOf, Laid, Limit, Many, Render, RenderConfig, Room,
-    Runs, Shown, Watched,
+    BoxLayout, End, Hooks, Kid, Kids, KidsOf, Laid, LaidOutNode, LayoutContext, Limit, Many,
+    Render, RenderConfig, Room, Runs, Watched,
 };
 use flui_rendering::parent_data::{TableCellParentData, TableCellVerticalAlignment};
 use flui_rendering::protocol::BoxProtocol;
@@ -22,7 +22,6 @@ use smallvec::SmallVec;
 use super::column_content::{ColumnContent, ContentWidths, shared_extent};
 use super::cross_extent::CrossExtent;
 use super::tracks::{self, TrackExtents, TrackSize};
-use crate::decoration_paint::paint_decoration;
 
 /// How many cells of a row are laid out without an allocation.
 const INLINE_CELLS: usize = 16;
@@ -83,7 +82,7 @@ pub struct RenderTable {
     #[affects(paint)]
     line_below: bool,
     #[affects(paint)]
-    row_decorations: Vec<Option<BoxDecoration>>,
+    row_decorations: Vec<Option<crate::decoration_paint::StoredDecoration>>,
     /// Which row of a longer table the one row is, counted from one.
     #[affects(semantics)]
     row_index: Option<NonZeroUsize>,
@@ -158,7 +157,10 @@ impl RenderTable {
     /// The same table, with the decoration of each row drawn under its cells.
     #[must_use]
     pub fn with_row_decorations(mut self, row_decorations: Vec<Option<BoxDecoration>>) -> Self {
-        self.row_decorations = row_decorations;
+        self.row_decorations = row_decorations
+            .into_iter()
+            .map(|d| d.map(crate::decoration_paint::StoredDecoration::from))
+            .collect();
         self
     }
 
@@ -365,21 +367,18 @@ pub struct TableLines {
     holds_cells: bool,
 }
 
-fn paint(shown: &Shown<'_, RenderTable>, ctx: &mut PaintContext<'_, flui_foundation::Variable>) {
-    let table = shown.node;
-    let Some(lines) = shown.kept() else {
+fn paint(
+    laid_out_node: &LaidOutNode<'_, RenderTable>,
+    ctx: &mut PaintContext<'_, flui_foundation::Variable>,
+) {
+    let table = laid_out_node.node;
+    let Some(lines) = laid_out_node.kept() else {
         return ctx.paint_children();
     };
     for (row, decoration) in lines.rows.windows(2).zip(&table.row_decorations) {
         if let Some(decoration) = decoration {
             let area = Rect::from_ltrb(0.0, row[0], lines.width, row[1]);
-            paint_decoration(
-                ctx,
-                decoration,
-                None,
-                area,
-                DecorationPaintOptions::default(),
-            );
+            decoration.paint(ctx, None, area, DecorationPaintOptions::default());
         }
     }
     ctx.paint_children();
@@ -413,11 +412,11 @@ impl Render for RenderTable {
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
         .paint(paint)
         .kept_line(|lines, _| lines.text)
-        .in_runs(|shown| {
-            let lines = shown.kept().filter(|lines| lines.holds_cells);
+        .in_runs(|laid_out_node| {
+            let lines = laid_out_node.kept().filter(|lines| lines.holds_cells);
             lines.map(|_| Runs {
                 along: Axis::Horizontal,
-                children_from_far: shown.node.text_direction.is_rtl(),
+                children_from_far: laid_out_node.node.text_direction.is_rtl(),
                 runs_from_far: false,
             })
         })
@@ -430,7 +429,7 @@ impl BoxLayout for RenderTable {
         &self,
         room: Room,
         mut cells: KidsOf<'_, Self>,
-        cx: &mut Cx<'_, Self>,
+        cx: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         let rows = cells.len().checked_div(self.columns.len()).unwrap_or(0);
         if cells.len() == 0 || self.columns.is_empty() {
@@ -492,7 +491,7 @@ impl Inspect for RenderTable {
             deprecated,
             reason = "TrackSize carries fractions and nested widths, with no single typed value"
         )]
-        out.value("columns", Value::Debug(Untyped::new(&self.columns)));
+        out.value("columns", Value::Debug(DebugField::new(&self.columns)));
         out.field("vertical_alignment", &self.vertical_alignment);
         out.field("has_border", &self.border.is_some());
         out.field("line_above", &self.line_above);

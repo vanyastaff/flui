@@ -110,7 +110,7 @@ impl<R: Routable> RouterShared<R> {
         let mut asked: Vec<(RunKey, usize)> = Vec::new();
         while let Some(guard) = self.guard() {
             let next = {
-                let parked = self.parked.borrow();
+                let parked = self.parked_entries.borrow();
                 let next = parked.iter().find(|it| {
                     let inside_unasked = parked.iter().any(|outer| {
                         outer.holds(it.branched) && !asked.contains(&(outer.branched, outer.branch))
@@ -136,7 +136,7 @@ impl<R: Routable> RouterShared<R> {
             cut = true;
             let left = {
                 let left = &entries.0[stopped.at..];
-                let mut parked = self.parked.borrow_mut();
+                let mut parked = self.parked_entries.borrow_mut();
                 for it in parked.iter_mut() {
                     it.entries
                         .retain(|entry| !left.iter().any(|left| left.key == entry.key));

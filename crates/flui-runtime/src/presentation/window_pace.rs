@@ -24,17 +24,16 @@ impl WindowPace {
     }
 
     /// The window is on `display` now: what the host told was of the display before.
-    pub(crate) fn moves_to(&self, display: Option<WindowDisplay>) {
+    pub(crate) fn set_display(&self, display: Option<WindowDisplay>) {
         self.display.set(display);
         self.told.set(None);
         self.tracks.set(None);
     }
 
-    /// The host tells the intervals of the window's frames and tracks with `request`. Whether
-    /// it told another of the frames before.
-    pub(crate) fn tells(&self, request: &FrameRequest) -> bool {
+    /// The host tells the intervals of the window's frames and tracks with `request`.
+    pub(crate) fn note_intervals(&self, request: &FrameRequest) {
         self.tracks.set(request.track_interval);
-        self.told.replace(request.interval) != request.interval
+        self.told.set(request.interval);
     }
 
     /// The time from one frame of the window to the next; `None` while the host told none and the

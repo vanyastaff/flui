@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use super::{OpenPass, batch_clips::BatchClips, ordered::Triangles, set_clamped_scissor};
+use super::{OpenPass, batch_clips::BatchClips, ordered::Triangles, scissor_texels};
 use crate::{
     device::samples::PassDepth,
     error::Result,
@@ -265,6 +265,7 @@ impl GpuReplay {
         open.pass
             .set_index_buffer(prepared.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         let mut bound = BoundPath::default();
+        let mut active_scissor = None;
         let mut next = range.start;
         for joined in segment.tess_batches[range].chunk_by(TessellatedBatch::runs_on_into) {
             let index = next;
@@ -273,13 +274,13 @@ impl GpuReplay {
             if !triangles.hold(batch.edges) {
                 continue;
             }
-            if !set_clamped_scissor(
-                &mut open.pass,
-                batch.scissor,
-                open.size,
-                self.attachment_origin,
-            ) {
+            let Some(scissor) = scissor_texels(batch.scissor, open.size, self.attachment_origin)
+            else {
                 continue;
+            };
+            if active_scissor != Some(scissor) {
+                open.pass.set_scissor(scissor);
+                active_scissor = Some(scissor);
             }
             let depth = PassDepth::for_draw(open.pass.depth_use(), batch.single_coverage);
             bound.pipeline(ShapeGeometry::Baked, batch.pipeline_key, depth, open);
@@ -306,6 +307,7 @@ impl GpuReplay {
         let mut instances_bound = false;
         let mut stops_bound = false;
         let mut bound_geometry = None;
+        let mut active_scissor = None;
         let batches = &segment.resident_mesh_batches;
         let mut next = range.start;
         while next < range.end {
@@ -340,13 +342,13 @@ impl GpuReplay {
                     next += 1;
                 }
             }
-            if !set_clamped_scissor(
-                &mut open.pass,
-                batch.scissor,
-                open.size,
-                self.attachment_origin,
-            ) {
+            let Some(scissor) = scissor_texels(batch.scissor, open.size, self.attachment_origin)
+            else {
                 continue;
+            };
+            if active_scissor != Some(scissor) {
+                open.pass.set_scissor(scissor);
+                active_scissor = Some(scissor);
             }
             let depth = PassDepth::for_draw(open.pass.depth_use(), batch.single_coverage);
             let pipeline = match (&geometry, batch.fill) {

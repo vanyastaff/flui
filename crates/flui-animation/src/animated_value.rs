@@ -27,8 +27,8 @@ use crate::retarget::{ReplannedRests, Reversal, Segment};
 use crate::simulation::Simulation;
 use crate::turn::{Turn, Underway};
 use crate::{
-    Animation, AnimationController, AnimationError, AnimationRunFuture, AnimationStatus,
-    DrivenController, MotionSpec, SharedCurve, Vsync, VsyncRegistrationError, curves,
+    Animation, AnimationController, AnimationError, AnimationRegistrationError, AnimationRegistry,
+    AnimationRunFuture, AnimationStatus, DrivenController, MotionSpec, SharedCurve, curves,
 };
 
 mod sealed {
@@ -39,6 +39,8 @@ mod sealed {
 /// commit. Staging invokes curves outside controller borrows; publication and
 /// settlement only move Copy arrays.
 pub(crate) trait ValueMotion: sealed::GeneratedMotion + Simulation {
+    /// Whether this motion's rest plan depends on the presentation's device pixel ratio.
+    fn tracks_device_pixel_ratio(&self) -> bool;
     /// Stage the sample at `time`, run seconds, on a registry at `ratio`.
     fn stage_sample(&self, time: f64, ratio: DevicePixelRatio, current: &dyn Fn() -> bool) -> bool;
     fn commit_sample(&self, elapsed: Duration);
@@ -146,6 +148,10 @@ impl<V: AnimationVector> Simulation for ComponentRun<V> {
 impl<V: AnimationVector> sealed::GeneratedMotion for ComponentRun<V> {}
 
 impl<V: AnimationVector> ValueMotion for ComponentRun<V> {
+    fn tracks_device_pixel_ratio(&self) -> bool {
+        self.rest.is_some()
+    }
+
     fn stage_sample(&self, time: f64, ratio: DevicePixelRatio, current: &dyn Fn() -> bool) -> bool {
         self.follow_ratio(time, ratio);
         let segments = self.segments.borrow();
@@ -158,15 +164,12 @@ impl<V: AnimationVector> ValueMotion for ComponentRun<V> {
             .zip(next.velocity.as_mut())
             .zip(segments.iter())
         {
-            *position = segment.x(time);
-            if !current() {
+            let Some((x, dx, done)) = segment.sample(time, current) else {
                 return false;
-            }
-            *velocity = segment.dx(time);
-            if !current() {
-                return false;
-            }
-            next.done &= segment.is_done(time);
+            };
+            *position = x;
+            *velocity = dx;
+            next.done &= done;
         }
         self.staged.set(next);
         true
@@ -205,7 +208,7 @@ enum Change<V> {
     Continue(Turn<V>),
 }
 
-struct Prepared<T: MotionValue> {
+struct PreparedRetarget<T: MotionValue> {
     seam: crate::controller::ValueSeam,
     goal: T::Vector,
     run: Option<PreparedRun<T>>,
@@ -245,19 +248,19 @@ impl<T> Admission<T> {
 /// and unregisters the run.
 ///
 /// ```
-/// use flui_animation::__runtime::VsyncDriver;
+/// use flui_animation::__runtime::AnimationRegistryDriver;
 /// use flui_animation::{AnimatedValue, MotionClock, MotionSpec, SharedCurve, curves};
 /// use std::time::Duration;
 ///
 /// // The frame driver a presentation owns; an application never ticks one.
-/// let driver = VsyncDriver::new();
+/// let driver = AnimationRegistryDriver::new();
 /// let mut clock = MotionClock::new();
 /// let motion = MotionSpec::Curve {
 ///     duration: Duration::from_millis(200),
 ///     curve: SharedCurve::new(curves::EASE_IN_OUT),
 /// };
 /// let mut value =
-///     AnimatedValue::try_new(0.0_f64, motion, Some(driver.vsync())).expect("finite value");
+///     AnimatedValue::try_new(0.0_f64, motion, Some(driver.registry())).expect("finite value");
 /// let old = value.animate_to(1.0).expect("finite target");
 /// driver.tick_all(&clock.frame(Duration::ZERO));
 /// driver.tick_all(&clock.frame(Duration::from_millis(50)));
@@ -309,9 +312,15 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
     pub fn try_new(
         initial: T,
         motion: MotionSpec,
-        vsync: Option<&Vsync>,
+        animation_registry: Option<&AnimationRegistry>,
     ) -> Result<Self, AnimationError> {
-        Self::construct("AnimatedValue::try_new", None, initial, motion, vsync)
+        Self::construct(
+            "AnimatedValue::try_new",
+            None,
+            initial,
+            motion,
+            animation_registry,
+        )
     }
 
     /// Configure a value that starts at rest at `initial`, for a debug label;
@@ -326,7 +335,7 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
         label: Option<std::borrow::Cow<'static, str>>,
         initial: T,
         motion: MotionSpec,
-        vsync: Option<&Vsync>,
+        animation_registry: Option<&AnimationRegistry>,
     ) -> Result<Self, AnimationError> {
         let initial = Terminal::new(Rc::new(initial));
         let motion = Terminal::new(motion);
@@ -351,7 +360,7 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
         if let Some(label) = label {
             builder = builder.debug_label(label);
         }
-        let driven = builder.build_on(vsync);
+        let driven = builder.build_on(animation_registry);
         Ok(Self {
             driven: Terminal::new(driven),
             motion,
@@ -444,9 +453,12 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
     ///
     /// # Errors
     /// Returns registration exhaustion after releasing the old seat. Returns
-    /// [`VsyncRegistrationError::Closed`] when `vsync`'s presentation has closed.
-    pub fn rebind(&mut self, vsync: Option<&Vsync>) -> Result<(), VsyncRegistrationError> {
-        self.driven.get_mut().rebind(vsync)
+    /// [`AnimationRegistrationError::Closed`] when `animation_registry`'s presentation has closed.
+    pub fn rebind(
+        &mut self,
+        animation_registry: Option<&AnimationRegistry>,
+    ) -> Result<(), AnimationRegistrationError> {
+        self.driven.get_mut().rebind(animation_registry)
     }
 
     /// The owner of this value's controller and registry seat.
@@ -527,8 +539,8 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
         recovery: &mut RecoveryScope<'_>,
     ) -> Result<AnimationRunFuture, AnimationError> {
         for _ in 0..2 {
-            let prepared = self.prepare(target, motion, change, None)?;
-            match self.install(prepared, target, motion, recovery) {
+            let prepared_retarget = self.prepare(target, motion, change, None)?;
+            match self.install(prepared_retarget, target, motion, recovery) {
                 Err(AnimationError::ReentrantMotion) => {}
                 Ok(admission) => return Ok(admission.publish(recovery)),
                 Err(error) => return Err(error),
@@ -560,7 +572,7 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
         motion: &Terminal<MotionSpec>,
         change: Change<T::Vector>,
         origin: Option<&Rc<T>>,
-    ) -> Result<Prepared<T>, AnimationError> {
+    ) -> Result<PreparedRetarget<T>, AnimationError> {
         let controller = self.driven.controller().clone();
         let seam = controller.value_seam()?;
         let goal = target.to_vector();
@@ -569,7 +581,7 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
         let (turn, segment_motion) = match change {
             Change::Animate => {
                 let Some(turn) = self.underway().turn(goal, motion) else {
-                    return Ok(Prepared {
+                    return Ok(PreparedRetarget {
                         seam,
                         goal,
                         run: None,
@@ -697,7 +709,7 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
         }));
         let source = Rc::clone(run.get()) as Rc<dyn ValueMotion>;
         drop(run);
-        Ok(Prepared {
+        Ok(PreparedRetarget {
             seam,
             goal,
             run: Some(PreparedRun {
@@ -712,14 +724,14 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
 
     fn install(
         &mut self,
-        prepared: Prepared<T>,
+        prepared_retarget: PreparedRetarget<T>,
         target: &mut Terminal<Rc<T>>,
         motion: &mut Terminal<MotionSpec>,
         recovery: &mut RecoveryScope<'_>,
     ) -> Result<Admission<T>, AnimationError> {
         let controller = self.driven.controller().clone();
-        controller.validate_value_seam(&prepared.seam)?;
-        let Some(mut run) = prepared.run else {
+        controller.validate_value_seam(&prepared_retarget.seam)?;
+        let Some(mut run) = prepared_retarget.run else {
             let old_target = self.target.withdraw();
             let old_motion = self.motion.withdraw();
             self.target = target.withdraw();
@@ -739,14 +751,14 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
             });
         };
         let admission = controller.start_value_motion(
-            &prepared.seam,
+            &prepared_retarget.seam,
             run.source.withdraw().into_inner(),
             run.sample.done,
             || {
                 let old_target = self.target.withdraw();
                 let old_motion = self.motion.withdraw();
                 self.reversal = run.reversal;
-                self.target_vector = prepared.goal;
+                self.target_vector = prepared_retarget.goal;
                 self.target = target.withdraw();
                 self.motion = motion.withdraw();
                 self.deadline = run.deadline;

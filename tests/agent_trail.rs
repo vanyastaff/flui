@@ -4,7 +4,7 @@
 
 use flui::prelude::*;
 use flui::testing::Role;
-use flui::testing::scenario::{Connection, Tester};
+use flui::testing::{Connection, Tester};
 use flui_protocol::input::TapParams;
 use flui_protocol::locator::Locator;
 use flui_protocol::method::ElementTap;

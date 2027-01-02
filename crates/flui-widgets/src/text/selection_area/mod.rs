@@ -65,7 +65,7 @@ use self::handles::{HandleState, Look};
 use self::input::{CaretMemory, PointerState, SelectionGestures};
 pub(super) use self::membership::SelectionMembership;
 use self::menu::AreaChain;
-use self::order::{Coverage, InlineHost, Ordered};
+use self::order::{Coverage, InlineHost, OrderedText, ReadingOrder};
 use super::primary_selection::PrimarySelectionOwner;
 use super::selection_style::{DefaultSelectionStyle, SelectionStyle};
 use crate::anchored_box::AnchoredBox;
@@ -74,6 +74,7 @@ use crate::interaction::actions::{ActionScope, EnclosingActions};
 use crate::text::{MagnifierChoice, MenuSettings, SelectionMagnifier, show_menu_action};
 use crate::{DefaultSelectionControls, Overlay, Semantics};
 use flui_view::handler::ref_callback;
+use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 /// What a [`SelectionArea`] holds selected, in reading order.
@@ -347,6 +348,7 @@ impl StatefulView for SelectionArea {
                 controller: RefCell::new(self.controller.clone()),
                 chain: AreaChain::default(),
                 anchor: SubtreeAnchor::new(),
+                cached_order: RefCell::new(None),
             }),
         }
     }
@@ -594,6 +596,10 @@ struct SelectionModel {
     anchor: SubtreeAnchor,
     /// The controller the area serves, attached while it is mounted.
     controller: RefCell<Option<SelectionController>>,
+    /// One-shot reading order computed immediately before [`Self::commit`] in the
+    /// same synchronous input turn, consumed once by [`Self::covered`] so drag
+    /// moves and key steps do not sort the area's texts twice.
+    pub(super) cached_order: RefCell<Option<ReadingOrder>>,
 }
 
 impl SelectionModel {
@@ -632,6 +638,7 @@ impl SelectionModel {
         cause: SelectionChangeCause,
         caret: CaretMemory,
     ) -> bool {
+        let cached_order = self.cached_order.borrow_mut().take();
         let selection = match selection {
             Some(selection) => match self.registry.snap(selection) {
                 Some(snapped) => Some(snapped),
@@ -652,10 +659,12 @@ impl SelectionModel {
             }
             return true;
         }
+        *self.cached_order.borrow_mut() = cached_order;
         let covered = selection
             .as_ref()
             .and_then(|selection| self.covered(selection));
         let has_selection = covered.as_ref().is_some_and(Coverage::selects_any);
+        self.cached_order.borrow_mut().take();
         let take_focus = matches!(cause, SelectionChangeCause::User(_)) && selection.is_some();
         let selected_any = selection.is_some();
         *self.selection.borrow_mut() = selection;
@@ -873,7 +882,7 @@ impl SelectionModel {
     fn is_in_order(&self) -> bool {
         let given = self.parts_order.borrow();
         let mut given = given.iter();
-        let follows = |text: &Ordered| given.any(|it| *it == text.entry.anchor);
+        let follows = |text: &OrderedText| given.any(|it| *it == text.entry.anchor);
         self.ordered().iter().all(follows)
     }
 
@@ -957,6 +966,7 @@ impl SelectionModel {
                 .then_some(next)
             });
         self.rebase_drag(held, next.as_ref());
+        *self.cached_order.borrow_mut() = Some(ordered);
         self.writer.write(|ctx| {
             self.commit(
                 ctx,
@@ -1042,6 +1052,9 @@ type TextsListener = Box<dyn Fn(TextsChange<'_>)>;
 #[derive(Default)]
 pub(super) struct SelectionRegistry {
     entries: RefCell<Vec<Rc<SelectableEntry>>>,
+    /// Index of each entry in `entries` by its unique anchor, keeping `holds`,
+    /// `snap`, `register`, and `settle_part` `O(1)`.
+    pub(super) by_anchor: RefCell<FxHashMap<SemanticsAnchor, usize>>,
     /// Told of each change of the texts, once the entries are no
     /// longer borrowed.
     on_change: RefCell<Option<TextsListener>>,
@@ -1051,9 +1064,17 @@ impl SelectionRegistry {
     fn register(&self, entry: &Rc<SelectableEntry>) {
         {
             let mut entries = self.entries.borrow_mut();
+            let mut by_anchor = self.by_anchor.borrow_mut();
+            if let Some(&at) = by_anchor.get(&entry.anchor)
+                && entries.get(at).is_some_and(|held| Rc::ptr_eq(held, entry))
+            {
+                return;
+            }
             if entries.iter().any(|held| Rc::ptr_eq(held, entry)) {
                 return;
             }
+            let at = entries.len();
+            by_anchor.insert(entry.anchor.clone(), at);
             entries.push(Rc::clone(entry));
         }
         self.tell(TextsChange::Joined);
@@ -1064,9 +1085,22 @@ impl SelectionRegistry {
     fn unregister(&self, entry: &Rc<SelectableEntry>) {
         let left = {
             let mut entries = self.entries.borrow_mut();
-            let before = entries.len();
-            entries.retain(|held| !Rc::ptr_eq(held, entry));
-            entries.len() != before
+            let mut by_anchor = self.by_anchor.borrow_mut();
+            let found = by_anchor
+                .get(&entry.anchor)
+                .copied()
+                .filter(|&at| entries.get(at).is_some_and(|held| Rc::ptr_eq(held, entry)))
+                .or_else(|| entries.iter().position(|held| Rc::ptr_eq(held, entry)));
+            if let Some(at) = found {
+                entries.remove(at);
+                by_anchor.remove(&entry.anchor);
+                for (index, remaining) in entries[at..].iter().enumerate() {
+                    by_anchor.insert(remaining.anchor.clone(), at + index);
+                }
+                true
+            } else {
+                false
+            }
         };
         if !left {
             return;
@@ -1083,8 +1117,7 @@ impl SelectionRegistry {
 
     /// Whether `text` is one of the area's.
     fn holds(&self, text: &SemanticsAnchor) -> bool {
-        let entries = self.entries.borrow();
-        entries.iter().any(|entry| entry.anchor == *text)
+        self.by_anchor.borrow().contains_key(text)
     }
 
     /// `selection` with each end in a registered text, its byte clamped to
@@ -1093,8 +1126,11 @@ impl SelectionRegistry {
     /// this area does not hold.
     fn snap(&self, selection: &DocumentSelection) -> Option<DocumentSelection> {
         let entries = self.entries.borrow();
+        let by_anchor = self.by_anchor.borrow();
         let snap = |at: &DocumentPosition| {
-            let entry = entries.iter().find(|entry| entry.anchor == *at.text())?;
+            let entry = by_anchor
+                .get(at.text())
+                .and_then(|&index| entries.get(index))?;
             let text = entry.text.borrow();
             let byte = text_boundaries::grapheme_floor(&text, at.byte());
             Some(DocumentPosition::new(at.text().clone(), byte))

@@ -12,13 +12,12 @@ use flui::platform::http::HttpCapability;
 use flui::platform::{Unsupported, UnsupportedReason};
 use flui::prelude::*;
 
+use flui::rendering::layout::Mounted;
 use flui::rendering::objects::{RenderErrorBox, RenderTexture};
-use flui::testing::scenario::AuditRule;
-use flui::testing::scenario::find::{Find, One};
-use flui::testing::scenario::matcher::{exists, gone};
-use flui::testing::scenario::{
-    InspectLevel, InspectValue, TestError, TestWindow, Tester, WindowSpec, find,
-};
+use flui::testing::AuditRule;
+use flui::testing::find::{Find, One};
+use flui::testing::matcher::{exists, gone};
+use flui::testing::{InspectLevel, InspectValue, TestError, TestWindow, Tester, WindowSpec, find};
 use flui::widgets::AnimatedOpacity;
 use flui_gallery::motion::{self, PLAY, RUN, STOP};
 use flui_gallery::{Gallery, GalleryRoute, Page};
@@ -442,17 +441,13 @@ fn no_page_breaks_a_layout_rule_at_twice_the_text() {
 }
 
 /// A view that panics when it is built.
-#[derive(Clone, StatelessView)]
-struct PanicsInBuild;
-
-impl StatelessView for PanicsInBuild {
-    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        assert!(
-            std::hint::black_box(false),
-            "the view of this test panics in build"
-        );
-        SizedBox::shrink()
-    }
+#[component]
+fn PanicsInBuild() -> impl IntoView {
+    assert!(
+        std::hint::black_box(false),
+        "the view of this test panics in build"
+    );
+    SizedBox::shrink()
 }
 
 /// A view that panics when it is built stopped after it was built running.
@@ -899,7 +894,7 @@ fn the_gapless_image_stories_switch_their_bytes_at_a_press() {
 fn the_texture_story_registers_and_draws_its_texture() {
     let mut t = at("texture");
     t.expect(&find::text("No texture registry in this window"), gone());
-    assert_eq!(t.frame().render_all::<RenderTexture>().len(), 4);
+    assert_eq!(t.frame().render_all::<Mounted<RenderTexture>>().len(), 4);
     t.finish();
 }
 

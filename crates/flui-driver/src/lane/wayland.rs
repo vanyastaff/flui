@@ -69,7 +69,7 @@ mod lane {
     }
 
     /// The connection and what keeps it open.
-    struct Connected {
+    struct WaylandConnection {
         session: EiSession,
         _portal: Option<PortalSession>,
     }
@@ -82,7 +82,7 @@ mod lane {
         session_bus: Option<String>,
         origin: Option<DevicePoint>,
         scale: f64,
-        connected: Option<Connected>,
+        wayland_connection: Option<WaylandConnection>,
         keys: Vec<Keysym>,
         buttons: Vec<u32>,
     }
@@ -93,7 +93,7 @@ mod lane {
                 .field("pid", &self.pid)
                 .field("isolation", &self.isolation)
                 .field("source", &self.source)
-                .field("connected", &self.connected.is_some())
+                .field("connected", &self.wayland_connection.is_some())
                 .finish_non_exhaustive()
         }
     }
@@ -131,7 +131,7 @@ mod lane {
                 session_bus: None,
                 origin: None,
                 scale: 1.0,
-                connected: None,
+                wayland_connection: None,
                 keys: Vec::new(),
                 buttons: Vec::new(),
             })
@@ -153,7 +153,7 @@ mod lane {
         }
 
         fn session(&mut self) -> Result<&mut EiSession> {
-            if self.connected.is_none() {
+            if self.wayland_connection.is_none() {
                 let (socket, portal) = match &self.source {
                     EisSource::Socket(path) => (
                         UnixStream::connect(path).map_err(|error| Error::Lane {
@@ -179,13 +179,13 @@ mod lane {
                         (socket, Some(portal))
                     }
                 };
-                self.connected = Some(Connected {
+                self.wayland_connection = Some(WaylandConnection {
                     session: EiSession::connect(socket)?,
                     _portal: portal,
                 });
             }
             Ok(&mut self
-                .connected
+                .wayland_connection
                 .as_mut()
                 .expect("BUG: the session was connected just above")
                 .session)
@@ -398,7 +398,7 @@ mod lane {
         }
 
         fn release_all(&mut self) -> Result<()> {
-            if self.connected.is_none() {
+            if self.wayland_connection.is_none() {
                 return Ok(());
             }
             let mut first: Option<Error> = None;

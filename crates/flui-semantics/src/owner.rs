@@ -304,7 +304,7 @@ pub struct SemanticsOwner {
     /// only what actually changed: a pass that forms a node anew dirties it
     /// whether or not it came out the same (flui-semantics ARCHITECTURE.md,
     /// semantics assembly). It holds exactly the nodes the adapter does.
-    published: Option<PublishedState>,
+    published_state: Option<PublishedState>,
 
     /// Forces the next flush to publish the complete tree even if the diff
     /// would be empty. Set by [`Self::send_full_tree`] and
@@ -631,7 +631,7 @@ fn reads_text_as_number(config: &crate::SemanticsConfiguration) -> bool {
 /// the adapter can have offered, so the most a request may ask of the current
 /// node.
 #[derive(Clone, Copy)]
-enum Delivered<'a> {
+enum DeliveredNode<'a> {
     /// No update is on record (none published yet, or a reconnect forgot
     /// what the adapter holds): a request is checked against the current
     /// tree alone.
@@ -640,7 +640,7 @@ enum Delivered<'a> {
     Node(&'a accesskit::Node, Option<&'a OfferRecord>),
 }
 
-impl Delivered<'_> {
+impl DeliveredNode<'_> {
     /// Whether the delivered node offered what a request for `action` asks.
     fn offers(self, action: SemanticsAction) -> bool {
         match self {
@@ -907,7 +907,7 @@ impl std::fmt::Debug for SemanticsOwner {
             .field("enabled", &self.enabled)
             .field(
                 "published",
-                &self.published.as_ref().map(|state| state.nodes.len()),
+                &self.published_state.as_ref().map(|state| state.nodes.len()),
             )
             .field("full_publish_pending", &self.full_publish_pending)
             .field("focus_claimants", &self.focus_claimants.len())
@@ -922,7 +922,7 @@ impl SemanticsOwner {
             tree: Stamped::new(SemanticsTree::new()),
             callback: Some(callback),
             enabled: true,
-            published: None,
+            published_state: None,
             full_publish_pending: false,
             focus_claimants: FxHashSet::default(),
             relations: RelationIndex::default(),
@@ -954,7 +954,7 @@ impl SemanticsOwner {
             tree: Stamped::new(SemanticsTree::new()),
             callback: None,
             enabled: true,
-            published: None,
+            published_state: None,
             full_publish_pending: false,
             focus_claimants: FxHashSet::default(),
             relations: RelationIndex::default(),
@@ -980,7 +980,7 @@ impl SemanticsOwner {
             tree: Stamped::new(SemanticsTree::with_capacity(capacity)),
             callback: Some(callback),
             enabled: true,
-            published: None,
+            published_state: None,
             full_publish_pending: false,
             focus_claimants: FxHashSet::default(),
             relations: RelationIndex::default(),
@@ -1041,7 +1041,7 @@ impl SemanticsOwner {
             self.revision = revision;
             let mut mirror = PublishedState::mirror_of(update);
             mirror.record_tree(&self.tree);
-            self.published = Some(mirror);
+            self.published_state = Some(mirror);
             self.agent_tree.replace();
             self.full_publish_pending = false;
             // Same wholesale reset a full publish performs: claimants
@@ -1072,7 +1072,7 @@ impl SemanticsOwner {
         } else {
             // The new adapter was told nothing; schedule a full publish once
             // enabled if a tree exists.
-            self.published = None;
+            self.published_state = None;
             self.agent_tree.replace();
             self.full_publish_pending = self.tree.root().is_some();
             self.routes.forget();
@@ -1143,7 +1143,7 @@ impl SemanticsOwner {
     /// A view under a modal barrier or an excluded subtree has no node there.
     #[must_use]
     pub fn publishes_native_view(&self, view: NativeViewId) -> Option<bool> {
-        let published = &self.published.as_ref()?.native_views;
+        let published = &self.published_state.as_ref()?.native_views;
         Some(published.values().any(|raw| *raw == view.get()))
     }
 
@@ -1155,13 +1155,13 @@ impl SemanticsOwner {
 
     /// What the last delivered update showed of `node_id`, or `None` when an
     /// update is on record and did not carry the node.
-    fn delivered(&self, node_id: AccessibilityNodeId) -> Option<Delivered<'_>> {
-        let Some(state) = self.published.as_ref() else {
-            return Some(Delivered::Unknown);
+    fn delivered(&self, node_id: AccessibilityNodeId) -> Option<DeliveredNode<'_>> {
+        let Some(state) = self.published_state.as_ref() else {
+            return Some(DeliveredNode::Unknown);
         };
         let id = accesskit::NodeId(node_id.as_u64());
         let node = state.nodes.get(&id)?;
-        Some(Delivered::Node(node, state.offers.get(&id)))
+        Some(DeliveredNode::Node(node, state.offers.get(&id)))
     }
 
     /// The rooted node that publishes under `node_id`.
@@ -1431,6 +1431,28 @@ impl SemanticsOwner {
 
     /// The field that publishes `run` as one of its text runs.
     fn field_of_run(&self, run: AccessibilityNodeId) -> Option<AccessibilityNodeId> {
+        // Render-backed nodes clear `DOMAIN_BIT`, and authored `SemanticsRegion` nodes own a
+        // live `SemanticsNode` in `stable_index`; published text runs always carry `DOMAIN_BIT`
+        // and never own a `SemanticsNode` in `stable_index`.
+        if (run.as_u64() & flui_foundation::generation::DOMAIN_BIT) == 0
+            || self.tree.is_accessibility_id_live(run.as_u64())
+        {
+            return None;
+        }
+        if let Some(published) = &self.published_state
+            && !self.tree.has_dirty_nodes()
+            && !self.tree.has_unchecked_edges()
+            && !self.tree.has_aliased_identities()
+        {
+            let root = self.tree.root()?;
+            return published.texts.iter().find_map(|(owner, content)| {
+                if !content.run_identities()?.any(|published| published == run) {
+                    return None;
+                }
+                let target = AccessibilityNodeId::from_u64(owner.0)?;
+                self.locate(root, target).ok().map(|_| target)
+            });
+        }
         self.tree.rooted_nodes()?.into_iter().find_map(|sid| {
             let node = self.tree.get(sid)?;
             let content = crate::accesskit_translation::published_text(node.config().attributes())?;
@@ -1492,13 +1514,13 @@ impl SemanticsOwner {
             node_id: request.node_id,
         };
         // A node the adapter does not hold offered it nothing.
-        let delivered = self.delivered(request.node_id).ok_or(not_found)?;
+        let delivered_node = self.delivered(request.node_id).ok_or(not_found)?;
         let requested = request.action();
         let unsupported = SemanticsActionError::UnsupportedAction {
             node_id: request.node_id,
             action: requested,
         };
-        if !delivered.offers(requested) {
+        if !delivered_node.offers(requested) {
             return Err(unsupported);
         }
         let config = node.config();
@@ -1526,7 +1548,7 @@ impl SemanticsOwner {
         let actions = config.effective_actions_as_bits();
         // A hidden node is not revealed, whichever handler would serve it.
         if requested == SemanticsAction::ScrollIntoView
-            && (config.is_hidden() || delivered.is_hidden())
+            && (config.is_hidden() || delivered_node.is_hidden())
         {
             return Err(unsupported);
         }
@@ -1617,7 +1639,7 @@ impl SemanticsOwner {
         // handler the platform's text write was meant for, so a text whose
         // routing changed since is refused rather than sent to the other one.
         if let ActionCall::SetValue(_) = &call
-            && delivered
+            && delivered_node
                 .reads_text_as_number()
                 .is_some_and(|delivered| delivered != reads_text_as_number(config))
         {
@@ -1638,7 +1660,7 @@ impl SemanticsOwner {
             let Some(declared) = config.custom_action(*id) else {
                 return Err(unsupported);
             };
-            if !delivered.custom_action_is(*id, &declared) {
+            if !delivered_node.custom_action_is(*id, &declared) {
                 return Err(unsupported);
             }
             // The handler hears the id its own configuration gave the action,
@@ -1663,7 +1685,7 @@ impl SemanticsOwner {
                 .numeric_range
                 .as_ref()
                 .is_some_and(|range| range.contains(value))
-                && delivered.range_admits(value))
+                && delivered_node.range_admits(value))
         {
             return Err(SemanticsActionError::InvalidNumericValue {
                 node_id: request.node_id,
@@ -1744,7 +1766,7 @@ impl SemanticsOwner {
         if let Some(announcements) = &self.announcements {
             announcements.set_listening(false);
         }
-        self.published = None;
+        self.published_state = None;
         self.agent_tree.replace();
         self.full_publish_pending = false;
         self.focus_claimants.clear();
@@ -1788,7 +1810,7 @@ impl SemanticsOwner {
             && !self.tree.has_dirty_nodes()
             && !self.full_publish_pending
             && self
-                .published
+                .published_state
                 .as_ref()
                 .is_some_and(|delivered| self.current_root_id() == Some(delivered.root))
     }
@@ -1940,7 +1962,7 @@ impl SemanticsOwner {
             let delivered_disabled = current
                 .accessibility_id()
                 .and_then(|aid| self.delivered(aid))
-                .is_some_and(Delivered::is_disabled);
+                .is_some_and(DeliveredNode::is_disabled);
             if published.states.enabled == Some(false) || delivered_disabled {
                 return true;
             }
@@ -2016,7 +2038,7 @@ impl SemanticsOwner {
         // defect clears delivers it.
         let needs_full = self.tree.has_aliased_identities()
             || self.full_publish_pending
-            || match (&self.published, self.current_root_id()) {
+            || match (&self.published_state, self.current_root_id()) {
                 // A changed root identity is a different tree to the
                 // adapter; a diff cannot express that transition, so it
                 // escalates to a self-contained full update.
@@ -2067,26 +2089,26 @@ impl SemanticsOwner {
     /// Finds which nodes past a clipping edge the publication that follows has to
     /// tell of, and marks them dirty (ADR-0483 §7).
     fn settle_reach(&mut self) {
-        let published = self.published.as_ref();
+        let published_state = self.published_state.as_ref();
         self.reach.settle(
             &mut self.tree,
-            |id| published?.nodes.get(&accesskit::NodeId(id.as_u64())),
-            published.map(|state| state.focus),
+            |id| published_state?.nodes.get(&accesskit::NodeId(id.as_u64())),
+            published_state.map(|state| state.focus),
         );
     }
 
     /// Records what the delivered publication told of them.
     fn commit_reach(&mut self) {
-        let published = self.published.as_ref();
+        let published_state = self.published_state.as_ref();
         self.reach
-            .commit(|id| published.is_some_and(|state| state.holds(id)));
+            .commit(|id| published_state.is_some_and(|state| state.holds(id)));
     }
 
     /// Forgets what was told of the nodes a whole publication left out.
     fn retain_reach(&mut self) {
-        let published = self.published.as_ref();
+        let published_state = self.published_state.as_ref();
         self.reach
-            .retain(|id| published.is_some_and(|state| state.holds(id)));
+            .retain(|id| published_state.is_some_and(|state| state.holds(id)));
     }
 
     /// The routes the flush in progress shows (ADR-0204 §5), with the change
@@ -2238,7 +2260,7 @@ impl SemanticsOwner {
         self.revision = self.next_revision();
         let mut mirror = PublishedState::mirror_of(update);
         mirror.record_tree(&self.tree);
-        self.published = Some(mirror);
+        self.published_state = Some(mirror);
         self.agent_tree.replace();
         self.retain_reach();
         self.full_publish_pending = false;
@@ -2287,7 +2309,7 @@ impl SemanticsOwner {
     /// would ask the heap for a different amount on each run.
     #[cfg(debug_assertions)]
     fn check_identifier_clashes(&mut self) {
-        let Some(state) = self.published.as_ref() else {
+        let Some(state) = self.published_state.as_ref() else {
             return;
         };
         let identified = state
@@ -2362,7 +2384,7 @@ impl SemanticsOwner {
     /// publish it escalates to is refused.
     fn publish_incremental(&mut self, transient: Option<&str>) -> Option<usize> {
         let state = self
-            .published
+            .published_state
             .as_mut()
             .expect("BUG: incremental publish requires a prior published state");
 
@@ -2826,7 +2848,7 @@ impl SemanticsOwner {
     /// mirror is forgotten with it. The composition root pairs this with
     /// re-seeding the assembly pass so a flush actually runs.
     pub fn schedule_full_publish(&mut self) {
-        self.published = None;
+        self.published_state = None;
         self.agent_tree.replace();
         self.full_publish_pending = true;
     }
@@ -3139,7 +3161,7 @@ mod tests {
         owner.flush();
         assert_eq!(
             owner
-                .published
+                .published_state
                 .as_ref()
                 .map(|state| state.scratch.changed.capacity()),
             Some(0),
@@ -3147,7 +3169,7 @@ mod tests {
         );
 
         let scratch_of = |owner: &SemanticsOwner| {
-            let scratch = &owner.published.as_ref().expect("published").scratch;
+            let scratch = &owner.published_state.as_ref().expect("published").scratch;
             assert!(
                 scratch.changed.is_empty() && scratch.offers.is_empty() && scratch.texts.is_empty(),
                 "a flush hands its lists back empty"
@@ -3157,7 +3179,7 @@ mod tests {
         let mirrored = |owner: &SemanticsOwner, render: usize| {
             let id = accesskit::NodeId(AccessibilityNodeId::from(RenderId::new(render)).as_u64());
             owner
-                .published
+                .published_state
                 .as_ref()
                 .expect("published")
                 .nodes
@@ -3168,7 +3190,7 @@ mod tests {
         owner.tree_mut().replace_node(rows[0], labelled(2, "First"));
         assert_eq!(owner.flush(), 1, "one changed node is delivered");
         let grown = scratch_of(&owner);
-        let kept = &owner.published.as_ref().expect("published").scratch;
+        let kept = &owner.published_state.as_ref().expect("published").scratch;
         assert!(
             kept.changed.capacity() > 0 && kept.offers.capacity() > 0,
             "the lists keep what the flush grew"
@@ -3515,7 +3537,7 @@ mod tests {
         owner.flush();
 
         let doomed_ak = accesskit::NodeId(AccessibilityNodeId::from(removed_render).as_u64());
-        let mirror = owner.published.as_ref().expect("published state");
+        let mirror = owner.published_state.as_ref().expect("published state");
         assert!(
             !mirror.nodes.contains_key(&doomed_ak),
             "retry after callback panic must still prune removed accessibility IDs from the mirror"

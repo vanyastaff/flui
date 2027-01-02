@@ -12,7 +12,7 @@
 
 /// What an opened path turned out to hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Held {
+pub(crate) enum PathContents {
     /// A regular file.
     File,
     /// A folder.
@@ -27,17 +27,17 @@ pub(crate) enum Held {
 /// A path opened for reading, with what it holds and its final name.
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 #[derive(Debug)]
-pub(crate) struct Opened {
+pub(crate) struct OpenedPath {
     /// The open file, whose descriptor is what is handed on.
     pub(crate) file: std::fs::File,
     /// What the descriptor holds.
-    pub(crate) held: Held,
+    pub(crate) path_contents: PathContents,
     /// The name the descriptor ends at, links resolved.
     pub(crate) final_name: std::path::PathBuf,
 }
 
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
-impl Opened {
+impl OpenedPath {
     /// The last part of the final name, which the file is handed over
     /// under; `None` for the root.
     pub(crate) fn file_name(&self) -> Option<String> {
@@ -54,7 +54,7 @@ impl Opened {
 /// The system's error for an open, an `fstat` or a read of the final name
 /// that failed.
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
-pub(crate) fn open(path: &std::path::Path) -> std::io::Result<Opened> {
+pub(crate) fn open(path: &std::path::Path) -> std::io::Result<OpenedPath> {
     use std::os::unix::fs::OpenOptionsExt as _;
 
     let file = std::fs::OpenOptions::new()
@@ -67,7 +67,7 @@ pub(crate) fn open(path: &std::path::Path) -> std::io::Result<Opened> {
 /// What the open `file` holds, by its `fstat`, and the name it ends at.
 ///
 /// The name is read first and the `fstat` after it, so a file unlinked at
-/// any point before the `fstat` counts no link and is [`Held::Unlinked`],
+/// any point before the `fstat` counts no link and is [`PathContents::Unlinked`],
 /// whatever name was read: the kernel names such a file `<name> (deleted)`,
 /// which no rule about names can judge. One unlinked after the `fstat` was
 /// still named by its link when the name was read.
@@ -76,32 +76,32 @@ pub(crate) fn open(path: &std::path::Path) -> std::io::Result<Opened> {
 ///
 /// The system's error for an `fstat` or a read of the final name.
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
-pub(crate) fn examine(file: std::fs::File) -> std::io::Result<Opened> {
+pub(crate) fn examine(file: std::fs::File) -> std::io::Result<OpenedPath> {
     use std::os::fd::AsRawFd as _;
     use std::os::unix::fs::MetadataExt as _;
 
     let final_name = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
     let metadata = file.metadata()?;
     let kind = metadata.file_type();
-    let held = if metadata.nlink() == 0 {
-        Held::Unlinked
+    let path_contents = if metadata.nlink() == 0 {
+        PathContents::Unlinked
     } else if kind.is_file() {
-        Held::File
+        PathContents::File
     } else if kind.is_dir() {
-        Held::Folder
+        PathContents::Folder
     } else {
-        Held::Other
+        PathContents::Other
     };
-    Ok(Opened {
+    Ok(OpenedPath {
         file,
-        held,
+        path_contents,
         final_name,
     })
 }
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use super::{Held, examine, open};
+    use super::{PathContents, examine, open};
 
     /// A file unlinked between its open and the read of its name is judged
     /// by the `fstat` that already counted no link, not by the `(deleted)`
@@ -113,15 +113,21 @@ mod tests {
         std::fs::write(&script, b"#!/bin/sh\n").expect("written");
         let file = std::fs::File::open(&script).expect("opened");
         std::fs::remove_file(&script).expect("unlinked");
-        let opened = examine(file).expect("examined");
-        assert_eq!(opened.held, Held::Unlinked);
+        let opened_path = examine(file).expect("examined");
+        assert_eq!(opened_path.path_contents, PathContents::Unlinked);
         assert!(
-            opened.final_name.to_string_lossy().ends_with("(deleted)"),
+            opened_path
+                .final_name
+                .to_string_lossy()
+                .ends_with("(deleted)"),
             "{}",
-            opened.final_name.display()
+            opened_path.final_name.display()
         );
         let document = folder.path().join("report.pdf");
         std::fs::write(&document, b"%PDF").expect("written");
-        assert_eq!(open(&document).expect("opened").held, Held::File);
+        assert_eq!(
+            open(&document).expect("opened").path_contents,
+            PathContents::File
+        );
     }
 }

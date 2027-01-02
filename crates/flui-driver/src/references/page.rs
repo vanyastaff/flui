@@ -380,7 +380,7 @@ mod tests {
         golden(&scene, "c.png", 10);
         golden(&scene, "d.png", 1);
         let text = scene.write("e.jsonl", "old");
-        scene.differs("a", &text, crate::testing::references::Drawn::MOVED);
+        scene.differs("a", &text, crate::testing::references::ReferenceCase::MOVED);
         let pending = scene.pending();
         let changes = pending.changes().expect("the store reads");
         for (most, pictures) in [(200, 2), (199, 1), (99, 0), (201, 3)] {

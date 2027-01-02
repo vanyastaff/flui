@@ -1,0 +1,3 @@
+### Fixed
+
+- Improved W3C keyboard and IME parity across `flui-native`: enabled XKB `DETECTABLE_AUTO_REPEAT` on X11 keyboard initialization so held keys do not emit synthetic `KeyRelease` events before repeats, added `XkbModifier::ScrollLock` (`Modifiers::SCROLL_LOCK`) on Linux XKB, marked macOS `KeyEvent`s with `ImeComposition::Active` while `markedRange` or an IME-composing key press is active, decoded iPadOS hardware dead keys (`characters == ""` with spacing accent in `charactersIgnoringModifiers`) as `Key::Dead(Some(accent))` and routed them to the system keyboard when a text field is focused, and resolved `WM_KEYUP` letter/punctuation keys through the active keyboard layout on Windows so non-Latin layouts match `WM_KEYDOWN`.

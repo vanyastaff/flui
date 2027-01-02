@@ -18,7 +18,7 @@ use super::narration::Narration;
 use super::output_tail::Tail;
 use super::pool::{self, Event, Job, Ran, Rules};
 use super::programs::{
-    self, Build, Documented, Listed, Listing, Program, Project, Scope, Unlisted,
+    self, Build, Documented, Listing, Program, ProgramTest, Project, Scope, Unlisted,
 };
 use super::up_to_date::UpToDate;
 use crate::error::{CliError, CliResult};
@@ -424,7 +424,7 @@ impl<'a> Run<'a> {
                 let is_ignored = test.as_ref().is_some_and(|test| test.is_ignored);
                 let job = Job {
                     program,
-                    test: test.map(|Listed { name, .. }| name),
+                    test: test.map(|ProgramTest { name, .. }| name),
                 };
                 let has_failed =
                     self.last_failed.contains(&job.test_name()) || (was_unlisted && !is_ignored);

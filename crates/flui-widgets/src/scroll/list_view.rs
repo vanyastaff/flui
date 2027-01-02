@@ -116,6 +116,8 @@ impl ListView {
     /// of time; use [`ListView::builder`] for large or dynamically-generated
     /// lists.
     ///
+    /// A row that keeps state has a key: rows without one are told by their index.
+    ///
     /// # Panics
     ///
     /// Panics if `item_extent` is not finite and positive.
@@ -478,7 +480,7 @@ impl ListView {
                 }
             };
             if let Some(extents) = &self.item_extents {
-                let sliver = flui_view::element::SliverVariedExtentList::new(
+                let sliver = flui_view::element::LazyVariedExtentList::new(
                     delegate.item_count,
                     Rc::clone(extents),
                     builder,

@@ -12,8 +12,8 @@
 //!
 //! A build half has one reader ([`Ledger::begin`], [`Ledger::end`]). A read is an edge from the
 //! read on: it finds the edge of its reader and source, or adds it, and the end of the half only
-//! drops what the build no longer reads. `touched` holds what each edge the half read held before,
-//! so a half that unwound gives it back.
+//! drops what the build no longer reads. `edge_snapshots` holds what each edge the half read held
+//! before, so a half that unwound gives it back.
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -97,6 +97,11 @@ impl Lookups {
     }
 }
 
+/// Per-source computed-graph status bits stored inside [`Source`]'s tail padding (`+0 B`).
+const COMPUTED_NOT_CURRENT: u8 = 1 << 0;
+const COMPUTED_PENDING_WAKE: u8 = 1 << 1;
+const HAS_COMPUTED_READERS: u8 = 1 << 2;
+
 /// A signal, a model, or an element that publishes to its subtree.
 struct Source {
     /// `None` for a publishing element, whose values are its element's, and for a free slot.
@@ -122,6 +127,10 @@ struct Source {
     listed: bool,
     /// Whether the slot holds a source.
     live: bool,
+    /// Fast computed-graph flags (`COMPUTED_NOT_CURRENT`, `COMPUTED_PENDING_WAKE`,
+    /// `HAS_COMPUTED_READERS`) eliminating hash probes on plain signals and heap allocations in
+    /// `pending_reasons`.
+    computed_flags: u8,
 }
 
 const _: () = assert!(size_of::<Source>() <= 64);
@@ -139,6 +148,7 @@ impl Source {
         hint: EdgeAt::END,
         listed: false,
         live: false,
+        computed_flags: 0,
     };
 }
 
@@ -163,8 +173,8 @@ struct Edge {
     /// a lifecycle hook, looked it up, whatever fields each then asked for. Empty for a signal
     /// or a model.
     looked: Lookups,
-    /// Whether the build of the half in progress read it. [`Ledger::touched`] then holds what it
-    /// held before.
+    /// Whether the build of the half in progress read it. [`Ledger::edge_snapshots`] then holds
+    /// what it held before.
     in_half: bool,
 }
 
@@ -199,24 +209,25 @@ struct Half {
     relink: bool,
     /// Whether the reader had no edge when the half began, as in the first build of an element.
     /// Every edge it holds is then one this half added, in the order of its reads: nothing was
-    /// held before for `touched` to keep, and the end has nothing to drop, give back or link.
+    /// held before for `edge_snapshots` to keep, and the end has nothing to drop, give back or
+    /// link.
     first: bool,
 }
 
 /// What an edge held before the build of the half in progress first read it.
 #[derive(Debug, Clone, Copy)]
-struct Touched {
+struct EdgeSnapshot {
     edge: EdgeAt,
     build: FieldSet,
     seen: u32,
     looked: bool,
 }
 
-const _: () = assert!(size_of::<Touched>() <= 24);
+const _: () = assert!(size_of::<EdgeSnapshot>() <= 24);
 
 /// What a mark left pending.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Marked {
+pub(super) enum MarkOutcome {
     /// No read names a written field: nothing is pending.
     Unread,
     /// The source is on the dirty list. `fresh`: this mark put its slot there.
@@ -262,7 +273,7 @@ pub(super) struct Ledger {
     dirty: Vec<SourceAt>,
     /// Inline for the few sources most readers name, so that the first rebuild of a graph, which is
     /// its first half that needs it, asks nothing of the heap.
-    touched: smallvec::SmallVec<[Touched; 8]>,
+    edge_snapshots: smallvec::SmallVec<[EdgeSnapshot; 8]>,
     half: Option<Half>,
     /// The walks of a reader's list that set hints, and the relinks of one, counted for the unit
     /// tests that hold a build in the order of its last to neither.
@@ -281,7 +292,7 @@ impl Default for Ledger {
             free: EdgeAt::END,
             elements: Vec::new(),
             dirty: Vec::new(),
-            touched: smallvec::SmallVec::new(),
+            edge_snapshots: smallvec::SmallVec::new(),
             half: None,
             #[cfg(test)]
             walks: 0,
@@ -324,6 +335,59 @@ impl Ledger {
         }
     }
 
+    /// Whether slot `index` holds a computed value whose state is not `Current`.
+    #[inline]
+    pub(super) fn is_computed_not_current(&self, index: u32) -> bool {
+        self.sources
+            .get(index as usize)
+            .is_some_and(|s| s.live && (s.computed_flags & COMPUTED_NOT_CURRENT) != 0)
+    }
+
+    /// Sets whether slot `index` holds a computed value whose state is not `Current`.
+    #[inline]
+    pub(super) fn set_computed_not_current(&mut self, index: u32, not_current: bool) {
+        if let Some(source) = self.sources.get_mut(index as usize).filter(|s| s.live) {
+            if not_current {
+                source.computed_flags |= COMPUTED_NOT_CURRENT;
+            } else {
+                source.computed_flags &= !COMPUTED_NOT_CURRENT;
+            }
+        }
+    }
+
+    /// Sets whether slot `index` holds a listed computed value waiting to settle on the next
+    /// fan-out.
+    #[inline]
+    pub(super) fn set_computed_pending_wake(&mut self, index: u32, pending: bool) {
+        if let Some(source) = self.sources.get_mut(index as usize).filter(|s| s.live) {
+            if pending {
+                source.computed_flags |= COMPUTED_PENDING_WAKE;
+            } else {
+                source.computed_flags &= !COMPUTED_PENDING_WAKE;
+            }
+        }
+    }
+
+    /// Whether any computed value currently depends on the source at `index`.
+    #[inline]
+    pub(super) fn has_computed_readers(&self, index: u32) -> bool {
+        self.sources
+            .get(index as usize)
+            .is_some_and(|s| s.live && (s.computed_flags & HAS_COMPUTED_READERS) != 0)
+    }
+
+    /// Sets whether any computed value currently depends on the source at `index`.
+    #[inline]
+    pub(super) fn set_has_computed_readers(&mut self, index: u32, has: bool) {
+        if let Some(source) = self.sources.get_mut(index as usize).filter(|s| s.live) {
+            if has {
+                source.computed_flags |= HAS_COMPUTED_READERS;
+            } else {
+                source.computed_flags &= !HAS_COMPUTED_READERS;
+            }
+        }
+    }
+
     /// Whether slot `index` holds a source.
     pub(super) fn is_live(&self, index: u32) -> bool {
         self.sources
@@ -337,6 +401,15 @@ impl Ledger {
             .get(index as usize)
             .filter(|source| source.live)
             .and_then(|source| source.value.as_ref())
+    }
+
+    /// Puts `value` in place of what the source at `index` holds, which the caller drops outside
+    /// the graph borrow.
+    pub(super) fn replace_value(&mut self, index: u32, value: SourceValue) -> Option<SourceValue> {
+        self.sources
+            .get_mut(index as usize)
+            .filter(|source| source.live)
+            .and_then(|source| source.value.replace(value))
     }
 
     /// The owner of the source at `index`.
@@ -530,8 +603,8 @@ impl Ledger {
         if completed {
             self.end_completed(half);
         } else {
-            for touched in &self.touched {
-                let Some(position) = touched.edge.position() else {
+            for edge_snapshot in &self.edge_snapshots {
+                let Some(position) = edge_snapshot.edge.position() else {
                     continue;
                 };
                 let edge = &mut self.edges[position];
@@ -539,16 +612,16 @@ impl Ledger {
                     continue;
                 }
                 edge.in_half = false;
-                edge.build |= touched.build;
-                if touched.looked {
+                edge.build |= edge_snapshot.build;
+                if edge_snapshot.looked {
                     edge.looked.set(Lookups::BUILD, true);
                 }
-                if !touched.build.is_empty() || touched.looked {
-                    edge.seen = touched.seen;
+                if !edge_snapshot.build.is_empty() || edge_snapshot.looked {
+                    edge.seen = edge_snapshot.seen;
                 }
             }
         }
-        self.touched.clear();
+        self.edge_snapshots.clear();
     }
 
     fn end_completed(&mut self, half: Half) {
@@ -593,26 +666,26 @@ impl Ledger {
             }
             let mut read_first = EdgeAt::END;
             let mut read_last = EdgeAt::END;
-            for touched in &self.touched {
-                let Some(position) = touched.edge.position() else {
+            for edge_snapshot in &self.edge_snapshots {
+                let Some(position) = edge_snapshot.edge.position() else {
                     continue;
                 };
                 if !self.edges[position].in_half {
                     continue;
                 }
                 match read_last.position() {
-                    Some(last) => self.edges[last].next_of_reader = touched.edge,
-                    None => read_first = touched.edge,
+                    Some(last) => self.edges[last].next_of_reader = edge_snapshot.edge,
+                    None => read_first = edge_snapshot.edge,
                 }
-                read_last = touched.edge;
+                read_last = edge_snapshot.edge;
             }
             if let Some(last) = read_last.position() {
                 self.edges[last].next_of_reader = kept_first;
                 first = read_first;
             }
         }
-        for touched in &self.touched {
-            if let Some(position) = touched.edge.position() {
+        for edge_snapshot in &self.edge_snapshots {
+            if let Some(position) = edge_snapshot.edge.position() {
                 self.edges[position].in_half = false;
             }
         }
@@ -802,7 +875,7 @@ impl Ledger {
                         edge.looked.set(Lookups::BUILD, true);
                     }
                 } else {
-                    self.touched.push(Touched {
+                    self.edge_snapshots.push(EdgeSnapshot {
                         edge: at,
                         build: edge.build,
                         seen: edge.seen,
@@ -846,12 +919,12 @@ impl Ledger {
     // ----------------------------------------------------------------- writes
 
     /// `fields` of the source at `index` changed.
-    pub(super) fn mark(&mut self, index: u32, fields: FieldSet) -> Marked {
+    pub(super) fn mark(&mut self, index: u32, fields: FieldSet) -> MarkOutcome {
         let Some(entry) = self.sources.get_mut(index as usize).filter(|s| s.live) else {
-            return Marked::Unread;
+            return MarkOutcome::Unread;
         };
         if !entry.read.intersects(fields) {
-            return Marked::Unread;
+            return MarkOutcome::Unread;
         }
         entry.dirty |= fields;
         entry.marks = entry.marks.saturating_add(1);
@@ -860,7 +933,7 @@ impl Ledger {
             entry.listed = true;
             self.dirty.push(SourceAt::new(index));
         }
-        Marked::Pending { fresh }
+        MarkOutcome::Pending { fresh }
     }
 
     /// Walks each marked source's edges once, in the order the sources were first marked, and
@@ -908,7 +981,7 @@ impl Ledger {
     }
 
     /// The reasons a fan-out would wake `reader` for, through the edges of the sources now on the
-    /// dirty list.
+    /// dirty list or computed values waiting to settle.
     pub(super) fn pending_reasons(&self, reader: ElementId) -> Option<RebuildReasons> {
         let mut reasons: Option<RebuildReasons> = None;
         let mut at = self.first_edge(reader);
@@ -919,16 +992,19 @@ impl Ledger {
                 continue;
             };
             let source = &self.sources[index];
-            if !source.listed
-                || !edge.fields().intersects(source.dirty)
-                || !(source.marks == u32::MAX || edge.seen < source.marks)
-            {
+            let fields = edge.fields();
+            let direct_dirty = source.listed
+                && fields.intersects(source.dirty)
+                && (source.marks == u32::MAX || edge.seen < source.marks);
+            let pending_computed =
+                (source.computed_flags & COMPUTED_PENDING_WAKE) != 0 && !fields.is_empty();
+            if !direct_dirty && !pending_computed {
                 continue;
             }
-            let reason = if edge.looked.is_empty() {
-                RebuildReason::SignalChange
-            } else {
+            let reason = if direct_dirty && !edge.looked.is_empty() {
                 RebuildReason::DependencyChange
+            } else {
+                RebuildReason::SignalChange
             };
             match &mut reasons {
                 Some(reasons) => reasons.insert(reason),
@@ -997,9 +1073,9 @@ impl Ledger {
         false
     }
 
-    /// Gives back the room the arenas, the dirty list and `touched` grew beyond what they hold:
-    /// each edge past the count of those held moves into a free place before it, and the order
-    /// of no list changes. Returns whether a half was found open, which it ends first.
+    /// Gives back the room the arenas, the dirty list and `edge_snapshots` grew beyond what they
+    /// hold: each edge past the count of those held moves into a free place before it, and the
+    /// order of no list changes. Returns whether a half was found open, which it ends first.
     pub(super) fn release_room(&mut self) -> bool {
         let found_open = self.end_left_open();
         // The tombstones go first: they are on no source's list, so a reader's list is all
@@ -1067,7 +1143,7 @@ impl Ledger {
         self.owned.shrink_to_fit();
         self.elements.shrink_to_fit();
         self.dirty.shrink_to_fit();
-        self.touched.shrink_to_fit();
+        self.edge_snapshots.shrink_to_fit();
         found_open
     }
 
@@ -1435,7 +1511,7 @@ mod tests {
             // A write between the read and the end wakes the reader.
             assert_eq!(
                 ledger.mark(2, FieldSet::ALL),
-                Marked::Pending { fresh: true }
+                MarkOutcome::Pending { fresh: true }
             );
             assert!(
                 end(&mut ledger, reader, other),
@@ -1461,7 +1537,7 @@ mod tests {
         build(&mut ledger, after, &[0]);
         assert_eq!(
             ledger.mark(0, FieldSet::ALL),
-            Marked::Pending { fresh: true }
+            MarkOutcome::Pending { fresh: true }
         );
         // Both read the source again after the mark: `after` in a build that completes,
         // `before` not at all, so only `before` read before the mark.
@@ -1514,7 +1590,7 @@ mod tests {
             // `new` read before this mark.
             assert_eq!(
                 ledger.mark(0, FieldSet::ALL),
-                Marked::Pending { fresh: false }
+                MarkOutcome::Pending { fresh: false }
             );
         }
         assert_eq!(
@@ -1606,16 +1682,16 @@ mod tests {
         assert_eq!(ledger.readers_of(0), [a]);
         assert_eq!(
             ledger.mark(0, email),
-            Marked::Pending { fresh: true },
+            MarkOutcome::Pending { fresh: true },
             "the read set may name a field whose last reader left"
         );
         assert!(woken(&mut ledger).is_empty(), "nobody builds");
         assert_eq!(
             ledger.mark(0, email),
-            Marked::Unread,
+            MarkOutcome::Unread,
             "the fan-out made it exact"
         );
-        assert_eq!(ledger.mark(0, name), Marked::Pending { fresh: true });
+        assert_eq!(ledger.mark(0, name), MarkOutcome::Pending { fresh: true });
     }
 
     #[test]
@@ -1738,7 +1814,7 @@ mod tests {
                     }
                 }
                 Op::Mark { source } => {
-                    if let Marked::Pending { .. } = ledger.mark(source, FieldSet::ALL) {
+                    if let MarkOutcome::Pending { .. } = ledger.mark(source, FieldSet::ALL) {
                         for &edge in edges.iter().filter(|&&(_, s)| s == source) {
                             if !pending.contains(&edge) {
                                 pending.push(edge);

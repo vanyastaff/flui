@@ -143,7 +143,7 @@ use crate::{
     platform::Platform,
 };
 use flui_platform::capability::DockMenu;
-use flui_platform::transfer::data::DragTransport;
+use flui_platform::transfer::DragTransport;
 use flui_platform::{DisplayId, DisplaySnapshot, PlatformWindow, SystemPreferences};
 
 /// The windows the macOS loop tracks: the window feature's, which the loop

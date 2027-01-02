@@ -18,7 +18,7 @@ use super::{
     super::{
         command_ir::{DrawRun, DrawSegment},
         instancing::{EllipticalRectInstance, FittedPlacement, RectInstance},
-        state_stack::{Fitted, GpuStateStack, NotSnapped},
+        state_stack::{GpuStateStack, GridRect, NotSnapped},
     },
     DrawBatcher, RecordTarget,
     bands::{band_sides_stay_apart, fitted_local_insets, grid_scale, side_scales, uniform_inset},
@@ -167,7 +167,7 @@ impl DrawBatcher {
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         (outer, inner): (RRect, RRect),
-        placed: Result<(Fitted, Fitted), NotSnapped>,
+        placed: Result<(GridRect, GridRect), NotSnapped>,
         paint: &Paint,
     ) -> bool {
         let (outer, inner) = fitted_ring(&outer, &inner, &placed);

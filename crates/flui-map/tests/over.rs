@@ -20,7 +20,7 @@ const BLUE: Color = Color::rgb(0x1A, 0x73, 0xE8);
 
 /// One drawing of a shape, in points of the window.
 #[derive(Debug, Clone, PartialEq)]
-enum Drawn {
+enum ShapeDraw {
     Tile,
     /// The points of the lines, how wide they are, and which mesh it is.
     Lines(Vec<Point<f64>>, f64, Color, usize),
@@ -29,15 +29,15 @@ enum Drawn {
     Ends,
 }
 
-fn drawn(world: &mut World) -> Vec<Drawn> {
+fn shape_draws(world: &mut World) -> Vec<ShapeDraw> {
     let commands = world.t.frame().shown_commands();
     (commands.iter())
         .filter_map(|shown| {
             let command = &shown.command;
             let transform = &command.transform;
             Some(match &command.op {
-                DrawOp::ImageRegion { .. } => Drawn::Tile,
-                DrawOp::AreaMesh { color, .. } => Drawn::Area(*color),
+                DrawOp::ImageRegion { .. } => ShapeDraw::Tile,
+                DrawOp::AreaMesh { color, .. } => ShapeDraw::Area(*color),
                 DrawOp::LineMesh { lines, color } => {
                     let lines = command.payload(*lines);
                     let marks = [LineMesh::BREAK, LineMesh::RING_BREAK];
@@ -49,10 +49,10 @@ fn drawn(world: &mut World) -> Vec<Drawn> {
                         });
                     let scale = transform.m[0].hypot(transform.m[1]);
                     let width = lines.stroke.width.physical(scale);
-                    Drawn::Lines(points.collect(), width, *color, lines.mesh.address())
+                    ShapeDraw::Lines(points.collect(), width, *color, lines.mesh.address())
                 }
-                DrawOp::SaveLayer { .. } => Drawn::Group,
-                DrawOp::RestoreLayer => Drawn::Ends,
+                DrawOp::SaveLayer { .. } => ShapeDraw::Group,
+                DrawOp::RestoreLayer => ShapeDraw::Ends,
                 _ => return None,
             })
         })
@@ -61,9 +61,9 @@ fn drawn(world: &mut World) -> Vec<Drawn> {
 
 /// The lines alone.
 fn lines(world: &mut World) -> Vec<(Vec<Point<f64>>, f64, usize)> {
-    (drawn(world).into_iter())
-        .filter_map(|drawn| match drawn {
-            Drawn::Lines(points, width, _, mesh) => Some((points, width, mesh)),
+    (shape_draws(world).into_iter())
+        .filter_map(|shape_draw| match shape_draw {
+            ShapeDraw::Lines(points, width, _, mesh) => Some((points, width, mesh)),
             _ => None,
         })
         .collect()
@@ -96,8 +96,10 @@ fn shows(at: MapCamera, shapes: impl Fn() -> Vec<MapShape> + 'static) -> World {
 ///
 /// ```diff
 /// src/shapes.rs
-/// -        let is_other = self.seen.replace(Some(seen)) != Some(seen) && !self.is_empty();
-/// +        let is_other = self.seen.get().is_none() && self.seen.replace(Some(seen)) != Some(seen);
+/// -        let is_other = self.picture_validity.replace(Some(picture_validity))
+/// -            != Some(picture_validity)
+/// -            && !self.is_empty();
+/// +        let is_other = self.picture_validity.get().is_none() && self.picture_validity.replace(Some(picture_validity)) != Some(picture_validity);
 /// ```
 ///
 /// Red-check: a width in the numbers of another zoom.
@@ -118,9 +120,9 @@ fn a_route_lies_at_its_places_over_the_tiles() {
     // Nobody builds the page again as the map comes to rest elsewhere.
     let mut world = World::in_a_page_that_does_not_look(server(), at, window, shows);
     world.until_quiet();
-    let all = drawn(&mut world);
-    assert!(matches!(all.last(), Some(Drawn::Lines(..))), "{all:?}");
-    assert!(all.contains(&Drawn::Tile), "{all:?}");
+    let all = shape_draws(&mut world);
+    assert!(matches!(all.last(), Some(ShapeDraw::Lines(..))), "{all:?}");
+    assert!(all.contains(&ShapeDraw::Tile), "{all:?}");
     let before = lines(&mut world);
     are_at(&before[0].0, &[(256.0, 256.0), (320.0, 256.0)]);
     assert!((before[0].1 - 6.0).abs() < 1e-3, "{before:?}");
@@ -178,15 +180,18 @@ fn a_translucent_stroke_is_one_group() {
             MapShape::stroke(&zone, 2.0, Color::TRANSPARENT),
         ]
     });
-    let all = drawn(&mut world);
-    let from = all.iter().position(|it| *it != Drawn::Tile).expect("one");
+    let all = shape_draws(&mut world);
+    let from = all
+        .iter()
+        .position(|it| *it != ShapeDraw::Tile)
+        .expect("one");
     let [
-        Drawn::Group,
-        Drawn::Area(fill),
-        Drawn::Ends,
-        Drawn::Group,
-        Drawn::Lines(_, _, stroke, _),
-        Drawn::Ends,
+        ShapeDraw::Group,
+        ShapeDraw::Area(fill),
+        ShapeDraw::Ends,
+        ShapeDraw::Group,
+        ShapeDraw::Lines(_, _, stroke, _),
+        ShapeDraw::Ends,
     ] = &all[from..]
     else {
         panic!("{all:?}");
@@ -241,8 +246,8 @@ fn another_colour_is_another_picture_of_the_same_mesh() {
     // The page is built again as the map comes to rest elsewhere.
     world.map().jump_to(camera(0.0, 1.0, 2.0));
     world.until_quiet();
-    let all = drawn(&mut world);
-    let Some(Drawn::Lines(_, _, Color::RED, mesh)) = all.last() else {
+    let all = shape_draws(&mut world);
+    let Some(ShapeDraw::Lines(_, _, Color::RED, mesh)) = all.last() else {
         panic!("{all:?}");
     };
     assert_eq!(*mesh, before[0].2);
@@ -355,7 +360,11 @@ fn an_endless_line_is_refused() {
             MapShape::stroke(&nothing, 2.0, BLUE),
         ]
     });
-    assert!(drawn(&mut world).iter().all(|it| *it == Drawn::Tile));
+    assert!(
+        shape_draws(&mut world)
+            .iter()
+            .all(|it| *it == ShapeDraw::Tile)
+    );
 }
 
 /// What is wider than the world is there in each copy of it, for a tap as for the eye, and a hole is in the

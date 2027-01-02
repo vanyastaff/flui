@@ -4,7 +4,7 @@ use crate::grid::Cell;
 
 /// One picture of the list, drawn over what goes before it.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Drawn {
+pub(crate) struct DrawnPicture {
     /// Whose picture, and where all of it lies.
     pub(crate) cell: Cell,
     /// The part of it that is drawn.
@@ -59,8 +59,8 @@ impl Part {
     }
 }
 
-/// Lists into `drawn` what shows `cells`, a level of a map, where `here` tells how much of a
-/// cell's own tile is seen, `None` where it is not here. What was in `drawn` is gone.
+/// Lists into `drawn_pictures` what shows `cells`, a level of a map, where `here` tells how much of
+/// a cell's own tile is seen, `None` where it is not here. What was in `drawn_pictures` is gone.
 ///
 /// Where a tile lacks, the nearest one above it that is here shows the place, softer, and those of
 /// the four below that are here lie over it. A source that is `see_through` has neither: they would
@@ -69,9 +69,9 @@ pub(crate) fn compose(
     cells: &[Cell],
     see_through: bool,
     here: impl Fn(Cell) -> Option<f32>,
-    drawn: &mut Vec<Drawn>,
+    drawn_pictures: &mut Vec<DrawnPicture>,
 ) {
-    drawn.clear();
+    drawn_pictures.clear();
     if !see_through {
         for &cell in cells {
             if here(cell).is_some_and(|alpha| alpha >= 1.0) {
@@ -83,9 +83,9 @@ pub(crate) fn compose(
                 continue;
             };
             let part = Part::of(cell, cell.level - above.level);
-            match drawn.iter_mut().find(|it| it.cell == above) {
+            match drawn_pictures.iter_mut().find(|it| it.cell == above) {
                 Some(stands_in) => stands_in.part = stands_in.part.with(part),
-                None => drawn.push(Drawn {
+                None => drawn_pictures.push(DrawnPicture {
                     cell: above,
                     part,
                     alpha: 1.0,
@@ -93,15 +93,15 @@ pub(crate) fn compose(
             }
         }
         // The softest lies at the bottom.
-        drawn.sort_unstable_by_key(|it| (it.cell.level, it.cell.row, it.cell.column));
+        drawn_pictures.sort_unstable_by_key(|it| (it.cell.level, it.cell.row, it.cell.column));
         for &cell in cells {
             if here(cell).is_some() || cell.level >= crate::grid::DEEPEST {
                 continue;
             }
-            drawn.extend(
+            drawn_pictures.extend(
                 (cell.below().into_iter())
                     .filter(|&below| here(below).is_some())
-                    .map(|cell| Drawn {
+                    .map(|cell| DrawnPicture {
                         cell,
                         part: Part::WHOLE,
                         alpha: 1.0,
@@ -109,8 +109,8 @@ pub(crate) fn compose(
             );
         }
     }
-    drawn.extend(cells.iter().filter_map(|&cell| {
-        here(cell).map(|alpha| Drawn {
+    drawn_pictures.extend(cells.iter().filter_map(|&cell| {
+        here(cell).map(|alpha| DrawnPicture {
             cell,
             part: Part::WHOLE,
             alpha,
@@ -126,19 +126,19 @@ mod tests {
         Cell { level, column, row }
     }
 
-    fn whole(cell: Cell, alpha: f32) -> Drawn {
-        Drawn {
+    fn whole(cell: Cell, alpha: f32) -> DrawnPicture {
+        DrawnPicture {
             cell,
             part: Part::WHOLE,
             alpha,
         }
     }
 
-    fn composed(cells: &[Cell], see_through: bool, here: &[(Cell, f32)]) -> Vec<Drawn> {
-        let mut drawn = vec![whole(cell(0, 0, 0), 1.0)];
+    fn composed(cells: &[Cell], see_through: bool, here: &[(Cell, f32)]) -> Vec<DrawnPicture> {
+        let mut drawn_pictures = vec![whole(cell(0, 0, 0), 1.0)];
         let of = |cell| here.iter().find(|it| it.0 == cell).map(|it| it.1);
-        compose(cells, see_through, of, &mut drawn);
-        drawn
+        compose(cells, see_through, of, &mut drawn_pictures);
+        drawn_pictures
     }
 
     const FOUR: [Cell; 4] = [cell(5, -1, 6), cell(5, 0, 6), cell(5, -1, 7), cell(5, 0, 7)];
@@ -161,7 +161,7 @@ mod tests {
         assert_eq!(
             composed(&FOUR, false, &here),
             [
-                Drawn {
+                DrawnPicture {
                     cell: above,
                     part: Part {
                         deeper: 2,
@@ -187,9 +187,9 @@ mod tests {
     fn what_fades_in_has_its_stand_in_under_it() {
         let above = cell(4, 0, 3);
         let here = [(FOUR[1], 0.25), (above, 1.0)];
-        let drawn = composed(&FOUR[1..2], false, &here);
+        let drawn_pictures = composed(&FOUR[1..2], false, &here);
         assert_eq!(
-            drawn
+            drawn_pictures
                 .iter()
                 .map(|it| (it.cell, it.alpha))
                 .collect::<Vec<_>>(),
@@ -204,9 +204,9 @@ mod tests {
         let [a, b, ..] = FOUR[1].below();
         let above = cell(2, 0, 0);
         let here = [(a, 1.0), (b, 1.0), (above, 1.0)];
-        let drawn = composed(&FOUR[1..2], false, &here);
+        let drawn_pictures = composed(&FOUR[1..2], false, &here);
         assert_eq!(
-            drawn.iter().map(|it| it.cell).collect::<Vec<_>>(),
+            drawn_pictures.iter().map(|it| it.cell).collect::<Vec<_>>(),
             [above, a, b]
         );
         assert_eq!(composed(&FOUR, false, &[]), []);

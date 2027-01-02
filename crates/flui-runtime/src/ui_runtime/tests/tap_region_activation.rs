@@ -84,9 +84,7 @@ fn shown(closes: bool) -> (Rc<UiRuntime>, Scene, LeasedWindow) {
         closes,
     };
     ui_runtime
-        .enter(|ui_runtime| {
-            ui_runtime.attach_root_widget_to_for_test(ui_runtime.presentation_id(), &scene)
-        })
+        .enter(|ui_runtime| ui_runtime.attach_root_widget_to(ui_runtime.presentation_id(), &scene))
         .expect("the scene attaches");
     let window = ui_runtime
         .leased_window(ui_runtime.presentation_id())

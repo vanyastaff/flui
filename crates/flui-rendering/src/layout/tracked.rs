@@ -18,7 +18,7 @@ use flui_painting::styling::{BoxDecoration, MeshGradient};
 use super::{Sampling, Watches};
 use crate::RenderUpdateImpact;
 use crate::pipeline::LocalRenderInvalidationHandle;
-use crate::traits::Motion;
+use crate::traits::TransformMotion;
 
 /// A value a render object may read off an animation.
 pub trait Sampled: Clone + PartialEq + 'static {
@@ -122,7 +122,7 @@ pub struct InMotion<V> {
     /// The last usable value.
     pub value: V,
     /// Whether a run or a gesture holds the animation.
-    pub motion: Motion,
+    pub motion: TransformMotion,
 }
 
 impl<V> InMotion<V> {
@@ -131,7 +131,7 @@ impl<V> InMotion<V> {
     pub const fn at_rest(value: V) -> Self {
         Self {
             value,
-            motion: Motion::AtRest,
+            motion: TransformMotion::AtRest,
         }
     }
 }
@@ -141,7 +141,7 @@ impl<V: Sampled> ReadOff for InMotion<V> {
 
     fn read_off(source: &dyn Animation<V>, shown: &Self) -> Option<Self> {
         let value = source.value();
-        let motion = Motion::when(source.is_animating());
+        let motion = TransformMotion::when(source.is_animating());
         let value = if value.is_usable() {
             value
         } else {
@@ -255,19 +255,19 @@ impl<V> Track<V> for Infallible {
 pub struct Tracked<V: ReadOff, T = Infallible> {
     source: Rc<dyn Animation<V::Of>>,
     value: V,
-    drawn: Drawn<T>,
+    drawn_track: DrawnTrack<T>,
     subscription: Option<Subscription>,
 }
 
 /// The track of a field, drawn until it settles.
 #[derive(Debug, Clone)]
-struct Drawn<T> {
+struct DrawnTrack<T> {
     track: Option<T>,
     /// Whether `track` was drawn to its end.
     settled: bool,
 }
 
-impl<T> Drawn<T> {
+impl<T> DrawnTrack<T> {
     const fn new(track: Option<T>) -> Self {
         Self {
             track,
@@ -286,7 +286,7 @@ impl<T> Drawn<T> {
     }
 }
 
-impl<T: PartialEq> Drawn<T> {
+impl<T: PartialEq> DrawnTrack<T> {
     /// Whether `next` states the track this one does. One drawn to its end is not drawn again.
     fn states_the_same(&self, next: &Self) -> bool {
         self.track == next.track
@@ -312,7 +312,7 @@ impl<V: ReadOff, T: Track<V>> Tracked<V, T> {
         Self {
             source,
             value,
-            drawn: Drawn::new(None),
+            drawn_track: DrawnTrack::new(None),
             subscription: None,
         }
     }
@@ -320,7 +320,7 @@ impl<V: ReadOff, T: Track<V>> Tracked<V, T> {
     /// Lets `track` draw the motion. Its owner holds the animation at the value `track` rests at.
     #[must_use]
     pub fn with_track(mut self, track: Option<T>) -> Self {
-        self.drawn = Drawn::new(track);
+        self.drawn_track = DrawnTrack::new(track);
         self
     }
 
@@ -333,7 +333,7 @@ impl<V: ReadOff, T: Track<V>> Tracked<V, T> {
     /// The track that is drawn in place of the value, until it settles.
     #[must_use]
     pub fn track(&self) -> Option<&T> {
-        self.drawn.track()
+        self.drawn_track.track()
     }
 
     /// The value and the track drawn in its place.
@@ -427,7 +427,7 @@ where
     /// replaced is left in `next`.
     pub fn update(&mut self, next: &mut Tracked<V, T>) -> RenderUpdateImpact {
         // A track drawn to its end is not drawn again, under another animation either.
-        let another_track = !self.field.drawn.states_the_same(&next.drawn);
+        let another_track = !self.field.drawn_track.states_the_same(&next.drawn_track);
         // Asked before anything is taken over: the function is the render object's own.
         let impact = if another_track {
             self.judge(
@@ -445,7 +445,7 @@ where
             std::mem::swap(&mut self.field.subscription, &mut next.subscription);
         }
         if another_track {
-            std::mem::swap(&mut self.field.drawn, &mut next.drawn);
+            std::mem::swap(&mut self.field.drawn_track, &mut next.drawn_track);
         }
         impact
     }
@@ -534,7 +534,7 @@ where
         let Some(Some(impact)) = judged else {
             return read;
         };
-        self.field.drawn.settle();
+        self.field.drawn_track.settle();
         read | impact
     }
 }
