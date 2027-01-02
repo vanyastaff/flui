@@ -25,7 +25,6 @@ use flui_foundation::geometry::Offset;
 use flui_platform::input::capabilities::PointerKindSet;
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
     rc::{Rc, Weak},
 };
 
@@ -65,9 +64,55 @@ struct PointerContact {
     down: bool,
     entry: GestureArenaEntry,
 }
+
+/// Active pointer contacts sorted by `PointerId`, avoiding `BTreeMap` heap leaf
+/// allocations on 2- and 3-finger taps while preserving pointer identity order.
+#[derive(Default)]
+struct Contacts(smallvec::SmallVec<[(PointerId, PointerContact); 3]>);
+
+impl Contacts {
+    fn new() -> Self {
+        Self(smallvec::SmallVec::new())
+    }
+
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn get(&self, pointer: &PointerId) -> Option<&PointerContact> {
+        self.0
+            .binary_search_by_key(pointer, |(id, _)| *id)
+            .ok()
+            .map(|index| &self.0[index].1)
+    }
+
+    fn get_mut(&mut self, pointer: &PointerId) -> Option<&mut PointerContact> {
+        self.0
+            .binary_search_by_key(pointer, |(id, _)| *id)
+            .ok()
+            .map(|index| &mut self.0[index].1)
+    }
+
+    fn insert(&mut self, pointer: PointerId, contact: PointerContact) {
+        match self.0.binary_search_by_key(&pointer, |(id, _)| *id) {
+            Ok(index) => self.0[index].1 = contact,
+            Err(index) => self.0.insert(index, (pointer, contact)),
+        }
+        debug_assert!(self.keys().is_sorted());
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &PointerId> {
+        self.0.iter().map(|(id, _)| id)
+    }
+
+    fn values(&self) -> impl Iterator<Item = &PointerContact> {
+        self.0.iter().map(|(_, contact)| contact)
+    }
+}
+
 struct MultiTapSequence {
     id: ContactId,
-    contacts: BTreeMap<PointerId, PointerContact>,
+    contacts: Contacts,
     kind: PointerKind,
     press: Option<flui_foundation::PressId>,
     settings: GestureSettings,
@@ -86,18 +131,21 @@ struct PendingMultiTap {
 /// slot for reentry; storing a strong owner in that slot can form a cycle.
 pub struct MultiTapGestureRecognizer {
     membership: ArenaMembership,
-    sequence: RefCell<Option<MultiTapSequence>>,
+    sequence: RefCell<Option<Box<MultiTapSequence>>>,
     /// Contests of the active sequence already accepted by the arena.
-    accepted_contests: RefCell<smallvec::SmallVec<[GestureContest; 4]>>,
+    accepted_contests: RefCell<smallvec::SmallVec<[GestureContest; 2]>>,
     /// Completed multi-taps still waiting on arena acceptance for remaining
     /// contests (for example while blocked on `RequireFailure::Second`).
-    pending_completions: RefCell<smallvec::SmallVec<[PendingMultiTap; 2]>>,
+    pending_completions: RefCell<Vec<PendingMultiTap>>,
     last_id: Cell<u64>,
     callbacks: MultiTapCallbacks,
     required_pointer_count: usize,
     settings: GestureSettingsProvider,
     allowed_devices: PointerKindSet,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<MultiTapGestureRecognizer>() <= 320);
 /// Immutable multi-tap policy and callbacks, consumed to create one owner.
 #[must_use]
 pub struct MultiTapGestureRecognizerBuilder {
@@ -140,7 +188,7 @@ impl MultiTapGestureRecognizerBuilder {
                 membership: ArenaMembership::new(self.arena, member),
                 sequence: RefCell::new(None),
                 accepted_contests: RefCell::new(smallvec::SmallVec::new()),
-                pending_completions: RefCell::new(smallvec::SmallVec::new()),
+                pending_completions: RefCell::new(Vec::new()),
                 last_id: Cell::new(0),
                 callbacks: self.callbacks,
                 required_pointer_count: self.required_pointer_count,
@@ -305,7 +353,7 @@ impl MultiTapGestureRecognizer {
             );
         }
     }
-    fn complete(&self, sequence: MultiTapSequence) {
+    fn complete(&self, sequence: Box<MultiTapSequence>) {
         let details = Self::details(&sequence);
         let already_accepted = std::mem::take(&mut *self.accepted_contests.borrow_mut());
         let remaining: smallvec::SmallVec<[GestureArenaEntry; 4]> = sequence
@@ -361,7 +409,7 @@ impl MultiTapGestureRecognizer {
 
     fn deliver_cancellation(
         &self,
-        sequence: MultiTapSequence,
+        sequence: Box<MultiTapSequence>,
         details: MultiTapDetails,
         abandon_self_driven: bool,
     ) {
@@ -493,15 +541,15 @@ impl GestureRecognizer for MultiTapGestureRecognizer {
                     entry.withdraw_deferred();
                     return;
                 };
-                *state = Some(MultiTapSequence {
+                *state = Some(Box::new(MultiTapSequence {
                     id,
-                    contacts: BTreeMap::new(),
+                    contacts: Contacts::new(),
                     kind: data.pointer.kind,
                     press: data.press(),
                     settings,
                     deadline: now.checked_add(Duration::from_millis(100)),
                     deadline_registration: registration,
-                });
+                }));
             }
             let sequence = state.as_mut().expect("BUG: multi tap sequence admitted");
             sequence.contacts.insert(

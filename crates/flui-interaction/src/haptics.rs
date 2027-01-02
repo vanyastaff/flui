@@ -105,7 +105,7 @@ pub fn haptic_frame_deadline(factor: NonZeroU32, period: Option<Duration>) -> Du
 enum Play {
     Feedback(HapticFeedback),
     Pattern {
-        pattern: HapticPattern,
+        pattern: Rc<HapticPattern>,
         fallback: HapticFeedback,
     },
 }
@@ -299,6 +299,50 @@ impl State {
         }
     }
 
+    fn play_pattern_now(
+        &self,
+        pattern: &HapticPattern,
+        fallback: HapticFeedback,
+        request: &HapticRequest,
+    ) -> HapticOutcome {
+        let Some(actuator) = (self.actuator)() else {
+            return Unsupported::new(UnsupportedReason::NoWindow).into();
+        };
+        if self.suppressed() {
+            return HapticOutcome::Suppressed;
+        }
+        actuator.play(pattern, fallback, request)
+    }
+
+    fn submit_pattern(
+        &self,
+        pattern: &HapticPattern,
+        fallback: HapticFeedback,
+        mut request: HapticRequest,
+    ) -> HapticOutcome {
+        if self.suppressed() {
+            return HapticOutcome::Suppressed;
+        }
+        if request.sequence.is_none() {
+            request.sequence = self.dispatched.get().map(DispatchedInput::sequence);
+        }
+        if request.timing == HapticTiming::Immediate {
+            return self.play_pattern_now(pattern, fallback, &request);
+        }
+        let held =
+            self.queue.borrow().len() + self.staged.borrow().len() + self.mailbox.borrow().len();
+        if held >= MAILBOX_CAPACITY {
+            return self.play_pattern_now(pattern, fallback, &request);
+        }
+        self.enqueue(
+            Play::Pattern {
+                pattern: Rc::new(pattern.clone()),
+                fallback,
+            },
+            request,
+        )
+    }
+
     fn submit(&self, play: Play, mut request: HapticRequest) -> HapticOutcome {
         if self.suppressed() {
             return HapticOutcome::Suppressed;
@@ -314,6 +358,10 @@ impl State {
         if held >= MAILBOX_CAPACITY {
             return self.play_now(&play, &request);
         }
+        self.enqueue(play, request)
+    }
+
+    fn enqueue(&self, play: Play, request: HapticRequest) -> HapticOutcome {
         // `refresh_period` (invoked by `frame_deadline`) is host/user code and
         // may close/hide the host or fill the mailbox; recheck before queueing.
         let frame_deadline = self.frame_deadline();
@@ -377,7 +425,11 @@ impl State {
     /// stay queued. Requests a backend call queues stay behind for the next
     /// pass.
     fn resolve(&self, mut resolve: impl FnMut(&QueuedHaptic) -> Option<HapticOutcome>) {
-        let tickets: Vec<HapticTicket> = self.queue.borrow().iter().map(|e| e.ticket).collect();
+        if self.queue.borrow().is_empty() {
+            return;
+        }
+        let tickets: smallvec::SmallVec<[HapticTicket; 4]> =
+            self.queue.borrow().iter().map(|e| e.ticket).collect();
         for ticket in tickets {
             // Cloned out, so no borrow is held while a backend runs.
             let Some(entry) = self
@@ -985,13 +1037,13 @@ impl HapticsHandle {
         fallback: HapticFeedback,
         request: HapticRequest,
     ) -> HapticOutcome {
-        self.submit(
-            Play::Pattern {
-                pattern: pattern.clone(),
-                fallback,
-            },
-            request,
-        )
+        if self.switched_off {
+            return HapticOutcome::Suppressed;
+        }
+        match self.state.upgrade() {
+            Some(state) => state.submit_pattern(pattern, fallback, request),
+            None => Unsupported::new(UnsupportedReason::NoWindow).into(),
+        }
     }
 
     /// What `source`'s actuator (the window's for `None`) can play; read it
