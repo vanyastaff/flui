@@ -94,14 +94,14 @@ impl SingleActivator {
 
     /// An activator for the character `character` produces — `"c"`, `"+"`.
     #[must_use]
-    pub fn character(character: impl Into<String>) -> Self {
+    pub fn character(character: impl AsRef<str>) -> Self {
         Self::new(Key::character(character))
     }
 
     /// A character trigger independent of the Shift key needed to produce it.
     /// Control, Alt and Meta still match exactly. Named keys always use exact Shift.
     #[must_use]
-    pub fn character_ignoring_shift(character: impl Into<String>) -> Self {
+    pub fn character_ignoring_shift(character: impl AsRef<str>) -> Self {
         Self {
             shift: None,
             ..Self::character(character)

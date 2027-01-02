@@ -714,22 +714,23 @@ impl ContactRegistry {
     /// contact are always delivered.
     #[must_use]
     pub fn delivers(&self, input: &PlatformInput) -> bool {
-        if let PlatformInput::PointerFrame(frame) = input {
-            return frame
+        match input {
+            PlatformInput::PointerFrame(frame) => frame
                 .events()
                 .iter()
-                .any(|event| self.delivers(&PlatformInput::Pointer(event.clone())));
+                .any(|event| self.delivers_pointer(event)),
+            PlatformInput::Pointer(event) => self.delivers_pointer(event),
+            _ => true,
         }
-        let info = match input {
-            PlatformInput::Pointer(
-                PointerEvent::Down(press)
-                | PointerEvent::ButtonChange(ButtonChange::Pressed(press)),
-            ) => press.pointer,
-            PlatformInput::Pointer(PointerEvent::ButtonChange(ButtonChange::Released(release))) => {
-                release.pointer
-            }
-            PlatformInput::Pointer(PointerEvent::Move(movement)) => movement.pointer,
-            PlatformInput::Pointer(PointerEvent::Enter(signal)) => signal.pointer,
+    }
+
+    fn delivers_pointer(&self, event: &PointerEvent) -> bool {
+        let info = match event {
+            PointerEvent::Down(press)
+            | PointerEvent::ButtonChange(ButtonChange::Pressed(press)) => press.pointer,
+            PointerEvent::ButtonChange(ButtonChange::Released(release)) => release.pointer,
+            PointerEvent::Move(movement) => movement.pointer,
+            PointerEvent::Enter(signal) => signal.pointer,
             _ => return true,
         };
         self.contacts.iter().any(|contact| contact.info == info)

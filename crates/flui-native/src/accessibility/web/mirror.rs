@@ -123,10 +123,10 @@ impl Mirror {
             (None, Some(root)) => root,
             (None, None) => return Err(MirrorError::NoTree),
         };
-        self.check(&update, root)?;
+        let sent: FxHashSet<NodeId> = update.nodes.iter().map(|(id, _)| *id).collect();
+        self.check(&update, root, &sent)?;
 
         let mut ops = Vec::new();
-        let sent: FxHashSet<NodeId> = update.nodes.iter().map(|(id, _)| *id).collect();
         let mut structure_changed = self.root != Some(root);
         let mut placement_changed: FxHashSet<NodeId> = FxHashSet::default();
         let mut children_changed: Vec<NodeId> = Vec::new();
@@ -169,6 +169,7 @@ impl Mirror {
         // whose parent changes is taken out first: the parents are arranged
         // in identity order, and one placed under its old descendant before
         // that descendant moves out would be a cycle the DOM refuses.
+        let mut reparented: Vec<NodeId> = Vec::new();
         if structure_changed {
             let before: FxHashMap<NodeId, Option<NodeId>> = self
                 .nodes
@@ -189,7 +190,8 @@ impl Mirror {
                 .map(|(id, _)| id)
                 .collect();
             moved.sort_unstable();
-            ops.extend(moved.into_iter().map(Op::Detach));
+            ops.extend(moved.iter().copied().map(Op::Detach));
+            reparented = moved;
             let mut removed: Vec<NodeId> = self
                 .nodes
                 .keys()
@@ -206,16 +208,34 @@ impl Mirror {
             }
         }
 
-        // Specs: every node sent, and the children of a node whose bounds
-        // moved, whose scroll changed or whose children changed, since they
-        // are placed in its box.
+        // Specs: every node sent, any reparented node, any root transition, the
+        // children of a node whose bounds moved or whose scroll changed (since
+        // they are placed in its box), and the children of a text container
+        // (`Label`/`Link`) whose run membership may have changed.
         let mut dirty: Vec<NodeId> = sent
             .iter()
             .copied()
             .filter(|id| self.nodes.contains_key(id))
             .collect();
-        for parent in placement_changed.iter().chain(&children_changed) {
+        dirty.extend(reparented);
+        if self.root != Some(root) {
+            dirty.push(root);
+            if let Some(old_root) = self.root
+                && self.nodes.contains_key(&old_root)
+            {
+                dirty.push(old_root);
+            }
+        }
+        for parent in &placement_changed {
             if let Some(entry) = self.nodes.get(parent) {
+                dirty.extend(entry.node.children().iter().copied());
+            }
+        }
+        for parent in &children_changed {
+            if !placement_changed.contains(parent)
+                && let Some(entry) = self.nodes.get(parent)
+                && matches!(entry.node.role(), Role::Label | Role::Link)
+            {
                 dirty.extend(entry.node.children().iter().copied());
             }
         }
@@ -339,6 +359,21 @@ impl Mirror {
             .collect()
     }
 
+    /// Whether `id` is a `Label` or `Link` with at least one `TextRun` child.
+    fn has_runs(&self, id: NodeId) -> bool {
+        let Some(entry) = self.nodes.get(&id) else {
+            return false;
+        };
+        if !matches!(entry.node.role(), Role::Label | Role::Link) {
+            return false;
+        }
+        entry.node.children().iter().any(|child| {
+            self.nodes
+                .get(child)
+                .is_some_and(|child| child.node.role() == Role::TextRun)
+        })
+    }
+
     /// The text of a node that publishes runs, static text or a link inside
     /// selectable text: the runs' text joined, so that the page's offsets in
     /// its element are the runs'. `None` for any other node.
@@ -354,7 +389,9 @@ impl Mirror {
     /// The position in `paragraph`'s runs of UTF-16 `offset` into its
     /// element's text; see [`selection::position_at`].
     pub(crate) fn text_position(&self, paragraph: NodeId, offset: u32) -> Option<TextPosition> {
-        self.run_text(paragraph)?;
+        if !self.has_runs(paragraph) {
+            return None;
+        }
         let runs = self.runs(paragraph);
         let texts: Vec<Run<'_>> = runs.iter().map(|&(_, run)| run).collect();
         let (run, character_index) = selection::position_at(&texts, offset)?;
@@ -368,7 +405,9 @@ impl Mirror {
     /// UTF-16 offset into the paragraph element's text.
     pub(crate) fn dom_position(&self, position: TextPosition) -> Option<(NodeId, u32)> {
         let paragraph = self.nodes.get(&position.node)?.parent?;
-        self.run_text(paragraph)?;
+        if !self.has_runs(paragraph) {
+            return None;
+        }
         let runs = self.runs(paragraph);
         let run = runs.iter().position(|&(id, _)| id == position.node)?;
         let texts: Vec<Run<'_>> = runs.iter().map(|&(_, run)| run).collect();
@@ -424,8 +463,12 @@ impl Mirror {
 
     /// Every child named by the update, and the root, is either sent or
     /// already mirrored.
-    fn check(&self, update: &TreeUpdate, root: NodeId) -> Result<(), MirrorError> {
-        let sent: FxHashSet<NodeId> = update.nodes.iter().map(|(id, _)| *id).collect();
+    fn check(
+        &self,
+        update: &TreeUpdate,
+        root: NodeId,
+        sent: &FxHashSet<NodeId>,
+    ) -> Result<(), MirrorError> {
         let known = |id: &NodeId| sent.contains(id) || self.nodes.contains_key(id);
         if !known(&root) {
             return Err(MirrorError::UnknownNode(root));
@@ -478,11 +521,10 @@ impl Mirror {
             // The runs name the element: a link that holds runs is named by
             // its content, as a leaf link is.
             spec.attributes.retain(|&(name, _)| name != "aria-label");
-        } else if let Some(text) = spec.text.take_if(|_| {
-            entry
-                .parent
-                .is_some_and(|parent| self.run_text(parent).is_some())
-        }) {
+        } else if let Some(text) = spec
+            .text
+            .take_if(|_| entry.parent.is_some_and(|parent| self.has_runs(parent)))
+        {
             // A region of a text whose runs the text kept (ADR-0282 §5): the
             // text's element already shows its words, so the region shows
             // none. A link is named by its words instead; static text needs
@@ -501,6 +543,9 @@ impl Mirror {
             .nodes
             .get_mut(&id)
             .expect("BUG: refreshed node is mirrored");
+        if entry.spec.as_ref() == Some(&spec) {
+            return false;
+        }
         match entry.spec.replace(spec.clone()) {
             None => {
                 ops.push(Op::Create { id, spec });
@@ -512,12 +557,11 @@ impl Mirror {
                 ops.push(Op::Replace { id, spec });
                 runs
             }
-            Some(old) if old != spec => {
+            Some(old) => {
                 let written = runs && old.text != spec.text;
                 ops.push(Op::Update { id, old, new: spec });
                 written
             }
-            Some(_) => false,
         }
     }
 }
@@ -1210,5 +1254,57 @@ mod tests {
         );
         assert_eq!(mirror.asked("focusin", COUNT), None);
         assert_eq!(mirror.asked("focusin", CARD), Some((CARD, Action::Focus)));
+    }
+
+    #[test]
+    fn appending_to_a_container_leaves_siblings_untouched_while_reparenting_updates_frame() {
+        const LEFT: NodeId = NodeId(40);
+        const RIGHT: NodeId = NodeId(41);
+        const EXTRA: NodeId = NodeId(42);
+        let box_at = |left: f64, children: &[NodeId]| {
+            let mut node = Node::new(Role::Group);
+            node.set_bounds(Rect::new(left, 0.0, left + 100.0, 100.0));
+            node.set_children(children.to_vec());
+            node
+        };
+        let mut mirror = Mirror::new(ElementIds::new("t"));
+        mirror
+            .apply(full(
+                vec![
+                    (ROOT, root(&[LEFT, RIGHT])),
+                    (LEFT, box_at(0.0, &[BUTTON])),
+                    (RIGHT, box_at(200.0, &[])),
+                    (BUTTON, button()),
+                ],
+                ROOT,
+            ))
+            .expect("initial tree");
+
+        // Appending EXTRA to LEFT does not emit an Update for BUTTON.
+        let append_ops = mirror
+            .apply(partial(
+                vec![(LEFT, box_at(0.0, &[BUTTON, EXTRA])), (EXTRA, count("New"))],
+                ROOT,
+            ))
+            .expect("append child");
+        assert_eq!(kinds(&append_ops), ["create 42", "children 40 [2, 42]"]);
+
+        // Moving BUTTON from LEFT (x=0) to RIGHT (x=200) without sending BUTTON
+        // detaches BUTTON and updates BUTTON's relative placement in RIGHT's frame.
+        let move_ops = mirror
+            .apply(partial(
+                vec![
+                    (LEFT, box_at(0.0, &[EXTRA])),
+                    (RIGHT, box_at(200.0, &[BUTTON])),
+                ],
+                ROOT,
+            ))
+            .expect("reparent child");
+        assert!(
+            move_ops
+                .iter()
+                .any(|op| matches!(op, Op::Update { id, new, .. } if *id == BUTTON && new.placement.left == -190.0)),
+            "reparented child updates placement against new parent frame: {move_ops:?}"
+        );
     }
 }

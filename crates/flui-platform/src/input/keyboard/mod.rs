@@ -52,34 +52,86 @@ impl Key {
     /// assert_eq!(Key::character(""), Key::Named(NamedKey::Unidentified));
     /// ```
     #[must_use]
-    pub fn character(text: impl Into<String>) -> Self {
-        let text = text.into();
+    pub fn character(text: impl AsRef<str>) -> Self {
+        let text = text.as_ref();
         if text.is_empty() {
             Self::Named(NamedKey::Unidentified)
         } else {
-            Self::Character(KeyText(text))
+            Self::Character(KeyText::new(text))
         }
     }
+}
+
+const INLINE_KEY_TEXT_BYTES: usize = 22;
+
+#[derive(Clone)]
+enum KeyTextRepr {
+    Inline {
+        len: u8,
+        buf: [u8; INLINE_KEY_TEXT_BYTES],
+    },
+    Heap(std::sync::Arc<str>),
 }
 
 /// The text a [`Key::Character`] produces: never empty, so the variant cannot be built with
 /// an invalid payload. Only [`Key::character`] makes one:
 ///
 /// `tests/compile_fail/a_character_key_is_never_empty.rs` pins the diagnostic (`tests/compile_fail.rs`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct KeyText(String);
+#[derive(Clone)]
+pub struct KeyText(KeyTextRepr);
+
+const _: () = assert!(size_of::<KeyText>() <= 24);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<KeyText>() == 24);
 
 impl KeyText {
+    fn new(text: &str) -> Self {
+        let bytes = text.as_bytes();
+        if let Ok(len) = u8::try_from(bytes.len())
+            && bytes.len() <= INLINE_KEY_TEXT_BYTES
+        {
+            let mut buf = [0_u8; INLINE_KEY_TEXT_BYTES];
+            buf[..bytes.len()].copy_from_slice(bytes);
+            Self(KeyTextRepr::Inline { len, buf })
+        } else {
+            Self(KeyTextRepr::Heap(std::sync::Arc::from(text)))
+        }
+    }
+
     /// The text.
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.0
+        match &self.0 {
+            KeyTextRepr::Inline { len, buf } => std::str::from_utf8(&buf[..usize::from(*len)])
+                .expect("BUG: KeyText inline bytes are valid UTF-8"),
+            KeyTextRepr::Heap(text) => text,
+        }
+    }
+}
+
+impl core::fmt::Debug for KeyText {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_tuple("KeyText").field(&self.as_str()).finish()
+    }
+}
+
+impl PartialEq for KeyText {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for KeyText {}
+
+impl core::hash::Hash for KeyText {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.as_str().hash(state);
     }
 }
 
 impl core::fmt::Display for KeyText {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(self.as_str())
     }
 }
 
@@ -261,5 +313,32 @@ impl KeyEvent {
             composition,
             ..self
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    use super::*;
+
+    fn hash_of(key: &Key) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        key.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    #[test]
+    fn inline_and_heap_key_text_preserve_debug_equality_and_hash() {
+        let short = Key::character("😀");
+        assert_eq!(format!("{short:?}"), r#"Character(KeyText("😀"))"#);
+        let boundary = "a".repeat(INLINE_KEY_TEXT_BYTES);
+        let over_boundary = "a".repeat(INLINE_KEY_TEXT_BYTES + 1);
+        let boundary_key = Key::character(&boundary);
+        let over_key = Key::character(over_boundary.clone());
+        assert_eq!(boundary_key, Key::character(boundary.clone()));
+        assert_eq!(hash_of(&boundary_key), hash_of(&Key::character(&boundary)));
+        assert_eq!(over_key, Key::character(&over_boundary));
+        assert_eq!(hash_of(&over_key), hash_of(&Key::character(&over_boundary)));
     }
 }

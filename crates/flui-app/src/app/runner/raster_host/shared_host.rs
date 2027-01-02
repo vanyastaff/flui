@@ -66,6 +66,7 @@ impl Default for SharedRasterHost {
 /// Work that met a busy host.
 #[derive(Default)]
 pub(super) struct DeferredWork {
+    has_pending: std::cell::Cell<bool>,
     detach: RefCell<Vec<PresentationAddress>>,
     /// Surfaces the platform released or gave back, in the order it did.
     surfaces: RefCell<Vec<(PresentationAddress, bool)>>,
@@ -402,6 +403,7 @@ impl SharedRasterHost {
     pub(crate) fn detach(&self, address: PresentationAddress) {
         if self.try_with(|host| host.detach(address)).is_none() {
             self.deferred_work.detach.borrow_mut().push(address);
+            self.deferred_work.has_pending.set(true);
             // A surface a popup of it was to have goes with it, before the host took it.
             let popups = std::mem::take(&mut *self.deferred_work.popups.borrow_mut());
             let (kept, gone) = (popups.into_iter()).partition::<Vec<_>, _>(|(of, _, change)| {
@@ -516,6 +518,7 @@ impl SharedRasterHost {
             .surfaces
             .borrow_mut()
             .push((address, available));
+        self.deferred_work.has_pending.set(true);
         // The surface goes when this returns, whatever the host is busy with.
         #[cfg(not(target_arch = "wasm32"))]
         if !available {
@@ -555,6 +558,7 @@ impl SharedRasterHost {
                 deferred.retain(|(of, id, _)| (*of, *id) != (address, popup));
             }
             deferred.push((address, popup, change));
+            self.deferred_work.has_pending.set(true);
         }
         #[cfg(not(target_arch = "wasm32"))]
         if done.is_none()
@@ -592,6 +596,7 @@ impl SharedRasterHost {
             .visibilities
             .borrow_mut()
             .push((address, visibility));
+        self.deferred_work.has_pending.set(true);
     }
 
     /// Trim the GPU memory behind every slot now, or when the turn that
@@ -608,6 +613,7 @@ impl SharedRasterHost {
                 .get()
                 .map_or(level, |held| held.max(level));
             self.deferred_work.trim.set(Some(strongest));
+            self.deferred_work.has_pending.set(true);
             return;
         }
         self.hold_deferred(caught);
@@ -630,7 +636,7 @@ impl SharedRasterHost {
     /// take the place of the answer `try_with` returns.
     fn run_deferred(&self, host: &mut RasterHost) {
         let mut caught = FirstPanic::new();
-        loop {
+        while self.deferred_work.has_pending.take() {
             let surfaces = std::mem::take(&mut *self.deferred_work.surfaces.borrow_mut());
             let visibilities = std::mem::take(&mut *self.deferred_work.visibilities.borrow_mut());
             let popups = std::mem::take(&mut *self.deferred_work.popups.borrow_mut());

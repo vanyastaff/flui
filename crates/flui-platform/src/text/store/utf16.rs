@@ -215,14 +215,32 @@ pub fn byte_offset(text: &str, offset: Utf16Offset) -> Result<usize, OffsetError
 
 /// The byte range `range` covers in `text`.
 ///
+/// Scans `0..range.start` once and resumes from that byte boundary to find
+/// `range.end`.
+///
 /// # Errors
 ///
 /// Either end's [`byte_offset`] error.
 pub fn byte_range(text: &str, range: Utf16Range) -> Result<Range<usize>, OffsetError> {
-    Ok(byte_offset(text, range.start)?..byte_offset(text, range.end)?)
+    let start = byte_offset(text, range.start)?;
+    if range.start == range.end {
+        return Ok(start..start);
+    }
+    let span = Utf16Offset(range.end.0 - range.start.0);
+    let rel_end = byte_offset(&text[start..], span).map_err(|err| match err {
+        OffsetError::SplitsSurrogatePair(_) => OffsetError::SplitsSurrogatePair(range.end.0),
+        OffsetError::PastEnd { len, .. } => OffsetError::PastEnd {
+            offset: range.end.0,
+            len: range.start.0 + len,
+        },
+        other @ (OffsetError::NotCharBoundary(_) | OffsetError::Inverted { .. }) => other,
+    })?;
+    Ok(start..start + rel_end)
 }
 
 /// The UTF-16 range the byte range `bytes` covers in `text`.
+///
+/// Scans `0..bytes.start` once and counts `bytes.start..bytes.end` directly.
 ///
 /// # Errors
 ///
@@ -236,7 +254,19 @@ pub fn utf16_range(text: &str, bytes: Range<usize>) -> Result<Utf16Range, Offset
         });
     }
     let start = utf16_offset(text, bytes.start)?;
-    let end = utf16_offset(text, bytes.end)?;
+    if bytes.start == bytes.end {
+        return Ok(Utf16Range { start, end: start });
+    }
+    if bytes.end > text.len() {
+        return Err(OffsetError::PastEnd {
+            offset: bytes.end,
+            len: text.len(),
+        });
+    }
+    if !text.is_char_boundary(bytes.end) {
+        return Err(OffsetError::NotCharBoundary(bytes.end));
+    }
+    let end = Utf16Offset(start.0 + utf16_len(&text[bytes.start..bytes.end]).0);
     Ok(Utf16Range { start, end })
 }
 
@@ -288,5 +318,62 @@ mod tests {
             assert_eq!(whole.len(), utf16_len(text).get());
             assert_eq!(byte_range(text, whole), Ok(0..text.len()));
         }
+    }
+
+    #[test]
+    fn single_pass_range_conversions_match_endpoint_conversions_and_errors() {
+        let boundaries: Vec<usize> = CORPUS
+            .char_indices()
+            .map(|(byte, _)| byte)
+            .chain([CORPUS.len()])
+            .collect();
+        for (i, &start_byte) in boundaries.iter().enumerate() {
+            let start_u16 = utf16_offset(CORPUS, start_byte).expect("boundary");
+            for &end_byte in &boundaries[i..] {
+                let end_u16 = utf16_offset(CORPUS, end_byte).expect("boundary");
+                let u16_span = Utf16Range::try_new(start_u16, end_u16).expect("ordered");
+                assert_eq!(utf16_range(CORPUS, start_byte..end_byte), Ok(u16_span));
+                assert_eq!(byte_range(CORPUS, u16_span), Ok(start_byte..end_byte));
+            }
+        }
+
+        // Non-zero start followed by a split surrogate pair or past-end UTF-16 offset
+        // reports document-absolute offsets and lengths.
+        let total_u16 = utf16_len(CORPUS).get();
+        let split_after_prefix = Utf16Range::try_new(at(1), at(2)).expect("ordered");
+        assert_eq!(
+            byte_range(CORPUS, split_after_prefix),
+            Err(OffsetError::SplitsSurrogatePair(2))
+        );
+        let past_end_after_prefix = Utf16Range::try_new(at(3), at(total_u16 + 5)).expect("ordered");
+        assert_eq!(
+            byte_range(CORPUS, past_end_after_prefix),
+            Err(OffsetError::PastEnd {
+                offset: total_u16 + 5,
+                len: total_u16,
+            })
+        );
+
+        // Non-zero start followed by an off-boundary or past-end byte offset.
+        assert_eq!(
+            utf16_range(CORPUS, 1..2),
+            Err(OffsetError::NotCharBoundary(2))
+        );
+        assert_eq!(
+            utf16_range(CORPUS, 1..(CORPUS.len() + 3)),
+            Err(OffsetError::PastEnd {
+                offset: CORPUS.len() + 3,
+                len: CORPUS.len(),
+            })
+        );
+        #[expect(
+            clippy::reversed_empty_ranges,
+            reason = "tests inverted byte range error"
+        )]
+        let inverted = 5..1;
+        assert_eq!(
+            utf16_range(CORPUS, inverted),
+            Err(OffsetError::Inverted { start: 5, end: 1 })
+        );
     }
 }

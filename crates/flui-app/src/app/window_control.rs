@@ -46,6 +46,7 @@ enum QueuedOperation {
 pub(crate) struct WindowQueue {
     window: std::rc::Weak<dyn PlatformWindow>,
     pending: RefCell<VecDeque<QueuedOperation>>,
+    any_pending: Rc<Cell<bool>>,
     address: PresentationAddress,
     router: Rc<CloseRequestRouter>,
     /// Asks the owner for a turn; `false` when it cannot be woken.
@@ -53,6 +54,11 @@ pub(crate) struct WindowQueue {
 }
 
 impl WindowQueue {
+    fn push_pending(&self, work: QueuedOperation) {
+        self.pending.borrow_mut().push_back(work);
+        self.any_pending.set(true);
+    }
+
     /// Ask the owner for the turn that applies this queue.
     fn ask_for_turn(&self, window: &dyn PlatformWindow) {
         if !(self.wake)() {
@@ -216,6 +222,7 @@ impl Drop for UnappliedBatch<'_> {
         let mut pending = self.queue.pending.borrow_mut();
         let newer = std::mem::replace(&mut *pending, std::mem::take(&mut self.rest));
         pending.extend(newer);
+        self.queue.any_pending.set(true);
     }
 }
 
@@ -233,6 +240,7 @@ impl Drop for Applying<'_> {
 #[derive(Default)]
 pub(crate) struct WindowCommandQueues {
     queues: RefCell<Vec<(RcWeak<WindowQueue>, WindowHandle)>>,
+    any_pending: Rc<Cell<bool>>,
     applying: Cell<bool>,
 }
 
@@ -309,7 +317,7 @@ impl WindowCommandQueues {
         if let Some(queue) = queue
             && let Some(window) = queue.window.upgrade()
         {
-            queue.pending.borrow_mut().push_back(operation);
+            queue.push_pending(operation);
             queue.ask_for_turn(&*window);
         }
     }
@@ -331,14 +339,18 @@ impl WindowCommandQueues {
     /// another turn; the other windows still apply theirs, and the first panic
     /// is raised once every window has had its turn.
     pub(crate) fn apply_pending(&self) {
-        if self.applying.replace(true) {
+        if !self.any_pending.get() || self.applying.replace(true) {
             return;
         }
         let _applying = Applying(&self.applying);
+        self.any_pending.set(false);
         let mut first = FirstPanic::new();
         for queue in self.live_pending() {
             if first.contain(|| queue.apply_pending()).is_none() {
                 first.contain(|| queue.rearm());
+            }
+            if !queue.pending.borrow().is_empty() {
+                self.any_pending.set(true);
             }
         }
         first.resume();
@@ -355,7 +367,7 @@ struct HostWindowControl {
 impl HostWindowControl {
     fn enqueue(&self, work: QueuedOperation) -> Result<(), SubmitError> {
         let window = self.queue.window.upgrade().ok_or(SubmitError::Closed)?;
-        self.queue.pending.borrow_mut().push_back(work);
+        self.queue.push_pending(work);
         self.queue.ask_for_turn(&*window);
         Ok(())
     }
@@ -397,6 +409,7 @@ pub(crate) fn window_source(
     let queue = Rc::new(WindowQueue {
         window: Rc::downgrade(window),
         pending: RefCell::new(VecDeque::new()),
+        any_pending: Rc::clone(&queues.any_pending),
         address,
         router,
         wake,
