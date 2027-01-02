@@ -88,16 +88,19 @@ impl DisplayList {
                 return false;
             }
             let shared = shared_paragraph(command.op, theirs.op);
+            let shared_program = shared_fragment_program(command.op, theirs.op);
             values.0.clear();
             Fingerprint(Values {
                 written: &mut values.0,
                 shared,
+                shared_program,
             })
             .drawn(command);
             let mut against = Fingerprint(Against {
                 expected: &values.0,
                 same: true,
                 shared,
+                shared_program,
             });
             against.drawn(theirs);
             against.0.same && against.0.expected.is_empty()
@@ -123,6 +126,43 @@ fn shared_paragraph<'a>(a: &'a DrawOp, b: &'a DrawOp) -> Option<&'a ShapedParagr
     }
     let (ours, theirs) = drawn(a).zip(drawn(b))?;
     Arc::ptr_eq(ours, theirs).then_some(&**ours)
+}
+
+/// The fragment program both ops draw when both reference the exact same [`FragmentProgram`]
+/// registration, so [`DisplayList::draws_as`] compares only uniforms and image slots without
+/// copying multi-kilobyte WGSL source text into [`CommandValues`].
+fn shared_fragment_program(a: &DrawOp, b: &DrawOp) -> Option<std::num::NonZeroU64> {
+    fn drawn(op: &DrawOp) -> Option<&crate::paint::FragmentProgram> {
+        let paint: &Paint = match op {
+            DrawOp::Line { paint, .. }
+            | DrawOp::Rect { paint, .. }
+            | DrawOp::Oval { paint, .. }
+            | DrawOp::RRect { paint, .. }
+            | DrawOp::RSuperellipse { paint, .. }
+            | DrawOp::Circle { paint, .. }
+            | DrawOp::Path { paint, .. }
+            | DrawOp::DRRect { paint, .. }
+            | DrawOp::Arc { paint, .. }
+            | DrawOp::Points { paint, .. }
+            | DrawOp::Vertices { paint, .. }
+            | DrawOp::MeshGradient { paint, .. }
+            | DrawOp::Paint { paint }
+            | DrawOp::SaveLayer { paint, .. } => paint,
+            DrawOp::Image { paint, .. }
+            | DrawOp::ImageRegion { paint, .. }
+            | DrawOp::ImageRepeat { paint, .. }
+            | DrawOp::ImageNineSlice { paint, .. }
+            | DrawOp::ImageFiltered { paint, .. }
+            | DrawOp::Atlas { paint, .. } => paint.as_deref()?,
+            _ => return None,
+        };
+        match paint.shader.as_ref()? {
+            Shader::Fragment(fragment) => Some(fragment.program()),
+            _ => None,
+        }
+    }
+    let (ours, theirs) = drawn(a).zip(drawn(b))?;
+    (ours.id() == theirs.id()).then_some(ours.id())
 }
 
 /// The room [`CommandValues`] starts with: the values of a command that holds
@@ -161,6 +201,11 @@ pub(crate) trait Sink: Hasher {
     fn shares(&self, _paragraph: &ShapedParagraph) -> bool {
         false
     }
+
+    /// Whether `program` is the exact registration both commands of a comparison draw.
+    fn shares_program(&self, _program: &crate::paint::FragmentProgram) -> bool {
+        false
+    }
 }
 
 impl Sink for FxHasher {
@@ -172,6 +217,8 @@ struct Values<'a> {
     written: &'a mut Vec<u8>,
     /// The paragraph the other command draws too.
     shared: Option<&'a ShapedParagraph>,
+    /// The fragment program registration the other command draws too.
+    shared_program: Option<std::num::NonZeroU64>,
 }
 
 impl Hasher for Values<'_> {
@@ -192,6 +239,10 @@ impl Sink for Values<'_> {
         self.shared
             .is_some_and(|shared| std::ptr::eq(shared, paragraph))
     }
+
+    fn shares_program(&self, program: &crate::paint::FragmentProgram) -> bool {
+        self.shared_program == Some(program.id())
+    }
 }
 
 /// The values of one command read against the kept values of another:
@@ -201,6 +252,8 @@ struct Against<'a> {
     same: bool,
     /// The paragraph the other command draws too.
     shared: Option<&'a ShapedParagraph>,
+    /// The fragment program registration the other command draws too.
+    shared_program: Option<std::num::NonZeroU64>,
 }
 
 impl Hasher for Against<'_> {
@@ -223,6 +276,10 @@ impl Sink for Against<'_> {
     fn shares(&self, paragraph: &ShapedParagraph) -> bool {
         self.shared
             .is_some_and(|shared| std::ptr::eq(shared, paragraph))
+    }
+
+    fn shares_program(&self, program: &crate::paint::FragmentProgram) -> bool {
+        self.shared_program == Some(program.id())
     }
 }
 
@@ -494,7 +551,9 @@ impl<S: Sink> Fingerprint<S> {
                 self.image_shader(img);
             }
             Shader::Fragment(fragment) => {
-                self.bytes(fragment.program().wgsl_source().as_bytes());
+                if !self.0.shares_program(fragment.program()) {
+                    self.bytes(fragment.program().wgsl_source().as_bytes());
+                }
                 self.len(fragment.program().uniform_bytes());
                 self.bytes(fragment.uniform_bytes());
                 for slot in fragment.images() {
