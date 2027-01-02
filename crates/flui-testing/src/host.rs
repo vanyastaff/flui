@@ -70,7 +70,7 @@ use flui_semantics::platform::PlatformAccessibility;
 use flui_view::__runtime::{FlushHost, FlushWrite, OwnerNotify};
 use flui_view::CloseReason;
 
-use crate::text_store_host::RecordingTextStoreHost;
+use flui_platform::testing::RecordingTextStoreHost;
 
 mod accessibility;
 mod app_links;

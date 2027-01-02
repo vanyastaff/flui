@@ -15,6 +15,7 @@ use flui_interaction::testing::input::KeyEventBuilder;
 use flui_objects::RenderEditable;
 use flui_painting::typography::{TextAffinity, TextPosition};
 use flui_platform::TargetPlatform;
+use flui_platform::testing::RecordingTextStoreHost;
 use flui_platform::text::store::utf16::{Utf16Offset, Utf16Range};
 use flui_platform::text::store::{
     Composition, Selection, TextChange, TextStore, TextStoreEdit, TextStoreObserver,
@@ -22,7 +23,6 @@ use flui_platform::text::store::{
 use flui_semantics::ActionOutcome;
 use flui_testing::a11y::{Action, ActionData, ActionRequest, Role, TreeId};
 use flui_testing::scenario::Tester;
-use flui_testing::text_store_host::RecordingTextStoreHost;
 use flui_view::{BoxedView, ViewExt as _};
 use flui_widgets::{
     EditableText, EditingText, FieldLines, PlaceholderContent, PlaceholderHandle, PlaceholderId,

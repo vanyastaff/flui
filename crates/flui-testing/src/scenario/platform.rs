@@ -50,8 +50,8 @@ use crate::host::{
     FakeHaptics, HeadlessHost, HeadlessOsDrags, ScriptedClipboard, ScriptedPrimarySelection,
     UnshownFrame,
 };
-use crate::text_store_host::RecordingTextStoreHost;
 use crate::window_commands::AdmitAndApply as _;
+use flui_platform::testing::RecordingTextStoreHost;
 
 /// What the platform reports to a [`Headless`] tester's window, lent by [`Tester::platform`].
 ///

@@ -2212,3 +2212,149 @@ fn draw_commands_refuse_an_authored_region() {
     drop(refused);
     t.finish();
 }
+
+/// `Headless<UnobservedWindow>::perform` ends with an owner turn that drains work
+/// queued by its frames, matching the observed path (ADR-0400 §2).
+///
+/// Red-check: omit the trailing owner turn in `Headless<UnobservedWindow>::perform`
+/// (work queued by the gesture's post-frame callback stays undrained when
+/// `perform` returns).
+/// ```diff
+/// src/scenario/headless.rs
+///          host.play(actions)
+///              .map_err(|refused| CallError::Failed(refused.into_error(window)))?;
+/// -        host.owner_turn();
+///          Ok(())
+/// ```
+#[test]
+fn unobserved_perform_runs_an_owner_turn_to_drain_queued_work() {
+    use std::cell::RefCell;
+
+    use flui_platform::capability::{
+        Activity, Capability, CapabilityRegistrar, CompletionSource, Plugin, ProviderContext,
+        ResultCode, ResultKey, ResultTicket,
+    };
+    use flui_platform::{Unsupported, UnsupportedReason};
+    use flui_scheduler::PostFrameHandle;
+    use flui_testing::scenario::gesture::tap_at;
+    use flui_testing::scenario::{ScriptedActivity, ScriptedAnswer, WindowSpec};
+    use flui_widgets::GestureDetector;
+
+    const PICK: ResultKey = match ResultKey::try_new("pick") {
+        Ok(key) => key,
+        Err(_) => panic!("BUG: a printable key"),
+    };
+
+    enum Picker {}
+    #[derive(Clone)]
+    struct PickerService {
+        activity: Activity,
+        completions: CompletionSource,
+        heard: Rc<RefCell<Vec<ResultCode>>>,
+    }
+    impl Capability for Picker {
+        type Handle = PickerService;
+        const NAME: &'static str = "unobserved_perform_picker";
+    }
+    struct PickerPlugin;
+    impl Plugin for PickerPlugin {
+        fn register(&self, registrar: &mut CapabilityRegistrar) {
+            registrar.provide::<Picker>(|ctx: &ProviderContext<'_>| {
+                Ok(PickerService {
+                    activity: ctx.activity().ok_or(Unsupported::of::<Picker>(
+                        UnsupportedReason::NotOnThisPlatform,
+                    ))?,
+                    completions: ctx.completions().clone(),
+                    heard: Rc::default(),
+                })
+            });
+        }
+    }
+
+    type HeardResults = Rc<RefCell<Vec<ResultCode>>>;
+
+    #[derive(Clone, StatefulView)]
+    struct TapToAnswer {
+        activity: ScriptedActivity,
+        post_frame: Rc<RefCell<Option<PostFrameHandle>>>,
+        heard: Rc<RefCell<Option<HeardResults>>>,
+    }
+
+    struct TapToAnswerState {
+        _ticket: ResultTicket,
+    }
+
+    impl StatefulView for TapToAnswer {
+        type State = TapToAnswerState;
+
+        fn create_state(&self, ctx: &dyn flui_view::LifecycleContext) -> Self::State {
+            let service = ctx
+                .capability::<Picker>()
+                .expect("picker plugin registered");
+            *self.heard.borrow_mut() = Some(Rc::clone(&service.heard));
+            let request = service
+                .activity
+                .launch_for_result(&service.completions, PICK, |_| true)
+                .expect("activity admitted");
+            let (ticket, completion) = request.into_parts();
+            let heard = Rc::clone(&service.heard);
+            completion.on_complete(move |outcome| {
+                if let Ok(Ok(answer)) = outcome {
+                    heard.borrow_mut().push(answer.code());
+                }
+            });
+            TapToAnswerState { _ticket: ticket }
+        }
+    }
+
+    impl ViewState<TapToAnswer> for TapToAnswerState {
+        fn build(&self, view: &TapToAnswer, _ctx: &dyn BuildContext) -> impl IntoView {
+            let activity = view.activity.clone();
+            let post_frame = Rc::clone(&view.post_frame);
+            GestureDetector::new()
+                .on_tap(move |_| {
+                    let handle = post_frame
+                        .borrow()
+                        .clone()
+                        .expect("post_frame captured after mount");
+                    let activity = activity.clone();
+                    handle
+                        .schedule(move |_| {
+                            activity.answer(0, ScriptedAnswer::with_intent(ResultCode::Ok));
+                        })
+                        .expect("live post-frame handle");
+                })
+                .child(ColoredBox::new(Color::RED))
+        }
+    }
+
+    let activity = ScriptedActivity::new();
+    let post_frame = Rc::new(RefCell::new(None));
+    let heard = Rc::new(RefCell::new(None));
+    let window = TestWindow::new(WindowSpec::new(100, 100))
+        .plugin(PickerPlugin)
+        .activity(&activity);
+    let mut t = Tester::mount_unobserved(
+        TapToAnswer {
+            activity,
+            post_frame: Rc::clone(&post_frame),
+            heard: Rc::clone(&heard),
+        },
+        window,
+    );
+    *post_frame.borrow_mut() = Some(t.platform().post_frame_handle());
+
+    t.perform(&tap_at(LogicalPoint::new(50.0, 50.0)));
+    let results = heard
+        .borrow()
+        .as_ref()
+        .expect("service mounted")
+        .borrow()
+        .clone();
+    assert_eq!(
+        results,
+        [ResultCode::Ok],
+        "UnobservedWindow::perform must end with an owner turn that drains queued completions"
+    );
+    t.finish();
+}

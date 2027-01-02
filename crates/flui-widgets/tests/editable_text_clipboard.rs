@@ -946,7 +946,7 @@ pub(crate) fn a_read_only_field_selects_and_copies_but_takes_no_edit() {
 /// ```
 #[test]
 pub(crate) fn a_field_made_editable_and_disabled_at_once_asks_for_no_input_method() {
-    use flui_testing::text_store_host::StoreHostCall;
+    use flui_platform::testing::StoreHostCall;
 
     let controller = TextEditingController::with_text("abc");
     let node = FocusNode::with_debug_label("field");

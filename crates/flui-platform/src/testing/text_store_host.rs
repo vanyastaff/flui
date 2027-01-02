@@ -4,10 +4,10 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use flui_platform::text::store::{
+use crate::text::store::{
     CompositionEnd, SelectionUi, TextStore, TextStoreHost, TextStoreHostError,
 };
-use flui_platform::{Unsupported, UnsupportedReason};
+use crate::{Unsupported, UnsupportedReason};
 
 /// One call a presentation made on its [`RecordingTextStoreHost`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
