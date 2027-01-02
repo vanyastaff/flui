@@ -50,7 +50,7 @@ pub(crate) struct Server {
 #[derive(Default)]
 struct Log {
     accepted: AtomicUsize,
-    seen: CrossThreadMutex<Vec<ReceivedRequest>>,
+    received_requests: CrossThreadMutex<Vec<ReceivedRequest>>,
 }
 
 impl Server {
@@ -85,8 +85,8 @@ impl Server {
     }
 
     /// The requests it read, in order.
-    pub(crate) fn seen(&self) -> Vec<ReceivedRequest> {
-        self.log.seen.lock().clone()
+    pub(crate) fn received_requests(&self) -> Vec<ReceivedRequest> {
+        self.log.received_requests.lock().clone()
     }
 }
 
@@ -102,19 +102,19 @@ fn serve(stream: TcpStream, respond: &(impl Fn(&ReceivedRequest) -> Vec<u8> + ?S
                 return;
             }
         }
-        let mut seen = ReceivedRequest {
+        let mut received_request = ReceivedRequest {
             head: head.into_iter().map(char::from).collect(),
             body: Vec::new(),
         };
-        let length = seen
+        let length = received_request
             .header("content-length")
             .and_then(|length| length.parse::<usize>().ok());
-        seen.body = vec![0; length.unwrap_or(0)];
-        if reader.read_exact(&mut seen.body).is_err() {
+        received_request.body = vec![0; length.unwrap_or(0)];
+        if reader.read_exact(&mut received_request.body).is_err() {
             return;
         }
-        log.seen.lock().push(seen.clone());
-        let response = respond(&seen);
+        log.received_requests.lock().push(received_request.clone());
+        let response = respond(&received_request);
         if response.is_empty() {
             return;
         }

@@ -26,10 +26,10 @@ pub(crate) fn bounded(
     target: OpenTarget,
     launch: Launch,
 ) -> OpenedItems {
-    let (opened, mut overflow) = OpenedItems::bounded(urls, files, target, launch);
+    let (opened_items, mut overflow) = OpenedItems::bounded(urls, files, target, launch);
     overflow.past_limit = overflow.past_limit.saturating_add(unread);
     report(overflow);
-    opened
+    opened_items
 }
 
 /// The room an [`OpenedItems`] leaves for files after `urls`: the items it takes
@@ -78,16 +78,16 @@ mod tests {
     #[test]
     fn a_launch_reports_what_bounding_its_arguments_dropped() {
         let launch = |count: usize| {
-            let mut opened = None;
+            let mut opened_items = None;
             let reports = reports_in(|| {
-                opened = Some(opened_by_arguments(
+                opened_items = Some(opened_by_arguments(
                     (0..count).map(|n| OsString::from(format!("notes:///note/{n}"))),
                     PathConvention::Unix,
                     |_| false,
                     |path| Some(path.to_owned()),
                 ));
             });
-            (opened.expect("bounded").urls.len(), reports)
+            (opened_items.expect("bounded").urls.len(), reports)
         };
         assert_eq!(launch(MAX_OPENED_ITEMS + 36), (MAX_OPENED_ITEMS, 1));
         assert_eq!(launch(MAX_OPENED_ITEMS), (MAX_OPENED_ITEMS, 0));

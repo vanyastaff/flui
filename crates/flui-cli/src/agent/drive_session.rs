@@ -264,7 +264,7 @@ pub(crate) struct Session {
     calls: thread::JoinHandle<()>,
     is_traced: bool,
     // Before the claim: until the lock goes, nobody else begins a session.
-    served: ServedEndpoint,
+    served_endpoint: ServedEndpoint,
     claim: Claim,
 }
 
@@ -331,7 +331,7 @@ impl Session {
         hello.capabilities = Some(capabilities);
         let queue = Arc::new(Queue::default());
         let token = launch_token()?;
-        let served = ServedEndpoint::start(
+        let served_endpoint = ServedEndpoint::start(
             "drive",
             token.clone(),
             GREETING_WAIT,
@@ -343,7 +343,7 @@ impl Session {
         let named = SessionRecord {
             app: app.endpoint,
             session: Credentials {
-                endpoint: Endpoint::Local(served.address().to_owned()),
+                endpoint: Endpoint::Local(served_endpoint.address().to_owned()),
                 token,
                 pid: std::process::id(),
                 run: None,
@@ -375,7 +375,7 @@ impl Session {
             ends,
             calls,
             is_traced,
-            served,
+            served_endpoint,
             claim,
         })
     }
@@ -392,15 +392,15 @@ impl Session {
         let Self {
             ends,
             calls,
-            served,
+            served_endpoint,
             claim,
             is_traced,
             ..
         } = self;
-        let ended = loop {
+        let end_reason = loop {
             match ends.recv_timeout(LOOK) {
                 Ok(end) => break end.settle(&claim),
-                Err(RecvTimeoutError::Timeout) if served.has_failed() => {
+                Err(RecvTimeoutError::Timeout) if served_endpoint.has_failed() => {
                     break (EndReason::Failed, None);
                 }
                 Err(RecvTimeoutError::Timeout) if stop.load(Ordering::SeqCst) => {
@@ -411,11 +411,11 @@ impl Session {
             }
         };
         claim.remove_file();
-        let (ended, mut traced) = ended;
-        if is_traced && traced.is_none() {
+        let (end_reason, mut session_trace) = end_reason;
+        if is_traced && session_trace.is_none() {
             // The thread that makes the calls writes the trace, and ends it once nobody asks for more.
-            served.begin_to_end();
-            traced = Some(match ends.recv_timeout(TRACE_WAIT) {
+            served_endpoint.begin_to_end();
+            session_trace = Some(match ends.recv_timeout(TRACE_WAIT) {
                 Ok(end) => end
                     .settle(&claim)
                     .1
@@ -429,8 +429,8 @@ impl Session {
         // Before the endpoint: a `session.close` that comes to its turn only now is let go, not left
         // for its client to wait on.
         drop(ends);
-        drop(served);
-        (ended, traced)
+        drop(served_endpoint);
+        (end_reason, session_trace)
     }
 
     /// Goes on with the panic of `calls`, which ended without a word of why.
@@ -478,7 +478,7 @@ struct PendingCall {
 /// thread that holds the driver takes them.
 #[derive(Debug, Default)]
 struct Queue {
-    asked: CrossThreadMutex<VecDeque<PendingCall>>,
+    pending_calls: CrossThreadMutex<VecDeque<PendingCall>>,
     came: CrossThreadCondvar,
 }
 
@@ -486,20 +486,22 @@ impl Queue {
     /// Adds a call, and lets go of those whose clients went: a client waits for one call at a time, so
     /// no more wait than the endpoint has clients.
     fn add(&self, call: PendingCall) {
-        let mut asked = self.asked.lock();
-        asked.retain(|asked| asked.answer.is_awaited());
-        asked.push_back(call);
-        drop(asked);
+        let mut pending_calls = self.pending_calls.lock();
+        pending_calls.retain(|pending_call| pending_call.answer.is_awaited());
+        pending_calls.push_back(call);
+        drop(pending_calls);
         self.came.notify_all();
     }
 
     /// The call whose turn it is, waited for as long as [`LOOK`].
     fn next(&self) -> Option<PendingCall> {
-        let mut asked = self.asked.lock();
-        let _ =
-            self.came
-                .wait_while_until(&mut asked, |asked| asked.is_empty(), Instant::now() + LOOK);
-        asked.pop_front()
+        let mut pending_calls = self.pending_calls.lock();
+        let _ = self.came.wait_while_until(
+            &mut pending_calls,
+            |pending_calls| pending_calls.is_empty(),
+            Instant::now() + LOOK,
+        );
+        pending_calls.pop_front()
     }
 }
 
@@ -507,14 +509,14 @@ impl Queue {
 #[derive(Debug)]
 struct End {
     why: Why,
-    traced: Option<SessionTrace>,
+    session_trace: Option<SessionTrace>,
 }
 
 #[derive(Debug)]
 enum Why {
     Closed {
         asked: Answering,
-        closed: CloseReply,
+        close_reply: CloseReply,
     },
     AppWent(String),
     /// The endpoint that asked for them is gone.
@@ -524,17 +526,17 @@ enum Why {
 impl End {
     /// What it is for the session of `claim`; the command that closed it is answered.
     fn settle(self, claim: &Claim) -> (EndReason, Option<SessionTrace>) {
-        let ended = match self.why {
-            Why::Closed { asked, closed } => {
+        let end_reason = match self.why {
+            Why::Closed { asked, close_reply } => {
                 // A command that reads the answer to its `session.close` finds no session after it.
                 claim.remove_file();
-                asked.with(Answer::of(&closed));
+                asked.with(Answer::of(&close_reply));
                 EndReason::Closed
             }
             Why::AppWent(why) => EndReason::AppWent(why),
             Why::NobodyAsks => EndReason::Failed,
         };
-        (ended, self.traced)
+        (end_reason, self.session_trace)
     }
 }
 
@@ -560,13 +562,13 @@ impl Calls {
             {
                 if row.name == SessionClose::NAME {
                     // The app still answers what ends the trace's own recording.
-                    let traced = self.end_trace();
+                    let session_trace = self.end_trace();
                     return End {
                         why: Why::Closed {
                             asked: answer,
-                            closed: self.driver.close(),
+                            close_reply: self.driver.close(),
                         },
-                        traced,
+                        session_trace,
                     };
                 }
                 let interrupt = answer.interrupt().clone();
@@ -591,7 +593,7 @@ impl Calls {
     fn ended(mut self, why: Why) -> End {
         End {
             why,
-            traced: self.end_trace(),
+            session_trace: self.end_trace(),
         }
     }
 
@@ -667,7 +669,7 @@ impl Turnstile {
         if let Some(why) = unread(row) {
             return Err(refused(ErrorCode::NotSupported, why));
         }
-        let (answer, awaited) = handed_on(
+        let (answer, pending_reply) = handed_on(
             "the drive session ended before it answered this call",
             call_repeats(row.name, &params),
         );
@@ -676,7 +678,7 @@ impl Turnstile {
             params,
             answer,
         });
-        Ok(awaited)
+        Ok(pending_reply)
     }
 }
 
@@ -692,20 +694,20 @@ mod tests {
         let queue = Queue::default();
         let row = method::find(SessionClose::NAME).expect("a method of the table");
         let ask = || {
-            let (answer, awaited) = handed_on("ended", false);
+            let (answer, pending_reply) = handed_on("ended", false);
             queue.add(PendingCall {
                 row,
                 params: Value::Null,
                 answer,
             });
-            awaited
+            pending_reply
         };
         let stays = ask();
         for _ in 0..100 {
             drop(ask());
         }
         let last = ask();
-        assert_eq!(queue.asked.lock().len(), 2);
+        assert_eq!(queue.pending_calls.lock().len(), 2);
         drop((stays, last));
     }
 
@@ -734,10 +736,11 @@ mod tests {
     fn a_session_whose_endpoint_failed_ends_as_failed() {
         let dir = tempfile::tempdir().expect("a directory");
         let place = Place::of(Some(&dir.path().join("app.json"))).expect("a place");
-        let served = ServedEndpoint::start("failing", "token".into(), GREETING_WAIT, Panics)
-            .expect("the endpoint is served");
+        let served_endpoint =
+            ServedEndpoint::start("failing", "token".into(), GREETING_WAIT, Panics)
+                .expect("the endpoint is served");
         let credentials = Credentials {
-            endpoint: Endpoint::Local(served.address().to_owned()),
+            endpoint: Endpoint::Local(served_endpoint.address().to_owned()),
             token: "token".into(),
             pid: 1,
             run: None,
@@ -752,7 +755,7 @@ mod tests {
                 drop(ended);
             }),
             is_traced: false,
-            served,
+            served_endpoint,
             claim: Claim {
                 _lock: locked(&place).expect("the lock"),
                 place,
@@ -760,10 +763,10 @@ mod tests {
         };
         let client = credentials.connect(ClientRole::Observer, Duration::ZERO);
         assert!(client.is_err(), "nobody greets it");
-        let (ended, traced) = session.run(&AtomicBool::new(false));
+        let (end_reason, session_trace) = session.run(&AtomicBool::new(false));
         assert!(
-            matches!(ended, EndReason::Failed) && traced.is_none(),
-            "{ended:?}"
+            matches!(end_reason, EndReason::Failed) && session_trace.is_none(),
+            "{end_reason:?}"
         );
     }
 
@@ -790,7 +793,7 @@ mod tests {
                 std::panic::resume_unwind(Box::new("a bug of the calls"))
             }),
             is_traced: true,
-            served: ServedEndpoint::start("calls", "token".into(), GREETING_WAIT, Panics)
+            served_endpoint: ServedEndpoint::start("calls", "token".into(), GREETING_WAIT, Panics)
                 .expect("the endpoint is served"),
             claim: Claim {
                 _lock: locked(&place).expect("the lock"),

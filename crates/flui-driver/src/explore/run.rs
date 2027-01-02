@@ -52,7 +52,7 @@ pub(super) struct RunningApp<'r, 'a> {
     /// The values the last step gave its operation.
     values: ArgumentValues,
     /// What ran since the last step was taken.
-    ran: StepTrail,
+    step_trail: StepTrail,
     /// How long a step waits for its element, and for the window to settle after it.
     patience: Duration,
     conditions: &'r Conditions<'a>,
@@ -126,7 +126,7 @@ impl<'r, 'a> RunningApp<'r, 'a> {
             trail: None,
             places: BTreeSet::new(),
             values: ArgumentValues::new(),
-            ran: StepTrail::default(),
+            step_trail: StepTrail::default(),
             patience,
             conditions,
             held: held.map(|(name, start)| (&**name, start())).collect(),
@@ -145,7 +145,7 @@ impl<'r, 'a> RunningApp<'r, 'a> {
     }
 
     /// What the window shows, and what it offers in `mix`.
-    pub(super) fn shown(&self, mix: &Mix) -> WindowView {
+    pub(super) fn window_view(&self, mix: &Mix) -> WindowView {
         screen::read(&self.tree, mix, self.left_alone().as_ref())
     }
 
@@ -343,7 +343,7 @@ impl<'r, 'a> RunningApp<'r, 'a> {
     /// See whether the step just taken failed at once, and wait for nothing: a failure of its handler is told
     /// of that one, and not of the handler of the next step.
     fn glance(&mut self) -> Came {
-        self.ran = StepTrail::default();
+        self.step_trail = StepTrail::default();
         let failed = self.read_trail().and_then(|()| {
             let windows = self.driver.windows()?;
             self.read_logs(windows)
@@ -357,7 +357,7 @@ impl<'r, 'a> RunningApp<'r, 'a> {
 
     /// Wait for the window to settle and read what it came to.
     fn look(&mut self) -> Result<Came> {
-        self.ran = StepTrail::default();
+        self.step_trail = StepTrail::default();
         let mut reads = 1;
         loop {
             let error = match self.read() {
@@ -425,7 +425,7 @@ impl<'r, 'a> RunningApp<'r, 'a> {
             }
         }
         Ok(Came::Taken {
-            is_silent: !self.ran.any && before.nodes == self.tree.nodes,
+            is_silent: !self.step_trail.any && before.nodes == self.tree.nodes,
         })
     }
 
@@ -437,7 +437,7 @@ impl<'r, 'a> RunningApp<'r, 'a> {
             if let Some(last) = log.entries.last() {
                 self.logged.insert(window, last.seq);
             }
-            if let Some(failed) = violation::failure(log.entries, self.ran.handler.clone()) {
+            if let Some(failed) = violation::failure(log.entries, self.step_trail.handler.clone()) {
                 return Ok(Some(failed));
             }
         }
@@ -459,7 +459,7 @@ impl<'r, 'a> RunningApp<'r, 'a> {
     /// Read what code ran since the last look, and keep the application's own places.
     fn read_trail(&mut self) -> Result<()> {
         if !self.driver.serves(method::AppTrail::NAME) {
-            self.ran.any = true;
+            self.step_trail.any = true;
             return Ok(());
         }
         let mut unread = TrailParams::new();
@@ -470,7 +470,7 @@ impl<'r, 'a> RunningApp<'r, 'a> {
             unread.since = self.trail;
             let trail = self.driver.call::<method::AppTrail>(unread)?;
             let is_read = trail.omitted == 0 || trail.entries.is_empty();
-            self.ran.any |= !trail.is_unhandled()
+            self.step_trail.any |= !trail.is_unhandled()
                 || trail
                     .entries
                     .iter()
@@ -499,7 +499,7 @@ impl<'r, 'a> RunningApp<'r, 'a> {
         self.places
             .insert(Place(format!("{} {at}", entry.kind.name())));
         if entry.kind == TrailKind::Handler {
-            self.ran.handler = Some(at);
+            self.step_trail.handler = Some(at);
         }
     }
 }

@@ -439,19 +439,19 @@ impl NativeFanOut {
     /// Lets go of the readers whose recording ended, and upgrades the rest, for
     /// [`NativeLines::with_readers`] to drop after the lock.
     fn upgrade(&mut self) -> RecordingQueues {
-        let mut upgraded = RecordingQueues::default();
+        let mut recording_queues = RecordingQueues::default();
         self.readers.retain(|reader| match reader.queue.upgrade() {
             Some(queue) if !queue.is_ended() => {
-                upgraded.live.push((queue, reader.privacy));
+                recording_queues.live.push((queue, reader.privacy));
                 true
             }
             Some(queue) => {
-                upgraded.ended.push(queue);
+                recording_queues.ended.push(queue);
                 false
             }
             None => false,
         });
-        upgraded
+        recording_queues
     }
 
     /// Keeps a header or setup line of `stream` for a recording that starts later.

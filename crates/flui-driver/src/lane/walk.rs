@@ -57,10 +57,10 @@ impl WalkCutoff {
         !self.repeats()
     }
 
-    /// `cut` and `other` as one: the more lasting of the two.
+    /// `cutoff` and `other` as one: the more lasting of the two.
     #[must_use]
-    pub fn with(cut: Option<Self>, other: Self) -> Option<Self> {
-        Some(cut.map_or(other, |cut| cut.max(other)))
+    pub fn with(cutoff: Option<Self>, other: Self) -> Option<Self> {
+        Some(cutoff.map_or(other, |cutoff| cutoff.max(other)))
     }
 }
 
@@ -278,13 +278,13 @@ pub fn read<P: Provider>(provider: &mut P, root: &P::Element, timeout: Duration)
     let mut walk = Walk {
         tree: PreorderWriter::new(),
         next_id: 1,
-        cut: None,
+        cutoff: None,
         timeout,
     };
     if !walk.visit(provider, root, 0)? {
         return Err(failed("the window's element went away"));
     }
-    Ok(Tree::new(walk.tree.finish(), walk.cut.is_some()))
+    Ok(Tree::new(walk.tree.finish(), walk.cutoff.is_some()))
 }
 
 struct Walk {
@@ -292,7 +292,7 @@ struct Walk {
     tree: PreorderWriter<Node>,
     next_id: u32,
     /// The most lasting cut the walk met, which `Tree::truncated` reads.
-    cut: Option<WalkCutoff>,
+    cutoff: Option<WalkCutoff>,
     timeout: Duration,
 }
 
@@ -303,7 +303,7 @@ impl Walk {
         if let Some(parent) = self.tree.innermost() {
             parent.children_unread = true;
         }
-        self.cut = WalkCutoff::with(self.cut, cause);
+        self.cutoff = WalkCutoff::with(self.cutoff, cause);
     }
 
     /// Read `element` and what is below it, and answer whether it was still there.

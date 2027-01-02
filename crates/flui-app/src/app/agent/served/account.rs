@@ -47,24 +47,24 @@ pub(crate) struct AppAccount {
 
 #[derive(Debug)]
 struct State {
-    composed: ServedApplication,
+    served_application: ServedApplication,
     /// The service that answers from it, while the agent is attached.
     service: Option<Service>,
 }
 
 impl AppAccount {
-    pub(super) fn new(composed: ServedApplication) -> Self {
+    pub(super) fn new(served_application: ServedApplication) -> Self {
         Self {
             state: Arc::new(CrossThreadMutex::new(State {
-                composed,
+                served_application,
                 service: None,
             })),
         }
     }
 
     /// The application as it stands, for the service being made.
-    pub(super) fn composed(&self) -> ServedApplication {
-        self.state.lock().composed.clone()
+    pub(super) fn served_application(&self) -> ServedApplication {
+        self.state.lock().served_application.clone()
     }
 
     /// Answer through `service` from now on; `None` ends that.
@@ -80,7 +80,7 @@ impl AppAccount {
     pub(crate) fn later(&self, config: &AppConfig) -> LaterAccount {
         LaterAccount {
             account: self.clone(),
-            composed: ServedApplication::of(config),
+            served_application: ServedApplication::of(config),
         }
     }
 }
@@ -91,7 +91,7 @@ impl AppAccount {
 #[derive(Debug)]
 pub(crate) struct LaterAccount {
     account: AppAccount,
-    composed: ServedApplication,
+    served_application: ServedApplication,
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
@@ -100,11 +100,11 @@ impl LaterAccount {
     pub(crate) fn take_over(self) {
         let service = {
             let mut state = self.account.state.lock();
-            state.composed = self.composed.clone();
+            state.served_application = self.served_application.clone();
             state.service.clone()
         };
         if let Some(service) = service {
-            service.describe(self.composed.app, self.composed.config);
+            service.describe(self.served_application.app, self.served_application.config);
         }
     }
 }
@@ -305,8 +305,11 @@ mod tests {
                 .expect("a display name")
                 .with_app_id(id),
         );
-        let composed = ServedApplication::of(&identified);
-        assert_eq!(composed.app.id.as_deref(), Some("dev.flui.ledger"));
+        let served_application = ServedApplication::of(&identified);
+        assert_eq!(
+            served_application.app.id.as_deref(),
+            Some("dev.flui.ledger")
+        );
         assert_eq!(reading(&identified).storage.dir, StorageDir::Default);
     }
 

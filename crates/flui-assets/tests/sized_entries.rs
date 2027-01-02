@@ -225,8 +225,8 @@ fn a_covered_request_loads_nothing() {
 /// Red-check: keep no encoded bytes in the entry (the upgrade reads again).
 /// ```diff
 /// src/image_cache/loads.rs
-/// -                            encoded: entry.encoded.clone(),
-/// +                            encoded: None,
+/// -                            encoded_source: entry.encoded_source.clone(),
+/// +                            encoded_source: None,
 /// ```
 #[test]
 fn an_upgrade_decodes_from_the_kept_bytes() {
@@ -287,8 +287,8 @@ fn an_upgrade_keeps_the_size_of_the_entry_on_the_other_axis() {
 /// entry is evicted).
 /// ```diff
 /// src/image_cache/loads.rs
-/// -            encoded: (keeps_bytes && below_source && !in_memory).then_some(encoded),
-/// +            encoded: (keeps_bytes && !in_memory).then_some(encoded),
+/// -            encoded_source: (keeps_bytes && below_source && !in_memory).then_some(encoded_source),
+/// +            encoded_source: (keeps_bytes && !in_memory).then_some(encoded_source),
 /// ```
 #[test]
 fn a_decode_of_the_whole_source_keeps_no_bytes() {
@@ -348,9 +348,9 @@ fn a_decode_over_the_budget_evicts_nothing() {
 /// Red-check: leave the kept bytes under pressure (one read).
 /// ```diff
 /// src/image_cache/loads.rs
-/// -            state.drop_encoded(&mut encoded);
+/// -            state.drop_encoded(&mut encoded_sources);
 /// +            if false {
-/// +                state.drop_encoded(&mut encoded);
+/// +                state.drop_encoded(&mut encoded_sources);
 /// +            }
 /// ```
 #[test]
@@ -556,7 +556,7 @@ fn pressure_during_an_upgrade_keeps_its_bytes_out() {
 /// for the bytes dropped (the first entry is evicted).
 /// ```diff
 /// src/image_cache/loads.rs
-/// -                self.bytes = self.bytes.saturating_sub(encoded.as_bytes().len());
+/// -                self.bytes = self.bytes.saturating_sub(encoded_source.as_bytes().len());
 /// ```
 #[test]
 fn pressure_drops_the_bytes_of_every_entry_from_the_total() {
@@ -981,8 +981,8 @@ fn a_decode_error_reaches_every_joined_request_from_one_read() {
 /// evicts it), or leave a replaced or evicted entry's key bytes charged.
 /// ```diff
 /// src/image_cache/loads.rs
-/// -            encoded: (keeps_bytes && below_source && !in_memory).then_some(encoded),
-/// +            encoded: (keeps_bytes && below_source).then_some(encoded),
+/// -            encoded_source: (keeps_bytes && below_source && !in_memory).then_some(encoded_source),
+/// +            encoded_source: (keeps_bytes && below_source).then_some(encoded_source),
 /// ```
 #[test]
 fn a_source_in_memory_is_charged_its_bytes_once() {

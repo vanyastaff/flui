@@ -160,17 +160,17 @@ mod tests {
         for dir in &dirs {
             std::fs::create_dir_all(dir).expect("dir");
         }
-        let mut cleaned = CleanReport::default();
+        let mut clean_report = CleanReport::default();
         for dir in &dirs {
-            cleaned.remove(dir.clone(), remove_unless_locked);
+            clean_report.remove(dir.clone(), remove_unless_locked);
         }
-        let failure = cleaned.failure.expect("the locked dirs failed");
+        let failure = clean_report.failure.expect("the locked dirs failed");
         assert!(
             failure.to_string().contains("locked-a"),
             "the first failure is not the first attempted: {failure}"
         );
         assert_eq!(
-            cleaned.removed,
+            clean_report.removed,
             [dirs[2].clone()],
             "the clean stopped before the open dir"
         );

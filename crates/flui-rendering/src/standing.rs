@@ -57,7 +57,7 @@ pub struct Standing {
     pub rect: Rect,
     /// How it stands to the other element asked about, or, where none was, how its content stands
     /// to the box drawn around it. `None` for one that draws nothing.
-    pub placed: Option<RelativePlacement>,
+    pub placement: Option<RelativePlacement>,
     /// Its neighbours from left to right, where it has some.
     pub row: Option<Spacing>,
     /// Its neighbours from top to bottom, where it has some.
@@ -175,25 +175,25 @@ impl PipelineOwner {
             .scene_frame_node()
             .and_then(|frame| drawn_by_each(version, frame))
             .ok_or(of)?;
-        let shown = FrameDrawing::read(self, &drawn);
+        let frame_drawing = FrameDrawing::read(self, &drawn);
         for id in [Some(of), to].into_iter().flatten() {
-            if !shown.shows(id) {
+            if !frame_drawing.shows(id) {
                 return Err(id);
             }
         }
-        let placed = match to {
-            Some(to) => Some(shown.against(of, to)),
-            None => shown.content_of(of),
+        let relative_placement = match to {
+            Some(to) => Some(frame_drawing.against(of, to)),
+            None => frame_drawing.content_of(of),
         };
-        let neighbours = shown.neighbours(of);
+        let neighbours = frame_drawing.neighbours(of);
         let named = neighbours.as_ref().map(|_| self.nodes_with_semantics());
         let spacing = |side: Side| {
             let (neighbours, named) = (neighbours.as_ref()?, named.as_ref()?);
-            shown.spacing(self, neighbours, side, named)
+            frame_drawing.spacing(self, neighbours, side, named)
         };
         Ok(Standing {
-            rect: shown.outer(of),
-            placed,
+            rect: frame_drawing.outer(of),
+            placement: relative_placement,
             row: spacing(Side::Across),
             column: spacing(Side::Down),
         })
@@ -241,15 +241,15 @@ impl PipelineOwner {
             return Some(Vec::new());
         }
         let drawn = drawn_by_each(version, frame)?;
-        let shown = FrameDrawing::read(self, &drawn);
-        let is_off = |placed: &RelativePlacement| {
-            let text = drawn.get(&placed.content);
+        let frame_drawing = FrameDrawing::read(self, &drawn);
+        let is_off = |placement: &RelativePlacement| {
+            let text = drawn.get(&placement.content);
             let (Some(letters_below), Some(scale)) =
-                (placed.letters_below, text.and_then(|text| text.upright))
+                (placement.letters_below, text.and_then(|text| text.upright))
             else {
                 return false;
             };
-            let lines = placed.off_centre.dy / scale;
+            let lines = placement.off_centre.dy / scale;
             let letters = lines + letters_below / scale;
             lines.abs() <= MEANT
                 && lines.abs().min(letters.abs()) > ODD_PIXEL + NONE
@@ -257,9 +257,9 @@ impl PipelineOwner {
         };
         Some(
             controls
-                .filter(|&control| shown.shows(control))
-                .filter_map(|control| Some((control, shown.content_in_its_box(control)?)))
-                .filter(|(_, placed)| is_off(placed))
+                .filter(|&control| frame_drawing.shows(control))
+                .filter_map(|control| Some((control, frame_drawing.content_in_its_box(control)?)))
+                .filter(|(_, relative_placement)| is_off(relative_placement))
                 .collect(),
         )
     }

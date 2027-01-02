@@ -983,7 +983,7 @@ fn with_render_editable<T>(t: &mut Tester, read: fn(&RenderEditable) -> T) -> Op
 /// ```
 #[test]
 pub(crate) fn a_tap_on_the_focused_field_asks_for_the_keyboard() {
-    use flui_testing::text_store_host::StoreHostCall;
+    use flui_platform::testing::StoreHostCall;
     use std::time::Duration;
 
     let asked = |t: &mut Tester| {
@@ -1466,7 +1466,7 @@ pub(crate) fn a_field_measures_and_hit_tests_the_current_text_scale() {
 /// ```
 #[test]
 pub(crate) fn a_pointer_down_and_a_paste_commit_the_composition_first() {
-    use flui_testing::text_store_host::StoreHostCall;
+    use flui_platform::testing::StoreHostCall;
 
     fn composing(text: &str) -> (Tester, TextEditingController) {
         let controller = TextEditingController::with_text(text);
@@ -2393,7 +2393,7 @@ pub(crate) mod text_store {
     /// ```
     #[test]
     pub(crate) fn focus_gain_and_loss_reach_the_store_host() {
-        use flui_testing::text_store_host::StoreHostCall;
+        use flui_platform::testing::StoreHostCall;
 
         let controller = TextEditingController::with_text("ab");
         let (mut t, focus_node) = focused(&controller);

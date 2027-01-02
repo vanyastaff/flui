@@ -318,9 +318,9 @@ impl StatelessView for ScaleText {
 /// it, stands again after an audit, and ends with the empty set.
 #[test]
 fn an_emulated_preference_is_what_the_views_are_told() {
-    fn shows(t: &mut Tester, emulated: Option<EmulatedSettings>, told: &str) {
-        if let Some(emulated) = emulated {
-            t.emulate(emulated);
+    fn shows(t: &mut Tester, emulated_settings: Option<EmulatedSettings>, told: &str) {
+        if let Some(emulated_settings) = emulated_settings {
+            t.emulate(emulated_settings);
             t.pump();
         }
         t.expect(&find::text(told), exists());

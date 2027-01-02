@@ -1245,7 +1245,7 @@ impl TextureCache {
         let level = first_level(size, self.max_side);
         let [width, height] = level_sides(size, level);
         let pixels = image.pixels();
-        let (format, stored) = match pixels {
+        let (format, texel_storage) = match pixels {
             ImagePixels::Rgba8 => (IMAGE_TEXTURE_FORMAT, TexelStorage::Rgba8),
             ImagePixels::Rgba16Float => (WIDE_IMAGE_TEXTURE_FORMAT, TexelStorage::Rgba16Float),
             other => {
@@ -1312,7 +1312,7 @@ impl TextureCache {
                 TexelAlpha::Premultiplied => Mean::Premultiplied,
                 TexelAlpha::Straight => Mean::Straight,
             };
-            Reduction::new(data, (stored, mean), size, [width, height])
+            Reduction::new(data, (texel_storage, mean), size, [width, height])
                 .write(&self.queue, &texture);
         } else if alpha == TexelAlpha::Premultiplied {
             let repeats = [0, (held_width - width) as usize];

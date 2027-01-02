@@ -788,7 +788,7 @@ fn kill_skips_close_listeners_cancels_uncommitted_writes_and_returns_storage() {
 
     #[derive(Clone, StatefulView)]
     struct MemoApp {
-        seen: Rc<RefCell<SessionProbe>>,
+        session_probe: Rc<RefCell<SessionProbe>>,
     }
 
     struct MemoState(MemoApp);
@@ -802,17 +802,17 @@ fn kill_skips_close_listeners_cancels_uncommitted_writes_and_returns_storage() {
 
     impl ViewState<MemoApp> for MemoState {
         fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-            let seen = Rc::clone(&self.0.seen);
+            let session_probe = Rc::clone(&self.0.session_probe);
             let notices = ctx
                 .lifecycle_handle()
                 .expect("hosted window has a lifecycle")
                 .subscribe_notices(move |notice| {
                     if matches!(notice, HostNotice::SessionEnded) {
-                        seen.borrow_mut().session_ended += 1;
+                        session_probe.borrow_mut().session_ended += 1;
                     }
                 })
                 .expect("window is open");
-            let mut slot = self.0.seen.borrow_mut();
+            let mut slot = self.0.session_probe.borrow_mut();
             slot.memo = Some(Persisted::open(ctx));
             slot.notices = Some(notices);
         }
@@ -843,14 +843,14 @@ fn kill_skips_close_listeners_cancels_uncommitted_writes_and_returns_storage() {
         }),
     );
 
-    let seen = Rc::new(RefCell::new(SessionProbe::default()));
+    let session_probe = Rc::new(RefCell::new(SessionProbe::default()));
     let mut t = Tester::mount_in(
         MemoApp {
-            seen: Rc::clone(&seen),
+            session_probe: Rc::clone(&session_probe),
         },
         window,
     );
-    let memo = seen.borrow().memo.clone().expect("opened");
+    let memo = session_probe.borrow().memo.clone().expect("opened");
     assert_eq!(
         *poll_until_ready(&mut t, memo.load()).expect("fresh load"),
         Memo(String::new())
@@ -867,7 +867,7 @@ fn kill_skips_close_listeners_cancels_uncommitted_writes_and_returns_storage() {
     let storage = t.kill().expect("kill returns backing storage");
     assert_eq!(close_consulted.get(), 0, "kill must not run close handler");
     assert_eq!(
-        seen.borrow().session_ended,
+        session_probe.borrow().session_ended,
         0,
         "kill must not deliver SessionEnded"
     );
@@ -877,7 +877,7 @@ fn kill_skips_close_listeners_cancels_uncommitted_writes_and_returns_storage() {
     let seen2 = Rc::new(RefCell::new(SessionProbe::default()));
     let mut t2 = Tester::mount_in(
         MemoApp {
-            seen: Rc::clone(&seen2),
+            session_probe: Rc::clone(&seen2),
         },
         TestWindow::default().storage(storage),
     );
@@ -892,7 +892,7 @@ fn kill_skips_close_listeners_cancels_uncommitted_writes_and_returns_storage() {
     let seen3 = Rc::new(RefCell::new(SessionProbe::default()));
     let mut t3 = Tester::mount_in(
         MemoApp {
-            seen: Rc::clone(&seen3),
+            session_probe: Rc::clone(&seen3),
         },
         TestWindow::default(),
     );
@@ -1465,8 +1465,8 @@ fn an_identifier_on_a_lifted_and_a_published_node_blames_the_lifted_one_alone() 
 #[test]
 fn text_services_edit_the_focused_field_through_its_store() {
     use flui_interaction::focus::FocusNode;
+    use flui_platform::testing::StoreHostCall;
     use flui_platform::text::store::{LockGrant, LockOutcome, LockTiming, SelectionUi};
-    use flui_testing::text_store_host::StoreHostCall;
     use flui_widgets::{EditableText, Semantics, TextEditingController};
 
     let controller = TextEditingController::with_text("a");

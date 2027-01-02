@@ -250,7 +250,7 @@ struct Resolution {
     /// asked of it.
     first_failed: bool,
     /// The upgrade sizes of this generation not asked again.
-    refused: RefusedSizes,
+    refused_sizes: RefusedSizes,
     /// The last ticket handed out.
     tickets: u64,
 }
@@ -305,7 +305,7 @@ impl Resolution {
             .loading
             .and_then(|loading| loading.size)
             .is_some_and(|size| covers(size, need));
-        if covers(held, need) || self.refused.covers(need) || asked {
+        if covers(held, need) || self.refused_sizes.covers(need) || asked {
             return None;
         }
         Some(Due::Upgrade {
@@ -345,7 +345,7 @@ impl Resolution {
         if let Some(size) = size
             && !(shows && decoded.covers(size))
         {
-            self.refused.record(size);
+            self.refused_sizes.record(size);
         }
         if !shows {
             return PublishOutcome::dropped(decoded);
@@ -367,7 +367,7 @@ impl Resolution {
             return false;
         }
         match size {
-            Some(size) => self.refused.record(size),
+            Some(size) => self.refused_sizes.record(size),
             None => self.first_failed = true,
         }
         true
@@ -379,7 +379,7 @@ impl Resolution {
         self.generation += 1;
         self.loading = None;
         self.first_failed = false;
-        self.refused = RefusedSizes::default();
+        self.refused_sizes = RefusedSizes::default();
         if keep_shown { None } else { self.shown.take() }
     }
 }
@@ -462,7 +462,7 @@ impl std::fmt::Debug for ImageResolver {
                 resolution.shown.is_some(),
                 resolution.loading.is_some(),
                 resolution.first_failed,
-                resolution.refused.len(),
+                resolution.refused_sizes.len(),
             )
         };
         f.debug_struct("ImageResolver")
@@ -726,8 +726,8 @@ impl Core {
         let any = ImageRequest::new(|_| (1, 1));
         match catch(|| provider.cached(&this.services, &any)) {
             Ok(Some(hit)) => {
-                let published = this.resolution.borrow_mut().publish(generation, None, hit);
-                drop(published.released);
+                let publish_outcome = this.resolution.borrow_mut().publish(generation, None, hit);
+                drop(publish_outcome.released);
             }
             Ok(None) => {}
             Err(panic) => {
@@ -1044,7 +1044,7 @@ mod tests {
         assert_eq!(shown(&resolution), Some((8, 4)));
         assert!(!resolution.fail(old, Some((60, 40))));
         assert!(
-            !resolution.first_failed && resolution.refused.len() == 0,
+            !resolution.first_failed && resolution.refused_sizes.len() == 0,
             "an old failure records nothing"
         );
     }
@@ -1072,7 +1072,7 @@ mod tests {
             "as wide and taller"
         );
         assert_eq!(shown(&resolution), Some((100, 107)));
-        assert_eq!(resolution.refused.len(), 0);
+        assert_eq!(resolution.refused_sizes.len(), 0);
     }
 
     #[test]
@@ -1118,7 +1118,7 @@ mod tests {
             Some((337, 253)),
             decoded(200, 150)
         ));
-        assert!(resolution.refused.covers((337, 253)));
+        assert!(resolution.refused_sizes.covers((337, 253)));
     }
 
     #[test]
@@ -1132,33 +1132,36 @@ mod tests {
             Some((200, 54)),
             decoded(200, 54)
         ));
-        assert!(resolution.refused.covers((200, 54)));
+        assert!(resolution.refused_sizes.covers((200, 54)));
     }
 
     #[test]
     fn refused_sizes_keep_apart_until_the_bound_and_then_fold() {
-        let mut refused = RefusedSizes::default();
-        refused.record((200, 100));
-        refused.record((100, 200));
-        refused.record((150, 50));
-        assert_eq!(refused.len(), 2, "a size another covers is not kept");
-        assert!(!refused.covers((150, 150)), "neither covers both axes");
-        refused.record((300, 300));
+        let mut refused_sizes = RefusedSizes::default();
+        refused_sizes.record((200, 100));
+        refused_sizes.record((100, 200));
+        refused_sizes.record((150, 50));
+        assert_eq!(refused_sizes.len(), 2, "a size another covers is not kept");
+        assert!(
+            !refused_sizes.covers((150, 150)),
+            "neither covers both axes"
+        );
+        refused_sizes.record((300, 300));
         assert_eq!(
-            refused.len(),
+            refused_sizes.len(),
             1,
             "a size that covers the others replaces them"
         );
 
-        let mut refused = RefusedSizes::default();
+        let mut refused_sizes = RefusedSizes::default();
         for size in [(10, 50), (20, 40), (30, 30), (40, 20)] {
-            refused.record(size);
+            refused_sizes.record(size);
         }
-        assert_eq!(refused.len(), super::REFUSED_KEPT);
-        assert!(!refused.covers((40, 50)));
-        refused.record((50, 10));
-        assert_eq!(refused.len(), 1, "past the bound the sizes fold");
-        assert!(refused.covers((50, 50)), "their per-axis maximum");
+        assert_eq!(refused_sizes.len(), super::REFUSED_KEPT);
+        assert!(!refused_sizes.covers((40, 50)));
+        refused_sizes.record((50, 10));
+        assert_eq!(refused_sizes.len(), 1, "past the bound the sizes fold");
+        assert!(refused_sizes.covers((50, 50)), "their per-axis maximum");
     }
 
     #[test]

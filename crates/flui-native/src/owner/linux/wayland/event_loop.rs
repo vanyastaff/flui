@@ -733,7 +733,7 @@ impl WaylandLoop {
             };
             if crate::owner::single_instance::hand_on_forwarded(
                 &self.app,
-                forwarded.opened(),
+                forwarded.opened_items(),
                 delivery,
                 || !self.windows.is_empty(),
             ) {

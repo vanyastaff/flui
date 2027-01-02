@@ -170,8 +170,8 @@ impl BuildOwner {
     ) -> FirstPanic {
         let mut failure = FirstPanic::new();
         if self.inactive_elements.is_empty() {
-            let now = self.retired.mark();
-            self.retired.end_pass(now);
+            let now = self.retired_stack.mark();
+            self.retired_stack.end_pass(now);
             return failure;
         }
 
@@ -229,7 +229,7 @@ impl BuildOwner {
         // These left later than their parents let them go, and count as older than what the
         // frame's build retired: a parent that shares its view with one is freed before it
         // (ADR-0541 §5).
-        let late = self.retired.mark();
+        let late = self.retired_stack.mark();
 
         // Build the split-borrow handle once for the entire unmount sweep.
         // The handle survives `tree.get_mut` borrows because it points into
@@ -244,7 +244,7 @@ impl BuildOwner {
             partitioned_dirty_count,
             dirty_reasons: &mut self.dirty_reasons,
             inactive_elements: &mut self.inactive_elements,
-            retired: &mut self.retired,
+            retired_stack: &mut self.retired_stack,
             pending_dependency_changes: &mut self.pending_dependency_changes,
             keep_alive: &self.keep_alive,
             unmount_hooks: &self.unmount_hooks,
@@ -286,7 +286,7 @@ impl BuildOwner {
         // anything still in the inactive queue is genuinely going away,
         // so we slab-remove + unregister the GlobalKey directly.
         failure.absorb(tree.remove_finalized_in_reverse(&elements_to_unmount, &mut element_owner));
-        self.retired.end_pass(late);
+        self.retired_stack.end_pass(late);
 
         failure.contain(|| tracing::debug!("Inactive-element sweep complete"));
         failure

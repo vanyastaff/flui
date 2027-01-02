@@ -1930,12 +1930,12 @@ fn held_panic(rig: &Rig, at: Attached) -> String {
 /// Red-check: hold it in place of the draw's and the two-panic rows hold the later text.
 /// ```diff
 /// src/executor/turn.rs
-/// - let ending = self.end_draw(drawn, frame.stamp);
+/// -        let ending = self.end_draw(draw_result, frame.stamp);
 /// + if let Some(payload) = after {
 /// +     self.failures.join(SlotFailure::Panicked(payload));
 /// + }
 /// + let after: Option<flui_foundation::panic::CaughtPanic> = None;
-/// + let ending = self.end_draw(drawn, frame.stamp);
+/// + let ending = self.end_draw(draw_result, frame.stamp);
 /// ```
 #[test]
 fn a_panic_in_a_backend_call_after_the_draw_is_held_after_the_draws_own() {
@@ -2003,7 +2003,7 @@ fn a_panic_in_a_backend_call_after_the_draw_is_held_after_the_draws_own() {
 /// ```diff
 /// src/executor.rs
 /// + held.faults.reset();
-///   if drawn.painted() {
+///          if draw_result.painted() {
 /// ```
 #[test]
 fn a_lent_scene_the_device_refused_counts_in_the_slots_run() {

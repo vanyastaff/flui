@@ -37,10 +37,10 @@ impl StatefulView for FactsPane {
 impl ViewState<FactsPane> for FactsPaneState {
     fn build(&self, view: &FactsPane, ctx: &dyn BuildContext) -> impl IntoView {
         let desk = &view.desk;
-        let said = desk.said.get(ctx);
-        let parts = match desk.look.chosen.get(ctx) {
-            Some(ChosenItem::Frame(chosen)) => Self::of_frame(desk, &chosen, &said, ctx),
-            Some(ChosenItem::Node(_)) | None => match said {
+        let reply = desk.reply.get(ctx);
+        let parts = match desk.look.chosen_item.get(ctx) {
+            Some(ChosenItem::Frame(chosen)) => Self::of_frame(desk, &chosen, &reply, ctx),
+            Some(ChosenItem::Node(_)) | None => match reply {
                 AppReply::OfNode(facts) if !facts.is_empty() => self.of_node(desk, &facts, ctx),
                 _ => {
                     return Notice::new(
@@ -101,7 +101,7 @@ impl FactsPaneState {
     fn of_frame(
         desk: &Desk,
         chosen: &ChosenFrame,
-        said: &AppReply,
+        reply: &AppReply,
         ctx: &dyn BuildContext,
     ) -> Vec<BoxedView> {
         let strip = desk.strip.get(ctx);
@@ -126,7 +126,7 @@ impl FactsPaneState {
                 None => frame::gestures(frame),
             },
         );
-        let code = match said {
+        let code = match reply {
             AppReply::OfFrame(of, code) if of == chosen => Some(code),
             _ => None,
         };

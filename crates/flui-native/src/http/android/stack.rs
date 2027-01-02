@@ -181,11 +181,11 @@ impl Connection for UrlConnection {
     fn send(&mut self, upload: &dyn Fn(Upload)) -> Result<Head, HttpError> {
         let disconnect = &*self.disconnect;
         let body = self.body.as_bytes();
-        let answered = self
+        let send_reply = self
             .vm
             .attach_current_thread(|env| send(env, disconnect, body, upload))
             .map_err(failure)?;
-        let Some(SendReply { head, stream }) = answered else {
+        let Some(SendReply { head, stream }) = send_reply else {
             return Err(HttpError::Cancelled);
         };
         self.stream = stream;

@@ -254,18 +254,22 @@ impl PageLog {
 
 /// The `Outlet<SettingsRoute>` a shell places, of the generation `PageLog`
 /// names when the shell builds.
-fn settings_outlet(seen: &Rc<PageLog>) -> Outlet<SettingsRoute> {
-    let seen = Rc::clone(seen);
-    let generation = seen.generation.get();
+fn settings_outlet(page_log: &Rc<PageLog>) -> Outlet<SettingsRoute> {
+    let page_log = Rc::clone(page_log);
+    let generation = page_log.generation.get();
     Outlet::new(move |page: &SettingsRoute, ctx: &dyn BuildContext| {
         let handle = PageHandle::of(ctx).expect("an inner page is a page");
         let navigator = NavigatorHandle::maybe_of(ctx).expect("an inner page is on a navigator");
-        seen.inner.borrow_mut().push((handle.clone(), navigator));
-        seen.inner_pages
+        page_log
+            .inner
+            .borrow_mut()
+            .push((handle.clone(), navigator));
+        page_log
+            .inner_pages
             .borrow_mut()
             .push((page.clone(), handle, generation));
-        if *page == SettingsRoute::Index && seen.second_outlet.get() {
-            let counted = Rc::clone(&seen);
+        if *page == SettingsRoute::Index && page_log.second_outlet.get() {
+            let counted = Rc::clone(&page_log);
             return Outlet::new(move |_page: &SettingsRoute, _ctx: &dyn BuildContext| {
                 counted
                     .second_outlet_pages
@@ -279,11 +283,11 @@ fn settings_outlet(seen: &Rc<PageLog>) -> Outlet<SettingsRoute> {
 }
 
 /// The `Outlet` at `index` of layout 5, while [`PageLog::shown`] holds it.
-fn one_of_three(seen: &Rc<PageLog>, index: usize) -> BoxedView {
-    let outlet = settings_outlet(seen);
-    let shown = Rc::clone(seen);
+fn one_of_three(page_log: &Rc<PageLog>, index: usize) -> BoxedView {
+    let outlet = settings_outlet(page_log);
+    let shown = Rc::clone(page_log);
     Expanded::new(AnimatedBuilder::new(
-        Rc::clone(&seen.shown_changed) as Rc<dyn Listenable>,
+        Rc::clone(&page_log.shown_changed) as Rc<dyn Listenable>,
         move || {
             if shown.shown.borrow().contains(&index) {
                 outlet.clone().boxed()
@@ -298,14 +302,14 @@ fn one_of_three(seen: &Rc<PageLog>, index: usize) -> BoxedView {
 /// The page function of the app under test: `Settings` and `Org` shells
 /// place an `Outlet<SettingsRoute>`, and `Other` shells one of the same
 /// type, which is not their child type.
-fn pages(seen: &Rc<PageLog>) -> impl Fn(&AppRoute, &dyn BuildContext) -> BoxedView + 'static {
-    let seen = Rc::clone(seen);
+fn pages(page_log: &Rc<PageLog>) -> impl Fn(&AppRoute, &dyn BuildContext) -> BoxedView + 'static {
+    let page_log = Rc::clone(page_log);
     move |route: &AppRoute, ctx: &dyn BuildContext| {
-        *seen.router.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
-        *seen.outer.borrow_mut() = NavigatorHandle::maybe_of(ctx);
+        *page_log.router.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+        *page_log.outer.borrow_mut() = NavigatorHandle::maybe_of(ctx);
         match route {
-            AppRoute::Home if seen.stray_outlet.get() => {
-                let counted = Rc::clone(&seen);
+            AppRoute::Home if page_log.stray_outlet.get() => {
+                let counted = Rc::clone(&page_log);
                 Outlet::new(move |_page: &SettingsRoute, _ctx: &dyn BuildContext| {
                     counted
                         .stray_outlet_pages
@@ -319,34 +323,36 @@ fn pages(seen: &Rc<PageLog>) -> impl Fn(&AppRoute, &dyn BuildContext) -> BoxedVi
             }
             AppRoute::Settings(_) | AppRoute::Other(_) | AppRoute::Org { .. } => {
                 let page = PageHandle::of(ctx).expect("a shell is a page");
-                seen.shells.borrow_mut().push((route.clone(), page));
+                page_log.shells.borrow_mut().push((route.clone(), page));
                 // The shell's layouts, by `PageLog::shell_layout`: its `Outlet`;
                 // a second `Outlet` after it, which waits; the first gone; the
                 // `Outlet` under a new parent.
-                let outlet = || Expanded::new(settings_outlet(&seen)).boxed();
+                let outlet = || Expanded::new(settings_outlet(&page_log)).boxed();
                 let sibling = || SizedBox::new(10.0, 10.0).boxed();
-                match seen.shell_layout.get() {
+                match page_log.shell_layout.get() {
                     0 => Column::new(vec![sibling(), outlet()]).boxed(),
                     1 => Column::new(vec![sibling(), outlet(), outlet()]).boxed(),
                     4 => {
-                        let leaving = || Leaving(Rc::clone(&seen)).boxed();
+                        let leaving = || Leaving(Rc::clone(&page_log)).boxed();
                         let first = Column::new(vec![leaving(), outlet(), leaving()]);
                         Column::new(vec![sibling(), Expanded::new(first).boxed(), outlet()]).boxed()
                     }
                     2 => Column::new(vec![sibling(), sibling(), outlet()]).boxed(),
                     NO_OUTLET => sibling(),
                     ADAPTIVE => {
-                        let seen = Rc::clone(&seen);
-                        LayoutBuilder::new(move |_ctx, _constraints| settings_outlet(&seen).boxed())
-                            .boxed()
+                        let page_log = Rc::clone(&page_log);
+                        LayoutBuilder::new(move |_ctx, _constraints| {
+                            settings_outlet(&page_log).boxed()
+                        })
+                        .boxed()
                     }
                     5 => Column::new(
                         (0..3)
-                            .map(|index| one_of_three(&seen, index))
+                            .map(|index| one_of_three(&page_log, index))
                             .collect::<Vec<_>>(),
                     )
                     .boxed(),
-                    _ => settings_outlet(&seen).boxed(),
+                    _ => settings_outlet(&page_log).boxed(),
                 }
             }
         }
@@ -432,15 +438,15 @@ fn open_laid_out(
     stack: Vec<AppRoute>,
     layout: u8,
 ) -> (Tester, Rc<PageLog>, Rc<ValueNotifier<u32>>) {
-    let seen = Rc::new(PageLog::default());
-    seen.shell_layout.set(layout);
+    let page_log = Rc::new(PageLog::default());
+    page_log.shell_layout.set(layout);
     let rebuild = Rc::new(ValueNotifier::new(0_u32));
     let app = {
-        let seen = Rc::clone(&seen);
+        let page_log = Rc::clone(&page_log);
         ValueListenableBuilder::new(
             Rc::clone(&rebuild) as Rc<dyn ValueListenable<u32>>,
             move |_ctx, _, _child| {
-                Router::new(AppRoute::Home, pages(&seen))
+                Router::new(AppRoute::Home, pages(&page_log))
                     .restore(Restore::new(stack.clone()))
                     .boxed()
             },
@@ -448,7 +454,7 @@ fn open_laid_out(
     };
     let mut t = Tester::mount(app);
     settle(&mut t);
-    (t, seen, rebuild)
+    (t, page_log, rebuild)
 }
 
 /// A popup that shows a square.
@@ -463,27 +469,35 @@ fn a_run_shows_one_shell_on_the_outer_navigator_and_its_entries_in_the_outlet() 
         settings(SettingsRoute::Index),
         settings(SettingsRoute::Privacy),
     ];
-    let (_t, seen, _) = open(stack.clone());
-    assert_eq!(seen.outer_pages(), 2, "Home and the Settings shell");
-    assert_eq!(seen.inner_pages(), 2, "Index and Privacy");
-    assert_eq!(seen.stack(), stack, "the Router's stack is the flat list");
+    let (_t, page_log, _) = open(stack.clone());
+    assert_eq!(page_log.outer_pages(), 2, "Home and the Settings shell");
+    assert_eq!(page_log.inner_pages(), 2, "Index and Privacy");
+    assert_eq!(
+        page_log.stack(),
+        stack,
+        "the Router's stack is the flat list"
+    );
 }
 
 #[test]
 fn pushing_a_value_that_continues_the_top_run_adds_an_inner_page() {
-    let (mut t, seen, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
-    assert_eq!(seen.inner_pages(), 1);
-    let inner = seen.inner();
-    seen.router()
+    let (mut t, page_log, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
+    assert_eq!(page_log.inner_pages(), 1);
+    let inner = page_log.inner();
+    page_log
+        .router()
         .push(settings(SettingsRoute::Privacy))
         .expect("the Router takes the push");
     settle(&mut t);
-    assert_eq!(seen.outer_pages(), 2, "the shell stays");
-    assert!(seen.inner().is_same(&inner), "the shell kept its Outlet");
-    assert_eq!(seen.inner_pages(), 2);
-    assert!(seen.built(&SettingsRoute::Privacy));
+    assert_eq!(page_log.outer_pages(), 2, "the shell stays");
+    assert!(
+        page_log.inner().is_same(&inner),
+        "the shell kept its Outlet"
+    );
+    assert_eq!(page_log.inner_pages(), 2);
+    assert!(page_log.built(&SettingsRoute::Privacy));
     assert_eq!(
-        seen.stack(),
+        page_log.stack(),
         [
             AppRoute::Home,
             settings(SettingsRoute::Index),
@@ -494,71 +508,79 @@ fn pushing_a_value_that_continues_the_top_run_adds_an_inner_page() {
 
 #[test]
 fn pushing_another_variant_starts_a_new_outer_page() {
-    let (mut t, seen, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
-    seen.router()
+    let (mut t, page_log, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
+    page_log
+        .router()
         .push(AppRoute::Login)
         .expect("the Router takes the push");
     settle(&mut t);
-    assert_eq!(seen.outer_pages(), 3, "Login is a page of its own");
+    assert_eq!(page_log.outer_pages(), 3, "Login is a page of its own");
     // A Settings value above Login is not next to the first run: it starts
     // a second one, with a shell of its own.
-    seen.router()
+    page_log
+        .router()
         .push(settings(SettingsRoute::Privacy))
         .expect("the Router takes the push");
     settle(&mut t);
-    assert_eq!(seen.outer_pages(), 4, "a second shell");
-    assert_eq!(seen.inner_pages(), 1, "the second run holds one entry");
+    assert_eq!(page_log.outer_pages(), 4, "a second shell");
+    assert_eq!(page_log.inner_pages(), 1, "the second run holds one entry");
 }
 
 #[test]
 fn two_runs_with_equal_bottoms_are_two_runs() {
     // Two runs of one variant apart: equal bottoms, two shells.
-    let (_t, seen, _) = open(vec![
+    let (_t, page_log, _) = open(vec![
         AppRoute::Home,
         settings(SettingsRoute::Index),
         AppRoute::Login,
         settings(SettingsRoute::Index),
     ]);
-    assert_eq!(seen.outer_pages(), 4);
-    assert_eq!(seen.inner_pages(), 1);
+    assert_eq!(page_log.outer_pages(), 4);
+    assert_eq!(page_log.inner_pages(), 1);
     // Adjacent entries of one variant whose prefix parameters differ.
-    let (_t, seen, _) = open(vec![
+    let (_t, page_log, _) = open(vec![
         AppRoute::Home,
         org(1, SettingsRoute::Index),
         org(2, SettingsRoute::Index),
     ]);
-    assert_eq!(seen.outer_pages(), 3, "`/org/1` and `/org/2` are two runs");
-    assert_eq!(seen.inner_pages(), 1);
+    assert_eq!(
+        page_log.outer_pages(),
+        3,
+        "`/org/1` and `/org/2` are two runs"
+    );
+    assert_eq!(page_log.inner_pages(), 1);
     // The same prefix continues the run.
-    let (mut t, seen, _) = open(vec![AppRoute::Home, org(1, SettingsRoute::Index)]);
-    seen.router()
+    let (mut t, page_log, _) = open(vec![AppRoute::Home, org(1, SettingsRoute::Index)]);
+    page_log
+        .router()
         .push(org(1, SettingsRoute::Privacy))
         .expect("the Router takes the push");
     settle(&mut t);
-    assert_eq!(seen.outer_pages(), 2, "`/org/1` continues its run");
-    assert_eq!(seen.inner_pages(), 2);
-    seen.router()
+    assert_eq!(page_log.outer_pages(), 2, "`/org/1` continues its run");
+    assert_eq!(page_log.inner_pages(), 2);
+    page_log
+        .router()
         .push(org(2, SettingsRoute::Privacy))
         .expect("the Router takes the push");
     settle(&mut t);
-    assert_eq!(seen.outer_pages(), 3, "`/org/2` starts a run");
-    assert_eq!(seen.inner_pages(), 1);
+    assert_eq!(page_log.outer_pages(), 3, "`/org/2` starts a run");
+    assert_eq!(page_log.inner_pages(), 1);
 }
 
 #[test]
 fn a_deep_link_opens_the_shell_and_the_inner_pages_in_one_frame() {
-    let seen = Rc::new(PageLog::default());
-    let router =
-        Router::from_location("/settings/privacy", pages(&seen)).expect("a location that parses");
+    let page_log = Rc::new(PageLog::default());
+    let router = Router::from_location("/settings/privacy", pages(&page_log))
+        .expect("a location that parses");
     let window = TestWindow::new(WindowSpec::new(200, 200));
     // One frame: the window has no agent, which would take a second.
     let t = Tester::mount_unobserved(router, window);
-    assert_eq!(seen.outer_pages(), 2);
-    assert_eq!(seen.inner_pages(), 2);
-    assert!(seen.built(&SettingsRoute::Index));
-    assert!(seen.built(&SettingsRoute::Privacy));
+    assert_eq!(page_log.outer_pages(), 2);
+    assert_eq!(page_log.inner_pages(), 2);
+    assert!(page_log.built(&SettingsRoute::Index));
+    assert!(page_log.built(&SettingsRoute::Privacy));
     assert_eq!(
-        seen.stack(),
+        page_log.stack(),
         [
             AppRoute::Home,
             settings(SettingsRoute::Index),
@@ -570,63 +592,63 @@ fn a_deep_link_opens_the_shell_and_the_inner_pages_in_one_frame() {
 
 #[test]
 fn popping_an_inner_page_forgets_its_entry() {
-    let (mut t, seen, _) = open(vec![
+    let (mut t, page_log, _) = open(vec![
         AppRoute::Home,
         settings(SettingsRoute::Index),
         settings(SettingsRoute::Privacy),
     ]);
-    let privacy = seen.inner_page(&SettingsRoute::Privacy);
+    let privacy = page_log.inner_page(&SettingsRoute::Privacy);
     assert_eq!(privacy.pop(), Ok(true));
     settle(&mut t);
     assert_eq!(
-        seen.stack(),
+        page_log.stack(),
         [AppRoute::Home, settings(SettingsRoute::Index)]
     );
-    assert_eq!(seen.inner_pages(), 1);
-    assert_eq!(seen.outer_pages(), 2, "the shell stays");
+    assert_eq!(page_log.inner_pages(), 1);
+    assert_eq!(page_log.outer_pages(), 2, "the shell stays");
 }
 
 #[test]
 fn a_page_pushed_into_a_run_forgets_its_entry_when_it_pops() {
-    let (mut t, seen, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
-    let router = seen.router();
+    let (mut t, page_log, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
+    let router = page_log.router();
     assert_eq!(router.push(settings(SettingsRoute::Privacy)), Ok(()));
     settle(&mut t);
-    assert!(seen.inner().pop(), "the page pops on its own navigator");
+    assert!(page_log.inner().pop(), "the page pops on its own navigator");
     settle(&mut t);
     assert_eq!(
         router.stack(),
         [AppRoute::Home, settings(SettingsRoute::Index)]
     );
-    assert_eq!(seen.inner_pages(), 1);
+    assert_eq!(page_log.inner_pages(), 1);
 }
 #[test]
 fn a_router_pop_takes_the_runs_top_entry_and_keeps_the_shell() {
-    let (mut t, seen, _) = open(vec![
+    let (mut t, page_log, _) = open(vec![
         AppRoute::Home,
         settings(SettingsRoute::Index),
         settings(SettingsRoute::Privacy),
     ]);
-    let inner = seen.inner();
-    assert_eq!(seen.router().pop(), Ok(true));
+    let inner = page_log.inner();
+    assert_eq!(page_log.router().pop(), Ok(true));
     settle(&mut t);
     assert_eq!(
-        seen.stack(),
+        page_log.stack(),
         [AppRoute::Home, settings(SettingsRoute::Index)]
     );
-    assert_eq!(seen.outer_pages(), 2, "the shell stays");
+    assert_eq!(page_log.outer_pages(), 2, "the shell stays");
     assert_eq!(inner.route_ids().len(), 1, "the Outlet's top page left");
     // The run's last entry leaves with its shell.
-    assert_eq!(seen.router().pop(), Ok(true));
+    assert_eq!(page_log.router().pop(), Ok(true));
     settle(&mut t);
-    assert_eq!(seen.stack(), [AppRoute::Home]);
-    assert_eq!(seen.outer_pages(), 1);
+    assert_eq!(page_log.stack(), [AppRoute::Home]);
+    assert_eq!(page_log.outer_pages(), 1);
 }
 
 #[test]
 fn a_router_pop_takes_a_popup_on_the_outlets_navigator_first() {
-    let (mut t, seen, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
-    let inner = seen.inner();
+    let (mut t, page_log, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
+    let inner = page_log.inner();
     drop(inner.push(popup()));
     settle(&mut t);
     assert_eq!(
@@ -634,20 +656,20 @@ fn a_router_pop_takes_a_popup_on_the_outlets_navigator_first() {
         2,
         "the popup is on the Outlet's navigator"
     );
-    assert_eq!(seen.router().pop(), Ok(true));
+    assert_eq!(page_log.router().pop(), Ok(true));
     settle(&mut t);
     assert_eq!(
-        seen.stack(),
+        page_log.stack(),
         [AppRoute::Home, settings(SettingsRoute::Index)],
         "the shell stays under a popup's pop"
     );
-    assert_eq!(seen.outer_pages(), 2);
+    assert_eq!(page_log.outer_pages(), 2);
     assert_eq!(inner.route_ids().len(), 1, "the popup left");
 }
 
 #[test]
 fn back_pops_the_run_top_entry() {
-    let (mut t, seen, _) = open(vec![
+    let (mut t, page_log, _) = open(vec![
         AppRoute::Home,
         settings(SettingsRoute::Index),
         settings(SettingsRoute::Privacy),
@@ -655,166 +677,180 @@ fn back_pops_the_run_top_entry() {
     assert!(t.platform().system_back());
     settle(&mut t);
     assert_eq!(
-        seen.stack(),
+        page_log.stack(),
         [AppRoute::Home, settings(SettingsRoute::Index)]
     );
-    assert_eq!(seen.outer_pages(), 2, "the shell stays");
-    assert_eq!(seen.inner_pages(), 1);
+    assert_eq!(page_log.outer_pages(), 2, "the shell stays");
+    assert_eq!(page_log.inner_pages(), 1);
     // The run's last entry leaves with its shell.
     assert!(t.platform().system_back());
     settle(&mut t);
-    assert_eq!(seen.stack(), [AppRoute::Home]);
-    assert_eq!(seen.outer_pages(), 1);
+    assert_eq!(page_log.stack(), [AppRoute::Home]);
+    assert_eq!(page_log.outer_pages(), 1);
 }
 
 #[test]
 fn a_page_of_a_covered_run_does_not_pop_itself() {
-    let (mut t, seen, _) = open(vec![
+    let (mut t, page_log, _) = open(vec![
         AppRoute::Home,
         settings(SettingsRoute::Index),
         settings(SettingsRoute::Privacy),
         AppRoute::Login,
     ]);
-    let privacy = seen.inner_page(&SettingsRoute::Privacy);
+    let privacy = page_log.inner_page(&SettingsRoute::Privacy);
     assert!(!privacy.is_current(), "Login covers the run's shell");
     assert_eq!(privacy.pop(), Ok(false));
     assert!(!privacy.maybe_pop());
     settle(&mut t);
-    assert_eq!(seen.stack().len(), 4, "nothing popped");
-    assert_eq!(seen.inner_pages(), 2);
+    assert_eq!(page_log.stack().len(), 4, "nothing popped");
+    assert_eq!(page_log.inner_pages(), 2);
     // Once Login leaves, the page is current again.
-    assert_eq!(seen.router().pop(), Ok(true));
+    assert_eq!(page_log.router().pop(), Ok(true));
     settle(&mut t);
     assert!(privacy.is_current());
     assert_eq!(privacy.pop(), Ok(true));
     settle(&mut t);
     assert_eq!(
-        seen.stack(),
+        page_log.stack(),
         [AppRoute::Home, settings(SettingsRoute::Index)]
     );
 }
 
 #[test]
 fn a_push_into_a_run_dismisses_the_popups_above_its_shell() {
-    let (mut t, seen, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
-    let (_, shell) = seen.top_shell();
+    let (mut t, page_log, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
+    let (_, shell) = page_log.top_shell();
     let dialog = shell.push_popup(popup()).expect("the shell is current");
     settle(&mut t);
-    assert_eq!(seen.outer_pages(), 3, "the popup is on the outer navigator");
-    seen.router()
+    assert_eq!(
+        page_log.outer_pages(),
+        3,
+        "the popup is on the outer navigator"
+    );
+    page_log
+        .router()
         .push(settings(SettingsRoute::Privacy))
         .expect("the Router takes the push");
     settle(&mut t);
-    assert_eq!(seen.outer_pages(), 2, "the popup above the shell left");
+    assert_eq!(page_log.outer_pages(), 2, "the popup above the shell left");
     assert!(dialog.is_completed());
-    assert_eq!(seen.inner_pages(), 2);
-    assert!(seen.inner_page(&SettingsRoute::Privacy).is_current());
+    assert_eq!(page_log.inner_pages(), 2);
+    assert!(page_log.inner_page(&SettingsRoute::Privacy).is_current());
 }
 
 #[test]
 fn replacing_an_inner_entry_keeps_the_shell() {
-    let (mut t, seen, _) = open(vec![
+    let (mut t, page_log, _) = open(vec![
         AppRoute::Home,
         settings(SettingsRoute::Index),
         settings(SettingsRoute::Privacy),
     ]);
-    let inner = seen.inner();
-    let (_, shell) = seen.top_shell();
-    seen.router()
+    let inner = page_log.inner();
+    let (_, shell) = page_log.top_shell();
+    page_log
+        .router()
         .replace(settings(SettingsRoute::Security))
         .expect("the Router takes the replacement");
     settle(&mut t);
     assert_eq!(
-        seen.stack(),
+        page_log.stack(),
         [
             AppRoute::Home,
             settings(SettingsRoute::Index),
             settings(SettingsRoute::Security)
         ]
     );
-    assert_eq!(seen.outer_pages(), 2);
-    assert!(seen.inner().is_same(&inner), "the shell kept its Outlet");
-    assert_eq!(seen.inner_pages(), 2);
-    assert!(seen.built(&SettingsRoute::Security));
-    assert_eq!(seen.top_shell().1, shell, "the shell page stays");
+    assert_eq!(page_log.outer_pages(), 2);
+    assert!(
+        page_log.inner().is_same(&inner),
+        "the shell kept its Outlet"
+    );
+    assert_eq!(page_log.inner_pages(), 2);
+    assert!(page_log.built(&SettingsRoute::Security));
+    assert_eq!(page_log.top_shell().1, shell, "the shell page stays");
 }
 
 #[test]
 fn replacing_the_top_run_with_a_value_of_the_run_below_joins_it() {
-    let (mut t, seen, _) = open(vec![
+    let (mut t, page_log, _) = open(vec![
         AppRoute::Home,
         settings(SettingsRoute::Index),
         other(),
     ]);
-    let (settings_shell, _) = seen.shells.borrow()[0].clone();
+    let (settings_shell, _) = page_log.shells.borrow()[0].clone();
     assert_eq!(settings_shell, settings(SettingsRoute::Index));
-    assert_eq!(seen.outer_pages(), 3);
-    let inner = seen.inner();
-    seen.router()
+    assert_eq!(page_log.outer_pages(), 3);
+    let inner = page_log.inner();
+    page_log
+        .router()
         .replace(settings(SettingsRoute::Privacy))
         .expect("the Router takes the replacement");
     settle(&mut t);
     assert_eq!(
-        seen.stack(),
+        page_log.stack(),
         [
             AppRoute::Home,
             settings(SettingsRoute::Index),
             settings(SettingsRoute::Privacy)
         ]
     );
-    assert_eq!(seen.outer_pages(), 2, "the upper shell left");
+    assert_eq!(page_log.outer_pages(), 2, "the upper shell left");
     assert!(
-        seen.inner().is_same(&inner),
+        page_log.inner().is_same(&inner),
         "the lower shell kept its Outlet"
     );
-    assert_eq!(seen.inner_pages(), 2);
+    assert_eq!(page_log.inner_pages(), 2);
 }
 
 #[test]
 fn replacing_a_runs_bottom_entry_replaces_its_shell() {
-    let (mut t, seen, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
-    let (_, old_shell) = seen.top_shell();
-    let inner = seen.inner();
-    seen.router()
+    let (mut t, page_log, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
+    let (_, old_shell) = page_log.top_shell();
+    let inner = page_log.inner();
+    page_log
+        .router()
         .replace(settings(SettingsRoute::Privacy))
         .expect("the Router takes the replacement");
     settle(&mut t);
     assert_eq!(
-        seen.stack(),
+        page_log.stack(),
         [AppRoute::Home, settings(SettingsRoute::Privacy)]
     );
-    let (route, shell) = seen.top_shell();
+    let (route, shell) = page_log.top_shell();
     assert_eq!(
         route,
         settings(SettingsRoute::Privacy),
         "the shell is built from the run's new bottom entry"
     );
     assert_ne!(shell, old_shell, "a new shell page");
-    assert!(!seen.inner().is_same(&inner), "the new shell's Outlet");
-    assert_eq!(seen.outer_pages(), 2);
-    assert_eq!(seen.inner_pages(), 1);
+    assert!(!page_log.inner().is_same(&inner), "the new shell's Outlet");
+    assert_eq!(page_log.outer_pages(), 2);
+    assert_eq!(page_log.inner_pages(), 1);
 }
 
 #[test]
 fn a_go_that_leaves_a_run_moves_both_navigators() {
-    let (mut t, seen, _) = open(vec![
+    let (mut t, page_log, _) = open(vec![
         AppRoute::Home,
         settings(SettingsRoute::Index),
         settings(SettingsRoute::Privacy),
     ]);
-    let inner = seen.inner();
-    seen.router().go("/settings").expect("the location parses");
+    let inner = page_log.inner();
+    page_log
+        .router()
+        .go("/settings")
+        .expect("the location parses");
     settle(&mut t);
     assert_eq!(
-        seen.stack(),
+        page_log.stack(),
         [AppRoute::Home, settings(SettingsRoute::Index)]
     );
-    assert_eq!(seen.outer_pages(), 2, "the shell stays");
+    assert_eq!(page_log.outer_pages(), 2, "the shell stays");
     assert_eq!(inner.route_ids().len(), 1);
-    seen.router().go("/login").expect("the location parses");
+    page_log.router().go("/login").expect("the location parses");
     settle(&mut t);
-    assert_eq!(seen.stack(), [AppRoute::Home, AppRoute::Login]);
-    assert_eq!(seen.outer_pages(), 2, "the shell left with its run");
+    assert_eq!(page_log.stack(), [AppRoute::Home, AppRoute::Login]);
+    assert_eq!(page_log.outer_pages(), 2, "the shell left with its run");
 }
 
 #[test]
@@ -824,8 +860,8 @@ fn a_go_whose_page_fails_to_build_changes_nothing() {
         settings(SettingsRoute::Index),
         settings(SettingsRoute::Privacy),
     ];
-    let (mut t, seen, _) = open(stack.clone());
-    let router = seen.router();
+    let (mut t, page_log, _) = open(stack.clone());
+    let router = page_log.router();
     LIT.set(true);
     let failed = flui_foundation::panic::catch(|| router.go("/boom/1"));
     LIT.set(false);
@@ -836,21 +872,21 @@ fn a_go_whose_page_fails_to_build_changes_nothing() {
         "/settings/privacy"
     );
     settle(&mut t);
-    assert_eq!(seen.outer_pages(), 2);
-    assert_eq!(seen.inner_pages(), 2);
+    assert_eq!(page_log.outer_pages(), 2);
+    assert_eq!(page_log.inner_pages(), 2);
     assert_eq!(router.pop(), Ok(true), "the next pop works");
     settle(&mut t);
     assert_eq!(
         router.stack(),
         [AppRoute::Home, settings(SettingsRoute::Index)]
     );
-    assert_eq!(seen.inner_pages(), 1);
+    assert_eq!(page_log.inner_pages(), 1);
 }
 
 #[test]
 fn a_push_into_a_run_no_outlet_placed_yet_resolves_to_its_value() {
-    let (mut t, seen, _) = open(vec![AppRoute::Home]);
-    let router = seen.router();
+    let (mut t, page_log, _) = open(vec![AppRoute::Home]);
+    let router = page_log.router();
     router
         .push(settings(SettingsRoute::Index))
         .expect("the Router takes the push");
@@ -869,50 +905,54 @@ fn a_push_into_a_run_no_outlet_placed_yet_resolves_to_its_value() {
         "the entry owns the result, whether a page showed it or not"
     );
     settle(&mut t);
-    assert_eq!(seen.outer_pages(), 2, "the shell stays");
-    assert_eq!(seen.inner_pages(), 1, "Index alone is placed");
+    assert_eq!(page_log.outer_pages(), 2, "the shell stays");
+    assert_eq!(page_log.inner_pages(), 1, "Index alone is placed");
     // The run's last entry leaves with its shell.
     assert_eq!(router.pop(), Ok(true));
     settle(&mut t);
     assert_eq!(router.stack(), [AppRoute::Home]);
-    assert_eq!(seen.outer_pages(), 1);
+    assert_eq!(page_log.outer_pages(), 1);
 }
 
 #[test]
 fn a_run_left_while_its_outlet_is_mounted_starts_again_with_a_new_one() {
-    let (mut t, seen, _) = open(vec![
+    let (mut t, page_log, _) = open(vec![
         AppRoute::Home,
         settings(SettingsRoute::Index),
         settings(SettingsRoute::Privacy),
     ]);
-    let old = seen.inner();
-    seen.router().go("/login").expect("the location parses");
+    let old = page_log.inner();
+    page_log.router().go("/login").expect("the location parses");
     settle(&mut t);
-    assert_eq!(seen.stack(), [AppRoute::Home, AppRoute::Login]);
-    assert_eq!(seen.outer_pages(), 2);
-    seen.router()
+    assert_eq!(page_log.stack(), [AppRoute::Home, AppRoute::Login]);
+    assert_eq!(page_log.outer_pages(), 2);
+    page_log
+        .router()
         .push(settings(SettingsRoute::Security))
         .expect("the Router takes the push");
     settle(&mut t);
-    assert_eq!(seen.outer_pages(), 3);
-    assert!(!seen.inner().is_same(&old), "the new run's Outlet");
-    assert_eq!(seen.inner_pages(), 1);
+    assert_eq!(page_log.outer_pages(), 3);
+    assert!(!page_log.inner().is_same(&old), "the new run's Outlet");
+    assert_eq!(page_log.inner_pages(), 1);
 }
 
 #[test]
 fn an_outlet_takes_a_new_page_function_to_its_pages() {
-    let (mut t, seen, rebuild) = open(vec![
+    let (mut t, page_log, rebuild) = open(vec![
         AppRoute::Home,
         settings(SettingsRoute::Index),
         settings(SettingsRoute::Privacy),
     ]);
-    let inner = seen.inner();
-    seen.inner_pages.borrow_mut().clear();
-    seen.generation.set(1);
+    let inner = page_log.inner();
+    page_log.inner_pages.borrow_mut().clear();
+    page_log.generation.set(1);
     rebuild.notify();
     settle(&mut t);
-    assert!(seen.inner().is_same(&inner), "the Outlet kept its state");
-    let pages = seen.inner_pages.borrow();
+    assert!(
+        page_log.inner().is_same(&inner),
+        "the Outlet kept its state"
+    );
+    let pages = page_log.inner_pages.borrow();
     for route in [SettingsRoute::Index, SettingsRoute::Privacy] {
         assert!(
             pages
@@ -925,68 +965,76 @@ fn an_outlet_takes_a_new_page_function_to_its_pages() {
 
 #[test]
 fn an_outlet_remounted_places_its_run() {
-    let (mut t, seen, rebuild) = open(vec![
+    let (mut t, page_log, rebuild) = open(vec![
         AppRoute::Home,
         settings(SettingsRoute::Index),
         settings(SettingsRoute::Privacy),
     ]);
-    let old = seen.inner();
+    let old = page_log.inner();
     // A second `Outlet` mounts while the first shows the run: it waits.
-    seen.shell_layout.set(1);
+    page_log.shell_layout.set(1);
     rebuild.notify();
     settle(&mut t);
-    assert!(seen.inner().is_same(&old), "the first Outlet keeps the run");
-    assert_eq!(seen.inner_pages(), 2);
-    seen.inner_pages.borrow_mut().clear();
-    seen.inner.borrow_mut().clear();
+    assert!(
+        page_log.inner().is_same(&old),
+        "the first Outlet keeps the run"
+    );
+    assert_eq!(page_log.inner_pages(), 2);
+    page_log.inner_pages.borrow_mut().clear();
+    page_log.inner.borrow_mut().clear();
     // The first leaves: the run passes to the one that waits.
-    seen.shell_layout.set(2);
+    page_log.shell_layout.set(2);
     rebuild.notify();
     settle(&mut t);
-    assert!(seen.built(&SettingsRoute::Index));
-    assert!(seen.built(&SettingsRoute::Privacy));
-    assert!(!seen.inner().is_same(&old), "the second Outlet");
-    assert_eq!(seen.inner_pages(), 2, "the second Outlet shows the run");
-    seen.router()
+    assert!(page_log.built(&SettingsRoute::Index));
+    assert!(page_log.built(&SettingsRoute::Privacy));
+    assert!(!page_log.inner().is_same(&old), "the second Outlet");
+    assert_eq!(page_log.inner_pages(), 2, "the second Outlet shows the run");
+    page_log
+        .router()
         .push(settings(SettingsRoute::Security))
         .expect("the Router takes the push");
     settle(&mut t);
-    assert_eq!(seen.inner_pages(), 3, "a push lands on the second Outlet");
-    assert_eq!(seen.outer_pages(), 2);
+    assert_eq!(
+        page_log.inner_pages(),
+        3,
+        "a push lands on the second Outlet"
+    );
+    assert_eq!(page_log.outer_pages(), 2);
 }
 
 #[test]
 fn an_outlet_replaced_in_one_build_keeps_its_run_shown() {
-    let (mut t, seen, rebuild) = open(vec![
+    let (mut t, page_log, rebuild) = open(vec![
         AppRoute::Home,
         settings(SettingsRoute::Index),
         settings(SettingsRoute::Privacy),
     ]);
-    let old = seen.inner();
-    seen.inner.borrow_mut().clear();
-    seen.shell_layout.set(3);
+    let old = page_log.inner();
+    page_log.inner.borrow_mut().clear();
+    page_log.shell_layout.set(3);
     rebuild.notify();
     settle(&mut t);
-    assert!(!seen.inner().is_same(&old), "the new Outlet");
-    assert_eq!(seen.inner_pages(), 2, "the new Outlet shows the run");
+    assert!(!page_log.inner().is_same(&old), "the new Outlet");
+    assert_eq!(page_log.inner_pages(), 2, "the new Outlet shows the run");
 }
 
 #[test]
 fn a_result_outlives_the_outlet_that_showed_its_page() {
-    let (mut t, seen, rebuild) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
-    let result = seen
+    let (mut t, page_log, rebuild) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
+    let result = page_log
         .router()
         .push_for_result::<i32>(settings(SettingsRoute::Privacy))
         .expect("the Router takes the push");
     settle(&mut t);
-    let old = seen.inner();
-    seen.inner.borrow_mut().clear();
-    seen.shell_layout.set(3);
+    let old = page_log.inner();
+    page_log.inner.borrow_mut().clear();
+    page_log.shell_layout.set(3);
     rebuild.notify();
     settle(&mut t);
-    assert!(!seen.inner().is_same(&old), "the new Outlet");
+    assert!(!page_log.inner().is_same(&old), "the new Outlet");
     assert_eq!(result.try_take(), None, "its entry is on the stack");
-    assert_eq!(seen.router().pop_with(42_i32), Ok(true));
+    assert_eq!(page_log.router().pop_with(42_i32), Ok(true));
     settle(&mut t);
     assert_eq!(result.try_take(), Some(Some(42)));
 }
@@ -1007,8 +1055,8 @@ fn a_waker_of_a_pages_result_may_navigate() {
                 .expect("a waker may navigate");
         }
     }
-    let (mut t, seen, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
-    let router = seen.router();
+    let (mut t, page_log, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
+    let router = page_log.router();
     let result = router
         .push_for_result::<i32>(settings(SettingsRoute::Privacy))
         .expect("the Router takes the push");
@@ -1026,14 +1074,18 @@ fn a_waker_of_a_pages_result_may_navigate() {
     );
     settle(&mut t);
     assert_eq!(
-        seen.stack(),
+        page_log.stack(),
         [
             AppRoute::Home,
             settings(SettingsRoute::Index),
             settings(SettingsRoute::Security)
         ]
     );
-    assert_eq!(seen.inner_pages(), 2, "the page the waker pushed is shown");
+    assert_eq!(
+        page_log.inner_pages(),
+        2,
+        "the page the waker pushed is shown"
+    );
 }
 
 #[test]
@@ -1059,8 +1111,8 @@ fn a_value_nobody_awaits_drops_once_its_page_has_left() {
         ),
     ];
     for (pushed, placed, left) in cases {
-        let (mut t, seen, _) = open(vec![AppRoute::Home]);
-        let router = seen.router();
+        let (mut t, page_log, _) = open(vec![AppRoute::Home]);
+        let router = page_log.router();
         for route in &pushed {
             router.push(route.clone()).expect("the Router takes it");
             if placed {
@@ -1084,33 +1136,34 @@ fn a_value_nobody_awaits_drops_once_its_page_has_left() {
 
 #[test]
 fn a_run_handed_over_while_a_page_fails_to_build_is_whole_after_the_next_edit() {
-    let (mut t, seen, rebuild) = open(vec![
+    let (mut t, page_log, rebuild) = open(vec![
         AppRoute::Home,
         settings(SettingsRoute::Index),
         settings(SettingsRoute::Note { fuse: Fuse(1) }),
     ]);
-    seen.shell_layout.set(1);
+    page_log.shell_layout.set(1);
     rebuild.notify();
     settle(&mut t);
-    seen.inner.borrow_mut().clear();
-    seen.shell_layout.set(2);
+    page_log.inner.borrow_mut().clear();
+    page_log.shell_layout.set(2);
     rebuild.notify();
     LIT.set(true);
     let _handed = flui_foundation::panic::catch(|| t.pump());
     LIT.set(false);
     settle(&mut t);
-    seen.router()
+    page_log
+        .router()
         .push(settings(SettingsRoute::Security))
         .expect("the Router takes the push");
     settle(&mut t);
-    assert!(seen.built(&SettingsRoute::Security));
-    assert_eq!(seen.inner_pages(), 3, "the second Outlet shows the run");
+    assert!(page_log.built(&SettingsRoute::Security));
+    assert_eq!(page_log.inner_pages(), 3, "the second Outlet shows the run");
 }
 
 #[test]
 fn a_go_whose_route_navigates_while_its_page_is_built_keeps_its_run_shown() {
-    let (mut t, seen, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
-    let router = seen.router();
+    let (mut t, page_log, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
+    let router = page_log.router();
     DETOUR.set(Some(to_login(&router)));
     router
         .go("/settings/note/1")
@@ -1126,15 +1179,15 @@ fn a_go_whose_route_navigates_while_its_page_is_built_keeps_its_run_shown() {
     settle(&mut t);
     assert_eq!(router.stack().len(), entries + 1);
     assert!(
-        seen.inner_page(&SettingsRoute::Security).is_current(),
+        page_log.inner_page(&SettingsRoute::Security).is_current(),
         "the run's Outlet shows the push"
     );
 }
 
 #[test]
 fn a_push_whose_route_leaves_the_run_while_its_page_is_built_starts_a_run() {
-    let (mut t, seen, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
-    let router = seen.router();
+    let (mut t, page_log, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
+    let router = page_log.router();
     let note = SettingsRoute::Note { fuse: Fuse(1) };
     DETOUR.set(Some(to_login(&router)));
     router
@@ -1144,17 +1197,17 @@ fn a_push_whose_route_leaves_the_run_while_its_page_is_built_starts_a_run() {
     settle(&mut t);
     assert_eq!(router.stack().last(), Some(&settings(note.clone())));
     assert_eq!(
-        seen.outer_pages(),
+        page_log.outer_pages(),
         router.stack().len(),
         "the detour's pages and a shell of the value's own"
     );
-    assert!(seen.inner_page(&note).is_current());
+    assert!(page_log.inner_page(&note).is_current());
 }
 
 #[test]
 fn a_push_whose_route_opens_an_equal_run_while_its_page_is_built_joins_it() {
-    let (mut t, seen, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
-    let router = seen.router();
+    let (mut t, page_log, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
+    let router = page_log.router();
     let note = SettingsRoute::Note { fuse: Fuse(1) };
     let detour = router.clone();
     DETOUR.set(Some(Box::new(move || {
@@ -1176,8 +1229,8 @@ fn a_push_whose_route_opens_an_equal_run_while_its_page_is_built_joins_it() {
             settings(note),
         ]
     );
-    assert_eq!(seen.outer_pages(), 3, "one shell shows both values");
-    assert_eq!(seen.inner_pages(), 2);
+    assert_eq!(page_log.outer_pages(), 3, "one shell shows both values");
+    assert_eq!(page_log.inner_pages(), 2);
 }
 
 /// An edit of the Router.
@@ -1196,7 +1249,7 @@ fn an_edit_before_a_waiting_outlet_mounts_moves_the_runs_entries() {
         }),
     ];
     for (name, edit) in edits {
-        let (mut t, seen, rebuild) = open_laid_out(
+        let (mut t, page_log, rebuild) = open_laid_out(
             vec![
                 AppRoute::Home,
                 settings(SettingsRoute::Index),
@@ -1204,20 +1257,20 @@ fn an_edit_before_a_waiting_outlet_mounts_moves_the_runs_entries() {
             ],
             4,
         );
-        seen.inner.borrow_mut().clear();
+        page_log.inner.borrow_mut().clear();
         // The first `Outlet` leaves in the frame that rebuilds the shell, and
         // the edit comes as it does, before the waiting one has built.
-        seen.shell_layout.set(2);
-        let router = seen.router();
-        *seen.on_outlet_gone.borrow_mut() = Some(Box::new(move || edit(&router)));
+        page_log.shell_layout.set(2);
+        let router = page_log.router();
+        *page_log.on_outlet_gone.borrow_mut() = Some(Box::new(move || edit(&router)));
         rebuild.notify();
         settle(&mut t);
         assert!(
-            seen.on_outlet_gone.borrow().is_none(),
+            page_log.on_outlet_gone.borrow().is_none(),
             "{name}: the edit ran"
         );
-        assert_eq!(seen.outer_pages(), 2, "{name}: the shell stays");
-        let entries = seen.stack().len() - 1;
+        assert_eq!(page_log.outer_pages(), 2, "{name}: the shell stays");
+        let entries = page_log.stack().len() - 1;
         assert_eq!(
             entries,
             match name {
@@ -1228,7 +1281,7 @@ fn an_edit_before_a_waiting_outlet_mounts_moves_the_runs_entries() {
             "{name}"
         );
         assert_eq!(
-            seen.inner_pages(),
+            page_log.inner_pages(),
             entries,
             "{name}: the waiting Outlet shows the run as it is now"
         );
@@ -1237,8 +1290,8 @@ fn an_edit_before_a_waiting_outlet_mounts_moves_the_runs_entries() {
 
 #[test]
 fn an_outlet_whose_page_fails_to_build_hands_its_run_back() {
-    let (mut t, seen, rebuild) = open(vec![AppRoute::Home]);
-    let router = seen.router();
+    let (mut t, page_log, rebuild) = open(vec![AppRoute::Home]);
+    let router = page_log.router();
     router
         .go("/settings/note/1")
         .expect("the location is a route");
@@ -1246,26 +1299,26 @@ fn an_outlet_whose_page_fails_to_build_hands_its_run_back() {
     let _mounted = flui_foundation::panic::catch(|| t.pump());
     LIT.set(false);
     // Another `Outlet` in its place finds the run free.
-    seen.shell_layout.set(3);
+    page_log.shell_layout.set(3);
     rebuild.notify();
     settle(&mut t);
     assert_eq!(router.stack().len(), 3);
-    assert_eq!(seen.inner_pages(), 2, "the new Outlet shows the run");
+    assert_eq!(page_log.inner_pages(), 2, "the new Outlet shows the run");
 }
 
 #[test]
 fn a_popup_that_navigates_as_an_edit_dismisses_it_is_followed() {
-    let (mut t, seen, _) = open(vec![
+    let (mut t, page_log, _) = open(vec![
         AppRoute::Home,
         settings(SettingsRoute::Index),
         settings(SettingsRoute::Privacy),
     ]);
-    let router = seen.router();
+    let router = page_log.router();
     let navigates = {
         let router = router.clone();
         Rc::new(move || assert_eq!(router.go("/settings"), Ok(())))
     };
-    drop(seen.inner().push(PopupRoute::<()>::new(
+    drop(page_log.inner().push(PopupRoute::<()>::new(
         move |_ctx, _animation, _secondary| {
             let navigates = Rc::clone(&navigates);
             PopScope::new(SizedBox::new(10.0, 10.0))
@@ -1282,7 +1335,7 @@ fn a_popup_that_navigates_as_an_edit_dismisses_it_is_followed() {
         [AppRoute::Home, settings(SettingsRoute::Index)],
         "the navigation made last stands"
     );
-    assert_eq!(seen.inner_pages(), 1, "the Outlet shows it");
+    assert_eq!(page_log.inner_pages(), 1, "the Outlet shows it");
 }
 
 #[test]
@@ -1397,68 +1450,71 @@ fn an_outlet_moved_out_of_its_shell_hands_its_run_back() {
 
 #[test]
 fn waiting_outlets_take_the_run_over_newest_first() {
-    let (mut t, seen, _) = open(vec![AppRoute::Home]);
-    seen.shell_layout.set(5);
-    *seen.shown.borrow_mut() = vec![0, 1, 2];
-    seen.router()
+    let (mut t, page_log, _) = open(vec![AppRoute::Home]);
+    page_log.shell_layout.set(5);
+    *page_log.shown.borrow_mut() = vec![0, 1, 2];
+    page_log
+        .router()
         .push(settings(SettingsRoute::Index))
         .expect("the Router takes the push");
     settle(&mut t);
-    let mut shown_by = vec![seen.inner()];
+    let mut shown_by = vec![page_log.inner()];
     // Each leaves alone: nothing but the hand-over builds the ones that wait.
     for left in [vec![1, 2], vec![1]] {
-        seen.inner.borrow_mut().clear();
-        *seen.shown.borrow_mut() = left;
-        seen.shown_changed.notify_listeners();
+        page_log.inner.borrow_mut().clear();
+        *page_log.shown.borrow_mut() = left;
+        page_log.shown_changed.notify_listeners();
         settle(&mut t);
-        assert_eq!(seen.inner_pages(), 1, "the next Outlet shows the run");
-        shown_by.push(seen.inner());
+        assert_eq!(page_log.inner_pages(), 1, "the next Outlet shows the run");
+        shown_by.push(page_log.inner());
     }
     assert!(!shown_by[1].is_same(&shown_by[0]) && !shown_by[2].is_same(&shown_by[1]));
-    seen.router()
+    page_log
+        .router()
         .push(settings(SettingsRoute::Privacy))
         .expect("the Router takes the push");
     settle(&mut t);
-    assert!(seen.inner().is_same(&shown_by[2]), "the last one left");
-    assert_eq!(seen.inner_pages(), 2);
+    assert!(page_log.inner().is_same(&shown_by[2]), "the last one left");
+    assert_eq!(page_log.inner_pages(), 2);
 }
 
 #[test]
 fn an_outlet_mounted_in_a_shell_that_leaves_shows_nothing() {
-    let (mut t, seen, rebuild) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
-    assert_eq!(seen.router().pop(), Ok(true));
+    let (mut t, page_log, rebuild) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
+    assert_eq!(page_log.router().pop(), Ok(true));
     // The shell is still running its exit when it gets a new `Outlet`.
     t.pump_for(FRAME);
-    seen.inner_pages.borrow_mut().clear();
-    seen.shells.borrow_mut().clear();
-    seen.shell_layout.set(3);
+    page_log.inner_pages.borrow_mut().clear();
+    page_log.shells.borrow_mut().clear();
+    page_log.shell_layout.set(3);
     rebuild.notify();
     t.pump_for(FRAME);
-    assert_eq!(seen.shells.borrow().len(), 1, "the leaving shell built");
-    assert!(seen.inner_pages.borrow().is_empty(), "its run has left");
+    assert_eq!(page_log.shells.borrow().len(), 1, "the leaving shell built");
+    assert!(page_log.inner_pages.borrow().is_empty(), "its run has left");
     settle(&mut t);
-    assert_eq!(seen.outer_pages(), 1);
+    assert_eq!(page_log.outer_pages(), 1);
 }
 
 #[test]
 fn replacing_the_page_above_a_run_of_several_entries_keeps_the_run() {
-    let (mut t, seen, _) = open(vec![
+    let (mut t, page_log, _) = open(vec![
         AppRoute::Home,
         settings(SettingsRoute::Index),
         settings(SettingsRoute::Privacy),
         AppRoute::Login,
     ]);
     // A popup of the covered run belongs to it, and stays.
-    let inner = seen.inner();
+    let inner = page_log.inner();
     drop(inner.push(popup()));
     settle(&mut t);
     assert_eq!(inner.route_ids().len(), 3);
-    seen.router()
+    page_log
+        .router()
         .replace(org(1, SettingsRoute::Index))
         .expect("the Router takes the replacement");
     settle(&mut t);
-    assert_eq!(seen.stack().len(), 4);
-    assert_eq!(seen.outer_pages(), 3, "Home and a shell for each run");
+    assert_eq!(page_log.stack().len(), 4);
+    assert_eq!(page_log.outer_pages(), 3, "Home and a shell for each run");
     assert_eq!(
         inner.route_ids().len(),
         3,
@@ -1473,9 +1529,10 @@ fn fails() {
 
 /// Go from Privacy to a note while a popup above Privacy panics as it is
 /// dismissed: the entries have moved and the `Outlet`'s pages have not.
-fn go_cut_short(seen: &Rc<PageLog>, t: &mut Tester) {
+fn go_cut_short(page_log: &Rc<PageLog>, t: &mut Tester) {
     drop(
-        seen.inner()
+        page_log
+            .inner()
             .push(PopupRoute::<()>::new(|_ctx, _animation, _secondary| {
                 PopScope::new(SizedBox::new(10.0, 10.0))
                     .on_pop_invoked(|_ctx, _| fails())
@@ -1483,12 +1540,12 @@ fn go_cut_short(seen: &Rc<PageLog>, t: &mut Tester) {
             })),
     );
     settle(t);
-    let router = seen.router();
+    let router = page_log.router();
     let gone = flui_foundation::panic::catch(|| router.go("/settings/note/1"));
     assert!(gone.is_err(), "the popup's panic reaches the caller");
     let note = SettingsRoute::Note { fuse: Fuse(1) };
     assert_eq!(router.stack().last(), Some(&settings(note.clone())));
-    assert!(!seen.built(&note));
+    assert!(!page_log.built(&note));
 }
 
 /// A popup whose code panics with `failure`, if there is one, as it is
@@ -1534,12 +1591,12 @@ fn a_popup_that_fails_as_an_edit_dismisses_it_keeps_none_of_the_others() {
         }),
     ];
     for (name, inside, above, left, edit) in edits {
-        let (mut t, seen, _) = open(vec![
+        let (mut t, page_log, _) = open(vec![
             AppRoute::Home,
             settings(SettingsRoute::Index),
             settings(SettingsRoute::Privacy),
         ]);
-        let (outer, inner) = (seen.outer(), seen.inner());
+        let (outer, inner) = (page_log.outer(), page_log.inner());
         for &failure in inside {
             drop(inner.push(popup_that(failure)));
         }
@@ -1547,7 +1604,7 @@ fn a_popup_that_fails_as_an_edit_dismisses_it_keeps_none_of_the_others() {
             drop(outer.push(popup_that(failure)));
         }
         settle(&mut t);
-        let router = seen.router();
+        let router = page_log.router();
         let gone = flui_foundation::panic::catch(|| edit(&router));
         let failure = gone.expect_err("the panic reaches the caller");
         assert_eq!(failure.payload().downcast_ref(), Some(&"first"), "{name}");
@@ -1559,8 +1616,8 @@ fn a_popup_that_fails_as_an_edit_dismisses_it_keeps_none_of_the_others() {
 
 #[test]
 fn a_go_takes_the_popups_under_a_page_that_leaves_though_they_fail() {
-    let (mut t, seen, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
-    let (inner, router) = (seen.inner(), seen.router());
+    let (mut t, page_log, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
+    let (inner, router) = (page_log.inner(), page_log.router());
     // The upper one shows another before it fails.
     drop(inner.push(popup_that(None)));
     let shows = inner.clone();
@@ -1599,39 +1656,43 @@ fn an_edit_ends_the_go_a_panic_cut_short_first() {
         ("pop", |router| assert_eq!(router.pop(), Ok(true))),
     ];
     for (name, edit) in edits {
-        let (mut t, seen, _) = open(vec![
+        let (mut t, page_log, _) = open(vec![
             AppRoute::Home,
             settings(SettingsRoute::Index),
             settings(SettingsRoute::Privacy),
         ]);
-        go_cut_short(&seen, &mut t);
-        edit(&seen.router());
+        go_cut_short(&page_log, &mut t);
+        edit(&page_log.router());
         settle(&mut t);
-        let entries = seen.stack().len() - 1;
-        assert_eq!(seen.outer_pages(), 2, "{name}");
-        assert_eq!(seen.inner_pages(), entries, "{name}: a page for each entry");
+        let entries = page_log.stack().len() - 1;
+        assert_eq!(page_log.outer_pages(), 2, "{name}");
+        assert_eq!(
+            page_log.inner_pages(),
+            entries,
+            "{name}: a page for each entry"
+        );
         if name == "push" {
             assert_eq!(entries, 3);
             // Uncovered, the entry the cut `go` made shows its page.
-            assert_eq!(seen.router().pop(), Ok(true));
+            assert_eq!(page_log.router().pop(), Ok(true));
             settle(&mut t);
-            assert!(seen.inner_page(&note).is_current());
+            assert!(page_log.inner_page(&note).is_current());
         } else {
             assert_eq!(entries, 1);
-            assert!(seen.inner_page(&SettingsRoute::Index).is_current());
+            assert!(page_log.inner_page(&SettingsRoute::Index).is_current());
         }
     }
 }
 
 #[test]
 fn a_page_built_late_whose_route_navigates_shows_the_last_navigation() {
-    let (mut t, seen, _) = open(vec![
+    let (mut t, page_log, _) = open(vec![
         AppRoute::Home,
         settings(SettingsRoute::Index),
         settings(SettingsRoute::Privacy),
     ]);
-    go_cut_short(&seen, &mut t);
-    let router = seen.router();
+    go_cut_short(&page_log, &mut t);
+    let router = page_log.router();
     // The next edit builds the note's page first, whose route replaces it.
     let detour = router.clone();
     DETOUR.set(Some(Box::new(move || {
@@ -1641,17 +1702,17 @@ fn a_page_built_late_whose_route_navigates_shows_the_last_navigation() {
     assert!(DETOUR.take().is_none(), "the page's code navigated");
     settle(&mut t);
     let stack = router.stack();
-    assert_eq!(seen.inner_pages(), stack.len() - 1, "{stack:?}");
+    assert_eq!(page_log.inner_pages(), stack.len() - 1, "{stack:?}");
     let AppRoute::Settings(top) = stack.last().expect("the stack holds a page") else {
         panic!("the run stays on top: {stack:?}");
     };
-    assert!(seen.inner_page(top).is_current(), "{stack:?}");
+    assert!(page_log.inner_page(top).is_current(), "{stack:?}");
 }
 
 #[test]
 fn a_result_of_an_entry_no_outlet_placed_waits_for_that_entry_to_leave() {
-    let (mut t, seen, _) = open(vec![AppRoute::Home]);
-    let router = seen.router();
+    let (mut t, page_log, _) = open(vec![AppRoute::Home]);
+    let router = page_log.router();
     let push = |route| {
         router
             .push_for_result::<i32>(settings(route))
@@ -1677,15 +1738,15 @@ fn a_result_of_an_entry_no_outlet_placed_waits_for_that_entry_to_leave() {
     let unplaced = router
         .push_for_result::<i32>(org(1, SettingsRoute::Privacy))
         .expect("the Router takes the push");
-    assert!(seen.outer().pop());
+    assert!(page_log.outer().pop());
     assert_eq!(unplaced.try_take(), Some(None), "its run has left");
     drop(other);
 }
 
 #[test]
 fn a_result_of_an_entry_no_outlet_placed_ends_when_the_router_unmounts() {
-    let (t, seen, _) = open(vec![AppRoute::Home]);
-    let router = seen.router();
+    let (t, page_log, _) = open(vec![AppRoute::Home]);
+    let router = page_log.router();
     assert_eq!(router.push(settings(SettingsRoute::Index)), Ok(()));
     let privacy = router
         .push_for_result::<i32>(settings(SettingsRoute::Privacy))
@@ -1698,8 +1759,8 @@ fn a_result_of_an_entry_no_outlet_placed_ends_when_the_router_unmounts() {
 }
 #[test]
 fn a_go_to_the_stack_shown_tells_nobody() {
-    let (mut t, seen, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
-    let router = seen.router();
+    let (mut t, page_log, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
+    let router = page_log.router();
     let told = Rc::new(Cell::new(0));
     let _listening = {
         let told = Rc::clone(&told);
@@ -1732,8 +1793,8 @@ fn a_push_whose_route_moves_the_stack_at_every_build_is_placed() {
     }
     let run = || settings(SettingsRoute::Index);
     let stack = vec![run(), AppRoute::Login, run(), AppRoute::Login, run()];
-    let (mut t, seen, _) = open(stack);
-    let router = seen.router();
+    let (mut t, page_log, _) = open(stack);
+    let router = page_log.router();
     let printed = Rc::new(Cell::new(0));
     DETOUR.set(Some(uncovers(router.clone(), Rc::clone(&printed))));
     let note = settings(SettingsRoute::Note { fuse: Fuse(1) });
@@ -1743,7 +1804,7 @@ fn a_push_whose_route_moves_the_stack_at_every_build_is_placed() {
     settle(&mut t);
     assert_eq!(router.stack(), [run(), note]);
     assert_eq!(
-        seen.outer_pages(),
+        page_log.outer_pages(),
         2,
         "given back twice, the value has a shell of its own"
     );
@@ -1787,41 +1848,43 @@ fn a_page_of_a_run_builds_again_when_its_shell_is_uncovered() {
 
 #[test]
 fn a_second_outlet_for_one_run_shows_nothing() {
-    let (mut t, seen, _) = open(vec![AppRoute::Home]);
-    seen.second_outlet.set(true);
-    seen.router()
+    let (mut t, page_log, _) = open(vec![AppRoute::Home]);
+    page_log.second_outlet.set(true);
+    page_log
+        .router()
         .push(settings(SettingsRoute::Index))
         .expect("the Router takes the push");
     settle(&mut t);
     assert!(
-        seen.built(&SettingsRoute::Index),
+        page_log.built(&SettingsRoute::Index),
         "the first Outlet shows the run"
     );
-    assert_eq!(seen.inner_pages(), 1);
+    assert_eq!(page_log.inner_pages(), 1);
     assert_eq!(
-        seen.second_outlet_pages.get(),
+        page_log.second_outlet_pages.get(),
         0,
         "the Outlet inside the run's page places no page"
     );
-    seen.router()
+    page_log
+        .router()
         .push(settings(SettingsRoute::Privacy))
         .expect("the Router takes the push");
     settle(&mut t);
-    assert_eq!(seen.inner_pages(), 2);
-    assert_eq!(seen.second_outlet_pages.get(), 0);
+    assert_eq!(page_log.inner_pages(), 2);
+    assert_eq!(page_log.second_outlet_pages.get(), 0);
 }
 
 #[test]
 fn an_outlet_under_no_shell_shows_nothing() {
-    let seen = Rc::new(PageLog::default());
-    seen.stray_outlet.set(true);
-    let router = Router::new(AppRoute::Home, pages(&seen));
+    let page_log = Rc::new(PageLog::default());
+    page_log.stray_outlet.set(true);
+    let router = Router::new(AppRoute::Home, pages(&page_log));
     let (t, log) = log_capture::capture(|| {
         let mut t = Tester::mount(router);
         settle(&mut t);
         t
     });
-    assert_eq!(seen.stray_outlet_pages.get(), 0);
+    assert_eq!(page_log.stray_outlet_pages.get(), 0);
     assert_eq!(log.count_containing("under no shell"), 1, "{log}");
     drop(t);
 }
@@ -1829,18 +1892,18 @@ fn an_outlet_under_no_shell_shows_nothing() {
 #[test]
 fn an_outlet_of_another_child_type_shows_nothing() {
     let stack = vec![AppRoute::Home, settings(SettingsRoute::Index), other()];
-    let ((t, seen, _rebuild), log) = log_capture::capture(|| open(stack.clone()));
+    let ((t, page_log, _rebuild), log) = log_capture::capture(|| open(stack.clone()));
     assert!(
-        seen.built(&SettingsRoute::Index),
+        page_log.built(&SettingsRoute::Index),
         "the `Outlet<SettingsRoute>` of the covered Settings run places its page"
     );
     assert_eq!(
-        seen.inner_pages.borrow().len(),
+        page_log.inner_pages.borrow().len(),
         1,
         "the `Outlet<SettingsRoute>` under the run of `OtherRoute` places none"
     );
-    assert_eq!(seen.outer_pages(), 3, "the shells are shown");
-    assert_eq!(seen.stack(), stack);
+    assert_eq!(page_log.outer_pages(), 3, "the shells are shown");
+    assert_eq!(page_log.stack(), stack);
     let reports: Vec<_> = log
         .records()
         .iter()
@@ -1875,8 +1938,8 @@ fn an_outlet_reports_the_line_that_made_it() {
 /// opened on `stack` whose pages have settled; the frame that builds the
 /// page is not counted.
 fn push_allocations(stack: Vec<AppRoute>, route: AppRoute) -> u64 {
-    let (mut t, seen, _) = open(stack);
-    let router = seen.router();
+    let (mut t, page_log, _) = open(stack);
+    let router = page_log.router();
     let (counts, pushed) = HeapCounts::during(|| router.push(route));
     pushed.expect("the Router takes the push");
     settle(&mut t);
@@ -1909,8 +1972,8 @@ impl std::task::Wake for Fails {
 #[test]
 fn a_go_moves_the_pages_though_a_result_it_ends_wakes_a_panic() {
     // Layout 5 shows no `Outlet` here.
-    let (mut t, seen, _) = open_laid_out(vec![AppRoute::Home], 5);
-    let router = seen.router();
+    let (mut t, page_log, _) = open_laid_out(vec![AppRoute::Home], 5);
+    let router = page_log.router();
     assert_eq!(router.push(settings(SettingsRoute::Index)), Ok(()));
     let mut privacy = std::pin::pin!(
         router
@@ -1921,7 +1984,7 @@ fn a_go_moves_the_pages_though_a_result_it_ends_wakes_a_panic() {
     let waker = std::task::Waker::from(std::sync::Arc::new(Fails));
     let mut poll = std::task::Context::from_waker(&waker);
     assert!(privacy.as_mut().poll(&mut poll).is_pending());
-    let shell = seen.shells.borrow().last().expect("a shell").1.clone();
+    let shell = page_log.shells.borrow().last().expect("a shell").1.clone();
     let gone = flui_foundation::panic::catch(|| router.go("/"));
     assert!(gone.is_err(), "the waker's panic reaches the caller");
     settle(&mut t);
@@ -1932,8 +1995,8 @@ fn a_go_moves_the_pages_though_a_result_it_ends_wakes_a_panic() {
 #[test]
 fn a_pop_is_told_though_the_result_it_ends_wakes_a_panic() {
     // Layout 5 shows no `Outlet` here.
-    let (mut t, seen, _) = open_laid_out(vec![AppRoute::Home], 5);
-    let router = seen.router();
+    let (mut t, page_log, _) = open_laid_out(vec![AppRoute::Home], 5);
+    let router = page_log.router();
     assert_eq!(router.push(settings(SettingsRoute::Index)), Ok(()));
     let mut privacy = std::pin::pin!(
         router
@@ -2017,15 +2080,16 @@ fn a_shell_that_mounts_no_outlet_is_reported_once() {
         settings(SettingsRoute::Privacy),
     ];
     for (layout, expected) in [(NO_OUTLET, 1), (0, 0), (1, 0), (ADAPTIVE, 0)] {
-        let ((mut t, seen, rebuild), log) =
+        let ((mut t, page_log, rebuild), log) =
             log_capture::capture(|| open_laid_out(stack.clone(), layout));
         assert_eq!(reports(&log), expected, "layout {layout}: {log}");
-        assert_eq!(seen.stack(), stack, "layout {layout}: the entries stay");
+        assert_eq!(page_log.stack(), stack, "layout {layout}: the entries stay");
         // Building the shell again, and pushing into the run, say no more.
         let ((), log) = log_capture::capture(|| {
             rebuild.notify();
             settle(&mut t);
-            seen.router()
+            page_log
+                .router()
                 .push(settings(SettingsRoute::Security))
                 .expect("the Router takes the push");
             settle(&mut t);
@@ -2047,14 +2111,14 @@ fn a_covered_shell_is_asked_for_its_outlet_once_uncovered() {
             settings(SettingsRoute::Index),
             AppRoute::Login,
         ];
-        let ((mut t, seen, _), log) = log_capture::capture(|| open_laid_out(stack, layout));
+        let ((mut t, page_log, _), log) = log_capture::capture(|| open_laid_out(stack, layout));
         assert_eq!(
             log.count_containing("mounted no `Outlet<"),
             0,
             "layout {layout}, covered: {log}"
         );
         let ((), log) = log_capture::capture(|| {
-            assert_eq!(seen.router().pop(), Ok(true));
+            assert_eq!(page_log.router().pop(), Ok(true));
             settle(&mut t);
         });
         assert_eq!(
@@ -2327,36 +2391,39 @@ fn a_dismissed_page_takes_its_popups_with_it() {
         settings(privacy.clone()),
     ];
     let opened = |stack: &[AppRoute]| {
-        let (mut t, seen, _) = open(stack.to_vec());
-        let popup = seen.inner_page(&privacy).push_popup(popup());
+        let (mut t, page_log, _) = open(stack.to_vec());
+        let popup = page_log.inner_page(&privacy).push_popup(popup());
         assert!(popup.is_ok(), "the page is on the stack");
         settle(&mut t);
-        assert_eq!(seen.outer_pages(), 3, "home, the shell and the popup");
-        (t, seen)
+        assert_eq!(page_log.outer_pages(), 3, "home, the shell and the popup");
+        (t, page_log)
     };
 
-    let (mut t, seen) = opened(&stack);
-    let (_, shell) = seen.top_shell();
-    assert_eq!(seen.router().push(AppRoute::Login), Ok(()));
+    let (mut t, page_log) = opened(&stack);
+    let (_, shell) = page_log.top_shell();
+    assert_eq!(page_log.router().push(AppRoute::Login), Ok(()));
     settle(&mut t);
     assert_eq!(shell.dismiss(), Ok(true));
     settle(&mut t);
-    assert_eq!(seen.stack(), [AppRoute::Home, AppRoute::Login]);
-    assert_eq!(seen.outer_pages(), 2, "no popup is left of the shell");
+    assert_eq!(page_log.stack(), [AppRoute::Home, AppRoute::Login]);
+    assert_eq!(page_log.outer_pages(), 2, "no popup is left of the shell");
 
-    let (mut t, seen) = opened(&stack);
-    assert_eq!(seen.inner_page(&privacy).dismiss(), Ok(true));
+    let (mut t, page_log) = opened(&stack);
+    assert_eq!(page_log.inner_page(&privacy).dismiss(), Ok(true));
     settle(&mut t);
-    assert_eq!(seen.stack(), stack[..2]);
-    assert_eq!(seen.outer_pages(), 2, "no popup is left over the shell");
+    assert_eq!(page_log.stack(), stack[..2]);
+    assert_eq!(page_log.outer_pages(), 2, "no popup is left over the shell");
 
-    let (mut t, seen) = opened(&stack);
+    let (mut t, page_log) = opened(&stack);
     // A covered page builds once it is shown, so the handle is taken after a page below it is.
-    let covered = seen.inner_page(&index);
+    let covered = page_log.inner_page(&index);
     assert_eq!(covered.dismiss(), Ok(true));
     settle(&mut t);
-    assert_eq!(seen.stack(), [AppRoute::Home, settings(privacy.clone())]);
-    assert_eq!(seen.outer_pages(), 3, "the popup is of the page shown");
+    assert_eq!(
+        page_log.stack(),
+        [AppRoute::Home, settings(privacy.clone())]
+    );
+    assert_eq!(page_log.outer_pages(), 3, "the popup is of the page shown");
 }
 
 /// A `go` takes the popups under the pages it takes off, however many it adds. A `replace` is of
@@ -2364,27 +2431,27 @@ fn a_dismissed_page_takes_its_popups_with_it() {
 #[test]
 fn a_go_leaves_no_popup_under_the_page_it_puts_in_place_of_another() {
     let covered = || {
-        let (mut t, seen, _) = open(vec![AppRoute::Home]);
-        drop(seen.outer().push(popup()));
+        let (mut t, page_log, _) = open(vec![AppRoute::Home]);
+        drop(page_log.outer().push(popup()));
         settle(&mut t);
-        assert_eq!(seen.router().push(AppRoute::Login), Ok(()));
+        assert_eq!(page_log.router().push(AppRoute::Login), Ok(()));
         settle(&mut t);
-        assert_eq!(seen.outer_pages(), 3, "a push keeps the popup of home");
-        (t, seen)
+        assert_eq!(page_log.outer_pages(), 3, "a push keeps the popup of home");
+        (t, page_log)
     };
 
     for location in ["/settings", "/settings/privacy", "/"] {
-        let (mut t, seen) = covered();
-        assert_eq!(seen.router().go(location), Ok(()));
+        let (mut t, page_log) = covered();
+        assert_eq!(page_log.router().go(location), Ok(()));
         settle(&mut t);
         let shown = if location == "/" { 1 } else { 2 };
-        assert_eq!(seen.outer_pages(), shown, "{location}");
+        assert_eq!(page_log.outer_pages(), shown, "{location}");
     }
 
-    let (mut t, seen) = covered();
-    assert_eq!(seen.router().replace(other()), Ok(()));
+    let (mut t, page_log) = covered();
+    assert_eq!(page_log.router().replace(other()), Ok(()));
     settle(&mut t);
-    assert_eq!(seen.outer_pages(), 3, "a replacement keeps it");
+    assert_eq!(page_log.outer_pages(), 3, "a replacement keeps it");
 }
 
 /// A popup whose result wakes a panic as its page is dismissed, or as a `go` takes it from under
@@ -2393,23 +2460,23 @@ fn a_go_leaves_no_popup_under_the_page_it_puts_in_place_of_another() {
 fn a_popup_that_fails_as_its_page_leaves_keeps_none_of_the_others() {
     for dismissed in [true, false] {
         let run = dismissed.then(|| settings(SettingsRoute::Index));
-        let (mut t, seen, _) = open([AppRoute::Home].into_iter().chain(run).collect());
-        drop(seen.outer().push(popup()));
-        let mut upper = std::pin::pin!(seen.outer().push(popup()));
+        let (mut t, page_log, _) = open([AppRoute::Home].into_iter().chain(run).collect());
+        drop(page_log.outer().push(popup()));
+        let mut upper = std::pin::pin!(page_log.outer().push(popup()));
         let waker = std::task::Waker::from(std::sync::Arc::new(Fails));
         let mut poll = std::task::Context::from_waker(&waker);
         assert!(upper.as_mut().poll(&mut poll).is_pending());
         settle(&mut t);
-        let shell = dismissed.then(|| seen.top_shell().1);
-        assert_eq!(seen.router().push(AppRoute::Login), Ok(()));
+        let shell = dismissed.then(|| page_log.top_shell().1);
+        assert_eq!(page_log.router().push(AppRoute::Login), Ok(()));
         settle(&mut t);
         let edit = || match &shell {
             Some(shell) => shell.dismiss().is_ok(),
-            None => seen.router().go("/other").is_ok(),
+            None => page_log.router().go("/other").is_ok(),
         };
         let gone = flui_foundation::panic::catch(edit);
         assert!(gone.is_err(), "the waker's panic reaches the caller");
         settle(&mut t);
-        assert_eq!(seen.outer_pages(), 2, "home and the login page");
+        assert_eq!(page_log.outer_pages(), 2, "home and the login page");
     }
 }

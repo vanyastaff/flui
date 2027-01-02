@@ -382,12 +382,12 @@ mod tests {
             vec![reload(2, ProcessOutcome::reassembled(ViewsBehind::new()))],
         );
         assert_eq!(answer, None);
-        let settled = ReloadDisposition::of(answer.as_ref());
+        let reload_disposition = ReloadDisposition::of(answer.as_ref());
         assert_eq!(
-            settled,
+            reload_disposition,
             ReloadDisposition::RestartProcess(ProcessFallback::NoOutcome { waited_ms: 10_000 })
         );
-        let ReloadDisposition::RestartProcess(why) = settled else {
+        let ReloadDisposition::RestartProcess(why) = reload_disposition else {
             unreachable!("asserted above");
         };
         assert_eq!(

@@ -120,11 +120,11 @@ impl<V: Clone + Send, H: Copy + Send> ViewInstall<V, H> {
             }
             Err(error) => {
                 // Java may have put a view in the window before it threw.
-                let released = release(host, handle);
+                let release_outcome = release(host, handle);
                 *self.stage.lock() = Stage::Absent;
                 InstallOutcome::Refused {
                     error,
-                    handle_kept: released == ReleaseOutcome::Kept,
+                    handle_kept: release_outcome == ReleaseOutcome::Kept,
                 }
             }
         }

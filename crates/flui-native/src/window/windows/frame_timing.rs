@@ -225,12 +225,12 @@ impl PresentTracker {
                     now,
                     frequency,
                 )
-                .and_then(|placed| {
+                .and_then(|present_time| {
                     Some(ShownPresent {
                         frame: self.frames.shown(shown.present_count)?,
-                        shown_at: placed.shown_at,
-                        read_at: placed.read_at,
-                        refresh: placed
+                        shown_at: present_time.shown_at,
+                        read_at: present_time.read_at,
+                        refresh: present_time
                             .refresh
                             .and_then(|period| RefreshPeriod::try_from(period).ok()),
                     })

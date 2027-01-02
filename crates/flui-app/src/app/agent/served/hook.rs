@@ -87,7 +87,7 @@ impl DevAgentHook for DriverAgent {
         match transport::listen(
             &self.launch,
             epoch,
-            self.app.composed(),
+            self.app.served_application(),
             self.disconnect.clone(),
             self.records_native,
         ) {
@@ -141,9 +141,11 @@ fn reload_event(outcome: &ReloadOutcome<'_>) -> Option<ReloadEvent> {
             (version, ProcessOutcome::reassembled(behind))
         }
         ReloadOutcome::Restarted {
-            version, unapplied, ..
+            version,
+            unapplied_configuration,
+            ..
         } => {
-            let unapplied = unapplied
+            let unapplied = unapplied_configuration
                 .executors
                 .then_some(UnappliedSetting::Executors)
                 .into_iter()

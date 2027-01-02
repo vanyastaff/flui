@@ -352,9 +352,13 @@ pub(crate) fn viewer_inertia_is_a_side_effect_of_the_releasing_sequence() {
             -200.0,
             "{device:?}: and rests at its boundary"
         );
-        let seen = probe.seen();
+        let scroll_events = probe.scroll_events();
         let started = probe.started();
-        assert_eq!(started.len(), 1, "{device:?}: one sequence: {seen:?}");
+        assert_eq!(
+            started.len(),
+            1,
+            "{device:?}: one sequence: {scroll_events:?}"
+        );
         let sequence = started[0];
         let causes: Vec<ScrollCause> = probe
             .steps()
@@ -377,8 +381,9 @@ pub(crate) fn viewer_inertia_is_a_side_effect_of_the_releasing_sequence() {
             "{device:?}: user steps, then the run's: {causes:?}"
         );
         assert!(
-            seen.iter()
-                .any(|seen| matches!(seen, ScrollEvent::Released(_))),
+            scroll_events
+                .iter()
+                .any(|scroll_event| matches!(scroll_event, ScrollEvent::Released(_))),
             "{device:?}: the release is announced"
         );
         assert_eq!(
@@ -434,9 +439,10 @@ pub(crate) fn one_release_flings_a_viewer_and_its_page_on_an_axis_each() {
 
         let sequence = between.started()[0];
         let releases = |probe: &Probe| {
-            let seen = probe.seen();
-            seen.iter()
-                .filter(|seen| matches!(seen, ScrollEvent::Released(_)))
+            let scroll_events = probe.scroll_events();
+            scroll_events
+                .iter()
+                .filter(|scroll_event| matches!(scroll_event, ScrollEvent::Released(_)))
                 .count()
         };
         assert_eq!(between.started(), [sequence], "{device:?}: one start");
@@ -475,8 +481,8 @@ pub(crate) fn one_release_flings_a_viewer_and_its_page_on_an_axis_each() {
 pub(crate) fn viewer_release_failure_still_ends_the_sequence() {
     for device in ALL_DEVICES {
         let (transform, near, far) = (TransformationController::new(), Probe::new(), Probe::new());
-        near.set_observe(|seen| {
-            if matches!(seen, ScrollEvent::Released(_)) {
+        near.set_observe(|scroll_event| {
+            if matches!(scroll_event, ScrollEvent::Released(_)) {
                 panic!("a participant fails at the release");
             }
         });
@@ -514,7 +520,7 @@ pub(crate) fn viewer_release_failure_still_ends_the_sequence() {
             far.ended(),
             [(sequence, ScrollEndReason::Released)],
             "{device:?}: the sequence still ends for the others: {:?}",
-            far.seen()
+            far.scroll_events()
         );
         assert_eq!(
             translation_x(&transform),
@@ -1115,13 +1121,13 @@ pub(crate) fn viewer_rebuild_from_its_update_callback_keeps_the_gesture() {
             probe.started().len(),
             1,
             "{device:?}: one sequence across the rebuilds: {:?}",
-            probe.seen()
+            probe.scroll_events()
         );
         assert_eq!(
             probe.ended(),
             [(probe.started()[0], ScrollEndReason::Released)],
             "{device:?}: released once, never cut short: {:?}",
-            probe.seen()
+            probe.scroll_events()
         );
         t.finish();
     }

@@ -868,15 +868,12 @@ impl Delivering {
             self.keyboards.remove(seat);
             self.keymaps.retain(|(held, _)| *held != seat);
         }
-        inputs.extend(
-            self.assembly
-                .assemble(wire)
-                .into_iter()
-                .map(|routed| match routed {
-                    InputRoute::To(surface, input) => (Target::Surface(surface), input),
-                    InputRoute::Everywhere(input) => (Target::Everywhere, input),
-                }),
-        );
+        inputs.extend(self.assembly.assemble(wire).into_iter().map(
+            |input_route| match input_route {
+                InputRoute::To(surface, input) => (Target::Surface(surface), input),
+                InputRoute::Everywhere(input) => (Target::Everywhere, input),
+            },
+        ));
         inputs
     }
 

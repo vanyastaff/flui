@@ -215,7 +215,7 @@ type Stands = (Vec<(usize, Size, Offset)>, Vec<Rect<f64>>);
 
 impl BlockTree {
     fn random(seed: u64, labels: Vec<&'static str>) -> Self {
-        let mut kept = Self {
+        let mut block_tree = Self {
             rng: Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)),
             items: Vec::new(),
             labels,
@@ -223,9 +223,9 @@ impl BlockTree {
             scene: SceneHost::new(),
             log: String::new(),
         };
-        kept.grow(5);
-        kept.mount();
-        kept
+        block_tree.grow(5);
+        block_tree.mount();
+        block_tree
     }
 
     fn mount(&mut self) {
@@ -382,30 +382,30 @@ fn every_block_stands_where_a_whole_layout_puts_it_after_random_edits() {
     let goals = Goals::new();
     let ended_below = goals.must_times(200, "a layout ended below the root");
     for seed in 0..600 {
-        let mut kept = BlockTree::random(seed, labels.clone());
+        let mut block_tree = BlockTree::random(seed, labels.clone());
         for _ in 0..10 {
-            let before = kept.owner.counters();
-            kept.settle();
-            let laid_out = kept.owner.counters().since(before).nodes_laid_out;
-            ended_below.reach_if(laid_out > 0 && laid_out < kept.items.len() as u64 / 4);
+            let before = block_tree.owner.counters();
+            block_tree.settle();
+            let laid_out = block_tree.owner.counters().since(before).nodes_laid_out;
+            ended_below.reach_if(laid_out > 0 && laid_out < block_tree.items.len() as u64 / 4);
             assert_eq!(
-                kept.stands(),
-                kept.afresh(),
+                block_tree.stands(),
+                block_tree.afresh(),
                 "seed {seed}, after{}: {:#?}",
-                kept.log,
-                kept.items
+                block_tree.log,
+                block_tree.items
             );
-            for _ in 0..=kept.rng.next(3) {
-                kept.edit();
+            for _ in 0..=block_tree.rng.next(3) {
+                block_tree.edit();
             }
-            kept.log.push_str(" frame;");
+            block_tree.log.push_str(" frame;");
         }
     }
 }
 
 /// Mounts `blocks`, each with its parent, and runs the first frames.
 fn mounted(blocks: &[(Lays, Option<usize>)]) -> BlockTree {
-    let mut kept = BlockTree {
+    let mut block_tree = BlockTree {
         rng: Lcg(1),
         items: Vec::new(),
         labels: labels(blocks.len()),
@@ -414,7 +414,7 @@ fn mounted(blocks: &[(Lays, Option<usize>)]) -> BlockTree {
         log: String::new(),
     };
     for (item, &(lays, parent)) in blocks.iter().enumerate() {
-        kept.items.push(Item {
+        block_tree.items.push(Item {
             block: Block {
                 lays,
                 own: Size::new(20.0, 20.0),
@@ -424,29 +424,32 @@ fn mounted(blocks: &[(Lays, Option<usize>)]) -> BlockTree {
             live: None,
         });
         if let Some(parent) = parent {
-            kept.items[parent].children.push(item);
+            block_tree.items[parent].children.push(item);
         }
     }
-    kept.mount();
-    kept.settle();
-    kept
+    block_tree.mount();
+    block_tree.settle();
+    block_tree
 }
 
 /// Gives `item` a size and a line of its own, runs a frame, and answers how many blocks it laid out
 /// and painted.
-fn resized(kept: &mut BlockTree, items: &[usize], own: Size, line: f64) -> (u64, u64) {
+fn resized(block_tree: &mut BlockTree, items: &[usize], own: Size, line: f64) -> (u64, u64) {
     for &item in items {
-        (kept.items[item].block.own, kept.items[item].block.line) = (own, line);
-        let (block, live) = (kept.items[item].block, kept.live(item));
-        update_render_object::<Block>(&mut kept.owner, live, |held| {
+        (
+            block_tree.items[item].block.own,
+            block_tree.items[item].block.line,
+        ) = (own, line);
+        let (block, live) = (block_tree.items[item].block, block_tree.live(item));
+        update_render_object::<Block>(&mut block_tree.owner, live, |held| {
             *held = block;
             RenderUpdateImpact::LAYOUT
         });
     }
-    let before = kept.owner.counters();
-    kept.settle();
-    let done = kept.owner.counters().since(before);
-    assert_eq!(kept.stands(), kept.afresh());
+    let before = block_tree.owner.counters();
+    block_tree.settle();
+    let done = block_tree.owner.counters().since(before);
+    assert_eq!(block_tree.stands(), block_tree.afresh());
     (done.nodes_laid_out, done.nodes_painted)
 }
 
@@ -464,9 +467,13 @@ fn a_layout_ends_at_the_first_block_whose_size_stays() {
         (Stacked, Some(2)),
         (Stacked, Some(1)),
     ];
-    let mut kept = mounted(&tree);
-    assert_eq!(resized(&mut kept, &[3], SAME, 5.0), (1, 1), "its own size");
-    let (laid_out, _) = resized(&mut kept, &[3], Size::new(20.0, 12.0), 5.0);
+    let mut block_tree = mounted(&tree);
+    assert_eq!(
+        resized(&mut block_tree, &[3], SAME, 5.0),
+        (1, 1),
+        "its own size"
+    );
+    let (laid_out, _) = resized(&mut block_tree, &[3], Size::new(20.0, 12.0), 5.0);
     assert_eq!(laid_out, 3, "the leaf, the stack it is in and the window");
 }
 
@@ -481,25 +488,29 @@ fn a_parent_that_read_more_than_a_size_is_laid_out_with_its_child() {
             (Stacked, Some(2)),
         ]
     };
-    let mut kept = mounted(&through_a_stack(OnLine));
-    assert_eq!(resized(&mut kept, &[3], SAME, 9.0).0, 3, "its line moved");
-    let mut kept = mounted(&through_a_stack(Twice));
+    let mut block_tree = mounted(&through_a_stack(OnLine));
     assert_eq!(
-        resized(&mut kept, &[3], Size::new(30.0, 20.0), 5.0).0,
+        resized(&mut block_tree, &[3], SAME, 9.0).0,
+        3,
+        "its line moved"
+    );
+    let mut block_tree = mounted(&through_a_stack(Twice));
+    assert_eq!(
+        resized(&mut block_tree, &[3], Size::new(30.0, 20.0), 5.0).0,
         // The block that asks twice, over which the climb begins, the stack in each of its rooms, the leaf,
         // and the root over the block, which is as wide as the first answer.
         5,
     );
-    let mut kept = mounted(&through_a_stack(Asking));
-    resized(&mut kept, &[3], Size::new(30.0, 20.0), 5.0);
+    let mut block_tree = mounted(&through_a_stack(Asking));
+    resized(&mut block_tree, &[3], Size::new(30.0, 20.0), 5.0);
     // What changed is below the one sized twice, and keeps its size in the last of the two rooms.
-    let mut kept = mounted(&[
+    let mut block_tree = mounted(&[
         (Stacked, None),
         (Twice, Some(0)),
         (Through, Some(1)),
         (Stacked, Some(2)),
     ]);
-    resized(&mut kept, &[3], Size::new(30.0, 20.0), 5.0);
+    resized(&mut block_tree, &[3], Size::new(30.0, 20.0), 5.0);
 }
 
 #[test]
@@ -507,11 +518,11 @@ fn a_frame_of_many_changes_is_laid_out_from_its_boundary() {
     let tree: Vec<_> = (0..20)
         .map(|item| (Lays::Stacked, (item > 0).then_some(0)))
         .collect();
-    let mut kept = mounted(&tree);
+    let mut block_tree = mounted(&tree);
     let leaves: Vec<usize> = (1..20).collect();
-    assert_eq!(resized(&mut kept, &leaves[..16], SAME, 5.0).0, 16);
+    assert_eq!(resized(&mut block_tree, &leaves[..16], SAME, 5.0).0, 16);
     assert_eq!(
-        resized(&mut kept, &leaves[..17], SAME, 5.0).0,
+        resized(&mut block_tree, &leaves[..17], SAME, 5.0).0,
         18,
         "and the root"
     );
@@ -524,26 +535,26 @@ fn a_change_that_reaches_far_is_laid_out_from_its_boundary() {
     let chain: Vec<_> = (0..50)
         .map(|item: usize| (Lays::Stacked, item.checked_sub(1)))
         .collect();
-    let mut kept = mounted(&chain);
-    let (laid_out, _) = resized(&mut kept, &[49], Size::new(25.0, 25.0), 5.0);
+    let mut block_tree = mounted(&chain);
+    let (laid_out, _) = resized(&mut block_tree, &[49], Size::new(25.0, 25.0), 5.0);
     assert_eq!(laid_out, 50, "no block twice");
 }
 
 #[test]
 fn a_block_fixed_in_the_second_of_two_rooms_has_its_change_told() {
-    let mut kept = mounted(&[
+    let mut block_tree = mounted(&[
         (Lays::Stacked, None),
         (Lays::Pressed, Some(0)),
         (Lays::Stacked, Some(1)),
     ]);
-    resized(&mut kept, &[2], Size::new(30.0, 20.0), 5.0);
+    resized(&mut block_tree, &[2], Size::new(30.0, 20.0), 5.0);
 }
 
 /// A question from outside between two marks sends the second past the boundary the first ended at.
 /// What lies between that boundary and the next waits for a layout, and gets it.
 #[test]
 fn a_question_between_two_marks_leaves_no_block_waiting() {
-    let mut kept = mounted(&[
+    let mut block_tree = mounted(&[
         (Lays::Stacked, None),
         (Lays::Tight, Some(0)),
         (Lays::Stacked, Some(1)),
@@ -551,15 +562,15 @@ fn a_question_between_two_marks_leaves_no_block_waiting() {
         (Lays::Stacked, Some(2)),
         (Lays::Stacked, Some(0)),
     ]);
-    let (first, second, beside) = (kept.live(3), kept.live(4), kept.live(5));
-    kept.owner.mark_needs_layout(first);
-    (kept.owner)
-        .box_intrinsic_dimension(kept.live(2), IntrinsicDimension::MaxWidth, 90.0)
+    let (first, second, beside) = (block_tree.live(3), block_tree.live(4), block_tree.live(5));
+    block_tree.owner.mark_needs_layout(first);
+    (block_tree.owner)
+        .box_intrinsic_dimension(block_tree.live(2), IntrinsicDimension::MaxWidth, 90.0)
         .expect("a width");
-    kept.owner.mark_needs_layout(second);
-    kept.owner.mark_needs_layout(beside);
-    kept.settle();
-    assert_eq!(kept.stands(), kept.afresh());
+    block_tree.owner.mark_needs_layout(second);
+    block_tree.owner.mark_needs_layout(beside);
+    block_tree.settle();
+    assert_eq!(block_tree.stands(), block_tree.afresh());
 }
 
 /// A block below the change breaks its contract, and the subscriber panics at the report of it. The

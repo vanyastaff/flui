@@ -500,7 +500,7 @@ pub struct ScrollableState {
     /// What `apply_view` resolved from the view and the ambient scopes, for
     /// `build` to read: the axis direction, the semantic mover (none for an
     /// anchored drag) and the label of the position control.
-    applied: Option<AppliedConfiguration>,
+    applied_configuration: Option<AppliedConfiguration>,
     /// This scroll view's seats with the scroll observers over it (every
     /// scope up to the first that absorbs), held while it is at depth zero
     /// under them.
@@ -610,7 +610,7 @@ impl StatefulView for Scrollable {
             fling_status_subscription: None,
             command_listener: None,
             pipeline: None,
-            applied: None,
+            applied_configuration: None,
             observed_by: ObservedBy::new(ctx.rebuild_handle()),
             wheel_port: Rc::new(WheelPort::default()),
         }
@@ -1011,7 +1011,7 @@ impl ViewState<Scrollable> for ScrollableState {
                 },
             );
         }
-        self.applied = Some(AppliedConfiguration {
+        self.applied_configuration = Some(AppliedConfiguration {
             devices,
             axis_direction,
             owner,
@@ -1023,12 +1023,12 @@ impl ViewState<Scrollable> for ScrollableState {
     }
 
     fn build(&self, view: &Scrollable, ctx: &dyn BuildContext) -> impl IntoView {
-        let applied = self
-            .applied
+        let applied_configuration = self
+            .applied_configuration
             .clone()
             .expect("BUG: `apply_view` runs before every build");
         let anchored = view.anchored.is_some();
-        let devices = applied.devices;
+        let devices = applied_configuration.devices;
         let fling_controller = self.fling_controller.controller().clone();
 
         // The viewport re-lays itself out from the render side: it
@@ -1040,7 +1040,7 @@ impl ViewState<Scrollable> for ScrollableState {
         // needed the notify — servicing an `animate_to`/`jump_to` command —
         // is a listener now (`install_command_listener`).
         let gestures = self
-            .drag_gestures(view, &applied, self.viewport_content(view))
+            .drag_gestures(view, &applied_configuration, self.viewport_content(view))
             .boxed();
         // The behavior's bar, unless a bar above already follows this
         // scroll view. Inside the listener, so a wheel over the bar still
@@ -1048,7 +1048,7 @@ impl ViewState<Scrollable> for ScrollableState {
         let gestures = if anchored || self.observed_by.under_scrollbar() {
             gestures
         } else {
-            let asked: &dyn ScrollBehavior = applied
+            let asked: &dyn ScrollBehavior = applied_configuration
                 .behavior
                 .as_deref()
                 .unwrap_or(&DefaultScrollBehavior);
@@ -1056,8 +1056,8 @@ impl ViewState<Scrollable> for ScrollableState {
                 ctx,
                 gestures,
                 &ScrollableDetails::new(
-                    applied.platform,
-                    applied.axis_direction,
+                    applied_configuration.platform,
+                    applied_configuration.axis_direction,
                     self.scroll_controller.clone(),
                 ),
             )
@@ -1076,12 +1076,15 @@ impl ViewState<Scrollable> for ScrollableState {
         };
         // One handler for the content and for a bar over it, so a tick moves
         // the same distance through the same nested chain over either.
-        let wheel: WheelHandler =
-            Rc::new(self.wheel_claim(view, &applied, GestureArenaScope::wheel_preferences_of(ctx)));
+        let wheel: WheelHandler = Rc::new(self.wheel_claim(
+            view,
+            &applied_configuration,
+            GestureArenaScope::wheel_preferences_of(ctx),
+        ));
         self.wheel_port.set(Some(Rc::clone(&wheel)));
         let listener = listener
             .on_scroll_claim(move |event| wheel(event))
-            .on_pointer_signal(self.touchpad_hold(&applied))
+            .on_pointer_signal(self.touchpad_hold(&applied_configuration))
             .child(if anchored {
                 // An anchored drag is no drop autoscroll target.
                 gestures
@@ -1094,7 +1097,8 @@ impl ViewState<Scrollable> for ScrollableState {
         // reaches the content.
         let listener = match &self.hold {
             Some((_, hold)) => {
-                let (moving, catching) = (fling_controller, Rc::clone(&applied.owner));
+                let (moving, catching) =
+                    (fling_controller, Rc::clone(&applied_configuration.owner));
                 listener.recognizer_when(hold, move |dispatch| {
                     (moving.is_animating() && catching.catchable() || catching.awaits_settle())
                         && match dispatch.local {
@@ -1111,8 +1115,8 @@ impl ViewState<Scrollable> for ScrollableState {
         // The scrollable's own plane: its deltas and its pointer are
         // local to this box.
         let listener = AnchoredBox::new(self.env.plane.anchor(), listener);
-        let content = self.semantic_content(view, &applied, listener.boxed());
-        let scope = NestedScrollScope::new(Rc::clone(applied.owner.node()), content);
+        let content = self.semantic_content(view, &applied_configuration, listener.boxed());
+        let scope = NestedScrollScope::new(Rc::clone(applied_configuration.owner.node()), content);
         Focus::new(scope)
             .focus_node(Rc::clone(&self.focus))
             .autofocus(view.config.autofocus)
@@ -1123,7 +1127,7 @@ impl ViewState<Scrollable> for ScrollableState {
             // alternatives, around it.
             .skip_traversal(!view.config.is_tab_stop)
             .include_semantics(false)
-            .on_key_event(self.key_handler(view, &applied))
+            .on_key_event(self.key_handler(view, &applied_configuration))
     }
 
     fn did_update_view(&mut self, old_view: &Scrollable, new_view: &Scrollable) {
@@ -1233,7 +1237,7 @@ impl ScrollableState {
     fn drag_gestures(
         &self,
         view: &Scrollable,
-        applied: &AppliedConfiguration,
+        applied_configuration: &AppliedConfiguration,
         content: BoxedView,
     ) -> GestureDetector {
         let scroll_direction = view.config.scroll_direction;
@@ -1252,16 +1256,16 @@ impl ScrollableState {
             .anchored
             .as_ref()
             .and_then(|leaf| leaf.cancelled.clone());
-        let devices = applied.devices;
+        let devices = applied_configuration.devices;
         // Clones for the gesture callbacks; each closure needs its own
         // `Arc`-counted handle (no refcount bump at call time).
         let fling_stop = self.fling_controller.controller().clone();
         let wheel_drag = Rc::clone(&self.wheel_motion);
-        let owner_start = Rc::clone(&applied.owner);
+        let owner_start = Rc::clone(&applied_configuration.owner);
         let focus_pan = view.takes_the_focus().then(|| Rc::clone(&self.focus));
-        let owner_update = Rc::clone(&applied.owner);
-        let owner_end = Rc::clone(&applied.owner);
-        let owner_lost = Rc::clone(&applied.owner);
+        let owner_update = Rc::clone(&applied_configuration.owner);
+        let owner_end = Rc::clone(&applied_configuration.owner);
+        let owner_lost = Rc::clone(&applied_configuration.owner);
         let pipeline_fling = self.pipeline.clone();
 
         // Scrollable uses HitTestBehavior::Opaque so the
@@ -1371,10 +1375,10 @@ impl ScrollableState {
     #[track_caller]
     fn touchpad_hold(
         &self,
-        applied: &AppliedConfiguration,
+        applied_configuration: &AppliedConfiguration,
     ) -> impl Fn(&mut EventContext<'_>, PointerDispatch<'_>) + use<> {
         let moving = self.fling_controller.controller().clone();
-        let owner = Rc::clone(&applied.owner);
+        let owner = Rc::clone(&applied_configuration.owner);
         let pipeline = self.pipeline.clone();
         move |_ctx, dispatch| {
             let PointerEvent::TouchpadHold(hold) = dispatch.local else {
@@ -1412,18 +1416,18 @@ impl ScrollableState {
     fn wheel_claim(
         &self,
         view: &Scrollable,
-        applied: &AppliedConfiguration,
+        applied_configuration: &AppliedConfiguration,
         wheel_preferences: WheelPreferencesProvider,
     ) -> impl Fn(&ScrollEvent) -> EventPropagation + use<> {
         let wheel_distances = view.config.wheel_distances;
         let scroll_direction = view.config.scroll_direction;
         let anchored = view.anchored.is_some();
-        let axis_direction = applied.axis_direction;
+        let axis_direction = applied_configuration.axis_direction;
         let ctrl_wheel = self.scroll_controller.clone();
         let fling_wheel = self.fling_controller.controller().clone();
         let wheel_motion = Rc::clone(&self.wheel_motion);
         let carried = Rc::clone(&self.carried_detents);
-        let owner_wheel = Rc::clone(&applied.owner);
+        let owner_wheel = Rc::clone(&applied_configuration.owner);
         move |data: &ScrollEvent| {
             // None once a snap policy failed to say: the leaf keeps what it owes.
             let mut rest = Some(WheelRest::WhereItIs);
@@ -1668,19 +1672,19 @@ impl ScrollableState {
     fn semantic_content(
         &self,
         view: &Scrollable,
-        applied: &AppliedConfiguration,
+        applied_configuration: &AppliedConfiguration,
         listener: BoxedView,
     ) -> BoxedView {
-        let Some(move_to) = applied.move_to.clone() else {
+        let Some(move_to) = applied_configuration.move_to.clone() else {
             return listener;
         };
         let (viewport_semantics, position_semantics) = scroll_semantics(
             self.scroll_controller.clone(),
             self.pipeline.clone(),
-            applied.axis_direction,
+            applied_configuration.axis_direction,
             move_to,
             &view.config,
-            applied.position_label.clone(),
+            applied_configuration.position_label.clone(),
         );
         let aside = view.steps_aside_when_it_fits;
         let viewport_semantics = viewport_semantics.silent_while_it_fits(aside);
@@ -1703,20 +1707,20 @@ impl ScrollableState {
     fn key_handler(
         &self,
         view: &Scrollable,
-        applied: &AppliedConfiguration,
+        applied_configuration: &AppliedConfiguration,
     ) -> impl Fn(&mut EventContext<'_>, &KeyEvent) -> KeyEventResult + use<> {
         let wheel_distances = view.config.wheel_distances;
         let scroll_direction = view.config.scroll_direction;
         let anchored = view.anchored.is_some();
         let leaves_keys = view.leaves_keys;
-        let axis_direction = applied.axis_direction;
+        let axis_direction = applied_configuration.axis_direction;
         let key_item_step = match scroll_direction {
             Axis::Vertical => wheel_distances.line,
             Axis::Horizontal => wheel_distances.character,
         };
         let key_snap = view.config.snap.clone();
         let key_items = view.config.items.clone();
-        let key_owner = Rc::clone(&applied.owner);
+        let key_owner = Rc::clone(&applied_configuration.owner);
         let key_pipeline = self.pipeline.clone();
         move |_ctx: &mut EventContext<'_>, event: &KeyEvent| {
             let pipeline = key_pipeline.as_ref();

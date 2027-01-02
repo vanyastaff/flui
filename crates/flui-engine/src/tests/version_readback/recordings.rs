@@ -345,12 +345,12 @@ fn a_chunk_drawn_once_is_not_captured() {
     let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
     capture.keep_recorded_ir();
     for frame in 1..DRAWS_TO_ADMIT {
-        let drawn = full_frame(&mut capture, &version, FullReason::FirstFrame);
+        let frame_readback = full_frame(&mut capture, &version, FullReason::FirstFrame);
         assert_eq!(
             (
-                drawn.counters.chunks_recorded,
-                drawn.counters.recording_cache_hits,
-                drawn
+                frame_readback.counters.chunks_recorded,
+                frame_readback.counters.recording_cache_hits,
+                frame_readback
                     .counters
                     .memory
                     .holder(flui_foundation::MemoryHolderKind::Recordings),
@@ -646,7 +646,7 @@ fn a_frame_beside_the_chunks(capture: &mut RetainedCapture, version: &SceneVersi
         "{:?}",
         capture.last_plan()
     );
-    let counters = drawn(capture).counters;
+    let counters = frame_readback(capture).counters;
     assert_eq!(
         (counters.chunks_recorded, counters.recording_cache_hits),
         (0, 0),
@@ -707,7 +707,7 @@ fn an_atlas_reset_misses_the_recordings_that_name_its_texels() {
             capture.render_scene(&scene)
         }
         .expect("the second frame renders");
-        drawn(capture)
+        frame_readback(capture)
     };
     for (row, between, plugin, expected) in rows {
         let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
@@ -774,7 +774,7 @@ fn a_frame_not_shown_is_retried_without_recording() {
         "the injected failure fails the frame"
     );
     capture.render_scene(&scene).expect("the retry renders");
-    let retry = drawn(&capture);
+    let retry = frame_readback(&capture);
     assert_eq!(
         (
             retry.counters.chunks_recorded,
@@ -811,7 +811,7 @@ fn a_frame_not_shown_is_retried_without_recording() {
     let unwound = flui_foundation::panic::catch(|| capture.render_scene(&scene));
     assert!(unwound.is_err(), "the injected panic unwinds the frame");
     capture.render_scene(&scene).expect("the retry renders");
-    let retry = drawn(&capture);
+    let retry = frame_readback(&capture);
     assert_eq!(
         (
             retry.counters.chunks_recorded,
@@ -1265,8 +1265,8 @@ fn a_stroke_is_recorded_again_where_its_clip_begins_to_cut_pixels() {
 
         let expected = full_frame(&mut recorded, &two, FullReason::DamageOff);
         let entered = full_frame(&mut cached, &two, FullReason::FirstFrame);
-        let made_and_kept = |drawn: &FrameReadback| {
-            let counters = &drawn.counters;
+        let made_and_kept = |frame_readback: &FrameReadback| {
+            let counters = &frame_readback.counters;
             (counters.chunks_recorded, counters.recording_cache_hits)
         };
         assert_eq!(
@@ -2493,7 +2493,7 @@ fn shows_ink(frame: &FrameReadback) -> bool {
 /// first text ever shows.
 /// ```diff
 /// src/record/batches/text.rs
-///          let Some((drawn, runs)) = shown.runs(paragraph) else {
+///          let Some((drawn, runs)) = visible_text.runs(paragraph) else {
 /// -            return ParagraphDrawn::Part;
 /// +            return ParagraphDrawn::Whole;
 /// ```

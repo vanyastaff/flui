@@ -64,16 +64,16 @@ impl Scene3d {
         size: Size,
         viewport: Rect<f64>,
     ) -> Option<Matrix4> {
-        let shown = PlacedMesh::of(self.instances().get(instance)?);
+        let placed_mesh = PlacedMesh::of(self.instances().get(instance)?);
         let to_viewport = self.to_viewport(instance, size, viewport)?;
-        let on_plane = (0..shown.triangles.len())
-            .find_map(|triangle| shown.plane_of(triangle, size))
-            .filter(|plane| shown.is_all_on(plane, size))
+        let on_plane = (0..placed_mesh.triangles.len())
+            .find_map(|triangle| placed_mesh.plane_of(triangle, size))
+            .filter(|plane| placed_mesh.is_all_on(plane, size))
             .map(|plane| to_viewport * plane)
             .filter(|placed| is_before_the_camera(placed, size));
         finite(match on_plane {
             Some(placed) => placed.flattened(),
-            None => onto_box(size, box_of(shown.bounds, &to_viewport, viewport)),
+            None => onto_box(size, box_of(placed_mesh.bounds, &to_viewport, viewport)),
         })
     }
 
@@ -92,8 +92,8 @@ impl Scene3d {
         viewport: Rect<f64>,
     ) -> Option<Matrix4> {
         let to_viewport = self.to_viewport(hit.instance_index, size, viewport)?;
-        let shown = PlacedMesh::of(&self.instances()[hit.instance_index]);
-        let plane = shown.plane_of(hit.triangle_index as usize, size)?;
+        let placed_mesh = PlacedMesh::of(&self.instances()[hit.instance_index]);
+        let plane = placed_mesh.plane_of(hit.triangle_index as usize, size)?;
         let tile = (self.instances()[hit.instance_index].material).tile_of_surface(hit.uv, size);
         finite((to_viewport * plane * tile).flattened())
     }
@@ -197,8 +197,8 @@ impl MeshInstance3d {
     fn surface_density(&self, to_clip: &Matrix4, size: Size, viewport: Size) -> [f64; 2] {
         let culls = self.material.culls_backs();
         let is_mirrored = self.is_mirrored();
-        let shown = PlacedMesh::of(self);
-        let triangles = shown.triangles;
+        let placed_mesh = PlacedMesh::of(self);
+        let triangles = placed_mesh.triangles;
         let mut most = [0.0_f64; 2];
         // All of them, or one of each of so many equal runs, at another place in each: no row of a
         // dense mesh is missed whole.
@@ -206,7 +206,7 @@ impl MeshInstance3d {
         let (run, over) = (triangles.len() / samples, triangles.len() % samples);
         for sample in 0..samples.min(triangles.len()) {
             let index = sample * run + sample * over / samples + sample * 31 % run;
-            let corners = triangles[index].map(|vertex| &shown.vertices[vertex as usize]);
+            let corners = triangles[index].map(|vertex| &placed_mesh.vertices[vertex as usize]);
             let is_culled = culls
                 && is_behind(
                     corners.map(|vertex| {
@@ -215,7 +215,7 @@ impl MeshInstance3d {
                     }),
                     is_mirrored,
                 );
-            let Some(plane) = shown.plane_of(index, size).filter(|_| !is_culled) else {
+            let Some(plane) = placed_mesh.plane_of(index, size).filter(|_| !is_culled) else {
                 continue;
             };
             let [us, vs] = [0, 1].map(|axis| corners.map(|vertex| f64::from(vertex.uv[axis])));
@@ -556,7 +556,7 @@ mod tests {
     /// Red-check: take the first triangle in place of the one hit.
     /// ```diff
     /// src/scene3d/placement.rs
-    /// -        let plane = shown.plane_of(hit.triangle_index as usize, size)?;
+    /// -        let plane = placed_mesh.plane_of(hit.triangle_index as usize, size)?;
     /// +        let plane = plane_of(mesh, 0, size)?;
     /// ```
     #[test]
@@ -643,7 +643,7 @@ mod tests {
     /// Red-check: take the first triangle alone in `surface_transform`.
     /// ```diff
     /// src/scene3d/placement.rs
-    /// -        let on_plane = (0..shown.triangles.len())
+    /// -        let on_plane = (0..placed_mesh.triangles.len())
     /// +        let on_plane = (0..1)
     /// ```
     #[test]

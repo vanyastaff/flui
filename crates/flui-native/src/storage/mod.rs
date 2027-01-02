@@ -372,7 +372,7 @@ mod tests {
         ));
         let name = StorageName::from_static("notes");
         let read = |store: Arc<DataStore>| {
-            std::thread::spawn(move || store.read(&name, 64).map(|stored| stored.bytes))
+            std::thread::spawn(move || store.read(&name, 64).map(|stored_value| stored_value.bytes))
         };
         let first = read(Arc::clone(&store));
         found_started.recv().expect("the first call finds");

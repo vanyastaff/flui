@@ -17,11 +17,9 @@ costs no clone.
 `HitTestEntry` carries no callbacks:
 
 - `target: RenderId`
-- `transform: Option<Matrix4>` (global-to-local)
-- `pointer_target: Option<PointerTarget>`
-- `scroll_target: Option<ScrollTarget>` and `pan_zoom_target: Option<PanZoomTarget>`
-- `metadata: Option<HitMetadata>` (an owner-local, type-erased value)
-- `cursor: CursorRequest` and `mouse_annotation: Option<MouseTrackerAnnotation>`
+- `transform() -> Option<Matrix4>` (global-to-local, stored compactly inline as identity/2D-offset or pooled `Rc<Matrix4>`)
+- `pointer_target: Option<PointerTarget>` and `cursor: CursorRequest` inline
+- rare targets (`scroll_target`, `pan_zoom_target`, `smart_zoom_target`), `mouse_tracker_annotation()`, and `metadata` (`metadata_as` / `take_metadata`) behind boxed extras
 
 Executable pointer callbacks do not live in render storage or hit-test entries.
 Widgets register owner-local handlers through `RenderObjectContext`, render
@@ -131,7 +129,7 @@ let mut result = HitTestResult::new();
 let _ = result.with_paint_offset(Offset::new(10.0, 20.0), |result| {
     result.add(HitTestEntry::new(RenderId::new(1)));
 });
-assert_eq!(result.path()[0].transform.expect("entry transform")
+assert_eq!(result.path()[0].transform().expect("entry transform")
     .transform_point(10.0, 20.0), (0.0, 0.0));
 
 // `with_paint_transform` takes the forward paint matrix and pushes its

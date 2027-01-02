@@ -301,7 +301,7 @@ struct Stage {
     /// The visuals of the views that stand, under the chain.
     views: IDCompositionVisual,
     /// The window's hold on the tree: it shows nothing of it once this is released.
-    shown: Option<ShownView>,
+    shown_view: Option<ShownView>,
     held: Vec<LayeredView>,
     /// The views that stand, back to front.
     standing: Vec<NativeViewId>,
@@ -340,7 +340,7 @@ impl Stage {
             Ok(Self {
                 views: device.CreateVisual()?,
                 device,
-                shown: None,
+                shown_view: None,
                 held: Vec::new(),
                 standing: Vec::new(),
                 backing: None,
@@ -358,18 +358,18 @@ impl Stage {
             root.AddVisual(&chain, false, None)?;
             root.AddVisual(&self.views, false, &chain)?;
             target.SetRoot(&root)?;
-            self.shown = Some(ShownView { target, chain });
+            self.shown_view = Some(ShownView { target, chain });
         }
         Ok(())
     }
 
     fn close(&mut self) -> windows::core::Result<()> {
-        let Some(shown) = self.shown.take() else {
+        let Some(shown_view) = self.shown_view.take() else {
             return Ok(());
         };
         // SAFETY: calls on objects of this tree. The views leave it, for the next one to take.
         unsafe {
-            shown.target.SetRoot(None)?;
+            shown_view.target.SetRoot(None)?;
         }
         self.place(FramePlaces::default())?;
         self.commit()
@@ -385,12 +385,12 @@ impl Stage {
         // the call that reads it.
         let content =
             unsafe { (self.device).CreateSurfaceFromHandle(HANDLE(surface.as_raw_handle()))? };
-        let shown = self
-            .shown
+        let shown_view = self
+            .shown_view
             .as_ref()
             .ok_or_else(windows::core::Error::empty)?;
         // SAFETY: a call on objects of this tree. Nothing changes on the screen before the commit.
-        unsafe { shown.chain.SetContent(&content)? };
+        unsafe { shown_view.chain.SetContent(&content)? };
         if let Some(frame) = frame {
             self.place(frame)?;
         }

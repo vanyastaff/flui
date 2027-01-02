@@ -109,9 +109,14 @@ impl Screen {
         shows.map_or(self.takes_at, |at| at.min(self.takes_at))
     }
 
-    /// Do what is due by `now`: `time` stamps the callbacks, and `shown` hears of each buffer
-    /// once.
-    pub(super) fn turn(&mut self, now: Instant, time: u32, mut shown: impl FnMut(DisplayedBuffer)) {
+    /// Do what is due by `now`: `time` stamps the callbacks, and `displayed_buffer` hears of each
+    /// buffer once.
+    pub(super) fn turn(
+        &mut self,
+        now: Instant,
+        time: u32,
+        mut displayed_buffer: impl FnMut(DisplayedBuffer),
+    ) {
         while self.next() <= now {
             if let Some((at, _)) = self.taken.front()
                 && *at <= self.takes_at
@@ -119,7 +124,7 @@ impl Screen {
                 let at = *at;
                 self.count += 1;
                 if let Some((_, commit)) = self.taken.pop_front() {
-                    self.shows(commit, at, &mut shown);
+                    self.shows(commit, at, &mut displayed_buffer);
                 }
                 continue;
             }
@@ -134,7 +139,12 @@ impl Screen {
         }
     }
 
-    fn shows(&mut self, commit: Commit, at: Instant, shown: &mut impl FnMut(DisplayedBuffer)) {
+    fn shows(
+        &mut self,
+        commit: Commit,
+        at: Instant,
+        displayed_buffer: &mut impl FnMut(DisplayedBuffer),
+    ) {
         let stamp = self.started + at.saturating_duration_since(self.epoch);
         let seconds = stamp.as_secs();
         let refresh = u32::try_from(self.refreshes.every.as_nanos()).unwrap_or_default();
@@ -151,7 +161,7 @@ impl Screen {
         }
         if commit.frame > self.showing {
             self.showing = commit.frame;
-            shown(DisplayedBuffer {
+            displayed_buffer(DisplayedBuffer {
                 frame: commit.frame,
                 at,
             });

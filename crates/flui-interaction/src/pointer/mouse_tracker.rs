@@ -1458,7 +1458,7 @@ pub(crate) struct HoverResolution {
 fn resolve_hit_test_annotations(result: &HitTestResult) -> ResolvedHitAnnotations {
     let mut resolved = ResolvedHitAnnotations::new();
     for entry in result.iter() {
-        let Some(annotation) = entry.mouse_annotation.as_ref() else {
+        let Some(annotation) = entry.mouse_tracker_annotation() else {
             continue;
         };
         if resolved

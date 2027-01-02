@@ -914,7 +914,7 @@ fn contained_hit_path(
     let path = result
         .path()
         .iter()
-        .map(|entry| (entry.target, entry.transform))
+        .map(|entry| (entry.target, entry.transform()))
         .collect();
     let panic = walk.err().map(|payload| {
         payload

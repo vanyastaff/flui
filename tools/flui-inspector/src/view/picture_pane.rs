@@ -209,8 +209,8 @@ impl Picture {
         is_again: bool,
     ) -> Result<(), SignalError> {
         let found = self.nodes_at(ctx, at)?;
-        let chosen = self.look.chosen.peek(ctx, Clone::clone)?;
-        let selected = chosen.and_then(|chosen| match chosen {
+        let chosen_item = self.look.chosen_item.peek(ctx, Clone::clone)?;
+        let selected = chosen_item.and_then(|chosen_item| match chosen_item {
             ChosenItem::Node(node) => Some(node),
             ChosenItem::Frame(_) => None,
         });

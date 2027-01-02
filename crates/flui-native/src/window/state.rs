@@ -875,11 +875,11 @@ impl WindowStateCell {
         delivery: &WindowDelivery,
         sample: impl FnOnce() -> Sample,
     ) -> WindowState {
-        let published = self.noted_read(delivery, sample);
-        if published.changed {
+        let published_state = self.noted_read(delivery, sample);
+        if published_state.changed {
             delivery.state_changed_after_read();
         }
-        published.state
+        published_state.state
     }
 
     /// The window system reported a change: read the window again with
@@ -891,8 +891,8 @@ impl WindowStateCell {
         sample: impl FnOnce() -> Sample,
     ) -> Publication {
         self.invalidate();
-        let published = self.noted_read(delivery, sample);
-        published.outcome()
+        let published_state = self.noted_read(delivery, sample);
+        published_state.outcome()
     }
 
     /// The published snapshot, read again with `sample` when something
@@ -920,11 +920,11 @@ impl WindowStateCell {
         sample: impl FnOnce() -> Sample,
     ) -> WindowState {
         self.invalidate();
-        let published = self.noted_read(delivery, sample);
-        if published.changed {
+        let published_state = self.noted_read(delivery, sample);
+        if published_state.changed {
             delivery.dispatch_state_changed();
         }
-        published.state
+        published_state.state
     }
 
     /// A read through [`Self::state_with`] whose note, and whatever the cell
@@ -935,7 +935,7 @@ impl WindowStateCell {
         sample: impl FnOnce() -> Sample,
     ) -> PublishedState {
         let mut note = None;
-        let published = self.state_with(|| {
+        let published_state = self.state_with(|| {
             let mut read = sample();
             note = read.note.take();
             read
@@ -961,7 +961,7 @@ impl WindowStateCell {
         for Note(note) in opening_note.into_iter().chain(note) {
             delivery.diagnose(note);
         }
-        published
+        published_state
     }
 
     /// A read that announces and says nothing, for a test that only needs the
@@ -1719,9 +1719,9 @@ mod tests {
         assert!(opened.state.capabilities.is_withdrawn());
         for attempt in 0..3 {
             cell.invalidate();
-            let published = cell.state_with(|| state(2.0 + f64::from(attempt)));
-            assert!(!published.changed, "attempt {attempt}");
-            assert_eq!(published.state, opened.state, "attempt {attempt}");
+            let published_state = cell.state_with(|| state(2.0 + f64::from(attempt)));
+            assert!(!published_state.changed, "attempt {attempt}");
+            assert_eq!(published_state.state, opened.state, "attempt {attempt}");
         }
         assert!(
             !cell.is_stale(),

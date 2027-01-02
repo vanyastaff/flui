@@ -1047,7 +1047,7 @@ fn hit_test_clear_dispatch_smart_zoom_and_resampler_timestamp_overflow() {
 
         result.add(HitTestEntry::new(RenderId::new(2)));
         assert_eq!(
-            result.path()[0].transform,
+            result.path()[0].transform(),
             Some(Matrix4::IDENTITY),
             "HitTestResult::clear must not leak pre-clear transform stack on metadata drop panic"
         );

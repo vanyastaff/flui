@@ -152,8 +152,8 @@ pub fn well_painter_builds() -> (usize, usize) {
 /// state change, and the press, the release and the leave each build.
 /// ```diff
 /// src/button_style_button.rs
-/// -        built.differs(build)
-/// +        true || built.differs(build)
+/// -        built_style.differs(build)
+/// +        true || built_style.differs(build)
 /// ```
 #[test]
 fn hovering_and_pressing_a_button_repaints_without_building() {
@@ -397,14 +397,15 @@ fn a_state_that_changes_the_padding_rebuilds_the_button() {
 /// build raises it.
 /// ```diff
 /// src/state_source.rs
-/// -        let Some((resolved, settled)) = failure.contain(|| self.resolve_current(controller)) else {
+/// -        let Some((resolved_style, settled)) = failure.contain(|| self.resolve_current(controller))
+/// -        else {
 /// -            if let Some(payload) = failure.into_payload() {
 /// -                discard_payload(payload);
 /// -            }
 /// -            rebuild();
 /// -            return ListenerOutcome::Resolved;
 /// -        };
-/// +        let (resolved, settled) = self.resolve_current(controller);
+/// +        let (resolved_style, settled) = self.resolve_current(controller);
 /// ```
 /// ```diff
 /// src/state_source.rs
@@ -465,9 +466,9 @@ fn a_resolver_that_panics_on_hover_reaches_the_error_view() {
 /// and the presented scene keeps the old fill.
 /// ```diff
 /// src/state_source.rs
-///              let (resolved, settled) = self.resolve_current(controller);
-/// -            self.commit(resolved.painted, &mut failure);
-/// +            let _ = self.replace_record(resolved.painted);
+///              let (resolved_style, settled) = self.resolve_current(controller);
+/// -            self.commit(resolved_style.painted, &mut failure);
+/// +            let _ = self.replace_record(resolved_style.painted);
 /// ```
 #[test]
 fn a_style_or_theme_change_with_no_state_change_repaints() {

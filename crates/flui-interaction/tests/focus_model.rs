@@ -327,7 +327,7 @@ struct Tree {
     /// What each node's listener last read.
     told: Rc<RefCell<Vec<Read>>>,
     /// Where the manager's listener last heard the focus go, and how often it heard.
-    heard: Rc<FocusListener>,
+    focus_listener: Rc<FocusListener>,
     _listeners: Vec<Subscription>,
     model: Model,
 }
@@ -364,8 +364,8 @@ impl Tree {
                 })
             })
             .collect();
-        let heard: Rc<FocusListener> = Rc::default();
-        let hears = Rc::clone(&heard);
+        let focus_listener: Rc<FocusListener> = Rc::default();
+        let hears = Rc::clone(&focus_listener);
         listeners.push(manager.listen(move |from, to| {
             let last = hears.to.borrow().as_ref().and_then(Weak::upgrade);
             let id = |node: &Option<Rc<FocusNode>>| node.as_ref().map(|node| node.id());
@@ -395,7 +395,7 @@ impl Tree {
             nodes,
             scopes,
             told,
-            heard,
+            focus_listener,
             _listeners: listeners,
         }
     }
@@ -724,14 +724,19 @@ impl Tree {
     }
 
     fn check_listeners(&self) {
-        let last = self.heard.to.borrow().as_ref().and_then(Weak::upgrade);
+        let last = self
+            .focus_listener
+            .to
+            .borrow()
+            .as_ref()
+            .and_then(Weak::upgrade);
         assert_eq!(
             last.map(|node| node.id()),
             self.manager.primary_focus().map(|node| node.id()),
             "the last move that was heard"
         );
         assert_eq!(
-            self.heard.moves.get(),
+            self.focus_listener.moves.get(),
             self.manager.transitions(),
             "each move is heard"
         );

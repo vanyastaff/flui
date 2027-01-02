@@ -7,10 +7,10 @@ use std::rc::Rc;
 
 use flui_foundation::geometry::Point;
 use flui_interaction::focus::FocusNode;
+use flui_platform::testing::RecordingAutofill;
 use flui_platform::text::autofill::{AutofillTarget, FillableField};
 use flui_platform::text::store::{Autofill, TextInputOptions};
 use flui_testing::scenario::Tester;
-use flui_testing::text_store_host::RecordingAutofill;
 use flui_view::{IntoView, ViewExt};
 use flui_widgets::{
     ColoredBox, Column, EditableText, Form, FormHandle, SizedBox, Stack, TextEditingController,

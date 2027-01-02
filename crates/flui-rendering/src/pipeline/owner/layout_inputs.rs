@@ -100,19 +100,19 @@ impl PipelineOwner {
     /// the hit records as they were (ADR-0565 §2). A node never laid out is queued, as
     /// [`insert`](Self::insert) queues one: it has no parent whose layout reaches it.
     pub fn set_root_id(&mut self, id: Option<RenderId>) -> bool {
-        let held = match id {
-            Some(id) => match self.render_tree.held(id) {
-                Some(held) => Some(held),
+        let resolved_id = match id {
+            Some(id) => match self.render_tree.resolved_id(id) {
+                Some(resolved_id) => Some(resolved_id),
                 None => return false,
             },
             None => None,
         };
-        if held != self.root_id {
+        if resolved_id != self.root_id {
             self.scheduler.invalidate_layout_premise();
         }
-        self.replace_root_id(held);
-        if let Some(held) = held {
-            self.queue_new_root(held.id());
+        self.replace_root_id(resolved_id);
+        if let Some(resolved_id) = resolved_id {
+            self.queue_new_root(resolved_id.id());
         }
         true
     }

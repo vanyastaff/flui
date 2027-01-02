@@ -194,15 +194,16 @@ impl<'a> PipelineDevice<'a> {
         descriptor: &PipelineDescriptor<'_>,
     ) -> wgpu::RenderPipeline {
         let request = self.request(descriptor.label);
-        let (pipeline, found) = self.source.table.render_pipeline(layout, descriptor, || {
-            #[cfg(all(test, feature = "testing"))]
-            self.source
-                .table
-                .watch
-                .on_build_started(self.device, descriptor.label);
-            request.create(layout, descriptor)
-        });
-        request.answered(found);
+        let (pipeline, object_origin) =
+            self.source.table.render_pipeline(layout, descriptor, || {
+                #[cfg(all(test, feature = "testing"))]
+                self.source
+                    .table
+                    .watch
+                    .on_build_started(self.device, descriptor.label);
+                request.create(layout, descriptor)
+            });
+        request.answered(object_origin);
         pipeline
     }
 
@@ -382,8 +383,8 @@ impl PipelineRequest<'_> {
     /// frame, or the warm-up, took to have it, and why, where wgpu compiled what the engine
     /// keeps. It runs once the pipeline is there and its place is let go: a subscriber is an
     /// application's code. A create that unwinds (wgpu's error handler) is not counted.
-    pub(crate) fn answered(self, found: ObjectOrigin) {
-        if found == ObjectOrigin::Ready {
+    pub(crate) fn answered(self, object_origin: ObjectOrigin) {
+        if object_origin == ObjectOrigin::Ready {
             return;
         }
         let Self { gpu, label, .. } = self;
@@ -399,7 +400,7 @@ impl PipelineRequest<'_> {
         tracing::debug!(
             label,
             counted = gpu.demanded.is_some(),
-            awaited = found == ObjectOrigin::Awaited,
+            awaited = object_origin == ObjectOrigin::Awaited,
             took = ?self.started.elapsed(),
             "a render pipeline was not ready"
         );

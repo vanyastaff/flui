@@ -225,8 +225,8 @@ impl Drop for StagedOutcomes<'_> {
         // queued request here and merge in ticket order so nothing strands in
         // `queue`.
         if state.suppressed() {
-            let queued = std::mem::take(&mut *state.queue.borrow_mut());
-            staged.extend(queued.into_iter().map(|entry| Entry {
+            let queued_haptics = std::mem::take(&mut *state.queue.borrow_mut());
+            staged.extend(queued_haptics.into_iter().map(|entry| Entry {
                 ticket: entry.ticket,
                 outcome: HapticOutcome::Suppressed,
                 delivered: Vec::new(),
@@ -809,7 +809,13 @@ impl HapticsHost {
     /// the cut waits for the next frame or its deadline.
     #[must_use]
     pub fn frame_cut(&self) -> HapticCut {
-        HapticCut(self.state.queue.borrow().back().map(|queued| queued.ticket))
+        HapticCut(
+            self.state
+                .queue
+                .borrow()
+                .back()
+                .map(|queued_haptic| queued_haptic.ticket),
+        )
     }
 
     /// The frame cut at `cut` was presented: every request of the cut whose

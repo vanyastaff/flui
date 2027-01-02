@@ -27,15 +27,15 @@ where
     #[track_caller]
     pub fn golden(&mut self, goldens: &Goldens, name: &str) -> GoldenMatch {
         let result = self.hold(goldens, name, Location::caller());
-        let held = self.held_mut().raised(result);
+        let golden_match = self.held_mut().raised(result);
         // A frame the run did not verify, or wrote, is said where the test's output is read.
-        match &held {
+        match &golden_match {
             GoldenMatch::Skipped(report) => eprintln!("golden not verified: {report}"),
             GoldenMatch::Alike(report) => eprintln!("{report}"),
             GoldenMatch::Blessed(path) => eprintln!("{name}: blessed {}", path.display()),
             _ => {}
         }
-        held
+        golden_match
     }
 
     /// [`Self::golden`], returning its failure.
@@ -64,7 +64,7 @@ where
         let outcome = self.drawn_and_held(goldens, name);
         let tester = self.held_mut();
         match outcome {
-            Ok(held) => Ok(tester.returned(&step, held)),
+            Ok(golden_match) => Ok(tester.returned(&step, golden_match)),
             Err(reason) => Err(TestError::Golden {
                 reason,
                 diagnosis: Box::new(tester.diagnosis(&step, Vec::new(), Vec::new())),
@@ -79,7 +79,7 @@ where
             .map_err(|reason| format!("{name}: {reason}"))?;
         let renderer = match goldens.renderer_for(name) {
             Ok(renderer) => renderer,
-            Err(held) => return held.map_err(|failure| failure.to_string()),
+            Err(golden_match) => return golden_match.map_err(|failure| failure.to_string()),
         };
         let rgba = renderer
             .rasterize(tree, size, at)

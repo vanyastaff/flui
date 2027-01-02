@@ -959,12 +959,12 @@ impl DragTransport for AndroidTransfer {
         limits: TransferLimits,
     ) -> TransferRequest {
         let mut after = After::default();
-        let requested =
+        let request_progress =
             self.drops
                 .lock()
                 .request(id, representation, limits, Instant::now(), &mut after);
         reads::run(self, after);
-        match requested {
+        match request_progress {
             RequestProgress::Request(request) => request,
             RequestProgress::Clip {
                 key,
@@ -990,12 +990,12 @@ impl DragTransport for AndroidTransfer {
         // Another application's source was told as ACTION_DROP returned; FLUI's own
         // hears it here.
         let mut after = After::default();
-        let concluded = self.drops.lock().conclude(id, conclusion, &mut after);
+        let conclusion_step = self.drops.lock().conclude(id, conclusion, &mut after);
         if let Some(view) = self.view.upgrade() {
-            if concluded.ends_own {
+            if conclusion_step.ends_own {
                 view.push_event(ViewEvent::DragEnded { result: true });
             }
-            if concluded.releases {
+            if conclusion_step.releases {
                 let offer = java_key(id);
                 view.post(move |env, view| {
                     env.call_method(

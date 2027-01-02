@@ -70,7 +70,7 @@ impl AsRawFd for WatchedConnection {
 
 /// A connection to the X server and the readiness of its descriptor.
 pub(crate) struct Display {
-    watched: AsyncFd<WatchedConnection>,
+    watched_connection: AsyncFd<WatchedConnection>,
     root: xproto::Window,
     atoms: Atoms,
 }
@@ -90,18 +90,18 @@ impl Display {
         // SAFETY: `WatchedConnection` owns the connection, which owns the socket and
         // never replaces it, so the descriptor stays open and the same for
         // as long as the watch holds it.
-        let watched = unsafe { AsyncFd::register(WatchedConnection(conn)) }
+        let watched_connection = unsafe { AsyncFd::register(WatchedConnection(conn)) }
             .inspect_err(|error| tracing::debug!(%error, "the XIM connection is not watched"))
             .ok()?;
         Some(Self {
-            watched,
+            watched_connection,
             root,
             atoms,
         })
     }
 
     fn conn(&self) -> &RustConnection {
-        &self.watched.get_ref().0
+        &self.watched_connection.get_ref().0
     }
 
     /// A window of the transport's own, unmapped and taking no input.
@@ -136,7 +136,7 @@ impl Display {
                     return None;
                 }
             }
-            let mut ready = self.watched.readable().await.ok()?;
+            let mut ready = self.watched_connection.readable().await.ok()?;
             ready.clear_ready();
         }
     }

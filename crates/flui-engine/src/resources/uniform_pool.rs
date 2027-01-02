@@ -546,8 +546,8 @@ mod tests {
         );
 
         pool.reset_frame();
-        let evicted = pool.evict_oldest(MemoryClass::Transient, before, u64::MAX);
-        assert!(evicted.bytes >= 128 * 1024);
+        let eviction_result = pool.evict_oldest(MemoryClass::Transient, before, u64::MAX);
+        assert!(eviction_result.bytes >= 128 * 1024);
         assert_eq!(pool.ring_capacity(), 0);
         let completed = crate::device::domain::SubmissionSerial::default();
         ledger.sweep(completed, completed);

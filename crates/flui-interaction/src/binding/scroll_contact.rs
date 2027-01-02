@@ -344,10 +344,10 @@ impl GestureBinding {
         for entry in fresh.path() {
             if let Some(target) = feeds(entry) {
                 let mut kept = HitTestEntry::new(entry.target).pointer_target(target);
-                kept.transform = entry.transform;
+                kept.transform = entry.transform.clone();
                 path.path_mut().push(kept);
             }
-            let Some(scroll) = entry.scroll_target.as_ref() else {
+            let Some(scroll) = entry.scroll_target_ref() else {
                 continue;
             };
             if self.close.withholds_delivery() || !self.scrolls.is_current(surface, pointer, latch)
@@ -390,7 +390,7 @@ impl GestureBinding {
             };
             proxies.push(proxy.clone());
             let mut stand_in = HitTestEntry::new(entry.target).pointer_target(proxy);
-            stand_in.transform = entry.transform;
+            stand_in.transform = entry.transform.clone();
             path.path_mut().push(stand_in);
         }
         let arbitration = (!proxies.is_empty()).then(|| {

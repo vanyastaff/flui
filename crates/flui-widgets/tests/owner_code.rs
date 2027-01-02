@@ -1429,8 +1429,8 @@ fn editable_blur_during_preedit_pull() {
         |window| {
             window.store().is_none()
                 && window.text_services().calls().ends_with(&[
-                    flui_testing::text_store_host::StoreHostCall::CompleteComposition,
-                    flui_testing::text_store_host::StoreHostCall::Unfocus,
+                    flui_platform::testing::StoreHostCall::CompleteComposition,
+                    flui_platform::testing::StoreHostCall::Unfocus,
                 ])
         },
     );

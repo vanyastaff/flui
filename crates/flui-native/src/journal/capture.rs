@@ -235,10 +235,10 @@ impl std::fmt::Debug for CaptureGuard {
 impl Drop for CaptureGuard {
     fn drop(&mut self) {
         let own = Arc::downgrade(&self.session);
-        INSTALLED.with(|installed| {
-            let mut installed = installed.borrow_mut();
-            if installed.session.ptr_eq(&own) {
-                installed.session = Weak::new();
+        INSTALLED.with(|installed_capture| {
+            let mut installed_capture = installed_capture.borrow_mut();
+            if installed_capture.session.ptr_eq(&own) {
+                installed_capture.session = Weak::new();
             }
         });
     }
@@ -263,8 +263,8 @@ pub fn capture_wanting(
         sink: CrossThreadReentrantMutex::new(RefCell::new(Some(Box::new(sink)))),
         wanted,
     });
-    INSTALLED.with(|installed| {
-        *installed.borrow_mut() = InstalledCapture {
+    INSTALLED.with(|installed_capture| {
+        *installed_capture.borrow_mut() = InstalledCapture {
             session: Arc::downgrade(&session),
             next_source: Some(0),
         };
@@ -323,14 +323,14 @@ impl Journal {
     /// A journal numbered within the installed capture, or reporting nowhere
     /// when none is installed or the capture has numbered every source it can.
     fn numbered() -> Self {
-        let numbered = INSTALLED.with(|installed| {
-            let mut installed = installed.borrow_mut();
-            if installed.session.strong_count() == 0 {
+        let numbered = INSTALLED.with(|installed_capture| {
+            let mut installed_capture = installed_capture.borrow_mut();
+            if installed_capture.session.strong_count() == 0 {
                 return None;
             }
-            let source = installed.next_source?;
-            installed.next_source = source.checked_add(1);
-            Some((installed.session.clone(), CaptureSource(source)))
+            let source = installed_capture.next_source?;
+            installed_capture.next_source = source.checked_add(1);
+            Some((installed_capture.session.clone(), CaptureSource(source)))
         });
         Self { session: numbered }
     }

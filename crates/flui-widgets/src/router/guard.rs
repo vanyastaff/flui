@@ -345,15 +345,15 @@ impl<R: Routable> RouterShared<R> {
         let mut redirects = Redirects::default();
         loop {
             let routes = stack.0.iter().map(|opening| &opening.route);
-            let Some(stopped) = self.decide(guard, None, routes, cause) else {
+            let Some(refused_entry) = self.decide(guard, None, routes, cause) else {
                 return Ok(std::mem::take(&mut stack.0));
             };
-            if stopped.at == 0 && leaves_out_root::<R>(&stack.0) {
-                drop(stopped);
+            if refused_entry.at == 0 && leaves_out_root::<R>(&stack.0) {
+                drop(refused_entry);
                 drop(stack.0.remove(0));
                 continue;
             }
-            match stopped {
+            match refused_entry {
                 RefusedEntry {
                     at: 0,
                     redirect: None,

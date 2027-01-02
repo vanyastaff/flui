@@ -90,7 +90,7 @@ struct Selection {
     /// read that timed out retires its property, so an owner that answers
     /// it late writes where no read looks.
     destinations: [xproto::Atom; DESTINATIONS],
-    owned: Option<SelectionOwnership>,
+    ownership: Option<SelectionOwnership>,
     /// A write waiting for its timestamp; a newer write replaces it.
     pending: Option<Content>,
     /// The names of the types the pending write carries beside its text.
@@ -134,7 +134,7 @@ impl Selection {
             clock,
             read_clock,
             destinations: [first, second, third, fourth],
-            owned: None,
+            ownership: None,
             pending: None,
             names: Names::default(),
             written: Vec::new(),

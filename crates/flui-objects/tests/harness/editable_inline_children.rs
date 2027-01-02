@@ -363,18 +363,21 @@ fn harness_editable_moves_and_clips_an_inline_child_with_its_scroll() {
     let words = "some words between the two";
     let text = format!("*{words}*");
     let in_line = chips();
-    let asked: Vec<_> = in_line.iter().map(Chip::asked).collect();
+    let chip_calls: Vec<_> = in_line.iter().map(Chip::chip_calls).collect();
     let mut run = shown(field(&text, FieldLines::ONE), in_line, 100.0);
     assert_eq!([in_view(&run, "c0"), in_view(&run, "c1")], [SEEN, GONE]);
-    let painted = |asked: &[Rc<ChipCalls>]| -> Vec<bool> {
-        asked.iter().map(|asked| asked.paints.take() > 0).collect()
+    let painted = |chip_calls: &[Rc<ChipCalls>]| -> Vec<bool> {
+        chip_calls
+            .iter()
+            .map(|chip_calls| chip_calls.paints.take() > 0)
+            .collect()
     };
-    assert_eq!(painted(&asked), [true, false]);
+    assert_eq!(painted(&chip_calls), [true, false]);
     let end = 2 * MARK + words.len();
     set(&mut run, |field| field.set_caret_byte_offset(end));
     run.pump();
     assert_eq!([in_view(&run, "c0"), in_view(&run, "c1")], [GONE, SEEN]);
-    assert_eq!(painted(&asked), [false, true]);
+    assert_eq!(painted(&chip_calls), [false, true]);
     let chip = rect_of(&run, "c1");
     assert!(
         near(chip.right(), caret(&run, end).left()),
@@ -383,21 +386,26 @@ fn harness_editable_moves_and_clips_an_inline_child_with_its_scroll() {
 
     let (position, writer) = ScrollPosition::with_writer(0.0);
     let chips = chips();
-    let asked: Vec<_> = chips.iter().map(Chip::asked).collect();
+    let chip_calls: Vec<_> = chips.iter().map(Chip::chip_calls).collect();
     let text = "*one\ntwo\nthree\nfour\nfive*";
     let field = field(text, FieldLines::many(2..=2))
         .with_lines(FieldLines::many(2..=2), Some(position.clone()));
     let mut run = shown(field, chips, 400.0);
     assert_eq!([in_view(&run, "c0"), in_view(&run, "c1")], [SEEN, GONE]);
-    assert_eq!(painted(&asked), [true, false]);
+    assert_eq!(painted(&chip_calls), [true, false]);
     let top = rect_of(&run, "c1").top();
-    let laid_out = || -> Vec<usize> { asked.iter().map(|asked| asked.layouts.get()).collect() };
+    let laid_out = || -> Vec<usize> {
+        chip_calls
+            .iter()
+            .map(|chip_calls| chip_calls.layouts.get())
+            .collect()
+    };
     let before = laid_out();
     let furthest = position.max_scroll_extent();
     writer.set_pixels(furthest, OffsetWriteCause::Programmatic);
     run.pump();
     assert_eq!([in_view(&run, "c0"), in_view(&run, "c1")], [GONE, SEEN]);
-    assert_eq!(painted(&asked), [false, true]);
+    assert_eq!(painted(&chip_calls), [false, true]);
     assert!(near(rect_of(&run, "c1").top(), top - furthest));
     assert_eq!(laid_out(), before, "a scroll lays no child out");
 }
@@ -408,7 +416,7 @@ fn harness_editable_moves_and_clips_an_inline_child_with_its_scroll() {
 fn harness_editable_child_scrolled_out_takes_no_press_it_reaches_for() {
     let words = "some words that fill a field of this width";
     let moved = Chip::new(30.0, 10.0);
-    let asked = moved.asked();
+    let chip_calls = moved.chip_calls();
     let field = box_node(field(&format!("*{words}"), FieldLines::ONE))
         .label("field")
         .child(
@@ -428,17 +436,17 @@ fn harness_editable_child_scrolled_out_takes_no_press_it_reaches_for() {
         run.hit(at.x, at.y).contains(&run.id("c0"))
     };
     assert!(reached(&run), "in view");
-    assert!(asked.paints.take() > 0);
+    assert!(chip_calls.paints.take() > 0);
 
     let (position, writer) = ScrollPosition::with_writer(0.0);
     set(&mut run, |field| {
         field.set_lines(FieldLines::ONE, Some(position))
     });
     run.pump();
-    asked.paints.take();
+    chip_calls.paints.take();
     writer.set_pixels(35.0, OffsetWriteCause::Programmatic);
     run.pump();
-    assert_eq!(asked.paints.take(), 0);
+    assert_eq!(chip_calls.paints.take(), 0);
     assert!(!reached(&run), "scrolled out");
 }
 
@@ -454,7 +462,7 @@ fn harness_editable_of_one_line_scrolls_through_a_position_it_shares() {
     let chips = || vec![Chip::new(30.0, 10.0), Chip::new(30.0, 10.0)];
     let (position, writer) = ScrollPosition::with_writer(0.0);
     let chips = chips();
-    let asked = chips[0].asked();
+    let chip_calls = chips[0].chip_calls();
     let field = field(&text, FieldLines::ONE).with_lines(FieldLines::ONE, Some(position.clone()));
     let mut run = shown(field, chips, 100.0);
     set(&mut run, |field| field.set_caret_byte_offset(end));
@@ -462,11 +470,15 @@ fn harness_editable_of_one_line_scrolls_through_a_position_it_shares() {
     let furthest = position.max_scroll_extent();
     assert!(furthest > 30.0 && near(position.pixels(), furthest));
 
-    let before = asked.layouts.get();
+    let before = chip_calls.layouts.get();
     writer.set_pixels(0.0, OffsetWriteCause::Programmatic);
     run.pump();
     assert_eq!([in_view(&run, "c0"), in_view(&run, "c1")], [SEEN, GONE]);
-    assert_eq!(asked.layouts.get(), before, "a scroll lays no child out");
+    assert_eq!(
+        chip_calls.layouts.get(),
+        before,
+        "a scroll lays no child out"
+    );
 
     // Another layout, of the same text and caret.
     set(&mut run, |field| {
@@ -555,10 +567,10 @@ fn harness_editable_bounds_an_expanding_child_by_the_fields_width() {
         (FieldLines::many(..), 100.0 - caret_room),
     ] {
         let chip = Chip::new(5000.0, 10.0);
-        let asked = chip.asked();
+        let chip_calls = chip.chip_calls();
         let run = shown(field("a*", lines), vec![chip], 100.0);
         assert_eq!(
-            asked.under.get(),
+            chip_calls.under.get(),
             Some(BoxConstraints::new(0.0, widest, 0.0, f64::INFINITY)),
             "{lines:?}"
         );

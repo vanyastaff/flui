@@ -36,7 +36,7 @@ pub(super) enum CodingOffer {
 pub(super) fn offer(request: &mut HttpRequest, decodes: Decodes) -> CodingOffer {
     request.headers.remove(ACCEPT_ENCODING);
     let uncoded = request.method == Method::Head || request.headers.get("range").is_some();
-    let (named, offered) = match decodes {
+    let (named, coding_offer) = match decodes {
         // A system decodes what comes, asked for or not.
         Decodes::System if uncoded => ("identity", CodingOffer::BySystem),
         Decodes::System => return CodingOffer::BySystem,
@@ -47,5 +47,5 @@ pub(super) fn offer(request: &mut HttpRequest, decodes: Decodes) -> CodingOffer 
         HeaderName::try_new(ACCEPT_ENCODING).expect("BUG: a header's name is a token"),
         HeaderValue::try_new(named).expect("BUG: a coding's name is a header value"),
     );
-    offered
+    coding_offer
 }

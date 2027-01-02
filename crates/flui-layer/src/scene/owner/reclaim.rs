@@ -76,7 +76,7 @@ impl ReleasedContents {
             chunks,
             spares,
         } = self;
-        let mut reclaimed = SpareStorage {
+        let mut spare_storage = SpareStorage {
             chunks,
             contents: spares,
             ..SpareStorage::default()
@@ -87,7 +87,7 @@ impl ReleasedContents {
         // Versions first: a content a released version still names is held
         // alone only once that version is taken apart.
         for version in versions {
-            version.harvest(&mut reclaimed.versions, &mut failed);
+            version.harvest(&mut spare_storage.versions, &mut failed);
         }
         for mut content in contents {
             failed.contain(|| {
@@ -95,18 +95,18 @@ impl ReleasedContents {
                 else {
                     return;
                 };
-                held.harvest_chunks(&mut reclaimed.chunks, SPARE_CHUNKS, KEPT_CHUNK_ROOM);
+                held.harvest_chunks(&mut spare_storage.chunks, SPARE_CHUNKS, KEPT_CHUNK_ROOM);
                 held.scrub(empty);
                 // One that kept no room saves a builder or a composited-layer
                 // update nothing but its `Arc`, and would hold a slot a roomier one
                 // needs.
-                if held.holds_room() && reclaimed.contents.len() < SPARE_CONTENTS {
-                    reclaimed.contents.push(content);
+                if held.holds_room() && spare_storage.contents.len() < SPARE_CONTENTS {
+                    spare_storage.contents.push(content);
                 }
             });
         }
         failed.resume();
-        reclaimed
+        spare_storage
     }
 }
 

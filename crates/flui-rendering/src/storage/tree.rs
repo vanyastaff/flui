@@ -166,7 +166,7 @@ impl RenderTree {
     /// `id` as an id this tree holds now, or `None` for an id of another owner, of a removed
     /// node or of no node: the one way to a [`ResolvedId`].
     #[must_use]
-    pub(crate) fn held(&self, id: RenderId) -> Option<ResolvedId> {
+    pub(crate) fn resolved_id(&self, id: RenderId) -> Option<ResolvedId> {
         self.contains(id).then_some(ResolvedId(id))
     }
 

@@ -194,8 +194,8 @@ fn the_bytes_of_a_renewal_count() {
     let folder = tempfile::tempdir().expect("a folder");
     let answers = answers(folder.path(), 1 << 20);
     let known = || {
-        let taken = answers.state.lock().taken;
-        match taken {
+        let folder_usage = answers.state.lock().folder_usage;
+        match folder_usage {
             FolderUsage::Known(taken) => taken,
             FolderUsage::Unknown | FolderUsage::BeingListed(_) => 0,
         }

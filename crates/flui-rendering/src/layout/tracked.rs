@@ -255,7 +255,7 @@ impl<V> Track<V> for Infallible {
 pub struct Tracked<V: ReadOff, T = Infallible> {
     source: Rc<dyn Animation<V::Of>>,
     value: V,
-    drawn: DrawnTrack<T>,
+    drawn_track: DrawnTrack<T>,
     subscription: Option<Subscription>,
 }
 
@@ -312,7 +312,7 @@ impl<V: ReadOff, T: Track<V>> Tracked<V, T> {
         Self {
             source,
             value,
-            drawn: DrawnTrack::new(None),
+            drawn_track: DrawnTrack::new(None),
             subscription: None,
         }
     }
@@ -320,7 +320,7 @@ impl<V: ReadOff, T: Track<V>> Tracked<V, T> {
     /// Lets `track` draw the motion. Its owner holds the animation at the value `track` rests at.
     #[must_use]
     pub fn with_track(mut self, track: Option<T>) -> Self {
-        self.drawn = DrawnTrack::new(track);
+        self.drawn_track = DrawnTrack::new(track);
         self
     }
 
@@ -333,7 +333,7 @@ impl<V: ReadOff, T: Track<V>> Tracked<V, T> {
     /// The track that is drawn in place of the value, until it settles.
     #[must_use]
     pub fn track(&self) -> Option<&T> {
-        self.drawn.track()
+        self.drawn_track.track()
     }
 
     /// The value and the track drawn in its place.
@@ -427,7 +427,7 @@ where
     /// replaced is left in `next`.
     pub fn update(&mut self, next: &mut Tracked<V, T>) -> RenderUpdateImpact {
         // A track drawn to its end is not drawn again, under another animation either.
-        let another_track = !self.field.drawn.states_the_same(&next.drawn);
+        let another_track = !self.field.drawn_track.states_the_same(&next.drawn_track);
         // Asked before anything is taken over: the function is the render object's own.
         let impact = if another_track {
             self.judge(
@@ -445,7 +445,7 @@ where
             std::mem::swap(&mut self.field.subscription, &mut next.subscription);
         }
         if another_track {
-            std::mem::swap(&mut self.field.drawn, &mut next.drawn);
+            std::mem::swap(&mut self.field.drawn_track, &mut next.drawn_track);
         }
         impact
     }
@@ -534,7 +534,7 @@ where
         let Some(Some(impact)) = judged else {
             return read;
         };
-        self.field.drawn.settle();
+        self.field.drawn_track.settle();
         read | impact
     }
 }

@@ -27,17 +27,17 @@ enum SiteTab {
 /// under it, and that one is there once the tabs leave.
 #[test]
 fn a_go_that_puts_another_page_under_the_tabs_keeps_their_pages() {
-    let seen = Rc::new(PageLog::default());
+    let page_log = Rc::new(PageLog::default());
     let router: Rc<RefCell<Option<RouterHandle<Site>>>> = Rc::default();
     let home = FocusNode::new();
     let page = {
         let field = Rc::clone(&home);
-        let (seen, router) = (Rc::clone(&seen), Rc::clone(&router));
+        let (page_log, router) = (Rc::clone(&page_log), Rc::clone(&router));
         move |route: &Site, ctx: &dyn BuildContext| {
             *router.borrow_mut() = Router::<Site>::of(ctx).ok();
             let named = |name: &str| Mounted {
                 name: name.into(),
-                seen: Rc::clone(&seen),
+                page_log: Rc::clone(&page_log),
             };
             match route {
                 Site::Home => Focus::new(named("home"))
@@ -46,10 +46,10 @@ fn a_go_that_puts_another_page_under_the_tabs_keeps_their_pages() {
                     .boxed(),
                 Site::About => named("about").boxed(),
                 Site::Tabs(_) => {
-                    let seen = Rc::clone(&seen);
+                    let page_log = Rc::clone(&page_log);
                     Branches::new(move |tab: &SiteTab, _: &dyn BuildContext| match tab {
-                        SiteTab::Feed(_) => pages(&seen, "feed"),
-                        SiteTab::Search(_) => pages(&seen, "search"),
+                        SiteTab::Feed(_) => pages(&page_log, "feed"),
+                        SiteTab::Search(_) => pages(&page_log, "search"),
                     })
                     .boxed()
                 }
@@ -63,14 +63,14 @@ fn a_go_that_puts_another_page_under_the_tabs_keeps_their_pages() {
     router().replace(Site::About).expect("an edit");
     router().push(tabs).expect("an edit");
     t.pump_for(FRAME * 10);
-    let feed = seen.mounted.borrow()["feed/"];
+    let feed = page_log.mounted.borrow()["feed/"];
 
     router().go("/app/search").expect("an edit");
     t.pump_for(FRAME * 10);
     let stack = router().stack();
     let stack: Vec<_> = stack.iter().map(|it| it.to_path().to_string()).collect();
     assert_eq!(stack, ["/", "/app/search"]);
-    let mounted = seen.mounted.borrow().clone();
+    let mounted = page_log.mounted.borrow().clone();
     assert_eq!(mounted.get("feed/"), Some(&feed), "as it was");
     assert!(!mounted.contains_key("about"), "the page under them left");
     assert!(mounted.contains_key("home"), "and another took its place");
@@ -80,6 +80,6 @@ fn a_go_that_puts_another_page_under_the_tabs_keeps_their_pages() {
     t.pump_for(FRAME * 10);
     assert_eq!(router().stack(), [Site::Home]);
     assert!(home.has_focus(), "which it has once it is on top");
-    let mounted = seen.mounted.borrow();
+    let mounted = page_log.mounted.borrow();
     assert_eq!(mounted.keys().collect::<Vec<_>>(), ["home"]);
 }

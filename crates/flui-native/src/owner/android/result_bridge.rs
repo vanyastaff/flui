@@ -199,9 +199,9 @@ impl ResultBridge {
             self.post_cancel(token);
         }
         for answer in answers {
-            let (routed, delivery) = self.router.borrow_mut().answer(answer);
+            let (answer_route, delivery) = self.router.borrow_mut().answer(answer);
             delivery.deliver();
-            match routed {
+            match answer_route {
                 AnswerRoute::Settled | AnswerRoute::Reattached | AnswerRoute::Waiting => {}
                 AnswerRoute::Stale => tracing::debug!(
                     target: "flui_native::android",
@@ -473,8 +473,8 @@ impl ActivityBridge for ResultBridge {
             work.refuse(MainThreadRefused::ActivityEnded);
             return;
         }
-        let admitted = self.posted.borrow_mut().admit(work, Instant::now());
-        let slot = match admitted {
+        let post_outcome = self.posted.borrow_mut().admit(work, Instant::now());
+        let slot = match post_outcome {
             PostOutcome::Posted(slot) => slot,
             // Refused once a place frees (`answer`), never at once.
             PostOutcome::Deferred => return,
@@ -676,7 +676,7 @@ pub(crate) fn drain_answers(
             }
         });
         clear_pending(env);
-        let carried = match held {
+        let answer_intent = match held {
             Ok(Some(held)) => AnswerIntent::Held(held),
             Ok(None) => AnswerIntent::Nothing,
             Err(error) => {
@@ -690,7 +690,7 @@ pub(crate) fn drain_answers(
         };
         read_capabilities.push(capability.ok().flatten());
         read_keys.push(key.ok().flatten());
-        read_data.push(carried);
+        read_data.push(answer_intent);
     }
     let committed = i32::try_from(count).expect("BUG: at most MAX_DRAINED answers");
     let remaining = env

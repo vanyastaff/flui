@@ -863,12 +863,12 @@ pub(super) fn distance_to_actual_baseline(
     id: RenderId,
     baseline: crate::traits::TextBaseline,
 ) -> ChainLine {
-    let mut crossed = CrossedBoxes::default();
-    let line = line_below(lease, id, None, baseline, &mut crossed);
+    let mut crossed_boxes = CrossedBoxes::default();
+    let line = line_below(lease, id, None, baseline, &mut crossed_boxes);
     ChainLine {
         line,
-        crosses_boundary: crossed.boundary,
-        holds_unbuilt: crossed.unbuilt,
+        crosses_boundary: crossed_boxes.boundary,
+        holds_unbuilt: crossed_boxes.unbuilt,
     }
 }
 
@@ -879,7 +879,7 @@ fn line_below(
     id: RenderId,
     mut above: Option<(RenderId, u32)>,
     baseline: crate::traits::TextBaseline,
-    crossed: &mut CrossedBoxes,
+    crossed_boxes: &mut CrossedBoxes,
 ) -> crate::error::RenderResult<Option<f64>> {
     let mut node_id = id;
     let mut offset_y = 0.0;
@@ -899,8 +899,8 @@ fn line_below(
             }
             offset_y += node.offset().dy;
         }
-        crossed.boundary |= node.is_relayout_boundary();
-        crossed.unbuilt |= entry.state().holds_unbuilt();
+        crossed_boxes.boundary |= node.is_relayout_boundary();
+        crossed_boxes.unbuilt |= entry.state().holds_unbuilt();
         let here = (node_id, node.layout_generation());
         above = Some(here);
         let seen = |line: Option<f64>| line.and_then(|line| line_seen_from_above(line, offset_y));
@@ -930,7 +930,7 @@ fn line_below(
                 if !others.is_empty() {
                     for &child in node.children() {
                         let line = ensure_stack(|| {
-                            line_below(lease, child, Some(here), baseline, crossed)
+                            line_below(lease, child, Some(here), baseline, crossed_boxes)
                         })?;
                         if line.is_some() {
                             return Ok(seen(line));
@@ -943,8 +943,9 @@ fn line_below(
             LineOwner::HighestChild => {
                 let mut highest: Option<f64> = None;
                 for &child in node.children() {
-                    let line =
-                        ensure_stack(|| line_below(lease, child, Some(here), baseline, crossed))?;
+                    let line = ensure_stack(|| {
+                        line_below(lease, child, Some(here), baseline, crossed_boxes)
+                    })?;
                     if let Some(line) = line {
                         highest = Some(highest.map_or(line, |highest| highest.min(line)));
                     }

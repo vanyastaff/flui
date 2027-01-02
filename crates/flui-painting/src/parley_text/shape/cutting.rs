@@ -63,7 +63,7 @@ struct Room {
 #[derive(Clone, Debug)]
 pub(in crate::parley_text) struct CutLine {
     /// What an ellipsis stands for; `None` where the line is shown whole.
-    pub(super) hidden: Option<HiddenText>,
+    pub(super) hidden_text: Option<HiddenText>,
     /// How far it stands in from its side.
     pub(super) indent: f32,
     /// How wide what is shown is, the ellipsis included.
@@ -177,7 +177,7 @@ impl Cutting {
 
     /// Whether an ellipsis stands for some of the text.
     pub(super) fn hides(&self) -> bool {
-        self.lines.iter().any(|line| line.hidden.is_some())
+        self.lines.iter().any(|line| line.hidden_text.is_some())
     }
 
     /// The bytes held beside the paragraph's own shaping.
@@ -339,7 +339,7 @@ impl Cutting {
         // Of the line without its hard break.
         let length = line.len() - usize::from(line.last().is_some_and(Unit::is_break));
         let byte = |unit: usize| line.get(unit).map_or(end, Unit::start);
-        let hidden = fitted.hidden.as_ref().map(|units| {
+        let hidden_text = fitted.hidden.as_ref().map(|units| {
             let to = if below { text.len() } else { byte(units.end) };
             let to_break = before_carriage_return(text, to);
             HiddenText {
@@ -367,7 +367,7 @@ impl Cutting {
         lines.fits = lines.fits.max(box_for(fitted.least, indent));
         lines.longer = lines.longer.min(box_for(fitted.more, indent));
         self.lines.push(CutLine {
-            hidden,
+            hidden_text,
             indent,
             shown: fitted.shown,
             hang: fitted.hang,
@@ -427,8 +427,10 @@ impl Cutting {
     /// Where the text of the kept `lines` ends for a reader: with it all where the ellipsis stands
     /// for the rest, or without the hard breaks after which lines were left out.
     pub(super) fn kept_text(&self, text: &str, lines: &Lines) -> usize {
-        let hidden = self.lines.last().and_then(|line| line.hidden.as_ref());
-        if lines.total > lines.kept && hidden.is_none_or(|hidden| hidden.bytes.end < text.len()) {
+        let hidden_text = self.lines.last().and_then(|line| line.hidden_text.as_ref());
+        if lines.total > lines.kept
+            && hidden_text.is_none_or(|hidden_text| hidden_text.bytes.end < text.len())
+        {
             trim_hard_breaks(text, lines.text_end)
         } else {
             text.len()

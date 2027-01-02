@@ -1006,6 +1006,24 @@ fn is_pure_2d_translation(transform: &Matrix4) -> bool {
 }
 
 impl LocalEventTransform {
+    #[inline]
+    pub(super) fn capture_entry(transform: &super::hit_test::EntryTransform) -> Self {
+        use super::hit_test::EntryTransform;
+        match transform {
+            EntryTransform::None | EntryTransform::Identity => Self::Global,
+            EntryTransform::Offset(offset) => {
+                if offset.dx == 0.0 && offset.dy == 0.0 {
+                    Self::Global
+                } else if offset.dx.is_finite() && offset.dy.is_finite() {
+                    Self::Offset(*offset)
+                } else {
+                    Self::NonInvertible
+                }
+            }
+            EntryTransform::Matrix(matrix) => Self::capture(Some(matrix.as_ref())),
+        }
+    }
+
     pub(super) fn capture(transform: Option<&Matrix4>) -> Self {
         match transform {
             None => Self::Global,
@@ -1735,8 +1753,8 @@ impl PressProbe {
             PointerButtons::NONE,
             PointerSample::new(flui_platform::EventTime::from_nanos(0), position),
         ));
-        let local = match &entry.transform {
-            Some(transform) => match transform_pointer_event(&down, transform) {
+        let local = match entry.transform() {
+            Some(transform) => match transform_pointer_event(&down, &transform) {
                 Some(local) => local,
                 None => return Ok(false),
             },
@@ -3114,7 +3132,7 @@ impl InteractionDispatchHandle {
                         target,
                         owner: lane.owner_latch(target_id),
                         handler_cell: Rc::clone(cell),
-                        local_transform: LocalEventTransform::capture(entry.transform.as_ref()),
+                        local_transform: LocalEventTransform::capture_entry(&entry.transform),
                     });
                 } else {
                     misses.push(RouteResolutionMiss::TargetGone { path_index });
@@ -3259,7 +3277,7 @@ impl InteractionDispatchHandle {
                     if let Some(cell) = targets.get(&target.target_id).cloned() {
                         Some((
                             cell,
-                            LocalEventTransform::capture(entry.transform.as_ref()),
+                            LocalEventTransform::capture_entry(&entry.transform),
                             lane.owner_latch(target.target_id),
                         ))
                     } else {
@@ -3358,10 +3376,9 @@ impl InteractionDispatchHandle {
         path: &[HitTestEntry],
         event: &PointerEvent,
     ) -> FirstPanic {
-        if !path
-            .iter()
-            .any(|entry| entry.pointer_target.is_some() || entry.mouse_annotation.is_some())
-        {
+        if !path.iter().any(|entry| {
+            entry.pointer_target.is_some() || entry.mouse_tracker_annotation().is_some()
+        }) {
             return FirstPanic::new();
         }
         let lane = match self.active_lane() {
@@ -3413,13 +3430,13 @@ impl InteractionDispatchHandle {
                         targets.get(&target.target_id).cloned().map(|cell| {
                             (
                                 cell,
-                                LocalEventTransform::capture(entry.transform.as_ref()),
+                                LocalEventTransform::capture_entry(&entry.transform),
                                 lane.owner_latch(target.target_id),
                             )
                         })
                     });
                     let mouse_target = hover_qualifies
-                        .then_some(entry.mouse_annotation.as_ref())
+                        .then_some(entry.mouse_tracker_annotation())
                         .flatten()
                         .map(|annotation| (annotation.region_id, &annotation.target));
                     (pointer.is_some() || mouse_target.is_some()).then_some(

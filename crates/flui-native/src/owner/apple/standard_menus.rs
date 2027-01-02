@@ -123,7 +123,7 @@ pub(crate) struct Column {
     /// Where an application's entries of this menu go; `None` for the menu of
     /// the application itself.
     pub(crate) place: Option<BarPlace>,
-    pub(crate) named: Option<MenuRole>,
+    pub(crate) role: Option<MenuRole>,
     pub(crate) rows: Vec<Row>,
 }
 
@@ -581,7 +581,7 @@ pub(crate) fn columns(tag: &str) -> [Column; 6] {
             // AppKit writes the application's name over it.
             title: "",
             place: None,
-            named: None,
+            role: None,
             rows: vec![
                 entry(labels.about, "orderFrontStandardAboutPanel:", None),
                 Row::Separator,
@@ -601,13 +601,13 @@ pub(crate) fn columns(tag: &str) -> [Column; 6] {
         Column {
             title: labels.file,
             place: Some(BarPlace::File),
-            named: None,
+            role: None,
             rows: vec![entry(labels.close, "performClose:", plain("w"))],
         },
         Column {
             title: labels.edit,
             place: Some(BarPlace::Edit),
-            named: None,
+            role: None,
             rows: vec![
                 edit(labels.undo, EditEntry::Undo),
                 edit(labels.redo, EditEntry::Redo),
@@ -621,7 +621,7 @@ pub(crate) fn columns(tag: &str) -> [Column; 6] {
         Column {
             title: labels.view,
             place: Some(BarPlace::View),
-            named: None,
+            role: None,
             rows: vec![entry(
                 labels.enter_full_screen,
                 "toggleFullScreen:",
@@ -631,7 +631,7 @@ pub(crate) fn columns(tag: &str) -> [Column; 6] {
         Column {
             title: labels.window,
             place: Some(BarPlace::Window),
-            named: Some(MenuRole::Windows),
+            role: Some(MenuRole::Windows),
             rows: vec![
                 entry(labels.minimize, "performMiniaturize:", plain("m")),
                 entry(labels.zoom, "performZoom:", None),
@@ -642,7 +642,7 @@ pub(crate) fn columns(tag: &str) -> [Column; 6] {
         Column {
             title: labels.help,
             place: Some(BarPlace::Help),
-            named: Some(MenuRole::Help),
+            role: Some(MenuRole::Help),
             rows: Vec::new(),
         },
     ]
@@ -691,7 +691,7 @@ mod tests {
             for (index, column) in columns(labels.language).into_iter().enumerate() {
                 // AppKit titles the first with the name of the application.
                 assert_eq!(column.title.is_empty(), index == 0, "{}", labels.language);
-                named.extend(column.named);
+                named.extend(column.role);
                 for row in column.rows {
                     let Row::Entry {
                         title,

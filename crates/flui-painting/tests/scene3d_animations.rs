@@ -476,7 +476,7 @@ fn an_animation_at_its_duration_is_at_its_last_key() {
 /// Red-check: an animation moves what a matrix places
 /// ```diff
 /// src/scene3d/glb/animations.rs
-/// -                if !matches!(placed.nodes[node].place, Place::Posed(_)) {
+/// -                if !matches!(placed_nodes.nodes[node].place, Place::Posed(_)) {
 /// +                if end < 0.0 {
 /// ```
 #[test]

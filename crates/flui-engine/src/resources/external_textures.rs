@@ -2309,12 +2309,12 @@ mod tests {
             let aged_tick = DrawTick::from_count(MAX_IMPORT_CACHE_AGE + 10);
             registry.begin_draw(aged_tick);
             assert!(registry.oldest(MemoryClass::Cache, aged_tick).is_some());
-            let evicted = registry.evict_oldest(
+            let eviction_result = registry.evict_oldest(
                 MemoryClass::Cache,
                 aged_tick.before(MAX_IMPORT_CACHE_AGE),
                 u64::MAX,
             );
-            assert!(evicted.bytes > 0, "aged imports are evicted");
+            assert!(eviction_result.bytes > 0, "aged imports are evicted");
             assert!(registry.import_cache.is_empty());
             assert_eq!(registry.cached_bytes, 0);
             assert!(registry.dropped.total() > 0);
@@ -2505,9 +2505,9 @@ mod tests {
                 None,
                 "current-frame cache hit must not be evictable in-frame"
             );
-            let evicted = registry.evict_oldest(MemoryClass::Cache, draw_next, u64::MAX);
+            let eviction_result = registry.evict_oldest(MemoryClass::Cache, draw_next, u64::MAX);
             assert_eq!(
-                evicted.bytes, 0,
+                eviction_result.bytes, 0,
                 "current-frame import must survive tight-budget eviction"
             );
             assert_eq!(registry.import_cache.len(), 1);

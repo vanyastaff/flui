@@ -339,9 +339,9 @@ fn decode_full(bytes: &[u8]) -> Result<DecodedSource, ImageDecodeError> {
         return super::image_png::decode(bytes, limit);
     }
     if is_jpeg(bytes)
-        && let Some(decoded) = super::image_jpeg::decode(bytes, limit)
+        && let Some(decoded_source) = super::image_jpeg::decode(bytes, limit)
     {
-        return decoded;
+        return decoded_source;
     }
     let malformed = |error: image::ImageError| match error {
         image::ImageError::Limits(_) => ImageDecodeError::TooLarge {

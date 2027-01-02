@@ -298,14 +298,14 @@ impl AnimatedIconData {
     fn times(&self) -> &[f64] {
         match &self.body {
             Body::Static { times, .. } => times,
-            Body::Shared(owned) => &owned.times,
+            Body::Shared(owned_icon_data) => &owned_icon_data.times,
         }
     }
 
     fn curves(&self) -> &[Cubic] {
         match &self.body {
             Body::Static { curves, .. } => curves,
-            Body::Shared(owned) => &owned.curves,
+            Body::Shared(owned_icon_data) => &owned_icon_data.curves,
         }
     }
 
@@ -316,8 +316,8 @@ impl AnimatedIconData {
                 let path = &paths[index];
                 (path.opacities, path.commands.iter().map(|c| c.0).collect())
             }
-            Body::Shared(owned) => {
-                let path = &owned.paths[index];
+            Body::Shared(owned_icon_data) => {
+                let path = &owned_icon_data.paths[index];
                 (
                     &path.opacities,
                     path.commands.iter().map(IconCommandBuf::view).collect(),
@@ -331,7 +331,7 @@ impl AnimatedIconData {
     pub fn path_count(&self) -> usize {
         match &self.body {
             Body::Static { paths, .. } => paths.len(),
-            Body::Shared(owned) => owned.paths.len(),
+            Body::Shared(owned_icon_data) => owned_icon_data.paths.len(),
         }
     }
 

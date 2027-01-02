@@ -80,13 +80,13 @@ impl X11Window {
         let mut failure = FirstPanic::new();
         failure.contain(|| self.delivery.dispatch_frame(request));
         self.presents.window_rests();
-        let drawn = self
+        let drawn_frame = self
             .presents
             .drawn_since(drawn, self.asked.since().is_some());
-        let ended = self
-            .resize_sync
-            .borrow_mut()
-            .frame_ends(repainted, drawn, Instant::now());
+        let ended =
+            self.resize_sync
+                .borrow_mut()
+                .frame_ends(repainted, drawn_frame, Instant::now());
         // A window the handler closed has nothing left to synchronise.
         if !self.closed.get() {
             self.write_counters(ended);

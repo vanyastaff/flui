@@ -62,7 +62,7 @@ fn record(painter: &TextPainter, offset: Offset<f64>) -> DisplayList {
     canvas.finish()
 }
 
-fn drawn(list: &DisplayList) -> Vec<DecorationDraw> {
+fn decoration_draws(list: &DisplayList) -> Vec<DecorationDraw> {
     list.iter()
         .map(|command| match &command.op {
             DrawOp::Rect { rect, paint } => DecorationDraw::Bar {
@@ -82,7 +82,7 @@ fn drawn(list: &DisplayList) -> Vec<DecorationDraw> {
 }
 
 fn bars(list: &DisplayList) -> Vec<Rect<f64>> {
-    drawn(list)
+    decoration_draws(list)
         .into_iter()
         .filter_map(|op| match op {
             DecorationDraw::Bar { rect, .. } => Some(rect),
@@ -143,7 +143,7 @@ pub(crate) fn an_underline_lies_where_the_font_puts_it() {
     );
     let at = Offset::new(10.0, 20.0);
     let list = record(&painter, at);
-    let ops = drawn(&list);
+    let ops = decoration_draws(&list);
     let [DecorationDraw::Bar { rect, color }, DecorationDraw::Text] = ops.as_slice() else {
         panic!("an underline is one bar before the glyphs: {ops:?}");
     };
@@ -184,7 +184,7 @@ pub(crate) fn a_line_through_is_drawn_over_the_glyphs() {
         ),
     );
     let list = record(&painter, Offset::ZERO);
-    let ops = drawn(&list);
+    let ops = decoration_draws(&list);
     let [
         DecorationDraw::Bar { rect: over, .. },
         DecorationDraw::Text,
@@ -221,7 +221,7 @@ pub(crate) fn each_style_draws_its_shape() {
                 decorated(TextDecoration::UNDERLINE.with_style(style)),
             ),
         );
-        drawn(&record(&painter, Offset::ZERO))
+        decoration_draws(&record(&painter, Offset::ZERO))
     };
     let solid = paint(TextDecorationStyle::Solid);
     let [DecorationDraw::Bar { rect: bar, .. }, DecorationDraw::Text] = solid.as_slice() else {
@@ -373,7 +373,7 @@ pub(crate) fn a_decoration_takes_its_glyphs_colour_unless_it_names_one() {
             &fonts,
             middle_span(decorated(decoration).with_fill(glyphs.map(TextFill::Color))),
         );
-        let colors = drawn(&record(&painter, Offset::ZERO))
+        let colors = decoration_draws(&record(&painter, Offset::ZERO))
             .into_iter()
             .filter_map(|op| match op {
                 DecorationDraw::Bar { color, .. } => Some(color),
@@ -417,7 +417,7 @@ pub(crate) fn a_recoloured_decoration_takes_its_glyphs_new_colour() {
                 Invalidation::Paint,
                 "{case} changed to {color:?} is paint only"
             );
-            let colors = drawn(&record(&painter, Offset::ZERO))
+            let colors = decoration_draws(&record(&painter, Offset::ZERO))
                 .into_iter()
                 .filter_map(|op| match op {
                     DecorationDraw::Bar { color, .. } => Some(color),
@@ -501,8 +501,8 @@ pub(crate) fn a_range_decoration_is_the_spans_decoration() {
     };
     let list = ranged(&[(2..4, TextDecoration::UNDERLINE)]);
     assert_eq!(
-        drawn(&list),
-        drawn(&record(&spanned, at)),
+        decoration_draws(&list),
+        decoration_draws(&record(&spanned, at)),
         "a range's underline is a span's"
     );
     let wavy = TextDecoration::UNDERLINE.with_style(TextDecorationStyle::Wavy);
@@ -512,12 +512,12 @@ pub(crate) fn a_range_decoration_is_the_spans_decoration() {
         .with_child(TextSpan::styled("de", decorated(TextDecoration::UNDERLINE)))
         .with_child(TextSpan::new("f"));
     assert_eq!(
-        drawn(&ranged(&[
+        decoration_draws(&ranged(&[
             (0..2, wavy),
             (2..2, TextDecoration::UNDERLINE),
             (3..5, TextDecoration::UNDERLINE)
         ])),
-        drawn(&record(&painter_of(&fonts, two), at)),
+        decoration_draws(&record(&painter_of(&fonts, two), at)),
         "each of several ranges has its own decoration"
     );
     for ranges in [
@@ -526,7 +526,7 @@ pub(crate) fn a_range_decoration_is_the_spans_decoration() {
         vec![],
     ] {
         assert_eq!(
-            drawn(&ranged(&ranges)),
+            decoration_draws(&ranged(&ranges)),
             vec![DecorationDraw::Text],
             "{ranges:?} draws nothing"
         );
@@ -646,7 +646,7 @@ pub(crate) fn a_pattern_far_from_the_origin_is_drawn_in_bounded_steps() {
                     .with_decoration(TextDecoration::UNDERLINE.with_style(style)),
             ),
         );
-        let ops = drawn(&record(&painter, far));
+        let ops = decoration_draws(&record(&painter, far));
         assert!(
             matches!(
                 ops.as_slice(),

@@ -117,7 +117,7 @@ fn first_held(
     let limit = limits.max_bytes;
     let mut failed = false;
     for format in formats {
-        let held = match format {
+        let clip_reply = match format {
             ClipboardFormat::Text => clip
                 .text(limit.min(MAX_TEXT as u64))
                 .map(TransferPayload::Text),
@@ -144,7 +144,7 @@ fn first_held(
             }
             _ => ClipReply::Absent,
         };
-        match held {
+        match clip_reply {
             ClipReply::Absent => {}
             ClipReply::Failed => failed = true,
             ClipReply::Whole(payload) => {
@@ -254,9 +254,9 @@ fn wait<C: PrimaryClip>(
         })
     });
     let mut failure = FirstPanic::new();
-    if let Ok(mut owed) = asker.recv() {
+    if let Ok(mut pending_reply) = asker.recv() {
         // Runs the asker's waker.
-        failure.contain(|| owed.give(found));
+        failure.contain(|| pending_reply.give(found));
     }
     if late {
         // After the answer: it is a call to the provider too, and may block.

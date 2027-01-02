@@ -20,7 +20,7 @@ use super::DamageMode;
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct DamageBaseline {
     mode: DamageMode,
-    shown: Option<ShownVersion>,
+    shown_version: Option<ShownVersion>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,7 +33,10 @@ impl DamageBaseline {
     /// A raster side that holds nothing yet.
     #[must_use]
     pub fn new(mode: DamageMode) -> Self {
-        Self { mode, shown: None }
+        Self {
+            mode,
+            shown_version: None,
+        }
     }
 
     /// Switches damage on or off.
@@ -86,13 +89,15 @@ impl DamageBaseline {
         let Some(base) = publication.base else {
             return publication.damage;
         };
-        let Some(shown) = self.shown else {
+        let Some(shown_version) = self.shown_version else {
             return DamageRegion::Full(FullReason::Resync(ResyncReason::RasterReset));
         };
-        if shown.surface != surface {
+        if shown_version.surface != surface {
             return DamageRegion::Full(FullReason::SurfaceChanged);
         }
-        if base.lineage() != shown.version.lineage() || base.seq() > shown.version.seq() {
+        if base.lineage() != shown_version.version.lineage()
+            || base.seq() > shown_version.version.seq()
+        {
             return DamageRegion::Full(FullReason::Resync(ResyncReason::BaseMismatch));
         }
         self.mode.thresholded(publication.damage, surface.size)
@@ -101,18 +106,19 @@ impl DamageBaseline {
     /// The image of `version`, drawn on `surface`, is on
     /// screen.
     pub fn set_shown(&mut self, version: SceneVersionId, surface: SurfaceKey) {
-        self.shown = Some(ShownVersion { version, surface });
+        self.shown_version = Some(ShownVersion { version, surface });
     }
 
     /// The raster side lost what it held: a device or surface reset.
     pub fn forget(&mut self) {
-        self.shown = None;
+        self.shown_version = None;
     }
 
     /// The version whose image is on screen, if any.
     #[must_use]
     pub fn shown_version(&self) -> Option<SceneVersionId> {
-        self.shown.map(|shown| shown.version)
+        self.shown_version
+            .map(|shown_version| shown_version.version)
     }
 }
 

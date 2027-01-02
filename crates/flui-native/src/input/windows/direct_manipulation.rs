@@ -736,10 +736,10 @@ impl InputWindow {
         // cancel; its content is still returned to the origin.
         let (inputs, reset) = match self.frame(hwnd, host) {
             Some(frame) => {
-                let delivered = host
+                let viewport_input = host
                     .assembler
                     .abandon(&mut self.registry.borrow_mut(), frame);
-                (delivered.inputs, delivered.reset)
+                (viewport_input.inputs, viewport_input.reset)
             }
             None => (Vec::new(), true),
         };
@@ -1191,9 +1191,9 @@ pub mod manipulation {
             #[cfg(all(debug_assertions, feature = "native-capture"))]
             contacts.report(crate::journal::capture::CapturedCall::ViewportAbandoned { frame });
             let steps = self.decoder.abandon();
-            let delivered = self.deliver(contacts, &steps, frame);
+            let viewport_input = self.deliver(contacts, &steps, frame);
             self.scrolling.cancel_surface(self.surface);
-            delivered
+            viewport_input
         }
 
         fn deliver(
@@ -1202,17 +1202,20 @@ pub mod manipulation {
             steps: &[Manipulation],
             frame: TouchpadFrame,
         ) -> ViewportInput {
-            let mut delivered = ViewportInput::default();
+            let mut viewport_input = ViewportInput::default();
             for step in steps {
                 match *step {
-                    Manipulation::ResetViewport => delivered.reset = true,
+                    Manipulation::ResetViewport => viewport_input.reset = true,
                     Manipulation::Scroll { reading, dx, dy } => {
-                        delivered
-                            .inputs
-                            .extend(self.scroll(contacts, reading, (dx, dy), frame));
+                        viewport_input.inputs.extend(self.scroll(
+                            contacts,
+                            reading,
+                            (dx, dy),
+                            frame,
+                        ));
                     }
                     Manipulation::Pinch(gesture) => {
-                        delivered.inputs.extend(self.trackpad(
+                        viewport_input.inputs.extend(self.trackpad(
                             contacts,
                             PINCH_CONTACT,
                             ReadingAction::Gesture(gesture),
@@ -1220,7 +1223,7 @@ pub mod manipulation {
                         ));
                     }
                     Manipulation::Hold(phase) => {
-                        delivered.inputs.extend(self.trackpad(
+                        viewport_input.inputs.extend(self.trackpad(
                             contacts,
                             HOLD_CONTACT,
                             ReadingAction::Hold(phase),
@@ -1229,7 +1232,7 @@ pub mod manipulation {
                     }
                 }
             }
-            delivered
+            viewport_input
         }
 
         /// A trackpad gesture's reading of `contact` at the cursor, assembled

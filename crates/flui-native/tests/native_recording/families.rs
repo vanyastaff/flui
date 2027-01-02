@@ -67,9 +67,9 @@ pub(super) const FAMILY_RECORDINGS: [(&str, &str); 9] = [
 
 /// Asserts a replay reproduced every row: a cut recording is not a match.
 #[track_caller]
-pub(crate) fn whole(replayed: ReplayExtent) {
+pub(crate) fn whole(replay_extent: ReplayExtent) {
     assert_eq!(
-        replayed,
+        replay_extent,
         ReplayExtent::Whole,
         "the recording replayed whole"
     );
@@ -224,7 +224,7 @@ pub(crate) struct PlatformTarget<'a> {
     sources: Sources,
     owner: &'a OwnerPlatform,
     labels: &'a Labels,
-    pub(crate) reads: Vec<SystemRead>,
+    pub(crate) system_reads: Vec<SystemRead>,
 }
 
 impl<'a> PlatformTarget<'a> {
@@ -233,7 +233,7 @@ impl<'a> PlatformTarget<'a> {
             sources,
             owner,
             labels,
-            reads: Vec::new(),
+            system_reads: Vec::new(),
         }
     }
 }
@@ -252,7 +252,7 @@ impl ReplayTarget for PlatformTarget<'_> {
             // The headless source fails a read only as a preference source does.
             _ => return Err(UnsupportedRow),
         }
-        self.reads
+        self.system_reads
             .push(SystemRead::Preferences(read_preferences(self.owner)));
         Ok(())
     }
@@ -281,7 +281,7 @@ impl ReplayTarget for PlatformTarget<'_> {
             _ => return Err(UnsupportedRow),
         }
         let labels = self.labels;
-        self.reads
+        self.system_reads
             .push(SystemRead::Displays(read_displays(self.owner, |id| {
                 labels.label(id)
             })));
@@ -1081,8 +1081,8 @@ fn platform_recordings_replay_on_the_headless_host() {
     );
     let expected = recorded_reads(&recording);
     assert_eq!(expected.len(), 6, "every row is a read");
-    assert_eq!(target.reads, expected);
-    let SystemRead::Preferences(Ok(full)) = &target.reads[0] else {
+    assert_eq!(target.system_reads, expected);
+    let SystemRead::Preferences(Ok(full)) = &target.system_reads[0] else {
         panic!("the first read observed the preferences");
     };
     assert_eq!(full.text_scale(), Some(1.25));
@@ -1120,13 +1120,13 @@ fn platform_recordings_replay_on_the_headless_host() {
         Some("GB".to_owned())
     );
     assert_eq!(
-        target.reads[1],
+        target.system_reads[1],
         SystemRead::Preferences(Err(ReadFailure {
             kind: FailureKind::Preferences,
             message: Some("the settings portal did not answer".to_owned()),
         }))
     );
-    let SystemRead::Displays(Ok(displays)) = &target.reads[3] else {
+    let SystemRead::Displays(Ok(displays)) = &target.system_reads[3] else {
         panic!("the first display read observed the displays");
     };
     let built_in = &displays[0].1;
@@ -1141,10 +1141,10 @@ fn platform_recordings_replay_on_the_headless_host() {
         Err(CapabilityAbsence::NOT_YET_ON_THIS_HOST)
     );
     assert!(
-        matches!(&target.reads[4], SystemRead::Displays(Err(failure)) if failure.kind == FailureKind::Displays),
+        matches!(&target.system_reads[4], SystemRead::Displays(Err(failure)) if failure.kind == FailureKind::Displays),
         "the failed display read fails as a display source does"
     );
-    let SystemRead::Displays(Ok(displays)) = &target.reads[5] else {
+    let SystemRead::Displays(Ok(displays)) = &target.system_reads[5] else {
         panic!("the last display read observed the displays");
     };
     assert_eq!(
@@ -1698,7 +1698,11 @@ fn a_row_the_replay_does_not_reproduce_is_a_typed_error() {
         }),
         "the headless source cannot defer a read"
     );
-    assert_eq!(target.reads.len(), 1, "the read before it was replayed");
+    assert_eq!(
+        target.system_reads.len(),
+        1,
+        "the read before it was replayed"
+    );
 
     let mut retitled = family("headless_window_state");
     let Row::State { redacted, .. } = &mut retitled.rows[1] else {
@@ -1947,7 +1951,7 @@ struct Captured {
     /// The keys and input method events the window delivered, in order.
     window_inputs: Vec<Delivered>,
     /// What the application read of the system.
-    reads: Vec<SystemRead>,
+    system_reads: Vec<SystemRead>,
     /// What the window published, its first snapshot included.
     states: Vec<WindowState>,
     /// The session's recordings.
@@ -2061,7 +2065,7 @@ fn captured_session(privacy: flui_native::journal::recorder::Privacy) -> Capture
     Captured {
         calls: log.calls(),
         window_inputs: window_inputs(&handler),
-        reads,
+        system_reads: reads,
         states,
         recordings: recorder.finish(),
     }
@@ -2208,7 +2212,7 @@ fn captured_streams_replay_to_what_the_session_delivered() {
     }
     assert_eq!(
         recorded_reads(&reads),
-        session.reads,
+        session.system_reads,
         "the platform stream journals every read the application made, and only those"
     );
     // The journal labels a display by its issued number, so each label the
@@ -2270,7 +2274,7 @@ fn captured_streams_replay_to_what_the_session_delivered() {
             .replay_into(&mut target)
             .expect("the platform stream replays"),
     );
-    assert_eq!(target.reads, session.reads);
+    assert_eq!(target.system_reads, session.system_reads);
 
     // The window's snapshots replay on a window of the replayed platform,
     // each through the successor rules the live window published it by, and
@@ -2465,8 +2469,8 @@ fn captured_streams_replay_to_what_the_session_delivered() {
             .expect("a redacted display read replays"),
     );
     assert_eq!(
-        target.reads.len(),
-        redacted.reads.len(),
+        target.system_reads.len(),
+        redacted.system_reads.len(),
         "every read replayed"
     );
 }
@@ -2881,10 +2885,10 @@ fn every_close_answer_and_cause_replays() {
                 .pop_front()
                 .unwrap_or(CloseDecision::KeepOpen)
         });
-        let replayed = recording.replay_into(&mut WindowTarget::new(window));
+        let replay_extent = recording.replay_into(&mut WindowTarget::new(window));
         if rows.contains(&request(CloseAnswer::Panicked, false)) {
             assert_eq!(
-                replayed,
+                replay_extent,
                 Err(ReplayError::Incomplete {
                     line: 2,
                     row: "close_request"
@@ -2893,7 +2897,7 @@ fn every_close_answer_and_cause_replays() {
             );
             continue;
         }
-        whole(replayed.unwrap_or_else(|error| panic!("{case}: the stream replays: {error}")));
+        whole(replay_extent.unwrap_or_else(|error| panic!("{case}: the stream replays: {error}")));
         let recorded_asks = rows
             .iter()
             .filter(|row| {

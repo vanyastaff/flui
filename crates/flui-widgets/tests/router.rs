@@ -1866,7 +1866,7 @@ struct ProbeLog {
 /// navigate there, then builds `child`.
 #[derive(Clone, StatelessView)]
 struct BuildProbe {
-    seen: ProbeLog,
+    probe_log: ProbeLog,
     edit_in_build: bool,
     child: Rc<dyn Fn() -> BoxedView>,
 }
@@ -1876,7 +1876,7 @@ impl StatelessView for BuildProbe {
         let router = Router::<AppRoute>::of(ctx);
         let page = PageHandle::of(ctx);
         if self.edit_in_build {
-            let mut edits = self.seen.edits.borrow_mut();
+            let mut edits = self.probe_log.edits.borrow_mut();
             if let Ok(router) = &router {
                 edits.push(format!("push {:?}", router.push(AppRoute::Note { id: 9 })));
             }
@@ -1887,16 +1887,16 @@ impl StatelessView for BuildProbe {
                 edits.push(format!("maybe_pop {}", page.maybe_pop()));
             }
         }
-        *self.seen.router.borrow_mut() = Some(router);
-        *self.seen.page.borrow_mut() = page;
-        self.seen.built.set(true);
+        *self.probe_log.router.borrow_mut() = Some(router);
+        *self.probe_log.page.borrow_mut() = page;
+        self.probe_log.built.set(true);
         (self.child)()
     }
 }
 
-fn build_probe(seen: &ProbeLog, child: impl Fn() -> BoxedView + 'static) -> BoxedView {
+fn build_probe(probe_log: &ProbeLog, child: impl Fn() -> BoxedView + 'static) -> BoxedView {
     BuildProbe {
-        seen: seen.clone(),
+        probe_log: probe_log.clone(),
         edit_in_build: false,
         child: Rc::new(child),
     }
@@ -1932,16 +1932,17 @@ pub(crate) fn router_of_resolves_the_nearest_router_from_build() {
     let mut t = mount(Router::new(AppRoute::Home, outer_pages));
     settle(&mut t);
 
-    let resolved = |seen: &ProbeLog| {
-        seen.router
+    let resolved = |probe_log: &ProbeLog| {
+        probe_log
+            .router
             .borrow()
             .clone()
             .expect("built")
             .expect("a Router<AppRoute> is above")
     };
-    let page = |seen: &ProbeLog| {
-        assert!(seen.built.get(), "built");
-        seen.page.borrow().clone()
+    let page = |probe_log: &ProbeLog| {
+        assert!(probe_log.built.get(), "built");
+        probe_log.page.borrow().clone()
     };
     assert_eq!(resolved(&outer).current(), Some(AppRoute::Home));
     assert_eq!(
@@ -1971,13 +1972,13 @@ pub(crate) fn router_of_resolves_the_nearest_router_from_build() {
 /// nothing: `build` describes the tree (ADR-0330 §3).
 #[test]
 pub(crate) fn a_mutation_from_build_is_refused() {
-    let seen = ProbeLog::default();
+    let probe_log = ProbeLog::default();
     let pages = {
-        let seen = seen.clone();
+        let probe_log = probe_log.clone();
         move |route: &AppRoute, _ctx: &dyn BuildContext| {
             let label = format!("{route:?}");
             BuildProbe {
-                seen: seen.clone(),
+                probe_log: probe_log.clone(),
                 edit_in_build: true,
                 child: Rc::new(move || text(label.clone())),
             }
@@ -1987,7 +1988,7 @@ pub(crate) fn a_mutation_from_build_is_refused() {
     let mut t = mount(Router::new(AppRoute::Home, pages));
     settle(&mut t);
 
-    let edits = seen.edits.borrow().clone();
+    let edits = probe_log.edits.borrow().clone();
     assert!(!edits.is_empty(), "the page built");
     for edit in &edits {
         assert!(
@@ -2001,7 +2002,7 @@ pub(crate) fn a_mutation_from_build_is_refused() {
             "refused from build: {edit}"
         );
     }
-    let router = seen
+    let router = probe_log
         .router
         .borrow()
         .clone()

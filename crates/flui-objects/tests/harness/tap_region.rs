@@ -32,8 +32,7 @@ fn member_of(path: &HitTestResult, target: RenderId) -> Option<TapRegionMember> 
     path.path()
         .iter()
         .find(|entry| entry.target == target)
-        .and_then(|entry| entry.metadata.as_ref())
-        .and_then(|mark| mark.downcast_ref::<TapRegionMember>())
+        .and_then(flui_interaction::pointer::HitTestEntry::metadata_as::<TapRegionMember>)
         .copied()
 }
 
@@ -155,11 +154,7 @@ fn harness_tap_region_scope_marks_its_hit_entry() {
         .find(|entry| entry.target == scope)
         .expect("a hit in the scope's child passes the scope");
     assert!(
-        entry
-            .metadata
-            .as_ref()
-            .and_then(|mark| mark.downcast_ref::<TapRegionScopeMark>())
-            .is_some(),
+        entry.metadata_as::<TapRegionScopeMark>().is_some(),
         "the scope's entry carries its mark"
     );
     let outside = path_at(&run, 150.0, 150.0);

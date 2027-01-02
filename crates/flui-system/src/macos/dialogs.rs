@@ -278,21 +278,21 @@ mod appkit {
     /// system does not say.
     fn judge(rule: &NameRule, item: &NSURL) -> (ItemVerdict, Option<ItemKind>) {
         let mut kind = None;
-        let judged = rule.judge(item, || {
+        let item_verdict = rule.judge(item, || {
             let read = ItemKind::read(item)?;
             let conforms = rule.conforms(read.type_identifier.as_deref());
             kind = Some(read);
             Some(conforms)
         });
-        (judged, kind)
+        (item_verdict, kind)
     }
 
     /// Whether the panel shows `url` enabled under `rule`: a file the rule
     /// admits, or a folder to browse. An item whose name does not admit it
     /// and whose kind cannot be read is not shown as one to choose.
     fn rule_enables(rule: &NameRule, url: &NSURL) -> bool {
-        let (judged, kind) = judge(rule, &answered_item(url));
-        judged == ItemVerdict::Admitted || kind.is_some_and(|kind| kind.browsable)
+        let (item_verdict, kind) = judge(rule, &answered_item(url));
+        item_verdict == ItemVerdict::Admitted || kind.is_some_and(|kind| kind.browsable)
     }
 
     define_class!(

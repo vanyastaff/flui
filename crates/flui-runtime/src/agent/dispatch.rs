@@ -73,7 +73,7 @@ pub(super) fn serves(shared: &Shared, method: &MethodRow) -> bool {
         return CreationSite::KEPT;
     }
     if method.name == AppConfig::NAME {
-        return shared.described.has_config();
+        return shared.description.has_config();
     }
     APPS_OWN.contains(&method.name) || crate::ui_runtime::window_answers(method.name)
 }
@@ -232,7 +232,7 @@ impl Running {
         } else {
             None
         };
-        let answered = match &mut self.work {
+        let request_answer = match &mut self.work {
             Work::Done(outcome) => outcome.take(),
             // Its lease may have come meanwhile: nothing is sent that nobody waits for.
             Work::Window(answer) if why.is_some() && !answer.is_sent() => None,
@@ -241,8 +241,8 @@ impl Running {
                 .poll(leases, waker)
                 .map(|holds| holds.map(RequestAnswer::from)),
         };
-        if answered.is_some() {
-            return answered;
+        if request_answer.is_some() {
+            return request_answer;
         }
         let why = why?;
         let was_taken = self.withdraw(leases);
@@ -327,13 +327,13 @@ fn read_memory(shared: &Shared) -> AppMemoryReading {
     ))
 }
 
-/// Start `admitted` at `now`, for a conversation admitted as `role`.
+/// Start `admitted_request` at `now`, for a conversation admitted as `role`.
 pub(super) fn start(
     shared: &Shared,
     role: ClientRole,
     app: &mut AppSubscriptions,
     leases: &mut Leases,
-    admitted: AdmittedRequest,
+    admitted_request: AdmittedRequest,
     now: Instant,
 ) -> Running {
     let AdmittedRequest {
@@ -341,18 +341,18 @@ pub(super) fn start(
         method,
         tells_queued,
         params,
-    } = admitted;
-    let routed = match method.name {
+    } = admitted_request;
+    let route_target = match method.name {
         AppTrail::NAME => RouteTarget::done(serve::<AppTrail>(params, |asked| {
             let trail = shared.registry.trail();
             Ok(trail.map_or_default(|trail| crate::ui_runtime::read_trail(&trail, asked)))
         })),
         AppBuild::NAME => {
-            RouteTarget::done(serve::<AppBuild>(params, |_| Ok(shared.described.app())))
+            RouteTarget::done(serve::<AppBuild>(params, |_| Ok(shared.description.app())))
         }
         AppConfig::NAME => RouteTarget::done(serve::<AppConfig>(params, |_| {
             shared
-                .described
+                .description
                 .config()
                 .ok_or_else(|| not_supported(method))
         })),
@@ -391,18 +391,18 @@ pub(super) fn start(
     // A timeout too long to reach is no deadline at all.
     let reply_timeout = shared.limits.reply_timeout;
     let queued_by = now.checked_add(reply_timeout);
-    let answered_by = now.checked_add(reply_timeout.saturating_add(routed.holds_for));
+    let answered_by = now.checked_add(reply_timeout.saturating_add(route_target.holds_for));
     Running {
         id,
         method,
         started: now,
         queued_by,
         answered_by,
-        window: routed.window,
-        repeats: routed.repeats,
+        window: route_target.window,
+        repeats: route_target.repeats,
         is_cancelled: false,
         tells_queued,
-        work: routed.work,
+        work: route_target.work,
         left: Withdrawn::default(),
     }
 }
@@ -842,7 +842,7 @@ impl AppSubscriptions {
 
     /// Up to `room` events of the app's log, taken in turn from each subscription's cursor.
     pub(super) fn drain(&mut self, process_events: &ProcessEvents, room: usize) -> DrainOutcome {
-        let mut drained = DrainOutcome {
+        let mut drain_outcome = DrainOutcome {
             events: Vec::new(),
             held: false,
         };
@@ -850,19 +850,19 @@ impl AppSubscriptions {
         'drain: while taken {
             taken = false;
             for cursor in self.live.values_mut() {
-                if drained.events.len() >= room {
+                if drain_outcome.events.len() >= room {
                     // Held only for an event that waits, so a full connection does not keep
                     // polling for a log it has read out.
-                    drained.held |= process_events.pending(*cursor);
+                    drain_outcome.held |= process_events.pending(*cursor);
                     break 'drain;
                 }
                 if let Some(event) = process_events.next(cursor) {
-                    drained.events.push(event);
+                    drain_outcome.events.push(event);
                     taken = true;
                 }
             }
         }
-        drained
+        drain_outcome
     }
 }
 
@@ -964,7 +964,7 @@ impl Leases {
     /// per stream; `waker` is registered with each. A lease whose stream ended and is read out
     /// is let go.
     pub(super) fn drain(&mut self, room: usize, waker: &Waker) -> DrainOutcome {
-        let mut drained = DrainOutcome {
+        let mut drain_outcome = DrainOutcome {
             events: Vec::new(),
             held: false,
         };
@@ -981,42 +981,42 @@ impl Leases {
                 let Slot::Open(lease) = slot else {
                     continue;
                 };
-                if drained.events.len() >= room {
+                if drain_outcome.events.len() >= room {
                     // Held only for a line that waits, so a connection whose streams are read
                     // out does not keep polling while it has no room.
-                    drained.held = self.0.values().any(
+                    drain_outcome.held = self.0.values().any(
                         |slot| matches!(slot, Slot::Open(lease) if !lease.stream().is_empty()),
                     );
                     break 'drain;
                 }
                 if let Some(event) = lease.stream().try_next() {
-                    drained.events.push(event);
+                    drain_outcome.events.push(event);
                     taken = true;
                 }
             }
         }
         self.0.retain(|_, slot| !slot.is_spent());
-        drained
+        drain_outcome
     }
 
     /// Up to `room` lines of `window`'s lease stream.
     pub(super) fn drain_window(&mut self, window: WindowId, room: usize) -> DrainOutcome {
-        let mut drained = DrainOutcome {
+        let mut drain_outcome = DrainOutcome {
             events: Vec::new(),
             held: false,
         };
         let Some(Slot::Open(lease)) = self.0.get(&window) else {
-            return drained;
+            return drain_outcome;
         };
-        while let Some(event) = (drained.events.len() < room)
+        while let Some(event) = (drain_outcome.events.len() < room)
             .then(|| lease.stream().try_next())
             .flatten()
         {
-            drained.events.push(event);
+            drain_outcome.events.push(event);
         }
         // Held only while a line is still queued: an answer waits for no room it does not need.
-        drained.held = !lease.stream().is_empty();
-        drained
+        drain_outcome.held = !lease.stream().is_empty();
+        drain_outcome
     }
 
     /// Ends every lease: the owners release what each held.

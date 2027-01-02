@@ -68,8 +68,8 @@ fn mount(detail: FrameFailureDetail) -> (UiRuntime, Rc<RefCell<Vec<FailureReport
     ui_runtime
         .attach_root_widget(&SizedBox::new(10.0, 10.0))
         .expect("root attaches");
-    let seen = Rc::new(RefCell::new(Vec::new()));
-    let sink = Rc::clone(&seen);
+    let failure_reports = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&failure_reports);
     ui_runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
         sink.borrow_mut().push(match &report.kind {
             FrameFailureKind::PaintPanic {
@@ -95,7 +95,7 @@ fn mount(detail: FrameFailureDetail) -> (UiRuntime, Rc<RefCell<Vec<FailureReport
             >);
         owner.set_root_id(Some(root));
     });
-    (ui_runtime, seen)
+    (ui_runtime, failure_reports)
 }
 
 fn quietly<R>(f: impl FnOnce() -> R) -> R {
@@ -117,14 +117,14 @@ fn a_paint_panic_report_keeps_its_text_under_verbatim_only() {
         ),
         (FrameFailureDetail::Redacted, PanicText::Redacted),
     ] {
-        let (ui_runtime, seen) = mount(detail);
+        let (ui_runtime, failure_reports) = mount(detail);
         let mut backend = ScriptedSink::always_presents();
         assert!(
             quietly(|| ui_runtime.render_frame(&mut backend)),
             "{detail:?}: the frame of a contained paint panic is presented"
         );
         assert_eq!(
-            *seen.borrow(),
+            *failure_reports.borrow(),
             [FailureReport::Paint {
                 render_object: "PanicsInPaint",
                 site: PaintPanicSite::Paint,
@@ -143,7 +143,7 @@ fn a_paint_panic_report_keeps_its_text_under_verbatim_only() {
 /// reports nothing.
 #[test]
 fn a_paint_panic_is_reported_when_the_frame_unwinds_after_paint() {
-    let (ui_runtime, seen) = mount(FrameFailureDetail::Verbatim);
+    let (ui_runtime, failure_reports) = mount(FrameFailureDetail::Verbatim);
     let armed = Rc::new(std::cell::Cell::new(true));
     let probe = Rc::clone(&armed);
     ui_runtime.presentations.primary().set_segment_probe(
@@ -161,7 +161,7 @@ fn a_paint_panic_is_reported_when_the_frame_unwinds_after_paint() {
         "the Scene panic drops the frame"
     );
     assert_eq!(
-        *seen.borrow(),
+        *failure_reports.borrow(),
         [
             FailureReport::Paint {
                 render_object: "PanicsInPaint",
@@ -183,10 +183,10 @@ fn a_paint_panic_is_reported_when_the_frame_unwinds_after_paint() {
         "the retry presents"
     );
     assert_eq!(
-        seen.borrow().len(),
+        failure_reports.borrow().len(),
         2,
         "the retry reports no second paint panic: {:?}",
-        seen.borrow()
+        failure_reports.borrow()
     );
 }
 

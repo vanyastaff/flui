@@ -495,9 +495,9 @@ impl<C: Clone + Eq> StatusItem<C> {
 
     /// Turn what the system told so far into the application's commands.
     fn hear(&mut self) {
-        let (told, open) = self.feed.take();
-        for told in told {
-            let heard = match told {
+        let (choice_reports, open) = self.feed.take();
+        for choice_report in choice_reports {
+            let heard = match choice_report {
                 ChoiceReport::Chosen {
                     id,
                     token,

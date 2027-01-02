@@ -168,8 +168,8 @@ pub(super) fn line_bytes<T: serde::Serialize>(value: Result<T, CodecError>) -> u
         return 0;
     };
     // The newline is the first byte counted.
-    let mut counted = ByteCounter(1);
-    serde_json::to_writer(&mut counted, &value).map_or(0, |()| counted.0)
+    let mut byte_counter = ByteCounter(1);
+    serde_json::to_writer(&mut byte_counter, &value).map_or(0, |()| byte_counter.0)
 }
 
 /// Read line `line` into `buffer`, replacing what it held: how many bytes

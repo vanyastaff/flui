@@ -363,7 +363,7 @@ struct Offers {
     /// The answer each live offer's target last cached.
     feedback: FxHashMap<DataTransferId, DropFeedback>,
     /// What each live offer holds, by representation index.
-    held: FxHashMap<DataTransferId, Vec<AnnouncedItem>>,
+    announced_items: FxHashMap<DataTransferId, Vec<AnnouncedItem>>,
 }
 
 /// The platform's HTML drag-and-drop transport (see the module doc).
@@ -394,7 +394,7 @@ impl WebTransfer {
         let mut offers = self.offers.borrow_mut();
         let id = offers.table.mint(Arc::clone(&representations));
         offers.feedback.insert(id, DropFeedback::default());
-        offers.held.insert(
+        offers.announced_items.insert(
             id,
             sources.into_iter().map(AnnouncedItem::Announced).collect(),
         );
@@ -415,12 +415,13 @@ impl WebTransfer {
     fn materialize(&self, id: DataTransferId, transfer: &web_sys::DataTransfer) {
         let sources: Vec<(usize, DomSource)> = {
             let offers = self.offers.borrow();
-            let Some(held) = offers.held.get(&id) else {
+            let Some(announced_items) = offers.announced_items.get(&id) else {
                 return;
             };
-            held.iter()
+            announced_items
+                .iter()
                 .enumerate()
-                .filter_map(|(index, held)| match held {
+                .filter_map(|(index, announced_item)| match announced_item {
                     AnnouncedItem::Announced(source) => Some((index, source.clone())),
                     _ => None,
                 })
@@ -438,7 +439,7 @@ impl WebTransfer {
         let read: Vec<(usize, AnnouncedItem)> = sources
             .into_iter()
             .map(|(index, source)| {
-                let held = match source {
+                let announced_item = match source {
                     DomSource::Data(dom_type) => match transfer.get_data(&dom_type) {
                         Ok(text) => {
                             AnnouncedItem::Payload(payload_of(&representations[index].format, text))
@@ -450,13 +451,13 @@ impl WebTransfer {
                         .and_then(|files| files.get(u32::try_from(at).ok()?))
                         .map_or(AnnouncedItem::Missing, AnnouncedItem::File),
                 };
-                (index, held)
+                (index, announced_item)
             })
             .collect();
         let mut offers = self.offers.borrow_mut();
-        if let Some(held) = offers.held.get_mut(&id) {
+        if let Some(announced_items) = offers.announced_items.get_mut(&id) {
             for (index, value) in read {
-                held[index] = value;
+                announced_items[index] = value;
             }
         }
     }
@@ -470,7 +471,7 @@ impl WebTransfer {
             let mut offers = self.offers.borrow_mut();
             let _ = offers.table.retire(id);
             offers.feedback.remove(&id);
-            offers.held.remove(&id)
+            offers.announced_items.remove(&id)
         };
         drop(removed);
     }
@@ -503,12 +504,12 @@ impl DragTransport for WebTransfer {
             Payload(TransferPayload),
             File(web_sys::File, TransferFormat),
         }
-        let found = {
+        let dropped_item = {
             let offers = self.offers.borrow();
-            let Some(held) = offers.held.get(&id) else {
+            let Some(announced_items) = offers.announced_items.get(&id) else {
                 return TransferRequest::ready(Err(TransferError::StaleOffer(id)));
             };
-            match held.get(usize::from(representation.0)) {
+            match announced_items.get(usize::from(representation.0)) {
                 None => {
                     return TransferRequest::ready(Err(TransferError::UnknownRepresentation {
                         id,
@@ -538,7 +539,7 @@ impl DragTransport for WebTransfer {
                 }
             }
         };
-        match found {
+        match dropped_item {
             DroppedItem::Payload(payload) => {
                 TransferRequest::ready(limits.enforce(payload.byte_len()).map(|()| payload))
             }

@@ -133,7 +133,7 @@ impl StrokeOutliner {
                 .collect(),
             pattern.phase * units,
         );
-        let cut = self
+        let dash_pieces = self
             .dash
             .cut(
                 LyonPathEvents::new(contours),
@@ -142,7 +142,7 @@ impl StrokeOutliner {
                 scale.flat() as f32,
             )
             .map_err(|_stalled| TileRefusal::OutOfRange)?;
-        if let DashPieces::Solid(reason) = cut {
+        if let DashPieces::Solid(reason) = dash_pieces {
             self.lost_its_dashes = true;
             tracing::debug!(
                 ?reason,

@@ -331,7 +331,7 @@ fn a_popup_shown_by_another_node_has_another_page() {
 /// Red-check: answer for every track of the scene.
 /// ```diff
 /// src/scene/popups.rs
-/// -            if shown.holds(Address { node, entry }) {
+/// -            if popup_contents.holds(Address { node, entry }) {
 /// +            if true {
 /// ```
 #[test]
@@ -556,15 +556,15 @@ fn a_page_changes_as_a_recording_leaves_its_effect() {
 /// Red-check: answer for every user of the texture.
 /// ```diff
 /// src/scene/popups.rs
-/// -        .any(|user| geometry.is_attached(user.node) && shown.holds(*user))
+/// -        .any(|user| geometry.is_attached(user.node) && popup_contents.holds(*user))
 /// +        .any(|user| geometry.is_attached(user.node))
 /// ```
 ///
 /// Red-check: answer for the detached users too.
 /// ```diff
 /// src/scene/popups.rs
-/// -        .any(|user| geometry.is_attached(user.node) && shown.holds(*user))
-/// +        .any(|user| shown.holds(*user))
+/// -        .any(|user| geometry.is_attached(user.node) && popup_contents.holds(*user))
+/// +        .any(|user| popup_contents.holds(*user))
 /// ```
 #[test]
 fn a_texture_draws_the_page_it_is_on() {

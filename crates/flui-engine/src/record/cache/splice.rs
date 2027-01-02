@@ -52,7 +52,7 @@ struct Placing<'a> {
     offsets: Offsets,
     /// The glyphs the pixels the chunk can change leave, as [`KeptGlyphCounts`] counts them;
     /// `None` where it leaves all.
-    kept: Option<KeptGlyphCounts<'a>>,
+    kept_glyph_counts: Option<KeptGlyphCounts<'a>>,
 }
 
 impl Placing<'_> {
@@ -212,7 +212,7 @@ impl DrawSegment {
             shift,
             clip_id: self.clip_id_for(recording, ambient.clip),
             offsets,
-            kept: kept_under(recording, shift, ambient.shown, scratch),
+            kept_glyph_counts: kept_under(recording, shift, ambient.shown, scratch),
         };
         self.splice_instances(&at);
         self.splice_geometry(&at);
@@ -422,7 +422,8 @@ impl DrawSegment {
             budget,
             &mut self.glyph_batch.instances,
             glyphs,
-            at.kept.map(|kept| kept.glyphs),
+            at.kept_glyph_counts
+                .map(|kept_glyph_counts| kept_glyph_counts.glyphs),
             at.leaves_instances(),
             |glyph: GlyphInstance| moved(glyph, shift).with_clip_id(clip_id),
         );
@@ -430,7 +431,8 @@ impl DrawSegment {
             budget,
             &mut self.placed_glyph_batch.instances,
             placed_glyphs,
-            at.kept.map(|kept| kept.placed_glyphs),
+            at.kept_glyph_counts
+                .map(|kept_glyph_counts| kept_glyph_counts.placed_glyphs),
             same,
             |glyph: PlacedGlyphInstance| {
                 moved(glyph, shift)
@@ -540,12 +542,14 @@ impl DrawSegment {
             (
                 &mut self.glyph_scissors,
                 &recording.glyph_scissors,
-                at.kept.map(|kept| kept.glyphs),
+                at.kept_glyph_counts
+                    .map(|kept_glyph_counts| kept_glyph_counts.glyphs),
             ),
             (
                 &mut self.placed_glyph_scissors,
                 &recording.placed_glyph_scissors,
-                at.kept.map(|kept| kept.placed_glyphs),
+                at.kept_glyph_counts
+                    .map(|kept_glyph_counts| kept_glyph_counts.placed_glyphs),
             ),
         ] {
             for region in captured {

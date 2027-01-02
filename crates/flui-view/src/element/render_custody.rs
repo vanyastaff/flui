@@ -380,19 +380,25 @@ pub(crate) fn push_lent<V, A, R>(
     A: ElementArity,
     R: 'static,
 {
-    let mut reached = UpdateProgress::Nothing;
+    let mut update_progress = UpdateProgress::Nothing;
     let mut caught = FirstPanic::new();
     caught.contain(|| {
         lend(&mut |update| {
-            reached = UpdateProgress::Update;
+            update_progress = UpdateProgress::Update;
             push(render_id, core, owner, |ctx, render_object| {
                 update(ctx, render_object)
             });
-            reached = UpdateProgress::End;
+            update_progress = UpdateProgress::End;
         });
     });
     if caught.is_held() {
-        update_unwound(core.state(), owner, TypeId::of::<V>(), reached, caught);
+        update_unwound(
+            core.state(),
+            owner,
+            TypeId::of::<V>(),
+            update_progress,
+            caught,
+        );
     }
 }
 
@@ -416,10 +422,10 @@ fn update_unwound(
     core: &CoreState,
     owner: &mut crate::ElementOwner<'_>,
     view_type: TypeId,
-    reached: UpdateProgress,
+    update_progress: UpdateProgress,
     caught: FirstPanic,
 ) {
-    match reached {
+    match update_progress {
         UpdateProgress::Nothing => {
             stage_hook_panic(
                 core,

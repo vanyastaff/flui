@@ -198,7 +198,7 @@ fn command_properties(facts: &GradleFacts<'_>) -> BuildResult<Vec<OsString>> {
 fn refusal(script: &str, facts: &GradleFacts<'_>) -> Option<String> {
     let min_sdk = min_sdk_assignments(script)
         .into_iter()
-        .find_map(|stated| match stated {
+        .find_map(|gradle_assignment| match gradle_assignment {
             GradleAssignment::Property => None,
             GradleAssignment::Literal(literal) if literal == facts.min_sdk => None,
             GradleAssignment::Literal(literal) => Some(literal.to_string()),
@@ -212,14 +212,15 @@ fn refusal(script: &str, facts: &GradleFacts<'_>) -> Option<String> {
             facts.min_sdk
         ));
     }
-    let application_id = application_id_assignments(script)
-        .into_iter()
-        .find_map(|stated| match stated {
-            GradleAssignment::Property => None,
-            GradleAssignment::Literal(literal) if literal == facts.application_id => None,
-            GradleAssignment::Literal(literal) => Some(format!("\"{literal}\"")),
-            GradleAssignment::Unverified(expression) => Some(expression),
-        });
+    let application_id =
+        application_id_assignments(script)
+            .into_iter()
+            .find_map(|gradle_assignment| match gradle_assignment {
+                GradleAssignment::Property => None,
+                GradleAssignment::Literal(literal) if literal == facts.application_id => None,
+                GradleAssignment::Literal(literal) => Some(format!("\"{literal}\"")),
+                GradleAssignment::Unverified(expression) => Some(expression),
+            });
     if let Some(stated) = application_id {
         return Some(format!(
             "states `applicationId = {stated}`, but flui.toml's `[app] id` gives the package \
@@ -228,15 +229,14 @@ fn refusal(script: &str, facts: &GradleFacts<'_>) -> Option<String> {
             facts.application_id
         ));
     }
-    let version_code =
-        version_code_assignments(script)
-            .into_iter()
-            .find_map(|stated| match stated {
-                GradleAssignment::Property => None,
-                GradleAssignment::Literal(literal) if literal == facts.version_code => None,
-                GradleAssignment::Literal(literal) => Some(literal.to_string()),
-                GradleAssignment::Unverified(expression) => Some(expression),
-            });
+    let version_code = version_code_assignments(script)
+        .into_iter()
+        .find_map(|gradle_assignment| match gradle_assignment {
+            GradleAssignment::Property => None,
+            GradleAssignment::Literal(literal) if literal == facts.version_code => None,
+            GradleAssignment::Literal(literal) => Some(literal.to_string()),
+            GradleAssignment::Unverified(expression) => Some(expression),
+        });
     if let Some(stated) = version_code {
         return Some(format!(
             "states `versionCode = {stated}`, but flui.toml's `[app] version` gives the \
@@ -245,15 +245,14 @@ fn refusal(script: &str, facts: &GradleFacts<'_>) -> Option<String> {
             facts.version_code
         ));
     }
-    let version_name =
-        version_name_assignments(script)
-            .into_iter()
-            .find_map(|stated| match stated {
-                GradleAssignment::Property => None,
-                GradleAssignment::Literal(literal) if literal == facts.version_name => None,
-                GradleAssignment::Literal(literal) => Some(format!("\"{literal}\"")),
-                GradleAssignment::Unverified(expression) => Some(expression),
-            });
+    let version_name = version_name_assignments(script)
+        .into_iter()
+        .find_map(|gradle_assignment| match gradle_assignment {
+            GradleAssignment::Property => None,
+            GradleAssignment::Literal(literal) if literal == facts.version_name => None,
+            GradleAssignment::Literal(literal) => Some(format!("\"{literal}\"")),
+            GradleAssignment::Unverified(expression) => Some(expression),
+        });
     if let Some(stated) = version_name {
         return Some(format!(
             "states `versionName = {stated}`, but flui.toml's `[app] version` is `{}`; change \

@@ -76,10 +76,10 @@ impl WindowContext {
     /// window's keyboard. Whether the window held it: a covering its hold kept
     /// back is then the caller's to settle, which runs user code.
     pub(super) fn release_pointer(&self, hwnd: HWND) -> bool {
-        let Some(held) = self.pointer_hold.take() else {
+        let Some(pointer_hold) = self.pointer_hold.take() else {
             return false;
         };
-        let locked = matches!(held, super::cursor::PointerHold::Locked { .. });
+        let locked = matches!(pointer_hold, super::cursor::PointerHold::Locked { .. });
         super::cursor::let_go(locked);
         if locked {
             self.step(hwnd, WindowStep::PointerLocked(false));
@@ -99,8 +99,8 @@ impl WindowContext {
     /// display can show, or one Win32 refuses, lets the grab go, which the
     /// next snapshot says.
     pub(crate) fn hold_again(&self, hwnd: HWND) {
-        if let Some(held) = self.pointer_hold.get()
-            && super::cursor::clip(hwnd, held, self.scale.ratio()).is_err()
+        if let Some(pointer_hold) = self.pointer_hold.get()
+            && super::cursor::clip(hwnd, pointer_hold, self.scale.ratio()).is_err()
         {
             self.let_pointer_go(hwnd);
         }

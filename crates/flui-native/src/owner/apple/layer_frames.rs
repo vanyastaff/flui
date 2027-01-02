@@ -442,7 +442,7 @@ impl FrameRoom {
             let depth = presents.depth.refreshes();
             (presents.room(now, period), presents.refreshed, depth)
         };
-        let asked = StartQuery {
+        let start_query = StartQuery {
             chain: if waits { chain } else { ChainState::Unawaited },
             refreshed,
             left: refreshed,
@@ -453,7 +453,7 @@ impl FrameRoom {
             drawn_between: false,
         };
         let took = frames.times.lock().take();
-        let held = self.wait.borrow_mut().hold(asked, took, now);
+        let held = self.wait.borrow_mut().hold(start_query, took, now);
         self.let_go.set(waits && held == FrameHold::Free);
         Some(match (held, from.filter(|_| waits)) {
             (FrameHold::Until(until), Some(from)) => FrameHold::Until(until.min(from)),
@@ -491,9 +491,9 @@ impl FrameRoom {
         }
         let _wanted = frames.asked.take();
         let pace = (frames.refresh()).map(|refresh| FramePace::of(refresh.get(), saves));
-        let begun = wait.start_frame(pace, now);
-        frames.times.lock().on_frame_started(begun.start);
-        frame_request_of(begun, frame_request_now)
+        let frame_start = wait.start_frame(pace, now);
+        frames.times.lock().on_frame_started(frame_start.start);
+        frame_request_of(frame_start, frame_request_now)
     }
 }
 

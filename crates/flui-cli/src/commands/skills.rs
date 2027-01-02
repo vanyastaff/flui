@@ -22,7 +22,7 @@ pub(crate) fn sync() -> CliResult<()> {
     let root = workspace_root();
     let metadata = dependency_skills::metadata(&root)
         .context("cargo metadata could not read the application's dependencies")?;
-    let (shipped, mut refused) = dependency_skills::shipped(&metadata);
+    let (shipped, mut refused) = dependency_skills::dependency_skills(&metadata);
     let done = dependency_skills::sync(&root, &shipped);
     for skill in &done.copied {
         ui::emit(

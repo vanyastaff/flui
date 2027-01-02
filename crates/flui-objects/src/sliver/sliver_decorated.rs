@@ -97,8 +97,8 @@ impl Inspect for RenderDecoratedSliver {
 
 /// The rectangle the decoration covers, in the sliver's paint coordinates; `None` before a layout
 /// and where the rectangle is not finite.
-fn decorated(shown: &LaidOutNode<'_, RenderDecoratedSliver>) -> Option<Rect> {
-    let laid = shown.laid()?;
+fn decorated(laid_out_node: &LaidOutNode<'_, RenderDecoratedSliver>) -> Option<Rect> {
+    let laid = laid_out_node.laid()?;
     Some(MaxPaintRect::of(&laid.constraints, &laid.geometry).rect()).filter(Rect::is_finite)
 }
 
@@ -106,12 +106,12 @@ impl Render for RenderDecoratedSliver {
     type Children = Through<Kept>;
 
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
-        .paint(|shown, ctx| {
-            let node = shown.node;
+        .paint(|laid_out_node, ctx| {
+            let node = laid_out_node.node;
             if node.position == DecorationPosition::Foreground {
                 ctx.paint_child();
             }
-            if let Some(rect) = decorated(shown) {
+            if let Some(rect) = decorated(laid_out_node) {
                 let options = DecorationPaintOptions::default();
                 paint_decoration(ctx, &node.decoration, None, rect, options);
             }
@@ -129,7 +129,7 @@ impl Render for RenderDecoratedSliver {
                 MovesAlong::FREELY
             }
         })
-        .inspect(|shown, out| {
-            out.field("decoration_rect", &decorated(shown));
+        .inspect(|laid_out_node, out| {
+            out.field("decoration_rect", &decorated(laid_out_node));
         });
 }

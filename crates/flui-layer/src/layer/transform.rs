@@ -43,7 +43,7 @@ enum StoredTransform {
     },
     /// General 4x4 3D or perspective matrix.
     Full {
-        held: Arc<FullTransform>,
+        full_transform: Arc<FullTransform>,
         motion: TransformMotion,
     },
 }
@@ -76,7 +76,7 @@ impl StoredTransform {
             }
         } else {
             Self::Full {
-                held: Arc::new(FullTransform {
+                full_transform: Arc::new(FullTransform {
                     matrix: transform,
                     extent: None,
                 }),
@@ -97,7 +97,7 @@ impl StoredTransform {
                     1.0,
                 ],
             },
-            Self::Full { held, .. } => held.matrix,
+            Self::Full { full_transform, .. } => full_transform.matrix,
         }
     }
 
@@ -238,10 +238,10 @@ impl TransformLayer {
     /// matrix has no perspective row keeps no box.
     #[must_use]
     pub fn holding(mut self, extent: Rect) -> Self {
-        if let StoredTransform::Full { held, .. } = &mut self.stored
-            && held.matrix.has_perspective_row()
+        if let StoredTransform::Full { full_transform, .. } = &mut self.stored
+            && full_transform.matrix.has_perspective_row()
         {
-            Arc::make_mut(held).extent = extent.is_finite().then_some(extent);
+            Arc::make_mut(full_transform).extent = extent.is_finite().then_some(extent);
         }
         self
     }
@@ -252,7 +252,7 @@ impl TransformLayer {
     pub fn extent(&self) -> Option<Rect> {
         match &self.stored {
             StoredTransform::Affine2d { .. } => None,
-            StoredTransform::Full { held, .. } => held.extent,
+            StoredTransform::Full { full_transform, .. } => full_transform.extent,
         }
     }
 

@@ -228,16 +228,16 @@ fn shop<'a>(defect: Defect) -> Explore<'a> {
 }
 
 fn found(exploration: &Exploration) -> &FoundDefect {
-    let [found] = exploration.found.as_slice() else {
+    let [found_defect] = exploration.found.as_slice() else {
         panic!("one failure: {exploration}");
     };
-    assert!(found.is_minimal, "{exploration}");
+    assert!(found_defect.is_minimal, "{exploration}");
     assert_eq!(
-        (found.again.failed, found.again.runs),
+        (found_defect.again.failed, found_defect.again.runs),
         (3, 3),
         "{exploration}"
     );
-    found
+    found_defect
 }
 
 fn told(steps: &[Step]) -> Vec<String> {
@@ -256,18 +256,18 @@ fn a_failure_is_shortened_to_the_steps_it_needs() {
             .run()
             .expect("the shop is explored");
         println!("{explored}");
-        let found = found(&explored);
-        let Violation::Failed { entry, handler } = &found.violation else {
+        let found_defect = found(&explored);
+        let Violation::Failed { entry, handler } = &found_defect.violation else {
             panic!("seed {seed}: {explored}");
         };
         let handler = handler.as_deref().unwrap_or_default();
-        assert!(handler.contains("tests/explore.rs:"), "{found:?}");
+        assert!(handler.contains("tests/explore.rs:"), "{found_defect:?}");
         assert_eq!(entry.kind, LogEntryKind::CallbackPanic, "{explored}");
         assert_eq!(entry.message.as_deref(), Some("three cannot leave at once"));
-        let steps = told(&found.steps);
+        let steps = told(&found_defect.steps);
         assert!((4..=8).contains(&steps.len()), "seed {seed}: {explored}");
         for at in 0..steps.len() {
-            let mut fewer = found.steps.clone();
+            let mut fewer = found_defect.steps.clone();
             let gone = fewer.remove(at);
             let replayed = shop(Defect::EmptyingThree)
                 .replay(&fewer)
@@ -338,13 +338,17 @@ fn a_button_no_pointer_reaches_is_found() {
         .run()
         .expect("the shop is explored");
     println!("{explored}");
-    let found = found(&explored);
-    let Violation::OutOfReach { element } = &found.violation else {
+    let found_defect = found(&explored);
+    let Violation::OutOfReach { element } = &found_defect.violation else {
         panic!("{explored}");
     };
     assert_eq!(element, "element #help");
     assert_eq!(
-        found.steps.last().map(ToString::to_string).as_deref(),
+        found_defect
+            .steps
+            .last()
+            .map(ToString::to_string)
+            .as_deref(),
         Some("tap element #help")
     );
 }
@@ -354,9 +358,9 @@ fn a_button_no_pointer_reaches_is_found() {
 fn an_app_wrong_from_its_start_takes_no_step() {
     let explored = shop(Defect::AtOnce).run().expect("the shop is explored");
     println!("{explored}");
-    let found = found(&explored);
-    assert_eq!(found.steps, [] as [Step; 0], "{explored}");
-    let Violation::Failed { entry, .. } = &found.violation else {
+    let found_defect = found(&explored);
+    assert_eq!(found_defect.steps, [] as [Step; 0], "{explored}");
+    let Violation::Failed { entry, .. } = &found_defect.violation else {
         panic!("{explored}");
     };
     assert_eq!(entry.kind, LogEntryKind::ViewPanic, "{explored}");
@@ -379,8 +383,8 @@ fn a_condition_of_the_test_s_own_is_held() {
         .run()
         .expect("the shop is explored");
     println!("{explored}");
-    let found = found(&explored);
-    let Violation::Broken { name, message } = &found.violation else {
+    let found_defect = found(&explored);
+    let Violation::Broken { name, message } = &found_defect.violation else {
         panic!("{explored}");
     };
     assert_eq!(name, "the basket holds one at most");
@@ -400,7 +404,7 @@ fn the_search_goes_on_past_a_failure_it_has_told() {
     let mut of: Vec<String> = explored
         .found
         .iter()
-        .map(|found| found.violation.to_string())
+        .map(|found_defect| found_defect.violation.to_string())
         .collect();
     of.sort();
     assert_eq!(
@@ -475,13 +479,17 @@ fn a_failure_is_written_as_a_test() {
 #[test]
 fn an_app_that_breaks_as_it_goes_is_found() {
     let explored = shop(Defect::WillNotGo).run().expect("the shop is explored");
-    let found = found(&explored);
-    let Violation::Ended { exit, message } = &found.violation else {
+    let found_defect = found(&explored);
+    let Violation::Ended { exit, message } = &found_defect.violation else {
         panic!("{explored}");
     };
     assert_eq!(*exit, Some(101), "{explored}");
     assert!(message.contains("it would not go"), "{explored}");
-    assert_eq!(told(&found.steps), ["tap element #quit"], "{explored}");
+    assert_eq!(
+        told(&found_defect.steps),
+        ["tap element #quit"],
+        "{explored}"
+    );
 }
 
 /// The steps of a failure are data: written down and read back, they fail again.
@@ -491,10 +499,10 @@ fn steps_read_back_fail_again() {
         .steps(600)
         .run()
         .expect("the shop is explored");
-    let found = found(&explored);
-    let kept = serde_json::to_string(&found.steps).expect("the steps are JSON");
+    let found_defect = found(&explored);
+    let kept = serde_json::to_string(&found_defect.steps).expect("the steps are JSON");
     let steps: Vec<Step> = serde_json::from_str(&kept).expect("and read back");
-    assert_eq!(steps, found.steps, "{kept}");
+    assert_eq!(steps, found_defect.steps, "{kept}");
     let again = shop(Defect::EmptyingThree)
         .replay(&steps)
         .expect("they are taken again");
@@ -620,12 +628,12 @@ fn a_condition_on_how_the_app_changes_begins_anew_with_it() {
         .run()
         .expect("the shop is explored");
     println!("{explored}");
-    let found = found(&explored);
+    let found_defect = found(&explored);
     let steps = ["basket", "more", "empty"].map(|name| format!("tap element #{name}"));
-    assert_eq!(told(&found.steps), steps, "{explored}");
+    assert_eq!(told(&found_defect.steps), steps, "{explored}");
     // Nothing but the exploration knows the condition, so the test written of it does not pass.
     let options = CodegenOptions::new("the_basket", "Launch::headless(shop)");
-    let written = found.to_test(&options).expect("a test");
+    let written = found_defect.to_test(&options).expect("a test");
     let last = "\n    todo!(\"{}\", \"check what must hold here: the basket never shrinks: 0 are left\")\n}\n";
     assert!(written.ends_with(last), "{written}");
 }
@@ -891,11 +899,11 @@ fn the_steps_told_reach_nothing_that_is_avoided() {
             })
             .run()
             .expect("the app is explored");
-        let [found] = explored.found.as_slice() else {
+        let [found_defect] = explored.found.as_slice() else {
             panic!("it is opened once: {explored}");
         };
-        assert_eq!(found.runs, 0, "{explored}");
-        let _ = card().replay(&found.steps).expect("the app runs");
+        assert_eq!(found_defect.runs, 0, "{explored}");
+        let _ = card().replay(&found_defect.steps).expect("the app runs");
         assert_eq!(deleted.load(Ordering::Relaxed), 0, "{explored}");
     }
 }
@@ -1073,14 +1081,14 @@ fn a_failure_of_haste_keeps_its_haste() {
         .run()
         .expect("the app is explored");
     println!("{explored}");
-    let found = found(&explored);
+    let found_defect = found(&explored);
     assert_eq!(
-        told(&found.steps),
+        told(&found_defect.steps),
         ["tap element #send, and at once", "tap element #send"],
         "{explored}"
     );
     let options = CodegenOptions::new("sent_twice", "Launch::headless(sends)");
-    let written = found.to_test(&options).expect("a test");
+    let written = found_defect.to_test(&options).expect("a test");
     let taps = "    driver.top_window()?.act::<method::ElementTap>(TapParams::new(Locator::identifier(\"send\")))?;\n".repeat(2);
     assert!(written.contains(&taps), "no wait between them: {written}");
 }
@@ -1168,7 +1176,7 @@ fn two_handlers_that_say_the_same_are_two_failures() {
     let mut of: Vec<String> = explored
         .found
         .iter()
-        .flat_map(|found| told(&found.steps))
+        .flat_map(|found_defect| told(&found_defect.steps))
         .collect();
     of.sort();
     assert_eq!(of, ["tap element #one", "tap element #other"], "{explored}");
@@ -1213,12 +1221,19 @@ fn a_failure_that_does_not_come_back_is_told_as_it_was() {
         .run()
         .expect("the shop is explored");
     println!("{explored}");
-    let [found] = explored.found.as_slice() else {
+    let [found_defect] = explored.found.as_slice() else {
         panic!("one failure: {explored}");
     };
-    assert_eq!((found.again.failed, found.again.runs), (0, 3), "{explored}");
-    assert!(!found.is_minimal && found.first > 1, "{explored}");
-    assert_eq!(found.steps.len(), found.first, "{explored}");
+    assert_eq!(
+        (found_defect.again.failed, found_defect.again.runs),
+        (0, 3),
+        "{explored}"
+    );
+    assert!(
+        !found_defect.is_minimal && found_defect.first > 1,
+        "{explored}"
+    );
+    assert_eq!(found_defect.steps.len(), found_defect.first, "{explored}");
 }
 
 /// Where the app cannot be started any more, what was found is still answered, and why it ended beside
@@ -1297,20 +1312,28 @@ fn an_exploration_keeps_to_what_it_is_given() {
         .runs(4)
         .run()
         .expect("the shop is explored");
-    let [found] = explored.found.as_slice() else {
+    let [found_defect] = explored.found.as_slice() else {
         panic!("one failure: {explored}");
     };
-    assert_eq!((found.runs, found.is_minimal), (4, false), "{explored}");
+    assert_eq!(
+        (found_defect.runs, found_defect.is_minimal),
+        (4, false),
+        "{explored}"
+    );
     let hasty = shop(Defect::EmptyingThree)
         .steps(1000)
         .shortening_for(Duration::ZERO)
         .run()
         .expect("the shop is explored");
-    let [found] = hasty.found.as_slice() else {
+    let [found_defect] = hasty.found.as_slice() else {
         panic!("one failure: {hasty}");
     };
-    assert_eq!((found.runs, found.is_minimal), (0, false), "{hasty}");
-    assert_eq!(found.again.runs, 0, "{hasty}");
+    assert_eq!(
+        (found_defect.runs, found_defect.is_minimal),
+        (0, false),
+        "{hasty}"
+    );
+    assert_eq!(found_defect.again.runs, 0, "{hasty}");
     // Time for a look or two, where the failure takes four steps.
     let cut_off = shop(Defect::EmptyingThree)
         .steps(1000)
@@ -1321,11 +1344,17 @@ fn an_exploration_keeps_to_what_it_is_given() {
         })
         .run()
         .expect("the shop is explored");
-    let [found] = cut_off.found.as_slice() else {
+    let [found_defect] = cut_off.found.as_slice() else {
         panic!("one failure: {cut_off}");
     };
-    assert!(found.runs <= 1 && !found.is_minimal, "{cut_off}");
-    assert_eq!(found.again.runs, 0, "a run cut off says nothing: {cut_off}");
+    assert!(
+        found_defect.runs <= 1 && !found_defect.is_minimal,
+        "{cut_off}"
+    );
+    assert_eq!(
+        found_defect.again.runs, 0,
+        "a run cut off says nothing: {cut_off}"
+    );
     let timed = shop(Defect::Nothing)
         .lasting(Duration::ZERO)
         .run()
@@ -1363,12 +1392,20 @@ fn an_interrupted_exploration_answers_what_it_has() {
     let (shortened, last) = stops_at(Defect::EmptyingThree, |progress| {
         progress.shortening.is_some()
     });
-    let [found] = shortened.found.as_slice() else {
+    let [found_defect] = shortened.found.as_slice() else {
         panic!("one failure: {shortened}");
     };
-    assert_eq!((last.failures, found.again.runs), (1, 0), "{shortened}");
-    assert!(!found.is_minimal, "{shortened}");
-    assert_eq!(last.shortening, Some(found.steps.len()), "{shortened}");
+    assert_eq!(
+        (last.failures, found_defect.again.runs),
+        (1, 0),
+        "{shortened}"
+    );
+    assert!(!found_defect.is_minimal, "{shortened}");
+    assert_eq!(
+        last.shortening,
+        Some(found_defect.steps.len()),
+        "{shortened}"
+    );
 }
 
 /// A call an interrupt withdrew answers as one of an app that hangs does, and a condition that asked it fails:
@@ -1443,8 +1480,11 @@ fn a_caller_sees_each_step_of_the_search_and_none_of_the_shortening() {
         })
         .run()
         .expect("the shop is explored");
-    let found = found(&explored);
-    assert!(found.runs > 1, "the failure was shortened: {explored}");
+    let found_defect = found(&explored);
+    assert!(
+        found_defect.runs > 1,
+        "the failure was shortened: {explored}"
+    );
     assert_eq!(opened.get(), explored.launches, "{explored}");
     let numbers = numbers.into_inner();
     assert!(

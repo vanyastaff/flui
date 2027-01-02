@@ -4,11 +4,11 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use flui_platform::text::autofill::{AutofillHost, AutofillTarget, FillableField, FillableForm};
-use flui_platform::text::store::{
+use crate::text::autofill::{AutofillHost, AutofillTarget, FillableField, FillableForm};
+use crate::text::store::{
     Autofill, CompositionEnd, SelectionUi, TextStore, TextStoreHost, TextStoreHostError,
 };
-use flui_platform::{Unsupported, UnsupportedReason};
+use crate::{Unsupported, UnsupportedReason};
 
 /// One call a presentation made on its [`RecordingTextStoreHost`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

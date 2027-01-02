@@ -650,7 +650,7 @@ pub(crate) fn anchored_drag_is_a_bounded_leaf_and_a_participant() {
             probe
                 .take()
                 .iter()
-                .filter_map(|seen| match seen {
+                .filter_map(|scroll_event| match scroll_event {
                     crate::nested_scroll::ScrollEvent::Post(step) => Some(step.available.x),
                     _ => None,
                 })

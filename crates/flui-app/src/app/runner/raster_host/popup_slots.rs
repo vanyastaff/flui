@@ -88,7 +88,7 @@ pub(super) struct PopupSlot {
     surface: PopupSurface,
     /// `None` until the executor was sent a slot over the surface.
     slot: Option<SlotId>,
-    followed: PopupSlotState,
+    slot_state: PopupSlotState,
     /// The executor could not attach a slot over the surface: another device, or word of the
     /// surface from its host, is what may change that.
     refused: bool,
@@ -160,7 +160,7 @@ impl PopupSlot {
     /// again, so the page is drawn on it again.
     fn follow(&mut self, window: &HostSlot, sender: &RasterSender) -> Result<(), RasterSendError> {
         let next = PopupSlotState::of(window);
-        let last = std::mem::replace(&mut self.followed, next);
+        let last = std::mem::replace(&mut self.slot_state, next);
         let Some(slot) = self.slot else {
             return Ok(());
         };
@@ -229,13 +229,13 @@ impl RasterHost {
                     held.pace = RestorePace::default();
                     let replaced = std::mem::replace(&mut held.surface, surface);
                     caught.contain(|| drop(replaced));
-                } else if let Some(followed) = window {
+                } else if let Some(slot_state) = window {
                     placed.popups.push(PopupSlot {
                         address,
                         popup,
                         surface,
                         slot: None,
-                        followed,
+                        slot_state,
                         refused: false,
                         sent: None,
                         new_image: false,

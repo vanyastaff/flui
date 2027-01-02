@@ -212,8 +212,8 @@ impl LoopSettings for ScreenSettings {
         if let Err(refused) = heard {
             tracing::debug!(?refused, "the X settings go unheard, so they are not read");
         }
-        if let Err(refused) = read {
-            tracing::warn!(%refused, "the X settings are refused");
+        if let Err(leave_reason) = read {
+            tracing::warn!(%leave_reason, "the X settings are refused");
         }
     }
 

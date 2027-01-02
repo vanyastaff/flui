@@ -15,7 +15,7 @@
   `UiRuntime::list_for_next_turn` is the one rule for what a dropped frame's retry holds, which
   the headless host's half follows too.
 - The development agent answers `wait.settled` and `wait.frames`.
-- `HeadlessHost::unsettled`, the host's whole list, and `HeadlessHost::run_until_answered`, which
+- `HeadlessHost::unsettled_causes`, the host's whole list, and `HeadlessHost::run_until_answered`, which
   runs turns for a parked request on the virtual clock, moving it to the list's wake.
 - The development agent answers `audit.a11y`: `unnamed` and `target_size` over the committed
   semantics tree, `text_contrast` over the last applied frame, and every rule it cannot run

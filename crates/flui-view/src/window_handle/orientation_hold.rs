@@ -42,7 +42,7 @@ impl OrientationHold {
         let was_turned_over = before.is_covered && before.is_turned_over;
         let is_turned_over =
             was_turned_over || shared.is_turned() && !shared.orientation.decides(self.id);
-        let wanted = OrientationRequest {
+        let orientation_request = OrientationRequest {
             orientation,
             stood: if is_turned_over {
                 stood
@@ -52,7 +52,7 @@ impl OrientationHold {
             is_turned_over,
             is_covered: before.is_covered,
         };
-        shared.orientation.set(self.id, wanted);
+        shared.orientation.set(self.id, orientation_request);
         shared
             .ask_for_the_orientation()
             .inspect_err(|_| shared.orientation.set(self.id, before))
@@ -177,10 +177,10 @@ impl OrientationHolds {
         holds.iter().find(|hold| hold.0 == id).map(|hold| hold.1)
     }
 
-    fn set(&self, id: u64, wanted: OrientationRequest) {
+    fn set(&self, id: u64, orientation_request: OrientationRequest) {
         let mut holds = self.holds.borrow_mut();
         if let Some(hold) = holds.iter_mut().find(|hold| hold.0 == id) {
-            hold.1 = wanted;
+            hold.1 = orientation_request;
         }
     }
 
@@ -196,12 +196,12 @@ impl OrientationHolds {
         let mut holds = self.holds.borrow_mut();
         let covered = |hold: &(u64, OrientationRequest)| hold.0 == id && hold.1.is_covered;
         if let Some(at) = holds.iter().position(covered) {
-            let (id, mut wanted) = holds.remove(at);
-            wanted.is_covered = false;
-            if !wanted.is_turned_over {
-                wanted.stood = stands;
+            let (id, mut orientation_request) = holds.remove(at);
+            orientation_request.is_covered = false;
+            if !orientation_request.is_turned_over {
+                orientation_request.stood = stands;
             }
-            holds.push((id, wanted));
+            holds.push((id, orientation_request));
         }
     }
 
@@ -298,8 +298,12 @@ impl WindowHandle {
         shared.admits_orientation(orientation)?;
         let id = shared.orientation.taken.get();
         shared.orientation.taken.set(id + 1);
-        let wanted = OrientationRequest::new(orientation, shared.stands());
-        shared.orientation.holds.borrow_mut().push((id, wanted));
+        let orientation_request = OrientationRequest::new(orientation, shared.stands());
+        shared
+            .orientation
+            .holds
+            .borrow_mut()
+            .push((id, orientation_request));
         let hold = OrientationHold {
             shared: Rc::downgrade(&shared),
             id,

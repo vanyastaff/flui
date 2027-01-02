@@ -461,7 +461,7 @@ fn an_engine_is_given_what_was_asked_for_last() {
 /// Red-check: forget what was given up, and a stopped page comes.
 /// ```diff
 /// src/web_page/rules.rs
-/// -            handed.is_given_up = true;
+/// -            handed_target.is_given_up = true;
 /// ```
 /// Red-check: let a stopped load name the origin its server sends it to.
 /// ```diff

@@ -244,7 +244,7 @@ impl State {
                 None => return None,
             },
             At::Emptied => self.turn(case),
-            At::Drawn(drawn) => self.record(drawn),
+            At::Drawn(turn_record) => self.record(turn_record),
             At::Stopped => return None,
         }
         Some(self)
@@ -376,20 +376,20 @@ impl State {
         }
     }
 
-    fn record(&mut self, drawn: TurnRecord) {
+    fn record(&mut self, turn_record: TurnRecord) {
         // An answer to a size counts while no newer generation was sent.
-        if let Some((size, generation)) = drawn.size
+        if let Some((size, generation)) = turn_record.size
             && generation == self.generation
         {
             self.size = size;
         }
-        if matches!(drawn.loss, Answer::Lost | Answer::Dropped) {
+        if matches!(turn_record.loss, Answer::Lost | Answer::Dropped) {
             self.generation = self.generation.next();
             if self.size.is_settled() {
                 self.applied = self.generation;
             }
         }
-        if drawn.loss == Answer::Dropped
+        if turn_record.loss == Answer::Dropped
             && !matches!(
                 self.surface,
                 SurfaceState::Released | SurfaceState::Restoring
@@ -397,10 +397,10 @@ impl State {
         {
             self.surface = SurfaceState::NeedsRestore;
         }
-        if let Some(failure) = drawn.failure {
+        if let Some(failure) = turn_record.failure {
             self.fail(failure);
         }
-        if let Some((n, status)) = drawn.frame {
+        if let Some((n, status)) = turn_record.frame {
             self.settle(n, status);
         }
     }

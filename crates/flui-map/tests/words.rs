@@ -865,8 +865,8 @@ fn the_names_are_said_where_they_stand() {
 /// Red-check: the icon and the name each for itself.
 /// ```diff
 /// src/words.rs
-/// -                && let Some(name) = shown.next_if(|next| next.is_name_of(first))
-/// +                && let Some(name) = shown.next_if(|_| false)
+/// -                && let Some(name) = placed_words.next_if(|next| next.is_name_of(first))
+/// +                && let Some(name) = placed_words.next_if(|_| false)
 /// ```
 #[test]
 fn a_place_with_an_icon_is_said_once() {

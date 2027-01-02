@@ -323,8 +323,8 @@ impl UiRuntime {
             return;
         };
         match host {
-            HostHalf::Complete(unsettled) => {
-                agent.answer_settled(self, unsettled, SettleScope::Complete);
+            HostHalf::Complete(unsettled_causes) => {
+                agent.answer_settled(self, unsettled_causes, SettleScope::Complete);
             }
             HostHalf::Absent => agent.answer_from_runtime_half(self, now),
         }
@@ -334,9 +334,9 @@ impl UiRuntime {
     /// `SettleScope::RuntimeOnly`: what [`HostHalf::Absent`] answers. Reached only through the
     /// agent's owner side (`AgentSide::answer_from_runtime_half`).
     pub(super) fn answer_settled_agent_waits_from_own_half(&self, now: Instant) {
-        let mut unsettled = UnsettledCauses::new(now);
-        self.unsettled(&mut unsettled);
-        self.answer_settled_agent_waits(&unsettled, SettleScope::RuntimeOnly);
+        let mut unsettled_causes = UnsettledCauses::new(now);
+        self.unsettled(&mut unsettled_causes);
+        self.answer_settled_agent_waits(&unsettled_causes, SettleScope::RuntimeOnly);
     }
 
     /// Which halves an answer of this runtime counts: both where its host composes one.

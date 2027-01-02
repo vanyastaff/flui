@@ -196,18 +196,18 @@ impl ChromeLane {
     fn play(&self, commands: Vec<Command>) -> std::result::Result<(), (Failure, &'static str)> {
         let mut commands = commands.into_iter().peekable();
         while commands.peek().is_some() {
-            let mut posted = Vec::with_capacity(BATCH);
+            let mut pending_commands = Vec::with_capacity(BATCH);
             for (method, params) in commands.by_ref().take(BATCH) {
                 let command =
                     self.session
                         .post_input(method, params, COMMAND_TIMEOUT, self.documents_ended);
                 let is_posted = command.is_ok();
-                posted.push((method, command));
+                pending_commands.push((method, command));
                 if !is_posted {
                     break;
                 }
             }
-            for (method, posted) in posted {
+            for (method, posted) in pending_commands {
                 posted
                     .and_then(PendingCommand::answer)
                     .map_err(|failure| (failure, method))?;
@@ -223,7 +223,7 @@ impl ChromeLane {
         let mut why = None;
         for batch in releases.chunks(BATCH) {
             let left = deadline.saturating_duration_since(Instant::now());
-            let posted: Vec<_> = batch
+            let pending_commands: Vec<_> = batch
                 .iter()
                 .map(|release| {
                     let (method, params) = release.command.clone();
@@ -231,7 +231,7 @@ impl ChromeLane {
                         .post_input(method, params, left, self.documents_ended)
                 })
                 .collect();
-            for (release, posted) in batch.iter().zip(posted) {
+            for (release, posted) in batch.iter().zip(pending_commands) {
                 match posted.and_then(PendingCommand::answer) {
                     Ok(_) => self.devices.let_go(release),
                     Err(Failure::Refused(_)) if release.is_refused_when_idle() => {

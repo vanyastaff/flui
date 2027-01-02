@@ -106,10 +106,10 @@ pub(super) enum Cut<T: Render> {
 
 impl<T: Render> Cut<T> {
     /// The shape it is cut to now, whichever hook says so.
-    pub(super) fn shape(&self, shown: &LaidOutNode<'_, T>) -> Option<PaintClip> {
+    pub(super) fn shape(&self, laid_out_node: &LaidOutNode<'_, T>) -> Option<PaintClip> {
         match self {
             Self::Nothing => None,
-            Self::Layer(clip) | Self::InPaint(clip) | Self::Child(clip) => clip(shown),
+            Self::Layer(clip) | Self::InPaint(clip) | Self::Child(clip) => clip(laid_out_node),
         }
     }
 }

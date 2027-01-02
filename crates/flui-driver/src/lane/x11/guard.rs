@@ -54,7 +54,7 @@ struct Watcher {
     stop: Arc<AtomicBool>,
     /// Set by the watcher when the queue had no room for what it saw.
     overflowed: Arc<AtomicBool>,
-    seen: mpsc::Receiver<GuardMessage>,
+    guard_message: mpsc::Receiver<GuardMessage>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -65,9 +65,9 @@ struct Post {
 }
 
 impl Post {
-    /// Post `seen`; whether the guard still listens.
-    fn send(&self, seen: GuardMessage) -> bool {
-        match self.queue.try_send(seen) {
+    /// Post `guard_message`; whether the guard still listens.
+    fn send(&self, guard_message: GuardMessage) -> bool {
+        match self.queue.try_send(guard_message) {
             Ok(()) => true,
             Err(mpsc::TrySendError::Full(_)) => {
                 self.overflowed.store(true, Ordering::Release);
@@ -127,8 +127,12 @@ impl X11Guard {
 
     /// Classify what the watcher saw since the last look.
     fn drain(&mut self) {
-        while let Some(Ok(seen)) = self.watcher.as_ref().map(|watcher| watcher.seen.try_recv()) {
-            self.judge(&seen);
+        while let Some(Ok(guard_message)) = self
+            .watcher
+            .as_ref()
+            .map(|watcher| watcher.guard_message.try_recv())
+        {
+            self.judge(&guard_message);
         }
         if self.foreign.is_none()
             && let Some(watcher) = &self.watcher
@@ -138,11 +142,13 @@ impl X11Guard {
         }
     }
 
-    /// Count `seen` as the lane's own, or keep it as the first foreign input.
-    fn judge(&mut self, seen: &GuardMessage) {
-        let foreign = match seen {
+    /// Count `guard_message` as the lane's own, or keep it as the first foreign input.
+    fn judge(&mut self, guard_message: &GuardMessage) {
+        let foreign = match guard_message {
             GuardMessage::Ready => None,
-            GuardMessage::Raw(observed) => self.count.foreign(*observed).map(ForeignInput::new),
+            GuardMessage::Raw(raw_guard_event) => {
+                self.count.foreign(*raw_guard_event).map(ForeignInput::new)
+            }
             GuardMessage::Stopped(_) => Some(ForeignInput::new(STOPPED_WATCHING)),
         };
         if self.foreign.is_none() {
@@ -168,7 +174,7 @@ impl X11Guard {
                 return Ok(());
             }
             let left = deadline.saturating_duration_since(Instant::now());
-            let Ok(seen) = watcher.seen.recv_timeout(left) else {
+            let Ok(guard_message) = watcher.guard_message.recv_timeout(left) else {
                 return Err(Error::Lane {
                     lane: LANE.to_owned(),
                     unavailable: true,
@@ -179,7 +185,7 @@ impl X11Guard {
                     ),
                 });
             };
-            self.judge(&seen);
+            self.judge(&guard_message);
         }
     }
 }
@@ -187,7 +193,7 @@ impl X11Guard {
 impl ActivityGuard for X11Guard {
     fn arm(&mut self) -> Result<()> {
         self.disarm();
-        let (queue, seen) = mpsc::sync_channel(ROOM);
+        let (queue, guard_message) = mpsc::sync_channel(ROOM);
         let stop = Arc::new(AtomicBool::new(false));
         let overflowed = Arc::new(AtomicBool::new(false));
         let post = Post {
@@ -202,10 +208,10 @@ impl ActivityGuard for X11Guard {
         let watcher = Watcher {
             stop,
             overflowed,
-            seen,
+            guard_message,
             thread: Some(thread),
         };
-        match watcher.seen.recv_timeout(ARM_WITHIN) {
+        match watcher.guard_message.recv_timeout(ARM_WITHIN) {
             Ok(GuardMessage::Ready) => {}
             Ok(GuardMessage::Stopped(why)) => {
                 return Err(Error::Lane {
@@ -259,8 +265,8 @@ fn watch(display: Option<&str>, stop: &AtomicBool, post: &Post) {
                 let Some((kind, source)) = raw(&event) else {
                     continue;
                 };
-                let observed = RawGuardEvent::new(kind, xtest.contains(&source));
-                if !post.send(GuardMessage::Raw(observed)) {
+                let raw_guard_event = RawGuardEvent::new(kind, xtest.contains(&source));
+                if !post.send(GuardMessage::Raw(raw_guard_event)) {
                     return;
                 }
             }

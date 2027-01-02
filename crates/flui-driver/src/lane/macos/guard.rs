@@ -275,8 +275,8 @@ fn watch(ready: &Sender<Start>, report: Sender<&'static str>, stop: &AtomicBool)
         ));
         return;
     };
-    let installed = InstalledTap::new(&tap);
-    let Some(installed) = installed else {
+    let installed_tap = InstalledTap::new(&tap);
+    let Some(installed_tap) = installed_tap else {
         let _ = ready.send(Start::Failed(
             "the event tap's run-loop source could not be added".to_owned(),
         ));
@@ -286,7 +286,7 @@ fn watch(ready: &Sender<Start>, report: Sender<&'static str>, stop: &AtomicBool)
     CGEvent::tap_enable(&tap, true);
     if ready.send(Start::Watching).is_err() {
         // `arm` gave up waiting: remove the tap, and end.
-        drop(installed);
+        drop(installed_tap);
         return;
     }
     let turn = TURN.as_secs_f64();
@@ -299,7 +299,7 @@ fn watch(ready: &Sender<Start>, report: Sender<&'static str>, stop: &AtomicBool)
             break;
         }
     }
-    drop(installed);
+    drop(installed_tap);
 }
 
 /// The tap's run-loop source on the watching thread's run loop, and the tap: removed and

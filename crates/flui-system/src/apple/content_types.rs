@@ -543,10 +543,10 @@ mod tests {
             (Some(b"notes.gz"), None, ItemVerdict::Unread),
             (None, Some(false), ItemVerdict::Refused),
         ];
-        for (name, conforms, judged) in cases {
+        for (name, conforms, item_verdict) in cases {
             assert_eq!(
                 judge_item(name, &rule, || conforms),
-                judged,
+                item_verdict,
                 "{name:?} {conforms:?}"
             );
         }

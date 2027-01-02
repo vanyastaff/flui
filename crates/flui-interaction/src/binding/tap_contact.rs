@@ -110,7 +110,7 @@ impl TapContact {
         let marks = path
             .path()
             .iter()
-            .filter_map(|entry| entry.metadata.as_ref().map(|mark| (entry.target, mark)))
+            .filter_map(|entry| entry.hit_metadata().map(|mark| (entry.target, mark)))
             .chain(enclosing.iter().map(|(id, mark)| (*id, mark)));
         for (target, mark) in marks {
             if let Some(member) = mark.downcast_ref::<TapRegionMember>() {
@@ -303,7 +303,7 @@ impl TapContact {
         if self.is_ended() {
             return None;
         }
-        let committed = match end {
+        let committed_tap = match end {
             TapEnd::Up { at } => {
                 if let Some(at) = at {
                     self.latch_motion(at);
@@ -314,7 +314,7 @@ impl TapContact {
             }
             TapEnd::Cancel => CommittedTap::Cancel,
         };
-        self.end.set(Some(committed));
+        self.end.set(Some(committed_tap));
         (!self.delivering.get()).then(|| OwedTap(Rc::clone(self)))
     }
 

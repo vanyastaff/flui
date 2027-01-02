@@ -124,7 +124,7 @@ pub(super) fn leave(
     candidate: &Candidate<'_>,
 ) -> Result<(), String> {
     let holder = Holder::running(package);
-    let reference = placed(candidate.reference)?;
+    let reference = location(candidate.reference)?;
     let slot = holder.slot(store, &reference.whole);
     try_leave(store, &slot, &holder, &reference, candidate).map_err(|why| match discard(&slot) {
         Ok(()) => why,
@@ -206,7 +206,7 @@ fn replace(staged: &Path, slot: &Path) -> io::Result<()> {
 
 /// Takes away what the running test of `package` left in `store` for `reference`.
 pub(super) fn withdraw(store: &Path, package: Option<&Path>, reference: &Path) {
-    let Ok(reference) = placed(reference) else {
+    let Ok(reference) = location(reference) else {
         return;
     };
     let slot = Holder::running(package).slot(store, &reference.whole);
@@ -304,7 +304,7 @@ struct FileLocation {
     within: String,
 }
 
-fn placed(path: &Path) -> Result<FileLocation, String> {
+fn location(path: &Path) -> Result<FileLocation, String> {
     let shown = path.display();
     let path = std::path::absolute(path).map_err(|error| format!("{shown}: {error}"))?;
     for there in path.ancestors() {
@@ -359,7 +359,7 @@ fn record(
             record,
             "depends_on\t{}\t{}",
             stamp(read),
-            placed(path)?.whole
+            location(path)?.whole
         );
     }
     Ok(record)

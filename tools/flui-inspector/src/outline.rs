@@ -37,10 +37,10 @@ pub(crate) struct Chain {
 }
 
 impl Outline {
-    /// The nodes `listed` of `tree`.
-    pub(crate) fn new(tree: Arc<Tree>, listed: ListedNodes) -> Self {
+    /// The nodes `listed_nodes` of `tree`.
+    pub(crate) fn new(tree: Arc<Tree>, listed_nodes: ListedNodes) -> Self {
         let count = tree.len();
-        let is_listed = |at: usize| match listed {
+        let is_listed = |at: usize| match listed_nodes {
             ListedNodes::All => true,
             ListedNodes::Own => tree.item(at).is_own,
         };

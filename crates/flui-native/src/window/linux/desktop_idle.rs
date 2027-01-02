@@ -93,15 +93,15 @@ async fn keep(
         connection = connecting => connection?,
     };
     loop {
-        let ended = match through_the_portal(&connection, &mut dropped).await {
-            Ok(ended) => ended,
+        let end_reason = match through_the_portal(&connection, &mut dropped).await {
+            Ok(end_reason) => end_reason,
             Err(_) if matches!(dropped.try_recv(), Err(TryRecvError::Closed)) => return Ok(()),
             Err(refusal) => {
                 tracing::debug!(%refusal, "the desktop portal keeps no session from idling");
                 through_the_screen_saver(&connection, application, &mut dropped).await?
             }
         };
-        match ended {
+        match end_reason {
             EndReason::Dropped => return Ok(()),
             EndReason::ServiceGone => {
                 tracing::debug!("the service that kept the desktop from idling is gone");

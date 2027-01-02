@@ -92,11 +92,11 @@ impl LongTextPainter {
         shown: Range<f64>,
         ranges: &[(Range<usize>, TextDecoration)],
     ) {
-        let LayoutValidity::Whole(laid_as, _) = &self.laid else {
+        let LayoutValidity::Whole(laid_as, _) = &self.layout_validity else {
             panic!("BUG: LongTextPainter::layout() must be called before paint()");
         };
         let paint = SpanPaint::of(&self.style);
-        let ink = ink_reach(f64::from(laid_as.resolved.font_size), &paint, ranges);
+        let ink = ink_reach(f64::from(laid_as.resolved_style.font_size), &paint, ranges);
         let (first, end) = self.blocks.reaching(shown.start - ink, shown.end + ink);
         let mut place = f64::NEG_INFINITY;
         let blocks: SmallVec<[VisibleBlock<'_>; INLINE_BLOCKS]> = (first..end)
@@ -116,18 +116,18 @@ impl LongTextPainter {
             })
             .collect();
 
-        for shown in &blocks {
-            if let Some(decor) = shown.decor {
-                decor.paint_backgrounds(canvas, &shown.laid.layout, shown.at);
+        for visible_block in &blocks {
+            if let Some(decor) = visible_block.decor {
+                decor.paint_backgrounds(canvas, &visible_block.laid.layout, visible_block.at);
             }
         }
         for shadow in paint.shadows.unwrap_or_default() {
-            for shown in &blocks {
+            for visible_block in &blocks {
                 paint_shadow(
                     canvas,
-                    || shown.footprint(),
-                    || Some(shown.glyphs()).filter(|glyphs| glyphs.runs().len() > 0),
-                    shown.place,
+                    || visible_block.footprint(),
+                    || Some(visible_block.glyphs()).filter(|glyphs| glyphs.runs().len() > 0),
+                    visible_block.place,
                     shadow,
                 );
             }
@@ -137,14 +137,14 @@ impl LongTextPainter {
         let fill = drawn_fill(Some(&self.style), UNFILLED, || self.blocks.box_of_text());
         let decorated: SmallVec<[_; INLINE_BLOCKS]> = blocks
             .iter()
-            .map(|shown| {
-                let layout = &shown.laid.layout;
-                let mut stretches: std::borrow::Cow<'_, [RuledStretch]> = shown
+            .map(|visible_block| {
+                let layout = &visible_block.laid.layout;
+                let mut stretches: std::borrow::Cow<'_, [RuledStretch]> = visible_block
                     .decor
                     .map_or(std::borrow::Cow::Borrowed(&[]), |decor| {
                         decor.decorated(layout, &GlyphFills::default(), &fill)
                     });
-                let text = shown.block.text();
+                let text = visible_block.block.text();
                 let from = ranges.partition_point(|(range, _)| range.end <= text.start);
                 let ranges = &ranges[from..];
                 let to = ranges.partition_point(|(range, _)| range.start < text.end);
@@ -172,13 +172,22 @@ impl LongTextPainter {
         // Glyphs are drawn from their place down the text, and what they are filled with
         // stands above it by as much.
         let mut from = (offset, fill.clone());
-        for shown in &blocks {
-            if from.0 != shown.place {
-                from = (shown.place, fill.raised(shown.place.dy - offset.dy));
+        for visible_block in &blocks {
+            if from.0 != visible_block.place {
+                from = (
+                    visible_block.place,
+                    fill.raised(visible_block.place.dy - offset.dy),
+                );
             }
             canvas.draw_or_measure(
-                || shown.footprint().glyphs_at(shown.place),
-                |canvas| canvas.draw_paragraph(&shown.glyphs(), shown.place, from.1.clone()),
+                || visible_block.footprint().glyphs_at(visible_block.place),
+                |canvas| {
+                    canvas.draw_paragraph(
+                        &visible_block.glyphs(),
+                        visible_block.place,
+                        from.1.clone(),
+                    );
+                },
             );
         }
         for (stretches, shown) in decorated.iter().zip(&blocks) {

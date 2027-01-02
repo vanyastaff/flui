@@ -314,7 +314,7 @@ impl DeviceReturn {
                     waits.attempt = attempt;
                 }
             }
-            Some(Err(failed)) => self.failed(failed, now),
+            Some(Err(restore_failure)) => self.failed(restore_failure, now),
             None => {
                 caught.contain(|| self.failed(RestoreFailure::OwnerStep, now));
             }
@@ -356,7 +356,7 @@ impl DeviceReturn {
 
     /// The try came to nothing: the next delay runs from here, and so does an
     /// act's pause.
-    fn failed(&mut self, failed: RestoreFailure, now: Instant) {
+    fn failed(&mut self, restore_failure: RestoreFailure, now: Instant) {
         let used = self.used;
         let Some(waits) = &mut self.given_up else {
             return;
@@ -368,7 +368,7 @@ impl DeviceReturn {
         let told = !asked.is_empty();
         waits.refused.extend(asked);
         self.news |= told;
-        failed.log(told);
+        restore_failure.log(told);
     }
 }
 

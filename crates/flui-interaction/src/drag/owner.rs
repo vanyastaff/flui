@@ -229,7 +229,7 @@ impl std::fmt::Debug for DragStart {
 /// Retire hit-test entries' metadata payloads individually under `failure`.
 fn retire_path(path: &mut [HitTestEntry], failure: &mut ClosePanic) {
     for entry in path {
-        if let Some(metadata) = entry.metadata.take() {
+        if let Some(metadata) = entry.take_metadata() {
             failure.retire(metadata);
         }
     }
@@ -701,8 +701,8 @@ impl DragOwner {
                 });
             sessions.chain(incoming).collect()
         };
-        for (hovered, tracker, parts) in live {
-            let active = match hovered {
+        for (hovering_drag, tracker, parts) in live {
+            let active = match hovering_drag {
                 HoveringDrag::Session(_, _) => true,
                 HoveringDrag::Offer(presentation, id) => {
                     let state = self.shared.borrow();
@@ -719,7 +719,9 @@ impl DragOwner {
                 failure.retire(source);
                 // Owed whether or not a receiver failed in the tick, and kept until it is passed on.
                 if let Some(owed) = tracker.owed_withdrawal()
-                    && failure.invoke(|| self.accepting_gone(hovered)).is_some()
+                    && failure
+                        .invoke(|| self.accepting_gone(hovering_drag))
+                        .is_some()
                 {
                     tracker.withdrawal_passed_on(owed);
                 }
@@ -727,7 +729,7 @@ impl DragOwner {
                 // it now, as a move there would, for both in-window sessions and
                 // incoming OS drags (ADR-0211 §16).
                 if ticked.scrolled {
-                    match hovered {
+                    match hovering_drag {
                         HoveringDrag::Session(slot, id) => {
                             if let Some(global) = self.resting_position(slot, id) {
                                 failure.invoke(|| {
@@ -786,10 +788,10 @@ impl DragOwner {
             .flatten()
     }
 
-    /// The receiver that accepted `hovered`'s last move went away: nothing
+    /// The receiver that accepted `hovering_drag`'s last move went away: nothing
     /// would take a drop now, and the OS is told so for an offer.
-    fn accepting_gone(&self, hovered: HoveringDrag) {
-        match hovered {
+    fn accepting_gone(&self, hovering_drag: HoveringDrag) {
+        match hovering_drag {
             HoveringDrag::Session(slot, id) => {
                 let cursor_update = {
                     let mut state = self.shared.borrow_mut();
@@ -2971,14 +2973,14 @@ fn escalate(
     moment: DragMoment,
     siblings: Siblings,
 ) -> Result<bool, DragError> {
-    let Some(decided) = decide(shared, slot, id, moment, siblings)? else {
+    let Some(escalation_request) = decide(shared, slot, id, moment, siblings)? else {
         return Ok(false);
     };
     let EscalationRequest {
         pending,
         tracker,
         parts,
-    } = decided;
+    } = escalation_request;
     let cursor = {
         let mut state = shared.borrow_mut();
         let Some(entry) = state.entry_mut(slot, id) else {

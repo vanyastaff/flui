@@ -40,7 +40,7 @@ impl ParagraphLayout {
             let lines = self.kept_lines(self.shaping.layout());
             ink_of(lines, |run, _| Pens::of_run(run))
         };
-        let known = match &self.counted {
+        let known = match &self.counted_lines {
             Some(counted) if self.is_label() => Some(&counted.ink),
             _ => self.shaping_places_lines().then_some(&self.shaping.ink),
         };
@@ -57,7 +57,7 @@ impl ParagraphLayout {
     /// Whether [`Self::ink`] is what the painting says of itself, and not a wider box: a layout or a label
     /// holds the kept lines, and none is cut or ends with a hyphen the layout has not.
     pub(crate) fn knows_ink(&self) -> bool {
-        let holds_lines = self.counted.is_none() || self.is_label();
+        let holds_lines = self.counted_lines.is_none() || self.is_label();
         holds_lines && self.cutting.is_none() && !self.ends_with_a_hyphen()
     }
 
@@ -75,13 +75,13 @@ impl ParagraphLayout {
     /// Whether the kept lines stand where the shaping says, and not where a box moves a label or a
     /// width counted or cut them: what is found of them once is so for each layout that shares it.
     fn shaping_places_lines(&self) -> bool {
-        let is_moved = self.alignment.is_some() || self.counted.is_some();
+        let is_moved = self.alignment.is_some() || self.counted_lines.is_some();
         self.knows_ink() && !(self.is_label() && is_moved)
     }
 
     /// How far past an end of what is seen of a kept line its white space hangs at most.
     pub(super) fn hang(&self) -> f32 {
-        if let Some(counted) = &self.counted {
+        if let Some(counted) = &self.counted_lines {
             return counted.hang;
         }
         let cuts = self
@@ -132,7 +132,7 @@ impl ParagraphLayout {
         let back = match &self.cutting {
             Some(cutting) => cutting.back,
             // A line a layout holds is here for the hyphen it ends with; no counted one has such letters.
-            None if self.counted.is_none() && self.shaping.steps_back() => {
+            None if self.counted_lines.is_none() && self.shaping.steps_back() => {
                 let lines = self.shaping.layout().into_iter().flat_map(Layout::lines);
                 steps_back_by(lines.take(self.kept()))
             }
@@ -202,26 +202,26 @@ impl ParagraphLayout {
             painting.reserve(self.kept_lines(self.parley_lines()), fills.changes());
         }
         // What becomes of each glyph of a line, in the order its runs come in.
-        let mut placed: PlacedGlyphs = SmallVec::new();
+        let mut placements: PlacedGlyphs = SmallVec::new();
         for shown in self.shown_lines() {
             let (start, baseline) = shown.line.origin();
             let down = shown.baseline - baseline;
             painting.line = shown.baseline;
             let across = shown.start - start;
-            let each = ends.is_some() || shown.hidden.is_some() || shown.hyphen.is_some();
-            placed.clear();
+            let each = ends.is_some() || shown.hidden_text.is_some() || shown.hyphen.is_some();
+            placements.clear();
             let ellipsis_at = if each {
-                shown.place_glyphs(across, place, &mut placed)
+                shown.place_glyphs(across, place, &mut placements)
             } else {
                 None
             };
             if let Some(cutting) = hiding.filter(|_| ellipsis_at.is_some()) {
-                painting.reserve_cut(placed.iter().flatten().count(), &cutting.ellipsis);
+                painting.reserve_cut(placements.iter().flatten().count(), &cutting.ellipsis);
             }
             let mut taken = 0;
             for glyph_run in shown.line.glyph_runs() {
                 if each {
-                    taken += painting.add_some(&glyph_run, down, &placed[taken..]);
+                    taken += painting.add_some(&glyph_run, down, &placements[taken..]);
                 } else {
                     painting.add(&glyph_run, down, across);
                 }
@@ -380,23 +380,24 @@ impl Painting {
         self.collect(glyph_run, down, None, glyphs);
     }
 
-    /// [`add`](Self::add) of the glyphs `placed` says are drawn, each where and with the fill it
-    /// says: a run for each stretch of one. Answers how many of `placed` are the run's.
+    /// [`add`](Self::add) of the glyphs `placement` says are drawn, each where and with the fill it
+    /// says: a run for each stretch of one. Answers how many of `placement` are the run's.
     fn add_some(
         &mut self,
         glyph_run: &KeptRun<'_>,
         down: f32,
-        placed: &[Option<GlyphPlacement>],
+        placements: &[Option<GlyphPlacement>],
     ) -> usize {
         let count = glyph_run.glyph_count();
         let mut glyphs = glyph_run
             .positioned_glyphs()
-            .zip(placed)
-            .filter_map(|(glyph, placed)| Some((glyph, (*placed)?)))
+            .zip(placements)
+            .filter_map(|(glyph, placement)| Some((glyph, (*placement)?)))
             .peekable();
         while let Some(&(_, GlyphPlacement { fill, .. })) = glyphs.peek() {
-            let stretch = std::iter::from_fn(|| glyphs.next_if(|(_, placed)| placed.fill == fill))
-                .flat_map(|(glyph, placed)| placed.shown(glyph, glyph_run.baseline()));
+            let stretch =
+                std::iter::from_fn(|| glyphs.next_if(|(_, placement)| placement.fill == fill))
+                    .flat_map(|(glyph, placement)| placement.shown(glyph, glyph_run.baseline()));
             self.collect(glyph_run, down, fill, stretch);
         }
         count

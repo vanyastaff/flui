@@ -122,7 +122,7 @@ impl Waiting {
 #[derive(Debug)]
 pub(crate) struct Ready {
     /// What the application hears, bounded.
-    pub(crate) opened: OpenedItems,
+    pub(crate) opened_items: OpenedItems,
     /// Why each document left out was not opened, in the intent's order.
     pub(crate) refused: Vec<OpenRefusal>,
 }
@@ -229,7 +229,7 @@ impl Openings {
                 }
             }
             ready.push(Ready {
-                opened: crate::owner::opened::bounded(
+                opened_items: crate::owner::opened::bounded(
                     intent.links,
                     files,
                     intent.unread,

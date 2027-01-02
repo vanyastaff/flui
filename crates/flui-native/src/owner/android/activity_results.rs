@@ -297,7 +297,7 @@ pub(crate) struct ResultRouter<D> {
     /// it or lets its `ResultIntent` go; at most [`MAX_OPEN_REQUESTS`], and per
     /// capability [`MAX_OPEN_REQUESTS_PER_CAPABILITY`]. Each came from an
     /// admitted request, so none is ever let go to make room.
-    held: Vec<ProviderIntent<D>>,
+    provider_intents: Vec<ProviderIntent<D>>,
     /// The requests whose tickets were dropped, ended as cancelled, and the
     /// launches among them for the caller to cancel on the Java side
     /// ([`take_released`](Self::take_released)).
@@ -316,7 +316,7 @@ impl<D> ResultRouter<D> {
             issuer: None,
             open: Vec::new(),
             earlier: Vec::new(),
-            held: Vec::new(),
+            provider_intents: Vec::new(),
             released: Delivery::default(),
             finish: Vec::new(),
             ended: false,
@@ -349,7 +349,8 @@ impl<D> ResultRouter<D> {
     /// and end every open request whose provider let its ticket go, as
     /// cancelled.
     pub(crate) fn sweep(&mut self) {
-        self.held.retain(|held| !held.hold.is_released());
+        self.provider_intents
+            .retain(|provider_intent| !provider_intent.hold.is_released());
         let (gone, kept): (Vec<Open>, Vec<Open>) = std::mem::take(&mut self.open)
             .into_iter()
             .partition(|open| open.ticket.is_released());
@@ -390,16 +391,16 @@ impl<D> ResultRouter<D> {
         }
         self.sweep();
         let mine = self
-            .held
+            .provider_intents
             .iter()
-            .filter(|held| held.capability == *capability)
+            .filter(|provider_intent| provider_intent.capability == *capability)
             .count();
         let posted = self
             .open
             .iter()
             .filter(|open| open.posted.is_some())
             .count();
-        if self.held.len() >= MAX_OPEN_REQUESTS
+        if self.provider_intents.len() >= MAX_OPEN_REQUESTS
             || mine >= MAX_OPEN_REQUESTS_PER_CAPABILITY
             || posted >= MAX_OPEN_REQUESTS
         {
@@ -448,7 +449,7 @@ impl<D> ResultRouter<D> {
             AnswerIntent::Held(data) => {
                 let issuer = self.issuer();
                 let (handed, hold) = issuer.mint.data(token, Rc::clone(&issuer.wake));
-                self.held.push(ProviderIntent {
+                self.provider_intents.push(ProviderIntent {
                     token,
                     capability: capability.clone(),
                     data,
@@ -726,14 +727,14 @@ impl<D> ResultRouter<D> {
             return Err(DataRefused::NotHeld);
         }
         let index = self
-            .held
+            .provider_intents
             .iter()
-            .position(|held| held.token == token)
+            .position(|provider_intent| provider_intent.token == token)
             .ok_or(DataRefused::NotHeld)?;
-        if self.held[index].capability != *capability {
+        if self.provider_intents[index].capability != *capability {
             return Err(DataRefused::OtherCapability);
         }
-        Ok(self.held.swap_remove(index).data)
+        Ok(self.provider_intents.swap_remove(index).data)
     }
 
     /// Whether [`end`](Self::end) ran.
@@ -763,7 +764,7 @@ impl<D> ResultRouter<D> {
         }
         let let_go = self.earlier.len();
         self.earlier.clear();
-        self.held.clear();
+        self.provider_intents.clear();
         (delivery, let_go)
     }
 
@@ -774,7 +775,7 @@ impl<D> ResultRouter<D> {
 
     #[cfg(test)]
     fn held_len(&self) -> usize {
-        self.held.len()
+        self.provider_intents.len()
     }
 }
 
@@ -1100,23 +1101,27 @@ mod tests {
         let mut second = launch(&mut router, &owner, PICK);
         assert_ne!(first.token(), second.token(), "one token per call");
 
-        let (routed, delivery) =
+        let (answer_route, delivery) =
             router.answer(result(7, second.token().get(), PICK, ResultCode::Ok));
-        assert_eq!(routed, AnswerRoute::Settled);
+        assert_eq!(answer_route, AnswerRoute::Settled);
         delivery.deliver();
         assert!(second.outcome().is_none(), "settles at an owner turn");
         owner.turn();
         assert_eq!(second.answered().code(), ResultCode::Ok);
         assert!(first.outcome().is_none(), "the other request still waits");
 
-        let (routed, delivery) =
+        let (answer_route, delivery) =
             router.answer(result(7, second.token().get(), PICK, ResultCode::Canceled));
-        assert_eq!(routed, AnswerRoute::Stale, "an answered token is not open");
+        assert_eq!(
+            answer_route,
+            AnswerRoute::Stale,
+            "an answered token is not open"
+        );
         assert_eq!(delivery.len(), 0);
-        let (routed, _) = router.answer(result(7, u64::MAX, PICK, ResultCode::Ok));
-        assert_eq!(routed, AnswerRoute::Stale, "a token never minted");
+        let (answer_route, _) = router.answer(result(7, u64::MAX, PICK, ResultCode::Ok));
+        assert_eq!(answer_route, AnswerRoute::Stale, "a token never minted");
 
-        let (routed, delivery) = router.answer(answer(
+        let (answer_route, delivery) = router.answer(answer(
             7,
             first.token().get(),
             None,
@@ -1125,7 +1130,11 @@ mod tests {
                 data: AnswerIntent::Nothing,
             },
         ));
-        assert_eq!(routed, AnswerRoute::Settled, "its own key unread, by token");
+        assert_eq!(
+            answer_route,
+            AnswerRoute::Settled,
+            "its own key unread, by token"
+        );
         delivery.deliver();
         owner.turn();
         assert_eq!(first.answered().code(), ResultCode::Other(5));
@@ -1188,13 +1197,13 @@ mod tests {
         delivery.deliver();
         router.sweep();
         assert_eq!(router.take_released().0, [], "ended once");
-        let (routed, _) = router.answer(result(
+        let (answer_route, _) = router.answer(result(
             1,
             cancelled.token().get(),
             SHARE,
             ResultCode::Canceled,
         ));
-        assert_eq!(routed, AnswerRoute::Stale);
+        assert_eq!(answer_route, AnswerRoute::Stale);
 
         assert_eq!(router.next_deadline(), Some(start + HAND_OFF_LIMIT));
         let (tokens, delivery) = router.overdue(start + HAND_OFF_LIMIT / 2);
@@ -1237,14 +1246,14 @@ mod tests {
         let mut router = bound_router(1);
         let mut answered: Vec<ActivityResult> = Vec::new();
         for _ in 0..MAX_OPEN_REQUESTS_PER_CAPABILITY {
-            let mut asked = launch(&mut router, &owner, PICK);
-            router.handed(asked.token());
+            let mut test_request = launch(&mut router, &owner, PICK);
+            router.handed(test_request.token());
             router
-                .answer(result(1, asked.token().get(), PICK, ResultCode::Ok))
+                .answer(result(1, test_request.token().get(), PICK, ResultCode::Ok))
                 .1
                 .deliver();
             owner.turn();
-            answered.push(asked.answered());
+            answered.push(test_request.answered());
         }
         assert_eq!(router.admits(&id("files")), Err(ResultRefused::TooManyOpen));
         assert_eq!(router.admits(&id("camera")), Ok(()), "another still asks");
@@ -1258,9 +1267,9 @@ mod tests {
 
         let taken: Vec<TestRequest> = (0..MAX_OPEN_REQUESTS)
             .map(|_| {
-                let asked = launch(&mut router, &owner, OTHER_PICK);
-                router.handed(asked.token());
-                asked
+                let test_request = launch(&mut router, &owner, OTHER_PICK);
+                router.handed(test_request.token());
+                test_request
             })
             .collect();
         assert_eq!(
@@ -1331,8 +1340,8 @@ mod tests {
             .answer(result(2, launched.token().get(), SHARE, ResultCode::Ok))
             .1
             .deliver();
-        let (routed, delivery) = router.answer(result(1, 5, PICK, ResultCode::Other(7)));
-        assert_eq!(routed, AnswerRoute::Reattached);
+        let (answer_route, delivery) = router.answer(result(1, 5, PICK, ResultCode::Other(7)));
+        assert_eq!(answer_route, AnswerRoute::Reattached);
         delivery.deliver();
         owner.turn();
         assert_eq!(launched.answered().code(), ResultCode::Ok);
@@ -1351,22 +1360,22 @@ mod tests {
         let mut router = bound_router(2);
         let mut waiting: Vec<TestRequest> = (0..4)
             .map(|_| {
-                let (asked, delivery) = reattach(&mut router, &owner, PICK);
+                let (test_request, delivery) = reattach(&mut router, &owner, PICK);
                 delivery.deliver();
-                asked
+                test_request
             })
             .collect();
         for reply in [Reply::TooMany, Reply::NotLaunched, Reply::Unreadable] {
-            let (routed, delivery) = router.answer(answer(1, 1, Some(parts(PICK)), reply));
-            assert_eq!(routed, AnswerRoute::Reattached);
+            let (answer_route, delivery) = router.answer(answer(1, 1, Some(parts(PICK)), reply));
+            assert_eq!(answer_route, AnswerRoute::Reattached);
             delivery.deliver();
         }
-        let (routed, _) = router.answer(result(1, 2, PICK, ResultCode::Ok));
-        assert_eq!(routed, AnswerRoute::Reattached);
+        let (answer_route, _) = router.answer(result(1, 2, PICK, ResultCode::Ok));
+        assert_eq!(answer_route, AnswerRoute::Reattached);
         let (unread, delivery) = reattach(&mut router, &owner, PICK);
         delivery.deliver();
         waiting.push(unread);
-        let (routed, _) = router.answer(answer(
+        let (answer_route, _) = router.answer(answer(
             1,
             3,
             None,
@@ -1375,13 +1384,13 @@ mod tests {
                 data: AnswerIntent::Nothing,
             },
         ));
-        assert_eq!(routed, AnswerRoute::LetGo, "its key cannot be read");
+        assert_eq!(answer_route, AnswerRoute::LetGo, "its key cannot be read");
         assert_eq!(router.reattached_keys(), [PICK]);
         router.reconcile(PICK, 0).deliver();
         owner.turn();
         let ends: Vec<Option<ResultRefused>> = waiting
             .iter_mut()
-            .map(|asked| match asked.outcome() {
+            .map(|test_request| match test_request.outcome() {
                 Some(Ok(Ok(_))) => None,
                 other => refusal_of(other),
             })
@@ -1409,16 +1418,16 @@ mod tests {
     fn an_answered_intent_is_taken_once_by_its_capability() {
         let owner = Owner::new();
         let mut router = bound_router(6);
-        let mut asked = launch(&mut router, &owner, PICK);
+        let mut test_request = launch(&mut router, &owner, PICK);
         router
-            .answer(result(6, asked.token().get(), PICK, ResultCode::Ok))
+            .answer(result(6, test_request.token().get(), PICK, ResultCode::Ok))
             .1
             .deliver();
         owner.turn();
-        let mut answered = asked.answered();
+        let mut answered = test_request.answered();
         assert!(answered.has_data(), "the answer says it carried one");
         let data = answered.take_data().expect("an Intent");
-        assert_eq!(data.token(), asked.token());
+        assert_eq!(data.token(), test_request.token());
         assert_eq!(router.take_data(&id("files"), data), Ok("intent"));
         assert!(!answered.has_data(), "taken once");
 
@@ -1566,14 +1575,18 @@ mod tests {
         let owner = Owner::new();
         let mut router = bound_router(2);
         let mut ours = launch(&mut router, &owner, PICK);
-        let (routed, _) = router.answer(result(1, ours.token().get(), PICK, ResultCode::Ok));
+        let (answer_route, _) = router.answer(result(1, ours.token().get(), PICK, ResultCode::Ok));
         assert_eq!(
-            routed,
+            answer_route,
             AnswerRoute::Waiting,
             "an earlier epoch's token is not ours"
         );
-        let (routed, _) = router.answer(result(0, 1, PICK, ResultCode::Other(2)));
-        assert_eq!(routed, AnswerRoute::Waiting, "restored from a dead process");
+        let (answer_route, _) = router.answer(result(0, 1, PICK, ResultCode::Other(2)));
+        assert_eq!(
+            answer_route,
+            AnswerRoute::Waiting,
+            "restored from a dead process"
+        );
 
         let (mut share, delivery) = reattach(&mut router, &owner, SHARE);
         assert_eq!(delivery.len(), 0, "nothing waits under another key");
@@ -1595,8 +1608,8 @@ mod tests {
 
         let (mut later, delivery) = reattach(&mut router, &owner, SHARE);
         assert_eq!(delivery.len(), 0);
-        let (routed, delivery) = router.answer(result(1, 9, SHARE, ResultCode::Canceled));
-        assert_eq!(routed, AnswerRoute::Reattached);
+        let (answer_route, delivery) = router.answer(result(1, 9, SHARE, ResultCode::Canceled));
+        assert_eq!(answer_route, AnswerRoute::Reattached);
         delivery.deliver();
         owner.turn();
         assert_eq!(
@@ -1606,8 +1619,12 @@ mod tests {
         );
         assert!(later.outcome().is_none());
 
-        let (routed, _) = router.answer(answer(1, 3, Some(parts(PICK)), Reply::NotLaunched));
-        assert_eq!(routed, AnswerRoute::Waiting, "an earlier refusal waits too");
+        let (answer_route, _) = router.answer(answer(1, 3, Some(parts(PICK)), Reply::NotLaunched));
+        assert_eq!(
+            answer_route,
+            AnswerRoute::Waiting,
+            "an earlier refusal waits too"
+        );
         let (mut refused, delivery) = reattach(&mut router, &owner, PICK);
         delivery.deliver();
         owner.turn();
@@ -1623,13 +1640,13 @@ mod tests {
             (("files", "pick"), ("camera", "pick")),
         ] {
             let mut router = bound_router(3);
-            let (mut asked, delivery) = reattach(
+            let (mut test_request, delivery) = reattach(
                 &mut router,
                 &owner,
                 RequestKey::new(key(waiting.0), key(waiting.1)),
             );
             assert_eq!(delivery.len(), 0);
-            let (routed, _) = router.answer(answer(
+            let (answer_route, _) = router.answer(answer(
                 1,
                 1,
                 Some((arriving.0.into(), arriving.1.into())),
@@ -1639,12 +1656,12 @@ mod tests {
                 },
             ));
             assert_eq!(
-                routed,
+                answer_route,
                 AnswerRoute::Waiting,
                 "{waiting:?} never takes {arriving:?}"
             );
             owner.turn();
-            assert!(asked.outcome().is_none());
+            assert!(test_request.outcome().is_none());
         }
     }
 
@@ -1655,7 +1672,7 @@ mod tests {
     fn the_earlier_answers_that_wait_are_bounded() {
         let owner = Owner::new();
         let mut router = bound_router(3);
-        let (routed, _) = router.answer(answer(
+        let (answer_route, _) = router.answer(answer(
             1,
             1,
             None,
@@ -1664,7 +1681,11 @@ mod tests {
                 data: AnswerIntent::Held("intent"),
             },
         ));
-        assert_eq!(routed, AnswerRoute::LetGo, "an unread key has no claimant");
+        assert_eq!(
+            answer_route,
+            AnswerRoute::LetGo,
+            "an unread key has no claimant"
+        );
         for token in 0..MAX_EARLIER {
             let token = u64::try_from(token).expect("BUG: a small count");
             assert_eq!(
@@ -1728,9 +1749,9 @@ mod tests {
         delivery.deliver();
         gone.let_go();
 
-        let (routed, delivery) = router.answer(result(1, 4, PICK, ResultCode::Ok));
+        let (answer_route, delivery) = router.answer(result(1, 4, PICK, ResultCode::Ok));
         delivery.deliver();
-        assert_eq!(routed, AnswerRoute::Reattached);
+        assert_eq!(answer_route, AnswerRoute::Reattached);
         let (finish, released) = router.take_released();
         assert!(
             finish.is_empty(),

@@ -365,27 +365,27 @@ impl Reactive {
         CreationSite::KEPT && (has_trail || is_trail_logged())
     }
 
-    /// Say in the window's trail what `ran` at `site`, and in the log on the trail's target: the
-    /// framework's own code at TRACE, since a person follows the application's. Called
+    /// Say in the window's trail what `trail_step` at `site`, and in the log on the trail's target:
+    /// the framework's own code at TRACE, since a person follows the application's. Called
     /// with nothing of the graph borrowed: a subscriber is user code, and one that panics keeps
     /// neither the handler from running nor the write from being told.
-    pub(crate) fn ran(&self, site: CreationSite, ran: TrailStep) {
+    pub(crate) fn ran(&self, site: CreationSite, trail_step: TrailStep) {
         if !CreationSite::KEPT {
             return;
         }
         let trail = self.inner.borrow().trail.clone();
         if let Some(trail) = trail {
-            trail.add(site, ran.clone());
+            trail.add(site, trail_step.clone());
         }
         if is_trail_logged() {
             let place = Place::of(site);
-            let framework = ran.is_framework(place.as_ref());
+            let framework = trail_step.is_framework(place.as_ref());
             let place = place.map(|place| place.to_string());
             drop(catch(|| {
                 if framework {
-                    tracing::trace!(target: TRAIL_TARGET, at = place, "{ran}");
+                    tracing::trace!(target: TRAIL_TARGET, at = place, "{trail_step}");
                 } else {
-                    tracing::debug!(target: TRAIL_TARGET, at = place, "{ran}");
+                    tracing::debug!(target: TRAIL_TARGET, at = place, "{trail_step}");
                 }
             }));
         }
@@ -1369,9 +1369,9 @@ impl Reactive {
         index: u32,
         fields: FieldSet,
     ) -> (bool, Option<Admission>) {
-        let marked = inner.ledger.mark(index, fields);
+        let mark_outcome = inner.ledger.mark(index, fields);
         let listed = inner.computed.source_changed(index, fields, &inner.ledger);
-        let fresh = match (marked, listed) {
+        let fresh = match (mark_outcome, listed) {
             (MarkOutcome::Unread, PendingCompute::Nothing) => return (false, None),
             (MarkOutcome::Pending { fresh: marked }, PendingCompute::Pending { fresh: listed }) => {
                 marked || listed

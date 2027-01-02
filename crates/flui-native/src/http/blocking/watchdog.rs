@@ -67,9 +67,9 @@ impl Drop for Watch {
             return;
         };
         let leave = {
-            let mut watched = watchdog.lock();
-            watched.set(self.id, None);
-            watched.closed && watched.looks.is_empty()
+            let mut watch_list = watchdog.lock();
+            watch_list.set(self.id, None);
+            watch_list.closed && watch_list.looks.is_empty()
         };
         if leave {
             watchdog.changed.notify_all();
@@ -93,8 +93,8 @@ impl Watchdog {
             return Ok(());
         };
         let (id, soonest) = {
-            let mut watched = self.lock();
-            if !watched.running {
+            let mut watch_list = self.lock();
+            if !watch_list.running {
                 #[cfg(test)]
                 if self
                     .fail_next_spawn
@@ -111,13 +111,15 @@ impl Watchdog {
                     .map_err(|error| HttpError::Host {
                         detail: format!("starting the watchdog's thread: {error}"),
                     })?;
-                watched.running = true;
+                watch_list.running = true;
             }
-            let id = watched.next;
-            watched.next = watched.next.saturating_add(1);
-            watched.looks.insert((at, id));
-            watched.exchanges.insert(id, (at, Arc::downgrade(exchange)));
-            (id, watched.looks.first() == Some(&(at, id)))
+            let id = watch_list.next;
+            watch_list.next = watch_list.next.saturating_add(1);
+            watch_list.looks.insert((at, id));
+            watch_list
+                .exchanges
+                .insert(id, (at, Arc::downgrade(exchange)));
+            (id, watch_list.looks.first() == Some(&(at, id)))
         };
         let watch = Watch {
             watchdog: Arc::downgrade(self),
@@ -152,26 +154,26 @@ impl Watchdog {
 
     /// The watchdog's thread.
     fn keep(&self) {
-        let mut watched = self.lock();
+        let mut watch_list = self.lock();
         loop {
-            let Some(&(at, id)) = watched.looks.first() else {
-                if watched.closed {
-                    watched.running = false;
+            let Some(&(at, id)) = watch_list.looks.first() else {
+                if watch_list.closed {
+                    watch_list.running = false;
                     return;
                 }
-                self.changed.wait(&mut watched);
+                self.changed.wait(&mut watch_list);
                 continue;
             };
             let now = Instant::now();
             if at > now {
-                let _woken_or_due = self.changed.wait_until(&mut watched, at);
+                let _woken_or_due = self.changed.wait_until(&mut watch_list, at);
                 continue;
             }
-            let exchange = watched
+            let exchange = watch_list
                 .exchanges
                 .get(&id)
                 .map(|(_, exchange)| exchange.clone());
-            drop(watched);
+            drop(watch_list);
             // Outside the lock: a stop aborts into the stack and wakes the
             // caller, whose waker may panic, and an exchange that ends here
             // gives up its watch; the other exchanges still count.
@@ -179,8 +181,8 @@ impl Watchdog {
                 discard_payload(panic.into_payload());
                 None
             });
-            watched = self.lock();
-            watched.set(id, next);
+            watch_list = self.lock();
+            watch_list.set(id, next);
         }
     }
 }

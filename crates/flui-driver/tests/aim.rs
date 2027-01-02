@@ -39,7 +39,7 @@ struct Desk {
     refuses_from: u32,
     /// The guard saw a person's input from this question on, counted from 1.
     person_from: u32,
-    asked: Vec<DesktopCall>,
+    desktop_calls: Vec<DesktopCall>,
 }
 
 impl Desk {
@@ -53,12 +53,16 @@ impl Desk {
             warps: 0,
             refuses_from: u32::MAX,
             person_from: u32::MAX,
-            asked: Vec::new(),
+            desktop_calls: Vec::new(),
         }
     }
 
     fn times(&self, what: DesktopCall) -> u32 {
-        let count = self.asked.iter().filter(|asked| **asked == what).count();
+        let count = self
+            .desktop_calls
+            .iter()
+            .filter(|desktop_call| **desktop_call == what)
+            .count();
         u32::try_from(count).expect("a handful")
     }
 }
@@ -74,7 +78,7 @@ fn busy(message: &str) -> Error {
 
 impl Desktop for Desk {
     fn uninterrupted(&mut self) -> Result<()> {
-        self.asked.push(DesktopCall::Person);
+        self.desktop_calls.push(DesktopCall::Person);
         if self.times(DesktopCall::Person) >= self.person_from {
             return Err(Error::InterruptedByUser {
                 lane: "test".to_owned(),
@@ -85,7 +89,7 @@ impl Desktop for Desk {
     }
 
     fn admits(&mut self, _: DevicePoint) -> Result<()> {
-        self.asked.push(DesktopCall::Checks);
+        self.desktop_calls.push(DesktopCall::Checks);
         if self.times(DesktopCall::Checks) >= self.refuses_from {
             return Err(busy("a window opened over the point"));
         }
@@ -109,7 +113,7 @@ impl Desktop for Desk {
     }
 
     fn move_pointer(&mut self, at: DevicePoint) -> Result<()> {
-        self.asked.push(DesktopCall::Move(at));
+        self.desktop_calls.push(DesktopCall::Move(at));
         if self.moves_blocked {
             return Err(busy("the move was blocked"));
         }
@@ -125,7 +129,7 @@ fn a_press_is_aimed_until_the_checks_hold_with_the_pointer_there() {
     use DesktopCall::{Checks, Move, Person};
     let mut there = Desk::at(AT);
     aim_press(&mut there, AT).expect("the pointer is there");
-    assert_eq!(there.asked, [Person, Checks, Person]);
+    assert_eq!(there.desktop_calls, [Person, Checks, Person]);
     // Windows shows a move some reads after it confirmed it.
     for late in [0, 3] {
         let mut brought = Desk {
@@ -134,7 +138,7 @@ fn a_press_is_aimed_until_the_checks_hold_with_the_pointer_there() {
         };
         aim_press(&mut brought, AT).expect("the pointer is brought");
         assert_eq!(
-            brought.asked,
+            brought.desktop_calls,
             [
                 Person,
                 Checks,

@@ -48,7 +48,7 @@ impl CoveredPart {
     fn is_beside(&self, nested: &SemanticsAnchor) -> bool {
         [&self.from, &self.to]
             .into_iter()
-            .any(|bound| matches!(bound, CoverBound::Beside(at) if at == nested))
+            .any(|cover_bound| matches!(cover_bound, CoverBound::Beside(at) if at == nested))
     }
 
     /// Moves the bytes with what turned the text `old` into `new`.

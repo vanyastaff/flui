@@ -670,8 +670,8 @@ impl X11Window {
     /// so that a command that ends early (refused, failed, unwound) leaves
     /// nobody waiting for something else to wake the loop.
     fn read_if_stale(&self) -> PublishedState {
-        let published = self.cell.read_unannounced(&self.delivery, || self.sample());
-        if published.changed {
+        let published_state = self.cell.read_unannounced(&self.delivery, || self.sample());
+        if published_state.changed {
             self.unannounced.set(true);
             self.owe_a_read();
             // Nothing is reported here, where a `tracing` subscriber would
@@ -679,7 +679,7 @@ impl X11Window {
             // descriptor, and then no turn is left to announce anything.
             let _: Result<(), crate::PlatformError> = self.doorbell.ring();
         }
-        published
+        published_state
     }
 
     /// The snapshot a command is opened against: the one
@@ -731,9 +731,9 @@ impl X11Window {
     /// server is asked only if the snapshot is stale.
     fn follow_state(&self) {
         self.unread.set(false);
-        let published = self.cell.read_unannounced(&self.delivery, || self.sample());
+        let published_state = self.cell.read_unannounced(&self.delivery, || self.sample());
         let unannounced = self.unannounced.take();
-        let state = published.state;
+        let state = published_state.state;
         // The window's own record and what follows from it come first, and
         // the handler, code the host does not own, last: a command the
         // handler applies follows the window again inside it, and must find
@@ -795,7 +795,7 @@ impl X11Window {
             self.request_redraw();
         }
         self.resize_read(self.asked.since().is_some());
-        if published.changed || unannounced {
+        if published_state.changed || unannounced {
             self.delivery.dispatch_state_changed();
         }
     }

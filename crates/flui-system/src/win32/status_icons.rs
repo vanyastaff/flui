@@ -92,7 +92,7 @@ impl Address {
 /// The icons of one UI runtime and the thread that shows them, which starts with
 /// the first.
 pub(crate) struct StatusThread {
-    wanted: Arc<WantedIcons<Address>>,
+    wanted_icons: Arc<WantedIcons<Address>>,
     /// Closed as the thread ends.
     running: RefCell<Option<mpsc::Receiver<Infallible>>>,
 }
@@ -100,7 +100,7 @@ pub(crate) struct StatusThread {
 impl Default for StatusThread {
     fn default() -> Self {
         Self {
-            wanted: Arc::new(WantedIcons::new()),
+            wanted_icons: Arc::new(WantedIcons::new()),
             running: RefCell::new(None),
         }
     }
@@ -112,12 +112,12 @@ impl StatusThread {
             return Ok(());
         }
         let (alive, running) = mpsc::channel();
-        let wanted = Arc::clone(&self.wanted);
+        let wanted_icons = Arc::clone(&self.wanted_icons);
         std::thread::Builder::new()
             .name("flui-status-icons".to_owned())
             .spawn(move || {
                 let _alive = alive;
-                show_icons(&wanted);
+                show_icons(&wanted_icons);
             })
             .map_err(|error| system(error.raw_os_error().unwrap_or(i32::MAX)))?;
         *self.running.borrow_mut() = Some(running);
@@ -134,14 +134,14 @@ impl StatusThread {
         let posted = unsafe { PostMessageW(Some(address.window()), FOLLOW, WPARAM(0), LPARAM(0)) };
         if let Err(error) = posted {
             tracing::warn!(%error, "the status icons were not told of a change");
-            self.wanted.mark_untold();
+            self.wanted_icons.mark_untold();
         }
     }
 }
 
 impl Drop for StatusThread {
     fn drop(&mut self) {
-        self.tell(self.wanted.finish());
+        self.tell(self.wanted_icons.finish());
         if let Some(running) = self.running.get_mut().take() {
             // Either way there is nothing more to do: it ended, or it is held up by
             // a shell that does not answer.
@@ -167,7 +167,7 @@ impl StatusArea for WindowsStatusArea {
         feed: StatusFeed,
     ) -> Result<Box<dyn StatusHold>, StatusError> {
         self.0.start()?;
-        let (number, window) = self.0.wanted.add(id, drawing, feed)?;
+        let (number, window) = self.0.wanted_icons.add(id, drawing, feed)?;
         self.0.tell(window);
         Ok(Box::new(IconRegistration {
             thread: Rc::clone(&self.0),
@@ -185,13 +185,14 @@ struct IconRegistration {
 impl StatusHold for IconRegistration {
     fn update(&self, drawing: StatusDrawing) {
         self.thread
-            .tell(self.thread.wanted.redraw(self.number, drawing));
+            .tell(self.thread.wanted_icons.redraw(self.number, drawing));
     }
 }
 
 impl Drop for IconRegistration {
     fn drop(&mut self) {
-        self.thread.tell(self.thread.wanted.remove(self.number));
+        self.thread
+            .tell(self.thread.wanted_icons.remove(self.number));
     }
 }
 
@@ -204,22 +205,24 @@ fn last_error() -> i32 {
 }
 
 /// The icons' thread, from its start to its end.
-fn show_icons(wanted: &Arc<WantedIcons<Address>>) {
+fn show_icons(wanted_icons: &Arc<WantedIcons<Address>>) {
     /// Ends every icon left as the thread does, a panic included.
     struct End<'a> {
-        wanted: &'a WantedIcons<Address>,
+        wanted_icons: &'a WantedIcons<Address>,
         error: StatusError,
     }
     impl Drop for End<'_> {
         fn drop(&mut self) {
-            self.wanted.end(self.error);
+            self.wanted_icons.end(self.error);
         }
     }
     let mut end = End {
-        wanted: wanted.as_ref(),
+        wanted_icons: wanted_icons.as_ref(),
         error: system(ERROR_OPERATION_ABORTED.0.cast_signed()),
     };
-    if let Err(code) = IconsWindow::create(wanted).and_then(|window| window.listen(wanted)) {
+    if let Err(code) =
+        IconsWindow::create(wanted_icons).and_then(|window| window.listen(wanted_icons))
+    {
         tracing::warn!(code, "the status icons have no window");
         end.error = system(code);
     }
@@ -242,7 +245,7 @@ struct IconsWindow {
 }
 
 impl IconsWindow {
-    fn create(wanted: &Arc<WantedIcons<Address>>) -> Result<Self, i32> {
+    fn create(wanted_icons: &Arc<WantedIcons<Address>>) -> Result<Self, i32> {
         let class = w!("FluiStatusIcons");
         // SAFETY: the module's own instance; nothing is passed.
         let instance = unsafe { GetModuleHandleW(None) }.map_err(|error| os_code(error.code()))?;
@@ -284,7 +287,7 @@ impl IconsWindow {
             message
         };
         let behind = std::ptr::NonNull::from(Box::leak(Box::new(Behind {
-            shelf: Shelf::new(TaskbarShell { window }, Arc::clone(wanted)),
+            shelf: Shelf::new(TaskbarShell { window }, Arc::clone(wanted_icons)),
             taskbar_created,
         })));
         // SAFETY: the window is this thread's; the pointer is to what this value
@@ -294,8 +297,8 @@ impl IconsWindow {
     }
 
     /// Hand out the thread's messages until the application is done with icons.
-    fn listen(self, wanted: &WantedIcons<Address>) -> Result<(), i32> {
-        wanted.listen(Address(self.window.0 as isize));
+    fn listen(self, wanted_icons: &WantedIcons<Address>) -> Result<(), i32> {
+        wanted_icons.listen(Address(self.window.0 as isize));
         // SAFETY: `behind` lives until this value drops, and is only ever read
         // through shared references, here and in the window's procedure.
         unsafe { self.behind.as_ref() }.follow();

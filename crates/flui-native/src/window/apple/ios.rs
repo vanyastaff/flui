@@ -1512,7 +1512,7 @@ impl FluiView {
         let curve = number(curve_key).map_or(isize::MAX, |curve| curve.integerValue());
         let start = flui_platform::EventTime::now();
         let from = self.ivars().metrics.borrow().keyboard.at(start);
-        let heard = keyboard::KeyboardNotification {
+        let keyboard_notification = keyboard::KeyboardNotification {
             notice,
             end,
             change: keyboard::Change {
@@ -1523,7 +1523,7 @@ impl FluiView {
             },
         };
         let standing = self.ivars().keyboard.get();
-        let kept = heard.kept(standing);
+        let kept = keyboard_notification.kept(standing);
         if kept == standing {
             return;
         }

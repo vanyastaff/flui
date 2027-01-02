@@ -405,7 +405,7 @@ struct Entry {
     decoded: DecodedImage,
     /// `None` once the decode holds the whole source, after memory pressure
     /// dropped them, and for a source in memory, whose key holds its bytes.
-    encoded: Option<EncodedSource>,
+    encoded_source: Option<EncodedSource>,
 }
 
 /// What a load needs of the entry it upgrades.
@@ -415,7 +415,7 @@ struct Upgrade {
     /// so every request the entry covered stays covered.
     floor: SizeFloor,
     /// The entry's encoded bytes, decoded without a fetch; `None` fetches.
-    encoded: Option<EncodedSource>,
+    encoded_source: Option<EncodedSource>,
 }
 
 /// A source's size in pixels and the decoded size a load keeps at least.
@@ -424,7 +424,7 @@ type SizeFloor = Option<((u32, u32), (u32, u32))>;
 /// A decode and the bytes it was decoded from.
 struct DecodeResult {
     image: DecodedImage,
-    encoded: EncodedSource,
+    encoded_source: EncodedSource,
 }
 
 /// The size in pixels of `image`.
@@ -604,9 +604,9 @@ impl State {
     /// then fetches again to grow.
     fn drop_encoded(&mut self, retired: &mut Vec<EncodedSource>) {
         for (_, entry) in &mut self.entries {
-            if let Some(encoded) = entry.encoded.take() {
-                self.bytes = self.bytes.saturating_sub(encoded.as_bytes().len());
-                retired.push(encoded);
+            if let Some(encoded_source) = entry.encoded_source.take() {
+                self.bytes = self.bytes.saturating_sub(encoded_source.as_bytes().len());
+                retired.push(encoded_source);
             }
         }
     }
@@ -795,7 +795,7 @@ impl DecodedImages {
                         }
                         Some(Upgrade {
                             floor: Some((source_size, pixel_size(&entry.decoded))),
-                            encoded: entry.encoded.clone(),
+                            encoded_source: entry.encoded_source.clone(),
                         })
                     }
                     _ => {
@@ -1010,8 +1010,9 @@ impl DecodedImages {
         services: LoadServices,
         upgrade: Option<Upgrade>,
     ) -> Run {
-        let (floor, kept) =
-            upgrade.map_or((None, None), |upgrade| (upgrade.floor, upgrade.encoded));
+        let (floor, kept) = upgrade.map_or((None, None), |upgrade| {
+            (upgrade.floor, upgrade.encoded_source)
+        });
         // An upgrade from kept bytes fetches nothing.
         let fetch = match kept {
             Some(bytes) => Box::pin(std::future::ready(Ok(bytes))) as Fetch,
@@ -1173,8 +1174,14 @@ impl DecodedImages {
                 .expect("BUG: the pending entry was present under the same lock");
             let keeps_bytes = pending.pressure_epoch == state.pressure_epoch;
             let answer = outcome.map(|outcome| {
-                outcome.map(|decoded| {
-                    self.keep(&mut state, &source.key, decoded, keeps_bytes, &mut retired)
+                outcome.map(|decode_result| {
+                    self.keep(
+                        &mut state,
+                        &source.key,
+                        decode_result,
+                        keeps_bytes,
+                        &mut retired,
+                    )
                 })
             });
             (pending, answer)
@@ -1234,7 +1241,7 @@ impl DecodedImages {
         first.resume();
     }
 
-    /// Keeps `decoded` as the entry under `key` within the budget, and
+    /// Keeps `decode_result` as the entry under `key` within the budget, and
     /// returns what answers the load: the entry kept in its place when it
     /// answers another source size or holds more pixels, else the decode.
     /// `keeps_bytes` is false for a load admitted before memory pressure,
@@ -1243,11 +1250,14 @@ impl DecodedImages {
         &self,
         state: &mut State,
         key: &SourceKey,
-        decoded: DecodeResult,
+        decode_result: DecodeResult,
         keeps_bytes: bool,
         retired: &mut Vec<Entry>,
     ) -> DecodedImage {
-        let DecodeResult { image, encoded } = decoded;
+        let DecodeResult {
+            image,
+            encoded_source,
+        } = decode_result;
         if let Some(entry) = state.entries.get(key)
             && (entry.decoded.source_size != image.source_size
                 || !image.covers(pixel_size(&entry.decoded)))
@@ -1260,7 +1270,7 @@ impl DecodedImages {
         let in_memory = matches!(key, SourceKey::Memory(_));
         let mut entry = Entry {
             decoded: image.clone(),
-            encoded: (keeps_bytes && below_source && !in_memory).then_some(encoded),
+            encoded_source: (keeps_bytes && below_source && !in_memory).then_some(encoded_source),
         };
         // What the other entries hold: the one this decode replaces is not
         // charged beside it.
@@ -1279,7 +1289,7 @@ impl DecodedImages {
             // evict another entry, or pass the budget alone, is kept without
             // them, and a larger request then fetches again, as after memory
             // pressure. Entries are evicted only for its pixels.
-            entry.encoded = None;
+            entry.encoded_source = None;
             size = charged(key, &entry);
             if size > self.budget {
                 return image;
@@ -1348,14 +1358,14 @@ impl DecodedImages {
     /// run on, and keep no encoded bytes when they settle.
     pub(crate) fn reclaim(&self, level: MemoryPressureLevel) {
         let mut retired = Vec::new();
-        let mut encoded = Vec::new();
+        let mut encoded_sources = Vec::new();
         {
             let mut state = self.state.lock();
             state.pressure_epoch = state
                 .pressure_epoch
                 .checked_add(1)
                 .expect("BUG: a cache was reclaimed 2^64 times");
-            state.drop_encoded(&mut encoded);
+            state.drop_encoded(&mut encoded_sources);
             let limit = match level {
                 MemoryPressureLevel::Moderate => self.budget / 2,
                 _ => 0,
@@ -1363,7 +1373,7 @@ impl DecodedImages {
             state.trim_to(limit, &mut retired);
         }
         drop(retired);
-        drop(encoded);
+        drop(encoded_sources);
     }
 
     /// The size the load `ticket` names keeps of a source of `source_size`
@@ -1495,7 +1505,7 @@ impl DecodedImages {
             Some(match decoded {
                 Some(decoded) => decoded.map(|image| DecodeResult {
                     image,
-                    encoded: bytes,
+                    encoded_source: bytes,
                 }),
                 None => Err(panicked(caught)),
             })
@@ -2027,9 +2037,9 @@ fn charged(key: &SourceKey, entry: &Entry) -> usize {
         SourceKey::Asset { .. } | SourceKey::Network { .. } | SourceKey::File(_) => 0,
     };
     let kept = entry
-        .encoded
+        .encoded_source
         .as_ref()
-        .map_or(0, |encoded| encoded.as_bytes().len());
+        .map_or(0, |encoded_source| encoded_source.as_bytes().len());
     entry
         .decoded
         .pixels
@@ -2244,7 +2254,7 @@ mod tests {
                 &key,
                 &super::Entry {
                     decoded: DecodedImage::full(pixels),
-                    encoded: None,
+                    encoded_source: None,
                 },
             )
         };

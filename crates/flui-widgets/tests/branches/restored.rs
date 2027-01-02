@@ -68,7 +68,11 @@ fn parked_runs_restore() {
         assert_eq!(reopened.state(), app.state());
         assert_eq!(reopened.stack(), ["/about", "/search", "/search/item/2"]);
         // `Branches` keeps the pages of every tab, those restored included.
-        let mounted = reopened.seen.mounted.borrow().contains_key("feed/item/1");
+        let mounted = reopened
+            .page_log
+            .mounted
+            .borrow()
+            .contains_key("feed/item/1");
         assert_eq!(mounted, keeps);
         reopened.push("/");
         assert_eq!(reopened.stack(), ["/about", "/", "/item/1"]);
@@ -85,7 +89,12 @@ fn parked_runs_inside_a_parked_run_restore() {
     app.push("/shop/item/1");
     app.push("/shop/sale");
     app.push("/shop/sale/item/2");
-    let tabs = app.seen.tabs.borrow().clone().expect("the tabs' handle");
+    let tabs = app
+        .page_log
+        .tabs
+        .borrow()
+        .clone()
+        .expect("the tabs' handle");
     // The branched run inside, by its place in the handle's own stack.
     let saved = tabs.save();
     let inside = saved.parked();
@@ -201,7 +210,7 @@ fn a_restored_parked_run_is_guarded_as_it_comes_back() {
     let feed = parked(0, 1, &["/", "/item/1"]);
     restore.park(feed).expect("it fits");
     let mut app = App::restoring(restore);
-    app.seen.refuses.borrow_mut().push("/item/1");
+    app.page_log.refuses.borrow_mut().push("/item/1");
     let refused = app.router().push(at("/"));
     assert!(matches!(refused, Err(RouterError::Refused { .. })));
     assert_eq!(app.router().recheck(), Ok(Recheck::Cut));
@@ -271,10 +280,10 @@ fn a_restored_parked_run_is_cut_before_a_page_of_it_is_built() {
             let mut shop = parked(0, 1, &["/shop", "/shop/item/3"]);
             shop.park(parked(0, 2, &["/shop/sale"])).expect("it fits");
             restore.park(shop).expect("it fits");
-            let seen = PageLog::default();
-            seen.refuses.borrow_mut().push(refused);
-            seen.redirects.set(redirects);
-            let app = App::opening(restore, seen);
+            let page_log = PageLog::default();
+            page_log.refuses.borrow_mut().push(refused);
+            page_log.redirects.set(redirects);
+            let app = App::opening(restore, page_log);
             KEEPS.set(false);
 
             let case = format!("{refused}, kept: {keeps}, redirected: {redirects}");
@@ -295,7 +304,7 @@ fn a_restored_parked_run_is_cut_before_a_page_of_it_is_built() {
                 "/shop/sale" => "sale/",
                 _ => "feed/item/1",
             };
-            assert!(!app.seen.pages.borrow().contains_key(page), "{case}");
+            assert!(!app.page_log.pages.borrow().contains_key(page), "{case}");
         }
     }
 }
@@ -372,9 +381,9 @@ fn a_restored_parked_run_opens_one_branch_of_each_run_inside_it() {
 fn a_restored_parked_run_stays_with_what_is_left_of_its_branched_run() {
     let mut restore = stack(&["/", "/item/1"]);
     restore.park(parked(0, 1, &["/search"])).expect("it fits");
-    let seen = PageLog::default();
-    seen.refuses.borrow_mut().push("/");
-    let app = App::opening(restore, seen);
+    let page_log = PageLog::default();
+    page_log.refuses.borrow_mut().push("/");
+    let app = App::opening(restore, page_log);
     assert_eq!(app.stack(), ["/item/1"]);
     let saved = app.router().save();
     let runs = saved.parked();
@@ -387,7 +396,7 @@ fn a_restored_parked_run_stays_with_what_is_left_of_its_branched_run() {
 fn a_handle_of_a_parked_run_reads_what_is_parked_in_it() {
     let mut app = App::open(&["/library"]);
     app.push("/library/sale");
-    let library = app.seen.library.borrow().clone().expect("the handle");
+    let library = app.page_log.library.borrow().clone().expect("the handle");
     let read = |library: &RouterHandle<LibraryRoute>| {
         let saved = library.save();
         let runs = saved.parked();
@@ -410,7 +419,7 @@ fn a_restored_parked_run_is_guarded_after_the_stack() {
     restore.park(shop).expect("it fits");
     restore.park(parked(0, 1, &["/"])).expect("it fits");
     let app = App::restoring(restore);
-    let asked = app.seen.opened.take();
+    let asked = app.page_log.opened.take();
     let expected = ["/search", "/search/item/2", "/shop", "/shop/sale", "/"];
     let expected = expected.map(|it| (it.to_owned(), NavigationCause::Restore));
     assert_eq!(asked, expected);

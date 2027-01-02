@@ -65,7 +65,7 @@ pub struct DeviceWatch {
 /// ADR-0323 §2's `handle`: wgpu calls the device's handlers on whichever
 /// thread raised the error or found the loss.
 struct Shared {
-    heard: CrossThreadMutex<DeviceReports>,
+    device_reports: CrossThreadMutex<DeviceReports>,
 }
 
 #[derive(Default)]
@@ -81,11 +81,11 @@ struct DeviceReports {
 
 impl std::fmt::Debug for DeviceWatch {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let heard = self.shared.heard.lock();
+        let device_reports = self.shared.device_reports.lock();
         formatter
             .debug_struct("DeviceWatch")
-            .field("lost", &heard.lost)
-            .field("displaced", &heard.displaced)
+            .field("lost", &device_reports.lost)
+            .field("displaced", &device_reports.displaced)
             .finish_non_exhaustive()
     }
 }
@@ -102,7 +102,7 @@ impl InstalledWatch {
 
 impl Drop for InstalledWatch {
     fn drop(&mut self) {
-        self.0.shared.heard.lock().displaced = true;
+        self.0.shared.device_reports.lock().displaced = true;
     }
 }
 
@@ -128,9 +128,9 @@ impl DeviceWatch {
         on_loss: impl Fn(wgpu::DeviceLostReason, String) + Send + 'static,
     ) -> Self {
         let watch = Self::forwarded();
-        let installed = InstalledWatch(watch.clone());
+        let installed_watch = InstalledWatch(watch.clone());
         device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
-            if !installed.takes(&error) {
+            if !installed_watch.takes(&error) {
                 on_error(error);
             }
         }));
@@ -173,7 +173,7 @@ impl DeviceWatch {
     pub fn forwarded() -> Self {
         Self {
             shared: Arc::new(Shared {
-                heard: CrossThreadMutex::new(DeviceReports::default()),
+                device_reports: CrossThreadMutex::new(DeviceReports::default()),
             }),
         }
     }
@@ -216,11 +216,11 @@ impl DeviceWatch {
     /// A second call does nothing.
     pub fn lost(&self) {
         let contexts = {
-            let mut heard = self.shared.heard.lock();
-            if std::mem::replace(&mut heard.lost, true) {
+            let mut device_reports = self.shared.device_reports.lock();
+            if std::mem::replace(&mut device_reports.lost, true) {
                 return;
             }
-            std::mem::take(&mut heard.contexts)
+            std::mem::take(&mut device_reports.contexts)
         };
         // Every context is marked before the first wake runs, so a wake
         // finds the loss wherever it looks. What a wake captured is the
@@ -251,12 +251,12 @@ impl DeviceWatch {
 
     /// Whether the handler this watch installed is no longer the device's.
     pub(crate) fn is_displaced(&self) -> bool {
-        self.shared.heard.lock().displaced
+        self.shared.device_reports.lock().displaced
     }
 
     /// Whether the device is lost.
     pub(crate) fn is_lost(&self) -> bool {
-        self.shared.heard.lock().lost
+        self.shared.device_reports.lock().lost
     }
 
     /// Has `domain` marked lost, and `wake` run, once the device is lost: in
@@ -269,14 +269,14 @@ impl DeviceWatch {
         // whose `Drop` is not run under the lock.
         let mut left = Vec::new();
         let missed = {
-            let mut heard = self.shared.heard.lock();
-            if heard.lost {
+            let mut device_reports = self.shared.device_reports.lock();
+            if device_reports.lost {
                 Some(wake)
             } else {
-                left.extend(heard.contexts.extract_if(.., |(context, _)| {
+                left.extend(device_reports.contexts.extract_if(.., |(context, _)| {
                     context.ptr_eq(&told) || context.strong_count() == 0
                 }));
-                heard.contexts.push((told, wake));
+                device_reports.contexts.push((told, wake));
                 None
             }
         };

@@ -405,11 +405,11 @@ fn a_content_only_the_patch_held_drops_after_the_apply() {
         let drops = Arc::new(AtomicUsize::new(0));
         let mut owner = SceneOwner::new();
         give(&mut owner.writer(), annotated(Counted(Arc::clone(&drops))));
-        let applied = owner.apply(SURFACE);
-        assert_eq!(applied.is_ok(), applies, "{case}: {applied:?}");
+        let applied_patch = owner.apply(SURFACE);
+        assert_eq!(applied_patch.is_ok(), applies, "{case}: {applied_patch:?}");
         assert_eq!(drops.load(Ordering::SeqCst), 0, "{case}: inside the apply");
-        let released = match applied {
-            Ok(applied) => applied.released,
+        let released = match applied_patch {
+            Ok(applied_patch) => applied_patch.released,
             Err(_) => owner.completed(Some(owner.current().id())),
         };
         assert_eq!(
@@ -460,8 +460,8 @@ fn contents_that_panic_as_they_drop_are_each_let_go_of() {
             node: root,
             content: slots.finish_shared(),
         });
-        let applied = owner.apply(SURFACE).expect("the boundaries apply");
-        owner.restock(applied.released.reclaim());
+        let applied_patch = owner.apply(SURFACE).expect("the boundaries apply");
+        owner.restock(applied_patch.released.reclaim());
     };
     let rows: [(&str, Give, LetGo); 3] = [
         ("released", discard, |owner| {
@@ -532,8 +532,8 @@ fn repaint_root_with(
         node: root,
         content: Arc::clone(&content),
     });
-    let applied = owner.apply(SURFACE).expect("a repaint applies");
-    owner.restock(applied.released.reclaim());
+    let applied_patch = owner.apply(SURFACE).expect("a repaint applies");
+    owner.restock(applied_patch.released.reclaim());
     (chunk, commands, content)
 }
 
@@ -840,8 +840,8 @@ fn repaint_root_and_slide(
         writer.push(op);
     }
     drop(content);
-    let applied = scene.owner.apply(SURFACE).expect("the frame applies");
-    scene.owner.restock(applied.released.reclaim());
+    let applied_patch = scene.owner.apply(SURFACE).expect("the frame applies");
+    scene.owner.restock(applied_patch.released.reclaim());
     show(&mut scene.owner);
     heap
 }
@@ -921,8 +921,8 @@ fn a_repaint_of_many_effects_builds_without_allocating() {
                 node: root,
                 content,
             });
-            let applied = owner.apply(SURFACE).expect("the frame applies");
-            owner.restock(applied.released.reclaim());
+            let applied_patch = owner.apply(SURFACE).expect("the frame applies");
+            owner.restock(applied_patch.released.reclaim());
             show(&mut owner);
             if frame >= 4 {
                 assert_eq!(
@@ -1080,8 +1080,8 @@ fn a_heavy_content_lets_its_layer_room_go() {
             });
         }
         drop(content);
-        let applied = owner.apply(SURFACE).expect("the update applies");
-        owner.restock(applied.released.reclaim());
+        let applied_patch = owner.apply(SURFACE).expect("the update applies");
+        owner.restock(applied_patch.released.reclaim());
         show(&mut owner);
         let room = owner.spare_layer_room();
         if kept {
@@ -1496,8 +1496,8 @@ fn a_moved_effect_beside_thousands_of_runs_allocates_nothing() {
             content: moved.expect("the root's effect"),
         });
         drop(content);
-        let applied = scene.owner.apply(SURFACE).expect("the update applies");
-        scene.owner.restock(applied.released.reclaim());
+        let applied_patch = scene.owner.apply(SURFACE).expect("the update applies");
+        scene.owner.restock(applied_patch.released.reclaim());
         let shown = scene.owner.current().id();
         let completed = scene.owner.completed(Some(shown));
         scene.owner.restock(completed.reclaim());
@@ -1542,13 +1542,13 @@ fn truncating_an_annotated_region_defers_dropping_its_value() {
             "user Drop must not run synchronously inside SceneWriter::truncate"
         );
     }
-    let applied = owner.apply(SURFACE).expect("empty patch applies");
+    let applied_patch = owner.apply(SURFACE).expect("empty patch applies");
     assert_eq!(
         drops.load(Ordering::SeqCst),
         0,
         "discarded annotated region is still held by ReleasedContents"
     );
-    drop(applied);
+    drop(applied_patch);
     assert_eq!(
         drops.load(Ordering::SeqCst),
         1,

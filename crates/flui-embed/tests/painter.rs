@@ -158,14 +158,14 @@ impl Drawing {
 
     /// Draws every frame until nothing is due, with no time passed, and gives what each did.
     fn settle(&mut self) -> Vec<DrawOutcome> {
-        let mut drawn = Vec::new();
+        let mut draw_outcomes = Vec::new();
         for _ in 0..10 {
             let turn = self.app.turn();
             let Some(frame) = turn.frame else {
                 assert_ne!(turn.next, NextTurn::Now);
-                return drawn;
+                return draw_outcomes;
             };
-            drawn.push(self.painter.draw(frame).expect("the frame is drawn"));
+            draw_outcomes.push(self.painter.draw(frame).expect("the frame is drawn"));
         }
         panic!("the interface did not come to rest in ten turns");
     }
@@ -221,19 +221,19 @@ fn a_change_draws_its_damage_alone() {
     );
 
     let frame = it.widens();
-    let mut drawn = vec![(
+    let mut draw_outcomes = vec![(
         it.painter.draw(frame).expect("the frame is drawn"),
         it.was_whole(),
     )];
     for _ in 0..3 {
         let frame = it.next_frame();
-        drawn.push((
+        draw_outcomes.push((
             it.painter.draw(frame).expect("the frame is drawn"),
             it.was_whole(),
         ));
     }
     assert_eq!(
-        drawn,
+        draw_outcomes,
         [(DrawOutcome::New, false); 4],
         "the panel alone is drawn again"
     );

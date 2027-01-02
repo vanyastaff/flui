@@ -128,8 +128,8 @@ struct State {
     is_recoloured: bool,
     /// Some were left to shape for the next frame.
     is_unfinished: bool,
-    shown: Vec<PlacedWord>,
-    shaped: ShapedWords,
+    placed_words: Vec<PlacedWord>,
+    shaped_words: ShapedWords,
     room: Room,
     /// How many times as large as the style says the words are.
     grown: f64,
@@ -228,7 +228,7 @@ impl Words {
             });
         let is_due = is_stale && !state.placed.is_some_and(|placed| has_to_wait(&placed));
         // Until it is painted as it stays: `paint` clears both.
-        let fades = (state.shown.iter()).any(|it| it.comes.is_some() || it.goes.is_some());
+        let fades = (state.placed_words.iter()).any(|it| it.comes.is_some() || it.goes.is_some());
         let is_other = is_due
             || fades
             || std::mem::take(&mut state.is_recoloured)
@@ -257,14 +257,14 @@ impl Words {
             return Vec::new();
         };
         let mut things = Vec::new();
-        let mut shown = (state.shown.iter())
-            .filter(|shown| shown.goes.is_none() && !shown.says.is_empty())
+        let mut placed_words = (state.placed_words.iter())
+            .filter(|placed_word| placed_word.goes.is_none() && !placed_word.says.is_empty())
             .peekable();
-        while let Some(first) = shown.next() {
+        while let Some(first) = placed_words.next() {
             let mut place = first.letters;
             // The name of an icon comes right after it.
             if first.part == Part::Icon
-                && let Some(name) = shown.next_if(|next| next.is_name_of(first))
+                && let Some(name) = placed_words.next_if(|next| next.is_name_of(first))
             {
                 place = place.union(&name.letters);
             }
@@ -334,7 +334,7 @@ impl Words {
         let state = &mut *state;
         if self.asked.take().is_none() {
             // They are placed in the next picture, for which the map is asked where it stands.
-            state.shaped = ShapedWords::default();
+            state.shaped_words = ShapedWords::default();
             state.placed = None;
         }
         let moment = Moment {
@@ -348,24 +348,24 @@ impl Words {
             state.place(ctx, style, tiles, moment);
         }
         let canvas = ctx.canvas();
-        for shown in &state.shown {
-            let seen = shown.seen(moment.now);
-            if let Some((layer, _)) = style.drawn().nth(shown.layer)
+        for placed_word in &state.placed_words {
+            let seen = placed_word.seen(moment.now);
+            if let Some((layer, _)) = style.drawn().nth(placed_word.layer)
                 && seen > 0.0
             {
-                shown.paint(canvas, layer, seen, &moment);
+                placed_word.paint(canvas, layer, seen, &moment);
             }
         }
-        state.shown.retain_mut(|shown| {
-            let is_done = !shown.fades(moment.now);
+        state.placed_words.retain_mut(|placed_word| {
+            let is_done = !placed_word.fades(moment.now);
             if is_done {
-                shown.comes = None;
+                placed_word.comes = None;
             }
-            shown.goes.is_none() || !is_done
+            placed_word.goes.is_none() || !is_done
         });
         state.placed.is_none()
             || state.is_unfinished
-            || (state.shown.iter()).any(|it| it.comes.is_some() || it.goes.is_some())
+            || (state.placed_words.iter()).any(|it| it.comes.is_some() || it.goes.is_some())
     }
 }
 
@@ -451,8 +451,8 @@ impl State {
         if let Some(drawn) = self.drawn {
             let round = (drawn.camera.world_centre().x - moment.camera.world_centre().x).round();
             if round != 0.0 {
-                for shown in &mut self.shown {
-                    shown.anchor.x -= round;
+                for placed_word in &mut self.placed_words {
+                    placed_word.anchor.x -= round;
                 }
             }
         }
@@ -481,7 +481,7 @@ impl State {
             moment.view.width + PAST,
             moment.view.height + PAST,
         ));
-        self.shaped.passes += 1;
+        self.shaped_words.passes += 1;
         self.placed = Some(moment);
         self.is_unfinished = false;
         let mut left = SHAPED_A_FRAME;
@@ -518,7 +518,7 @@ impl State {
             };
             let part = if along { Part::Along } else { Part::Name };
             let mut shape = |part, says: &Arc<str>| {
-                (self.shaped).word(
+                (self.shaped_words).word(
                     ctx,
                     (layer, part),
                     drawn,
@@ -558,13 +558,16 @@ impl State {
             }
             standing.extend(stands.into_iter().map(|stands| (layer, name, stands)));
         }
-        let has_some = self.shown.iter().any(|shown| shown.goes.is_none());
+        let has_some = self
+            .placed_words
+            .iter()
+            .any(|placed_word| placed_word.goes.is_none());
         if self.is_unfinished && has_some {
             // Those there are stay until all of the next are known.
             return;
         }
         if !self.is_unfinished {
-            self.shaped.tidy();
+            self.shaped_words.tidy();
         }
         self.show(standing, &moment);
     }
@@ -572,19 +575,20 @@ impl State {
     /// Shows `standing` in place of what was shown: what was there already stays, the others come in, and
     /// those that are not among them go.
     fn show(&mut self, standing: Vec<(usize, &Name, Standing)>, moment: &Moment) {
-        let mut old = std::mem::take(&mut self.shown);
-        old.retain(|shown| shown.goes.is_none() || shown.fades(moment.now));
+        let mut old = std::mem::take(&mut self.placed_words);
+        old.retain(|placed_word| placed_word.goes.is_none() || placed_word.fades(moment.now));
         let begins = (!moment.is_still).then_some(moment.now);
         for (layer, name, stands) in standing {
-            let away =
-                |shown: &PlacedWord| (moment.view_of(shown.anchor) - stands.middle).distance();
+            let away = |placed_word: &PlacedWord| {
+                (moment.view_of(placed_word.anchor) - stands.middle).distance()
+            };
             let was = (old.iter().enumerate())
-                .filter(|(_, shown)| {
-                    shown.goes.is_none()
-                        && (shown.layer, shown.part) == (layer, stands.part)
-                        && shown.says == name.says
+                .filter(|(_, placed_word)| {
+                    placed_word.goes.is_none()
+                        && (placed_word.layer, placed_word.part) == (layer, stands.part)
+                        && placed_word.says == name.says
                 })
-                .map(|(at, shown)| (at, away(shown)))
+                .map(|(at, placed_word)| (at, away(placed_word)))
                 .filter(|(_, away)| *away < ONE_PLACE)
                 .min_by(|a, b| a.1.total_cmp(&b.1));
             let was = was.map(|(was, _)| old.swap_remove(was));
@@ -592,7 +596,7 @@ impl State {
             let anchor = moment
                 .camera
                 .to_world(stands.middle - moment.beside, moment.view);
-            self.shown.push(PlacedWord {
+            self.placed_words.push(PlacedWord {
                 id,
                 layer,
                 part: stands.part,
@@ -610,12 +614,12 @@ impl State {
         if moment.is_still {
             return;
         }
-        for mut shown in old {
-            if shown.goes.is_none() {
-                shown.comes = None;
-                shown.goes = Some(moment.now);
+        for mut placed_word in old {
+            if placed_word.goes.is_none() {
+                placed_word.comes = None;
+                placed_word.goes = Some(moment.now);
             }
-            self.shown.push(shown);
+            self.placed_words.push(placed_word);
         }
     }
 
@@ -679,11 +683,11 @@ impl State {
     }
 
     fn is_shown(&self, layer: usize, name: &Name, at: Offset<f64>, moment: &Moment) -> bool {
-        self.shown.iter().any(|shown| {
-            shown.layer == layer
-                && shown.goes.is_none()
-                && shown.says == name.says
-                && (moment.view_of(shown.anchor) - at).distance() < ONE_PLACE
+        self.placed_words.iter().any(|placed_word| {
+            placed_word.layer == layer
+                && placed_word.goes.is_none()
+                && placed_word.says == name.says
+                && (moment.view_of(placed_word.anchor) - at).distance() < ONE_PLACE
         })
     }
 
@@ -744,9 +748,12 @@ impl State {
                 },
             });
         };
-        for shown in &self.shown {
-            if shown.layer == layer && shown.goes.is_none() && shown.says == name.says {
-                let (near, away) = nearest(line, moment.view_of(shown.anchor));
+        for placed_word in &self.placed_words {
+            if placed_word.layer == layer
+                && placed_word.goes.is_none()
+                && placed_word.says == name.says
+            {
+                let (near, away) = nearest(line, moment.view_of(placed_word.anchor));
                 if away < size {
                     add(near, true, 0);
                 }
@@ -926,9 +933,9 @@ impl ShapedWords {
             let word = Word::shape(ctx, layer, (size, grown), part, says);
             words.insert(Arc::clone(says), CachedWord { word, used: 0 });
         }
-        let kept = words.get_mut(says).ok_or(NotYet)?;
-        kept.used = self.passes;
-        Ok(kept.word.clone())
+        let cached_word = words.get_mut(says).ok_or(NotYet)?;
+        cached_word.used = self.passes;
+        Ok(cached_word.word.clone())
     }
 
     /// Lets go of those the last pass did not look at, once there are many.
@@ -938,7 +945,7 @@ impl ShapedWords {
         }
         let last = self.passes;
         self.words.retain(|_, words| {
-            words.retain(|_, kept| kept.used == last);
+            words.retain(|_, cached_word| cached_word.used == last);
             !words.is_empty()
         });
         self.count = self.words.values().map(FxHashMap::len).sum();

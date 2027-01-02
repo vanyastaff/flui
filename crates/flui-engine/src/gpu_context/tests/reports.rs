@@ -61,8 +61,8 @@ fn unread_counters_are_keyed_per_slot_rather_than_shared() {
 /// ```
 /// ```diff
 /// src/device/timestamps.rs
-/// -            self.publish(GpuFrameTime::new(stamped.epoch, gpu));
-/// +            self.publish(GpuFrameTime::new(stamped.epoch.next(), gpu));
+/// -            self.publish(GpuFrameTime::new(timestamped_frame.epoch, gpu));
+/// +            self.publish(GpuFrameTime::new(timestamped_frame.epoch.next(), gpu));
 /// ```
 #[test]
 fn a_slot_frame_is_timed_on_the_gpu_under_its_epoch() {

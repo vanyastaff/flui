@@ -84,8 +84,8 @@ impl ReloadStrategy for ProcessRestart {
 
     fn build_and_spawn(&mut self, child: &mut Option<AppChild>) -> CliResult<Reload> {
         match self.build() {
-            Ok(built) => {
-                self.spawn(&built, child)?;
+            Ok(staged_build) => {
+                self.spawn(&staged_build, child)?;
                 Ok(Reload::from(ReloadReply::applied(
                     ReloadTier::ProcessRestart,
                 )))
@@ -126,18 +126,18 @@ impl ProcessRestart {
     /// such build when `always`, otherwise only with one of other content than the app runs.
     fn replace(&mut self, child: &mut Option<AppChild>, always: bool) -> CliResult<Reload> {
         self.show(BuildState::Building);
-        let built = self.build();
-        self.show(build_report::finished(&built));
+        let staged_build = self.build();
+        self.show(build_report::finished(&staged_build));
         // The app was not polled while the build ran.
         reap_exited(child);
-        let errors = match built {
-            Ok(built) => {
-                if !always && self.runs(&built, child.as_ref()) {
+        let errors = match staged_build {
+            Ok(staged_build) => {
+                if !always && self.runs(&staged_build, child.as_ref()) {
                     ui::info("The application already runs this build")?;
                     return Ok(Reload::from(ReloadReply::Unchanged));
                 }
                 stop_and_report(child);
-                self.spawn(&built, child)?;
+                self.spawn(&staged_build, child)?;
                 return Ok(Reload::from(ReloadReply::applied(
                     ReloadTier::ProcessRestart,
                 )));
@@ -155,9 +155,10 @@ impl ProcessRestart {
         Ok(Reload::from(ReloadReply::Failed(errors)))
     }
 
-    /// Whether `child` runs the content `built` staged: the same bytes, whichever build wrote them.
-    fn runs(&self, built: &StagedBuild, child: Option<&AppChild>) -> bool {
-        child.is_some() && self.started.as_ref() == Some(&built.staged)
+    /// Whether `child` runs the content `staged_build` staged: the same bytes, whichever build
+    /// wrote them.
+    fn runs(&self, staged_build: &StagedBuild, child: Option<&AppChild>) -> bool {
+        child.is_some() && self.started.as_ref() == Some(&staged_build.staged)
     }
 
     /// `cargo build` of the application, reported as `run.build.*` once its executable is staged;
@@ -185,14 +186,14 @@ impl ProcessRestart {
         }
     }
 
-    /// Start the copy `built` staged into `child`.
-    fn spawn(&mut self, built: &StagedBuild, child: &mut Option<AppChild>) -> CliResult<()> {
+    /// Start the copy `staged_build` staged into `child`.
+    fn spawn(&mut self, staged_build: &StagedBuild, child: &mut Option<AppChild>) -> CliResult<()> {
         let root = std::env::current_dir().context("failed to resolve application directory")?;
         let toolchain = self
             .toolchain_libraries
             .get_or_init(launch::toolchain_libraries)
             .as_deref();
-        let mut cmd = built.command(toolchain);
+        let mut cmd = staged_build.command(toolchain);
         if let Some(session) = &self.agent {
             session.next_run().apply(&mut cmd);
         }
@@ -205,9 +206,9 @@ impl ProcessRestart {
         *child = Some(spawned);
         // The app the copies before this one ran has stopped.
         if let Some(staging) = &self.staging {
-            staging.remove_others(&[&built.staged]);
+            staging.remove_others(&[&staged_build.staged]);
         }
-        self.started = Some(built.staged.clone());
+        self.started = Some(staged_build.staged.clone());
         Ok(())
     }
 }

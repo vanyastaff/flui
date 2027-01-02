@@ -29,7 +29,7 @@ enum ShapeDraw {
     Ends,
 }
 
-fn drawn(world: &mut World) -> Vec<ShapeDraw> {
+fn shape_draws(world: &mut World) -> Vec<ShapeDraw> {
     let commands = world.t.frame().shown_commands();
     (commands.iter())
         .filter_map(|shown| {
@@ -61,8 +61,8 @@ fn drawn(world: &mut World) -> Vec<ShapeDraw> {
 
 /// The lines alone.
 fn lines(world: &mut World) -> Vec<(Vec<Point<f64>>, f64, usize)> {
-    (drawn(world).into_iter())
-        .filter_map(|drawn| match drawn {
+    (shape_draws(world).into_iter())
+        .filter_map(|shape_draw| match shape_draw {
             ShapeDraw::Lines(points, width, _, mesh) => Some((points, width, mesh)),
             _ => None,
         })
@@ -96,8 +96,10 @@ fn shows(at: MapCamera, shapes: impl Fn() -> Vec<MapShape> + 'static) -> World {
 ///
 /// ```diff
 /// src/shapes.rs
-/// -        let is_other = self.seen.replace(Some(seen)) != Some(seen) && !self.is_empty();
-/// +        let is_other = self.seen.get().is_none() && self.seen.replace(Some(seen)) != Some(seen);
+/// -        let is_other = self.picture_validity.replace(Some(picture_validity))
+/// -            != Some(picture_validity)
+/// -            && !self.is_empty();
+/// +        let is_other = self.picture_validity.get().is_none() && self.picture_validity.replace(Some(picture_validity)) != Some(picture_validity);
 /// ```
 ///
 /// Red-check: a width in the numbers of another zoom.
@@ -118,7 +120,7 @@ fn a_route_lies_at_its_places_over_the_tiles() {
     // Nobody builds the page again as the map comes to rest elsewhere.
     let mut world = World::in_a_page_that_does_not_look(server(), at, window, shows);
     world.until_quiet();
-    let all = drawn(&mut world);
+    let all = shape_draws(&mut world);
     assert!(matches!(all.last(), Some(ShapeDraw::Lines(..))), "{all:?}");
     assert!(all.contains(&ShapeDraw::Tile), "{all:?}");
     let before = lines(&mut world);
@@ -178,7 +180,7 @@ fn a_translucent_stroke_is_one_group() {
             MapShape::stroke(&zone, 2.0, Color::TRANSPARENT),
         ]
     });
-    let all = drawn(&mut world);
+    let all = shape_draws(&mut world);
     let from = all
         .iter()
         .position(|it| *it != ShapeDraw::Tile)
@@ -244,7 +246,7 @@ fn another_colour_is_another_picture_of_the_same_mesh() {
     // The page is built again as the map comes to rest elsewhere.
     world.map().jump_to(camera(0.0, 1.0, 2.0));
     world.until_quiet();
-    let all = drawn(&mut world);
+    let all = shape_draws(&mut world);
     let Some(ShapeDraw::Lines(_, _, Color::RED, mesh)) = all.last() else {
         panic!("{all:?}");
     };
@@ -358,7 +360,11 @@ fn an_endless_line_is_refused() {
             MapShape::stroke(&nothing, 2.0, BLUE),
         ]
     });
-    assert!(drawn(&mut world).iter().all(|it| *it == ShapeDraw::Tile));
+    assert!(
+        shape_draws(&mut world)
+            .iter()
+            .all(|it| *it == ShapeDraw::Tile)
+    );
 }
 
 /// What is wider than the world is there in each copy of it, for a tap as for the eye, and a hole is in the

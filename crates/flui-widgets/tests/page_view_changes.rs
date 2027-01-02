@@ -123,8 +123,10 @@ fn a_pager_put_between_pages_stays_there_as_more_come() {
 /// Red-check: forget it as the scroll view is given another configuration.
 /// ```diff
 /// src/scroll/scroll_owner.rs
-/// -            successor.told.set(self.told.take());
-/// +            successor.told.set(None);
+/// -            successor
+/// -                .notified_position
+/// -                .set(self.notified_position.take());
+/// +            successor.notified_position.set(None);
 /// ```
 #[test]
 fn a_list_at_its_last_anchor_goes_to_one_of_the_anchors_of_its_new_content() {

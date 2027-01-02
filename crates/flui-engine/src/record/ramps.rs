@@ -212,9 +212,9 @@ struct Generation {
 impl Generation {
     const MOST_BYTES: usize = 128 << 10;
 
-    fn insert(&mut self, hash: u64, known: KnownRamp) {
-        self.bytes += known.bytes();
-        if let Some(replaced) = self.ramps.insert(hash, known) {
+    fn insert(&mut self, hash: u64, known_ramp: KnownRamp) {
+        self.bytes += known_ramp.bytes();
+        if let Some(replaced) = self.ramps.insert(hash, known_ramp) {
             self.bytes -= replaced.bytes();
         }
     }
@@ -267,13 +267,13 @@ impl Ramps {
         }
         let hash = hash_of(ramp);
         if !self.young.ramps.contains_key(&hash)
-            && let Some(known) = self.old.ramps.remove(&hash)
+            && let Some(known_ramp) = self.old.ramps.remove(&hash)
         {
-            self.old.bytes -= known.bytes();
-            self.keep(hash, known);
+            self.old.bytes -= known_ramp.bytes();
+            self.keep(hash, known_ramp);
         }
-        let known = self.young.ramps.get(&hash);
-        match known.filter(|known| known.ramp == *ramp) {
+        let known_ramp = self.young.ramps.get(&hash);
+        match known_ramp.filter(|known_ramp| known_ramp.ramp == *ramp) {
             Some(KnownRamp {
                 points: Points::Even { points, steps },
                 ..
@@ -301,14 +301,14 @@ impl Ramps {
         found
     }
 
-    fn keep(&mut self, hash: u64, known: KnownRamp) {
+    fn keep(&mut self, hash: u64, known_ramp: KnownRamp) {
         if self.young.bytes >= Generation::MOST_BYTES {
             std::mem::swap(&mut self.young, &mut self.old);
             // Its table stays, so a full cache allocates none.
             self.young.ramps.clear();
             self.young.bytes = 0;
         }
-        self.young.insert(hash, known);
+        self.young.insert(hash, known_ramp);
     }
 
     /// What the ramps it knows weigh.
@@ -722,12 +722,12 @@ mod tests {
         assert!(Arc::ptr_eq(&points, &laid(&mut ramps, &one)));
         assert!(ramps.old.ramps.is_empty() && ramps.young.ramps.contains_key(&hash_of(&one)));
 
-        let known = ramps
+        let known_ramp = ramps
             .young
             .ramps
             .remove(&hash_of(&one))
             .expect("it is known");
-        ramps.young.ramps.insert(hash_of(&other), known);
+        ramps.young.ramps.insert(hash_of(&other), known_ramp);
         let bytes = |points: &[GradientStop]| bytemuck::cast_slice::<_, u8>(points).to_vec();
         assert_ne!(bytes(&laid(&mut ramps, &other)), bytes(&points));
     }
@@ -836,7 +836,7 @@ mod tests {
             let _ = pack(&mut ramps, &ramp(0), 1.0, 1e9);
             assert!(known(&ramps, &ramp(green)) && known(&ramps, &ramp(0)));
             for generation in [&ramps.young, &ramps.old] {
-                let weigh = |known: &KnownRamp| known.bytes();
+                let weigh = |known_ramp: &KnownRamp| known_ramp.bytes();
                 assert_eq!(
                     generation.ramps.values().map(weigh).sum::<usize>(),
                     generation.bytes

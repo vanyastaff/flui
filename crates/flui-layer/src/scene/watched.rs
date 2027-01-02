@@ -211,13 +211,19 @@ impl WatchedLeaders {
         let Some(over) = self.nodes.get_mut(&node) else {
             return;
         };
-        let to = |held: WatchedPathEntry| held.entry_in(node, content, after);
-        if over.holds.iter().all(|(&at, &held)| to(held) == Some(at)) {
+        let to = |watched_path_entry: WatchedPathEntry| {
+            watched_path_entry.entry_in(node, content, after)
+        };
+        if over
+            .holds
+            .iter()
+            .all(|(&at, &watched_path_entry)| to(watched_path_entry) == Some(at))
+        {
             return;
         }
         let holds: BTreeMap<EntryIndex, WatchedPathEntry> = std::mem::take(&mut over.holds)
             .into_values()
-            .filter_map(|held| Some((to(held)?, held)))
+            .filter_map(|watched_path_entry| Some((to(watched_path_entry)?, watched_path_entry)))
             .collect();
         for (&entry, &held) in &holds {
             let at = Address { node, entry };
@@ -257,8 +263,8 @@ impl WatchedLeaders {
             let Some(over) = self.nodes.get(&node) else {
                 continue;
             };
-            for held in over.holds.values() {
-                held.mark(&mut self.leaders, &mut self.walk);
+            for watched_path_entry in over.holds.values() {
+                watched_path_entry.mark(&mut self.leaders, &mut self.walk);
             }
         }
     }
@@ -272,9 +278,9 @@ impl WatchedLeaders {
             let Some(over) = self.nodes.remove(&node) else {
                 continue;
             };
-            for held in over.holds.into_values() {
-                held.mark(&mut self.leaders, &mut self.walk);
-                if let WatchedPathEntry::Leader(link) = held
+            for watched_path_entry in over.holds.into_values() {
+                watched_path_entry.mark(&mut self.leaders, &mut self.walk);
+                if let WatchedPathEntry::Leader(link) = watched_path_entry
                     && let Some(place) = self.leaders.watched.get_mut(&link)
                 {
                     *place = Place::Nowhere;
@@ -288,7 +294,7 @@ impl WatchedLeaders {
 
     /// Puts the leader publishing `link` where `version` has it.
     fn enter(&mut self, link: LayerLink, place: Place, version: &VersionInner) {
-        let (mut at, mut held) = match place {
+        let (mut at, mut watched_path_entry) = match place {
             Place::Nowhere => return,
             Place::ReadEachTime => {
                 self.each_time.insert(link);
@@ -299,7 +305,7 @@ impl WatchedLeaders {
         loop {
             let entry = match self.nodes.entry(at.node) {
                 Entry::Occupied(over) => {
-                    over.into_mut().holds.insert(at.entry, held);
+                    over.into_mut().holds.insert(at.entry, watched_path_entry);
                     return;
                 }
                 Entry::Vacant(entry) => entry,
@@ -307,12 +313,12 @@ impl WatchedLeaders {
             let slot = version.slot_of(at.node);
             entry.insert(Over {
                 slot,
-                holds: BTreeMap::from([(at.entry, held)]),
+                holds: BTreeMap::from([(at.entry, watched_path_entry)]),
             });
             let Some(slot) = slot else {
                 return;
             };
-            held = WatchedPathEntry::Child(at.node);
+            watched_path_entry = WatchedPathEntry::Child(at.node);
             at = slot;
         }
     }
@@ -328,13 +334,13 @@ impl WatchedLeaders {
         }
     }
 
-    /// Takes `held` from the node that held it at `at`, and drops the node where no watched
-    /// leader stands under it any more, and each node over it that is left so.
-    fn let_go(&mut self, mut at: Address, mut held: WatchedPathEntry) {
+    /// Takes `watched_path_entry` from the node that held it at `at`, and drops the node where no
+    /// watched leader stands under it any more, and each node over it that is left so.
+    fn let_go(&mut self, mut at: Address, mut watched_path_entry: WatchedPathEntry) {
         while let Entry::Occupied(mut entry) = self.nodes.entry(at.node) {
             let over = entry.get_mut();
             // Another may be at the entry since: the node's content was painted again.
-            if over.holds.get(&at.entry) == Some(&held) {
+            if over.holds.get(&at.entry) == Some(&watched_path_entry) {
                 over.holds.remove(&at.entry);
             }
             if !over.holds.is_empty() {
@@ -343,7 +349,7 @@ impl WatchedLeaders {
             let Some(slot) = entry.remove().slot else {
                 return;
             };
-            held = WatchedPathEntry::Child(at.node);
+            watched_path_entry = WatchedPathEntry::Child(at.node);
             at = slot;
         }
     }

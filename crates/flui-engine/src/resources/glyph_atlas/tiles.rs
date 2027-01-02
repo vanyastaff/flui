@@ -220,7 +220,7 @@ pub(super) struct Page<K> {
     /// The tiles new glyphs go to, and their free room.
     open: SmallVec<[(TileId, Skyline); OPEN_TILES]>,
     /// What found no room in this frame.
-    dropped: DroppedGlyphs,
+    dropped_glyphs: DroppedGlyphs,
     /// The draw whose frame dropped a glyph of several cells, and the free
     /// cells held back for it: a tile of one cell takes them last. The page
     /// gives them up where no such glyph has come for a while.
@@ -277,7 +277,7 @@ impl<K: Copy> Page<K> {
             grid: Grid::EMPTY,
             tiles: Vec::new(),
             open: SmallVec::new(),
-            dropped: DroppedGlyphs::default(),
+            dropped_glyphs: DroppedGlyphs::default(),
             kept: None,
             crowded: None,
             cleaned: None,
@@ -363,7 +363,7 @@ impl<K: Copy> Page<K> {
             let generation = mint.next().ok()?;
             let cells = boxed.map(|side| (side + 2 * RIM).div_ceil(self.cell));
             let Some(block) = self.make_room(cells, now.frame, gone) else {
-                self.dropped.add(cells, texels_of(size));
+                self.dropped_glyphs.add(cells, texels_of(size));
                 return None;
             };
             let tile = self.hold(block, generation, now);
@@ -547,7 +547,7 @@ impl<K: Copy> Page<K> {
     /// and for those the next one brings (ADR-0511 §2). Answers whether the
     /// frame dropped a glyph and there is room for it now.
     pub(super) fn end_frame(&mut self, draw: DrawTick, gone: &mut Gone<K>) -> bool {
-        let dropped = std::mem::take(&mut self.dropped);
+        let dropped_glyphs = std::mem::take(&mut self.dropped_glyphs);
         if !self.at_limit() {
             return false;
         }
@@ -556,13 +556,13 @@ impl<K: Copy> Page<K> {
         self.crowded = self.crowded.filter(|&(at, _)| at >= since);
         let in_vain = self.crowded.map_or(u32::MAX, |(_, cells)| cells);
         let area = |[columns, rows]: [u32; 2]| columns * rows;
-        let mut blocks = dropped.blocks.iter().map(|&size| area(size));
+        let mut blocks = dropped_glyphs.blocks.iter().map(|&size| area(size));
         let block = blocks.find(|&cells| cells < in_vain);
         let missing = self
-            .cells_for(dropped.texels)
+            .cells_for(dropped_glyphs.texels)
             .saturating_add(block.unwrap_or(0));
         let (room, cleaned) = self.clean(draw, missing, gone);
-        let placed = dropped
+        let placed = dropped_glyphs
             .blocks
             .iter()
             .any(|&size| self.clear_place(size, draw, room, gone));
@@ -572,7 +572,7 @@ impl<K: Copy> Page<K> {
         if cleaned || placed {
             self.cleaned = Some(draw);
         }
-        cleaned && dropped.texels > 0 || placed
+        cleaned && dropped_glyphs.texels > 0 || placed
     }
 
     /// Lets go of tiles that hold glyphs this draw did not read, the least
@@ -825,7 +825,7 @@ impl<K: Copy> Page<K> {
         self.grid = Grid::EMPTY;
         self.cleaned = None;
         self.crowded = None;
-        self.dropped = DroppedGlyphs::default();
+        self.dropped_glyphs = DroppedGlyphs::default();
         self.kept = None;
     }
 }
@@ -995,70 +995,85 @@ mod tests {
         let mut seen = [0_u32; 5];
         for limit in [64, 100, 256] {
             for round in 0..36 {
-                let mut drawn = PageFixture::new(limit);
+                let mut page_fixture = PageFixture::new(limit);
                 let row = format!("limit {limit}, round {round}");
                 for step in 0..400 {
                     let row = format!("{row}, step {step}");
                     match numbers.below(20) {
                         0..=9 => {
                             let largest = match numbers.below(12) {
-                                0 => drawn.page.largest_glyph(),
-                                1..=3 => drawn.page.cell,
-                                _ => drawn.page.cell / 4,
+                                0 => page_fixture.page.largest_glyph(),
+                                1..=3 => page_fixture.page.cell,
+                                _ => page_fixture.page.cell / 4,
                             };
                             let size = [(); 2].map(|()| 1 + numbers.below(largest));
-                            let before = drawn.placed.len();
-                            match drawn.place(size) {
+                            let before = page_fixture.placed.len();
+                            match page_fixture.place(size) {
                                 None => seen[0] += 1,
-                                Some(_) if drawn.placed.len() <= before => seen[1] += 1,
+                                Some(_) if page_fixture.placed.len() <= before => seen[1] += 1,
                                 Some(_) => {}
                             }
                         }
                         10..=14 => {
-                            let mut glyphs: Vec<u32> = drawn.placed.keys().copied().collect();
+                            let mut glyphs: Vec<u32> =
+                                page_fixture.placed.keys().copied().collect();
                             glyphs.sort_unstable();
                             if let Some(&glyph) =
                                 glyphs.get(numbers.below(glyphs.len().max(1) as u32) as usize)
                             {
-                                drawn.read(glyph);
+                                page_fixture.read(glyph);
                             }
                         }
                         15 | 16 => {
-                            let _ = drawn.end_frame();
+                            let _ = page_fixture.end_frame();
                         }
                         17 | 18 => {
-                            let _ = drawn.next_draw();
+                            let _ = page_fixture.next_draw();
                         }
                         _ => {
-                            let (glyphs, bytes) =
-                                (drawn.placed.len(), drawn.page.bytes_of(drawn.page.grid));
-                            let before = drawn.now.draw.before(u64::from(numbers.below(6)));
-                            let open = !drawn.held.is_empty();
-                            let kept: Vec<TileId> = drawn
+                            let (glyphs, bytes) = (
+                                page_fixture.placed.len(),
+                                page_fixture.page.bytes_of(page_fixture.page.grid),
+                            );
+                            let before = page_fixture.now.draw.before(u64::from(numbers.below(6)));
+                            let open = !page_fixture.held.is_empty();
+                            let kept: Vec<TileId> = page_fixture
                                 .page
                                 .held()
                                 .filter(|(_, tile)| tile.read_at >= before)
                                 .map(|(id, _)| id)
                                 .collect();
-                            let freed = drawn.shrink(before, u64::from(numbers.below(3)) * bytes);
+                            let freed =
+                                page_fixture.shrink(before, u64::from(numbers.below(3)) * bytes);
                             assert_eq!(
                                 bytes - freed,
-                                drawn.page.bytes_of(drawn.page.grid),
+                                page_fixture.page.bytes_of(page_fixture.page.grid),
                                 "{row}"
                             );
                             for id in kept {
-                                assert!(drawn.page.generation(id).is_some(), "{row}: too new");
+                                assert!(
+                                    page_fixture.page.generation(id).is_some(),
+                                    "{row}: too new"
+                                );
                             }
                             if freed == 0 {
-                                assert_eq!(drawn.placed.len(), glyphs, "{row}: freed nothing");
+                                assert_eq!(
+                                    page_fixture.placed.len(),
+                                    glyphs,
+                                    "{row}: freed nothing"
+                                );
                                 seen[2] += 1;
                             } else {
                                 assert!(!open, "{row}: the open frame names its texels");
-                                seen[if drawn.placed.len() < glyphs { 3 } else { 4 }] += 1;
+                                seen[if page_fixture.placed.len() < glyphs {
+                                    3
+                                } else {
+                                    4
+                                }] += 1;
                             }
                         }
                     }
-                    drawn.check(&row);
+                    page_fixture.check(&row);
                 }
             }
         }
@@ -1076,27 +1091,35 @@ mod tests {
         let mut numbers = Numbers::new(0x2545_f491_4f6c_dd1d);
         let mut answered = 0;
         for round in 0..40 {
-            let mut drawn = PageFixture::new(256);
+            let mut page_fixture = PageFixture::new(256);
             for _ in 0..numbers.below(60) {
-                let _ = drawn.place([10 + numbers.below(40), 10 + numbers.below(40)]);
+                let _ = page_fixture.place([10 + numbers.below(40), 10 + numbers.below(40)]);
                 if numbers.below(3) == 0 {
-                    let _ = drawn.next_draw();
+                    let _ = page_fixture.next_draw();
                 }
             }
-            if !drawn.held.is_empty() {
-                assert_eq!(drawn.page.release_age(drawn.now.frame), None, "in use");
-                let _ = drawn.next_draw();
+            if !page_fixture.held.is_empty() {
+                assert_eq!(
+                    page_fixture.page.release_age(page_fixture.now.frame),
+                    None,
+                    "in use"
+                );
+                let _ = page_fixture.next_draw();
             }
-            let Some(age) = drawn.page.release_age(drawn.now.frame) else {
-                assert_eq!(drawn.page.grid, Grid::EMPTY, "round {round}");
+            let Some(age) = page_fixture.page.release_age(page_fixture.now.frame) else {
+                assert_eq!(page_fixture.page.grid, Grid::EMPTY, "round {round}");
                 continue;
             };
             answered += 1;
             if age > DrawTick::default() {
-                assert_eq!(drawn.shrink(age, u64::MAX), 0, "round {round}: too soon");
+                assert_eq!(
+                    page_fixture.shrink(age, u64::MAX),
+                    0,
+                    "round {round}: too soon"
+                );
             }
-            assert!(drawn.shrink(age.next(), 1) > 0, "round {round}");
-            drawn.check("shrunk");
+            assert!(page_fixture.shrink(age.next(), 1) > 0, "round {round}");
+            page_fixture.check("shrunk");
         }
         assert!(answered > 30, "{answered} pages held a tile");
     }
@@ -1113,46 +1136,50 @@ mod tests {
     /// ```
     #[test]
     fn a_page_read_thinly_drops_nothing() {
-        let mut drawn = PageFixture::new(1024);
+        let mut page_fixture = PageFixture::new(1024);
         let mut shown = Vec::new();
-        while drawn.page.grid.cells() < 16 || drawn.page.held().count() < 16 {
-            shown.push(drawn.place([30, 30]).expect("the page has room"));
+        while page_fixture.page.grid.cells() < 16 || page_fixture.page.held().count() < 16 {
+            shown.push(page_fixture.place([30, 30]).expect("the page has room"));
         }
-        let _ = drawn.next_draw();
+        let _ = page_fixture.next_draw();
         // One glyph of each tile stays on the screen.
-        shown.retain(|glyph| drawn.placed.contains_key(glyph));
-        shown.sort_by_key(|glyph| drawn.placed[glyph].0.tile);
-        shown.dedup_by_key(|glyph| drawn.placed[glyph].0.tile);
+        shown.retain(|glyph| page_fixture.placed.contains_key(glyph));
+        shown.sort_by_key(|glyph| page_fixture.placed[glyph].0.tile);
+        shown.dedup_by_key(|glyph| page_fixture.placed[glyph].0.tile);
         assert!(shown.len() >= 14, "precondition: thin on every tile");
         // The page was just filled, by a text that may be drawn again.
-        let glyphs = drawn.placed.len();
+        let glyphs = page_fixture.placed.len();
         for _ in 0..RECENT_DRAWS {
             for &glyph in &shown {
-                drawn.read(glyph);
+                page_fixture.read(glyph);
             }
-            let _ = drawn.next_draw();
+            let _ = page_fixture.next_draw();
         }
-        assert_eq!(drawn.placed.len(), glyphs, "too soon to pack it anew");
+        assert_eq!(
+            page_fixture.placed.len(),
+            glyphs,
+            "too soon to pack it anew"
+        );
         for &glyph in &shown {
-            drawn.read(glyph);
+            page_fixture.read(glyph);
         }
-        let _ = drawn.next_draw();
+        let _ = page_fixture.next_draw();
         for frame in 0..60 {
             // What went is rasterized again.
-            shown.retain(|glyph| drawn.placed.contains_key(glyph));
+            shown.retain(|glyph| page_fixture.placed.contains_key(glyph));
             for &glyph in &shown {
-                drawn.read(glyph);
+                page_fixture.read(glyph);
             }
             while shown.len() < 16 {
-                shown.push(drawn.place([30, 30]).expect("a glyph of the text"));
+                shown.push(page_fixture.place([30, 30]).expect("a glyph of the text"));
             }
             for new in 0..20 {
                 assert!(
-                    drawn.place([30, 30]).is_some(),
+                    page_fixture.place([30, 30]).is_some(),
                     "frame {frame}: new glyph {new} is dropped"
                 );
             }
-            assert!(!drawn.next_draw(), "frame {frame}: nothing is owed");
+            assert!(!page_fixture.next_draw(), "frame {frame}: nothing is owed");
         }
     }
 
@@ -1160,21 +1187,21 @@ mod tests {
     /// has read none of them yet, with the four glyphs that leave no four
     /// cells side by side once they are read.
     fn page_of_cells() -> (PageFixture, Vec<u32>) {
-        let mut drawn = PageFixture::new(1024);
+        let mut page_fixture = PageFixture::new(1024);
         let mut glyphs = Vec::new();
-        while drawn.page.grid.cells() < 16 || drawn.page.held().count() < 16 {
-            glyphs.push(drawn.place([250, 250]).expect("a cell each"));
+        while page_fixture.page.grid.cells() < 16 || page_fixture.page.held().count() < 16 {
+            glyphs.push(page_fixture.place([250, 250]).expect("a cell each"));
         }
-        let _ = drawn.next_draw();
+        let _ = page_fixture.next_draw();
         let spread: Vec<u32> = glyphs
             .into_iter()
             .filter(|glyph| {
-                let corner = drawn.page.corner(drawn.placed[glyph].0.tile);
+                let corner = page_fixture.page.corner(page_fixture.placed[glyph].0.tile);
                 corner.map(|side| side / 256 % 2) == [1, 1]
             })
             .collect();
         assert_eq!(spread.len(), 4);
-        (drawn, spread)
+        (page_fixture, spread)
     }
 
     /// A glyph of eight cells finds none side by side on a page whose every
@@ -1183,46 +1210,58 @@ mod tests {
     /// though a smaller one was dropped before it.
     #[test]
     fn a_dropped_block_gets_its_place_at_the_frames_end() {
-        let (mut drawn, spread) = page_of_cells();
+        let (mut page_fixture, spread) = page_of_cells();
         for &glyph in &spread {
-            drawn.read(glyph);
+            page_fixture.read(glyph);
         }
         let four_cells = [300, 300];
-        assert_eq!(drawn.place(four_cells), None, "the frame read one of each");
+        assert_eq!(
+            page_fixture.place(four_cells),
+            None,
+            "the frame read one of each"
+        );
         let eight_cells = [900, 300];
-        assert_eq!(drawn.place(eight_cells), None, "and two of each eight");
-        assert!(drawn.next_draw(), "the frame after has room for it");
+        assert_eq!(
+            page_fixture.place(eight_cells),
+            None,
+            "and two of each eight"
+        );
+        assert!(page_fixture.next_draw(), "the frame after has room for it");
 
         // The text is drawn again, what went of it is placed anew, and new
         // glyphs come before the large one.
         for glyph in spread {
-            if drawn.placed.contains_key(&glyph) {
-                drawn.read(glyph);
+            if page_fixture.placed.contains_key(&glyph) {
+                page_fixture.read(glyph);
             } else {
-                assert!(drawn.place([250, 250]).is_some());
+                assert!(page_fixture.place([250, 250]).is_some());
             }
         }
         for _ in 0..4 {
-            assert!(drawn.place([250, 250]).is_some());
+            assert!(page_fixture.place([250, 250]).is_some());
         }
-        let large = drawn.place(eight_cells).expect("its place was kept");
+        let large = page_fixture.place(eight_cells).expect("its place was kept");
 
         // The cells are like the others from then on: the first to go once
         // they are the ones read longest ago.
-        let _ = drawn.next_draw();
-        let others: Vec<u32> = drawn
+        let _ = page_fixture.next_draw();
+        let others: Vec<u32> = page_fixture
             .placed
             .keys()
             .copied()
             .filter(|&g| g != large)
             .collect();
         for &glyph in &others {
-            drawn.read(glyph);
+            page_fixture.read(glyph);
         }
-        let _ = drawn.next_draw();
-        assert!(drawn.place([250, 250]).is_some());
-        assert!(!drawn.placed.contains_key(&large));
-        assert!(others.iter().all(|glyph| drawn.placed.contains_key(glyph)));
+        let _ = page_fixture.next_draw();
+        assert!(page_fixture.place([250, 250]).is_some());
+        assert!(!page_fixture.placed.contains_key(&large));
+        assert!(
+            others
+                .iter()
+                .all(|glyph| page_fixture.placed.contains_key(glyph))
+        );
     }
 
     /// The text whose glyph a place was made for no longer shows it: two
@@ -1230,20 +1269,24 @@ mod tests {
     /// though each holds what it read last before it takes them.
     #[test]
     fn a_place_made_for_a_glyph_that_does_not_come_is_given_up() {
-        let (mut drawn, spread) = page_of_cells();
+        let (mut page_fixture, spread) = page_of_cells();
         for glyph in spread {
-            drawn.read(glyph);
+            page_fixture.read(glyph);
         }
-        assert_eq!(drawn.place([300, 300]), None, "each place has a read cell");
-        assert!(drawn.next_draw(), "a place is made");
+        assert_eq!(
+            page_fixture.place([300, 300]),
+            None,
+            "each place has a read cell"
+        );
+        assert!(page_fixture.next_draw(), "a place is made");
         let mut text = Text {
             glyphs: vec![None; 14],
             side: 250,
         };
         for round in 0..RECENT_DRAWS {
             for window in [0..7, 7..14] {
-                let placed = text.draw(&mut drawn, window);
-                let _ = drawn.next_draw();
+                let placed = text.draw(&mut page_fixture, window);
+                let _ = page_fixture.next_draw();
                 if round > RECENT_DRAWS / 2 {
                     assert_eq!(placed, 0, "round {round}");
                 }
@@ -1255,54 +1298,64 @@ mod tests {
     /// after a while: the text may leave more room by then.
     #[test]
     fn a_large_glyph_gets_another_try() {
-        let (mut drawn, glyphs) = page_of_nines();
-        read_of_each_tile(&mut drawn, &glyphs, 9);
-        assert_eq!(drawn.place([300, 300]), None);
-        assert!(!drawn.next_draw(), "the page is read whole");
+        let (mut page_fixture, glyphs) = page_of_nines();
+        read_of_each_tile(&mut page_fixture, &glyphs, 9);
+        assert_eq!(page_fixture.place([300, 300]), None);
+        assert!(!page_fixture.next_draw(), "the page is read whole");
         let made = (0..2 * RECENT_DRAWS).any(|_| {
-            read_of_each_tile(&mut drawn, &glyphs, 3);
-            assert_eq!(drawn.place([300, 300]), None);
-            drawn.next_draw()
+            read_of_each_tile(&mut page_fixture, &glyphs, 3);
+            assert_eq!(page_fixture.place([300, 300]), None);
+            page_fixture.next_draw()
         });
         assert!(made, "a third of each tile takes ten cells");
-        assert!(drawn.place([300, 300]).is_some());
+        assert!(page_fixture.place([300, 300]).is_some());
     }
 
     /// The cells a cleaning left are for the next frame, so they are as old as
     /// the draw that cleaned: the page does not get smaller by them first.
     #[test]
     fn a_page_does_not_offer_the_cells_it_cleaned() {
-        let (mut drawn, glyphs) = page_of_nines();
-        read_of_each_tile(&mut drawn, &glyphs, 1);
-        assert_eq!(drawn.place([900, 300]), None);
-        assert!(drawn.end_frame(), "room is made for eight cells");
-        assert!(drawn.page.held().count() <= 8, "half of the page is free");
-        let age = drawn.page.release_age(drawn.now.frame);
-        assert_eq!(age, Some(drawn.now.draw));
-        assert!(drawn.place([900, 300]).is_some());
+        let (mut page_fixture, glyphs) = page_of_nines();
+        read_of_each_tile(&mut page_fixture, &glyphs, 1);
+        assert_eq!(page_fixture.place([900, 300]), None);
+        assert!(page_fixture.end_frame(), "room is made for eight cells");
+        assert!(
+            page_fixture.page.held().count() <= 8,
+            "half of the page is free"
+        );
+        let age = page_fixture.page.release_age(page_fixture.now.frame);
+        assert_eq!(age, Some(page_fixture.now.draw));
+        assert!(page_fixture.place([900, 300]).is_some());
     }
 
     /// Large glyphs the text no longer shows hold no place: a new one gets
     /// its cells though every four side by side meet one of them.
     #[test]
     fn a_large_glyph_no_draw_needs_gives_its_cells() {
-        let (mut drawn, spread) = page_of_cells();
-        let draw = |drawn: &mut PageFixture| {
+        let (mut page_fixture, spread) = page_of_cells();
+        let draw = |page_fixture: &mut PageFixture| {
             for &glyph in &spread {
-                drawn.read(glyph);
+                page_fixture.read(glyph);
             }
         };
-        draw(&mut drawn);
+        draw(&mut page_fixture);
         for _ in 0..4 {
-            assert!(drawn.place([300, 200]).is_some(), "two cells of one row");
+            assert!(
+                page_fixture.place([300, 200]).is_some(),
+                "two cells of one row"
+            );
         }
         for _ in 0..=RECENT_DRAWS {
-            let _ = drawn.next_draw();
-            draw(&mut drawn);
+            let _ = page_fixture.next_draw();
+            draw(&mut page_fixture);
         }
-        assert_eq!(drawn.place([300, 300]), None, "each place has a read cell");
-        assert!(drawn.next_draw(), "a place is made");
-        assert!(drawn.place([300, 300]).is_some());
+        assert_eq!(
+            page_fixture.place([300, 300]),
+            None,
+            "each place has a read cell"
+        );
+        assert!(page_fixture.next_draw(), "a place is made");
+        assert!(page_fixture.place([300, 300]).is_some());
     }
 
     /// A glyph of four cells that had no place while the text took the whole
@@ -1312,9 +1365,9 @@ mod tests {
     /// Red-check: clear no place for a while after one was not to be had, and it stays out.
     /// ```diff
     /// src/resources/glyph_atlas/tiles.rs
-    /// -        let placed = dropped
+    /// -        let placed = dropped_glyphs
     /// -            .blocks
-    /// +        let placed = self.crowded.is_none() && dropped
+    /// +        let placed = self.crowded.is_none() && dropped_glyphs
     /// +            .blocks
     /// ```
     /// Red-check: clear a place only for the largest glyph a frame dropped, and it stays out.
@@ -1327,22 +1380,25 @@ mod tests {
     #[test]
     fn a_large_glyph_waits_neither_for_time_nor_for_a_larger_one() {
         for beside in [None, Some([700, 900])] {
-            let (mut drawn, spread) = page_of_cells();
-            let mut glyphs: Vec<u32> = drawn.placed.keys().copied().collect();
+            let (mut page_fixture, spread) = page_of_cells();
+            let mut glyphs: Vec<u32> = page_fixture.placed.keys().copied().collect();
             for &glyph in &glyphs {
-                drawn.read(glyph);
+                page_fixture.read(glyph);
             }
-            assert_eq!(drawn.place([300, 300]), None);
-            assert!(!drawn.next_draw(), "{beside:?}: the page is read whole");
+            assert_eq!(page_fixture.place([300, 300]), None);
+            assert!(
+                !page_fixture.next_draw(),
+                "{beside:?}: the page is read whole"
+            );
 
             glyphs.retain(|glyph| !spread.contains(glyph));
             for &glyph in &glyphs {
-                drawn.read(glyph);
+                page_fixture.read(glyph);
             }
-            assert_eq!(beside.and_then(|size| drawn.place(size)), None);
-            assert_eq!(drawn.place([300, 300]), None, "three of each four");
-            assert!(drawn.next_draw(), "{beside:?}: a place is made");
-            assert!(drawn.place([300, 300]).is_some(), "{beside:?}");
+            assert_eq!(beside.and_then(|size| page_fixture.place(size)), None);
+            assert_eq!(page_fixture.place([300, 300]), None, "three of each four");
+            assert!(page_fixture.next_draw(), "{beside:?}: a place is made");
+            assert!(page_fixture.place([300, 300]).is_some(), "{beside:?}");
         }
     }
 
@@ -1351,47 +1407,54 @@ mod tests {
     /// each other place has two tiles read whole.
     #[test]
     fn a_dropped_block_takes_no_place_of_another() {
-        let mut drawn = PageFixture::new(1024);
-        let large = drawn.place([300, 300]).expect("the page is empty");
+        let mut page_fixture = PageFixture::new(1024);
+        let large = page_fixture.place([300, 300]).expect("the page is empty");
         let mut cells = Vec::new();
-        while drawn.page.grid.cells() < 16 || drawn.page.held().count() < 13 {
-            cells.push(drawn.place([250, 250]).expect("a cell each"));
+        while page_fixture.page.grid.cells() < 16 || page_fixture.page.held().count() < 13 {
+            cells.push(page_fixture.place([250, 250]).expect("a cell each"));
         }
-        let _ = drawn.next_draw();
-        drawn.read(large);
+        let _ = page_fixture.next_draw();
+        page_fixture.read(large);
         for glyph in cells {
-            let [left, top] = drawn.page.corner(drawn.placed[&glyph].0.tile);
+            let [left, top] = page_fixture.page.corner(page_fixture.placed[&glyph].0.tile);
             if (left + top) / 256 % 2 == 1 {
-                drawn.read(glyph);
+                page_fixture.read(glyph);
             }
         }
-        assert_eq!(drawn.place([300, 300]), None);
-        assert!(drawn.next_draw(), "a place is made for it");
-        assert!(drawn.placed.contains_key(&large), "not where the other is");
-        drawn.read(large);
-        assert!(drawn.place([300, 300]).is_some());
+        assert_eq!(page_fixture.place([300, 300]), None);
+        assert!(page_fixture.next_draw(), "a place is made for it");
+        assert!(
+            page_fixture.placed.contains_key(&large),
+            "not where the other is"
+        );
+        page_fixture.read(large);
+        assert!(page_fixture.place([300, 300]).is_some());
     }
 
     /// A full page of tiles of nine glyphs each.
     fn page_of_nines() -> (PageFixture, Vec<u32>) {
-        let mut drawn = PageFixture::new(1024);
+        let mut page_fixture = PageFixture::new(1024);
         let glyphs: Vec<u32> = (0..144)
-            .map(|_| drawn.place([80, 80]).expect("the page has room"))
+            .map(|_| page_fixture.place([80, 80]).expect("the page has room"))
             .collect();
-        assert_eq!(drawn.page.held().count(), 16, "precondition: a full page");
-        let _ = drawn.next_draw();
-        (drawn, glyphs)
+        assert_eq!(
+            page_fixture.page.held().count(),
+            16,
+            "precondition: a full page"
+        );
+        let _ = page_fixture.next_draw();
+        (page_fixture, glyphs)
     }
 
     /// Reads `count` of the `glyphs` on each tile.
-    fn read_of_each_tile(drawn: &mut PageFixture, glyphs: &[u32], count: u32) {
+    fn read_of_each_tile(page_fixture: &mut PageFixture, glyphs: &[u32], count: u32) {
         let mut of_tile = FxHashMap::<[u32; 2], u32>::default();
         for &glyph in glyphs {
-            let tile = drawn.page.corner(drawn.placed[&glyph].0.tile);
+            let tile = page_fixture.page.corner(page_fixture.placed[&glyph].0.tile);
             let read = of_tile.entry(tile).or_default();
             if *read < count {
                 *read += 1;
-                drawn.read(glyph);
+                page_fixture.read(glyph);
             }
         }
     }
@@ -1402,13 +1465,13 @@ mod tests {
     #[test]
     fn a_tile_read_a_quarter_stays_while_nothing_is_dropped() {
         for (read, packed) in [(3, false), (2, true)] {
-            let (mut drawn, glyphs) = page_of_nines();
+            let (mut page_fixture, glyphs) = page_of_nines();
             for _ in 0..=RECENT_DRAWS {
-                let _ = drawn.next_draw();
+                let _ = page_fixture.next_draw();
             }
-            read_of_each_tile(&mut drawn, &glyphs, read);
-            assert!(!drawn.next_draw(), "nothing was dropped");
-            assert_eq!(drawn.placed.len() < 144, packed, "{read} of 9 read");
+            read_of_each_tile(&mut page_fixture, &glyphs, read);
+            assert!(!page_fixture.next_draw(), "nothing was dropped");
+            assert_eq!(page_fixture.placed.len() < 144, packed, "{read} of 9 read");
         }
     }
 
@@ -1417,16 +1480,20 @@ mod tests {
     /// 15 cells hold cell-sized glyphs to fill the page.
     #[test]
     fn a_tile_read_whole_stays_however_empty() {
-        let mut drawn = PageFixture::new(1024);
+        let mut page_fixture = PageFixture::new(1024);
         let glyphs: Vec<u32> = std::iter::once([10, 10])
             .chain(std::iter::repeat_n([250, 250], 15))
-            .map(|size| drawn.place(size).expect("a cell each"))
+            .map(|size| page_fixture.place(size).expect("a cell each"))
             .collect();
-        assert_eq!(drawn.page.held().count(), 16, "precondition: a full page");
+        assert_eq!(
+            page_fixture.page.held().count(),
+            16,
+            "precondition: a full page"
+        );
         for _ in 0..2 * RECENT_DRAWS {
-            let _ = drawn.next_draw();
+            let _ = page_fixture.next_draw();
             for &glyph in &glyphs {
-                drawn.read(glyph);
+                page_fixture.read(glyph);
             }
         }
     }
@@ -1435,14 +1502,17 @@ mod tests {
     /// one that the frame after drops.
     #[test]
     fn a_smaller_glyph_is_not_held_back_by_a_larger_one() {
-        let (mut drawn, glyphs) = page_of_nines();
-        read_of_each_tile(&mut drawn, &glyphs, 9);
-        assert_eq!(drawn.place([900, 600]), None);
-        assert!(!drawn.next_draw(), "the page is read whole");
-        read_of_each_tile(&mut drawn, &glyphs, 3);
-        assert_eq!(drawn.place([300, 300]), None);
-        assert!(drawn.next_draw(), "a third of each tile takes ten cells");
-        assert!(drawn.place([300, 300]).is_some());
+        let (mut page_fixture, glyphs) = page_of_nines();
+        read_of_each_tile(&mut page_fixture, &glyphs, 9);
+        assert_eq!(page_fixture.place([900, 600]), None);
+        assert!(!page_fixture.next_draw(), "the page is read whole");
+        read_of_each_tile(&mut page_fixture, &glyphs, 3);
+        assert_eq!(page_fixture.place([300, 300]), None);
+        assert!(
+            page_fixture.next_draw(),
+            "a third of each tile takes ten cells"
+        );
+        assert!(page_fixture.place([300, 300]).is_some());
     }
 
     /// The glyphs of a text, by their numbers on the page; one that went is
@@ -1454,13 +1524,15 @@ mod tests {
 
     impl Text {
         /// Draws the glyphs `shown`, and answers how many had to be placed.
-        fn draw(&mut self, drawn: &mut PageFixture, shown: std::ops::Range<usize>) -> usize {
+        fn draw(&mut self, page_fixture: &mut PageFixture, shown: std::ops::Range<usize>) -> usize {
             let mut placed = 0;
             for glyph in &mut self.glyphs[shown] {
                 match *glyph {
-                    Some(held) if drawn.placed.contains_key(&held) => drawn.read(held),
+                    Some(held) if page_fixture.placed.contains_key(&held) => {
+                        page_fixture.read(held);
+                    }
                     _ => {
-                        *glyph = drawn.place([self.side; 2]);
+                        *glyph = page_fixture.place([self.side; 2]);
                         placed += 1;
                     }
                 }
@@ -1509,7 +1581,7 @@ mod tests {
             ("two and a large glyph", &two, true, 3),
             ("ten", &ten, false, 40),
         ] {
-            let mut drawn = PageFixture::new(512);
+            let mut page_fixture = PageFixture::new(512);
             let mut text = Text {
                 glyphs: vec![None; 256],
                 side: 29,
@@ -1518,14 +1590,18 @@ mod tests {
             let rounds = 3 * RECENT_DRAWS as usize / windows.len();
             for round in 0..rounds {
                 for (at, (shared, own)) in windows.iter().enumerate() {
-                    let placed =
-                        text.draw(&mut drawn, shared.clone()) + text.draw(&mut drawn, own.clone());
+                    let placed = text.draw(&mut page_fixture, shared.clone())
+                        + text.draw(&mut page_fixture, own.clone());
                     again += usize::from(round > 0 && placed > 0);
-                    assert!(!large || at == 0 || drawn.place([130, 130]).is_none());
-                    let _ = drawn.next_draw();
+                    assert!(!large || at == 0 || page_fixture.place([130, 130]).is_none());
+                    let _ = page_fixture.next_draw();
                 }
             }
-            assert_eq!(drawn.page.held().count(), 16, "{row}: precondition: full");
+            assert_eq!(
+                page_fixture.page.held().count(),
+                16,
+                "{row}: precondition: full"
+            );
             assert!(again <= most, "{row}: {again} draws placed glyphs again");
         }
     }
@@ -1544,25 +1620,27 @@ mod tests {
     #[test]
     fn windows_that_draw_in_turn_keep_a_large_glyph_each() {
         let windows = [(0..5, [200, 300]), (0..10, [300, 300])];
-        let mut drawn = PageFixture::new(1024);
+        let mut page_fixture = PageFixture::new(1024);
         let mut text = Text {
             glyphs: vec![None; 16],
             side: 250,
         };
-        let _ = text.draw(&mut drawn, 0..16);
-        let _ = drawn.next_draw();
+        let _ = text.draw(&mut page_fixture, 0..16);
+        let _ = page_fixture.next_draw();
         let mut large = [None; 2];
         for round in 0..20 {
             for ((shown, size), large) in windows.iter().zip(&mut large) {
-                let mut placed = text.draw(&mut drawn, shown.clone());
+                let mut placed = text.draw(&mut page_fixture, shown.clone());
                 match *large {
-                    Some(held) if drawn.placed.contains_key(&held) => drawn.read(held),
+                    Some(held) if page_fixture.placed.contains_key(&held) => {
+                        page_fixture.read(held);
+                    }
                     _ => {
-                        *large = drawn.place(*size);
+                        *large = page_fixture.place(*size);
                         placed += 1;
                     }
                 }
-                let owes = drawn.next_draw();
+                let owes = page_fixture.next_draw();
                 if round > 5 {
                     assert_eq!((placed, owes), (0, false), "round {round}: {size:?}");
                 }
@@ -1589,28 +1667,28 @@ mod tests {
     #[test]
     fn a_page_makes_no_place_the_text_has_to_take_back() {
         for (cells, fits) in [(12, true), (13, false)] {
-            let mut drawn = PageFixture::new(1024);
+            let mut page_fixture = PageFixture::new(1024);
             let mut text = Text {
                 glyphs: vec![None; 16],
                 side: 130,
             };
-            let _ = text.draw(&mut drawn, 0..16);
-            let _ = drawn.next_draw();
+            let _ = text.draw(&mut page_fixture, 0..16);
+            let _ = page_fixture.next_draw();
             let mut large = None;
             for frame in 0..8 {
                 // Every fourth cell or so goes unread.
                 let placed: usize = [0..3, 4..7, 8..11, 12..15 + (cells - 12)]
-                    .map(|row| text.draw(&mut drawn, row))
+                    .map(|row| text.draw(&mut page_fixture, row))
                     .iter()
                     .sum();
                 large = match large {
-                    Some(held) if drawn.placed.contains_key(&held) => {
-                        drawn.read(held);
+                    Some(held) if page_fixture.placed.contains_key(&held) => {
+                        page_fixture.read(held);
                         Some(held)
                     }
-                    _ => drawn.place([300, 300]),
+                    _ => page_fixture.place([300, 300]),
                 };
-                let owes = drawn.next_draw();
+                let owes = page_fixture.next_draw();
                 if frame > 1 {
                     assert_eq!((placed, owes), (0, false), "{cells} cells, frame {frame}");
                     assert_eq!(large.is_some(), fits, "{cells} cells, frame {frame}");
@@ -1624,19 +1702,19 @@ mod tests {
     /// opens the next cell.
     #[test]
     fn mixed_glyph_sizes_reuse_open_tiles_without_abandoning_half_empty_cells() {
-        let mut drawn = PageFixture::new(1024);
+        let mut page_fixture = PageFixture::new(1024);
         // Each 140x140 glyph opens a new 256x256 cell, leaving >100px along
         // both axes for smaller glyphs.
         for _ in 0..3 {
-            assert!(drawn.place([140, 140]).is_some());
+            assert!(page_fixture.place([140, 140]).is_some());
         }
         // Six 100x100 glyphs pack into the spare room of the three open cells
         // (at most 3 fit in any single 256x256 cell beside a 140x140 glyph)
         // without allocating a fourth cell.
         for _ in 0..6 {
-            assert!(drawn.place([100, 100]).is_some());
+            assert!(page_fixture.place([100, 100]).is_some());
         }
-        let live_tiles = drawn.page.tiles.iter().flatten().count();
+        let live_tiles = page_fixture.page.tiles.iter().flatten().count();
         assert_eq!(
             live_tiles, 3,
             "smaller glyphs must pack into the three open cells instead of opening a 4th"

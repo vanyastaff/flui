@@ -33,10 +33,10 @@ fn step<'a>(trace: &'a Trace, method: &str) -> Step<'a> {
     step
 }
 
-/// The names of the elements a window `shown` had.
-fn names(trace: &Trace, shown: Option<&WindowEvidence>) -> Vec<String> {
+/// The names of the elements a window `window_evidence` had.
+fn names(trace: &Trace, window_evidence: Option<&WindowEvidence>) -> Vec<String> {
     let tree = trace
-        .tree(shown.expect("the window was looked at"))
+        .tree(window_evidence.expect("the window was looked at"))
         .expect("the tree reads")
         .expect("a tree");
     let nodes = tree.nodes.into_nodes_at_depths();
@@ -302,11 +302,11 @@ fn a_look_is_bounded_as_it_is_taken_and_as_it_is_read() {
     let trace = app.trace(&dir, TraceOptions::new(&dir), &[NOTHING]);
     assert_eq!(app.lock().asked_for, SNAPSHOT_NODES);
 
-    let shown = trace.steps()[0].before.expect("a look");
-    let file = dir.join(shown.tree.as_ref().expect("a tree"));
+    let window_evidence = trace.steps()[0].before.expect("a look");
+    let file = dir.join(window_evidence.tree.as_ref().expect("a tree"));
     std::fs::remove_file(&file).expect("the file was there");
     std::fs::create_dir(&file).expect("a directory of its name");
-    let refused = trace.tree(shown);
+    let refused = trace.tree(window_evidence);
     assert!(
         matches!(refused, Err(Error::Unreadable { .. })),
         "{refused:?}"
@@ -329,9 +329,12 @@ fn an_app_that_moved_on_by_itself_is_shown_as_the_act_found_it() {
         .map(|step| step.command.shown.is_some())
         .collect();
     assert_eq!(has_moved, [true, false, true], "the first look, and news");
-    let red = |shown: Option<&WindowEvidence>| {
-        let shown = shown.expect("a look");
-        let picture = trace.picture(shown).expect("it reads").expect("a picture");
+    let red = |window_evidence: Option<&WindowEvidence>| {
+        let window_evidence = window_evidence.expect("a look");
+        let picture = trace
+            .picture(window_evidence)
+            .expect("it reads")
+            .expect("a picture");
         picture.pixel(0, 0).expect("a pixel")[0]
     };
     let around: Vec<_> = steps
@@ -365,10 +368,13 @@ fn a_look_the_app_refuses_is_not_taken_for_the_last_one() {
     let trace = app.trace(&dir, options, &[NOTHING, busy]);
     let steps = trace.steps();
     assert!(steps[1].result.is_some_and(|result| result.ok.is_some()));
-    for shown in [steps[1].before, steps[1].after()] {
-        let shown = shown.expect("the window it was");
-        assert_eq!(shown.window.to_string(), "w1");
-        assert_eq!((&shown.tree, &shown.picture), (&None, &None));
+    for window_evidence in [steps[1].before, steps[1].after()] {
+        let window_evidence = window_evidence.expect("the window it was");
+        assert_eq!(window_evidence.window.to_string(), "w1");
+        assert_eq!(
+            (&window_evidence.tree, &window_evidence.picture),
+            (&None, &None)
+        );
     }
     let gaps = trace.rows().iter().any(|row| matches!(row, Row::Gap(_)));
     assert!(!gaps, "the trace lost nothing it was given");
@@ -405,8 +411,11 @@ fn an_act_on_a_closed_window_is_shown_in_the_one_that_is_there() {
         Ok(())
     });
     let before = trace.steps().into_iter().map(|step| {
-        let shown = step.before.expect("a look");
-        (shown.window.to_string(), shown.tree.is_some())
+        let window_evidence = step.before.expect("a look");
+        (
+            window_evidence.window.to_string(),
+            window_evidence.tree.is_some(),
+        )
     });
     let expected = ["w2", "w1", "w1"].map(|window| (window.to_owned(), true));
     assert_eq!(before.collect::<Vec<_>>(), expected);
@@ -454,9 +463,12 @@ fn an_app_that_hangs_is_not_looked_at_after() {
     assert!(before.tree.is_some());
     assert!(step.result.is_some_and(|result| result.error.is_some()));
     let next = trace.steps()[1].before;
-    for shown in [step.after(), next] {
-        let shown = shown.expect("the window it was");
-        assert_eq!((shown.window, &shown.tree), (before.window, &None));
+    for window_evidence in [step.after(), next] {
+        let window_evidence = window_evidence.expect("the window it was");
+        assert_eq!(
+            (window_evidence.window, &window_evidence.tree),
+            (before.window, &None)
+        );
     }
 }
 
@@ -505,7 +517,9 @@ fn a_command_in_another_window_is_shown_there() {
         )?;
         Ok(())
     });
-    let window = |shown: Option<&WindowEvidence>| shown.map(|shown| shown.window.to_string());
+    let window = |window_evidence: Option<&WindowEvidence>| {
+        window_evidence.map(|window_evidence| window_evidence.window.to_string())
+    };
     let windows: Vec<_> = trace
         .steps()
         .iter()
@@ -534,9 +548,12 @@ fn a_window_that_gives_no_picture_is_shown_by_its_elements() {
         let options = TraceOptions::new(&dir).keep_captures(keeps);
         let trace = app.trace(&dir, options, &[change]);
         let step = step(&trace, method::ClockSet::NAME);
-        let shown = step.after().expect("a look");
-        assert_eq!(trace.picture(shown).expect("nothing to read"), None);
-        assert!(trace.tree(shown).expect("it reads").is_some());
+        let window_evidence = step.after().expect("a look");
+        assert_eq!(
+            trace.picture(window_evidence).expect("nothing to read"),
+            None
+        );
+        assert!(trace.tree(window_evidence).expect("it reads").is_some());
         let gaps = trace.rows().iter().any(|row| matches!(row, Row::Gap(_)));
         assert!(!gaps, "{name}: nothing was lost");
         assert_eq!(app.lock().pictures > 0, keeps, "{name}");
@@ -551,7 +568,8 @@ fn the_window_that_is_left_is_shown_after_the_other_closed() {
     let closes: Change = |screen| screen.element = 100;
     let trace = App::new().trace(&dir, TraceOptions::new(&dir), &[closes]);
     let step = step(&trace, method::ClockSet::NAME);
-    let windows = [step.before, step.after()].map(|shown| shown.expect("a look").window);
+    let windows =
+        [step.before, step.after()].map(|window_evidence| window_evidence.expect("a look").window);
     assert_eq!(windows.map(|window| window.to_string()), ["w1", "w2"]);
 }
 
@@ -576,9 +594,9 @@ fn a_look_past_the_budget_is_a_gap() {
     for gap in [before, after] {
         assert_eq!((gap.rows, gap.reason), (1, GapReason::EvidenceLost));
     }
-    for shown in [&command.shown, &result.shown] {
-        let shown = shown.as_ref().expect("the window it was");
-        assert_eq!(trace.tree(shown).expect("nothing to read"), None);
+    for window_evidence in [&command.shown, &result.shown] {
+        let window_evidence = window_evidence.as_ref().expect("the window it was");
+        assert_eq!(trace.tree(window_evidence).expect("nothing to read"), None);
     }
     assert_eq!(files(&dir, "json"), 0);
 }

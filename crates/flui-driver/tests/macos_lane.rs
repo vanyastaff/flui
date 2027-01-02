@@ -1315,24 +1315,24 @@ fn input_the_app_would_not_read_as_itself_is_refused_before_any_event() {
 /// the next whole run's release of the same key), and a stroke never posted is not said.
 #[test]
 fn every_input_that_was_posted_is_said_to_the_run() {
-    let said = |delivered: &DeliveryCount| delivered.effect(1).is_some();
+    let said = |delivery_count: &DeliveryCount| delivery_count.effect(1).is_some();
     let no_event = || flui_driver::Error::Lane {
         lane: "macos".into(),
         unavailable: false,
         message: "no event".into(),
     };
     let control = Keystroke::Press(keys::CONTROL, None);
-    let mut delivered = DeliveryCount::default();
+    let mut delivery_count = DeliveryCount::default();
     HeldKeys::new()
-        .deliver(control, &mut delivered, |_, _| Ok(()))
+        .deliver(control, &mut delivery_count, |_, _| Ok(()))
         .expect("posted");
-    assert!(said(&delivered));
-    let mut delivered = DeliveryCount::default();
-    let refused = HeldKeys::new().deliver(control, &mut delivered, |_, _| {
+    assert!(said(&delivery_count));
+    let mut delivery_count = DeliveryCount::default();
+    let refused = HeldKeys::new().deliver(control, &mut delivery_count, |_, _| {
         Err(SendFailure::from(no_event()))
     });
     assert!(refused.is_err());
-    assert!(!said(&delivered));
+    assert!(!said(&delivery_count));
     // A text run posted in part leaves its key down, which the release lets go of.
     let mut keys = HeldKeys::new();
     let run = keys
@@ -1340,12 +1340,12 @@ fn every_input_that_was_posted_is_said_to_the_run() {
         .into_iter()
         .find(|stroke| matches!(stroke, Keystroke::Text(_)))
         .expect("a text run");
-    let mut delivered = DeliveryCount::default();
-    let half = keys.deliver(run, &mut delivered, |_, _| {
+    let mut delivery_count = DeliveryCount::default();
+    let half = keys.deliver(run, &mut delivery_count, |_, _| {
         Err(SendFailure::partly_sent(no_event()))
     });
     assert!(half.is_err());
-    assert!(said(&delivered));
+    assert!(said(&delivery_count));
     assert_eq!(keys.held(), [TEXT_KEY.0], "the run's press is down");
     let mut released = Vec::new();
     keys.release_all(|stroke, _| {
@@ -1379,11 +1379,11 @@ fn every_input_that_was_posted_is_said_to_the_run() {
             to: at(3.5, 3.5),
         })
         .expect("a move");
-    let mut delivered = DeliveryCount::default();
+    let mut delivery_count = DeliveryCount::default();
     pointer
-        .deliver(&moved, &mut delivered, |_| Ok(()))
+        .deliver(&moved, &mut delivery_count, |_| Ok(()))
         .expect("posted");
-    assert!(!said(&delivered), "a move acts on nothing");
+    assert!(!said(&delivery_count), "a move acts on nothing");
     let down = pointer
         .plan(Step::Down {
             device: PointerDevice::Mouse,
@@ -1391,11 +1391,11 @@ fn every_input_that_was_posted_is_said_to_the_run() {
             at: at(3.5, 3.5),
         })
         .expect("a press");
-    let mut delivered = DeliveryCount::default();
+    let mut delivery_count = DeliveryCount::default();
     pointer
-        .deliver(&down, &mut delivered, |_| Ok(()))
+        .deliver(&down, &mut delivery_count, |_| Ok(()))
         .expect("posted");
-    assert!(said(&delivered));
+    assert!(said(&delivery_count));
 }
 
 #[test]

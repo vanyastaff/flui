@@ -45,9 +45,9 @@ pub(crate) fn handed_on(arguments: Vec<OsString>) -> Option<OpenedItems> {
     let (urls, files) = read(arguments, PathConvention::HOST, Path::is_file, |path| {
         std::path::absolute(path).ok()
     });
-    let (opened, overflow) =
+    let (opened_items, overflow) =
         OpenedItems::bounded(urls, files, OpenTarget::Application, Launch::Cold);
-    overflow.is_empty().then_some(opened)
+    overflow.is_empty().then_some(opened_items)
 }
 
 /// The URLs and the files `arguments` open, unbounded.
@@ -244,13 +244,13 @@ mod tests {
         use std::path::PathBuf;
         let path = OsString::from_vec(b"/tmp/caf\xe9.note".to_vec());
         let expected = PathBuf::from(path.clone());
-        let opened = opened_by_arguments(
+        let opened_items = opened_by_arguments(
             [path],
             PathConvention::Unix,
             |candidate| candidate == expected,
             |path| Some(path.to_path_buf()),
         );
-        assert_eq!(opened.files, [OpenedFile::new(expected)]);
-        assert_eq!(opened.urls, Vec::<String>::new());
+        assert_eq!(opened_items.files, [OpenedFile::new(expected)]);
+        assert_eq!(opened_items.urls, Vec::<String>::new());
     }
 }

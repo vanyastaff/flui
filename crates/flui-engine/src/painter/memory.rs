@@ -147,17 +147,17 @@ impl FramePainter {
         // A pass of this frame may have submitted since the draw began, and
         // an entry dropped at insert may be read by it.
         self.sweep_memory();
-        let evicted = self.with_holders(|ledger, holders| {
+        let eviction_result = self.with_holders(|ledger, holders| {
             let held = ledger.read(holders);
             let budget = ledger.budget();
             if held <= budget {
                 return EvictionResult::default();
             }
-            let evicted = evict_to(ledger, holders, budget);
+            let eviction_result = evict_to(ledger, holders, budget);
             note_overrun(ledger, holders);
-            evicted
+            eviction_result
         });
-        if evicted.bytes > 0 {
+        if eviction_result.bytes > 0 {
             self.follow_eviction();
         }
         #[cfg(test)]

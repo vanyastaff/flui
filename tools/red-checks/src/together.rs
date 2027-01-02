@@ -18,7 +18,7 @@ struct ChangedFile {
     whole: String,
     /// As each break leaves it, by the break's number.
     broken: Vec<(usize, String)>,
-    switched: SwitchedFile,
+    switched_file: SwitchedFile,
 }
 
 impl Tree {
@@ -64,17 +64,18 @@ impl Tree {
             files
                 .entry(file)
                 .or_insert_with(|| ChangedFile {
-                    switched: SwitchedFile::of(&whole, &[]),
+                    switched_file: SwitchedFile::of(&whole, &[]),
                     whole,
                     broken: Vec::new(),
                 })
                 .broken
                 .push((number, broken));
         }
-        for changed in files.values_mut() {
-            changed.switched = SwitchedFile::of(&changed.whole, &changed.broken);
+        for changed_file in files.values_mut() {
+            changed_file.switched_file =
+                SwitchedFile::of(&changed_file.whole, &changed_file.broken);
         }
-        files.retain(|_, changed| !changed.switched.held.is_empty());
+        files.retain(|_, changed_file| !changed_file.switched_file.held.is_empty());
         Ok(files)
     }
 
@@ -101,8 +102,8 @@ impl Tree {
             for (file, changed) in files.iter() {
                 let at = self.root.join(file);
                 // One that did not change since the last build is not built again.
-                if std::fs::read_to_string(&at)? != changed.switched.text {
-                    std::fs::write(at, &changed.switched.text)?;
+                if std::fs::read_to_string(&at)? != changed.switched_file.text {
+                    std::fs::write(at, &changed.switched_file.text)?;
                 }
             }
             let build = output(self.cargo(package).args([
@@ -119,11 +120,11 @@ impl Tree {
             let errors = errors(&String::from_utf8_lossy(&build.stdout));
             for (file, bytes) in errors.iter().filter_map(place_of) {
                 let file = file.strip_prefix(&self.root).unwrap_or(&file);
-                let Some(changed) = files.get_mut(file) else {
+                let Some(changed_file) = files.get_mut(file) else {
                     continue;
                 };
-                let at_fault = changed.switched.at_fault(&bytes);
-                changed
+                let at_fault = changed_file.switched_file.at_fault(&bytes);
+                changed_file
                     .broken
                     .retain(|(number, _)| !at_fault.contains(number));
                 fell |= !at_fault.is_empty();
@@ -138,8 +139,9 @@ impl Tree {
                     .collect::<String>(),
                 tail(&build)
             );
-            for changed in files.values_mut() {
-                changed.switched = SwitchedFile::of(&changed.whole, &changed.broken);
+            for changed_file in files.values_mut() {
+                changed_file.switched_file =
+                    SwitchedFile::of(&changed_file.whole, &changed_file.broken);
             }
         }
     }
@@ -153,7 +155,7 @@ impl Tree {
     ) -> Result<Vec<usize>> {
         let mut held: Vec<usize> = files
             .values()
-            .flat_map(|changed| changed.switched.held.iter().copied())
+            .flat_map(|changed_file| changed_file.switched_file.held.iter().copied())
             .collect();
         held.sort_unstable();
         let mut left: Vec<usize> = (0..breaks.len())
@@ -165,8 +167,8 @@ impl Tree {
         let mut tests: Vec<&str> = held.iter().map(|&number| breaks[number].1).collect();
         tests.sort_unstable();
         tests.dedup();
-        let built = TestBuild::of(self, package, &tests)?;
-        let whole = built.run(&filter_of(&tests), None)?;
+        let test_build = TestBuild::of(self, package, &tests)?;
+        let whole = test_build.run(&filter_of(&tests), None)?;
         let fails = String::from_utf8_lossy(&whole.stderr).into_owned();
         for number in held {
             let (named, test) = breaks[number];
@@ -174,7 +176,7 @@ impl Tree {
             let is_disturbed = !whole.status.success()
                 && (fails.split_whitespace()).any(|word| word.rsplit("::").next() == Some(test));
             if !is_disturbed {
-                let run = built.run(&built.filter_of(test), Some(number))?;
+                let run = test_build.run(&test_build.filter_of(test), Some(number))?;
                 let verdict = Verdict::of(&run, package, &named.site, test);
                 if verdict.is_proof() || verdict.is_skipped() {
                     says(number, &verdict);
@@ -202,7 +204,7 @@ struct TestBuild<'a> {
 impl<'a> TestBuild<'a> {
     fn of(tree: &'a Tree, package: &'a Path, tests: &[&str]) -> Result<Self> {
         let known = tree.root.join("target");
-        let mut built = Self {
+        let mut test_build = Self {
             tree,
             package,
             metadata: known.join("red-checks-metadata.json"),
@@ -217,19 +219,22 @@ impl<'a> TestBuild<'a> {
         ];
         let binaries = ["--list-type", "binaries-only", "--message-format", "json"];
         for (file, said) in [
-            (&built.metadata, output(tree.cargo(package).args(metadata))?),
             (
-                &built.binaries,
+                &test_build.metadata,
+                output(tree.cargo(package).args(metadata))?,
+            ),
+            (
+                &test_build.binaries,
                 output(tree.nextest(package, "list").args(binaries))?,
             ),
         ] {
             ensure!(said.status.success(), "{}", tail(&said));
             std::fs::write(file, said.stdout)?;
         }
-        let list = output(built.nextest("list").args(LIST).arg(filter_of(tests)))?;
+        let list = output(test_build.nextest("list").args(LIST).arg(filter_of(tests)))?;
         ensure!(list.status.success(), "{}", tail(&list));
-        built.tests = listed_in(&list);
-        Ok(built)
+        test_build.tests = listed_in(&list);
+        Ok(test_build)
     }
 
     /// Runs what `filter` takes, with the break of that number `on`.

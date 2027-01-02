@@ -32,7 +32,7 @@ pub(in crate::pipeline::owner) struct BoundaryRecord {
     pub(super) painted_in: Option<PaintSerial>,
     pub(super) node: SceneNodeId,
     pub(super) content: Arc<BoundaryContent>,
-    pub(super) placed: SlotPlacement,
+    pub(super) slot_placement: SlotPlacement,
     /// Each node whose own effect layers this content holds, the entries of
     /// those layers, and the origin they were built at: what a
     /// composited-layer update rebuilds; `None` when there are none.
@@ -93,11 +93,11 @@ pub(in crate::pipeline::owner) struct Orphan {
 pub(super) enum RefreshOutcome {
     /// Painted afresh: the record replaces the committed one.
     Repainted(BoundaryRecord),
-    /// The committed record, republished with `content` at `placed`: its
+    /// The committed record, republished with `content` at `slot_placement`: its
     /// node, effect slots, followers and children stay as they are.
     Patched {
         content: Arc<BoundaryContent>,
-        placed: SlotPlacement,
+        slot_placement: SlotPlacement,
     },
 }
 
@@ -113,8 +113,8 @@ impl RefreshOutcome {
     /// Where the boundary's slot puts it.
     pub(super) fn placed_mut(&mut self) -> &mut SlotPlacement {
         match self {
-            Self::Repainted(record) => &mut record.placed,
-            Self::Patched { placed, .. } => placed,
+            Self::Repainted(record) => &mut record.slot_placement,
+            Self::Patched { slot_placement, .. } => slot_placement,
         }
     }
 }
@@ -184,7 +184,7 @@ pub(in crate::pipeline::owner) struct StagedScene {
     /// records it dropped (`None`).
     pub(super) records: FxHashMap<RenderId, Option<RefreshOutcome>>,
     /// New placements of records the pass kept.
-    pub(super) placed: FxHashMap<RenderId, SlotPlacement>,
+    pub(super) slot_placements: FxHashMap<RenderId, SlotPlacement>,
     /// Records the residue scan found owing a paint.
     pub(super) stale: Vec<RenderId>,
     /// Records whose reach a boundary served alone below them made stale.
@@ -243,7 +243,7 @@ impl PipelineOwner {
         let staged = self.staged_scene.take()?;
         let StagedScene {
             mut records,
-            mut placed,
+            mut slot_placements,
             mut stale,
             reach_stale,
             frame,
@@ -282,12 +282,15 @@ impl PipelineOwner {
                     let replaced = self.boundary_records.insert(id, record);
                     self.let_go_of_record(replaced);
                 }
-                Some(RefreshOutcome::Patched { content, placed }) => {
+                Some(RefreshOutcome::Patched {
+                    content,
+                    slot_placement,
+                }) => {
                     if let Some(record) = self.boundary_records.get_mut(&id) {
                         self.settled_tracks
                             .came_into_view(Some(&record.content), &content);
                         record.content = content;
-                        record.placed = placed;
+                        record.slot_placement = slot_placement;
                     }
                 }
                 None => {
@@ -297,9 +300,9 @@ impl PipelineOwner {
                 }
             }
         }
-        for (id, placed) in placed.drain() {
+        for (id, placed) in slot_placements.drain() {
             if let Some(record) = self.boundary_records.get_mut(&id) {
-                record.placed = placed;
+                record.slot_placement = placed;
             }
         }
         for id in stale.drain(..) {
@@ -314,7 +317,7 @@ impl PipelineOwner {
         }
         let previous_orphans = std::mem::replace(&mut self.orphans, orphans);
         if let Some(scratch) = self.paint_scratch.as_mut() {
-            scratch.recycle_staged(records, placed, stale, previous_orphans);
+            scratch.recycle_staged(records, slot_placements, stale, previous_orphans);
         }
         // A patch with a frame, or one that retired the scene of a root that
         // left, retired every abandoned node it could still find.
@@ -378,7 +381,7 @@ impl PipelineOwner {
     pub(super) fn discard_staged(&mut self, staged: StagedScene, writer: &mut SceneWriter<'_>) {
         let StagedScene {
             mut records,
-            placed,
+            slot_placements,
             stale,
             orphans,
             frame_content,
@@ -387,16 +390,19 @@ impl PipelineOwner {
         if let Some(content) = frame_content {
             writer.discard(content);
         }
-        for mut refreshed in records.drain().filter_map(|(_, refreshed)| refreshed) {
-            if let RefreshOutcome::Repainted(ref mut record) = refreshed
+        for mut refresh_outcome in records
+            .drain()
+            .filter_map(|(_, refresh_outcome)| refresh_outcome)
+        {
+            if let RefreshOutcome::Repainted(ref mut record) = refresh_outcome
                 && let Some(scratch) = self.paint_scratch.as_mut()
             {
                 scratch.composer.reuse_lists(record);
             }
-            writer.discard(refreshed.into_content());
+            writer.discard(refresh_outcome.into_content());
         }
         if let Some(scratch) = self.paint_scratch.as_mut() {
-            scratch.recycle_staged(records, placed, stale, orphans);
+            scratch.recycle_staged(records, slot_placements, stale, orphans);
         }
     }
 

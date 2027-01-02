@@ -90,16 +90,16 @@ pub trait AppHandler: 'static {
 
     /// The operating system opened URLs or files with the application: a
     /// link, a custom-scheme URL, a document, at launch or while it runs.
-    /// `opened` is bounded already ([`OpenedItems::bounded`]; the host logs what
+    /// `opened_items` is bounded already ([`OpenedItems::bounded`]; the host logs what
     /// that dropped); what it carries is
     /// still untrusted text, which the UI runtime parses and admits
     /// (`UiRuntime::open_url`). Reported in order with the other reports, so
     /// one the operating system gives at launch is heard right after `ready`
     /// returns; of those that wait for the handler at once, the first
     /// sixteen are kept and a later one is dropped with a warning.
-    fn opened(&self, owner: &OwnerPlatform, opened: OpenedItems);
+    fn opened(&self, owner: &OwnerPlatform, opened_items: OpenedItems);
 
-    /// The links of `opened` the application does not open, and why, asked
+    /// The links of `opened_items` the application does not open, and why, asked
     /// as a host that keeps one instance answers a later launch whose links
     /// they are: the later process says so and ends as a failure (ADR-0339
     /// §7). [`opened`](Self::opened) follows with the whole of it, where the
@@ -108,7 +108,11 @@ pub trait AppHandler: 'static {
     /// The answer opens nothing, waits for nothing and calls none of the
     /// application's callbacks: it can be asked while another of these
     /// methods runs, a handler inside a modal loop included.
-    fn refused_links(&self, owner: &OwnerPlatform, opened: &OpenedItems) -> Option<RefusedLinks>;
+    fn refused_links(
+        &self,
+        owner: &OwnerPlatform,
+        opened_items: &OpenedItems,
+    ) -> Option<RefusedLinks>;
 
     /// A phase of the user's session ending (log off, restart, shut down),
     /// possibly inside a nested native loop. The answer to

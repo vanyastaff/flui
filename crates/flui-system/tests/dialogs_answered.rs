@@ -128,12 +128,12 @@ impl Desk {
             .expect("the dialogs keep their questions")
     }
 
-    fn asked(&self) -> Option<PendingQuestion> {
+    fn pending_question(&self) -> Option<PendingQuestion> {
         self.asks().open_in(self.window)
     }
 
     fn number(&self) -> QuestionNumber {
-        self.asked().expect("a question is open").number
+        self.pending_question().expect("a question is open").number
     }
 
     /// Sends `reply` without giving the owner a turn.
@@ -199,10 +199,13 @@ fn a_client_answers_a_question_the_system_is_not_asked() {
     let system = ScriptedFileDialogs::new();
     let mut desk = Desk::over(system.clone());
     let outcome = land(desk.files.open(png()));
-    let asked = desk.asked().expect("the window asks");
-    assert!(!asked.shown && asked.answerable, "{asked:?}");
-    let Question::Open(question) = &asked.question else {
-        panic!("an open question: {asked:?}");
+    let pending_question = desk.pending_question().expect("the window asks");
+    assert!(
+        !pending_question.shown && pending_question.answerable,
+        "{pending_question:?}"
+    );
+    let Question::Open(question) = &pending_question.question else {
+        panic!("an open question: {pending_question:?}");
     };
     assert_eq!(question.title.as_deref(), Some("Choose a picture"));
     assert_eq!(question.filters[0].extensions, ["png"]);
@@ -212,12 +215,12 @@ fn a_client_answers_a_question_the_system_is_not_asked() {
     assert_eq!(picked(&outcome).first().contents(), Some(&b"bytes"[..]));
     assert_eq!(system.requests(), [], "the system was not asked");
     let window = desk.host.window().id();
-    assert_eq!(desk.asked(), None);
+    assert_eq!(desk.pending_question(), None);
     assert_eq!(
         *desk.agent.heard.borrow(),
         [
-            (window, QuestionChange::Asked(asked.number)),
-            (window, QuestionChange::Ended(asked.number))
+            (window, QuestionChange::Asked(pending_question.number)),
+            (window, QuestionChange::Ended(pending_question.number))
         ]
     );
 }
@@ -405,8 +408,8 @@ fn a_question_the_system_shows_is_answered_and_taken_down() {
     desk.agent.takes.set(false);
     let outcome = land(desk.files.open(png()));
     assert!(
-        desk.asked()
-            .is_some_and(|asked| asked.shown && asked.answerable)
+        desk.pending_question()
+            .is_some_and(|pending_question| pending_question.shown && pending_question.answerable)
     );
     assert_eq!(system.requests().len(), 1);
     assert_eq!(
@@ -544,8 +547,8 @@ fn a_question_whose_dialog_stands_is_the_persons() {
     desk.agent.takes.set(false);
     let outcome = land(desk.files.open(png()));
     assert!(
-        desk.asked()
-            .is_some_and(|asked| asked.shown && !asked.answerable)
+        desk.pending_question()
+            .is_some_and(|pending_question| pending_question.shown && !pending_question.answerable)
     );
     assert_eq!(desk.reply(Reply::Cancelled), Err(ReplyRefused::TheSystems));
     assert!(outcome.borrow().is_none());
@@ -591,7 +594,7 @@ fn a_backend_that_panics_as_a_question_is_handed_over_ends_it() {
     let outcome = land(desk.files.open(png()));
     let (asks, window) = (desk.asks(), desk.host.window().id());
     assert!(catch(|| asks.show(window)).is_err());
-    assert_eq!(desk.asked(), None);
+    assert_eq!(desk.pending_question(), None);
     turn(&mut desk.host);
     assert_eq!(
         *outcome.borrow(),
@@ -609,9 +612,9 @@ fn a_dialog_opened_as_another_is_answered_is_the_next_question() {
     first.on_complete(move |_| *into.borrow_mut() = Some(files.save(SaveRequest::new())));
     let number = desk.number();
     assert_eq!(desk.reply(Reply::Cancelled), Ok(ReplyOutcome::default()));
-    let asked = desk.asked().expect("the window asks again");
-    assert!(matches!(asked.question, Question::Save(_)));
-    assert_ne!(asked.number, number);
+    let pending_question = desk.pending_question().expect("the window asks again");
+    assert!(matches!(pending_question.question, Question::Save(_)));
+    assert_ne!(pending_question.number, number);
 }
 
 /// A client that answers and goes has answered: neither the system nor the application hears that
@@ -703,9 +706,15 @@ fn a_question_the_person_answered_is_not_answered_again() {
     let mut desk = Desk::over(backend);
     desk.agent.takes.set(false);
     let _outcome = land(desk.files.open(png()));
-    assert!(desk.asked().is_some_and(|asked| asked.answerable));
+    assert!(
+        desk.pending_question()
+            .is_some_and(|pending_question| pending_question.answerable)
+    );
     chosen.set(true);
-    assert!(desk.asked().is_some_and(|asked| !asked.answerable));
+    assert!(
+        desk.pending_question()
+            .is_some_and(|pending_question| !pending_question.answerable)
+    );
     assert_eq!(desk.reply(Reply::Cancelled), Err(ReplyRefused::TheSystems));
 }
 

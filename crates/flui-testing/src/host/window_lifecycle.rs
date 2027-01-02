@@ -27,7 +27,7 @@ use super::window::HeadlessWindow;
 use super::window_control::{install_window_control, register_close_requests};
 use super::{HeadlessHost, HeadlessWindowId, HostWindow};
 use crate::a11y::A11yTree;
-use crate::text_store_host::RecordingTextStoreHost;
+use flui_platform::testing::RecordingTextStoreHost;
 
 impl HeadlessHost {
     /// The recording text store backend of a particular presentation.
