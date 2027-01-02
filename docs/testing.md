@@ -1471,9 +1471,9 @@ frame, the mount included, is `UiRuntime::pump` on a virtual `ManualClock`, and 
 reads render objects by their type.
 
 `flui_testing::host::HeadlessHost` is the frame tier under it: a non-singleton, sleep-free host
-whose `pump(dt)` runs the same frame transaction a platform runner drives. A test reaches it
-directly only for a host case the tester cannot reach yet, since ADR-0400 makes it private
-([gaps](gaps.md#accepted-adr-sections-not-built-yet)).
+whose `pump(dt)` runs the same frame transaction a platform runner drives. ADR-0400 keeps it
+public as the bench of the runtime and platform contracts, while widget and application tests
+drive `Tester` ([gaps](gaps.md#accepted-adr-sections-not-built-yet)).
 
 ```rust,ignore
 let mut host = HeadlessHost::new(HeadlessWindow::new(800, 600));
@@ -1520,7 +1520,7 @@ deadline-driven recognizer's verdict is part of the script, not of how the test
 process happened to be scheduled.
 
 ```rust,ignore
-laid.replay(&PointerScript::long_press(at, Duration::from_millis(600)));
+host.run_script(&PointerScript::long_press(at, Duration::from_millis(600)));
 host.run_script(&PointerScript::fling(from, to));
 ```
 
@@ -1877,7 +1877,7 @@ reported once rather than every frame, the text of a caught panic that
 `flui_log::testing::capture`:
 
 ```rust,ignore
-let (laid, log) = capture(|| harness::pump_widget(root, harness::screen()));
+let (_t, log) = capture(|| Tester::mount(root));
 assert!(!log.is_empty(), "vacuous-pass guard: the frame must have logged something");
 assert_eq!(log.count_containing("unbounded main axis declares"), 1, "{log}");
 ```

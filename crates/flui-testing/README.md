@@ -67,7 +67,7 @@ so a test-only API never has to be smuggled into a shipped crate behind a
 **Dependency rule.** Runtime and framework crates may take a *development*
 edge into this crate and nothing more; a normal edge would link the test
 driver into production binaries. No crate below it takes one, and
-`flui-widgets` forbids reaching it (`reach-forbid`). The
+`flui-widgets` forbids reaching it (`reach-forbid`).
 
 ## Checking an interaction
 

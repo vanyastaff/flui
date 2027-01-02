@@ -10,8 +10,7 @@
   [ADR-0241](../../../adr/ADR-0241-driver-trace-format.md),
   [ADR-0242](../../../adr/ADR-0242-typed-inspect-and-tracing-conventions.md),
   [ADR-0400](../../../adr/ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
-  (a test is written through `Tester`; the plan is
-  [testing-platform](../testing-platform/tasks.md))
+  (a test is written through `Tester`)
 - **Base:** `main` @ `0afed8f`.
 - **Names:** the methods, tiers and tools here are spelled as
   [ADR-0403](../../../adr/ADR-0403-a-protocol-method-is-named-for-its-subject-or-its-instrument.md)
