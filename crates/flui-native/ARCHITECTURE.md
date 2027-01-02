@@ -2563,11 +2563,20 @@ method's, so Escape cancels the composition first. A key the application
 handles has its default prevented, so the browser does not also type it into
 the surface.
 
-The textarea belongs to the canvas's focus area: it is named on the canvas's
-claim (`EditorSlot`), focus moving between the two is not a window focus
+The text-input host belongs to the canvas's focus area: it is named on the canvas's
+claim (`EditorSlot`), focus moving between the canvas and an element of it is not a window focus
 change, its keys reach the window through the canvas's key route
 (`CanvasKeys`), focusing the canvas forwards focus to it, and detaching gives
 focus back to the canvas.
+
+Beside the textarea the host holds a form with a transparent `<input>` over
+each field that names an `Autofill` (`text::web::autofill`, ADR-0647), which a
+password manager reads and fills. An input lies between the pointer and the
+canvas: its pointer events are dispatched to the canvas again, so every
+listener of the canvas hears them there. While such a field is focused its
+store is served through its input, as through the semantics host's element
+(`FocusedField`), and the input holds the field's own text, a password in
+clear, where the store reads out bullets of the same length.
 
 A mobile browser shows its keyboard only for an element focused inside the
 handler of a tap, and iOS Safari zooms the page into a focused field whose

@@ -79,7 +79,7 @@ pub use storage::{CommitBarrier, CopyHold, MemoryStorage, ReadHold, RunId, Write
 
 mod text_store_host;
 
-pub use text_store_host::{RecordingTextStoreHost, StoreHostCall};
+pub use text_store_host::{RecordingAutofill, RecordingTextStoreHost, StoreHostCall};
 
 #[cfg(target_os = "linux")]
 pub mod xvfb;
