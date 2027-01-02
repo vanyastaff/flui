@@ -490,10 +490,14 @@ use flui_platform::{
 #[cfg(windows)]
 use windows::Win32::{
     Foundation::{
-        DRAGDROP_S_DROP, DV_E_FORMATETC, GlobalFree, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM,
+        DRAGDROP_S_DROP, DV_E_FORMATETC, GlobalFree, HGLOBAL, HWND, LPARAM, LRESULT, S_FALSE,
+        WPARAM,
     },
     System::{
-        Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, TYMED_HGLOBAL},
+        Com::{
+            DVASPECT_CONTENT, FORMATETC, IDataObject, IStream, STATFLAG_NONAME, STATSTG, STGMEDIUM,
+            STREAM_SEEK_SET, TYMED_HGLOBAL, TYMED_ISTREAM,
+        },
         DataExchange::{GetClipboardFormatNameW, RegisterClipboardFormatW},
         Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
         Ole::{
@@ -1503,6 +1507,10 @@ fn native_of(format: u16) -> Option<NativeFormat> {
     }
 }
 
+/// The storage media FLUI can read from a foreign `IDataObject`.
+#[cfg(windows)]
+const READABLE_TYMEDS: u32 = (TYMED_HGLOBAL.0 | TYMED_ISTREAM.0) as u32;
+
 /// The `FORMATETC` asking for `format` in global memory.
 #[cfg(windows)]
 const fn global_format(format: u16) -> FORMATETC {
@@ -1512,6 +1520,18 @@ const fn global_format(format: u16) -> FORMATETC {
         dwAspect: DVASPECT_CONTENT.0,
         lindex: -1,
         tymed: TYMED_HGLOBAL.0 as u32,
+    }
+}
+
+/// The `FORMATETC` asking for `format` in global memory or a COM `IStream`.
+#[cfg(windows)]
+const fn readable_format(format: u16) -> FORMATETC {
+    FORMATETC {
+        cfFormat: format,
+        ptd: std::ptr::null_mut(),
+        dwAspect: DVASPECT_CONTENT.0,
+        lindex: -1,
+        tymed: READABLE_TYMEDS,
     }
 }
 
@@ -1548,7 +1568,7 @@ fn describe(object: &IDataObject) -> Vec<(NativeFormat, RepresentationDescriptor
                 // SAFETY: an enumerated target device is the caller's to free.
                 unsafe { windows::Win32::System::Com::CoTaskMemFree(Some(entry.ptd.cast())) };
             }
-            if entry.tymed & (TYMED_HGLOBAL.0 as u32) == 0 {
+            if entry.tymed & READABLE_TYMEDS == 0 {
                 continue;
             }
             if let Some(native) = native_of(entry.cfFormat)
@@ -1614,19 +1634,29 @@ impl Medium {
     /// The object's refusal, or COM's when its thread cannot be called.
     fn of(object: &IDataObject, native: &NativeFormat) -> windows_core::Result<Self> {
         let format = clipboard_format(native).ok_or(DV_E_FORMATETC)?;
-        let request = global_format(format);
+        let request = readable_format(format);
         // SAFETY: `request` is a live, fully initialized `FORMATETC`; the
         // medium returned is the caller's, which `Drop` releases once.
         unsafe { object.GetData(&raw const request) }.map(Self)
     }
 
-    /// A copy of the bytes it holds in global memory, refused past `limits`.
+    /// A copy of the bytes it holds in global memory or an `IStream`, refused past `limits`.
     fn bytes(&self, limits: TransferLimits) -> Result<Vec<u8>, TransferError> {
-        if self.0.tymed != TYMED_HGLOBAL.0 as u32 {
-            return Err(TransferError::SourceGone);
+        match self.0.tymed {
+            tymed if tymed == TYMED_HGLOBAL.0 as u32 => {
+                // SAFETY: a `TYMED_HGLOBAL` medium's union holds its global handle.
+                read_global(unsafe { self.0.u.hGlobal }, limits)
+            }
+            tymed if tymed == TYMED_ISTREAM.0 as u32 => {
+                // SAFETY: a `TYMED_ISTREAM` medium's union holds `ManuallyDrop<Option<IStream>>`.
+                let stream = unsafe { &*self.0.u.pstm };
+                let Some(stream) = stream.as_ref() else {
+                    return Err(TransferError::SourceGone);
+                };
+                read_stream(stream, limits)
+            }
+            _ => Err(TransferError::SourceGone),
         }
-        // SAFETY: a `TYMED_HGLOBAL` medium's union holds its global handle.
-        read_global(unsafe { self.0.u.hGlobal }, limits)
     }
 }
 
@@ -1653,6 +1683,92 @@ fn read_global(global: HGLOBAL, limits: TransferLimits) -> Result<Vec<u8>, Trans
         let bytes = std::slice::from_raw_parts(pointer.cast::<u8>(), size).to_vec();
         let _ = GlobalUnlock(global);
         Ok(bytes)
+    }
+}
+
+/// Read an `IStream`'s bytes in bounded chunks, refusing streams whose declared
+/// or actual size exceeds `limits`.
+#[cfg(windows)]
+fn read_stream(stream: &IStream, limits: TransferLimits) -> Result<Vec<u8>, TransferError> {
+    const CHUNK_SIZE: usize = 16 * 1024;
+    let mut stat = STATSTG::default();
+    // SAFETY: `stream` is live and `stat` is a writable stack local.
+    if unsafe { stream.Stat(&raw mut stat, STATFLAG_NONAME) }.is_ok() {
+        limits.enforce(stat.cbSize)?;
+    }
+    // Rewind seekable streams to start; non-seekable streams return `E_NOTIMPL` and read from
+    // their current position.
+    // SAFETY: `stream` is live and `plibNewPosition` is `None`.
+    let _ = unsafe { stream.Seek(0, STREAM_SEEK_SET, None) };
+
+    let mut bytes = Vec::new();
+    let mut chunk = [0_u8; CHUNK_SIZE];
+    loop {
+        let mut read = 0_u32;
+        // SAFETY: `chunk` is writable for `CHUNK_SIZE` bytes and `read` is a live local.
+        let hr = unsafe {
+            stream.Read(
+                chunk.as_mut_ptr().cast(),
+                u32::try_from(CHUNK_SIZE).expect("BUG: CHUNK_SIZE fits in u32"),
+                Some(&raw mut read),
+            )
+        };
+        if hr.is_err() {
+            return Err(TransferError::SourceGone);
+        }
+        let count = usize::try_from(read).unwrap_or(CHUNK_SIZE).min(CHUNK_SIZE);
+        if count == 0 {
+            break;
+        }
+        let next_len = bytes.len().saturating_add(count);
+        limits.enforce(u64::try_from(next_len).unwrap_or(u64::MAX))?;
+        bytes.extend_from_slice(&chunk[..count]);
+        if hr == S_FALSE {
+            break;
+        }
+    }
+    Ok(bytes)
+}
+
+#[cfg(all(test, windows))]
+mod istream_tests {
+    use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
+
+    use super::{read_stream, write_global};
+    use flui_platform::transfer::{TransferError, TransferLimits};
+
+    #[test]
+    fn read_stream_reads_hglobal_backed_istream_and_enforces_limits() {
+        let payload = b"hello from TYMED_ISTREAM";
+        let global = write_global(payload).expect("allocate HGLOBAL");
+        // SAFETY: `global` is a movable `HGLOBAL` transferred to the stream (`fDeleteOnRelease = true`).
+        let stream = unsafe { CreateStreamOnHGlobal(global, true) }.expect("create IStream");
+
+        // Advance past the start to confirm `read_stream` rewinds seekable streams.
+        let mut scratch = [0_u8; 5];
+        let mut skipped = 0_u32;
+        // SAFETY: `scratch` and `skipped` are valid stack locals.
+        let _ = unsafe { stream.Read(scratch.as_mut_ptr().cast(), 5, Some(&raw mut skipped)) };
+
+        let got = read_stream(&stream, TransferLimits::default()).expect("read full stream");
+        assert_eq!(got, payload);
+
+        let refused = read_stream(&stream, TransferLimits::default().with_max_bytes(8));
+        assert!(
+            matches!(refused, Err(TransferError::TooLarge { .. })),
+            "oversized IStream must be refused by TransferLimits, got {refused:?}"
+        );
+    }
+
+    #[test]
+    fn read_stream_handles_empty_stream() {
+        use windows::Win32::Foundation::HGLOBAL;
+
+        // SAFETY: `HGLOBAL::default()` asks `CreateStreamOnHGlobal` to allocate an empty stream.
+        let stream =
+            unsafe { CreateStreamOnHGlobal(HGLOBAL::default(), true) }.expect("empty stream");
+        let got = read_stream(&stream, TransferLimits::default()).expect("read empty stream");
+        assert_eq!(got, [] as [u8; 0]);
     }
 }
 

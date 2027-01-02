@@ -7,7 +7,7 @@
 //! payload is retained.
 
 use crate::owner::panic_boundary::{AfterPanic, contain_os_entry, os_entry};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -27,13 +27,14 @@ use windows::Win32::{
     Graphics::Gdi::ScreenToClient,
     System::{
         Com::{
-            DATADIR_GET, DVASPECT_CONTENT, FORMATETC, IAdviseSink, IDataObject, IDataObject_Impl,
-            IEnumFORMATETC, IEnumFORMATETC_Impl, IEnumSTATDATA, STGMEDIUM, STGMEDIUM_0,
-            TYMED_HGLOBAL,
+            CLSCTX_INPROC_SERVER, CoCreateInstance, DATADIR_GET, DVASPECT_CONTENT, FORMATETC,
+            IAdviseSink, IDataObject, IDataObject_Impl, IEnumFORMATETC, IEnumFORMATETC_Impl,
+            IEnumSTATDATA, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
         },
         Ole::{DROPEFFECT, DROPEFFECT_NONE, IDropSource_Impl, IDropTarget_Impl},
         SystemServices::MODIFIERKEYS_FLAGS,
     },
+    UI::Shell::{CLSID_DragDropHelper, IDropTargetHelper},
 };
 use windows_core::{BOOL, HRESULT, Ref};
 
@@ -161,6 +162,8 @@ pub(super) struct TargetState {
     /// The offer of the drag over the window, and what its source
     /// permitted at the last event.
     over: Cell<Option<(DataTransferId, TransferActions)>>,
+    /// Windows Shell drag-image helper (`CLSID_DragDropHelper`), lazily created on this STA thread.
+    drop_helper: OnceCell<Option<IDropTargetHelper>>,
 }
 
 /// One format a [`SourceData`] serves.
@@ -443,6 +446,7 @@ impl WindowDropTarget {
                 scale: window.scale.clone(),
                 revoked: Cell::new(false),
                 over: Cell::new(None),
+                drop_helper: OnceCell::new(),
             })),
         }
     }
@@ -460,6 +464,7 @@ impl WindowDropTarget {
                 scale: state.scale.clone(),
                 revoked: Cell::new(false),
                 over: Cell::new(None),
+                drop_helper: OnceCell::new(),
             })),
         })
     }
@@ -533,14 +538,30 @@ impl TargetState {
             .map_or(DROPEFFECT_NONE, |action| DROPEFFECT(effect_bits(action)))
     }
 
+    /// Lazily obtain the Shell `IDropTargetHelper` on this window's STA thread so native drag
+    /// previews (thumbnails and effect badges) remain visible over FLUI windows.
+    fn helper(&self) -> Option<&IDropTargetHelper> {
+        self.drop_helper
+            .get_or_init(|| {
+                // SAFETY: `CLSID_DragDropHelper` is an in-proc Shell COM class created on this
+                // window's STA thread; failure degrades gracefully to no shell drag image.
+                unsafe { CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER) }.ok()
+            })
+            .as_ref()
+    }
+
     /// The drag left the window (or its window is going): the offer is
     /// left and retired.
     fn leave(&self) {
-        if let Some((id, _)) = self.over.take()
-            && self.transfer.is_live(id)
-        {
-            self.dispatch(|_| Some(DragDropEvent::Exited { id }), None);
-            self.transfer.close_offer(id);
+        if let Some((id, _)) = self.over.take() {
+            if let Some(helper) = self.helper() {
+                // SAFETY: called on the target's STA thread matching a prior `DragEnter`.
+                let _ = unsafe { helper.DragLeave() };
+            }
+            if self.transfer.is_live(id) {
+                self.dispatch(|_| Some(DragDropEvent::Exited { id }), None);
+                self.transfer.close_offer(id);
+            }
         }
     }
 }
@@ -572,6 +593,7 @@ impl IDropTarget_Impl for WindowDropTarget_Impl {
                 return Ok(());
             };
             let offered = describe(&object);
+            let helper_object = object.clone();
             let offer = state.transfer.open_offer(object, offered);
             let id = offer.id();
             state.over.set(Some((id, allowed)));
@@ -588,6 +610,21 @@ impl IDropTarget_Impl for WindowDropTarget_Impl {
             // The window may have been left (or closed) from inside its callback.
             if state.over.get().is_some_and(|(over, _)| over == id) {
                 *effect = state.answer(id, allowed);
+                if let Some(helper) = state.helper() {
+                    let pt = POINT {
+                        x: point.x,
+                        y: point.y,
+                    };
+                    // SAFETY: `helper`, `hwnd`, and `helper_object` are live on this STA thread.
+                    let _ = unsafe {
+                        helper.DragEnter(
+                            state.window.hwnd(),
+                            &helper_object,
+                            &raw const pt,
+                            *effect,
+                        )
+                    };
+                }
             }
             Ok(())
         })
@@ -628,6 +665,14 @@ impl IDropTarget_Impl for WindowDropTarget_Impl {
             );
             if state.over.get().is_some_and(|(over, _)| over == id) {
                 *effect = state.answer(id, allowed);
+                if let Some(helper) = state.helper() {
+                    let pt = POINT {
+                        x: point.x,
+                        y: point.y,
+                    };
+                    // SAFETY: `helper` is live on this STA thread.
+                    let _ = unsafe { helper.DragOver(&raw const pt, *effect) };
+                }
             }
             Ok(())
         })
@@ -643,7 +688,7 @@ impl IDropTarget_Impl for WindowDropTarget_Impl {
 
     fn Drop(
         &self,
-        _data: Ref<'_, IDataObject>,
+        data: Ref<'_, IDataObject>,
         _keys: MODIFIERKEYS_FLAGS,
         point: &POINTL,
         effect: *mut DROPEFFECT,
@@ -670,6 +715,16 @@ impl IDropTarget_Impl for WindowDropTarget_Impl {
             // The offer stays open until the target concludes it.
             state.over.set(None);
             let dropped = DROPEFFECT(effect_bits(action));
+            if let Some(helper) = state.helper()
+                && let Some(object) = data.cloned()
+            {
+                let pt = POINT {
+                    x: point.x,
+                    y: point.y,
+                };
+                // SAFETY: `helper` and `object` are live on this STA thread.
+                let _ = unsafe { helper.Drop(&object, &raw const pt, dropped) };
+            }
             let source = state.transfer.begin_drop(id, dropped);
             state.dispatch(
                 |position| {
