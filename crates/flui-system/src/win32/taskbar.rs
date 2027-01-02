@@ -166,9 +166,24 @@ pub(crate) trait TaskbarSystem: 'static {
     fn unwatch(&self, owner: Owner);
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ShownBadge {
+    #[default]
+    Unset,
+    Shown(Option<u64>),
+}
+
+/// Last progress and badge state confirmed accepted by Explorer for one button.
+#[derive(Default)]
+struct ShownButtonState {
+    progress: Cell<Option<(TBPFLAG, Option<u64>)>>,
+    count: Cell<ShownBadge>,
+}
+
 /// A window whose button shows the entry.
 struct Button {
     owner: Owner,
+    shown: Rc<ShownButtonState>,
     _watch: WindowCloseWatch,
 }
 
@@ -229,46 +244,52 @@ impl TaskbarButtons {
                 buttons.forget(id);
             }
         });
+        let shown = Rc::new(ShownButtonState::default());
         let replaced = self.buttons.borrow_mut().insert(
             id,
             Button {
                 owner,
+                shown: Rc::clone(&shown),
                 _watch: watch,
             },
         );
         drop(replaced);
-        show_on(system, owner, self.state.get());
+        show_on(system, owner, &shown, self.state.get());
     }
 
     /// Show `state` on every button. With no button the taskbar is not
     /// reached: a window added later shows the state it finds.
     fn show(&self, state: EntryState) {
         self.state.set(state);
-        let owners: Vec<Owner> = self
+        let targets: Vec<(Owner, Rc<ShownButtonState>)> = self
             .buttons
             .borrow()
             .values()
-            .map(|button| button.owner)
+            .map(|button| (button.owner, Rc::clone(&button.shown)))
             .collect();
-        if owners.is_empty() {
+        if targets.is_empty() {
             return;
         }
         let Some(system) = self.system() else {
             return;
         };
-        for owner in owners {
-            show_on(system, owner, state);
+        for (owner, shown) in targets {
+            show_on(system, owner, &shown, state);
         }
     }
 
     /// `owner`'s button was made, or made again: show the entry on it.
     pub(super) fn button_created(&self, owner: Owner) {
-        let known = self
-            .buttons
-            .try_borrow()
-            .is_ok_and(|buttons| buttons.values().any(|button| button.owner == owner));
-        if let (true, Some(system)) = (known, self.system()) {
-            show_on(system, owner, self.state.get());
+        let shown = self.buttons.try_borrow().ok().and_then(|buttons| {
+            buttons
+                .values()
+                .find(|button| button.owner == owner)
+                .map(|button| Rc::clone(&button.shown))
+        });
+        if let (Some(shown), Some(system)) = (shown, self.system()) {
+            shown.progress.set(None);
+            shown.count.set(ShownBadge::Unset);
+            show_on(system, owner, &shown, self.state.get());
         }
     }
 
@@ -293,12 +314,29 @@ impl Drop for TaskbarButtons {
     }
 }
 
-/// Show `state` on `owner`'s button. A button not made yet refuses; it is
-/// shown again when the taskbar makes it.
-fn show_on(system: &dyn TaskbarSystem, owner: Owner, state: EntryState) {
+/// Show `state` on `owner`'s button, skipping redundant progress or badge RPCs
+/// when that component is already confirmed shown. A button not made yet
+/// refuses; it is shown again when the taskbar makes it.
+fn show_on(system: &dyn TaskbarSystem, owner: Owner, shown: &ShownButtonState, state: EntryState) {
     let (flag, value) = progress_call(state.progress);
-    let progressed = system.progress(owner, flag, value);
-    let badged = system.badge(owner, state.count);
+    let progressed = if shown.progress.get() == Some((flag, value)) {
+        Ok(())
+    } else {
+        let result = system.progress(owner, flag, value);
+        if result.is_ok() {
+            shown.progress.set(Some((flag, value)));
+        }
+        result
+    };
+    let badged = if shown.count.get() == ShownBadge::Shown(state.count) {
+        Ok(())
+    } else {
+        let result = system.badge(owner, state.count);
+        if result.is_ok() {
+            shown.count.set(ShownBadge::Shown(state.count));
+        }
+        result
+    };
     if let Err(code) = progressed.and(badged) {
         tracing::debug!(code, "the taskbar button took no change yet");
     }
@@ -777,5 +815,29 @@ mod tests {
         // `chain_on` must use the cached `DefSubclassProc` without reading `reference`.
         let result = super::chain_on((HWND::default(), WM_NULL, WPARAM(0), LPARAM(0), 1, 0xDEAD));
         assert_eq!(result, LRESULT(0));
+    }
+
+    #[test]
+    fn progress_ticks_with_unchanged_badge_skip_badge_updates() {
+        let (buttons, calls, made) = buttons();
+        made.set(true);
+        let (window, _closer) = win32_window(0x42);
+        let taskbar = WindowsTaskbar::new(Rc::clone(&buttons), Some(&window));
+        let quarter = Fraction::try_new(0.25).expect("a fraction");
+        let half = Fraction::try_new(0.50).expect("a fraction");
+        taskbar.show(EntryState::new(Progress::Done(quarter), Some(7)));
+        calls.borrow_mut().clear();
+
+        // Changing progress while count stays Some(7) emits Progress only, not Badge.
+        taskbar.show(EntryState::new(Progress::Done(half), Some(7)));
+        assert_eq!(
+            *calls.borrow(),
+            [TaskbarCall::Progress(TBPF_NORMAL, Some(5_000))]
+        );
+        calls.borrow_mut().clear();
+
+        // Identical state emits neither Progress nor Badge.
+        taskbar.show(EntryState::new(Progress::Done(half), Some(7)));
+        assert!(calls.borrow().is_empty());
     }
 }

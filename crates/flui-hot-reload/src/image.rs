@@ -100,19 +100,28 @@ impl MappedImage {
     }
 }
 
-/// The code of one mapped image, as a build owner keeps it (ADR-0394 §2), with the images mapped
-/// up to it. An address of an image mapped after it is in none of them, so
-/// it reads as current: its code is newer than this image's, and adopting it here would take it
-/// back.
+/// The code of one mapped image, as a build owner keeps it (ADR-0394 §2), with the sorted executable
+/// ranges of all images mapped strictly before it. An address of an image mapped after it is in none
+/// of them, so it reads as current: its code is newer than this image's, and adopting it here would
+/// take it back.
 struct LentImage {
     image: Rc<MappedImage>,
-    mapped: Vec<Rc<MappedImage>>,
+    prior_code: Box<[Range<usize>]>,
+}
+
+impl LentImage {
+    fn holds_prior(&self, address: usize) -> bool {
+        let idx = self
+            .prior_code
+            .partition_point(|range| range.start <= address);
+        idx > 0 && address < self.prior_code[idx - 1].end
+    }
 }
 
 impl ImageCode for LentImage {
     fn is_current(&self, code: CodeAddress) -> bool {
         // An address in no image is the development dylib's, whose code no reload replaces.
-        self.image.holds(code) || !self.mapped.iter().any(|image| image.holds(code))
+        self.image.holds(code) || !self.holds_prior(code.get())
     }
 
     fn adopter(&self, view: &'static str) -> Option<Adopter> {
