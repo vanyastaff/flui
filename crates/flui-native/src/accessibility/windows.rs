@@ -271,13 +271,16 @@ impl WindowsAccessibility {
     /// Run `change` on the adapter, unless it is taken out, and raise the
     /// events the change queued.
     ///
-    /// The adapter is put back first: a UIA event handler can re-enter.
+    /// The adapter is put back before raising events (and on unwind via a
+    /// drop guard) so a panic never permanently drops the UIA adapter while
+    /// `is_active()` stays `true`.
     fn with_adapter(&self, change: impl FnOnce(&mut Adapter) -> Option<QueuedEvents>) {
-        let Some(mut adapter) = self.adapter.take() else {
+        let Some(adapter) = self.adapter.take() else {
             return;
         };
-        let events = change(&mut adapter);
-        self.put_back(adapter);
+        let mut guard = std::mem::DropGuard::new(adapter, |adapter| self.put_back(adapter));
+        let events = change(&mut guard);
+        drop(guard);
         if let Some(events) = events {
             events.raise();
         }

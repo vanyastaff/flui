@@ -328,7 +328,12 @@ impl WindowsWindow {
 
                 // Position window to cover entire monitor. The size limits do not
                 // apply: a fullscreen window covers its monitor whatever they say.
+                // Reset via DropGuard so a panic in `tracing::warn!` or a reentrant
+                // message never leaves `limits_waived` stuck `true`.
                 ctx.limits_waived.set(true);
+                let waive_guard = std::mem::DropGuard::new(&ctx.limits_waived, |flag| {
+                    flag.set(false);
+                });
                 if let Err(error) = SetWindowPos(
                     hwnd,
                     Some(HWND_TOP),
@@ -340,7 +345,7 @@ impl WindowsWindow {
                 ) {
                     tracing::warn!(handle = ?hwnd, ?error, "SetWindowPos (enter fullscreen) failed");
                 }
-                ctx.limits_waived.set(false);
+                drop(waive_guard);
                 ctx.mode.set(NativeMode::Fullscreen { restore_bounds });
                 if IsWindowVisible(hwnd).as_bool() {
                     mark_fullscreen_window(hwnd, true);

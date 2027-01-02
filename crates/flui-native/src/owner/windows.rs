@@ -630,6 +630,12 @@ pub(crate) trait ClassWindows: OpenWindows + std::fmt::Debug {
         None
     }
 
+    /// Settle any expired DRR compositor boost at `now`, returning the next
+    /// instant to wake if an unheld boost is still within its active window.
+    fn boost_idle_deadline(&self, _now: web_time::Instant) -> Option<web_time::Instant> {
+        None
+    }
+
     /// The loop ends: lets go of every open window's handler, then closes each window. No
     /// handler hears `closed`, which only a close delivers.
     fn release(&self);
@@ -1478,10 +1484,12 @@ impl WindowsLoop {
             // A deadline is served by a frame, so it wakes the loop once a
             // window can start one.
             let first = armed.and_then(|_| self.windows.first_frame_hold(&held));
+            let boost_deadline = self.windows.boost_idle_deadline(web_time::Instant::now());
             let next_deadline = deadline_wake(armed, first)
                 .into_iter()
                 .chain(turn_armed)
                 .chain(held.iter().map(HeldPaint::until))
+                .chain(boost_deadline)
                 .chain(
                     preferences
                         .as_ref()

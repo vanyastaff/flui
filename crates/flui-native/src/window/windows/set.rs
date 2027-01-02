@@ -228,9 +228,6 @@ impl ClassWindows for WindowSet {
     }
 
     fn first_frame_hold(&self, held: &[HeldPaint]) -> Option<FrameHold> {
-        if held.is_empty() {
-            self.boost.on_idle(Instant::now());
-        }
         self.open
             .walk()
             .map(|window| {
@@ -239,6 +236,11 @@ impl ClassWindows for WindowSet {
                     .map_or(FrameHold::Free, |paint| FrameHold::Until(paint.until()))
             })
             .min()
+    }
+
+    fn boost_idle_deadline(&self, now: Instant) -> Option<Instant> {
+        self.boost.on_idle(now);
+        self.boost.idle_deadline()
     }
 
     /// A window holds its set, so the set lets go of its windows here or never. Every handler

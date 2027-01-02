@@ -70,6 +70,16 @@ impl CompositorBoost {
         })
     }
 
+    /// Next instant at which an active unheld boost should be checked for idle
+    /// settle; `None` when not boosted or while an interaction hold is active.
+    pub(crate) fn idle_deadline(&self) -> Option<Instant> {
+        if !self.boosted || self.holds > 0 {
+            return None;
+        }
+        self.last_frame
+            .map(|previous| previous + ACTIVE_FRAME_WINDOW)
+    }
+
     /// Drop any active boost unconditionally (platform teardown).
     pub(crate) fn release(&mut self) -> Option<bool> {
         self.holds = 0;
@@ -133,6 +143,10 @@ impl CompositorBoostController {
         self.apply(|state| state.on_idle(now));
     }
 
+    pub(crate) fn idle_deadline(&self) -> Option<Instant> {
+        self.state.get().idle_deadline()
+    }
+
     fn apply(&self, step: impl FnOnce(&mut CompositorBoost) -> Option<bool>) {
         let mut state = self.state.get();
         let change = step(&mut state);
@@ -179,14 +193,17 @@ mod tests {
         let t2 = t1 + Duration::from_millis(8);
         assert_eq!(boost.note_frame(t2), Some(true));
         assert!(boost.is_boosted());
+        assert_eq!(boost.idle_deadline(), Some(t2 + ACTIVE_FRAME_WINDOW));
         let t3 = t2 + Duration::from_millis(8);
         assert_eq!(boost.note_frame(t3), None);
+        assert_eq!(boost.idle_deadline(), Some(t3 + ACTIVE_FRAME_WINDOW));
         assert_eq!(boost.on_idle(t3 + Duration::from_millis(30)), None);
 
         // Once the active window elapses without new frames, boost drops once.
         let idle = t3 + ACTIVE_FRAME_WINDOW;
         assert_eq!(boost.on_idle(idle), Some(false));
         assert!(!boost.is_boosted());
+        assert_eq!(boost.idle_deadline(), None);
         assert_eq!(boost.on_idle(idle + Duration::from_secs(1)), None);
     }
 

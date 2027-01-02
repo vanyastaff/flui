@@ -300,7 +300,7 @@ struct Mailbox<P: OwnedPlayback> {
 
 struct Slot<P> {
     pending: Option<P>,
-    cancelled: Option<WindowIdentity>,
+    cancelled: smallvec::SmallVec<[WindowIdentity; 4]>,
     closed: bool,
 }
 
@@ -321,7 +321,7 @@ impl<P: OwnedPlayback> Mailbox<P> {
         Self {
             slot: CrossThreadMutex::new(Slot {
                 pending: None,
-                cancelled: None,
+                cancelled: smallvec::SmallVec::new(),
                 closed: false,
             }),
             ready: CrossThreadCondvar::new(),
@@ -335,12 +335,8 @@ impl<P: OwnedPlayback> Mailbox<P> {
         if slot.closed {
             return Err(playback);
         }
-        if slot
-            .cancelled
-            .is_some_and(|cancelled| playback.belongs_to(cancelled))
-        {
-            slot.cancelled = None;
-        }
+        slot.cancelled
+            .retain(|cancelled| !playback.belongs_to(*cancelled));
         let replaced = slot.pending.replace(playback);
         drop(slot);
         self.ready.notify_all();
@@ -361,7 +357,9 @@ impl<P: OwnedPlayback> Mailbox<P> {
         {
             slot.pending = None;
         }
-        slot.cancelled = Some(window);
+        if !slot.cancelled.contains(&window) {
+            slot.cancelled.push(window);
+        }
         drop(slot);
         self.ready.notify_all();
     }
@@ -376,7 +374,7 @@ impl<P: OwnedPlayback> Mailbox<P> {
     fn take(&self, until: Option<Instant>) -> MailboxContents<P> {
         let mut slot = self.slot.lock();
         loop {
-            if let Some(window) = slot.cancelled.take() {
+            if let Some(window) = slot.cancelled.pop() {
                 return MailboxContents::Cancelled(window);
             }
             if let Some(playback) = slot.pending.take() {
@@ -388,7 +386,7 @@ impl<P: OwnedPlayback> Mailbox<P> {
             match until {
                 Some(until) => {
                     if self.ready.wait_until(&mut slot, until) == WaitEnd::TimedOut {
-                        if let Some(window) = slot.cancelled.take() {
+                        if let Some(window) = slot.cancelled.pop() {
                             return MailboxContents::Cancelled(window);
                         }
                         return slot

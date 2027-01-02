@@ -137,8 +137,13 @@ impl WindowContext {
             let _made_none = self.show_icon(hwnd, None);
         });
         // A modal loop the window ran ends with it, though its end message
-        // never comes: its timer stops and the thread's code no longer asks
-        // it again.
+        // never comes: its timer stops, any DRR boost hold it acquired is
+        // released, and the thread's code no longer asks it again.
+        if self.in_size_move.replace(false)
+            && let Some(windows) = self.windows.upgrade()
+        {
+            windows.boost.end_hold(web_time::Instant::now());
+        }
         failure.contain(|| self.modal_pacing.abandon());
         // While the window and its callbacks still exist: what the input
         // holds of the window ends as cancelled and its touchpad viewport is
