@@ -572,42 +572,49 @@ unsafe extern "system" fn button_procedure(
 fn button_message(call: SubclassCall) -> LRESULT {
     let (window, message, wparam, lparam, _, reference) = call;
     let raw = reference as *mut Watching;
-    // SAFETY: the reference data is the live box `watch` installed with
-    // this subclass, on this thread, until it is freed below or by
-    // `unwatch`, each of which first removes the subclass.
-    let Some(watching) = (unsafe { raw.as_ref() }) else {
-        return LRESULT(0);
+    // Copy out the needed fields and drop the `&Watching` borrow before any
+    // STA COM call (`button_created`) that may pump messages and run `unwatch`.
+    let (subclassing, buttons) = {
+        // SAFETY: the reference data is the live box `watch` installed with
+        // this subclass, on this thread, until it is freed below or by
+        // `unwatch`, each of which first removes the subclass.
+        let Some(watching) = (unsafe { raw.as_ref() }) else {
+            return LRESULT(0);
+        };
+        let buttons = (message == watching.button_created).then(|| watching.buttons.upgrade());
+        (watching.subclassing, buttons.flatten())
     };
-    let subclassing = watching.subclassing;
-    if message == watching.button_created
-        && let Some(buttons) = watching.buttons.upgrade()
+    if let Some(buttons) = buttons
         && let Some(owner) = std::num::NonZeroIsize::new(window.0 as isize)
     {
         buttons.button_created(Owner(owner));
     }
     if message == WM_NCDESTROY {
-        // SAFETY: removes this subclass, then frees its box once, the last
-        // use of it; the calls it chains through were copied out first.
+        // SAFETY: removes this subclass first and frees `raw` only when THIS
+        // call actually removed it, preventing double-free if `unwatch`
+        // already freed it during a reentrant message.
         unsafe {
-            let _ = (subclassing.remove)(window, Some(button_procedure), SUBCLASS);
-            drop(Box::from_raw(raw));
+            let removed = (subclassing.remove)(window, Some(button_procedure), SUBCLASS);
+            if removed.as_bool() {
+                drop(Box::from_raw(raw));
+            }
         }
     }
     // SAFETY: the rest of the window's chain, with the arguments given.
     unsafe { (subclassing.default)(window, message, wparam, lparam) }
 }
 
-/// After a panic in [`button_message`], the rest of the window's chain: the
-/// box is still the subclass's, since freeing it is the work's last step
-/// and runs nothing that panics.
+/// After a panic in [`button_message`], the rest of the window's chain: uses
+/// the process-cached `DefSubclassProc` rather than dereferencing `reference`,
+/// which may already have been freed by `WM_NCDESTROY` or reentrant `unwatch`.
 fn chain_on(call: SubclassCall) -> LRESULT {
-    let (window, message, wparam, lparam, _, reference) = call;
-    // SAFETY: as in `button_message`: the live box of this subclass.
-    let Some(watching) = (unsafe { (reference as *const Watching).as_ref() }) else {
+    let (window, message, wparam, lparam, _, _) = call;
+    let Ok(subclassing) = Subclassing::load() else {
         return LRESULT(0);
     };
-    // SAFETY: the rest of the window's chain, with the arguments given.
-    unsafe { (watching.subclassing.default)(window, message, wparam, lparam) }
+    // SAFETY: `subclassing.default` is the cached `DefSubclassProc` for the
+    // process; called with the original subclass arguments.
+    unsafe { (subclassing.default)(window, message, wparam, lparam) }
 }
 
 #[cfg(test)]
@@ -759,5 +766,16 @@ mod tests {
             taskbar.honours(),
             TaskbarCapabilities::new(false, false, false, false)
         );
+    }
+
+    #[test]
+    fn chain_on_does_not_dereference_freed_subclass_reference() {
+        use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::WM_NULL;
+
+        // Pass an intentionally invalid/dangling `reference` pointer (0xDEAD):
+        // `chain_on` must use the cached `DefSubclassProc` without reading `reference`.
+        let result = super::chain_on((HWND::default(), WM_NULL, WPARAM(0), LPARAM(0), 1, 0xDEAD));
+        assert_eq!(result, LRESULT(0));
     }
 }

@@ -1456,10 +1456,11 @@ impl WindowProc {
                 // A window without a sizing border is held to its size limits
                 // here; the system does it for one that has one.
                 WM_WINDOWPOSCHANGING => {
-                    if let Some(ctx) = ctx {
+                    if let Some(ctx) = ctx
+                        && let Some(pending) = (lparam.0 as *mut WINDOWPOS).as_mut()
+                    {
                         // SAFETY: for this message `lParam` is the address of a
-                        // `WINDOWPOS` the system owns for the call.
-                        let pending = &mut *(lparam.0 as *mut WINDOWPOS);
+                        // `WINDOWPOS` the system owns for the call (null-checked above).
                         ctx.clamp_pending_size(hwnd, pending);
                         // A window kept below the others goes back under them
                         // whenever something would raise it (an activation, a
@@ -1568,10 +1569,11 @@ impl WindowProc {
                 }
 
                 WM_GETMINMAXINFO => {
-                    if let Some(ctx) = ctx {
+                    if let Some(ctx) = ctx
+                        && let Some(info) = (lparam.0 as *mut MINMAXINFO).as_mut()
+                    {
                         // SAFETY: for this message `lParam` is the address of a
-                        // `MINMAXINFO` the system owns for the call.
-                        let info = &mut *(lparam.0 as *mut MINMAXINFO);
+                        // `MINMAXINFO` the system owns for the call (null-checked above).
                         ctx.fill_min_max_info(hwnd, info);
                         LRESULT(0)
                     } else {
@@ -1605,9 +1607,12 @@ impl WindowProc {
                     let maximized = IsZoomed(hwnd).as_bool();
                     // SAFETY: with a nonzero `wParam`, `lParam` points at the
                     // `NCCALCSIZE_PARAMS` the system owns for this call, valid
-                    // and writable until the message returns; the default
-                    // procedure reads and writes it before this does.
+                    // and writable until the message returns (null-checked to
+                    // guard against a sender that breaks that contract).
                     let params = lparam.0 as *mut NCCALCSIZE_PARAMS;
+                    if params.is_null() {
+                        return Some(DefWindowProcW(hwnd, msg, wparam, lparam));
+                    }
                     let proposed_rect = (*params).rgrc[0];
                     let answer = DefWindowProcW(hwnd, msg, wparam, lparam);
                     let defaulted = edges((*params).rgrc[0]);

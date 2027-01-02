@@ -19,7 +19,9 @@ use std::sync::Arc;
 use flui_platform::capability::{Resolver, WindowRef};
 use flui_platform::{SystemFailure, Unsupported, UnsupportedReason};
 use windows::Win32::Foundation::{FreeLibrary, HMODULE, HWND, LPARAM};
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Controls::{
     TASKDIALOG_BUTTON, TASKDIALOG_COMMON_BUTTON_FLAGS, TASKDIALOGCONFIG, TASKDIALOGCONFIG_0,
@@ -283,14 +285,16 @@ struct LoadedComCtl32 {
 }
 
 impl LoadedComCtl32 {
-    /// Load `comctl32.dll` honoring the process's Side-by-Side activation context and resolve
-    /// `TaskDialogIndirect`, which is exported only by Common Controls v6.
+    /// Load `comctl32.dll` from `System32` (honoring the process's Side-by-Side
+    /// activation context for Common Controls v6 without searching CWD or the
+    /// application directory) and resolve `TaskDialogIndirect`.
     fn try_load() -> Option<Self> {
-        // SAFETY: `w!("comctl32.dll")` is a static NUL-terminated UTF-16 literal. `LoadLibraryW`
-        // honors the active WinSxS manifest so v6 is resolved when manifested, while v5.82 lacks
-        // `TaskDialogIndirect` and returns `None` from `GetProcAddress`.
+        // SAFETY: `w!("comctl32.dll")` is a static NUL-terminated UTF-16 literal.
+        // `LOAD_LIBRARY_SEARCH_SYSTEM32` prevents DLL planting from CWD/app-dir while still
+        // honoring an active WinSxS v6 manifest; v5.82 lacks `TaskDialogIndirect` and returns
+        // `None` from `GetProcAddress`.
         unsafe {
-            let module = LoadLibraryW(w!("comctl32.dll"))
+            let module = LoadLibraryExW(w!("comctl32.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
                 .ok()
                 .filter(|handle| !handle.is_invalid())?;
             let Some(raw) =
