@@ -503,20 +503,29 @@ impl TraceWriter {
             }
         }
         let t_ms = self.millis(now);
-        events
-            .iter()
-            .map(|event| match event {
-                Event::RecordingRow(record) => self.input_row(record),
-                Event::RecordingNativeLine(native) => self.native_line(native),
+        let mut rows_batch: Vec<u8> = Vec::new();
+        let mut input_batch: Vec<u8> = Vec::new();
+        let mut belonged = Vec::with_capacity(events.len());
+        for event in events {
+            let owned = match event {
+                Event::RecordingRow(record) => self.append_input_row(record, &mut input_batch),
+                Event::RecordingNativeLine(native) => {
+                    self.flush_input_batch(&mut input_batch);
+                    self.native_line(native)
+                }
                 other => {
-                    self.event_row(other, t_ms);
+                    self.append_event_row(other, t_ms, &mut rows_batch);
                     false
                 }
-            })
-            .collect()
+            };
+            belonged.push(owned);
+        }
+        self.flush_input_batch(&mut input_batch);
+        self.flush_rows_batch(&mut rows_batch);
+        belonged
     }
 
-    fn input_row(&mut self, event: &RecordEvent) -> bool {
+    fn append_input_row(&mut self, event: &RecordEvent, batch: &mut Vec<u8>) -> bool {
         let Some(recorder) = self.recorder.as_mut() else {
             return false;
         };
@@ -527,12 +536,38 @@ impl TraceWriter {
             if matches!(event.row, input_recording::Row::End { .. }) {
                 recorder.ended = true;
             }
-            let written = line(&event.row)
-                .map_err(io::Error::other)
-                .and_then(|bytes| recorder.input.write_all(&bytes));
-            self.keep_failure(written);
+            if self.failure.is_none()
+                && let Err(error) = append_line(&event.row, batch)
+            {
+                self.flush_input_batch(batch);
+                self.keep_failure(Err(io::Error::other(error)));
+            }
         }
         true
+    }
+
+    fn flush_input_batch(&mut self, batch: &mut Vec<u8>) {
+        if batch.is_empty() {
+            return;
+        }
+        let bytes = std::mem::take(batch);
+        if self.failure.is_none()
+            && let Some(recorder) = self.recorder.as_mut()
+        {
+            let written = recorder.input.write_all(&bytes);
+            self.keep_failure(written);
+        }
+    }
+
+    fn flush_rows_batch(&mut self, batch: &mut Vec<u8>) {
+        if batch.is_empty() {
+            return;
+        }
+        let bytes = std::mem::take(batch);
+        if self.failure.is_none() {
+            let written = self.rows.write_all(&bytes);
+            self.keep_failure(written);
+        }
     }
 
     fn native_line(&mut self, event: &RecordNativeEvent) -> bool {
@@ -549,7 +584,10 @@ impl TraceWriter {
         true
     }
 
-    fn event_row(&mut self, event: &Event, t_ms: u64) {
+    fn append_event_row(&mut self, event: &Event, t_ms: u64, batch: &mut Vec<u8>) {
+        if self.failure.is_some() {
+            return;
+        }
         let Ok(mut value) = serde_json::to_value(event) else {
             return;
         };
@@ -565,7 +603,11 @@ impl TraceWriter {
             .as_object_mut()
             .and_then(|fields| fields.remove("params"))
             .unwrap_or(Value::Null);
-        self.write_row(&Row::Event(EventRow { t_ms, name, params }));
+        let row = Row::Event(EventRow { t_ms, name, params });
+        if let Err(error) = append_line(&row, batch) {
+            self.flush_rows_batch(batch);
+            self.keep_failure(Err(io::Error::other(error)));
+        }
     }
 
     /// Keep `image` as evidence of the command being run, or count it in that command's `gap`
@@ -800,11 +842,23 @@ impl TraceWriter {
 
 /// `value` as one line, its newline included.
 fn line(value: &impl Serialize) -> Result<Vec<u8>> {
-    let mut bytes = serde_json::to_vec(value).map_err(|error| Error::Protocol {
-        message: format!("a trace row did not serialize: {error}"),
-    })?;
-    bytes.push(b'\n');
+    let mut bytes = Vec::new();
+    append_line(value, &mut bytes)?;
     Ok(bytes)
+}
+
+/// Appends `value` as one JSON line (newline included) onto `out`, rolling back any partial bytes
+/// on a serialization error.
+fn append_line(value: &impl Serialize, out: &mut Vec<u8>) -> Result<()> {
+    let start = out.len();
+    if let Err(error) = serde_json::to_writer(&mut *out, value) {
+        out.truncate(start);
+        return Err(Error::Protocol {
+            message: format!("a trace row did not serialize: {error}"),
+        });
+    }
+    out.push(b'\n');
+    Ok(())
 }
 
 /// A file made at `path`, which must not be there: one that is (another's, or a link) fails with
