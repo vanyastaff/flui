@@ -137,6 +137,8 @@ mod image_profile;
 mod inline_boxes;
 #[path = "ktx2_decode.rs"]
 mod ktx2_decode;
+#[path = "laid_out_text.rs"]
+mod laid_out_text;
 #[path = "line_mesh.rs"]
 mod line_mesh;
 #[path = "logical_anchors.rs"]

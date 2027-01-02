@@ -33,6 +33,10 @@ use crate::owner::InputOutcome;
 /// a damaged stream for a whole one.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "nearly every record is an input, so a box would cost an allocation for each and save nothing"
+)]
 pub enum InputRecord {
     /// One unit of host input the runtime applied.
     Input(InputRow),

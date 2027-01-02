@@ -1554,7 +1554,7 @@ impl UiRuntime {
     }
 
     /// Note the request of the frame about to be delivered to `presentation_id`
-    /// (`HostInput::Frame`): that frame samples resampled motion at its vsync, on
+    /// (`HostInput::Frame`): that frame follows a finger to its vsync, on
     /// the event timeline, instead of at the frame clock's own reading.
     ///
     /// This is where a [`HostInput::Frame`](crate::HostInput::Frame) is

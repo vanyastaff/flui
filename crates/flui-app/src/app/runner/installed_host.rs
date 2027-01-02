@@ -681,6 +681,9 @@ impl OwnerEffects for HostState {
                     first.contain(super::main_window::drive_main_window);
                 }
             }
+            if turn_recovery == RecoveryState::Healthy && !first.is_held() {
+                first.contain(super::host::answer_settled_waits);
+            }
         }
         first.resume();
     }

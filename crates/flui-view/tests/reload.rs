@@ -324,7 +324,7 @@ fn an_adopted_element_keeps_its_state_and_its_allocation() {
     let mut element = StatefulElement::new(Rc::clone(&view), StatefulBehavior::new());
     let mut owner = BuildOwner::new();
     element.mount(None, 3, &mut owner.element_owner_mut());
-    let element = ElementKind::Stateful(Box::new(element));
+    let element = ElementKind::from_stateful(Box::new(element));
     let (at, lifecycle) = (address(&element), element.lifecycle());
 
     let Adoption::Adopted(adopted) = adopt::<StatefulElement<Counter>>(element) else {
@@ -337,13 +337,8 @@ fn an_adopted_element_keeps_its_state_and_its_allocation() {
         2,
         "the view is neither copied nor dropped"
     );
-    let ElementKind::Stateful(adopted) = adopted else {
-        panic!(
-            "stored in its family's variant, not {}",
-            adopted.variant_name()
-        );
-    };
-    let adopted: Box<dyn Any> = adopted;
+    assert_eq!(adopted.variant_name(), "StatefulElement");
+    let adopted: Box<dyn Any> = adopted.into_boxed();
     let adopted = adopted
         .downcast::<StatefulElement<Counter>>()
         .expect("the element's type");

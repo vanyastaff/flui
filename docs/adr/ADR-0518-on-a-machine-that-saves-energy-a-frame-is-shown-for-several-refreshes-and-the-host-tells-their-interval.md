@@ -7,6 +7,8 @@
 - **Supersedes:** [ADR-0236](ADR-0236-display-snapshot-and-refresh-period.md) decision 6 only, for which value the
   runtime's consumers read (the refresh period of the window's display); that it is one value, kept with the
   presentation, stands
+- **Superseded-by:** [ADR-0648](ADR-0648-a-finger-is-drawn-where-it-was-five-milliseconds-before-the-frame.md) for the
+  window of the pointer resampler in §5 only
 - **Related:** [ADR-0514](ADR-0514-a-windows-frame-starts-as-late-before-its-refresh-as-its-frames-allow.md) (when a
   frame starts, here before the refresh it is for and not before the next one),
   [ADR-0347](ADR-0347-a-frame-request-carries-the-hosts-frame-times-and-reports-that-name-their-frame.md) (the request

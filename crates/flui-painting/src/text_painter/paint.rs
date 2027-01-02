@@ -13,26 +13,39 @@ use flui_foundation::geometry::{Offset, Rect};
 
 use super::decoration::{self, Fills, Pass, RuledStretch};
 use super::footprint::Footprint;
-use super::{TextLayoutCache, TextPainter, built_once};
+use super::{LaidOutText, TextLayoutCache, TextPainter, built_once};
 use crate::canvas::{Canvas, Outline};
-use crate::display_list::{DamageExtent, PlacedFills, ShapedParagraph, UNFILLED};
+use crate::display_list::{DamageExtent, PlacedFills, ShapedParagraph};
 use crate::styling::Color;
 use crate::text_layout::drawn_fill;
 
 impl TextPainter {
-    /// The cached layout a cursor query reads.
-    ///
-    /// # Panics
-    ///
-    /// Panics if [`layout`](super::TextPainter::layout) has not been called.
+    /// Returns the committed [`LaidOutText`] witness, panicking with a diagnostic
+    /// naming `query` if `layout()` has not run.
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
     #[expect(clippy::panic, reason = "documented precondition: layout() runs first")]
-    pub(super) fn laid_out(&self, query: &str) -> &TextLayoutCache {
-        self.layout_cache.as_ref().unwrap_or_else(|| {
-            panic!(
-                "BUG: TextPainter::layout() must be called before {query}() — it reads the cached \
+    fn report_unlaid_out(&self, query: &str) -> ! {
+        match (self.text.is_none(), query) {
+            (true, "paint") => panic!(
+                "BUG: TextPainter.text must be set before paint(): TextPainter::layout() requires \
+                 text to be set, and paint() requires layout() to have run first"
+            ),
+            _ => panic!(
+                "BUG: TextPainter::layout() must be called before {query}(): it reads the cached \
                  layout that layout() populates"
-            )
-        })
+            ),
+        }
+    }
+
+    #[inline]
+    #[track_caller]
+    pub(super) fn expect_laid_out(&self, query: &str) -> LaidOutText<'_> {
+        match self.as_laid_out() {
+            Some(laid) => laid,
+            None => self.report_unlaid_out(query),
+        }
     }
 
     /// The glyphs [`Self::paint`] draws, for a caller that sets them along a line or under a halo of
@@ -45,10 +58,7 @@ impl TextPainter {
     /// called.
     #[must_use]
     pub fn shaped(&self) -> Arc<ShapedParagraph> {
-        let cache = self.laid_out("shaped");
-        Arc::clone(built_once(&cache.paragraph, || {
-            cache.layout.painted(&cache.fills)
-        }))
+        self.expect_laid_out("shaped").shaped()
     }
 
     // ===== Cursor and Selection =====
@@ -72,8 +82,8 @@ impl TextPainter {
     /// called.
     #[must_use]
     pub fn offset_for_caret(&self, position: TextPosition) -> Offset<f64> {
-        let cache = self.laid_out("offset_for_caret");
-        cache.layout.caret(position)
+        self.expect_laid_out("offset_for_caret")
+            .offset_for_caret(position)
     }
 
     /// Returns the text position for a screen offset: the grapheme boundary
@@ -85,8 +95,8 @@ impl TextPainter {
     /// called.
     #[must_use]
     pub fn position_for_offset(&self, offset: Offset<f64>) -> TextPosition {
-        let cache = self.laid_out("position_for_offset");
-        cache.layout.position_at(offset)
+        self.expect_laid_out("position_for_offset")
+            .position_for_offset(offset)
     }
 
     /// The line the caret at `position` is painted on: at a soft wrap the one
@@ -98,7 +108,7 @@ impl TextPainter {
     /// called.
     #[must_use]
     pub fn line_of(&self, position: TextPosition) -> usize {
-        self.laid_out("line_of").layout.line_of(position)
+        self.expect_laid_out("line_of").line_of(position)
     }
 
     /// Where line `line` is and which text it holds, `None` past the last
@@ -110,7 +120,7 @@ impl TextPainter {
     /// called.
     #[must_use]
     pub fn line_bounds(&self, line: usize) -> Option<TextLineBounds> {
-        self.laid_out("line_bounds").layout.line_bounds(line)
+        self.expect_laid_out("line_bounds").line_bounds(line)
     }
 
     /// The lines whose boxes reach into `top..bottom` of the painted box:
@@ -122,8 +132,7 @@ impl TextPainter {
     /// called.
     #[must_use]
     pub fn lines_between(&self, top: f64, bottom: f64) -> Range<usize> {
-        self.laid_out("lines_between")
-            .layout
+        self.expect_laid_out("lines_between")
             .lines_between(top, bottom)
     }
 
@@ -135,7 +144,7 @@ impl TextPainter {
     /// called.
     #[must_use]
     pub fn line_metrics(&self) -> Vec<LineMetrics> {
-        self.laid_out("line_metrics").layout.line_metrics()
+        self.expect_laid_out("line_metrics").line_metrics()
     }
 
     /// Returns each kept line's runs of one direction, in logical order,
@@ -149,7 +158,7 @@ impl TextPainter {
     /// called.
     #[must_use]
     pub fn line_layouts(&self) -> &[TextLineLayout] {
-        self.laid_out("line_layouts").layout.line_layouts()
+        self.expect_laid_out("line_layouts").line_layouts()
     }
 
     /// Returns the boxes of the text between `start` and `end`: one per
@@ -162,8 +171,8 @@ impl TextPainter {
     /// called.
     #[must_use]
     pub fn boxes_for_selection(&self, start: usize, end: usize) -> Vec<TextBox> {
-        let cache = self.laid_out("boxes_for_selection");
-        cache.layout.boxes(TextRange::new(start, end))
+        self.expect_laid_out("boxes_for_selection")
+            .boxes_for_selection(start, end)
     }
 
     /// The ranges of the text an ellipsis stands for, in order: none where all of it
@@ -177,7 +186,7 @@ impl TextPainter {
     /// Panics if [`layout`](super::TextPainter::layout) has not been
     /// called.
     pub fn hidden_text(&self) -> impl Iterator<Item = Range<usize>> + '_ {
-        self.laid_out("hidden_text").layout.hidden_text()
+        self.expect_laid_out("hidden_text").hidden_text()
     }
 
     /// Returns the word boundary at the given text position.
@@ -188,8 +197,7 @@ impl TextPainter {
     /// called.
     #[must_use]
     pub fn word_boundary(&self, position: TextPosition) -> TextRange {
-        self.laid_out("word_boundary")
-            .layout
+        self.expect_laid_out("word_boundary")
             .word_boundary(position)
     }
 
@@ -204,12 +212,7 @@ impl TextPainter {
     /// a face gives no bounds.
     #[must_use]
     pub fn ink_bounds(&self) -> Option<Rect<f64>> {
-        let cache = self.layout_cache.as_ref()?;
-        if cache.decor.is_some() || !cache.layout.knows_ink() {
-            return None;
-        }
-        let outline = Footprint::of(&cache.layout).glyphs_at(Offset::ZERO)?;
-        outline.extent.covering_rect()
+        self.as_laid_out()?.ink_bounds()
     }
 
     /// Paints the text onto the canvas at the given offset: each span's
@@ -223,7 +226,7 @@ impl TextPainter {
     /// Panics if [`layout`](super::TextPainter::layout) has not been
     /// called.
     pub fn paint(&self, canvas: &mut Canvas, offset: Offset<f64>) {
-        self.paint_in(canvas, offset, UNFILLED, &[]);
+        self.expect_laid_out("paint").paint(canvas, offset);
     }
 
     /// Paints the text as [`paint`](Self::paint) does, with `color` in place
@@ -236,7 +239,8 @@ impl TextPainter {
     /// Panics if [`layout`](super::TextPainter::layout) has not been
     /// called.
     pub fn paint_with_root_color(&self, canvas: &mut Canvas, offset: Offset<f64>, color: Color) {
-        self.paint_in(canvas, offset, color, &[]);
+        self.expect_laid_out("paint")
+            .paint_with_root_color(canvas, offset, color);
     }
 
     /// Paints the text as [`paint`](Self::paint) does, and draws each
@@ -258,42 +262,13 @@ impl TextPainter {
         offset: Offset<f64>,
         ranges: &[(Range<usize>, TextDecoration)],
     ) {
-        self.paint_in(canvas, offset, UNFILLED, ranges);
-    }
-
-    /// Paints the text, in `unfilled` where it names no fill, with the
-    /// decorations of `ranges` besides its own.
-    #[expect(
-        clippy::expect_used,
-        reason = "documented precondition: `layout()` has run and the text is set"
-    )]
-    fn paint_in(
-        &self,
-        canvas: &mut Canvas,
-        offset: Offset<f64>,
-        unfilled: Color,
-        ranges: &[(Range<usize>, TextDecoration)],
-    ) {
-        // Check `text` first: it is the *root-cause* precondition.
-        // If both `text` and `layout_cache` are unset, "text must be
-        // set" is the actionable message — the cache only exists
-        // because `layout()` ran, and `layout()` requires `text`.
-        let text = self
-            .text
-            .as_ref()
-            .expect("BUG: TextPainter.text must be set before paint() — TextPainter::layout() requires text to be set, and paint() requires layout() to have run first");
-
-        let cache = self
-            .layout_cache
-            .as_ref()
-            .expect("BUG: TextPainter::layout() must be called before paint() — it reads the cached layout that layout() populates");
-
-        paint_laid_out(canvas, cache, text.style(), offset, unfilled, ranges);
+        self.expect_laid_out("paint")
+            .paint_with_decorations(canvas, offset, ranges);
     }
 }
 
 /// [`TextPainter::paint`] of what `cache` holds, a text of the root style `style`.
-fn paint_laid_out(
+pub(super) fn paint_laid_out(
     canvas: &mut Canvas,
     cache: &TextLayoutCache,
     style: Option<&TextStyle>,

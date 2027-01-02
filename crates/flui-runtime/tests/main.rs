@@ -199,7 +199,7 @@ mod window_background;
 
 /// The vsync these contracts deliver frames at: past the last instant the clock represents, so the
 /// pump runs each frame at its host's own reading, as when no vsync is reported. None of them
-/// resamples pointer motion. `frame_clock` pins what a representable vsync does.
+/// follows a finger. `frame_clock` pins what a representable vsync does.
 pub(crate) const VSYNC: flui_platform::EventTime = flui_platform::EventTime::from_nanos(u64::MAX);
 
 /// Window metrics from a logical size and scale, as a platform reports them.

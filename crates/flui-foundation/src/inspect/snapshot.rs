@@ -728,9 +728,16 @@ impl SnapshotNode {
     /// The node whose id is `link`, or that links to it.
     #[must_use]
     pub fn find_by_link(&self, link: Link) -> Option<&SnapshotNode> {
-        self.iter()
-            .find(|node| node.id.link() == link)
-            .or_else(|| self.iter().find(|node| node.links.contains(link)))
+        let mut linked = None;
+        for node in self.iter() {
+            if node.id.link() == link {
+                return Some(node);
+            }
+            if linked.is_none() && node.links.contains(link) {
+                linked = Some(node);
+            }
+        }
+        linked
     }
 
     /// The nodes of `kind`, in tree order.

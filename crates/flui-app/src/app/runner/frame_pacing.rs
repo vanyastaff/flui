@@ -135,7 +135,7 @@ pub(super) fn frame_is_dirty(
     // frame waits for the fallback, about one display period away. That holds
     // for what every frame continues: the ui_runtime's OWN echo
     // (`needs_redraw`, which every pump with a running animation sets again
-    // through `wake_frame`) and its input work (pointer motion to resample, a
+    // through `wake_frame`) and its input work (a finger to follow, a
     // gesture deadline still armed). It holds for tree work only when the
     // frame that armed the fallback left some (`holds_work`): a tree that
     // dirties itself each frame would otherwise run its frames at CPU speed

@@ -187,7 +187,7 @@ impl View for LayoutBuilder {
         // Custom behavior (not the generic `RenderBehavior`) so the first build
         // registers the cell in `BuildOwner::layout_builder_registry` and every
         // build reads the published constraints.
-        crate::element::ElementKind::RenderVariable(Box::new(LayoutBuilderElement::new(
+        crate::element::ElementKind::from_render(Box::new(LayoutBuilderElement::new(
             self,
             LayoutBuilderBehavior::new(),
         )))
@@ -207,7 +207,7 @@ impl View for LayoutBuilder {
 }
 
 /// `LayoutBuilder` uses a custom behavior, so it needs its own
-/// `RenderElementBase` tag to route into `ElementKind::RenderVariable` — the
+/// `RenderElementBase` tag to route into `ElementKind::from_render`: the
 /// `RenderBehavior` blanket impl does not cover this behavior.
 impl crate::element::RenderElementBase for LayoutBuilderElement {}
 

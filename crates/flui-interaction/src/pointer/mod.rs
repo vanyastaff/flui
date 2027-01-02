@@ -1,27 +1,28 @@
 //! Pointer delivery: hit testing, the interaction lane, routing, capture and
-//! hover tracking, and the resampling of raw input to frame time.
+//! hover tracking, and where a finger is at the moment of a frame.
 //!
 //! - [`HitTestResult`] - Spatial hit testing
 //! - [`InteractionLane`] - Owner-local storage of the handlers a route invokes
 //! - [`PointerRouter`] - Global and per-pointer routes
 //! - [`PointerCapture`] - Exclusive delivery of a contact to one target
 //! - [`MouseTracker`] - Mouse enter/exit/hover tracking
-//! - [`PointerEventResampler`] - Resampling raw input at frame time
+//! - [`ContactPath`] - Where a finger is at the moment of a frame
 //! - [`TapRegionRegistry`] - The regions a contact is classified against at its down
 //!
 //! [`crate::binding::GestureBinding`] retains pointer hit routes resolved by
 //! [`InteractionLane`].
 
+mod contact_path;
 mod hit_revision;
 mod hit_test;
 pub(crate) mod interaction_lane;
 pub(crate) mod mouse_tracker;
 pub(crate) mod pointer_capture;
 mod pointer_router;
-mod resampler;
 mod tap_region;
 mod wheel_preferences;
 
+pub use contact_path::ContactPath;
 pub use hit_revision::HitRevision;
 pub use hit_test::{
     CursorRequest, EventPropagation, FirstClickTarget, HitMetadata, HitPaths, HitTestBehavior,
@@ -45,9 +46,6 @@ pub use mouse_tracker::{
 };
 pub use pointer_capture::{PointerCapture, PointerCaptureError};
 pub use pointer_router::{GlobalPointerHandler, PointerRouteHandler, PointerRouter};
-pub use resampler::{
-    DEFAULT_RESAMPLE_LOOKBACK, DEFAULT_SAMPLE_PERIOD, PointerEventResampler, resample_lookback_for,
-};
 pub use tap_region::{
     DownHit, TapContactId, TapOrigin, TapPhase, TapRegionCell, TapRegionEvent, TapRegionGroup,
     TapRegionId, TapRegionMember, TapRegionRegistration, TapRegionRegistry, TapRegionScopeMark,

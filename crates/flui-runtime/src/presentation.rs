@@ -175,15 +175,21 @@ pub(crate) struct RuntimeCapabilities<'a> {
     pub(crate) drag: flui_interaction::drag::DragHandle,
 }
 
-/// Pointer interpolation policy owned by one presentation.
+/// Where a presentation puts what a finger drags.
+///
+/// Either way a route hears a contact once a frame with every reading, and the
+/// recognizers decide on the readings alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum PointerResampling {
-    /// Preserve ordinary frame coalescing without interpolation.
+    /// At the latest reading, which is older at one frame than at the next.
+    /// The default of a presentation built by hand, so that a headless test
+    /// reads back the positions it sent.
     #[default]
     Disabled,
-    /// Interpolate measured samples at the owner's frame time with the
-    /// interaction layer's standard lookback and sampling window.
+    /// Where the finger is for the frame
+    /// ([`ContactPath`](flui_interaction::pointer::ContactPath)), at the same
+    /// age each time. The default of an application.
     FrameAligned,
 }
 

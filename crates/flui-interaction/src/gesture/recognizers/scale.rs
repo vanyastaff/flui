@@ -30,7 +30,10 @@ use super::{
         finish_containment, invoke_callback, retire_callback, withdraw_cancelled,
     },
     contact::{ArenaMembership, ContactId},
-    recognizer::{CancelOutcome, EventTimeline, GestureRecognizer, event_time, motion_history},
+    recognizer::{
+        CancelOutcome, EventTimeline, GestureRecognizer, event_time, motion_history,
+        position_in_frame,
+    },
 };
 use crate::gesture::observer::GestureContest;
 use crate::{
@@ -41,7 +44,10 @@ use crate::{
         SweepModel,
     },
     gesture::settings::{GestureSettings, GestureSettingsProvider},
-    gesture::{AxisLock, PositionSmoother, TransformLock, Velocity, VelocityTracker, on_rail},
+    gesture::{
+        AxisLock, ContactPosition, PositionSmoother, TransformLock, Velocity, VelocityTracker,
+        on_rail,
+    },
     ids::PointerId,
     pointer::{PanZoomDispatch, PointerDispatch},
 };
@@ -227,6 +233,8 @@ pub struct ScaleGestureRecognizer {
     native: RefCell<Option<NativeScale>>,
     /// Moves of the open pointer frame, applied when it ends.
     frame_moves: RefCell<Vec<FrameMove>>,
+    /// Whether a contact followed the frame without a new reading since the last update.
+    followed_frame: std::cell::Cell<bool>,
     settings: GestureSettingsProvider,
     allowed_devices: PointerKindSet,
     callbacks: ScaleCallbacks,
@@ -235,8 +243,8 @@ pub struct ScaleGestureRecognizer {
 /// A contact's move that waits for its pointer frame to end.
 struct FrameMove {
     pointer: PointerId,
-    position: Offset<f64>,
-    global_position: Offset<f64>,
+    measured: ContactPosition,
+    in_frame: Option<ContactPosition>,
     kind: PointerKind,
     stamp: Option<u64>,
     history: smallvec::SmallVec<[(Option<u64>, Offset<f64>); 8]>,
@@ -297,6 +305,8 @@ struct Contact {
     pointer: PointerId,
     position: Offset<f64>,
     global_position: Offset<f64>,
+    /// Where the contact is for the frame, which the published focal point follows.
+    in_frame: ContactPosition,
     /// Where the contact went down, in root coordinates.
     down: Offset<f64>,
     /// This contact's arena membership.
@@ -549,14 +559,28 @@ impl ScaleState {
             .position(|c| c.entry.contest() == contest)
     }
 
-    /// The update the current factors publish. Smoothing shapes only the
-    /// published focal point; acceptance read the raw measure.
+    /// The focal point of the contacts where the frame puts them.
+    fn focal_in_frame(&self) -> ContactPosition {
+        let focal = |position: fn(&Contact) -> Offset<f64>| {
+            Measure::of_positions(&self.contacts, position).map(|measure| measure.focal)
+        };
+        ContactPosition {
+            local: focal(|contact| contact.in_frame.local).unwrap_or(self.focal_point),
+            global: focal(|contact| contact.in_frame.global).unwrap_or(self.global_focal_point),
+        }
+    }
+
+    /// The update the current factors publish. The focal point is where the
+    /// frame puts the contacts, or the measured one smoothed where a tuning is
+    /// selected; acceptance and the factors read the raw measure.
     fn update_details(&mut self) -> ScaleUpdateDetails {
-        let (local, global) = match (self.smoother.as_mut(), self.sample_time) {
+        let ContactPosition { local, global } = match (self.smoother.as_mut(), self.sample_time) {
             (Some(smoother), Some(time)) => {
-                smoother.smooth(time, self.focal_point, self.global_focal_point)
+                let (local, global) =
+                    smoother.smooth(time, self.focal_point, self.global_focal_point);
+                ContactPosition { local, global }
             }
-            _ => (self.focal_point, self.global_focal_point),
+            _ => self.focal_in_frame(),
         };
         self.published_focal = global;
         ScaleUpdateDetails {
@@ -628,7 +652,10 @@ impl ScaleState {
                 };
             }
             self.focal_point = measure.focal;
-            self.previous_focal = measure.focal;
+            self.previous_focal = match self.smoother {
+                Some(_) => measure.focal,
+                None => self.focal_in_frame().local,
+            };
         }
         if let Some(measure) =
             Measure::of_positions(&self.contacts, |contact| contact.global_position)
@@ -1012,6 +1039,7 @@ impl ScaleGestureRecognizerBuilder {
                 }),
                 native: RefCell::new(None),
                 frame_moves: RefCell::new(Vec::new()),
+                followed_frame: std::cell::Cell::new(false),
                 settings: self.settings,
                 allowed_devices: self.allowed_devices,
                 callbacks: self.callbacks,
@@ -1475,8 +1503,8 @@ impl ScaleGestureRecognizer {
     fn handle_pointer_move(
         &self,
         pointer: PointerId,
-        position: Offset<f64>,
-        global_position: Offset<f64>,
+        measured: ContactPosition,
+        in_frame: Option<ContactPosition>,
         kind: PointerKind,
         stamp: Option<u64>,
         history: impl Iterator<Item = (Option<u64>, Offset<f64>)>,
@@ -1487,8 +1515,8 @@ impl ScaleGestureRecognizer {
             if arena.join_pointer_frame(owner) {
                 self.frame_moves.borrow_mut().push(FrameMove {
                     pointer,
-                    position,
-                    global_position,
+                    measured,
+                    in_frame,
                     kind,
                     stamp,
                     history: history.collect(),
@@ -1497,10 +1525,40 @@ impl ScaleGestureRecognizer {
             }
         }
         if let Some(crossed) =
-            self.apply_pointer_move(pointer, position, global_position, kind, stamp, history)
+            self.apply_pointer_move(pointer, measured, in_frame, kind, stamp, history)
         {
             self.measure_after_move(kind, crossed);
         }
+    }
+
+    /// A frame put `pointer` at `in_frame` and brought no reading: a started
+    /// gesture publishes its focal point again, once for all the contacts of
+    /// the frame.
+    fn follow_frame(&self, pointer: PointerId, in_frame: ContactPosition) {
+        {
+            let mut state = self.gesture_state.borrow_mut();
+            let Some(index) = state.index_of(pointer) else {
+                return;
+            };
+            state.contacts[index].in_frame = in_frame;
+        }
+        self.followed_frame.set(true);
+        let arena = self.membership.arena();
+        let owner: std::rc::Weak<dyn GestureRecognizer> = self.owner.clone();
+        if !(arena.in_pointer_frame() && arena.join_pointer_frame(owner)) {
+            self.settle_frame_moves();
+        }
+    }
+
+    /// Publish the focal point of a frame that brought no reading.
+    fn publish_frame(&self) {
+        let mut state = self.gesture_state.borrow_mut();
+        if state.phase != ScalePhase::Started || state.smoother.is_some() {
+            return;
+        }
+        let details = state.update_details();
+        drop(state);
+        self.deliver(Outcome::Update(details));
     }
 
     /// Apply the moves a pointer frame held back, then measure the gesture
@@ -1508,12 +1566,13 @@ impl ScaleGestureRecognizer {
     /// moves in their order.
     fn settle_frame_moves(&self) {
         let moves = std::mem::take(&mut *self.frame_moves.borrow_mut());
+        let followed = self.followed_frame.take();
         let mut measured = None;
         for held in moves {
             let applied = self.apply_pointer_move(
                 held.pointer,
-                held.position,
-                held.global_position,
+                held.measured,
+                held.in_frame,
                 held.kind,
                 held.stamp,
                 held.history.into_iter(),
@@ -1525,6 +1584,8 @@ impl ScaleGestureRecognizer {
         }
         if let Some((kind, crossed)) = measured {
             self.measure_after_move(kind, crossed);
+        } else if followed {
+            self.publish_frame();
         }
     }
 
@@ -1544,13 +1605,13 @@ impl ScaleGestureRecognizer {
     fn apply_pointer_move(
         &self,
         pointer: PointerId,
-        position: Offset<f64>,
-        global_position: Offset<f64>,
+        measured: ContactPosition,
+        in_frame: Option<ContactPosition>,
         kind: PointerKind,
         stamp: Option<u64>,
         history: impl Iterator<Item = (Option<u64>, Offset<f64>)>,
     ) -> Option<bool> {
-        if !position.is_finite() || !global_position.is_finite() {
+        if !measured.local.is_finite() || !measured.global.is_finite() {
             return None;
         }
         let id = {
@@ -1596,8 +1657,9 @@ impl ScaleGestureRecognizer {
         }
         let now = state.timeline.instant(stamp, now);
         state.sample_time = Some(now);
-        state.contacts[index].position = position;
-        state.contacts[index].global_position = global_position;
+        state.contacts[index].position = measured.local;
+        state.contacts[index].global_position = measured.global;
+        state.contacts[index].in_frame = in_frame.unwrap_or(measured);
         Some(crossed)
     }
 
@@ -1740,6 +1802,7 @@ impl ScaleGestureRecognizer {
             return;
         }
         self.frame_moves.borrow_mut().clear();
+        self.followed_frame.set(false);
         let started = state.phase == ScalePhase::Started;
         let entries: Vec<_> = std::mem::take(&mut state.contacts)
             .into_iter()
@@ -1779,6 +1842,9 @@ impl ScaleGestureRecognizer {
 }
 
 impl GestureRecognizer for ScaleGestureRecognizer {
+    fn follows_frames(&self) -> bool {
+        true
+    }
     fn allowed_devices(&self) -> PointerKindSet {
         self.allowed_devices
     }
@@ -1851,6 +1917,10 @@ impl GestureRecognizer for ScaleGestureRecognizer {
                     pointer,
                     position,
                     global_position: global,
+                    in_frame: ContactPosition {
+                        local: position,
+                        global,
+                    },
                     down: global,
                     entry,
                 });
@@ -1923,6 +1993,11 @@ impl GestureRecognizer for ScaleGestureRecognizer {
                     let _ = self.handle_pan_zoom(PanZoomDispatch::new(local, global));
                 }
             }
+            PointerEvent::Move(movement) if movement.is_repeat() => {
+                if let Some(in_frame) = position_in_frame(dispatch) {
+                    self.follow_frame(pointer, in_frame);
+                }
+            }
             PointerEvent::Move(data) => {
                 let pos = data.current().position.get();
                 let Some(global) = dispatch.global.position() else {
@@ -1931,8 +2006,11 @@ impl GestureRecognizer for ScaleGestureRecognizer {
                 let history = motion_history(event);
                 self.handle_pointer_move(
                     pointer,
-                    Offset::new(pos.x, pos.y),
-                    global,
+                    ContactPosition {
+                        local: Offset::new(pos.x, pos.y),
+                        global,
+                    },
+                    position_in_frame(dispatch),
                     data.pointer.kind,
                     event_time(event),
                     history,

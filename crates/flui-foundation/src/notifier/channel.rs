@@ -15,7 +15,7 @@ use std::{
     rc::Rc,
 };
 
-use crate::notifier::ListenerCallback;
+use crate::notifier::{ListenerCallback, ListenerObserver};
 use crate::panic::PanicRecovery;
 use crate::sequence::IdMint;
 use crate::sequence::ListenerId;
@@ -47,8 +47,15 @@ enum CallbackKind<Arg> {
     Relay(RecoveryCallback<Arg>),
     /// A listener that takes no argument, held as it was given: no adapter
     /// is allocated to drop the argument.
-    Plain(crate::notifier::ListenerCallback),
+    Plain(ListenerCallback),
+    /// A recovery-aware relay that takes no argument, held as it was given:
+    /// no adapter closure is allocated on [`ChangeNotifier`](super::ChangeNotifier)
+    /// or [`SharedListenable`](super::SharedListenable).
+    PlainRelay(ListenerObserver),
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<NotificationCallback<()>>() == 24);
 
 impl<Arg> NotificationCallback<Arg> {
     /// Package a withdrawn user callback for enclosing-owner retirement.
@@ -62,8 +69,12 @@ impl<Arg> NotificationCallback<Arg> {
         Self(CallbackKind::Relay(callback))
     }
     /// A listener that takes no argument, registered as given.
-    pub(super) fn plain(callback: crate::notifier::ListenerCallback) -> Self {
+    pub(super) fn plain(callback: ListenerCallback) -> Self {
         Self(CallbackKind::Plain(callback))
+    }
+    /// A recovery-aware relay that takes no argument, registered as given.
+    pub(super) fn plain_relay(relay: ListenerObserver) -> Self {
+        Self(CallbackKind::PlainRelay(relay))
     }
     /// A second owner of the same closure, for a delivery's snapshot: a
     /// reference count, never an allocation. Not `Clone`, so a withdrawn
@@ -73,6 +84,7 @@ impl<Arg> NotificationCallback<Arg> {
             CallbackKind::User(callback) => CallbackKind::User(Rc::clone(callback)),
             CallbackKind::Relay(callback) => CallbackKind::Relay(Rc::clone(callback)),
             CallbackKind::Plain(callback) => CallbackKind::Plain(Rc::clone(callback)),
+            CallbackKind::PlainRelay(relay) => CallbackKind::PlainRelay(Rc::clone(relay)),
         })
     }
     /// Whether this handle is the sole remaining owner of the callback closure.
@@ -84,6 +96,7 @@ impl<Arg> NotificationCallback<Arg> {
             CallbackKind::User(callback) => Rc::strong_count(callback) == 1,
             CallbackKind::Relay(callback) => Rc::strong_count(callback) == 1,
             CallbackKind::Plain(callback) => Rc::strong_count(callback) == 1,
+            CallbackKind::PlainRelay(relay) => Rc::strong_count(relay) == 1,
         }
     }
     fn invoke(&self, arg: &Arg, recovery: &mut RecoveryScope<'_>) {
@@ -91,6 +104,7 @@ impl<Arg> NotificationCallback<Arg> {
             CallbackKind::User(callback) => callback(arg),
             CallbackKind::Relay(callback) => callback(arg, recovery),
             CallbackKind::Plain(callback) => callback(),
+            CallbackKind::PlainRelay(relay) => relay(recovery),
         }
     }
 }
@@ -570,11 +584,24 @@ impl<Arg> Notifier<Arg> {
 
     /// [`Self::add_unchecked`] for a listener that takes no argument: it is
     /// registered as given, with no adapter around it.
-    pub(crate) fn add_plain_unchecked(
-        &self,
-        listener: crate::notifier::ListenerCallback,
-    ) -> ListenerId {
-        self.admit_callback(NotificationCallback(CallbackKind::Plain(listener)))
+    pub(crate) fn add_plain_unchecked(&self, listener: ListenerCallback) -> ListenerId {
+        self.admit_callback(NotificationCallback::plain(listener))
+    }
+
+    /// [`Self::add_unchecked`] for a recovery-aware relay that takes no argument:
+    /// registered as given without an adapter closure.
+    pub(crate) fn add_plain_with_recovery_unchecked(&self, relay: ListenerObserver) -> ListenerId {
+        self.admit_callback(NotificationCallback::plain_relay(relay))
+    }
+
+    /// Owned subscription for a recovery-aware relay after a wrapper's own
+    /// disposed check, storing `relay` directly without an adapter closure.
+    pub(crate) fn subscription_for_id(&self, id: ListenerId) -> crate::notifier::Subscription
+    where
+        Arg: 'static,
+    {
+        let channel: Rc<dyn SubscribedChannel> = self.listeners().clone();
+        crate::notifier::Subscription::for_channel(Rc::downgrade(&channel), id)
     }
 
     /// Register a [`RecoveryCallback`] in the same ordered notification channel

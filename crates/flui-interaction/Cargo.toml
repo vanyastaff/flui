@@ -61,11 +61,11 @@ flui-foundation = { workspace = true, features = ["testing"] }
 flui-testing = { path = "../flui-testing" }
 static_assertions = { workspace = true }
 trybuild = { workspace = true }
-# Property tests of the gesture arena and of the velocity and resampling numerics.
+# Property tests of the gesture arena and of the velocity and contact path numerics.
 proptest = { workspace = true }
 # Criterion — wall-time benches of the hot paths. They cover VelocityTracker
 # (per-pointer-move), GestureArena (per-pointer-up), TapGestureRecognizer
-# (per-pointer-event), PointerEventResampler (per-raw-input), and
+# (per-pointer-event), ContactPath (per-reading and per-frame), and
 # InteractionLane route resolution/invocation.
 criterion = { workspace = true }
 # Bench fixtures use the `make_*_event` test helpers which are gated
@@ -100,7 +100,7 @@ name = "tap_detector_bench"
 harness = false
 
 [[bench]]
-name = "pointer_resampler_bench"
+name = "contact_path_bench"
 harness = false
 
 [[bench]]

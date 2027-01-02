@@ -29,8 +29,10 @@ fn finger() -> HeldPointer {
     HeldPointer::touch()
 }
 
+/// A `Listener` hears what was measured, once: a window that follows the finger joins the
+/// readings of a frame into one move and repeats none of them in the frames after it.
 #[test]
-pub(crate) fn presentation_resampling_uses_the_owner_frame_clock() {
+pub(crate) fn a_listener_hears_each_frames_reading_once() {
     use flui_platform::input::pointer::{
         PointerButton, PointerButtons, PointerEvent, PointerId, PointerKind, PointerMove,
         PointerPosition, PointerPress, PointerRelease, PointerSample, PointerSource,
@@ -114,30 +116,10 @@ pub(crate) fn presentation_resampling_uses_the_owner_frame_clock() {
         if enabled {
             assert!(
                 observed.borrow().is_empty(),
-                "resampling waits for the owner's frame"
+                "a move waits for the owner's frame"
             );
             t.pump_for(Duration::from_millis(200));
-            let emitted = observed.borrow();
-            assert_eq!(emitted.first(), Some(&(10.0, 0)));
-            assert_eq!(
-                emitted.last(),
-                Some(&(110.0, 100_000_000)),
-                "the accepted samples reach the listener in later frames"
-            );
-            let between = &emitted[1..emitted.len() - 1];
-            assert!(
-                between.len() >= 2
-                    && between
-                        .windows(2)
-                        .all(|pair| pair[1].1 - pair[0].1 == 16_000_000),
-                "each frame's sample is a frame after the last one's: {emitted:?}"
-            );
-            assert!(
-                emitted
-                    .iter()
-                    .all(|&(x, time)| (x - 10.0 - time as f64 / 1e6).abs() < 1e-6),
-                "each sample lies on the measured segment: {emitted:?}"
-            );
+            assert_eq!(&*observed.borrow(), &[(110.0, 100_000_000)]);
         } else {
             assert_eq!(&*observed.borrow(), &[(10.0, 0), (110.0, 100_000_000)]);
         }

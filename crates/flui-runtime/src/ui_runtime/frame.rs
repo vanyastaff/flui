@@ -1016,26 +1016,15 @@ impl UiRuntime {
             // Gesture motion runs contained so the frame's obligations run.
             input_panic.contain(|| {
                 let gestures = presentation.gestures();
-                if gestures.is_resampling_enabled() {
-                    let frame_time = vsync
-                        .and_then(|vsync| {
-                            flui_interaction::__runtime::wake_instant(gestures, vsync)
-                        })
-                        .unwrap_or(frame_time);
-                    let period = gestures.sample_period();
-                    let lookback = flui_interaction::pointer::resample_lookback_for(period);
-                    let sample = frame_time.checked_sub(lookback).unwrap_or(frame_time);
-                    if let Some(next) = sample.checked_add(period) {
-                        gestures
-                            .flush_pending_moves_at(sample, next)
-                            .expect("BUG: positive sampling period creates an advancing window");
-                    }
-                } else {
-                    gestures.flush_pending_moves();
-                }
+                match vsync
+                    .and_then(|vsync| flui_interaction::__runtime::wake_instant(gestures, vsync))
+                {
+                    Some(vsync) => gestures.flush_pending_moves_at(vsync),
+                    None => gestures.flush_pending_moves_at(frame_time),
+                };
             });
         }
-        input_panic.absorb(self.wake_pending_pointer_samples(input_panic.is_held()));
+        input_panic.absorb(self.wake_pending_motion(input_panic.is_held()));
         input_panic.resume();
 
         let (width, height) = sink.surface_size();
@@ -1420,7 +1409,7 @@ impl UiRuntime {
                 producer.with_window(|window| producer.overlay_style.deliver(window, styles));
             });
         }
-        delivery_panic.absorb(self.wake_pending_pointer_samples(true));
+        delivery_panic.absorb(self.wake_pending_motion(true));
         delivery_panic.contain(|| self.wake_for_late_demand(retry_needed));
         // A failure telling the OS about a drag came before the frame's delivery.
         withdrawal.absorb(delivery_panic);
@@ -1511,7 +1500,7 @@ impl UiRuntime {
         }
     }
 
-    fn wake_pending_pointer_samples(&self, include_hover_refresh: bool) -> FirstPanic {
+    fn wake_pending_motion(&self, include_hover_refresh: bool) -> FirstPanic {
         let mut first = FirstPanic::new();
         for presentation in self
             .presentations
@@ -1521,10 +1510,7 @@ impl UiRuntime {
             let hover_refresh = include_hover_refresh
                 && presentation.frame_commit_state() == FrameCommitState::Committed
                 && presentation.gestures().has_pending_hover_refresh();
-            if presentation.gestures().has_pending_pointer_samples()
-                || presentation.gestures().has_pending_motion()
-                || hover_refresh
-            {
+            if presentation.gestures().has_pending_motion() || hover_refresh {
                 // A redraw request runs contained so the other presentations run.
                 first.contain(|| self.request_redraw_for(presentation));
             }

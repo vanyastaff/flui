@@ -498,6 +498,9 @@ struct Bar {
     wheel_hit: Cell<bool>,
     /// Whether a drag of the thumb is under way.
     dragging: Cell<bool>,
+    /// How far, in pixels of the position, the dragging finger is past the end
+    /// the thumb stands at.
+    past_end: Cell<f64>,
     /// The pixels the bar last saw, so a change of extents alone shows nothing.
     last_pixels: Cell<f64>,
     repaint: ChangeNotifier,
@@ -764,8 +767,18 @@ impl Bar {
             delta
         };
         let pixels = shown.controller.pixels_on_screen();
-        let target = (pixels + along * (max - min) / travel).clamp(min, max);
+        // The way past an end is kept, so the thumb waits there until the
+        // finger is back at it.
+        let past = self.past_end.get();
+        let held = if past > 0.0 && pixels >= max || past < 0.0 && pixels <= min {
+            past
+        } else {
+            0.0
+        };
+        let asked = pixels + held + along * (max - min) / travel;
+        let target = asked.clamp(min, max);
         if target.is_finite() {
+            self.past_end.set(asked - target);
             // Taking the thumb takes the position from any running fling or
             // animation before it moves.
             let _ = shown.controller.jump_to(target);
@@ -1039,6 +1052,7 @@ impl StatefulView for Scrollbar {
             pressed: Cell::new(None),
             wheel_hit: Cell::new(false),
             dragging: Cell::new(false),
+            past_end: Cell::new(0.0),
             last_pixels: Cell::new(0.0),
             repaint: ChangeNotifier::new(),
             position: RefCell::new(None),
@@ -1139,6 +1153,7 @@ impl ViewState<Scrollbar> for ScrollbarState {
             .on_start(move |_ctx, _details| {
                 if started.pressed.get() == Some(Landing::Thumb) {
                     started.dragging.set(true);
+                    started.past_end.set(0.0);
                     started.appear();
                 }
             })

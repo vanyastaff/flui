@@ -3,7 +3,7 @@ use crate::containment::keep_first;
 use crate::{
     containment::{FirstPanic, caught},
     events::{PointerButton, PointerEvent},
-    gesture::arena::GestureArenaMember,
+    gesture::{ContactPosition, arena::GestureArenaMember},
     pointer::PointerDispatch,
 };
 use flui_foundation::PointerGestures;
@@ -83,6 +83,15 @@ pub trait GestureRecognizer: GestureArenaMember {
     /// Called once per frame however many events joined; the default has
     /// nothing to settle.
     fn pointer_frame_end(&self) {}
+
+    /// Whether this recognizer hears a move that only says where the contact
+    /// is for a frame with no new reading
+    /// ([`PointerMove::is_repeat`](crate::events::PointerMove::is_repeat)). One
+    /// that publishes positions does, and adds nothing of such a move to its
+    /// decisions or its velocity. The default answers no: nothing was measured.
+    fn follows_frames(&self) -> bool {
+        false
+    }
 
     /// Whether a touchpad pan feeds this recognizer (ADR-0251 §2): a
     /// drag-family recognizer that admits a [`Trackpad`](flui_platform::input::pointer::PointerKind::Trackpad)
@@ -185,6 +194,28 @@ pub(crate) fn motion_history(
             Offset::new(position.x, position.y),
         )
     })
+}
+
+/// Where the move `dispatch` carries puts its contact for the frame, in both
+/// spaces; `None` for another event.
+pub(crate) fn position_in_frame(dispatch: PointerDispatch<'_>) -> Option<ContactPosition> {
+    let in_frame = |event: &PointerEvent| match event {
+        PointerEvent::Move(movement) => {
+            let at = movement.frame_position().get();
+            Some(Offset::new(at.x, at.y))
+        }
+        _ => None,
+    };
+    Some(ContactPosition {
+        local: in_frame(dispatch.local)?,
+        global: in_frame(dispatch.global)?,
+    })
+}
+
+/// Whether `event` is a move that brings a frame's position and no new
+/// reading ([`PointerMove::is_repeat`](crate::events::PointerMove::is_repeat)).
+pub(crate) fn is_repeated_move(event: &PointerEvent) -> bool {
+    matches!(event, PointerEvent::Move(movement) if movement.is_repeat())
 }
 
 /// Every measured position in packet order, excluding predictions. Admission

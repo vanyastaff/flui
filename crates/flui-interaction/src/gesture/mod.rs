@@ -27,6 +27,7 @@
 pub(crate) mod arena;
 mod constraints;
 mod details;
+mod forward_way;
 mod lsq_solver;
 mod observability;
 mod observer;
@@ -48,13 +49,14 @@ pub use details::{
     ForcePressDetails, LongPressEndDetails, LongPressMoveUpdateDetails, TapDownDetails,
     TapUpDetails,
 };
+pub(crate) use forward_way::ForwardWay;
 pub use observability::{GestureEvent, SPAN_ARENA, SPAN_RECOGNIZER, pointer_event_kind};
 pub use observer::{
     ContestCancel, GestureContest, GestureObservation, GestureObserver, ObservedComposition,
     ObservedMember, ObserverHandle, RejectionReason,
 };
+pub(crate) use one_euro::{ContactPosition, PositionSmoother, PublishedMove, PublishedPosition};
 pub use one_euro::{OneEuroFilter, OneEuroFilter2D, OneEuroFilterError, OneEuroTuning};
-pub(crate) use one_euro::{PositionSmoother, PublishedPosition};
 pub use recognizers::*;
 pub use settings::*;
 pub use velocity::{Velocity, VelocityEstimate};

@@ -839,7 +839,7 @@ key) and `flui-native`'s backend conformance table.
 ### One rule folds a move into the next
 
 `PointerMove::try_coalesce_from` is how a queue drops a move for a later one: `flui-runtime`'s held
-input, `flui-interaction`'s frame queue and its resampler. The later move takes the earlier one's
+input and `flui-interaction`'s frame queue. The later move takes the earlier one's
 checked history with its storage and keeps the latest `COALESCED_HISTORY_LIMIT` readings, so a
 stalled frame neither copies nor grows it. A complete pointer-identity mismatch is refused before
 any mutation. Histories already in order are joined without filtering or sorting; overlapping or

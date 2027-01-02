@@ -39,7 +39,7 @@ pub use flui_painting::{
     RecordField,
 };
 pub use flui_painting::{
-    Invalidation, ShapedParagraph, TextConstraints, TextLayoutError, TextMeasurement,
+    Invalidation, LaidOutText, ShapedParagraph, TextConstraints, TextLayoutError, TextMeasurement,
     TextMeasurementError, TextPainter, TextPreparationPendingError, TextResolvedSize,
 };
 /// Paint, style and text values: paths, shaders, colours, borders, decorations, text styles.

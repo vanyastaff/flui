@@ -67,9 +67,9 @@ const WINDOW_LIMIT: Duration = Duration::from_secs(5);
 /// it, as the end of [`Application::run`] ends one, and a panic that ended it fails that end
 /// (the check `run`).
 ///
-/// The renderer is a stand-in, so there is no frame to read or to compare with a golden, and the
-/// runner lists only its runtimes' share of what keeps the application busy, which a wait for
-/// settledness says of itself (`SettleScope::RuntimeOnly`).
+/// The renderer is a stand-in, so there is no frame to read or to compare with a golden. The
+/// runner composes both halves of settledness (`HostHalf::Complete`), so `wait.settled` reports
+/// `SettleScope::Complete` and waits on both runtime work and host-side background work.
 ///
 /// One run at a time per thread, as [`HeadlessRun`] has it.
 pub struct AppRun {

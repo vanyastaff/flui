@@ -1,6 +1,5 @@
 use crate::gesture::GestureContest;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
 use super::*;
 use crate::events::{
@@ -42,7 +41,7 @@ fn set_resampling(binding: &GestureBinding, enabled: bool) {
 }
 
 // ========================================================================
-// Resampler wiring tests
+// Followed contacts
 // ========================================================================
 
 // Pointer-sequence routing matrix: route caching, pending moves, supersession,
@@ -206,7 +205,6 @@ fn superseding_down_abandons_old_arena_and_pending_move_before_hit_test() {
         old_sequence_gone_before_hit_test.set(
             old_member.rejects.load(Ordering::Relaxed) == 1
                 && binding.pending_move_count() == 0
-                && binding.active_resampler_count() == 0
                 && !binding
                     .arena()
                     .has_active(PointerId::new(core::num::NonZeroU64::MIN)),
@@ -234,7 +232,6 @@ fn same_pointer_reentry_is_blocked_during_pending_move_and_terminal_callbacks() 
         if matches!(event, PointerEvent::Move(_) | PointerEvent::Up(_)) {
             if binding_from_route.active_pointer_count() == 0
                 && binding_from_route.pending_move_count() == 0
-                && binding_from_route.active_resampler_count() == 0
                 && !binding_from_route
                     .arena()
                     .has_active(PointerId::new(core::num::NonZeroU64::MIN))
@@ -277,7 +274,6 @@ fn resampling_never_crosses_a_reused_pointer_sequence() {
 
     let binding = Rc::new(GestureBinding::new());
     set_resampling(&binding, true);
-    binding.set_sample_period(Duration::from_millis(8));
 
     let moves = Rc::new(RefCell::new(Vec::new()));
     let replaced_sequence = Rc::new(Cell::new(false));
@@ -322,8 +318,8 @@ fn resampling_never_crosses_a_reused_pointer_sequence() {
     assert_eq!(binding.flush_pending_moves(), 1);
     assert_eq!(
         moves.borrow().as_slice(),
-        [10.0],
-        "samples owned by the detached contact must not reach its replacement"
+        [20.0],
+        "the one move of the detached contact, and nothing of its replacement"
     );
     assert_eq!(
         binding.pending_move_count(),
@@ -550,7 +546,6 @@ fn target_panic_wins_over_a_later_route_cleanup_panic() {
             Some(&"target first panic")
         );
         assert_eq!(binding.active_pointer_count(), 0);
-        assert_eq!(binding.active_resampler_count(), 0);
         assert!(binding.arena().is_empty());
     });
 }
@@ -663,7 +658,6 @@ fn cancel_all_pointer_sequences_finishes_after_the_first_cleanup_panic() {
             "cleanup after the first panic must still release later handler owners"
         );
         assert_eq!(binding.active_pointer_count(), 0);
-        assert_eq!(binding.active_resampler_count(), 0);
         assert_eq!(binding.pending_move_count(), 0);
         assert!(binding.arena().is_empty());
         drop(members);
@@ -698,7 +692,6 @@ fn cancel_all_rejects_reentrant_input_from_route_destructors() {
         binding.cancel_all_pointer_sequences();
 
         assert_eq!(binding.active_pointer_count(), 0);
-        assert_eq!(binding.active_resampler_count(), 0);
         assert_eq!(binding.pending_move_count(), 0);
         assert!(binding.arena().is_empty());
         assert!(!binding.has_hit_test(reentrant_pointer));
@@ -777,7 +770,6 @@ fn reentrant_target_unregister_defers_owner_drop_until_terminal_cleanup() {
         );
         assert_eq!(later_deliveries.get(), 2);
         assert_eq!(binding.active_pointer_count(), 0);
-        assert_eq!(binding.active_resampler_count(), 0);
         assert!(binding.arena().is_empty());
     });
 }
@@ -830,7 +822,6 @@ fn assert_arena_accept_panic_cleanup(entry_point: BindingEntryPoint) {
             Some(&"arena accept panic")
         );
         assert_eq!(binding.active_pointer_count(), 0);
-        assert_eq!(binding.active_resampler_count(), 0);
         assert!(
             binding.arena().is_empty(),
             "the arena slot must be removed before invoking its members"

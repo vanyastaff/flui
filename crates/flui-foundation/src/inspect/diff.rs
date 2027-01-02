@@ -1,5 +1,8 @@
 //! The structural diff of two snapshots.
 
+use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
+
 use crate::geometry::{EdgeInsets, Offset, Rect, Size};
 
 use super::fields::Unit;
@@ -180,6 +183,18 @@ enum Step<'a> {
     Leave,
 }
 
+/// Reusable pairing buffers across all internal nodes of one [`diff`] traversal.
+#[derive(Default)]
+struct DiffScratch {
+    taken_before: Vec<bool>,
+    matched_after: Vec<Option<usize>>,
+    by_id: FxHashMap<InspectId, SmallVec<[usize; 1]>>,
+}
+
+/// Threshold above which `pair_children` indexes `before.children` by [`InspectId`] instead of
+/// scanning linearly.
+const HASH_PAIR_THRESHOLD: usize = 16;
+
 /// Compares `before` with `after` and every matched pair below them, with its own stack so a
 /// deep snapshot costs no Rust stack. Changes come in the order a recursive walk gives: a
 /// node's own, then its matched children's subtrees, then its removed and its added children.
@@ -190,8 +205,10 @@ fn compare(
     changes: &mut Vec<Change>,
 ) {
     let mut path = Vec::new();
+    let mut scratch = DiffScratch::default();
+    let mut steps = Vec::new();
     compare_node(before, after, &path, options, changes);
-    let mut steps = children_steps(before, after, &path);
+    push_children_steps(before, after, &mut path, &mut scratch, &mut steps);
     while let Some(step) = steps.pop() {
         match step {
             Step::Enter {
@@ -202,8 +219,7 @@ fn compare(
                 path.push(index);
                 compare_node(before, after, &path, options, changes);
                 steps.push(Step::Leave);
-                let mut below = children_steps(before, after, &path);
-                steps.append(&mut below);
+                push_children_steps(before, after, &mut path, &mut scratch, &mut steps);
             }
             Step::Report(change) => changes.push(change),
             Step::Leave => {
@@ -213,45 +229,44 @@ fn compare(
     }
 }
 
-/// The steps for the children of the pair at `path`, last to run first.
-fn children_steps<'a>(
+/// Appends the steps for the children of the pair at `path`, last to run first, reusing
+/// `scratch` without per-node heap allocations.
+fn push_children_steps<'a>(
     before: &'a SnapshotNode,
     after: &'a SnapshotNode,
-    path: &[usize],
-) -> Vec<Step<'a>> {
-    let pairs = pair_children(before, after);
-    let mut matched_before = vec![false; before.children.len()];
-    let mut matched_after = vec![false; after.children.len()];
-    for &(old, new) in &pairs {
-        matched_before[old] = true;
-        matched_after[new] = true;
+    path: &mut Vec<usize>,
+    scratch: &mut DiffScratch,
+    steps: &mut Vec<Step<'a>>,
+) {
+    if before.children.is_empty() && after.children.is_empty() {
+        return;
     }
-    let child_path = |index: usize| [path, &[index]].concat();
-    let mut steps = Vec::new();
+    pair_children(before, after, scratch);
     for (index, child) in after.children.iter().enumerate().rev() {
-        if !matched_after[index] {
-            steps.push(Step::Report(Change::Added(path_of(
-                child,
-                &child_path(index),
-            ))));
+        if scratch.matched_after[index].is_none() {
+            path.push(index);
+            let added = path_of(child, path);
+            path.pop();
+            steps.push(Step::Report(Change::Added(added)));
         }
     }
     for (index, child) in before.children.iter().enumerate().rev() {
-        if !matched_before[index] {
-            steps.push(Step::Report(Change::Removed(path_of(
-                child,
-                &child_path(index),
-            ))));
+        if !scratch.taken_before[index] {
+            path.push(index);
+            let removed = path_of(child, path);
+            path.pop();
+            steps.push(Step::Report(Change::Removed(removed)));
         }
     }
-    for &(old, new) in pairs.iter().rev() {
-        steps.push(Step::Enter {
-            before: &before.children[old],
-            after: &after.children[new],
-            index: new,
-        });
+    for (new, &matched) in scratch.matched_after.iter().enumerate().rev() {
+        if let Some(old) = matched {
+            steps.push(Step::Enter {
+                before: &before.children[old],
+                after: &after.children[new],
+                index: new,
+            });
+        }
     }
-    steps
 }
 
 /// The changes to the pair at `path` itself: its bounds, facts and fields.
@@ -365,37 +380,57 @@ fn compare_part(
     }
 }
 
-/// Pairs children by id first, then the rest by position and kind.
-fn pair_children(before: &SnapshotNode, after: &SnapshotNode) -> Vec<(usize, usize)> {
-    let mut pairs = Vec::new();
-    let mut taken_before = vec![false; before.children.len()];
-    let mut taken_after = vec![false; after.children.len()];
-    for (new, child) in after.children.iter().enumerate() {
-        let found = before
-            .children
-            .iter()
-            .position(|old| old.id == child.id && same_kind(old, child));
-        if let Some(old) = found.filter(|&old| !taken_before[old]) {
-            taken_before[old] = true;
-            taken_after[new] = true;
-            pairs.push((old, new));
+/// Pairs children by id first, then the rest by position and kind, writing the matches into
+/// `scratch.taken_before` and `scratch.matched_after`.
+fn pair_children(before: &SnapshotNode, after: &SnapshotNode, scratch: &mut DiffScratch) {
+    scratch.taken_before.clear();
+    scratch.taken_before.resize(before.children.len(), false);
+    scratch.matched_after.clear();
+    scratch.matched_after.resize(after.children.len(), None);
+
+    if before.children.len() > HASH_PAIR_THRESHOLD && after.children.len() > HASH_PAIR_THRESHOLD {
+        scratch.by_id.clear();
+        scratch.by_id.reserve(before.children.len());
+        for (old_idx, old) in before.children.iter().enumerate() {
+            scratch.by_id.entry(old.id).or_default().push(old_idx);
+        }
+        for (new, child) in after.children.iter().enumerate() {
+            let found = scratch.by_id.get(&child.id).and_then(|indices| {
+                indices
+                    .iter()
+                    .copied()
+                    .find(|&old| same_kind(&before.children[old], child))
+            });
+            if let Some(old) = found.filter(|&old| !scratch.taken_before[old]) {
+                scratch.taken_before[old] = true;
+                scratch.matched_after[new] = Some(old);
+            }
+        }
+    } else {
+        for (new, child) in after.children.iter().enumerate() {
+            let found = before
+                .children
+                .iter()
+                .position(|old| old.id == child.id && same_kind(old, child));
+            if let Some(old) = found.filter(|&old| !scratch.taken_before[old]) {
+                scratch.taken_before[old] = true;
+                scratch.matched_after[new] = Some(old);
+            }
         }
     }
+
     for (new, child) in after.children.iter().enumerate() {
-        if taken_after[new] {
+        if scratch.matched_after[new].is_some() {
             continue;
         }
         if let Some(old) = before.children.get(new)
-            && !taken_before[new]
+            && !scratch.taken_before[new]
             && same_kind(old, child)
         {
-            taken_before[new] = true;
-            taken_after[new] = true;
-            pairs.push((new, new));
+            scratch.taken_before[new] = true;
+            scratch.matched_after[new] = Some(new);
         }
     }
-    pairs.sort_unstable_by_key(|&(_, new)| new);
-    pairs
 }
 
 /// Whether two nodes are of one kind, type arguments included: `Widget<u8>` replaced by

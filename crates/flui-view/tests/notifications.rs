@@ -113,7 +113,7 @@ impl<N: Notification> Clone for NotificationListener<N> {
 
 impl<N: Notification> View for NotificationListener<N> {
     fn create_element(self: std::rc::Rc<Self>) -> flui_view::element::ElementKind {
-        flui_view::element::ElementKind::Notification(Box::new(NotificationListenerElement {
+        flui_view::element::ElementKind::from_notification(Box::new(NotificationListenerElement {
             on_notification: Rc::clone(&self.on_notification),
             depth: 0,
             lifecycle: Lifecycle::Initial,

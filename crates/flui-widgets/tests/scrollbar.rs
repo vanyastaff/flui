@@ -1077,6 +1077,35 @@ pub(crate) fn a_bar_attached_mid_scroll_shows_for_the_run_under_way() {
     t.finish();
 }
 
+/// A frame can have the finger further than it went (ADR-0648), and a pixel of
+/// the thumb is ten of this list: what takes the guess back must not pull the
+/// list off its end.
+#[test]
+pub(crate) fn a_thumb_dragged_to_its_end_stays_there_when_the_finger_stops() {
+    let scroll = ScrollController::new();
+    let mut t = mount(shown(column(&scroll, 3000.0)));
+    t.platform()
+        .set_pointer_resampling(flui_runtime::presentation::PointerResampling::FrameAligned)
+        .expect("no finger is down");
+    let finger = HeldPointer::named("thumb", PointerDevice::Touch);
+    finger.press(&mut t, at(297.0, 10.0));
+    for step in 1..=12 {
+        finger.move_to(&mut t, at(297.0, 10.0 + 30.0 * f64::from(step)));
+        t.pump();
+    }
+    assert_eq!(scroll.pixels(), 2700.0, "dragged past the end");
+    for _ in 0..5 {
+        t.pump();
+        assert_eq!(scroll.pixels(), 2700.0, "the finger rests");
+    }
+    finger.move_to(&mut t, at(297.0, 100.0));
+    t.pump();
+    t.pump();
+    assert!(scroll.pixels() < 2000.0, "the finger took the thumb back");
+    finger.release(&mut t);
+    t.finish();
+}
+
 /// A second finger that lands on the content or the track while the first
 /// holds the thumb leaves the first finger's drag of the thumb as it was.
 #[test]
