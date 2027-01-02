@@ -114,6 +114,12 @@ impl NodeLinks {
         self.children.push(child);
     }
 
+    /// Reserves room for `additional` more child IDs without changing the list.
+    #[inline]
+    pub(crate) fn reserve_children(&mut self, additional: usize) {
+        self.children.reserve_exact(additional);
+    }
+
     /// Removes a child ID.
     ///
     /// Returns `true` if the child was found and removed.
@@ -125,13 +131,6 @@ impl NodeLinks {
         } else {
             false
         }
-    }
-
-    /// Removes all children.
-    #[inline]
-    pub(crate) fn clear_children(&mut self) {
-        self.child_edits = self.child_edits.wrapping_add(1);
-        self.children.clear();
     }
 
     /// Takes the child list out, leaving it empty, for an edit that reads
@@ -200,8 +199,6 @@ mod tests {
         edited(&links);
         let taken = links.take_children();
         links.restore_children(taken);
-        edited(&links);
-        links.clear_children();
         edited(&links);
 
         let before = links.child_edits();

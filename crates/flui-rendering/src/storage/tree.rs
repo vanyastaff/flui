@@ -430,16 +430,29 @@ impl RenderTree {
         }
         update.changed = true;
         let parent_depth = parent.depth();
-        let current = parent.children().to_vec();
-        let listed: rustc_hash::FxHashSet<RenderId> = children.iter().copied().collect();
-        debug_assert_eq!(
-            listed.len(),
-            children.len(),
-            "set_children: {parent_id:?}'s new child list repeats an id"
-        );
+        let mut current = self
+            .get_mut(parent_id)
+            .expect("BUG: the parent resolved above")
+            .links_mut()
+            .take_children();
 
-        for child_id in current {
-            if listed.contains(&child_id) {
+        let mut repeated = false;
+        for (at, &child_id) in children.iter().enumerate() {
+            match self.nodes.set_in_child_list(child_id, true) {
+                Some(already) => repeated |= already,
+                None => {
+                    #[cfg(debug_assertions)]
+                    {
+                        repeated |= children[..at].contains(&child_id);
+                    }
+                    #[cfg(not(debug_assertions))]
+                    let _ = at;
+                }
+            }
+        }
+
+        for &child_id in &current {
+            if self.nodes.in_child_list(child_id) {
                 continue;
             }
             if self.parent(child_id) == Some(parent_id) {
@@ -449,12 +462,36 @@ impl RenderTree {
             }
         }
 
-        let mut list = Vec::with_capacity(children.len());
+        for &child_id in children {
+            let _ = self.nodes.set_in_child_list(child_id, false);
+        }
+        if repeated {
+            // Put the old list back before tripping the debug invariant so a caught panic leaves
+            // the parent coherent.
+            self.get_mut(parent_id)
+                .expect("BUG: the parent resolved above and no node was removed since")
+                .links_mut()
+                .restore_children(current);
+            debug_assert!(
+                !repeated,
+                "set_children: {parent_id:?}'s new child list repeats an id"
+            );
+            return update;
+        }
+
+        current.clear();
+        if current.capacity() < children.len() {
+            current.reserve_exact(children.len() - current.len());
+        }
         for &child_id in children {
             if !self.contains(child_id) {
                 continue;
             }
-            list.push(child_id);
+            let slot = current.len();
+            current.push(child_id);
+            if let Ok(slot) = u16::try_from(slot) {
+                self.nodes.set_index_in_parent(child_id, slot);
+            }
             let donor = self.parent(child_id);
             if donor == Some(parent_id) {
                 continue;
@@ -474,15 +511,14 @@ impl RenderTree {
             self.redepth_subtree(child_id, child_depth(parent_depth));
             update.membership_changed = true;
         }
-
-        let links = self
-            .get_mut(parent_id)
-            .expect("BUG: the parent resolved above and no node was removed since")
-            .links_mut();
-        links.clear_children();
-        for child_id in list {
-            links.add_child(child_id);
+        if current.spilled() && current.capacity() / 4 > current.len() {
+            current.shrink_to_fit();
         }
+
+        self.get_mut(parent_id)
+            .expect("BUG: the parent resolved above and no node was removed since")
+            .links_mut()
+            .restore_children(current);
         update
     }
 
@@ -1261,5 +1297,42 @@ mod tests {
 
         assert_eq!(tree.depth(top), Some(1));
         assert_eq!(tree.depth(leaf), Some(u16::MAX));
+    }
+
+    #[test]
+    fn set_children_reorders_adopts_detaches_and_refreshes_position_hints() {
+        let mut tree = RenderTree::new();
+        let root = tree.insert_box(make_leaf());
+        let donor = tree.insert_box(make_leaf());
+        let children: Vec<RenderId> = (0..16)
+            .map(|_| tree.insert_box_child(root, make_leaf()).expect("child"))
+            .collect();
+        let adopted = tree.insert_box_child(donor, make_leaf()).expect("adopted");
+        let stale = tree.insert_box(make_leaf());
+        assert!(tree.remove_shallow(stale).is_some());
+
+        let reversed: Vec<RenderId> = children.iter().rev().copied().collect();
+        let pure_reorder = tree.set_children(root, &reversed);
+        assert!(pure_reorder.changed);
+        assert!(!pure_reorder.membership_changed);
+        assert_eq!(pure_reorder.donors.as_slice(), &[]);
+        for (expected_slot, &id) in reversed.iter().enumerate() {
+            assert_eq!(
+                tree.nodes.index_in_parent(id),
+                Some(u16::try_from(expected_slot).expect("small slot")),
+                "reorder stamps each child's position hint immediately"
+            );
+            assert!(!tree.nodes.in_child_list(id));
+        }
+
+        let mixed = [reversed[0], adopted, stale, reversed[5]];
+        let edited = tree.set_children(root, &mixed);
+        assert!(edited.changed);
+        assert!(edited.membership_changed);
+        assert_eq!(edited.donors.as_slice(), [donor]);
+        assert_eq!(tree.children(root), [reversed[0], adopted, reversed[5]]);
+        assert_eq!(tree.parent(adopted), Some(root));
+        assert_eq!(tree.parent(reversed[1]), None);
+        assert_eq!(tree.depth(reversed[1]), Some(0));
     }
 }

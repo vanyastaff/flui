@@ -140,6 +140,18 @@ impl PipelineOwner {
             node.set_creation_site(site);
         }
     }
+
+    /// Pre-allocates room for `count` direct children on `parent` while its
+    /// child list is still empty, so an initial mount of a wide parent does not
+    /// reallocate repeatedly as children attach.
+    pub fn reserve_render_children(&mut self, parent: RenderId, count: usize) {
+        if count > 2
+            && let Some(node) = self.render_tree.get_mut(parent)
+            && node.links().is_leaf()
+        {
+            node.links_mut().reserve_children(count);
+        }
+    }
 }
 
 impl PipelineOwner {

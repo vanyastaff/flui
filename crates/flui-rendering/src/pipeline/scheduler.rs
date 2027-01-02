@@ -142,6 +142,10 @@ pub(super) struct DirtyTracker {
     /// The layout batch buffer, lent out per `run_layout` pass and returned.
     layout_batch: Vec<DirtyNode>,
 
+    /// `(parent, slot)` pairs of wide parents (`> BLOCK` children) that a
+    /// descendant's paint mark walked through since the last paint pass.
+    unsettled_children: Vec<(RenderId, usize)>,
+
     /// Shared wake sink — a clone of the notifier `PipelineOwner` holds for
     /// its callback setters. A wake takes an owned snapshot of the callback
     /// and runs it with no notifier guard held.
@@ -207,6 +211,7 @@ impl DirtyTracker {
             is_asked_from_outside: false,
             blocked_layout: None,
             layout_batch: Vec::new(),
+            unsettled_children: Vec::new(),
             notifier,
         }
     }
@@ -233,6 +238,7 @@ impl DirtyTracker {
         self.dirty.release_room();
         self.mid_layout_marks.release_room();
         self.layout_batch = Vec::new();
+        self.unsettled_children.shrink_to_fit();
     }
 
     /// The bytes the dirty queues and the layout batch hold, used or not.
@@ -240,6 +246,7 @@ impl DirtyTracker {
         self.dirty.room_bytes()
             + self.mid_layout_marks.room_bytes()
             + self.layout_batch.capacity() * std::mem::size_of::<DirtyNode>()
+            + self.unsettled_children.capacity() * std::mem::size_of::<(RenderId, usize)>()
     }
 
     // =========================================================================
@@ -473,6 +480,12 @@ impl DirtyTracker {
             }
             node.mark_paint_flag();
             let parent = tree.parent(current);
+            if let Some(parent_id) = parent
+                && tree.children(parent_id).len() > super::owner::CHILD_BLOCK
+                && let Some(slot) = tree.child_index(parent_id, current)
+            {
+                self.unsettled_children.push((parent_id, slot));
+            }
             let owns_retained_layer =
                 node.is_repaint_boundary_flag() && node.was_repaint_boundary();
 
@@ -760,6 +773,8 @@ impl DirtyTracker {
         self.forget_layout_walks();
         self.dirty.evict(removed_ids);
         self.mid_layout_marks.evict(removed_ids);
+        self.unsettled_children
+            .retain(|&(parent_id, _)| !removed_ids.contains(parent_id));
         if self
             .blocked_layout
             .is_some_and(|id| removed_ids.contains(id))
@@ -774,6 +789,7 @@ impl DirtyTracker {
         self.dirty.clear();
         self.mid_layout_marks.clear();
         self.semantics_layouts.clear();
+        self.unsettled_children.clear();
         self.blocked_layout = None;
     }
 
@@ -985,6 +1001,13 @@ impl DirtyTracker {
     #[inline]
     pub(super) fn clear_paint_queue(&mut self) {
         self.dirty.needs_paint.clear();
+    }
+
+    /// Drains the `(parent, slot)` pairs recorded as paint marks walked up
+    /// through wide parents since the last paint pass.
+    #[inline]
+    pub(super) fn drain_unsettled_children(&mut self) -> std::vec::Drain<'_, (RenderId, usize)> {
+        self.unsettled_children.drain(..)
     }
 
     /// Clears the semantics queue without processing it.

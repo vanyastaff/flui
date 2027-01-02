@@ -595,12 +595,21 @@ impl ReachCache {
     /// Forgets how far `node` and everything above it reach: something of `node` changed, or may
     /// in this pass, without a mark for paint that reaches them.
     pub(super) fn forget_over(&mut self, tree: &RenderTree, node: RenderId) {
-        let mut at = Some(node);
-        while let Some(node) = at {
-            self.forget(node);
-            self.blocks.unsettle(node);
-            self.stretches.unsettle(node);
-            at = tree.parent(node);
+        self.forget(node);
+        self.blocks.unsettle(node);
+        self.stretches.unsettle(node);
+        let mut child = node;
+        while let Some(parent) = tree.parent(child) {
+            self.forget(parent);
+            if tree.children(parent).len() > super::child_blocks::BLOCK
+                && let Some(slot) = tree.child_index(parent, child)
+            {
+                self.blocks.unsettle_slot(parent, slot);
+            } else {
+                self.blocks.unsettle(parent);
+            }
+            self.stretches.unsettle(parent);
+            child = parent;
         }
     }
 
