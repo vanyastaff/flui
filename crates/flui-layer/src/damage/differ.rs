@@ -124,6 +124,22 @@ impl LayerDiffer {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn max_index_capacity(&self) -> usize {
+        self.previous
+            .index
+            .capacity()
+            .max(self.current.index.capacity())
+    }
+
+    #[cfg(test)]
+    pub(super) fn max_records_capacity(&self) -> usize {
+        self.previous
+            .records
+            .capacity()
+            .max(self.current.records.capacity())
+    }
+
     /// What the effects of the frames read and wrote as the last [`Self::diff`] that found damage
     /// closed it over them.
     #[must_use]
@@ -150,6 +166,11 @@ impl LayerDiffer {
             (true, true) => {
                 let region = compare(&self.previous, &self.current, full_above, &mut self.scratch);
                 std::mem::swap(&mut self.previous, &mut self.current);
+                self.current.reclaim_retired(
+                    self.previous.records.len(),
+                    self.previous.max_slot,
+                    self.previous.indexed,
+                );
                 region
             }
             (false, true) => {
@@ -195,6 +216,12 @@ struct Frame {
     records: Vec<Record>,
     /// Dense `RenderId` slot-to-order side table once `records` exceeds [`LINEAR_BOUNDARIES`].
     index: SlotIndex<RenderId>,
+    /// Overflow list for distinct `RenderId`s that share a slot index in indexed mode.
+    collisions: Vec<(RenderId, usize)>,
+    /// Whether this frame promoted to [`Frame::index`] (`records.len() > LINEAR_BOUNDARIES`).
+    indexed: bool,
+    /// Largest `RenderId::slot()` recorded during this frame.
+    max_slot: usize,
     /// Content no token vouches for, in surface pixels.
     volatile: Option<Rect<f64>>,
     /// What each filter of the frame reads and writes ([`read_closure`](super::closure::read_closure)).
@@ -289,6 +316,9 @@ impl Frame {
             boundary_effects: Vec::new(),
             records: Vec::new(),
             index: SlotIndex::default(),
+            collisions: Vec::new(),
+            indexed: false,
+            max_slot: 0,
             volatile: None,
             closures: Closures::default(),
         }
@@ -296,7 +326,9 @@ impl Frame {
 
     fn clear(&mut self) {
         if self.index.capacity() > 0 {
-            if self.records.len() <= LINEAR_BOUNDARIES && self.index.capacity() > IDLE_BOUNDARY_CAP
+            if !self.indexed
+                || (self.index.capacity() > IDLE_BOUNDARY_CAP
+                    && self.max_slot.saturating_add(1) <= self.index.capacity() / 4)
             {
                 self.index = SlotIndex::default();
             } else {
@@ -304,6 +336,12 @@ impl Frame {
                     .remove_all(self.records.iter().map(|record| record.render_id));
             }
         }
+        self.collisions.clear();
+        if self.collisions.capacity() > LINEAR_BOUNDARIES {
+            self.collisions.shrink_to(LINEAR_BOUNDARIES);
+        }
+        self.indexed = false;
+        self.max_slot = 0;
         self.records.clear();
         if self.records.capacity() > IDLE_BOUNDARY_CAP {
             self.records.shrink_to(IDLE_BOUNDARY_CAP);
@@ -314,18 +352,42 @@ impl Frame {
         self.closures.clear();
     }
 
+    /// Releases burst capacity held by a retired `previous` buffer right after `swap` when the
+    /// active scene dropped back to linear mode or a much smaller slot span.
+    fn reclaim_retired(
+        &mut self,
+        active_records: usize,
+        active_max_slot: usize,
+        active_indexed: bool,
+    ) {
+        if !active_indexed
+            || (self.index.capacity() > IDLE_BOUNDARY_CAP
+                && active_max_slot.saturating_add(1) <= self.index.capacity() / 4)
+        {
+            self.index = SlotIndex::default();
+        }
+        if self.records.capacity() > IDLE_BOUNDARY_CAP && active_records <= IDLE_BOUNDARY_CAP / 2 {
+            self.records.clear();
+            self.records.shrink_to(IDLE_BOUNDARY_CAP);
+        }
+    }
+
     #[inline]
     fn find(&self, id: RenderId) -> Option<(usize, &Record)> {
-        if self.index.capacity() == 0 {
+        if !self.indexed {
             return self
                 .records
                 .iter()
                 .enumerate()
                 .find(|(_, record)| record.render_id == id);
         }
-        let order = self
+        if let Some(order) = self
             .index
-            .find(&self.records, id, |record| record.render_id)?;
+            .find(&self.records, id, |record| record.render_id)
+        {
+            return Some((order, &self.records[order]));
+        }
+        let &(_, order) = self.collisions.iter().find(|&&(cid, _)| cid == id)?;
         Some((order, &self.records[order]))
     }
 
@@ -334,36 +396,65 @@ impl Frame {
         self.find(id).map(|(_, record)| record)
     }
 
+    fn promote_index(&mut self) {
+        if self.index.capacity() > IDLE_BOUNDARY_CAP
+            && self.max_slot.saturating_add(1) <= self.index.capacity() / 4
+        {
+            self.index = SlotIndex::default();
+        }
+        self.collisions.clear();
+        for order in 0..self.records.len() {
+            let entry_id = self.records[order].render_id;
+            if self
+                .index
+                .occupant(&self.records, entry_id, |entry| entry.render_id)
+                .is_none()
+            {
+                self.index.insert(entry_id, order);
+            } else {
+                self.collisions.push((entry_id, order));
+            }
+        }
+        self.indexed = true;
+    }
+
     fn insert_record(&mut self, record: Record) -> Option<usize> {
         let id = record.render_id;
-        if self.index.capacity() == 0 {
-            let slot = id.slot();
-            if self
-                .records
-                .iter()
-                .any(|existing| existing.render_id.slot() == slot)
-            {
+        if !self.indexed {
+            if self.records.iter().any(|existing| existing.render_id == id) {
                 return None;
             }
+            self.max_slot = self.max_slot.max(id.slot());
             let order = self.records.len();
             self.records.push(record);
             if self.records.len() > LINEAR_BOUNDARIES {
-                self.index
-                    .reindex(self.records.iter().map(|entry| entry.render_id));
+                self.promote_index();
             }
             return Some(order);
         }
-        if self
+        match self
             .index
             .occupant(&self.records, id, |entry| entry.render_id)
-            .is_some()
         {
-            return None;
+            None => {
+                self.max_slot = self.max_slot.max(id.slot());
+                let order = self.records.len();
+                self.index.insert(id, order);
+                self.records.push(record);
+                Some(order)
+            }
+            Some(occupant) if occupant == id => None,
+            Some(_) => {
+                if self.collisions.iter().any(|&(cid, _)| cid == id) {
+                    return None;
+                }
+                self.max_slot = self.max_slot.max(id.slot());
+                let order = self.records.len();
+                self.collisions.push((id, order));
+                self.records.push(record);
+                Some(order)
+            }
         }
-        let order = self.records.len();
-        self.index.insert(id, order);
-        self.records.push(record);
-        Some(order)
     }
 
     /// Walks `tree` once into `self`; `false` when its boundaries cannot be
@@ -578,6 +669,9 @@ impl Frame {
                 filters[parent].input = Some(join(filters[parent].input, draws));
             }
         }
+        if !self.indexed && self.index.capacity() > 0 {
+            self.index = SlotIndex::default();
+        }
         true
     }
 }
@@ -596,8 +690,7 @@ fn compare(
     if previous.root != current.root {
         return rebuilt;
     }
-    let (Some(old_root), Some(new_root)) =
-        (previous.get(previous.root), current.get(current.root))
+    let (Some(old_root), Some(new_root)) = (previous.get(previous.root), current.get(current.root))
     else {
         return rebuilt;
     };

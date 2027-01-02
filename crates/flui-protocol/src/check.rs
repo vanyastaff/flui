@@ -24,7 +24,11 @@ pub const MAX_LISTED: usize = 8;
 ///
 /// `{"seconds": 45, "avoid": [{"role": "button", "name": "Sign out"}]}`.
 #[derive(Debug, Clone, Default, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct CheckParams {

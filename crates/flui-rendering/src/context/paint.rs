@@ -812,6 +812,7 @@ impl<'a, A: Arity> PaintContext<'a, A> {
         child_count: usize,
         size: Size,
     ) -> Self {
+        const { A::VALID };
         Self {
             rec,
             text,

@@ -46,13 +46,12 @@ impl<const N: usize> Fin<N> {
     /// Builds the child index `I` at compile time, failing to compile when `I >= N`.
     #[must_use]
     #[inline]
+    #[track_caller]
     pub const fn at<const I: usize>() -> Self {
-        const {
-            assert!(
-                I < N,
-                "Fin::<N>::at::<I>() requires the child index I to be strictly below N"
-            );
-        }
+        assert!(
+            I < N,
+            "Fin::<N>::at::<I>() requires the child index I to be strictly below N"
+        );
         Self(I)
     }
 
@@ -107,6 +106,10 @@ pub trait Arity: sealed::Sealed + Debug + Copy + 'static {
     /// diagnostics.
     const DESCRIPTION: &'static str;
 
+    /// Compile-time invariant for parameterized arities (`Exact<N>` requires
+    /// `N >= 1`; `Range<MIN, MAX>` requires `MIN <= MAX`).
+    const VALID: () = ();
+
     /// Check if a given child count is valid for this arity.
     ///
     /// `Leaf::validate_count(0) -> true`, `Leaf::validate_count(1) -> false`.
@@ -126,14 +129,6 @@ pub trait Arity: sealed::Sealed + Debug + Copy + 'static {
     note = "change `type Arity` to `Optional`, `Single`, `Exact<N>`, `AtLeast<N>`, `Range<MIN, MAX>`, or `Variable` if this render object hosts children"
 )]
 pub trait NonLeafArity: Arity {}
-
-/// Marker trait for runtime-indexed multi-child arities (`Variable`,
-/// `AtLeast<N>`, `Range<MIN, MAX>`).
-#[diagnostic::on_unimplemented(
-    message = "`{Self}` is not a runtime-indexed multi-child arity",
-    label = "expected `Variable`, `AtLeast<N>`, or `Range<MIN, MAX>`"
-)]
-pub trait MultiChildArity: NonLeafArity {}
 
 // ============================================================================
 // SEALED TRAIT
@@ -194,15 +189,43 @@ impl NonLeafArity for Optional {}
 // EXACT<N> (exactly N children)
 // ============================================================================
 
-/// Exact arity: exactly N children at compile time.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// Exact arity: exactly `N` children at compile time (`N >= 1`; use [`Leaf`]
+/// for 0 children).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Exact<const N: usize>;
+
+impl<const N: usize> Exact<N> {
+    /// Constructs the arity marker after checking `N >= 1` at compile time.
+    #[must_use]
+    #[inline]
+    #[track_caller]
+    pub const fn new() -> Self {
+        assert!(
+            N >= 1,
+            "Exact<N> requires N >= 1; use Leaf for a 0-child render object"
+        );
+        Self
+    }
+}
+
+impl<const N: usize> Default for Exact<N> {
+    #[inline]
+    fn default() -> Self {
+        const { <Self as Arity>::VALID };
+        Self
+    }
+}
 
 impl<const N: usize> Arity for Exact<N> {
     const DESCRIPTION: &'static str = "Exact<N>";
+    const VALID: () = assert!(
+        N >= 1,
+        "Exact<N> requires N >= 1; use Leaf for a 0-child render object"
+    );
 
     #[inline]
     fn validate_count(count: usize) -> bool {
+        const { Self::VALID };
         count == N
     }
 }
@@ -231,7 +254,6 @@ impl<const N: usize> Arity for AtLeast<N> {
 }
 
 impl<const N: usize> NonLeafArity for AtLeast<N> {}
-impl<const N: usize> MultiChildArity for AtLeast<N> {}
 
 // ============================================================================
 // VARIABLE (any number)
@@ -251,33 +273,49 @@ impl Arity for Variable {
 }
 
 impl NonLeafArity for Variable {}
-impl MultiChildArity for Variable {}
 
 // ============================================================================
 // RANGE<MIN, MAX> (bounded range)
 // ============================================================================
 
 /// Range arity: bounded range `[MIN, MAX]` checked at compile time (`MIN <= MAX`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Range<const MIN: usize, const MAX: usize>;
+
+impl<const MIN: usize, const MAX: usize> Default for Range<MIN, MAX> {
+    #[inline]
+    fn default() -> Self {
+        const { <Self as Arity>::VALID };
+        Self
+    }
+}
 
 impl<const MIN: usize, const MAX: usize> Range<MIN, MAX> {
     /// Compile-time witness that the inclusive bound `[MIN, MAX]` is non-empty.
     pub const VALID_BOUNDS: () = assert!(MIN <= MAX, "Range<MIN, MAX> requires MIN <= MAX");
+
+    /// Constructs the arity marker after checking `MIN <= MAX` at compile time.
+    #[must_use]
+    #[inline]
+    #[track_caller]
+    pub const fn new() -> Self {
+        assert!(MIN <= MAX, "Range<MIN, MAX> requires MIN <= MAX");
+        Self
+    }
 }
 
 impl<const MIN: usize, const MAX: usize> Arity for Range<MIN, MAX> {
     const DESCRIPTION: &'static str = "Range<MIN, MAX>";
+    const VALID: () = Self::VALID_BOUNDS;
 
     #[inline]
     fn validate_count(count: usize) -> bool {
-        let () = Self::VALID_BOUNDS;
+        const { Self::VALID };
         count >= MIN && count <= MAX
     }
 }
 
 impl<const MIN: usize, const MAX: usize> NonLeafArity for Range<MIN, MAX> {}
-impl<const MIN: usize, const MAX: usize> MultiChildArity for Range<MIN, MAX> {}
 
 // ============================================================================
 // NEVER (uninhabited)

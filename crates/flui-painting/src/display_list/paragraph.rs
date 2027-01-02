@@ -435,9 +435,7 @@ impl ShapedParagraph {
                     parsed
                 }
             };
-            let Some(ParsedFace { font, blank }) = parsed else {
-                continue;
-            };
+            let ParsedFace { font, blank } = parsed?;
             let coords: SmallVec<[NormalizedCoord; 4]> = run
                 .coords()
                 .iter()
@@ -983,8 +981,11 @@ mod tests {
             .expect("multi-span text shapes")
             .to_shaped();
         let valid_before = multi.letters().and_then(|l| l.rect()).expect("letters");
-        // Append a synthetic secondary face with invalid OpenType bytes and point a trailing
-        // zero-glyph or dummy run at it: valid primary runs still report their letters.
+        assert!(valid_before.width() > 0.0 && valid_before.height() > 0.0);
+        // Append a synthetic secondary face with an out-of-range face index and point a run with
+        // glyphs at it: `letters()` refuses partial under-approximated bounds (`None`) so audit
+        // and label-placement callers fall back to the full text box rather than clipping drawn
+        // fallback glyphs.
         let corrupt_face_idx = u32::try_from(multi.faces.len()).expect("small face table");
         let existing_blob = multi.faces[0].blob().clone();
         multi.faces.push(super::FontFace::new(existing_blob, 99));
@@ -993,10 +994,9 @@ mod tests {
             broken_run.face = corrupt_face_idx;
             multi.runs.push(broken_run);
         }
-        let valid_after = multi
-            .letters()
-            .and_then(|l| l.rect())
-            .expect("corrupt secondary run does not poison valid primary runs");
-        assert_eq!(valid_after, valid_before);
+        assert!(
+            multi.letters().is_none(),
+            "unreadable run refuses partial letter bounds rather than under-bounding drawn ink"
+        );
     }
 }

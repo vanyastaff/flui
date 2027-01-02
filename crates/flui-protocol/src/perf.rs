@@ -24,7 +24,11 @@ use crate::verdict::Verdict;
 /// while the lease's own span runs is refused `invalid_argument`, and so is a `perf.stop` with
 /// none running. A span ends with its lease.
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct PerfStartParams {
@@ -501,7 +505,11 @@ pub struct TargetBudget {
 /// `perf.expect`: judge a target's runs against its budget. The caller ran the span
 /// `reports.len()` times; the median of the per-run percentiles is judged.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct PerfExpectParams {

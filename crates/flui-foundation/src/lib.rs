@@ -262,8 +262,7 @@ pub use app_id::{APP_ID_MAX_LEN, AppId, AppIdError, executable_class};
 // `Range`, `Never` and `Optional` share their names with std and core: name
 // them through the crate (`flui_foundation::Range`), never by a glob.
 pub use arity::{
-    Arity, AtLeast, Exact, Fin, Leaf, MultiChildArity, Never, NonLeafArity, Optional, Range,
-    Single, Variable,
+    Arity, AtLeast, Exact, Fin, Leaf, Never, NonLeafArity, Optional, Range, Single, Variable,
 };
 pub use build_phase::{BuildPhase, BuildPhaseGuard, MutatedDuringBuild};
 pub use child_slot::IndexedSlot;

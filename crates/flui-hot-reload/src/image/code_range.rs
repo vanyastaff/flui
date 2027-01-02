@@ -201,7 +201,8 @@ mod pe {
     /// # Safety
     ///
     /// `base_ptr` must point to a mapped allocation of at least `max_mapped` bytes (when `Some`),
-    /// or to a live loader-mapped PE module whose `SizeOfHeaders` bytes are readable.
+    /// or (when `None`) to a live OS-loader-validated PE image mapping whose header span
+    /// (`e_lfanew + 88 <= SizeOfHeaders`) is mapped and readable.
     #[expect(
         unsafe_code,
         reason = "reads bounded PE headers from the mapped module pointer while keeping its provenance"

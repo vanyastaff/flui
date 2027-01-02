@@ -210,6 +210,7 @@ impl RenderBox for SplitPair {
     fn paint(&self, ctx: &mut PaintContext<'_, Exact<2>>) {
         ctx.paint_exact_child(Fin::<2>::at::<0>());
         ctx.paint_exact_child_at(Fin::<2>::at::<1>(), Offset::new(24.0, 0.0));
+        ctx.paint_exact_child_in_own_space(Fin::<2>::at::<0>());
     }
 }
 
@@ -299,6 +300,7 @@ fn at_least_and_range_arities_paint_through_multi_child_context() {
 
         fn paint(&self, ctx: &mut PaintContext<'_, Self::Arity>) {
             ctx.paint_children();
+            ctx.paint_children_reverse();
         }
     }
 
@@ -329,6 +331,8 @@ fn at_least_and_range_arities_paint_through_multi_child_context() {
 
         fn paint(&self, ctx: &mut PaintContext<'_, AtLeast<1>>) {
             ctx.paint_child(0);
+            ctx.paint_child_at(0, Offset::new(2.0, 0.0));
+            ctx.paint_child_in_own_space(0);
         }
     }
 

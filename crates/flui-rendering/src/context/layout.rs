@@ -84,6 +84,7 @@ impl<P: Protocol, A: Arity, PD: ParentData + Default> std::fmt::Debug
 impl<'ctx, P: Protocol, A: Arity, PD: ParentData + Default> LayoutContext<'ctx, P, A, PD> {
     /// The typed view of `walk` for a node of arity `A` whose children carry `PD`.
     pub(crate) fn from_erased(walk: &'ctx mut P::ErasedLayoutContext<'ctx>) -> Self {
+        const { A::VALID };
         debug_assert!(
             walk.parent_data_type_id()
                 .is_none_or(|held| held == std::any::TypeId::of::<PD>()),

@@ -1720,7 +1720,9 @@ jobs:
       - name: cargo miri test (flui-foundation tree-borrows + preemption)
         env:
           MIRIFLAGS: -Zmiri-tree-borrows -Zmiri-preemption-rate=0.1
-        run: cargo +nightly miri test -p flui-foundation --lib --locked
+        run: |
+          cargo +nightly miri test -p flui-foundation --lib --locked
+          cargo +nightly miri test -p flui-foundation --features testing --test foundation_it --locked notifier
       - name: cargo miri test (flui-hot-reload code_range)
         env:
           MIRIFLAGS: -Zmiri-tree-borrows

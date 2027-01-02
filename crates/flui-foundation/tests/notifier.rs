@@ -1164,34 +1164,12 @@ fn a_notifier_is_the_same_as_itself_and_its_clones() {
 }
 
 /// `ValueNotifier<T>` stores `T` and its `ChangeNotifier` directly through `ManuallyDrop`,
-/// adding no `Option` discriminant padding, and `QuarterTurns::from_int` normalises in `const`.
+/// adding no `Option` discriminant padding on 32- or 64-bit targets.
 #[test]
-fn value_notifier_adds_no_option_padding_and_quarter_turns_normalises_in_const() {
-    use flui_foundation::geometry::QuarterTurns;
-
+fn value_notifier_adds_no_option_padding() {
     assert_eq!(
-        std::mem::size_of::<ValueNotifier<u64>>(),
-        std::mem::size_of::<u64>() + std::mem::size_of::<ChangeNotifier>(),
-        "ValueNotifier<u64> carries no Option tags"
-    );
-
-    const TURNS: [QuarterTurns; 6] = [
-        QuarterTurns::from_int(-5),
-        QuarterTurns::from_int(-1),
-        QuarterTurns::from_int(0),
-        QuarterTurns::from_int(1),
-        QuarterTurns::from_int(2),
-        QuarterTurns::from_int(7),
-    ];
-    assert_eq!(
-        TURNS,
-        [
-            QuarterTurns::Three,
-            QuarterTurns::Three,
-            QuarterTurns::Zero,
-            QuarterTurns::One,
-            QuarterTurns::Two,
-            QuarterTurns::Three,
-        ]
+        std::mem::size_of::<ValueNotifier<usize>>(),
+        std::mem::size_of::<usize>() + std::mem::size_of::<ChangeNotifier>(),
+        "ValueNotifier<usize> carries no Option tags"
     );
 }

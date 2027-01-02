@@ -10,8 +10,7 @@
 //! authoring contracts.
 
 pub use flui_foundation::{
-    Arity, AtLeast, Exact, Fin, Leaf, MultiChildArity, Never, NonLeafArity, Optional, Range,
-    Single, Variable,
+    Arity, AtLeast, Exact, Fin, Leaf, Never, NonLeafArity, Optional, Range, Single, Variable,
 };
 pub use flui_interaction::pointer::{
     HitMetadata, HitTestBehavior, MouseTrackerAnnotation, PanZoomTarget, PointerTarget,
