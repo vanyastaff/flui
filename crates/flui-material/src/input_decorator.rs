@@ -792,13 +792,11 @@ impl ViewState<InputDecorator> for InputDecoratorState {
         // The supporting line sits below the container, outside the box whose
         // bottom border is the indicator — see "Supporting line" in
         // [`InputDecorator`]'s docs.
-        let mut column = vec![container];
-        if let (Some((line_text, line)), Some(style)) =
-            (helper_or_error_line(decoration), styles.line)
-        {
+        let supporting = helper_or_error_line(decoration).zip(styles.line);
+        let supporting = supporting.map(|((text, line), style)| {
             let is_error = line == SupportingLine::Error;
             let line = Padding::new(supporting_line_padding(content_padding))
-                .child(Text::new(line_text.to_string()).style(style));
+                .child(Text::new(text.to_string()).style(style));
             // An error is announced when it appears, without the user moving
             // to it; helper text is read in place.
             let line = if is_error {
@@ -810,10 +808,10 @@ impl ViewState<InputDecorator> for InputDecoratorState {
             } else {
                 line.boxed()
             };
-            column.push(IgnorePointer::new().child(line).boxed());
-        }
+            IgnorePointer::new().child(line)
+        });
 
-        Column::new(column)
+        Column::new((container, supporting))
             .main_axis_size(MainAxisSize::Min)
             .cross_axis_alignment(CrossAxisAlignment::Stretch)
     }

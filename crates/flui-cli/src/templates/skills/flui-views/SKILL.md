@@ -44,6 +44,9 @@ hand: `StatefulView` with `create_state`, and `ViewState`.
   the signal.
 - **A view that derives `PartialEq` compares everything its `build` reads.** A shared cell
   (`Rc<RefCell<_>>`) in a view shows stale content; read such a value through a signal.
+- **Children are a tuple.** A place of it holds a view, `show.then(|| view)`, an `Option` or a
+  `Vec`: `Column::new((header, error.map(Text::new), rows))`. Do not fill a `Vec<BoxedView>` by
+  hand. An item that moves within a list has a key.
 - **Text.** `Text::new` and `Text::rich` take the ambient text style, the text scale and
   selection. A `RichText` takes none of them: do not build one yourself.
 - **Navigation.** Screens are a `#[derive(Routable)]` enum, and a `Router` over it is handed to

@@ -105,5 +105,31 @@ fn NoteRow(
 - The row writes to the list's signal, which it was given as a field: a `Signal` is a `Copy`
   handle, so passing it down is how a child changes its parent's data.
 
+A short list, or a child that is there only sometimes, needs no `ListView`: a place among the
+children holds a `Vec` or an `Option` as well as a view. The others keep their state when it changes:
+
+```rust
+use flui::prelude::*;
+
+#[component]
+fn Draft(
+    ctx: &dyn BuildContext,
+    tags: &[String],
+    #[state(ctx.signal(true))] hint: Signal<bool>,
+) -> impl IntoView {
+    Column::new((
+        hint.get(ctx).then(|| Text::new("Write a title first")),
+        RawButton::new(Text::new("Got it")).on_pressed(move |ctx| hint.set(ctx, false)),
+        tags.iter().map(Text::new).collect::<Vec<_>>(),
+    ))
+}
+
+# use flui::testing::{Tester, find, matcher::{exists, gone}};
+# let mut t = Tester::mount(Draft { tags: vec!["work".to_owned()] });
+# t.tap(&find::button("Got it"));
+# t.expect(&find::text("Write a title first"), gone());
+# t.expect(&find::text("work"), exists());
+```
+
 [Keys](../concepts/keys.md) has the other key types. Next, [Navigation](navigation.md) gives each
 note a page of its own.

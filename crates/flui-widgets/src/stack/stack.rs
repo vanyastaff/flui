@@ -240,7 +240,8 @@ where
         // as Flutter's `IndexedStack` wraps each child in a `_VisibilityScope`.
         self.children.for_each(|index, child| {
             let hidden = self.index != Some(index);
-            visitor(&HiddenScope::new(hidden, child.clone()).boxed());
+            let scope = HiddenScope::new(hidden, child.clone()).boxed();
+            visitor(&scope.in_place_of(child));
         });
     }
 }

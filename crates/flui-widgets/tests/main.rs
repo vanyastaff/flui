@@ -414,6 +414,8 @@ mod transition_route;
 mod transitions;
 #[path = "tree_sliver.rs"]
 mod tree_sliver;
+#[path = "tuple_places.rs"]
+mod tuple_places;
 #[path = "unchanged_child.rs"]
 mod unchanged_child;
 #[path = "url_owner.rs"]

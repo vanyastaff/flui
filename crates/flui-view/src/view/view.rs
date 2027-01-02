@@ -10,6 +10,8 @@ use std::any::{Any, TypeId};
 use flui_foundation::panic::FirstPanic;
 use flui_rendering::lazy::LazySlot;
 
+use crate::seq::TuplePlace;
+
 /// An element's depth in the element tree (root = 0), as stamped by
 /// [`ElementTree`](crate::tree::ElementTree).
 ///
@@ -322,13 +324,13 @@ impl ChildViews {
     /// is held as it is, shared; any other view is erased into one.
     #[must_use]
     pub fn one<V: View>(view: V) -> Self {
-        Self(ChildViewsRepr::One(crate::BoxedView::new(view)))
+        Self::from(crate::BoxedView::new(view))
     }
 
     /// Exactly one child view, `view` shared with its holder.
     #[must_use]
     pub(crate) fn shared(view: &crate::BoxedView) -> Self {
-        Self(ChildViewsRepr::One(view.clone()))
+        Self::from(view.clone())
     }
 
     /// Appends `view`, shared with its holder.
@@ -385,7 +387,9 @@ impl From<Vec<crate::BoxedView>> for ChildViews {
 
 impl From<crate::BoxedView> for ChildViews {
     fn from(view: crate::BoxedView) -> Self {
-        Self(ChildViewsRepr::One(view))
+        // A child without siblings is told from none of them: what place it had elsewhere must
+        // not keep it from updating the element here.
+        Self(ChildViewsRepr::One(view.at_place(TuplePlace::NONE)))
     }
 }
 

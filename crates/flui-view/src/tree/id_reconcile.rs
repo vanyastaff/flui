@@ -58,11 +58,13 @@
 //! # Matching semantics
 //!
 //! A new view reuses an old child when they share a concrete view type
-//! **and** the same key (both keyless, or both keyed and equal via
-//! [`ViewKey::key_eq`](flui_foundation::ViewKey::key_eq)). Keyed children
-//! may move slots and keep their element (and thus their slab id and
-//! state); keyless children only match positionally. Child order in the
-//! result equals new-view order. This is the same predicate the box
+//! **and** the same key (equal via
+//! [`ViewKey::key_eq`](flui_foundation::ViewKey::key_eq)), or are both keyless
+//! and stand at the same place of a tuple of children, or at none (`TuplePlace`).
+//! Keyed children may move slots and keep their element (and thus their slab id
+//! and state). A keyless child of a tuple is matched by its place, in order among
+//! those of one place; outside a tuple it only matches positionally. Child order in
+//! the result equals new-view order. The type and key part is the predicate the box
 //! reconciler applies through `can_update_element`; here it is expressed
 //! over the type-erased [`ElementBase`] accessors plus the typed
 //! [`View`] surface.
@@ -156,7 +158,7 @@ pub(crate) fn reconcile_children_by_id(
     // ── Step 2: match, update, mount and remove.
     let mut failure = FirstPanic::new();
     failure.contain(|| pass.run(tree, new_views, owner));
-    pass.schedule_placed(tree, owner);
+    pass.schedule_placed(tree, new_views, owner);
     if failure.is_held() {
         // The note of the new order wakes the host of the window.
         failure.contain(|| pass.keep_what_is_left(tree));
@@ -242,7 +244,7 @@ impl Pass {
         let mut top = 0;
         while top < old_len && top < new_len {
             let view = view_at(new_views, top);
-            if !self.unclaimed[top].is_some_and(|old_id| can_update_by_id(tree, old_id, view)) {
+            if !self.unclaimed[top].is_some_and(|old_id| continues(tree, old_id, view)) {
                 break;
             }
             self.update(tree, top, view, owner);
@@ -262,9 +264,7 @@ impl Pass {
         let mut new_bottom = new_len;
         while top < old_bottom && top < new_bottom {
             let view = view_at(new_views, new_bottom - 1);
-            if !self.unclaimed[old_bottom - 1]
-                .is_some_and(|old_id| can_update_by_id(tree, old_id, view))
-            {
+            if !self.unclaimed[old_bottom - 1].is_some_and(|old_id| continues(tree, old_id, view)) {
                 break;
             }
             old_bottom -= 1;
@@ -283,8 +283,9 @@ impl Pass {
             })
         });
 
-        // ── Phase 3: index the remaining old middle by key hash; remove any
-        // keyless old middle child (it can only match positionally, which
+        // ── Phase 3: index the remaining old middle by key hash, or by place and
+        // type where it has no key but stands in a tuple of children; remove any
+        // other old middle child (it can only match positionally, which
         // the top/bottom scans already exhausted).
         //
         // A bucket holds every OLD-SLOT INDEX of its hash, so two old children
@@ -294,33 +295,34 @@ impl Pass {
         // claim by index in O(1): indexing the bucket by slot, not id, is what
         // keeps phase 4 linear rather than O(n*m). The index's positions are
         // offsets from `top`.
-        let mut old_keyed = tree.key_index_scratch.take().unwrap_or_default();
-        old_keyed.reset_for(old_bottom - top);
+        let mut claimable = tree.key_index_scratch.take().unwrap_or_default();
+        claimable.reset_for(old_bottom - top);
         batched_removals(batch.as_ref().filter(|_| top < old_bottom), || {
             for old_slot in top..old_bottom {
                 let Some(old_id) = self.unclaimed[old_slot] else {
                     continue;
                 };
-                if let Some(hash) = key_hash_of(tree, old_id) {
-                    // Keyed: defer the claim to phase 4. FIFO bucket order
-                    // preserves first-wins across true duplicate keys.
-                    old_keyed.insert(hash, old_slot - top);
+                if let Some(hash) = claim_hash_of(tree, old_id) {
+                    // Keyed or placed: defer the claim to phase 4. FIFO bucket order
+                    // preserves first-wins across true duplicate keys, and keeps the
+                    // children of one place in the order they stand in.
+                    claimable.insert(hash, old_slot - top);
                 } else {
-                    // Keyless middle child with no positional match: remove.
+                    // Neither a key nor a place, and no positional match: remove.
                     self.remove(tree, old_slot, owner);
                 }
             }
         });
 
-        // ── Phase 4: sync the new middle front-to-back. A keyed new view
-        // claims its old match from `old_keyed`; everything else inserts a
+        // ── Phase 4: sync the new middle front-to-back. A keyed or placed new view
+        // claims its old match from `claimable`; everything else inserts a
         // fresh child.
         for new_slot in top..new_bottom {
             let new_view = view_at(new_views, new_slot);
             let claimed = claim_old_for_new(
                 tree,
                 new_view,
-                &mut old_keyed,
+                &mut claimable,
                 &self.unclaimed[top..old_bottom],
             );
             if let Some(offset) = claimed {
@@ -344,8 +346,8 @@ impl Pass {
 
         // ── Phase 5a: apply the bottom matches recorded in phase 2, now
         // strictly front-to-back, keeping each reused child's id.
-        old_keyed.recycle();
-        tree.key_index_scratch = Some(old_keyed);
+        claimable.recycle();
+        tree.key_index_scratch = Some(claimable);
         for offset in 0..(old_len - old_bottom) {
             let view = view_at(new_views, new_bottom + offset);
             self.update(tree, old_bottom + offset, view, owner);
@@ -475,12 +477,18 @@ impl Pass {
     /// dirty flag both qualify; a reused child left clean by an idempotent
     /// update is skipped. The child's own depth (`parent_depth + 1`, stamped by
     /// `insert`) orders the heap so parents drain before children.
-    fn schedule_placed(&self, tree: &mut ElementTree, owner: &mut crate::ElementOwner<'_>) {
+    fn schedule_placed(
+        &self,
+        tree: &mut ElementTree,
+        new_views: &crate::view::ChildViews,
+        owner: &mut crate::ElementOwner<'_>,
+    ) {
         for (slot, (&id, &reason)) in self.placed.iter().zip(&self.reasons).enumerate() {
             let Some(node) = tree.get_mut(id) else {
                 continue;
             };
             node.set_slot(slot);
+            node.set_place(view_at(new_views, slot).place());
             if node.element().is_dirty() {
                 let depth = node.depth();
                 owner.schedule_build_for(id, depth, reason);
@@ -557,6 +565,29 @@ pub(crate) fn can_update_by_id(tree: &ElementTree, old_id: ElementId, new: &dyn 
     }
 }
 
+/// Whether `new` is the next configuration of its sibling `old_id`: it can update it
+/// ([`can_update_by_id`]), and where neither has a key both stand at one place of their parent's
+/// tuple of children.
+///
+/// The place tells a keyless child from the siblings of its type when an `Option` or a list before
+/// it comes to hold another number of children. A key says more than a place, so a keyed child
+/// moves between places with its state.
+fn continues(tree: &ElementTree, old_id: ElementId, new: &crate::BoxedView) -> bool {
+    can_update_by_id(tree, old_id, new)
+        && (new.key().is_some()
+            || tree
+                .get(old_id)
+                .is_some_and(|old| old.place() == new.place()))
+}
+
+/// The hash a new view claims the old child `old_id` by: its key's, or where it has none that of
+/// its place and type. `None` for a keyless child outside every tuple.
+fn claim_hash_of(tree: &ElementTree, old_id: ElementId) -> Option<u64> {
+    let node = tree.get(old_id)?;
+    node.key_hash()
+        .or_else(|| node.place().child_hash(node.element().view_type_id()))
+}
+
 /// The key hash of the slab child `old_id`, or `None` if it is keyless
 /// (or its id no longer resolves).
 ///
@@ -577,26 +608,29 @@ fn view_type_of(tree: &ElementTree, old_id: ElementId) -> Option<std::any::TypeI
     Some(tree.get(old_id)?.element().view_type_id())
 }
 
-/// Claim the old-middle child a keyed `new_view` should reuse, returning
-/// its index in `old_middle` and removing that index from `old_keyed` so a
+/// Claim the old-middle child a keyed or placed `new_view` should reuse, returning
+/// its index in `old_middle` and removing that index from `claimable` so a
 /// later duplicate-key view cannot reclaim it (first-wins). The caller
 /// clears the slot by index in O(1) — there is no per-claim scan of the
 /// old slots.
 ///
 /// Walks the whole hash bucket (distinct keys can collide on `u64`) and
-/// returns the index of the first candidate that [`can_update_by_id`]
+/// returns the index of the first candidate that [`continues`]
 /// accepts — non-matching candidates stay in the bucket for a later view.
-/// Returns `None` for a keyless new view (those only match positionally,
+/// Returns `None` for a new view with neither (those only match positionally,
 /// already handled by the top/bottom scans) or when no candidate matches.
 fn claim_old_for_new(
     tree: &ElementTree,
-    new_view: &dyn View,
-    old_keyed: &mut KeyHashIndex,
+    new_view: &crate::BoxedView,
+    claimable: &mut KeyHashIndex,
     old_middle: &[Option<ElementId>],
 ) -> Option<usize> {
-    let key_hash = new_view.key()?.key_hash();
-    old_keyed.claim(key_hash, |offset| {
-        old_middle[offset].is_some_and(|old_id| can_update_by_id(tree, old_id, new_view))
+    let hash = match new_view.key() {
+        Some(key) => key.key_hash(),
+        None => new_view.place().child_hash(new_view.view_type_id())?,
+    };
+    claimable.claim(hash, |offset| {
+        old_middle[offset].is_some_and(|old_id| continues(tree, old_id, new_view))
     })
 }
 

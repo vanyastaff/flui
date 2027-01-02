@@ -2,6 +2,7 @@
 //!
 //! Provides an ergonomic wrapper for Views with a single optional child.
 
+use crate::seq::TuplePlace;
 use crate::view::{BoxedView, View};
 
 /// A wrapper for a single optional child View.
@@ -43,14 +44,14 @@ impl Child {
     /// Create a Child with the given View.
     pub fn some(view: impl View) -> Self {
         Self {
-            inner: Some(BoxedView::new(view)),
+            inner: Some(only_child(view)),
         }
     }
 
     /// Create a Child from an optional View.
     pub fn from_option(view: Option<impl View>) -> Self {
         Self {
-            inner: view.map(BoxedView::new),
+            inner: view.map(only_child),
         }
     }
 
@@ -81,7 +82,7 @@ impl Child {
 
     /// Replace the child with a new one, returning the old.
     pub fn replace(&mut self, view: impl View) -> Option<BoxedView> {
-        self.inner.replace(BoxedView::new(view))
+        self.inner.replace(only_child(view))
     }
 }
 
@@ -103,4 +104,10 @@ impl<V: View> From<Option<V>> for Child {
     fn from(view: Option<V>) -> Self {
         Child::from_option(view)
     }
+}
+
+/// `view` erased, without the place it had among the children of another parent: it has no sibling
+/// here to be told from.
+fn only_child(view: impl View) -> BoxedView {
+    BoxedView::new(view).at_place(TuplePlace::NONE)
 }

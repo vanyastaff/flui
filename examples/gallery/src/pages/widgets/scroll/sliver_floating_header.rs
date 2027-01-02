@@ -15,12 +15,11 @@ fn rows_under_header(snap_mode: FloatingHeaderSnapMode) -> BoxedView {
         ),
     )
     .snap_mode(snap_mode);
-    let mut slivers = vec![header.boxed()];
-    slivers.extend((1..=20).map(|row| {
+    let rows = (1..=20).map(|row| {
         SliverToBoxAdapter::new()
             .child(Padding::symmetric(12.0, 10.0).child(Text::new(format!("Row {row}"))))
-            .boxed()
-    }));
+    });
+    let slivers = (header, rows.collect::<Vec<_>>());
     SizedBox::height(240.0)
         .child(ColoredBox::new(swatch::GROUND).child(CustomScrollView::new(slivers)))
         .boxed()

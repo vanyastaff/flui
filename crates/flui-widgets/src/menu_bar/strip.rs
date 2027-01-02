@@ -835,24 +835,22 @@ impl ViewState<MenuBar> for MenuBarState {
             content: PageMarkScope::new(Rc::clone(&self.bar.marks), view.child.clone()).boxed(),
             child: Navigator::new(self.bar.navigator.clone()).boxed(),
         };
-        let mut parts: Vec<BoxedView> = Vec::with_capacity(2);
-        if !titles.is_empty() {
-            let strip = Semantics::new()
+        let strip = (!titles.is_empty()).then(|| {
+            Semantics::new()
                 .container(true)
                 .role(SemanticsRole::MenuBar)
                 .child(
-                    Stack::new(vec![
-                        Positioned::fill(self.backdrop(view.style.surface)).boxed(),
-                        Wrap::new(titles).boxed(),
-                    ])
+                    Stack::new((
+                        Positioned::fill(self.backdrop(view.style.surface)),
+                        Wrap::new(titles),
+                    ))
                     // As wide as the strip, where the titles are read from the right.
                     .fit(StackFit::Passthrough),
-                );
-            parts.push(strip.boxed());
-        }
-        parts.push(Expanded::new(content).boxed());
+                )
+        });
+        let column = Column::new((strip, Expanded::new(content)));
         let bar = Rc::clone(&self.bar);
-        Focus::new(Column::new(parts).cross_axis_alignment(CrossAxisAlignment::Stretch))
+        Focus::new(column.cross_axis_alignment(CrossAxisAlignment::Stretch))
             .focus_node(Rc::clone(&self.keys))
             .can_request_focus(false)
             .debug_label("MenuBar")

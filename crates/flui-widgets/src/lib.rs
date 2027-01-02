@@ -28,7 +28,8 @@
 //!
 //! Widgets favour a constructor + chainable-config surface. Single
 //! children are taken as `impl IntoView`; a list of children is a
-//! [`ViewSeq`](flui_view::ViewSeq): a tuple (the static path), an array
+//! [`ViewSeq`](flui_view::ViewSeq): a tuple (the static path), whose places hold a view, an
+//! `Option` or a list, an array
 //! of one type, or `Vec<BoxedView>` (the dynamic path).
 //!
 //! ```rust

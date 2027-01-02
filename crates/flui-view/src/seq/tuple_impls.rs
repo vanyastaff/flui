@@ -15,11 +15,11 @@
 //! than a 17-line copy-paste.
 
 use super::ViewSeq;
-use crate::view::{BoxedView, View, ViewExt};
+use super::part::{TuplePart, TuplePlace};
+use crate::view::BoxedView;
 
-// Special-cased — the macro arms below all assume at least one
-// generic parameter, so the 0-arity case lives outside the macro
-// invocation.
+// Special-cased — the macro below assumes at least one
+// place, so the 0-arity case lives outside it.
 impl ViewSeq for () {
     #[inline]
     fn len(&self) -> usize {
@@ -40,63 +40,54 @@ impl ViewSeq for () {
     }
 }
 
-/// Macro: emit `impl ViewSeq for (A_1, A_2, …, A_N)` for one arity.
-///
-/// `$count` is the arity (compile-time integer). `$($idx:tt)+` is
-/// the sequence of tuple-position indices (e.g. `0 1 2` for arity
-/// 3). `$($name:ident)+` is the matching sequence of generic type
-/// names (e.g. `A B C`). The expansion produces:
-///
-/// ```ignore
-/// impl<A: View + Clone, B: View + Clone, C: View + Clone> ViewSeq for (A, B, C) {
-///     fn len(&self) -> usize { 3 }
-///     fn for_each<F: FnMut(usize, &BoxedView)>(&self, mut f: F) {
-///         f(0, &BoxedView::new(self.0.clone()));
-///         f(1, &BoxedView::new(self.1.clone()));
-///         f(2, &BoxedView::new(self.2.clone()));
-///     }
-///     fn into_boxed_vec(self) -> Vec<BoxedView> {
-///         vec![self.0.boxed(), self.1.boxed(), self.2.boxed()]
-///     }
-/// }
-/// ```
+/// Emits `impl ViewSeq for (A, B, …)` for one arity, from the index and the type name of each
+/// place. Every place holds a [`TuplePart`], whose children are marked with the place.
 macro_rules! impl_view_seq_for_tuple {
-    ($count:literal; $( ($idx:tt, $name:ident) ),+ $(,)?) => {
-        impl<$($name: View + Clone),+> ViewSeq for ($($name,)+) {
+    ($( ($idx:tt, $name:ident) ),+ $(,)?) => {
+        impl<$($name: TuplePart),+> ViewSeq for ($($name,)+) {
             #[inline]
             fn len(&self) -> usize {
-                $count
+                0 $( + self.$idx.child_count() )+
             }
 
-            // `__Visitor` rather than the natural `F` to avoid a
-            // clash with the tuple's own `F` generic at arity 6+
-            // (the tuple letters run A..=P, and `F` is the sixth).
+            // `__Visitor`, as the letters of a tuple of six and more take `F`.
             #[inline]
             fn for_each<__Visitor: FnMut(usize, &BoxedView)>(&self, mut visitor: __Visitor) {
-                $( visitor($idx, &BoxedView::new(self.$idx.clone())); )+
+                let mut index = 0;
+                $(
+                    self.$idx.for_each_child(|child| {
+                        visitor(index, &child.at_place(TuplePlace::at($idx)));
+                        index += 1;
+                    });
+                )+
             }
 
             #[inline]
             fn into_boxed_vec(self) -> Vec<BoxedView> {
-                vec![ $( self.$idx.boxed() ),+ ]
+                let mut children = Vec::with_capacity(self.len());
+                $(
+                    self.$idx
+                        .into_children(|child| children.push(child.at_place(TuplePlace::at($idx))));
+                )+
+                children
             }
         }
     };
 }
 
-impl_view_seq_for_tuple!(1; (0, A));
-impl_view_seq_for_tuple!(2; (0, A), (1, B));
-impl_view_seq_for_tuple!(3; (0, A), (1, B), (2, C));
-impl_view_seq_for_tuple!(4; (0, A), (1, B), (2, C), (3, D));
-impl_view_seq_for_tuple!(5; (0, A), (1, B), (2, C), (3, D), (4, E));
-impl_view_seq_for_tuple!(6; (0, A), (1, B), (2, C), (3, D), (4, E), (5, F));
-impl_view_seq_for_tuple!(7; (0, A), (1, B), (2, C), (3, D), (4, E), (5, F), (6, G));
-impl_view_seq_for_tuple!(8; (0, A), (1, B), (2, C), (3, D), (4, E), (5, F), (6, G), (7, H));
-impl_view_seq_for_tuple!(9; (0, A), (1, B), (2, C), (3, D), (4, E), (5, F), (6, G), (7, H), (8, I));
-impl_view_seq_for_tuple!(10; (0, A), (1, B), (2, C), (3, D), (4, E), (5, F), (6, G), (7, H), (8, I), (9, J));
-impl_view_seq_for_tuple!(11; (0, A), (1, B), (2, C), (3, D), (4, E), (5, F), (6, G), (7, H), (8, I), (9, J), (10, K));
-impl_view_seq_for_tuple!(12; (0, A), (1, B), (2, C), (3, D), (4, E), (5, F), (6, G), (7, H), (8, I), (9, J), (10, K), (11, L));
-impl_view_seq_for_tuple!(13; (0, A), (1, B), (2, C), (3, D), (4, E), (5, F), (6, G), (7, H), (8, I), (9, J), (10, K), (11, L), (12, M));
-impl_view_seq_for_tuple!(14; (0, A), (1, B), (2, C), (3, D), (4, E), (5, F), (6, G), (7, H), (8, I), (9, J), (10, K), (11, L), (12, M), (13, N));
-impl_view_seq_for_tuple!(15; (0, A), (1, B), (2, C), (3, D), (4, E), (5, F), (6, G), (7, H), (8, I), (9, J), (10, K), (11, L), (12, M), (13, N), (14, O));
-impl_view_seq_for_tuple!(16; (0, A), (1, B), (2, C), (3, D), (4, E), (5, F), (6, G), (7, H), (8, I), (9, J), (10, K), (11, L), (12, M), (13, N), (14, O), (15, P));
+impl_view_seq_for_tuple! { (0, A) }
+impl_view_seq_for_tuple! { (0, A), (1, B) }
+impl_view_seq_for_tuple! { (0, A), (1, B), (2, C) }
+impl_view_seq_for_tuple! { (0, A), (1, B), (2, C), (3, D) }
+impl_view_seq_for_tuple! { (0, A), (1, B), (2, C), (3, D), (4, E) }
+impl_view_seq_for_tuple! { (0, A), (1, B), (2, C), (3, D), (4, E), (5, F) }
+impl_view_seq_for_tuple! { (0, A), (1, B), (2, C), (3, D), (4, E), (5, F), (6, G) }
+impl_view_seq_for_tuple! { (0, A), (1, B), (2, C), (3, D), (4, E), (5, F), (6, G), (7, H) }
+impl_view_seq_for_tuple! { (0, A), (1, B), (2, C), (3, D), (4, E), (5, F), (6, G), (7, H), (8, I) }
+impl_view_seq_for_tuple! { (0, A), (1, B), (2, C), (3, D), (4, E), (5, F), (6, G), (7, H), (8, I), (9, J) }
+impl_view_seq_for_tuple! { (0, A), (1, B), (2, C), (3, D), (4, E), (5, F), (6, G), (7, H), (8, I), (9, J), (10, K) }
+impl_view_seq_for_tuple! { (0, A), (1, B), (2, C), (3, D), (4, E), (5, F), (6, G), (7, H), (8, I), (9, J), (10, K), (11, L) }
+impl_view_seq_for_tuple! { (0, A), (1, B), (2, C), (3, D), (4, E), (5, F), (6, G), (7, H), (8, I), (9, J), (10, K), (11, L), (12, M) }
+impl_view_seq_for_tuple! { (0, A), (1, B), (2, C), (3, D), (4, E), (5, F), (6, G), (7, H), (8, I), (9, J), (10, K), (11, L), (12, M), (13, N) }
+impl_view_seq_for_tuple! { (0, A), (1, B), (2, C), (3, D), (4, E), (5, F), (6, G), (7, H), (8, I), (9, J), (10, K), (11, L), (12, M), (13, N), (14, O) }
+impl_view_seq_for_tuple! { (0, A), (1, B), (2, C), (3, D), (4, E), (5, F), (6, G), (7, H), (8, I), (9, J), (10, K), (11, L), (12, M), (13, N), (14, O), (15, P) }

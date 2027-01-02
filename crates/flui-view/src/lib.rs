@@ -184,7 +184,7 @@ pub use reactive::{
     WriteTarget, Writer, WriterSource, callback, callback_ref, callback_with,
 };
 // Heterogeneous children
-pub use seq::ViewSeq;
+pub use seq::{TuplePart, ViewSeq};
 // The keyed reconciler's trace stream
 pub use tree::{RECONCILE_TARGET, ReconcileEvent, ReconcileEventKind};
 #[doc(hidden)]
