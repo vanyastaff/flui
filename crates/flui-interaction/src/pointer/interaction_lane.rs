@@ -110,7 +110,7 @@ impl PointerTarget {
             return;
         };
         let removed = {
-            lane.target_owners.borrow_mut().remove(&self.target_id);
+            lane.untrack_owner(self.target_id);
             lane.scroll_contact_feeds
                 .borrow_mut()
                 .remove(&self.target_id);
@@ -1317,6 +1317,14 @@ impl LocalLaneInner {
         }
     }
 
+    #[inline]
+    fn untrack_owner(&self, id: TargetId) {
+        let owner = self.target_owners.borrow_mut().remove(&id);
+        if let Some(owner) = owner {
+            owner.targets.borrow_mut().remove(&id);
+        }
+    }
+
     /// Detach the targets `ids` from the lane, their declarations included, into a custody that
     /// destroys their captures under `failure`.
     ///
@@ -1331,7 +1339,9 @@ impl LocalLaneInner {
             let mut owners = self.target_owners.borrow_mut();
             let mut feeds = self.scroll_contact_feeds.borrow_mut();
             for id in ids {
-                owners.remove(id);
+                if let Some(owner) = owners.remove(id) {
+                    owner.targets.borrow_mut().remove(id);
+                }
                 feeds.remove(id);
             }
         }
@@ -1768,6 +1778,7 @@ impl PressProbe {
 struct DispatchOwner {
     closed: Cell<bool>,
     mode: crate::close::CloseTombstone,
+    targets: RefCell<FxHashSet<TargetId>>,
 }
 
 impl DispatchOwner {
@@ -1987,6 +1998,7 @@ impl InteractionDispatchHandle {
 
     fn stamp(&self, lane: &LocalLaneInner, id: TargetId) {
         if let Some(owner) = &self.owner.presentation {
+            owner.targets.borrow_mut().insert(id);
             lane.target_owners.borrow_mut().insert(id, Rc::clone(owner));
         }
     }
@@ -2044,12 +2056,7 @@ impl InteractionDispatchHandle {
         let Some(lane) = lane else {
             return Some(DispatchCustody::of_nothing(failure));
         };
-        let mut ids: Vec<_> = lane
-            .target_owners
-            .borrow()
-            .iter()
-            .filter_map(|(id, held)| Rc::ptr_eq(held, owner).then_some(*id))
-            .collect();
+        let mut ids: Vec<_> = owner.targets.borrow_mut().drain().collect();
         ids.sort_short();
         Some(lane.detach_targets(&ids, failure))
     }
@@ -2281,7 +2288,7 @@ impl InteractionDispatchHandle {
             .remove(&target.target_id)
             .ok_or(InteractionDispatchError::TargetGone)?;
         removed.retired.set(true);
-        lane.target_owners.borrow_mut().remove(&target.target_id);
+        lane.untrack_owner(target.target_id);
         lane.scroll_contact_feeds
             .borrow_mut()
             .remove(&target.target_id);
@@ -2423,7 +2430,7 @@ impl InteractionDispatchHandle {
     ) -> Result<Rc<MouseRegionCell>, InteractionDispatchError> {
         let lane = self.active_lane()?;
         self.validate_target(&lane, target.lane_id, target.target_id)?;
-        lane.target_owners.borrow_mut().remove(&target.target_id);
+        lane.untrack_owner(target.target_id);
         lane.mouse_targets
             .borrow_mut()
             .remove(&target.target_id)
@@ -2493,7 +2500,7 @@ impl InteractionDispatchHandle {
             .borrow_mut()
             .remove(&target.target_id)
             .ok_or(InteractionDispatchError::TargetGone)?;
-        lane.target_owners.borrow_mut().remove(&target.target_id);
+        lane.untrack_owner(target.target_id);
         let declared = lane
             .scroll_target_axes
             .borrow_mut()
@@ -2674,7 +2681,7 @@ impl InteractionDispatchHandle {
             .borrow_mut()
             .remove(&target.target_id)
             .ok_or(InteractionDispatchError::TargetGone)?;
-        lane.target_owners.borrow_mut().remove(&target.target_id);
+        lane.untrack_owner(target.target_id);
         drop(removed);
         Ok(())
     }
@@ -2788,7 +2795,7 @@ impl InteractionDispatchHandle {
             .borrow_mut()
             .remove(&target.target_id)
             .ok_or(InteractionDispatchError::TargetGone)?;
-        lane.target_owners.borrow_mut().remove(&target.target_id);
+        lane.untrack_owner(target.target_id);
         drop(removed);
         Ok(())
     }
@@ -2873,7 +2880,7 @@ impl InteractionDispatchHandle {
             .borrow_mut()
             .remove(&target.target_id)
             .ok_or(InteractionDispatchError::TargetGone)?;
-        lane.target_owners.borrow_mut().remove(&target.target_id);
+        lane.untrack_owner(target.target_id);
         drop(removed);
         Ok(())
     }
@@ -2976,7 +2983,7 @@ impl InteractionDispatchHandle {
             .borrow_mut()
             .remove(&target.target_id)
             .ok_or(InteractionDispatchError::TargetGone)?;
-        lane.target_owners.borrow_mut().remove(&target.target_id);
+        lane.untrack_owner(target.target_id);
         drop(removed);
         Ok(())
     }
@@ -3075,7 +3082,7 @@ impl InteractionDispatchHandle {
             .borrow_mut()
             .remove(&target.target_id)
             .ok_or(InteractionDispatchError::TargetGone)?;
-        lane.target_owners.borrow_mut().remove(&target.target_id);
+        lane.untrack_owner(target.target_id);
         drop(removed);
         Ok(())
     }

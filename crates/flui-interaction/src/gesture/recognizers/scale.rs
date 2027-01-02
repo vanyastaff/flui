@@ -230,7 +230,7 @@ pub struct ScaleGestureRecognizer {
     membership: ArenaMembership,
     next_contact: Cell<u64>,
     gesture_state: RefCell<ScaleState>,
-    native: RefCell<Option<NativeScale>>,
+    native: RefCell<Option<Box<NativeScale>>>,
     /// Moves of the open pointer frame, applied when it ends.
     frame_moves: RefCell<Vec<FrameMove>>,
     /// Whether a contact followed the frame without a new reading since the last update.
@@ -239,6 +239,9 @@ pub struct ScaleGestureRecognizer {
     allowed_devices: PointerKindSet,
     callbacks: ScaleCallbacks,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<ScaleGestureRecognizer>() <= 384);
 
 /// A contact's move that waits for its pointer frame to end.
 struct FrameMove {
@@ -424,24 +427,9 @@ impl Locks {
 }
 
 #[derive(Debug)]
-struct ScaleState {
-    start_mode: ScaleStartMode,
-    axis_lock: AxisLock,
-    transform_lock: TransformLock,
-    locks: Locks,
+struct ScaleMotion {
     /// First-contact profile, retained until the last contact retires.
     settings: GestureSettings,
-    /// Identity of the current contact sequence, never reused after retirement.
-    sequence: Option<ContactId>,
-    phase: ScalePhase,
-    /// Tracked contacts in arrival order.
-    contacts: Vec<Contact>,
-    /// An arena accepted this recognizer for one of the tracked contacts.
-    won: bool,
-    /// Set while this recognizer resolves its own arenas, so the resulting
-    /// `accept_gesture` calls record the win without starting the gesture
-    /// halfway through the claim.
-    claiming: bool,
     /// Spans measured when the contact set last changed.
     baseline: Option<Measure>,
     /// Factors reached when the contact set last changed.
@@ -474,19 +462,10 @@ struct ScaleState {
     sample_time: Option<Instant>,
 }
 
-impl Default for ScaleState {
+impl Default for ScaleMotion {
     fn default() -> Self {
         Self {
-            start_mode: ScaleStartMode::Scale,
-            axis_lock: AxisLock::Free,
-            transform_lock: TransformLock::None,
-            locks: Locks::Undecided,
             settings: GestureSettings::default(),
-            sequence: None,
-            phase: ScalePhase::Idle,
-            contacts: Vec::new(),
-            won: false,
-            claiming: false,
             baseline: None,
             carried: Ratios::IDENTITY,
             current: Ratios::IDENTITY,
@@ -502,6 +481,43 @@ impl Default for ScaleState {
             timeline: EventTimeline::default(),
             smoother: None,
             sample_time: None,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct ScaleState {
+    start_mode: ScaleStartMode,
+    axis_lock: AxisLock,
+    transform_lock: TransformLock,
+    locks: Locks,
+    /// Identity of the current contact sequence, never reused after retirement.
+    sequence: Option<ContactId>,
+    phase: ScalePhase,
+    /// Tracked contacts in arrival order.
+    contacts: Vec<Contact>,
+    /// An arena accepted this recognizer for one of the tracked contacts.
+    won: bool,
+    /// Set while this recognizer resolves its own arenas, so the resulting
+    /// `accept_gesture` calls record the win without starting the gesture
+    /// halfway through the claim.
+    claiming: bool,
+    motion: Option<Box<ScaleMotion>>,
+}
+
+impl Default for ScaleState {
+    fn default() -> Self {
+        Self {
+            start_mode: ScaleStartMode::Scale,
+            axis_lock: AxisLock::Free,
+            transform_lock: TransformLock::None,
+            locks: Locks::Undecided,
+            sequence: None,
+            phase: ScalePhase::Idle,
+            contacts: Vec::new(),
+            won: false,
+            claiming: false,
+            motion: None,
         }
     }
 }
@@ -548,6 +564,11 @@ fn span_ratio(carried: f64, current: f64, baseline: f64, floor: f64) -> Option<f
 }
 
 impl ScaleState {
+    #[inline]
+    fn motion_mut(&mut self) -> &mut ScaleMotion {
+        self.motion.get_or_insert_with(Default::default)
+    }
+
     fn index_of(&self, pointer: PointerId) -> Option<usize> {
         self.contacts.iter().position(|c| c.pointer == pointer)
     }
@@ -564,9 +585,15 @@ impl ScaleState {
         let focal = |position: fn(&Contact) -> Offset<f64>| {
             Measure::of_positions(&self.contacts, position).map(|measure| measure.focal)
         };
+        let (fallback_local, fallback_global) = self
+            .motion
+            .as_ref()
+            .map_or((Offset::ZERO, Offset::ZERO), |m| {
+                (m.focal_point, m.global_focal_point)
+            });
         ContactPosition {
-            local: focal(|contact| contact.in_frame.local).unwrap_or(self.focal_point),
-            global: focal(|contact| contact.in_frame.global).unwrap_or(self.global_focal_point),
+            local: focal(|contact| contact.in_frame.local).unwrap_or(fallback_local),
+            global: focal(|contact| contact.in_frame.global).unwrap_or(fallback_global),
         }
     }
 
@@ -574,35 +601,39 @@ impl ScaleState {
     /// frame puts the contacts, or the measured one smoothed where a tuning is
     /// selected; acceptance and the factors read the raw measure.
     fn update_details(&mut self) -> ScaleUpdateDetails {
-        let ContactPosition { local, global } = match (self.smoother.as_mut(), self.sample_time) {
+        let in_frame = self.focal_in_frame();
+        let locks = self.locks;
+        let axis_lock = self.axis_lock;
+        let pointer_count = self.contacts.len();
+        let m = self.motion_mut();
+        let ContactPosition { local, global } = match (m.smoother.as_mut(), m.sample_time) {
             (Some(smoother), Some(time)) => {
-                let (local, global) =
-                    smoother.smooth(time, self.focal_point, self.global_focal_point);
+                let (local, global) = smoother.smooth(time, m.focal_point, m.global_focal_point);
                 ContactPosition { local, global }
             }
-            _ => self.focal_in_frame(),
+            _ => in_frame,
         };
-        self.published_focal = global;
+        m.published_focal = global;
         ScaleUpdateDetails {
             focal_point: global,
             local_focal_point: local,
             // Under rails, focal motion waits for the slop that picks its
             // axis, then arrives whole on it.
-            focal_point_delta: if self.locks == Locks::Undecided
-                && self.axis_lock.rails(self.focal_velocity_tracker.kind())
+            focal_point_delta: if locks == Locks::Undecided
+                && axis_lock.rails(m.focal_velocity_tracker.kind())
             {
                 Offset::ZERO
             } else {
                 on_rail(
-                    local - std::mem::replace(&mut self.previous_focal, local),
-                    self.locks.rail(),
+                    local - std::mem::replace(&mut m.previous_focal, local),
+                    locks.rail(),
                 )
             },
-            scale: self.current.scale,
-            horizontal_scale: self.current.horizontal,
-            vertical_scale: self.current.vertical,
-            rotation: self.rotation,
-            pointer_count: self.contacts.len(),
+            scale: m.current.scale,
+            horizontal_scale: m.current.horizontal,
+            vertical_scale: m.current.vertical,
+            rotation: m.rotation,
+            pointer_count,
         }
     }
 
@@ -630,44 +661,48 @@ impl ScaleState {
     /// Re-measure the baseline after the contact set changed, carrying the
     /// factors reached so far so the published values stay continuous.
     fn rebaseline(&mut self) {
-        let previous = self.baseline.map(|_| self.focal_point);
-        self.carried = self.current;
-        self.baseline = Measure::of(&self.contacts);
-        self.rotation_reference = self.pair_angle();
+        let new_baseline = Measure::of(&self.contacts);
+        let new_global = Measure::of_positions(&self.contacts, |contact| contact.global_position);
+        let angle = self.pair_angle();
+        let in_frame_local = self.focal_in_frame().local;
+        let m = self.motion_mut();
+        let previous = m.baseline.map(|_| m.focal_point);
+        m.carried = m.current;
+        m.baseline = new_baseline;
+        m.rotation_reference = angle;
         // The focal point jumps silently here; smoothing restarts from it.
-        if let Some(smoother) = self.smoother.as_mut() {
+        if let Some(smoother) = m.smoother.as_mut() {
             smoother.reset();
         }
-        if let Some(measure) = self.baseline {
+        if let Some(measure) = m.baseline {
             // The velocity tracker keeps its samples across the jump: the
             // shift carries the old path on, so a lift with no move after
             // it still releases at the speed the contacts had.
             if let Some(previous) = previous {
-                let shift = self.focal_shift + (previous - measure.focal);
-                self.focal_shift = if shift.is_finite() {
+                let shift = m.focal_shift + (previous - measure.focal);
+                m.focal_shift = if shift.is_finite() {
                     shift
                 } else {
-                    self.focal_velocity_tracker.reset();
+                    m.focal_velocity_tracker.reset();
                     Offset::ZERO
                 };
             }
-            self.focal_point = measure.focal;
-            self.previous_focal = match self.smoother {
+            m.focal_point = measure.focal;
+            m.previous_focal = match m.smoother {
                 Some(_) => measure.focal,
-                None => self.focal_in_frame().local,
+                None => in_frame_local,
             };
         }
-        if let Some(measure) =
-            Measure::of_positions(&self.contacts, |contact| contact.global_position)
-        {
-            self.global_focal_point = measure.focal;
+        if let Some(measure) = new_global {
+            m.global_focal_point = measure.focal;
         }
     }
 
     /// Sample the focal path the velocity tracker follows at `time`.
     fn track_focal(&mut self, time: Instant, focal: Offset<f64>) {
-        let tracked = focal + self.focal_shift;
-        self.focal_velocity_tracker.add_position(time, tracked);
+        let m = self.motion_mut();
+        let tracked = focal + m.focal_shift;
+        m.focal_velocity_tracker.add_position(time, tracked);
     }
 
     /// Recompute the factors from the current positions. Commits and returns
@@ -675,15 +710,18 @@ impl ScaleState {
     fn sample(&mut self) -> Option<Measure> {
         let measure = Measure::of(&self.contacts)?;
         let global = Measure::of_positions(&self.contacts, |contact| contact.global_position)?;
-        if !(measure.focal - self.previous_focal).is_finite() {
+        let angle = self.pair_angle();
+        let pinned = self.locks.pinned();
+        let m = self.motion_mut();
+        if !(measure.focal - m.previous_focal).is_finite() {
             return None;
         }
-        let mut baseline = self.baseline.unwrap_or(measure);
+        let mut baseline = m.baseline.unwrap_or(measure);
         // A baseline axis within the span slop is too short to divide by: a
         // half-pixel drift against it would publish a factor of dozens. It
         // is re-measured from the first span past the slop, and the factor
         // holds until then.
-        let floor = span_floor(&self.settings, self.focal_velocity_tracker.kind());
+        let floor = span_floor(&m.settings, m.focal_velocity_tracker.kind());
         for (base, now) in [
             (&mut baseline.span, measure.span),
             (&mut baseline.horizontal, measure.horizontal),
@@ -694,27 +732,26 @@ impl ScaleState {
             }
         }
         let current = Ratios {
-            scale: span_ratio(self.carried.scale, measure.span, baseline.span, floor)
-                .unwrap_or(self.current.scale),
+            scale: span_ratio(m.carried.scale, measure.span, baseline.span, floor)
+                .unwrap_or(m.current.scale),
             horizontal: span_ratio(
-                self.carried.horizontal,
+                m.carried.horizontal,
                 measure.horizontal,
                 baseline.horizontal,
                 floor,
             )
-            .unwrap_or(self.current.horizontal),
+            .unwrap_or(m.current.horizontal),
             vertical: span_ratio(
-                self.carried.vertical,
+                m.carried.vertical,
                 measure.vertical,
                 baseline.vertical,
                 floor,
             )
-            .unwrap_or(self.current.vertical),
+            .unwrap_or(m.current.vertical),
         };
-        let angle = self.pair_angle();
-        let rotation = match (angle, self.rotation_reference) {
-            (Some(angle), Some(reference)) => self.rotation + wrap_angle(angle - reference),
-            _ => self.rotation,
+        let rotation = match (angle, m.rotation_reference) {
+            (Some(angle), Some(reference)) => m.rotation + wrap_angle(angle - reference),
+            _ => m.rotation,
         };
         if !(current.scale.is_finite()
             && current.horizontal.is_finite()
@@ -723,23 +760,22 @@ impl ScaleState {
         {
             return None;
         }
-        self.baseline = Some(baseline);
-        let pinned = self.locks.pinned();
-        self.current = if pinned == TransformLock::Scale {
+        m.baseline = Some(baseline);
+        m.current = if pinned == TransformLock::Scale {
             Ratios::IDENTITY
         } else {
             current
         };
-        self.rotation = if pinned == TransformLock::Rotation {
+        m.rotation = if pinned == TransformLock::Rotation {
             0.0
         } else {
             rotation
         };
         if angle.is_some() {
-            self.rotation_reference = angle;
+            m.rotation_reference = angle;
         }
-        self.focal_point = measure.focal;
-        self.global_focal_point = global.focal;
+        m.focal_point = measure.focal;
+        m.global_focal_point = global.focal;
         Some(measure)
     }
 
@@ -750,43 +786,45 @@ impl ScaleState {
         if self.locks != Locks::Undecided {
             return;
         }
-        let travel = measure.focal - baseline.focal;
-        let span_slop = self.settings.span_slop_for(kind);
         let two = self.contacts.len() >= 2;
-        let pan = self.settings.exceeds_pan_slop_for(kind, travel);
+        let axis_lock = self.axis_lock;
+        let transform_lock = self.transform_lock;
+        let m = self.motion_mut();
+        let travel = measure.focal - baseline.focal;
+        let span_slop = m.settings.span_slop_for(kind);
+        let pan = m.settings.exceeds_pan_slop_for(kind, travel);
         let zoom = two
             && ((measure.span - baseline.span).abs() > span_slop
                 || span_ratio(
                     1.0,
                     measure.span,
                     baseline.span,
-                    span_floor(&self.settings, kind),
+                    span_floor(&m.settings, kind),
                 )
-                .is_some_and(|ratio| self.settings.exceeds_scale_slop(ratio)));
+                .is_some_and(|ratio| m.settings.exceeds_scale_slop(ratio)));
         // The arc the turn swept at the span, against the span's own slop.
-        let turn = two && self.rotation.abs() * baseline.span > span_slop;
+        let turn = two && m.rotation.abs() * baseline.span > span_slop;
         if !(pan || zoom || turn) {
             return;
         }
         let began_as_pan = pan && !zoom && !turn;
-        self.locks = Locks::Decided {
-            rail: began_as_pan
-                .then(|| self.axis_lock.rail(kind, travel))
-                .flatten(),
+        let locks = Locks::Decided {
+            rail: began_as_pan.then(|| axis_lock.rail(kind, travel)).flatten(),
             pinned: if began_as_pan {
-                self.transform_lock
+                transform_lock
             } else {
                 TransformLock::None
             },
         };
-        match self.locks.pinned() {
-            TransformLock::Rotation => self.rotation = 0.0,
+        match locks.pinned() {
+            TransformLock::Rotation => m.rotation = 0.0,
             TransformLock::Scale => {
-                self.current = Ratios::IDENTITY;
-                self.carried = Ratios::IDENTITY;
+                m.current = Ratios::IDENTITY;
+                m.carried = Ratios::IDENTITY;
             }
             _ => {}
         }
+        self.locks = locks;
     }
 
     /// Forget the retired sequence.
@@ -810,36 +848,38 @@ impl ScaleState {
         }
         // Never start from a stale focal point: the contacts must measure.
         let measure = Measure::of(&self.contacts)?;
-        self.focal_point = measure.focal;
-        self.published_focal = self.global_focal_point;
+        let pointer_count = self.contacts.len();
         self.phase = ScalePhase::Started;
         self.sequence = self.contacts.last().map(|contact| contact.id);
+        let m = self.motion_mut();
+        m.focal_point = measure.focal;
+        m.published_focal = m.global_focal_point;
         Some(ScaleStartDetails {
-            focal_point: self.global_focal_point,
-            local_focal_point: self.focal_point,
-            pointer_count: self.contacts.len(),
+            focal_point: m.global_focal_point,
+            local_focal_point: m.focal_point,
+            pointer_count,
         })
     }
 
     fn end_details(&mut self, now: Instant) -> ScaleEndDetails {
-        let velocity = self
+        let rail = self.locks.rail();
+        let m = self.motion_mut();
+        let velocity = m
             .scale_velocity_tracker
             .velocity_at(now)
             .pixels_per_second
             .dx;
         let focal_velocity = Velocity::new(on_rail(
-            self.focal_velocity_tracker
-                .velocity_at(now)
-                .pixels_per_second,
-            self.locks.rail(),
+            m.focal_velocity_tracker.velocity_at(now).pixels_per_second,
+            rail,
         ));
-        let focal_fling_velocity = self
+        let focal_fling_velocity = m
             .settings
-            .resolve_fling_velocity(self.focal_velocity_tracker.kind(), focal_velocity);
+            .resolve_fling_velocity(m.focal_velocity_tracker.kind(), focal_velocity);
         ScaleEndDetails {
-            focal_point: self.published_focal,
-            scale: self.current.scale,
-            rotation: self.rotation,
+            focal_point: m.published_focal,
+            scale: m.current.scale,
+            rotation: m.rotation,
             velocity: if velocity.is_finite() { velocity } else { 0.0 },
             focal_velocity,
             focal_fling_velocity,
@@ -859,9 +899,10 @@ impl ScaleState {
             // The next scale on the remaining contacts measures from here.
             self.phase = ScalePhase::Possible;
             self.locks = Locks::Undecided;
-            self.current = Ratios::IDENTITY;
-            self.rotation = 0.0;
-            self.scale_velocity_tracker.reset();
+            let m = self.motion_mut();
+            m.current = Ratios::IDENTITY;
+            m.rotation = 0.0;
+            m.scale_velocity_tracker.reset();
             self.rebaseline();
         } else {
             self.rebaseline();
@@ -1110,7 +1151,7 @@ impl ScaleGestureRecognizer {
                 incoming
                     .scale_velocity
                     .add_position(time, Offset::new(1.0, 0.0));
-                let retired = self.native.replace(Some(incoming));
+                let retired = self.native.replace(Some(Box::new(incoming)));
                 let owner = self.owner.clone();
                 let current_owner = owner.clone();
                 dispatch.on_generation_retirement(
@@ -1160,13 +1201,13 @@ impl ScaleGestureRecognizer {
                     let Some(id) = ContactId::next(&self.next_contact) else {
                         return PanZoomDisposition::Ignored;
                     };
-                    *state = Some(NativeScale::new(
+                    *state = Some(Box::new(NativeScale::new(
                         id,
                         source,
                         anchor,
                         global_anchor,
                         settings,
-                    ));
+                    )));
                 }
                 let native = state
                     .as_mut()
@@ -1553,7 +1594,9 @@ impl ScaleGestureRecognizer {
     /// Publish the focal point of a frame that brought no reading.
     fn publish_frame(&self) {
         let mut state = self.gesture_state.borrow_mut();
-        if state.phase != ScalePhase::Started || state.smoother.is_some() {
+        if state.phase != ScalePhase::Started
+            || state.motion.as_ref().is_some_and(|m| m.smoother.is_some())
+        {
             return;
         }
         let details = state.update_details();
@@ -1625,38 +1668,44 @@ impl ScaleGestureRecognizer {
         if state.contacts[index].id != id {
             return None;
         }
-        let baseline = state.baseline;
+        let baseline = state.motion.as_ref().and_then(|m| m.baseline);
         let mut crossed = false;
         for (stamp, position) in history {
-            let timestamp = state.timeline.instant(stamp, now);
+            let timestamp = state.motion_mut().timeline.instant(stamp, now);
             state.contacts[index].position = position;
             let measure = state.sample();
             let two_contacts = state.contacts.len() >= 2;
-            let rotation = state.rotation;
-            crossed |= state.contacts.len() >= state.start_mode.minimum_contacts()
-                && measure.is_some_and(|measure| {
-                    baseline.is_some_and(|b| {
-                        Self::should_accept(
-                            b,
-                            measure,
-                            rotation,
-                            two_contacts,
-                            kind,
-                            &state.settings,
-                        )
-                    })
-                });
-            if measure.is_some() && state.contacts.len() >= 2 {
-                let scale = state.current.scale;
+            let min_contacts = state.start_mode.minimum_contacts();
+            let count = state.contacts.len();
+            let (rotation, hit, scale, focal) = {
+                let m = state.motion_mut();
+                let hit = count >= min_contacts
+                    && measure.is_some_and(|measure| {
+                        baseline.is_some_and(|b| {
+                            Self::should_accept(
+                                b,
+                                measure,
+                                m.rotation,
+                                two_contacts,
+                                kind,
+                                &m.settings,
+                            )
+                        })
+                    });
+                (m.rotation, hit, m.current.scale, m.focal_point)
+            };
+            let _ = rotation;
+            crossed |= hit;
+            if measure.is_some() && count >= 2 {
                 state
+                    .motion_mut()
                     .scale_velocity_tracker
                     .add_position(timestamp, Offset::new(scale, 0.0));
             }
-            let focal = state.focal_point;
             state.track_focal(timestamp, focal);
         }
-        let now = state.timeline.instant(stamp, now);
-        state.sample_time = Some(now);
+        let now = state.motion_mut().timeline.instant(stamp, now);
+        state.motion_mut().sample_time = Some(now);
         state.contacts[index].position = measured.local;
         state.contacts[index].global_position = measured.global;
         state.contacts[index].in_frame = in_frame.unwrap_or(measured);
@@ -1667,10 +1716,10 @@ impl ScaleGestureRecognizer {
     /// the contest when a threshold was crossed, publish an update.
     fn measure_after_move(&self, kind: PointerKind, mut crossed: bool) {
         let mut state = self.gesture_state.borrow_mut();
-        let Some(now) = state.sample_time else {
+        let Some(now) = state.motion.as_ref().and_then(|m| m.sample_time) else {
             return;
         };
-        let baseline = state.baseline;
+        let baseline = state.motion.as_ref().and_then(|m| m.baseline);
         let Some(measure) = state.sample() else {
             return;
         };
@@ -1680,9 +1729,9 @@ impl ScaleGestureRecognizer {
         // Admission observes the measured approach as well as the current
         // geometry; callback cadence and published positions stay frame-local.
         if state.contacts.len() >= 2 {
-            let scale = state.current.scale;
-            state
-                .scale_velocity_tracker
+            let m = state.motion_mut();
+            let scale = m.current.scale;
+            m.scale_velocity_tracker
                 .add_position(now, Offset::new(scale, 0.0));
         }
         state.track_focal(now, measure.focal);
@@ -1693,18 +1742,12 @@ impl ScaleGestureRecognizer {
                 // transition, so an observer never sees `on_start` for a
                 // gesture a competitor then takes.
                 let two_contacts = state.contacts.len() >= 2;
-                let rotation = state.rotation;
-                crossed |= state.contacts.len() >= state.start_mode.minimum_contacts()
+                let hit = state.contacts.len() >= state.start_mode.minimum_contacts()
                     && baseline.is_some_and(|b| {
-                        Self::should_accept(
-                            b,
-                            measure,
-                            rotation,
-                            two_contacts,
-                            kind,
-                            &state.settings,
-                        )
+                        let m = state.motion_mut();
+                        Self::should_accept(b, measure, m.rotation, two_contacts, kind, &m.settings)
                     });
+                crossed |= hit;
                 if crossed && !state.won {
                     state.claiming = true;
                     drop(state);
@@ -1741,7 +1784,7 @@ impl ScaleGestureRecognizer {
         if state.contacts[index].id != id {
             return;
         }
-        let now = state.timeline.instant(stamp, now);
+        let now = state.motion_mut().timeline.instant(stamp, now);
         let contact = state.contacts.remove(index);
         // A contact that lifts before the scale started gives its arena up,
         // so a competitor (a tap) wins it on the sweep instead of this
@@ -1897,19 +1940,17 @@ impl GestureRecognizer for ScaleGestureRecognizer {
                 if state.contacts.is_empty()
                     && let PointerEvent::Down(data) = down.local
                 {
-                    state.settings = settings;
-                    state.smoother = state
-                        .settings
-                        .position_smoothing()
-                        .map(PositionSmoother::new);
-                    state.scale_velocity_tracker = VelocityTracker::for_gesture(
+                    let m = state.motion_mut();
+                    m.smoother = settings.position_smoothing().map(PositionSmoother::new);
+                    m.scale_velocity_tracker = VelocityTracker::for_gesture(
                         data.pointer.kind,
-                        state.settings.velocity_estimator(),
+                        settings.velocity_estimator(),
                     );
-                    state.focal_velocity_tracker = VelocityTracker::for_gesture(
+                    m.focal_velocity_tracker = VelocityTracker::for_gesture(
                         data.pointer.kind,
-                        state.settings.velocity_estimator(),
+                        settings.velocity_estimator(),
                     );
+                    m.settings = settings;
                 }
                 let claim = state.won.then(|| entry.clone());
                 state.contacts.push(Contact {
@@ -1938,8 +1979,11 @@ impl GestureRecognizer for ScaleGestureRecognizer {
             {
                 return;
             }
-            let now = state.timeline.instant(event_time(down.local), clock);
-            let focal = state.focal_point;
+            let now = state
+                .motion_mut()
+                .timeline
+                .instant(event_time(down.local), clock);
+            let focal = state.motion_mut().focal_point;
             state.track_focal(now, focal);
             let sequence = state.sequence;
             drop(state);
@@ -2113,7 +2157,7 @@ impl GestureArenaMember for ScaleGestureRecognizer {
             .borrow_mut()
             .retain(|held| held.pointer != pointer);
         state.contacts.remove(index);
-        let now = state.timeline.instant(None, now);
+        let now = state.motion_mut().timeline.instant(None, now);
         let outcome = if state.after_contact_removed(now).is_some() {
             Outcome::Cancel
         } else {

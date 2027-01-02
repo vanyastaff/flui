@@ -93,6 +93,13 @@ impl GroupOrderSnapshot {
                 })
             })
             .collect();
+        if groups.is_empty() {
+            return Self {
+                groups,
+                group_by_id: FxHashMap::default(),
+                paths: FxHashMap::default(),
+            };
+        }
         let group_by_id: FxHashMap<FocusNodeId, usize> = groups
             .iter()
             .enumerate()
@@ -124,6 +131,9 @@ impl GroupOrderSnapshot {
         cache: &mut GroupOrderCache,
         failure: &mut FocusClosePanic,
     ) {
+        if self.groups.is_empty() {
+            return;
+        }
         self.order_at(nodes, 0, cache, failure);
     }
 

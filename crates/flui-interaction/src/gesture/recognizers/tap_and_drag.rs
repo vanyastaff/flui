@@ -430,18 +430,21 @@ impl TapDragState {
 pub struct TapAndDragGestureRecognizer {
     contact: PrimaryContact,
     arena: crate::gesture::arena::GestureArena,
-    gesture_state: RefCell<TapDragState>,
+    gesture_state: RefCell<Option<Box<TapDragState>>>,
     callbacks: TapDragCallbacks,
     settings: GestureSettingsProvider,
     allowed_devices: PointerKindSet,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<TapAndDragGestureRecognizer>() <= 352);
 
 impl std::fmt::Debug for TapAndDragGestureRecognizer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut s = f.debug_struct("TapAndDragGestureRecognizer");
         s.field("contact", &self.contact);
         match self.gesture_state.try_borrow() {
-            Ok(state) => s.field("gesture_state", &*state),
+            Ok(state) => s.field("gesture_state", &state.as_deref()),
             Err(_) => s.field("gesture_state", &"<borrowed>"),
         };
         s.field("settings", &self.settings).finish_non_exhaustive()
@@ -491,7 +494,7 @@ impl TapAndDragGestureRecognizerBuilder {
                         .winning_on_release(),
                 ),
                 arena: self.arena,
-                gesture_state: RefCell::new(TapDragState::default()),
+                gesture_state: RefCell::new(None),
                 callbacks: self.callbacks,
                 settings: self.settings,
                 allowed_devices: self.allowed_devices,
@@ -559,6 +562,21 @@ impl TapAndDragGestureRecognizer {
     // Internal helpers
     // ========================================================================
 
+    #[inline]
+    fn state_mut(&self) -> std::cell::RefMut<'_, TapDragState> {
+        std::cell::RefMut::map(self.gesture_state.borrow_mut(), |slot| {
+            &mut **slot.get_or_insert_with(Default::default)
+        })
+    }
+
+    #[inline]
+    fn active_pointer(&self) -> Option<PointerId> {
+        self.gesture_state
+            .borrow()
+            .as_ref()
+            .and_then(|state| state.pointer)
+    }
+
     /// Run the arena step, then deliver the notices in order. The state was
     /// committed beforehand; the first panic is resumed after the arena step
     /// ran and every notice of the transition was delivered.
@@ -566,10 +584,16 @@ impl TapAndDragGestureRecognizer {
         let contact_id = self.contact.current().map(|contact| contact.id);
         let self_driven = self.arena.sweep_model() == SweepModel::SelfDriven;
         let resolved_step = matches!(step, ArenaStep::Withdraw(_) | ArenaStep::Sweep(_));
-        let ends_sequence = self.gesture_state.borrow().phase == Phase::Ready;
+        let ends_sequence = self
+            .gesture_state
+            .borrow()
+            .as_ref()
+            .is_none_or(|state| state.phase == Phase::Ready);
         let retire_contact = |first: &mut FirstPanic| {
             if contact_id.is_some_and(|id| self.contact.is_current(id)) {
-                self.gesture_state.borrow_mut().tap_down_delivered = false;
+                if let Some(state) = self.gesture_state.borrow_mut().as_mut() {
+                    state.tap_down_delivered = false;
+                }
                 keep_first(
                     first,
                     caught(|| {
@@ -705,7 +729,7 @@ impl TapAndDragGestureRecognizer {
 
     fn deliver(&self, notice: Notice) {
         if matches!(notice, Notice::TapDown(_)) {
-            self.gesture_state.borrow_mut().tap_down_delivered = true;
+            self.state_mut().tap_down_delivered = true;
         }
         self.deliver_without_active_state(notice);
     }
@@ -717,7 +741,7 @@ impl TapAndDragGestureRecognizer {
             return;
         }
         let mut notices = Notices::new();
-        let mut state = self.gesture_state.borrow_mut();
+        let mut state = self.state_mut();
         if matches!(state.phase, Phase::Dragging)
             && let Some(published) = state.published.publish_repeat(in_frame)
         {
@@ -749,7 +773,7 @@ impl TapAndDragGestureRecognizer {
         }
         let mut notices = Notices::new();
         let mut step = ArenaStep::None;
-        let mut state = self.gesture_state.borrow_mut();
+        let mut state = self.state_mut();
         let origin = match state.phase {
             Phase::Down | Phase::Claiming => state.initial,
             Phase::Dragging => state.last,
@@ -831,7 +855,7 @@ impl TapAndDragGestureRecognizer {
             return;
         }
         let mut notices = Notices::new();
-        let mut state = self.gesture_state.borrow_mut();
+        let mut state = self.state_mut();
         state.kind = kind;
         let position = if position.is_finite() {
             position
@@ -912,7 +936,9 @@ impl TapAndDragGestureRecognizer {
             return;
         }
         let mut notices = Notices::new();
-        self.gesture_state.borrow_mut().abandon(&mut notices);
+        if let Some(state) = self.gesture_state.borrow_mut().as_mut() {
+            state.abandon(&mut notices);
+        }
         let mut first = caught(|| {
             self.contact.cancel();
         });
@@ -931,8 +957,10 @@ impl TapAndDragGestureRecognizer {
 
 impl Drop for TapAndDragGestureRecognizer {
     fn drop(&mut self) {
-        for pending in std::mem::take(&mut self.gesture_state.get_mut().pending_taps) {
-            pending.entry.withdraw_deferred();
+        if let Some(state) = self.gesture_state.get_mut().as_mut() {
+            for pending in std::mem::take(&mut state.pending_taps) {
+                pending.entry.withdraw_deferred();
+            }
         }
     }
 }
@@ -985,8 +1013,8 @@ impl GestureRecognizer for TapAndDragGestureRecognizer {
         let continuation = self
             .gesture_state
             .borrow()
-            .last_tap
             .as_ref()
+            .and_then(|state| state.last_tap.as_ref())
             .filter(|last| {
                 last.kind == data.pointer.kind
                     && last.device == data.pointer.device
@@ -1010,7 +1038,7 @@ impl GestureRecognizer for TapAndDragGestureRecognizer {
                 return;
             }
             let entry = self.contact.entry();
-            let mut state = self.gesture_state.borrow_mut();
+            let mut state = self.state_mut();
             let count = continuation.map_or(1, |last| last.count.saturating_add(1));
             state.reset_sequence();
             state.settings = settings;
@@ -1054,20 +1082,22 @@ impl GestureRecognizer for TapAndDragGestureRecognizer {
             event = crate::gesture::observability::GestureEvent::EventReceived.as_str(),
         )
         .entered();
-        if self.gesture_state.borrow().pointer != event.pointer_id() {
+        if self.active_pointer() != event.pointer_id() {
             return;
         }
         // Read once, here: this is the only point at which the untransformed
         // position is available at all (issue #908).
-        let global_position = dispatch
-            .global
-            .position()
-            .unwrap_or_else(|| self.gesture_state.borrow().last_global);
+        let global_position = dispatch.global.position().unwrap_or_else(|| {
+            self.gesture_state
+                .borrow()
+                .as_ref()
+                .map_or(Offset::ZERO, |state| state.last_global)
+        });
 
         match event {
             PointerEvent::Down(data) => {
                 let now = self.contact.arena().sample_now();
-                let mut state = self.gesture_state.borrow_mut();
+                let mut state = self.state_mut();
                 state.kind = data.pointer.kind;
                 state.timeline.instant(event_time(event), now);
             }
@@ -1107,7 +1137,31 @@ impl GestureRecognizer for TapAndDragGestureRecognizer {
     fn cancel(&self) -> CancelOutcome {
         let has_contact = self.contact.current().is_some();
         let (pending_taps, notices) = {
-            let mut state = self.gesture_state.borrow_mut();
+            let mut slot = self.gesture_state.borrow_mut();
+            let Some(state) = slot.as_mut() else {
+                if !has_contact {
+                    return CancelOutcome::Idle;
+                }
+                let mut notices = Notices::new();
+                slot.get_or_insert_with(Default::default)
+                    .abandon(&mut notices);
+                drop(slot);
+                let mut first = FirstPanic::new();
+                keep_first(
+                    &mut first,
+                    caught(|| {
+                        self.contact.cancel();
+                    }),
+                    "tap and drag contact cancel",
+                );
+                keep_first(
+                    &mut first,
+                    caught(|| self.deliver_pending(notices)),
+                    "tap and drag cancel callback",
+                );
+                finish_containment(first, std::thread::panicking());
+                return CancelOutcome::Cancelled;
+            };
             let delivering = std::mem::take(&mut state.delivering_pending);
             if !has_contact && state.pending_taps.is_empty() && delivering.is_empty() {
                 return CancelOutcome::Idle;
@@ -1159,7 +1213,10 @@ impl GestureRecognizer for TapAndDragGestureRecognizer {
 impl GestureArenaMember for TapAndDragGestureRecognizer {
     fn accept_gesture(&self, contest: GestureContest) {
         let mut notices = Notices::new();
-        let mut state = self.gesture_state.borrow_mut();
+        let mut slot = self.gesture_state.borrow_mut();
+        let Some(state) = slot.as_mut() else {
+            return;
+        };
         if state
             .entry
             .as_ref()
@@ -1171,7 +1228,7 @@ impl GestureArenaMember for TapAndDragGestureRecognizer {
                 Phase::Claiming => state.start_drag(&mut notices),
                 Phase::Dragging | Phase::Ready => {}
             }
-            drop(state);
+            drop(slot);
             self.finish(ArenaStep::None, notices);
             return;
         }
@@ -1202,13 +1259,13 @@ impl GestureArenaMember for TapAndDragGestureRecognizer {
         let mut first = FirstPanic::new();
         if let Some(down_notice) = down_notice {
             state.delivering_pending.push(contest);
-            drop(state);
+            drop(slot);
             keep_first(
                 &mut first,
                 caught(|| self.deliver_without_active_state(down_notice)),
                 "tap and drag pending tap down",
             );
-            let mut state = self.gesture_state.borrow_mut();
+            let mut state = self.state_mut();
             let Some(pos) = state.delivering_pending.iter().position(|c| *c == contest) else {
                 drop(state);
                 finish_containment(first, std::thread::panicking());
@@ -1219,7 +1276,7 @@ impl GestureArenaMember for TapAndDragGestureRecognizer {
             drop(state);
         } else {
             state.last_tap = Some(next_last_tap);
-            drop(state);
+            drop(slot);
         }
         keep_first(
             &mut first,
@@ -1231,7 +1288,10 @@ impl GestureArenaMember for TapAndDragGestureRecognizer {
 
     fn reject_gesture(&self, contest: GestureContest) {
         let mut notices = Notices::new();
-        let mut state = self.gesture_state.borrow_mut();
+        let mut slot = self.gesture_state.borrow_mut();
+        let Some(state) = slot.as_mut() else {
+            return;
+        };
         if state
             .entry
             .as_ref()
@@ -1239,7 +1299,7 @@ impl GestureArenaMember for TapAndDragGestureRecognizer {
         {
             // The entry is already resolved; dropping it is all that is left.
             let _resolved = state.abandon(&mut notices);
-            drop(state);
+            drop(slot);
             self.finish(ArenaStep::None, notices);
             return;
         }
@@ -1255,7 +1315,7 @@ impl GestureArenaMember for TapAndDragGestureRecognizer {
             notices.push(Notice::Cancel);
         }
         state.last_tap = None;
-        drop(state);
+        drop(slot);
         self.deliver_pending(notices);
     }
 }

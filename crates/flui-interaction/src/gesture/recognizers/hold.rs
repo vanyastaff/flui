@@ -84,6 +84,9 @@ pub struct HoldGestureRecognizer {
     announced: Cell<Option<ContactId>>,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<HoldGestureRecognizer>() <= 192);
+
 impl std::fmt::Debug for HoldGestureRecognizer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HoldGestureRecognizer")
