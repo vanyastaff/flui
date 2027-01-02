@@ -663,11 +663,16 @@ mod input {
             }
         }
 
+        /// The store's `text` as the element holds it.
+        fn value_of(&self, text: &str) -> FieldValue {
+            let units: Vec<u16> = text.encode_utf16().collect();
+            FieldValue::of(&units, matches!(self, Self::Line(_)))
+        }
+
         /// Show the store's `text`, as the browser's value sanitization lets
         /// the element hold it, and return what it shows.
         fn show(&self, text: &str) -> FieldValue {
-            let units: Vec<u16> = text.encode_utf16().collect();
-            let shown = FieldValue::of(&units, matches!(self, Self::Line(_)));
+            let shown = self.value_of(text);
             self.set_shown(&shown);
             shown
         }
@@ -1566,7 +1571,11 @@ mod input {
                 .then(|| self.autofill.text_of(element.html()))
                 .flatten();
             let text = filled.as_deref().unwrap_or(text);
-            let shown = element.show(text);
+            let shown = if filled.is_some() && self.autofill.was_given(element.html(), text) {
+                element.value_of(text)
+            } else {
+                element.show(text)
+            };
             element.select(&shown, selection);
             let target: &web_sys::EventTarget = element.html().as_ref();
             let mut listeners = Vec::new();

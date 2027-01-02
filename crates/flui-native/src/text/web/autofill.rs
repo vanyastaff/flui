@@ -12,7 +12,7 @@
 //! - **Pointer.** The input lies over the canvas, so the pointer reaches it
 //!   first: each of its events is sent to the canvas again, where the press
 //!   captures the pointer, and the canvas hears nothing of the pointer
-//!   crossing between the two.
+//!   or a drag crossing between the two.
 //! - **Focus.** A press that lands on the field focuses its input, in the
 //!   press's own handler, so a phone opens its keyboard and the browser its
 //!   list of accounts. An input a manager focuses gives its field the focus.
@@ -21,7 +21,7 @@
 //! - **Text.** An input holds what its field holds, a password in clear as a
 //!   page's own does. What a manager writes into one is an edit of the field.
 //! - **Saving.** A form that was sent, or that left the window with text the
-//!   user gave it, submits: the browser sees the login and offers to keep it.
+//!   user gave it and the browser was not offered, submits: the browser sees the login and offers to keep it.
 //!   The submission goes nowhere.
 //!
 //! While the semantics host mirrors the tree, the focused field is edited
@@ -34,7 +34,7 @@ use std::rc::{Rc, Weak};
 use flui_foundation::geometry::{Bounds, Point};
 use flui_platform::input::keyboard::{KeyPress, KeyState};
 use flui_platform::text::autofill::{
-    AutofillFieldId, AutofillForm, AutofillHost, AutofillTarget, FillableField, FillableForm,
+    AutofillFieldId, AutofillFormId, AutofillHost, AutofillTarget, FillableField, FillableForm,
 };
 use flui_platform::text::store::Autofill;
 use wasm_bindgen::{JsCast as _, prelude::*};
@@ -42,7 +42,10 @@ use wasm_bindgen::{JsCast as _, prelude::*};
 use super::ime::autofill_token;
 use super::input::focus_unscrolled;
 use crate::owner::web::event::pointer_position;
-use crate::owner::web::listener::{CanvasListener, viewport_listeners, warn_failure};
+use crate::owner::web::listener::{
+    CanvasListener, HeardOnCanvas, viewport_listeners, warn_failure,
+};
+use crate::owner::web::overlay::{self, StyleObserver, pixels};
 use crate::owner::web::{
     Accepting, CanvasEditor, CanvasKeys, CanvasRef, EDITOR_FONT_SIZE, FocusedField,
 };
@@ -53,14 +56,26 @@ const relayed = [
     'pointerenter', 'pointerleave', 'wheel', 'contextmenu',
     'dragenter', 'dragover', 'dragleave', 'drop',
 ];
+const crossings = ['pointerenter', 'pointerleave', 'dragenter', 'dragleave'];
+// Whether `node` is `canvas`, or the pane that takes the pointer in its place while the window
+// holds native views.
+const isCanvas = (node, canvas) => node === canvas
+    || (node?.localName === 'flui-pointer' && node.parentNode === canvas.parentNode);
+// The pointer goes between the canvas and a field over it: nobody is told. A drag that is let
+// onto one is let onto the other, and its next `dragover` is asked.
+const cross = event => {
+    event.stopImmediatePropagation();
+    if (event.type === 'dragenter') event.preventDefault();
+};
 // Send each pointer event on `input`, which lies in `host` over `canvas`, to the
 // canvas again, and answer the browser as the canvas did.
 export function relayPointer(input, canvas, host) {
     const relay = event => {
-        event.stopPropagation();
-        const crossing = event.type === 'pointerenter' || event.type === 'pointerleave';
         const other = event.relatedTarget;
-        if (crossing && (other === canvas || host.contains(other))) return;
+        if (crossings.includes(event.type) && (isCanvas(other, canvas) || host.contains(other))) {
+            return cross(event);
+        }
+        event.stopPropagation();
         const copy = new event.constructor(event.type, event);
         const [left, top] = input.fluiPlace ?? [0, 0];
         Object.defineProperties(copy, {
@@ -69,7 +84,6 @@ export function relayPointer(input, canvas, host) {
             timeStamp: { value: event.timeStamp },
         });
         if (!canvas.dispatchEvent(copy)) event.preventDefault();
-        input.style.cursor = canvas.style.cursor;
     };
     for (const kind of relayed) input.addEventListener(kind, relay, { passive: false });
 }
@@ -92,12 +106,12 @@ flui-text-input form input${filled} {
 // Make the inputs in `host` one with `canvas`: crossing between them is no
 // leaving of the canvas. The answer undoes it.
 export function joinCanvas(canvas, host) {
+    // In the capture phase from above, before the canvas and the pane hear it.
+    const root = canvas.getRootNode();
     const crossing = event => {
-        if (host.contains(event.relatedTarget)) event.stopImmediatePropagation();
+        if (isCanvas(event.target, canvas) && host.contains(event.relatedTarget)) cross(event);
     };
-    const kinds = ['pointerenter', 'pointerleave'];
-    for (const kind of kinds) canvas.addEventListener(kind, crossing, true);
-    const root = host.getRootNode();
+    for (const kind of crossings) root.addEventListener(kind, crossing, true);
     let sheet = null;
     if (root.adoptedStyleSheets) {
         sheet = new CSSStyleSheet();
@@ -105,7 +119,7 @@ export function joinCanvas(canvas, host) {
         root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
     }
     return () => {
-        for (const kind of kinds) canvas.removeEventListener(kind, crossing, true);
+        for (const kind of crossings) root.removeEventListener(kind, crossing, true);
         if (sheet) root.adoptedStyleSheets = root.adoptedStyleSheets.filter(it => it !== sheet);
     };
 }
@@ -130,6 +144,8 @@ extern "C" {
 struct FieldInput {
     id: AutofillFieldId,
     element: web_sys::HtmlInputElement,
+    /// What it may be filled with.
+    content: Cell<Autofill>,
     /// Where the field was drawn last, in the canvas.
     place: Cell<Bounds<f64>>,
     /// What the field held when it was last told or filled.
@@ -139,10 +155,11 @@ struct FieldInput {
 
 /// A form of the window in the page.
 struct PageForm {
-    form: AutofillForm,
+    id: AutofillFormId,
     element: web_sys::HtmlFormElement,
     fields: Vec<Rc<FieldInput>>,
-    /// It holds text the browser was not offered to keep yet.
+    /// It holds text the user gave it that the browser was not offered to keep
+    /// yet.
     unsaved: bool,
     _submit: CanvasListener,
 }
@@ -172,6 +189,7 @@ pub(super) struct WebAutofill {
     /// The text-input host, which the forms stand in.
     host: web_sys::HtmlElement,
     accepting: Accepting,
+    heard: Rc<HeardOnCanvas>,
     keys: Rc<dyn CanvasKeys>,
     editor: Rc<dyn CanvasEditor>,
     field: Rc<FocusedField>,
@@ -186,10 +204,13 @@ pub(super) struct WebAutofill {
     this: Weak<Self>,
 }
 
-/// What the page listens for while it has inputs over the canvas.
+/// What the page holds while the window has fields the browser may fill.
 struct Joined {
+    /// The element the forms stand in, over the canvas.
+    layer: web_sys::HtmlElement,
     leave_canvas: js_sys::Function,
     _viewport: Vec<CanvasListener>,
+    _style: StyleObserver,
 }
 
 impl Drop for Joined {
@@ -197,6 +218,7 @@ impl Drop for Joined {
         if let Err(error) = self.leave_canvas.call0(&JsValue::NULL) {
             warn_failure("the canvas kept a listener of its fields", &error);
         }
+        self.layer.remove();
     }
 }
 
@@ -206,6 +228,7 @@ impl WebAutofill {
             canvas: window.canvas.clone(),
             host: window.slots.text_input.clone(),
             accepting: window.accepting.clone(),
+            heard: Rc::clone(&window.heard),
             keys: Rc::clone(&window.keys),
             editor: Rc::clone(&window.editor),
             field: Rc::clone(&window.field),
@@ -230,7 +253,7 @@ impl WebAutofill {
         self.focused.set(None);
         self.field.name_filled(None);
         let forms = self.forms.take();
-        self.release_focus(&forms);
+        self.let_go(forms.iter().flat_map(|form| &form.fields));
         for form in forms {
             form.element.remove();
         }
@@ -249,15 +272,25 @@ impl WebAutofill {
         self.target()?.text(field.id)
     }
 
+    /// Whether `element` was given `text` and not written since: the browser
+    /// may show another text in it, a saved one it lets nobody read yet.
+    pub(super) fn was_given(&self, element: &web_sys::HtmlElement, text: &str) -> bool {
+        (self.find(element)).is_some_and(|field| *field.text.borrow() == text)
+    }
+
     /// The semantics host came or went: it reads the fields out in place of
     /// these inputs, and edits the focused one.
     fn mirroring_changed(&self) {
-        let forms = self.forms.take();
-        for field in forms.iter().flat_map(|form| &form.fields) {
+        for field in self.fields() {
             self.hide_from_readers(&field.element);
         }
-        self.follow_focus(&forms);
-        self.put_back(forms);
+        self.follow_focus();
+    }
+
+    fn fields(&self) -> Vec<Rc<FieldInput>> {
+        (self.forms.borrow().iter())
+            .flat_map(|form| form.fields.iter().cloned())
+            .collect()
     }
 
     fn target(&self) -> Option<Rc<dyn AutofillTarget>> {
@@ -281,35 +314,40 @@ impl WebAutofill {
             .is_some_and(|active| active.is_same_node(Some(element)))
     }
 
-    /// Give the page's focus back to the canvas when a field of `forms` has
-    /// it.
-    fn release_focus(&self, forms: &[PageForm]) {
-        let held = (forms.iter().flat_map(|form| &form.fields))
-            .any(|field| self.has_page_focus(&field.element));
-        if held {
-            focus_unscrolled(&self.canvas);
+    /// Let go of `gone`, inputs that leave the page: the store one of them
+    /// serves moves to the window's own editor first, and the page's focus one
+    /// of them has to the canvas, which hands it on there.
+    fn let_go<'a>(&self, gone: impl Iterator<Item = &'a Rc<FieldInput>>) {
+        for field in gone {
+            if self.field.serves(&field.element) {
+                self.field.name_filled(None);
+            }
+            if self.has_page_focus(&field.element) {
+                focus_unscrolled(&self.canvas);
+            }
         }
     }
 
     /// The page's focus follows the window's, among the canvas and the
-    /// inputs: the focused field is edited through its input.
-    fn follow_focus(&self, forms: &[PageForm]) {
+    /// inputs: the focused field is edited through its input. Called with the
+    /// forms in place, which the text input asks about as it moves the store.
+    fn follow_focus(&self) {
+        let fields = self.fields();
         let focused = (self.focused.get())
             .filter(|_| !self.field.is_mirrored())
-            .and_then(|id| {
-                (forms.iter().flat_map(|form| &form.fields)).find(|field| field.id == id)
-            });
+            .and_then(|id| fields.iter().find(|field| field.id == id));
         self.field
             .name_filled(focused.map(|field| field.element.as_ref()));
-        let Some(focused) = focused else {
-            self.release_focus(forms);
-            return;
-        };
-        let held_elsewhere = self.has_page_focus(&self.canvas)
-            || (forms.iter().flat_map(|form| &form.fields))
-                .any(|field| field.id != focused.id && self.has_page_focus(&field.element));
-        if held_elsewhere {
-            focus_unscrolled(&focused.element);
+        let held = (fields.iter()).find(|field| self.has_page_focus(&field.element));
+        match (focused, held) {
+            (None, Some(_)) => focus_unscrolled(&self.canvas),
+            (Some(focused), Some(held)) if held.id != focused.id => {
+                focus_unscrolled(&focused.element);
+            }
+            (Some(focused), None) if self.has_page_focus(&self.canvas) => {
+                focus_unscrolled(&focused.element);
+            }
+            _ => {}
         }
     }
 
@@ -324,23 +362,28 @@ impl WebAutofill {
         }
     }
 
-    /// Put every input where its field is drawn.
-    fn place(&self, fields: &mut dyn Iterator<Item = &Rc<FieldInput>>) {
-        let canvas = self.canvas.get_bounding_client_rect();
-        for field in fields {
-            let place = field.place.get();
-            set_place(&field.element, place.origin.x, place.origin.y);
-            let style = field.element.style();
-            for (property, value) in [
-                ("left", place.origin.x + canvas.left()),
-                ("top", place.origin.y + canvas.top()),
-                ("width", place.size.width),
-                ("height", place.size.height),
-            ] {
-                if let Err(error) = style.set_property(property, &format!("{value}px")) {
-                    warn_failure("a field's input was not placed", &error);
+    /// Put the layer of the inputs over the canvas as the page shows it now:
+    /// hidden with it, and with its cursor.
+    fn stand(&self) {
+        let joined = self.joined.borrow();
+        let Some(Joined { layer, .. }) = &*joined else {
+            return;
+        };
+        let hidden = overlay::is_hidden(&self.canvas);
+        let style = layer.style();
+        let cursor = (self.canvas.style())
+            .get_property_value("cursor")
+            .unwrap_or_default();
+        let stood = (style.set_property("display", if hidden { "none" } else { "block" }))
+            .and_then(|()| style.set_property("cursor", &cursor))
+            .and_then(|()| {
+                if hidden {
+                    return Ok(());
                 }
-            }
+                overlay::stand_over(&self.canvas, layer)
+            });
+        if let Err(error) = stood {
+            warn_failure("the page's password fields are not over the canvas", &error);
         }
     }
 
@@ -352,8 +395,21 @@ impl WebAutofill {
             element.set_type(kind);
         }
         let style = element.style();
-        if let Some(shown) = told.shown {
-            field.place.set(shown);
+        if let Some(shown) = told.shown
+            && field.place.replace(shown) != shown
+        {
+            set_place(element, shown.origin.x, shown.origin.y);
+            for (property, value) in [
+                ("left", shown.origin.x),
+                ("top", shown.origin.y),
+                ("width", shown.size.width),
+                ("height", shown.size.height),
+            ] {
+                style.set_property(property, &pixels(value))?;
+            }
+        }
+        if field.content.replace(told.content) != told.content {
+            say_content(element, told.content)?;
         }
         // A hidden element loses the page's focus, and a phone's keyboard
         // with it: a focused field that is scrolled away stays, out of reach.
@@ -377,7 +433,11 @@ impl WebAutofill {
         Ok(())
     }
 
-    fn make_form(&self, form: AutofillForm) -> Result<PageForm, JsValue> {
+    fn make_form(
+        &self,
+        id: AutofillFormId,
+        layer: &web_sys::HtmlElement,
+    ) -> Result<PageForm, JsValue> {
         let document = (self.canvas.owner_document())
             .ok_or_else(|| JsValue::from_str("the canvas has no document"))?;
         let element: web_sys::HtmlFormElement = document.create_element("form")?.unchecked_into();
@@ -390,9 +450,9 @@ impl WebAutofill {
                 event.prevent_default();
             })
             .map_err(|error| JsValue::from_str(&error.to_string()))?;
-        self.host.append_child(&element)?;
+        layer.append_child(&element)?;
         Ok(PageForm {
-            form,
+            id,
             element,
             fields: Vec::new(),
             unsaved: false,
@@ -404,11 +464,7 @@ impl WebAutofill {
         let document = (self.canvas.owner_document())
             .ok_or_else(|| JsValue::from_str("the canvas has no document"))?;
         let element: web_sys::HtmlInputElement = document.create_element("input")?.unchecked_into();
-        let token = autofill_token(told.content);
         for (name, value) in [
-            ("name", token),
-            ("autocomplete", token),
-            ("aria-label", label(told.content)),
             ("autocapitalize", "off"),
             ("autocorrect", "off"),
             ("spellcheck", "false"),
@@ -419,7 +475,8 @@ impl WebAutofill {
         }
         let style = element.style();
         for (property, value) in [
-            ("position", "fixed"),
+            ("position", "absolute"),
+            ("cursor", "inherit"),
             ("box-sizing", "border-box"),
             ("margin", "0"),
             ("padding", "0"),
@@ -436,24 +493,37 @@ impl WebAutofill {
         ] {
             style.set_property(property, value)?;
         }
+        say_content(&element, told.content)?;
         self.hide_from_readers(&element);
         element.set_value(&told.text);
-        relay_pointer(&element, &self.canvas, &self.host);
         let field = Rc::new(FieldInput {
             id: told.id,
+            content: Cell::new(told.content),
             element,
             place: Cell::new(Bounds::default()),
             text: RefCell::new(told.text.clone()),
             listeners: RefCell::default(),
         });
-        let listeners = self.listen(&field)?;
+        let mut listeners = self.listen(&field)?;
+        // WebKit's gesture events cannot be made again for the canvas.
+        listeners.extend(
+            (self.heard)
+                .on_kinds(&field.element, &self.accepting, |kind| {
+                    kind.starts_with("gesture")
+                })
+                .map_err(|error| JsValue::from_str(&error.to_string()))?,
+        );
         *field.listeners.borrow_mut() = listeners;
+        // After this host's own listeners: a crossing is heard by none behind it.
+        relay_pointer(&field.element, &self.canvas, &self.host);
         Ok(field)
     }
 
     fn listen(&self, field: &Rc<FieldInput>) -> Result<Vec<CanvasListener>, JsValue> {
         type Heard = fn(&WebAutofill, &FieldInput, &web_sys::Event);
-        let kinds: [(&'static str, Heard); 8] = [
+        let kinds: [(&'static str, Heard); 9] = [
+            // The page may have moved the canvas without a word.
+            ("pointerenter", |this, _, _| this.stand()),
             ("mousedown", Self::pressed),
             ("focus", Self::focus_came),
             ("blur", Self::focus_crossed),
@@ -530,12 +600,17 @@ impl WebAutofill {
         }
     }
 
-    /// Something other than the window wrote into the input. What the user
-    /// types into the served one is the text input's to read.
+    /// The user, or what fills fields for them, wrote into the input: the
+    /// window's own writes send no event. What goes into the served one is the
+    /// text input's to read.
     fn filled(&self, field: &FieldInput, _: &web_sys::Event) {
         let element = &field.element;
         let value = element.value();
-        if self.field.serves(element) || *field.text.borrow() == value {
+        if *field.text.borrow() == value {
+            return;
+        }
+        self.note_unsaved(field.id);
+        if self.field.serves(element) {
             return;
         }
         let Some(target) = self.target() else {
@@ -548,7 +623,6 @@ impl WebAutofill {
             element.set_value(&holds);
         }
         *field.text.borrow_mut() = holds;
-        self.note_unsaved(field.id);
     }
 
     fn note_unsaved(&self, id: AutofillFieldId) {
@@ -584,40 +658,57 @@ impl WebAutofill {
                 page.element.insert_before(&made.element, next.as_ref())?;
                 made
             };
-            page.unsaved |= *input.text.borrow() != field.text;
+            // A screen reader's user types into the element of the tree, which
+            // is not seen here.
+            page.unsaved |=
+                field.focused && self.field.is_mirrored() && *input.text.borrow() != field.text;
             self.show(&input, field)?;
             next = Some(input.element.clone().into());
             fields.push(input);
         }
         fields.reverse();
         page.fields = fields;
+        self.let_go(before.iter());
         for gone in before {
-            if self.has_page_focus(&gone.element) {
-                focus_unscrolled(&self.canvas);
-            }
             gone.element.remove();
         }
         Ok(())
     }
 
-    /// Listen for what moves the canvas while it has inputs over it.
-    fn join(&self) -> Result<(), JsValue> {
-        if self.joined.borrow().is_some() {
-            return Ok(());
+    /// The layer the forms stand in, over the canvas from now on.
+    fn join(&self) -> Result<web_sys::HtmlElement, JsValue> {
+        if let Some(joined) = &*self.joined.borrow() {
+            return Ok(joined.layer.clone());
+        }
+        let document = (self.canvas.owner_document())
+            .ok_or_else(|| JsValue::from_str("the canvas has no document"))?;
+        let layer: web_sys::HtmlElement = document.create_element("div")?.unchecked_into();
+        let style = layer.style();
+        for (property, value) in [
+            ("position", "fixed"),
+            ("margin", "0"),
+            // Only the inputs in it take the pointer from the canvas.
+            ("pointer-events", "none"),
+        ] {
+            style.set_property(property, value)?;
         }
         let this = self.this.clone();
-        let viewport = viewport_listeners(&self.accepting, move || {
+        let moved = move || {
             if let Some(this) = this.upgrade() {
-                let forms = this.forms.borrow();
-                this.place(&mut forms.iter().flat_map(|form| &form.fields));
+                this.stand();
             }
-        })
-        .map_err(|error| JsValue::from_str(&error.to_string()))?;
-        *self.joined.borrow_mut() = Some(Joined {
-            leave_canvas: join_canvas(&self.canvas, &self.host)?,
+        };
+        let viewport = viewport_listeners(&self.accepting, moved.clone())
+            .map_err(|error| JsValue::from_str(&error.to_string()))?;
+        let joined = Joined {
             _viewport: viewport,
-        });
-        Ok(())
+            _style: StyleObserver::try_new(&self.canvas, moved)?,
+            leave_canvas: join_canvas(&self.canvas, &self.host)?,
+            layer: layer.clone(),
+        };
+        self.host.append_child(&layer)?;
+        *self.joined.borrow_mut() = Some(joined);
+        Ok(layer)
     }
 }
 
@@ -630,28 +721,20 @@ impl AutofillHost for WebAutofill {
     }
 
     fn show_forms(&self, told: &[FillableForm]) {
-        if let Err(error) = self.join() {
-            warn_failure(
-                "the page's password fields do not follow the canvas",
-                &error,
-            );
-        }
         let mut pages = self.forms.take();
         let gone: Vec<PageForm> = pages
-            .extract_if(.., |page| {
-                !told.iter().any(|form| form.form.id == page.form.id)
-            })
+            .extract_if(.., |page| !told.iter().any(|form| form.id == page.id))
             .collect();
-        self.release_focus(&gone);
+        self.let_go(gone.iter().flat_map(|page| &page.fields));
         for form in gone {
             form.leave();
         }
         for form in told {
-            let known = pages.iter().position(|page| page.form.id == form.form.id);
+            let known = pages.iter().position(|page| page.id == form.id);
             let index = if let Some(known) = known {
                 known
             } else {
-                match self.make_form(form.form) {
+                match (self.join()).and_then(|layer| self.make_form(form.id, &layer)) {
                     Ok(made) => pages.push(made),
                     Err(error) => {
                         warn_failure("a form has no fields in the page", &error);
@@ -660,24 +743,48 @@ impl AutofillHost for WebAutofill {
                 }
                 pages.len() - 1
             };
-            let page = &mut pages[index];
-            if let Err(error) = self.show_form(page, form) {
+            if let Err(error) = self.show_form(&mut pages[index], form) {
                 warn_failure("a field has no input in the page", &error);
             }
-            if form.form.submissions > page.form.submissions {
-                page.submit();
-            }
-            page.form = form.form;
         }
-        self.place(&mut pages.iter().flat_map(|page| &page.fields));
+        self.stand();
         self.focused.set(
             (told.iter().flat_map(|form| &form.fields))
                 .find(|field| field.focused)
                 .map(|field| field.id),
         );
-        self.follow_focus(&pages);
         if pages.is_empty() {
             drop(self.joined.borrow_mut().take());
+        }
+        self.put_back(pages);
+        self.follow_focus();
+    }
+
+    fn submit_form(&self, sent: &FillableForm) {
+        let mut pages = self.forms.take();
+        if let Some(page) = pages.iter_mut().find(|page| page.id == sent.id) {
+            // The application may have cleared a field since: the browser sees
+            // what was sent, and the field is as it was after it.
+            let mut since = Vec::new();
+            for field in &sent.fields {
+                let input = page.fields.iter().find(|input| input.id == field.id);
+                let Some(element) = input.map(|input| input.element.clone()) else {
+                    continue;
+                };
+                let now = element.value();
+                if now != field.text {
+                    let selected = (element.selection_start(), element.selection_end());
+                    element.set_value(&field.text);
+                    since.push((element, now, selected));
+                }
+            }
+            page.submit();
+            for (element, now, selected) in since {
+                element.set_value(&now);
+                if let (Ok(Some(start)), Ok(Some(end))) = selected {
+                    let _ = element.set_selection_range(start, end);
+                }
+            }
         }
         self.put_back(pages);
     }
@@ -693,4 +800,17 @@ const fn label(content: Autofill) -> &'static str {
         // An existing one, and any content added later.
         _ => "Password",
     }
+}
+
+/// Tell the browser and a manager what `input` is to be filled with.
+fn say_content(input: &web_sys::HtmlInputElement, content: Autofill) -> Result<(), JsValue> {
+    let token = autofill_token(content);
+    for (name, value) in [
+        ("name", token),
+        ("autocomplete", token),
+        ("aria-label", label(content)),
+    ] {
+        input.set_attribute(name, value)?;
+    }
+    Ok(())
 }

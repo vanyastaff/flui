@@ -130,21 +130,33 @@ fn a_fill_edits_both_fields_as_typing_does_and_moves_no_focus() {
 }
 
 #[test]
-fn a_saved_form_is_told_as_sent_and_a_removed_one_as_gone() {
+fn a_saved_form_is_sent_as_it_was_and_a_removed_one_is_gone() {
     let page = SignIn::new();
     let shown = page.clone();
     let probe = SignalProbe::new(move |_| shown.page());
     let mut t = served(probe.view());
     let autofill = autofill(&mut t);
-    let before = autofill.forms()[0].form;
-    assert_eq!(before.submissions, 0);
+    let before = autofill.forms()[0].id;
+    page.name.set_text("ada");
+    page.password.set_text("hunter2");
+    t.pump();
+    assert_eq!(autofill.take_submitted(), []);
 
+    // The press that signs in clears the password it took.
     probe
-        .write(|ctx| page.form.save(ctx))
+        .write(|ctx| {
+            page.form.save(ctx)?;
+            page.password.set_text("");
+            Ok::<(), flui_view::EventContextError>(())
+        })
         .expect("the form is mounted");
     t.pump();
-    let after = autofill.forms()[0].form;
-    assert_eq!((after.id, after.submissions), (before.id, 1));
+    let sent = autofill.take_submitted();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].id, before);
+    let texts: Vec<_> = (sent[0].fields.iter()).map(|field| &*field.text).collect();
+    assert_eq!(texts, ["ada", "hunter2"]);
+    assert_eq!(field(&autofill, Autofill::CurrentPassword).text, "");
 
     t.replace_root(SizedBox::new(10.0, 10.0));
     t.pump();
@@ -152,9 +164,9 @@ fn a_saved_form_is_told_as_sent_and_a_removed_one_as_gone() {
 
     t.replace_root(page.page());
     t.pump();
-    let again = autofill.forms()[0].form;
-    assert_ne!(again.id, before.id, "a form mounted anew is another form");
-    assert_eq!(again.submissions, 0);
+    let again = autofill.forms()[0].id;
+    assert_ne!(again, before, "a form mounted anew is another form");
+    assert_eq!(autofill.take_submitted(), []);
     t.finish();
 }
 

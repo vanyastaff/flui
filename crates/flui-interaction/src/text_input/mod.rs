@@ -85,7 +85,7 @@ mod shared_read;
 mod written;
 
 pub use arbiter::LockArbiter;
-pub use autofill::{AutofillOffer, AutofillSource};
+pub use autofill::{AutofillOffer, AutofillSource, AutofillSubmission};
 pub use clipboard::{ClipboardBackend, ClipboardCapability, ClipboardHandle};
 pub use composition_ledger::{CompositionLedger, committed_text};
 pub use generation::EditGeneration;
@@ -1316,6 +1316,7 @@ impl TextInputOwner {
                 match op {
                     HostOp::Focus(store) => {
                         let unfocusing = store.is_none();
+                        self.autofill.store_given();
                         let completed = calls
                             .run_parking(&self.gate, || host.focus_store(store))
                             .is_some();

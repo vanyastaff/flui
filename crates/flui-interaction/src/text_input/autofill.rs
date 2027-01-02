@@ -13,7 +13,7 @@ use std::rc::{Rc, Weak};
 
 use flui_foundation::geometry::Point;
 use flui_platform::text::autofill::{
-    AutofillFieldId, AutofillForm, AutofillFormId, AutofillTarget, FillableField, FillableForm,
+    AutofillFieldId, AutofillFormId, AutofillTarget, FillableField, FillableForm,
 };
 use flui_platform::text::store::{
     LockGrant, LockTiming, OwnerCalls, PressTarget, Selection, TextStore, TextStoreEdit,
@@ -48,7 +48,7 @@ pub trait AutofillSource {
 
     /// The form the field stands in, `None` outside of any: such fields of a
     /// window are one form together.
-    fn form(&self) -> Option<AutofillForm>;
+    fn form(&self) -> Option<AutofillFormId>;
 }
 
 /// What a presentation holds of its fields the system may fill.
@@ -62,6 +62,11 @@ pub(super) struct AutofillOffers {
     has_target: Cell<bool>,
     /// The form of the fields that stand in none.
     formless: Cell<Option<AutofillFormId>>,
+    /// The forms the user sent since the host was told last, each once.
+    sent: RefCell<Vec<FillableForm>>,
+    /// The text host was given a store, or none, since the host was told
+    /// last.
+    store_given: Cell<bool>,
 }
 
 impl AutofillOffers {
@@ -71,25 +76,69 @@ impl AutofillOffers {
             .map(|(_, source)| Rc::clone(source))
     }
 
+    /// The text host was given a store, or none: a host that serves a field
+    /// through an element of its form is told of the forms after it.
+    pub(super) fn store_given(&self) {
+        self.store_given.set(true);
+    }
+
     fn is_idle(&self) -> bool {
-        self.sources.borrow().is_empty() && self.told.borrow().is_empty()
+        self.sources.borrow().is_empty()
+            && self.told.borrow().is_empty()
+            && self.sent.borrow().is_empty()
     }
 
-    /// The form of the fields that stand in none: one until the last of them
-    /// leaves, so that a later page's fields are another form.
-    fn formless(&self) -> AutofillForm {
-        let id = self.formless.get().unwrap_or_else(AutofillFormId::mint);
+    /// The form of `fields`, which stand in none: the one they had while any
+    /// field it was told with is left, so that a later page's fields are
+    /// another form.
+    fn formless_of(&self, mut fields: impl Iterator<Item = AutofillFieldId>) -> AutofillFormId {
+        let known = self.formless.get().filter(|id| {
+            let told = self.told.borrow();
+            let before = told.iter().find(|form| form.id == *id);
+            before.is_none_or(|before| {
+                fields.any(|field| before.fields.iter().any(|known| known.id == field))
+            })
+        });
+        let id = known.unwrap_or_else(AutofillFormId::mint);
         self.formless.set(Some(id));
-        AutofillForm { id, submissions: 0 }
+        id
     }
 
-    /// What the host was told last of `field`, and its form.
-    fn told_of(&self, field: AutofillFieldId) -> Option<(AutofillForm, FillableField)> {
+    /// What the host was told last of `field`, and the form it stands in.
+    fn told_of(&self, field: AutofillFieldId) -> Option<OfferedField> {
         let told = self.told.borrow();
         told.iter().find_map(|form| {
             let known = form.fields.iter().find(|known| known.id == field)?;
-            Some((form.form, known.clone()))
+            let stands_in = Some(form.id).filter(|id| Some(*id) != self.formless.get());
+            Some((stands_in, known.clone()))
         })
+    }
+}
+
+/// An offered field as it is now, and the form it stands in.
+type OfferedField = (Option<AutofillFormId>, FillableField);
+
+/// What the fields of a form held when it was read, for the system to save
+/// ([`TextInputHandle::read_autofill_form`]).
+#[derive(Debug)]
+#[must_use = "a form that is not submitted is not offered to be saved"]
+pub struct AutofillSubmission {
+    owner: Weak<TextInputOwner>,
+    form: FillableForm,
+}
+
+impl AutofillSubmission {
+    /// The user sent the form: at the next anchor the system is asked to
+    /// offer to save what was read.
+    pub fn submit(self) {
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        if owner.ensure_open().is_ok() {
+            let mut sent = owner.autofill.sent.borrow_mut();
+            sent.retain(|form| form.id != self.form.id);
+            sent.push(self.form);
+        }
     }
 }
 
@@ -146,6 +195,27 @@ impl TextInputHandle {
             field,
         })
     }
+
+    /// Read what the fields of `form` hold now, to submit once the
+    /// application took them: it may clear a password in the same event.
+    /// `None` while no window shows the form to the system.
+    pub fn read_autofill_form(&self, form: AutofillFormId) -> Option<AutofillSubmission> {
+        let owner = self.owner().ok()?;
+        let told = (owner.autofill.told.borrow().iter())
+            .find(|told| told.id == form)
+            .cloned();
+        let mut form = told?;
+        for field in &mut form.fields {
+            // Read with nothing borrowed: the text is the application's.
+            if let Some(source) = owner.autofill.source(field.id) {
+                field.text = source.text();
+            }
+        }
+        Some(AutofillSubmission {
+            owner: Rc::downgrade(&owner),
+            form,
+        })
+    }
 }
 
 impl TextInputOwner {
@@ -160,41 +230,28 @@ impl TextInputOwner {
             return;
         };
         let sources = self.autofill.sources.borrow().clone();
-        let mut forms: Vec<FillableForm> = Vec::new();
-        let mut has_formless = false;
+        let mut offered: Vec<OfferedField> = Vec::new();
         for (id, source) in &sources {
-            let (form, field) =
-                match calls.run_parking(&self.gate, || self.fillable(*id, &**source)) {
-                    Some(Some(shown)) => shown,
-                    Some(None) => continue,
-                    // The application's code behind it failed: the host keeps
-                    // what it was told.
-                    None => match self.autofill.told_of(*id) {
-                        Some((form, field)) => (Some(form), field),
-                        None => continue,
-                    },
-                };
-            has_formless |= form.is_none_or(|form| Some(form.id) == self.autofill.formless.get());
-            let form = form.unwrap_or_else(|| self.autofill.formless());
-            match forms.iter_mut().find(|known| known.form.id == form.id) {
-                Some(known) => known.fields.push(field),
-                None => forms.push(FillableForm {
-                    form,
-                    fields: vec![field],
-                }),
+            match calls.run_parking(&self.gate, || self.fillable(*id, &**source)) {
+                Some(shown) => offered.extend(shown),
+                // The application's code behind it failed: the host keeps
+                // what it was told.
+                None => offered.extend(self.autofill.told_of(*id)),
             }
-        }
-        if !has_formless {
-            self.autofill.formless.set(None);
         }
         for (_, source) in sources {
             calls.retire(source);
         }
         // A frame a grant began, or a close, has an anchor or an end of its own.
-        if self.is_transaction_open()
-            || self.ensure_open().is_err()
-            || *self.autofill.told.borrow() == forms
-        {
+        if self.is_transaction_open() || self.ensure_open().is_err() {
+            return;
+        }
+        let forms = self.by_form(offered);
+        // A form that is sent and gone at once is still the host's to find.
+        let sent = self.autofill.sent.take();
+        let store_given = self.autofill.store_given.take();
+        let same = *self.autofill.told.borrow() == forms;
+        if sent.is_empty() && same && (!store_given || forms.is_empty()) {
             return;
         }
         self.autofill.told.borrow_mut().clone_from(&forms);
@@ -202,16 +259,36 @@ impl TextInputOwner {
             let target: Weak<dyn AutofillTarget> = self.this.clone();
             calls.run_parking(&self.gate, || host.set_target(Some(target)));
         }
+        for form in &sent {
+            calls.run_parking(&self.gate, || host.submit_form(form));
+        }
         calls.run_parking(&self.gate, || host.show_forms(&forms));
+    }
+
+    /// `offered` by the form each stands in, in the order of their first
+    /// fields.
+    fn by_form(&self, offered: Vec<OfferedField>) -> Vec<FillableForm> {
+        let bare = |(form, field): &OfferedField| form.is_none().then_some(field.id);
+        let formless = (offered.iter().any(|field| bare(field).is_some()))
+            .then(|| self.autofill.formless_of(offered.iter().filter_map(bare)));
+        self.autofill.formless.set(formless);
+        let mut forms: Vec<FillableForm> = Vec::new();
+        for (form, field) in offered {
+            let id = (form.or(formless)).expect("BUG: a field in no form has the form of those");
+            match forms.iter_mut().find(|known| known.id == id) {
+                Some(known) => known.fields.push(field),
+                None => forms.push(FillableForm {
+                    id,
+                    fields: vec![field],
+                }),
+            }
+        }
+        forms
     }
 
     /// What `source` shows now, and its form; `None` while it is not to be
     /// filled.
-    fn fillable(
-        &self,
-        id: AutofillFieldId,
-        source: &dyn AutofillSource,
-    ) -> Option<(Option<AutofillForm>, FillableField)> {
+    fn fillable(&self, id: AutofillFieldId, source: &dyn AutofillSource) -> Option<OfferedField> {
         let store = source.store();
         if store.pending_grants() > 0 {
             let _ran = store.run_deferred_grants();
@@ -251,6 +328,7 @@ impl TextInputOwner {
         {
             close_host_call(&self.gate, failure, || host.set_target(None));
         }
+        self.autofill.sent.borrow_mut().clear();
         self.autofill.told.borrow_mut().clear();
         let sources = self.autofill.sources.take();
         for (_, source) in sources {

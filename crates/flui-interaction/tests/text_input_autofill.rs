@@ -7,11 +7,13 @@ use std::rc::{Rc, Weak};
 use flui_foundation::panic::catch;
 use flui_interaction::testing::InMemoryTextStore;
 use flui_interaction::text_input::{
-    AutofillOffer, AutofillSource, TextInputBackend, TextInputError, TextInputOwner,
+    AutofillOffer, AutofillSource, TextInputBackend, TextInputClient, TextInputError,
+    TextInputOwner,
 };
 use flui_platform::text::autofill::{
-    AutofillForm, AutofillHost, AutofillTarget, FillableField, FillableForm,
+    AutofillFormId, AutofillHost, AutofillTarget, FillableField, FillableForm,
 };
+use flui_platform::text::store::utf16::{Utf16Offset, Utf16Range};
 use flui_platform::text::store::{
     Autofill, CompositionEnd, TextInputOptions, TextStore, TextStoreHost, TextStoreHostError,
 };
@@ -26,6 +28,8 @@ struct Window {
 struct Told {
     target: RefCell<Option<Weak<dyn AutofillTarget>>>,
     forms: RefCell<Vec<Vec<FillableForm>>>,
+    /// What each sent form held.
+    submitted: RefCell<Vec<Vec<String>>>,
     /// Run inside the next telling.
     inside: RefCell<Option<Box<dyn FnOnce()>>>,
 }
@@ -61,6 +65,11 @@ impl AutofillHost for Told {
         if let Some(inside) = inside {
             inside();
         }
+    }
+
+    fn submit_form(&self, form: &FillableForm) {
+        let texts = form.fields.iter().map(|field| field.text.clone());
+        self.submitted.borrow_mut().push(texts.collect());
     }
 }
 
@@ -119,7 +128,7 @@ impl AutofillSource for Field {
 
     fn focus(&self) {}
 
-    fn form(&self) -> Option<AutofillForm> {
+    fn form(&self) -> Option<AutofillFormId> {
         None
     }
 }
@@ -154,6 +163,11 @@ impl SignIn {
     }
 }
 
+fn all_of(store: &InMemoryTextStore) -> Utf16Range {
+    let end = Utf16Offset::new(store.text().encode_utf16().count());
+    Utf16Range::try_new(Utf16Offset::ZERO, end).expect("a text starts before it ends")
+}
+
 #[test]
 fn the_fields_are_told_at_the_anchor_and_again_only_after_a_change() {
     let page = SignIn::offered();
@@ -168,7 +182,7 @@ fn the_fields_are_told_at_the_anchor_and_again_only_after_a_change() {
     assert_eq!(page.told.texts(), ["ada"]);
     page.offers.borrow_mut().clear();
     page.owner.run_deferred_grants();
-    assert!(page.told.last().is_empty(), "the last field left");
+    assert_eq!(page.told.last(), [], "the last field left");
     page.owner.run_deferred_grants();
     assert_eq!(page.told.times(), 3);
 }
@@ -239,4 +253,65 @@ fn a_closed_presentation_offers_nothing_and_lets_its_fields_go() {
         .handle()
         .offer_autofill(Rc::clone(&page.name) as Rc<dyn AutofillSource>);
     assert!(matches!(late, Err(TextInputError::Closed)));
+}
+
+#[test]
+fn a_sent_form_is_told_as_it_was_read_before_what_it_shows_next() {
+    let page = SignIn::offered();
+    page.owner.run_deferred_grants();
+    let form = page.told.forms.borrow()[0][0].id;
+    let handle = page.owner.handle();
+    let read = handle.read_autofill_form(form).expect("the form is shown");
+    page.name.store.app_replace(all_of(&page.name.store), "");
+    // Sent once, though the same press submits it twice.
+    handle.read_autofill_form(form).expect("shown").submit();
+    read.submit();
+    // The page goes in the same event.
+    page.offers.borrow_mut().clear();
+    let inside = Rc::clone(&page.told);
+    *page.told.inside.borrow_mut() = Some(Box::new(move || {
+        assert_eq!(*inside.submitted.borrow(), [["ada", ""]], "sent, then gone");
+    }));
+    page.owner.run_deferred_grants();
+    page.owner.run_deferred_grants();
+    assert_eq!(page.told.last(), []);
+    assert_eq!(page.told.submitted.borrow().len(), 1);
+    assert!(handle.read_autofill_form(form).is_none());
+}
+
+#[test]
+fn a_later_page_of_fields_in_no_form_is_another_form() {
+    let page = SignIn::offered();
+    page.owner.run_deferred_grants();
+    let form = |page: &SignIn| page.told.forms.borrow().last().expect("told")[0].id;
+    let first = form(&page);
+    page.offers.borrow_mut().pop();
+    page.owner.run_deferred_grants();
+    assert_eq!(form(&page), first, "a field of it is left");
+
+    let code = Field::new(Autofill::OneTimeCode, "") as Rc<dyn AutofillSource>;
+    let code = (page.owner.handle().offer_autofill(code)).expect("open");
+    // Both pages change hands in one frame.
+    *page.offers.borrow_mut() = vec![code];
+    page.owner.run_deferred_grants();
+    assert_ne!(form(&page), first);
+}
+
+#[test]
+fn the_fields_are_told_again_once_a_store_was_given() {
+    let page = SignIn::offered();
+    page.owner.run_deferred_grants();
+    let handle = page.owner.handle();
+    let store = Rc::clone(&page.name.store) as Rc<dyn TextStore>;
+    let token = (handle.attach(TextInputClient::new(Rc::clone(&store)))).expect("open");
+    page.owner.run_deferred_grants();
+    let told = page.told.times();
+    // The focus goes and comes back within one event: the host was given the
+    // store anew, and nothing it was told of changed.
+    let _left = handle.detach(token).expect("open");
+    let _token = handle.attach(TextInputClient::new(store)).expect("open");
+    page.owner.run_deferred_grants();
+    assert_eq!(page.told.times(), told + 1);
+    page.owner.run_deferred_grants();
+    assert_eq!(page.told.times(), told + 1);
 }

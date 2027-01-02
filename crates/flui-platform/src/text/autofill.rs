@@ -81,20 +81,6 @@ impl AutofillFormId {
     }
 }
 
-/// The form a field stands in, as the field reads it now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "which form, and how often it was sent"
-)]
-pub struct AutofillForm {
-    /// Which form.
-    pub id: AutofillFormId,
-    /// How often the form was sent: what a host compares to see that it was
-    /// sent again.
-    pub submissions: u64,
-}
-
 /// A field that the system may fill, as the window shows it now.
 #[derive(Clone, PartialEq)]
 #[expect(
@@ -138,8 +124,8 @@ impl std::fmt::Debug for FillableField {
     reason = "a form and its fields; each host reads all of it"
 )]
 pub struct FillableForm {
-    /// The form.
-    pub form: AutofillForm,
+    /// Which form.
+    pub id: AutofillFormId,
     /// Its fields, in the order they were mounted; never empty.
     pub fields: Vec<FillableField>,
 }
@@ -155,10 +141,18 @@ pub trait AutofillHost {
     /// save none of them.
     fn set_target(&self, target: Option<Weak<dyn AutofillTarget>>);
 
-    /// The forms the window shows are `forms` now, all of them. A form that
-    /// was sent again, or is no longer among them, is one the user is done
-    /// with: the host has the system offer to save what it holds.
+    /// The forms the window shows are `forms` now, all of them. Told again
+    /// with nothing changed once the window gave its text host a store, so that
+    /// a host that serves a field through an element of its form finds it.
+    ///
+    /// A form that is no longer among them is one the user is done with: the
+    /// host has the system offer to save what the user gave it.
     fn show_forms(&self, forms: &[FillableForm]);
+
+    /// The user sent a form, one of those shown last: `form` is what its
+    /// fields held as it was sent, whatever the application did to them since.
+    /// The host has the system offer to save it.
+    fn submit_form(&self, form: &FillableForm);
 }
 
 /// What a host reaches the fields of a window through.
@@ -197,10 +191,7 @@ mod tests {
             text: "hunter2".to_owned(),
         };
         let form = FillableForm {
-            form: AutofillForm {
-                id: AutofillFormId::mint(),
-                submissions: 0,
-            },
+            id: AutofillFormId::mint(),
             fields: vec![field],
         };
         assert!(!format!("{form:?}").contains("hunter2"));

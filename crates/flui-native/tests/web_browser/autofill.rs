@@ -6,8 +6,7 @@ use std::rc::Rc;
 
 use flui_foundation::geometry::{Bounds, Point, Size};
 use flui_platform::text::autofill::{
-    AutofillFieldId, AutofillForm, AutofillFormId, AutofillHost, AutofillTarget, FillableField,
-    FillableForm,
+    AutofillFieldId, AutofillFormId, AutofillHost, AutofillTarget, FillableField, FillableForm,
 };
 use flui_platform::text::store::{Autofill, TextInputOptions};
 use flui_testing::text_store_kit::InMemoryTextStore;
@@ -77,6 +76,41 @@ export function crossOnto(name) {
     canvas.removeEventListener('pointerleave', heard);
     return left;
 }
+const centre = field => {
+    const box = field.getBoundingClientRect();
+    return { clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 };
+};
+// Where in the canvas its listeners saw a wheel that turned over the field.
+export function wheelOver(name) {
+    const canvas = document.getElementById('flui-canvas');
+    const seen = [];
+    const heard = event => seen.push(event.offsetX, event.offsetY);
+    canvas.addEventListener('wheel', heard);
+    input(name).dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 10, ...centre(input(name)) }));
+    canvas.removeEventListener('wheel', heard);
+    return seen;
+}
+// What the canvas heard of a drag that came onto it, went over the field and left the page there.
+export function dragAcross(name) {
+    const canvas = document.getElementById('flui-canvas');
+    const field = input(name);
+    const seen = [];
+    const heard = event => seen.push(event.type);
+    const kinds = ['dragenter', 'dragover', 'dragleave'];
+    for (const kind of kinds) canvas.addEventListener(kind, heard);
+    const send = (target, kind, relatedTarget) => target.dispatchEvent(
+        new DragEvent(kind, { bubbles: true, cancelable: true, relatedTarget, dataTransfer: new DataTransfer() }));
+    send(canvas, 'dragenter', document.body);
+    send(field, 'dragenter', canvas);
+    send(canvas, 'dragleave', field);
+    send(field, 'dragover', null);
+    send(field, 'dragleave', null);
+    for (const kind of kinds) canvas.removeEventListener(kind, heard);
+    return seen;
+}
+export function moveCanvas(style) { document.getElementById('flui-canvas').style.cssText = style; }
+export function transformBody(transform) { document.body.style.transform = transform; }
+export function resizePage() { window.dispatchEvent(new Event('resize')); }
 // From now on, what each form that is submitted holds, as [name, value] pairs.
 let submitted = [];
 const onSubmit = event => {
@@ -107,6 +141,16 @@ extern "C" {
     fn press_input(name: &str) -> Vec<f64>;
     #[wasm_bindgen(js_name = crossOnto)]
     fn cross_onto(name: &str) -> u32;
+    #[wasm_bindgen(js_name = wheelOver)]
+    fn wheel_over(name: &str) -> Vec<f64>;
+    #[wasm_bindgen(js_name = dragAcross)]
+    fn drag_across(name: &str) -> Vec<String>;
+    #[wasm_bindgen(js_name = moveCanvas)]
+    fn move_canvas(style: &str);
+    #[wasm_bindgen(js_name = transformBody)]
+    fn transform_body(transform: &str);
+    #[wasm_bindgen(js_name = resizePage)]
+    fn resize_page();
     #[wasm_bindgen(js_name = watchSubmits)]
     fn watch_submits();
     #[wasm_bindgen(js_name = takeSubmits)]
@@ -138,15 +182,17 @@ fn input(name: &str) -> Input {
 /// One field of the page, and what it holds.
 struct Field {
     id: AutofillFieldId,
-    content: Autofill,
+    content: Cell<Autofill>,
     top: f64,
+    /// The window shows it.
+    shown: Cell<bool>,
     text: RefCell<String>,
     store: Rc<InMemoryTextStore>,
 }
 
 /// A window's sign-in form, as its widgets tell the host of it.
 struct SignIn {
-    form: Cell<AutofillForm>,
+    form: Cell<AutofillFormId>,
     fields: [Field; 2],
     focused: Cell<Option<AutofillFieldId>>,
     /// What lies over the fields, which takes their presses.
@@ -162,17 +208,15 @@ impl SignIn {
             store.set_text_input(TextInputOptions::TEXT.autofill(content));
             Field {
                 id: AutofillFieldId::mint(),
-                content,
+                content: Cell::new(content),
                 top,
+                shown: Cell::new(true),
                 text: RefCell::default(),
                 store,
             }
         };
         Rc::new(Self {
-            form: Cell::new(AutofillForm {
-                id: AutofillFormId::mint(),
-                submissions: 0,
-            }),
+            form: Cell::new(AutofillFormId::mint()),
             fields: [
                 field(Autofill::Username, 20.0),
                 field(Autofill::CurrentPassword, 60.0),
@@ -187,18 +231,16 @@ impl SignIn {
         let fields = (self.fields.iter())
             .map(|field| FillableField {
                 id: field.id,
-                content: field.content,
-                protected: field.content == Autofill::CurrentPassword,
+                content: field.content.get(),
+                protected: field.content.get() == Autofill::CurrentPassword,
                 focused: self.focused.get() == Some(field.id),
-                shown: Some(Bounds::new(
-                    Point::new(20.0, field.top),
-                    Size::new(200.0, 30.0),
-                )),
+                shown: (field.shown.get())
+                    .then(|| Bounds::new(Point::new(20.0, field.top), Size::new(200.0, 30.0))),
                 text: field.text.borrow().clone(),
             })
             .collect();
         vec![FillableForm {
-            form: self.form.get(),
+            id: self.form.get(),
             fields,
         }]
     }
@@ -217,12 +259,12 @@ impl SignIn {
 impl AutofillTarget for SignIn {
     fn fill(&self, field: AutofillFieldId, text: &str) {
         let field = self.field(field);
-        (self.asked.borrow_mut()).push(format!("fill {:?} {text}", field.content));
+        (self.asked.borrow_mut()).push(format!("fill {:?} {text}", field.content.get()));
         text.clone_into(&mut field.text.borrow_mut());
     }
 
     fn focus(&self, field: AutofillFieldId) -> bool {
-        (self.asked.borrow_mut()).push(format!("focus {:?}", self.field(field).content));
+        (self.asked.borrow_mut()).push(format!("focus {:?}", self.field(field).content.get()));
         !self.covered.get()
     }
 
@@ -269,7 +311,7 @@ impl Page {
     /// is served, then the fields are told.
     fn focus(&self, content: Autofill) {
         let field = (self.form.fields.iter())
-            .find(|field| field.content == content)
+            .find(|field| field.content.get() == content)
             .expect("a field");
         self.form.focused.set(Some(field.id));
         let store = super::as_store(&field.store);
@@ -426,38 +468,175 @@ fn an_input_a_manager_focuses_gives_its_field_the_focus() {
 }
 
 #[wasm_bindgen_test]
-fn a_sent_form_submits_and_one_left_untouched_does_not() {
+fn a_form_the_user_is_done_with_submits_what_the_user_gave_it() {
     let page = Page::open();
     watch_submits();
     fill_input(NAME, "ada");
     fill_input(PASSWORD, "hunter2");
-    let sent = AutofillForm {
-        submissions: 1,
-        ..page.form.form.get()
-    };
-    page.form.form.set(sent);
+    page.show();
+    let sent = page.form.forms();
+    // The press that sent it cleared the password in the same event.
+    page.form.fields[1].text.take();
+    page.autofill.submit_form(&sent[0]);
     page.show();
     let login = r#"[[["username","ada"],["current-password","hunter2"]]]"#;
     assert_eq!(take_submits(), login);
+    assert_eq!(input(PASSWORD).value, "", "the field is as it was made");
     page.autofill.show_forms(&[]);
     assert_eq!(take_submits(), "[]", "it was offered already");
     assert_eq!(form_count(), 0);
 
     // A form that goes away with text nobody was offered to keep.
-    page.form.form.set(AutofillForm {
-        id: AutofillFormId::mint(),
-        submissions: 0,
-    });
+    page.form.form.set(AutofillFormId::mint());
     page.form.fields[0].text.take();
     page.show();
     assert_eq!(take_submits(), "[]");
     fill_input(NAME, "bob");
+    page.show();
     page.autofill.show_forms(&[]);
     assert!(take_submits().contains("bob"));
 
+    // What the application put in is nothing to save.
+    page.show();
+    page.form.fields[0].text.replace("carol".to_owned());
     page.show();
     page.autofill.show_forms(&[]);
     assert_eq!(take_submits(), "[]", "the user gave it nothing");
+
+    // A window that closes saves nothing.
+    page.show();
+    fill_input(NAME, "dave");
+    page.close();
+    assert_eq!(take_submits(), "[]");
+}
+
+#[wasm_bindgen_test]
+fn what_the_user_types_into_the_focused_field_is_saved_as_it_leaves() {
+    let page = Page::open();
+    watch_submits();
+    super::focus_canvas();
+    page.focus(Autofill::Username);
+    fill_input(NAME, "ada");
+    page.form.fields[0].text.replace("ada".to_owned());
+    page.form.focused.set(None);
+    page.canvas.host.focus_store(None);
+    page.show();
+    page.autofill.show_forms(&[]);
+    assert!(take_submits().contains("ada"));
+    page.close();
+}
+
+#[wasm_bindgen_test]
+fn a_field_that_asks_for_another_content_says_so() {
+    let page = Page::open();
+    page.form.fields[1].content.set(Autofill::NewPassword);
+    page.show();
+    let password = input("new-password");
+    assert_eq!(password.autocomplete, "new-password");
+    assert_eq!(field_input(PASSWORD), "null");
+    page.close();
+}
+
+#[wasm_bindgen_test]
+fn the_fields_go_where_the_page_puts_the_canvas_and_hide_with_it() {
+    let page = Page::open();
+    // `fieldInput` reads a place from the canvas's own box, so each is the
+    // place the field was drawn at, in the page's scale.
+    move_canvas("position:absolute;left:30px;top:50px");
+    page.form.fields[0].text.replace("a".to_owned());
+    page.show();
+    assert_eq!(input(NAME).place, [20.0, 20.0, 200.0, 30.0]);
+
+    // Without a word to the window: the next pointer over the old place.
+    move_canvas("position:absolute;left:60px;top:90px");
+    cross_onto(NAME);
+    assert_eq!(input(NAME).place, [20.0, 20.0, 200.0, 30.0]);
+
+    transform_body("scale(0.5)");
+    resize_page();
+    assert_eq!(input(NAME).place, [10.0, 10.0, 100.0, 15.0]);
+    assert!(input(NAME).viewable);
+    transform_body("");
+
+    move_canvas("display:none");
+    resize_page();
+    assert_eq!(input(NAME).place[2..], [0.0, 0.0], "it has no box to press");
+    move_canvas("");
+    resize_page();
+    assert!(input(NAME).viewable);
+    page.close();
+}
+
+#[wasm_bindgen_test]
+async fn a_focused_field_no_longer_offered_is_edited_through_the_canvas() {
+    let page = Page::open();
+    super::focus_canvas();
+    page.focus(Autofill::Username);
+    super::wait(0).await;
+    assert!(input(NAME).focused);
+    // The field keeps the focus, and names nothing to be filled with.
+    let mut forms = page.form.forms();
+    forms[0].fields.remove(0);
+    page.autofill.show_forms(&forms);
+    super::wait(0).await;
+    assert!(
+        page.canvas.window.state().focus.is_focused(),
+        "the keyboard is the window's"
+    );
+    assert_ne!(super::page_focus(), "body");
+    page.close();
+}
+
+#[wasm_bindgen_test]
+async fn a_focus_that_comes_back_at_once_is_served_through_its_input_again() {
+    let page = Page::open();
+    super::focus_canvas();
+    page.focus(Autofill::Username);
+    super::wait(0).await;
+    page.canvas.host.focus_store(None);
+    page.focus(Autofill::Username);
+    super::wait(0).await;
+    fill_input(NAME, "a");
+    assert_eq!(page.form.fields[0].store.text(), "a");
+    assert_eq!(page.form.take_asked(), Vec::<String>::new());
+    page.close();
+}
+
+#[wasm_bindgen_test]
+fn a_late_focus_leaves_a_saved_text_the_browser_shows() {
+    let page = Page::open();
+    super::focus_canvas();
+    js_sys::eval("document.querySelector('flui-text-input form input').value = 'saved'")
+        .expect("the page runs it");
+    page.focus(Autofill::Username);
+    assert_eq!(input(NAME).value, "saved");
+    page.close();
+}
+
+#[wasm_bindgen_test]
+fn a_field_scrolled_away_is_out_of_reach_and_keeps_the_focus() {
+    let page = Page::open();
+    super::focus_canvas();
+    page.focus(Autofill::Username);
+    for field in &page.form.fields {
+        field.shown.set(false);
+    }
+    page.show();
+    let (name, password) = (input(NAME), input(PASSWORD));
+    assert!(name.focused && !name.viewable, "{name:?}");
+    assert_eq!(password.place[2..], [0.0, 0.0], "{password:?}");
+    page.close();
+}
+
+#[wasm_bindgen_test]
+fn a_wheel_and_a_drag_over_a_field_are_the_canvass() {
+    let page = Page::open();
+    assert_eq!(wheel_over(PASSWORD), [120.0, 75.0]);
+    assert_eq!(
+        drag_across(NAME),
+        ["dragenter", "dragover", "dragleave"],
+        "onto the canvas, over the field and out of both"
+    );
     page.close();
 }
 

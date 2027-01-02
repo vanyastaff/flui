@@ -199,6 +199,7 @@ impl TextStoreHost for RecordingTextStoreHost {
 pub struct RecordingAutofill {
     target: RefCell<Option<Weak<dyn AutofillTarget>>>,
     forms: RefCell<Vec<FillableForm>>,
+    submitted: RefCell<Vec<FillableForm>>,
     told: Cell<usize>,
 }
 
@@ -226,6 +227,12 @@ impl RecordingAutofill {
             .cloned()
     }
 
+    /// The forms the user sent since the last call, oldest first.
+    #[must_use]
+    pub fn take_submitted(&self) -> Vec<FillableForm> {
+        self.submitted.take()
+    }
+
     /// How often the window told of its forms.
     #[must_use]
     pub fn times_told(&self) -> usize {
@@ -251,5 +258,9 @@ impl AutofillHost for RecordingAutofill {
     fn show_forms(&self, forms: &[FillableForm]) {
         self.told.set(self.told.get() + 1);
         *self.forms.borrow_mut() = forms.to_vec();
+    }
+
+    fn submit_form(&self, form: &FillableForm) {
+        self.submitted.borrow_mut().push(form.clone());
     }
 }

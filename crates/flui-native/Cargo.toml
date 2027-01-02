@@ -403,8 +403,9 @@ web-sys = { version = "0.3", features = [
     "OffscreenCanvasRenderingContext2d",
     "TextMetrics",
     "HtmlElement",
-    # The semantics host's range inputs
+    # The forms a password manager reads
     "HtmlFormElement",
+    # The semantics host's range inputs
     "HtmlInputElement",
     # The page's selection in the semantics host's static text
     "Selection",

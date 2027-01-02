@@ -58,9 +58,18 @@ A mounted `EditableText` with an `Autofill` offers itself (`TextInputHandle::off
 `AutofillOffer`) while the user may edit it. Its form is the nearest `Form`; the fields that stand in
 none are one form together.
 
-A form is done with when it was sent (`FormHandle::save` counts up `AutofillForm::submissions`) or is no
-longer told. The host then has the system offer to save it. A closed window (`set_target(None)`) offers
-nothing.
+A form is done with when it was sent or is no longer told, and the host then has the system offer to save
+it. `FormHandle::save` reads what the fields hold before the application's callbacks run
+(`TextInputHandle::read_autofill_form`), and the host gets that copy at the next anchor
+(`AutofillHost::submit_form`): an application may clear a password in the press that sends it. A closed
+window (`set_target(None)`) offers nothing.
+
+The fields in no `Form` stay one form while one of those told together is left. Two pages of such fields
+that overlap during a transition are one form, so a login that should be saved as its page gives way to
+another one with fields stands in a `Form`.
+
+The host is told again, with nothing changed, after the window gave its text host a store: a host that
+serves a field through an element of its form looks the element up then.
 
 A field whose code fails as it is read stays as it was told, the other fields are told, and the failure
 goes on once the anchor is through.
@@ -70,9 +79,13 @@ goes on once the anchor is through.
 The web host (`text::web::autofill`) keeps in `flui-text-input` a `<form>` for each form and an `<input>`
 for each field: `type` by whether the text is hidden, `autocomplete` and `name` by its `Autofill`, over the
 place the field is drawn, its text, caret and background transparent and its opacity 1.
+The forms stand in one layer that lies over the canvas as the semantics host does (`owner::web::overlay`):
+where the page puts the canvas, in its scale, hidden with it.
 
 - **Pointer events** of an input are dispatched to the canvas again with the offset of the canvas, where
-  the press captures the pointer. `pointerenter` and `pointerleave` between the two are not heard.
+  the press captures the pointer. `pointerenter`, `pointerleave`, `dragenter` and `dragleave` between the
+  two are not heard. WebKit's gesture events cannot be made again, so an input hears them with the
+  canvas's own listeners.
 - **Focus.** A press that lands on the field (`takes_press`) focuses the input inside the press's handler,
   where a phone opens its keyboard. An input that gets the focus otherwise gives its field the focus. The
   focused field's store is served through its input, as through the semantics host's element
@@ -80,7 +93,8 @@ place the field is drawn, its text, caret and background transparent and its opa
 - **A fill** is an `input` or `change` event of an input that no store is served through. An input is
   written only when its field's text changed: Chromium puts a saved login in at load and lets the page
   read it at the user's first touch, and a write before would lose it.
-- **A form that is done with** and holds text the user gave it gets `requestSubmit()`; the `submit` event's
+- **A form that was sent**, and one that left with text the user gave it and nobody was offered to keep,
+  gets `requestSubmit()`. Text the application put in is not the user's. The `submit` event's
   default is prevented.
 - **With the semantics host active** the focused field is edited through that host's element, and the
   inputs are `aria-hidden`; they are filled as before.
@@ -91,6 +105,8 @@ place the field is drawn, its text, caret and background transparent and its opa
   application.
 - Good, because the same list is what Android's virtual views need.
 - Bad, because every pointer event over a fillable field is dispatched twice by the browser.
+- Bad, because a field the browser may fill starts no drag to another application: its press is kept from
+  the input, which would select and drag its own text.
 - Bad, because Chromium offers to save only after a request of the page succeeded since the submission:
   an application that signs in with no request is offered nothing.
 - Neutral, because the password is in the page while the field holds it, as on any page with a form.

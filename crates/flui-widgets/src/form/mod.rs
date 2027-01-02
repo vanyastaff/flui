@@ -35,7 +35,8 @@ use std::rc::{Rc, Weak};
 
 use flui_foundation::CreationSite;
 use flui_interaction::focus::{FocusCause, FocusNode};
-use flui_platform::text::autofill::{AutofillForm, AutofillFormId};
+use flui_interaction::text_input::TextInputHandle;
+use flui_platform::text::autofill::AutofillFormId;
 use flui_semantics::SemanticsRole;
 use flui_view::EventContextError;
 use flui_view::element::ElementKind;
@@ -103,8 +104,9 @@ pub(crate) struct FormInner {
     /// The mounted form as the system that fills its fields knows it, minted
     /// when a field first asks.
     autofill_id: Cell<Option<AutofillFormId>>,
-    /// How often the form was saved since it was mounted.
-    saves: Cell<u64>,
+    /// The text input of the window the form is in, as its fields that the
+    /// system may fill have it.
+    autofill_input: RefCell<Option<TextInputHandle>>,
 }
 
 /// A typed diagnostic emitted when one [`FormHandle`] is requested by two
@@ -132,7 +134,7 @@ impl Drop for FormAttachment {
         self.inner.interacted.set(false);
         self.inner.resetting.set(false);
         self.inner.autofill_id.set(None);
-        self.inner.saves.set(0);
+        self.inner.autofill_input.take();
     }
 }
 
@@ -282,23 +284,29 @@ impl FormHandle {
     /// effects are not rolled back.
     pub fn save(&self, ctx: &mut EventContext<'_>) -> Result<(), EventContextError> {
         let fields = self.checked_fields(ctx)?;
+        // Read first: a callback may clear the password it took.
+        let input = self.inner.autofill_input.borrow().clone();
+        let login = (self.inner.autofill_id.get().zip(input))
+            .and_then(|(form, input)| input.read_autofill_form(form));
         for field in fields {
             field.save(ctx)?;
         }
-        self.inner
-            .saves
-            .set(self.inner.saves.get().saturating_add(1));
+        if let Some(login) = login {
+            login.submit();
+        }
         Ok(())
     }
 
-    /// The form as the system that fills its fields knows it.
-    pub(crate) fn autofill_form(&self) -> AutofillForm {
+    /// The form as the system that fills its fields, which are in the window
+    /// of `input`, knows it.
+    pub(crate) fn autofill_form(&self, input: &TextInputHandle) -> AutofillFormId {
         let id = (self.inner.autofill_id.get()).unwrap_or_else(AutofillFormId::mint);
         self.inner.autofill_id.set(Some(id));
-        AutofillForm {
-            id,
-            submissions: self.inner.saves.get(),
-        }
+        self.inner
+            .autofill_input
+            .borrow_mut()
+            .get_or_insert_with(|| input.clone());
+        id
     }
 
     /// Every field back to its initial value, its error and interaction

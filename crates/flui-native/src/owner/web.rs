@@ -15,6 +15,7 @@ compile_error!(
 pub(crate) mod event;
 mod launch;
 pub(crate) mod listener;
+pub(crate) mod overlay;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

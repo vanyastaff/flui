@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use flui_interaction::focus::FocusNode;
 use flui_interaction::text_input::{AutofillOffer, AutofillSource, TextInputHandle};
-use flui_platform::text::autofill::AutofillForm;
+use flui_platform::text::autofill::AutofillFormId;
 use flui_platform::text::store::TextStore;
 
 use super::super::text_store::EditableTextStore;
@@ -18,6 +18,7 @@ use flui_view::prelude::*;
 /// The mounted field as the system reads and fills it: every part is read at
 /// the time it is asked for.
 struct FillableEditableText {
+    input: TextInputHandle,
     store: Rc<EditableTextStore>,
     controller: Rc<RefCell<TextEditingController>>,
     focus_node: Rc<RefCell<Rc<FocusNode>>>,
@@ -50,8 +51,8 @@ impl AutofillSource for FillableEditableText {
         let _outcome = node.request_focus();
     }
 
-    fn form(&self) -> Option<AutofillForm> {
-        self.form.borrow().as_ref().map(FormHandle::autofill_form)
+    fn form(&self) -> Option<AutofillFormId> {
+        (self.form.borrow().as_ref()).map(|form| form.autofill_form(&self.input))
     }
 }
 
@@ -94,6 +95,7 @@ impl FieldAutofill {
             return;
         };
         let source = Rc::new(FillableEditableText {
+            input: handle.clone(),
             store: Rc::clone(store),
             controller: Rc::clone(parts.controller),
             focus_node: Rc::clone(parts.focus_node),
