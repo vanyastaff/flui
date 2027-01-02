@@ -115,12 +115,6 @@ pub enum AutoComplete {
 
 /// How one state behaves when configurations meet.
 pub(crate) trait StateMerge: Copy {
-    /// Whether two declarations must form separate nodes under an ordinary
-    /// merge: both sides declared the state.
-    fn conflicts(receiver: Option<Self>, contributor: Option<Self>) -> bool {
-        receiver.is_some() && contributor.is_some()
-    }
-
     /// The state of one node built from both under a forced merge
     /// (`MergeSemantics`), where separate nodes are not an option.
     fn merge(receiver: Option<Self>, contributor: Option<Self>) -> Option<Self>;
@@ -297,8 +291,11 @@ impl States {
         *self == Self::default()
     }
 
-    /// Whether `self` and `other` declare a state in common.
-    pub(crate) fn conflicts(&self, other: &Self) -> bool {
+    /// One bit per state this node declares (`18` bits total). Two state sets
+    /// conflict under an ordinary merge exactly when their masks intersect.
+    #[inline]
+    #[must_use]
+    pub(crate) const fn declared_bits(&self) -> u32 {
         let Self {
             toggled,
             selected,
@@ -319,24 +316,24 @@ impl States {
             scopes_route,
             names_route,
         } = *self;
-        Toggled::conflicts(toggled, other.toggled)
-            || bool::conflicts(selected, other.selected)
-            || bool::conflicts(expanded, other.expanded)
-            || bool::conflicts(enabled, other.enabled)
-            || bool::conflicts(read_only, other.read_only)
-            || bool::conflicts(focusable, other.focusable)
-            || bool::conflicts(focused, other.focused)
-            || bool::conflicts(hidden, other.hidden)
-            || bool::conflicts(modal, other.modal)
-            || bool::conflicts(required, other.required)
-            || bool::conflicts(busy, other.busy)
-            || Invalid::conflicts(invalid, other.invalid)
-            || Current::conflicts(current, other.current)
-            || HasPopup::conflicts(has_popup, other.has_popup)
-            || AutoComplete::conflicts(auto_complete, other.auto_complete)
-            || Axis::conflicts(orientation, other.orientation)
-            || bool::conflicts(scopes_route, other.scopes_route)
-            || bool::conflicts(names_route, other.names_route)
+        (toggled.is_some() as u32)
+            | ((selected.is_some() as u32) << 1)
+            | ((expanded.is_some() as u32) << 2)
+            | ((enabled.is_some() as u32) << 3)
+            | ((read_only.is_some() as u32) << 4)
+            | ((focusable.is_some() as u32) << 5)
+            | ((focused.is_some() as u32) << 6)
+            | ((hidden.is_some() as u32) << 7)
+            | ((modal.is_some() as u32) << 8)
+            | ((required.is_some() as u32) << 9)
+            | ((busy.is_some() as u32) << 10)
+            | ((invalid.is_some() as u32) << 11)
+            | ((current.is_some() as u32) << 12)
+            | ((has_popup.is_some() as u32) << 13)
+            | ((auto_complete.is_some() as u32) << 14)
+            | ((orientation.is_some() as u32) << 15)
+            | ((scopes_route.is_some() as u32) << 16)
+            | ((names_route.is_some() as u32) << 17)
     }
 
     /// Takes `other`'s states into `self` by each state's merge rule.

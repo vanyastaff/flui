@@ -214,3 +214,55 @@ fn a_warm_subtree_removal_asks_the_heap_for_nothing() {
         );
     }
 }
+
+/// Once warm, `set_children` asks the heap for nothing both for small inline
+/// child lists (`<= 16`) and for larger sliding sliver windows (`> 16`): it
+/// reuses the node's own `SmallVec` storage and the tree's membership scratch.
+#[test]
+fn a_warm_set_children_asks_the_heap_for_nothing() {
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let root = owner.set_root_render_object(Box::new(Holder));
+    let small_holder = owner
+        .insert_child_render_object(root, Box::new(Holder))
+        .expect("BUG: the root is live");
+    let pair: [RenderId; 2] = std::array::from_fn(|_| {
+        owner
+            .insert_child_render_object(small_holder, Box::new(Cell))
+            .expect("BUG: the holder is live")
+    });
+    let reversed = [pair[1], pair[0]];
+
+    let large_holder = owner
+        .insert_child_render_object(root, Box::new(Holder))
+        .expect("BUG: the root is live");
+    let pool: [RenderId; 28] = std::array::from_fn(|_| {
+        owner
+            .insert_child_render_object(large_holder, Box::new(Cell))
+            .expect("BUG: the holder is live")
+    });
+
+    for step in 0..WARM_BATCHES {
+        let s = if step % 2 == 0 { &reversed } else { &pair };
+        let window = &pool[step % 4..step % 4 + 24];
+        owner.edit_render_children(|edit| {
+            let _ = edit.set_children(small_holder, s);
+            let _ = edit.set_children(large_holder, window);
+        });
+    }
+
+    let (heap, ()) = HeapCounts::during(|| {
+        for step in 0..COUNTED_BATCHES {
+            let s = if step % 2 == 0 { &reversed } else { &pair };
+            let window = &pool[step % 4..step % 4 + 24];
+            owner.edit_render_children(|edit| {
+                assert!(edit.set_children(small_holder, s));
+                assert!(edit.set_children(large_holder, window));
+            });
+        }
+    });
+    assert_eq!(
+        (heap.allocations, heap.allocated_bytes),
+        (0, 0),
+        "{COUNTED_BATCHES} warm set_children batches (2-child + 24-child sliding window): (allocations, bytes)"
+    );
+}
