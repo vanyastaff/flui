@@ -154,12 +154,17 @@ fn heading(title: &str, style: Option<TextStyle>) -> BoxedView {
 #[component]
 fn PageScreen(ctx: &dyn BuildContext, page: &'static Page) -> impl IntoView {
     let text = Theme::of(ctx).text_theme.clone();
-    let mut children: Vec<BoxedView> = vec![heading(page.summary, text.body_large.clone())];
-    for story in page.stories {
-        children.push(Divider::new().boxed());
-        children.push(heading(story.name, text.title_medium.clone()));
-        children.push(Padding::symmetric(16.0, 8.0).child((story.build)()).boxed());
-    }
+    let stories = page.stories.iter().flat_map(|story| {
+        [
+            Divider::new().boxed(),
+            heading(story.name, text.title_medium.clone()),
+            Padding::symmetric(16.0, 8.0).child((story.build)()).boxed(),
+        ]
+    });
+    let children = (
+        heading(page.summary, text.body_large.clone()),
+        stories.collect::<Vec<_>>(),
+    );
     Scaffold::new()
         .app_bar(AppBar::new().title(Text::new(page.title)))
         .body(

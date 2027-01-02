@@ -1,12 +1,14 @@
 //! Children of a tuple that come, go and change in number, and the state of their siblings
 //! (ADR-0650).
 
+use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 
+use crate::common::pager_alternatives;
 use flui_foundation::ValueKey;
 use flui_testing::scenario::{Tester, find, matcher::exists, matcher::gone};
 use flui_widgets::prelude::*;
-use flui_widgets::{IndexedStack, ListView, Wrap};
+use flui_widgets::{IndexedStack, ListView, PageView, Wrap};
 
 /// A button that counts its presses: `name 0`, then `name 1`.
 #[component]
@@ -167,17 +169,17 @@ fn an_absent_child_takes_no_index_and_no_gap() {
     let mut t = steps(
         |step| {
             let shown = IndexedStack::new((
-                (step == 1).then(|| tile("first")),
+                (step == 0).then(|| tile("first")),
                 tile("second"),
-                tile("third"),
+                (step == 1).then(|| tile("third")),
             ))
-            .index(Some(1 + step as usize));
+            .index(Some(1 - step as usize));
             let row = Row::new((Text::new("l"), None::<Text>, Text::new("r"))).spacing(10.0);
             Column::new((shown, row))
                 .main_axis_size(MainAxisSize::Min)
                 .boxed()
         },
-        &["third"],
+        &["second"],
     );
     let left = t.rect(&find::text("l"));
     let gap = t.rect(&find::text("r")).x - (left.x + left.width);
@@ -185,7 +187,7 @@ fn an_absent_child_takes_no_index_and_no_gap() {
 
     t.tap(&find::button("next"));
 
-    expect_shown(&mut t, &["third 1"]);
+    expect_shown(&mut t, &["second 1"]);
     t.finish();
 }
 
@@ -232,5 +234,101 @@ fn a_list_view_counts_the_rows_that_are_there() {
     let moved = t.rect(&find::text("row 1")).y - first;
     assert!((moved - 20.0).abs() < 0.01, "{moved:?}");
     expect_shown(&mut t, &["note", "row 2"]);
+    t.finish();
+}
+
+#[test]
+fn a_page_keeps_its_state_when_one_before_it_goes() {
+    let mut t = steps(
+        |step| {
+            let pages = PageView::new(
+                pager_alternatives(),
+                (
+                    (step == 1).then(|| tile("other")),
+                    tile("page"),
+                    (step == 0).then(|| tile("next one")),
+                ),
+            );
+            SizedBox::new(200.0, 100.0).child(pages).boxed()
+        },
+        &["page"],
+    );
+
+    t.tap(&find::button("next"));
+
+    expect_shown(&mut t, &["page 1"]);
+    t.finish();
+}
+
+#[test]
+fn an_only_child_keeps_its_state_when_one_comes_before_it() {
+    let mut t = steps(
+        |step| {
+            Column::new(((step == 1).then(|| tile("before")), tile("only")))
+                .main_axis_size(MainAxisSize::Min)
+                .boxed()
+        },
+        &["only"],
+    );
+
+    t.tap(&find::button("next"));
+
+    expect_shown(&mut t, &["before 0", "only 1"]);
+    t.finish();
+}
+
+/// Which children [`varied`] has at `step`: an optional one, a list, an optional one, a list.
+fn lengths(step: u32) -> [usize; 4] {
+    let mixed = (u64::from(step) + 7).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 20;
+    let below = |shift: u32, bound: u64| ((mixed >> shift) % bound) as usize;
+    [below(0, 2), below(5, 4), below(13, 2), below(19, 4)]
+}
+
+/// The names of the children of [`varied`], by the place each list and option has.
+const VARIED: [&[&str]; 4] = [&["a"], &["b0", "b1", "b2"], &["c"], &["d0", "d1", "d2"]];
+
+fn varied(step: u32) -> BoxedView {
+    let [first, list, second, tail] = lengths(step);
+    let run = |place: usize, length: usize| {
+        VARIED[place][..length]
+            .iter()
+            .map(|name| tile(name))
+            .collect::<Vec<_>>()
+    };
+    Column::new((
+        (first == 1).then(|| tile("a")),
+        run(1, list),
+        tile("always"),
+        (second == 1).then(|| tile("c")),
+        run(3, tail),
+    ))
+    .main_axis_size(MainAxisSize::Min)
+    .boxed()
+}
+
+#[test]
+fn each_child_keeps_its_own_state_over_any_change_of_the_others() {
+    let mut t = steps(varied, &[]);
+    let mut presses = BTreeMap::from([("always", 0)]);
+    for step in 0..24 {
+        let mut now = BTreeMap::from([("always", presses["always"])]);
+        for (names, length) in VARIED.iter().zip(lengths(step)) {
+            for name in &names[..length] {
+                now.insert(name, presses.get(name).copied().unwrap_or(0));
+            }
+        }
+        presses = now;
+        for (name, count) in &presses {
+            t.expect(&find::text(format!("{name} {count}")), exists());
+        }
+        let pressed = *presses
+            .keys()
+            .nth(step as usize % presses.len())
+            .expect("a child is always there");
+        let count = presses.get_mut(pressed).expect("it is one of them");
+        t.tap(&find::button(format!("{pressed} {count}")));
+        *count += 1;
+        t.tap(&find::button("next"));
+    }
     t.finish();
 }

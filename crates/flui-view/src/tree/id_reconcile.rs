@@ -17,8 +17,8 @@
 //! # Emitted dispositions
 //!
 //! Emitted directly by this module: `Reuse` (top scan, same slot),
-//! `Unmount` (keyless-middle drop, unclaimed-keyed drop, or bounded update
-//! recovery, at the child's OLD slot), `Reorder`/`Reuse` (keyed claim, by
+//! `Unmount` (an old child nothing claimed, or bounded update
+//! recovery, at the child's OLD slot), `Reorder`/`Reuse` (a claim by key or by place, by
 //! old-slot vs new-slot), and `Reuse`/`Reorder` for the bottom slice (by
 //! `old_bottom == new_bottom`).
 //!
@@ -78,6 +78,7 @@ use super::element_tree::{ChildPlace, ElementTree, ProvisionalOrder};
 use super::reconcile_event::{self, ReconcileEvent, emit as emit_event};
 use crate::RebuildReason;
 use crate::key::hash_index::KeyHashIndex;
+use crate::seq::TuplePlace;
 use crate::view::{ElementBase, View};
 
 /// Children a reconcile keeps on the stack: most parents hold a handful, and
@@ -259,13 +260,27 @@ impl Pass {
         // ── Phase 2: scan the bottom of both lists while children match.
         // Matches are RECORDED (the bounds shrink); the actual `update` runs
         // in phase 5a so every update is applied strictly front-to-back
-        // (the ordering guarantee).
+        // (the ordering guarantee). A keyless list at a place of a tuple stops the
+        // scan: its children match in order from its front, and from the back they
+        // would match shifted when the list changed its length.
         let mut old_bottom = old_len;
         let mut new_bottom = new_len;
         while top < old_bottom && top < new_bottom {
             let view = view_at(new_views, new_bottom - 1);
             if !self.unclaimed[old_bottom - 1].is_some_and(|old_id| continues(tree, old_id, view)) {
                 break;
+            }
+            let place = view.place();
+            if view.key().is_none() && place != TuplePlace::NONE {
+                let new_has_more =
+                    new_bottom - 1 > top && view_at(new_views, new_bottom - 2).place() == place;
+                let old_has_more = old_bottom - 1 > top
+                    && self.unclaimed[old_bottom - 2]
+                        .and_then(|old_id| tree.get(old_id))
+                        .is_some_and(|old| old.place() == place);
+                if new_has_more || old_has_more {
+                    break;
+                }
             }
             old_bottom -= 1;
             new_bottom -= 1;

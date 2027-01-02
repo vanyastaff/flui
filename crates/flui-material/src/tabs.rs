@@ -703,22 +703,20 @@ impl ViewState<TabBar> for TabBarState {
                 .bottom(0.0)
                 .height(view.indicator_weight);
 
-        let mut layers = Vec::with_capacity(3);
-        if resolved.divider_height > 0.0 && resolved.divider_color != Color::TRANSPARENT {
-            let divider = Positioned::new(
-                Container::new()
-                    .color(resolved.divider_color)
-                    .height(resolved.divider_height),
-            )
-            .left(0.0)
-            .right(0.0)
-            .bottom(0.0);
-            layers.push(divider.boxed());
-        }
-        layers.push(row.boxed());
-        layers.push(indicator.boxed());
+        let divider = (resolved.divider_height > 0.0
+            && resolved.divider_color != Color::TRANSPARENT)
+            .then(|| {
+                Positioned::new(
+                    Container::new()
+                        .color(resolved.divider_color)
+                        .height(resolved.divider_height),
+                )
+                .left(0.0)
+                .right(0.0)
+                .bottom(0.0)
+            });
 
-        let bar = SizedBox::height(height).child(Stack::new(layers));
+        let bar = SizedBox::height(height).child(Stack::new((divider, row, indicator)));
         Semantics::new()
             .role(SemanticsRole::TabList)
             .container(true)

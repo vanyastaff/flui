@@ -21,7 +21,7 @@ use super::view::View;
 /// # impl Text { fn new(text: impl Into<String>) -> Self { Self(text.into()) } }
 /// # impl flui_view::StatelessView for Text {
 /// #     fn build(&self, _ctx: &dyn flui_view::BuildContext) -> impl flui_view::IntoView {
-/// #         flui_view::ErrorView::new(self.view.clone())
+/// #         flui_view::ErrorView::new(self.0.clone())
 /// #     }
 /// # }
 ///
@@ -49,7 +49,7 @@ use super::view::View;
 /// # impl Text { fn new(text: impl Into<String>) -> Self { Self(text.into()) } }
 /// # impl flui_view::StatelessView for Text {
 /// #     fn build(&self, _ctx: &dyn flui_view::BuildContext) -> impl flui_view::IntoView {
-/// #         flui_view::ErrorView::new(self.view.clone())
+/// #         flui_view::ErrorView::new(self.0.clone())
 /// #     }
 /// # }
 ///
@@ -59,7 +59,7 @@ use super::view::View;
 /// impl IntoView for Count {
 ///     type View = Text;
 ///     fn into_view(self) -> Text {
-///         Text::new(self.view.to_string())
+///         Text::new(self.0.to_string())
 ///     }
 /// }
 ///

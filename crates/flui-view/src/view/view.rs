@@ -387,8 +387,9 @@ impl From<Vec<crate::BoxedView>> for ChildViews {
 
 impl From<crate::BoxedView> for ChildViews {
     fn from(view: crate::BoxedView) -> Self {
-        // A child without siblings is told from none of them: what place it had elsewhere must
-        // not keep it from updating the element here.
+        // The only child a component builds is told from no sibling: the place it had in the
+        // tuple it came from must not keep it from updating the element here. A render view of
+        // many children that has one now keeps its place, for the siblings of the next build.
         Self(ChildViewsRepr::One(view.at_place(TuplePlace::NONE)))
     }
 }

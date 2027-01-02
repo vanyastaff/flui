@@ -68,16 +68,24 @@ an element stays as large as it was and a tree is at most 2^27 levels deep.
 
 Two keyless siblings match when their type and their place are equal. The scans from both ends ask
 that too, and what they leave is claimed by place and type as keyed children are claimed by key,
-children of one place in order. A key says more than a place: a keyed item that leaves one list of
-the tuple for another keeps its state, so keys are unique among all children of the tuple.
+children of one place in order. The scan from the end stops at a place that holds several keyless
+children: from the back they would match shifted when the list grew or shrank. A key says more than a
+place: a keyed item that leaves one list of the tuple for another keeps its state, so keys are unique
+among all children of the tuple.
 
-Children outside a tuple have no place and match by index as before. A child that is the only one of
-its parent loses its place, as it has no sibling to be told from.
+A child given to a parent by another way has no place and matches by index as before. The mark stays on
+a `BoxedView` until another tuple takes it, or a component or a `Child` holds it as its only child: these
+have no sibling to tell it from. So a `Vec` filled by `into_boxed_vec` of one tuple keeps the places, and
+the children of two tuples joined in one `Vec` share them.
+
+A list that builds its rows as they scroll in (`ListView`, `GridView`, the slivers) matches rows without
+a key by index, as those of its builder. It holds only some of the rows, so the order within a place is
+not known there, and a row with state takes a key.
 
 ### §4 Wrappers
 
 A parent that puts each child into a view of its own (`IndexedStack`, `Wrap`, the repaint boundaries
-of a list) gives the wrapper the place of the child with `BoxedView::in_place_of`. A wrapper without
+of a `PageView`) gives the wrapper the place of the child with `BoxedView::in_place_of`. A wrapper without
 it is matched by index, as all were.
 
 ## Consequences
@@ -86,7 +94,8 @@ it is matched by index, as all were.
 - Good: a tuple whose children change their type keeps the state of the ones between them.
 - Good: a tuple that changes nothing is matched by the same scan, with one comparison more a child.
 - Bad: `BoxedView` takes 24 bytes where it took 16.
-- Bad: a `Vec<BoxedView>` built by hand has no places. It keeps the old matching.
+- Bad: a `Vec<BoxedView>` built child by child has no places. It keeps the old matching.
+- Bad: the rule does not reach the rows of a lazy list.
 - Neutral: an `if` with two types still needs `.boxed()` on both arms.
 
 ### Confirmation

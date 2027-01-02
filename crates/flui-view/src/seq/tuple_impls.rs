@@ -18,7 +18,7 @@ use super::ViewSeq;
 use super::part::{TuplePart, TuplePlace};
 use crate::view::BoxedView;
 
-// Special-cased — the macro below assumes at least one
+// Special-cased: the macro below assumes at least one
 // place, so the 0-arity case lives outside it.
 impl ViewSeq for () {
     #[inline]

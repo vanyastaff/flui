@@ -691,29 +691,22 @@ impl ViewState<InputDecorator> for InputDecoratorState {
 
         // The input's line, over the hint. The child is the last of the stack whatever the field
         // shows, so it keeps its state, and the hint is read before it.
-        let mut line: Vec<BoxedView> = Vec::new();
-        if let (Some(hint_text), Some(hint_style)) = (hint_text, styles.hint) {
-            let mut hint = Text::new(hint_text).style(hint_style);
+        let hint = hint_text.zip(styles.hint).map(|(text, style)| {
+            let mut hint = Text::new(text).style(style);
             if !view.hint_wraps {
                 hint = hint.max_lines(1).overflow(TextOverflow::Ellipsis);
             }
             // A field that names itself announces the hint as its
             // placeholder; otherwise the hint stays readable here.
-            line.push(
-                IgnorePointer::new()
-                    .child(
-                        ExcludeSemantics::new()
-                            .excluding(view.child_names_itself)
-                            .child(hint),
-                    )
-                    .boxed(),
-            );
-        }
-        if let Some(child) = view.child.clone().into_inner() {
-            line.push(child);
-        }
+            IgnorePointer::new().child(
+                ExcludeSemantics::new()
+                    .excluding(view.child_names_itself)
+                    .child(hint),
+            )
+        });
+        let line = (hint, view.child.clone().into_inner());
 
-        let mut rows: Vec<BoxedView> = Vec::new();
+        let mut floating_label = None;
         let mut resting_label = None;
         if let (Some(label_text), Some(label_style)) = (decoration.label_text.clone(), styles.label)
         {
@@ -738,33 +731,27 @@ impl ViewState<InputDecorator> for InputDecoratorState {
             };
             let floating = floating_label_style(&label_style);
             if float {
-                rows.push(label_of(label_text, &floating));
+                floating_label = Some(label_of(label_text, &floating));
             } else {
                 // An empty line of the floating label keeps its room.
-                rows.push(
+                floating_label = Some(
                     ExcludeSemantics::new()
                         .child(Text::new("").style(floating))
                         .boxed(),
                 );
-                resting_label = Some(
-                    IgnorePointer::new()
-                        .child(label_of(label_text, &label_style))
-                        .boxed(),
-                );
+                resting_label =
+                    Some(IgnorePointer::new().child(label_of(label_text, &label_style)));
             }
         }
-        rows.push(
-            Stack::new(line)
-                .alignment(AlignmentDirectional::TOP_START)
-                .boxed(),
+        let rows = (
+            floating_label,
+            Stack::new(line).alignment(AlignmentDirectional::TOP_START),
         );
 
         // The resting label is in the middle of the field and counts for its width.
-        let mut layers: Vec<BoxedView> = Vec::from_iter(resting_label);
-        layers.push(
-            Column::new(rows)
-                .cross_axis_alignment(CrossAxisAlignment::Start)
-                .boxed(),
+        let layers = (
+            resting_label,
+            Column::new(rows).cross_axis_alignment(CrossAxisAlignment::Start),
         );
         let content = Padding::new(content_padding)
             .child(Stack::new(layers).alignment(AlignmentDirectional::CENTER_START));

@@ -64,7 +64,9 @@ impl TuplePlace {
 ///
 /// A child keeps its state while its place in the tuple holds it, whatever the other places come
 /// to hold. Within a list children without a key are matched in order; a list whose items move
-/// gives each of them a key, unlike those of its siblings in the same tuple.
+/// gives each of them a key, unlike those of its siblings in the same tuple. A list that builds its
+/// rows as they scroll in (`ListView`, `GridView`) matches rows without a key by their index, so there
+/// a row that keeps state has a key.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a child, nor a run of children",
     label = "a place among children holds a view, an `Option`, a `Vec` or an array of views",

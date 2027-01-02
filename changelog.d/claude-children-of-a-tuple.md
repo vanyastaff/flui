@@ -3,6 +3,8 @@
 - **`flui-view`**: a place of a tuple of children holds an `Option`, a `Vec` or an array as well as a
   view: `Column::new((header, error.map(Banner::new), rows, footer))`. `TuplePart` names what fits
   ([ADR-0650](/docs/adr/ADR-0650-a-keyless-child-of-a-tuple-is-told-by-the-place-it-stands-in.md)).
+- **`flui-view`**: `BoxedView::in_place_of`, for a parent that wraps each of its children in a view of its
+  own: the wrapper takes the place of the child, and the child keeps its state.
 
 ### Changed
 
