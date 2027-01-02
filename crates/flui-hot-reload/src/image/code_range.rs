@@ -549,8 +549,8 @@ mod tests {
 
         let base = buf.as_ptr().addr();
         assert_eq!(
-            parse_macho_buf(&buf, 0x100),
-            Some(vec![base..base + 0x2000])
+            parse_macho_buf(&buf, 0x100).as_deref(),
+            Some(std::slice::from_ref(&(base..base + 0x2000)))
         );
         assert_eq!(parse_macho_buf(&buf, 0x2500), None);
 
@@ -591,8 +591,8 @@ mod tests {
 
         let base = buf.as_ptr().addr();
         assert_eq!(
-            parse_pe_buf(&buf, 0x1500),
-            Some(vec![base + 0x1000..base + 0x4000])
+            parse_pe_buf(&buf, 0x1500).as_deref(),
+            Some(std::slice::from_ref(&(base + 0x1000..base + 0x4000)))
         );
         assert_eq!(parse_pe_buf(&buf, 0x500), None);
 
