@@ -387,3 +387,40 @@ fn a_form_is_read_as_its_fields_are_and_not_as_it_was_told() {
     page.owner.run_deferred_grants();
     assert_eq!(*page.told.submitted.borrow(), [["eve", ""]]);
 }
+
+#[test]
+fn a_form_sent_with_nothing_changed_is_submitted() {
+    let page = SignIn::offered();
+    page.owner.run_deferred_grants();
+    let form = page.told.forms.borrow()[0][0].id;
+    let handle = page.owner.handle();
+    handle.read_autofill_form(form).expect("shown").submit();
+    page.owner.run_deferred_grants();
+    assert_eq!(*page.told.submitted.borrow(), [["ada", ""]]);
+}
+
+#[test]
+fn a_field_that_joins_those_in_no_form_is_of_their_form() {
+    let page = SignIn::offered();
+    page.owner.run_deferred_grants();
+    let code = Field::new(Autofill::OneTimeCode, "") as Rc<dyn AutofillSource>;
+    let _code = (page.owner.handle().offer_autofill(code)).expect("open");
+    page.owner.run_deferred_grants();
+    let forms = page.told.forms.borrow();
+    assert_eq!(forms[1].len(), 1);
+    assert_eq!(forms[1][0].id, forms[0][0].id);
+    assert_eq!(forms[1][0].fields.len(), 3);
+}
+
+#[test]
+fn a_field_that_left_answers_nothing() {
+    let page = SignIn::offered();
+    page.owner.run_deferred_grants();
+    let password = page.told.last()[1].id;
+    let target = page.told.target().expect("the host was given the window");
+    page.offers.borrow_mut().pop();
+    target.fill(password, "late");
+    assert_eq!(target.text(password), None);
+    assert!(!target.focus(password));
+    assert_eq!(page.password.store.text(), "");
+}
