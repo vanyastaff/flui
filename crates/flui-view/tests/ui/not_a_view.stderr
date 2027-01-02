@@ -13,6 +13,7 @@ help: the trait `View` is not implemented for `NotAView`
    | ^^^^^^^^^^^^^^^
    = note: every `View` is `IntoView` through a blanket impl: make `NotAView` a view (`#[derive(Clone, StatelessView)]` + `impl StatelessView for NotAView`), or implement `IntoView` for a value that converts into one
    = help: the following other types implement trait `View`:
+             AnimationRegistryScope
              BoxedView
              ErrorView
              FocusTreeRoot
@@ -20,7 +21,6 @@ help: the trait `View` is not implemented for `NotAView`
              GestureArenaScope
              HapticsMode
              LayoutBuilder
-             MediaQuery
            and $N others
    = note: required for `NotAView` to implement `IntoView`
 note: required by a bound in `takes_view`
