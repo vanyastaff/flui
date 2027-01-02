@@ -240,41 +240,180 @@ impl DrawSegment {
     /// its run (`MaskFootprint::from_run`), which is under one chain and so has one. Paths,
     /// fills of a shader and textures of the application keep theirs as well.
     pub(crate) fn share_scissors(&mut self, shares: &mut Vec<SpanShare>) {
-        macro_rules! share {
-            ($($spans:ident: $($kind:ident)|+),+) => {$(
-                if self.$spans.len() > 1 {
-                    shares.clear();
-                    shares.resize(self.$spans.len(), SpanShare { run: None, ink: PixelBox::EMPTY });
-                    for (place, run) in self.runs.iter().enumerate() {
-                        if let $(DrawRun::$kind(range))|+ = &run.kind {
-                            self.measure_spans(&self.$spans, (place, range), shares);
-                        }
-                    }
-                    join_spans(&mut self.budget, &mut self.$spans, shares);
-                }
-            )+};
-        }
-        share!(
-            rect_scissors: Rect,
-            elliptical_rect_scissors: EllipticalRect,
-            arc_scissors: Arc,
-            shadow_scissors: Shadow,
-            glyph_scissors: Glyph,
-            placed_glyph_scissors: PlacedGlyph | GradientGlyph,
-            linear_gradient_runs: LinearGradient,
-            radial_gradient_runs: RadialGradient,
-            sweep_gradient_runs: SweepGradient
-        );
-        for place in 0..self.runs.len() {
-            if let DrawRun::CachedImage(range) = &self.runs[place].kind {
-                let range = range.clone();
-                let mut scissors =
-                    (self.cached_images[range.clone()].iter()).map(|draw| draw.scissor);
-                let first = scissors.next();
-                if scissors.any(|scissor| Some(scissor) != first) {
-                    self.share_image_scissors(range);
-                }
+        let lens = [
+            self.rect_scissors.len(),
+            self.elliptical_rect_scissors.len(),
+            self.arc_scissors.len(),
+            self.shadow_scissors.len(),
+            self.glyph_scissors.len(),
+            self.placed_glyph_scissors.len(),
+            self.linear_gradient_runs.len(),
+            self.radial_gradient_runs.len(),
+            self.sweep_gradient_runs.len(),
+        ];
+        let mut total_spans = 0usize;
+        let slices: [Range<usize>; 9] = std::array::from_fn(|idx| {
+            let start = total_spans;
+            if lens[idx] > 1 {
+                total_spans += lens[idx];
             }
+            start..total_spans
+        });
+        let merge_images = self.cached_images.len() > 1;
+        if total_spans == 0 && !merge_images {
+            return;
+        }
+        shares.clear();
+        shares.resize(
+            total_spans,
+            SpanShare {
+                run: None,
+                ink: PixelBox::EMPTY,
+            },
+        );
+
+        for place in 0..self.runs.len() {
+            match &self.runs[place].kind {
+                DrawRun::Rect(range) if !slices[0].is_empty() => {
+                    self.measure_spans(
+                        &self.rect_scissors,
+                        (place, range),
+                        &mut shares[slices[0].clone()],
+                    );
+                }
+                DrawRun::EllipticalRect(range) if !slices[1].is_empty() => {
+                    self.measure_spans(
+                        &self.elliptical_rect_scissors,
+                        (place, range),
+                        &mut shares[slices[1].clone()],
+                    );
+                }
+                DrawRun::Arc(range) if !slices[2].is_empty() => {
+                    self.measure_spans(
+                        &self.arc_scissors,
+                        (place, range),
+                        &mut shares[slices[2].clone()],
+                    );
+                }
+                DrawRun::Shadow(range) if !slices[3].is_empty() => {
+                    self.measure_spans(
+                        &self.shadow_scissors,
+                        (place, range),
+                        &mut shares[slices[3].clone()],
+                    );
+                }
+                DrawRun::Glyph(range) if !slices[4].is_empty() => {
+                    self.measure_spans(
+                        &self.glyph_scissors,
+                        (place, range),
+                        &mut shares[slices[4].clone()],
+                    );
+                }
+                DrawRun::PlacedGlyph(range) | DrawRun::GradientGlyph(range)
+                    if !slices[5].is_empty() =>
+                {
+                    self.measure_spans(
+                        &self.placed_glyph_scissors,
+                        (place, range),
+                        &mut shares[slices[5].clone()],
+                    );
+                }
+                DrawRun::LinearGradient(range) if !slices[6].is_empty() => {
+                    self.measure_spans(
+                        &self.linear_gradient_runs,
+                        (place, range),
+                        &mut shares[slices[6].clone()],
+                    );
+                }
+                DrawRun::RadialGradient(range) if !slices[7].is_empty() => {
+                    self.measure_spans(
+                        &self.radial_gradient_runs,
+                        (place, range),
+                        &mut shares[slices[7].clone()],
+                    );
+                }
+                DrawRun::SweepGradient(range) if !slices[8].is_empty() => {
+                    self.measure_spans(
+                        &self.sweep_gradient_runs,
+                        (place, range),
+                        &mut shares[slices[8].clone()],
+                    );
+                }
+                DrawRun::CachedImage(range) if merge_images => {
+                    let range = range.clone();
+                    let mut scissors =
+                        (self.cached_images[range.clone()].iter()).map(|draw| draw.scissor);
+                    let first = scissors.next();
+                    if scissors.any(|scissor| Some(scissor) != first) {
+                        self.share_image_scissors(range);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if !slices[0].is_empty() {
+            join_spans(
+                &mut self.budget,
+                &mut self.rect_scissors,
+                &shares[slices[0].clone()],
+            );
+        }
+        if !slices[1].is_empty() {
+            join_spans(
+                &mut self.budget,
+                &mut self.elliptical_rect_scissors,
+                &shares[slices[1].clone()],
+            );
+        }
+        if !slices[2].is_empty() {
+            join_spans(
+                &mut self.budget,
+                &mut self.arc_scissors,
+                &shares[slices[2].clone()],
+            );
+        }
+        if !slices[3].is_empty() {
+            join_spans(
+                &mut self.budget,
+                &mut self.shadow_scissors,
+                &shares[slices[3].clone()],
+            );
+        }
+        if !slices[4].is_empty() {
+            join_spans(
+                &mut self.budget,
+                &mut self.glyph_scissors,
+                &shares[slices[4].clone()],
+            );
+        }
+        if !slices[5].is_empty() {
+            join_spans(
+                &mut self.budget,
+                &mut self.placed_glyph_scissors,
+                &shares[slices[5].clone()],
+            );
+        }
+        if !slices[6].is_empty() {
+            join_spans(
+                &mut self.budget,
+                &mut self.linear_gradient_runs,
+                &shares[slices[6].clone()],
+            );
+        }
+        if !slices[7].is_empty() {
+            join_spans(
+                &mut self.budget,
+                &mut self.radial_gradient_runs,
+                &shares[slices[7].clone()],
+            );
+        }
+        if !slices[8].is_empty() {
+            join_spans(
+                &mut self.budget,
+                &mut self.sweep_gradient_runs,
+                &shares[slices[8].clone()],
+            );
         }
     }
 
