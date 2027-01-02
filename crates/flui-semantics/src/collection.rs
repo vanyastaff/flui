@@ -18,6 +18,7 @@
 //! belongs to ([`SemanticsIndexOrigin`]).
 
 use std::num::{NonZeroU32, NonZeroUsize};
+use std::rc::Rc;
 
 use flui_foundation::RenderId;
 
@@ -165,6 +166,106 @@ pub enum SortDirection {
     Other,
 }
 
+/// Compact inline list-membership fields (`8 B` total): virtualized list items
+/// declare `position_in_set` without allocating heap storage, while rarer
+/// table/tree placement attributes share a CoW [`TablePlace`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ListPlace {
+    /// `0` = `None`; `n` (`1..=(i32::MAX as u32 + 1)`) = `Some((n - 1) as usize)`.
+    position_plus_one: u32,
+    /// `0` = `None`; `u32::MAX` = `Some(SetSize::Unknown)`;
+    /// `n` (`1..=(i32::MAX as u32 + 1)`) = `Some(SetSize::Known((n - 1) as usize))`.
+    set_size_raw: u32,
+}
+
+impl ListPlace {
+    const UNKNOWN_RAW: u32 = u32::MAX;
+    const MAX_STORED: usize = i32::MAX as usize;
+
+    #[inline]
+    const fn position_in_set(self) -> Option<usize> {
+        if self.position_plus_one == 0 {
+            None
+        } else {
+            Some((self.position_plus_one - 1) as usize)
+        }
+    }
+
+    #[inline]
+    fn set_position_in_set(&mut self, value: Option<usize>) {
+        self.position_plus_one = match value {
+            None => 0,
+            Some(index) => {
+                let clamped = index.min(Self::MAX_STORED);
+                u32::try_from(clamped)
+                    .expect("BUG: clamped to i32::MAX")
+                    .checked_add(1)
+                    .expect("BUG: i32::MAX + 1 fits u32")
+            }
+        };
+    }
+
+    #[inline]
+    const fn set_size(self) -> Option<SetSize> {
+        match self.set_size_raw {
+            0 => None,
+            Self::UNKNOWN_RAW => Some(SetSize::Unknown),
+            n => Some(SetSize::Known((n - 1) as usize)),
+        }
+    }
+
+    #[inline]
+    fn set_set_size(&mut self, value: Option<SetSize>) {
+        self.set_size_raw = match value.map(SetSize::normalized) {
+            None => 0,
+            Some(SetSize::Unknown) => Self::UNKNOWN_RAW,
+            Some(SetSize::Known(count)) => u32::try_from(count)
+                .expect("BUG: normalized SetSize::Known fits i32::MAX")
+                .checked_add(1)
+                .expect("BUG: i32::MAX + 1 fits u32"),
+        };
+    }
+}
+
+/// Rarer table, grid and hierarchical-tree attributes, shared copy-on-write
+/// so ordinary widgets and list items carry only a null pointer (`8 B`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct TablePlace {
+    /// The depth of a tree item, a list item or a row; `1` is the top.
+    level: Option<NonZeroU32>,
+    /// The extent of the table this node is.
+    table: Option<TableShape>,
+    /// This cell's or header's place in its table.
+    cell: Option<CellPosition>,
+    /// This row's own place in its table, one-based: a row has an index and
+    /// no column or span.
+    row: Option<NonZeroUsize>,
+    /// How this header's column or row is sorted.
+    sort: Option<SortDirection>,
+    /// Whether the container allows more than one selected member.
+    multiselectable: Option<bool>,
+}
+
+impl TablePlace {
+    const EMPTY: Self = Self {
+        level: None,
+        table: None,
+        cell: None,
+        row: None,
+        sort: None,
+        multiselectable: None,
+    };
+
+    const fn is_empty(&self) -> bool {
+        self.level.is_none()
+            && self.table.is_none()
+            && self.cell.is_none()
+            && self.row.is_none()
+            && self.sort.is_none()
+            && self.multiselectable.is_none()
+    }
+}
+
 /// A node's place among its siblings and in a table (ADR-0206).
 ///
 /// Position and size are two halves of one announcement, but they live on two
@@ -172,28 +273,111 @@ pub enum SortDirection {
 /// (`size_of_set_from_container`), and the position from the item. A node can
 /// be both, a tree item that holds a nested list, so a node carries either or
 /// both.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Collection {
-    /// This node's zero-based place among the members of its set.
-    pub(crate) position_in_set: Option<usize>,
-    /// How many members the set this node contains has.
-    pub(crate) set_size: Option<SetSize>,
-    /// The depth of a tree item, a list item or a row; `1` is the top.
-    pub(crate) level: Option<NonZeroU32>,
-    /// The extent of the table this node is.
-    pub(crate) table: Option<TableShape>,
-    /// This cell's or header's place in its table.
-    pub(crate) cell: Option<CellPosition>,
-    /// This row's own place in its table, one-based: a row has an index and
-    /// no column or span.
-    pub(crate) row: Option<NonZeroUsize>,
-    /// How this header's column or row is sorted.
-    pub(crate) sort: Option<SortDirection>,
-    /// Whether the container allows more than one selected member.
-    pub(crate) multiselectable: Option<bool>,
+    list: ListPlace,
+    table: Option<Rc<TablePlace>>,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Collection>() == 16);
+
 impl Collection {
+    #[inline]
+    pub(crate) const fn position_in_set(&self) -> Option<usize> {
+        self.list.position_in_set()
+    }
+
+    #[inline]
+    pub(crate) fn set_position_in_set(&mut self, value: Option<usize>) {
+        self.list.set_position_in_set(value);
+    }
+
+    #[inline]
+    pub(crate) const fn set_size(&self) -> Option<SetSize> {
+        self.list.set_size()
+    }
+
+    #[inline]
+    pub(crate) fn set_set_size(&mut self, value: Option<SetSize>) {
+        self.list.set_set_size(value);
+    }
+
+    #[inline]
+    fn table_ref(&self) -> &TablePlace {
+        self.table.as_deref().unwrap_or(&TablePlace::EMPTY)
+    }
+
+    fn update_table(&mut self, edit: impl FnOnce(&mut TablePlace)) {
+        if self.table.is_none() {
+            let mut fresh = TablePlace::EMPTY;
+            edit(&mut fresh);
+            if !fresh.is_empty() {
+                self.table = Some(Rc::new(fresh));
+            }
+            return;
+        }
+        let slot = Rc::make_mut(self.table.as_mut().expect("checked Some above"));
+        edit(slot);
+        if slot.is_empty() {
+            self.table = None;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn level(&self) -> Option<NonZeroU32> {
+        self.table_ref().level
+    }
+
+    pub(crate) fn set_level(&mut self, level: Option<NonZeroU32>) {
+        self.update_table(|t| t.level = level);
+    }
+
+    #[inline]
+    pub(crate) fn table(&self) -> Option<TableShape> {
+        self.table_ref().table
+    }
+
+    pub(crate) fn set_table(&mut self, shape: Option<TableShape>) {
+        self.update_table(|t| t.table = shape);
+    }
+
+    #[inline]
+    pub(crate) fn cell(&self) -> Option<CellPosition> {
+        self.table_ref().cell
+    }
+
+    pub(crate) fn set_cell(&mut self, cell: Option<CellPosition>) {
+        self.update_table(|t| t.cell = cell);
+    }
+
+    #[inline]
+    pub(crate) fn row(&self) -> Option<NonZeroUsize> {
+        self.table_ref().row
+    }
+
+    pub(crate) fn set_row(&mut self, row: Option<NonZeroUsize>) {
+        self.update_table(|t| t.row = row);
+    }
+
+    #[inline]
+    pub(crate) fn sort(&self) -> Option<SortDirection> {
+        self.table_ref().sort
+    }
+
+    pub(crate) fn set_sort(&mut self, sort: Option<SortDirection>) {
+        self.update_table(|t| t.sort = sort);
+    }
+
+    #[inline]
+    pub(crate) fn multiselectable(&self) -> Option<bool> {
+        self.table_ref().multiselectable
+    }
+
+    pub(crate) fn set_multiselectable(&mut self, multiselectable: Option<bool>) {
+        self.update_table(|t| t.multiselectable = multiselectable);
+    }
+
     /// Whether two groups describe two places that cannot be one node's:
     /// both declare the same one. Agreeing is not enough, a size included: two
     /// lists of three rows each are two sets, whose positions each restart at
@@ -201,48 +385,51 @@ impl Collection {
     /// set by a caller keep their own containers, each with the whole set's
     /// size and the positions it continues from.
     pub(crate) fn conflicts(&self, other: &Self) -> bool {
-        let Self {
-            position_in_set,
-            set_size,
-            level,
-            table,
-            cell,
-            row,
-            sort,
-            multiselectable,
-        } = self;
         let both = |a: bool, b: bool| a && b;
-        both(position_in_set.is_some(), other.position_in_set.is_some())
-            || both(set_size.is_some(), other.set_size.is_some())
-            || both(level.is_some(), other.level.is_some())
-            || both(table.is_some(), other.table.is_some())
-            || both(cell.is_some(), other.cell.is_some())
-            || both(row.is_some(), other.row.is_some())
-            || both(sort.is_some(), other.sort.is_some())
-            || both(multiselectable.is_some(), other.multiselectable.is_some())
+        if both(
+            self.position_in_set().is_some(),
+            other.position_in_set().is_some(),
+        ) || both(self.set_size().is_some(), other.set_size().is_some())
+        {
+            return true;
+        }
+        let (Some(mine), Some(theirs)) = (self.table.as_deref(), other.table.as_deref()) else {
+            return false;
+        };
+        both(mine.level.is_some(), theirs.level.is_some())
+            || both(mine.table.is_some(), theirs.table.is_some())
+            || both(mine.cell.is_some(), theirs.cell.is_some())
+            || both(mine.row.is_some(), theirs.row.is_some())
+            || both(mine.sort.is_some(), theirs.sort.is_some())
+            || both(
+                mine.multiselectable.is_some(),
+                theirs.multiselectable.is_some(),
+            )
     }
 
     /// Fills what this group leaves undeclared from `other`; a declared field
     /// is never replaced.
     pub(crate) fn absorb(&mut self, other: &Self) {
-        let Self {
-            position_in_set,
-            set_size,
-            level,
-            table,
-            cell,
-            row,
-            sort,
-            multiselectable,
-        } = other;
-        self.position_in_set = self.position_in_set.or(*position_in_set);
-        self.set_size = self.set_size.or(*set_size);
-        self.level = self.level.or(*level);
-        self.table = self.table.or(*table);
-        self.cell = self.cell.or(*cell);
-        self.row = self.row.or(*row);
-        self.sort = self.sort.or(*sort);
-        self.multiselectable = self.multiselectable.or(*multiselectable);
+        if self.position_in_set().is_none() {
+            self.set_position_in_set(other.position_in_set());
+        }
+        if self.set_size().is_none() {
+            self.set_set_size(other.set_size());
+        }
+        if let Some(theirs) = other.table.as_ref() {
+            if self.table.is_none() {
+                self.table = Some(Rc::clone(theirs));
+            } else {
+                self.update_table(|mine| {
+                    mine.level = mine.level.or(theirs.level);
+                    mine.table = mine.table.or(theirs.table);
+                    mine.cell = mine.cell.or(theirs.cell);
+                    mine.row = mine.row.or(theirs.row);
+                    mine.sort = mine.sort.or(theirs.sort);
+                    mine.multiselectable = mine.multiselectable.or(theirs.multiselectable);
+                });
+            }
+        }
     }
 }
 
