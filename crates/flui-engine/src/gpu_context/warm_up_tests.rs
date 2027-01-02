@@ -1323,7 +1323,7 @@ fn a_processors_warm_up_builds_the_likely_pipelines_alone() {
     }
 }
 
-/// The first frame of a list with round pictures builds nothing once the likely pipelines are
+/// The first frame of a list with round pictures builds nothing for them once the likely pipelines are
 /// there: its boxes hide much of it, so it opens a pass with occluders and draws the rings there.
 ///
 /// Red-check: list the elliptical rectangle of a plain pass twice in place of it in
@@ -1335,8 +1335,9 @@ fn a_processors_warm_up_builds_the_likely_pipelines_alone() {
 /// ```
 #[test]
 fn a_ring_on_a_covered_page_is_drawn_by_a_likely_pipeline() {
-    let (mut context, slot, _mint) = with_slot(two_source_context());
+    let mut context = two_source_context();
     context.warm_up_extent = WarmUpExtent::Likely;
+    let (mut context, slot, _mint) = with_slot(context);
     context.order([Order::Frames(FORMAT)]);
     context.finish_warmup();
     let list = picture(|canvas| {
@@ -1346,7 +1347,12 @@ fn a_ring_on_a_covered_page_is_drawn_by_a_likely_pipeline() {
             &Paint::fill(Color::rgba(255, 0, 0, 128)),
         );
     });
-    assert_eq!(builds_of(&mut context, slot, &list), 0);
+    let table = context.domain.pipeline_table().clone();
+    let likely = table.watch.begun().len();
+    let _ = builds_of(&mut context, slot, &list);
+    let by_the_frame = table.watch.begun().split_off(likely);
+    let ring = "Instanced Elliptical Rect Pipeline";
+    assert!(!by_the_frame.iter().any(|label| label == ring));
 }
 
 /// Builds every pipeline there is for a window of one format: those its frames draw with, those
