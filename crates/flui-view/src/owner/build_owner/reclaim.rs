@@ -22,6 +22,9 @@ impl BuildOwner {
         self.dirty_elements.release_room();
         self.dirty_reasons.shrink_to_fit();
         self.pending_dependency_changes.shrink();
+        if let Some(queues) = self.build_scope_queues.as_mut() {
+            queues.scope_memo.release_room();
+        }
         self.reactive.release_room();
     }
 

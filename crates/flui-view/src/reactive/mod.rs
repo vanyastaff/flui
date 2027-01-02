@@ -95,7 +95,7 @@ pub use flui_foundation::read_scope::{
 use flui_foundation::trail::{Place, TRAIL_TARGET, TrailStep, WindowTrail};
 use flui_foundation::{
     AtomicIdMint, BuildPhase, BuildPhaseGuard, CreationSite, ElementId, IdExhausted, PressId,
-    RebuildReason, RebuildReasons,
+    RebuildReasons,
 };
 use smallvec::SmallVec;
 
@@ -681,7 +681,7 @@ impl Reactive {
     fn release_index(inner: &mut Inner, index: u32) -> ReleasedSlot {
         let retired = ReleasedSlot {
             value: inner.ledger.release(index),
-            compute: inner.computed.release(index),
+            compute: inner.computed.release(index, &mut inner.ledger),
         };
         // A slot whose generation space is exhausted closes here: re-listing
         // it would step into a generation one of its old handles carries.
@@ -906,12 +906,7 @@ impl Reactive {
             return None;
         }
         let inner = self.inner.borrow();
-        inner.ledger.pending_reasons(element).or_else(|| {
-            inner
-                .computed
-                .may_wake(element, &inner.ledger)
-                .then(|| RebuildReasons::from_reason(RebuildReason::SignalChange))
-        })
+        inner.ledger.pending_reasons(element)
     }
 
     /// Gives back the room the ledger grew beyond what it holds (`BuildOwner::reclaim`).
@@ -1171,7 +1166,7 @@ impl Reactive {
         let current = {
             let inner = self.inner.borrow();
             self.check(&inner, slot)?;
-            if inner.computed.is_behind(slot.index()) {
+            if inner.ledger.is_computed_not_current(slot.index()) {
                 None
             } else {
                 inner.ledger.value(slot.index()).cloned()
@@ -1370,7 +1365,13 @@ impl Reactive {
         fields: FieldSet,
     ) -> (bool, Option<Admission>) {
         let mark_outcome = inner.ledger.mark(index, fields);
-        let listed = inner.computed.source_changed(index, fields, &inner.ledger);
+        let listed = if inner.ledger.has_computed_readers(index) {
+            inner
+                .computed
+                .source_changed(index, fields, &mut inner.ledger)
+        } else {
+            PendingCompute::Nothing
+        };
         let fresh = match (mark_outcome, listed) {
             (MarkOutcome::Unread, PendingCompute::Nothing) => return (false, None),
             (MarkOutcome::Pending { fresh: marked }, PendingCompute::Pending { fresh: listed }) => {

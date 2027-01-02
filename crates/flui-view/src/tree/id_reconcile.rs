@@ -294,7 +294,8 @@ impl Pass {
         // claim by index in O(1): indexing the bucket by slot, not id, is what
         // keeps phase 4 linear rather than O(n*m). The index's positions are
         // offsets from `top`.
-        let mut old_keyed = KeyHashIndex::over(old_bottom - top);
+        let mut old_keyed = tree.key_index_scratch.take().unwrap_or_default();
+        old_keyed.reset_for(old_bottom - top);
         batched_removals(batch.as_ref().filter(|_| top < old_bottom), || {
             for old_slot in top..old_bottom {
                 let Some(old_id) = self.unclaimed[old_slot] else {
@@ -343,6 +344,8 @@ impl Pass {
 
         // ── Phase 5a: apply the bottom matches recorded in phase 2, now
         // strictly front-to-back, keeping each reused child's id.
+        old_keyed.recycle();
+        tree.key_index_scratch = Some(old_keyed);
         for offset in 0..(old_len - old_bottom) {
             let view = view_at(new_views, new_bottom + offset);
             self.update(tree, old_bottom + offset, view, owner);
