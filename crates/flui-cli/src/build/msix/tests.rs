@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use super::Signing;
 use super::identity::{Architecture, identity_name, package_version};
 use super::logo::{project_logo_dir, read_logos};
-use super::manifest::{Extensions, ManifestFacts, appx_manifest, oldest_build};
+use super::manifest::{Capabilities, Extensions, ManifestFacts, appx_manifest, oldest_build};
 use super::publisher::Publisher;
 use super::signing::{CERTIFICATE_PASSWORD_ENV, Signer, SigningKey, Thumbprint};
 use super::tools::{Packager, ToolSearch};
@@ -50,6 +50,7 @@ fn manifest(identity: &Identity, shown_name: &str, declarations: &Declarations) 
         executable: "notes.exe",
         oldest_build: oldest_build(0),
         extensions: &Extensions::try_new(declarations).expect("the extensions"),
+        capabilities: &Capabilities::from_declarations(declarations),
         languages: None,
     })
 }
@@ -60,18 +61,49 @@ fn manifest(identity: &Identity, shown_name: &str, declarations: &Declarations) 
 fn the_manifest_states_the_declared_languages() {
     let languages = crate::languages::Languages::try_from(vec!["fr".to_owned(), "ar".to_owned()])
         .expect("languages");
+    let defaults = Declarations::default();
     let text = appx_manifest(&ManifestFacts {
         identity: &identity(None),
         shown_name: "Notes",
         executable: "notes.exe",
         oldest_build: oldest_build(0),
-        extensions: &Extensions::try_new(&Declarations::default()).expect("the extensions"),
+        extensions: &Extensions::try_new(&defaults).expect("the extensions"),
+        capabilities: &Capabilities::from_declarations(&defaults),
         languages: Some(&languages),
     });
     assert!(
         text.contains(
             "  <Resources>\n    <Resource Language=\"fr\"/>\n    <Resource Language=\"ar\"/>\n  \
              </Resources>\n"
+        ),
+        "{text}"
+    );
+}
+
+/// Declared Windows capabilities (schema 5) appear in `<Capabilities>` in the
+/// XSD order Windows requires: standard `<Capability>`, restricted
+/// `<rescap:Capability>` (deduplicating `runFullTrust`), then `<DeviceCapability>`.
+#[test]
+fn the_manifest_renders_declared_windows_capabilities_in_xsd_order() {
+    let declarations = Declarations::of_table(
+        "notes",
+        "schema = 5\n\
+         [windows]\n\
+         capabilities = [\"picturesLibrary\", \"internetClient\"]\n\
+         restricted-capabilities = [\"broadFileSystemAccess\", \"runFullTrust\"]\n\
+         device-capabilities = [\"webcam\", \"microphone\"]\n",
+    );
+    let text = manifest(&identity(None), "Notes", &declarations);
+    assert!(
+        text.contains(
+            "  <Capabilities>\n    \
+             <Capability Name=\"internetClient\"/>\n    \
+             <Capability Name=\"picturesLibrary\"/>\n    \
+             <rescap:Capability Name=\"broadFileSystemAccess\"/>\n    \
+             <rescap:Capability Name=\"runFullTrust\"/>\n    \
+             <DeviceCapability Name=\"microphone\"/>\n    \
+             <DeviceCapability Name=\"webcam\"/>\n  \
+             </Capabilities>\n"
         ),
         "{text}"
     );
@@ -499,12 +531,14 @@ fn a_protocol_name_is_at_most_2048_characters() {
         )
     };
     let longest = Extensions::try_new(&opening(2048)).expect("the extensions");
+    let capabilities = Capabilities::from_declarations(&Declarations::default());
     let text = appx_manifest(&ManifestFacts {
         identity: &identity(None),
         shown_name: "Notes",
         executable: "notes.exe",
         oldest_build: oldest_build(0),
         extensions: &longest,
+        capabilities: &capabilities,
         languages: None,
     });
     assert!(

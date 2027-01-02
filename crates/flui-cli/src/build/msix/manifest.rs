@@ -1,5 +1,6 @@
 //! `AppxManifest.xml`: what Windows reads of a package.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use super::Error;
@@ -94,6 +95,50 @@ impl Extensions {
     }
 }
 
+/// The `<Capabilities>` inner elements of `AppxManifest.xml`, rendered in the
+/// XSD order Windows requires: standard `<Capability>`, restricted
+/// `<rescap:Capability>` (always including `runFullTrust`), and
+/// `<DeviceCapability>`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Capabilities(String);
+
+impl Capabilities {
+    /// Build the `<Capabilities>` body from `declarations`.
+    pub(crate) fn from_declarations(declarations: &Declarations) -> Self {
+        let mut out = String::new();
+        for (capability, _) in declarations.windows_capabilities() {
+            writeln!(
+                out,
+                "    <Capability Name=\"{}\"/>",
+                xml_escape(capability.as_str())
+            )
+            .expect("BUG: writing to a String does not fail");
+        }
+        let mut restricted = BTreeSet::new();
+        restricted.insert("runFullTrust");
+        for (capability, _) in declarations.windows_restricted_capabilities() {
+            restricted.insert(capability.as_str());
+        }
+        for capability in restricted {
+            writeln!(
+                out,
+                "    <rescap:Capability Name=\"{}\"/>",
+                xml_escape(capability)
+            )
+            .expect("BUG: writing to a String does not fail");
+        }
+        for (capability, _) in declarations.windows_device_capabilities() {
+            writeln!(
+                out,
+                "    <DeviceCapability Name=\"{}\"/>",
+                xml_escape(capability.as_str())
+            )
+            .expect("BUG: writing to a String does not fail");
+        }
+        Self(out)
+    }
+}
+
 /// What `AppxManifest.xml` states.
 pub(crate) struct ManifestFacts<'a> {
     pub(crate) identity: &'a Identity,
@@ -106,6 +151,8 @@ pub(crate) struct ManifestFacts<'a> {
     pub(crate) oldest_build: u32,
     /// What the application opens.
     pub(crate) extensions: &'a Extensions,
+    /// Declared Windows capabilities (`<Capabilities>` body).
+    pub(crate) capabilities: &'a Capabilities,
     /// The languages the application speaks, which the Store lists; one that
     /// declares none states US English, since a package names a language.
     pub(crate) languages: Option<&'a Languages>,
@@ -181,9 +228,11 @@ pub(crate) fn appx_manifest(facts: &ManifestFacts<'_>) -> String {
     manifest.push_str(
         "    </Application>\n  \
          </Applications>\n  \
-         <Capabilities>\n    \
-         <rescap:Capability Name=\"runFullTrust\"/>\n  \
-         </Capabilities>\n\
+         <Capabilities>\n",
+    );
+    manifest.push_str(&facts.capabilities.0);
+    manifest.push_str(
+        "  </Capabilities>\n\
          </Package>\n",
     );
     manifest
