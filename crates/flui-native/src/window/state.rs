@@ -1591,7 +1591,7 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         use flui_platform::input::capabilities::InputCapabilities;
-        use flui_testing::window_handler::RecordingWindowHandler;
+        use flui_platform::testing::RecordingWindowHandler;
 
         use crate::owner::window_delivery::WindowDelivery;
 
@@ -1838,7 +1838,7 @@ mod tests {
         );
 
         let delivery = crate::owner::window_delivery::WindowDelivery::new(
-            flui_testing::window_handler::RecordingWindowHandler::new(),
+            flui_platform::testing::RecordingWindowHandler::new(),
             flui_platform::input::capabilities::InputCapabilities::UNAVAILABLE,
         );
         cell.invalidate();

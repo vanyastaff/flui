@@ -704,7 +704,7 @@ fn the_headless_window_plays_a_stale_source_on_its_actuator() {
     let window = owner
         .open_window(
             WindowOptions::default(),
-            flui_testing::window_handler::RecordingWindowHandler::new(),
+            flui_platform::testing::RecordingWindowHandler::new(),
         )
         .expect("open")
         .try_ready()

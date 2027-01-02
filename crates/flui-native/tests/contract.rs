@@ -75,7 +75,7 @@ fn test_window_lifecycle_contract() {
 
     match platform.open_window(
         options,
-        flui_testing::window_handler::RecordingWindowHandler::new(),
+        flui_platform::testing::RecordingWindowHandler::new(),
     ) {
         Ok(window) => {
             tracing::info!("✓ Platform supports window creation");
@@ -171,7 +171,7 @@ fn test_window_lifecycle_contract() {
 
             match platform.open_window(
                 options2,
-                flui_testing::window_handler::RecordingWindowHandler::new(),
+                flui_platform::testing::RecordingWindowHandler::new(),
             ) {
                 Ok(window2) => {
                     tracing::info!("✓ Platform supports multiple concurrent windows");
@@ -2955,7 +2955,7 @@ mod native_windows {
         /// A capture whose destructor tries to hand the handler a new
         /// reaction while the window lets go of that handler.
         struct InstallDuringRetirement {
-            handler: std::rc::Weak<flui_testing::window_handler::RecordingWindowHandler>,
+            handler: std::rc::Weak<flui_platform::testing::RecordingWindowHandler>,
             probe: Option<SurfaceRelease>,
         }
         impl Drop for InstallDuringRetirement {
@@ -5802,7 +5802,7 @@ mod native_windows {
                 WindowOptions::default()
                     .visible(false)
                     .size(extent(320.0, 240.0)),
-                flui_testing::window_handler::RecordingWindowHandler::new(),
+                flui_platform::testing::RecordingWindowHandler::new(),
             )
             .expect("create actual hidden Win32 window")
             .try_ready()

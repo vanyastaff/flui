@@ -435,7 +435,7 @@ fn a_forwarded_key_reaches_its_window_as_the_input_method_made_it() {
 fn a_device_a_gesture_brings_is_every_windows() {
     use flui_platform::input::capabilities::PointerKindSet;
     use flui_platform::input::pointer::{PointerEvent, PointerKind};
-    use flui_testing::window_handler::RecordingWindowHandler;
+    use flui_platform::testing::RecordingWindowHandler;
     use x11rb::connection::Connection as _;
     use x11rb::protocol::xinput::{ConnectionExt as _, Device, DeviceType, GesturePinchBeginEvent};
     use x11rb::protocol::xproto::{ConnectionExt as _, CreateWindowAux, WindowClass};

@@ -46,6 +46,7 @@ mod cases {
     use flui_platform::popup::{
         PlacementSide, PopupCommand, PopupEvent, PopupPage, PopupPlacement, PopupShow,
     };
+    use flui_platform::testing::{HandlerCall, RecordingWindowHandler};
     use flui_platform::transfer::drag::{
         DragSessionKey, OsDragEnd, OsDragRequest, OsDragTerms, ProcessNonce,
     };
@@ -54,7 +55,6 @@ mod cases {
     };
     use flui_platform::{Availability, PlatformInput, WindowCommand, WindowExtent, WindowOptions};
     use flui_testing::window_commands::AdmitAndApply as _;
-    use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
     use x11rb::connection::Connection as _;
     use x11rb::protocol::xproto::{
         BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, KEY_PRESS_EVENT, KEY_RELEASE_EVENT,

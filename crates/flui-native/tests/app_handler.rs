@@ -9,9 +9,9 @@ use std::rc::Rc;
 
 use flui_native::testing::HeadlessPlatform;
 use flui_native::{AppHandler, Platform, PlatformError};
+use flui_platform::testing::RecordingWindowHandler;
 use flui_platform::{SessionEndAnswer, SessionEndPhase, SystemNotice, WindowOptions};
 use flui_testing::window_commands::AdmitAndApply as _;
-use flui_testing::window_handler::RecordingWindowHandler;
 
 use crate::app::{AppCall, AppLog, run_keeping_owner};
 #[cfg(target_os = "windows")]
@@ -409,7 +409,7 @@ fn a_turn_deadline_gives_the_owner_a_turn_with_no_window() {
 #[test]
 #[cfg(target_os = "windows")]
 fn a_turn_deadline_asks_no_window_for_a_frame() {
-    use flui_testing::window_handler::HandlerCall;
+    use flui_platform::testing::HandlerCall;
 
     let log = AppLog::new();
     let due = Rc::new(std::cell::OnceCell::new());

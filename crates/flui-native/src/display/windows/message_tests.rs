@@ -197,7 +197,7 @@ fn dpi_change_invalidates_the_snapshot() {
     let window = platform
         .open_window(
             WindowOptions::default().visible(false),
-            flui_testing::window_handler::RecordingWindowHandler::new(),
+            flui_platform::testing::RecordingWindowHandler::new(),
         )
         .expect("hidden window");
     let hwnd = (&*window as &dyn std::any::Any)

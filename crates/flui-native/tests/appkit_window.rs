@@ -64,12 +64,12 @@ mod cases {
     use flui_foundation::testing::capability::Capability;
     use flui_native::testing::appkit;
     use flui_native::{HostWindow, MacOSPlatform, Platform as _};
+    use flui_platform::testing::{HandlerCall, RecordingWindowHandler};
     use flui_platform::{
         CloseDecision, PlatformWindow, WindowCommand, WindowMaterial, WindowOptions,
     };
     use flui_testing::window_commands::AdmitAndApply as _;
     use flui_testing::window_conformance::{self, Readback, WindowFixture};
-    use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
     use objc2::MainThreadMarker;
     use objc2::rc::Retained;
     use objc2_app_kit::{

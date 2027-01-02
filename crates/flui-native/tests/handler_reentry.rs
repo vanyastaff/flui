@@ -9,8 +9,8 @@
 //! worker thread and is reported after [`TIMEOUT`]: the worker stays parked
 //! for the rest of the process.
 
+use flui_platform::testing::{HandlerCall, RecordingWindowHandler};
 use flui_testing::window_commands::AdmitAndApply as _;
-use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 use std::cell::{Cell, RefCell};
 use std::mem::DropGuard;
 use std::rc::{Rc, Weak as RcWeak};

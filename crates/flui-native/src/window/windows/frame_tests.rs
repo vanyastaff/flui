@@ -18,12 +18,12 @@ use flui_foundation::{
     FrameEpoch, FrameLatency, FrameStamp, GpuFrameTime, PresentationAddress, PresentationId,
     SurfaceGeneration, UiRuntimeId,
 };
+use flui_platform::testing::RecordingWindowHandler;
 use flui_platform::{
     AspectRatio, CloseDecision, NewSwapChain, RedrawRequester, SettledFrames, SizeConstraints,
     SurfaceTarget, SwapChainStatistics, WindowCommand, WindowLevel, WindowMode, WindowOptions,
 };
 use flui_testing::window_commands::AdmitAndApply as _;
-use flui_testing::window_handler::RecordingWindowHandler;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{GetUpdateRect, ValidateRect};
 use windows::Win32::System::Threading::GetCurrentThreadId;

@@ -121,9 +121,9 @@ mod tests {
     use std::rc::Rc;
 
     use flui_painting::styling::{Color, OpaqueColor};
+    use flui_platform::testing::RecordingWindowHandler;
     use flui_platform::{WindowCommand, WindowMaterial, WindowMode, WindowOptions};
     use flui_testing::window_commands::AdmitAndApply as _;
-    use flui_testing::window_handler::RecordingWindowHandler;
     use windows::Win32::Foundation::{HWND, WPARAM};
     use windows::Win32::Graphics::Gdi::{
         BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,

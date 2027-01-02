@@ -62,13 +62,13 @@ mod cases {
     use flui_platform::capability::{Bell, ForwardToken, WayBack};
     use flui_platform::input::keyboard::{KeyPress, KeyState, Modifiers};
     use flui_platform::input::pointer::{PointerEvent, TouchpadSwipePhase};
+    use flui_platform::testing::{HandlerCall, RecordingWindowHandler};
     use flui_platform::{
         Attention, Availability, FrameRequest, IconImage, PlatformInput, SettledFrames,
         SizeConstraints, SurfaceChange, SwapChainStatistics, WindowCapability, WindowCommand,
         WindowIcon, WindowOptions, WindowPosition,
     };
     use flui_testing::window_commands::AdmitAndApply as _;
-    use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 
     use crate::desktop_session::SessionSaver;
     use crate::popups;

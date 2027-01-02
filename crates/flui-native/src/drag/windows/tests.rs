@@ -17,8 +17,8 @@
 //! and effect mapping) run beside `crossing`, the rule of when the modal loop
 //! asks for frames beside `owner::modal_pace`.
 
+use flui_platform::testing::RecordingWindowHandler;
 use flui_testing::window_commands::AdmitAndApply as _;
-use flui_testing::window_handler::RecordingWindowHandler;
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroU64;
 use std::rc::Rc;

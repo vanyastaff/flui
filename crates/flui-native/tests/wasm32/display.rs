@@ -1206,7 +1206,7 @@ async fn web_window_names_the_display_the_snapshot_describes() {
         match owner
             .open_window(
                 WindowOptions::default(),
-                flui_testing::window_handler::RecordingWindowHandler::new(),
+                flui_platform::testing::RecordingWindowHandler::new(),
             )
             .expect("window")
         {
@@ -1311,7 +1311,7 @@ async fn web_granting_screen_access_keeps_the_window_display() {
             .expect("owner")
             .open_window(
                 WindowOptions::default(),
-                flui_testing::window_handler::RecordingWindowHandler::new(),
+                flui_platform::testing::RecordingWindowHandler::new(),
             )
             .expect("window")
         {
@@ -1457,7 +1457,7 @@ async fn web_screen_change_keeps_the_period_while_the_current_screen_is_known() 
 
 /// A window opened on `running`, and the scale of every resize it reports.
 fn open_recorded_window(running: &Running) -> (Rc<dyn HostWindow>, Rc<RefCell<Vec<f64>>>) {
-    let handler = flui_testing::window_handler::RecordingWindowHandler::new();
+    let handler = flui_platform::testing::RecordingWindowHandler::new();
     let window = {
         let owner = running.owner.borrow();
         match owner

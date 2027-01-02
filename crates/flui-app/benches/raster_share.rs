@@ -97,12 +97,12 @@ mod grid {
     use flui_painting::FontCollection;
     use flui_painting::styling::Color;
     use flui_painting::typography::TextStyle;
+    use flui_platform::testing::RecordingWindowHandler;
     use flui_platform::{PlatformWindow, SurfaceTarget, SwapChainStatistics, WindowOptions};
     use flui_runtime::pump::SampledClock;
     use flui_runtime::sink::{FrameSink, SubmitVerdict};
     use flui_runtime::ui_runtime::{RuntimeHostServices, UiRuntime};
     use flui_testing::fixture::SharedSignal;
-    use flui_testing::window_handler::RecordingWindowHandler;
     use flui_widgets::prelude::*;
     use flui_widgets::{Center, ColoredBox, Column, Expanded, RepaintBoundary, Row, Text};
     use raw_window_handle::{

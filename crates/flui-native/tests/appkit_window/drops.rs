@@ -16,12 +16,12 @@ use std::task::{Context, Poll, Waker};
 use flui_foundation::DataTransferId;
 use flui_foundation::geometry::Point;
 use flui_native::testing::data_transfer;
+use flui_platform::testing::HandlerCall;
 use flui_platform::transfer::{
     DragTransport, DropConclusion, DropFeedback, RepresentationIndex, TransferActions,
     TransferError, TransferFormat, TransferLimits, TransferPayload,
 };
 use flui_platform::{DragDropEvent, PlatformInput};
-use flui_testing::window_handler::HandlerCall;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};

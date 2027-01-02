@@ -32,13 +32,13 @@ use flui_platform::popup::{
     PlacementAlignment, PlacementSide, PopupArea, PopupCommand, PopupEvent, PopupGeneration,
     PopupPage, PopupPlacement, PopupShow, PopupSurfaceChange,
 };
+use flui_platform::testing::{HandlerCall, RecordingWindowHandler};
 use flui_platform::{
     IconImage, PlatformWindow, UnsupportedReason, WindowCapability, WindowCommand, WindowExtent,
     WindowIcon, WindowOptions,
 };
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_conformance::{self, Readback, WindowFixture};
-use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 
 use crate::placement::{self, Place};
 

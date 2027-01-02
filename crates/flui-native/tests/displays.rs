@@ -126,7 +126,7 @@ fn window_move_names_the_new_display_and_hints_once() {
     let platform = two_displays();
     let snapshot = platform.display_snapshot().expect("snapshot");
     let (left, right) = (snapshot.displays()[0].id, snapshot.displays()[1].id);
-    let handler = flui_testing::window_handler::RecordingWindowHandler::new();
+    let handler = flui_platform::testing::RecordingWindowHandler::new();
     let window = platform
         .open_window(WindowOptions::default(), handler.clone())
         .expect("window");
@@ -164,7 +164,7 @@ fn a_move_to_a_display_the_platform_does_not_hold_is_refused() {
     let window = platform
         .open_window(
             WindowOptions::default(),
-            flui_testing::window_handler::RecordingWindowHandler::new(),
+            flui_platform::testing::RecordingWindowHandler::new(),
         )
         .expect("window");
     let window: Rc<dyn flui_native::HostWindow> = window;

@@ -429,8 +429,8 @@ mod tests {
     #[test]
     fn a_window_frame_raises_the_loop_count() {
         use flui_platform::input::capabilities::InputCapabilities;
+        use flui_platform::testing::RecordingWindowHandler;
         use flui_platform::{EventTime, FrameRequest};
-        use flui_testing::window_handler::RecordingWindowHandler;
 
         use crate::owner::wake_deadline::FrameCount;
 

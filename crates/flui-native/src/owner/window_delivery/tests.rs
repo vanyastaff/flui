@@ -21,6 +21,7 @@ use flui_platform::input::pointer::{
     PointerSource,
 };
 use flui_platform::native_view::NativeViewEvent;
+use flui_platform::testing::{HandlerCall, RecordingWindowHandler};
 use flui_platform::transfer::drag::{DragSessionKey, OsDragRequest, OsDragTerms, ProcessNonce};
 use flui_platform::transfer::{
     RepresentationDescriptor, TransferActions, TransferFormat, TransferPayload,
@@ -29,7 +30,6 @@ use flui_platform::{
     Availability, CloseDecision, DispatchEventResult, EventTime, FrameRequest, ImeEvent,
     PlatformInput, SurfaceChange,
 };
-use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 
 use super::{NativeFate, WindowDelivery};
 use crate::input::assembly::{DeviceRegistry, NativeDevice};

@@ -13,12 +13,12 @@ use flui_platform::popup::{
     PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent, PopupGeneration, PopupPage,
     PopupPlacement, PopupShow, PopupSurfaceChange,
 };
+use flui_platform::testing::HandlerCall;
 use flui_platform::{
     DispatchEventResult, EventTime, ImeEvent, PlatformInput, WindowCapabilities, WindowCapability,
     WindowCommand, WindowExtent, WindowMode, WindowOptions, WindowPosition,
 };
 use flui_testing::window_commands::AdmitAndApply as _;
-use flui_testing::window_handler::HandlerCall;
 
 use crate::Opened;
 

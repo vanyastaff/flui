@@ -12,6 +12,7 @@ use std::sync::Arc;
 use flui_foundation::generation::Generation;
 use flui_foundation::{DragSessionId, UiRuntimeId};
 use flui_platform::input::pointer::PointerEvent;
+use flui_platform::testing::HandlerCall;
 use flui_platform::transfer::drag::{
     DragError, DragSessionKey, OsDragEnd, OsDragRequest, OsDragTerms, ProcessNonce,
 };
@@ -19,7 +20,6 @@ use flui_platform::transfer::{
     Mime, RepresentationDescriptor, TransferActions, TransferFormat, TransferPayload,
 };
 use flui_platform::{PlatformInput, UnsupportedReason};
-use flui_testing::window_handler::HandlerCall;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSEventType, NSPasteboard, NSPasteboardNameDrag};
 use objc2_foundation::{NSPoint, NSString};

@@ -55,7 +55,7 @@ fn desktop(accept: Option<TransferActions>) -> Desktop {
         .expect("headless owner");
     let owner: flui_native::OwnerPlatform = saved.borrow_mut().take().expect("started owner");
     let transfer = owner.data_transfer();
-    let handler = flui_testing::window_handler::RecordingWindowHandler::new();
+    let handler = flui_platform::testing::RecordingWindowHandler::new();
     let window = owner
         .open_window(WindowOptions::default(), handler.clone())
         .expect("open")
@@ -434,7 +434,7 @@ fn concluding_a_hovering_offer_clears_hover_and_prevents_stale_drop() {
         .owner
         .open_window(
             WindowOptions::default(),
-            flui_testing::window_handler::RecordingWindowHandler::new(),
+            flui_platform::testing::RecordingWindowHandler::new(),
         )
         .expect("second window")
         .try_ready()

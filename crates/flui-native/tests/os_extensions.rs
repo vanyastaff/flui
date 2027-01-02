@@ -86,7 +86,7 @@ mod cases {
         let window = headless
             .open_window(
                 hidden(),
-                flui_testing::window_handler::RecordingWindowHandler::new(),
+                flui_platform::testing::RecordingWindowHandler::new(),
             )
             .expect("a headless window opens");
         check("headless", window.as_ref());
@@ -108,7 +108,7 @@ mod cases {
         let window = platform
             .open_window(
                 hidden(),
-                flui_testing::window_handler::RecordingWindowHandler::new(),
+                flui_platform::testing::RecordingWindowHandler::new(),
             )
             .expect("a Win32 window opens");
         let win32 = window.win32().expect("a Win32 window has its view");
@@ -144,7 +144,7 @@ mod cases {
             let window = platform
                 .open_window(
                     hidden().os_options(options),
-                    flui_testing::window_handler::RecordingWindowHandler::new(),
+                    flui_platform::testing::RecordingWindowHandler::new(),
                 )
                 .expect("a Win32 window opens");
             let win32 = window.win32().expect("a Win32 window has its view");
@@ -168,7 +168,7 @@ mod cases {
         let window = platform
             .open_window(
                 hidden(),
-                flui_testing::window_handler::RecordingWindowHandler::new(),
+                flui_platform::testing::RecordingWindowHandler::new(),
             )
             .expect("a Win32 window opens");
         let win32 = window.win32().expect("a Win32 window has its view");
@@ -203,7 +203,7 @@ mod cases {
         let window = platform
             .open_window(
                 hidden(),
-                flui_testing::window_handler::RecordingWindowHandler::new(),
+                flui_platform::testing::RecordingWindowHandler::new(),
             )
             .expect("a Win32 window opens");
         let win32 = window.win32().expect("a Win32 window has its view");
@@ -361,7 +361,7 @@ mod cases {
         let window = platform
             .open_window(
                 hidden(),
-                flui_testing::window_handler::RecordingWindowHandler::new(),
+                flui_platform::testing::RecordingWindowHandler::new(),
             )
             .expect("an AppKit window opens");
         let appkit = window.appkit().expect("an AppKit window has its view");
@@ -437,7 +437,7 @@ mod cases {
         let window = platform
             .open_window(
                 hidden().material(flui_platform::WindowMaterial::System),
-                flui_testing::window_handler::RecordingWindowHandler::new(),
+                flui_platform::testing::RecordingWindowHandler::new(),
             )
             .expect("an AppKit window opens");
         assert!(window.state().backdrop, "it opens on the material it asked");
@@ -469,7 +469,7 @@ mod cases {
                 WindowOptions::default()
                     .title("os extensions")
                     .reveal(WindowReveal::AfterFirstFrame),
-                flui_testing::window_handler::RecordingWindowHandler::new(),
+                flui_platform::testing::RecordingWindowHandler::new(),
             )
             .expect("an AppKit window opens");
         let appkit = window.appkit().expect("an AppKit window has its view");

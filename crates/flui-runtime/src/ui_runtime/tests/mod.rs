@@ -28,7 +28,7 @@ fn test_window() -> crate::presentation::PresentationWindow {
     let host = flui_native::headless_platform()
         .open_window(
             flui_platform::WindowOptions::default(),
-            flui_testing::window_handler::RecordingWindowHandler::new(),
+            flui_platform::testing::RecordingWindowHandler::new(),
         )
         .expect("headless platform should create a test window");
     let accessibility = host.accessibility();

@@ -10,8 +10,8 @@
 
 use flui_native::testing::app;
 
+use flui_platform::testing::RecordingWindowHandler;
 use flui_testing::window_commands::AdmitAndApply as _;
-use flui_testing::window_handler::RecordingWindowHandler;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;

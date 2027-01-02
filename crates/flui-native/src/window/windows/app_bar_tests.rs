@@ -36,7 +36,7 @@ fn open(platform: &WindowsPlatform, frame: WindowFrame) -> Rc<dyn HostWindow> {
                 .title("app bars")
                 .visible(false)
                 .frame(frame),
-            flui_testing::window_handler::RecordingWindowHandler::new(),
+            flui_platform::testing::RecordingWindowHandler::new(),
         )
         .expect("a window opens")
 }

@@ -11,13 +11,13 @@ use flui_native::testing::app::{AppCall, AppLog, run_keeping_owner};
 use flui_native::{HostWindow, OwnerPlatform, Platform as _, WebPlatform};
 use flui_platform::input::keyboard::{Code, Key, KeyPress, KeyState, Modifiers};
 use flui_platform::input::pointer::{PointerButton, PointerEvent, PointerMove};
+use flui_platform::testing::{HandlerCall, RecordingWindowHandler};
 use flui_platform::{
     Cursor, CursorIcon, CursorImage, InputLatency, Launch, OpenTarget, OpenedItems, PlatformInput,
     SessionEndPhase, SurfaceChange, SystemNavigationState, WindowCommand, WindowExecutionState,
     WindowOptions,
 };
 use flui_testing::window_commands::AdmitAndApply as _;
-use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_test::wasm_bindgen_test;
 

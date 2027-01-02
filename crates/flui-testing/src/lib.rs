@@ -117,7 +117,6 @@ pub mod text_store_kit;
 pub mod window_commands;
 #[cfg(feature = "conformance")]
 pub mod window_conformance;
-pub mod window_handler;
 
 mod frame_report;
 pub(crate) use frame_report::ReportSection;

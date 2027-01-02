@@ -68,6 +68,7 @@ mod cases {
         Platform as _, WhenRunning, X11Platform,
     };
     use flui_platform::capability::{Bell, ForwardToken, WayBack};
+    use flui_platform::testing::{HandlerCall, RecordingWindowHandler};
     use flui_platform::{
         Attention, CloseDecision, CursorGrab, IconImage, NormalGeometry, PlatformWindow,
         WindowCommand, WindowHandler, WindowIcon, WindowMode, WindowOptions, WindowPlacement,
@@ -75,7 +76,6 @@ mod cases {
     };
     use flui_testing::window_commands::AdmitAndApply as _;
     use flui_testing::window_conformance::{self, Readback, WindowFixture};
-    use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
     use raw_window_handle::{HandleError, HasWindowHandle as _, RawWindowHandle};
     use x11rb::connection::Connection as _;
     use x11rb::protocol::Event;

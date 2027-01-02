@@ -184,11 +184,11 @@ fn scheduling_observation_case(scope: ObservationScope) {
 /// A runtime's native window and the handler it delivers to.
 struct ManualWindow {
     _native: Rc<dyn flui_platform::PlatformWindow>,
-    handler: Rc<flui_testing::window_handler::RecordingWindowHandler>,
+    handler: Rc<flui_platform::testing::RecordingWindowHandler>,
 }
 
 fn manual_runtime(clock: ManualClock) -> (UiRuntime, ManualWindow) {
-    let handler = flui_testing::window_handler::RecordingWindowHandler::new();
+    let handler = flui_platform::testing::RecordingWindowHandler::new();
     let window = crate::owner_publication::window_with(Rc::clone(&handler));
     // A native host owns the window; the runtime intentionally holds it weakly.
     let native_window = ManualWindow {

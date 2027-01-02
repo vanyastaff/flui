@@ -17,6 +17,7 @@ use flui_platform::popup::{
     PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent, PopupGeneration, PopupPage,
     PopupPlacement, PopupShow, PopupSurface, PopupSurfaceChange,
 };
+use flui_platform::testing::{HandlerCall, RecordingWindowHandler};
 use flui_platform::transfer::drag::{
     DragSessionKey, OsDragEnd, OsDragRequest, OsDragTerms, ProcessNonce,
 };
@@ -29,7 +30,6 @@ use flui_platform::{
 };
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_conformance::WindowFixture as _;
-use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 use x11rb::connection::Connection as _;
 use x11rb::protocol::xproto::{

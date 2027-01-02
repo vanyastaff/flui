@@ -17,9 +17,9 @@ use flui_native::testing::{
 use flui_native::{
     MainWindowReceipt, OpenWindowError, OwnerPlatform, PendingWindow, Platform as _, ProxySendError,
 };
+use flui_platform::testing::RecordingWindowHandler;
 use flui_platform::{WindowHandler, WindowOptions};
 use flui_testing::window_commands::AdmitAndApply as _;
-use flui_testing::window_handler::RecordingWindowHandler;
 
 struct Session {
     owner: OwnerPlatform,

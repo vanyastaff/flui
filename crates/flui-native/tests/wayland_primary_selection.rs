@@ -204,7 +204,7 @@ mod cases {
             let window = platform
                 .open_window(
                     flui_platform::WindowOptions::default().title("opened by a drop"),
-                    flui_testing::window_handler::RecordingWindowHandler::new() as _,
+                    flui_platform::testing::RecordingWindowHandler::new() as _,
                 )
                 .expect("a window opens from a dropped capture");
             window.close_for_cleanup();

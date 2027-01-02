@@ -106,7 +106,7 @@ pub(super) fn journal_and_replay(
 
 /// The input method events `handler` heard, as entries.
 fn ime_entries(
-    handler: &flui_testing::window_handler::RecordingWindowHandler,
+    handler: &flui_platform::testing::RecordingWindowHandler,
 ) -> Vec<RecordedJournalEntry> {
     ime_events(handler)
         .into_iter()

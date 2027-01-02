@@ -5,8 +5,8 @@
 //! window's own messages and pump.
 
 use flui_foundation::sync::CrossThreadMutex;
+use flui_platform::testing::RecordingWindowHandler;
 use flui_testing::window_commands::AdmitAndApply as _;
-use flui_testing::window_handler::RecordingWindowHandler;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;

@@ -18,10 +18,10 @@ use flui_platform::input::keyboard::{
     Code, Key, KeyEvent, KeyPress, KeyState, Modifiers, NamedKey,
 };
 use flui_platform::input::pointer::{ButtonChange, PointerEvent};
+use flui_platform::testing::RecordingWindowHandler;
 use flui_platform::{Cursor, PlatformInput, UnsupportedReason, WindowCommand};
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_conformance::WindowFixture as _;
-use flui_testing::window_handler::RecordingWindowHandler;
 use x11rb::connection::Connection as _;
 use x11rb::protocol::xproto::{
     BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt as _, KEY_PRESS_EVENT,

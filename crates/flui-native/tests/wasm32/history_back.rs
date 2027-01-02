@@ -7,8 +7,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_native::WindowOpen;
+use flui_platform::testing::RecordingWindowHandler;
 use flui_platform::{PlatformSystemNavigation, SystemNavigationState, WindowOptions};
-use flui_testing::window_handler::RecordingWindowHandler;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_test::wasm_bindgen_test;
 

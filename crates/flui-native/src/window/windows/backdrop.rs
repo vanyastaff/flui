@@ -57,7 +57,7 @@ use crate::version::gate::Since;
 /// use flui_native::os::windows::{WindowsBackdrop, WindowsWindowExt};
 /// use flui_native::{HostWindow, headless_platform};
 /// use flui_platform::WindowOptions;
-/// use flui_testing::window_handler::RecordingWindowHandler;
+/// use flui_platform::testing::RecordingWindowHandler;
 ///
 /// /// Mica behind the window, if it is a Win32 window that took it.
 /// fn mica(window: &dyn HostWindow) -> bool {
@@ -660,12 +660,12 @@ mod material_tests {
 
     use std::rc::Rc;
 
+    use flui_platform::testing::{HandlerCall, RecordingWindowHandler};
     use flui_platform::{
         AdmissionError, ApplyError, Availability, CommandRefusal, PlatformFailure, Unsupported,
         UnsupportedReason, WindowCommand, WindowMaterial, WindowOptions,
     };
     use flui_testing::window_commands::AdmitAndApply as _;
-    use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{DWMSBT_AUTO, DWMSBT_MAINWINDOW};
 

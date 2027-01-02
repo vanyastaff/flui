@@ -32,7 +32,7 @@ fn haptic_window(
         flui_native::headless_platform()
             .open_window(
                 flui_platform::WindowOptions::default(),
-                flui_testing::window_handler::RecordingWindowHandler::new(),
+                flui_platform::testing::RecordingWindowHandler::new(),
             )
             .expect("window"),
     )
@@ -93,7 +93,7 @@ fn newer_geometry_publication_survives_query_and_diagnostic_reentry() {
                 flui_native::headless_platform()
                     .open_window(
                         flui_platform::WindowOptions::default(),
-                        flui_testing::window_handler::RecordingWindowHandler::new(),
+                        flui_platform::testing::RecordingWindowHandler::new(),
                     )
                     .expect("window"),
             )
