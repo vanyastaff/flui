@@ -224,7 +224,7 @@ impl RenderView for SliverLayoutBuilder {
 
 impl View for SliverLayoutBuilder {
     fn create_element(self: Rc<Self>) -> crate::element::ElementKind {
-        crate::element::ElementKind::RenderVariable(Box::new(SliverLayoutBuilderElement::new(
+        crate::element::ElementKind::from_render(Box::new(SliverLayoutBuilderElement::new(
             self,
             SliverLayoutBuilderBehavior::new(),
         )))
@@ -281,7 +281,7 @@ impl View for SliverErrorAdapter {
     }
 }
 
-/// Routes the custom behavior into `ElementKind::RenderVariable`, which the
+/// Routes the custom behavior into `ElementKind::from_render`, which the
 /// `RenderBehavior` blanket impl does not cover.
 impl crate::element::RenderElementBase for SliverLayoutBuilderElement {}
 

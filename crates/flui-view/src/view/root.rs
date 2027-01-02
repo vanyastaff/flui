@@ -44,7 +44,7 @@ impl RootRenderView {
 
 impl View for RootRenderView {
     fn create_element(self: std::rc::Rc<Self>) -> crate::element::ElementKind {
-        crate::element::ElementKind::Root(Box::new(RootRenderElement::new(self)))
+        crate::element::ElementKind::from_root(Box::new(RootRenderElement::new(self)))
     }
 }
 

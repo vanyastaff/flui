@@ -537,7 +537,7 @@ where
     /// Framework dispatch for applying typed parent-data configuration.
     ///
     /// This exists because the unified element is generic over `B` before
-    /// `ElementKind::Proxy` erases ordinary proxy and parent-data elements
+    /// `ElementKind::from_proxy` erases ordinary proxy and parent-data elements
     /// behind the same trait object. Framework behaviors other than
     /// `ParentDataBehavior` must keep the conservative `NONE` default. The
     /// implementation mutates only configuration-owned fields; the caller
