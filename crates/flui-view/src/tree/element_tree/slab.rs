@@ -1,11 +1,11 @@
 //! Sealed slot storage for [`ElementTree`](super::ElementTree) (ADR-0636).
 //!
-//! Each slot holds its occupant's count (0 when vacant or retired) beside its
-//! state. Resolving an [`ElementId`] checks `u64::from(slot.occupant) ==
+//! Each occupied slot holds its occupant's count beside its [`ElementNode`].
+//! Resolving an [`ElementId`] checks `u64::from(occupant) ==
 //! ledger.count_of(id)`, rejecting stale ids, fixture ids, and ids minted by
 //! any other `ElementTree` in one integer compare. A slot removed at
 //! [`Count::LAST`](flui_foundation::generation::Count::LAST) transitions to
-//! [`SlotState::Retired`] and never returns to the free list.
+//! [`Slot::Retired`] and never returns to the free list.
 
 use std::ops::{Index, IndexMut};
 
@@ -21,41 +21,43 @@ use super::ElementNode;
 /// The ledger of the element slab: a count per slot under the owner's seal.
 pub(super) type Ledger = SealedGenSlots<markers::Element>;
 
-enum SlotState {
+enum Slot {
     Vacant {
         next_free: Option<u32>,
     },
-    Occupied(ElementNode),
+    Occupied {
+        /// The occupant's count, packed with `has_global_key` and the enum discriminant into one
+        /// 8-byte header ahead of `node`.
+        occupant: u32,
+        /// Whether [`ElementSlab::global_keys`] holds a key of the occupant: what every removal
+        /// asks, and few elements have one.
+        has_global_key: bool,
+        node: ElementNode,
+    },
     /// Closed at the slot's last count: no node, and never on the free list again.
     Retired,
 }
 
-struct Slot {
-    /// The occupant's count, 0 while vacant or retired.
-    occupant: u32,
-    /// Whether [`ElementSlab::global_keys`] holds a key of the occupant: what every removal asks,
-    /// and few elements have one. In the padding before `state`.
-    has_global_key: bool,
-    state: SlotState,
-}
-
 /// Every element takes a slot, so what few of them have lies beside the slots.
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(size_of::<Slot>() == 88);
+const _: () = assert!(size_of::<ElementNode>() == 72 && size_of::<Slot>() == 80);
 
 impl Slot {
     fn occupied_by(id: ElementId, node: ElementNode) -> Self {
-        Self {
+        Self::Occupied {
             occupant: id.name().count().get(),
             has_global_key: false,
-            state: SlotState::Occupied(node),
+            node,
         }
     }
 }
 
 #[inline]
 fn holds(slot: &Slot, ledger: &Ledger, id: ElementId) -> bool {
-    u64::from(slot.occupant) == ledger.count_of(id)
+    matches!(
+        slot,
+        Slot::Occupied { occupant, .. } if u64::from(*occupant) == ledger.count_of(id)
+    )
 }
 
 /// Paged, sealed slot storage for [`ElementNode`]s.
@@ -115,39 +117,49 @@ impl ElementSlab {
 
     #[inline]
     pub(super) fn get(&self, index: usize) -> Option<&ElementNode> {
-        match &self.slots.get(index)?.state {
-            SlotState::Occupied(node) => Some(node),
-            SlotState::Vacant { .. } | SlotState::Retired => None,
+        match self.slots.get(index)? {
+            Slot::Occupied { node, .. } => Some(node),
+            Slot::Vacant { .. } | Slot::Retired => None,
         }
     }
 
     #[inline]
     pub(super) fn get_mut(&mut self, index: usize) -> Option<&mut ElementNode> {
-        match &mut self.slots.get_mut(index)?.state {
-            SlotState::Occupied(node) => Some(node),
-            SlotState::Vacant { .. } | SlotState::Retired => None,
+        match self.slots.get_mut(index)? {
+            Slot::Occupied { node, .. } => Some(node),
+            Slot::Vacant { .. } | Slot::Retired => None,
         }
     }
 
     /// The `GlobalKey` the element of the live slot `index` is registered under.
     #[inline]
     pub(super) fn global_key(&self, index: usize) -> Option<&dyn ViewKey> {
-        if !self.slots.get(index)?.has_global_key {
-            return None;
+        match self.slots.get(index)? {
+            Slot::Occupied {
+                has_global_key: true,
+                ..
+            } => self.global_keys.get(&index).map(|key| &**key),
+            _ => None,
         }
-        self.global_keys.get(&index).map(|key| &**key)
     }
 
     /// Notes that the element of the live slot `index` is registered under `key`.
     pub(super) fn set_global_key(&mut self, index: usize, key: Box<dyn ViewKey>) {
         let replaced = self.global_keys.insert(index, key);
-        self.slots[index].has_global_key = true;
+        if let Slot::Occupied { has_global_key, .. } = &mut self.slots[index] {
+            *has_global_key = true;
+        } else {
+            unreachable!("BUG: global key registered on a slot that is not occupied");
+        }
         drop(replaced);
     }
 
     /// Takes the key of the live slot `index`, to be unregistered.
     pub(super) fn take_global_key(&mut self, index: usize) -> Option<Box<dyn ViewKey>> {
-        if !std::mem::take(&mut self.slots.get_mut(index)?.has_global_key) {
+        let Slot::Occupied { has_global_key, .. } = self.slots.get_mut(index)? else {
+            return None;
+        };
+        if !std::mem::take(has_global_key) {
             return None;
         }
         self.global_keys.remove(&index)
@@ -162,11 +174,10 @@ impl ElementSlab {
                 .id_at(head)
                 .expect("BUG: the ledger carries a count for every slot");
             let slot = &mut self.slots[head as usize];
-            let SlotState::Vacant { next_free } = slot.state else {
+            let Slot::Vacant { next_free } = *slot else {
                 unreachable!("BUG: the free list names a slot that is not vacant");
             };
-            slot.state = SlotState::Occupied(node);
-            slot.occupant = id.name().count().get();
+            *slot = Slot::occupied_by(id, node);
             self.free_head = next_free;
             (head as usize, id)
         } else {
@@ -201,28 +212,32 @@ impl ElementSlab {
     /// and recycles the slot when `Some`, or retires the slot permanently when
     /// `None` (`Count::LAST`).
     pub(super) fn vacate(&mut self, index: usize, release: Option<SealedRelease>) -> ElementNode {
-        let next_state = if let Some(release) = release {
+        let next_slot = if let Some(release) = release {
             self.ledger.commit(release);
             let slot_u32 = u32::try_from(index).expect("BUG: live element slot fits in u32");
             let prev_head = self.free_head;
             self.free_head = Some(slot_u32);
-            SlotState::Vacant {
+            Slot::Vacant {
                 next_free: prev_head,
             }
         } else {
-            SlotState::Retired
+            Slot::Retired
         };
-        let slot = &mut self.slots[index];
-        debug_assert!(
-            !slot.has_global_key,
-            "BUG: an element leaves once its key is unregistered"
-        );
-        slot.occupant = 0;
-        let old = std::mem::replace(&mut slot.state, next_state);
+        let old = std::mem::replace(&mut self.slots[index], next_slot);
         self.len -= 1;
         match old {
-            SlotState::Occupied(node) => node,
-            SlotState::Vacant { .. } | SlotState::Retired => {
+            Slot::Occupied {
+                has_global_key,
+                node,
+                ..
+            } => {
+                debug_assert!(
+                    !has_global_key,
+                    "BUG: an element leaves once its key is unregistered"
+                );
+                node
+            }
+            Slot::Vacant { .. } | Slot::Retired => {
                 unreachable!("BUG: the slot of a live element holds it")
             }
         }
@@ -231,7 +246,7 @@ impl ElementSlab {
     /// Iterates `(ElementId, &ElementNode)` for every live occupant.
     pub(super) fn iter(&self) -> impl Iterator<Item = (ElementId, &ElementNode)> + '_ {
         self.slots.iter().enumerate().filter_map(|(index, slot)| {
-            if let SlotState::Occupied(node) = &slot.state {
+            if let Slot::Occupied { node, .. } = slot {
                 let slot_u32 = u32::try_from(index).expect("BUG: live slot fits in u32");
                 let id = self
                     .ledger
@@ -259,7 +274,9 @@ impl ElementSlab {
             .ledger
             .id_at(slot_u32)
             .expect("BUG: seeded slot has an id");
-        self.slots[index].occupant = new_id.name().count().get();
+        if let Slot::Occupied { occupant, .. } = &mut self.slots[index] {
+            *occupant = new_id.name().count().get();
+        }
         new_id
     }
 }

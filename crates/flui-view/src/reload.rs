@@ -119,13 +119,13 @@ where
     }
 }
 
-/// One `Adoptable` impl per element type a view family mounts, stored as
-/// `ElementKind::$variant` behind the family's sub-trait, with the bounds of the family's
+/// One `Adoptable` impl per element type a view family mounts, stored via
+/// `ElementKind::$ctor` behind the family's sub-trait, with the bounds of the family's
 /// `ElementKind` constructor, and the body of its `adopt_parts`.
 macro_rules! adoptable {
     ($(
         $family:ident: Element<V, $arity:ident, $behavior:ty>
-            => $variant:ident($base:ident) |$element:ident, $moving:ident| $parts:expr;
+            => $ctor:ident($base:ident) |$element:ident, $moving:ident| $parts:expr;
     )*) => {$(
         impl<V> sealed::Sealed for Element<V, $arity, $behavior>
         where
@@ -142,7 +142,7 @@ macro_rules! adoptable {
             Element<V, $arity, $behavior>: crate::element::$base,
         {
             fn into_kind(self: Box<Self>) -> ElementKind {
-                ElementKind::$variant(self)
+                ElementKind::$ctor(self)
             }
 
             fn adopt_parts(&self, moving: bool) -> bool {
@@ -154,25 +154,25 @@ macro_rules! adoptable {
 }
 
 adoptable! {
-    StatelessView: Element<V, Single, StatelessBehavior> => Stateless(StatelessElementBase)
+    StatelessView: Element<V, Single, StatelessBehavior> => from_stateless(StatelessElementBase)
         |_element, _moving| true;
-    StatefulView: Element<V, Single, StatefulBehavior<V>> => Stateful(StatefulElementBase)
+    StatefulView: Element<V, Single, StatefulBehavior<V>> => from_stateful(StatefulElementBase)
         |_element, _moving| true;
-    AnimatedView: Element<V, Single, AnimatedBehavior<V>> => Stateful(StatefulElementBase)
+    AnimatedView: Element<V, Single, AnimatedBehavior<V>> => from_stateful(StatefulElementBase)
         |_element, _moving| true;
-    ProxyView: Element<V, Single, ProxyBehavior> => Proxy(ProxyElementBase) |_element, _moving| true;
-    ParentDataView: Element<V, Single, ParentDataBehavior> => Proxy(ProxyElementBase)
+    ProxyView: Element<V, Single, ProxyBehavior> => from_proxy(ProxyElementBase) |_element, _moving| true;
+    ParentDataView: Element<V, Single, ParentDataBehavior> => from_proxy(ProxyElementBase)
         |_element, _moving| true;
-    InheritedView: Element<V, Single, InheritedBehavior<V>> => Inherited(InheritedElementBase)
+    InheritedView: Element<V, Single, InheritedBehavior<V>> => from_inherited(InheritedElementBase)
         |_element, _moving| true;
-    RenderView: Element<V, Variable, RenderBehavior<V>> => RenderVariable(RenderElementBase)
+    RenderView: Element<V, Variable, RenderBehavior<V>> => from_render(RenderElementBase)
         |element, moving| rebox_render_object::<V::Protocol, V::RenderObject>(
             ElementBehavior::render_id(element.behavior()),
             element.core().pipeline_owner(),
             moving,
         );
     StatefulRenderView: Element<V, Variable, StatefulRenderBehavior<V>>
-        => RenderVariable(RenderElementBase)
+        => from_render(RenderElementBase)
         |element, moving| rebox_render_object::<V::Protocol, V::RenderObject>(
             ElementBehavior::render_id(element.behavior()),
             element.core().pipeline_owner(),

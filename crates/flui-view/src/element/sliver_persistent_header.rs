@@ -451,7 +451,7 @@ impl<R: PersistentHeaderRenderObject> View for PersistentHeaderView<R> {
         // Custom behavior (not the generic `RenderBehavior`) so the first build
         // mints, installs and registers the shrink cell and every build reads
         // the published shrink state.
-        crate::element::ElementKind::RenderVariable(Box::new(PersistentHeaderElement::new(
+        crate::element::ElementKind::from_render(Box::new(PersistentHeaderElement::new(
             self,
             PersistentHeaderBehavior::new(),
         )))

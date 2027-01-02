@@ -556,8 +556,8 @@ impl<R: LazyMultiBoxRender> View for SliverMultiBoxAdaptor<R> {
         // generic `RenderBehavior::new()` produced by `impl_render_view!`.
         // This is required so its first build registers the ChildManager, which
         // the generic RenderBehavior does not do. Routes through the
-        // `RenderVariable` variant via the blanket impl below.
-        crate::element::ElementKind::RenderVariable(Box::new(SliverAdaptorElement::<R>::new(
+        // `ElementKind::from_render` constructor via the blanket impl below.
+        crate::element::ElementKind::from_render(Box::new(SliverAdaptorElement::<R>::new(
             std::rc::Rc::clone(&self),
             SliverAdaptorBehavior::<R>::new(&self),
         )))
@@ -566,7 +566,7 @@ impl<R: LazyMultiBoxRender> View for SliverMultiBoxAdaptor<R> {
 
 // `SliverMultiBoxAdaptor<R>` uses a custom adaptor behavior (not the generic
 // `RenderBehavior`), so it needs its own `RenderElementBase` tag to route into
-// `ElementKind::RenderVariable`; the `RenderBehavior` blanket impl in
+// `ElementKind::from_render`; the `RenderBehavior` blanket impl in
 // `element/kind.rs` does not cover this behavior.
 impl<R: LazyMultiBoxRender> crate::element::RenderElementBase for SliverAdaptorElement<R> where
     flui_rendering::storage::RenderNode:
