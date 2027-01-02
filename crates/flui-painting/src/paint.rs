@@ -71,7 +71,9 @@ pub use ktx2::{
 pub use lens::{CornerCurve, GlassLens, LensParts, RimLight};
 pub use local_reach::{LocalReach, ReachStep};
 pub(crate) use path::read_curves;
-pub use path::{ContourMeasure, Path, PathCommand, PathMeasure, PathOp, SvgPathError};
+pub use path::{
+    ContourMeasure, Path, PathCommand, PathMeasure, PathOp, SvgPathError, rrect_perimeter,
+};
 pub use shader::{
     FragmentProgram, FragmentShader, FragmentShaderError, ImageShader, ImageSlot,
     MAX_FRAGMENT_IMAGE_SLOTS, MAX_FRAGMENT_UNIFORM_BYTES, Shader,

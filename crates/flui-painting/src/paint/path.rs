@@ -24,7 +24,7 @@ mod serialized;
 mod shape;
 mod svg;
 
-pub use measure::{ContourMeasure, PathMeasure};
+pub use measure::{ContourMeasure, PathMeasure, rrect_perimeter};
 pub use ops::PathOp;
 pub use svg::SvgPathError;
 pub(crate) use svg::read_curves;
@@ -873,5 +873,27 @@ mod tests {
         assert_eq!(path.compute_bounds(), grown);
         assert_eq!(branched.compute_bounds().right(), 500.0);
         assert_eq!(branched.compute_bounds().bottom(), 600.0);
+    }
+
+    #[test]
+    fn unbuilt_rrect_length_uses_analytic_perimeter_without_building_curves() {
+        let rrect = RRect::from_rect_and_corners(
+            Rect::from_xywh(4.0, 8.0, 120.0, 64.0),
+            flui_foundation::geometry::Radius::new(18.0, 10.0),
+            flui_foundation::geometry::Radius::circular(12.0),
+            flui_foundation::geometry::Radius::new(24.0, 16.0),
+            flui_foundation::geometry::Radius::ZERO,
+        );
+        let unbuilt = Path::from_rrect(rrect).translate(Offset::new(5.0, -3.0));
+        let len = unbuilt.length();
+        assert!(
+            unbuilt.curves.get().is_none(),
+            "Path::length on an unbuilt RRect must not materialize BezPath curves"
+        );
+        let measured = Path::from_rrect(rrect).measure().total_length();
+        assert!(
+            (len - measured).abs() / measured < 1e-4,
+            "analytic length {len} disagreed with PathMeasure {measured}"
+        );
     }
 }

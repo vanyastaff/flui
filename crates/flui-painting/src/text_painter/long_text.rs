@@ -101,6 +101,12 @@ struct LaidAs {
     resolved_style: ResolvedStyle,
     /// The width their lines are broken at.
     max_width: Option<f32>,
+    /// The aligned box width every surviving laid block currently stands in.
+    box_width: f32,
+    /// The maximum `Block::reach` across all blocks at the last committed layout.
+    max_reach: f32,
+    /// Whether the last committed layout contained inline placeholder boxes.
+    had_boxes: bool,
 }
 
 impl LaidAs {
@@ -353,8 +359,14 @@ impl LongTextPainter {
                 language,
                 resolved_style,
                 max_width: most,
+                box_width: least,
+                max_reach: 0.0,
+                had_boxes: false,
             }
         };
+        if !kept {
+            self.blocks.mark_all_dirty();
+        }
 
         let context = &mut *measurement.context;
         let mut shaper = Shaper {
@@ -374,17 +386,41 @@ impl LongTextPainter {
         // the box that the lines measured last ask for, which is the right one
         // unless the widest is new or gone.
         let same_lines = laid_as.max_width == most;
-        let guess = self.widest(least);
-        for (index, block) in self.blocks.all_mut().iter_mut().enumerate() {
-            if !kept && let Some(stale) = block.laid.take() {
-                shaper.room = Some(stale.layout);
+        let fast_partial = kept && same_lines && boxes.is_empty() && !laid_as.had_boxes;
+        let (guess, max_reach, box_width) = if fast_partial {
+            let unlaid = self.blocks.unlaid_range();
+            let surviving_reach = if self.blocks.dropped_reach() < laid_as.max_reach {
+                laid_as.max_reach
+            } else {
+                self.widest(0.0)
+            };
+            let guess = surviving_reach.max(least);
+            let mut new_reach = 0.0_f32;
+            if !unlaid.is_empty() {
+                self.blocks.note_dirty_from(unlaid.start);
+                for index in unlaid {
+                    let block = &mut self.blocks.all_mut()[index];
+                    shaper.bring(context, block, (guess, most), index == last)?;
+                    new_reach = new_reach.max(block.reach());
+                }
             }
-            if same_lines && shaper.has_its_boxes(block) {
-                continue;
+            let max_reach = surviving_reach.max(new_reach);
+            (guess, max_reach, max_reach.max(least))
+        } else {
+            self.blocks.note_dirty_from(0);
+            let guess = self.widest(least);
+            for (index, block) in self.blocks.all_mut().iter_mut().enumerate() {
+                if !kept && let Some(stale) = block.laid.take() {
+                    shaper.room = Some(stale.layout);
+                }
+                if same_lines && shaper.has_its_boxes(block) {
+                    continue;
+                }
+                shaper.bring(context, block, (guess, most), index == last)?;
             }
-            shaper.bring(context, block, (guess, most), index == last)?;
-        }
-        let box_width = self.widest(least);
+            let max_reach = self.widest(0.0);
+            (guess, max_reach, max_reach.max(least))
+        };
         // A block that is in this box already stays as it is, and so do all whose
         // lines no box places.
         let placed = self
@@ -394,14 +430,28 @@ impl LongTextPainter {
             .find_map(|block| block.laid.as_ref())
             .is_some_and(|laid| laid.layout.is_placed_in_box());
         if placed {
-            for (index, block) in self.blocks.all_mut().iter_mut().enumerate() {
-                shaper.bring(context, block, (box_width, most), index == last)?;
-                block.place_read_lines();
+            if fast_partial
+                && box_width.to_bits() == laid_as.box_width.to_bits()
+                && box_width.to_bits() == guess.to_bits()
+            {
+                let unlaid = self.blocks.unlaid_range();
+                for block in &mut self.blocks.all_mut()[unlaid] {
+                    block.place_read_lines();
+                }
+            } else {
+                self.blocks.note_dirty_from(0);
+                for (index, block) in self.blocks.all_mut().iter_mut().enumerate() {
+                    shaper.bring(context, block, (box_width, most), index == last)?;
+                    block.place_read_lines();
+                }
             }
         }
         self.blocks.place();
 
         laid_as.max_width = most;
+        laid_as.box_width = box_width;
+        laid_as.max_reach = max_reach;
+        laid_as.had_boxes = !boxes.is_empty();
         let size = Size::new(
             text_width(f64::from(box_width), min_width),
             self.blocks.all()[last].bottom(),

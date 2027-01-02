@@ -9,7 +9,7 @@ use flui_foundation::geometry::{Point, RRect, Radius, Rect};
 
 use super::resolved_border::{ResolvedBorder, ResolvedSide};
 use crate::canvas::Canvas;
-use crate::paint::{Clip, ClipOp, Paint, Path, Shader, StrokeCap};
+use crate::paint::{Clip, ClipOp, Paint, Path, Shader, StrokeCap, rrect_perimeter};
 use crate::styling::{BorderStyle, Color};
 
 /// A line narrower than this has dashes three widths long and not two, by which a hairline does
@@ -107,7 +107,7 @@ pub(super) fn paint_broken_border(
     let is_round = lines.corners.iter().all(|corner| corner.is_round());
     if let Some(side) = border.uniform_side().filter(|_| is_round) {
         let ring = lines.ring();
-        let length = Path::from_rrect(ring).measure().total_length();
+        let length = rrect_perimeter(ring);
         canvas.draw_rrect(ring, &ring_paint(side, length, shader));
     } else {
         for (index, side) in lines.sides.into_iter().enumerate() {
@@ -326,7 +326,7 @@ impl SideLines {
             let cut = self.end_a_curve_passes(index);
             // What the cut hides is no part of the line the dashes are fitted to.
             let hidden = cut.map_or(0.0, |(_, past)| past);
-            let length = path.measure().total_length() - hidden;
+            let length = path.length() - hidden;
             let mut paint = broken(stroke, style, length, ends);
             if to.is_round()
                 && let Some(dashes) = &mut paint.dash_pattern

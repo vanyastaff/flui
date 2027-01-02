@@ -115,6 +115,115 @@ const _: () = assert!(size_of::<TransformId>() == size_of::<usize>());
 const _: () = assert!(size_of::<DrawOp>() <= 64);
 const _: () = assert!(size_of::<RecordedOp>() <= 72);
 const _: () = assert!(size_of::<StoredPayload>() <= 152);
+const _: () = assert!(size_of::<CachedBounds>() == size_of::<Option<Rect<f64>>>());
+
+/// Bitmask of command-stream properties maintained in `O(1)` as commands are
+/// recorded, appended, refilled, or cleared.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SummaryFlags(u8);
+
+impl SummaryFlags {
+    const SCOPES_REPLAY: u8 = 1 << 0;
+    const HOLDS_CALLERS_VALUE: u8 = 1 << 1;
+    const HAS_PHYSICAL_REACH: u8 = 1 << 2;
+    const READS_DESTINATION: u8 = 1 << 3;
+    const HAS_TEXTURE: u8 = 1 << 4;
+    const HAS_SPATIAL: u8 = 1 << 5;
+    const HAS_NATIVE_VIEW: u8 = 1 << 6;
+
+    #[inline]
+    const fn contains(self, mask: u8) -> bool {
+        (self.0 & mask) != 0
+    }
+
+    #[inline]
+    fn insert(&mut self, mask: u8) {
+        self.0 |= mask;
+    }
+
+    #[inline]
+    fn union(&mut self, other: Self) {
+        self.0 |= other.0;
+    }
+
+    fn of_op(op: &DrawOp, payloads: &[StoredPayload]) -> Self {
+        let mut bits = 0_u8;
+        if op.scopes_replay() {
+            bits |= Self::SCOPES_REPLAY;
+        }
+        if op.holds_callers_value() {
+            bits |= Self::HOLDS_CALLERS_VALUE;
+        }
+        match op {
+            DrawOp::Texture { .. } => bits |= Self::HAS_TEXTURE,
+            DrawOp::Spatial { .. } => bits |= Self::HAS_SPATIAL,
+            DrawOp::NativeView { .. } => bits |= Self::HAS_NATIVE_VIEW,
+            DrawOp::LineMesh { lines, .. }
+                if payload::resolve(payloads, *lines)
+                    .stroke
+                    .width
+                    .physical_reach()
+                    > 0.0 =>
+            {
+                bits |= Self::HAS_PHYSICAL_REACH;
+            }
+            _ => {}
+        }
+        let command = DrawCommand {
+            transform: IDENTITY,
+            op,
+            payloads,
+        };
+        if command.reads_destination() {
+            bits |= Self::READS_DESTINATION;
+        }
+        Self(bits)
+    }
+}
+
+/// Cached `Option<Rect<f64>>` bounds paired with [`SummaryFlags`] inside the
+/// existing 7-byte alignment padding of `Option<Rect<f64>>`, keeping
+/// `size_of::<DisplayList>()` unchanged.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct CachedBounds {
+    rect: Rect<f64>,
+    has_bounds: bool,
+    flags: SummaryFlags,
+}
+
+impl CachedBounds {
+    #[inline]
+    const fn get(&self) -> Option<Rect<f64>> {
+        if self.has_bounds {
+            Some(self.rect)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn clear_bounds(&mut self) {
+        self.rect = Rect::ZERO;
+        self.has_bounds = false;
+    }
+
+    #[inline]
+    fn accumulate(&mut self, cmd_bounds: Rect<f64>) {
+        self.rect = if self.has_bounds {
+            self.rect.union(&cmd_bounds)
+        } else {
+            self.has_bounds = true;
+            cmd_bounds
+        };
+    }
+
+    #[inline]
+    fn take_bounds(&mut self) -> Option<Rect<f64>> {
+        let out = self.get();
+        self.clear_bounds();
+        out
+    }
+}
 
 /// A recorded sequence of drawing commands.
 ///
@@ -147,17 +256,18 @@ pub struct DisplayList {
     spare_cold: Option<Box<SpareColdPayloads>>,
 
     /// Cached union of every command that contributes bounds, or
-    /// `None` while no command has contributed one yet.
+    /// `None` while no command has contributed one yet, packed with
+    /// [`SummaryFlags`] in its trailing padding.
     ///
     /// `None` and "an empty rect" are different states, and collapsing
     /// them is a bug: a list whose first bounds-carrying command sits at
     /// (100, 100) must not report a rect reaching back to the origin just
     /// because a clip or a `Save` was recorded ahead of it. Seeding is
-    /// therefore keyed on this being `None` — never on `commands` being
+    /// therefore keyed on `has_bounds` being `false`, never on `commands` being
     /// empty, which asks a different question, and never on the rect
     /// comparing equal to `Rect::ZERO`, which a degenerate command can
     /// legitimately produce.
-    pub(crate) bounds: Option<Rect<f64>>,
+    pub(crate) bounds: CachedBounds,
 
     /// Cached conservative extent of every pixel the list can change, or
     /// `None` while no command has drawn anything — see
@@ -184,18 +294,7 @@ pub struct DisplayList {
     pub(crate) refused: RefusedOps,
 }
 
-/// Folds one command's bounds into an accumulating union: the one place that
-/// decides whether a rect *seeds* the union or *joins* it, shared by
-/// [`DisplayList::account`], [`DisplayList::note`] and [`DisplayList::append`].
-fn accumulate_bounds(acc: &mut Option<Rect<f64>>, cmd_bounds: Rect<f64>) {
-    *acc = Some(match *acc {
-        Some(current) => current.union(&cmd_bounds),
-        None => cmd_bounds,
-    });
-}
-
-/// Folds one command's damage extent into an accumulating one; the
-/// counterpart of [`accumulate_bounds`] for [`DisplayList::damage_extent`].
+/// Folds one command's damage extent into an accumulating one.
 fn accumulate_damage(acc: &mut Option<DamageExtent>, extent: DamageExtent) {
     *acc = Some(match *acc {
         Some(current) => current.union(extent),
@@ -210,7 +309,8 @@ impl Inspect for DisplayList {
 
     fn inspect(&self, out: &mut Fields<'_>) {
         out.field("commands", &self.commands.len());
-        out.field("bounds", &self.bounds).unit(Unit::LogicalPx);
+        out.field("bounds", &self.bounds.get())
+            .unit(Unit::LogicalPx);
         // Printed only when something was refused or dropped, so a clean list
         // reads as before.
         if !self.refused.is_empty() {
@@ -231,7 +331,7 @@ impl DisplayList {
             commands: SmallVec::new(),
             payloads: Vec::new(),
             spare_cold: None,
-            bounds: None,
+            bounds: CachedBounds::default(),
             damage: None,
             volatile: None,
             of_screen_width: None,
@@ -247,7 +347,7 @@ impl DisplayList {
     /// there leaves the list its fresh empty buffers and drops what still
     /// stands as the taken ones unwind.
     pub fn clear(&mut self) {
-        self.bounds = None;
+        self.bounds = CachedBounds::default();
         self.damage = None;
         self.volatile = None;
         self.of_screen_width = None;
@@ -266,11 +366,12 @@ impl DisplayList {
     /// Whether dropping the list can run a caller's code: it holds a paragraph, whose font
     /// bytes may be a caller's `Arc<dyn AsRef<[u8]>>`, or a scene, whose materials hold lists
     /// recorded elsewhere.
+    #[inline]
     #[must_use]
     pub fn holds_callers_value(&self) -> bool {
-        self.commands
-            .iter()
-            .any(|command| command.op.holds_callers_value())
+        self.bounds
+            .flags
+            .contains(SummaryFlags::HOLDS_CALLERS_VALUE)
     }
 
     /// Whether every value of a caller's the list holds ([`Self::holds_callers_value`]) is one
@@ -278,6 +379,9 @@ impl DisplayList {
     /// caller's code. A scene is told apart always, as its lists may be another recording.
     #[must_use]
     pub fn shares_callers_values(&self, kept: &Self) -> bool {
+        if !self.holds_callers_value() {
+            return true;
+        }
         self.commands.iter().enumerate().all(|(at, command)| {
             !command.op.holds_callers_value()
                 || kept
@@ -285,6 +389,31 @@ impl DisplayList {
                     .get(at)
                     .is_some_and(|kept| command.op.shares_paragraph(&kept.op))
         })
+    }
+
+    /// Whether replaying this list blends any command with what is under it by a mode that reads
+    /// the destination beyond the source's own coverage (ADR-0304 §6).
+    #[inline]
+    #[must_use]
+    pub fn reads_destination(&self) -> bool {
+        self.bounds.flags.contains(SummaryFlags::READS_DESTINATION)
+    }
+
+    /// Whether this list records an external texture or a 3D spatial surface whose materials may
+    /// reference external textures.
+    #[inline]
+    #[must_use]
+    pub fn may_draw_textures(&self) -> bool {
+        self.bounds
+            .flags
+            .contains(SummaryFlags::HAS_TEXTURE | SummaryFlags::HAS_SPATIAL)
+    }
+
+    /// Whether this list records at least one `DrawOp::NativeView`.
+    #[inline]
+    #[must_use]
+    pub fn draws_native_view(&self) -> bool {
+        self.bounds.flags.contains(SummaryFlags::HAS_NATIVE_VIEW)
     }
 
     /// Takes the buffers of `emptied` that have more room than this list's: a list whose one
@@ -391,7 +520,7 @@ impl DisplayList {
     /// which is a different answer from an empty rect at the origin.
     #[must_use]
     pub fn bounds(&self) -> Option<Rect<f64>> {
-        self.bounds
+        self.bounds.get()
     }
 
     /// A conservative extent of every pixel replaying this list can change,
@@ -427,6 +556,9 @@ impl DisplayList {
     /// the pixel a smooth edge takes.
     #[must_use]
     pub fn physical_reach(&self) -> f64 {
+        if !self.bounds.flags.contains(SummaryFlags::HAS_PHYSICAL_REACH) {
+            return 0.0;
+        }
         let reaches = self.payloads.iter().map(|entry| match entry {
             StoredPayload::Lines(lines) => lines.read().stroke.width.physical_reach(),
             _ => 0.0,
@@ -480,6 +612,9 @@ impl DisplayList {
     /// (`align(16)` from `SmallVec<[Matrix4; 1]>`) gains zero padding bytes.
     #[must_use]
     pub fn surface_depth(&self) -> u8 {
+        if !self.bounds.flags.contains(SummaryFlags::HAS_SPATIAL) {
+            return 0;
+        }
         self.payloads
             .iter()
             .map(|entry| match entry {
@@ -599,7 +734,7 @@ impl DisplayList {
         bounds: Rect<f64>,
         extent: DamageExtent,
     ) {
-        accumulate_bounds(&mut self.bounds, ctm.transform_rect(&bounds));
+        self.bounds.accumulate(ctm.transform_rect(&bounds));
         self.note_extent(ctm, clip, extent);
     }
 
@@ -614,6 +749,7 @@ impl DisplayList {
     /// with them. They are balanced.
     pub(crate) fn isolate_from(&mut self, first: usize) {
         self.make_room(2);
+        self.bounds.flags.insert(SummaryFlags::SCOPES_REPLAY);
         self.commands.insert(
             first,
             RecordedOp {
@@ -650,7 +786,7 @@ impl DisplayList {
             payloads: &self.payloads,
         };
         if let Some(bounds) = command.bounds() {
-            accumulate_bounds(&mut self.bounds, bounds);
+            self.bounds.accumulate(bounds);
         }
         if let Some(extent) = command.damage_extent().and_then(|extent| clip.cut(extent)) {
             accumulate_damage(&mut self.damage, extent);
@@ -687,6 +823,9 @@ impl DisplayList {
             }
             TransformId(NonZeroUsize::new(self.transforms.len()))
         };
+        self.bounds
+            .flags
+            .union(SummaryFlags::of_op(&op, &self.payloads));
         self.make_room(1);
         self.commands.push(RecordedOp { transform, op });
     }
@@ -716,7 +855,7 @@ impl DisplayList {
         }
         self.clear();
         self.refused = std::mem::take(&mut recording.refused);
-        self.bounds = recording.bounds.take();
+        self.bounds = std::mem::take(&mut recording.bounds);
         self.damage = recording.damage.take();
         self.volatile = recording.volatile.take();
         self.of_screen_width = recording.of_screen_width.take();
@@ -753,8 +892,9 @@ impl DisplayList {
     pub fn append(&mut self, other: &mut Self) {
         let refused = std::mem::take(&mut other.refused);
         self.refused = self.refused.saturating_add(refused);
+        let flags = std::mem::take(&mut other.bounds.flags);
         let (bounds, damage, volatile, of_screen_width) = (
-            other.bounds.take(),
+            other.bounds.take_bounds(),
             other.damage.take(),
             other.volatile.take(),
             other.of_screen_width.take(),
@@ -764,9 +904,15 @@ impl DisplayList {
             std::mem::swap(&mut self.commands, &mut other.commands);
             std::mem::swap(&mut self.payloads, &mut other.payloads);
             std::mem::swap(&mut self.spare_cold, &mut other.spare_cold);
-            (self.bounds, self.damage, self.volatile) = (bounds, damage, volatile);
+            self.bounds = CachedBounds::default();
+            if let Some(rect) = bounds {
+                self.bounds.accumulate(rect);
+            }
+            self.bounds.flags = flags;
+            (self.damage, self.volatile) = (damage, volatile);
             self.of_screen_width = of_screen_width;
         } else if !other.commands.is_empty() {
+            self.bounds.flags.union(flags);
             let offset = self.transforms.len();
             let payload_offset = self.payloads.len();
             self.transforms.append(&mut other.transforms);
@@ -785,7 +931,7 @@ impl DisplayList {
                     }));
             }
             if let Some(bounds) = bounds {
-                accumulate_bounds(&mut self.bounds, bounds);
+                self.bounds.accumulate(bounds);
             }
             if let Some(damage) = damage {
                 accumulate_damage(&mut self.damage, damage);
@@ -811,7 +957,7 @@ impl DisplayList {
     /// refused is empty. The caller must provide balanced save/restore
     /// commands within the run.
     pub fn append_isolated(&mut self, run: &mut Self) {
-        let scoped = (run.commands.iter()).any(|recorded| recorded.op.scopes_replay());
+        let scoped = run.bounds.flags.contains(SummaryFlags::SCOPES_REPLAY);
         if !scoped {
             self.append(run);
         } else if self.commands.is_empty() {
@@ -960,5 +1106,75 @@ mod tests {
                 "{held} commands and {appended} appended"
             );
         }
+    }
+
+    #[test]
+    fn summary_flags_stay_exact_across_record_append_refill_and_clear() {
+        use flui_foundation::geometry::Rect;
+        use flui_foundation::{IdMint, NativeViewId};
+
+        use crate::paint::{BlendMode, FilterQuality, Paint, TextureId};
+        use crate::styling::Color;
+        use crate::{Canvas, LineMesh, LineWidth};
+
+        let mut plain_canvas = Canvas::new();
+        plain_canvas.draw_rect(
+            Rect::from_xywh(0.0, 0.0, 20.0, 10.0),
+            &Paint::fill(Color::RED),
+        );
+        let mut plain = plain_canvas.finish();
+        assert!(!plain.holds_callers_value());
+        assert!(!plain.reads_destination());
+        assert_eq!(plain.physical_reach(), 0.0);
+        assert!(!plain.may_draw_textures());
+        assert!(!plain.draws_native_view());
+        assert_eq!(plain.surface_depth(), 0);
+
+        let mut special_canvas = Canvas::new();
+        special_canvas.draw_rect(
+            Rect::from_xywh(0.0, 0.0, 10.0, 10.0),
+            &Paint::fill(Color::BLUE).with_blend_mode(BlendMode::Multiply),
+        );
+        let mesh = LineMesh::builder()
+            .line([[0.0, 0.0], [10.0, 10.0]])
+            .finish()
+            .expect("valid 2-point line mesh");
+        special_canvas.draw_line_mesh(&mesh, LineWidth::Physical(2.0), Color::WHITE);
+        special_canvas.draw_texture(
+            TextureId::new(7),
+            Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
+            None,
+            FilterQuality::Low,
+            1.0,
+        );
+        let view_id: NativeViewId = IdMint::new().next().expect("fresh native view id");
+        special_canvas.draw_native_view(view_id, Rect::from_xywh(0.0, 0.0, 4.0, 4.0));
+        let mut special = special_canvas.finish();
+        assert!(special.reads_destination());
+        assert!(special.physical_reach() > 0.0);
+        assert!(special.may_draw_textures());
+        assert!(special.draws_native_view());
+
+        plain.append_isolated(&mut special);
+        assert!(special.is_empty());
+        assert!(!special.reads_destination());
+        assert_eq!(special.physical_reach(), 0.0);
+        assert!(plain.reads_destination());
+        assert!(plain.physical_reach() > 0.0);
+        assert!(plain.may_draw_textures());
+        assert!(plain.draws_native_view());
+
+        let mut target = DisplayList::new();
+        target.refill(&mut plain);
+        assert!(target.reads_destination());
+        assert!(target.physical_reach() > 0.0);
+        assert!(target.may_draw_textures());
+        assert!(target.draws_native_view());
+
+        target.clear();
+        assert!(!target.reads_destination());
+        assert_eq!(target.physical_reach(), 0.0);
+        assert!(!target.may_draw_textures());
+        assert!(!target.draws_native_view());
     }
 }

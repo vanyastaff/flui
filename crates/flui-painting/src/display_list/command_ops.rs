@@ -134,6 +134,54 @@ impl DrawCommand<'_> {
             .local_bounds(self.payloads)
             .map(|local| self.transform.transform_rect(&local))
     }
+
+    /// Whether replaying this command blends with what is under it by a mode
+    /// that reads the destination beyond the source's own coverage (ADR-0304 §6).
+    pub(crate) fn reads_destination(&self) -> bool {
+        let paint = |paint: &crate::paint::Paint| paint.blend_mode.is_advanced();
+        match self.op {
+            DrawOp::Line { paint: p, .. }
+            | DrawOp::Rect { paint: p, .. }
+            | DrawOp::RRect { paint: p, .. }
+            | DrawOp::RSuperellipse { paint: p, .. }
+            | DrawOp::Circle { paint: p, .. }
+            | DrawOp::Oval { paint: p, .. }
+            | DrawOp::Path { paint: p, .. }
+            | DrawOp::Arc { paint: p, .. }
+            | DrawOp::DRRect { paint: p, .. }
+            | DrawOp::Points { paint: p, .. }
+            | DrawOp::Vertices { paint: p, .. }
+            | DrawOp::MeshGradient { paint: p, .. }
+            | DrawOp::Paint { paint: p }
+            | DrawOp::SaveLayer { paint: p, .. } => paint(p),
+            DrawOp::Image { paint: p, .. }
+            | DrawOp::ImageRegion { paint: p, .. }
+            | DrawOp::ImageRepeat { paint: p, .. }
+            | DrawOp::ImageNineSlice { paint: p, .. }
+            | DrawOp::ImageFiltered { paint: p, .. } => p.as_deref().is_some_and(paint),
+            DrawOp::Color { blend_mode, .. } => blend_mode.is_advanced(),
+            DrawOp::Atlas {
+                atlas, paint: p, ..
+            } => self.payload(*atlas).blend_mode.is_advanced() || p.as_deref().is_some_and(paint),
+            DrawOp::ClipRect { .. }
+            | DrawOp::ClipRRect { .. }
+            | DrawOp::ClipRSuperellipse { .. }
+            | DrawOp::ClipPath { .. }
+            | DrawOp::Paragraph { .. }
+            | DrawOp::ParagraphShadow { .. }
+            | DrawOp::Texture { .. }
+            | DrawOp::NativeView { .. }
+            | DrawOp::Spatial { .. }
+            | DrawOp::Shadow { .. }
+            | DrawOp::BoxShadow { .. }
+            | DrawOp::Border { .. }
+            | DrawOp::LineMesh { .. }
+            | DrawOp::AreaMesh { .. }
+            | DrawOp::RestoreLayer
+            | DrawOp::Save
+            | DrawOp::Restore => false,
+        }
+    }
 }
 
 /// Smallest-enclosing axis-aligned box of a point set, `None` when empty.

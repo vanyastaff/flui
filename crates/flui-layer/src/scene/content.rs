@@ -1,10 +1,10 @@
 //! What one boundary paints (ADR-0304 §2).
 
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use flui_foundation::geometry::{Matrix4, Rect};
 use flui_foundation::{NativeViewId, PopupId, RenderId};
-use flui_painting::paint::Paint;
 use flui_painting::paint::TextureId;
 use flui_painting::{DisplayList, DrawOp};
 use smallvec::SmallVec;
@@ -24,21 +24,33 @@ mod entries;
 mod layers;
 
 /// An entry's position in its boundary's paint-order stream.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct EntryIndex(u32);
+///
+/// Stored 1-biased in [`NonZeroU32`] so `Option<EntryIndex>` occupies 4 bytes
+/// and [`Entry`] shrinks from 32 bytes to 24 bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct EntryIndex(NonZeroU32);
+
+const _: () = assert!(size_of::<Option<EntryIndex>>() == size_of::<u32>());
+
+impl std::fmt::Debug for EntryIndex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("EntryIndex").field(&self.get()).finish()
+    }
+}
 
 impl EntryIndex {
     pub(crate) fn at(position: usize) -> Self {
-        Self(u32::try_from(position).expect(
-            "BUG: a boundary's entries are indexed by u32; 2^32 entries never fit in memory",
-        ))
+        Self::try_from(position).expect(
+            "BUG: a boundary's entries are indexed by NonZeroU32; 2^32 - 1 entries never fit in memory",
+        )
     }
 
     /// The position in [`BoundaryContent::entries`].
+    #[inline]
     #[must_use]
     pub fn get(self) -> usize {
         // u32 to usize widens on every target FLUI builds for.
-        self.0 as usize
+        (self.0.get() - 1) as usize
     }
 
     /// Where the entry stands once the entries `gone`, in ascending order and it not among them,
@@ -54,7 +66,14 @@ impl TryFrom<usize> for EntryIndex {
 
     /// The entry at `position` of [`BoundaryContent::entries`].
     fn try_from(position: usize) -> Result<Self, Self::Error> {
-        u32::try_from(position).map(Self)
+        match position
+            .checked_add(1)
+            .and_then(|biased| u32::try_from(biased).ok())
+            .and_then(NonZeroU32::new)
+        {
+            Some(nz) => Ok(Self(nz)),
+            None => NonZeroU32::try_from(0).map(Self),
+        }
     }
 }
 
@@ -171,22 +190,22 @@ impl Chunk {
             },
         };
         self.physical_reach = commands.physical_reach();
+        self.reads_destination = commands.reads_destination();
         self.textures.clear();
         self.native_views.clear();
-        let mut visited_lists = rustc_hash::FxHashSet::default();
-        let mut destination = false;
-        for command in &self.commands {
-            collect_command_textures(&command, &mut self.textures, &mut visited_lists);
-            if let DrawOp::NativeView { view, dst } = *command.op {
-                self.native_views.push(DrawnNativeView {
-                    view,
-                    dst,
-                    transform: *command.transform,
-                });
+        if commands.may_draw_textures() || commands.draws_native_view() {
+            let mut visited_lists = rustc_hash::FxHashSet::default();
+            for command in commands {
+                collect_command_textures(&command, &mut self.textures, &mut visited_lists);
+                if let DrawOp::NativeView { view, dst } = *command.op {
+                    self.native_views.push(DrawnNativeView {
+                        view,
+                        dst,
+                        transform: *command.transform,
+                    });
+                }
             }
-            destination |= reads_destination(command);
         }
-        self.reads_destination = destination;
     }
 
     /// Whether a command blends by a mode that reads the pixels under it, so
@@ -360,6 +379,9 @@ impl Entry {
         }
     }
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Entry>() == 24);
 
 /// Whether a link's user publishes the anchor or positions against it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1911,53 +1933,5 @@ impl ContentBuilder {
         }
         self.entries.push(entry(self.open.last().copied()));
         index
-    }
-}
-
-/// Whether `op` blends with what is under it by a mode that reads the
-/// destination beyond the source's own coverage (ADR-0304 §6).
-fn reads_destination(command: flui_painting::DrawCommand<'_>) -> bool {
-    let paint = |paint: &Paint| paint.blend_mode.is_advanced();
-    match command.op {
-        DrawOp::Line { paint: p, .. }
-        | DrawOp::Rect { paint: p, .. }
-        | DrawOp::RRect { paint: p, .. }
-        | DrawOp::RSuperellipse { paint: p, .. }
-        | DrawOp::Circle { paint: p, .. }
-        | DrawOp::Oval { paint: p, .. }
-        | DrawOp::Path { paint: p, .. }
-        | DrawOp::Arc { paint: p, .. }
-        | DrawOp::DRRect { paint: p, .. }
-        | DrawOp::Points { paint: p, .. }
-        | DrawOp::Vertices { paint: p, .. }
-        | DrawOp::MeshGradient { paint: p, .. }
-        | DrawOp::Paint { paint: p }
-        | DrawOp::SaveLayer { paint: p, .. } => paint(p),
-        DrawOp::Image { paint: p, .. }
-        | DrawOp::ImageRegion { paint: p, .. }
-        | DrawOp::ImageRepeat { paint: p, .. }
-        | DrawOp::ImageNineSlice { paint: p, .. }
-        | DrawOp::ImageFiltered { paint: p, .. } => p.as_deref().is_some_and(paint),
-        DrawOp::Color { blend_mode, .. } => blend_mode.is_advanced(),
-        DrawOp::Atlas {
-            atlas, paint: p, ..
-        } => command.payload(*atlas).blend_mode.is_advanced() || p.as_deref().is_some_and(paint),
-        DrawOp::ClipRect { .. }
-        | DrawOp::ClipRRect { .. }
-        | DrawOp::ClipRSuperellipse { .. }
-        | DrawOp::ClipPath { .. }
-        | DrawOp::Paragraph { .. }
-        | DrawOp::ParagraphShadow { .. }
-        | DrawOp::Texture { .. }
-        | DrawOp::NativeView { .. }
-        | DrawOp::Spatial { .. }
-        | DrawOp::Shadow { .. }
-        | DrawOp::BoxShadow { .. }
-        | DrawOp::Border { .. }
-        | DrawOp::LineMesh { .. }
-        | DrawOp::AreaMesh { .. }
-        | DrawOp::RestoreLayer
-        | DrawOp::Save
-        | DrawOp::Restore => false,
     }
 }

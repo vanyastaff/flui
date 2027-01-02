@@ -1,7 +1,10 @@
 //! The segments a stroke traces, measured by arc length and cut into parts.
 
+use flui_foundation::geometry::RRect;
 use kurbo::{Affine, ParamCurve, ParamCurveArclen, PathEl};
 
+use super::measure::rrect_perimeter;
+use super::shape::ShapeHint;
 use super::{CURVE_TOLERANCE, Path};
 
 /// One segment a stroke traces, with its place in its contour.
@@ -231,11 +234,41 @@ impl Path {
         if !self.is_finite() {
             return 0.0;
         }
-        let length: f64 = self
-            .segments()
-            .iter()
-            .map(|segment| segment_length(segment.curve))
-            .sum();
+        if self.curves.get().is_none() {
+            match self.shape() {
+                ShapeHint::None => return 0.0,
+                ShapeHint::Rect(rect) => return rrect_perimeter(RRect::from_rect(rect)),
+                ShapeHint::RRect(rrect) => return rrect_perimeter(rrect),
+                ShapeHint::Oval(_) | ShapeHint::RSuperellipse(_) => {}
+            }
+        }
+        let mut length = 0.0;
+        let mut contour_start = kurbo::Point::ZERO;
+        let mut pen = kurbo::Point::ZERO;
+        for element in self.geometry().elements() {
+            let curve = match *element {
+                PathEl::MoveTo(p) => {
+                    contour_start = p;
+                    pen = p;
+                    continue;
+                }
+                PathEl::LineTo(p) => kurbo::PathSeg::Line(kurbo::Line::new(pen, p)),
+                PathEl::QuadTo(c, p) => kurbo::PathSeg::Quad(kurbo::QuadBez::new(pen, c, p)),
+                PathEl::CurveTo(c1, c2, p) => {
+                    kurbo::PathSeg::Cubic(kurbo::CubicBez::new(pen, c1, c2, p))
+                }
+                PathEl::ClosePath => {
+                    let line = kurbo::Line::new(pen, contour_start);
+                    pen = contour_start;
+                    if line.p0 == line.p1 {
+                        continue;
+                    }
+                    kurbo::PathSeg::Line(line)
+                }
+            };
+            pen = curve.end();
+            length += segment_length(curve);
+        }
         if length.is_finite() { length } else { 0.0 }
     }
 

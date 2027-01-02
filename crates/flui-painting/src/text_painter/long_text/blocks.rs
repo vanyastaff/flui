@@ -243,30 +243,62 @@ impl Block {
 /// (see [`Extent::fits`]), so there are fewer than twice as many as in a text freshly
 /// cut.
 #[derive(Debug)]
-pub(super) struct Blocks(Vec<Block>);
+pub(super) struct Blocks {
+    entries: Vec<Block>,
+    /// Earliest block index whose line/vertical placement may have shifted since the last [`Self::place`].
+    dirty_from: usize,
+    /// Half-open block range covering every block inserted by edits since the last full/partial layout.
+    unlaid: Range<usize>,
+    /// Maximum `reach` among blocks spliced out since the last committed layout.
+    dropped_reach: f32,
+}
 
 impl Blocks {
     pub(super) fn of(text: &str) -> Self {
         let mut start = 0;
-        let mut blocks: Vec<Block> = cut(text)
+        let mut entries: Vec<Block> = cut(text)
             .map(|extent| {
                 let block = Block::new(start, extent);
                 start += extent.len;
                 block
             })
             .collect();
-        if blocks.is_empty() {
-            blocks.push(Block::new(0, Extent::default()));
+        if entries.is_empty() {
+            entries.push(Block::new(0, Extent::default()));
         }
-        Self(blocks)
+        let len = entries.len();
+        Self {
+            entries,
+            dirty_from: 0,
+            unlaid: 0..len,
+            dropped_reach: 0.0,
+        }
     }
 
     pub(super) fn all(&self) -> &[Block] {
-        &self.0
+        &self.entries
     }
 
     pub(super) fn all_mut(&mut self) -> &mut [Block] {
-        &mut self.0
+        &mut self.entries
+    }
+
+    pub(super) fn unlaid_range(&self) -> Range<usize> {
+        self.unlaid.clone()
+    }
+
+    pub(super) fn dropped_reach(&self) -> f32 {
+        self.dropped_reach
+    }
+
+    pub(super) fn note_dirty_from(&mut self, index: usize) {
+        self.dirty_from = self.dirty_from.min(index);
+    }
+
+    pub(super) fn mark_all_dirty(&mut self) {
+        self.dirty_from = 0;
+        self.unlaid = 0..self.entries.len();
+        self.dropped_reach = f32::INFINITY;
     }
 
     /// Cuts again what `edit`, which made `text` of the text these are the blocks
@@ -280,21 +312,21 @@ impl Blocks {
         let mut first = self.holding(removed.start);
         // What the edit puts first may go on with the break the block before ends
         // in: a LF after a CR.
-        if !starts_paragraph(text, self.0[first].start) {
+        if !starts_paragraph(text, self.entries[first].start) {
             first -= 1;
         }
         // A block that starts where the edit ends is touched only if no paragraph
         // starts there any more. The empty block of an empty text always is: it
         // stands for text only while there is none.
         let mut end = self.holding(removed.end);
-        if self.0[end].start != removed.end
-            || self.0[end].extent.len == 0
+        if self.entries[end].start != removed.end
+            || self.entries[end].extent.len == 0
             || !starts_paragraph(text, edit_end)
         {
             end += 1;
         }
-        let from = self.0[first].start;
-        let to = self.0[first..end]
+        let from = self.entries[first].start;
+        let to = self.entries[first..end]
             .last()
             .map_or(from, |block| block.text().end);
         let to = to - removed.len() + inserted;
@@ -302,8 +334,8 @@ impl Blocks {
         // Two neighbours that one block can hold become one, so edits leave no
         // trail of small blocks.
         let mut blocks: SmallVec<[Extent; 4]> = cut(&text[from..to]).collect();
-        let before = first.checked_sub(1).map(|index| self.0[index].extent);
-        let after = self.0.get(end).map(|block| block.extent);
+        let before = first.checked_sub(1).map(|index| self.entries[index].extent);
+        let after = self.entries.get(end).map(|block| block.extent);
         if let (Some(before), Some(head)) = (before, blocks.first_mut())
             && before.and(*head).fits()
         {
@@ -327,47 +359,83 @@ impl Blocks {
             blocks.push(Extent::default());
         }
 
-        let mut start = self.0[first].start;
+        let mut start = self.entries[first].start;
         let count = blocks.len();
+        let old_count = end - first;
+        self.dirty_from = self.dirty_from.min(first);
+        self.unlaid = if self.unlaid.is_empty() {
+            first..first + count
+        } else {
+            let new_start = first.min(self.unlaid.start);
+            let rebased_end = if self.unlaid.end <= end {
+                first + count
+            } else {
+                self.unlaid.end + count - old_count
+            };
+            new_start..(first + count).max(rebased_end)
+        };
+
         let blocks = blocks.into_iter().map(|extent| {
             let block = Block::new(start, extent);
             start += extent.len;
             block
         });
+        let mut dropped_reach = self.dropped_reach;
         let dropped = self
-            .0
+            .entries
             .splice(first..end, blocks)
+            .inspect(|block| {
+                dropped_reach = dropped_reach.max(block.reach);
+            })
             .filter_map(|block| block.laid)
             .last();
-        for block in &mut self.0[first + count..] {
+        self.dropped_reach = dropped_reach;
+        for block in &mut self.entries[first + count..] {
             block.start = block.start - removed.len() + inserted;
         }
         // A block that has become the last has its empty line back.
-        if let Some(last) = self.0.last_mut()
+        let last_index = self.entries.len() - 1;
+        if let Some(last) = self.entries.last_mut()
             && let Some(laid) = &mut last.laid
             && laid.layout.leave_last_line_out(false)
         {
             laid.lines_moved();
             last.lines = laid.layout.kept();
             last.height = laid.layout.metrics().height;
+            self.dirty_from = self.dirty_from.min(last_index);
         }
         dropped.map(|laid| laid.layout)
     }
 
-    /// Sets where every block lies among the lines and down the text.
+    /// Sets where every dirty block lies among the lines and down the text, and marks
+    /// the block roster clean for subsequent incremental edits.
     pub(super) fn place(&mut self) {
-        let (mut line, mut top) = (0, 0.0);
-        for block in &mut self.0 {
+        let len = self.entries.len();
+        let from = self.dirty_from.min(len);
+        let (mut line, mut top) = if from == 0 {
+            (0, 0.0)
+        } else {
+            let prev = &self.entries[from - 1];
+            (prev.first_line + prev.lines, prev.bottom())
+        };
+        for block in &mut self.entries[from..] {
             (block.first_line, block.top) = (line, top);
             line += block.lines;
             top = block.bottom();
         }
+        self.dirty_from = len;
+        self.unlaid = 0..0;
+        self.dropped_reach = 0.0;
     }
 
     /// Forgets what `style`'s blocks paint besides their glyphs, for another
     /// style that shapes alike.
     pub(super) fn repaint(&mut self) {
-        for laid in self.0.iter_mut().filter_map(|block| block.laid.as_mut()) {
+        for laid in self
+            .entries
+            .iter_mut()
+            .filter_map(|block| block.laid.as_mut())
+        {
             laid.decor = OnceLock::new();
         }
     }
@@ -375,23 +443,25 @@ impl Blocks {
     /// The index of the block that holds the text from byte `offset` on: at a
     /// cut the one after it.
     pub(super) fn holding(&self, offset: usize) -> usize {
-        self.0
+        self.entries
             .partition_point(|block| block.start <= offset)
             .saturating_sub(1)
     }
 
     /// The index of the block that holds line `line`, `None` past the last one.
     pub(super) fn holding_line(&self, line: usize) -> Option<usize> {
-        let index = self.0.partition_point(|block| block.lines().end <= line);
-        (index < self.0.len()).then_some(index)
+        let index = self
+            .entries
+            .partition_point(|block| block.lines().end <= line);
+        (index < self.entries.len()).then_some(index)
     }
 
     /// The index of the block at `y` down the text: the first above it and the
     /// last below.
     pub(super) fn at(&self, y: f64) -> usize {
-        self.0
+        self.entries
             .partition_point(|block| y >= block.bottom() || y.is_nan())
-            .min(self.0.len() - 1)
+            .min(self.entries.len() - 1)
     }
 
     /// The first block that reaches below `top` and the one after the last that
@@ -399,8 +469,8 @@ impl Blocks {
     /// does both.
     pub(super) fn reaching(&self, top: f64, bottom: f64) -> (usize, usize) {
         (
-            self.0.partition_point(|block| block.bottom() <= top),
-            self.0.partition_point(|block| block.top < bottom),
+            self.entries.partition_point(|block| block.bottom() <= top),
+            self.entries.partition_point(|block| block.top < bottom),
         )
     }
 
@@ -409,11 +479,11 @@ impl Blocks {
     /// shows nothing.
     pub(super) fn box_of_text(&self) -> Option<Rect<f64>> {
         let sides = self
-            .0
+            .entries
             .iter()
             .filter_map(|block| block.laid.as_ref()?.sides());
         let (left, right) = sides.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
-        let bottom = self.0.last().map_or(0.0, Block::bottom);
+        let bottom = self.entries.last().map_or(0.0, Block::bottom);
         Some(Rect::from_ltrb(left, 0.0, right, bottom))
     }
 }
