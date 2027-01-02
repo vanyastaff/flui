@@ -298,6 +298,7 @@ impl SelectionModel {
             return;
         }
         let caret = CaretMemory::after_hit(&text_hit.at, &text_hit);
+        *self.cached_order.borrow_mut() = Some(ordered);
         self.select_from_input(
             Some(DocumentSelection::new(fixed, text_hit.at)),
             caret,
@@ -360,29 +361,53 @@ impl SelectionModel {
     ) -> Option<TextHit> {
         let pipeline = self.pipeline.borrow().clone()?;
         let nearest = pipeline.try_with_layout(|owner| {
-            ordered
-                .iter()
-                .enumerate()
-                .filter(|(_, text)| text.presented)
-                .filter_map(|(rank, text)| {
-                    let laid = LaidParagraph::of(owner, &text.entry.subtree)?;
-                    // Texts are ranked by distance in root coordinates, so
-                    // a scaled ancestor does not shrink its texts' gaps.
-                    let shown = laid.shown_box(owner)?;
-                    let bounds = shown.rect;
-                    let gap = |at: f64, low: f64, high: f64| {
-                        if at < low {
-                            low - at
-                        } else if at > high {
-                            at - high
-                        } else {
-                            0.0
-                        }
-                    };
-                    let distance = (
-                        gap(global.dy, bounds.top(), bounds.bottom()),
-                        gap(global.dx, bounds.left(), bounds.right()),
-                    );
+            let candidates = || {
+                ordered
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, text)| text.presented)
+                    .filter_map(|(rank, text)| {
+                        let laid = LaidParagraph::of(owner, &text.entry.subtree)?;
+                        // Texts are ranked by distance in root coordinates, so
+                        // a scaled ancestor does not shrink its texts' gaps.
+                        let shown = laid.shown_box(owner)?;
+                        let bounds = shown.rect;
+                        let gap = |at: f64, low: f64, high: f64| {
+                            if at < low {
+                                low - at
+                            } else if at > high {
+                                at - high
+                            } else {
+                                0.0
+                            }
+                        };
+                        let distance = (
+                            gap(global.dy, bounds.top(), bounds.bottom()),
+                            gap(global.dx, bounds.left(), bounds.right()),
+                        );
+                        Some((distance, rank, text, laid, shown))
+                    })
+            };
+            let cmp_rank = |(a, inner): &((f64, f64), usize), (b, other): &((f64, f64), usize)| {
+                (a.0.total_cmp(&b.0))
+                    .then(a.1.total_cmp(&b.1))
+                    .then(ordered.depth(*other).cmp(&ordered.depth(*inner)))
+            };
+            let best = candidates().min_by(|a, b| cmp_rank(&(a.0, a.1), &(b.0, b.1)))?;
+            let at = best.4.nearest(global);
+            if let Some(inv) = best.3.to_root.try_inverse() {
+                let (x, y) = inv.transform_point(at.dx, at.dy);
+                let hit = best
+                    .3
+                    .paragraph
+                    .shown_position(Offset::new(x, y), best.3.size);
+                return Some(TextHit {
+                    at: best.2.at(hit.offset),
+                    affinity: hit.affinity,
+                });
+            }
+            candidates()
+                .filter_map(|(distance, rank, text, laid, shown)| {
                     let at = shown.nearest(global);
                     let (x, y) = laid.to_root.try_inverse()?.transform_point(at.dx, at.dy);
                     let hit = laid.paragraph.shown_position(Offset::new(x, y), laid.size);
@@ -395,11 +420,7 @@ impl SelectionModel {
                         },
                     ))
                 })
-                .min_by(|(a, inner, _), (b, other, _)| {
-                    (a.0.total_cmp(&b.0))
-                        .then(a.1.total_cmp(&b.1))
-                        .then(ordered.depth(*other).cmp(&ordered.depth(*inner)))
-                })
+                .min_by(|a, b| cmp_rank(&(a.0, a.1), &(b.0, b.1)))
                 .map(|(_, _, at)| at)
         });
         nearest.flatten()
@@ -413,7 +434,7 @@ impl SelectionModel {
         unit: Unit,
     ) -> (DocumentPosition, DocumentPosition) {
         let within = |byte: usize| DocumentPosition::new(at.text().clone(), byte);
-        let Some(text) = ordered.iter().find(|text| text.entry.anchor == *at.text()) else {
+        let Some(text) = ordered.rank_of(at).map(|rank| &ordered[rank]) else {
             return (at.clone(), at.clone());
         };
         match unit {
@@ -472,6 +493,8 @@ impl SelectionModel {
         // blur listener that panics still lets the selection commit and be
         // reported.
         if !self.focus.has_primary_focus() {
+            // Focus/blur listeners are user code and may mutate texts before `commit`.
+            self.cached_order.borrow_mut().take();
             failure.contain(|| {
                 let _outcome = self.focus.request_focus();
             });
@@ -528,6 +551,7 @@ impl SelectionModel {
             end: end.clone(),
         });
         let caret = CaretMemory::after_hit(&end, &text_hit);
+        *self.cached_order.borrow_mut() = Some(ordered);
         self.select_from_input(
             Some(DocumentSelection::new(start, end)),
             caret,
@@ -553,6 +577,7 @@ impl SelectionModel {
             DocumentSelection::new(drag.start, end)
         };
         let caret = CaretMemory::after_hit(selection.focus(), &text_hit);
+        *self.cached_order.borrow_mut() = Some(ordered);
         self.select_from_input(Some(selection), caret, input);
     }
 
@@ -757,6 +782,7 @@ impl SelectionModel {
             }
             next_memory.sides = Some(direction);
             let selection = DocumentSelection::new(anchor.clone(), focus);
+            *self.cached_order.borrow_mut() = Some(ordered);
             self.commit(
                 ctx,
                 Some(&selection),

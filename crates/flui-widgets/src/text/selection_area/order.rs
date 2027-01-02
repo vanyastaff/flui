@@ -115,6 +115,7 @@ pub(super) enum StepSize {
 /// its host, by its ordinal.
 pub(super) struct ReadingOrder {
     texts: Vec<OrderedText>,
+    by_anchor: FxHashMap<SemanticsAnchor, usize>,
 }
 
 impl std::ops::Deref for ReadingOrder {
@@ -126,9 +127,18 @@ impl std::ops::Deref for ReadingOrder {
 }
 
 impl ReadingOrder {
+    fn from_texts(texts: Vec<OrderedText>) -> Self {
+        let mut by_anchor =
+            FxHashMap::with_capacity_and_hasher(texts.len(), rustc_hash::FxBuildHasher);
+        for (rank, text) in texts.iter().enumerate() {
+            by_anchor.insert(text.entry.anchor.clone(), rank);
+        }
+        Self { texts, by_anchor }
+    }
+
     /// The place of the text `at` is in.
     pub(super) fn rank_of(&self, at: &DocumentPosition) -> Option<usize> {
-        self.iter().position(|text| text.entry.anchor == *at.text())
+        self.by_anchor.get(at.text()).copied()
     }
 
     /// The path of `byte` of the text at `rank`.
@@ -536,7 +546,11 @@ impl Coverage {
 impl SelectionModel {
     /// What `selection` covers of the area's texts; `None` when it covers none.
     pub(super) fn covered(&self, selection: &DocumentSelection) -> Option<Coverage> {
-        let order = self.ordered();
+        let order = self
+            .cached_order
+            .borrow_mut()
+            .take()
+            .unwrap_or_else(|| self.ordered());
         let (parts, backward) = order.covered(selection.anchor(), selection.focus())?;
         Some(Coverage {
             order,
@@ -584,7 +598,7 @@ impl SelectionModel {
                 })
             })
             .unwrap_or_else(|| in_order(&entries, None));
-        ReadingOrder { texts }
+        ReadingOrder::from_texts(texts)
     }
 }
 

@@ -72,6 +72,10 @@ struct Shared {
     on_focus_change: Cell<Option<FocusChangeHandler>>,
     /// The current `on_visible_focus_change` handler, read the same way.
     on_visible_focus_change: Cell<Option<FocusChangeHandler>>,
+    /// The current `on_key_event` handler: updated in place on rebuild so
+    /// re-configuring a `Focus`, `Shortcuts` or `CallbackShortcuts` neither
+    /// allocates a wrapper closure nor re-registers on the node.
+    on_key_event: Cell<Option<FocusKeyHandler>>,
     /// The states controller the edges write to, read the same way.
     states: Cell<Option<WidgetStatesController>>,
     /// Generation-checked ownership of the host's attachment: holding the
@@ -102,14 +106,16 @@ pub(crate) fn hosted_record(context: &NodeContext) -> Option<FocusRecord> {
     cloned(&context.downcast_ref::<Shared>()?.record)
 }
 
-/// Wrap a key handler into the node's shape, opening its write from the
-/// host's writer source. A handler that outlives its host (an external node
-/// another host adopted) ignores the event.
-fn key_handler(handler: &FocusKeyHandler, shared: &Rc<Shared>) -> KeyEventHandler {
-    let handler = Rc::clone(handler);
+/// Wrap the host's [`Shared::on_key_event`] cell into the node's shape,
+/// opening its write from the host's writer source. A handler that outlives
+/// its host (an external node another host adopted) ignores the event.
+fn shared_key_handler(shared: &Rc<Shared>) -> KeyEventHandler {
     let shared = Rc::downgrade(shared);
     Rc::new(move |event| {
         let Some(shared) = shared.upgrade() else {
+            return KeyEventResult::Ignored;
+        };
+        let Some(handler) = cloned(&shared.on_key_event) else {
             return KeyEventResult::Ignored;
         };
         shared.writer.write(|ctx| handler(ctx, event))
@@ -313,26 +319,48 @@ impl FocusConfig {
         shared: &Rc<Shared>,
     ) {
         self.sync_traversal_overrides(node, registrations);
+        self.sync_key_handler(node, registrations, shared);
+    }
+
+    fn sync_key_handler(
+        &self,
+        node: &Rc<FocusNode>,
+        registrations: &mut RareHostRegistrations,
+        shared: &Rc<Shared>,
+    ) {
         match self.node_ownership() {
             FocusNodeOwnership::Internal => {
                 if let Some(handler) = self.on_key_event() {
-                    registrations
-                        .put_key_handler(node.register_on_key_event(key_handler(handler, shared)));
+                    let previous = shared.on_key_event.replace(Some(Rc::clone(handler)));
+                    if !registrations.key_handler_is_current() {
+                        registrations.put_key_handler(
+                            node.register_on_key_event(shared_key_handler(shared)),
+                        );
+                    }
+                    drop(previous);
                 } else {
-                    drop(registrations.take_key_handler());
+                    let old_reg = registrations.take_key_handler();
                     node.clear_on_key_event();
+                    let old_handler = shared.on_key_event.take();
+                    drop((old_reg, old_handler));
                 }
             }
             FocusNodeOwnership::ManagedExternal(_) => {
                 if let Some(handler) = self.on_key_event() {
-                    registrations
-                        .put_key_handler(node.register_on_key_event(key_handler(handler, shared)));
+                    let previous = shared.on_key_event.replace(Some(Rc::clone(handler)));
+                    if !registrations.key_handler_is_current() {
+                        registrations.put_key_handler(
+                            node.register_on_key_event(shared_key_handler(shared)),
+                        );
+                    }
+                    drop(previous);
                 }
             }
             FocusNodeOwnership::ExternalSource(_) => {
                 if let Some(registration) = registrations.take_key_handler() {
                     registration.relinquish();
                 }
+                drop(shared.on_key_event.take());
             }
         }
     }
@@ -357,13 +385,6 @@ impl FocusConfig {
                 node.set_can_request_focus(self.can_request_focus.unwrap_or(true));
                 node.set_skip_traversal(self.skip_traversal.unwrap_or(false));
                 node.set_descendants_are_focusable(self.descendants_are_focusable.unwrap_or(true));
-                if let Some(handler) = self.on_key_event() {
-                    registrations
-                        .put_key_handler(node.register_on_key_event(key_handler(handler, shared)));
-                } else {
-                    drop(registrations.take_key_handler());
-                    node.clear_on_key_event();
-                }
             }
             FocusNodeOwnership::ManagedExternal(_) => {
                 if let Some(can_request_focus) = self.can_request_focus {
@@ -375,17 +396,10 @@ impl FocusConfig {
                 if let Some(descendants_are_focusable) = self.descendants_are_focusable {
                     node.set_descendants_are_focusable(descendants_are_focusable);
                 }
-                if let Some(handler) = self.on_key_event() {
-                    registrations
-                        .put_key_handler(node.register_on_key_event(key_handler(handler, shared)));
-                }
             }
-            FocusNodeOwnership::ExternalSource(_) => {
-                if let Some(registration) = registrations.take_key_handler() {
-                    registration.relinquish();
-                }
-            }
+            FocusNodeOwnership::ExternalSource(_) => {}
         }
+        self.sync_key_handler(node, registrations, shared);
     }
 }
 
@@ -421,6 +435,13 @@ impl RareHostRegistrations {
 
     fn take_key_handler(&mut self) -> Option<FocusNodeRegistration> {
         self.0.as_mut()?.key_handler.take()
+    }
+
+    fn key_handler_is_current(&self) -> bool {
+        self.0
+            .as_ref()
+            .and_then(|slots| slots.key_handler.as_ref())
+            .is_some_and(FocusNodeRegistration::is_current)
     }
 
     /// Hold `registration`; the one it replaces drops after it is held.
@@ -555,6 +576,7 @@ impl FocusHost {
             node_revision: Cell::new(0),
             on_focus_change: Cell::new(edges.focused),
             on_visible_focus_change: Cell::new(edges.shown),
+            on_key_event: Cell::new(None),
             states: Cell::new(edges.states),
             attachment: RefCell::new(None),
             reveal: RevealSlot::default(),
@@ -858,6 +880,7 @@ impl FocusHost {
             // `settle` could otherwise panic before settlement or re-enter
             // `FocusManager` while primary focus is transiently cleared.
             let old_rare = std::mem::take(&mut self.rare);
+            let old_key_handler = self.shared.on_key_event.take();
             let old_position = self.position_registration.take();
             let old_context = self.context_registration.take();
             let replacement_focus_subscription = self.add_focus_listener(&replacement);
@@ -877,6 +900,7 @@ impl FocusHost {
             failure.contain(|| settlement.settle());
             drop(previous_subscription);
             failure.contain(|| drop(old_rare));
+            failure.contain(|| drop(old_key_handler));
             failure.contain(|| drop(old_position));
             failure.contain(|| drop(old_context));
             failure.contain(|| drop(old_node));
@@ -937,8 +961,9 @@ impl FocusHost {
         let record = self.shared.record.take();
         let focused = self.shared.on_focus_change.take();
         let shown = self.shared.on_visible_focus_change.take();
+        let key = self.shared.on_key_event.take();
         let states = self.shared.states.take();
-        drop((record, focused, shown, states));
+        drop((record, focused, shown, key, states));
         self.parent = None;
     }
 

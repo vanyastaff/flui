@@ -2234,3 +2234,112 @@ fn a_chord_on_a_focused_tree_row_goes_on_to_the_shortcuts_above() {
     t.expect(&find::button("A1"), matcher::gone());
     t.finish();
 }
+
+/// Rebuilding a `TreeSliver` with hundreds of expanded off-screen branches must not clone every
+/// expanded node: each visible row already records whether it is expanded in the shared revision.
+#[test]
+fn rebuilding_a_tree_with_many_expanded_nodes_does_not_clone_offscreen_nodes() {
+    #[derive(Debug)]
+    struct CountedNode {
+        id: u32,
+        clones: Rc<Cell<usize>>,
+    }
+
+    impl Clone for CountedNode {
+        fn clone(&self) -> Self {
+            self.clones.set(self.clones.get() + 1);
+            Self {
+                id: self.id,
+                clones: Rc::clone(&self.clones),
+            }
+        }
+    }
+
+    impl PartialEq for CountedNode {
+        fn eq(&self, other: &Self) -> bool {
+            self.id == other.id
+        }
+    }
+    impl Eq for CountedNode {}
+
+    impl std::hash::Hash for CountedNode {
+        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+            self.id.hash(state);
+        }
+    }
+
+    struct DeepExpanded {
+        branches: u32,
+        clones: Rc<Cell<usize>>,
+    }
+
+    impl TreeNodeSource for DeepExpanded {
+        type Node = CountedNode;
+
+        fn roots(&self) -> Vec<CountedNode> {
+            (0..self.branches)
+                .map(|id| CountedNode {
+                    id,
+                    clones: Rc::clone(&self.clones),
+                })
+                .collect()
+        }
+
+        fn children(&self, node: &CountedNode) -> Vec<CountedNode> {
+            if node.id < self.branches {
+                vec![CountedNode {
+                    id: 1000 + node.id,
+                    clones: Rc::clone(&self.clones),
+                }]
+            } else {
+                Vec::new()
+            }
+        }
+
+        fn has_children(&self, node: &CountedNode) -> bool {
+            node.id < self.branches
+        }
+
+        fn is_initially_expanded(&self, node: &CountedNode) -> bool {
+            node.id < self.branches
+        }
+    }
+
+    let rebuild_clones_for = |branches: u32| {
+        let clones = Rc::new(Cell::new(0));
+        let source = Rc::new(DeepExpanded {
+            branches,
+            clones: Rc::clone(&clones),
+        });
+        let scroll = ScrollController::new();
+        let app = |current: u32| {
+            scrolled(
+                TreeSliver::new(Rc::clone(&source), TreeRowExtent::fixed(40.0), move |row| {
+                    Text::new(format!("{}:{}:{current}", row.node.id, row.is_expanded)).boxed()
+                })
+                .duration(Duration::ZERO),
+                &scroll,
+            )
+        };
+        let mut t = Tester::mount(app(0));
+        t.pump();
+
+        clones.set(0);
+        t.replace_root(app(1));
+        t.pump();
+        let count = clones.get();
+        t.finish();
+        count
+    };
+
+    let clones_50 = rebuild_clones_for(50);
+    let clones_200 = rebuild_clones_for(200);
+    assert_eq!(
+        clones_50, clones_200,
+        "rebuild clone count must scale with the visible viewport, not expanded branch count"
+    );
+    assert!(
+        clones_200 <= 40,
+        "rebuilding a tree of 200 expanded branches cloned {clones_200} nodes instead of only visible rows"
+    );
+}
