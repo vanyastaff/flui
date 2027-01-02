@@ -122,7 +122,7 @@ impl LayoutPin {
             else {
                 continue;
             };
-            let cut = |text: &String| text.chars().take(NAME).collect::<String>();
+            let cut = |text: &String| prefix_chars(text, NAME).to_owned();
             elements.push(PinnedElement {
                 depth: above.len(),
                 role: node.role,
@@ -131,7 +131,7 @@ impl LayoutPin {
                     .identifier
                     .as_ref()
                     .or(node.automation_id.as_ref())
-                    .map(|identifier| identifier.chars().take(IDENTIFIER).collect()),
+                    .map(|identifier| prefix_chars(identifier, IDENTIFIER).to_owned()),
                 at: [x.into(), y.into(), width.into(), height.into()],
             });
             above.push(node.depth());
@@ -571,20 +571,27 @@ impl<'p> Comparison<'p> {
         }
         let differs = |&(_, was, is): &(ShiftedPlace, i64, i64)| was != is;
         let is_rounding = |&(_, was, is): &(ShiftedPlace, i64, i64)| (is - was).abs() == 1;
-        let boxes = pairs().map(|(before, after)| {
-            let mut changed = self.resized(before, after).to_vec();
-            changed.extend(
-                [Axis::Down, Axis::Across]
-                    .into_iter()
-                    .filter_map(|axis| self.moved(before, after, axis)),
-            );
-            changed.retain(differs);
-            (after, changed)
-        });
-        let boxes: Vec<(usize, Vec<_>)> = boxes.collect();
+        let boxes: Vec<(usize, BoxChanges)> = pairs()
+            .map(|(before, after)| {
+                let mut changed = BoxChanges::new();
+                for item in self.resized(before, after) {
+                    if differs(&item) {
+                        changed.push(item);
+                    }
+                }
+                for axis in [Axis::Down, Axis::Across] {
+                    if let Some(item) = self.moved(before, after, axis)
+                        && differs(&item)
+                    {
+                        changed.push(item);
+                    }
+                }
+                (after, changed)
+            })
+            .collect();
         let has_more = boxes
             .iter()
-            .any(|(_, changed)| !changed.iter().all(is_rounding));
+            .any(|(_, changed)| !changed.as_slice().iter().all(is_rounding));
         let mut by_one_pixel = 0;
         // From the end, what an element holds is met before it.
         for (after, mut changed) in boxes.into_iter().rev() {
@@ -600,7 +607,13 @@ impl<'p> Comparison<'p> {
             if !changed.is_empty() {
                 self.tell(after, &mut holds_a_change);
             }
-            changes.extend((changed.into_iter()).map(|(place, was, is)| (after, place, was, is)));
+            changes.extend(
+                changed
+                    .as_slice()
+                    .iter()
+                    .copied()
+                    .map(|(place, was, is)| (after, place, was, is)),
+            );
         }
         changes.reverse();
 
@@ -693,4 +706,68 @@ fn longest_common(
         }
     }
     found
+}
+
+/// Prefix of `text` up to `max_chars` Unicode scalar values, sliced without intermediate
+/// allocation.
+fn prefix_chars(text: &str, max_chars: usize) -> &str {
+    if text.len() <= max_chars {
+        return text;
+    }
+    text.char_indices()
+        .nth(max_chars)
+        .map_or(text, |(end, _)| &text[..end])
+}
+
+/// Stack buffer holding up to the four box changes (`Height`, `Width`, vertical move, horizontal
+/// move) of one matched element pair.
+#[derive(Clone, Copy)]
+struct BoxChanges {
+    items: [(ShiftedPlace, i64, i64); 4],
+    len: u8,
+}
+
+impl BoxChanges {
+    const fn new() -> Self {
+        Self {
+            items: [(ShiftedPlace::Left, 0, 0); 4],
+            len: 0,
+        }
+    }
+
+    fn push(&mut self, item: (ShiftedPlace, i64, i64)) {
+        let index = usize::from(self.len);
+        self.items[index] = item;
+        self.len += 1;
+    }
+
+    fn len(&self) -> usize {
+        usize::from(self.len)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    fn as_slice(&self) -> &[(ShiftedPlace, i64, i64)] {
+        &self.items[..usize::from(self.len)]
+    }
+
+    fn retain(&mut self, mut keep: impl FnMut(&(ShiftedPlace, i64, i64)) -> bool) {
+        let mut write = 0_usize;
+        for read in 0..usize::from(self.len) {
+            let item = self.items[read];
+            if keep(&item) {
+                self.items[write] = item;
+                write += 1;
+            }
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "capacity is 4, so write <= 4 fits in u8"
+        )]
+        {
+            self.len = write as u8;
+        }
+    }
 }

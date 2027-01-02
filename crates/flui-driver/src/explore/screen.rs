@@ -146,8 +146,21 @@ impl Move {
 
 impl ElementAction {
     fn of(what: &impl std::fmt::Debug) -> Self {
+        use std::fmt::Write as _;
+
+        struct DebugHasher<'a>(&'a mut DefaultHasher);
+
+        impl std::fmt::Write for DebugHasher<'_> {
+            fn write_str(&mut self, s: &str) -> std::fmt::Result {
+                self.0.write(s.as_bytes());
+                Ok(())
+            }
+        }
+
         let mut hasher = DefaultHasher::new();
-        format!("{what:?}").hash(&mut hasher);
+        let _ = write!(DebugHasher(&mut hasher), "{what:?}");
+        // Match `str::hash`'s `0xff` terminator so hashes equal `format!("{what:?}").hash(...)`.
+        hasher.write_u8(0xff);
         Self(hasher.finish())
     }
 }
@@ -246,8 +259,8 @@ impl WindowView {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct LeftAlone {
     elements: BTreeSet<ElementId>,
-    /// The commands left alone, each with the element that offers it.
-    commands: BTreeSet<(ElementId, String)>,
+    /// The commands left alone, grouped by the element that offers them.
+    commands: BTreeMap<ElementId, BTreeSet<String>>,
     /// Whether one of them holds the focus.
     is_focused: bool,
 }
@@ -268,8 +281,12 @@ impl LeftAlone {
                 within = Some(place.depth());
                 // A command of a row does what a control in it does, and nothing says which.
                 for holder in &above {
-                    let all = holder.commands.iter().cloned();
-                    left.commands.extend(all.map(|label| (holder.id, label)));
+                    if !holder.commands.is_empty() {
+                        left.commands
+                            .entry(holder.id)
+                            .or_default()
+                            .extend(holder.commands.iter().cloned());
+                    }
                 }
             }
             if within.is_some() {
@@ -278,7 +295,10 @@ impl LeftAlone {
             }
             for label in &node.commands {
                 if within.is_some() || is_avoided_as_shown(label, node.id, avoid) {
-                    left.commands.insert((node.id, label.clone()));
+                    left.commands
+                        .entry(node.id)
+                        .or_default()
+                        .insert(label.clone());
                 }
             }
         }
@@ -291,7 +311,11 @@ impl LeftAlone {
 
     /// Whether the command `element` offers under `label` is left alone.
     pub(super) fn takes_command(&self, element: ElementId, label: &str) -> bool {
-        self.takes(element) || self.commands.contains(&(element, label.to_owned()))
+        self.takes(element)
+            || self
+                .commands
+                .get(&element)
+                .is_some_and(|labels| labels.contains(label))
     }
 
     /// Whether `chord` may be pressed: any while the focus is elsewhere, and what moves it on.

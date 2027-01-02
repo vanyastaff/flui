@@ -829,7 +829,14 @@ const SELECTION_ROLES: [Role; 5] = [
 #[must_use]
 pub fn normalized_outline(tree: &Preorder<Node>) -> String {
     use std::fmt::Write as _;
-    let cut = |text: &str| -> String { text.chars().take(OUTLINE_TEXT_LIMIT).collect() };
+    fn cut(text: &str) -> &str {
+        if text.len() <= OUTLINE_TEXT_LIMIT {
+            return text;
+        }
+        text.char_indices()
+            .nth(OUTLINE_TEXT_LIMIT)
+            .map_or(text, |(end, _)| &text[..end])
+    }
     let mut out = String::new();
     // The depth of the last node left out: what is deeper than it, until one that is not, is below it.
     let mut left_out: Option<usize> = None;

@@ -213,17 +213,59 @@ pub(crate) fn cancel_line(id: u64) -> Result<Vec<u8>> {
     line(&Cancel::new(RequestId::Number(id)))
 }
 
+/// The JSON result of an answered request: kept as an unparsed [`serde_json::value::RawValue`]
+/// off the wire so typed calls deserialize straight into `M::Output` without building an
+/// intermediate `serde_json::Value` DOM, or already a `Value` when composed inside the driver.
+#[derive(Debug)]
+pub(crate) enum ReplyResult {
+    Raw(Box<serde_json::value::RawValue>),
+    Parsed(Value),
+}
+
+impl serde::Serialize for ReplyResult {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            Self::Raw(raw) => raw.serialize(serializer),
+            Self::Parsed(value) => value.serialize(serializer),
+        }
+    }
+}
+
+impl ReplyResult {
+    /// Materializes `self` as a `serde_json::Value` for untyped JSON callers.
+    pub(crate) fn into_value(self, method: &str) -> Result<Value> {
+        match self {
+            Self::Raw(raw) => serde_json::from_str(raw.get()).map_err(|error| Error::Protocol {
+                message: format!("the answer to `{method}` is not valid JSON: {error}"),
+            }),
+            Self::Parsed(value) => Ok(value),
+        }
+    }
+}
+
 /// An answer, and the payload it announced.
 #[derive(Debug)]
 pub(crate) struct Reply {
-    pub(crate) result: Value,
+    pub(crate) result: ReplyResult,
     pub(crate) payload: Option<Vec<u8>>,
 }
 
 impl From<Value> for Reply {
     fn from(result: Value) -> Self {
         Self {
-            result,
+            result: ReplyResult::Parsed(result),
+            payload: None,
+        }
+    }
+}
+
+impl From<Box<serde_json::value::RawValue>> for Reply {
+    fn from(result: Box<serde_json::value::RawValue>) -> Self {
+        Self {
+            result: ReplyResult::Raw(result),
             payload: None,
         }
     }
@@ -234,7 +276,7 @@ impl From<Value> for Reply {
 pub(crate) struct PendingReply {
     request: Option<u64>,
     /// The answer that came, and what it announced: the payload is the next frame.
-    announced: Option<(Value, BlobRef)>,
+    announced: Option<(Box<serde_json::value::RawValue>, BlobRef)>,
 }
 
 impl PendingReply {
@@ -259,7 +301,7 @@ impl PendingReply {
                 if blob.id == id && blob.bytes == bytes.len() as u64 =>
             {
                 return Ok(AppFrame::Answer(Ok(Reply {
-                    result,
+                    result: ReplyResult::Raw(result),
                     payload: Some(bytes),
                 })));
             }
@@ -274,10 +316,9 @@ impl PendingReply {
                 });
             }
         };
-        let line = serde_json::from_slice::<ServerLine<Value>>(&bytes).map_err(|error| {
-            Error::Protocol {
-                message: format!("the app sent a line that is not one of the protocol's: {error}"),
-            }
+        let line = serde_json::from_slice::<ServerLine<Box<serde_json::value::RawValue>>>(&bytes)
+            .map_err(|error| Error::Protocol {
+            message: format!("the app sent a line that is not one of the protocol's: {error}"),
         })?;
         let waited = |id: &RequestId| {
             self.request
@@ -289,9 +330,16 @@ impl PendingReply {
             ServerLine::Event(event) => AppFrame::Event(event),
             ServerLine::Answered { id, result } if waited(&id) => {
                 // A result's `blob` announces a payload whatever the method (ADR-0238 §2).
-                let blob = result
-                    .get("blob")
-                    .and_then(|blob| BlobRef::deserialize(blob).ok());
+                #[derive(serde::Deserialize)]
+                struct AnnouncedBlob {
+                    blob: BlobRef,
+                }
+                let raw_text = result.get();
+                let blob = (raw_text.as_bytes().first() == Some(&b'{')
+                    && raw_text.contains("\"blob\""))
+                .then(|| serde_json::from_str::<AnnouncedBlob>(raw_text).ok())
+                .flatten()
+                .map(|announced| announced.blob);
                 if let Some(blob) = blob {
                     self.announced = Some((result, blob));
                     return Ok(AppFrame::Other);

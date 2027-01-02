@@ -677,8 +677,8 @@ impl Driver {
                 M::NAME
             ))
         })?;
-        let (output, payload) = self.call_with_payload(M::NAME, params)?;
-        received::<M>(output, payload)
+        let reply = self.call_reply(M::NAME, params, None)?;
+        received_reply::<M>(reply)
     }
 
     /// Call the method named `method` on the wire with `params` as JSON: what `flui drive call`
@@ -727,10 +727,20 @@ impl Driver {
         params: Value,
         queued: Option<OnceQueued>,
     ) -> Result<(Value, Option<Vec<u8>>)> {
+        let reply = self.call_reply(method, params, queued)?;
+        Ok((reply.result.into_value(method)?, reply.payload))
+    }
+
+    fn call_reply(
+        &mut self,
+        method: &str,
+        params: Value,
+        queued: Option<OnceQueued>,
+    ) -> Result<Reply> {
         let row = method::find(method)
             .ok_or_else(|| Error::invalid_argument(format!("no method is named `{method}`")))?;
         let mut payload = None;
-        let output = self.command(row.name, params, |driver, params| {
+        let result = self.command(row.name, params, |driver, params| {
             // Set here, past what a trace asks of the app before the command.
             driver.queued = queued;
             let reply = driver.dispatch_value(row, params);
@@ -742,7 +752,7 @@ impl Driver {
             payload = reply.payload;
             Ok(reply.result)
         })?;
-        Ok((output, payload))
+        Ok(Reply { result, payload })
     }
 
     /// Run `run`, whose calls another thread may stop waiting for by raising `interrupt`. The one
@@ -857,7 +867,7 @@ impl Driver {
         holds: Duration,
     ) -> Result<Value> {
         self.agent_reply(method, repeats, params, holds)
-            .map(|reply| reply.result)
+            .and_then(|reply| reply.result.into_value(method))
     }
 
     /// As [`Self::agent_value`], with the payload the answer announced.
@@ -992,7 +1002,10 @@ impl Driver {
             payload = reply.payload;
             Ok(reply.result)
         })?;
-        received::<M>(output, payload)
+        received_reply::<M>(Reply {
+            result: output,
+            payload,
+        })
     }
 
     /// Run `run` with `params` as the command `method`: when a trace is being recorded and no
@@ -1104,9 +1117,9 @@ impl Driver {
 
     /// Keep the `pixels` that followed the answer `shot` to a call by its method's name as evidence of the
     /// command being traced, as [`Window::capture`] keeps its own.
-    fn trace_payload(&mut self, shot: &Value, pixels: &[u8]) {
+    fn trace_payload(&mut self, shot: &crate::connection::ReplyResult, pixels: &[u8]) {
         if let Some(trace) = self.trace.as_mut() {
-            let shot = received::<method::WindowScreenshot>(shot.clone(), Some(pixels.to_vec()));
+            let shot = received_reply_ref::<method::WindowScreenshot>(shot, Some(pixels.to_vec()));
             match shot.and_then(crate::pixels::Image::of_screenshot) {
                 Ok(image) => trace.evidence_png(&image),
                 Err(_) => trace.lose_evidence(),
@@ -1716,19 +1729,62 @@ pub(crate) fn decode<T: DeserializeOwned>(method: &str, output: Value) -> Result
     })
 }
 
+/// `result` read directly as `method`'s output without materializing a `serde_json::Value` DOM
+/// when `result` came off the wire as a `RawValue`.
+pub(crate) fn decode_reply<T: DeserializeOwned>(
+    method: &str,
+    result: crate::connection::ReplyResult,
+) -> Result<T> {
+    match result {
+        crate::connection::ReplyResult::Raw(raw) => {
+            serde_json::from_str(raw.get()).map_err(|error| Error::Protocol {
+                message: format!("the answer to `{method}` does not read as its output: {error}"),
+            })
+        }
+        crate::connection::ReplyResult::Parsed(output) => decode(method, output),
+    }
+}
+
 /// `M`'s answer as its output, holding the payload that came behind it where the output has a
 /// place for one.
-pub(crate) fn received<M: Method>(output: Value, payload: Option<Vec<u8>>) -> Result<M::Output>
+pub(crate) fn received_reply<M: Method>(reply: Reply) -> Result<M::Output>
 where
     M::Output: DeserializeOwned,
 {
-    let mut output = decode::<M::Output>(M::NAME, output)?;
+    let mut output = decode_reply::<M::Output>(M::NAME, reply.result)?;
+    attach_payload(&mut output, reply.payload);
+    Ok(output)
+}
+
+/// As [`received_reply`], borrowing `result` without consuming it.
+fn received_reply_ref<M: Method>(
+    result: &crate::connection::ReplyResult,
+    payload: Option<Vec<u8>>,
+) -> Result<M::Output>
+where
+    M::Output: DeserializeOwned,
+{
+    let mut output: M::Output = match result {
+        crate::connection::ReplyResult::Raw(raw) => {
+            serde_json::from_str(raw.get()).map_err(|error| Error::Protocol {
+                message: format!(
+                    "the answer to `{}` does not read as its output: {error}",
+                    M::NAME
+                ),
+            })?
+        }
+        crate::connection::ReplyResult::Parsed(value) => decode(M::NAME, value.clone())?,
+    };
+    attach_payload(&mut output, payload);
+    Ok(output)
+}
+
+fn attach_payload<T: 'static>(output: &mut T, payload: Option<Vec<u8>>) {
     if let Some(rows) = payload
-        && let Some(shot) = (&mut output as &mut dyn Any).downcast_mut::<Screenshot>()
+        && let Some(shot) = (output as &mut dyn Any).downcast_mut::<Screenshot>()
     {
         shot.pixels = Pixels::rgba8(rows);
     }
-    Ok(output)
 }
 
 /// How long the app may hold a request for `method` with `params` past serving it: a wait's

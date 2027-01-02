@@ -19,7 +19,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::format::WindowEvidence;
-use crate::driver::{Driver, received};
+use crate::driver::Driver;
 use crate::error::{AwaitedCondition, Error, Result};
 use crate::pixels::Image;
 
@@ -121,7 +121,8 @@ impl Driver {
             }
         }
         let listed = self.look_at::<WindowList>(Empty {}).ok();
-        let listed = listed.and_then(|(listed, _)| received::<WindowList>(listed, None).ok());
+        let listed =
+            listed.and_then(|reply| crate::driver::received_reply::<WindowList>(reply).ok());
         let first = *listed?.windows.first()?;
         Some((first, self.elements_of(first).ok()))
     }
@@ -130,17 +131,17 @@ impl Driver {
     /// more than an answer has room for.
     fn elements_of(&mut self, window: WindowId) -> Result<Value> {
         let query = ReadQuery::new().max_nodes(SNAPSHOT_NODES);
-        let read = self.look_at::<WindowSnapshot>(ReadParams::new(window).query(query));
-        read.map(|(tree, _)| tree)
+        let read = self.look_at::<WindowSnapshot>(ReadParams::new(window).query(query))?;
+        read.result.into_value(WindowSnapshot::NAME)
     }
 
     /// The pixels of `window`, where the app gives them: one in process draws none, and a covered
     /// window may have kept none.
     fn picture_of(&mut self, window: WindowId) -> Option<Image> {
-        let (shot, pixels) = self
+        let reply = self
             .look_at::<WindowScreenshot>(ScreenshotParams::new(window))
             .ok()?;
-        let shot = received::<WindowScreenshot>(shot, pixels).ok()?;
+        let shot = crate::driver::received_reply::<WindowScreenshot>(reply).ok()?;
         Image::of_screenshot(shot).ok()
     }
 
@@ -148,7 +149,7 @@ impl Driver {
     fn look_at<M: method::Method<Params: Serialize>>(
         &mut self,
         params: M::Params,
-    ) -> Result<(Value, Option<Vec<u8>>)> {
+    ) -> Result<crate::connection::Reply> {
         if !self.serves(M::NAME) {
             return Err(Error::not_supported(
                 M::NAME,
@@ -157,7 +158,6 @@ impl Driver {
         }
         let params = serde_json::to_value(params)
             .map_err(|error| Error::invalid_argument(error.to_string()))?;
-        let reply = self.agent_reply_within(M::NAME, true, params, BUDGET)?;
-        Ok((reply.result, reply.payload))
+        self.agent_reply_within(M::NAME, true, params, BUDGET)
     }
 }

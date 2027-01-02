@@ -40,7 +40,7 @@ pub struct Preorder<T> {
 
 /// A node and where it stands in its tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schemars", schemars(rename = "{T}InTree"))]
 struct PlacedNode<T> {
@@ -52,6 +52,155 @@ struct PlacedNode<T> {
     end: usize,
     #[cfg_attr(feature = "serde", serde(flatten))]
     node: T,
+}
+
+#[cfg(feature = "serde")]
+impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for PlacedNode<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct PlacedNodeVisitor<T>(std::marker::PhantomData<T>);
+
+        impl<'de, T: serde::Deserialize<'de>> serde::de::Visitor<'de> for PlacedNodeVisitor<T> {
+            type Value = PlacedNode<T>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a tree node object carrying `depth`")
+            }
+
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                mut map: M,
+            ) -> Result<Self::Value, M::Error> {
+                let mut depth: Option<u32> = None;
+                let node = T::deserialize(FlatNodeDeserializer {
+                    map: &mut map,
+                    depth: &mut depth,
+                })?;
+                while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                    if key == "depth" {
+                        if depth.is_some() {
+                            return Err(serde::de::Error::duplicate_field("depth"));
+                        }
+                        depth = Some(map.next_value()?);
+                    } else {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                let depth = depth.ok_or_else(|| serde::de::Error::missing_field("depth"))?;
+                Ok(PlacedNode {
+                    depth,
+                    end: 0,
+                    node,
+                })
+            }
+        }
+
+        struct FlatNodeDeserializer<'a, M> {
+            map: &'a mut M,
+            depth: &'a mut Option<u32>,
+        }
+
+        impl<'de, M: serde::de::MapAccess<'de>> serde::Deserializer<'de> for FlatNodeDeserializer<'_, M> {
+            type Error = M::Error;
+
+            fn deserialize_any<V: serde::de::Visitor<'de>>(
+                self,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                visitor.visit_map(ExtractingMap {
+                    map: self.map,
+                    depth: self.depth,
+                })
+            }
+
+            fn deserialize_unit<V: serde::de::Visitor<'de>>(
+                self,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                visitor.visit_unit()
+            }
+
+            fn deserialize_unit_struct<V: serde::de::Visitor<'de>>(
+                self,
+                _name: &'static str,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                visitor.visit_unit()
+            }
+
+            fn deserialize_ignored_any<V: serde::de::Visitor<'de>>(
+                self,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                visitor.visit_unit()
+            }
+
+            fn deserialize_newtype_struct<V: serde::de::Visitor<'de>>(
+                self,
+                _name: &'static str,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                visitor.visit_newtype_struct(self)
+            }
+
+            fn deserialize_option<V: serde::de::Visitor<'de>>(
+                self,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                visitor.visit_some(self)
+            }
+
+            serde::forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+                bytes byte_buf seq tuple tuple_struct map struct enum identifier
+            }
+        }
+
+        struct ExtractingMap<'a, M> {
+            map: &'a mut M,
+            depth: &'a mut Option<u32>,
+        }
+
+        impl<'de, M: serde::de::MapAccess<'de>> serde::de::MapAccess<'de> for ExtractingMap<'_, M> {
+            type Error = M::Error;
+
+            fn next_key_seed<K: serde::de::DeserializeSeed<'de>>(
+                &mut self,
+                seed: K,
+            ) -> Result<Option<K::Value>, Self::Error> {
+                while let Some(key) = self.map.next_key::<std::borrow::Cow<'de, str>>()? {
+                    if key == "depth" {
+                        if self.depth.is_some() {
+                            return Err(serde::de::Error::duplicate_field("depth"));
+                        }
+                        *self.depth = Some(self.map.next_value()?);
+                        continue;
+                    }
+                    return match key {
+                        std::borrow::Cow::Borrowed(borrowed) => seed
+                            .deserialize(serde::de::value::BorrowedStrDeserializer::new(borrowed))
+                            .map(Some),
+                        std::borrow::Cow::Owned(owned) => seed
+                            .deserialize(serde::de::value::StringDeserializer::new(owned))
+                            .map(Some),
+                    };
+                }
+                Ok(None)
+            }
+
+            fn next_value_seed<V: serde::de::DeserializeSeed<'de>>(
+                &mut self,
+                seed: V,
+            ) -> Result<V::Value, Self::Error> {
+                self.map.next_value_seed(seed)
+            }
+
+            fn size_hint(&self) -> Option<usize> {
+                self.map.size_hint()
+            }
+        }
+
+        deserializer.deserialize_map(PlacedNodeVisitor(std::marker::PhantomData))
+    }
 }
 
 impl<T> Preorder<T> {
@@ -557,5 +706,39 @@ mod tests {
         }
         let no_depth = serde_json::from_str::<Preorder<Named>>(r#"[{"name": "a"}]"#);
         assert!(no_depth.is_err(), "a node says its depth");
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn a_node_reads_its_depth_wherever_it_stands_and_refuses_duplicates_or_unknown_fields() {
+        #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct StrictNode {
+            id: u32,
+            label: String,
+        }
+
+        let ordered = r#"[
+            {"depth": 0, "id": 1, "label": "first"},
+            {"id": 2, "depth": 1, "label": "middle"},
+            {"id": 3, "label": "last", "depth": 1}
+        ]"#;
+        let read: Preorder<StrictNode> =
+            serde_json::from_str(ordered).expect("depth anywhere in the map");
+        let pairs: Vec<(usize, u32)> = read.iter().map(|place| (place.depth(), place.id)).collect();
+        assert_eq!(pairs, [(0, 1), (1, 2), (1, 3)]);
+
+        let duplicate_depth = serde_json::from_str::<Preorder<StrictNode>>(
+            r#"[{"depth": 0, "id": 1, "label": "a", "depth": 0}]"#,
+        );
+        assert!(duplicate_depth.is_err(), "duplicate depth is refused");
+
+        let unknown_field = serde_json::from_str::<Preorder<StrictNode>>(
+            r#"[{"depth": 0, "id": 1, "label": "a", "extra": true}]"#,
+        );
+        assert!(
+            unknown_field.is_err(),
+            "strict inner struct still refuses unknown fields"
+        );
     }
 }
