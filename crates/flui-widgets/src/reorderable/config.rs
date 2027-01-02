@@ -23,6 +23,7 @@ use super::reorder::{Reorder, ReorderHandles, ReorderPreview, ReorderableItem};
 use flui_view::handler::value_callback;
 
 pub(super) type KeyFn = Rc<dyn Fn(usize) -> Rc<dyn ViewKey>>;
+pub(super) type IndexOfFn = Rc<dyn Fn(usize, Option<usize>, &dyn ViewKey) -> Option<usize>>;
 pub(super) type ItemFn = Rc<dyn Fn(&ReorderableItem<'_>) -> BoxedView>;
 pub(super) type ReorderFn = Rc<dyn Fn(&mut EventContext<'_>, Reorder)>;
 pub(super) type PreviewFn = Rc<dyn Fn(&mut EventContext<'_>, ReorderPreview)>;
@@ -48,6 +49,7 @@ pub(super) enum Layout {
 pub(super) struct Config {
     pub(super) item_count: usize,
     pub(super) key_of: KeyFn,
+    pub(super) index_of_fn: IndexOfFn,
     pub(super) item: ItemFn,
     pub(super) feedback: Option<ItemFn>,
     pub(super) proxy_decorator: Option<DecoratorFn>,
@@ -75,9 +77,27 @@ impl Config {
         V: IntoView,
         R: EventOutcome,
     {
+        let key = Rc::new(key);
+        let key_for_index = Rc::clone(&key);
         Self {
             item_count,
             key_of: Rc::new(move |index| Rc::new(ValueKey::new(key(index))) as Rc<dyn ViewKey>),
+            index_of_fn: Rc::new(move |count, hint, target| {
+                let target = (target as &dyn std::any::Any)
+                    .downcast_ref::<ValueKey<K>>()?
+                    .value();
+                if let Some(hint) = hint {
+                    for candidate in [Some(hint), hint.checked_add(1), hint.checked_sub(1)]
+                        .into_iter()
+                        .flatten()
+                    {
+                        if candidate < count && key_for_index(candidate) == *target {
+                            return Some(candidate);
+                        }
+                    }
+                }
+                (0..count).find(|&index| key_for_index(index) == *target)
+            }),
             item: Rc::new(move |row| item(row).into_view().boxed()),
             feedback: None,
             proxy_decorator: None,
@@ -108,9 +128,10 @@ impl Config {
         self.on_reorder_preview = Some(value_callback(callback));
     }
 
-    /// The index of the item keyed `key`, by the keys now.
-    pub(super) fn index_of(&self, key: &dyn ViewKey) -> Option<usize> {
-        (0..self.item_count).find(|&index| (self.key_of)(index).key_eq(key))
+    /// The index of the item keyed `key`, probing `hint` and its neighbors
+    /// first without allocating `Rc<dyn ViewKey>` wrappers.
+    pub(super) fn index_of_near(&self, key: &dyn ViewKey, hint: Option<usize>) -> Option<usize> {
+        (self.index_of_fn)(self.item_count, hint, key)
     }
 
     /// What of `offset` tells one row from another: in a list what runs along

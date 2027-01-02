@@ -105,7 +105,7 @@ impl RowMoves {
         // The key is resolved outside the borrow, since `key_of` is app code.
         // A grid's rows are those of its last layout.
         let view = self.list.view.borrow().clone();
-        let index = view.index_of(&*self.key)?;
+        let index = self.list.index_of(&view, &*self.key)?;
         move_target(&view, self.list.grid.get(), self.rtl, index, intent)
     }
 }
