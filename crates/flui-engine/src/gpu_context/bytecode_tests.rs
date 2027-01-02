@@ -231,6 +231,10 @@ fn a_second_launch_compiles_no_shader_and_draws_the_same() {
 ///
 /// Red-check: leave `ShippedBytecode::of_the_engine` out of `PipelineStore::with` and wgpu compiles
 /// every stage.
+/// ```diff windows
+/// src/pipelines/store.rs
+/// -                let bytecode = bytecode.shipping(ShippedBytecode::of_the_engine());
+/// ```
 #[test]
 fn a_first_launch_compiles_no_shader_of_the_engine_and_draws_the_same() {
     let storage = MemoryStorage::new();

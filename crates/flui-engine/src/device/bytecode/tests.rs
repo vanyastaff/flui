@@ -61,7 +61,7 @@ fn run_after(payload: &[u8], compiler: Compiler) -> Bytecode {
 /// ```
 /// ```diff
 /// src/device/bytecode.rs
-/// -        let code = match self.left(key) {
+/// -        let code = match self.shipped.code(key).or_else(|| self.left(key)) {
 /// -            Some(code) => code,
 /// -            None => self.compiled(key, hlsl).map_err(LeftToWgpu::NotCompiled)?,
 /// -        };
@@ -160,8 +160,8 @@ fn threads_that_ask_for_one_stage_compile_it_once() {
 /// `Bytecode::refuse` and the last run saves nothing.
 /// ```diff
 /// src/device/bytecode.rs
-/// -            *idle_runs <= MAX_IDLE_RUNS && code.refused.get().is_none()
-/// +            *idle_runs <= MAX_IDLE_RUNS
+/// -        entries.retain(|(idle_runs, _, code)| *idle_runs <= MAX_IDLE_RUNS && !code.is_refused());
+/// +        entries.retain(|(idle_runs, _, _)| *idle_runs <= MAX_IDLE_RUNS);
 /// ```
 /// ```diff
 /// src/device/bytecode.rs
