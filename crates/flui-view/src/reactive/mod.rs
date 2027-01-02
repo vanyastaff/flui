@@ -12,7 +12,7 @@
 //! - writing a signal ([`SignalWriteExt::set`] / [`SignalWriteExt::update`])
 //!   marks its source and schedules nobody: the drain's fan-out, before its next
 //!   pop, wakes each reader that read before the mark
-//!   ([`RebuildReason::SignalChange`]).
+//!   ([`RebuildReason::SignalChange`](crate::RebuildReason::SignalChange)).
 //!   A write nobody reads asks for no frame.
 //!
 //! # The read contract
