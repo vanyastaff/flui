@@ -49,7 +49,7 @@ fn bench_contact_path(c: &mut Criterion) {
         let (path, newest) = path_at(hertz);
         for (place, frame) in [
             ("between_readings", newest),
-            ("past_newest", newest + 8_000_000),
+            ("past_newest", newest + 6_000_000),
         ] {
             let expected = (frame - 5_000_000) as f64 / 1e6;
             let frame = EventTime::from_nanos(frame);
