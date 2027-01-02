@@ -1326,13 +1326,12 @@ fn a_processors_warm_up_builds_the_likely_pipelines_alone() {
 /// The first frame of a list with round pictures builds nothing once the likely pipelines are
 /// there: its boxes hide much of it, so it opens a pass with occluders and draws the rings there.
 ///
-/// Red-check: leave the elliptical rectangle of the pass with occluders out of
-/// `DeferredPipeline::LIKELY` and the frame builds it.
+/// Red-check: list the elliptical rectangle of a plain pass twice in place of it in
+/// `DeferredPipeline::LIKELY`, and the frame builds it.
 /// ```diff
 /// src/replay/pipeline_deferred.rs
-/// -    pub(crate) const LIKELY: [Self; 25] = {
-/// +    pub(crate) const LIKELY: [Self; 24] = {
 /// -            Self::Run(R::EllipticalRect, OCCLUDED.0, OCCLUDED.1),
+/// +            run(R::EllipticalRect),
 /// ```
 #[test]
 fn a_ring_on_a_covered_page_is_drawn_by_a_likely_pipeline() {
