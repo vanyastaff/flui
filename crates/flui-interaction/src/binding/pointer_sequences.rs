@@ -119,20 +119,18 @@ struct RefusedContact {
     policy: RefusalPolicy,
 }
 
+#[derive(Default)]
 enum RefusedContacts {
+    #[default]
+    Empty,
     Tracking(Box<[Option<RefusedContact>; MAX_SIMULTANEOUS_POINTERS]>),
     Saturated,
-}
-
-impl Default for RefusedContacts {
-    fn default() -> Self {
-        Self::Tracking(Box::new([None; MAX_SIMULTANEOUS_POINTERS]))
-    }
 }
 
 impl RefusedContacts {
     fn contains(&self, pointer: PointerId, device: Option<DeviceId>) -> bool {
         match self {
+            Self::Empty => false,
             Self::Tracking(ids) => ids.iter().flatten().any(|entry| {
                 entry.pointer == pointer
                     && match entry.policy {
@@ -145,6 +143,12 @@ impl RefusedContacts {
     }
 
     fn insert(&mut self, pointer: PointerId, policy: RefusalPolicy) {
+        if matches!(self, Self::Empty) {
+            let mut slots = Box::new([None; MAX_SIMULTANEOUS_POINTERS]);
+            slots[0] = Some(RefusedContact { pointer, policy });
+            *self = Self::Tracking(slots);
+            return;
+        }
         if let Self::Tracking(ids) = self {
             if ids.iter().flatten().any(|entry| entry.pointer == pointer) {
                 return;

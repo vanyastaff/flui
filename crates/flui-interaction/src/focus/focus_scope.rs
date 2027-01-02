@@ -814,7 +814,7 @@ pub struct FocusNode {
     can_request_focus: Cell<bool>,
     skip_traversal: Cell<bool>,
     descendants_are_focusable: Cell<bool>,
-    scope_owner: RefCell<Option<Weak<FocusScopeNode>>>,
+    scope_owner: Option<Weak<FocusScopeNode>>,
     listeners: ChangeNotifier,
     position: RegisteredValue<Rc<dyn FocusPosition>>,
     context: RegisteredValue<NodeContext>,
@@ -1002,7 +1002,7 @@ impl FocusNode {
             can_request_focus: Cell::new(true),
             skip_traversal: Cell::new(false),
             descendants_are_focusable: Cell::new(true),
-            scope_owner: RefCell::new(scope_owner),
+            scope_owner,
             listeners: ChangeNotifier::new(),
             position: RegisteredValue::new(),
             context: RegisteredValue::new(),
@@ -1154,6 +1154,14 @@ impl FocusNode {
         &self,
     ) -> impl DoubleEndedIterator<Item = Rc<FocusNode>> + ExactSizeIterator + use<> {
         SmallVec::<[_; 4]>::from_iter(self.children.borrow().iter().cloned()).into_iter()
+    }
+
+    /// Pushes live children in reverse attachment order directly onto `stack` without
+    /// constructing or spilling a temporary `SmallVec`.
+    #[inline]
+    pub(super) fn push_children_rev(&self, stack: &mut Vec<Rc<FocusNode>>) {
+        let children = self.children.borrow();
+        stack.extend(children.iter().rev().cloned());
     }
 
     /// Current traversal geometry.
@@ -1456,13 +1464,14 @@ impl FocusNode {
         &self,
         recovery: &mut flui_foundation::panic::RecoveryScope<'_>,
     ) {
-        let mut stack: Vec<_> = self.children().rev().collect();
+        let mut stack = Vec::new();
+        self.push_children_rev(&mut stack);
         while let Some(node) = stack.pop() {
             if node.own_can_request_focus() {
                 node.notify_listeners_in_round(recovery);
             }
             if node.allows_descendant_focus() {
-                stack.extend(node.children().rev());
+                node.push_children_rev(&mut stack);
             }
             recovery.retire(node);
         }
@@ -1574,13 +1583,12 @@ impl FocusNode {
 
     /// This node's scope owner when it is a scope backing node.
     pub fn as_scope(&self) -> Option<Rc<FocusScopeNode>> {
-        self.scope_owner.borrow().as_ref().and_then(Weak::upgrade)
+        self.scope_owner.as_ref().and_then(Weak::upgrade)
     }
 
     /// Whether this node backs a [`FocusScopeNode`].
     pub fn is_scope(&self) -> bool {
         self.scope_owner
-            .borrow()
             .as_ref()
             .is_some_and(|owner| owner.strong_count() > 0)
     }
@@ -1820,7 +1828,8 @@ impl FocusNode {
 
     /// Iterate depth-first over descendants in sibling attachment order.
     pub fn descendants(&self) -> impl Iterator<Item = Rc<FocusNode>> {
-        let stack: Vec<_> = self.children().rev().collect();
+        let mut stack = Vec::new();
+        self.push_children_rev(&mut stack);
         DescendantIterator { stack }
     }
 
@@ -1974,7 +1983,7 @@ impl FocusNode {
                 replacement: replacement.id(),
             });
         }
-        if current.scope_owner.borrow().is_some() != replacement.scope_owner.borrow().is_some() {
+        if current.scope_owner.is_some() != replacement.scope_owner.is_some() {
             return Err(FocusTreeError::ReplacementKindMismatch {
                 current: current.id(),
                 replacement: replacement.id(),
@@ -2293,9 +2302,9 @@ impl FocusNode {
             if expanded {
                 nodes.push(node);
             } else {
-                let children = node.children();
-                stack.push((node, true));
-                stack.extend(children.rev().map(|child| (child, false)));
+                stack.push((Rc::clone(&node), true));
+                let children = node.children.borrow();
+                stack.extend(children.iter().rev().map(|child| (Rc::clone(child), false)));
             }
         }
         let mut retired = Vec::with_capacity(nodes.len());
@@ -2438,7 +2447,8 @@ impl OrphanMarker {
 fn following_candidates(root: &Rc<FocusNode>, removed: &Rc<FocusNode>) -> Vec<Weak<FocusNode>> {
     let mut following = Vec::new();
     let mut passed = false;
-    let mut stack: Vec<_> = root.children().rev().collect();
+    let mut stack = Vec::new();
+    root.push_children_rev(&mut stack);
     while let Some(node) = stack.pop() {
         if Rc::ptr_eq(&node, removed) {
             passed = true;
@@ -2450,7 +2460,7 @@ fn following_candidates(root: &Rc<FocusNode>, removed: &Rc<FocusNode>) -> Vec<We
         if passed && node.is_traversal_unit() {
             continue;
         }
-        stack.extend(node.children().rev());
+        node.push_children_rev(&mut stack);
     }
     following
 }
@@ -2563,9 +2573,7 @@ impl Iterator for DescendantIterator {
 
     fn next(&mut self) -> Option<Self::Item> {
         let node = self.stack.pop()?;
-        for child in node.children().rev() {
-            self.stack.push(child);
-        }
+        node.push_children_rev(&mut self.stack);
         Some(node)
     }
 }
@@ -3254,10 +3262,11 @@ fn is_traversable(node: &Rc<FocusNode>) -> bool {
 /// candidate: its descendants are not.
 pub(super) fn traversal_candidates(root: &Rc<FocusNode>) -> Vec<Rc<FocusNode>> {
     let mut candidates = Vec::new();
-    let mut stack: Vec<_> = root.children().rev().collect();
+    let mut stack = Vec::new();
+    root.push_children_rev(&mut stack);
     while let Some(node) = stack.pop() {
         if !node.is_traversal_unit() {
-            stack.extend(node.children().rev());
+            node.push_children_rev(&mut stack);
         }
         if is_traversable(&node) {
             candidates.push(node);
@@ -3304,25 +3313,88 @@ pub struct ReadingOrderPolicy;
 
 impl FocusTraversalPolicy for ReadingOrderPolicy {
     fn order(&self, nodes: &mut [Rc<FocusNode>]) {
+        if nodes.is_empty() {
+            return;
+        }
+        if let [single] = nodes {
+            // Providers are user code: query even a lone candidate so its observation contract holds.
+            let _ = single.reading_place();
+            return;
+        }
         // Providers are user code: each is asked once, before the first comparison.
-        let places: Vec<_> = nodes.iter().map(|node| node.reading_place()).collect();
-        let mut order: Vec<usize> = (0..nodes.len()).collect();
+        let places: SmallVec<[Option<ReadingPlace>; 16]> =
+            nodes.iter().map(|node| node.reading_place()).collect();
+        let mut order: SmallVec<[usize; 16]> = (0..nodes.len()).collect();
         order.sort_short_by(|&a, &b| match (&places[a], &places[b]) {
             (Some(a), Some(b)) => a.cmp(b),
             (a, b) => b.is_some().cmp(&a.is_some()),
         });
-        // Convert source indices into destinations, then follow permutation
-        // cycles without cloning or retiring any candidate handle.
-        let mut destinations = vec![0; nodes.len()];
-        for (destination, source) in order.into_iter().enumerate() {
-            destinations[source] = destination;
-        }
-        for index in 0..nodes.len() {
-            while destinations[index] != index {
-                let destination = destinations[index];
-                nodes.swap(index, destination);
-                destinations.swap(index, destination);
+        // Follow forward permutation cycles (`order[dst] = src`) in place using the high bit as a
+        // visited mark, allocating no third vector and cloning or retiring no candidate handle.
+        const VISITED: usize = 1 << (usize::BITS - 1);
+        for start in 0..nodes.len() {
+            if (order[start] & VISITED) != 0 {
+                continue;
+            }
+            let mut cur = start;
+            loop {
+                let next = order[cur] & !VISITED;
+                order[cur] |= VISITED;
+                if next == start {
+                    break;
+                }
+                nodes.swap(cur, next);
+                cur = next;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod reading_order_perm_tests {
+    use super::*;
+
+    fn place(slot: usize) -> ReadingPlace {
+        let mut p = ReadingPlace::with_room(1);
+        p.enter_child(slot, 0);
+        p
+    }
+
+    #[test]
+    fn reading_order_in_place_cycle_permutation_preserves_stable_attachment_order() {
+        let n1 = FocusNode::with_debug_label("n1");
+        let n2 = FocusNode::with_debug_label("n2");
+        let n3 = FocusNode::with_debug_label("n3");
+        let n4 = FocusNode::with_debug_label("n4");
+        let n5 = FocusNode::with_debug_label("n5");
+
+        struct FixedPlace(ReadingPlace);
+        impl FocusPosition for FixedPlace {
+            fn rect(&self) -> Option<Rect<f64>> {
+                None
+            }
+            fn reading_place(&self) -> Option<ReadingPlace> {
+                Some(self.0.clone())
+            }
+        }
+
+        // n3 < n1 < n4 (placed), while n2 and n5 have no place and must stay in attachment order.
+        n1.set_position(Rc::new(FixedPlace(place(2))));
+        n3.set_position(Rc::new(FixedPlace(place(0))));
+        n4.set_position(Rc::new(FixedPlace(place(4))));
+
+        let mut nodes = vec![
+            Rc::clone(&n1),
+            Rc::clone(&n2),
+            Rc::clone(&n3),
+            Rc::clone(&n4),
+            Rc::clone(&n5),
+        ];
+        ReadingOrderPolicy.order(&mut nodes);
+        let labels: Vec<_> = nodes
+            .iter()
+            .map(|n| n.debug_label().unwrap_or(""))
+            .collect();
+        assert_eq!(labels, ["n3", "n1", "n4", "n2", "n5"]);
     }
 }

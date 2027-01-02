@@ -266,9 +266,12 @@ struct Contact {
 /// One pointer sequence with exact arena and deadline lifetimes.
 pub struct PrimaryContact {
     membership: ArenaMembership,
-    current: RefCell<Option<Contact>>,
+    current: RefCell<Option<Box<Contact>>>,
     last_id: Cell<u64>,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<PrimaryContact>() <= 128);
 
 impl std::fmt::Debug for PrimaryContact {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -397,7 +400,7 @@ impl PrimaryContact {
             deadline_registration: registration,
             deadline: None,
         };
-        *self.current.borrow_mut() = Some(contact);
+        *self.current.borrow_mut() = Some(Box::new(contact));
         Ok((id, pointer, held_out))
     }
 
@@ -667,8 +670,8 @@ impl PrimaryContact {
         if !finite(local) || !slop.is_finite() || slop < 0.0 {
             return true;
         }
-        self.current().is_some_and(|contact| {
-            let delta = local - contact.local;
+        self.current.borrow().as_ref().is_some_and(|contact| {
+            let delta = local - contact.snapshot.local;
             delta.dx.hypot(delta.dy) > slop
         })
     }

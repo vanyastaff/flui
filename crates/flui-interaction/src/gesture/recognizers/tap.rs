@@ -21,7 +21,6 @@ use core::time::Duration;
 use flui_foundation::{PressId, geometry::Offset};
 use flui_platform::EventTime;
 use flui_platform::input::capabilities::PointerKindSet;
-use smallvec::SmallVec;
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
@@ -83,12 +82,7 @@ pub struct TapDetails {
     clippy::struct_field_names,
     reason = "the fields are named after the callbacks they hold, so each keeps its `on_*` name"
 )]
-struct TapCallbacks {
-    on_tap_down: Option<TapDownCallback>,
-    on_tap_move: Option<TapCallback>,
-    on_tap_up: Option<TapUpCallback>,
-    on_tap: Option<TapUpCallback>,
-    on_tap_cancel: Option<TapCallback>,
+struct ExtraTapCallbacks {
     on_secondary_tap_down: Option<TapDownCallback>,
     on_secondary_tap_up: Option<TapUpCallback>,
     on_secondary_tap: Option<TapUpCallback>,
@@ -98,7 +92,22 @@ struct TapCallbacks {
     on_tertiary_tap: Option<TapUpCallback>,
     on_tertiary_tap_cancel: Option<TapCallback>,
 }
+
+#[derive(Default)]
+struct TapCallbacks {
+    on_tap_down: Option<TapDownCallback>,
+    on_tap_move: Option<TapCallback>,
+    on_tap_up: Option<TapUpCallback>,
+    on_tap: Option<TapUpCallback>,
+    on_tap_cancel: Option<TapCallback>,
+    extra: Option<Box<ExtraTapCallbacks>>,
+}
 impl TapCallbacks {
+    #[inline]
+    fn extra_mut(&mut self) -> &mut ExtraTapCallbacks {
+        self.extra.get_or_insert_with(Default::default)
+    }
+
     /// Whether any callback listens to `button`: a recognizer that would
     /// report nothing for a press of it stays out of that contact's arena,
     /// so a secondary-click recognizer never delays a primary drag.
@@ -111,40 +120,52 @@ impl TapCallbacks {
                     || self.on_tap.is_some()
                     || self.on_tap_cancel.is_some()
             }
-            TapButton::Secondary => {
-                self.on_secondary_tap_down.is_some()
-                    || self.on_secondary_tap_up.is_some()
-                    || self.on_secondary_tap.is_some()
-                    || self.on_secondary_tap_cancel.is_some()
-            }
-            TapButton::Tertiary => {
-                self.on_tertiary_tap_down.is_some()
-                    || self.on_tertiary_tap_up.is_some()
-                    || self.on_tertiary_tap.is_some()
-                    || self.on_tertiary_tap_cancel.is_some()
-            }
+            TapButton::Secondary => self.extra.as_ref().is_some_and(|e| {
+                e.on_secondary_tap_down.is_some()
+                    || e.on_secondary_tap_up.is_some()
+                    || e.on_secondary_tap.is_some()
+                    || e.on_secondary_tap_cancel.is_some()
+            }),
+            TapButton::Tertiary => self.extra.as_ref().is_some_and(|e| {
+                e.on_tertiary_tap_down.is_some()
+                    || e.on_tertiary_tap_up.is_some()
+                    || e.on_tertiary_tap.is_some()
+                    || e.on_tertiary_tap_cancel.is_some()
+            }),
         }
     }
 
     fn down(&self, button: TapButton) -> Option<TapDownCallback> {
         match button {
             TapButton::Primary => self.on_tap_down.clone(),
-            TapButton::Secondary => self.on_secondary_tap_down.clone(),
-            TapButton::Tertiary => self.on_tertiary_tap_down.clone(),
+            TapButton::Secondary => self
+                .extra
+                .as_ref()
+                .and_then(|e| e.on_secondary_tap_down.clone()),
+            TapButton::Tertiary => self
+                .extra
+                .as_ref()
+                .and_then(|e| e.on_tertiary_tap_down.clone()),
         }
     }
     fn up(&self, button: TapButton) -> Option<TapUpCallback> {
         match button {
             TapButton::Primary => self.on_tap_up.clone(),
-            TapButton::Secondary => self.on_secondary_tap_up.clone(),
-            TapButton::Tertiary => self.on_tertiary_tap_up.clone(),
+            TapButton::Secondary => self
+                .extra
+                .as_ref()
+                .and_then(|e| e.on_secondary_tap_up.clone()),
+            TapButton::Tertiary => self
+                .extra
+                .as_ref()
+                .and_then(|e| e.on_tertiary_tap_up.clone()),
         }
     }
     fn tap(&self, button: TapButton) -> Option<TapUpCallback> {
         match button {
             TapButton::Primary => self.on_tap.clone(),
-            TapButton::Secondary => self.on_secondary_tap.clone(),
-            TapButton::Tertiary => self.on_tertiary_tap.clone(),
+            TapButton::Secondary => self.extra.as_ref().and_then(|e| e.on_secondary_tap.clone()),
+            TapButton::Tertiary => self.extra.as_ref().and_then(|e| e.on_tertiary_tap.clone()),
         }
     }
     /// The cancel callback of a sequence whose down was sent: a cancel never
@@ -158,18 +179,36 @@ impl TapCallbacks {
     fn cancel(&self, button: TapButton) -> Option<TapCallback> {
         match button {
             TapButton::Primary => self.on_tap_cancel.clone(),
-            TapButton::Secondary => self.on_secondary_tap_cancel.clone(),
-            TapButton::Tertiary => self.on_tertiary_tap_cancel.clone(),
+            TapButton::Secondary => self
+                .extra
+                .as_ref()
+                .and_then(|e| e.on_secondary_tap_cancel.clone()),
+            TapButton::Tertiary => self
+                .extra
+                .as_ref()
+                .and_then(|e| e.on_tertiary_tap_cancel.clone()),
         }
     }
 }
 impl Drop for TapCallbacks {
     fn drop(&mut self) {
-        super::callback_containment::retire_callbacks!(self;
-            on_tap_down, on_tap_move, on_tap_up, on_tap, on_tap_cancel,
-            on_secondary_tap_down, on_secondary_tap_up, on_secondary_tap, on_secondary_tap_cancel,
-            on_tertiary_tap_down, on_tertiary_tap_up, on_tertiary_tap, on_tertiary_tap_cancel
-        );
+        let mut retirement = CallbackSequence::new();
+        retirement.retire(self.on_tap_down.take());
+        retirement.retire(self.on_tap_move.take());
+        retirement.retire(self.on_tap_up.take());
+        retirement.retire(self.on_tap.take());
+        retirement.retire(self.on_tap_cancel.take());
+        if let Some(mut extra) = self.extra.take() {
+            retirement.retire(extra.on_secondary_tap_down.take());
+            retirement.retire(extra.on_secondary_tap_up.take());
+            retirement.retire(extra.on_secondary_tap.take());
+            retirement.retire(extra.on_secondary_tap_cancel.take());
+            retirement.retire(extra.on_tertiary_tap_down.take());
+            retirement.retire(extra.on_tertiary_tap_up.take());
+            retirement.retire(extra.on_tertiary_tap.take());
+            retirement.retire(extra.on_tertiary_tap_cancel.take());
+        }
+        retirement.finish();
     }
 }
 
@@ -233,42 +272,42 @@ impl TapGestureRecognizerBuilder {
     }
     /// Register a callback before building the recognizer.
     pub fn on_secondary_tap_down(mut self, callback: impl Fn(TapDownDetails) + 'static) -> Self {
-        self.callbacks.on_secondary_tap_down = Some(Rc::new(callback));
+        self.callbacks.extra_mut().on_secondary_tap_down = Some(Rc::new(callback));
         self
     }
     /// Register a callback before building the recognizer.
     pub fn on_secondary_tap_up(mut self, callback: impl Fn(TapUpDetails) + 'static) -> Self {
-        self.callbacks.on_secondary_tap_up = Some(Rc::new(callback));
+        self.callbacks.extra_mut().on_secondary_tap_up = Some(Rc::new(callback));
         self
     }
     /// Register a callback before building the recognizer.
     pub fn on_secondary_tap(mut self, callback: impl Fn(TapUpDetails) + 'static) -> Self {
-        self.callbacks.on_secondary_tap = Some(Rc::new(callback));
+        self.callbacks.extra_mut().on_secondary_tap = Some(Rc::new(callback));
         self
     }
     /// Register a callback before building the recognizer.
     pub fn on_secondary_tap_cancel(mut self, callback: impl Fn(TapDetails) + 'static) -> Self {
-        self.callbacks.on_secondary_tap_cancel = Some(Rc::new(callback));
+        self.callbacks.extra_mut().on_secondary_tap_cancel = Some(Rc::new(callback));
         self
     }
     /// Register a callback before building the recognizer.
     pub fn on_tertiary_tap_down(mut self, callback: impl Fn(TapDownDetails) + 'static) -> Self {
-        self.callbacks.on_tertiary_tap_down = Some(Rc::new(callback));
+        self.callbacks.extra_mut().on_tertiary_tap_down = Some(Rc::new(callback));
         self
     }
     /// Register a callback before building the recognizer.
     pub fn on_tertiary_tap_up(mut self, callback: impl Fn(TapUpDetails) + 'static) -> Self {
-        self.callbacks.on_tertiary_tap_up = Some(Rc::new(callback));
+        self.callbacks.extra_mut().on_tertiary_tap_up = Some(Rc::new(callback));
         self
     }
     /// Register a callback before building the recognizer.
     pub fn on_tertiary_tap(mut self, callback: impl Fn(TapUpDetails) + 'static) -> Self {
-        self.callbacks.on_tertiary_tap = Some(Rc::new(callback));
+        self.callbacks.extra_mut().on_tertiary_tap = Some(Rc::new(callback));
         self
     }
     /// Register a callback before building the recognizer.
     pub fn on_tertiary_tap_cancel(mut self, callback: impl Fn(TapDetails) + 'static) -> Self {
-        self.callbacks.on_tertiary_tap_cancel = Some(Rc::new(callback));
+        self.callbacks.extra_mut().on_tertiary_tap_cancel = Some(Rc::new(callback));
         self
     }
     /// Allocate the owner-local recognizer with immutable callbacks.
@@ -306,6 +345,9 @@ pub struct TapGestureRecognizer {
     allowed_devices: PointerKindSet,
     callbacks: TapCallbacks,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<TapGestureRecognizer>() <= 256);
 impl std::fmt::Debug for TapGestureRecognizer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TapGestureRecognizer")
@@ -332,7 +374,7 @@ struct TapSequence {
 struct TapSequences {
     last_id: Cell<u64>,
     current: Option<ContactId>,
-    live: SmallVec<[TapSequence; 2]>,
+    live: Vec<TapSequence>,
 }
 impl TapSequences {
     fn index(&self, id: ContactId) -> Option<usize> {

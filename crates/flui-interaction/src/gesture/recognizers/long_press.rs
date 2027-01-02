@@ -115,23 +115,35 @@ enum LongPressPhase {
     Started,
 }
 #[derive(Debug, Default)]
-struct LongPressState {
-    phase: LongPressPhase,
-    /// Whether the arena has accepted the active contact.
-    won: bool,
+struct LongPressTracking {
     /// Coordinates and sample time `(local, global, start_time)` captured when
     /// the timeout elapsed in `Claiming`, so `on_long_press_start` reports the
     /// start position and `PositionSmoother` seeds at `start_time` even if the
     /// pointer moves before the arena accepts.
     claiming_origin: Option<(Offset<f64>, Offset<f64>, Instant)>,
-    local: Offset<f64>,
-    global: Offset<f64>,
     timeline: EventTimeline,
     velocity_tracker: VelocityTracker,
     /// Post-recognition smoothing of move updates, captured with the settings.
     smoother: Option<PositionSmoother>,
     /// Event-clock time of the latest sample.
     sample_time: Option<Instant>,
+}
+
+#[derive(Debug, Default)]
+struct LongPressState {
+    phase: LongPressPhase,
+    /// Whether the arena has accepted the active contact.
+    won: bool,
+    local: Offset<f64>,
+    global: Offset<f64>,
+    tracking: Option<Box<LongPressTracking>>,
+}
+
+impl LongPressState {
+    #[inline]
+    fn tracking_mut(&mut self) -> &mut LongPressTracking {
+        self.tracking.get_or_insert_with(Default::default)
+    }
 }
 
 struct PendingLongPressUp {
@@ -150,16 +162,19 @@ pub struct LongPressGestureRecognizer {
     contact: PrimaryContact,
     /// Presses held past their timeout and released before the arena settled
     /// (for example while blocked on `RequireFailure::Second`).
-    pending_ups: RefCell<smallvec::SmallVec<[PendingLongPressUp; 2]>>,
+    pending_ups: RefCell<Vec<PendingLongPressUp>>,
     /// Active `PendingLongPressUp` deliveries currently running in
     /// `accept_gesture`, keyed by contest so nested deliveries and reentrant
     /// `cancel()` stay consistent.
-    delivering_pending: RefCell<smallvec::SmallVec<[(GestureContest, LongPressDetails); 2]>>,
+    delivering_pending: RefCell<Vec<(GestureContest, LongPressDetails)>>,
     callbacks: LongPressCallbacks,
     state: RefCell<LongPressState>,
     settings: GestureSettingsProvider,
     allowed_devices: PointerKindSet,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<LongPressGestureRecognizer>() <= 416);
 /// Immutable press policy and callbacks, consumed to create one owner.
 #[must_use]
 pub struct LongPressGestureRecognizerBuilder {
@@ -235,8 +250,8 @@ impl LongPressGestureRecognizerBuilder {
                 contact: PrimaryContact::new(
                     ArenaMembership::new(self.arena, member).with_lift(LiftRole::AwaitsRest),
                 ),
-                pending_ups: RefCell::new(smallvec::SmallVec::new()),
-                delivering_pending: RefCell::new(smallvec::SmallVec::new()),
+                pending_ups: RefCell::new(Vec::new()),
+                delivering_pending: RefCell::new(Vec::new()),
                 callbacks: self.callbacks,
                 state: RefCell::default(),
                 settings: self.settings,
@@ -304,13 +319,13 @@ impl LongPressGestureRecognizer {
             return CancelOutcome::Idle;
         };
         let details = self.details(&contact);
-        let notify = {
+        let (notify, old_tracking) = {
             let mut state = self.state.borrow_mut();
             let notify = state.phase != LongPressPhase::Ready;
             state.phase = LongPressPhase::Ready;
-            state.claiming_origin = None;
-            notify
+            (notify, state.tracking.take())
         };
+        drop(old_tracking);
         let mut first = caught(|| {
             if cancelled {
                 let _ = self.contact.cancel();
@@ -369,7 +384,13 @@ impl LongPressGestureRecognizer {
             };
             let need_now_instant = {
                 let state = self.state.borrow();
-                state.phase == LongPressPhase::Possible && !state.won && state.sample_time.is_none()
+                state.phase == LongPressPhase::Possible
+                    && !state.won
+                    && state
+                        .tracking
+                        .as_ref()
+                        .and_then(|t| t.sample_time)
+                        .is_none()
             };
             let now_instant = need_now_instant.then(|| self.contact.instant_at(now));
             if !self.contact.is_current(contact.id) {
@@ -386,14 +407,20 @@ impl LongPressGestureRecognizer {
             } else {
                 LongPressPhase::Claiming
             };
+            let (local, global) = (state.local, state.global);
             if already_won {
                 // Move updates smooth from the position the press started at.
-                let state = &mut *state;
-                if let (Some(smoother), Some(time)) = (state.smoother.as_mut(), state.sample_time) {
-                    smoother.smooth(time, state.local, state.global);
+                if let Some(tracking) = state.tracking.as_mut()
+                    && let (Some(smoother), Some(time)) =
+                        (tracking.smoother.as_mut(), tracking.sample_time)
+                {
+                    smoother.smooth(time, local, global);
                 }
-            } else if let Some(start_time) = state.sample_time.or(now_instant) {
-                state.claiming_origin = Some((state.local, state.global, start_time));
+            } else {
+                let tracking = state.tracking_mut();
+                if let Some(start_time) = tracking.sample_time.or(now_instant) {
+                    tracking.claiming_origin = Some((local, global, start_time));
+                }
             }
             prepared = Some((contact, details, already_won));
         });
@@ -486,23 +513,29 @@ impl GestureRecognizer for LongPressGestureRecognizer {
             finish_containment(first, std::thread::panicking());
             return;
         };
-        *self.state.borrow_mut() = LongPressState {
-            phase: LongPressPhase::Possible,
-            won: false,
-            claiming_origin: None,
-            local: contact.local,
-            global: contact.global,
-            timeline: EventTimeline::default(),
-            velocity_tracker: VelocityTracker::for_gesture(
-                contact.kind,
-                contact.settings.velocity_estimator(),
-            ),
-            smoother: contact
-                .settings
-                .position_smoothing()
-                .map(PositionSmoother::new),
-            sample_time: None,
-        };
+        let old_state = std::mem::replace(
+            &mut *self.state.borrow_mut(),
+            LongPressState {
+                phase: LongPressPhase::Possible,
+                won: false,
+                local: contact.local,
+                global: contact.global,
+                tracking: Some(Box::new(LongPressTracking {
+                    claiming_origin: None,
+                    timeline: EventTimeline::default(),
+                    velocity_tracker: VelocityTracker::for_gesture(
+                        contact.kind,
+                        contact.settings.velocity_estimator(),
+                    ),
+                    smoother: contact
+                        .settings
+                        .position_smoothing()
+                        .map(PositionSmoother::new),
+                    sample_time: None,
+                })),
+            },
+        );
+        drop(old_state);
         let clock_instant = match catch(|| {
             let clock = self.contact.now();
             self.contact.instant_at(clock)
@@ -529,11 +562,12 @@ impl GestureRecognizer for LongPressGestureRecognizer {
         };
         {
             let mut state = self.state.borrow_mut();
-            let now = state
+            let tracking = state.tracking_mut();
+            let now = tracking
                 .timeline
                 .instant(event_time(down.local), clock_instant);
-            state.velocity_tracker.add_position(now, contact.local);
-            state.sample_time = Some(now);
+            tracking.velocity_tracker.add_position(now, contact.local);
+            tracking.sample_time = Some(now);
         }
         if let Err(failure) = catch(|| {
             self.contact
@@ -646,20 +680,20 @@ impl GestureRecognizer for LongPressGestureRecognizer {
                 // check above and the velocity tracker read the raw sample.
                 let (phase, published, published_global) = {
                     let mut state = self.state.borrow_mut();
-                    let state = &mut *state;
                     let phase = state.phase;
                     state.local = local;
                     state.global = global;
+                    let tracking = state.tracking_mut();
                     for (stamp, position) in motion_history(dispatch.local) {
-                        let time = state.timeline.instant(stamp, clock_instant);
-                        state.velocity_tracker.add_position(time, position);
+                        let time = tracking.timeline.instant(stamp, clock_instant);
+                        tracking.velocity_tracker.add_position(time, position);
                     }
-                    let time = state
+                    let time = tracking
                         .timeline
                         .instant(event_time(dispatch.local), clock_instant);
-                    state.velocity_tracker.add_position(time, local);
-                    state.sample_time = Some(time);
-                    let (published, published_global) = match state.smoother.as_mut() {
+                    tracking.velocity_tracker.add_position(time, local);
+                    tracking.sample_time = Some(time);
+                    let (published, published_global) = match tracking.smoother.as_mut() {
                         Some(smoother) if phase == LongPressPhase::Started => {
                             smoother.smooth(time, local, global)
                         }
@@ -727,23 +761,33 @@ impl GestureRecognizer for LongPressGestureRecognizer {
                     finish_containment(first, std::thread::panicking());
                     return;
                 }
-                let (phase_before, claiming_origin, velocity) = {
+                let (phase_before, claiming_origin, velocity, old_tracking) = {
                     let mut state = self.state.borrow_mut();
                     let phase_before = state.phase;
-                    let claiming_origin = state.claiming_origin.take();
                     state.phase = LongPressPhase::Ready;
                     state.local = dispatch.local.position().unwrap_or(contact.local);
                     state.global = dispatch.global.position().unwrap_or(contact.global);
-                    let velocity = if let Some(instant) = clock_instant {
-                        let time = state.timeline.instant(event_time(dispatch.local), instant);
-                        state.velocity_tracker.velocity_at(time)
-                    } else if let Some(time) = state.sample_time {
-                        state.velocity_tracker.velocity_at(time)
+                    let mut old_tracking = state.tracking.take();
+                    let (claiming_origin, velocity) = if let Some(tracking) = old_tracking.as_mut()
+                    {
+                        let claiming_origin = tracking.claiming_origin.take();
+                        let velocity = if let Some(instant) = clock_instant {
+                            let time = tracking
+                                .timeline
+                                .instant(event_time(dispatch.local), instant);
+                            tracking.velocity_tracker.velocity_at(time)
+                        } else if let Some(time) = tracking.sample_time {
+                            tracking.velocity_tracker.velocity_at(time)
+                        } else {
+                            crate::gesture::Velocity::ZERO
+                        };
+                        (claiming_origin, velocity)
                     } else {
-                        crate::gesture::Velocity::ZERO
+                        (None, crate::gesture::Velocity::ZERO)
                     };
-                    (phase_before, claiming_origin, velocity)
+                    (phase_before, claiming_origin, velocity, old_tracking)
                 };
+                drop(old_tracking);
                 let details = self.details(&contact);
                 let end = LongPressEndDetails {
                     global_position: details.global_position,
@@ -889,7 +933,7 @@ impl GestureArenaMember for LongPressGestureRecognizer {
         }) = pending
         {
             struct DeliveringGuard<'a> {
-                slot: &'a RefCell<smallvec::SmallVec<[(GestureContest, LongPressDetails); 2]>>,
+                slot: &'a RefCell<Vec<(GestureContest, LongPressDetails)>>,
                 contest: GestureContest,
             }
             impl Drop for DeliveringGuard<'_> {
@@ -949,22 +993,22 @@ impl GestureArenaMember for LongPressGestureRecognizer {
                 state.won = true;
                 if state.phase == LongPressPhase::Claiming {
                     state.phase = LongPressPhase::Started;
-                    let (start_local, start_global, start_time) = match state.claiming_origin.take()
-                    {
-                        Some((local, global, time)) => (local, global, Some(time)),
-                        None => (state.local, state.global, state.sample_time),
-                    };
                     let current_local = state.local;
                     let current_global = state.global;
+                    let tracking = state.tracking_mut();
+                    let (start_local, start_global, start_time) =
+                        match tracking.claiming_origin.take() {
+                            Some((local, global, time)) => (local, global, Some(time)),
+                            None => (current_local, current_global, tracking.sample_time),
+                        };
                     let moved = current_local != start_local || current_global != start_global;
-                    let state = &mut *state;
                     let (published, published_global) =
-                        if let Some(smoother) = state.smoother.as_mut() {
+                        if let Some(smoother) = tracking.smoother.as_mut() {
                             if let Some(start_t) = start_time {
                                 smoother.smooth(start_t, start_local, start_global);
                             }
                             if moved
-                                && let Some(current_t) = state.sample_time
+                                && let Some(current_t) = tracking.sample_time
                                 && start_time.is_none_or(|start_t| current_t > start_t)
                             {
                                 smoother.smooth(current_t, current_local, current_global)
