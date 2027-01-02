@@ -160,6 +160,16 @@ enum HeldNavigation {
     BackGesture(flui_platform::BackGestureEvent),
 }
 
+/// Capacity ceiling kept warm on an empty `Held` queue after a burst drains.
+const MAX_IDLE_QUEUE_CAPACITY: usize = 64;
+
+/// Reclaims excess ring capacity once a held queue has drained completely.
+fn shrink_idle_queue<T>(queue: &mut VecDeque<T>) {
+    if queue.is_empty() && queue.capacity() > MAX_IDLE_QUEUE_CAPACITY {
+        queue.shrink_to_fit();
+    }
+}
+
 /// Input of a window, with the popup of it that reported it or `None` for the window itself: one
 /// queue, since a popup and its window share the order of what the user does.
 type WindowInput = (Option<PopupId>, PlatformInput);
@@ -275,7 +285,14 @@ impl WindowRoutes {
     /// for the next input to hand over.
     fn deliver_held_inputs(&self) {
         while self.input.is_set() {
-            let next = self.pending_arrivals.borrow_mut().inputs.pop_front();
+            let next = {
+                let mut arrivals = self.pending_arrivals.borrow_mut();
+                let next = arrivals.inputs.pop_front();
+                if next.is_none() {
+                    shrink_idle_queue(&mut arrivals.inputs);
+                }
+                next
+            };
             let Some(input) = next else { break };
             let _ = self.input.call(input);
         }
@@ -434,6 +451,7 @@ impl WindowRoutes {
                 if ready {
                     pending_arrivals.navigation.pop_front()
                 } else {
+                    shrink_idle_queue(&mut pending_arrivals.navigation);
                     None
                 }
             };
@@ -477,7 +495,14 @@ impl WindowRoutes {
     /// [`Self::deliver_held_inputs`] does input.
     fn deliver_held_popups(&self) {
         while self.popup.is_set() {
-            let next = self.pending_arrivals.borrow_mut().popups.pop_front();
+            let next = {
+                let mut arrivals = self.pending_arrivals.borrow_mut();
+                let next = arrivals.popups.pop_front();
+                if next.is_none() {
+                    shrink_idle_queue(&mut arrivals.popups);
+                }
+                next
+            };
             let Some(report) = next else { break };
             let _ = self.popup.call(report);
         }
@@ -495,7 +520,14 @@ impl WindowRoutes {
 
     fn deliver_held_native_views(&self) {
         while self.native_view.is_set() {
-            let next = self.pending_arrivals.borrow_mut().native_views.pop_front();
+            let next = {
+                let mut arrivals = self.pending_arrivals.borrow_mut();
+                let next = arrivals.native_views.pop_front();
+                if next.is_none() {
+                    shrink_idle_queue(&mut arrivals.native_views);
+                }
+                next
+            };
             let Some(report) = next else { break };
             let _ = self.native_view.call(report);
         }
@@ -520,7 +552,14 @@ impl WindowRoutes {
 
     fn deliver_held_menu_bar(&self) {
         while self.menu_bar.is_set() {
-            let next = self.pending_arrivals.borrow_mut().menu_bar.pop_front();
+            let next = {
+                let mut arrivals = self.pending_arrivals.borrow_mut();
+                let next = arrivals.menu_bar.pop_front();
+                if next.is_none() {
+                    shrink_idle_queue(&mut arrivals.menu_bar);
+                }
+                next
+            };
             let Some(event) = next else { break };
             let _ = self.menu_bar.call(event);
         }

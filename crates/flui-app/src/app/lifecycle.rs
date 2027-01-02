@@ -955,6 +955,15 @@ impl<E: Send> fmt::Debug for ServiceEvents<E> {
     }
 }
 
+/// Capacity ceiling kept warm on an empty `ServiceEvents` ring after a burst.
+const MAX_IDLE_EVENT_QUEUE_CAPACITY: usize = 64;
+
+fn shrink_idle_event_queue<E>(events: &mut VecDeque<E>) {
+    if events.is_empty() && events.capacity() > MAX_IDLE_EVENT_QUEUE_CAPACITY {
+        events.shrink_to(MAX_IDLE_EVENT_QUEUE_CAPACITY);
+    }
+}
+
 impl<E: Send> ServiceEvents<E> {
     /// The oldest pending event, if any. Never blocks.
     ///
@@ -964,6 +973,7 @@ impl<E: Send> ServiceEvents<E> {
     pub fn try_next(&self) -> Option<E> {
         let mut events = self.queue.events.lock();
         let event = events.pop_front();
+        shrink_idle_event_queue(&mut events);
         drop(events);
         event
     }
@@ -975,6 +985,7 @@ impl<E: Send> ServiceEvents<E> {
     pub fn drain(&self) -> Vec<E> {
         let mut events = self.queue.events.lock();
         let drained: Vec<E> = events.drain(..).collect();
+        shrink_idle_event_queue(&mut events);
         drop(events);
         drained
     }
@@ -2699,5 +2710,47 @@ mod tests {
             "the queued job never ran its body"
         );
         assert_eq!(task.try_join().ok(), Some(TaskOutcome::Cancelled));
+    }
+
+    /// Draining a high-capacity `ServiceEvents` ring after a burst shrinks its
+    /// backing allocation down to the warm idle ceiling.
+    ///
+    /// Red-check: skip shrinking the drained `ServiceEvents` ring.
+    /// ```diff
+    /// /crates/flui-app/src/app/lifecycle.rs
+    /// -    if events.is_empty() && events.capacity() > MAX_IDLE_EVENT_QUEUE_CAPACITY {
+    /// -        events.shrink_to(MAX_IDLE_EVENT_QUEUE_CAPACITY);
+    /// -    }
+    /// +    let _ = events;
+    /// ```
+    #[test]
+    fn service_events_reclaims_burst_capacity_when_drained() {
+        let (publisher, receiver) = service_events::<u32>("burst", 1024);
+        for index in 0..512 {
+            publisher.publish(index).expect("receiver alive");
+        }
+        assert!(
+            receiver.queue.events.lock().capacity() >= 512,
+            "precondition: burst expanded the service event ring"
+        );
+
+        let drained = receiver.drain();
+        assert_eq!(drained.len(), 512);
+        assert!(
+            receiver.queue.events.lock().capacity() <= MAX_IDLE_EVENT_QUEUE_CAPACITY,
+            "drained service event ring must reclaim burst capacity"
+        );
+
+        // Same reclamation when emptied one item at a time through `try_next`.
+        for index in 0..512 {
+            publisher.publish(index).expect("receiver alive");
+        }
+        for index in 0..512 {
+            assert_eq!(receiver.try_next(), Some(index));
+        }
+        assert!(
+            receiver.queue.events.lock().capacity() <= MAX_IDLE_EVENT_QUEUE_CAPACITY,
+            "emptying through try_next must reclaim burst capacity"
+        );
     }
 }

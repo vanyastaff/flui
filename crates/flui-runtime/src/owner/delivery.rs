@@ -803,6 +803,8 @@ impl OwnerCore {
                     let next = state.queue.pop_front();
                     if next.is_some() {
                         state.callback_remaining -= 1;
+                    } else if state.queue.capacity() > 64 {
+                        state.queue.shrink_to(64);
                     }
                     next
                 }

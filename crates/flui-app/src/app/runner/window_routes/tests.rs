@@ -67,6 +67,45 @@ fn the_input_route_hears_everything_before_it_in_order() {
     assert!(matches!(heard[4].1, PlatformInput::Ime(ImeEvent::Disabled)));
 }
 
+/// A burst of inputs queued before the route is installed reclaims its peak
+/// ring capacity once delivered so idle windows do not retain burst buffers.
+///
+/// Red-check: skip shrinking `Held` queues once drained.
+/// ```diff
+/// /crates/flui-app/src/app/runner/window_routes.rs
+/// -    if queue.is_empty() && queue.capacity() > MAX_IDLE_QUEUE_CAPACITY {
+/// -        queue.shrink_to_fit();
+/// -    }
+/// +    let _ = queue;
+/// ```
+#[test]
+fn held_queues_reclaim_burst_capacity_once_drained() {
+    let routes = WindowRoutes::new();
+    for _ in 0..512 {
+        assert_eq!(
+            routes.input(PlatformInput::Ime(ImeEvent::Enabled)),
+            DispatchEventResult::DEFERRED
+        );
+    }
+    assert!(
+        routes.pending_arrivals.borrow().inputs.capacity() >= 512,
+        "precondition: burst expanded the held input ring"
+    );
+
+    let delivered = Rc::new(Cell::new(0usize));
+    let count = Rc::clone(&delivered);
+    routes.route_input(move |_, _| {
+        count.set(count.get() + 1);
+        DispatchEventResult::resolved(false, true)
+    });
+
+    assert_eq!(delivered.get(), 512);
+    assert!(
+        routes.pending_arrivals.borrow().inputs.capacity() <= super::MAX_IDLE_QUEUE_CAPACITY,
+        "drained held input ring must release burst capacity"
+    );
+}
+
 /// A state change, a frame request and a surface change that arrive before
 /// their route are kept, the newest of each, and handed over when it is set;
 /// the frame request was declined when it arrived, and one that arrives
