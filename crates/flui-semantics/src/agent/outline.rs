@@ -13,7 +13,7 @@ use flui_protocol::tree::{ElementId, Node};
 use flui_protocol::wire::{CheckedState, Role};
 
 use super::{
-    AgentFilter, Placement, WireFields, element_id, logical_bounds, surface_rect, wire_node,
+    AgentFilter, Placement, WireFields, element_id, logical_bounds, surface_rect, wire_node_in,
     wire_role,
 };
 use crate::owner::SemanticsOwner;
@@ -24,6 +24,8 @@ pub(super) struct Entry<'s> {
     pub(super) id: ElementId,
     /// Itself or an ancestor the tree shows is disabled.
     pub(super) disabled: bool,
+    /// Neither this node nor any ancestor carries `data().is_hidden()`.
+    clean: bool,
     parent: Option<usize>,
     /// The last index of this node's subtree.
     end: usize,
@@ -50,9 +52,11 @@ impl<'s> Outline<'s> {
         let filter = AgentFilter::of(owner);
         let root = state.root();
         let mut entries: Vec<Entry<'s>> = Vec::new();
-        // Each node with what the filter answered it, and the nearest one above it in the outline.
-        let mut open = vec![(root, filter.apply(&root), None)];
-        while let Some((node, kept, parent)) = open.pop() {
+        // Each node with what the filter answered it, the nearest one above it
+        // in the outline, and whether neither it nor any ancestor carries `data().is_hidden()`.
+        let root_clean = !root.data().is_hidden();
+        let mut open = vec![(root, filter.apply_in(&root, root_clean), None, root_clean)];
+        while let Some((node, kept, parent, clean)) = open.pop() {
             // The root is shown whatever the filter says of it.
             let shown = kept == FilterResult::Include || node.is_root();
             let above = match element_id(&node) {
@@ -64,6 +68,7 @@ impl<'s> Outline<'s> {
                         node,
                         id,
                         disabled,
+                        clean,
                         parent,
                         end: index,
                     });
@@ -76,8 +81,12 @@ impl<'s> Outline<'s> {
             open.extend(
                 node.children()
                     .rev()
-                    .map(|child| (child, filter.apply_under(&child, kept), above))
-                    .filter(|(_, kept, _)| *kept != FilterResult::ExcludeSubtree),
+                    .map(|child| {
+                        let child_kept = filter.apply_under(&child, kept, clean);
+                        let child_clean = clean && !child.data().is_hidden();
+                        (child, child_kept, above, child_clean)
+                    })
+                    .filter(|(_, kept, _, _)| *kept != FilterResult::ExcludeSubtree),
             );
         }
         // A subtree ends at its last descendant: children are visited after
@@ -201,9 +210,12 @@ impl<'s> Outline<'s> {
     /// The entry at `index` as the wire writes it, with no children.
     pub(super) fn wire(&self, index: usize) -> Node {
         let entry = &self.entries[index];
-        let mut wire =
-            self.owner
-                .with_forms(wire_node(&entry.node, entry.id, self.root_claims_focus));
+        let mut wire = self.owner.with_forms(wire_node_in(
+            &entry.node,
+            entry.id,
+            self.root_claims_focus,
+            entry.clean,
+        ));
         wire.surface_rect = logical_bounds(&entry.node, self.published_ratio)
             .map(|logical| surface_rect(logical, self.placement));
         if entry.node.is_root() {

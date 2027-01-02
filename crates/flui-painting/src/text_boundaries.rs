@@ -181,9 +181,27 @@ fn grapheme_boundaries_from(text: &str, from: usize) -> impl Iterator<Item = usi
 /// `char` boundary: inside a cluster it answers that cluster's start.
 #[must_use]
 pub fn previous_grapheme_boundary(text: &str, offset: usize) -> usize {
-    let offset = offset.min(text.len());
+    let bytes = text.as_bytes();
+    let offset = offset.min(bytes.len());
     if offset == 0 {
         return 0;
+    }
+    let prev = bytes[offset - 1];
+    if prev < 0x80 && (offset == bytes.len() || bytes[offset] < 0x80) {
+        if offset < bytes.len() && (prev, bytes[offset]) == (b'\r', b'\n') {
+            return offset - 1;
+        }
+        if offset == 1 {
+            return 0;
+        }
+        let before_prev = bytes[offset - 2];
+        if before_prev < 0x80 {
+            return if (before_prev, prev) == (b'\r', b'\n') {
+                offset - 2
+            } else {
+                offset - 1
+            };
+        }
     }
     let from = line_start(text, offset - 1);
     grapheme_boundaries_from(text, from)
@@ -199,26 +217,54 @@ pub fn previous_grapheme_boundary(text: &str, offset: usize) -> usize {
 /// `char` boundary: inside a cluster it answers that cluster's end.
 #[must_use]
 pub fn next_grapheme_boundary(text: &str, offset: usize) -> usize {
-    let offset = offset.min(text.len());
-    if offset == text.len() {
+    let bytes = text.as_bytes();
+    let offset = offset.min(bytes.len());
+    if offset == bytes.len() {
         return offset;
+    }
+    let curr = bytes[offset];
+    if curr < 0x80 && (offset == 0 || bytes[offset - 1] < 0x80) {
+        if offset > 0 && (bytes[offset - 1], curr) == (b'\r', b'\n') {
+            return offset + 1;
+        }
+        if offset + 1 == bytes.len() {
+            return bytes.len();
+        }
+        let after = bytes[offset + 1];
+        if after < 0x80 {
+            return if (curr, after) == (b'\r', b'\n') {
+                offset + 2
+            } else {
+                offset + 1
+            };
+        }
     }
     grapheme_boundaries_from(text, line_start(text, offset))
         .find(|&boundary| boundary > offset)
-        .unwrap_or(text.len())
+        .unwrap_or(bytes.len())
 }
 
 /// Whether `offset` is an extended grapheme cluster boundary of `text`: its
 /// start, its end, or between two clusters. An offset past the end is not.
 #[must_use]
 pub fn is_grapheme_boundary(text: &str, offset: usize) -> bool {
-    if offset == 0 || offset == text.len() {
+    let bytes = text.as_bytes();
+    if offset == 0 || offset == bytes.len() {
         return true;
     }
-    offset < text.len()
-        && grapheme_boundaries_from(text, line_start(text, offset))
-            .find(|&boundary| boundary >= offset)
-            == Some(offset)
+    if offset > bytes.len() {
+        return false;
+    }
+    let (prev, curr) = (bytes[offset - 1], bytes[offset]);
+    // UAX #29 over ASCII (0x00..=0x7F): no ASCII scalar is Prepend, Extend, ZWJ,
+    // SpacingMark, Regional_Indicator, Hangul, Extended_Pictographic or InCB=Consonant,
+    // and none is U+FFFC, so every adjacent ASCII pair breaks except CR × LF (GB3).
+    if prev < 0x80 && curr < 0x80 {
+        return (prev, curr) != (b'\r', b'\n');
+    }
+    let from = line_start(text, offset);
+    from == offset
+        || grapheme_boundaries_from(text, from).find(|&boundary| boundary >= offset) == Some(offset)
 }
 
 /// The grapheme boundary at or before `offset`: `offset` itself when it is
@@ -229,12 +275,32 @@ pub fn is_grapheme_boundary(text: &str, offset: usize) -> bool {
 /// `offset` is clamped to the text and need not be a `char` boundary.
 #[must_use]
 pub fn grapheme_floor(text: &str, offset: usize) -> usize {
-    let offset = offset.min(text.len());
-    if is_grapheme_boundary(text, offset) {
-        offset
-    } else {
-        previous_grapheme_boundary(text, offset)
+    let bytes = text.as_bytes();
+    let offset = offset.min(bytes.len());
+    if offset == 0 || offset == bytes.len() {
+        return offset;
     }
+    let (prev, curr) = (bytes[offset - 1], bytes[offset]);
+    if prev < 0x80 && curr < 0x80 {
+        return if (prev, curr) == (b'\r', b'\n') {
+            offset - 1
+        } else {
+            offset
+        };
+    }
+    let from = line_start(text, offset);
+    if from == offset {
+        return offset;
+    }
+    let mut before = from;
+    for boundary in grapheme_boundaries_from(text, from) {
+        match boundary.cmp(&offset) {
+            std::cmp::Ordering::Less => before = boundary,
+            std::cmp::Ordering::Equal => return offset,
+            std::cmp::Ordering::Greater => return before,
+        }
+    }
+    before
 }
 
 /// The byte range of each extended grapheme cluster of `text`, in order.
@@ -393,15 +459,32 @@ fn pairs(mut boundaries: impl Iterator<Item = usize>) -> impl Iterator<Item = Ra
 /// The grapheme boundaries around `offset` in `text`: `(before, after)`,
 /// equal when `offset` is itself a boundary. `offset` is clamped to the text.
 pub(crate) fn grapheme_bounds(text: &str, offset: usize) -> (usize, usize) {
-    let offset = offset.min(text.len());
-    if is_grapheme_boundary(text, offset) {
-        (offset, offset)
-    } else {
-        (
-            previous_grapheme_boundary(text, offset),
-            next_grapheme_boundary(text, offset),
-        )
+    let bytes = text.as_bytes();
+    let offset = offset.min(bytes.len());
+    if offset == 0 || offset == bytes.len() {
+        return (offset, offset);
     }
+    let (prev, curr) = (bytes[offset - 1], bytes[offset]);
+    if prev < 0x80 && curr < 0x80 {
+        return if (prev, curr) == (b'\r', b'\n') {
+            (offset - 1, offset + 1)
+        } else {
+            (offset, offset)
+        };
+    }
+    let from = line_start(text, offset);
+    if from == offset {
+        return (offset, offset);
+    }
+    let mut before = from;
+    for boundary in grapheme_boundaries_from(text, from) {
+        match boundary.cmp(&offset) {
+            std::cmp::Ordering::Less => before = boundary,
+            std::cmp::Ordering::Equal => return (offset, offset),
+            std::cmp::Ordering::Greater => return (before, boundary),
+        }
+    }
+    (before, bytes.len())
 }
 
 /// The word segment at `offset` in `text`, as `(start, end)`.
@@ -450,4 +533,92 @@ pub(crate) fn word_at(text: &str, offset: usize) -> (usize, usize) {
         (None, None) => holding,
     };
     chosen.map_or((total, total), |segment| (segment.start, segment.end))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ascii_and_unicode_grapheme_fast_paths_match_uax29_at_every_byte() {
+        let corpus = [
+            "",
+            "a",
+            "hello, world!",
+            "\r\n",
+            "a\r\nb\nc\rd\r\n",
+            "ae\u{0301}i\u{0302}\u{0323}o",
+            "\n\u{0301}after_lf_mark",
+            "\r\u{0301}after_cr_mark",
+            "x\u{FFFC}\u{0301}y\u{0600}\u{FFFC}z",
+            "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466} family",
+            "\u{1F1FA}\u{1F1F8}\u{1F1EF}\u{1F1F5} flags",
+            "\u{1100}\u{1161}\u{11A8} hangul",
+            "\u{0915}\u{094D}\u{0937} conjunct",
+            "ภาษาไทย \u{0645}\u{0631}\u{062D}\u{0628}\u{0627}",
+        ];
+        for text in corpus {
+            let mut boundaries = vec![0usize];
+            boundaries.extend(grapheme_boundaries_from(text, 0));
+            for offset in 0..=text.len() + 2 {
+                let clamped = offset.min(text.len());
+                let expected_is = offset <= text.len() && boundaries.binary_search(&offset).is_ok();
+                assert_eq!(
+                    is_grapheme_boundary(text, offset),
+                    expected_is,
+                    "is_grapheme_boundary({text:?}, {offset})"
+                );
+
+                let expected_prev = if clamped == 0 {
+                    0
+                } else {
+                    *boundaries
+                        .iter()
+                        .rfind(|&&b| b < clamped)
+                        .expect("0 is in boundaries")
+                };
+                assert_eq!(
+                    previous_grapheme_boundary(text, offset),
+                    expected_prev,
+                    "previous_grapheme_boundary({text:?}, {offset})"
+                );
+
+                let expected_next = if clamped == text.len() {
+                    text.len()
+                } else {
+                    *boundaries
+                        .iter()
+                        .find(|&&b| b > clamped)
+                        .expect("text.len() is in boundaries")
+                };
+                assert_eq!(
+                    next_grapheme_boundary(text, offset),
+                    expected_next,
+                    "next_grapheme_boundary({text:?}, {offset})"
+                );
+
+                let expected_floor = if boundaries.binary_search(&clamped).is_ok() {
+                    clamped
+                } else {
+                    expected_prev
+                };
+                assert_eq!(
+                    grapheme_floor(text, offset),
+                    expected_floor,
+                    "grapheme_floor({text:?}, {offset})"
+                );
+
+                let expected_bounds = if boundaries.binary_search(&clamped).is_ok() {
+                    (clamped, clamped)
+                } else {
+                    (expected_prev, expected_next)
+                };
+                assert_eq!(
+                    grapheme_bounds(text, offset),
+                    expected_bounds,
+                    "grapheme_bounds({text:?}, {offset})"
+                );
+            }
+        }
+    }
 }
