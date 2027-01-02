@@ -25,8 +25,11 @@
 // expected per module, and each block names its invariant.
 #[expect(unsafe_code, reason = "the Run key is read and written through Win32")]
 mod autostart;
-#[expect(unsafe_code, reason = "the common item dialogs are COM objects")]
-mod dialogs;
+#[expect(
+    unsafe_code,
+    reason = "the common item dialogs and ReplaceFileW are Win32/COM calls"
+)]
+pub(crate) mod dialogs;
 #[expect(
     unsafe_code,
     reason = "build-gated user32 DPI queries and baseline fallbacks"
