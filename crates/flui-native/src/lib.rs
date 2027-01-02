@@ -816,8 +816,8 @@ impl CurrentHost {
             .map(HostStart::Started)
     }
 
-    /// The host, built on `executor` where it runs IO, its Linux windows carrying `app_id`. The
-    /// browser host has no tokio runtime and takes none.
+    /// The host, built on `executor` where it runs IO, its Linux and unpackaged Windows windows
+    /// carrying `app_id`. The browser host has no tokio runtime and takes none.
     #[allow(
         clippy::unnecessary_wraps,
         reason = "a target whose only hosts cannot fail to start still answers through `start`'s `Result`"
@@ -829,13 +829,18 @@ impl CurrentHost {
         #[cfg(not(target_arch = "wasm32"))] app_id: Option<&AppId>,
     ) -> Result<Box<dyn Platform>, PlatformError> {
         #[cfg(not(any(target_os = "linux", target_arch = "wasm32")))]
-        let _ = (executor, app_id);
+        let _ = executor;
         #[cfg(not(any(target_os = "linux", windows, target_arch = "wasm32")))]
-        let _ = instance;
+        let _ = (instance, app_id);
         match self {
             Self::Headless => Ok(Box::new(hosts::HeadlessPlatform::new())),
             #[cfg(windows)]
-            Self::Windows => Ok(Box::new(WindowsPlatform::try_new_with(instance)?)),
+            Self::Windows => {
+                if let Some(id) = app_id {
+                    owner::windows::set_process_app_id(id);
+                }
+                Ok(Box::new(WindowsPlatform::try_new_with(instance, app_id)?))
+            }
             #[cfg(target_os = "macos")]
             Self::MacOs => Ok(Box::new(MacOSPlatform::try_new()?)),
             #[cfg(target_os = "linux")]

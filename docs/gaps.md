@@ -263,7 +263,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - `flui build ios` and `flui build macos` write the `associated-domains` of the manifest into the `com.apple.developer.associated-domains` entitlement when `[signing.apple]` names a certificate and a profile that allows it, and leave the bundle unsigned without an identity; a `--universal` macOS build or one off a Mac stages no bundle and signs nothing, and says so. No signed bundle has run on a device or a Mac: no universal link has opened an application, and no profile from a developer account has been decoded and checked. A macOS bundle is not notarised, so Gatekeeper refuses a downloaded copy ([Code signing and notarisation](platform-parity.md#distribution)).
 - On Linux a program other than FLUI's own later process that calls the running instance's `org.freedesktop.Application.Open` with more than 64 URIs, or a longer one than an application keeps, is answered as if all had opened: the rest is dropped as the call is read.
 - On X11 neither the first launch nor a forwarded one completes its startup notification, so a launcher that shows one waits for its own timeout.
-- A Linux window carries the application id as its Wayland app id and X11 class, and the desktop entry `flui build linux` writes matches it (ADR-0351); no shell (GNOME, KDE) has matched one on a desktop yet, and Windows sets no AppUserModelID ([App identity](platform-parity.md#app-lifecycle)).
+- A Linux window carries the application id as its Wayland app id and X11 class, and the desktop entry `flui build linux` writes matches it (ADR-0351), and an unpackaged Windows launch sets the process `AppUserModelID` and stamps `PKEY_AppUserModel_ID` on its unowned top-level windows; no shell (GNOME, KDE, Explorer) has matched one on a desktop yet ([App identity](platform-parity.md#app-lifecycle)).
 
 ### Some exits of a window's opening have no test
 
@@ -451,7 +451,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 > **Environments:** desktop, Web · **Who it hurts:** Unknown · **Parity:** [Windows](platform-parity.md#windows)
 
-- App identity on Windows and macOS (an AppUserModelID, the bundle identifier a window reports), live resize on macOS, Wayland, X11 and the Web.
+- App identity on macOS (the bundle identifier a window reports) and desktop taskbar matching on Windows, live resize on macOS, Wayland, X11 and the Web.
 
 ### Version floors and the GPU fallback not run on devices
 
@@ -460,7 +460,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - The floors are declared in `platform-support.toml` ([version map](version-map.md)), the backends refuse a release below them at start, and `flui build` packages them, raised by an application's `[platforms.<environment>] min`: the APK's `minSdk` and the NDK level, the iOS and macOS deployment targets with `MinimumOSVersion` and `LSMinimumSystemVersion`. No bundle has run on its floor.
 - Android packages API 23; below API 24, or on a device without a working Vulkan driver, the renderer falls back to GLES 3.0. The nightly Android emulator draws with it; no phone has. On GLES 3.0 or WebGL2 without `EXT_color_buffer_half_float` or `EXT_color_buffer_float` a translucent mesh or card of a 3D scene still fails its frame: it accumulates in half-float targets, and `Scene3dPipelines::try_new` reads the formats WebGPU guarantees, not the adapter's.
 - The CLI writes no application manifest (`supportedOS`) into a Windows executable, so only an MSIX package states its floor to the system, and an iOS app built through a hand-made Xcode project takes its deployment target from that project; only the start-up refusal holds the floor there.
-- Windows links a 1607 API unconditionally; the Linux release glibc is the runner's.
+- The Linux release glibc is the runner's.
 - Two reads on iOS are still made the way a lower floor needed, though the floor has what they look for: the pointer-lock notification names (`window/apple/ios/pointer_lock.rs`) are looked up at run time, and a picked file's type is read through the deprecated `NSURLTypeIdentifierKey` where `NSURLContentTypeKey` answers a `UTType`. Each becomes a linked symbol or its successor once a build links an iOS binary to prove it.
 - The GPU fallback is compiled everywhere and run where a runner has no GPU. Vulkan falls back to GLES 3.0 in the engine's pixel suites on llvmpipe. Direct3D 12 falls back to WARP for the readbacks of the engine's unit tests and of the facade every night; the goldens, whose pictures are one adapter's, and the engine's integration tests stay on Linux. WebGPU falls back to WebGL2 (where the application names `webgl2`, ADR-0404) under the nightly counter in Chrome and Firefox on Linux, which reads the page's tree and not its pixels.
 - A Windows machine without a GPU draws with the WARP of its Windows. The version of Windows Server 2025 passes those readbacks every night ([#3966](https://github.com/vanyastaff/flui/issues/3966)); no other has run it. The one Microsoft ships as the `Microsoft.Direct3D.WARP` package (1.0.23, 2026-12-22) loses the device where a glyph is drawn over an opaque rectangle and takes twice as long, so an application does not carry it beside its executable.

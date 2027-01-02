@@ -70,6 +70,8 @@
 #[cfg(windows)]
 mod app_bars;
 #[cfg(windows)]
+mod app_id;
+#[cfg(windows)]
 mod attention;
 #[cfg(windows)]
 pub(crate) mod backdrop;

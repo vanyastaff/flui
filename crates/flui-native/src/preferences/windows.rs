@@ -34,7 +34,6 @@ use windows::Win32::Foundation::{
 use windows::Win32::System::WinRT::{
     RO_INIT_SINGLETHREADED, RoActivateInstance, RoInitialize, RoUninitialize,
 };
-use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows::Win32::UI::WindowsAndMessaging::{
     FE_FONTSMOOTHINGCLEARTYPE, SM_CXDOUBLECLK, SM_CXDRAG, SM_CYDOUBLECLK, SM_CYDRAG,
@@ -50,6 +49,7 @@ use crate::owner::panic_boundary::{AfterPanic, contain_owner_callback, os_entry}
 use crate::owner::signal::OwnerSignal;
 use crate::owner::windows::broadcast::Subscriber;
 use crate::owner::windows::control::OwnerPreferences;
+use crate::owner::windows::imports::Win32Dpi;
 use crate::preferences::read::{NoticedPreferences, Notices, Retrying, Sample, SystemReads};
 
 use energy::{EnergySaver, Registrations};
@@ -79,21 +79,34 @@ pub(crate) struct WindowsReads {
     energy: Rc<EnergySaver>,
     /// Each `UISettings` change event the source registered, with its token.
     observers: Vec<(UiSettingsEvent, i64)>,
+    dpi: Win32Dpi,
     #[cfg(test)]
     injected: tests::Injection,
     _entry: WinRtEntry,
 }
 
 /// A source that wakes the owner behind `signal` when a preference changes.
+#[cfg(test)]
 pub(crate) fn preference_source(
     signal: &Arc<OwnerSignal>,
 ) -> Result<PreferenceSource, PlatformError> {
-    NoticedPreferences::try_observing(signal, WindowsReads::observing)
+    preference_source_with(
+        signal,
+        Win32Dpi::for_build(crate::version::gate::windows::WindowsBuild::read()),
+    )
+}
+
+/// [`preference_source`] using the platform's build-gated `dpi` table.
+pub(crate) fn preference_source_with(
+    signal: &Arc<OwnerSignal>,
+    dpi: Win32Dpi,
+) -> Result<PreferenceSource, PlatformError> {
+    NoticedPreferences::try_observing(signal, move |notices| WindowsReads::observing(notices, dpi))
 }
 
 impl WindowsReads {
     /// Observe every change event this Windows has, telling `notices` of each.
-    fn observing(notices: &Notices) -> Result<Self, PlatformError> {
+    fn observing(notices: &Notices, dpi: Win32Dpi) -> Result<Self, PlatformError> {
         let entry = WinRtEntry::enter().map_err(native_error)?;
         // SAFETY: this owner holds its WinRT entry; class strings are owned.
         // Direct activation avoids the generated process-wide factory cache,
@@ -110,6 +123,7 @@ impl WindowsReads {
             accessibility,
             energy: Rc::default(),
             observers: Vec::with_capacity(UiSettingsEvent::ALL.len()),
+            dpi,
             #[cfg(test)]
             injected: tests::Injection::default(),
             _entry: entry,
@@ -131,7 +145,7 @@ impl SystemReads for WindowsReads {
         if let Some(answer) = self.injected.next() {
             return answer;
         }
-        let told = sample(&self.ui, &self.accessibility, previous);
+        let told = sample(&self.ui, &self.accessibility, &self.dpi, previous);
         Ok(told.with_energy_saver(self.energy.saves()))
     }
 
@@ -167,7 +181,7 @@ impl OwnerPreferences for PreferenceSource {
     }
 
     fn mouse_gestures(&self, dpi: u32) -> Result<GesturePreferences, PreferenceQueryError> {
-        mouse_gestures(dpi)
+        mouse_gestures(&self.system().dpi, dpi)
     }
 }
 
@@ -212,12 +226,15 @@ impl Subscriber for PreferenceBroadcasts {
 /// The double-click interval and the mouse geometry at `dpi`, read together:
 /// what a window's clicks and gestures are measured with, and, at 96 DPI,
 /// the snapshot's window-independent reading.
-fn mouse_gestures(dpi: u32) -> Result<GesturePreferences, PreferenceQueryError> {
+fn mouse_gestures(
+    dpi_api: &Win32Dpi,
+    dpi: u32,
+) -> Result<GesturePreferences, PreferenceQueryError> {
     // SAFETY: this getter takes no pointers and only reads the system setting.
     let double_click = unsafe { GetDoubleClickTime() };
     Ok(GesturePreferences::default()
         .with_double_click_interval(Duration::from_millis(u64::from(double_click)))
-        .with_native_mouse_geometry(mouse_geometry(dpi)?))
+        .with_native_mouse_geometry(mouse_geometry(dpi_api, dpi)?))
 }
 
 /// The source an owner keeps, as the type this file built: the tests reach
@@ -379,18 +396,21 @@ fn drag_extent(metric: i32) -> Result<i32, PreferenceQueryError> {
 }
 
 /// Query mouse metrics at the consuming coordinate context, without subscribing.
-fn mouse_geometry(dpi: u32) -> Result<NativeMouseGeometry, PreferenceQueryError> {
+fn mouse_geometry(
+    dpi_api: &Win32Dpi,
+    dpi: u32,
+) -> Result<NativeMouseGeometry, PreferenceQueryError> {
     let ratio = DevicePixelRatio::try_new(f64::from(dpi) / 96.0).ok_or(
         PreferenceQueryError::Unsupported(flui_platform::Unsupported::new(
             flui_platform::UnsupportedReason::Unavailable,
         )),
     )?;
     let metric = |index: SYSTEM_METRICS_INDEX| -> Result<i32, PreferenceQueryError> {
-        // SAFETY: these scalar getters take no pointers. Clear the thread's error
-        // slot so a legitimate zero metric cannot inherit an older API failure.
+        // SAFETY: `SetLastError` and `GetLastError` touch only this thread's Win32
+        // error slot so a legitimate zero metric cannot inherit an older API failure.
         let (value, error) = unsafe {
             SetLastError(WIN32_ERROR(0));
-            let value = GetSystemMetricsForDpi(index, dpi);
+            let value = dpi_api.system_metrics(index, dpi);
             (value, GetLastError())
         };
         if value == 0 && error.0 != 0 {
@@ -414,6 +434,7 @@ fn mouse_geometry(dpi: u32) -> Result<NativeMouseGeometry, PreferenceQueryError>
 fn sample(
     ui: &UISettings,
     accessibility: &AccessibilitySettings,
+    dpi_api: &Win32Dpi,
     previous: Option<&SystemPreferences>,
 ) -> Sample {
     let mut sample = Sample::over(previous);
@@ -447,7 +468,7 @@ fn sample(
     // metrics are queried separately at its actual DPI.
     sample.take(
         "mouse gestures",
-        mouse_gestures(96).map_err(|error| PlatformError::Preferences {
+        mouse_gestures(dpi_api, 96).map_err(|error| PlatformError::Preferences {
             message: error.to_string(),
         }),
         |values, gestures| Ok(values.with_gestures(gestures)),

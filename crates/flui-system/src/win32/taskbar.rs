@@ -26,13 +26,12 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
-use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Shell::{
     ITaskbarList3, SUBCLASSPROC, TBPF_INDETERMINATE, TBPF_NOPROGRESS, TBPF_NORMAL, TBPFLAG,
     TaskbarList,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    ChangeWindowMessageFilterEx, MSGFLT_ALLOW, RegisterWindowMessageW, SM_CXSMICON, WM_NCDESTROY,
+    ChangeWindowMessageFilterEx, MSGFLT_ALLOW, RegisterWindowMessageW, WM_NCDESTROY,
 };
 use windows::core::{BOOL, HSTRING, PCSTR, w};
 
@@ -440,8 +439,7 @@ impl Subclassing {
 
 /// The icon of `label` at the size of a small icon for `owner`'s scale.
 fn badge_icon(owner: Owner, label: Option<&str>) -> Result<Icon, i32> {
-    // SAFETY: plain values; the window is the owner thread's.
-    let size = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForWindow(owner.hwnd())) };
+    let size = super::dpi::small_icon_side(owner.hwnd());
     let side = u16::try_from(size)
         .ok()
         .filter(|side| *side > 0)

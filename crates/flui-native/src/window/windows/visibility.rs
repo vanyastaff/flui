@@ -75,10 +75,17 @@ impl WindowContext {
             return;
         }
         let occlusion = self.visibility.occlusion.get();
+        let was_cloaked = occlusion.cloaked;
+        let now_cloaked = cloaked != 0;
         self.visibility.occlusion.set(Occlusion {
-            cloaked: cloaked != 0,
+            cloaked: now_cloaked,
             ..occlusion
         });
+        // Returning from another virtual desktop uncloaks the window without re-entering
+        // fullscreen; re-assert fullscreen taskbar demotion so Windows 11 keeps the taskbar behind.
+        if was_cloaked && !now_cloaked && self.mode.get().is_fullscreen() {
+            super::fullscreen::mark_fullscreen_window(hwnd, true);
+        }
         self.settle_visibility();
     }
 

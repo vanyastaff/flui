@@ -27,7 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, IsChild, WM_APP, WM_POINTERLEAVE, WM_SETCURSOR,
 };
 
-use super::layers::{Composition, HandedVisual, device_of_handles};
+use super::layers::{Composition, HandedVisual, LayerComposer, device_of_handles};
 use super::proc::{WindowContext, WindowPost};
 use crate::input::view_routes::{PointerKey, PointerStep, Route, ViewRoutes, Whose};
 use crate::owner::panic_boundary::contain_owner_callback;
@@ -61,10 +61,10 @@ pub(crate) struct ViewContainer {
     visual: IDCompositionVisual,
 }
 
-/// The native views of a window `hwnd` as the frames of it place them.
-pub(crate) fn composition_of(hwnd: HWND) -> Arc<Composition> {
+/// The native views of a window `hwnd` as the frames of it place them, on `composer`.
+pub(crate) fn composition_of(hwnd: HWND, composer: Arc<LayerComposer>) -> Arc<Composition> {
     let layer = NativeViewLayer::new(NativeViewTransforms::Affine);
-    Composition::new(hwnd, Arc::new(NativeViewPlaces::new(layer)))
+    Composition::new(hwnd, Arc::new(NativeViewPlaces::new(layer)), composer)
 }
 
 impl WindowViews {
@@ -80,6 +80,10 @@ impl WindowViews {
             keyboard: Cell::new(None),
             waits_for_keyboard: Cell::new(None),
         }
+    }
+
+    pub(crate) fn composer(&self) -> &Arc<LayerComposer> {
+        self.composition.composer()
     }
 
     fn are_held(&self) -> bool {

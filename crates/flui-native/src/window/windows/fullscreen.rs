@@ -69,6 +69,27 @@ fn returning_rectangle(saved: Bounds<i32>) -> (RECT, (i32, i32)) {
     (as_rect(super::mode::fit_within(saved, work)), origin)
 }
 
+/// Tell the shell's taskbar list whether `hwnd` occupies its monitor as a fullscreen window
+/// (`ITaskbarList2::MarkFullscreenWindow`), so Windows 11 demotes the taskbar behind it and
+/// restores normal taskbar z-order on exit.
+pub(super) fn mark_fullscreen_window(hwnd: HWND, fullscreen: bool) {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    use windows::Win32::UI::Shell::{ITaskbarList2, TaskbarList};
+
+    // SAFETY: runs on the window's owner thread, whose STA was entered before any window opened;
+    // `TaskbarList` is an in-proc shell COM proxy and `hwnd` is validated by the shell.
+    unsafe {
+        let Ok(taskbar) =
+            CoCreateInstance::<_, ITaskbarList2>(&TaskbarList, None, CLSCTX_INPROC_SERVER)
+        else {
+            return;
+        };
+        if taskbar.HrInit().is_ok() {
+            let _ = taskbar.MarkFullscreenWindow(hwnd, fullscreen);
+        }
+    }
+}
+
 /// The mode a window leaving fullscreen ends in: the one the application's
 /// command names. A borderless fullscreen window has no way out of its own
 /// (no frame, no key of the host's), so every exit is a command that names
@@ -179,6 +200,7 @@ impl WindowsWindow {
                     }
                 }
             }
+            mark_fullscreen_window(hwnd, false);
             drop(hold);
             ctx.publish_window_state(hwnd);
         });
@@ -320,6 +342,9 @@ impl WindowsWindow {
                 }
                 ctx.limits_waived.set(false);
                 ctx.mode.set(NativeMode::Fullscreen { restore_bounds });
+                if IsWindowVisible(hwnd).as_bool() {
+                    mark_fullscreen_window(hwnd, true);
+                }
             }
             drop(hold);
             ctx.publish_window_state(hwnd);

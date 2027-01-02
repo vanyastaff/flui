@@ -45,6 +45,7 @@ use windows::Win32::{
 };
 use windows::core::{PCWSTR, w};
 
+use super::layers::LayerComposer;
 use super::native_views::composition_of;
 use super::proc::{WindowContext, with_window_context};
 use crate::owner::panic_boundary::{self, AfterPanic};
@@ -321,6 +322,7 @@ impl PopupHost for OnWindow<'_> {
             hwnd: popup.hwnd.0.addr(),
             popup: popup.gone.clone(),
             window: self.context.delivery.retirement(),
+            composer: Arc::clone(self.context.native_views.composer()),
         })
     }
 
@@ -578,6 +580,7 @@ struct PopupTarget {
     hwnd: usize,
     popup: Retirement,
     window: Retirement,
+    composer: Arc<LayerComposer>,
 }
 
 impl PopupTarget {
@@ -624,7 +627,7 @@ impl SurfaceTarget for PopupTarget {
     }
 
     fn layers(&self) -> Option<Box<dyn flui_platform::SurfaceLayers>> {
-        match composition_of(self.hwnd()?).layers() {
+        match composition_of(self.hwnd()?, Arc::clone(&self.composer)).layers() {
             Ok(layers) => Some(Box::new(layers)),
             Err(error) => {
                 tracing::warn!(%error, "a popup's swap chains go on its window itself");

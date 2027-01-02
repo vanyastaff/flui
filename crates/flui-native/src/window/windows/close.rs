@@ -128,7 +128,11 @@ impl WindowContext {
         // Out of sight by now, and before the surface that shows them.
         self.close_native_views(hwnd);
         // The window outlives this context when a keep holds it: it shows its
-        // class's icon from here, so the application's can be destroyed.
+        // class's icon from here, so the application's can be destroyed, and
+        // releases any shell property-store entry set for it before destruction.
+        if self.has_window_app_id.replace(false) {
+            super::app_id::clear_window_app_id(hwnd);
+        }
         failure.contain(|| {
             let _made_none = self.show_icon(hwnd, None);
         });
