@@ -720,9 +720,9 @@ impl GpuReplay {
                 extent,
             )?);
         }
-        let asks = std::mem::take(&mut self.clips.asks);
+        let mut asks = std::mem::take(&mut self.clips.asks);
         let mut bindings = Vec::with_capacity(asks.len());
-        for (key, crop, mask) in asks {
+        for (key, crop, mask) in asks.drain(..) {
             let mask = &self.clips.sheets.masks()[mask as usize];
             let MaskCrop::Region { origin, extent } = crop else {
                 unreachable!("BUG: a mask of no pixel waits for nothing")
@@ -734,6 +734,7 @@ impl GpuReplay {
             self.clips.hold(key, crop, held);
             bindings.push(binding);
         }
+        self.clips.asks = asks;
         let clips = &mut self.clips;
         for (sheet, texture) in textures.into_iter().enumerate() {
             let refused = clips.kept.keep(texture, clips.sheets.take(sheet));

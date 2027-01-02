@@ -203,32 +203,121 @@ pub(crate) struct LayoutBuilderEntry {
     pub(crate) cell: Rc<dyn BuildDuringLayoutCell>, // the registry services heterogeneous build-during-layout nodes (the `owner::layout_builder` module docs list them) and needs only needs_build/has_published/commit; a generic would monomorphise the registry per payload type, so one map could not hold them all
 }
 
+/// Retained buffers [`BuildOwner::service_layout_builders_in_pass`] reuses
+/// across passes, avoiding per-pass `FxHashMap`, `SlotSet` and `Vec` allocations.
+#[derive(Debug, Default)]
+struct LayoutBuilderScratch {
+    scheduled: FxHashMap<ElementId, (RenderId, Rc<dyn BuildDuringLayoutCell>)>,
+    live_entries: FxHashMap<ElementId, (RenderId, Rc<dyn BuildDuringLayoutCell>)>,
+    live_scopes: SlotSet<ElementId>,
+    ready_scopes: Vec<ElementId>,
+}
+
+impl LayoutBuilderScratch {
+    const MAX_RETAINED_CAPACITY: usize = 256;
+
+    fn clear_and_trim(&mut self) {
+        self.scheduled.clear();
+        if self.scheduled.capacity() > Self::MAX_RETAINED_CAPACITY {
+            self.scheduled = FxHashMap::default();
+        }
+        self.live_entries.clear();
+        if self.live_entries.capacity() > Self::MAX_RETAINED_CAPACITY {
+            self.live_entries = FxHashMap::default();
+        }
+        self.live_scopes.clear();
+        self.ready_scopes.clear();
+        if self.ready_scopes.capacity() > Self::MAX_RETAINED_CAPACITY {
+            self.ready_scopes.shrink_to(Self::MAX_RETAINED_CAPACITY);
+        }
+    }
+}
+
 /// Registry of live build-during-layout nodes, keyed by render id.
 ///
 /// The map sits in a private `RefCell` because element lifecycle paths hold a
 /// shared split borrow of the registry. A mirrored length answers the
 /// empty-registry frame path without borrowing the map, even while a
-/// `with_entries_mut` caller holds it; every mutation updates it before its
-/// borrow ends.
+/// `with_entries_mut` caller holds it; every mutation updates it via a drop
+/// guard before its borrow ends, keeping `len` synchronized across panics.
 ///
 /// [`ElementOwner`]: super::ElementOwner
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct LayoutBuilderRegistry {
     entries: RefCell<FxHashMap<RenderId, LayoutBuilderEntry>>,
     len: Cell<usize>,
+    /// Raised whenever a registered cell transitions to `needs_build == true`
+    /// or is inserted already dirty, allowing clean passes to skip scanning.
+    dirty: Rc<Cell<bool>>,
+    /// `(ElementTree::removals(), PipelineOwner::tree_revision())` as of the
+    /// last stale-entry prune scan.
+    last_pruned: Cell<Option<(u64, u64)>>,
+    scratch: RefCell<LayoutBuilderScratch>,
+}
+
+impl Default for LayoutBuilderRegistry {
+    fn default() -> Self {
+        Self {
+            entries: RefCell::new(FxHashMap::default()),
+            len: Cell::new(0),
+            dirty: Rc::new(Cell::new(false)),
+            last_pruned: Cell::new(None),
+            scratch: RefCell::new(LayoutBuilderScratch::default()),
+        }
+    }
+}
+
+struct EntriesMutGuard<'a> {
+    entries: std::cell::RefMut<'a, FxHashMap<RenderId, LayoutBuilderEntry>>,
+    len: &'a Cell<usize>,
+}
+
+impl Drop for EntriesMutGuard<'_> {
+    fn drop(&mut self) {
+        self.len.set(self.entries.len());
+    }
 }
 
 impl LayoutBuilderRegistry {
     pub(crate) fn insert(&self, render_id: RenderId, entry: LayoutBuilderEntry) {
-        let mut entries = self.entries.borrow_mut();
-        entries.insert(render_id, entry);
-        self.len.set(entries.len());
+        entry.cell.set_dirty_notify(Some(Rc::clone(&self.dirty)));
+        if entry.cell.needs_build() {
+            self.dirty.set(true);
+        }
+        self.last_pruned.set(None);
+        let replaced = {
+            let mut guard = EntriesMutGuard {
+                entries: self.entries.borrow_mut(),
+                len: &self.len,
+            };
+            guard.entries.insert(render_id, entry)
+        };
+        if let Some(previous) = replaced {
+            let still_registered = self
+                .entries
+                .borrow()
+                .get(&render_id)
+                .is_some_and(|current| Rc::ptr_eq(&current.cell, &previous.cell));
+            if !still_registered {
+                previous.cell.set_dirty_notify(None);
+            }
+            drop(previous);
+        }
     }
 
     pub(crate) fn remove(&self, render_id: RenderId) {
-        let mut entries = self.entries.borrow_mut();
-        entries.remove(&render_id);
-        self.len.set(entries.len());
+        self.last_pruned.set(None);
+        let removed = {
+            let mut guard = EntriesMutGuard {
+                entries: self.entries.borrow_mut(),
+                len: &self.len,
+            };
+            guard.entries.remove(&render_id)
+        };
+        if let Some(removed) = removed {
+            removed.cell.set_dirty_notify(None);
+            drop(removed);
+        }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -251,10 +340,13 @@ impl LayoutBuilderRegistry {
         &self,
         f: impl FnOnce(&mut FxHashMap<RenderId, LayoutBuilderEntry>) -> R,
     ) -> R {
-        let mut entries = self.entries.borrow_mut();
-        let result = f(&mut entries);
-        self.len.set(entries.len());
-        result
+        self.last_pruned.set(None);
+        self.dirty.set(true);
+        let mut guard = EntriesMutGuard {
+            entries: self.entries.borrow_mut(),
+            len: &self.len,
+        };
+        f(&mut guard.entries)
     }
 }
 
@@ -384,34 +476,39 @@ impl BuildOwner {
             return LayoutBuilderService::of(drain.any_rebuilt);
         }
 
+        let tree_stamp = (
+            tree.removals(),
+            pipeline.with(flui_rendering::pipeline::PipelineOwner::tree_revision),
+        );
+        if !self.layout_builder_registry.dirty.get()
+            && !self.has_dirty_elements()
+            && self.layout_builder_registry.last_pruned.get() == Some(tree_stamp)
+        {
+            return LayoutBuilderService::of(false);
+        }
+
         // Prune stale entries and collect the ones that need a build, in one
         // pass over the registry. Both the registry borrow and the pipeline
-        // borrow are released before `build_scope` runs. Defer allocating
-        // `live_entries` and `live_scopes` until we know work remains past the
-        // clean-frame early return below.
+        // borrow are released before `tracing`, dropped cells, or `build_scope` run.
+        let mut scratch = self.layout_builder_registry.scratch.take();
+        scratch.clear_and_trim();
+
         let mut scheduled_list: SmallVec<[ScheduledLayoutBuilder; 4]> = SmallVec::new();
+        let mut pruned: SmallVec<[(RenderId, LayoutBuilderEntry, bool, bool); 4]> = SmallVec::new();
         pipeline.with(|pipeline_owner| {
-            self.layout_builder_registry.with_entries_mut(|registry| {
-                registry.retain(|render_id, entry| {
+            self.layout_builder_registry.with_entries_mut(|entries| {
+                entries.retain(|render_id, entry| {
                     let element_alive = tree.contains(entry.element);
                     let render_alive = pipeline_owner.render_tree().get(*render_id).is_some();
                     if !element_alive || !render_alive {
-                        tracing::debug!(
-                            ?render_id,
-                            element = entry.element.name().as_u64(),
-                            element_alive,
-                            render_alive,
-                            "service_layout_builders: pruning stale layout-builder entry"
-                        );
+                        pruned.push((*render_id, entry.clone(), element_alive, render_alive));
                         return false;
                     }
                     if entry.cell.needs_build() {
-                        if let Some(existing) = scheduled_list
-                            .iter_mut()
-                            .find(|(id, _, _)| *id == entry.element)
-                        {
-                            *existing = (entry.element, *render_id, Rc::clone(&entry.cell));
-                        } else {
+                        let prev = scratch
+                            .scheduled
+                            .insert(entry.element, (*render_id, Rc::clone(&entry.cell)));
+                        if prev.is_none() {
                             scheduled_list.push((
                                 entry.element,
                                 *render_id,
@@ -424,15 +521,52 @@ impl BuildOwner {
             });
         });
 
-        for (element, _, _) in &scheduled_list {
-            let depth = tree
-                .get(*element)
-                .map_or(0, crate::tree::ElementNode::depth);
-            tree.mark_needs_build(*element);
-            self.schedule_build_for(*element, depth, super::RebuildReason::LayoutChange);
+        struct DirtyScanGuard {
+            dirty: Rc<Cell<bool>>,
+            keep_dirty: bool,
+        }
+        impl Drop for DirtyScanGuard {
+            fn drop(&mut self) {
+                if self.keep_dirty {
+                    self.dirty.set(true);
+                }
+            }
+        }
+        self.layout_builder_registry.dirty.set(false);
+        let mut dirty_guard = DirtyScanGuard {
+            dirty: Rc::clone(&self.layout_builder_registry.dirty),
+            keep_dirty: true,
+        };
+        self.layout_builder_registry
+            .last_pruned
+            .set(Some(tree_stamp));
+        for (render_id, entry, element_alive, render_alive) in pruned {
+            entry.cell.set_dirty_notify(None);
+            tracing::debug!(
+                ?render_id,
+                element = entry.element.name().as_u64(),
+                element_alive,
+                render_alive,
+                "service_layout_builders: pruning stale layout-builder entry"
+            );
+            drop(entry);
         }
 
-        if scheduled_list.is_empty() && !self.has_dirty_elements() {
+        for &(element, _, _) in &scheduled_list {
+            let Some((render_id, _)) = scratch.scheduled.get(&element) else {
+                continue;
+            };
+            let _ = render_id;
+            let depth = tree.get(element).map_or(0, crate::tree::ElementNode::depth);
+            tree.mark_needs_build(element);
+            self.schedule_build_for(element, depth, super::RebuildReason::LayoutChange);
+        }
+        drop(scheduled_list);
+
+        if scratch.scheduled.is_empty() && !self.has_dirty_elements() {
+            dirty_guard.keep_dirty = false;
+            scratch.clear_and_trim();
+            *self.layout_builder_registry.scratch.borrow_mut() = scratch;
             if self.layout_builder_registry.is_empty() {
                 self.collapse_empty_build_scope_queues();
             }
@@ -442,25 +576,19 @@ impl BuildOwner {
             return LayoutBuilderService::of(false);
         }
 
-        let scheduled: FxHashMap<ElementId, (RenderId, Rc<dyn BuildDuringLayoutCell>)> = // the registry services heterogeneous build-during-layout nodes (the `owner::layout_builder` module docs list them) and needs only needs_build/has_published/commit; a generic would monomorphise the registry per payload type, so one map could not hold them all
-            scheduled_list
-                .into_iter()
-                .map(|(element, render_id, cell)| (element, (render_id, cell)))
-                .collect();
-        let mut live_entries: FxHashMap<ElementId, (RenderId, Rc<dyn BuildDuringLayoutCell>)> = // the registry services heterogeneous build-during-layout nodes (the `owner::layout_builder` module docs list them) and needs only needs_build/has_published/commit; a generic would monomorphise the registry per payload type, so one map could not hold them all
-            FxHashMap::default();
-        let mut live_scopes = SlotSet::new();
         self.layout_builder_registry.with_entries(|registry| {
             for (render_id, entry) in registry {
-                live_scopes.insert(entry.element);
-                live_entries.insert(entry.element, (*render_id, Rc::clone(&entry.cell)));
+                scratch.live_scopes.insert(entry.element);
+                scratch
+                    .live_entries
+                    .insert(entry.element, (*render_id, Rc::clone(&entry.cell)));
             }
         });
 
         // One authoritative routing pass per service call. Work quarantined by
         // earlier global/scoped drains is reclassified against the current tree,
         // so scope removal and GlobalKey reparenting cannot strand it.
-        self.repartition_dirty(tree, &live_scopes);
+        self.repartition_dirty(tree, &scratch.live_scopes);
 
         // Global work is shallower than every isolated scope and must drain
         // first. Repartitioning can create this bucket when a queued element
@@ -470,49 +598,63 @@ impl BuildOwner {
         if self.has_pending_global_builds() {
             self.activate_build_target(BuildScopeTarget::Global);
             any_rebuilt |= self
-                .drain_prepared_build_target(tree, BuildScopeTarget::Global, Some(&live_scopes))
+                .drain_prepared_build_target(
+                    tree,
+                    BuildScopeTarget::Global,
+                    Some(&scratch.live_scopes),
+                )
                 .any_rebuilt;
         }
 
-        let mut ready_scopes: Vec<ElementId> = self
-            .ready_layout_scopes()
-            .into_iter()
-            .filter(|scope| {
-                live_entries
-                    .get(scope)
-                    .is_some_and(|(_, cell)| cell.has_published())
-            })
-            .collect();
-        ready_scopes.extend(
-            scheduled
-                .keys()
-                .copied()
-                .filter(|scope| !self.has_pending_layout_scope(*scope)),
-        );
-        if ready_scopes.is_empty() {
+        for scope in self.ready_layout_scopes() {
+            if scratch
+                .live_entries
+                .get(&scope)
+                .is_some_and(|(_, cell)| cell.has_published())
+            {
+                scratch.ready_scopes.push(scope);
+            }
+        }
+        for &scope in scratch.scheduled.keys() {
+            if !self.has_pending_layout_scope(scope) {
+                scratch.ready_scopes.push(scope);
+            }
+        }
+        if scratch.ready_scopes.is_empty() {
+            if !scratch
+                .scheduled
+                .values()
+                .any(|(_, cell)| cell.needs_build())
+            {
+                dirty_guard.keep_dirty = false;
+            }
+            scratch.clear_and_trim();
+            *self.layout_builder_registry.scratch.borrow_mut() = scratch;
             self.collapse_empty_build_scope_queues();
             return LayoutBuilderService::of(any_rebuilt);
         }
-        ready_scopes
+        scratch
+            .ready_scopes
             .sort_short_by_key(|scope| tree.get(*scope).map_or(0, crate::tree::ElementNode::depth));
 
         tracing::debug!(
-            fresh_constraints = scheduled.len(),
-            ready_scopes = ready_scopes.len(),
+            fresh_constraints = scratch.scheduled.len(),
+            ready_scopes = scratch.ready_scopes.len(),
             "service_layout_builders: draining isolated layout-builder scopes"
         );
 
         let mut rebuilt_scopes = SlotSet::new();
-        for scope in &ready_scopes {
-            self.activate_build_target(BuildScopeTarget::LayoutBuilder(*scope));
+        for index in 0..scratch.ready_scopes.len() {
+            let scope = scratch.ready_scopes[index];
+            self.activate_build_target(BuildScopeTarget::LayoutBuilder(scope));
             let drain = self.drain_prepared_build_target(
                 tree,
-                BuildScopeTarget::LayoutBuilder(*scope),
-                Some(&live_scopes),
+                BuildScopeTarget::LayoutBuilder(scope),
+                Some(&scratch.live_scopes),
             );
             any_rebuilt |= drain.any_rebuilt;
             if drain.target_rebuilt {
-                rebuilt_scopes.insert(*scope);
+                rebuilt_scopes.insert(scope);
             }
         }
 
@@ -522,21 +664,30 @@ impl BuildOwner {
         // learns what its element last built from. Only a cell that asked for
         // the build has a node to lay out again for it.
         let unchanged_registrations =
-            self.unchanged_layout_builder_registrations(&live_entries, &rebuilt_scopes);
+            self.unchanged_layout_builder_registrations(&scratch.live_entries, &rebuilt_scopes);
         pipeline.with_mut(|pipeline_owner| {
-            for (element, (render_id, cell)) in &live_entries {
+            for (element, (render_id, cell)) in &scratch.live_entries {
                 if unchanged_registrations.contains(*element)
                     && tree.contains(*element)
                     && pipeline_owner.render_tree().get(*render_id).is_some()
                 {
                     cell.commit();
-                    if scheduled.contains_key(element) {
+                    if scratch.scheduled.contains_key(element) {
                         pipeline_owner.mark_needs_layout(*render_id);
                     }
                 }
             }
         });
 
+        let any_uncommitted = self
+            .layout_builder_registry
+            .with_entries(|registry| registry.values().any(|entry| entry.cell.needs_build()));
+        if !any_uncommitted {
+            dirty_guard.keep_dirty = false;
+        }
+
+        scratch.clear_and_trim();
+        *self.layout_builder_registry.scratch.borrow_mut() = scratch;
         self.collapse_empty_build_scope_queues();
         LayoutBuilderService {
             any_rebuilt,
@@ -1146,5 +1297,40 @@ mod tests {
             "an unchanged builder must not re-dirty itself — this is what makes \
              the fixpoint converge"
         );
+    }
+
+    #[test]
+    fn registry_len_survives_panic_in_with_entries_mut_and_republishes_wake_clean_gate() {
+        let mut owner = BuildOwner::new();
+        let mut tree = ElementTree::new();
+        let pipeline = shared_pipeline();
+
+        let (r1, e1) = live_entry(&mut owner, &mut tree, &pipeline);
+        let (r2, e2) = live_entry(&mut owner, &mut tree, &pipeline);
+        let c1 = owner.register_layout_builder_for_test(r1, e1);
+        let _c2 = owner.register_layout_builder_for_test(r2, e2);
+        assert_eq!(owner.layout_builder_count(), 2);
+
+        let caught = flui_foundation::panic::catch(std::panic::AssertUnwindSafe(|| {
+            owner.layout_builder_registry.with_entries_mut(|entries| {
+                entries.remove(&r2);
+                panic!("mid-mutation panic");
+            });
+        }));
+        assert!(caught.is_err());
+        assert_eq!(
+            owner.layout_builder_count(),
+            1,
+            "mirrored len must remain synchronized after unwind inside with_entries_mut"
+        );
+
+        // Settle once so `last_pruned` and `dirty == false` latch for the clean gate.
+        assert!(!owner.service_layout_builders(&mut tree, &pipeline));
+        // Clean pass hits the O(1) fast gate.
+        assert!(!owner.service_layout_builders(&mut tree, &pipeline));
+        // Publishing new constraints wakes `dirty` and runs the builder on the next pass.
+        c1.publish(constraints(42.0));
+        assert!(owner.service_layout_builders(&mut tree, &pipeline));
+        assert!(!c1.needs_build());
     }
 }

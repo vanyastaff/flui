@@ -9,6 +9,8 @@
 //! These are inherent `impl GpuReplay` methods on a descendant module of
 //! `replay`, so they retain access to `GpuReplay`'s private fields.
 
+use smallvec::SmallVec;
+
 use super::{GpuReplay, ReplayContext, quad};
 use crate::{
     device::encoder::CountedPass,
@@ -220,7 +222,7 @@ pub(super) struct PreparedImages {
 /// The colour filters of a segment's images, each with the first image it is of: the filtered images
 /// from there to the next entry share it.
 #[derive(Default)]
-struct ImageFilters(Vec<(usize, DynamicUniformBinding)>);
+struct ImageFilters(SmallVec<[(usize, DynamicUniformBinding); 2]>);
 
 impl ImageFilters {
     /// Uploads `filters`, those of the images in their order, each by `upload`.
@@ -228,7 +230,7 @@ impl ImageFilters {
         filters: impl Iterator<Item = Option<F>>,
         mut upload: impl FnMut(F) -> crate::error::Result<DynamicUniformBinding>,
     ) -> crate::error::Result<Self> {
-        let mut uploaded = Vec::new();
+        let mut uploaded = SmallVec::new();
         let mut last = None;
         for (index, filter) in filters.enumerate() {
             if let Some(filter) = filter

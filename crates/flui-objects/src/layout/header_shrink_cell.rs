@@ -22,7 +22,8 @@
 //! divider. Publishing only the offset would leave those rebuilds unscheduled,
 //! and the bug would look like "the shadow appears one scroll late".
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use super::BuildDuringLayoutCell;
 
@@ -54,6 +55,7 @@ struct CellState {
 #[derive(Debug, Default)]
 pub struct HeaderShrinkCell {
     state: Cell<CellState>,
+    dirty_notify: RefCell<Option<Rc<Cell<bool>>>>,
 }
 
 impl HeaderShrinkCell {
@@ -76,6 +78,11 @@ impl HeaderShrinkCell {
         }
         state.published = Some(shrink);
         self.state.set(state);
+        if state.needs_build
+            && let Some(dirty) = self.dirty_notify.borrow().as_ref()
+        {
+            dirty.set(true);
+        }
     }
 
     /// Records shrink state and schedules a rebuild **regardless** of whether
@@ -91,6 +98,9 @@ impl HeaderShrinkCell {
         state.published = Some(shrink);
         state.needs_build = true;
         self.state.set(state);
+        if let Some(dirty) = self.dirty_notify.borrow().as_ref() {
+            dirty.set(true);
+        }
     }
 
     /// The most recently published shrink state, or `None` before first layout.
@@ -114,5 +124,9 @@ impl BuildDuringLayoutCell for HeaderShrinkCell {
         state.last_built = state.published;
         state.needs_build = false;
         self.state.set(state);
+    }
+
+    fn set_dirty_notify(&self, dirty: Option<Rc<Cell<bool>>>) {
+        *self.dirty_notify.borrow_mut() = dirty;
     }
 }

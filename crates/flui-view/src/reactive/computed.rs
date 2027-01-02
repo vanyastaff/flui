@@ -30,8 +30,157 @@ use smallvec::SmallVec;
 use super::ledger::{Ledger, SourceValue};
 use super::{Reactive, raise_held};
 
-/// Works a value out and returns the cell of the new one, or `None` when it equals the old.
-pub(super) type Compute = Rc<dyn Fn(&ComputeScope<'_>, &SourceValue) -> Option<SourceValue>>;
+/// Type-erased evaluator for a computed value's closure, allowing steady-state
+/// recomputations to overwrite their `Rc<RefCell<T>>` slot in place without a
+/// fresh heap allocation per tick.
+pub(super) trait ErasedCompute {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal typed compute evaluation and commit step"
+    )]
+    fn run_and_commit(
+        &self,
+        graph: &Reactive,
+        index: u32,
+        slot: SignalSlot,
+        scope: &ComputeScope<'_>,
+        held: SourceValue,
+        was_told: bool,
+        run: u64,
+        releases: u64,
+        first: &mut FirstPanic,
+    );
+}
+
+pub(super) type Compute = Rc<dyn ErasedCompute>;
+
+struct TypedCompute<T, F> {
+    compute: F,
+    _marker: std::marker::PhantomData<fn() -> T>,
+}
+
+enum EvalOutcome<T> {
+    Unchanged,
+    Changed(T),
+}
+
+impl<T, F> ErasedCompute for TypedCompute<T, F>
+where
+    T: PartialEq + 'static,
+    F: Fn(&ComputeScope<'_>) -> T + 'static,
+{
+    fn run_and_commit(
+        &self,
+        graph: &Reactive,
+        index: u32,
+        slot: SignalSlot,
+        scope: &ComputeScope<'_>,
+        held: SourceValue,
+        was_told: bool,
+        run: u64,
+        releases: u64,
+        first: &mut FirstPanic,
+    ) {
+        let outcome = first.contain(|| {
+            let value = (self.compute)(scope);
+            let equal = held.try_borrow().is_ok_and(|borrowed| {
+                borrowed
+                    .downcast_ref::<T>()
+                    .is_some_and(|current| *current == value)
+            });
+            if equal {
+                EvalOutcome::Unchanged
+            } else {
+                EvalOutcome::Changed(value)
+            }
+        });
+        let failed = outcome.is_none();
+        let mut next_val = match outcome {
+            Some(EvalOutcome::Changed(value)) => Some(value),
+            Some(EvalOutcome::Unchanged) | None => None,
+        };
+        let mut reads = std::mem::take(&mut *scope.run.reads.borrow_mut());
+        let mut retired_val: Option<T> = None;
+        let mut retired_cell: Option<SourceValue> = None;
+        let mut unused_val: Option<T> = None;
+        let admission = {
+            let mut inner = graph.inner.borrow_mut();
+            if inner.generation_matches(&slot) {
+                if inner.computed.releases != releases {
+                    // A source that left while the closure ran has no edge: its slot may be
+                    // another's by now.
+                    reads.retain(|(source, _)| inner.generation_matches(source));
+                }
+                if failed || inner.computed.runs != run {
+                    inner.computed.join_reads(index, &mut reads, failed);
+                }
+                {
+                    let inner_ref = &mut *inner;
+                    inner_ref
+                        .computed
+                        .set_reads(index, &reads, &mut inner_ref.ledger);
+                }
+                let mut changed = next_val.is_some();
+                if let Some(node) = inner.computed.nodes.get_mut(&index) {
+                    changed = if failed {
+                        !was_told
+                    } else {
+                        changed || node.shows_failure
+                    };
+                    node.shows_failure = failed;
+                    node.state = if failed {
+                        State::Failed
+                    } else {
+                        State::Current
+                    };
+                }
+                inner.ledger.set_computed_not_current(index, failed);
+                inner.ledger.set_computed_pending_wake(index, false);
+                if let Some(value) = next_val.take() {
+                    let same_cell = inner
+                        .ledger
+                        .value(index)
+                        .is_some_and(|current| Rc::ptr_eq(current, &held));
+                    let overwritten = if same_cell {
+                        if let Ok(mut guard) = held.try_borrow_mut() {
+                            if let Some(slot_t) = guard.downcast_mut::<T>() {
+                                retired_val = Some(std::mem::replace(slot_t, value));
+                                None
+                            } else {
+                                Some(value)
+                            }
+                        } else {
+                            Some(value)
+                        }
+                    } else {
+                        Some(value)
+                    };
+                    if let Some(value) = overwritten {
+                        let next_cell: SourceValue = Rc::new(RefCell::new(value));
+                        retired_cell = inner.ledger.replace_value(index, next_cell);
+                    }
+                }
+                changed
+                    .then(|| graph.mark_changed(&mut inner, index, FieldSet::ALL).1)
+                    .flatten()
+            } else {
+                // The value was released while its closure ran.
+                unused_val = next_val.take();
+                None
+            }
+        };
+        if let Some(admission) = admission {
+            admission.admit();
+        }
+        // The held cell goes before the retired value/cell, so that the value's destructor runs in
+        // one place. Writes are still refused here: one from a destructor would make the value run
+        // again for as long as it writes.
+        first.contain(|| drop(held));
+        first.contain(|| drop(retired_val));
+        first.contain(|| drop(retired_cell));
+        first.contain(|| drop(unused_val));
+    }
+}
 
 /// Whether a computed value is what its sources make it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -453,14 +602,38 @@ struct RunReads<'a> {
     reads: RefCell<ReadList>,
 }
 
+const INLINE_READ_DEDUP: usize = 8;
+
 impl ReaderSink for RunReads<'_> {
     fn subscribe(&self, slot: SignalSlot, fields: FieldSet) {
-        let mut inner = self.graph.inner.borrow_mut();
-        if self.graph.check(&inner, slot).is_ok() {
-            inner
-                .computed
-                .note_read(self.run, slot, fields, &mut self.reads.borrow_mut());
+        {
+            let inner = self.graph.inner.borrow();
+            if self.graph.check(&inner, slot).is_err() {
+                return;
+            }
         }
+        let mut reads = self.reads.borrow_mut();
+        if reads.len() < INLINE_READ_DEDUP {
+            if let Some((_, existing)) = reads.iter_mut().find(|(s, _)| *s == slot) {
+                *existing |= fields;
+            } else {
+                reads.push((slot, fields));
+            }
+            return;
+        }
+        let mut inner = self.graph.inner.borrow_mut();
+        if reads.len() == INLINE_READ_DEDUP {
+            if let Some((_, existing)) = reads.iter_mut().find(|(s, _)| *s == slot) {
+                *existing |= fields;
+                return;
+            }
+            for (idx, &(prev_slot, _)) in reads.iter().enumerate() {
+                let entry = inner.computed.readers.entry(prev_slot.index()).or_default();
+                entry.run = self.run;
+                entry.place = u32::try_from(idx).expect("BUG: inline read index fits in u32");
+            }
+        }
+        inner.computed.note_read(self.run, slot, fields, &mut reads);
     }
 }
 
@@ -542,12 +715,9 @@ impl Reactive {
             Ok(slot) => slot,
             Err((error, ())) => return Err(self.refuse((error, compute))),
         };
-        let run: Compute = Rc::new(move |scope, held| {
-            let value = compute(scope);
-            let equal = held
-                .try_borrow()
-                .is_ok_and(|held| held.downcast_ref::<T>().is_some_and(|held| *held == value));
-            (!equal).then(|| Rc::new(RefCell::new(value)) as SourceValue)
+        let run: Compute = Rc::new(TypedCompute {
+            compute,
+            _marker: std::marker::PhantomData,
         });
         {
             let mut inner = self.inner.borrow_mut();
@@ -635,65 +805,21 @@ impl Reactive {
         };
         let mut first = FirstPanic::new();
         let _computing = self.enter_compute(slot);
-        let outcome = first.contain(|| compute(&scope, &held));
-        let mut reads = scope.run.reads.into_inner();
-        let (retired, unused, admission) = {
-            let mut inner = self.inner.borrow_mut();
-            if inner.generation_matches(&slot) {
-                let failed = outcome.is_none();
-                if inner.computed.releases != releases {
-                    // A source that left while the closure ran has no edge: its slot may be
-                    // another's by now.
-                    reads.retain(|(source, _)| inner.generation_matches(source));
-                }
-                if failed || inner.computed.runs != run {
-                    inner.computed.join_reads(index, &mut reads, failed);
-                }
-                {
-                    let inner_ref = &mut *inner;
-                    inner_ref
-                        .computed
-                        .set_reads(index, &reads, &mut inner_ref.ledger);
-                }
-                let next = outcome.flatten();
-                let mut changed = next.is_some();
-                if let Some(node) = inner.computed.nodes.get_mut(&index) {
-                    changed = if failed {
-                        !was_told
-                    } else {
-                        changed || node.shows_failure
-                    };
-                    node.shows_failure = failed;
-                    node.state = if failed {
-                        State::Failed
-                    } else {
-                        State::Current
-                    };
-                }
-                inner.ledger.set_computed_not_current(index, failed);
-                inner.ledger.set_computed_pending_wake(index, false);
-                let retired = next.and_then(|next| inner.ledger.replace_value(index, next));
-                let admission =
-                    changed.then(|| self.mark_changed(&mut inner, index, FieldSet::ALL).1);
-                (retired, None, admission.flatten())
-            } else {
-                // The value was released while its closure ran.
-                (None, outcome.flatten(), None)
-            }
-        };
-        if let Some(admission) = admission {
-            admission.admit();
-        }
-        // The held cell goes before the retired one, so that the value's destructor runs in one
-        // place. Writes are still refused here: one from a destructor would make the value run
-        // again for as long as it writes.
-        let has_failed = first.is_held();
-        first.contain(|| drop(held));
-        first.contain(|| drop(retired));
-        first.contain(|| drop(unused));
+        compute.run_and_commit(
+            self, index, slot, &scope, held, was_told, run, releases, &mut first,
+        );
         first.contain(|| drop(compute));
-        if !has_failed && first.is_held() {
-            // The value is in place, so nobody meets this panic again once it is let go of.
+        if first.is_held()
+            && self
+                .inner
+                .borrow()
+                .computed
+                .nodes
+                .get(&index)
+                .is_some_and(|node| node.state == State::Current)
+        {
+            // The value committed cleanly and only a destructor panicked afterwards, so nobody
+            // meets this panic again once it is let go of.
             drop(catch(|| {
                 tracing::error!(
                     target: "flui.signals",
@@ -750,5 +876,50 @@ struct Computing {
 impl Drop for Computing {
     fn drop(&mut self) {
         self.running.set(self.outer);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Writer;
+    use crate::reactive::SignalWriteExt;
+    use crate::reactive::writer::Opening;
+
+    #[test]
+    fn computed_recomputation_reuses_value_cell_in_place_after_initial_run() {
+        let graph = Reactive::new();
+        let writer = Writer::new(graph.clone(), Opening::of(&((|| ()) as fn())));
+        let a = graph.signal(10_i64);
+        let b = graph.signal(20_i64);
+        let sum = graph.computed(move |s| a.get(s) + b.get(s) + a.get(s));
+
+        assert_eq!(sum.peek(&graph, |v| *v), Ok(40));
+        let index = sum.slot().index();
+        let first_cell_ptr = Rc::as_ptr(
+            graph
+                .inner
+                .borrow()
+                .ledger
+                .value(index)
+                .expect("computed value cell allocated on first read"),
+        );
+
+        for step in 1..=32_i64 {
+            a.set(&writer, 10 + step).expect("signal set succeeds");
+            assert_eq!(sum.peek(&graph, |v| *v), Ok(2 * (10 + step) + 20));
+            let current_cell_ptr = Rc::as_ptr(
+                graph
+                    .inner
+                    .borrow()
+                    .ledger
+                    .value(index)
+                    .expect("computed value cell stays allocated"),
+            );
+            assert_eq!(
+                current_cell_ptr, first_cell_ptr,
+                "steady-state recomputation must overwrite T in place without reallocating Rc<RefCell<T>>"
+            );
+        }
     }
 }

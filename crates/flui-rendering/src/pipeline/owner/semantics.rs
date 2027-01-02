@@ -194,7 +194,8 @@ impl PipelineOwner {
                     arena: owner.tree(),
                     marks: &marks,
                 });
-                let mut memberships = FxHashMap::default();
+                let mut memberships = std::mem::take(&mut self.semantics_regions.memberships);
+                memberships.clear();
                 let assembled_semantics = assemble_and_reconcile(
                     Walk {
                         tree: render_tree,
@@ -250,6 +251,10 @@ impl PipelineOwner {
                     &memberships,
                     owner.tree(),
                 );
+                memberships.clear();
+                if memberships.capacity() <= 1024 {
+                    self.semantics_regions.memberships = memberships;
+                }
                 self.semantics_regions.kept = kept;
                 #[cfg(any(test, feature = "testing"))]
                 {

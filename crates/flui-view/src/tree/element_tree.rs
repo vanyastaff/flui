@@ -138,6 +138,12 @@ impl ElementTree {
         self.nodes.seal()
     }
 
+    /// Monotonic count of element slots vacated in this tree.
+    #[inline]
+    pub(crate) const fn removals(&self) -> u64 {
+        self.nodes.removals()
+    }
+
     pub(crate) fn begin_reconcile(&self, parent_id: ElementId) -> ReconcileGuard {
         assert!(
             self.reconcile_state.active_parent.get().is_none(),
