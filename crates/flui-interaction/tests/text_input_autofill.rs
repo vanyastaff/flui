@@ -95,6 +95,11 @@ struct Field {
     store: Rc<InMemoryTextStore>,
     /// Its text cannot be read: the application's code behind it fails.
     fails: Cell<bool>,
+    /// The user may not edit it.
+    locked: Cell<bool>,
+    /// How often it was asked to take the focus.
+    focuses: Cell<usize>,
+    form: Cell<Option<AutofillFormId>>,
 }
 
 impl Field {
@@ -104,6 +109,9 @@ impl Field {
         Rc::new(Self {
             store,
             fails: Cell::new(false),
+            locked: Cell::new(false),
+            focuses: Cell::new(0),
+            form: Cell::new(None),
         })
     }
 }
@@ -119,17 +127,19 @@ impl AutofillSource for Field {
     }
 
     fn takes_edits(&self) -> bool {
-        true
+        !self.locked.get()
     }
 
     fn has_focus(&self) -> bool {
-        false
+        self.focuses.get() > 0
     }
 
-    fn focus(&self) {}
+    fn focus(&self) {
+        self.focuses.set(self.focuses.get() + 1);
+    }
 
     fn form(&self) -> Option<AutofillFormId> {
-        None
+        self.form.get()
     }
 }
 
@@ -305,6 +315,8 @@ fn the_fields_are_told_again_once_a_store_was_given() {
     let store = Rc::clone(&page.name.store) as Rc<dyn TextStore>;
     let token = (handle.attach(TextInputClient::new(Rc::clone(&store)))).expect("open");
     page.owner.run_deferred_grants();
+    let focused = (page.told.last().iter().map(|field| field.focused)).collect::<Vec<_>>();
+    assert_eq!(focused, [true, false]);
     let told = page.told.times();
     // The focus goes and comes back within one event: the host was given the
     // store anew, and nothing it was told of changed.
@@ -314,4 +326,64 @@ fn the_fields_are_told_again_once_a_store_was_given() {
     assert_eq!(page.told.times(), told + 1);
     page.owner.run_deferred_grants();
     assert_eq!(page.told.times(), told + 1);
+}
+
+#[test]
+fn the_host_reads_a_field_and_gives_it_the_focus_once() {
+    let page = SignIn::offered();
+    page.owner.run_deferred_grants();
+    let name = page.told.last()[0].id;
+    let target = page.told.target().expect("the host was given the window");
+    assert_eq!(target.text(name).as_deref(), Some("ada"));
+    assert!(target.focus(name));
+    assert!(target.focus(name));
+    assert_eq!(page.name.focuses.get(), 1, "it has the focus already");
+}
+
+#[test]
+fn a_field_the_user_may_not_edit_is_not_told_filled_or_focused() {
+    let page = SignIn::offered();
+    page.owner.run_deferred_grants();
+    let name = page.told.last()[0].id;
+    let target = page.told.target().expect("the host was given the window");
+    page.name.locked.set(true);
+    target.fill(name, "eve");
+    assert!(!target.focus(name));
+    page.owner.run_deferred_grants();
+    assert_eq!(page.name.store.text(), "ada");
+    assert_eq!(page.told.texts(), [""], "the password alone is told");
+}
+
+#[test]
+fn a_field_that_fails_stays_in_its_form() {
+    let page = SignIn::offered();
+    let form = AutofillFormId::mint();
+    page.name.form.set(Some(form));
+    page.owner.run_deferred_grants();
+    let before = page.told.forms.borrow()[0].clone();
+    assert_eq!(before[0].id, form);
+    assert_ne!(before[1].id, form, "the password stands in none");
+
+    page.name.fails.set(true);
+    page.password
+        .store
+        .app_replace(all_of(&page.password.store), "x");
+    assert!(catch(|| page.owner.run_deferred_grants()).is_err());
+    let forms = page.told.forms.borrow();
+    let after: Vec<_> = (forms.last().expect("told").iter())
+        .map(|form| form.id)
+        .collect();
+    assert_eq!(after, [before[0].id, before[1].id]);
+}
+
+#[test]
+fn a_form_is_read_as_its_fields_are_and_not_as_it_was_told() {
+    let page = SignIn::offered();
+    page.owner.run_deferred_grants();
+    let form = page.told.forms.borrow()[0][0].id;
+    page.name.store.app_replace(all_of(&page.name.store), "eve");
+    let handle = page.owner.handle();
+    handle.read_autofill_form(form).expect("shown").submit();
+    page.owner.run_deferred_grants();
+    assert_eq!(*page.told.submitted.borrow(), [["eve", ""]]);
 }
