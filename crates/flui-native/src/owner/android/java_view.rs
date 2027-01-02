@@ -248,6 +248,14 @@ pub(crate) trait InputMethod: std::any::Any + Send + Sync {
     /// after any preceding mirror edits (ADR-0348 §5).
     fn edit_command(&self, command: i32) -> Option<InputMethodReply>;
 
+    /// `nativeAutofill`: the system fills the virtual view `field` with `text`
+    /// (ADR-0647).
+    fn autofilled(&self, field: i32, text: String) -> InputMethodReply;
+
+    /// The scale of `window` is another than the view was last told of, on
+    /// the owner thread: what stands in the view's pixels stands elsewhere.
+    fn scale_changed(&self, window: &dyn ActivityWindow);
+
     /// A pen tip touched `window` down at `at` (logical pixels), on the owner
     /// thread: inside the focused field, the input method's handwriting may
     /// take the stroke. Android's own initiation sees only the stylus events
@@ -465,9 +473,9 @@ impl JavaView {
     }
 
     /// The window's scale, which the loop read by the hosts' one rule, for
-    /// the Java threads' callbacks.
-    pub(super) fn set_scale(&self, scale: DevicePixelRatio) {
-        *self.scale.lock() = scale;
+    /// the Java threads' callbacks. Answers whether it is another than before.
+    pub(super) fn set_scale(&self, scale: DevicePixelRatio) -> bool {
+        std::mem::replace(&mut *self.scale.lock(), scale) != scale
     }
 
     pub(crate) fn scale(&self) -> DevicePixelRatio {
@@ -837,6 +845,11 @@ fn register_natives(env: &mut Env<'_>, class: &JClass<'_>) -> jni::errors::Resul
                 native_ime_edit_command as *mut std::ffi::c_void,
             ),
             NativeMethod::from_raw_parts(
+                jni_str!("nativeAutofill"),
+                jni_str!("(JILjava/lang/String;)V"),
+                native_autofill as *mut std::ffi::c_void,
+            ),
+            NativeMethod::from_raw_parts(
                 jni_str!("nativeSettingsChanged"),
                 jni_str!("(J)V"),
                 native_settings_changed as *mut std::ffi::c_void,
@@ -1118,6 +1131,28 @@ extern "system" fn native_ime_edit_command<'local>(
                 && let Some(reply) = view.input_method.edit_command(command)
             {
                 view.reply(reply);
+            }
+            Ok(())
+        },
+    );
+}
+
+extern "system" fn native_autofill<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    field: jint,
+    text: JString<'local>,
+) {
+    jni_native(
+        "nativeAutofill",
+        &mut env,
+        |()| (),
+        |env| {
+            if let Some(view) = bridge(handle)
+                && let Some(text) = string(env, &text)?
+            {
+                view.reply(view.input_method.autofilled(field, text));
             }
             Ok(())
         },

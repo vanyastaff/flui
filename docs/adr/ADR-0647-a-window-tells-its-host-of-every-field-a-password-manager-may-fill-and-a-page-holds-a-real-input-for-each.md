@@ -18,7 +18,7 @@ them nothing. What they ask of an element before they fill it is strict. Bitward
 only fields a person sees: an opacity of at least 0.1 on the field and everything around it, a box of
 10 CSS pixels each way, and the field itself as the answer of `document.elementFromPoint` at its centre.
 
-What does a window tell its host about fields it may fill, and what does the web host put in the page?
+What does a window tell its host about fields it may fill, and what does each host give the system?
 
 ## Decision drivers
 
@@ -99,16 +99,44 @@ where the page puts the canvas, in its scale, hidden with it.
 - **With the semantics host active** the focused field is edited through that host's element, and the
   inputs are `aria-hidden`; they are filled as before.
 
+### 3. Android
+
+Android's autofill asks a view for a structure of itself and is told by it of every change
+(`AutofillManager`, API 26). `FluiView` gives each field as a virtual view with its hint, its place in the
+view's pixels and its text, its id the field's own (`FluiAutofill`). Below API 26 the host has no autofill.
+
+`text::android::autofill::AutofillSession` decides what the manager is told, as plain data built for tests
+on every host. Android keeps one session for the window, which starts as the user goes into a field and
+ends with a commit, where the system offers to save what it was told.
+
+- The view gets the fields and the notices in one call on the Java main thread, the fields first: the
+  system asks for the structure after a notice.
+- A commit follows a form that was sent, whose sent texts are told before it, and a form the user was in
+  that is no longer told. A form nobody went into is not committed: the system follows none such.
+- The field a form was sent from is not entered again until the user edits it or goes to another, or the
+  system would ask to fill it over its own question whether to save. That holds while the application
+  makes its fields read-only, and so untold, during the sign-in.
+- A focused field is entered while the window shows it, and left as it goes out of view: the system may end
+  its session as the last field it follows is gone.
+- The system opens its list of accounts where the field was entered and leaves it there. As the field
+  moves the list goes, and it is asked for again once the field stood still for 150 ms.
+- A fill arrives on the Java main thread and is applied by the owner, by the field's virtual id. A field
+  that left meanwhile takes nothing.
+- A view that missed a call is told once more: the form that was to be saved, and how the window stands.
+  A changed scale places the fields anew.
+
 ### Consequences
 
 - Good, because Chromium's own manager fills, lists and saves logins of a FLUI page with no code of the
   application.
-- Good, because the same list is what Android's virtual views need.
+- Good, because one list serves both the page and Android's virtual views.
 - Bad, because every pointer event over a fillable field is dispatched twice by the browser.
 - Bad, because a field the browser may fill starts no drag to another application: its press is kept from
   the input, which would select and drag its own text.
 - Bad, because Chromium offers to save only after a request of the page succeeded since the submission:
   an application that signs in with no request is offered nothing.
+- Bad, because on Android two forms of one window share a session: a commit of one ends the other's. A form
+  the user is in then starts a new one at once, whose list may cover the question whether to save the first.
 - Neutral, because the password is in the page while the field holds it, as on any page with a form.
 
 ### Confirmation
@@ -116,7 +144,9 @@ where the page puts the canvas, in its scale, hidden with it.
 `crates/flui-interaction/tests/text_input_autofill.rs` (when the host is told, frames, failures, close),
 `crates/flui-widgets/tests/autofill.rs` (both fields before any focus, forms, fields the user cannot edit)
 and `crates/flui-native/tests/web_browser/autofill.rs` (what a manager reads and does in the page, its
-visibility rule included). Whether a manager fills a page on each system is a row of
+visibility rule included), and `text::android::autofill::tests` (what the manager is told, in order). The Java
+side was run by hand on the framework classes of Android 9, 14 and 15 under Robolectric, never with a
+password manager on a device. Whether a manager fills the fields on each system is a row of
 [platform parity](../platform-parity.md#text-input).
 
 ## Pros and cons of the options

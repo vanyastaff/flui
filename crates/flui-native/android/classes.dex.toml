@@ -1,7 +1,7 @@
 # Written by `.github/workflows/android-dex.yml` (mode: write); checked by the crate's `android_dex` test.
 # The dex is compiled from the sources under `java/` (ADR-0247).
-sources = "3ca5196e94c7c27d0a031352de68908220a7b4992ada12d0a37c47c4d7262f12"
-dex = "af5be2384a6bdb1374ccdc38db3ab2c9acaae077b835467f9248a836a7563b2d"
+sources = "5a22e1102d43b67ced73cf35450a2ed400460b22e6daa4e3dd436c8a0bd8bf03"
+dex = "4b06f67a50993e8d22623f66171ecc8b4897bcf88c8fe542523fad214a364393"
 javac = "21.0.13.1"
 build-tools = "35.0.0"
 platform = "android-35"

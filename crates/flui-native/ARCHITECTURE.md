@@ -553,7 +553,7 @@ trait depends on `flui-platform` instead.
   one file per platform with its pure half a module inside it:
   `windows/mod.rs` (the pure `geometry` and `acp`, TSF's `ITextStoreACP`
   answers over the field's store, and the `Tsf` class hook) with `tsf/`,
-  `apple/{macos, ios}.rs`, `android.rs` (the pure `ime`, `input`, `sizing`),
+  `apple/{macos, ios}.rs`, `android.rs` (the pure `ime` and `autofill`, `input`, `sizing`),
   `web.rs` (the pure `ime`, `input`), `linux/{text_input, input_context, wayland, x11}.rs` (the
   pure `text_input` client of `zwp_text_input_v3` over a wire trait, the pure
   `input_context` key hold and D-Bus input-method values, the Wayland
@@ -2577,6 +2577,12 @@ listener of the canvas hears them there. While such a field is focused its
 store is served through its input, as through the semantics host's element
 (`FocusedField`), and the input holds the field's own text, a password in
 clear, where the store reads out bullets of the same length.
+
+On Android the same list of fields becomes virtual views of `FluiView`
+(`text::android::autofill`, ADR-0647 §3). `AutofillSession` turns each list
+into the fields and the notices of `AutofillManager`, and `ViewAutofill` posts
+both in one call to the Java main thread, where the system asks for the
+structure.
 
 A mobile browser shows its keyboard only for an element focused inside the
 handler of a tap, and iOS Safari zooms the page into a focused field whose

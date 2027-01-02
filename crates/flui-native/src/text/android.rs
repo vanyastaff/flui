@@ -14,6 +14,9 @@
 //! Which key the native queue delivers belongs to the input method is the key
 //! decoding's (`input::android::keys`).
 
+#[cfg(any(target_os = "android", test))]
+pub(crate) mod autofill;
+
 // Built on every host with `testing` too, for the conformance table's Android
 // row (`text::conformance`), which reaches only the mirror and its replay.
 #[cfg(any(target_os = "android", test, feature = "testing"))]
@@ -926,6 +929,7 @@ mod input {
     use std::sync::Arc;
 
     use flui_foundation::geometry::{Bounds, Point};
+    use flui_platform::text::autofill::AutofillHost;
     use flui_platform::text::store::{
         CompositionEnd, LockGrant, LockOutcome, LockTiming, TextChange, TextStore, TextStoreEdit,
         TextStoreHost, TextStoreHostError, TextStoreObserver, TextStoreRead,
@@ -943,8 +947,10 @@ mod input {
     use crate::text::mirror_host::{self, MirrorHost, MirrorHostOp, ServedField};
     use crate::text::{TextInput, WindowTextInput};
     use crate::version::gate::Since;
-    use crate::version::gate::android::{AndroidApi, StylusHandwriting};
+    use crate::version::gate::android::{AndroidApi, StylusHandwriting, VirtualAutofill};
 
+    use super::autofill::AutofillNotice;
+    use super::autofill::host::ViewAutofill;
     use super::sizing::Acquisition;
     use crate::owner::android::java_view::{InputMethod, InputMethodReply, JavaView, ViewEvent};
     use crate::owner::android::{ActivityRef, ActivityWindow, ActivityWindowId};
@@ -976,6 +982,19 @@ mod input {
             .window_text()
             .downcast_ref::<ActivityText>()
             .map(|text| Rc::clone(&text.input))
+    }
+
+    /// Tell `view` of the window's fillable fields again, on the owner thread.
+    fn retell_autofill(view: &JavaView, missed: Vec<AutofillNotice>) {
+        view.push_event(ViewEvent::RunOnWindow(Box::new(
+            move |window: &dyn ActivityWindow| {
+                if let Some(input) = input_of(window)
+                    && let Some(autofill) = &input.autofill
+                {
+                    autofill.tell_again(missed);
+                }
+            },
+        )));
     }
 
     /// The text position of the Android table: what answers the input
@@ -1083,6 +1102,27 @@ mod input {
             })
         }
 
+        fn autofilled(&self, field: i32, text: String) -> InputMethodReply {
+            InputMethodReply {
+                composing: None,
+                work: Box::new(move |window: &dyn ActivityWindow| {
+                    if let Some(input) = input_of(window)
+                        && let Some(autofill) = &input.autofill
+                    {
+                        autofill.fill(field, &text);
+                    }
+                }),
+            }
+        }
+
+        fn scale_changed(&self, window: &dyn ActivityWindow) {
+            if let Some(input) = input_of(window)
+                && let Some(autofill) = &input.autofill
+            {
+                autofill.rescale();
+            }
+        }
+
         fn pen_down(&self, window: &dyn ActivityWindow, at: Point<f64>) {
             if let Some(input) = input_of(window) {
                 input.offer_pen(at);
@@ -1180,6 +1220,8 @@ mod input {
         view: Arc<JavaView>,
         /// Whether the input method can start stylus handwriting on the view.
         handwriting: Option<Since<StylusHandwriting>>,
+        /// The fields the system may fill, on a device that fills any.
+        autofill: Option<Rc<ViewAutofill>>,
         focused: RefCell<Option<Rc<dyn TextStore>>>,
         /// What publishes the focused store to the view and decides whether
         /// an edit still applies.
@@ -1352,6 +1394,9 @@ mod input {
             mirror: Arc<flui_foundation::sync::CrossThreadMutex<Mirror>>,
             ledger: Arc<Ledger>,
         ) -> Rc<Self> {
+            let autofill = api.since::<VirtualAutofill>().map(|virtual_views| {
+                ViewAutofill::new(Arc::clone(&view), virtual_views, retell_autofill)
+            });
             Rc::new_cyclic(|this| Self {
                 publisher: Publisher {
                     window,
@@ -1361,6 +1406,7 @@ mod input {
                 },
                 view,
                 handwriting: api.since::<StylusHandwriting>(),
+                autofill,
                 focused: RefCell::new(None),
                 cursor_mode: Cell::new(0),
                 queue: HostQueue::new(),
@@ -1373,6 +1419,9 @@ mod input {
         pub(crate) fn retire(&self) {
             self.retired.set(true);
             mirror_host::retire(self);
+            if let Some(autofill) = &self.autofill {
+                autofill.set_target(None);
+            }
         }
 
         fn status(&self, store: &dyn TextStore) -> (i32, i32, bool) {
@@ -1692,6 +1741,11 @@ mod input {
                 env.call_method(view, jni_str!("showKeyboard"), jni_sig!("()V"), &[])
                     .map(drop)
             });
+        }
+
+        fn autofill(&self) -> Option<Rc<dyn AutofillHost>> {
+            let autofill = self.autofill.as_ref()?;
+            Some(Rc::clone(autofill) as Rc<dyn AutofillHost>)
         }
     }
 

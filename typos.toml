@@ -62,6 +62,8 @@ extend-ignore-re = [
     # a control's name follows the ambient locale, and the German words of the macOS menu bar
     # (`standard_menus.rs`). Not the word "Alle" anywhere else.
     "Alle (auswählen|einblenden|nach vorne)",
+    # A JNI method signature, a code of its parameter types (`(IZ)V`), not words.
+    "jni_sig!\\(\"\\([^\"]*\"",
 ]
 
 [default.extend-words]
