@@ -3,7 +3,7 @@
 
 mod runs;
 
-use super::capture::{ArenaBases, ChunkRecording};
+use super::capture::{ArenaBases, ChunkRecording, ColdChunkArenas};
 use crate::pixel_space::RootRect;
 use crate::record::budget::{BudgetVec, RecordingBudget};
 use crate::record::clip_slot::ClipSlot;
@@ -59,12 +59,17 @@ impl Placing<'_> {
     /// Whether an instance that names no gradient stop is the same in the
     /// segment as in the recording, so the recording's are copied whole.
     fn leaves_instances(&self) -> bool {
-        self.shift.is_none() && self.clip_id == 0 && self.recording.clip.is_none()
+        self.shift.is_none() && self.clip_id == 0 && !self.recording.had_clip
     }
 
     /// Whether every stop of the recording keeps its index.
     fn leaves_stops(&self) -> bool {
-        self.offsets.stops == 0 || self.recording.stops.is_empty()
+        self.offsets.stops == 0
+            || self
+                .recording
+                .cold
+                .as_deref()
+                .is_none_or(|cold| cold.stops.is_empty())
     }
 
     /// The pixels `ink`, of draws of the recording, covers here
@@ -78,7 +83,7 @@ impl Placing<'_> {
 /// [`DrawSegment::splice`] that takes it. A new one does not compile before it
 /// is named here. That the step then takes it the compiler does not check: one
 /// it leaves out is missing from every spliced chunk.
-const _: fn(&DrawSegment, &ChunkRecording) = |segment, recording| {
+const _: fn(&DrawSegment, &ChunkRecording, &ColdChunkArenas) = |segment, recording, cold| {
     let DrawSegment {
         budget: _,
         clip_table: _,
@@ -128,15 +133,31 @@ const _: fn(&DrawSegment, &ChunkRecording) = |segment, recording| {
         runs: _,
     } = segment;
     let ChunkRecording {
-        // `splice_instances`
         rects: _,
         elliptical_rects: _,
+        glyphs: _,
+        glyph_scissors: _,
+        rect_scissors: _,
+        elliptical_rect_scissors: _,
+        cached_images: _,
+        runs: _,
+        cold: _,
+        had_clip: _,
+        cut: _,
+        origin: _,
+        window: _,
+        farthest: _,
+        glyph_placements: _,
+        glyph_extent: _,
+        bytes: _,
+    } = recording;
+    let ColdChunkArenas {
+        // `splice_instances`
         arcs: _,
         shadows: _,
         linear_gradients: _,
         radial_gradients: _,
         sweep_gradients: _,
-        glyphs: _,
         placed_glyphs: _,
         // `splice_geometry`
         stops: _,
@@ -146,15 +167,11 @@ const _: fn(&DrawSegment, &ChunkRecording) = |segment, recording| {
         indices: _,
         resident_mesh_instances: _,
         // `splice_images_and_fills`
-        cached_images: _,
         shader_fills: _,
         textured_mesh_vertices: _,
         textured_mesh_indices: _,
         // `splice_regions`
-        glyph_scissors: _,
         placed_glyph_scissors: _,
-        rect_scissors: _,
-        elliptical_rect_scissors: _,
         arc_scissors: _,
         shadow_scissors: _,
         linear_gradient_runs: _,
@@ -165,17 +182,7 @@ const _: fn(&DrawSegment, &ChunkRecording) = |segment, recording| {
         grown_batch: _,
         resident_mesh_batches: _,
         grown_resident_batch: _,
-        runs: _,
-        // How it is placed, and what the cache checks before a splice.
-        clip: _,
-        cut: _,
-        origin: _,
-        window: _,
-        farthest: _,
-        glyph_placements: _,
-        glyph_extent: _,
-        bytes: _,
-    } = recording;
+    } = cold;
 };
 
 impl DrawSegment {
@@ -226,53 +233,54 @@ impl DrawSegment {
     /// limit, as recording the chunk would be refused.
     fn offsets_for(&mut self, recording: &ChunkRecording) -> Option<Offsets> {
         const ANY: usize = u32::MAX as usize;
+        let cold = recording.cold.as_deref();
         Some(Offsets {
             stops: self.offset(
                 "gradient stops",
                 self.current_gradient_stops.len(),
-                recording.stops.len(),
+                cold.map_or(0, |c| c.stops.len()),
                 crate::record::batches::GRADIENT_STOPS_PER_SEGMENT,
             )?,
             gradient_mesh_vertices: self.offset(
                 "gradient mesh vertices",
                 self.gradient_mesh_vertices.len(),
-                recording.mesh_vertices.len(),
+                cold.map_or(0, |c| c.mesh_vertices.len()),
                 ANY,
             )?,
             gradient_mesh_indices: self.offset(
                 "gradient mesh indices",
                 self.gradient_mesh_indices.len(),
-                recording.mesh_indices.len(),
+                cold.map_or(0, |c| c.mesh_indices.len()),
                 ANY,
             )?,
             vertices: self.offset(
                 "tessellated vertices",
                 self.vertices.len(),
-                recording.vertices.len(),
+                cold.map_or(0, |c| c.vertices.len()),
                 ANY,
             )?,
             indices: self.offset(
                 "tessellated indices",
                 self.indices.len(),
-                recording.indices.len(),
+                cold.map_or(0, |c| c.indices.len()),
                 ANY,
             )?,
             resident_mesh_instances: self.offset(
                 "resident mesh instances",
                 self.resident_mesh_instances.len(),
-                recording.resident_mesh_instances.len(),
+                cold.map_or(0, |c| c.resident_mesh_instances.len()),
                 ANY,
             )?,
             textured_mesh_vertices: self.offset(
                 "textured mesh vertices",
                 self.textured_mesh_vertices.len(),
-                recording.textured_mesh_vertices.len(),
+                cold.map_or(0, |c| c.textured_mesh_vertices.len()),
                 ANY,
             )?,
             textured_mesh_indices: self.offset(
                 "textured mesh indices",
                 self.textured_mesh_indices.len(),
-                recording.textured_mesh_indices.len(),
+                cold.map_or(0, |c| c.textured_mesh_indices.len()),
                 ANY,
             )?,
         })
@@ -320,16 +328,19 @@ impl DrawSegment {
     /// `recording` holds an instance that names its clip by index. The rest of
     /// the draws hold their clip whole, and leave the table as it is.
     fn clip_id_for(&mut self, recording: &ChunkRecording, clip: ClipSlot) -> u32 {
+        let cold_empty = recording.cold.as_deref().is_none_or(|cold| {
+            cold.arcs.is_empty()
+                && cold.shadows.is_empty()
+                && cold.linear_gradients.is_empty()
+                && cold.radial_gradients.is_empty()
+                && cold.sweep_gradients.is_empty()
+                && cold.placed_glyphs.is_empty()
+        });
         let names_an_entry = !(recording.rects.is_empty()
             && recording.elliptical_rects.is_empty()
-            && recording.arcs.is_empty()
-            && recording.shadows.is_empty()
-            && recording.linear_gradients.is_empty()
-            && recording.radial_gradients.is_empty()
-            && recording.sweep_gradients.is_empty()
             && recording.glyphs.is_empty()
-            && recording.placed_glyphs.is_empty()
-            && recording.cached_images.is_empty());
+            && recording.cached_images.is_empty()
+            && cold_empty);
         if names_an_entry {
             self.clip_table
                 .intern(clip)
@@ -345,45 +356,66 @@ impl DrawSegment {
         let ChunkRecording {
             rects,
             elliptical_rects,
-            arcs,
-            shadows,
-            linear_gradients,
-            radial_gradients,
-            sweep_gradients,
             glyphs,
-            placed_glyphs,
+            cold,
             ..
         } = at.recording;
         let (shift, clip_id, stops) = (at.shift, at.clip_id, at.offsets.stops);
         let budget = &mut self.budget;
 
-        let same = at.leaves_instances();
+        let same_plain = at.leaves_instances();
         extend_placed(
             budget,
             &mut self.rect_batch.instances,
             rects,
-            same,
+            same_plain,
             |shape| moved(shape, shift).with_clip_id(clip_id),
         );
         extend_placed(
             budget,
             &mut self.elliptical_rect_batch.instances,
             elliptical_rects,
-            same,
+            same_plain,
             |shape| moved(shape, shift).with_clip_id(clip_id),
         );
-        extend_placed(budget, &mut self.arc_batch.instances, arcs, same, |shape| {
-            moved(shape, shift).with_clip_id(clip_id)
-        });
+        extend_kept(
+            budget,
+            &mut self.glyph_batch.instances,
+            glyphs,
+            at.kept_glyph_counts
+                .map(|kept_glyph_counts| kept_glyph_counts.glyphs),
+            same_plain,
+            |glyph: GlyphInstance| moved(glyph, shift).with_clip_id(clip_id),
+        );
+
+        let Some(cold) = cold.as_deref() else {
+            return;
+        };
+        let ColdChunkArenas {
+            arcs,
+            shadows,
+            linear_gradients,
+            radial_gradients,
+            sweep_gradients,
+            placed_glyphs,
+            ..
+        } = cold;
+        extend_placed(
+            budget,
+            &mut self.arc_batch.instances,
+            arcs,
+            same_plain,
+            |shape| moved(shape, shift).with_clip_id(clip_id),
+        );
         extend_placed(
             budget,
             &mut self.shadow_batch.instances,
             shadows,
-            same,
+            same_plain,
             |shape| moved(shape, shift).with_clip_id(clip_id),
         );
 
-        let same = same && at.leaves_stops();
+        let same = same_plain && at.leaves_stops();
         extend_placed(
             budget,
             &mut self.linear_gradient_batch.instances,
@@ -417,16 +449,6 @@ impl DrawSegment {
                     .with_clip_id(clip_id)
             },
         );
-
-        extend_kept(
-            budget,
-            &mut self.glyph_batch.instances,
-            glyphs,
-            at.kept_glyph_counts
-                .map(|kept_glyph_counts| kept_glyph_counts.glyphs),
-            at.leaves_instances(),
-            |glyph: GlyphInstance| moved(glyph, shift).with_clip_id(clip_id),
-        );
         extend_kept(
             budget,
             &mut self.placed_glyph_batch.instances,
@@ -444,7 +466,10 @@ impl DrawSegment {
 
     /// Appends the gradient stops, and the triangles of gradients and paths.
     fn splice_geometry(&mut self, at: &Placing<'_>) {
-        let ChunkRecording {
+        let Some(cold) = at.recording.cold.as_deref() else {
+            return;
+        };
+        let ColdChunkArenas {
             stops,
             mesh_vertices,
             mesh_indices,
@@ -452,7 +477,7 @@ impl DrawSegment {
             indices,
             resident_mesh_instances,
             ..
-        } = at.recording;
+        } = cold;
         let offsets = &at.offsets;
         let budget = &mut self.budget;
         self.current_gradient_stops.extend_from_slice(budget, stops);
@@ -484,9 +509,7 @@ impl DrawSegment {
     fn splice_images_and_fills(&mut self, at: &Placing<'_>) {
         let ChunkRecording {
             cached_images,
-            shader_fills,
-            textured_mesh_vertices,
-            textured_mesh_indices,
+            cold,
             ..
         } = at.recording;
         let Placing {
@@ -501,6 +524,15 @@ impl DrawSegment {
                 ..draw.clone()
             }),
         );
+        let Some(cold) = cold.as_deref() else {
+            return;
+        };
+        let ColdChunkArenas {
+            shader_fills,
+            textured_mesh_vertices,
+            textured_mesh_indices,
+            ..
+        } = cold;
         self.textured_mesh_vertices
             .extend_from_slice(budget, textured_mesh_vertices);
         extend_offset(
@@ -538,38 +570,47 @@ impl DrawSegment {
         let recording = at.recording;
         let scissor = at.ambient.scissor;
         let budget = &mut self.budget;
-        for (regions, captured, kept) in [
-            (
-                &mut self.glyph_scissors,
-                &recording.glyph_scissors,
-                at.kept_glyph_counts
-                    .map(|kept_glyph_counts| kept_glyph_counts.glyphs),
-            ),
-            (
-                &mut self.placed_glyph_scissors,
-                &recording.placed_glyph_scissors,
-                at.kept_glyph_counts
-                    .map(|kept_glyph_counts| kept_glyph_counts.placed_glyphs),
-            ),
-        ] {
-            for region in captured {
-                let count = kept.map_or(region.count, |kept| {
-                    let start = region.start as usize;
-                    kept_count(kept, start..start + region.count as usize)
-                });
-                if count > 0 {
-                    Self::push_scissor_span(budget, regions, scissor, count);
-                }
+        let kept_glyphs = at
+            .kept_glyph_counts
+            .map(|kept_glyph_counts| kept_glyph_counts.glyphs);
+        for region in &recording.glyph_scissors {
+            let count = kept_glyphs.map_or(region.count, |kept| {
+                let start = region.start as usize;
+                kept_count(kept, start..start + region.count as usize)
+            });
+            if count > 0 {
+                Self::push_scissor_span(budget, &mut self.glyph_scissors, scissor, count);
             }
         }
         for (regions, captured) in [
-            (&mut self.rect_scissors, &recording.rect_scissors),
+            (&mut self.rect_scissors, &*recording.rect_scissors),
             (
                 &mut self.elliptical_rect_scissors,
-                &recording.elliptical_rect_scissors,
+                &*recording.elliptical_rect_scissors,
             ),
-            (&mut self.arc_scissors, &recording.arc_scissors),
-            (&mut self.shadow_scissors, &recording.shadow_scissors),
+        ] {
+            for region in captured {
+                Self::push_scissor_span(budget, regions, scissor, region.count);
+            }
+        }
+        let Some(cold) = recording.cold.as_deref() else {
+            return;
+        };
+        let kept_placed = at
+            .kept_glyph_counts
+            .map(|kept_glyph_counts| kept_glyph_counts.placed_glyphs);
+        for region in &cold.placed_glyph_scissors {
+            let count = kept_placed.map_or(region.count, |kept| {
+                let start = region.start as usize;
+                kept_count(kept, start..start + region.count as usize)
+            });
+            if count > 0 {
+                Self::push_scissor_span(budget, &mut self.placed_glyph_scissors, scissor, count);
+            }
+        }
+        for (regions, captured) in [
+            (&mut self.arc_scissors, &*cold.arc_scissors),
+            (&mut self.shadow_scissors, &*cold.shadow_scissors),
         ] {
             for region in captured {
                 Self::push_scissor_span(budget, regions, scissor, region.count);
@@ -577,18 +618,9 @@ impl DrawSegment {
         }
         let index_base = at.offsets.gradient_mesh_indices;
         for (runs, captured) in [
-            (
-                &mut self.linear_gradient_runs,
-                &recording.linear_gradient_runs,
-            ),
-            (
-                &mut self.radial_gradient_runs,
-                &recording.radial_gradient_runs,
-            ),
-            (
-                &mut self.sweep_gradient_runs,
-                &recording.sweep_gradient_runs,
-            ),
+            (&mut self.linear_gradient_runs, &*cold.linear_gradient_runs),
+            (&mut self.radial_gradient_runs, &*cold.radial_gradient_runs),
+            (&mut self.sweep_gradient_runs, &*cold.sweep_gradient_runs),
         ] {
             for run in captured {
                 Self::push_gradient_span(
@@ -644,17 +676,21 @@ fn kept_under<'a>(
     let holds_all = recording
         .glyph_extent
         .is_some_and(|extent| holds(shown, moved(extent, shift)));
+    let placed_glyphs = recording
+        .cold
+        .as_deref()
+        .map_or(&[][..], |cold| &cold.placed_glyphs);
     // Asked before a list is written: most splices leave out none.
     let leaves_out = !holds_all
         && (any_outside(&recording.glyphs, shift, shown)
-            || any_outside(&recording.placed_glyphs, shift, shown));
+            || any_outside(placed_glyphs, shift, shown));
     if !leaves_out {
         return None;
     }
     scratch.clear();
     count_kept(&recording.glyphs, shift, shown, scratch);
     let glyphs = scratch.len();
-    count_kept(&recording.placed_glyphs, shift, shown, scratch);
+    count_kept(placed_glyphs, shift, shown, scratch);
     let (glyphs, placed_glyphs) = scratch.split_at(glyphs);
     Some(KeptGlyphCounts {
         glyphs,

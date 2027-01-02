@@ -1,6 +1,7 @@
 //! The elements the web host puts in the page for one canvas window, in the
 //! order it keeps them (ADR-0255 decision 16): the canvas, the text-input
-//! host (`flui-text-input`), which holds the hidden editor while one serves a
+//! host (`flui-text-input`), which holds the forms of the fields a password
+//! manager may fill (`text::web::autofill`) and the hidden editor that serves a
 //! field, and the semantics host (`flui-semantics`), which holds the
 //! accessibility placeholder and then the ARIA DOM. The semantics host is
 //! last, so nothing the host adds after it can stand between a platform

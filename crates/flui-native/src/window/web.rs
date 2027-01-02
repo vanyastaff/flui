@@ -2014,13 +2014,13 @@ export function effectiveCanvasFocus(canvas) {
     if (!canvas.ownerDocument?.hasFocus()) return false;
     return isOwnedFocus(canvas, canvas.getRootNode().activeElement);
 }
-// The canvas, the text editor its owner registered beside it, an element of its
+// The canvas, an editor in the text-input host beside it, an element of its
 // semantics host, or one of its native views.
 export function isOwnedFocus(canvas, node) {
     if (node === canvas) return true;
     const owner = canvas[ownerKey];
     if (!node || !owner) return false;
-    return node === owner.editor || node === owner.pane
+    return !!owner.editor?.contains(node) || node === owner.pane
         || !!owner.semantics?.contains(node) || !!owner.views?.contains(node);
 }
 export function holdsFocus(canvas, element) {
@@ -2504,7 +2504,8 @@ pub(crate) struct EditorSlot {
 }
 
 impl EditorSlot {
-    /// `editor` is now part of the canvas's focus area; `None` when none is.
+    /// `editor` and every element in it are now part of the canvas's focus
+    /// area; `None` when none is.
     pub(crate) fn set(&self, editor: Option<&web_sys::HtmlElement>) {
         let editor = editor.map_or(JsValue::NULL, |editor| JsValue::from(editor.clone()));
         set_canvas_editor(&self.canvas, &self.token, &editor);

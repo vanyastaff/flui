@@ -806,7 +806,6 @@ mod tests {
     use super::{
         AmbientKey, ChunkOrigin, ChunkRecording, ChunkSlot, RasterKey, RecordingCache, RecordingKey,
     };
-    use crate::record::clip_slot::ClipSlot;
     use crate::record::pixel_shift::PixelOrigin;
     use crate::resources::glyph_atlas::{FontSource, GlyphPlacements};
     use crate::resources::memory::{DrawTick, MemoryClass, MemoryHolder, MemoryLedger, evict_to};
@@ -875,40 +874,16 @@ mod tests {
     /// entry's overhead among them.
     fn recording(bytes: usize) -> ChunkRecording {
         ChunkRecording {
-            rects: Vec::new(),
-            elliptical_rects: Vec::new(),
-            arcs: Vec::new(),
-            shadows: Vec::new(),
-            linear_gradients: Vec::new(),
-            radial_gradients: Vec::new(),
-            sweep_gradients: Vec::new(),
-            glyphs: Vec::new(),
-            placed_glyphs: Vec::new(),
-            stops: Vec::new(),
-            mesh_vertices: Vec::new(),
-            mesh_indices: Vec::new(),
-            vertices: Vec::new(),
-            indices: Vec::new(),
-            shader_fills: Vec::new(),
-            textured_mesh_vertices: Vec::new(),
-            textured_mesh_indices: Vec::new(),
-            tess_batches: Vec::new(),
-            grown_batch: None,
-            resident_mesh_instances: Vec::new(),
-            resident_mesh_batches: Vec::new(),
-            grown_resident_batch: None,
-            glyph_scissors: Vec::new(),
-            placed_glyph_scissors: Vec::new(),
-            rect_scissors: Vec::new(),
-            elliptical_rect_scissors: Vec::new(),
-            arc_scissors: Vec::new(),
-            shadow_scissors: Vec::new(),
-            linear_gradient_runs: Vec::new(),
-            radial_gradient_runs: Vec::new(),
-            sweep_gradient_runs: Vec::new(),
-            cached_images: Vec::new(),
-            runs: Vec::new(),
-            clip: ClipSlot::NONE,
+            rects: Box::default(),
+            elliptical_rects: Box::default(),
+            glyphs: Box::default(),
+            glyph_scissors: Box::default(),
+            rect_scissors: Box::default(),
+            elliptical_rect_scissors: Box::default(),
+            cached_images: Box::default(),
+            runs: Box::default(),
+            cold: None,
+            had_clip: false,
             cut: None,
             origin: PixelOrigin::from_bounded(0.0, 0.0),
             window: None,

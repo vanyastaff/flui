@@ -22,6 +22,7 @@ use std::rc::Rc;
 
 use flui_foundation::geometry::{Bounds, Point};
 use flui_foundation::panic::FirstPanic;
+use flui_platform::text::autofill::AutofillHost;
 use flui_platform::text::store::{
     CommitGate, Composition, CompositionEnd, EditCommand, LockGrant, LockOutcome, LockTiming,
     PointMode, PressTarget, RangeRect, Selection, SelectionUi, StandIn, TextChange, TextStore,
@@ -106,6 +107,11 @@ impl TextStoreHost for CountingHost {
 
     fn selection_ui(&self) -> SelectionUi {
         self.inner.selection_ui()
+    }
+
+    /// What the system fills a field with is no typing, and is not counted.
+    fn autofill(&self) -> Option<Rc<dyn AutofillHost>> {
+        self.inner.autofill()
     }
 }
 

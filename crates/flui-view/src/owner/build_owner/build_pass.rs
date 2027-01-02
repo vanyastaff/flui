@@ -424,14 +424,15 @@ impl BuildOwner {
         let mut scope_memo = if matches!(target, BuildScopeTarget::All) {
             None
         } else {
-            let mut memo = self
-                .build_scope_queues
-                .as_mut()
-                .map_or_else(Default::default, |queues| {
-                    std::mem::take(&mut queues.scope_memo)
-                });
-            memo.clear();
-            Some(memo)
+            // Retain the memoized answers `repartition_dirty` just populated against
+            // this exact `live_scopes` snapshot so the drain walks no ancestor twice.
+            Some(
+                self.build_scope_queues
+                    .as_mut()
+                    .map_or_else(Default::default, |queues| {
+                        std::mem::take(&mut queues.scope_memo)
+                    }),
+            )
         };
         loop {
             let absorbed_this_pop =
@@ -449,7 +450,19 @@ impl BuildOwner {
                 if matches!(target, BuildScopeTarget::All) {
                     self.rekey_dirty_depths(tree);
                 } else {
+                    if let (Some(queues), Some(memo)) =
+                        (self.build_scope_queues.as_mut(), scope_memo.take())
+                    {
+                        queues.scope_memo = memo;
+                    }
                     self.repartition_for(tree, target);
+                    scope_memo = Some(
+                        self.build_scope_queues
+                            .as_mut()
+                            .map_or_else(Default::default, |queues| {
+                                std::mem::take(&mut queues.scope_memo)
+                            }),
+                    );
                 }
             }
             let Some(dirty) = self.dirty_elements.pop() else {
@@ -604,10 +617,19 @@ impl BuildOwner {
                     result.any_rebuilt = true;
 
                     if !matches!(target, BuildScopeTarget::All) {
+                        if let (Some(queues), Some(memo)) =
+                            (self.build_scope_queues.as_mut(), scope_memo.take())
+                        {
+                            queues.scope_memo = memo;
+                        }
                         self.repartition_for(tree, target);
-                    }
-                    if let Some(memo) = scope_memo.as_mut() {
-                        memo.clear();
+                        scope_memo = Some(
+                            self.build_scope_queues
+                                .as_mut()
+                                .map_or_else(Default::default, |queues| {
+                                    std::mem::take(&mut queues.scope_memo)
+                                }),
+                        );
                     }
                     continue;
                 }
@@ -625,6 +647,7 @@ impl BuildOwner {
 
             self.refresh_provided_scope(tree, id);
 
+            let inactive_before = self.inactive_elements.len();
             // An element without children has nothing to reconcile: its
             // children are mounted, and the subtree under them built, here.
             if tree.get(id).is_some_and(|node| node.child_ids().is_empty()) {
@@ -635,7 +658,10 @@ impl BuildOwner {
                     views,
                     &mut capped_leftover.owed_frame,
                 );
-                if let Some(memo) = scope_memo.as_mut() {
+                if (self.inactive_elements.len() != inactive_before
+                    || self.dirty_elements.has_subtree_moved())
+                    && let Some(memo) = scope_memo.as_mut()
+                {
                     memo.clear();
                 }
                 continue;
@@ -657,7 +683,11 @@ impl BuildOwner {
                     &mut self.element_owner_in_pass(&mut capped_leftover.owed_frame),
                 );
             });
-            if let Some(memo) = scope_memo.as_mut() {
+            if (reconcile_outcome.is_none()
+                || self.inactive_elements.len() != inactive_before
+                || self.dirty_elements.has_subtree_moved())
+                && let Some(memo) = scope_memo.as_mut()
+            {
                 memo.clear();
             }
             if reconcile_outcome.is_none() {

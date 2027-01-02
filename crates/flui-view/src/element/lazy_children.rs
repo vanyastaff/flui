@@ -67,6 +67,10 @@ pub(crate) struct LazyChildren<K: LazyKey> {
     old: Vec<OldResident<K>>,
     /// The keys a reconcile builds.
     keys: Vec<K>,
+    /// Reusable staging buffer of built views during a stale-delegate reconcile.
+    new_scratch: Vec<NewChild<K>>,
+    /// Reusable key-hash bucket index during a stale-delegate reconcile (`None` until first use).
+    key_index_scratch: Option<KeyHashIndex>,
 }
 
 /// The key an item's view key names now, as [`FindKey`](super::FindKey) answers it.
@@ -122,6 +126,7 @@ struct OldResident<K> {
 }
 
 /// A view a reconcile built.
+#[derive(Debug)]
 struct NewChild<K> {
     key: K,
     view: BoxedView,
@@ -147,6 +152,8 @@ impl<K: LazyKey> LazyChildren<K> {
             pinned_keys: Vec::new(),
             old: Vec::new(),
             keys: Vec::new(),
+            new_scratch: Vec::new(),
+            key_index_scratch: None,
         }
     }
 
@@ -467,6 +474,11 @@ impl<K: LazyKey> LazyChildren<K> {
                 .retain(|resident| tree.get(resident.child).is_some());
             caught.resume();
         }
+        new.clear();
+        if new.capacity() > 512 {
+            new.shrink_to(512);
+        }
+        self.new_scratch = new;
         worked
     }
 
@@ -546,7 +558,9 @@ impl<K: LazyKey> LazyChildren<K> {
         source: &ChildSource<'_, K>,
         scope: &mut ServiceScope<'_, '_>,
     ) -> Vec<NewChild<K>> {
-        let mut new = Vec::with_capacity(self.keys.len());
+        let mut new = std::mem::take(&mut self.new_scratch);
+        new.clear();
+        new.reserve(self.keys.len());
         for &key in &self.keys {
             if !(source.holds)(key) || self.declined_keys.ends_before(key) {
                 continue;
@@ -571,7 +585,8 @@ impl<K: LazyKey> LazyChildren<K> {
     /// Has each new view claim the resident it updates.
     fn match_residents(&mut self, new: &mut [NewChild<K>], tree: &ElementTree) {
         let old = &mut self.old;
-        let mut by_hash = KeyHashIndex::over(old.len());
+        let mut by_hash = self.key_index_scratch.take().unwrap_or_default();
+        by_hash.reset_for(old.len());
         for (at, resident) in old.iter().enumerate() {
             if let Some(key_hash) = resident.key_hash {
                 by_hash.insert(key_hash, at);
@@ -580,7 +595,7 @@ impl<K: LazyKey> LazyChildren<K> {
         for child in new {
             let view: &dyn View = &child.view;
             let candidate = if let Some(key) = view.key() {
-                by_hash.candidates(key.key_hash()).find(|&at| {
+                by_hash.claim(key.key_hash(), |at| {
                     !old[at].claimed
                         && resident_key(tree, old[at].child).is_some_and(|held| held.key_eq(key))
                 })
@@ -596,6 +611,8 @@ impl<K: LazyKey> LazyChildren<K> {
                 child.resident = Some(at);
             }
         }
+        by_hash.recycle();
+        self.key_index_scratch = Some(by_hash);
     }
 
     /// Evicts the residents no view claimed, but for those the eviction judges.

@@ -52,7 +52,10 @@ trait SplicedBatch: Sized {
 
 impl SplicedBatch for TessellatedBatch {
     fn captured(recording: &ChunkRecording) -> (&[Self], Option<PixelBox>) {
-        (&recording.tess_batches, recording.grown_batch)
+        recording
+            .cold
+            .as_deref()
+            .map_or((&[], None), |cold| (&cold.tess_batches, cold.grown_batch))
     }
 
     fn arena(segment: &mut DrawSegment) -> (&mut RecordingBudget, &mut BudgetVec<Self>) {
@@ -82,10 +85,9 @@ impl SplicedBatch for TessellatedBatch {
 
 impl SplicedBatch for ResidentMeshBatch {
     fn captured(recording: &ChunkRecording) -> (&[Self], Option<PixelBox>) {
-        (
-            &recording.resident_mesh_batches,
-            recording.grown_resident_batch,
-        )
+        recording.cold.as_deref().map_or((&[], None), |cold| {
+            (&cold.resident_mesh_batches, cold.grown_resident_batch)
+        })
     }
 
     fn arena(segment: &mut DrawSegment) -> (&mut RecordingBudget, &mut BudgetVec<Self>) {
@@ -224,7 +226,10 @@ impl DrawSegment {
         let mut first = runs.next();
         // A batch that grew the one before the chunk was drawn before every run
         // of the recording, the first of the other kind's among them.
-        let mesh_grew = recording.grown_resident_batch.is_some();
+        let mesh_grew = recording
+            .cold
+            .as_deref()
+            .is_some_and(|cold| cold.grown_resident_batch.is_some());
         if mesh_grew || !tess.lead(self, at, &mut first) {
             resident.lead(self, at, &mut first);
         }

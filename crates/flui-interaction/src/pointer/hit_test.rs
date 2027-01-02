@@ -404,6 +404,8 @@ pub struct HitTestEntry {
     extras: Option<Box<HitEntryExtras>>,
 }
 
+// The Web and 32-bit Android have shorter pointers.
+#[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<HitTestEntry>() == 88);
 
 impl std::fmt::Debug for HitTestEntry {

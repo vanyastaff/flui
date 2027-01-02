@@ -57,6 +57,7 @@ use crate::text::text_store::EditableTextStore;
 use crate::{ScrollController, SelectionHandles};
 use flui_view::handler::ref_callback;
 mod apple_keys;
+mod autofill;
 mod clipboard;
 mod cursor_area;
 mod drag_claim;
@@ -77,6 +78,7 @@ mod press;
 mod view_state;
 use crate::text::{MagnifierChoice, MenuSettings, ShowSelectionMenu};
 use apple_keys::{AppleTextKeys, KilledText};
+use autofill::{AutofillParts, FieldAutofill};
 use cursor_area::CursorAreaLoop;
 pub(super) use edit_commands::FieldCommands;
 use edit_commands::{HistoryAction, SelectAllTextAction};
@@ -951,6 +953,8 @@ pub struct EditableTextState {
     platform_selection: Rc<PlatformSelection>,
     /// The misspelled words of the field, which its paint underlines.
     spelling: Rc<FieldSpelling>,
+    /// The field's offer to the system that fills fields.
+    autofill: FieldAutofill,
 }
 
 impl std::fmt::Debug for EditableTextState {
@@ -994,6 +998,7 @@ impl StatefulView for EditableText {
         });
         EditableTextState {
             spelling,
+            autofill: FieldAutofill::default(),
             focus_node: Rc::clone(&focus_node),
             chip_reveal,
             page_reveal,
@@ -1089,6 +1094,23 @@ impl EditableTextState {
                     drag.set(None);
                 }
             }),
+        );
+    }
+
+    /// Offer the field to the system while it names what it may be filled
+    /// with.
+    fn follow_autofill(&mut self) {
+        let wanted = self.text_input.get().autofill.is_some();
+        self.autofill.follow(
+            wanted,
+            &AutofillParts {
+                handle: self.ime_handle.as_ref(),
+                store: self.text_store.as_ref(),
+                controller: &self.controller,
+                focus_node: &self.observed_focus_node,
+                enabled: &self.accepts_semantics_actions,
+                read_only: &self.read_only,
+            },
         );
     }
 

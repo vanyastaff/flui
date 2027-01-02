@@ -301,7 +301,8 @@ fn hash_shader_bucket<H: Hasher>(hasher: &mut H, shader: &Shader) {
         Shader::Image(img) => hash_image_shader_bucket(hasher, img),
         Shader::Fragment(fragment) => {
             hasher.write_usize(fragment.program().uniform_bytes());
-            fragment.program().wgsl_source().hash(hasher);
+            hasher.write_usize(fragment.program().wgsl_source().len());
+            hasher.write_u64(fragment.program().source_hash());
             fragment.uniform_bytes().hash(hasher);
             for slot in fragment.images() {
                 if let Some(img) = slot {
