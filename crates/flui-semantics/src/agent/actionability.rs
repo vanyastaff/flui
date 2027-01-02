@@ -276,20 +276,46 @@ impl<'h> HitPath<'h> {
     /// the tree the published read is translated from, so a region found here
     /// is a node of that read.
     fn new(owner: &SemanticsOwner, path: &'h [RenderId]) -> Self {
-        let regions = owner
-            .tree()
-            .iter()
-            .filter_map(|(sid, node)| {
-                let (host, id) = node
-                    .hosted_region()
-                    .filter(|(host, _)| path.contains(host))?;
-                Some(HitRegion {
-                    host,
-                    node: NodeId(id.as_u64()),
-                    hit_rects: owner.tree().window_hit_rects(sid),
+        let tree = owner.tree();
+        let regions = if tree.has_unchecked_edges() {
+            tree.iter()
+                .filter_map(|(sid, node)| {
+                    let (host, id) = node
+                        .hosted_region()
+                        .filter(|(host, _)| path.contains(host))?;
+                    Some(HitRegion {
+                        host,
+                        node: NodeId(id.as_u64()),
+                        hit_rects: tree.window_hit_rects(sid),
+                    })
                 })
-            })
-            .collect::<Vec<HitRegion>>();
+                .collect::<Vec<HitRegion>>()
+        } else {
+            let mut seen_hosts: smallvec::SmallVec<[RenderId; 8]> = smallvec::SmallVec::new();
+            let mut regions = Vec::new();
+            for &host in path {
+                if seen_hosts.contains(&host) {
+                    continue;
+                }
+                let sids = tree.hosted_regions_of(host);
+                if sids.is_empty() {
+                    continue;
+                }
+                seen_hosts.push(host);
+                for &sid in sids {
+                    if let Some((region_host, id)) =
+                        tree.get(sid).and_then(crate::SemanticsNode::hosted_region)
+                    {
+                        regions.push(HitRegion {
+                            host: region_host,
+                            node: NodeId(id.as_u64()),
+                            hit_rects: tree.window_hit_rects(sid),
+                        });
+                    }
+                }
+            }
+            regions
+        };
         Self { path, regions }
     }
 }

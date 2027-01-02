@@ -149,6 +149,12 @@ pub struct SemanticsTree {
     /// returning `None`.
     stable_index: FxHashMap<u64, SmallVec<[SemanticsId; 1]>>,
 
+    /// Authored region nodes (`NodeSource::Region` / `PartlyReached`) indexed
+    /// by hosting `RenderId`, kept in ascending [`SemanticsId`] order so agent
+    /// hit-path actionability resolves hosted regions in `O(path.len())`
+    /// instead of scanning the entire slab.
+    hosted_regions: FxHashMap<flui_foundation::RenderId, SmallVec<[SemanticsId; 2]>>,
+
     /// How many stable identities more than one live node publishes under:
     /// kept with the index, so the publish path refuses an aliased tree in
     /// O(1) instead of scanning it.
@@ -182,6 +188,7 @@ impl SemanticsTree {
             root: None,
             dirty: FxHashSet::default(),
             stable_index: FxHashMap::default(),
+            hosted_regions: FxHashMap::default(),
             aliased_identities: 0,
             removed_stable: Vec::new(),
             unchecked_edges: false,
@@ -197,6 +204,7 @@ impl SemanticsTree {
             root: None,
             dirty: FxHashSet::default(),
             stable_index: FxHashMap::default(),
+            hosted_regions: FxHashMap::default(),
             aliased_identities: 0,
             removed_stable: Vec::new(),
             unchecked_edges: false,
@@ -273,6 +281,7 @@ impl SemanticsTree {
         }
         let is_dirty = node.is_dirty();
         let stable = node.accessibility_id();
+        let host = node.hosted_region().map(|(host, _)| host);
         let slab_index = self.nodes.insert(node);
         let id = SemanticsId::new(slab_index + 1); // +1 offset
         if is_dirty {
@@ -281,7 +290,35 @@ impl SemanticsTree {
         if let Some(stable) = stable {
             self.index_stable(stable.as_u64(), id);
         }
+        if let Some(host) = host {
+            self.index_hosted_region(host, id);
+        }
         id
+    }
+
+    fn index_hosted_region(&mut self, host: flui_foundation::RenderId, id: SemanticsId) {
+        let entries = self.hosted_regions.entry(host).or_default();
+        if let Err(pos) = entries.binary_search(&id) {
+            entries.insert(pos, id);
+        }
+    }
+
+    fn forget_hosted_region(&mut self, host: flui_foundation::RenderId, id: SemanticsId) {
+        if let Some(entries) = self.hosted_regions.get_mut(&host) {
+            if let Ok(pos) = entries.binary_search(&id) {
+                entries.remove(pos);
+            }
+            if entries.is_empty() {
+                self.hosted_regions.remove(&host);
+            }
+        }
+    }
+
+    /// Live region nodes hosted by `host`, in ascending [`SemanticsId`] order.
+    pub(crate) fn hosted_regions_of(&self, host: flui_foundation::RenderId) -> &[SemanticsId] {
+        self.hosted_regions
+            .get(&host)
+            .map_or(&[], SmallVec::as_slice)
     }
 
     /// Adds one arena id to the stable index, counting the identity as
@@ -419,6 +456,9 @@ impl SemanticsTree {
             if let Some(stable) = removed.as_ref().and_then(SemanticsNode::accessibility_id) {
                 self.forget_stable(stable.as_u64(), node_id);
             }
+            if let Some((host, _)) = removed.as_ref().and_then(SemanticsNode::hosted_region) {
+                self.forget_hosted_region(host, node_id);
+            }
             if node_id == id {
                 removed_root = removed;
             } else if let Some(node) = removed {
@@ -482,6 +522,9 @@ impl SemanticsTree {
         if let Some(stable) = removed.as_ref().and_then(SemanticsNode::accessibility_id) {
             self.forget_stable(stable.as_u64(), id);
         }
+        if let Some((host, _)) = removed.as_ref().and_then(SemanticsNode::hosted_region) {
+            self.forget_hosted_region(host, id);
+        }
         removed
     }
 
@@ -517,6 +560,7 @@ impl SemanticsTree {
         self.root = None;
         self.dirty.clear();
         self.stable_index.clear();
+        self.hosted_regions.clear();
         self.aliased_identities = 0;
         self.unchecked_edges = false;
         self.refused.clear();
@@ -1287,6 +1331,18 @@ impl SemanticsTree {
                 self.index_stable(stable.as_u64(), id);
             }
         }
+        let old_host = old.hosted_region().map(|(host, _)| host);
+        let new_host = self.nodes[id.get() - 1]
+            .hosted_region()
+            .map(|(host, _)| host);
+        if old_host != new_host {
+            if let Some(host) = old_host {
+                self.forget_hosted_region(host, id);
+            }
+            if let Some(host) = new_host {
+                self.index_hosted_region(host, id);
+            }
+        }
 
         // Replacement is a mutation: the slot's published payload changed.
         self.mark_dirty(id);
@@ -1468,5 +1524,43 @@ mod slab_hygiene_tests {
         assert_eq!(tree.get(kept).unwrap().parent(), Some(root));
         assert!(!tree.get(kept).unwrap().is_dirty());
         assert_eq!(tree.get(adopted).unwrap().parent(), Some(root));
+    }
+
+    #[test]
+    fn hosted_regions_index_tracks_insert_replace_remove_and_clear() {
+        let host_a = flui_foundation::RenderId::new(11);
+        let host_b = flui_foundation::RenderId::new(22);
+        let mut ids = crate::SemanticsIdentitySource::default()
+            .allocate(2)
+            .unwrap();
+        let region_two = ids.pop().unwrap();
+        let region_one = ids.pop().unwrap();
+
+        let mut tree = SemanticsTree::new();
+        let root = tree.insert(empty_node());
+        let first = tree.insert(SemanticsNode::new().with_region(region_one, host_a, None));
+        let second = tree.insert(SemanticsNode::new().with_region(region_two, host_a, None));
+        tree.add_child(root, first);
+        tree.add_child(root, second);
+
+        assert_eq!(tree.hosted_regions_of(host_a), &[first, second]);
+        assert_eq!(tree.hosted_regions_of(host_b), []);
+
+        // Moving `first` onto `host_b` via `replace_node` updates both reverse-index buckets.
+        assert!(tree.replace_node(
+            first,
+            SemanticsNode::new().with_region(region_one, host_b, None),
+        ));
+        assert_eq!(tree.hosted_regions_of(host_a), &[second]);
+        assert_eq!(tree.hosted_regions_of(host_b), &[first]);
+
+        // Removing `second` drops the now-empty `host_a` bucket completely.
+        assert!(tree.remove_shallow(second).is_some());
+        assert_eq!(tree.hosted_regions_of(host_a), []);
+        assert_eq!(tree.hosted_regions_of(host_b), &[first]);
+
+        // Cascading `remove(root)` clears `first` from `host_b` as well.
+        assert!(tree.remove(root).is_some());
+        assert_eq!(tree.hosted_regions_of(host_b), []);
     }
 }
