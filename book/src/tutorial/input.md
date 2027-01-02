@@ -3,57 +3,43 @@
 Flutter counterpart: `TextField`, `TextEditingController`, `onPressed`.
 
 A note needs a title the user types. A text field edits the text of a `TextEditingController`;
-the state that owns the controller reads it when the user adds the note:
+the screen that owns the controller reads it when the user adds the note:
 
 ```rust
 use flui::prelude::*;
 
-#[derive(Clone, StatefulView)]
-struct NotesScreen;
-
-struct NotesState {
-    notes: Signal<Vec<String>>,
-    title: TextEditingController,
-}
-
-impl StatefulView for NotesScreen {
-    type State = NotesState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> NotesState {
-        NotesState {
-            notes: ctx.signal(Vec::new()),
-            title: TextEditingController::new(),
+#[component]
+fn NotesScreen(
+    ctx: &dyn BuildContext,
+    #[state(ctx.signal(Vec::new()))] notes: Signal<Vec<String>>,
+    #[state(TextEditingController::new())] title: TextEditingController,
+) -> impl IntoView {
+    let field = title.clone();
+    let add = move |ctx: &mut EventContext<'_>| {
+        let text = title.text().trim().to_owned();
+        title.clear();
+        if text.is_empty() {
+            return Ok(());
         }
-    }
+        notes.update(ctx, |list| list.push(text.clone()))
+    };
+    let titles = notes.get(ctx);
+    let submit = add.clone();
+    Column::new((
+        Semantics::new()
+            .label("New note")
+            .identifier("new-note")
+            .child(
+                RawTextField::new(field)
+                    // Enter in the field adds the note too.
+                    .on_submitted(move |ctx, _text| submit(ctx)),
+            ),
+        RawButton::new(Text::new("Add note")).on_pressed(add),
+        Text::new(format!("Notes: {}", titles.len())),
+        Column::new(titles.into_iter().map(Text::new).collect::<Vec<Text>>()),
+    ))
 }
 
-impl ViewState<NotesScreen> for NotesState {
-    fn build(&self, _view: &NotesScreen, ctx: &dyn BuildContext) -> impl IntoView {
-        let notes = self.notes;
-        let title = self.title.clone();
-        let add = move |ctx: &mut EventContext<'_>| {
-            let text = title.text().trim().to_owned();
-            title.clear();
-            if text.is_empty() {
-                return Ok(());
-            }
-            notes.update(ctx, |list| list.push(text.clone()))
-        };
-        let titles = notes.get(ctx);
-        let submit = add.clone();
-        Column::new((
-            Semantics::new()
-                .label("New note")
-                .identifier("new-note")
-                .child(RawTextField::new(self.title.clone())
-                    // Enter in the field adds the note too.
-                    .on_submitted(move |ctx, _text| submit(ctx))),
-            RawButton::new(Text::new("Add note")).on_pressed(add),
-            Text::new(format!("Notes: {}", titles.len())),
-            Column::new(titles.into_iter().map(Text::new).collect::<Vec<Text>>()),
-        ))
-    }
-}
 # use flui::testing::{Tester, find, matcher::{exists, value}};
 # let mut t = Tester::mount(NotesScreen);
 # t.type_text(&find::id("new-note"), "Groceries");
@@ -73,7 +59,7 @@ impl ViewState<NotesScreen> for NotesState {
 # t.expect(&find::id("new-note"), value(""));
 ```
 
-- The controller is created with the state and shared by clone: the field edits it, the button's
+- The controller is a state, made once, and shared by clone: the field edits it, the button's
   callback reads and clears it.
 - A callback receives an `EventContext`, the `ctx` a signal write takes. The blank-title check
   returns before writing, so pressing the button with only spaces typed adds nothing.

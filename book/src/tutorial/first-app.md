@@ -7,19 +7,15 @@ program; the ones that open a window are compiled but not run by the book's test
 
 ## A view and a window
 
-An application is a tree of views. A view that only describes what it shows is a
-`StatelessView`: a struct holding its inputs and a `build` that returns its children.
+An application is a tree of views. A view is written as a function marked `#[component]` that
+returns its children:
 
 ```rust,no_run
 use flui::prelude::*;
 
-#[derive(Clone, StatelessView)]
-struct NotesApp;
-
-impl StatelessView for NotesApp {
-    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        Center::new().child(Text::new("No notes yet"))
-    }
+#[component]
+fn NotesApp() -> impl IntoView {
+    Center::new().child(Text::new("No notes yet"))
 }
 
 fn main() -> Result<(), LaunchError> {
@@ -31,8 +27,8 @@ fn main() -> Result<(), LaunchError> {
 returns a `LaunchError` when the application cannot start: the platform or its GPU is not
 available, or two plugins provide the same capability.
 
-The derive writes the `View` implementation that mounts the struct; the `impl StatelessView` is
-the part you write.
+`#[component]` turns the function into a type of the same name whose fields are the function's
+parameters. This one has none, so `NotesApp` is the view itself.
 
 ## Configuring the run
 
@@ -43,12 +39,9 @@ the part you write.
 use flui::app::AppConfig;
 use flui::prelude::*;
 
-# #[derive(Clone, StatelessView)]
-# struct NotesApp;
-# impl StatelessView for NotesApp {
-#     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-#         Text::new("No notes yet")
-#     }
+# #[component]
+# fn NotesApp() -> impl IntoView {
+#     Text::new("No notes yet")
 # }
 fn main() -> Result<(), LaunchError> {
     Application::new()
@@ -73,12 +66,9 @@ and calls it from `src/main.rs`:
 ```rust,no_run
 use flui::prelude::*;
 
-# #[derive(Clone, StatelessView)]
-# struct NotesApp;
-# impl StatelessView for NotesApp {
-#     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-#         Text::new("No notes yet")
-#     }
+# #[component]
+# fn NotesApp() -> impl IntoView {
+#     Text::new("No notes yet")
 # }
 /// Start the application in a window with [`NotesApp`] as its root.
 #[flui::main]
@@ -114,26 +104,13 @@ use std::net::TcpListener;
 
 use flui::prelude::*;
 
-#[derive(Clone, StatefulView)]
-struct NotesApp;
-
-struct NotesState {
+#[component]
+fn NotesApp(
     /// Dropped with the application, so the entry a restart runs binds the port again.
-    sync: Option<TcpListener>,
-}
-
-impl StatefulView for NotesApp {
-    type State = NotesState;
-
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> NotesState {
-        NotesState { sync: TcpListener::bind("127.0.0.1:7878").ok() }
-    }
-}
-
-impl ViewState<NotesApp> for NotesState {
-    fn build(&self, _view: &NotesApp, _ctx: &dyn BuildContext) -> impl IntoView {
-        Text::new(if self.sync.is_some() { "Sync on" } else { "Sync off" })
-    }
+    #[state(TcpListener::bind("127.0.0.1:7878").ok())]
+    sync: &Option<TcpListener>,
+) -> impl IntoView {
+    Text::new(if sync.is_some() { "Sync on" } else { "Sync off" })
 }
 
 #[flui::main]
@@ -171,7 +148,7 @@ fn main() {
 ```
 
 A future that is already running keeps the code it started with until a restart. For one written
-in `create_state`, `init_state` or the entry, or handed by a method to a field of `self`, `flui run`
+in a `#[state(..)]`, `create_state`, `init_state` or the entry, or handed by a method to a field of `self`, `flui run`
 names the changed bodies it calls and offers the restart. What else a reload cannot carry is in
 [hot reload](https://github.com/vanyastaff/flui/blob/main/docs/hot-reload.md#what-a-reload-cannot-keep).
 

@@ -6,27 +6,15 @@ use crate::pages::stage;
 shows!(AnimatedBlur);
 
 /// A word that a tap blurs or clears.
-#[derive(Clone, StatefulView)]
-struct Spoiler;
-
-struct Hidden(Signal<bool>);
-
-impl StatefulView for Spoiler {
-    type State = Hidden;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        Hidden(ctx.signal(true))
-    }
-}
-
-impl ViewState<Spoiler> for Hidden {
-    fn build(&self, _view: &Spoiler, ctx: &dyn BuildContext) -> impl IntoView {
-        let hidden = self.0;
-        let sigma = if hidden.get(ctx) { 6.0 } else { 0.0 };
-        let word = Padding::all(16.0).child(Text::new("The butler did it"));
-        RawButton::new(ClipRect::new().child(AnimatedBlur::new(sigma).child(word)))
-            .on_pressed(move |ctx| hidden.update(ctx, |hidden| *hidden = !*hidden))
-    }
+#[component]
+fn Spoiler(
+    ctx: &dyn BuildContext,
+    #[state(ctx.signal(true))] hidden: Signal<bool>,
+) -> impl IntoView {
+    let sigma = if hidden.get(ctx) { 6.0 } else { 0.0 };
+    let word = Padding::all(16.0).child(Text::new("The butler did it"));
+    RawButton::new(ClipRect::new().child(AnimatedBlur::new(sigma).child(word)))
+        .on_pressed(move |ctx| hidden.update(ctx, |hidden| *hidden = !*hidden))
 }
 
 pub(super) const PAGE: Page = Page {

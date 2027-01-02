@@ -86,6 +86,8 @@ mod child_type_swap;
 mod collection_semantics;
 #[path = "component_child_ordering.rs"]
 mod component_child_ordering;
+#[path = "components.rs"]
+mod components;
 #[path = "composition.rs"]
 mod composition;
 #[path = "container_decoration.rs"]

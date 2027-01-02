@@ -10,24 +10,16 @@ use flui::prelude::*;
 use flui::testing::matcher::exists;
 use flui::testing::{Tester, find};
 
-# #[derive(Clone, StatefulView)]
-# struct CounterView;
-# struct CounterState { count: Signal<usize> }
-# impl StatefulView for CounterView {
-#     type State = CounterState;
-#     fn create_state(&self, ctx: &dyn LifecycleContext) -> CounterState {
-#         CounterState { count: ctx.signal(0) }
-#     }
-# }
-# impl ViewState<CounterView> for CounterState {
-#     fn build(&self, _view: &CounterView, ctx: &dyn BuildContext) -> impl IntoView {
-#         let count = self.count;
-#         Column::new((
-#             Text::new(count.get(ctx).to_string()),
-#             RawButton::new(Text::new("Increment"))
-#                 .on_pressed(move |ctx| count.update(ctx, |n| *n += 1)),
-#         ))
-#     }
+# #[component]
+# fn CounterView(
+#     ctx: &dyn BuildContext,
+#     #[state(ctx.signal(0))] count: Signal<usize>,
+# ) -> impl IntoView {
+#     Column::new((
+#         Text::new(count.get(ctx).to_string()),
+#         RawButton::new(Text::new("Increment"))
+#             .on_pressed(move |ctx| count.update(ctx, |n| *n += 1)),
+#     ))
 # }
 // In an application this is the body of a `#[test] fn counter_increments()`.
 let mut t = Tester::mount(CounterView);

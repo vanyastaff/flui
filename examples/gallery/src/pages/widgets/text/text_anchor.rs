@@ -31,52 +31,30 @@ fn reported(place: Option<TextAnchorGeometry>) -> String {
 
 /// A paragraph with a line under one phrase and a dot after its end, in a column whose width the
 /// story sets, and what the observer of the phrase reported last.
-#[derive(Clone, StatefulView)]
-struct Marked {
+#[component]
+fn Marked(
+    ctx: &dyn BuildContext,
     phrase: &'static str,
     width: f64,
-}
-
-struct MarkedState {
-    phrase: TextAnchor,
-    last: Signal<String>,
-}
-
-impl StatefulView for Marked {
-    type State = MarkedState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        MarkedState {
-            phrase: TextAnchor::new(),
-            last: ctx.signal("nothing yet".to_owned()),
-        }
-    }
-}
-
-impl ViewState<Marked> for MarkedState {
-    fn build(&self, view: &Marked, ctx: &dyn BuildContext) -> impl IntoView {
-        let last = self.last;
-        let over = |follower: TextFollower| Positioned::new(follower).left(0.0).top(0.0).boxed();
-        let line = TextFollower::new(&self.phrase, stage::tile(swatch::OTHER, 24.0, 3.0));
-        let dot = TextFollower::new(&self.phrase, stage::tile(swatch::SUBJECT, 6.0, 6.0))
-            .part(LeaderPart::End)
-            .leader_point(AlignmentDirectional::TOP_END)
-            .child_point(AlignmentDirectional::CENTER_START);
-        let text = Text::new(PARAGRAPH).anchor(&self.phrase, place_of(view.phrase));
-        Column::new((
-            TextAnchorObserver::new(
-                &self.phrase,
-                move |ctx, place| last.set(ctx, reported(place)),
-                SizedBox::width(view.width).child(Stack::new(vec![
-                    text.boxed(),
-                    over(line),
-                    over(dot),
-                ])),
-            ),
-            Text::new(format!("Reported: {}", last.get(ctx))),
-        ))
-        .cross_axis_alignment(CrossAxisAlignment::Start)
-    }
+    #[state(TextAnchor::new())] anchor: &TextAnchor,
+    #[state(ctx.signal("nothing yet".to_owned()))] last: Signal<String>,
+) -> impl IntoView {
+    let over = |follower: TextFollower| Positioned::new(follower).left(0.0).top(0.0).boxed();
+    let line = TextFollower::new(anchor, stage::tile(swatch::OTHER, 24.0, 3.0));
+    let dot = TextFollower::new(anchor, stage::tile(swatch::SUBJECT, 6.0, 6.0))
+        .part(LeaderPart::End)
+        .leader_point(AlignmentDirectional::TOP_END)
+        .child_point(AlignmentDirectional::CENTER_START);
+    let text = Text::new(PARAGRAPH).anchor(anchor, place_of(phrase));
+    Column::new((
+        TextAnchorObserver::new(
+            anchor,
+            move |ctx, place| last.set(ctx, reported(place)),
+            SizedBox::width(width).child(Stack::new(vec![text.boxed(), over(line), over(dot)])),
+        ),
+        Text::new(format!("Reported: {}", last.get(ctx))),
+    ))
+    .cross_axis_alignment(CrossAxisAlignment::Start)
 }
 
 pub(super) const PAGE: Page = Page {

@@ -12,53 +12,34 @@ pub(in crate::pages::widgets) type Configured = fn(SelectionArea) -> SelectionAr
 
 /// An area over `content`, set up by `configure`, under a button that selects all of it and a
 /// line that says what the area's `on_selection_changed` heard.
-#[derive(Clone, StatefulView)]
-pub(in crate::pages::widgets) struct SelectingAll {
-    pub(in crate::pages::widgets) content: fn() -> BoxedView,
-    pub(in crate::pages::widgets) configure: Configured,
-}
-
-pub(in crate::pages::widgets) struct Selected {
-    controller: SelectionController,
-    heard: Signal<String>,
-}
-
-impl StatefulView for SelectingAll {
-    type State = Selected;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        Selected {
-            controller: SelectionController::new(),
-            heard: ctx.signal(String::new()),
-        }
-    }
-}
-
-impl ViewState<SelectingAll> for Selected {
-    fn build(&self, view: &SelectingAll, ctx: &dyn BuildContext) -> impl IntoView {
-        let heard = self.heard;
-        let controller = self.controller.clone();
-        let area = SelectionArea::new((view.content)())
-            .controller(self.controller.clone())
-            .on_selection_changed(move |ctx, change| {
-                let text = change
-                    .selected
-                    .as_ref()
-                    .map_or_default(|selected| selected.text.replace('\n', " / "));
-                heard.update(ctx, |line| line.clone_from(&text))
-            });
-        Column::new((
-            FilledButton::new(Text::new("Select all")).on_pressed(move |_| {
-                controller.select_all().expect(
-                    "BUG: the area under the button is mounted, and a press is not a build",
-                );
-            }),
-            Text::new(format!("on_selection_changed heard: {}", heard.get(ctx))),
-            (view.configure)(area),
-        ))
-        .cross_axis_alignment(CrossAxisAlignment::Start)
-        .spacing(8.0)
-    }
+#[component]
+pub(in crate::pages::widgets) fn SelectingAll(
+    ctx: &dyn BuildContext,
+    content: fn() -> BoxedView,
+    configure: Configured,
+    #[state(SelectionController::new())] controller: SelectionController,
+    #[state(ctx.signal(String::new()))] heard: Signal<String>,
+) -> impl IntoView {
+    let area = SelectionArea::new(content())
+        .controller(controller.clone())
+        .on_selection_changed(move |ctx, change| {
+            let text = change
+                .selected
+                .as_ref()
+                .map_or_default(|selected| selected.text.replace('\n', " / "));
+            heard.update(ctx, |line| line.clone_from(&text))
+        });
+    Column::new((
+        FilledButton::new(Text::new("Select all")).on_pressed(move |_| {
+            controller
+                .select_all()
+                .expect("BUG: the area under the button is mounted, and a press is not a build");
+        }),
+        Text::new(format!("on_selection_changed heard: {}", heard.get(ctx))),
+        configure(area),
+    ))
+    .cross_axis_alignment(CrossAxisAlignment::Start)
+    .spacing(8.0)
 }
 
 /// Two texts, the paragraph the area selects across.

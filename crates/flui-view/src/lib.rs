@@ -194,7 +194,7 @@ pub use view::{
     ErrorViewBuilder, FieldMask, FieldOf, FieldSet, Fields, FrameworkError, InheritedView,
     IntoView, Memo, Observable, ParentDataConfig, ParentDataView, ProxyView, RenderObjectContext,
     RenderObjectContextError, RenderUpdate, RenderView, RenderViewState, StatefulRenderView,
-    StatefulView, StatelessView, View, ViewExt, ViewState, ViewValue,
+    StatefulView, StatelessView, View, ViewExt, ViewState, ViewValue, component,
 };
 
 // ============================================================================
@@ -211,7 +211,7 @@ pub use view::{
 /// ```
 pub mod prelude {
     // The view traits with their derives, which share the traits' names.
-    pub use crate::{Observable, StatefulView, StatelessView, ViewValue};
+    pub use crate::{Observable, StatefulView, StatelessView, ViewValue, component};
 
     pub use crate::{BuildContext, BuildContextExt, LifecycleContext, LifecycleContextExt};
     // Signal writes (`set`/`update`/`set_if_changed`). Reads need no import:

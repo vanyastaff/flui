@@ -117,31 +117,15 @@ mod web {
 }
 
 /// The control among three buttons.
-#[derive(Clone, StatefulView)]
-struct Between;
-
-struct Pressed {
-    source: NativeViewSource,
-    times: Signal<u32>,
-}
-
-impl StatefulView for Between {
-    type State = Pressed;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        Pressed {
-            source: NativeViewSource::new(|mounting| control(&mounting)),
-            times: ctx.signal(0),
-        }
-    }
-}
-
-impl ViewState<Between> for Pressed {
-    fn build(&self, _view: &Between, ctx: &dyn BuildContext) -> impl IntoView {
-        let control = NativeView::new(self.source.clone())
-            .placeholder(Text::new("The gallery has no view of this system"));
-        among_buttons(control, self.times, ctx)
-    }
+#[component]
+fn Between(
+    ctx: &dyn BuildContext,
+    #[state(NativeViewSource::new(|mounting| control(&mounting)))] source: &NativeViewSource,
+    #[state(ctx.signal(0))] times: Signal<u32>,
+) -> impl IntoView {
+    let control = NativeView::new(source.clone())
+        .placeholder(Text::new("The gallery has no view of this system"));
+    among_buttons(control, times, ctx)
 }
 
 /// `view` between two buttons, with a third over it, and how often they were pressed.

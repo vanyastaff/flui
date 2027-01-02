@@ -590,8 +590,8 @@ fn an_edited_counter_keeps_its_count_across_two_images() {
             1,
         )
         .replacen(
-            "                    SizedBox::height(16.0),\n                    Text::new(count",
-            "                    swatch::swatch(),\n                    swatch::padded(),\n                    SizedBox::height(16.0),\n                    Text::new(count",
+            "                SizedBox::height(16.0),\n                Text::new(count",
+            "                swatch::swatch(),\n                swatch::padded(),\n                SizedBox::height(16.0),\n                Text::new(count",
             1,
         );
     assert!(
@@ -731,20 +731,13 @@ fn an_edited_counter_keeps_its_count_across_two_images() {
     // restart, which runs its entry and composes a new application, so the count starts over.
     let edited = "Pushed since the restart:";
     let source = std::fs::read_to_string(&lib).expect("read the counter's library");
-    let reshaped = source
-        .replacen(&label, edited, 1)
-        .replacen(
-            "    count: Signal<usize>,\n}",
-            "    count: Signal<usize>,\n    pub step: u8,\n}",
-            1,
-        )
-        .replacen(
-            "count: ctx.signal(0),",
-            "count: ctx.signal(0),\n            step: 1,",
-            1,
-        );
+    let reshaped = source.replacen(&label, edited, 1).replacen(
+        "count: Signal<usize>,\n) ->",
+        "count: Signal<usize>,\n    #[state(1)] _step: u8,\n) ->",
+        1,
+    );
     assert!(
-        reshaped.contains("pub step: u8") && reshaped.contains("step: 1,"),
+        reshaped.contains("_step: u8"),
         "the counter's state takes the new field"
     );
     std::fs::write(&lib, reshaped).expect("save the edit");

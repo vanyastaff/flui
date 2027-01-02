@@ -29,62 +29,45 @@ enum Placement {
 
 /// An observed box, with what its observer reported last written below it, so the
 /// report never moves what it reports.
-#[derive(Clone, StatefulView)]
-struct Observed {
-    placement: Placement,
-}
-
-struct Report {
-    last: Signal<String>,
-}
-
-impl StatefulView for Observed {
-    type State = Report;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        Report {
-            last: ctx.signal("nothing yet".to_owned()),
+#[component]
+fn Observed(
+    ctx: &dyn BuildContext,
+    placement: &Placement,
+    #[state(ctx.signal("nothing yet".to_owned()))] last: Signal<String>,
+) -> impl IntoView {
+    let observed = GeometryObserver::new(
+        move |ctx, geometry| last.set(ctx, reported(geometry)),
+        stage::tile(swatch::SUBJECT, 96.0, 32.0),
+    );
+    let shown = match placement {
+        Placement::ScrolledRow => {
+            let rows: Vec<BoxedView> = (0..12)
+                .map(|row| {
+                    if row == 3 {
+                        observed.clone().boxed()
+                    } else {
+                        stage::tile(swatch::GROUND, 96.0, 32.0).boxed()
+                    }
+                })
+                .collect();
+            SizedBox::height(160.0)
+                .child(
+                    SingleChildScrollView::new()
+                        .child(Column::new(rows).cross_axis_alignment(CrossAxisAlignment::Start)),
+                )
+                .boxed()
         }
-    }
-}
-
-impl ViewState<Observed> for Report {
-    fn build(&self, view: &Observed, ctx: &dyn BuildContext) -> impl IntoView {
-        let last = self.last;
-        let observed = GeometryObserver::new(
-            move |ctx, geometry| last.set(ctx, reported(geometry)),
-            stage::tile(swatch::SUBJECT, 96.0, 32.0),
-        );
-        let shown =
-            match view.placement {
-                Placement::ScrolledRow => {
-                    let rows: Vec<BoxedView> = (0..12)
-                        .map(|row| {
-                            if row == 3 {
-                                observed.clone().boxed()
-                            } else {
-                                stage::tile(swatch::GROUND, 96.0, 32.0).boxed()
-                            }
-                        })
-                        .collect();
-                    SizedBox::height(160.0)
-                        .child(SingleChildScrollView::new().child(
-                            Column::new(rows).cross_axis_alignment(CrossAxisAlignment::Start),
-                        ))
-                        .boxed()
-                }
-                Placement::Scaled => stage::ground(
-                    96.0,
-                    Center::new().child(
-                        Transform::scale(1.5, 1.5)
-                            .alignment(Alignment::CENTER)
-                            .child(observed),
-                    ),
-                ),
-            };
-        Column::new((shown, Text::new(format!("Reported: {}", last.get(ctx)))))
-            .cross_axis_alignment(CrossAxisAlignment::Stretch)
-    }
+        Placement::Scaled => stage::ground(
+            96.0,
+            Center::new().child(
+                Transform::scale(1.5, 1.5)
+                    .alignment(Alignment::CENTER)
+                    .child(observed),
+            ),
+        ),
+    };
+    Column::new((shown, Text::new(format!("Reported: {}", last.get(ctx)))))
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
 }
 
 pub(super) const PAGE: Page = Page {

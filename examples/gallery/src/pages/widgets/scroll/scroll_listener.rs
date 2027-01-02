@@ -24,54 +24,36 @@ fn heard(notification: ScrollNotification) -> String {
 
 /// A list under two listeners, each writing what it heard last above the list. The inner
 /// one keeps the list from the outer one when `absorb` is set.
-#[derive(Clone, StatefulView)]
-struct TwoListeners {
+#[component]
+fn TwoListeners(
+    ctx: &dyn BuildContext,
     absorb: bool,
-}
-
-struct ListenerState {
-    inner: Signal<String>,
-    outer: Signal<String>,
-}
-
-impl StatefulView for TwoListeners {
-    type State = ListenerState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        ListenerState {
-            inner: ctx.signal("nothing yet".to_owned()),
-            outer: ctx.signal("nothing yet".to_owned()),
-        }
-    }
-}
-
-impl ViewState<TwoListeners> for ListenerState {
-    fn build(&self, view: &TwoListeners, ctx: &dyn BuildContext) -> impl IntoView {
-        let (inner, outer) = (self.inner, self.outer);
-        let list = ListView::builder(20, 32.0, |index| {
-            Some(
-                Padding::symmetric(12.0, 6.0)
-                    .child(Text::new(format!("Row {}", index + 1)))
-                    .boxed(),
-            )
-        });
-        let listened = ScrollListener::new(
-            ScrollListener::new(list)
-                .absorb(view.absorb)
-                .on_scroll(move |ctx, notification| inner.set(ctx, heard(notification))),
+    #[state(ctx.signal("nothing yet".to_owned()))] inner: Signal<String>,
+    #[state(ctx.signal("nothing yet".to_owned()))] outer: Signal<String>,
+) -> impl IntoView {
+    let list = ListView::builder(20, 32.0, |index| {
+        Some(
+            Padding::symmetric(12.0, 6.0)
+                .child(Text::new(format!("Row {}", index + 1)))
+                .boxed(),
         )
-        .on_scroll(move |ctx, notification| outer.set(ctx, heard(notification)));
-        Column::new((
-            Text::new(format!(
-                "The listener on the list heard: {}",
-                inner.get(ctx)
-            )),
-            Text::new(format!("The listener above it heard: {}", outer.get(ctx))),
-            SizedBox::height(8.0),
-            SizedBox::height(160.0).child(ColoredBox::new(swatch::GROUND).child(listened)),
-        ))
-        .cross_axis_alignment(CrossAxisAlignment::Stretch)
-    }
+    });
+    let listened = ScrollListener::new(
+        ScrollListener::new(list)
+            .absorb(absorb)
+            .on_scroll(move |ctx, notification| inner.set(ctx, heard(notification))),
+    )
+    .on_scroll(move |ctx, notification| outer.set(ctx, heard(notification)));
+    Column::new((
+        Text::new(format!(
+            "The listener on the list heard: {}",
+            inner.get(ctx)
+        )),
+        Text::new(format!("The listener above it heard: {}", outer.get(ctx))),
+        SizedBox::height(8.0),
+        SizedBox::height(160.0).child(ColoredBox::new(swatch::GROUND).child(listened)),
+    ))
+    .cross_axis_alignment(CrossAxisAlignment::Stretch)
 }
 
 pub(super) const PAGE: Page = Page {

@@ -867,7 +867,7 @@ pub(crate) enum Template {
     Basic,
     /// The smallest runnable app: one `main` that shows one `Text`
     Empty,
-    /// Reusable widget library (`--lib`): a `StatelessView` plus a widget test
+    /// Reusable widget library (`--lib`): a component plus a widget test
     Widget,
 }
 

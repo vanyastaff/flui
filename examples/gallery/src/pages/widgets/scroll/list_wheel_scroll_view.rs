@@ -45,65 +45,30 @@ fn hours(controller: &ListWheelController) -> ListWheelScrollView {
 }
 
 /// Keeps the controller of the wheel `picker` draws, opened on `item`, from one build to the next.
-#[derive(Clone, StatefulView)]
-struct Opened {
+#[component]
+fn Opened(
     item: usize,
     picker: fn(&ListWheelController) -> BoxedView,
-}
-
-struct OpenedState {
-    controller: ListWheelController,
-}
-
-impl StatefulView for Opened {
-    type State = OpenedState;
-
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        OpenedState {
-            controller: ListWheelController::with_initial_item(self.item),
-        }
-    }
-}
-
-impl ViewState<Opened> for OpenedState {
-    fn build(&self, view: &Opened, _ctx: &dyn BuildContext) -> impl IntoView {
-        (view.picker)(&self.controller)
-    }
+    #[state(ListWheelController::with_initial_item(item))] controller: &ListWheelController,
+) -> impl IntoView {
+    picker(controller)
 }
 
 /// Names the item the wheel under it stands on.
-#[derive(Clone, StatefulView)]
-struct Selected;
-
-struct SelectedState {
-    controller: ListWheelController,
-    minute: Signal<usize>,
-}
-
-impl StatefulView for Selected {
-    type State = SelectedState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        SelectedState {
-            controller: ListWheelController::with_initial_item(30),
-            minute: ctx.signal(30),
-        }
-    }
-}
-
-impl ViewState<Selected> for SelectedState {
-    fn build(&self, _view: &Selected, ctx: &dyn BuildContext) -> impl IntoView {
-        let minute = self.minute;
-        Column::new((
-            Text::new(format!("{} minutes", minute.get(ctx))),
-            SizedBox::height(8.0),
-            picker(
-                minutes(&self.controller)
-                    .on_selected_item_changed(move |ctx, index| minute.set(ctx, index)),
-            ),
-        ))
-        .cross_axis_alignment(CrossAxisAlignment::Stretch)
-    }
+#[component]
+fn Selected(
+    ctx: &dyn BuildContext,
+    #[state(ListWheelController::with_initial_item(30))] controller: &ListWheelController,
+    #[state(ctx.signal(30))] minute: Signal<usize>,
+) -> impl IntoView {
+    Column::new((
+        Text::new(format!("{} minutes", minute.get(ctx))),
+        SizedBox::height(8.0),
+        picker(
+            minutes(controller).on_selected_item_changed(move |ctx, index| minute.set(ctx, index)),
+        ),
+    ))
+    .cross_axis_alignment(CrossAxisAlignment::Stretch)
 }
 
 /// The tighter cylinder of a date picker, its centre item enlarged, leaning to one side by

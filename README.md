@@ -83,7 +83,7 @@ and troubleshooting; [the book](https://vanyastaff.github.io/flui/) builds a not
 
 ## Hello, FLUI
 
-A piece of state and a button that updates it. The count is a `Signal`: `build` reads it, the press
+A piece of state and a button that updates it. The count is a `Signal`: the body reads it, the press
 writes it, and only the widgets that read it rebuild.
 
 ```rust
@@ -91,41 +91,24 @@ writes it, and only the widgets that read it rebuild.
 use flui::prelude::*;
 use flui::widgets::SafeArea;
 
-#[derive(Clone, StatefulView)]
-struct CounterView;
-
-struct CounterState {
-    count: Signal<usize>,
-}
-
-impl StatefulView for CounterView {
-    type State = CounterState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        CounterState {
-            count: ctx.signal(0),
-        }
-    }
-}
-
-impl ViewState<CounterView> for CounterState {
-    fn build(&self, _view: &CounterView, ctx: &dyn BuildContext) -> impl IntoView {
-        let count = self.count;
-
-        SafeArea::new(
-            Center::new().child(
-                Column::new((
-                    Text::new("You have pushed the button this many times:"),
-                    SizedBox::height(16.0),
-                    Text::new(count.get(ctx).to_string()),
-                    SizedBox::height(16.0),
-                    RawButton::new(Text::new("Increment"))
-                        .on_pressed(move |ctx| count.update(ctx, |n| *n += 1)),
-                ))
-                .main_axis_alignment(MainAxisAlignment::Center),
-            ),
-        )
-    }
+#[component]
+fn CounterView(
+    ctx: &dyn BuildContext,
+    #[state(ctx.signal(0))] count: Signal<usize>,
+) -> impl IntoView {
+    SafeArea::new(
+        Center::new().child(
+            Column::new((
+                Text::new("You have pushed the button this many times:"),
+                SizedBox::height(16.0),
+                Text::new(count.get(ctx).to_string()),
+                SizedBox::height(16.0),
+                RawButton::new(Text::new("Increment"))
+                    .on_pressed(move |ctx| count.update(ctx, |n| *n += 1)),
+            ))
+            .main_axis_alignment(MainAxisAlignment::Center),
+        ),
+    )
 }
 
 fn main() -> Result<(), LaunchError> {
@@ -199,8 +182,9 @@ flowchart LR
     S --> A["AccessKit<br/>screen readers"]
 ```
 
-- **Views** are plain Rust structs with a `build` method. A `StatefulView` keeps a `State` whose
-  `Signal`s rebuild only the widgets that read them.
+- **Views** are plain Rust structs, written as one function: its parameters are their fields and
+  its body builds them. State stands in the signature as `#[state(..)]`, and
+  its `Signal`s rebuild only the widgets that read them.
 - **Elements** keep the tree alive across rebuilds and match new views to old ones by type and
   key.
 - **Render objects** lay out by the box and sliver protocols: constraints go down, sizes come up,

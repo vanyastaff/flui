@@ -8,44 +8,32 @@ outside the tree is a `ValueNotifier` or another `Listenable`.
 
 ## Signals
 
-`Signal<T>` (ADR-0074) is a `Copy` handle to a value in the presentation's reactive graph. A state
-creates its signals in `create_state`, so it is born with them; `build` reads them, which
-subscribes the element; an event callback writes them through the `ctx` it receives (ADR-0086):
+`Signal<T>` (ADR-0074) is a `Copy` handle to a value in the presentation's reactive graph. A
+component makes its signals in the `#[state(..)]` of a parameter, once for the life of its element;
+the body reads them, which subscribes the element; an event callback writes them through the `ctx` it
+receives (ADR-0086):
 
 ```rust
 use flui::prelude::*;
 
-#[derive(Clone, StatefulView)]
-struct Counter;
-
-struct CounterState {
-    count: Signal<u32>,
-}
-
-impl StatefulView for Counter {
-    type State = CounterState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> CounterState {
-        CounterState { count: ctx.signal(0) }
-    }
-}
-
-impl ViewState<Counter> for CounterState {
-    fn build(&self, _view: &Counter, ctx: &dyn BuildContext) -> impl IntoView {
-        let count = self.count;
-        RawButton::new(Text::new(format!("Pressed {} times", count.get(ctx))))
-            .on_pressed(move |ctx| count.update(ctx, |n| *n += 1))
-    }
+#[component]
+fn Counter(ctx: &dyn BuildContext, #[state(ctx.signal(0))] count: Signal<u32>) -> impl IntoView {
+    RawButton::new(Text::new(format!("Pressed {} times", count.get(ctx))))
+        .on_pressed(move |ctx| count.update(ctx, |n| *n += 1))
 }
 ```
 
-`build` reads signals but never writes them: its `BuildContext` is not a context a write accepts,
+The body reads signals but never writes them: its `BuildContext` is not a context a write accepts,
 so a write there does not compile, and a write opened through a `WriterSource` while a build runs
 is refused at run time (`SignalError::WrittenDuringBuild`). A write rebuilds exactly the elements
 that read the signal. A widget that has to write from a callback with no `ctx` (one shaped `Fn()`
-or `Fn(&str)`) takes a `WriterSource` from `ctx.writer_source()` in `create_state`, keeps it in its
-state, and moves a clone into the callback, which writes through it:
+or `Fn(&str)`) takes a `WriterSource` from `#[state(ctx.writer_source())]`
+and moves a clone into the callback, which writes through it:
 `source.write(|ctx| count.set(ctx, 0))`.
+
+A state that needs more of its life than its creation, such as `did_update_view` when the parent
+gives new parameters or `dispose`, is written with the traits `#[component]` writes for you: see
+[View, Element, RenderObject](view-element-render.md#view).
 
 ## `InheritedView`
 
@@ -81,14 +69,10 @@ impl InheritedView for Accent {
 
 impl_inherited_view!(Accent);
 
-#[derive(Clone, StatelessView)]
-struct Swatch;
-
-impl StatelessView for Swatch {
-    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        let color = ctx.depend_on::<Accent, _>(|accent| *accent.data()).unwrap_or(Color::BLACK);
-        Text::new(format!("{color:?}"))
-    }
+#[component]
+fn Swatch(ctx: &dyn BuildContext) -> impl IntoView {
+    let color = ctx.depend_on::<Accent, _>(|accent| *accent.data()).unwrap_or(Color::BLACK);
+    Text::new(format!("{color:?}"))
 }
 
 let tree = Accent { color: Color::rgb(0, 120, 215), child: BoxedView::new(Swatch.into_view()) };

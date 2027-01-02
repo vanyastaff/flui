@@ -241,6 +241,12 @@ impl<'ast> Visit<'ast> for Collect {
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
         let owner = self.owner.take();
         self.body(&item.sig.ident, &item.attrs, false, &item.block);
+        if let Some(initial) = initial_states(item) {
+            self.owner = Some(item.sig.ident.to_string());
+            let create_state = syn::Ident::new("create_state", item.sig.ident.span());
+            self.body(&create_state, &item.attrs, false, &initial);
+            self.owner = None;
+        }
         // An item inside a body is the body's own: it is visited with no owner.
         if !is_test_code(&item.attrs) {
             syn::visit::visit_block(self, &item.block);
@@ -291,6 +297,37 @@ impl<'ast> Visit<'ast> for Collect {
             syn::visit::visit_item_mod(self, item);
         }
     }
+}
+
+/// The `create_state` of a view written as a `#[component]` function: the expressions of its
+/// `#[state(..)]` parameters, which the macro puts there.
+fn initial_states(item: &syn::ItemFn) -> Option<syn::Block> {
+    let named = |attr: &syn::Attribute, name: &str| {
+        attr.path()
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == name)
+    };
+    if !item.attrs.iter().any(|attr| named(attr, "component")) {
+        return None;
+    }
+    let stmts: Vec<syn::Stmt> = item
+        .sig
+        .inputs
+        .iter()
+        .filter_map(|argument| match argument {
+            syn::FnArg::Typed(argument) => Some(&argument.attrs),
+            syn::FnArg::Receiver(_) => None,
+        })
+        .flatten()
+        .filter(|attr| named(attr, "state"))
+        .filter_map(|attr| attr.parse_args().ok())
+        .map(|initial| syn::Stmt::Expr(initial, Some(syn::token::Semi::default())))
+        .collect();
+    (!stmts.is_empty()).then(|| syn::Block {
+        brace_token: syn::token::Brace::default(),
+        stmts,
+    })
 }
 
 /// `#[test]` or `#[cfg(test)]`.
@@ -534,6 +571,35 @@ fn label(n: usize) -> String { n.to_string() }
             .into_iter()
             .map(|kept| kept.label)
             .collect()
+    }
+
+    /// A component's `#[state(..)]` is its `create_state`: what it calls stays on the old code.
+    #[test]
+    fn a_function_a_components_state_keeps_is_named() {
+        const COMPONENT: &str = r#"
+#[component]
+fn Clock(
+    ctx: &dyn BuildContext,
+    #[state(ctx.listen(move || on_tick()))] tick: Subscription,
+) -> impl IntoView {
+    Text::new(label())
+}
+fn on_tick() { let _ = 1; }
+fn label() -> String { "one".to_owned() }
+"#;
+        for (edit, named) in [
+            (("let _ = 1", "let _ = 2"), vec!["on_tick"]),
+            (("\"one\"", "\"two\""), vec![]),
+            (("Text::new(label())", "Text::new(label() + \"!\")"), vec![]),
+        ] {
+            let after = COMPONENT.replacen(edit.0, edit.1, 1);
+            assert_ne!(after, COMPONENT, "the edit {edit:?} changes the source");
+            let kept: Vec<String> = kept_edits(&crate_of(COMPONENT), &crate_of(&after))
+                .into_iter()
+                .map(|kept| kept.label)
+                .collect();
+            assert_eq!(kept, named, "{edit:?}");
+        }
     }
 
     /// A changed `create_state`, `init_state` or entry is named: a reassemble does not run any

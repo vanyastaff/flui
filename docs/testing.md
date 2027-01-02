@@ -2035,7 +2035,7 @@ and 5, in its `render_tree` module, are `Tester::frame`'s typed reads, which exi
 only; over a connection the agent's `inspect.render_tree` lists the same tree.
 
 The tree is a Material counter (`Center` → `Column` → prompt `Text` / count `Text` /
-`ElevatedButton`, a `Signal` created in `create_state`), the CLI `counter` template's shape with
+`ElevatedButton`, a `Signal` in its state), the CLI `counter` template's shape with
 Material in place of its `RawButton`.
 
 | Step | What it does | API |

@@ -11,51 +11,65 @@ View (config)  →  Element (lifecycle)  →  RenderObject (layout/paint)  →  
 
 ## `View`
 
-A view is an immutable, cheap-to-clone description of a piece of UI. An application writes two
-kinds:
-
-- a `StatelessView`, whose `build(&self, ctx)` returns the views it is made of;
-- a `StatefulView` with its `ViewState`: `create_state(&self, ctx)` makes the state once, when the
-  view is first mounted, and the state's `build` runs again whenever something it read changes.
+A view is an immutable, cheap-to-clone description of a piece of UI. An application writes it as a
+function marked `#[component]`: the parameters are the view's fields, and the body builds the
+views it is made of. A parameter marked `#[state(..)]` is state, made once when the view is first
+mounted; the body runs again whenever something it read changes.
 
 ```rust
 use flui::prelude::*;
 
-#[derive(Clone, StatelessView)]
-struct Greeting {
-    name: String,
+#[component]
+fn Greeting(name: &str) -> impl IntoView {
+    Text::new(format!("Hello, {name}!"))
 }
 
-impl StatelessView for Greeting {
-    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        Text::new(format!("Hello, {}!", self.name))
-    }
+#[component]
+fn Counter(ctx: &dyn BuildContext, #[state(ctx.signal(0))] count: Signal<u32>) -> impl IntoView {
+    Column::new((
+        Greeting {
+            name: "FLUI".to_owned(),
+        },
+        Text::new(count.get(ctx).to_string()),
+        RawButton::new(Text::new("Increment"))
+            .on_pressed(move |ctx| count.update(ctx, |n| *n += 1)),
+    ))
 }
+```
 
+`#[component]` writes a struct and the trait an author would implement for it. A `StatelessView`
+has a `build(&self, ctx)`. A `StatefulView` names its state and makes it in
+`create_state(&self, ctx)`; the state is a `ViewState`, whose `build` the element runs. Write these
+by hand for a state that hears more of its life, such as a new configuration from its parent:
+
+```rust
+use flui::prelude::*;
+
+/// Counts how often its parent gave it another `label`.
 #[derive(Clone, StatefulView)]
-struct Counter;
-
-struct CounterState {
-    count: Signal<u32>,
+struct Renamed {
+    label: String,
 }
 
-impl StatefulView for Counter {
-    type State = CounterState;
+struct RenamedState {
+    times: u32,
+}
 
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> CounterState {
-        CounterState { count: ctx.signal(0) }
+impl StatefulView for Renamed {
+    type State = RenamedState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> RenamedState {
+        RenamedState { times: 0 }
     }
 }
 
-impl ViewState<Counter> for CounterState {
-    fn build(&self, _view: &Counter, ctx: &dyn BuildContext) -> impl IntoView {
-        let count = self.count;
-        Column::new((
-            Greeting { name: "FLUI".to_owned() },
-            Text::new(count.get(ctx).to_string()),
-            RawButton::new(Text::new("Increment"))
-                .on_pressed(move |ctx| count.update(ctx, |n| *n += 1)),
-        ))
+impl ViewState<Renamed> for RenamedState {
+    fn did_update_view(&mut self, old: &Renamed, new: &Renamed) {
+        self.times += u32::from(old.label != new.label);
+    }
+
+    fn build(&self, view: &Renamed, _ctx: &dyn BuildContext) -> impl IntoView {
+        Text::new(format!("{}, renamed {} times", view.label, self.times))
     }
 }
 ```

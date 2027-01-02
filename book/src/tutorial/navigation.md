@@ -20,71 +20,64 @@ enum NotesRoute {
 }
 
 fn app() -> WidgetsApp {
-    WidgetsApp::router(Router::new(NotesRoute::List, |route: &NotesRoute, _ctx| match route {
-        NotesRoute::List => NoteList.boxed(),
-        NotesRoute::Note { id } => NotePage { id: *id }.boxed(),
-    }))
+    WidgetsApp::router(Router::new(
+        NotesRoute::List,
+        |route: &NotesRoute, _ctx| match route {
+            NotesRoute::List => NoteList.boxed(),
+            NotesRoute::Note { id } => NotePage { id: *id }.boxed(),
+        },
+    ))
 }
 
 /// Every note, each opening its own page.
-#[derive(Clone, StatelessView)]
-struct NoteList;
-
-impl StatelessView for NoteList {
-    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        let router = Router::<NotesRoute>::of(ctx).expect("BUG: the list is a page of the Router");
-        let open = |id: usize| {
-            let router = router.clone();
-            RawButton::new(Text::new(format!("Open {}", NOTES[id])))
-                .on_pressed(move |_ctx| {
-                    let _ = router.push(NotesRoute::Note { id });
-                })
-        };
-        Column::new((open(0), open(1)))
-    }
+#[component]
+fn NoteList(ctx: &dyn BuildContext) -> impl IntoView {
+    let router = Router::<NotesRoute>::of(ctx).expect("BUG: the list is a page of the Router");
+    let open = |id: usize| {
+        let router = router.clone();
+        RawButton::new(Text::new(format!("Open {}", NOTES[id]))).on_pressed(move |_ctx| {
+            let _ = router.push(NotesRoute::Note { id });
+        })
+    };
+    Column::new((open(0), open(1)))
 }
 
 /// One note: back to the list, or delete it after a confirmation.
-#[derive(Clone, StatelessView)]
-struct NotePage {
-    id: usize,
+#[component]
+fn NotePage(ctx: &dyn BuildContext, id: usize) -> impl IntoView {
+    let page = PageHandle::of(ctx).expect("BUG: a note is a page of the Router");
+    let back = page.clone();
+    let confirm = move |_ctx: &mut EventContext<'_>| {
+        let note = page.clone();
+        let dialog = PopupRoute::<()>::new(move |ctx, _animation, _secondary| {
+            let dialog = PageHandle::of(ctx).expect("BUG: the dialog is a route");
+            let (cancel, note) = (dialog.clone(), note.clone());
+            Column::new((
+                Text::new("Delete this note?"),
+                RawButton::new(Text::new("Cancel")).on_pressed(move |_ctx| {
+                    let _ = cancel.pop();
+                }),
+                RawButton::new(Text::new("Delete note")).on_pressed(move |_ctx| {
+                    // The dialog pops first, so the note's page is on top when it
+                    // pops; the note pops only when the dialog's pop was taken.
+                    if let Ok(true) = dialog.pop() {
+                        let _ = note.pop();
+                    }
+                }),
+            ))
+            .boxed()
+        });
+        let _ = page.push_popup(dialog);
+    };
+    Column::new((
+        Text::new(NOTES[id]),
+        RawButton::new(Text::new("Back")).on_pressed(move |_ctx| {
+            let _ = back.pop();
+        }),
+        RawButton::new(Text::new("Delete")).on_pressed(confirm),
+    ))
 }
 
-impl StatelessView for NotePage {
-    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        let page = PageHandle::of(ctx).expect("BUG: a note is a page of the Router");
-        let back = page.clone();
-        let confirm = move |_ctx: &mut EventContext<'_>| {
-            let note = page.clone();
-            let dialog = PopupRoute::<()>::new(move |ctx, _animation, _secondary| {
-                let dialog = PageHandle::of(ctx).expect("BUG: the dialog is a route");
-                let (cancel, note) = (dialog.clone(), note.clone());
-                Column::new((
-                    Text::new("Delete this note?"),
-                    RawButton::new(Text::new("Cancel")).on_pressed(move |_ctx| {
-                        let _ = cancel.pop();
-                    }),
-                    RawButton::new(Text::new("Delete note")).on_pressed(move |_ctx| {
-                        // The dialog pops first, so the note's page is on top when it
-                        // pops; the note pops only when the dialog's pop was taken.
-                        if let Ok(true) = dialog.pop() {
-                            let _ = note.pop();
-                        }
-                    }),
-                ))
-                .boxed()
-            });
-            let _ = page.push_popup(dialog);
-        };
-        Column::new((
-            Text::new(NOTES[self.id]),
-            RawButton::new(Text::new("Back")).on_pressed(move |_ctx| {
-                let _ = back.pop();
-            }),
-            RawButton::new(Text::new("Delete")).on_pressed(confirm),
-        ))
-    }
-}
 # use flui::testing::{Tester, find, matcher::{exists, gone}};
 # let mut t = Tester::mount(app());
 # t.tap(&find::button("Open Talk outline"));

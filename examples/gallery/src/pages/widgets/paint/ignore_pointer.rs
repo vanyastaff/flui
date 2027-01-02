@@ -6,32 +6,19 @@ use crate::pages::stage;
 shows!(IgnorePointer);
 
 /// A button that counts its presses, under an `IgnorePointer`.
-#[derive(Clone, StatefulView)]
-struct Counted {
+#[component]
+fn Counted(
+    ctx: &dyn BuildContext,
     ignoring: bool,
-}
-
-struct Presses(Signal<u32>);
-
-impl StatefulView for Counted {
-    type State = Presses;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        Presses(ctx.signal(0))
-    }
-}
-
-impl ViewState<Counted> for Presses {
-    fn build(&self, view: &Counted, ctx: &dyn BuildContext) -> impl IntoView {
-        let presses = self.0;
-        let count = presses.get(ctx);
-        stage::left(
-            IgnorePointer::new().ignoring(view.ignoring).child(
-                FilledButton::new(Text::new(format!("Pressed {count} times")))
-                    .on_pressed(move |ctx| presses.update(ctx, |count| *count += 1)),
-            ),
-        )
-    }
+    #[state(ctx.signal(0))] presses: Signal<u32>,
+) -> impl IntoView {
+    let count = presses.get(ctx);
+    stage::left(
+        IgnorePointer::new().ignoring(ignoring).child(
+            FilledButton::new(Text::new(format!("Pressed {count} times")))
+                .on_pressed(move |ctx| presses.update(ctx, |count| *count += 1)),
+        ),
+    )
 }
 
 pub(super) const PAGE: Page = Page {

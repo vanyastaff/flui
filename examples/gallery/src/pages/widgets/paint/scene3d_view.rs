@@ -46,64 +46,31 @@ fn instance_name(index: usize) -> &'static str {
 
 /// The scene over a ground, with a line naming the mesh the last tap picked; a tap on the
 /// background picks nothing and leaves the line as it was.
-#[derive(Clone, StatefulView)]
-struct Picking;
-
-struct PickingState {
-    picked: Signal<String>,
-}
-
-impl StatefulView for Picking {
-    type State = PickingState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        PickingState {
-            picked: ctx.signal(String::from("nothing yet")),
-        }
-    }
-}
-
-impl ViewState<Picking> for PickingState {
-    fn build(&self, _view: &Picking, ctx: &dyn BuildContext) -> impl IntoView {
-        let picked = self.picked;
-        Column::new((
-            stage::ground(
-                220.0,
-                Scene3dView::new(scene()).on_pick(move |ctx, hit| {
-                    picked.set(ctx, String::from(instance_name(hit.instance_index)))
-                }),
-            ),
-            Text::new(format!("Picked: {}", self.picked.get(ctx))),
-        ))
-        .cross_axis_alignment(CrossAxisAlignment::Start)
-        .spacing(4.0)
-    }
+#[component]
+fn Picking(
+    ctx: &dyn BuildContext,
+    #[state(ctx.signal(String::from("nothing yet")))] picked: Signal<String>,
+) -> impl IntoView {
+    Column::new((
+        stage::ground(
+            220.0,
+            Scene3dView::new(scene()).on_pick(move |ctx, hit| {
+                picked.set(ctx, String::from(instance_name(hit.instance_index)))
+            }),
+        ),
+        Text::new(format!("Picked: {}", picked.get(ctx))),
+    ))
+    .cross_axis_alignment(CrossAxisAlignment::Start)
+    .spacing(4.0)
 }
 
 /// A cube whose front faces show a live counter, a 160 × 160 child laid on the cube's material:
 /// a tap on the face's button counts, and the count repaints on the mesh in the frame that
 /// changes it.
-#[derive(Clone, StatefulView)]
-struct Surface;
-
-struct SurfaceState {
-    count: Signal<u32>,
-}
-
-impl StatefulView for Surface {
-    type State = SurfaceState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        SurfaceState {
-            count: ctx.signal(0),
-        }
-    }
-}
-
-impl ViewState<Surface> for SurfaceState {
-    fn build(&self, _view: &Surface, ctx: &dyn BuildContext) -> impl IntoView {
-        let count = self.count;
-        let face = ColoredBox::new(swatch::OTHER).child(
+#[component]
+fn Surface(ctx: &dyn BuildContext, #[state(ctx.signal(0))] count: Signal<u32>) -> impl IntoView {
+    let face =
+        ColoredBox::new(swatch::OTHER).child(
             Center::new().child(
                 RawButton::new(ColoredBox::new(swatch::SUBJECT).child(
                     Padding::all(12.0).child(Text::new(format!("Tapped {}", count.get(ctx)))),
@@ -111,11 +78,10 @@ impl ViewState<Surface> for SurfaceState {
                 .on_pressed(move |ctx| count.update(ctx, |count| *count += 1)),
             ),
         );
-        stage::ground(
-            220.0,
-            Scene3dView::new(scene()).surface(0, Size::new(160.0, 160.0), face),
-        )
-    }
+    stage::ground(
+        220.0,
+        Scene3dView::new(scene()).surface(0, Size::new(160.0, 160.0), face),
+    )
 }
 
 /// The turn that takes a quad facing the camera to each side of a cube, in degrees about X and Y.
@@ -150,91 +116,58 @@ fn cube_of_cards(turn: f64) -> Scene3d {
 }
 
 /// A face of the cube: a counter of its own, which keeps its count as the cube turns.
-#[derive(Clone, StatefulView)]
-struct Face {
+#[component]
+fn Face(
+    ctx: &dyn BuildContext,
     index: usize,
-}
-
-struct FaceState {
-    count: Signal<u32>,
-}
-
-impl StatefulView for Face {
-    type State = FaceState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        FaceState {
-            count: ctx.signal(0),
-        }
-    }
-}
-
-impl ViewState<Face> for FaceState {
-    fn build(&self, view: &Face, ctx: &dyn BuildContext) -> impl IntoView {
-        let count = self.count;
-        let ground = if view.index.is_multiple_of(2) {
-            swatch::SUBJECT
-        } else {
-            swatch::OTHER
-        };
-        RawButton::new(
-            ColoredBox::new(ground).child(Center::new().child(Text::new(format!(
-                "Face {}: {}",
-                view.index + 1,
-                count.get(ctx)
-            )))),
-        )
-        .on_pressed(move |ctx| count.update(ctx, |count| *count += 1))
-    }
+    #[state(ctx.signal(0))] count: Signal<u32>,
+) -> impl IntoView {
+    let ground = if index.is_multiple_of(2) {
+        swatch::SUBJECT
+    } else {
+        swatch::OTHER
+    };
+    RawButton::new(
+        ColoredBox::new(ground).child(Center::new().child(Text::new(format!(
+            "Face {}: {}",
+            index + 1,
+            count.get(ctx)
+        )))),
+    )
+    .on_pressed(move |ctx| count.update(ctx, |count| *count += 1))
 }
 
 /// How far one "Turn left" or "Turn right" turns the cube, in radians.
 const STEP: f64 = std::f64::consts::FRAC_PI_8;
 
 /// The cube of cards, turned by a horizontal drag.
-#[derive(Clone, StatefulView)]
-struct CubeOfCards;
-
-struct CubeOfCardsState {
-    turn: Signal<f64>,
-}
-
-impl StatefulView for CubeOfCards {
-    type State = CubeOfCardsState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        CubeOfCardsState {
-            turn: ctx.signal(0.6),
-        }
-    }
-}
-
-impl ViewState<CubeOfCards> for CubeOfCardsState {
-    fn build(&self, _view: &CubeOfCards, ctx: &dyn BuildContext) -> impl IntoView {
-        let turn = self.turn;
-        let cube = Scene3dView::new(cube_of_cards(turn.get(ctx)));
-        let cube = (0..FACES.len()).fold(cube, |cube, index| {
-            cube.surface(index, Size::new(120.0, 120.0), Face { index })
-        });
-        stage::ground(
-            260.0,
-            GestureDetector::new()
-                .drag(DragSlot::horizontal().on_update(move |ctx, details| {
-                    turn.update(ctx, |turn| *turn += details.delta.dx * 0.01)
-                }))
-                .child(
-                    Semantics::new()
-                        .container(true)
-                        .custom_action("Turn left", move |ctx| {
-                            turn.update(ctx, |turn| *turn -= STEP)
-                        })
-                        .custom_action("Turn right", move |ctx| {
-                            turn.update(ctx, |turn| *turn += STEP)
-                        })
-                        .child(cube),
-                ),
-        )
-    }
+#[component]
+fn CubeOfCards(
+    ctx: &dyn BuildContext,
+    #[state(ctx.signal(0.6))] turn: Signal<f64>,
+) -> impl IntoView {
+    let cube = Scene3dView::new(cube_of_cards(turn.get(ctx)));
+    let cube = (0..FACES.len()).fold(cube, |cube, index| {
+        cube.surface(index, Size::new(120.0, 120.0), Face { index })
+    });
+    stage::ground(
+        260.0,
+        GestureDetector::new()
+            .drag(DragSlot::horizontal().on_update(move |ctx, details| {
+                turn.update(ctx, |turn| *turn += details.delta.dx * 0.01)
+            }))
+            .child(
+                Semantics::new()
+                    .container(true)
+                    .custom_action("Turn left", move |ctx| {
+                        turn.update(ctx, |turn| *turn -= STEP)
+                    })
+                    .custom_action("Turn right", move |ctx| {
+                        turn.update(ctx, |turn| *turn += STEP)
+                    })
+                    .child(cube),
+            ),
+    )
 }
 
 /// A room as a panorama: a dark floor, pale walls, and three windows of daylight.
@@ -254,50 +187,38 @@ fn room() -> Image {
     Image::from_rgba8(width, height, pixels)
 }
 
+/// Three brass spheres in one room, polished, satin and matt.
+fn spheres() -> Scene3d {
+    let camera = Camera3d::perspective(
+        [0.0, 0.0, 5.0],
+        [0.0, 0.0, 0.0],
+        std::f64::consts::FRAC_PI_4,
+    );
+    let scene = Scene3d::new(camera).with_lights(Vec::new());
+    // A panorama this small is filtered with the page. A photograph of a room belongs on a
+    // worker (`EnvironmentMap`).
+    let room =
+        EnvironmentMap::try_from_equirect(&room()).expect("BUG: a painted panorama has its pixels");
+    let scene = scene.with_environment(EnvironmentLight3d::from_map(room, 1.0));
+    let sphere = Mesh3d::uv_sphere(0.6, 64, 32);
+    let brass = Color::rgb(214, 170, 92);
+
+    [(-1.5, 0.05), (0.0, 0.3), (1.5, 0.8)]
+        .into_iter()
+        .fold(scene, |scene, (x, roughness)| {
+            scene.with_instance(MeshInstance3d::new(
+                sphere.clone(),
+                PbrMaterial::from_color(brass, roughness).metallic(1.0),
+                Matrix4::translation(x, 0.0, 0.0),
+            ))
+        })
+}
+
 /// Three brass spheres in one room, polished, satin and matt: the first shows its windows, the
 /// last their light alone.
-#[derive(Clone, StatefulView)]
-struct Polished;
-
-struct PolishedState {
-    scene: Scene3d,
-}
-
-impl StatefulView for Polished {
-    type State = PolishedState;
-
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        let camera = Camera3d::perspective(
-            [0.0, 0.0, 5.0],
-            [0.0, 0.0, 0.0],
-            std::f64::consts::FRAC_PI_4,
-        );
-        let scene = Scene3d::new(camera).with_lights(Vec::new());
-        // A panorama this small is filtered with the page. A photograph of a room belongs on a
-        // worker (`EnvironmentMap`).
-        let room = EnvironmentMap::try_from_equirect(&room())
-            .expect("BUG: a painted panorama has its pixels");
-        let scene = scene.with_environment(EnvironmentLight3d::from_map(room, 1.0));
-        let sphere = Mesh3d::uv_sphere(0.6, 64, 32);
-        let brass = Color::rgb(214, 170, 92);
-        let scene = [(-1.5, 0.05), (0.0, 0.3), (1.5, 0.8)].into_iter().fold(
-            scene,
-            |scene, (x, roughness)| {
-                scene.with_instance(MeshInstance3d::new(
-                    sphere.clone(),
-                    PbrMaterial::from_color(brass, roughness).metallic(1.0),
-                    Matrix4::translation(x, 0.0, 0.0),
-                ))
-            },
-        );
-        PolishedState { scene }
-    }
-}
-
-impl ViewState<Polished> for PolishedState {
-    fn build(&self, _view: &Polished, _ctx: &dyn BuildContext) -> impl IntoView {
-        stage::ground(220.0, Scene3dView::new(self.scene.clone()))
-    }
+#[component]
+fn Polished(#[state(spheres())] scene: &Scene3d) -> impl IntoView {
+    stage::ground(220.0, Scene3dView::new(scene.clone()))
 }
 
 /// A lamp on a floor among four blocks, seen from above: the shadow of each falls away from the

@@ -28,28 +28,13 @@ fn sky(evening: bool) -> MeshGradient {
 }
 
 /// A sky that a tap turns to evening and back.
-#[derive(Clone, StatefulView)]
-struct Sky;
-
-struct Evening(Signal<bool>);
-
-impl StatefulView for Sky {
-    type State = Evening;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        Evening(ctx.signal(false))
-    }
-}
-
-impl ViewState<Sky> for Evening {
-    fn build(&self, _view: &Sky, ctx: &dyn BuildContext) -> impl IntoView {
-        let evening = self.0;
-        let sky = AnimatedMeshGradient::new(sky(evening.get(ctx)))
-            .duration(Duration::from_millis(900))
-            .child(SizedBox::new(264.0, 176.0));
-        RawButton::new(Semantics::new().label("Turn the sky").child(sky))
-            .on_pressed(move |ctx| evening.update(ctx, |evening| *evening = !*evening))
-    }
+#[component]
+fn Sky(ctx: &dyn BuildContext, #[state(ctx.signal(false))] evening: Signal<bool>) -> impl IntoView {
+    let sky = AnimatedMeshGradient::new(sky(evening.get(ctx)))
+        .duration(Duration::from_millis(900))
+        .child(SizedBox::new(264.0, 176.0));
+    RawButton::new(Semantics::new().label("Turn the sky").child(sky))
+        .on_pressed(move |ctx| evening.update(ctx, |evening| *evening = !*evening))
 }
 
 pub(super) const PAGE: Page = Page {

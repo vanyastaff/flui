@@ -27,53 +27,34 @@ pub(in crate::pages::widgets) type Build = fn(Wiring) -> BoxedView;
 
 /// A field `build` makes from the story's wiring, all of it owned by the story's state so a
 /// rebuild keeps what was typed; with `echoes`, the lines its callbacks write below it.
-#[derive(Clone, StatefulView)]
-pub(in crate::pages::widgets) struct Field {
-    pub(in crate::pages::widgets) text: &'static str,
-    pub(in crate::pages::widgets) build: Build,
-    pub(in crate::pages::widgets) echoes: bool,
-}
-
-pub(in crate::pages::widgets) struct Owned {
-    controller: TextEditingController,
-    focus: Rc<FocusNode>,
-    typed: Signal<String>,
-    submitted: Signal<String>,
-}
-
-impl StatefulView for Field {
-    type State = Owned;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        Owned {
-            controller: TextEditingController::with_text(self.text),
-            focus: FocusNode::new(),
-            typed: ctx.signal(String::new()),
-            submitted: ctx.signal(String::new()),
-        }
+#[component]
+pub(in crate::pages::widgets) fn Field(
+    ctx: &dyn BuildContext,
+    text: &'static str,
+    build: Build,
+    echoes: bool,
+    #[state(TextEditingController::with_text(text))] controller: TextEditingController,
+    #[state(FocusNode::new())] focus: Rc<FocusNode>,
+    #[state(ctx.signal(String::new()))] typed: Signal<String>,
+    #[state(ctx.signal(String::new()))] submitted: Signal<String>,
+) -> impl IntoView {
+    let field = SizedBox::width(240.0).child(build(Wiring {
+        controller,
+        focus,
+        typed,
+        submitted,
+    }));
+    if !echoes {
+        return field.boxed();
     }
-}
-
-impl ViewState<Field> for Owned {
-    fn build(&self, view: &Field, ctx: &dyn BuildContext) -> impl IntoView {
-        let field = SizedBox::width(240.0).child((view.build)(Wiring {
-            controller: self.controller.clone(),
-            focus: Rc::clone(&self.focus),
-            typed: self.typed,
-            submitted: self.submitted,
-        }));
-        if !view.echoes {
-            return field.boxed();
-        }
-        Column::new((
-            field,
-            Text::new(format!("on_changed heard: {}", self.typed.get(ctx))),
-            Text::new(format!("on_submitted heard: {}", self.submitted.get(ctx))),
-        ))
-        .cross_axis_alignment(CrossAxisAlignment::Start)
-        .spacing(4.0)
-        .boxed()
-    }
+    Column::new((
+        field,
+        Text::new(format!("on_changed heard: {}", typed.get(ctx))),
+        Text::new(format!("on_submitted heard: {}", submitted.get(ctx))),
+    ))
+    .cross_axis_alignment(CrossAxisAlignment::Start)
+    .spacing(4.0)
+    .boxed()
 }
 
 /// One setting each, with the text its controller starts with.

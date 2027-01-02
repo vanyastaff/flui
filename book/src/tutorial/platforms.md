@@ -36,15 +36,16 @@ use flui::prelude::*;
 use flui::view::environment::PlatformConvention;
 
 /// The save hint under the notes list, in the platform's own words.
-#[derive(Clone, StatelessView)]
-struct SaveHint;
-
-impl StatelessView for SaveHint {
-    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        let chord = if PlatformConvention::of(ctx).is_apple() { "⌘S" } else { "Ctrl+S" };
-        Text::new(format!("{chord} saves"))
-    }
+#[component]
+fn SaveHint(ctx: &dyn BuildContext) -> impl IntoView {
+    let chord = if PlatformConvention::of(ctx).is_apple() {
+        "⌘S"
+    } else {
+        "Ctrl+S"
+    };
+    Text::new(format!("{chord} saves"))
 }
+
 # use flui::testing::{TestWindow, Tester, WindowSpec, find, matcher::exists};
 # let on = |platform| TestWindow::new(WindowSpec::new(800, 600).platform(platform));
 # Tester::mount_in(SaveHint, on(TargetPlatform::MacOS)).expect(&find::text("⌘S saves"), exists());

@@ -22,93 +22,69 @@ struct Note {
     title: String,
 }
 
-#[derive(Clone, StatefulView)]
-struct NotesScreen;
-
-struct NotesState {
-    notes: Signal<Notes>,
-    title: TextEditingController,
-}
-
-impl StatefulView for NotesScreen {
-    type State = NotesState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> NotesState {
-        NotesState {
-            notes: ctx.signal(Notes::default()),
-            title: TextEditingController::new(),
-        }
-    }
-}
-
-impl ViewState<NotesScreen> for NotesState {
-    fn build(&self, _view: &NotesScreen, ctx: &dyn BuildContext) -> impl IntoView {
-        let notes = self.notes;
-        let title = self.title.clone();
-        let add = move |ctx: &mut EventContext<'_>| {
-            let text = title.text();
-            title.clear();
-            notes.update(ctx, |list| {
-                // Ids are never reused, so a key names one note for its life.
-                let id = list.next_id;
-                list.next_id += 1;
-                list.items.push(Note { id, title: text.clone() });
-            })
-        };
-        let items = notes.get(ctx).items;
-        Column::new((
-            RawTextField::new(self.title.clone()).identifier("new-note"),
-            RawButton::new(Text::new("Add note")).on_pressed(add),
-            Expanded::new(ListView::builder(items.len(), 48.0, move |index| {
-                let note = items.get(index)?;
-                Some(
-                    NoteRow { key: ValueKey::new(note.id), note: note.clone(), notes }.boxed(),
-                )
-            })),
-        ))
-    }
+#[component]
+fn NotesScreen(
+    ctx: &dyn BuildContext,
+    #[state(ctx.signal(Notes::default()))] notes: Signal<Notes>,
+    #[state(TextEditingController::new())] title: TextEditingController,
+) -> impl IntoView {
+    let field = title.clone();
+    let add = move |ctx: &mut EventContext<'_>| {
+        let text = title.text();
+        title.clear();
+        notes.update(ctx, |list| {
+            // Ids are never reused, so a key names one note for its life.
+            let id = list.next_id;
+            list.next_id += 1;
+            list.items.push(Note {
+                id,
+                title: text.clone(),
+            });
+        })
+    };
+    let items = notes.get(ctx).items;
+    Column::new((
+        RawTextField::new(field).identifier("new-note"),
+        RawButton::new(Text::new("Add note")).on_pressed(add),
+        Expanded::new(ListView::builder(items.len(), 48.0, move |index| {
+            let note = items.get(index)?;
+            Some(
+                NoteRow {
+                    key: ValueKey::new(note.id),
+                    note: note.clone(),
+                    notes,
+                }
+                .boxed(),
+            )
+        })),
+    ))
 }
 
 /// One note: press its title to open it, or delete it.
-#[derive(Clone, StatefulView)]
-struct NoteRow {
-    #[view(key)]
-    key: ValueKey<u64>,
-    note: Note,
+#[component]
+fn NoteRow(
+    ctx: &dyn BuildContext,
+    #[view(key)] key: ValueKey<u64>,
+    note: &Note,
     notes: Signal<Notes>,
+    #[state(ctx.signal(false))] open: Signal<bool>,
+) -> impl IntoView {
+    let id = note.id;
+    let label = if open.get(ctx) {
+        format!("{} (open)", note.title)
+    } else {
+        note.title.clone()
+    };
+    let toggle = move |ctx: &mut EventContext<'_>| open.update(ctx, |open| *open = !*open);
+    let delete = move |ctx: &mut EventContext<'_>| {
+        notes.update(ctx, |list| list.items.retain(|note| note.id != id))
+    };
+    Row::new((
+        Expanded::new(RawButton::new(Text::new(label)).on_pressed(toggle)),
+        RawButton::new(Text::new(format!("Delete {}", note.title))).on_pressed(delete),
+    ))
 }
 
-struct NoteRowState {
-    open: Signal<bool>,
-}
-
-impl StatefulView for NoteRow {
-    type State = NoteRowState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> NoteRowState {
-        NoteRowState { open: ctx.signal(false) }
-    }
-}
-
-impl ViewState<NoteRow> for NoteRowState {
-    fn build(&self, row: &NoteRow, ctx: &dyn BuildContext) -> impl IntoView {
-        let open = self.open;
-        let (notes, id) = (row.notes, row.note.id);
-        let label = if open.get(ctx) {
-            format!("{} (open)", row.note.title)
-        } else {
-            row.note.title.clone()
-        };
-        let toggle = move |ctx: &mut EventContext<'_>| open.update(ctx, |open| *open = !*open);
-        let delete = move |ctx: &mut EventContext<'_>| {
-            notes.update(ctx, |list| list.items.retain(|note| note.id != id))
-        };
-        Row::new((
-            Expanded::new(RawButton::new(Text::new(label)).on_pressed(toggle)),
-            RawButton::new(Text::new(format!("Delete {}", row.note.title))).on_pressed(delete),
-        ))
-    }
-}
 # use flui::testing::{Tester, find, matcher::{exists, gone}};
 # let mut t = Tester::mount(NotesScreen);
 # for title in ["Groceries", "Talk outline"] {

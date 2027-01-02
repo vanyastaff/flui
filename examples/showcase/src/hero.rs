@@ -25,13 +25,58 @@ pub const SIZE: ScreenSize = ScreenSize {
 };
 
 /// The hero picture.
-#[derive(Clone, Debug, Default, StatefulView)]
-pub struct Hero;
-
-/// The contact the hero marks.
-#[derive(Debug)]
-pub struct HeroState {
-    contact: Signal<Contact>,
+#[component]
+#[derive(Debug, Default)]
+pub fn Hero(
+    ctx: &dyn BuildContext,
+    #[state(ctx.signal(Contact::default()))] contact: Signal<Contact>,
+) -> impl IntoView {
+    let track = move |ctx: &mut EventContext<'_>, event: &PointerEvent| {
+        event
+            .position()
+            .map_or(Ok(()), |at| contact.set(ctx, Contact { at, down: true }))
+    };
+    let lift =
+        move |ctx: &mut EventContext<'_>| contact.update(ctx, |contact| contact.down = false);
+    let scene = Container::new()
+        .decoration(BoxDecoration::with_gradient(Gradient::Linear(
+            LinearGradient::new(
+                Alignment::TOP_LEFT,
+                Alignment::BOTTOM_RIGHT,
+                [
+                    Color::rgb(11, 61, 60),
+                    Color::rgb(14, 124, 123),
+                    Color::rgb(127, 209, 199),
+                ],
+            ),
+        )))
+        .child(Stack::new(vec![
+            Positioned::new(caption()).left(48.0).top(48.0).boxed(),
+            Positioned::new(window(pulse::Pulse.boxed(), pulse::SIZE, 640.0))
+                .left(48.0)
+                .top(188.0)
+                .boxed(),
+            Positioned::new(phone(trips::Trips.boxed(), trips::SIZE, 248.0))
+                .left(716.0)
+                .top(180.0)
+                .boxed(),
+            Positioned::new(phone(home::Home.boxed(), home::SIZE, 248.0))
+                .left(988.0)
+                .top(112.0)
+                .boxed(),
+        ]));
+    Stack::new(vec![
+        Positioned::fill(
+            Listener::new()
+                .on_pointer_down(move |ctx, dispatch| track(ctx, dispatch.local))
+                .on_pointer_move(move |ctx, dispatch| track(ctx, dispatch.local))
+                .on_pointer_up(move |ctx, _dispatch| lift(ctx))
+                .on_pointer_cancel(move |ctx, _dispatch| lift(ctx))
+                .child(scene),
+        )
+        .boxed(),
+        Positioned::fill(IgnorePointer::new().child(Touch { contact })).boxed(),
+    ])
 }
 
 /// Where the last contact is or was, and whether it still touches.
@@ -41,99 +86,27 @@ struct Contact {
     down: bool,
 }
 
-impl StatefulView for Hero {
-    type State = HeroState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> HeroState {
-        HeroState {
-            contact: ctx.signal(Contact::default()),
-        }
-    }
-}
-
-impl ViewState<Hero> for HeroState {
-    fn build(&self, _view: &Hero, _ctx: &dyn BuildContext) -> impl IntoView {
-        let contact = self.contact;
-        let track = move |ctx: &mut EventContext<'_>, event: &PointerEvent| {
-            event
-                .position()
-                .map_or(Ok(()), |at| contact.set(ctx, Contact { at, down: true }))
-        };
-        let lift =
-            move |ctx: &mut EventContext<'_>| contact.update(ctx, |contact| contact.down = false);
-        let scene = Container::new()
-            .decoration(BoxDecoration::with_gradient(Gradient::Linear(
-                LinearGradient::new(
-                    Alignment::TOP_LEFT,
-                    Alignment::BOTTOM_RIGHT,
-                    [
-                        Color::rgb(11, 61, 60),
-                        Color::rgb(14, 124, 123),
-                        Color::rgb(127, 209, 199),
-                    ],
-                ),
-            )))
-            .child(Stack::new(vec![
-                Positioned::new(caption()).left(48.0).top(48.0).boxed(),
-                Positioned::new(window(pulse::Pulse.boxed(), pulse::SIZE, 640.0))
-                    .left(48.0)
-                    .top(188.0)
-                    .boxed(),
-                Positioned::new(phone(trips::Trips.boxed(), trips::SIZE, 248.0))
-                    .left(716.0)
-                    .top(180.0)
-                    .boxed(),
-                Positioned::new(phone(home::Home.boxed(), home::SIZE, 248.0))
-                    .left(988.0)
-                    .top(112.0)
-                    .boxed(),
-            ]));
-        Stack::new(vec![
-            Positioned::fill(
-                Listener::new()
-                    .on_pointer_down(move |ctx, dispatch| track(ctx, dispatch.local))
-                    .on_pointer_move(move |ctx, dispatch| track(ctx, dispatch.local))
-                    .on_pointer_up(move |ctx, _dispatch| lift(ctx))
-                    .on_pointer_cancel(move |ctx, _dispatch| lift(ctx))
-                    .child(scene),
-            )
-            .boxed(),
-            Positioned::fill(IgnorePointer::new().child(Touch { contact })).boxed(),
-        ])
-    }
-}
-
 /// The side of the dot over a contact, logical pixels.
 const TOUCH: f64 = 34.0;
 
 /// A dot over the contact, fading once it lifts. A view of its own, so a contact that moves
 /// rebuilds the dot and not the screens.
-#[derive(Clone, Debug, StatelessView)]
-struct Touch {
-    contact: Signal<Contact>,
-}
-
-impl StatelessView for Touch {
-    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        let Contact { at, down } = self.contact.get(ctx);
-        Stack::new(vec![
-            Positioned::new(AnimatedOpacity::new(if down { 1.0 } else { 0.0 }).child(
-                Container::new().width(TOUCH).height(TOUCH).decoration(
-                    surface(Color::rgba(255, 255, 255, 120), TOUCH / 2.0).set_box_shadow(Some(
-                        vec![BoxShadow::new(
-                            Color::rgba(0, 0, 0, 110),
-                            Offset::new(0.0, 1.0),
-                            6.0,
-                            0.0,
-                        )],
-                    )),
-                ),
-            ))
-            .left(at.dx - TOUCH / 2.0)
-            .top(at.dy - TOUCH / 2.0)
-            .boxed(),
-        ])
-    }
+#[component]
+#[derive(Debug)]
+fn Touch(ctx: &dyn BuildContext, contact: Signal<Contact>) -> impl IntoView {
+    let Contact { at, down } = contact.get(ctx);
+    Stack::new(vec![
+        Positioned::new(AnimatedOpacity::new(if down { 1.0 } else { 0.0 }).child(
+            Container::new().width(TOUCH).height(TOUCH).decoration(
+                surface(Color::rgba(255, 255, 255, 120), TOUCH / 2.0).set_box_shadow(Some(vec![
+                    BoxShadow::new(Color::rgba(0, 0, 0, 110), Offset::new(0.0, 1.0), 6.0, 0.0),
+                ])),
+            ),
+        ))
+        .left(at.dx - TOUCH / 2.0)
+        .top(at.dy - TOUCH / 2.0)
+        .boxed(),
+    ])
 }
 
 /// The line over the frames.

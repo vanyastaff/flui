@@ -11,16 +11,16 @@ setting:
 use flui::prelude::*;
 
 /// A header drawn in the theme's colours, whichever theme is in force.
-#[derive(Clone, StatelessView)]
-struct NotesHeader;
-
-impl StatelessView for NotesHeader {
-    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        let theme = Theme::of(ctx);
-        let mode = if theme.brightness().is_dark() { "dark" } else { "light" };
-        let style = theme.text_theme.title_large.clone().unwrap_or_default();
-        Text::new(format!("Notes ({mode})")).style(style.with_color(theme.color_scheme.primary))
-    }
+#[component]
+fn NotesHeader(ctx: &dyn BuildContext) -> impl IntoView {
+    let theme = Theme::of(ctx);
+    let mode = if theme.brightness().is_dark() {
+        "dark"
+    } else {
+        "light"
+    };
+    let style = theme.text_theme.title_large.clone().unwrap_or_default();
+    Text::new(format!("Notes ({mode})")).style(style.with_color(theme.color_scheme.primary))
 }
 
 fn app(mode: ThemeMode) -> MaterialApp {

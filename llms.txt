@@ -41,40 +41,36 @@ fn faded_avatar(color: Color) -> Opacity {
 
 /// The gallery root: a dark padded surface with a title, a row of circular
 /// avatars, a faded row, and a centred "card".
-#[derive(Clone, Debug, StatelessView)]
-pub struct Gallery;
-
-impl StatelessView for Gallery {
-    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        Container::new()
-            .color(Color::rgb(18, 18, 24))
-            .padding(EdgeInsets::all(24.0))
-            .alignment(Alignment::TOP_LEFT)
-            .child(Column::new((
-                Text::new("FLUI widget gallery"),
-                SizedBox::height(16.0),
-                Row::new((
-                    avatar(Color::rgb(229, 57, 53)),
-                    SizedBox::width(12.0),
-                    avatar(Color::rgb(30, 136, 229)),
-                    SizedBox::width(12.0),
-                    avatar(Color::rgb(67, 160, 71)),
-                )),
-                SizedBox::height(12.0),
-                Row::new((
-                    faded_avatar(Color::rgb(229, 57, 53)),
-                    SizedBox::width(12.0),
-                    faded_avatar(Color::rgb(30, 136, 229)),
-                    SizedBox::width(12.0),
-                    faded_avatar(Color::rgb(67, 160, 71)),
-                )),
-                SizedBox::height(24.0),
-                Container::new()
-                    .color(Color::rgb(38, 38, 48))
-                    .padding(EdgeInsets::all(16.0))
-                    .child(Center::new().child(Text::new("centered in a card"))),
-            )))
-    }
+#[component]
+pub fn Gallery() -> impl IntoView {
+    Container::new()
+        .color(Color::rgb(18, 18, 24))
+        .padding(EdgeInsets::all(24.0))
+        .alignment(Alignment::TOP_LEFT)
+        .child(Column::new((
+            Text::new("FLUI widget gallery"),
+            SizedBox::height(16.0),
+            Row::new((
+                avatar(Color::rgb(229, 57, 53)),
+                SizedBox::width(12.0),
+                avatar(Color::rgb(30, 136, 229)),
+                SizedBox::width(12.0),
+                avatar(Color::rgb(67, 160, 71)),
+            )),
+            SizedBox::height(12.0),
+            Row::new((
+                faded_avatar(Color::rgb(229, 57, 53)),
+                SizedBox::width(12.0),
+                faded_avatar(Color::rgb(30, 136, 229)),
+                SizedBox::width(12.0),
+                faded_avatar(Color::rgb(67, 160, 71)),
+            )),
+            SizedBox::height(24.0),
+            Container::new()
+                .color(Color::rgb(38, 38, 48))
+                .padding(EdgeInsets::all(16.0))
+                .child(Center::new().child(Text::new("centered in a card"))),
+        )))
 }
 
 fn main() -> Result<(), LaunchError> {
@@ -82,7 +78,7 @@ fn main() -> Result<(), LaunchError> {
 }
 ```
 
-A stateless view is `#[derive(Clone, StatelessView)]` plus `impl StatelessView for T { fn build(&self, ctx: &dyn BuildContext) -> impl IntoView }`; a stateful one names its state with `impl StatefulView for T { type State = S; fn create_state(&self, ctx: &dyn LifecycleContext) -> S }`, creating the state's signals there with `ctx.signal(..)`, and implements `ViewState<T>` on `S`. Inherited data is published with `InheritedView` and read with `ctx.depend_on::<T>()`. The compiler error for a missing impl names the exact derive or impl to write.
+A view is a function marked `#[component]`: its parameters after `ctx: &dyn BuildContext` (left out where the body reads nothing) are the view's fields, its body is `build`, and it is used as a struct, `Gallery` or `Row { title: "..".to_owned() }`. A reference parameter borrows from the field: `&str` is a `String` field, `&[T]` a `Vec<T>`, `&T` a `T`. State is a parameter `#[state(ctx.signal(0))] count: Signal<u32>`, made once at mount and never given by the parent; a key is a parameter marked `#[view(key)]`. A state that needs `did_update_view` or `dispose` is written with the traits the attribute writes: `#[derive(Clone, StatefulView)]`, `impl StatefulView for T { type State = S; fn create_state(&self, ctx: &dyn LifecycleContext) -> S }` and `ViewState<T>` on `S`. Inherited data is published with `InheritedView` and read with `ctx.depend_on::<T>()`. The compiler error for a missing impl names the exact derive or impl to write.
 
 ## For contributors and agents
 

@@ -1,6 +1,6 @@
 use super::{DependencySource, ProjectPlan};
 
-/// A reusable widget library: one `StatelessView` plus a widget test, no
+/// A reusable widget library: one component plus a widget test, no
 /// `main.rs` and no `[[bin]]` — `flui run` detects the missing binary target
 /// via `cargo metadata` and refuses to run it.
 pub fn generate(name: &str, app_id: &str, source: &DependencySource) -> ProjectPlan {
@@ -55,16 +55,12 @@ const LIB: &str = r#"//! A reusable FLUI widget.
 use flui::prelude::*;
 
 /// Greets `name`.
-#[derive(Clone, StatelessView)]
-pub struct Greeting {
+#[component]
+pub fn Greeting(
     /// Who to greet.
-    pub name: String,
-}
-
-impl StatelessView for Greeting {
-    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        Text::new(format!("Hello, {}!", self.name))
-    }
+    name: &str,
+) -> impl IntoView {
+    Text::new(format!("Hello, {name}!"))
 }
 
 #[cfg(test)]
