@@ -76,8 +76,9 @@ parameters; a state that has to follow them, or to clean up after itself, is wri
 
 Each name has the type the signature gives it. A value is a clone made for the build, so a closure
 moves it without a `let x = self.x.clone()`. A reference borrows from the view, which holds the
-value: `&T` a `T`, `&str` a `String`, `&[T]` a `Vec<T>`. A `&mut` parameter, a lifetime and
-`impl Trait` in a parameter are refused with what to write in their place.
+value: `&T` a `T`, `&str` a `String`, `&[T]` a `Vec<T>`. What the body wrote into a clone would be
+lost, so a `Cell`, `RefCell` or `OnceCell` by value is refused, as are a `&mut` parameter, a lifetime and
+`impl Trait` in a parameter, each with what to write in its place.
 
 ### §4 Which form is written
 
@@ -87,8 +88,10 @@ widgets of a catalog, whose constructors, call sites and callbacks a list of fie
 ### Consequences
 
 - Good, because the counter's state takes one line, and a view without state loses its `impl`.
-- Good, because nothing new runs: the element, the key, the skip of an equal view and the placing of an
-  edit by its shape are the traits' own.
+- Good, because nothing new runs: the element, the key and the skip of an equal view are the traits' own.
+- Neutral, because a hot reload places an edit by the signature: one of the body keeps the state, one of a
+  state's expression restarts the application, where in `create_state` it would be a body's edit that no
+  running element sees.
 - Bad, because a state's initial value stands in the signature, where a long expression reads badly;
   it goes into a function of its own.
 - Bad, because a function's name is in the case of a type. The attribute consumes the function, so
@@ -97,10 +100,11 @@ widgets of a catalog, whose constructors, call sites and callbacks a list of fie
 
 ### Confirmation
 
-The compiler refuses a state outside the signature: there is no call that makes one (`ctx.signal` is
-not on `BuildContext`). `crates/flui-widgets/tests/components.rs` holds that a state is made once and
+The compiler refuses a signal or a capability outside the signature: the calls that make one are not on
+`BuildContext` (a controller made in the body compiles, and is new in every build).
+`crates/flui-widgets/tests/components.rs` holds that a state is made once and
 outlives its parent's updates, the borrow, the key, the skip and the type parameters;
-`component.rs` of `flui-macros` holds every refusal; `kept_code.rs` of `flui-cli` that an edit of a
+`component.rs` of `flui-macros` holds the refusals; `kept_code.rs` of `flui-cli` that an edit of a
 function a state's expression calls is reported as kept.
 
 ## Pros and cons of the options

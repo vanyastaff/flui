@@ -24,41 +24,28 @@ const WIDER: &[u8] = include_bytes!("../../../../assets/wider.png");
 const NEXT_IMAGE: &str = "Next image";
 
 /// An image whose bytes a press switches, showing or not the old frame while the new decodes.
-#[derive(Clone, StatefulView)]
-struct Switching {
+#[component]
+fn Switching(
+    ctx: &dyn BuildContext,
     gapless: bool,
-}
-
-struct Second(Signal<bool>);
-
-impl StatefulView for Switching {
-    type State = Second;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        Second(ctx.signal(false))
-    }
-}
-
-impl ViewState<Switching> for Second {
-    fn build(&self, view: &Switching, ctx: &dyn BuildContext) -> impl IntoView {
-        let second = self.0;
-        let (name, bytes) = if second.get(ctx) {
-            ("wider.png", WIDER)
-        } else {
-            ("wide.png", WIDE)
-        };
-        Column::new((
-            OutlinedButton::new(Text::new(NEXT_IMAGE))
-                .on_pressed(move |ctx| second.update(ctx, |second| *second = !*second)),
-            Text::new(format!("Decoding {name}")),
-            boxed(
-                Image::memory(bytes)
-                    .fit(BoxFit::Fill)
-                    .gapless_playback(view.gapless),
-            ),
-        ))
-        .cross_axis_alignment(CrossAxisAlignment::Start)
-    }
+    #[state(ctx.signal(false))] second: Signal<bool>,
+) -> impl IntoView {
+    let (name, bytes) = if second.get(ctx) {
+        ("wider.png", WIDER)
+    } else {
+        ("wide.png", WIDE)
+    };
+    Column::new((
+        OutlinedButton::new(Text::new(NEXT_IMAGE))
+            .on_pressed(move |ctx| second.update(ctx, |second| *second = !*second)),
+        Text::new(format!("Decoding {name}")),
+        boxed(
+            Image::memory(bytes)
+                .fit(BoxFit::Fill)
+                .gapless_playback(gapless),
+        ),
+    ))
+    .cross_axis_alignment(CrossAxisAlignment::Start)
 }
 
 /// The checkerboard, decoded already.

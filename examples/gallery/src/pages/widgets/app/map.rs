@@ -68,75 +68,58 @@ fn over(latitude: f64, longitude: f64) -> MapCamera {
 
 /// A map, three buttons that send it over the earth, and a button on each of the towns that goes
 /// closer.
-#[derive(Clone, StatefulView)]
-struct Towns;
-
-struct TownsState {
-    map: Map,
+#[component]
+fn Towns(
+    ctx: &dyn BuildContext,
+    #[state(Map::new(ctx, over(TOWNS[0].1, TOWNS[0].2)))] map: &Map,
     /// Whether the map draws the shapes itself.
+    #[state(ctx.signal(true))]
     draws: Signal<bool>,
     /// Where the words of the tiles lead, once they are pressed. An application opens it with the
     /// launcher of `flui::services::system`.
+    #[state(ctx.signal(String::new()))]
     terms: Signal<String>,
-}
-
-impl StatefulView for Towns {
-    type State = TownsState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        let (_, latitude, longitude) = TOWNS[0];
-        TownsState {
-            map: Map::new(ctx, over(latitude, longitude)),
-            draws: ctx.signal(true),
-            terms: ctx.signal(String::new()),
-        }
-    }
-}
-
-impl ViewState<Towns> for TownsState {
-    fn build(&self, _view: &Towns, ctx: &dyn BuildContext) -> impl IntoView {
-        let camera = self.map.camera().get(ctx);
-        let buttons = TOWNS.map(|(name, latitude, longitude)| {
-            let map = self.map.clone();
-            OutlinedButton::new(Text::new(name))
-                .on_pressed(move |_| map.go_to(over(latitude, longitude)))
-        });
-        let markers = TOWNS.map(|(name, latitude, longitude)| {
-            let (map, place) = (self.map.clone(), town(latitude, longitude));
-            let closer = FilledButton::new(Text::new(name))
-                .on_pressed(move |_| map.go_to(MapCamera::at(place, Zoom::new(16.0))));
-            MapMarker::new(ValueKey::new(name), place, closer).anchor(Alignment::BOTTOM_CENTER)
-        });
-        let (terms, draws) = (self.terms, self.draws);
-        let (source, other): (MapSource, _) = if draws.get(ctx) {
-            let colors = Theme::of(ctx).color_scheme;
-            let shapes = shapes(colors.surface, colors.on_surface);
-            (shapes.into(), "Pictures of the server")
-        } else {
-            (pictures().into(), "Drawn by the map")
-        };
-        let other = OutlinedButton::new(Text::new(other))
-            .on_pressed(move |ctx| draws.update(ctx, |draws| *draws = !*draws));
-        let streets = MapView::new(&self.map, source)
-            .label("The streets of a town")
-            .on_link(move |ctx, link| terms.set(ctx, format!("Terms: {}", link.as_str())))
-            .markers(markers);
-        Column::new((
-            Wrap::new(buttons.into_iter().chain([other]).collect::<Vec<_>>())
-                .spacing(8.0)
-                .run_spacing(8.0),
-            SizedBox::height(320.0).child(streets),
-            Text::new(format!(
-                "{:.4}, {:.4} at zoom {:.1}",
-                camera.centre().latitude(),
-                camera.centre().longitude(),
-                camera.zoom().get()
-            )),
-            Text::new(self.terms.get(ctx)),
-        ))
-        .cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .spacing(8.0)
-    }
+) -> impl IntoView {
+    let camera = map.camera().get(ctx);
+    let buttons = TOWNS.map(|(name, latitude, longitude)| {
+        let map = map.clone();
+        OutlinedButton::new(Text::new(name))
+            .on_pressed(move |_| map.go_to(over(latitude, longitude)))
+    });
+    let markers = TOWNS.map(|(name, latitude, longitude)| {
+        let (map, place) = (map.clone(), town(latitude, longitude));
+        let closer = FilledButton::new(Text::new(name))
+            .on_pressed(move |_| map.go_to(MapCamera::at(place, Zoom::new(16.0))));
+        MapMarker::new(ValueKey::new(name), place, closer).anchor(Alignment::BOTTOM_CENTER)
+    });
+    let (source, other): (MapSource, _) = if draws.get(ctx) {
+        let colors = Theme::of(ctx).color_scheme;
+        let shapes = shapes(colors.surface, colors.on_surface);
+        (shapes.into(), "Pictures of the server")
+    } else {
+        (pictures().into(), "Drawn by the map")
+    };
+    let other = OutlinedButton::new(Text::new(other))
+        .on_pressed(move |ctx| draws.update(ctx, |draws| *draws = !*draws));
+    let streets = MapView::new(map, source)
+        .label("The streets of a town")
+        .on_link(move |ctx, link| terms.set(ctx, format!("Terms: {}", link.as_str())))
+        .markers(markers);
+    Column::new((
+        Wrap::new(buttons.into_iter().chain([other]).collect::<Vec<_>>())
+            .spacing(8.0)
+            .run_spacing(8.0),
+        SizedBox::height(320.0).child(streets),
+        Text::new(format!(
+            "{:.4}, {:.4} at zoom {:.1}",
+            camera.centre().latitude(),
+            camera.centre().longitude(),
+            camera.zoom().get()
+        )),
+        Text::new(terms.get(ctx)),
+    ))
+    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+    .spacing(8.0)
 }
 
 /// `place` in words, which tell two groups of as many shops apart.
@@ -155,94 +138,93 @@ fn at(place: GeoPoint) -> String {
     format!("{latitude:.4}° {north}, {longitude:.4}° {east}")
 }
 
+fn places(of: [(f64, f64); 5]) -> [GeoPoint; 5] {
+    of.map(|(north, east)| town(north, east))
+}
+
+/// The way of a courier, by five streets.
+fn way() -> MapGeometry {
+    let way = [
+        (38.7079, -9.1366),
+        (38.7139, -9.1394),
+        (38.7169, -9.1427),
+        (38.7253, -9.1500),
+        (38.7285, -9.1520),
+    ];
+    MapGeometry::line(places(way)).expect("five places")
+}
+
+/// The district the courier serves.
+fn district() -> MapGeometry {
+    let district = [
+        (38.7060, -9.1480),
+        (38.7060, -9.1290),
+        (38.7180, -9.1260),
+        (38.7310, -9.1450),
+        (38.7300, -9.1590),
+    ];
+    MapGeometry::area(places(district)).expect("five places")
+}
+
+/// Four hundred, thicker in the middle, and none so near another that no zoom parts them.
+fn shops() -> MapClusters {
+    let shops = (0..400_u32).map(|shop| {
+        let (turn, far) = (f64::from(shop) * 2.4, f64::from(shop + 2) / 400.0);
+        let (sin, cos) = turn.sin_cos();
+        town(
+            far.mul_add(0.017 * sin, 38.7180),
+            far.mul_add(0.019 * cos, -9.1420),
+        )
+    });
+    MapClusters::new(shops, 56.0)
+}
+
 /// A courier's way and district, and the places of a town in groups that part as the map comes near.
-#[derive(Clone, StatefulView)]
-struct Delivery;
-
-struct DeliveryState {
-    map: Map,
-    way: MapGeometry,
-    district: MapGeometry,
-    shops: MapClusters,
-}
-
-impl StatefulView for Delivery {
-    type State = DeliveryState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        let way = [
-            (38.7079, -9.1366),
-            (38.7139, -9.1394),
-            (38.7169, -9.1427),
-            (38.7253, -9.1500),
-            (38.7285, -9.1520),
-        ];
-        let district = [
-            (38.7060, -9.1480),
-            (38.7060, -9.1290),
-            (38.7180, -9.1260),
-            (38.7310, -9.1450),
-            (38.7300, -9.1590),
-        ];
-        let places = |of: [(f64, f64); 5]| of.map(|(north, east)| town(north, east));
-        // Four hundred, thicker in the middle, and none so near another that no zoom parts them.
-        let shops = (0..400_u32).map(|shop| {
-            let (turn, far) = (f64::from(shop) * 2.4, f64::from(shop + 2) / 400.0);
-            let (sin, cos) = turn.sin_cos();
-            town(
-                far.mul_add(0.017 * sin, 38.7180),
-                far.mul_add(0.019 * cos, -9.1420),
-            )
-        });
-        DeliveryState {
-            map: Map::new(ctx, over(38.7180, -9.1420)),
-            way: MapGeometry::line(places(way)).expect("five places"),
-            district: MapGeometry::area(places(district)).expect("five places"),
-            shops: MapClusters::new(shops, 56.0),
-        }
-    }
-}
-
-impl ViewState<Delivery> for DeliveryState {
-    fn build(&self, _view: &Delivery, ctx: &dyn BuildContext) -> impl IntoView {
-        let colors = Theme::of(ctx).color_scheme;
-        let dashes = LinePattern::dashes(3.0, 2.0).expect("a dash and a gap");
-        let map = self.map.clone();
-        MapView::new(&self.map, shapes(colors.surface, colors.on_surface))
-            .label("A courier's way through Lisbon")
-            .shapes([
-                MapShape::fill(&self.district, colors.primary.with_opacity(0.12)),
-                MapShape::stroke(&self.district, 2.0, colors.primary).pattern(dashes),
-                MapShape::stroke(&self.way, 9.0, colors.surface),
-                MapShape::stroke(&self.way, 5.0, colors.primary),
-            ])
-            .clusters(&self.shops, move |shops| {
-                let (map, bounds) = (map.clone(), shops.bounds());
-                let (shown, words) = match shops.alone() {
-                    Some(shop) => (String::from("•"), format!("Shop {shop}")),
-                    None => (
-                        shops.count().to_string(),
-                        format!("{} shops, {}", shops.count(), at(shops.place())),
-                    ),
-                };
-                // As large at any size of the text: the groups stand as far apart as this is wide.
-                let count = FittedBox::new()
-                    .fit(BoxFit::ScaleDown)
-                    .child(Text::new(shown));
-                let count = Semantics::new()
-                    .label(words)
-                    .exclude_semantics(true)
-                    .child(Padding::all(4.0).child(count));
-                FilledButton::new(count)
-                    .style(ButtonStyle {
-                        padding: Some(WidgetStateProperty::all(Some(EdgeInsets::ZERO))),
-                        minimum_size: Some(WidgetStateProperty::all(Some(Size::ZERO))),
-                        fixed_size: Some(WidgetStateProperty::all(Some(Size::new(40.0, 40.0)))),
-                        ..ButtonStyle::default()
-                    })
-                    .on_pressed(move |_| map.show(bounds, EdgeInsets::all(48.0)))
-            })
-    }
+#[component]
+fn Delivery(
+    ctx: &dyn BuildContext,
+    #[state(Map::new(ctx, over(38.7180, -9.1420)))] map: &Map,
+    #[state(way())] way: &MapGeometry,
+    #[state(district())] district: &MapGeometry,
+    #[state(shops())] shops: &MapClusters,
+) -> impl IntoView {
+    let colors = Theme::of(ctx).color_scheme;
+    let dashes = LinePattern::dashes(3.0, 2.0).expect("a dash and a gap");
+    let map = map.clone();
+    MapView::new(&map, shapes(colors.surface, colors.on_surface))
+        .label("A courier's way through Lisbon")
+        .shapes([
+            MapShape::fill(district, colors.primary.with_opacity(0.12)),
+            MapShape::stroke(district, 2.0, colors.primary).pattern(dashes),
+            MapShape::stroke(way, 9.0, colors.surface),
+            MapShape::stroke(way, 5.0, colors.primary),
+        ])
+        .clusters(shops, move |shops| {
+            let (map, bounds) = (map.clone(), shops.bounds());
+            let (shown, words) = match shops.alone() {
+                Some(shop) => (String::from("•"), format!("Shop {shop}")),
+                None => (
+                    shops.count().to_string(),
+                    format!("{} shops, {}", shops.count(), at(shops.place())),
+                ),
+            };
+            // As large at any size of the text: the groups stand as far apart as this is wide.
+            let count = FittedBox::new()
+                .fit(BoxFit::ScaleDown)
+                .child(Text::new(shown));
+            let count = Semantics::new()
+                .label(words)
+                .exclude_semantics(true)
+                .child(Padding::all(4.0).child(count));
+            FilledButton::new(count)
+                .style(ButtonStyle {
+                    padding: Some(WidgetStateProperty::all(Some(EdgeInsets::ZERO))),
+                    minimum_size: Some(WidgetStateProperty::all(Some(Size::ZERO))),
+                    fixed_size: Some(WidgetStateProperty::all(Some(Size::new(40.0, 40.0)))),
+                    ..ButtonStyle::default()
+                })
+                .on_pressed(move |_| map.show(bounds, EdgeInsets::all(48.0)))
+        })
 }
 
 const WIDE: f64 = 320.0;
@@ -367,38 +349,25 @@ impl CustomPainter for Bars {
 }
 
 /// The chart, over which a gesture moves a matrix and builds nothing.
-#[derive(Clone, StatefulView)]
-struct Chart;
-
-struct ChartState(SceneController<Matrix4>);
-
-impl StatefulView for Chart {
-    type State = ChartState;
-
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        ChartState(SceneController::new(Matrix4::IDENTITY))
-    }
-}
-
-impl ViewState<Chart> for ChartState {
-    fn build(&self, _view: &Chart, _ctx: &dyn BuildContext) -> impl IntoView {
-        let nearer = GestureCommand::new("Widen", ZoomIntent::In);
-        let further = GestureCommand::new("Narrow", ZoomIntent::Out);
-        let controls = ControlSpec::new(nearer, Text::new("+"))
-            .control(further, Text::new("−"))
-            .placement(ControlPlacement::Leading);
-        let bars =
-            MatrixTransition::new(self.0.animation()).child(CustomPaint::new().painter(Bars));
-        let chart = SceneGestures::new(
-            "Chart",
-            self.0.clone(),
-            Sideways,
-            GestureAlternatives::try_new(Alternative::VisibleControl(controls))
-                .expect("two commands of two names"),
-            SizedBox::new(WIDE, HIGH).child(ClipRect::new().child(bars)),
-        );
-        SizedBox::width(WIDE).child(Semantics::new().label("Sales by the week").child(chart))
-    }
+#[component]
+fn Chart(
+    #[state(SceneController::new(Matrix4::IDENTITY))] scene: &SceneController<Matrix4>,
+) -> impl IntoView {
+    let nearer = GestureCommand::new("Widen", ZoomIntent::In);
+    let further = GestureCommand::new("Narrow", ZoomIntent::Out);
+    let controls = ControlSpec::new(nearer, Text::new("+"))
+        .control(further, Text::new("−"))
+        .placement(ControlPlacement::Leading);
+    let bars = MatrixTransition::new(scene.animation()).child(CustomPaint::new().painter(Bars));
+    let chart = SceneGestures::new(
+        "Chart",
+        scene.clone(),
+        Sideways,
+        GestureAlternatives::try_new(Alternative::VisibleControl(controls))
+            .expect("two commands of two names"),
+        SizedBox::new(WIDE, HIGH).child(ClipRect::new().child(bars)),
+    );
+    SizedBox::width(WIDE).child(Semantics::new().label("Sales by the week").child(chart))
 }
 
 pub(super) const PAGE: Page = Page {

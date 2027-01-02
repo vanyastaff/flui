@@ -19,30 +19,18 @@ fn commands() -> ToolbarItems {
 }
 
 /// A toolbar the story expands through a controller it holds, from a button outside it.
-#[derive(Clone, StatefulView)]
-struct Steered;
-
-struct SteeredState(ToolbarItemsController);
-
-impl StatefulView for Steered {
-    type State = SteeredState;
-
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        SteeredState(ToolbarItemsController::new())
-    }
-}
-
-impl ViewState<Steered> for SteeredState {
-    fn build(&self, _view: &Steered, _ctx: &dyn BuildContext) -> impl IntoView {
-        let controller = self.0.clone();
-        Column::new((
-            FilledButton::new(Text::new("Expand or collapse from outside"))
-                .on_pressed(move |_| controller.toggle()),
-            SizedBox::width(240.0).child(commands().controller(self.0.clone())),
-        ))
-        .cross_axis_alignment(CrossAxisAlignment::Start)
-        .spacing(8.0)
-    }
+#[component]
+fn Steered(
+    #[state(ToolbarItemsController::new())] controller: ToolbarItemsController,
+) -> impl IntoView {
+    let steering = controller.clone();
+    Column::new((
+        FilledButton::new(Text::new("Expand or collapse from outside"))
+            .on_pressed(move |_| steering.toggle()),
+        SizedBox::width(240.0).child(commands().controller(controller)),
+    ))
+    .cross_axis_alignment(CrossAxisAlignment::Start)
+    .spacing(8.0)
 }
 
 /// A toolbar whose overflow button grows it down from its row.

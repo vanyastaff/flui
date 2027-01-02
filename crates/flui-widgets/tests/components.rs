@@ -192,3 +192,46 @@ fn a_component_handed_back_equal_is_not_built_again() {
     assert_eq!(builds.get(), 1);
     t.finish();
 }
+
+/// A tally whose states read its parameters in every way an expression can, and whose body reads
+/// the last of them alone: no part of the expansion warns of the rest.
+#[component]
+#[expect(
+    clippy::needless_return,
+    reason = "the lint is met in the body and nowhere else"
+)]
+fn Tally(
+    ctx: &dyn BuildContext,
+    unit: &str,
+    mut step: u32,
+    #[state(ctx.signal(format!("{unit}s")))] plural: Signal<String>,
+    #[state(ctx.computed(move |s| plural.get(s)))] shown: ReadSignal<String>,
+    #[state(Cell::new(0))] builds: &Cell<u32>,
+) -> impl IntoView {
+    step += 1;
+    builds.set(builds.get() + 1);
+    return RawButton::new(Text::new(format!(
+        "{step} {} in build {}",
+        shown.get(ctx),
+        builds.get()
+    )))
+    .on_pressed(move |ctx| plural.set(ctx, "steps".to_owned()));
+}
+
+#[test]
+fn a_cell_of_the_state_keeps_what_a_build_writes() {
+    let mut t = Tester::mount(Tally {
+        unit: "step".to_owned(),
+        step: 2,
+    });
+    t.tap(&find::button("3 steps in build 1"));
+    t.finish();
+
+    let mut t = Tester::mount(Tally {
+        unit: "metre".to_owned(),
+        step: 2,
+    });
+    t.tap(&find::button("3 metres in build 1"));
+    t.expect(&find::text("3 steps in build 2"), exists());
+    t.finish();
+}

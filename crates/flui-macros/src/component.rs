@@ -11,6 +11,8 @@
 //! place in the source, and a branch or a loop around it would mix them up; a
 //! parameter cannot stand in a branch.
 
+use std::collections::HashSet;
+
 use proc_macro2::{Ident, TokenStream};
 use quote::{ToTokens, format_ident, quote};
 use syn::ext::IdentExt as _;
@@ -51,7 +53,11 @@ impl Field<'_> {
         } = self;
         let may_be_unused = unused.then(|| {
             quote! {
-                #[allow(unused_variables, reason = "the initial state or the view's key reads it")]
+                #[allow(
+                    unused_variables,
+                    unused_mut,
+                    reason = "an initial state or the view's key reads it"
+                )]
             }
         });
         let value = if borrowed(written).is_some() {
@@ -83,8 +89,10 @@ struct Parameters<'a> {
 struct Attributes<'a> {
     /// Of the view's type: documentation, derives, `#[view(..)]`.
     view: Vec<&'a Attribute>,
-    /// Of the code: lint levels.
-    build: Vec<&'a Attribute>,
+    /// Lint levels, which hold for everything the function becomes.
+    levels: Vec<&'a Attribute>,
+    /// `#[expect(..)]`, which has to be met and so speaks of the body alone.
+    expected: Vec<&'a Attribute>,
 }
 
 /// Expand `#[component]` on `item`, with `args` the attribute's own tokens.
@@ -151,8 +159,10 @@ impl<'a> Attributes<'a> {
             let is = |names: &[&str]| names.iter().any(|name| path.is_ident(name));
             if is(&["doc", "derive", "view", "cfg_attr"]) {
                 attributes.view.push(attr);
-            } else if is(&["allow", "expect", "warn", "deny", "forbid"]) {
-                attributes.build.push(attr);
+            } else if is(&["allow", "warn", "deny", "forbid"]) {
+                attributes.levels.push(attr);
+            } else if is(&["expect"]) {
+                attributes.expected.push(attr);
             } else {
                 refusals.push(syn::Error::new_spanned(
                     attr,
@@ -169,6 +179,7 @@ impl<'a> Attributes<'a> {
 impl<'a> Parameters<'a> {
     fn of(function: &'a ItemFn, refusals: &mut Refusals) -> Self {
         let mut parameters = Self::default();
+        let mut names = HashSet::new();
         for (place, argument) in function.sig.inputs.iter().enumerate() {
             let argument = match argument {
                 FnArg::Typed(argument) => argument,
@@ -181,7 +192,15 @@ impl<'a> Parameters<'a> {
                 }
             };
             if is_build_context(&argument.ty) {
-                if place == 0 {
+                if let Some(attr) = argument.attrs.first() {
+                    refusals.push(syn::Error::new_spanned(
+                        attr,
+                        "the build context takes no attribute",
+                    ));
+                } else if place == 0 {
+                    if let Pat::Ident(ctx) = &*argument.pat {
+                        names.insert(&ctx.ident);
+                    }
                     parameters.ctx = Some(argument);
                 } else {
                     refusals.push(syn::Error::new_spanned(
@@ -192,6 +211,16 @@ impl<'a> Parameters<'a> {
                 continue;
             }
             if let Some(parameter) = refusals.value(Parameter::of(argument)) {
+                let name = match &parameter {
+                    Parameter::Field(field) => field.name,
+                    Parameter::State(state) => state.field.name,
+                };
+                if !names.insert(name) {
+                    refusals.push(syn::Error::new_spanned(
+                        name,
+                        format!("`{name}` names two parameters"),
+                    ));
+                }
                 match parameter {
                     Parameter::Field(field) => parameters.fields.push(field),
                     Parameter::State(state) => parameters.states.push(state),
@@ -226,6 +255,24 @@ impl<'a> Parameter<'a> {
             .attrs
             .iter()
             .partition(|attr| attr.path().is_ident("state"));
+        for attr in &attrs {
+            if !attr.path().is_ident("doc") && !attr.path().is_ident("view") {
+                return Err(syn::Error::new_spanned(
+                    attr,
+                    "a parameter keeps its documentation, `#[view(..)]` and `#[state(..)]`; this \
+                     attribute would be lost",
+                ));
+            }
+        }
+        if let Some(cell) = cell_by_value(&argument.ty) {
+            return Err(syn::Error::new_spanned(
+                &argument.ty,
+                format!(
+                    "a value is a clone made for each build, so what the body writes into this \
+                     `{cell}` is lost: take `&{cell}<..>`"
+                ),
+            ));
+        }
         let field = Field {
             attrs,
             mutability,
@@ -261,16 +308,36 @@ impl<'a> Parameter<'a> {
     }
 }
 
+/// `ty` without its parentheses and without the invisible group a `macro_rules!` puts around a
+/// type it was given.
+fn bare(mut ty: &Type) -> &Type {
+    loop {
+        ty = match ty {
+            Type::Group(inner) => &inner.elem,
+            Type::Paren(inner) => &inner.elem,
+            _ => return ty,
+        };
+    }
+}
+
+/// The cell of the standard library that `ty` is by value.
+fn cell_by_value(ty: &Type) -> Option<&Ident> {
+    let Type::Path(path) = bare(ty) else {
+        return None;
+    };
+    let last = &path.path.segments.last()?.ident;
+    ["Cell", "RefCell", "OnceCell"]
+        .iter()
+        .any(|cell| last == cell)
+        .then_some(last)
+}
+
 /// Whether `ty` is a shared reference to a `dyn BuildContext`.
 fn is_build_context(ty: &Type) -> bool {
-    let Type::Reference(reference) = ty else {
+    let Type::Reference(reference) = bare(ty) else {
         return false;
     };
-    let mut pointee = &*reference.elem;
-    while let Type::Paren(inner) = pointee {
-        pointee = &inner.elem;
-    }
-    let Type::TraitObject(object) = pointee else {
+    let Type::TraitObject(object) = bare(&reference.elem) else {
         return false;
     };
     object.bounds.iter().any(|bound| {
@@ -282,7 +349,7 @@ fn is_build_context(ty: &Type) -> bool {
 /// What `ty` borrows from the view: the reference the signature writes, but not
 /// a `&'static`, which is a value like any other.
 fn borrowed(ty: &Type) -> Option<&TypeReference> {
-    match ty {
+    match bare(ty) {
         Type::Reference(reference)
             if reference
                 .lifetime
@@ -314,7 +381,14 @@ fn held_type(ty: &Type) -> syn::Result<TokenStream> {
                  that owns its value",
             ));
         }
-        return Ok(match &*reference.elem {
+        return Ok(match bare(&reference.elem) {
+            Type::TraitObject(object) => {
+                return Err(syn::Error::new_spanned(
+                    object,
+                    "the view holds what a parameter borrows, and a trait object has no size: \
+                     take `&Rc<dyn ..>`",
+                ));
+            }
             Type::Slice(slice) => {
                 let element = &slice.elem;
                 quote! { ::std::vec::Vec<#element> }
@@ -323,7 +397,7 @@ fn held_type(ty: &Type) -> syn::Result<TokenStream> {
             elem => elem.to_token_stream(),
         });
     }
-    if matches!(ty, Type::ImplTrait(_)) {
+    if matches!(bare(ty), Type::ImplTrait(_)) {
         return Err(syn::Error::new_spanned(
             ty,
             "a field has one type: name it as a parameter, `fn Name<V: View + Clone>(child: V)`, \
@@ -340,7 +414,11 @@ fn emit(
     parameters: &Parameters<'_>,
     runtime: &syn::Path,
 ) -> TokenStream {
-    let Attributes { view, build } = attributes;
+    let Attributes {
+        view,
+        levels,
+        expected,
+    } = attributes;
     let Parameters {
         ctx,
         fields,
@@ -386,10 +464,12 @@ fn emit(
         return quote! {
             #[derive(::core::clone::Clone, #runtime::StatelessView)]
             #(#view)*
+            #(#levels)*
             #structure
 
             impl #impl_generics #runtime::StatelessView for #name #ty_generics #where_clause {
-                #(#build)*
+                #(#levels)*
+                #(#expected)*
                 fn build(&self, #ctx_name: #ctx_type) #output {
                     #(#bound)*
                     #(#body)*
@@ -419,19 +499,17 @@ fn emit(
 
     let given = local("view");
     let given = given.to_token_stream();
-    let of_view = fields.iter().map(|field| {
-        let read_by_state = states
-            .iter()
-            .any(|state| names(state.initial.to_token_stream(), field.name));
-        field.bind(&given, read_by_state || is_marked(field))
-    });
+    let of_view = fields
+        .iter()
+        .map(|field| field.bind(&given, is_read_by(states, field) || is_marked(field)));
     let of_state = states
         .iter()
-        .map(|State { field, .. }| field.bind(&this, false));
+        .map(|State { field, .. }| field.bind(&this, is_read_by(states, field)));
 
     quote! {
         #[derive(::core::clone::Clone, #runtime::StatefulView)]
         #(#view)*
+        #(#levels)*
         #structure
 
         #[doc(hidden)]
@@ -443,7 +521,7 @@ fn emit(
         impl #impl_generics #runtime::StatefulView for #name #ty_generics #where_clause {
             type State = #state_type #ty_generics;
 
-            #(#build)*
+            #(#levels)*
             #[allow(unused_variables, reason = "an initial state may need no context")]
             fn create_state(&self, #ctx_name: &dyn #runtime::LifecycleContext) -> Self::State {
                 #(#read_once)*
@@ -455,7 +533,8 @@ fn emit(
         impl #impl_generics #runtime::ViewState<#name #ty_generics> for #state_type #ty_generics
         #where_clause
         {
-            #(#build)*
+            #(#levels)*
+            #(#expected)*
             fn build(
                 &self,
                 #given: &#name #ty_generics,
@@ -475,12 +554,20 @@ fn is_marked(field: &Field<'_>) -> bool {
     field.attrs.iter().any(|attr| attr.path().is_ident("view"))
 }
 
-/// Whether `tokens` name `ident`.
+/// Whether the expression of a state reads the parameter.
+fn is_read_by(states: &[State<'_>], field: &Field<'_>) -> bool {
+    states
+        .iter()
+        .any(|state| names(state.initial.to_token_stream(), field.name))
+}
+
+/// Whether `tokens` name `ident`, also in the braces of a format string.
 fn names(tokens: TokenStream, ident: &Ident) -> bool {
     tokens.into_iter().any(|token| match token {
         proc_macro2::TokenTree::Ident(token) => token == *ident,
         proc_macro2::TokenTree::Group(group) => names(group.stream(), ident),
-        _ => false,
+        proc_macro2::TokenTree::Literal(text) => text.to_string().contains(&format!("{{{ident}")),
+        proc_macro2::TokenTree::Punct(_) => false,
     })
 }
 
@@ -496,7 +583,7 @@ mod tests {
                 &quote!(memo),
                 quote! {
                     #[inline]
-                    async unsafe fn Row<'a>(
+                    async unsafe extern "C" fn Row<'a>(
                         &self,
                         ctx: &dyn BuildContext,
                         (a, b): (u8, u8),
@@ -504,6 +591,11 @@ mod tests {
                         count: &mut u32,
                         child: impl View,
                         #[state] empty: u8,
+                        #[state(Cell::new(0))] seen: Cell<u8>,
+                        #[cfg(test)] extra: u8,
+                        painter: &dyn Painter,
+                        name: u8,
+                        name: u8,
                         #[state(1)] #[state(2)] twice: u8,
                         #[state(1)] #[view(key)] key: u8,
                     ) {}
@@ -513,6 +605,7 @@ mod tests {
                 "takes no arguments",
                 "cannot be `async`",
                 "cannot be `unsafe`",
+                "cannot name an ABI",
                 "no lifetime parameter",
                 "returns the view it builds",
                 "would do nothing",
@@ -523,6 +616,10 @@ mod tests {
                 "changes nothing of its view",
                 "a field has one type",
                 "holds the expression that makes the state",
+                "take `&Cell<..>`",
+                "this attribute would be lost",
+                "a trait object has no size",
+                "`name` names two parameters",
                 "has one `#[state(..)]`",
                 "a state is the view's own",
             ],

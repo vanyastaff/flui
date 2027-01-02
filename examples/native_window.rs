@@ -1,8 +1,8 @@
 //! Native window — what one operating system's window offers beyond the
 //! window contract (`flui::native`, ADR-0254 §8), reached from a widget.
 //!
-//! The view acquires its window as a capability in `create_state` and keeps
-//! the handle in its state; a button's press runs a closure on the window
+//! The view acquires its window as a capability in `#[state(..)]`, so
+//! the handle is its state; a button's press runs a closure on the window
 //! (`NativeWindow::with`), which narrows it to its system's view: `win32()`
 //! on Windows, `appkit()` on macOS. Each command does what it says or answers
 //! why not, and the answer is shown under the buttons. On any other system
@@ -32,7 +32,7 @@ fn NativeWindowView(
     #[state(Rc::default())]
     turns: &Rc<Cell<usize>>,
 ) -> impl IntoView {
-    let controls: BoxedView = match &window {
+    let controls: BoxedView = match window {
         Ok(window) => system::controls(window, status, turns),
         Err(why) => Text::new(format!("This view has no window: {why}")).boxed(),
     };

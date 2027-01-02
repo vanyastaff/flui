@@ -8,48 +8,27 @@ shows!(SignalBuilder);
 /// A basket whose parts each read what they show: a press on a plus rebuilds its count and the
 /// total, and the line about the delivery once the total reaches it. The basket itself is built
 /// once.
-#[derive(Clone, StatefulView)]
-struct Basket;
-
-struct BasketState {
-    apples: Signal<u32>,
-    pears: Signal<u32>,
-    total: ReadSignal<u32>,
-    is_delivery_free: ReadSignal<bool>,
-}
-
-impl StatefulView for Basket {
-    type State = BasketState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        let (apples, pears) = (ctx.signal(1), ctx.signal(1));
-        let total = ctx.computed(move |s| apples.get(s) * 2 + pears.get(s) * 3);
-        BasketState {
-            apples,
-            pears,
-            total,
-            is_delivery_free: ctx.computed(move |s| total.get(s) >= 10),
-        }
-    }
-}
-
-impl ViewState<Basket> for BasketState {
-    fn build(&self, _view: &Basket, _ctx: &dyn BuildContext) -> impl IntoView {
-        let (total, is_delivery_free) = (self.total, self.is_delivery_free);
-        Column::new((
-            counted("Apples at 2", self.apples),
-            counted("Pears at 3", self.pears),
-            SignalBuilder::new(move |ctx| Text::new(format!("Total {}", total.get(ctx)))),
-            SignalBuilder::new(move |ctx| {
-                Text::new(if is_delivery_free.get(ctx) {
-                    "Delivery is free"
-                } else {
-                    "Free delivery from 10"
-                })
-            }),
-        ))
-        .cross_axis_alignment(CrossAxisAlignment::Start)
-    }
+#[component]
+fn Basket(
+    ctx: &dyn BuildContext,
+    #[state(ctx.signal(1))] apples: Signal<u32>,
+    #[state(ctx.signal(1))] pears: Signal<u32>,
+    #[state(ctx.computed(move |s| apples.get(s) * 2 + pears.get(s) * 3))] total: ReadSignal<u32>,
+    #[state(ctx.computed(move |s| total.get(s) >= 10))] is_delivery_free: ReadSignal<bool>,
+) -> impl IntoView {
+    Column::new((
+        counted("Apples at 2", apples),
+        counted("Pears at 3", pears),
+        SignalBuilder::new(move |ctx| Text::new(format!("Total {}", total.get(ctx)))),
+        SignalBuilder::new(move |ctx| {
+            Text::new(if is_delivery_free.get(ctx) {
+                "Delivery is free"
+            } else {
+                "Free delivery from 10"
+            })
+        }),
+    ))
+    .cross_axis_alignment(CrossAxisAlignment::Start)
 }
 
 /// A label, the count beside it and a button that adds one.

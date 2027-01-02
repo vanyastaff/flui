@@ -66,31 +66,16 @@ const OVERFLOWS: [(&str, TextOverflow); 5] = [
 ];
 
 /// A text that counts the times its link opens.
-#[derive(Clone, StatefulView)]
-struct Linked;
-
-struct Opened(Signal<u32>);
-
-impl StatefulView for Linked {
-    type State = Opened;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        Opened(ctx.signal(0))
-    }
-}
-
-impl ViewState<Linked> for Opened {
-    fn build(&self, _view: &Linked, ctx: &dyn BuildContext) -> impl IntoView {
-        let opened = self.0;
-        let count = opened.get(ctx);
-        let link: LinkedText = Text::rich(
-            TextSpan::new("the FLUI repository")
-                .with_link("https://github.com/vanyastaff/flui")
-                .with_style(TextStyle::new().with_decoration(TextDecoration::UNDERLINE)),
-        )
-        .on_link(move |ctx, _link| opened.update(ctx, |count| *count += 1));
-        Column::new((link, Text::new(format!("Opened {count} times")))).spacing(8.0)
-    }
+#[component]
+fn Linked(ctx: &dyn BuildContext, #[state(ctx.signal(0))] opened: Signal<u32>) -> impl IntoView {
+    let count = opened.get(ctx);
+    let link: LinkedText = Text::rich(
+        TextSpan::new("the FLUI repository")
+            .with_link("https://github.com/vanyastaff/flui")
+            .with_style(TextStyle::new().with_decoration(TextDecoration::UNDERLINE)),
+    )
+    .on_link(move |ctx, _link| opened.update(ctx, |count| *count += 1));
+    Column::new((link, Text::new(format!("Opened {count} times")))).spacing(8.0)
 }
 
 /// A text of two lines at most, with a link that shows the rest while there is one, and the two

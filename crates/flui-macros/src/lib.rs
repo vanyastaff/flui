@@ -237,23 +237,28 @@ pub fn derive_stateful_view(input: TokenStream) -> TokenStream {
 /// The body sees each parameter at the type the signature gives it. A value is a clone made for
 /// the build, which for a `Signal`, a number or an `Rc` costs nothing to speak of. A reference is
 /// borrowed from the view, which holds the value: `&T` is a field of type `T`, `&str` a `String`
-/// and `&[T]` a `Vec<T>`. A `&'static T` is a value.
+/// and `&[T]` a `Vec<T>`. A `&'static T` is a value. What the body writes into a value is gone with
+/// the build, so a `Cell` is taken by reference and refused by value.
 ///
-/// `ctx: &dyn BuildContext` comes first, and may be left out. A field's visibility is the
+/// `ctx: &dyn BuildContext` comes first, and may be left out where neither the body nor a state reads
+/// it. A field's visibility is the
 /// function's.
 ///
 /// # State
 ///
 /// `#[state(expression)]` makes the value once, when the element mounts. The expression reads the
-/// view's parameters, the states before it and `ctx`, which is the
-/// `LifecycleContext` of `StatefulView::create_state` there. The state stays for
-/// the element's life, whatever the parent gives the parameters later.
+/// view's parameters, the states before it and `ctx`, which is the `LifecycleContext` of
+/// `StatefulView::create_state` there. The state stays for the element's life, whatever the parent
+/// gives the parameters later. A handle made in the body instead (`TextEditingController::new()`) is
+/// a new one in every build. Under `flui run` an edit of the expression restarts the application, so
+/// the new value is seen; an edit of the body keeps the state.
 ///
 /// # Attributes
 ///
 /// `#[view(key)]` marks a parameter as it marks a field of [`macro@StatelessView`]. Documentation,
 /// `#[derive(..)]` and `#[view(inspect)]` or `#[view(always_rebuild)]`, written below
-/// `#[component]`, go to the struct, and lint levels to the code. A `#[cfg(..)]` stands above
+/// `#[component]`, go to the struct. A lint level holds for the struct and the code, an
+/// `#[expect(..)]` for the body. A `#[cfg(..)]` stands above
 /// `#[component]`; any other attribute is refused.
 #[proc_macro_attribute]
 pub fn component(args: TokenStream, item: TokenStream) -> TokenStream {

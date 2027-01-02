@@ -187,50 +187,38 @@ fn room() -> Image {
     Image::from_rgba8(width, height, pixels)
 }
 
+/// Three brass spheres in one room, polished, satin and matt.
+fn spheres() -> Scene3d {
+    let camera = Camera3d::perspective(
+        [0.0, 0.0, 5.0],
+        [0.0, 0.0, 0.0],
+        std::f64::consts::FRAC_PI_4,
+    );
+    let scene = Scene3d::new(camera).with_lights(Vec::new());
+    // A panorama this small is filtered with the page. A photograph of a room belongs on a
+    // worker (`EnvironmentMap`).
+    let room =
+        EnvironmentMap::try_from_equirect(&room()).expect("BUG: a painted panorama has its pixels");
+    let scene = scene.with_environment(EnvironmentLight3d::from_map(room, 1.0));
+    let sphere = Mesh3d::uv_sphere(0.6, 64, 32);
+    let brass = Color::rgb(214, 170, 92);
+
+    [(-1.5, 0.05), (0.0, 0.3), (1.5, 0.8)]
+        .into_iter()
+        .fold(scene, |scene, (x, roughness)| {
+            scene.with_instance(MeshInstance3d::new(
+                sphere.clone(),
+                PbrMaterial::from_color(brass, roughness).metallic(1.0),
+                Matrix4::translation(x, 0.0, 0.0),
+            ))
+        })
+}
+
 /// Three brass spheres in one room, polished, satin and matt: the first shows its windows, the
 /// last their light alone.
-#[derive(Clone, StatefulView)]
-struct Polished;
-
-struct PolishedState {
-    scene: Scene3d,
-}
-
-impl StatefulView for Polished {
-    type State = PolishedState;
-
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        let camera = Camera3d::perspective(
-            [0.0, 0.0, 5.0],
-            [0.0, 0.0, 0.0],
-            std::f64::consts::FRAC_PI_4,
-        );
-        let scene = Scene3d::new(camera).with_lights(Vec::new());
-        // A panorama this small is filtered with the page. A photograph of a room belongs on a
-        // worker (`EnvironmentMap`).
-        let room = EnvironmentMap::try_from_equirect(&room())
-            .expect("BUG: a painted panorama has its pixels");
-        let scene = scene.with_environment(EnvironmentLight3d::from_map(room, 1.0));
-        let sphere = Mesh3d::uv_sphere(0.6, 64, 32);
-        let brass = Color::rgb(214, 170, 92);
-        let scene = [(-1.5, 0.05), (0.0, 0.3), (1.5, 0.8)].into_iter().fold(
-            scene,
-            |scene, (x, roughness)| {
-                scene.with_instance(MeshInstance3d::new(
-                    sphere.clone(),
-                    PbrMaterial::from_color(brass, roughness).metallic(1.0),
-                    Matrix4::translation(x, 0.0, 0.0),
-                ))
-            },
-        );
-        PolishedState { scene }
-    }
-}
-
-impl ViewState<Polished> for PolishedState {
-    fn build(&self, _view: &Polished, _ctx: &dyn BuildContext) -> impl IntoView {
-        stage::ground(220.0, Scene3dView::new(self.scene.clone()))
-    }
+#[component]
+fn Polished(#[state(spheres())] scene: &Scene3d) -> impl IntoView {
+    stage::ground(220.0, Scene3dView::new(scene.clone()))
 }
 
 /// A lamp on a floor among four blocks, seen from above: the shadow of each falls away from the
