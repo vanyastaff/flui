@@ -72,7 +72,7 @@ pub fn hit_path(owner: &PipelineOwner, x: f64, y: f64) -> Vec<RenderId> {
 /// `HitTestResult::add` unconditionally attaches to every entry
 /// (`crates/flui-interaction/src/pointer/hit_test.rs`'s `add`, answered by
 /// `entry.transform()` regardless of whether any offset/transform was ever
-/// pushed — an empty stack still folds to `Matrix4::identity()`). The `Option`
+/// pushed, as an empty stack still folds to `Matrix4::identity()`). The `Option`
 /// wrapper exists for standalone entries not yet added to a `HitTestResult`,
 /// not because `None` is reachable through this path.
 ///
