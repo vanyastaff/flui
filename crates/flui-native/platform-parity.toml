@@ -1006,7 +1006,7 @@ id = "autofill-passwords-one-time-codes"
 feature = 'Autofill (passwords, one-time codes)'
 status = { windows = "na", macos = "na", wayland = "na", x11 = "na", ios = "partial", android = "missing", web = "partial", headless = "yes" }
 note = "A field names what it may be filled with (`Autofill`: a user name, an existing or a new password, a one-time code). iOS answers `textContentType` with UIKit's constant, type-checked by CI and never run on a device, so whether the QuickType bar offers a saved password or a code is owed; the Web keeps a real form with an input over each such field (ADR-0647): Chromium's own password manager saved and filled a login of a page on Linux, and Safari, Firefox, a phone's browser and an extension are owed. Android needs the field in an autofill structure of virtual views (`AutofillManager`), which `FluiView` does not build."
-evidence = "iOS: `a_fields_options_pick_its_return_key_capitalization_correction_and_content`; the Web: `the_status_picks_what_the_browser_fills_in`, and in Chrome `a_password_manager_finds_both_fields_where_they_are_drawn`, `what_a_manager_writes_is_an_edit_of_each_field`, `a_sent_form_submits_and_one_left_untouched_does_not`"
+evidence = "iOS: `a_fields_options_pick_its_return_key_capitalization_correction_and_content`; the Web: `the_status_picks_what_the_browser_fills_in`, and in Chrome `a_password_manager_finds_both_fields_where_they_are_drawn`, `what_a_manager_writes_is_an_edit_of_each_field`, `a_form_the_user_is_done_with_submits_what_the_user_gave_it`"
 
 [[group.section.row]]
 id = "handwriting-into-text-fields"

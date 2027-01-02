@@ -263,9 +263,9 @@ fn a_sent_form_is_told_as_it_was_read_before_what_it_shows_next() {
     let handle = page.owner.handle();
     let read = handle.read_autofill_form(form).expect("the form is shown");
     page.name.store.app_replace(all_of(&page.name.store), "");
-    // Sent once, though the same press submits it twice.
-    handle.read_autofill_form(form).expect("shown").submit();
     read.submit();
+    // Sent once, though the same press sends it again after the clear.
+    handle.read_autofill_form(form).expect("shown").submit();
     // The page goes in the same event.
     page.offers.borrow_mut().clear();
     let inside = Rc::clone(&page.told);

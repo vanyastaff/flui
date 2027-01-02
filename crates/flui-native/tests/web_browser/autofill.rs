@@ -538,7 +538,7 @@ fn a_field_that_asks_for_another_content_says_so() {
 }
 
 #[wasm_bindgen_test]
-fn the_fields_go_where_the_page_puts_the_canvas_and_hide_with_it() {
+async fn the_fields_go_where_the_page_puts_the_canvas_and_hide_with_it() {
     let page = Page::open();
     // `fieldInput` reads a place from the canvas's own box, so each is the
     // place the field was drawn at, in the page's scale.
@@ -559,16 +559,16 @@ fn the_fields_go_where_the_page_puts_the_canvas_and_hide_with_it() {
     transform_body("");
 
     move_canvas("display:none");
-    resize_page();
+    super::wait(0).await;
     assert_eq!(input(NAME).place[2..], [0.0, 0.0], "it has no box to press");
     move_canvas("");
-    resize_page();
+    super::wait(50).await;
     assert!(input(NAME).viewable);
     page.close();
 }
 
 #[wasm_bindgen_test]
-async fn a_focused_field_no_longer_offered_is_edited_through_the_canvas() {
+async fn a_focused_field_no_longer_offered_keeps_the_keyboard_in_the_window() {
     let page = Page::open();
     super::focus_canvas();
     page.focus(Autofill::Username);
@@ -587,6 +587,56 @@ async fn a_focused_field_no_longer_offered_is_edited_through_the_canvas() {
     page.close();
 }
 
+#[wasm_bindgen_test]
+async fn an_edit_the_field_did_not_take_leaves_its_input() {
+    let page = Page::open();
+    super::focus_canvas();
+    page.form.fields[0].text.replace("ab".to_owned());
+    page.focus(Autofill::Username);
+    super::wait(0).await;
+    fill_input(NAME, "abc");
+    // The field holds what it held as its store is served anew.
+    page.canvas.host.focus_store(None);
+    page.focus(Autofill::Username);
+    super::wait(0).await;
+    assert_eq!(input(NAME).value, "ab");
+    page.close();
+}
+
+#[wasm_bindgen_test]
+fn the_fields_are_in_front_of_a_canvas_the_page_put_higher_with_its_cursor() {
+    let page = Page::open();
+    move_canvas("position:relative;z-index:3;cursor:help");
+    resize_page();
+    assert!(input(NAME).viewable);
+    let cursor = js_sys::eval(
+        "getComputedStyle(document.querySelector('flui-text-input form input')).cursor",
+    );
+    assert_eq!(
+        cursor.expect("the page runs it").as_string().as_deref(),
+        Some("help")
+    );
+    page.close();
+}
+
+#[wasm_bindgen_test]
+fn a_form_sent_with_a_screen_reader_on_is_offered_once() {
+    let page = Page::open();
+    page.focus(Autofill::CurrentPassword);
+    super::accessibility::activate_placeholder();
+    watch_submits();
+    for (field, text) in page.form.fields.iter().zip(["ada", "hunter2"]) {
+        field.text.replace(text.to_owned());
+    }
+    page.show();
+    page.autofill.submit_form(&page.form.forms()[0]);
+    page.form.fields[1].text.take();
+    page.show();
+    assert!(take_submits().contains("hunter2"));
+    page.autofill.show_forms(&[]);
+    assert_eq!(take_submits(), "[]");
+    page.close();
+}
 #[wasm_bindgen_test]
 async fn a_focus_that_comes_back_at_once_is_served_through_its_input_again() {
     let page = Page::open();

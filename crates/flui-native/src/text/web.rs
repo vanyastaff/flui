@@ -1693,13 +1693,19 @@ mod input {
                 return;
             };
             let Surface::Editor {
-                element, mirror, ..
+                element,
+                mirror,
+                hidden,
+                ..
             } = &*surface
             else {
                 return;
             };
             let now: Vec<u16> = element.value().encode_utf16().collect();
             let change = field_change(&mut mirror.borrow_mut(), &now, element.caret());
+            if change.is_some() && !*hidden {
+                self.autofill.typed_into_focused();
+            }
             // An edit whose store the browser would show otherwise (a line
             // feed typed after a lone carriage return) is shown again, the
             // caret after what it inserted.

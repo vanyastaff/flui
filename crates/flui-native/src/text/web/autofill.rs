@@ -148,7 +148,8 @@ struct FieldInput {
     content: Cell<Autofill>,
     /// Where the field was drawn last, in the canvas.
     place: Cell<Bounds<f64>>,
-    /// What the field held when it was last told or filled.
+    /// What the field held when it was last told, or what was written into
+    /// the input since.
     text: RefCell<String>,
     listeners: RefCell<Vec<CanvasListener>>,
 }
@@ -272,7 +273,7 @@ impl WebAutofill {
         self.target()?.text(field.id)
     }
 
-    /// Whether `element` was given `text` and not written since: the browser
+    /// Whether `element` holds `text`, or nobody wrote into it since: the browser
     /// may show another text in it, a saved one it lets nobody read yet.
     pub(super) fn was_given(&self, element: &web_sys::HtmlElement, text: &str) -> bool {
         (self.find(element)).is_some_and(|field| *field.text.borrow() == text)
@@ -314,9 +315,9 @@ impl WebAutofill {
             .is_some_and(|active| active.is_same_node(Some(element)))
     }
 
-    /// Let go of `gone`, inputs that leave the page: the store one of them
-    /// serves moves to the window's own editor first, and the page's focus one
-    /// of them has to the canvas, which hands it on there.
+    /// Let go of `gone`, inputs that leave the page: the text input is told to
+    /// move the store one of them serves to the window's own editor, and the
+    /// canvas gets the page's focus one of them has, which it hands on there.
     fn let_go<'a>(&self, gone: impl Iterator<Item = &'a Rc<FieldInput>>) {
         for field in gone {
             if self.field.serves(&field.element) {
@@ -363,7 +364,7 @@ impl WebAutofill {
     }
 
     /// Put the layer of the inputs over the canvas as the page shows it now:
-    /// hidden with it, and with its cursor.
+    /// hidden with it, as high and with its cursor.
     fn stand(&self) {
         let joined = self.joined.borrow();
         let Some(Joined { layer, .. }) = &*joined else {
@@ -371,11 +372,17 @@ impl WebAutofill {
         };
         let hidden = overlay::is_hidden(&self.canvas);
         let style = layer.style();
-        let cursor = (self.canvas.style())
-            .get_property_value("cursor")
-            .unwrap_or_default();
+        let computed = web_sys::window()
+            .and_then(|window| window.get_computed_style(&self.canvas).ok().flatten());
+        let of_canvas = |property| {
+            (computed.as_ref())
+                .and_then(|computed| computed.get_property_value(property).ok())
+                .unwrap_or_default()
+        };
         let stood = (style.set_property("display", if hidden { "none" } else { "block" }))
-            .and_then(|()| style.set_property("cursor", &cursor))
+            .and_then(|()| style.set_property("cursor", &of_canvas("cursor")))
+            // The pointer reaches it in front of a canvas the page put higher.
+            .and_then(|()| style.set_property("z-index", &of_canvas("z-index")))
             .and_then(|()| {
                 if hidden {
                     return Ok(());
@@ -611,6 +618,7 @@ impl WebAutofill {
         }
         self.note_unsaved(field.id);
         if self.field.serves(element) {
+            *field.text.borrow_mut() = value;
             return;
         }
         let Some(target) = self.target() else {
@@ -623,6 +631,14 @@ impl WebAutofill {
             element.set_value(&holds);
         }
         *field.text.borrow_mut() = holds;
+    }
+
+    /// The user typed into the element the focused field is edited through,
+    /// which is the tree's while a screen reader reads it.
+    pub(super) fn typed_into_focused(&self) {
+        if let Some(id) = self.focused.get() {
+            self.note_unsaved(id);
+        }
     }
 
     fn note_unsaved(&self, id: AutofillFieldId) {
@@ -658,10 +674,6 @@ impl WebAutofill {
                 page.element.insert_before(&made.element, next.as_ref())?;
                 made
             };
-            // A screen reader's user types into the element of the tree, which
-            // is not seen here.
-            page.unsaved |=
-                field.focused && self.field.is_mirrored() && *input.text.borrow() != field.text;
             self.show(&input, field)?;
             next = Some(input.element.clone().into());
             fields.push(input);

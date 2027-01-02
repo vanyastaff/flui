@@ -136,8 +136,10 @@ impl AutofillSubmission {
         };
         if owner.ensure_open().is_ok() {
             let mut sent = owner.autofill.sent.borrow_mut();
-            sent.retain(|form| form.id != self.form.id);
-            sent.push(self.form);
+            // Read again in the same event, a form may have been cleared since.
+            if sent.iter().all(|form| form.id != self.form.id) {
+                sent.push(self.form);
+            }
         }
     }
 }
