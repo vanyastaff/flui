@@ -159,6 +159,9 @@ fn drive_owner() {
     });
     first.contain(super::owner_dispatch::serve_unseen_runtimes);
     first.contain(super::owner_dispatch::serve_freeing);
+    if !first.is_held() {
+        first.contain(super::host::answer_settled_waits);
+    }
     first.resume();
 }
 

@@ -199,8 +199,9 @@ fn failed(unpassed: &[UnpassedCheck], name: &str) -> Vec<String> {
         .collect()
 }
 
-/// A wait of five seconds, one that is met and one that runs out, costs the frames it runs and no
-/// second of the test's own time.
+/// A wait of five seconds, one that is met and one that runs out while work is live, costs the
+/// frames it runs and no second of the test's own time; a wait on an already-idle app ends at
+/// once with `WaitEnd::Idle` instead of burning its timeout (`HostHalf::Complete`).
 #[test]
 fn app_run_waits_in_virtual_time() {
     let (run, _shared) = start();
@@ -214,13 +215,26 @@ fn app_run_waits_in_virtual_time() {
         rang.abs_diff(LATER) < Duration::from_millis(500),
         "the timer rang when it was due: {rang:?}"
     );
+    // With HostHalf::Complete the now-idle app ends an impossible wait immediately instead of
+    // burning five virtual seconds.
+    let idle_before = t.connection_mut().now().time;
     t.try_expect(&find::text("Status: Never"), matcher::exists())
         .expect_err("nothing says so");
+    let idle_waited = t.connection_mut().now().time.saturating_sub(idle_before);
+    assert!(
+        idle_waited < Duration::from_millis(200),
+        "idle app ends wait immediately: {idle_waited:?}"
+    );
+
+    // While a timer is still live, the wait advances virtual time until it ends.
+    t.tap(&find::button("Later"));
+    t.try_expect(&find::text("Status: Never"), matcher::exists())
+        .expect_err("still nothing says so");
     let waited = t.connection_mut().now().time.saturating_sub(before);
     let took = from.elapsed();
     assert!(
-        waited >= Duration::from_secs(9),
-        "both waits held out: {waited:?}"
+        waited >= Duration::from_secs(8),
+        "both live waits held out in virtual time: {waited:?}"
     );
     assert!(took < LATER, "they took {took:?} of the test");
     t.finish();
@@ -629,4 +643,111 @@ fn a_view_that_breaks_as_an_audit_gives_its_text_back_fails_the_audit() {
         .try_audit_text_scale(&[2.0])
         .expect_err("the view broke once the scale was judged");
     assert!(error.to_string().contains("the return broke"), "{error}");
+}
+
+/// The runner composes both halves of settledness (`HostHalf::Complete`), so `wait.settled` on
+/// an idle `AppRun` reports `SettleScope::Complete` and `WaitEnd::Satisfied`.
+#[test]
+fn app_run_wait_settled_reports_complete_scope() {
+    use flui_protocol::wait::{SettleScope, WaitEnd};
+
+    let run = AppRun::start(Application::new(), Text::new("Ready"));
+    let mut t = Tester::attach_any(run);
+    let outcome = t
+        .connection_mut()
+        .wait(&Condition::Settled, Duration::from_secs(1))
+        .expect("wait succeeded");
+    assert_eq!(outcome.scope, SettleScope::Complete);
+    assert_eq!(outcome.end, WaitEnd::Satisfied);
+    t.finish();
+}
+
+/// In-flight background compute work keeps `wait.settled` unsettled with
+/// `UnsettledReason::Background` (`ClearedBy::Outside`) and `SettleScope::Complete` until the
+/// executor finishes the job and wakes the owner.
+#[test]
+fn app_run_wait_settled_waits_for_in_flight_background_work() {
+    use flui_app::DeterministicExecutors;
+    use flui_protocol::wait::{ClearedBy, SettleScope, UnsettledReason, WaitEnd};
+    use flui_view::LifecycleContextExt as _;
+    use flui_view::background::{BackgroundCapability, BackgroundTask};
+
+    #[derive(Clone, StatefulView)]
+    struct SpawnsWork(Rc<RefCell<Option<BackgroundTask<i32>>>>);
+
+    struct SpawnsWorkState;
+
+    impl StatefulView for SpawnsWork {
+        type State = SpawnsWorkState;
+
+        fn create_state(&self, ctx: &dyn LifecycleContext) -> SpawnsWorkState {
+            let background = ctx
+                .capability::<BackgroundCapability>()
+                .expect("AppRun provides BackgroundCapability");
+            *self.0.borrow_mut() = Some(background.compute(|| 7));
+            SpawnsWorkState
+        }
+    }
+
+    impl ViewState<SpawnsWork> for SpawnsWorkState {
+        fn build(&self, _view: &SpawnsWork, _ctx: &dyn BuildContext) -> impl IntoView {
+            Text::new("Working")
+        }
+    }
+
+    let det = DeterministicExecutors::new();
+    let app = Application::new().config(AppConfig::new().executors(det.host_executors()));
+    let task = Rc::new(RefCell::new(None));
+    let mut t = Tester::attach_any(AppRun::start(app, SpawnsWork(Rc::clone(&task))));
+
+    let blocked = t
+        .connection_mut()
+        .wait(&Condition::Settled, Duration::from_millis(100))
+        .expect("wait returned outcome");
+    assert_eq!(blocked.scope, SettleScope::Complete);
+    assert_eq!(blocked.end, WaitEnd::Unsatisfied);
+    assert!(
+        blocked.unsettled.iter().any(|cause| {
+            cause.reason == UnsettledReason::Background && cause.cleared_by == ClearedBy::Outside
+        }),
+        "expected Background/Outside cause, got {:?}",
+        blocked.unsettled
+    );
+
+    det.run_until_idle();
+    let settled = t
+        .connection_mut()
+        .wait(&Condition::Settled, Duration::from_secs(1))
+        .expect("wait returned outcome");
+    assert_eq!(settled.scope, SettleScope::Complete);
+    assert_eq!(settled.end, WaitEnd::Satisfied);
+    assert_eq!(
+        task.borrow_mut().as_mut().expect("task spawned").poll(),
+        Some(Ok(7))
+    );
+    t.finish();
+}
+
+/// A durable `Application::service` stays on the IO lane for the lifetime of the application and
+/// must not keep `wait.settled` permanently unsettled.
+#[test]
+fn app_run_durable_service_does_not_block_wait_settled() {
+    use flui_app::{ServiceDefinition, ServiceLifetime};
+    use flui_protocol::wait::{SettleScope, WaitEnd};
+
+    let service =
+        ServiceDefinition::new("heartbeat", ServiceLifetime::StopsWithLastWindow, |ctx| {
+            Box::pin(async move {
+                ctx.cancellation().cancelled().await;
+            })
+        });
+    let app = Application::new().config(AppConfig::new().service(service));
+    let mut t = Tester::attach_any(AppRun::start(app, Text::new("Alive")));
+    let outcome = t
+        .connection_mut()
+        .wait(&Condition::Settled, Duration::from_secs(1))
+        .expect("wait succeeded");
+    assert_eq!(outcome.scope, SettleScope::Complete);
+    assert_eq!(outcome.end, WaitEnd::Satisfied);
+    t.finish();
 }
