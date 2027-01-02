@@ -8,7 +8,7 @@ use super::{
 use crate::ids::FocusNodeId;
 use flui_foundation::ShortSort as _;
 use flui_foundation::geometry::Rect;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use std::{
     cmp::Ordering,
@@ -78,7 +78,7 @@ struct GroupSnapshot {
 pub(super) struct GroupOrderSnapshot {
     groups: Vec<GroupSnapshot>,
     group_by_id: FxHashMap<FocusNodeId, usize>,
-    paths: FxHashMap<FocusNodeId, Vec<FocusNodeId>>,
+    paths: FxHashMap<FocusNodeId, smallvec::SmallVec<[FocusNodeId; 4]>>,
 }
 
 impl GroupOrderSnapshot {
@@ -93,7 +93,7 @@ impl GroupOrderSnapshot {
                 })
             })
             .collect();
-        let group_by_id = groups
+        let group_by_id: FxHashMap<FocusNodeId, usize> = groups
             .iter()
             .enumerate()
             .map(|(idx, group)| (group.id, idx))
@@ -101,10 +101,10 @@ impl GroupOrderSnapshot {
         let paths = nodes
             .iter()
             .map(|node| {
-                let mut path: Vec<_> = node
+                let mut path: smallvec::SmallVec<[FocusNodeId; 4]> = node
                     .ancestors()
                     .take_while(|parent| !Rc::ptr_eq(parent, boundary))
-                    .filter(|parent| parent.traversal_group_snapshot().is_some())
+                    .filter(|parent| group_by_id.contains_key(&parent.id()))
                     .map(|parent| parent.id())
                     .collect();
                 path.reverse();
@@ -134,8 +134,16 @@ impl GroupOrderSnapshot {
         cache: &mut GroupOrderCache,
         failure: &mut FocusClosePanic,
     ) {
-        let mut output = Vec::with_capacity(nodes.len());
-        let mut visited = FxHashSet::default();
+        enum Slot {
+            Node(Rc<FocusNode>),
+            Group(usize),
+        }
+
+        // Bucket nodes by their group at `depth` in a single O(N) pass,
+        // preserving the first-seen position of each group and ungrouped node.
+        let mut slots = Vec::with_capacity(nodes.len());
+        let mut buckets: Vec<(FocusNodeId, Vec<Rc<FocusNode>>)> = Vec::new();
+        let mut bucket_index: FxHashMap<FocusNodeId, usize> = FxHashMap::default();
         for node in nodes.iter() {
             let group = self
                 .paths
@@ -143,41 +151,51 @@ impl GroupOrderSnapshot {
                 .and_then(|path| path.get(depth))
                 .copied();
             let Some(id) = group else {
-                output.push(Rc::clone(node));
+                slots.push(Slot::Node(Rc::clone(node)));
                 continue;
             };
-            if !visited.insert(id) {
-                continue;
-            }
-            let mut members: Vec<_> = nodes
-                .iter()
-                .filter(|candidate| {
-                    self.paths
-                        .get(&candidate.id())
-                        .and_then(|path| path.get(depth))
-                        == Some(&id)
-                })
-                .cloned()
-                .collect();
-            if let Some((_, order)) = cache.iter().find(|(cached, _)| *cached == id) {
-                let mut ranks: FxHashMap<FocusNodeId, usize> =
-                    FxHashMap::with_capacity_and_hasher(order.len(), rustc_hash::FxBuildHasher);
-                for (rank, &node_id) in order.iter().enumerate() {
-                    ranks.entry(node_id).or_insert(rank);
-                }
-                members
-                    .sort_short_by_key(|node| ranks.get(&node.id()).copied().unwrap_or(usize::MAX));
+            if let Some(&idx) = bucket_index.get(&id) {
+                buckets[idx].1.push(Rc::clone(node));
             } else {
-                if let Some(&group_idx) = self.group_by_id.get(&id) {
-                    let group = &self.groups[group_idx];
-                    failure.run(|| {
-                        group.config.policy.order(&mut members);
-                    });
-                }
-                self.order_at(&mut members, depth + 1, cache, failure);
-                cache.push((id, members.iter().map(|node| node.id()).collect()));
+                let idx = buckets.len();
+                bucket_index.insert(id, idx);
+                buckets.push((id, vec![Rc::clone(node)]));
+                slots.push(Slot::Group(idx));
             }
-            output.append(&mut members);
+        }
+
+        let mut output = Vec::with_capacity(nodes.len());
+        for slot in slots {
+            match slot {
+                Slot::Node(node) => output.push(node),
+                Slot::Group(idx) => {
+                    let (id, members) = &mut buckets[idx];
+                    let id = *id;
+                    if let Some((_, order)) = cache.iter().find(|(cached, _)| *cached == id) {
+                        let mut ranks: FxHashMap<FocusNodeId, usize> =
+                            FxHashMap::with_capacity_and_hasher(
+                                order.len(),
+                                rustc_hash::FxBuildHasher,
+                            );
+                        for (rank, &node_id) in order.iter().enumerate() {
+                            ranks.entry(node_id).or_insert(rank);
+                        }
+                        members.sort_short_by_key(|node| {
+                            ranks.get(&node.id()).copied().unwrap_or(usize::MAX)
+                        });
+                    } else {
+                        if let Some(&group_idx) = self.group_by_id.get(&id) {
+                            let group = &self.groups[group_idx];
+                            failure.run(|| {
+                                group.config.policy.order(members);
+                            });
+                        }
+                        self.order_at(members, depth + 1, cache, failure);
+                        cache.push((id, members.iter().map(|node| node.id()).collect()));
+                    }
+                    output.append(members);
+                }
+            }
         }
         *nodes = output;
     }

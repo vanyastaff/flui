@@ -16,12 +16,18 @@
 //! contract, not an implementation accident.
 
 use flui_foundation::PresentationId;
+use flui_view::__runtime::GlobalKeyRegistryComposite;
 
 use super::presentation::PresentationState;
 
 /// The insertion-ordered set of presentations one `UiRuntime` owns.
 pub(crate) struct PresentationForest {
     presentations: Vec<PresentationState>,
+    /// Cached composite `GlobalKey` registry spanning every presentation in
+    /// mount order; rebuilt only on structural forest mutations so
+    /// `UiRuntime::enter` is O(1) with zero allocations for multi-presentation
+    /// runtimes.
+    global_keys: GlobalKeyRegistryComposite,
 }
 
 impl std::fmt::Debug for PresentationForest {
@@ -38,13 +44,18 @@ impl PresentationForest {
     }
 
     pub(crate) fn take_all(&mut self) -> Vec<PresentationState> {
-        std::mem::take(&mut self.presentations)
+        let taken = std::mem::take(&mut self.presentations);
+        self.global_keys = GlobalKeyRegistryComposite::assemble(std::iter::empty());
+        taken
     }
     /// Construct a forest holding exactly one presentation — every UI runtime's
     /// starting shape; [`Self::install`] grows it from there.
     pub(crate) fn single(presentation: PresentationState) -> Self {
+        let global_keys =
+            GlobalKeyRegistryComposite::assemble(std::iter::once(presentation.widgets()));
         Self {
             presentations: vec![presentation],
+            global_keys,
         }
     }
 
@@ -63,6 +74,7 @@ impl PresentationForest {
             presentation.widgets().keep_image_of(first.widgets());
         }
         self.presentations.push(presentation);
+        self.rebuild_global_keys();
     }
 
     /// The number of presentations currently installed.
@@ -103,7 +115,22 @@ impl PresentationForest {
     /// UI runtime's own `Drop` still does the latter).
     pub(crate) fn remove(&mut self, id: PresentationId) -> Option<PresentationState> {
         let index = self.presentations.iter().position(|p| p.id() == id)?;
-        Some(self.presentations.remove(index))
+        let removed = self.presentations.remove(index);
+        self.rebuild_global_keys();
+        Some(removed)
+    }
+
+    /// The cached composite `GlobalKey` registry spanning all presentations in
+    /// mount order.
+    #[inline]
+    pub(crate) fn global_keys(&self) -> &GlobalKeyRegistryComposite {
+        &self.global_keys
+    }
+
+    fn rebuild_global_keys(&mut self) {
+        self.global_keys = GlobalKeyRegistryComposite::assemble(
+            self.presentations.iter().map(PresentationState::widgets),
+        );
     }
 
     /// Iterate every presentation in mount (insertion) order.

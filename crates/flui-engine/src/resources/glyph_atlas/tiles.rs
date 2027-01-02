@@ -203,6 +203,11 @@ pub(super) struct Place {
 /// The glyphs of tiles that went, each with the tile it was on.
 pub(super) type Gone<K> = Vec<(TileId, K)>;
 
+/// How many open one-cell tiles a page keeps available for incoming glyphs so
+/// a larger glyph opening a fresh cell does not permanently abandon a
+/// half-empty tile.
+const OPEN_TILES: usize = 4;
+
 /// One glyph page.
 pub(super) struct Page<K> {
     pub(super) bytes_per_texel: u32,
@@ -212,8 +217,8 @@ pub(super) struct Page<K> {
     most: u32,
     grid: Grid,
     tiles: Vec<Option<Tile<K>>>,
-    /// The tile new glyphs go to, and its free room.
-    open: Option<(TileId, Skyline)>,
+    /// The tiles new glyphs go to, and their free room.
+    open: SmallVec<[(TileId, Skyline); OPEN_TILES]>,
     /// What found no room in this frame.
     dropped: DroppedGlyphs,
     /// The draw whose frame dropped a glyph of several cells, and the free
@@ -271,7 +276,7 @@ impl<K: Copy> Page<K> {
             most: (limit / cell).min(MOST_CELLS),
             grid: Grid::EMPTY,
             tiles: Vec::new(),
-            open: None,
+            open: SmallVec::new(),
             dropped: DroppedGlyphs::default(),
             kept: None,
             crowded: None,
@@ -308,13 +313,16 @@ impl<K: Copy> Page<K> {
             .filter_map(|(at, tile)| Some((TileId(at as u8), tile.as_ref()?)))
     }
 
-    /// Every tile, with whether it is the open one.
+    /// Every tile, with whether it is among the open ones.
     pub(super) fn held_mut(&mut self) -> impl Iterator<Item = (bool, &mut Tile<K>)> {
-        let open = self.open.as_ref().map(|(open, _)| *open);
+        let open: SmallVec<[TileId; OPEN_TILES]> = self.open.iter().map(|&(id, _)| id).collect();
         self.tiles
             .iter_mut()
             .enumerate()
-            .filter_map(move |(at, tile)| Some((open == Some(TileId(at as u8)), tile.as_mut()?)))
+            .filter_map(move |(at, tile)| {
+                let id = TileId(at as u8);
+                Some((open.contains(&id), tile.as_mut()?))
+            })
     }
 
     fn tile_mut(&mut self, id: TileId) -> &mut Tile<K> {
@@ -346,8 +354,8 @@ impl<K: Copy> Page<K> {
         let boxed = size.map(|side| side + 2 * BORDER);
         let open = self
             .open
-            .as_mut()
-            .and_then(|(tile, skyline)| Some((*tile, skyline.place(boxed)?)));
+            .iter_mut()
+            .find_map(|(tile, skyline)| Some((*tile, skyline.place(boxed)?)));
         let (tile, corner) = if let Some(found) = open {
             found
         } else {
@@ -364,7 +372,17 @@ impl<K: Copy> Page<K> {
                 let corner = skyline
                     .place(boxed)
                     .expect("BUG: an empty cell holds a glyph of one cell");
-                self.open = Some((tile, skyline));
+                if self.open.len() == OPEN_TILES
+                    && let Some((fullest, _)) =
+                        self.open.iter().enumerate().max_by_key(|(_, (id, _))| {
+                            self.tiles[usize::from(id.0)]
+                                .as_ref()
+                                .map_or(0, |held| held.filled)
+                        })
+                {
+                    self.open.swap_remove(fullest);
+                }
+                self.open.push((tile, skyline));
                 (tile, corner)
             } else {
                 (tile, [0, 0])
@@ -460,9 +478,7 @@ impl<K: Copy> Page<K> {
 
     /// Lets the tile go, with the texels of it that were not sent.
     fn evict(&mut self, id: TileId, gone: &mut Gone<K>) {
-        if self.open.as_ref().is_some_and(|(open, _)| *open == id) {
-            self.open = None;
-        }
+        self.open.retain(|(open, _)| *open != id);
         if let Some(tile) = self.tiles[usize::from(id.0)].take() {
             gone.extend(tile.glyphs.into_iter().map(|glyph| (id, glyph)));
         }
@@ -1396,15 +1412,14 @@ mod tests {
         }
     }
 
-    /// Tiles read whole stay however little is on them: every second one here
-    /// closed over one small glyph, since the next was as large as a cell.
+    /// Tiles read whole stay however little is on them: one tile here holds a
+    /// single 10×10 glyph (`filled = 100 < worth_keeping`) while the remaining
+    /// 15 cells hold cell-sized glyphs to fill the page.
     #[test]
     fn a_tile_read_whole_stays_however_empty() {
         let mut drawn = PageFixture::new(1024);
-        let glyphs: Vec<u32> = [[10, 10], [250, 250]]
-            .into_iter()
-            .cycle()
-            .take(16)
+        let glyphs: Vec<u32> = std::iter::once([10, 10])
+            .chain(std::iter::repeat_n([250, 250], 15))
             .map(|size| drawn.place(size).expect("a cell each"))
             .collect();
         assert_eq!(drawn.page.held().count(), 16, "precondition: a full page");
@@ -1602,5 +1617,29 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Mixed glyph sizes reuse remaining space in recently opened tiles rather
+    /// than permanently abandoning a half-empty tile the moment a larger glyph
+    /// opens the next cell.
+    #[test]
+    fn mixed_glyph_sizes_reuse_open_tiles_without_abandoning_half_empty_cells() {
+        let mut drawn = PageFixture::new(1024);
+        // Each 140x140 glyph opens a new 256x256 cell, leaving >100px along
+        // both axes for smaller glyphs.
+        for _ in 0..3 {
+            assert!(drawn.place([140, 140]).is_some());
+        }
+        // Six 100x100 glyphs pack into the spare room of the three open cells
+        // (at most 3 fit in any single 256x256 cell beside a 140x140 glyph)
+        // without allocating a fourth cell.
+        for _ in 0..6 {
+            assert!(drawn.place([100, 100]).is_some());
+        }
+        let live_tiles = drawn.page.tiles.iter().flatten().count();
+        assert_eq!(
+            live_tiles, 3,
+            "smaller glyphs must pack into the three open cells instead of opening a 4th"
+        );
     }
 }
