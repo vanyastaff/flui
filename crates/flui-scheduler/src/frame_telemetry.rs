@@ -511,10 +511,19 @@ impl FrameHistory {
         if epoch == FrameEpoch::ZERO {
             return None;
         }
-        self.slots
-            .iter_mut()
-            .flatten()
-            .find(|snapshot| snapshot.epoch == epoch)
+        // GPU-time and shown reports arrive for frames 1-3 slots behind `next`,
+        // so walking backwards hits in O(1) hot cache lines instead of sweeping
+        // the entire ~36 KiB ring from index 0.
+        let capacity = self.slots.len();
+        for offset in 1..=capacity {
+            let idx = (self.next + capacity - offset) % capacity;
+            if let Some(snapshot) = &self.slots[idx]
+                && snapshot.epoch == epoch
+            {
+                return self.slots[idx].as_mut();
+            }
+        }
+        None
     }
 
     /// Set the GPU time of the retained snapshot stamped `epoch`, unless it

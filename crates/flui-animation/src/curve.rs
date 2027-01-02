@@ -271,16 +271,12 @@ mod builtin {
     /// Every curve type the crate defines that has value equality; a
     /// combinator is listed when its inner curve is.
     #[derive(Debug, PartialEq)]
-    #[expect(
-        clippy::large_enum_variant,
-        reason = "only ever allocated once, behind the Rc in BuiltinCurve"
-    )]
     pub(super) enum Builtin {
         Linear,
         Decelerate,
         Bounce(Bounce),
         Cubic(Cubic),
-        ThreePointCubic(ThreePointCubic),
+        ThreePointCubic(Box<ThreePointCubic>),
         Elastic(Elastic),
         Steps(Steps),
         PiecewiseLinear(super::PiecewiseLinear),
