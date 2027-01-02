@@ -77,7 +77,7 @@ impl BuiltApp {
         };
         crate::config::sync_app_env_of_project_at(root)?;
         crate::config::project_floors(root)?;
-        let mut build = desktop_build(&selected, false, None);
+        let mut build = desktop_build(&selected, false, None, None);
         let counts_heap = (heap == Heap::Counted)
             .then(|| {
                 selected

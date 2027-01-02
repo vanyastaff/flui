@@ -268,6 +268,11 @@ enum Commands {
         /// without it, unless RUST_LOG hides `flui.mark`
         #[arg(long, conflicts_with = "scene")]
         trail: bool,
+
+        /// Build with FLUI's `heap-count` global allocator so `flui inspect`,
+        /// `perf.read`, and `perf.explain` record live Rust heap bytes (ADR-0603 §3)
+        #[arg(long, conflicts_with = "scene")]
+        heap: bool,
     },
 
     /// Serve a running app to an AI agent over MCP (stdio)
@@ -1150,6 +1155,7 @@ fn main() {
             no_build_overlay,
             register_associations,
             trail,
+            heap,
         } => {
             if scene {
                 let scene_crate = scene_crate
@@ -1177,6 +1183,7 @@ fn main() {
                         agent,
                         for_model,
                         build_overlay: !no_build_overlay,
+                        heap,
                         asks: commands::run::AppAsks {
                             register_associations,
                             trail,

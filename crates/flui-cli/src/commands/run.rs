@@ -87,6 +87,7 @@ pub(crate) fn execute(
         agent,
         for_model,
         build_overlay,
+        heap,
         asks,
     } = options;
     if for_model {
@@ -110,6 +111,20 @@ pub(crate) fn execute(
     }
 
     let selected = application_target()?;
+    let heap_count = if heap {
+        let feature = selected
+            .framework()
+            .heap_count(&selected.built_package().name);
+        if feature.is_none() {
+            ui::warning(
+                "--heap needs a dependency on the `flui` facade (`heap-count` feature); \
+                 heap bytes will not be counted",
+            )?;
+        }
+        feature
+    } else {
+        None
+    };
     let root = std::env::current_dir().context("failed to resolve application directory")?;
     crate::config::sync_app_env_of_project_at(&root)?;
 
@@ -142,7 +157,13 @@ pub(crate) fn execute(
     );
 
     if let Target::IosSimulator(udid) = &target {
-        let result = super::ios::run(udid, release, profile.as_deref(), agent.as_ref());
+        let result = super::ios::run(
+            udid,
+            release,
+            profile.as_deref(),
+            agent.as_ref(),
+            heap_count.as_deref(),
+        );
         ui::emit(
             "run.stop",
             &serde_json::json!({ "interrupted": matches!(result, Err(CliError::Interrupted)) }),
@@ -164,6 +185,7 @@ pub(crate) fn execute(
             agent,
             run_endpoint,
             build_overlay,
+            heap_count,
             asks,
         },
     );
@@ -190,6 +212,8 @@ pub(crate) struct RunOptions {
     /// `--no-build-overlay` turns this off: a debug run on this desktop shows
     /// each rebuild over the running app's windows (`overlay.show_build_status`).
     pub(crate) build_overlay: bool,
+    /// `--heap`: enable FLUI's `heap-count` global allocator (ADR-0603 §3).
+    pub(crate) heap: bool,
     /// What this desktop's application is started with.
     pub(crate) asks: AppAsks,
 }
@@ -213,6 +237,7 @@ struct SessionExtras {
     /// Where an agent asks this run for reloads, named in the session file (ADR-0401).
     run_endpoint: Option<RunEndpoint>,
     build_overlay: bool,
+    heap_count: Option<String>,
     asks: AppAsks,
 }
 
@@ -231,14 +256,17 @@ fn run_session(
         agent,
         run_endpoint,
         build_overlay,
+        heap_count,
         asks,
     } = extras;
     if let Target::Android(device) = target {
-        let mut strategy = AndroidSession::new(device.clone(), release, hot_reload, agent)?;
+        let mut strategy =
+            AndroidSession::new(device.clone(), release, hot_reload, agent, heap_count)?;
         return dev_loop(&mut strategy, run_endpoint);
     }
     if let Target::Browser(browser) = target {
-        let mut strategy = BrowserSession::new(browser.clone(), release, hot_reload, web, agent)?;
+        let mut strategy =
+            BrowserSession::new(browser.clone(), release, hot_reload, web, agent, heap_count)?;
         return dev_loop(&mut strategy, run_endpoint);
     }
     // The application runs on this desktop: refused before it is built when
@@ -249,7 +277,7 @@ fn run_session(
     // built, whichever loop the run then takes.
     let floors = crate::config::project_floors(&root)?;
     let host = crate::build::DesktopBuilder::detect_host_target(&root)?;
-    let build = desktop_build(&selected, release, agent.as_ref());
+    let build = desktop_build(&selected, release, agent.as_ref(), heap_count.as_deref());
     require_one_instance(&root, &host, &selected.built_package(), &build.features)?;
     if !hot_reload {
         return run_once(&build, release, profile, verbose, agent.as_ref(), asks);
@@ -544,6 +572,7 @@ fn desktop_build(
     selected: &crate::build::toolchain::cargo::CargoTarget,
     release: bool,
     agent: Option<&Session>,
+    heap_count: Option<&str>,
 ) -> DesktopBuild {
     let mode = if release {
         crate::build::Profile::Release
@@ -562,6 +591,7 @@ fn desktop_build(
                     .framework()
                     .mode_features(mode, agent.and_then(Session::driver_feature)),
             )
+            .chain(heap_count.map(str::to_owned))
             .collect(),
     }
 }
@@ -1806,6 +1836,7 @@ struct BrowserSession {
     /// after the browser it drives.
     driving: Option<DrivenBrowser>,
     agent: Option<Session>,
+    heap_count: Option<String>,
     /// What the build states in its page, from `flui.toml`; its base path is
     /// the one the dev server serves under.
     page: WebPage,
@@ -1836,6 +1867,7 @@ impl BrowserSession {
         hot_reload: bool,
         options: WebOptions,
         agent: Option<Session>,
+        heap_count: Option<String>,
     ) -> CliResult<Self> {
         if agent.is_some() && !options.open {
             return Err(CliError::Unsupported {
@@ -1856,6 +1888,7 @@ impl BrowserSession {
             built: false,
             driving: None,
             agent,
+            heap_count,
             page,
         })
     }
@@ -1917,6 +1950,7 @@ impl BrowserSession {
             .map(str::to_owned);
         let ctx = BuilderContextBuilder::new(self.root.clone())
             .agent_driver(driver_feature)
+            .heap_count(self.heap_count.clone())
             // The page and the dev server name the same base path.
             .platform(Platform::Web {
                 page: self.page.clone(),
@@ -2105,6 +2139,7 @@ struct AndroidSession {
     /// build) and started with the session's endpoint and token as intent
     /// extras. Dropped after the app is stopped, removing the forward.
     agent: Option<Session>,
+    heap_count: Option<String>,
 }
 
 /// What Android launches: the Activity the generated manifest names.
@@ -2141,6 +2176,7 @@ impl AndroidSession {
         release: bool,
         hot_reload: bool,
         agent: Option<Session>,
+        heap_count: Option<String>,
     ) -> CliResult<Self> {
         let root = std::env::current_dir()?;
         let adb = find_adb()?;
@@ -2155,6 +2191,7 @@ impl AndroidSession {
             package: config.app.id.android_package().to_owned(),
             runtime: tokio::runtime::Runtime::new().context("start the build runtime")?,
             agent,
+            heap_count,
         })
     }
 
@@ -2231,6 +2268,7 @@ impl AndroidSession {
         let ctx = BuilderContextBuilder::new(self.root.clone())
             .floors(floors)
             .agent_driver(driver_feature)
+            .heap_count(self.heap_count.clone())
             .platform(Platform::Android {
                 targets: vec![abi.to_owned()],
             })
@@ -3394,7 +3432,7 @@ mod tests {
         )
         .expect("the binary");
         let selected = super::run_selection(project.path()).expect("the binary cargo runs");
-        let build = super::desktop_build(&selected, false, None);
+        let build = super::desktop_build(&selected, false, None, None);
         assert_eq!(build.features, ["maps", "sync"]);
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         let mut check = std::process::Command::new(cargo);
@@ -3480,11 +3518,24 @@ mod tests {
         };
         let selected = super::run_selection(project.path()).expect("the binary cargo runs");
         let app_id = selected.package_id().repr.clone();
-        let debug = super::desktop_build(&selected, false, None);
+        let debug = super::desktop_build(&selected, false, None, None);
         assert_eq!(
             args(&debug),
             ["--package", app_id.as_str(), "--bin", "app"],
             "the run names the binary the check reads"
+        );
+        let heap = super::desktop_build(&selected, false, None, Some("flui/heap-count"));
+        assert_eq!(
+            args(&heap),
+            [
+                "--package",
+                app_id.as_str(),
+                "--bin",
+                "app",
+                "--features",
+                "flui/heap-count",
+            ],
+            "`flui run --heap` forwards the facade's heap-count feature"
         );
         let plain = super::require_one_instance(
             project.path(),
@@ -3498,7 +3549,7 @@ mod tests {
             "the application that runs is refused for its links: {plain:?}"
         );
         assert_eq!(
-            args(&super::desktop_build(&selected, true, None)),
+            args(&super::desktop_build(&selected, true, None, None)),
             [
                 "--package",
                 app_id.as_str(),
@@ -3515,7 +3566,7 @@ mod tests {
             .expect("an agent session")
             .with_driver_feature("flui/driver".to_owned());
         let selected = super::run_selection(&app).expect("the binary cargo runs");
-        let agent = super::desktop_build(&selected, true, Some(&session));
+        let agent = super::desktop_build(&selected, true, Some(&session), None);
         assert_eq!(
             args(&agent),
             [
@@ -3598,7 +3649,7 @@ mod tests {
             Some("ui/driver")
         );
         assert_eq!(
-            super::desktop_build(&selected, true, None).features,
+            super::desktop_build(&selected, true, None, None).features,
             ["ui/release-max-level-info"]
         );
     }
