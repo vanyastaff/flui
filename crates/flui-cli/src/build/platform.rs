@@ -33,6 +33,10 @@ pub(crate) struct BuilderContext {
     /// The agent's `driver` feature (`flui/driver`, as `--features` takes
     /// it), for an optimized build the agent connects to.
     pub(crate) agent_driver: Option<String>,
+    /// The facade's `heap-count` feature (`flui/heap-count`, as `--features`
+    /// takes it), when `flui run --heap` asks the app to count held Rust heap
+    /// bytes (ADR-0603 §3).
+    pub(crate) heap_count: Option<String>,
     /// How an Apple bundle the build stages is signed, resolved before it
     /// compiles; `None` signs as a project naming no `[signing.apple]` does
     /// (`apple_signing::Plan::unconfigured`).
@@ -62,6 +66,9 @@ impl BuilderContext {
             .collect();
         for feature in framework.mode_features(self.profile, self.agent_driver.as_deref()) {
             args.extend(["--features".to_owned(), feature]);
+        }
+        if let Some(heap) = &self.heap_count {
+            args.extend(["--features".to_owned(), heap.clone()]);
         }
         args
     }
@@ -422,6 +429,25 @@ mod tests {
                 "{profile:?} {driver:?}"
             );
         }
+
+        let with_heap = BuilderContextBuilder::new(std::path::PathBuf::from("app"))
+            .platform(Platform::Desktop { target: None })
+            .target(BuildUnit::DefaultBinary)
+            .profile(Profile::Release)
+            .output_dir(std::path::PathBuf::from("out"))
+            .agent_driver(Some("ui/driver".to_owned()))
+            .heap_count(Some("ui/heap-count".to_owned()))
+            .build();
+        assert_eq!(
+            with_heap.mode_args(&framework),
+            [
+                "--release",
+                "--features",
+                "ui/driver",
+                "--features",
+                "ui/heap-count",
+            ]
+        );
     }
 
     /// A run's mode is the release mode when either flag names cargo's

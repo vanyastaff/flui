@@ -56,6 +56,7 @@ pub(crate) struct BuilderContextBuilder<P = NoPlatform, Pr = NoProfile> {
     bundle: Option<AppBundle>,
     floors: AppFloors,
     agent_driver: Option<String>,
+    heap_count: Option<String>,
 }
 
 // Initial builder creation
@@ -76,6 +77,7 @@ impl BuilderContextBuilder<NoPlatform, NoProfile> {
             bundle: None,
             floors: AppFloors::default(),
             agent_driver: None,
+            heap_count: None,
         }
     }
 }
@@ -97,6 +99,7 @@ impl<Pr> BuilderContextBuilder<NoPlatform, Pr> {
             bundle: self.bundle,
             floors: self.floors,
             agent_driver: self.agent_driver,
+            heap_count: self.heap_count,
         }
     }
 }
@@ -118,6 +121,7 @@ impl<P> BuilderContextBuilder<P, NoProfile> {
             bundle: self.bundle,
             floors: self.floors,
             agent_driver: self.agent_driver,
+            heap_count: self.heap_count,
         }
     }
 }
@@ -157,6 +161,15 @@ impl<P, Pr> BuilderContextBuilder<P, Pr> {
     #[must_use]
     pub(crate) fn agent_driver(mut self, feature: Option<String>) -> Self {
         self.agent_driver = feature;
+        self
+    }
+
+    /// Build with the facade's `heap-count` feature (`<key>/heap-count`, as
+    /// `--features` takes it) so `flui_foundation::heap::held()` reports live
+    /// Rust heap bytes (ADR-0603 §3).
+    #[must_use]
+    pub(crate) fn heap_count(mut self, feature: Option<String>) -> Self {
+        self.heap_count = feature;
         self
     }
 
@@ -200,6 +213,7 @@ impl BuilderContextBuilder<HasPlatform, HasProfile> {
             bundle: self.bundle,
             floors: self.floors,
             agent_driver: self.agent_driver,
+            heap_count: self.heap_count,
             apple_signing: None,
             notary: None,
             guide: None,

@@ -237,11 +237,12 @@ pub(super) fn run(
     release: bool,
     profile: Option<&str>,
     agent: Option<&Session>,
+    heap_count: Option<&str>,
 ) -> CliResult<()> {
     // From here Ctrl-C and `SIGTERM` raise the flag and no longer end the command, whose return
     // removes the session's files and closes `run.start` with `run.stop`.
     let interrupted = crate::interrupt::listen();
-    match build_and_launch(udid, release, profile, agent, interrupted) {
+    match build_and_launch(udid, release, profile, agent, heap_count, interrupted) {
         Ok(()) => Ok(()),
         failed => unless_stopped(failed, interrupted),
     }
@@ -295,12 +296,14 @@ fn application_context(
     triple: &str,
     profile: Profile,
     agent: Option<&Session>,
+    heap_count: Option<&str>,
 ) -> CliResult<BuilderContext> {
     let bundle = configured_bundle(&root)?;
     let floors = crate::config::project_floors(&root)?;
     let mut context = BuilderContextBuilder::new(root)
         .floors(floors)
         .agent_driver(agent.and_then(Session::driver_feature).map(str::to_owned))
+        .heap_count(heap_count.map(str::to_owned))
         .platform(Platform::Ios {
             targets: vec![triple.to_owned()],
         })
@@ -317,6 +320,7 @@ fn build_and_launch(
     release: bool,
     profile: Option<&str>,
     agent: Option<&Session>,
+    heap_count: Option<&str>,
     interrupted: &AtomicBool,
 ) -> CliResult<()> {
     if profile.is_some_and(|profile| !matches!(profile, "dev" | "debug" | "release")) {
@@ -331,6 +335,7 @@ fn build_and_launch(
         &simulator.triple,
         Profile::of_run(release, profile),
         agent,
+        heap_count,
     )?;
     let runtime = tokio::runtime::Runtime::new().context("start build runtime")?;
     let builder = IosBuilder::new();
@@ -545,18 +550,25 @@ mod tests {
         let session = Session::create_unlisted()
             .expect("a session opens")
             .with_driver_feature("flui/driver".to_owned());
-        let built = |agent| {
-            application_context(
+        let built = |agent, heap| {
+            let ctx = application_context(
                 project.path().to_path_buf(),
                 "aarch64-apple-ios-sim",
                 Profile::Release,
                 agent,
+                heap,
             )
-            .expect("a project with no `flui.toml` builds as it is")
-            .agent_driver
+            .expect("a project with no `flui.toml` builds as it is");
+            (ctx.agent_driver, ctx.heap_count)
         };
-        assert_eq!(built(Some(&session)).as_deref(), Some("flui/driver"));
-        assert_eq!(built(None), None);
+        assert_eq!(
+            built(Some(&session), Some("flui/heap-count")),
+            (
+                Some("flui/driver".to_owned()),
+                Some("flui/heap-count".to_owned())
+            )
+        );
+        assert_eq!(built(None, None), (None, None));
     }
 
     /// `simctl terminate` fails for an app that already exited, which asks nothing of anyone; any
