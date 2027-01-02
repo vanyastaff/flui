@@ -18,17 +18,14 @@ use windows::{
         Foundation::{HWND, LPARAM, POINT, RECT, WPARAM},
         Graphics::Gdi::{ClientToScreen, ScreenToClient, UpdateWindow},
         System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
-        UI::{
-            HiDpi::{GetDpiForSystem, GetDpiForWindow},
-            WindowsAndMessaging::{
-                CW_USEDEFAULT, CreateWindowExW, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA,
-                GetClientRect, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
-                IsIconic, IsWindowVisible, IsZoomed, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
-                SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-                SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendNotifyMessageW, SetForegroundWindow,
-                SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, SetWindowTextW, ShowWindow,
-                WM_NULL, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_MAXIMIZE,
-            },
+        UI::WindowsAndMessaging::{
+            CW_USEDEFAULT, CreateWindowExW, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA, GetClientRect,
+            GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+            IsZoomed, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED,
+            SW_SHOWMINIMIZED, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            SWP_NOZORDER, SendNotifyMessageW, SetForegroundWindow, SetWindowLongPtrW,
+            SetWindowPlacement, SetWindowPos, SetWindowTextW, ShowWindow, WM_NULL, WS_CLIPCHILDREN,
+            WS_EX_APPWINDOW, WS_MAXIMIZE,
         },
     },
     core::HSTRING,
@@ -287,6 +284,7 @@ impl WindowsWindow {
                     &opening,
                     owner_hwnd,
                     displays.as_ref(),
+                    &windows.dpi,
                     &windows.system_scale_streak,
                 )
             },
@@ -324,11 +322,11 @@ impl WindowsWindow {
         opening: &flui_platform::OpeningGeometry,
         owner_hwnd: Option<HWND>,
         displays: &dyn crate::owner::windows::HostDisplays,
+        dpi_api: &crate::owner::windows::imports::Win32Dpi,
         system_scale_streak: &std::cell::Cell<crate::display::scale::ScaleStreak>,
     ) -> Result<(HWND, Size<i32>, f64), OpenWindowError> {
         // SAFETY: `GetModuleHandleW(None)` queries the current process image
-        // and takes no pointer arguments — always sound. `GetDpiForSystem`
-        // reads global state, no preconditions. `CreateWindowExW` requires
+        // and takes no pointer arguments. `CreateWindowExW` requires
         // `WINDOW_CLASS_NAME` to already be registered, which
         // `WindowsLoop::try_new` guarantees before any `open_window`
         // call can reach here; `&title` is a live `HSTRING` owned by this
@@ -343,7 +341,7 @@ impl WindowsWindow {
             // nothing borrowed.
             let mut streak = system_scale_streak.get();
             let (system_scale, refused) = streak.read(
-                f64::from(GetDpiForSystem()) / f64::from(USER_DEFAULT_SCREEN_DPI),
+                f64::from(dpi_api.system_dpi()) / f64::from(USER_DEFAULT_SCREEN_DPI),
                 "Win32 system DPI",
             );
             system_scale_streak.set(streak);
@@ -378,6 +376,7 @@ impl WindowsWindow {
             let desktop = displays.snapshot().unwrap_or_else(|_| displays.published());
             let spot = open_spot(opening, &desktop, system_scale, |dpi, content| {
                 outer_size(
+                    dpi_api,
                     style.0,
                     ex_style.0,
                     dpi,
@@ -475,6 +474,12 @@ impl WindowsWindow {
             // A build before Windows 10 20H1 refuses the attribute and draws
             // its own chrome; the window opens either way.
             let _ = super::backdrop::apply_chrome(hwnd, chrome);
+            let has_owner = options.owner.and_then(|id| windows.hwnd_of(id)).is_some();
+            let has_window_app_id = !has_owner
+                && windows
+                    .app_id
+                    .as_ref()
+                    .is_some_and(|app_id| super::app_id::set_window_app_id(hwnd, app_id));
 
             tracing::info!(
                 handle = ?hwnd,
@@ -487,8 +492,10 @@ impl WindowsWindow {
             // Seed observations from the native client, not requested outer
             // bounds. The window, and every hook of its class, reads its
             // scale from this one value.
-            let scale =
-                crate::owner::windows::WindowScale::at_open(GetDpiForWindow(hwnd), scale_factor);
+            let scale = crate::owner::windows::WindowScale::at_open(
+                windows.dpi.window_dpi(hwnd),
+                scale_factor,
+            );
             let scale_factor = scale.ratio();
             let mut client = RECT::default();
             let initial_size = if GetClientRect(hwnd, &raw mut client).is_ok() {
@@ -519,6 +526,7 @@ impl WindowsWindow {
             let capabilities = windows.capabilities();
             let (display, desktop) = super::geometry::window_display(&*displays, hwnd);
             let snapshot = Arc::new(WindowStateCell::open(sample_state(
+                &windows.dpi,
                 hwnd,
                 state.get(),
                 OwnerTracking {
@@ -588,7 +596,8 @@ impl WindowsWindow {
                 super::proc::FOLLOW_DISPLAYS,
                 queue.clone(),
             );
-            let composition = super::native_views::composition_of(hwnd);
+            let composition =
+                super::native_views::composition_of(hwnd, Arc::clone(&windows.layers));
             let views_post = super::proc::WindowPost::new(
                 hwnd,
                 identity,
@@ -653,6 +662,7 @@ impl WindowsWindow {
                 delivery: Rc::clone(&delivery),
                 hooks: Rc::clone(&window_hooks),
                 preferences: Rc::clone(&preferences),
+                dpi: windows.dpi.clone(),
                 scale: scale.clone(),
                 dpi_streak: std::cell::Cell::default(),
                 mode: std::cell::Cell::new(NativeMode::Normal),
@@ -708,6 +718,7 @@ impl WindowsWindow {
                 frames_ground: std::cell::Cell::new(None),
                 standing: std::cell::Cell::default(),
                 chrome_follows_system: std::cell::Cell::new(chrome_follows_system),
+                has_window_app_id: std::cell::Cell::new(has_window_app_id),
             });
             let context_ptr = Box::into_raw(context);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, context_ptr as isize);
@@ -1023,12 +1034,22 @@ impl WindowsWindow {
         // and flag arguments with `None` as the documented no-op z-order
         // handle.
         unsafe {
-            let dpi = GetDpiForWindow(self.hwnd).max(USER_DEFAULT_SCREEN_DPI);
+            let dpi = self
+                .windows
+                .dpi
+                .window_dpi(self.hwnd)
+                .max(USER_DEFAULT_SCREEN_DPI);
             let ex_style = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) as u32;
             if let Some((restore_bounds, restore_style)) = fullscreen {
-                let (width, height) =
-                    outer_size(restore_style, ex_style, dpi, content, app_title_bar)
-                        .map_err(|e| backend_error("AdjustWindowRectExForDpi", e))?;
+                let (width, height) = outer_size(
+                    &self.windows.dpi,
+                    restore_style,
+                    ex_style,
+                    dpi,
+                    content,
+                    app_title_bar,
+                )
+                .map_err(|e| backend_error("AdjustWindowRectExForDpi", e))?;
                 super::proc::with_window_context(self.hwnd, "set_inner_size", |ctx| {
                     ctx.mode.set(ctx.mode.get().with_fullscreen_bounds(Bounds {
                         origin: restore_bounds.origin,
@@ -1044,8 +1065,15 @@ impl WindowsWindow {
                 || placement.showCmd == SW_SHOWMINIMIZED.0 as u32;
             let style = GetWindowLongPtrW(self.hwnd, GWL_STYLE) as u32;
             if away_from_normal {
-                let (width, height) = outer_size(style, ex_style, dpi, content, app_title_bar)
-                    .map_err(|e| backend_error("AdjustWindowRectExForDpi", e))?;
+                let (width, height) = outer_size(
+                    &self.windows.dpi,
+                    style,
+                    ex_style,
+                    dpi,
+                    content,
+                    app_title_bar,
+                )
+                .map_err(|e| backend_error("AdjustWindowRectExForDpi", e))?;
                 placement.rcNormalPosition.right =
                     placement.rcNormalPosition.left.saturating_add(width);
                 placement.rcNormalPosition.bottom =
@@ -1056,8 +1084,15 @@ impl WindowsWindow {
                 self.clamp_restore_rectangle();
                 return Ok(());
             }
-            let (width, height) = outer_size(style, ex_style, dpi, content, app_title_bar)
-                .map_err(|e| backend_error("AdjustWindowRectExForDpi", e))?;
+            let (width, height) = outer_size(
+                &self.windows.dpi,
+                style,
+                ex_style,
+                dpi,
+                content,
+                app_title_bar,
+            )
+            .map_err(|e| backend_error("AdjustWindowRectExForDpi", e))?;
             SetWindowPos(
                 self.hwnd,
                 None,
@@ -1173,16 +1208,23 @@ impl WindowsWindow {
                 ctx.restore_style.set(new);
                 // The frame it returns to changes size: the outer rectangle
                 // follows, so the content it returns to is the one it had.
-                // SAFETY: plain queries of this wrapper's live window.
-                let (dpi, ex_style) = unsafe {
-                    (
-                        GetDpiForWindow(self.hwnd).max(USER_DEFAULT_SCREEN_DPI),
-                        GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) as u32,
-                    )
-                };
+                let dpi = self
+                    .windows
+                    .dpi
+                    .window_dpi(self.hwnd)
+                    .max(USER_DEFAULT_SCREEN_DPI);
+                // SAFETY: plain query of this wrapper's live window.
+                let ex_style = unsafe { GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) as u32 };
                 if let (Ok(was), Ok(now)) = (
-                    outer_size(old, ex_style, dpi, (0, 0), had_app_title_bar),
-                    outer_size(new, ex_style, dpi, (0, 0), app_title_bar),
+                    outer_size(
+                        &self.windows.dpi,
+                        old,
+                        ex_style,
+                        dpi,
+                        (0, 0),
+                        had_app_title_bar,
+                    ),
+                    outer_size(&self.windows.dpi, new, ex_style, dpi, (0, 0), app_title_bar),
                 ) {
                     ctx.mode.set(
                         mode.with_fullscreen_bounds(Bounds {
@@ -1233,12 +1275,22 @@ impl WindowsWindow {
                         .map_err(|e| backend_error("GetClientRect", e))?;
                     let content = (client.right - client.left, client.bottom - client.top);
                     let ex_style = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) as u32;
-                    let dpi = GetDpiForWindow(self.hwnd).max(USER_DEFAULT_SCREEN_DPI);
+                    let dpi = self
+                        .windows
+                        .dpi
+                        .window_dpi(self.hwnd)
+                        .max(USER_DEFAULT_SCREEN_DPI);
                     let normal = !IsZoomed(self.hwnd).as_bool() && !IsIconic(self.hwnd).as_bool();
                     SetWindowLongPtrW(self.hwnd, GWL_STYLE, changed as isize);
-                    let (width, height) =
-                        outer_size(changed, ex_style, dpi, content, app_title_bar)
-                            .map_err(|e| backend_error("AdjustWindowRectExForDpi", e))?;
+                    let (width, height) = outer_size(
+                        &self.windows.dpi,
+                        changed,
+                        ex_style,
+                        dpi,
+                        content,
+                        app_title_bar,
+                    )
+                    .map_err(|e| backend_error("AdjustWindowRectExForDpi", e))?;
                     let mut flags = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
                     if !normal {
                         flags |= SWP_NOSIZE;
@@ -1248,8 +1300,22 @@ impl WindowsWindow {
                     if !normal {
                         // The rectangle the window returns to grows or shrinks by
                         // the change of frame, so restoring it keeps its content.
-                        let was = outer_size(style, ex_style, dpi, (0, 0), had_app_title_bar);
-                        let now = outer_size(changed, ex_style, dpi, (0, 0), app_title_bar);
+                        let was = outer_size(
+                            &self.windows.dpi,
+                            style,
+                            ex_style,
+                            dpi,
+                            (0, 0),
+                            had_app_title_bar,
+                        );
+                        let now = outer_size(
+                            &self.windows.dpi,
+                            changed,
+                            ex_style,
+                            dpi,
+                            (0, 0),
+                            app_title_bar,
+                        );
                         if let (Ok(was), Ok(now), Ok(mut placement)) =
                             (was, now, placement_of(self.hwnd))
                         {
@@ -1365,6 +1431,15 @@ impl WindowsWindow {
     /// Get current scale factor
     pub fn scale_factor(&self) -> f64 {
         self.state.get().scale_factor.get()
+    }
+
+    pub(super) fn dpi_api(&self) -> &crate::owner::windows::imports::Win32Dpi {
+        &self.windows.dpi
+    }
+
+    #[cfg(test)]
+    pub(super) fn layer_composer(&self) -> &Arc<super::layers::LayerComposer> {
+        &self.windows.layers
     }
 
     /// Make the window borderless over its monitor; a fullscreen window stays
@@ -1566,9 +1641,7 @@ impl PlatformWindow for WindowsWindow {
         use flui_platform::{GestureGeometry, PreferenceQueryError};
 
         super::proc::with_window_context_checked(self.hwnd, "gesture geometry", |ctx| {
-            // SAFETY: the checked owner context proves this is the still-live
-            // owned HWND. The scalar DPI getter does not dispatch user code.
-            let dpi = unsafe { GetDpiForWindow(self.hwnd) };
+            let dpi = ctx.dpi.window_dpi(self.hwnd);
             let native = ctx
                 .preferences
                 .mouse_gestures(dpi)?

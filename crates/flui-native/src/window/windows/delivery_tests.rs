@@ -350,3 +350,148 @@ fn a_panic_as_a_menu_goes_still_closes_the_window() {
     assert_eq!(calls.iter().filter(|call| is_release(call)).count(), 2);
     assert!(calls.contains(&HandlerCall::Closed));
 }
+
+/// Re-entrantly reading window state, querying gesture metrics, and applying a window command
+/// inside `state_changed` during a cross-DPI + snap-rectangle `WM_DPICHANGED` transition must not
+/// double-borrow `WindowContext` or lose the target DPI scale.
+#[test]
+#[expect(
+    unsafe_code,
+    reason = "sends synchronous WM_DPICHANGED to an owned test HWND"
+)]
+fn reentrant_state_read_and_command_during_dpi_and_snap_transition() {
+    use flui_foundation::geometry::Size;
+    use flui_platform::{WindowCommand, WindowExtent};
+    use windows::Win32::Foundation::{LPARAM, RECT, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_DPICHANGED};
+
+    let platform = WindowsPlatform::try_new().expect("native platform");
+    let handler = RecordingWindowHandler::new();
+    let initial_size = WindowExtent::try_new(Size::new(400.0, 300.0)).expect("valid extent");
+    let window = platform
+        .open_window(
+            WindowOptions::default()
+                .visible(false)
+                .title("cross-dpi-snap")
+                .size(initial_size),
+            handler.clone(),
+        )
+        .expect("window opens");
+    pump_until(|| false);
+    handler.take_calls();
+
+    let reentrant_reads = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&reentrant_reads);
+    let win_in_cb = std::rc::Rc::downgrade(&window);
+    handler.react_to_state_change(move || {
+        if let Some(win) = win_in_cb.upgrade() {
+            let state = win.state();
+            let scale = state.metrics.map_or(1.0, |metrics| metrics.scale().get());
+            assert!(scale >= 1.0);
+            let _ = win.gesture_geometry().expect("re-entrant gesture geometry");
+            observed.fetch_add(1, Ordering::SeqCst);
+            let target_title = format!("dpi-scale-{scale}");
+            if state.title.as_deref() != Some(target_title.as_str()) {
+                win.admit_and_apply(WindowCommand::SetTitle(target_title))
+                    .expect("re-entrant SetTitle during DPI transition");
+            }
+        }
+    });
+
+    let hwnd = hwnd_of(window.as_ref());
+    for (dpi, snapped) in [
+        (
+            144_u32,
+            RECT {
+                left: 0,
+                top: 0,
+                right: 960,
+                bottom: 1040,
+            },
+        ),
+        (
+            192_u32,
+            RECT {
+                left: 960,
+                top: 0,
+                right: 2880,
+                bottom: 2080,
+            },
+        ),
+    ] {
+        // SAFETY: `hwnd` is owned by this test thread and `snapped` is a stack-local `RECT` valid
+        // for the synchronous `SendMessageW` call.
+        unsafe {
+            SendMessageW(
+                hwnd,
+                WM_DPICHANGED,
+                Some(WPARAM(((dpi << 16) | dpi) as usize)),
+                Some(LPARAM((&raw const snapped) as isize)),
+            );
+        }
+    }
+    pump_until(|| reentrant_reads.load(Ordering::SeqCst) >= 2);
+    assert!(
+        reentrant_reads.load(Ordering::SeqCst) >= 2,
+        "both cross-DPI transitions notified state_changed cleanly"
+    );
+    assert_eq!(window.state().metrics.expect("drawable").scale().get(), 2.0);
+    assert_eq!(window.state().title.as_deref(), Some("dpi-scale-2"));
+    window.close_now();
+}
+
+/// Running a nested Win32 `PeekMessageW` + `DispatchMessageW` pump inside a window handler callback
+/// while new deliveries are queued must neither re-borrow held window state nor strand queued work.
+#[test]
+#[expect(
+    unsafe_code,
+    reason = "pumps a nested Win32 message loop inside a handler callback"
+)]
+fn nested_message_pump_inside_handler_callback_delivers_queued_work_without_reborrowing() {
+    let platform = WindowsPlatform::try_new().expect("native platform");
+    let handler = RecordingWindowHandler::new();
+    let window = platform
+        .open_window(
+            WindowOptions::default().visible(false).title("nested-pump"),
+            handler.clone(),
+        )
+        .expect("window opens");
+    pump_until(|| false);
+    handler.take_calls();
+
+    let nested_entered = Arc::new(AtomicBool::new(false));
+    let nested_delivered = Arc::new(AtomicBool::new(false));
+    let entered = Arc::clone(&nested_entered);
+    let delivered = Arc::clone(&nested_delivered);
+    let win_in_cb = std::rc::Rc::downgrade(&window);
+
+    handler.react_to_state_change(move || {
+        if entered.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if let Some(win) = win_in_cb.upgrade() {
+            let flag = Arc::clone(&delivered);
+            win.delivery().diagnose(move || {
+                flag.store(true, Ordering::SeqCst);
+            });
+            let mut msg = MSG::default();
+            // SAFETY: pumps this thread's own queued Win32 messages re-entrantly, as modal Win32
+            // dialogs and shell operations do.
+            unsafe {
+                while PeekMessageW(&raw mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&raw const msg);
+                    DispatchMessageW(&raw const msg);
+                }
+            }
+        }
+    });
+
+    window.delivery().state_changed_after_read();
+    assert!(
+        pump_until(
+            || nested_entered.load(Ordering::SeqCst) && nested_delivered.load(Ordering::SeqCst)
+        ),
+        "nested pump inside handler callback must complete and drain queued delivery"
+    );
+    window.close_now();
+}

@@ -28,6 +28,7 @@ use crate::owner::OpenWindows;
 use crate::owner::frame_hold::FrameHold;
 use crate::owner::panic_boundary::contain_owner_callback;
 use crate::owner::window_roster::WindowRoster;
+use crate::owner::windows::imports::Win32Dpi;
 use crate::owner::windows::room::HeldPaint;
 use crate::owner::windows::{ClassWindows, WindowsLoop};
 use crate::version::gate::Since;
@@ -54,6 +55,12 @@ pub struct WindowSet {
     /// Whether the build the platform runs on draws a material behind a
     /// window, read once with the platform.
     pub(super) material: Result<Since<SystemBackdrop>, Unsupported>,
+    /// Build-gated Win32 DPI entry points resolved for this platform's build.
+    pub(crate) dpi: Win32Dpi,
+    /// Shared DirectComposition worker multiplexing all window and popup trees of this set.
+    pub(crate) layers: std::sync::Arc<super::layers::LayerComposer>,
+    /// Application identifier stamped onto unpackaged top-level windows, when given at host start.
+    pub(super) app_id: Option<flui_foundation::AppId>,
     /// Why the machine's display tells no window when its frames reached the
     /// screen, read once with the platform; `None` where it tells.
     presentation: Option<CapabilityAbsence>,
@@ -101,12 +108,26 @@ fn display_adapters() -> Vec<DisplayAdapter> {
 impl WindowSet {
     /// No window yet; every window hands out `positions` and draws a material
     /// as `build` allows.
+    #[cfg(test)]
     pub(crate) fn new(positions: WindowPositions<WindowRef>, build: WindowsBuild) -> Self {
+        Self::new_for(positions, build, None)
+    }
+
+    /// No window yet; every window hands out `positions`, draws a material as
+    /// `build` allows, and stamps `app_id` when unpackaged.
+    pub(crate) fn new_for(
+        positions: WindowPositions<WindowRef>,
+        build: WindowsBuild,
+        app_id: Option<flui_foundation::AppId>,
+    ) -> Self {
         Self {
             open: WindowRoster::default(),
             ids: WindowIdMint::new(),
             positions,
             material: material::gate(build),
+            dpi: Win32Dpi::for_build(build),
+            layers: super::layers::LayerComposer::new(),
+            app_id,
             presentation: presentation_absence(&display_adapters()),
             system_scale_streak: std::cell::Cell::default(),
         }
@@ -142,6 +163,9 @@ impl std::fmt::Debug for WindowSet {
             .field("ids", &self.ids)
             .field("positions", &self.positions)
             .field("material", &self.material)
+            .field("dpi", &self.dpi)
+            .field("layers", &self.layers)
+            .field("app_id", &self.app_id)
             .field("presentation", &self.presentation)
             .field("system_scale_streak", &self.system_scale_streak.get())
             .finish()
@@ -219,6 +243,10 @@ impl ClassWindows for WindowSet {
         for window in self.open.walk() {
             contain_owner_callback(move || window.close_window());
         }
+    }
+
+    fn dpi(&self) -> Win32Dpi {
+        self.dpi.clone()
     }
 
     #[cfg(feature = "single-instance")]
@@ -324,10 +352,15 @@ impl crate::host::Window<WindowsLoop> for WindowsWindow {
         windows.capabilities()
     }
 
-    fn frame_inset(_: &WindowsLoop, _: &WindowSet, scale_factor: DevicePixelRatio) -> Size<f64> {
+    fn frame_inset(
+        _: &WindowsLoop,
+        windows: &WindowSet,
+        scale_factor: DevicePixelRatio,
+    ) -> Size<f64> {
         // The outer size of no content: Win32 measures a style's frame with
         // no window to measure.
         match outer_size(
+            &windows.dpi,
             super::proc::frame_style(true, true),
             0,
             dpi_at(scale_factor),
@@ -511,16 +544,14 @@ pub(crate) fn open_spot(
 /// (`app_title_bar`) has neither caption nor top border above its content
 /// (`chrome::outer_extent`).
 pub(crate) fn outer_size(
+    dpi_api: &Win32Dpi,
     style: u32,
     ex_style: u32,
     dpi: u32,
     content: (i32, i32),
     app_title_bar: bool,
 ) -> windows::core::Result<(i32, i32)> {
-    use windows::Win32::UI::{
-        HiDpi::AdjustWindowRectExForDpi,
-        WindowsAndMessaging::{WINDOW_EX_STYLE, WINDOW_STYLE},
-    };
+    use windows::Win32::UI::WindowsAndMessaging::{WINDOW_EX_STYLE, WINDOW_STYLE};
 
     let mut rect = RECT {
         left: 0,
@@ -528,17 +559,13 @@ pub(crate) fn outer_size(
         right: content.0,
         bottom: content.1,
     };
-    // SAFETY: `rect` is a stack local passed as the documented in/out
-    // parameter; the style and DPI are plain values.
-    unsafe {
-        AdjustWindowRectExForDpi(
-            &raw mut rect,
-            WINDOW_STYLE(style),
-            false,
-            WINDOW_EX_STYLE(ex_style),
-            dpi,
-        )?;
-    }
+    dpi_api.adjust_window_rect(
+        &mut rect,
+        WINDOW_STYLE(style),
+        false,
+        WINDOW_EX_STYLE(ex_style),
+        dpi,
+    )?;
     let rect = super::chrome::outer_extent(
         super::chrome::Edges {
             left: rect.left,

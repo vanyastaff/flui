@@ -11,14 +11,15 @@
 //!
 //! What plays is the degradation table's (`haptics::degradation`); the
 //! controller is read on each request, since the pen behind a pointer is the
-//! OS's to change. Its calls go to one worker thread per window, which makes
-//! each at its time and stops a continuous waveform the controller cannot
-//! be given a length for; a newer request replaces what is left of an older
-//! one. The worker's mailbox holds one request, so a request the worker has
-//! not taken yet is replaced unplayed rather than queued behind, and a
-//! waveform reached more than two frames after its time is skipped: a stalled
-//! controller call never leaves a burst of late feedback behind it. No user
-//! code runs on that thread.
+//! OS's to change. Its calls go to one lazy worker thread shared by the owner
+//! thread's windows, which makes each at its time and stops a continuous
+//! waveform the controller cannot be given a length for; a newer request
+//! replaces what is left of an older one, and closing a window stops only a
+//! playback that window submitted. The worker's mailbox holds one request, so a
+//! request the worker has not taken yet is replaced unplayed rather than queued
+//! behind, and a waveform reached more than two frames after its time is
+//! skipped: a stalled controller call never leaves a burst of late feedback
+//! behind it. No user code runs on that thread.
 
 #![expect(
     unsafe_code,
@@ -43,7 +44,7 @@ use super::degradation::{
     PenCommand, PenController, PenWaveform, actuator_for, pen_feedback_step, pen_timeline,
     windows_capabilities, windows_feedback, windows_pattern,
 };
-use crate::owner::windows::WindowRef;
+use crate::owner::windows::{WindowIdentity, WindowRef};
 use flui_platform::haptics::{HapticCapabilities, HapticOutcome, HapticPattern, HapticRequest};
 use flui_platform::{
     HapticFeedback, Unsupported, UnsupportedReason, haptics::PlatformHaptics,
@@ -125,9 +126,13 @@ impl Pen {
         })
     }
 
-    /// `commands` as a playback of this pen, or `None` when one names a
+    /// `commands` as a playback of this pen for `owner`, or `None` when one names a
     /// waveform the pen did not list.
-    fn playback(&self, commands: Vec<PenCommand>) -> Option<Playback<SimpleHapticsController>> {
+    fn playback(
+        &self,
+        owner: WindowIdentity,
+        commands: Vec<PenCommand>,
+    ) -> Option<Playback<SimpleHapticsController>> {
         let calls = commands
             .into_iter()
             .map(|command| {
@@ -155,6 +160,7 @@ impl Pen {
             })
             .collect::<Option<Vec<_>>>()?;
         Some(Playback {
+            owner: Some(owner),
             sink: self.controller.clone(),
             started: Instant::now(),
             calls,
@@ -217,6 +223,7 @@ const LATEST_CALL: Duration = Duration::from_millis(34);
 
 /// A request's calls on one controller, each at its time after `started`.
 struct Playback<S: PenSink> {
+    owner: Option<WindowIdentity>,
     sink: S,
     started: Instant,
     calls: Vec<(Duration, Call<S::Feedback>)>,
@@ -261,18 +268,30 @@ impl<S: PenSink> Playback<S> {
     }
 }
 
+/// A mailbox item that names the window it was submitted for, if any.
+trait OwnedPlayback: Send {
+    fn belongs_to(&self, window: WindowIdentity) -> bool;
+}
+
+impl<S: PenSink> OwnedPlayback for Playback<S> {
+    fn belongs_to(&self, window: WindowIdentity) -> bool {
+        self.owner == Some(window)
+    }
+}
+
 /// The worker's one pending playback. A newer request replaces one the
 /// worker has not taken yet, so requests the owner thread made while the
 /// worker was busy never queue up to play late in a burst: only the newest
 /// is left (ADR-0210 §8). The worker is the one waiter, so `notify_all` wakes
 /// it alone.
-struct Mailbox<P: Send> {
+struct Mailbox<P: OwnedPlayback> {
     slot: CrossThreadMutex<Slot<P>>,
     ready: CrossThreadCondvar,
 }
 
 struct Slot<P> {
     pending: Option<P>,
+    cancelled: Option<WindowIdentity>,
     closed: bool,
 }
 
@@ -280,17 +299,20 @@ struct Slot<P> {
 enum MailboxContents<P> {
     /// The newest playback.
     Newer(P),
+    /// A window closed; stop its active playback if it owns the current one.
+    Cancelled(WindowIdentity),
     /// The wait ran out with nothing new.
     Timeout,
-    /// The window's haptics are gone.
+    /// The shared worker is shutting down.
     Closed,
 }
 
-impl<P: Send> Mailbox<P> {
+impl<P: OwnedPlayback> Mailbox<P> {
     fn new() -> Self {
         Self {
             slot: CrossThreadMutex::new(Slot {
                 pending: None,
+                cancelled: None,
                 closed: false,
             }),
             ready: CrossThreadCondvar::new(),
@@ -304,10 +326,35 @@ impl<P: Send> Mailbox<P> {
         if slot.closed {
             return Err(playback);
         }
+        if slot
+            .cancelled
+            .is_some_and(|cancelled| playback.belongs_to(cancelled))
+        {
+            slot.cancelled = None;
+        }
         let replaced = slot.pending.replace(playback);
         drop(slot);
         self.ready.notify_all();
         Ok(replaced)
+    }
+
+    /// Cancel any pending or active playback submitted by `window` without
+    /// terminating the shared worker thread.
+    fn cancel(&self, window: WindowIdentity) {
+        let mut slot = self.slot.lock();
+        if slot.closed {
+            return;
+        }
+        if slot
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.belongs_to(window))
+        {
+            slot.pending = None;
+        }
+        slot.cancelled = Some(window);
+        drop(slot);
+        self.ready.notify_all();
     }
 
     /// Stop the worker once it has taken what is pending.
@@ -316,10 +363,13 @@ impl<P: Send> Mailbox<P> {
         self.ready.notify_all();
     }
 
-    /// The newest playback, waiting for one until `until` (or for ever).
+    /// The newest playback or cancellation, waiting until `until` (or for ever).
     fn take(&self, until: Option<Instant>) -> MailboxContents<P> {
         let mut slot = self.slot.lock();
         loop {
+            if let Some(window) = slot.cancelled.take() {
+                return MailboxContents::Cancelled(window);
+            }
             if let Some(playback) = slot.pending.take() {
                 return MailboxContents::Newer(playback);
             }
@@ -329,6 +379,9 @@ impl<P: Send> Mailbox<P> {
             match until {
                 Some(until) => {
                     if self.ready.wait_until(&mut slot, until) == WaitEnd::TimedOut {
+                        if let Some(window) = slot.cancelled.take() {
+                            return MailboxContents::Cancelled(window);
+                        }
                         return slot
                             .pending
                             .take()
@@ -382,6 +435,15 @@ fn play<S: PenSink>(mailbox: &Mailbox<Playback<S>>) {
                     older.stop();
                 }
             }
+            MailboxContents::Cancelled(window) => {
+                if current
+                    .as_ref()
+                    .is_some_and(|playing| playing.belongs_to(window))
+                    && let Some(stopped) = current.take()
+                {
+                    stopped.stop();
+                }
+            }
             MailboxContents::Timeout => {}
             MailboxContents::Closed => break,
         }
@@ -399,21 +461,51 @@ fn play<S: PenSink>(mailbox: &Mailbox<Playback<S>>) {
     }
 }
 
+/// Owner-local shared pen haptics worker stored on the host's `WindowClass`, so
+/// opening `N` windows spawns at most one `"flui-pen-haptics"` thread.
+#[derive(Default)]
+pub(crate) struct HapticWorker {
+    mailbox: OnceCell<Option<Arc<Mailbox<Playback<SimpleHapticsController>>>>>,
+}
+
+impl HapticWorker {
+    pub(crate) fn new() -> Rc<Self> {
+        Rc::new(Self::default())
+    }
+
+    fn mailbox(&self) -> Option<&Arc<Mailbox<Playback<SimpleHapticsController>>>> {
+        self.mailbox.get_or_init(spawn_worker).as_ref()
+    }
+
+    fn cancel_if_running(&self, window: WindowIdentity) {
+        if let Some(Some(mailbox)) = self.mailbox.get() {
+            mailbox.cancel(window);
+        }
+    }
+}
+
+impl Drop for HapticWorker {
+    fn drop(&mut self) {
+        if let Some(Some(mailbox)) = self.mailbox.get() {
+            mailbox.close();
+        }
+    }
+}
+
 /// One window's haptic actuator.
 pub struct WindowsHaptics {
     /// The window, reached only on its owner thread and only while its
     /// handle still names it.
     window: WindowRef,
-    /// The worker's mailbox, started on the first playback.
-    worker: OnceCell<Option<Arc<Mailbox<Playback<SimpleHapticsController>>>>>,
+    /// The owner thread's shared worker, started on the first playback.
+    worker: Rc<HapticWorker>,
 }
 
 impl Drop for WindowsHaptics {
     fn drop(&mut self) {
-        // The worker stops what still plays and exits.
-        if let Some(Some(mailbox)) = self.worker.get() {
-            mailbox.close();
-        }
+        // Cancel only playback submitted by this window; the shared worker
+        // stays alive for sibling windows on the same owner thread.
+        self.worker.cancel_if_running(self.window.identity());
     }
 }
 
@@ -434,10 +526,10 @@ impl crate::host::Haptics<WindowRef> for WindowsHaptics {
 
 impl WindowsHaptics {
     pub(crate) fn new(window: WindowRef) -> Rc<Self> {
-        Rc::new(Self {
-            window,
-            worker: OnceCell::new(),
-        })
+        let worker = crate::owner::windows::window_haptics()
+            .and_then(|shared| Rc::downcast::<HapticWorker>(shared).ok())
+            .unwrap_or_default();
+        Rc::new(Self { window, worker })
     }
 
     /// The pointer of the pen `source` names while it is in range of the
@@ -468,10 +560,10 @@ impl WindowsHaptics {
         commands: Vec<PenCommand>,
         outcome: HapticOutcome,
     ) -> HapticOutcome {
-        let Some(playback) = pen.playback(commands) else {
+        let Some(playback) = pen.playback(self.window.identity(), commands) else {
             return NOT_ON_THIS_PEN;
         };
-        let Some(mailbox) = self.worker.get_or_init(spawn_worker) else {
+        let Some(mailbox) = self.worker.mailbox() else {
             return NOT_NOW;
         };
         match mailbox.post(playback) {
@@ -561,6 +653,7 @@ mod tests {
     use crate::window::windows::WindowsWindow;
     use flui_platform::HapticFeedback;
     use flui_platform::{WindowExtent, WindowOptions};
+    use flui_testing::window_commands::AdmitAndApply as _;
 
     /// A window extent of this size.
     fn extent(width: f64, height: f64) -> WindowExtent {
@@ -730,6 +823,7 @@ mod tests {
         release: &Arc<(CrossThreadMutex<bool>, CrossThreadCondvar)>,
     ) -> super::Playback<Stalling> {
         super::Playback {
+            owner: None,
             sink: Stalling {
                 played: Arc::clone(played),
                 release: Arc::clone(release),
@@ -809,5 +903,175 @@ mod tests {
         ]
         .map(|id| id.expect("a known waveform"));
         assert_eq!(ids, [0x1003, 0x1004, 0x1006, 0x1007, 0x1009, 0x100A]);
+    }
+
+    #[test]
+    fn cancelling_one_windows_playback_leaves_another_windows_playback_running() {
+        #[derive(Clone)]
+        struct RecordingSink {
+            events: Arc<CrossThreadMutex<Vec<(u32, bool)>>>,
+        }
+
+        impl super::PenSink for RecordingSink {
+            type Feedback = u32;
+
+            fn call(&self, call: &super::Call<u32>) -> windows_core::Result<()> {
+                match call {
+                    super::Call::Play { feedback, .. } => {
+                        self.events.lock().push((*feedback, true));
+                    }
+                    super::Call::Stop => {
+                        self.events.lock().push((0, false));
+                    }
+                }
+                Ok(())
+            }
+        }
+
+        let source = crate::owner::windows::WindowIdentity::source();
+        let (first_id, ()) = crate::owner::windows::WindowIdentity::admit(source, || ());
+        let (second_id, ()) = crate::owner::windows::WindowIdentity::admit(source, || ());
+
+        let events = Arc::new(CrossThreadMutex::new(Vec::new()));
+        let mailbox = super::spawn_worker::<RecordingSink>().expect("worker starts");
+        mailbox
+            .post(super::Playback {
+                owner: Some(first_id),
+                sink: RecordingSink {
+                    events: Arc::clone(&events),
+                },
+                started: Instant::now(),
+                calls: vec![
+                    (
+                        Duration::ZERO,
+                        super::Call::Play {
+                            feedback: 7,
+                            intensity: None,
+                            length: None,
+                        },
+                    ),
+                    (Duration::from_secs(5), super::Call::Stop),
+                ],
+                next: 0,
+            })
+            .ok()
+            .expect("mailbox open");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while events.lock().is_empty() {
+            assert!(Instant::now() < deadline, "first step did not play");
+            std::thread::yield_now();
+        }
+        // Cancelling `second_id` leaves `first_id`'s active playback untouched.
+        mailbox.cancel(second_id);
+        hold_for(Duration::from_millis(40));
+        assert_eq!(*events.lock(), [(7, true)]);
+
+        // Cancelling `first_id` stops its active playback while keeping the worker alive.
+        mailbox.cancel(first_id);
+        while events.lock().len() < 2 {
+            assert!(Instant::now() < deadline, "owner cancellation did not stop");
+            std::thread::yield_now();
+        }
+        assert_eq!(*events.lock(), [(7, true), (0, false)]);
+        mailbox.close();
+    }
+
+    #[test]
+    fn windows_on_one_owner_thread_share_one_haptic_worker_and_cancel_only_their_own() {
+        #[derive(Clone)]
+        struct RecordingSink {
+            events: Arc<CrossThreadMutex<Vec<(u32, bool)>>>,
+        }
+
+        impl super::PenSink for RecordingSink {
+            type Feedback = u32;
+
+            fn call(&self, call: &super::Call<u32>) -> windows_core::Result<()> {
+                match call {
+                    super::Call::Play { feedback, .. } => {
+                        self.events.lock().push((*feedback, true));
+                    }
+                    super::Call::Stop => {
+                        self.events.lock().push((0, false));
+                    }
+                }
+                Ok(())
+            }
+        }
+
+        let platform = WindowsPlatform::try_new().expect("platform");
+        let w1 = platform
+            .open_window(
+                WindowOptions::default()
+                    .visible(false)
+                    .size(extent(160.0, 120.0)),
+                flui_platform::testing::RecordingWindowHandler::new(),
+            )
+            .expect("w1");
+        let w2 = platform
+            .open_window(
+                WindowOptions::default()
+                    .visible(false)
+                    .size(extent(160.0, 120.0)),
+                flui_platform::testing::RecordingWindowHandler::new(),
+            )
+            .expect("w2");
+        let win32_1 = (&*w1 as &dyn std::any::Any)
+            .downcast_ref::<WindowsWindow>()
+            .expect("Win32");
+        let win32_2 = (&*w2 as &dyn std::any::Any)
+            .downcast_ref::<WindowsWindow>()
+            .expect("Win32");
+        let h1 = super::WindowsHaptics::new(WindowRef::new(win32_1.hwnd(), win32_1.identity));
+        let h2 = super::WindowsHaptics::new(WindowRef::new(win32_2.hwnd(), win32_2.identity));
+        assert!(
+            std::rc::Rc::ptr_eq(&h1.worker, &h2.worker),
+            "windows on one owner thread share one lazy HapticWorker"
+        );
+
+        let events = Arc::new(CrossThreadMutex::new(Vec::new()));
+        let mailbox = super::spawn_worker::<RecordingSink>().expect("worker starts");
+        mailbox
+            .post(super::Playback {
+                owner: Some(win32_1.identity),
+                sink: RecordingSink {
+                    events: Arc::clone(&events),
+                },
+                started: Instant::now(),
+                calls: vec![
+                    (
+                        Duration::ZERO,
+                        super::Call::Play {
+                            feedback: 1,
+                            intensity: None,
+                            length: None,
+                        },
+                    ),
+                    (Duration::from_secs(5), super::Call::Stop),
+                ],
+                next: 0,
+            })
+            .ok()
+            .expect("mailbox open");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while events.lock().is_empty() {
+            assert!(Instant::now() < deadline, "first step did not play");
+            std::thread::yield_now();
+        }
+        // Closing w2 does not stop w1's active continuous playback.
+        mailbox.cancel(win32_2.identity);
+        hold_for(Duration::from_millis(40));
+        assert_eq!(*events.lock(), [(1, true)]);
+
+        // Closing w1 stops w1's active playback without killing the worker.
+        mailbox.cancel(win32_1.identity);
+        while events.lock().len() < 2 {
+            assert!(Instant::now() < deadline, "owner cancellation did not stop");
+            std::thread::yield_now();
+        }
+        assert_eq!(*events.lock(), [(1, true), (0, false)]);
+        mailbox.close();
+        w1.close_now();
+        w2.close_now();
     }
 }

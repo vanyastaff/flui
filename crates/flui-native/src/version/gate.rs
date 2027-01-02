@@ -139,6 +139,31 @@ pub(crate) mod windows {
             write!(formatter, "build {}", self.0)
         }
     }
+
+    /// Per-window and per-DPI `user32.dll` queries (`GetDpiForSystem`, `GetDpiForWindow`,
+    /// `GetSystemMetricsForDpi`, `AdjustWindowRectExForDpi`, `SetThreadDpiAwarenessContext`:
+    /// Windows 10 1607, build 14393). Without them the host queries `GetDeviceCaps`,
+    /// `GetDpiForMonitor`, `GetSystemMetrics` and `AdjustWindowRectEx`, scaling metrics and border
+    /// deltas to the target DPI.
+    #[derive(Debug, Clone, Copy)]
+    pub(crate) struct Dpi1607;
+
+    impl Gate for Dpi1607 {
+        type Version = WindowsBuild;
+        const SINCE: u64 = 14_393;
+    }
+
+    /// Per-Monitor v2 DPI awareness (`SetProcessDpiAwarenessContext` and
+    /// `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`: Windows 10 1703, build 15063). Without them
+    /// the process asks `shcore.dll` for `PROCESS_PER_MONITOR_DPI_AWARE` and a worker thread on
+    /// build 14393 takes `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE`.
+    #[derive(Debug, Clone, Copy)]
+    pub(crate) struct Dpi1703;
+
+    impl Gate for Dpi1703 {
+        type Version = WindowsBuild;
+        const SINCE: u64 = 15_063;
+    }
 }
 
 /// Reading the build the process runs on, with `RtlGetVersion`.
@@ -835,6 +860,7 @@ mod tests {
         VibrationTouchUsage, WindowColorMode,
     };
     use super::testing::row;
+    use super::windows::{Dpi1607, Dpi1703, WindowsBuild};
 
     /// The markers declared here; the NDK's and the displays' are checked beside them
     /// (`owner::android::ndk`, `display::apple`, `display::android`, `display::windows::sample`).
@@ -842,7 +868,20 @@ mod tests {
     fn os_version_gate_table() {
         let api = AndroidApi::from_level;
         let unknown = AndroidApi::UNKNOWN;
+        let build = WindowsBuild::from_number;
         let mut failures = Vec::new();
+        failures.extend(row::<Dpi1607>(
+            "Dpi1607",
+            build(14_392),
+            build(14_393),
+            WindowsBuild::UNKNOWN,
+        ));
+        failures.extend(row::<Dpi1703>(
+            "Dpi1703",
+            build(15_062),
+            build(15_063),
+            WindowsBuild::UNKNOWN,
+        ));
         failures.extend(row::<ContextDisplay>(
             "ContextDisplay",
             api(29),

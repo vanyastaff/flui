@@ -277,6 +277,8 @@ pub(crate) struct WindowContext {
     /// The system preferences: the window's gesture geometry is measured with
     /// them.
     pub(crate) preferences: Rc<dyn OwnerPreferences>,
+    /// Build-gated Win32 DPI entry points resolved for this platform's build.
+    pub(crate) dpi: crate::owner::windows::imports::Win32Dpi,
     /// The window's DPI, for coordinate conversion: the one value the
     /// window's class hooks read too ([`CreatedWindow::scale`]).
     ///
@@ -309,6 +311,9 @@ pub(crate) struct WindowContext {
     /// chose it through `Win32Window::set_dark_mode` or `set_theme`, or opened
     /// with a theme of its own (`Win32WindowOptions::theme`).
     pub chrome_follows_system: std::cell::Cell<bool>,
+    /// Whether `PKEY_AppUserModel_ID` was stamped on this `HWND`'s property
+    /// store and must be cleared during retirement before destruction.
+    pub(crate) has_window_app_id: Cell<bool>,
     /// The owner thread's COM apartment, kept entered until the context is
     /// freed, after its window's `WM_DESTROY` ran every hook's teardown (the
     /// drop target's revoke, the text services' retirement), even when the
@@ -492,7 +497,7 @@ impl WindowContext {
             return self.snapshot.published();
         };
         self.snapshot.read(&self.delivery, || {
-            sample_state(hwnd, record.get(), self.tracking(hwnd))
+            sample_state(&self.dpi, hwnd, record.get(), self.tracking(hwnd))
         })
     }
 
@@ -508,7 +513,7 @@ impl WindowContext {
             return Publication::Unchanged;
         };
         self.snapshot.refresh(&self.delivery, || {
-            sample_state(hwnd, record.get(), self.tracking(hwnd))
+            sample_state(&self.dpi, hwnd, record.get(), self.tracking(hwnd))
         })
     }
 
@@ -589,7 +594,7 @@ impl WindowContext {
             return;
         };
         self.snapshot.publish_report(&self.delivery, || {
-            sample_state(hwnd, record.get(), self.tracking(hwnd))
+            sample_state(&self.dpi, hwnd, record.get(), self.tracking(hwnd))
         });
     }
 
@@ -1383,6 +1388,9 @@ impl WindowProc {
                     if lparam.0 == 0
                         && let Some(ctx) = ctx
                     {
+                        if wparam.0 != 0 && ctx.mode.get().is_fullscreen() {
+                            super::fullscreen::mark_fullscreen_window(hwnd, true);
+                        }
                         ctx.step(hwnd, WindowStep::PlacementChanged);
                     }
                     result
@@ -1610,7 +1618,7 @@ impl WindowProc {
                         edges(proposed_rect),
                         defaulted,
                         maximized.then(|| super::chrome::MaximizedFrame {
-                            frame_overhang: frame_thickness(hwnd),
+                            frame_overhang: frame_thickness(&ctx.dpi, hwnd),
                             auto_hide,
                         }),
                     );
@@ -1650,7 +1658,7 @@ impl WindowProc {
                     let top_band = (ctx.draws_app_title_bar()
                         && style & WS_THICKFRAME.0 != 0
                         && !IsZoomed(hwnd).as_bool())
-                    .then(|| frame_thickness(hwnd));
+                    .then(|| frame_thickness(&ctx.dpi, hwnd));
                     let Ok(regions) = ctx.input_regions.try_borrow() else {
                         return Some(defaulted);
                     };
@@ -1913,16 +1921,13 @@ fn has_caption(hwnd: HWND) -> bool {
 /// How thick the sizing frame of `hwnd` is at its DPI, in device pixels: the
 /// band a window without a top border resizes from, and how far a maximized
 /// window hangs its frame off the monitor.
-fn frame_thickness(hwnd: HWND) -> i32 {
-    use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+fn frame_thickness(dpi_api: &crate::owner::windows::imports::Win32Dpi, hwnd: HWND) -> i32 {
     use windows::Win32::UI::WindowsAndMessaging::{SM_CXPADDEDBORDER, SM_CYFRAME};
 
-    // SAFETY: plain queries of a window's DPI and the system's metrics at it.
-    unsafe {
-        let dpi = GetDpiForWindow(hwnd);
-        GetSystemMetricsForDpi(SM_CYFRAME, dpi)
-            .saturating_add(GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi))
-    }
+    let dpi = dpi_api.window_dpi(hwnd);
+    dpi_api
+        .system_metrics(SM_CYFRAME, dpi)
+        .saturating_add(dpi_api.system_metrics(SM_CXPADDEDBORDER, dpi))
 }
 
 /// A `RECT`'s edges as the frame rules read them.
@@ -1956,7 +1961,12 @@ fn window_text(hwnd: HWND) -> Option<String> {
 ///
 /// Rectangles that, over the window's scale, describe no window cost the
 /// sample its geometry and nothing else.
-pub(crate) fn sample_state(hwnd: HWND, record: WindowRecord, tracking: OwnerTracking) -> Sample {
+pub(crate) fn sample_state(
+    dpi_api: &crate::owner::windows::imports::Win32Dpi,
+    hwnd: HWND,
+    record: WindowRecord,
+    tracking: OwnerTracking,
+) -> Sample {
     let OwnerTracking {
         mode,
         restore_style,
@@ -2045,6 +2055,7 @@ pub(crate) fn sample_state(hwnd: HWND, record: WindowRecord, tracking: OwnerTrac
         &desktop,
         |scale| {
             super::set::outer_size(
+                dpi_api,
                 style,
                 ex_style,
                 super::set::dpi_at(scale),
@@ -2337,18 +2348,20 @@ impl WindowContext {
         if constraints.min.is_none() && constraints.max.is_none() {
             return None;
         }
-        // SAFETY: plain queries of the live window.
-        let (dpi, ex_style) = unsafe {
-            (
-                windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd),
-                GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32,
-            )
-        };
+        let dpi = self.dpi.window_dpi(hwnd);
+        // SAFETY: plain style query of the live window.
+        let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 };
         // The frame the window adds around its content at this DPI, measured
         // for the style given, not the rectangle it has.
-        let (frame_width, frame_height) =
-            super::set::outer_size(style, ex_style, dpi, (0, 0), self.draws_app_title_bar())
-                .unwrap_or((0, 0));
+        let (frame_width, frame_height) = super::set::outer_size(
+            &self.dpi,
+            style,
+            ex_style,
+            dpi,
+            (0, 0),
+            self.draws_app_title_bar(),
+        )
+        .unwrap_or((0, 0));
         // A DPI of zero, which Windows reports for a handle it cannot
         // measure, reads as the base DPI by the hosts' one rule.
         let mut streak = self.scale_streak.get();

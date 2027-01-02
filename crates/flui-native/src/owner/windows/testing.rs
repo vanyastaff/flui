@@ -70,6 +70,7 @@ impl<C: ClassHooks> WindowsHost for QuietHost<C> {
             text: Rc::new(NoTexts),
             chrome: Rc::new(NoChrome),
             accessibility: Rc::new(NoBridges),
+            haptics: Rc::new(()),
             modal_loops: Rc::default(),
             held_paints: Rc::default(),
         }

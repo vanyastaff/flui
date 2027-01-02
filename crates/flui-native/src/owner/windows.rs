@@ -29,6 +29,7 @@ pub(crate) mod com_apartment;
 pub(crate) mod com_state;
 pub(crate) mod control;
 pub(crate) mod deadline_wait;
+pub(crate) mod imports;
 #[cfg(test)]
 mod modal_frame_tests;
 pub(crate) mod modal_loop;
@@ -81,14 +82,11 @@ use windows::{
         Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM},
         Graphics::Gdi::HBRUSH,
         System::LibraryLoader::GetModuleHandleW,
-        UI::{
-            HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
-            WindowsAndMessaging::{
-                CS_OWNDC, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-                HCURSOR, HWND_MESSAGE, IDC_ARROW, LoadCursorW, MSG, PM_REMOVE, PeekMessageW,
-                PostQuitMessage, RegisterClassW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
-                WM_PAINT, WM_QUIT, WNDCLASSW,
-            },
+        UI::WindowsAndMessaging::{
+            CS_OWNDC, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, HCURSOR,
+            HWND_MESSAGE, IDC_ARROW, LoadCursorW, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage,
+            RegisterClassW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_PAINT, WM_QUIT,
+            WNDCLASSW,
         },
     },
     core::{PCWSTR, w},
@@ -159,6 +157,9 @@ pub(crate) struct WindowClass {
     pub(crate) chrome: Rc<dyn WindowChrome>,
     /// The accessibility bridges those hooks keep, as a window opens its own.
     pub(crate) accessibility: Rc<dyn WindowBridges>,
+    /// Shared owner-thread state of the window-level haptic actuators, kept as
+    /// `Any` so `owner` names no feature module (ADR-0151 §10).
+    pub(crate) haptics: Rc<dyn std::any::Any>,
     /// The modal loops running on the thread, which the class's procedure
     /// tells after each message ([`ModalLoops::ran`]); the host's table starts
     /// it empty.
@@ -262,6 +263,43 @@ pub(crate) fn window_chrome() -> Option<Rc<dyn WindowChrome>> {
 /// that host opened on.
 pub(crate) fn window_bridges() -> Option<Rc<dyn WindowBridges>> {
     registered_class(|class| Rc::clone(&class.accessibility))
+}
+
+/// Shared haptic worker state of FLUI's window class on this thread; `None` on
+/// a thread no owner of that host opened on.
+pub(crate) fn window_haptics() -> Option<Rc<dyn std::any::Any>> {
+    registered_class(|class| Rc::clone(&class.haptics))
+}
+
+/// Whether the process runs with an MSIX package identity
+/// (`GetCurrentPackageFullName` != `APPMODEL_ERROR_NO_PACKAGE`).
+pub(crate) fn runs_packaged() -> bool {
+    use windows::Win32::Foundation::APPMODEL_ERROR_NO_PACKAGE;
+    use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
+
+    let mut len = 0_u32;
+    // SAFETY: with no buffer the call only writes the package name length into
+    // the stack-local `len`.
+    let status = unsafe { GetCurrentPackageFullName(&raw mut len, None) };
+    status != APPMODEL_ERROR_NO_PACKAGE
+}
+
+/// Set the explicit process `AppUserModelID` when running unpackaged, so
+/// taskbar grouping, Jump Lists and shell notifications share the application's
+/// identity before the first window opens.
+pub(crate) fn set_process_app_id(app_id: &flui_foundation::AppId) {
+    use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+    use windows::core::HSTRING;
+
+    if runs_packaged() {
+        return;
+    }
+    let id = HSTRING::from(app_id.as_str());
+    // SAFETY: `id` is a live NUL-terminated UTF-16 string owned by this frame;
+    // `SetCurrentProcessExplicitAppUserModelID` copies it before returning.
+    if let Err(error) = unsafe { SetCurrentProcessExplicitAppUserModelID(&id) } {
+        tracing::debug!(%error, app_id = app_id.as_str(), "process AppUserModelID was not set");
+    }
 }
 
 /// The accessibility bridges of the windows of FLUI's class, which the hook
@@ -595,6 +633,11 @@ pub(crate) trait ClassWindows: OpenWindows + std::fmt::Debug {
     /// The loop ends: lets go of every open window's handler, then closes each window. No
     /// handler hears `closed`, which only a close delivers.
     fn release(&self);
+
+    /// The build-gated Win32 DPI entry points shared by this platform's windows and owner.
+    fn dpi(&self) -> imports::Win32Dpi {
+        imports::Win32Dpi::for_build(crate::version::gate::windows::WindowsBuild::read())
+    }
 
     /// Whether any window is shown: a launch another process forwarded that
     /// opens nothing asks an application that shows none to reopen.
@@ -1172,17 +1215,13 @@ impl WindowsLoop {
             message: format!("Failed to initialize COM: {hr:?}"),
         })?;
 
-        // SAFETY: `SetProcessDpiAwarenessContext` takes a constant by value,
-        // no pointer arguments; failure (already set, or an OS predating
-        // per-monitor-v2 awareness) is expected and non-fatal, hence the
-        // discarded result.
-        //
-        // Set DPI awareness to per-monitor v2 (best quality)
-        // Ignore errors - this can fail if already set or on older Windows
+        // Ask for Per-Monitor v2 DPI awareness where the running build supports it
+        // (1703+), or Per-Monitor awareness on earlier Windows 10 releases.
+        windows.dpi().enable_process_per_monitor_dpi();
+        // SAFETY: `EnableMouseInPointer` takes a `BOOL` by value and is idempotent
+        // for the same value; a host that already fixed it to false keeps the legacy
+        // mouse route.
         unsafe {
-            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-            // This native process setting is idempotent for the same value.
-            // A host that already fixed it to false keeps the legacy mouse route.
             if let Err(error) = windows::Win32::UI::Input::Pointer::EnableMouseInPointer(true) {
                 tracing::debug!(%error, "mouse pointer messages unavailable; retaining mouse messages");
             }

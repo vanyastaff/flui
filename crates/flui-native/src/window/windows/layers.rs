@@ -8,7 +8,9 @@
 //! ```
 
 use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
-use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 
@@ -18,6 +20,7 @@ use flui_foundation::sync::CrossThreadMutex;
 use flui_painting::styling::OpaqueColor;
 use flui_platform::native_view::{FramePlaces, NativeViewPlacement, NativeViewPlaces};
 use flui_platform::{CompositionSurface, SurfaceLayers};
+use rustc_hash::FxHashMap;
 use windows::Win32::Foundation::{HANDLE, HWND};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::DirectComposition::{
@@ -30,14 +33,96 @@ use windows_numerics::Matrix3x2;
 
 use super::backing::Backing;
 
+/// Shared DirectComposition worker of one [`WindowSet`](super::set::WindowSet): starts at most one
+/// `"flui-window-layers"` thread and one handle-only `IDCompositionDevice`, multiplexing every
+/// window and popup tree by a unique slot id so COM interfaces stay off `!Send` cross-thread locks
+/// (ADR-0323 §3, ADR-0500 §1).
+pub(crate) struct LayerComposer {
+    next_slot: AtomicU64,
+    composer: CrossThreadMutex<Option<Composer>>,
+    #[cfg(test)]
+    spawns: AtomicUsize,
+}
+
+impl Default for LayerComposer {
+    fn default() -> Self {
+        Self {
+            next_slot: AtomicU64::new(1),
+            composer: CrossThreadMutex::new(None),
+            #[cfg(test)]
+            spawns: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl std::fmt::Debug for LayerComposer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LayerComposer").finish_non_exhaustive()
+    }
+}
+
+impl LayerComposer {
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    fn mint_slot(&self) -> u64 {
+        self.next_slot.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn ask(&self, slot: u64, hwnd: isize, work: Work) -> std::io::Result<()> {
+        let mut composer = self.composer.lock();
+        let composer = match &mut *composer {
+            Some(composer) => composer,
+            none => {
+                let started = Composer::start()?;
+                #[cfg(test)]
+                self.spawns.fetch_add(1, Ordering::SeqCst);
+                none.insert(started)
+            }
+        };
+        composer
+            .asked
+            .send(Envelope { slot, hwnd, work })
+            .map_err(|_| ended())
+    }
+
+    fn retire_if_running(&self, slot: u64) {
+        let composer = self.composer.lock();
+        if let Some(composer) = composer.as_ref() {
+            let _ = composer.asked.send(Envelope {
+                slot,
+                hwnd: 0,
+                work: Work::Retire,
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn spawn_count_for_test(&self) -> usize {
+        self.spawns.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for LayerComposer {
+    fn drop(&mut self) {
+        if let Some(Composer { asked, thread }) = self.composer.get_mut().take() {
+            drop(asked);
+            let _ = thread.join();
+        }
+    }
+}
+
 /// The composition of one window, from its first layer or native view until the window is gone.
 ///
 /// What presents and the window's owner both change it, and its COM interfaces are not `Send`, so
-/// they live on a thread of its own, which sleeps but for the moment something is shown.
+/// they live on the window set's shared [`LayerComposer`] thread, which sleeps except while a
+/// frame or native view changes.
 pub(crate) struct Composition {
+    slot: u64,
     hwnd: isize,
     places: Arc<NativeViewPlaces>,
-    composer: CrossThreadMutex<Option<Composer>>,
+    composer: Arc<LayerComposer>,
     /// The window shows the tree.
     is_shown: AtomicBool,
 }
@@ -51,16 +136,24 @@ impl std::fmt::Debug for Composition {
 }
 
 struct Composer {
-    asked: mpsc::Sender<Work>,
+    asked: mpsc::Sender<Envelope>,
     thread: JoinHandle<()>,
 }
 
-/// What the composer does, in the order it is asked.
+struct Envelope {
+    slot: u64,
+    hwnd: isize,
+    work: Work,
+}
+
+/// What the composer does for one window slot, in the order it is asked.
 enum Work {
     /// The window shows the tree from now on.
     Open(mpsc::Sender<std::io::Result<()>>),
     /// It shows none.
     Close(mpsc::Sender<()>),
+    /// The window's `Composition` dropped; release its visuals and target.
+    Retire,
     /// The window shows this layer, and the views where its frame has them.
     Show(OwnedHandle, Option<FramePlaces>, mpsc::Sender<bool>),
     /// The views stand where the frame on the screen has them.
@@ -110,14 +203,24 @@ impl Drop for HandedVisual {
 }
 
 impl Composition {
-    /// The composition of `hwnd`, whose native views `places` knows.
-    pub(crate) fn new(hwnd: HWND, places: Arc<NativeViewPlaces>) -> Arc<Self> {
+    /// The composition of `hwnd`, whose native views `places` knows, served by `composer`.
+    pub(crate) fn new(
+        hwnd: HWND,
+        places: Arc<NativeViewPlaces>,
+        composer: Arc<LayerComposer>,
+    ) -> Arc<Self> {
+        let slot = composer.mint_slot();
         Arc::new(Self {
+            slot,
             hwnd: hwnd.0 as isize,
             places,
-            composer: CrossThreadMutex::new(None),
+            composer,
             is_shown: AtomicBool::new(false),
         })
+    }
+
+    pub(crate) fn composer(&self) -> &Arc<LayerComposer> {
+        &self.composer
     }
 
     pub(crate) fn places(&self) -> &Arc<NativeViewPlaces> {
@@ -170,12 +273,7 @@ impl Composition {
     }
 
     fn ask(&self, work: Work) -> std::io::Result<()> {
-        let mut composer = self.composer.lock();
-        let composer = match &mut *composer {
-            Some(composer) => composer,
-            none => none.insert(Composer::start(self.hwnd)?),
-        };
-        composer.asked.send(work).map_err(|_| ended())
+        self.composer.ask(self.slot, self.hwnd, work)
     }
 }
 
@@ -185,31 +283,51 @@ fn ended() -> std::io::Error {
 
 impl Drop for Composition {
     fn drop(&mut self) {
-        if let Some(Composer { asked, thread }) = self.composer.get_mut().take() {
-            drop(asked);
-            let _ = thread.join();
-        }
+        self.composer.retire_if_running(self.slot);
     }
 }
 
 impl Composer {
-    fn start(window: isize) -> std::io::Result<Self> {
+    fn start() -> std::io::Result<Self> {
         let (asked, work) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("flui-window-layers".into())
-            .spawn(move || compose(HWND(window as *mut _), &work))?;
+            .spawn(move || compose(&work))?;
         Ok(Self { asked, thread })
     }
 }
 
-/// Does `work` until nobody is left to ask for more.
-fn compose(hwnd: HWND, work: &mpsc::Receiver<Work>) {
-    let mut stage: Option<Stage> = None;
-    for work in work {
-        let ready = match &mut stage {
-            Some(stage) => Ok(stage),
-            none => Stage::new().map(|stage| none.insert(stage)),
-        };
+fn stage_for<'a>(
+    device: &mut Option<IDCompositionDevice>,
+    stages: &'a mut FxHashMap<u64, Stage>,
+    slot: u64,
+) -> windows::core::Result<&'a mut Stage> {
+    let dev = match device {
+        Some(dev) => dev,
+        none => none.insert(device_of_handles()?),
+    };
+    match stages.entry(slot) {
+        std::collections::hash_map::Entry::Occupied(entry) => Ok(entry.into_mut()),
+        std::collections::hash_map::Entry::Vacant(entry) => {
+            Ok(entry.insert(Stage::with_device(dev)?))
+        }
+    }
+}
+
+/// Multiplexes every window's composition tree on one handle-only `IDCompositionDevice` until the
+/// owning [`LayerComposer`] drops.
+fn compose(work: &mpsc::Receiver<Envelope>) {
+    let mut device: Option<IDCompositionDevice> = None;
+    let mut stages: FxHashMap<u64, Stage> = FxHashMap::default();
+    for Envelope { slot, hwnd, work } in work {
+        if matches!(work, Work::Retire) {
+            if let Some(mut stage) = stages.remove(&slot) {
+                let _ = stage.close();
+            }
+            continue;
+        }
+        let hwnd = HWND(hwnd as *mut _);
+        let ready = stage_for(&mut device, &mut stages, slot);
         let stage = match ready {
             Ok(stage) => stage,
             Err(error) => {
@@ -221,6 +339,7 @@ fn compose(hwnd: HWND, work: &mpsc::Receiver<Work>) {
             }
         };
         let done = match work {
+            Work::Retire => unreachable!("handled before stage lookup"),
             Work::Open(answer) => {
                 let _ = answer.send(stage.open(hwnd).map_err(Into::into));
                 Ok(())
@@ -333,13 +452,12 @@ pub(super) fn device_of_handles() -> windows::core::Result<IDCompositionDevice> 
 }
 
 impl Stage {
-    fn new() -> windows::core::Result<Self> {
-        let device = device_of_handles()?;
-        // SAFETY: a call on the device made above.
+    fn with_device(device: &IDCompositionDevice) -> windows::core::Result<Self> {
+        // SAFETY: a call on the live handle-only device owned by this worker thread.
         unsafe {
             Ok(Self {
                 views: device.CreateVisual()?,
-                device,
+                device: device.clone(),
                 shown_view: None,
                 held: Vec::new(),
                 standing: Vec::new(),
@@ -613,5 +731,137 @@ mod tests {
         }
         window.close_now();
         assert!(target.layers().is_none(), "the window is closed");
+    }
+
+    /// Multiple windows on one platform share one `"flui-window-layers"` worker thread while
+    /// keeping independent composition trees and retiring each window's tree when it closes.
+    #[test]
+    fn multiple_windows_share_one_layer_composer_thread() {
+        let platform = crate::WindowsPlatform::try_new().expect("platform");
+        let open = |title: &str| {
+            platform
+                .open_window(
+                    WindowOptions::default().title(title).visible(false),
+                    RecordingWindowHandler::new(),
+                )
+                .expect("a Win32 window opens")
+        };
+        let w1 = open("layers-shared-1");
+        let w2 = open("layers-shared-2");
+        let w3 = open("layers-shared-3");
+        let composer = std::sync::Arc::clone(
+            (&*w1 as &dyn std::any::Any)
+                .downcast_ref::<crate::window::windows::WindowsWindow>()
+                .expect("Win32 window")
+                .layer_composer(),
+        );
+        assert_eq!(composer.spawn_count_for_test(), 0);
+
+        let mut l1 = w1.surface_target().layers().expect("w1 layers");
+        let mut l2 = w2.surface_target().layers().expect("w2 layers");
+        let mut l3 = w3.surface_target().layers().expect("w3 layers");
+
+        let s1 = l1.add().expect("s1");
+        let s2 = l2.add().expect("s2");
+        let s3 = l3.add().expect("s3");
+        assert!(l1.show(&s1));
+        assert!(l2.show(&s2));
+        assert!(l3.show(&s3));
+        assert_eq!(
+            composer.spawn_count_for_test(),
+            1,
+            "all windows of one WindowSet share one DirectComposition worker thread"
+        );
+
+        drop(l1);
+        w1.close_now();
+        // Remaining windows continue presenting over the shared worker.
+        assert!(l2.show(&s2));
+        assert!(l3.show(&s3));
+        assert_eq!(composer.spawn_count_for_test(), 1);
+
+        drop((l2, l3));
+        w2.close_now();
+        w3.close_now();
+    }
+
+    #[test]
+    fn layer_composer_multiplexes_three_live_hwnds_on_one_worker_thread() {
+        use flui_platform::SurfaceLayers as _;
+        use flui_platform::native_view::{NativeViewLayer, NativeViewPlaces, NativeViewTransforms};
+        use std::sync::Arc;
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CW_USEDEFAULT, CreateWindowExW, DestroyWindow, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
+        };
+        use windows::core::w;
+
+        let composer = super::LayerComposer::new();
+        assert_eq!(composer.spawn_count_for_test(), 0);
+
+        let make_hwnd = || {
+            // SAFETY: creates a hidden top-level `STATIC` window on this test thread without
+            // calling `dwmapi.dll`.
+            unsafe {
+                let hinstance = GetModuleHandleW(None).expect("module handle");
+                CreateWindowExW(
+                    WS_EX_APPWINDOW,
+                    w!("STATIC"),
+                    w!("flui-dcomp-mux"),
+                    WS_OVERLAPPEDWINDOW,
+                    CW_USEDEFAULT,
+                    CW_USEDEFAULT,
+                    240,
+                    160,
+                    None,
+                    None,
+                    Some(hinstance.into()),
+                    None,
+                )
+                .expect("create hidden HWND")
+            }
+        };
+        let make_comp = |hwnd| {
+            let layer = NativeViewLayer::new(NativeViewTransforms::Affine);
+            super::Composition::new(
+                hwnd,
+                Arc::new(NativeViewPlaces::new(layer)),
+                Arc::clone(&composer),
+            )
+        };
+
+        let (h1, h2, h3) = (make_hwnd(), make_hwnd(), make_hwnd());
+        let (c1, c2, c3) = (make_comp(h1), make_comp(h2), make_comp(h3));
+
+        let mut l1 = c1.layers().expect("h1 layers");
+        let mut l2 = c2.layers().expect("h2 layers");
+        let mut l3 = c3.layers().expect("h3 layers");
+        let s1 = l1.add().expect("s1");
+        let s2 = l2.add().expect("s2");
+        let s3 = l3.add().expect("s3");
+        assert!(l1.show(&s1));
+        assert!(l2.show(&s2));
+        assert!(l3.show(&s3));
+        assert_eq!(
+            composer.spawn_count_for_test(),
+            1,
+            "three live HWNDs share one DirectComposition worker thread and device"
+        );
+
+        // Retiring c1 leaves c2 and c3 composing on the shared worker.
+        drop(l1);
+        drop(c1);
+        // SAFETY: destroys h1 created on this thread.
+        unsafe { DestroyWindow(h1) }.expect("destroy h1");
+        assert!(l2.show(&s2));
+        assert!(l3.show(&s3));
+        assert_eq!(composer.spawn_count_for_test(), 1);
+
+        drop((l2, l3, c2, c3));
+        // SAFETY: destroys h2 and h3 created on this thread.
+        unsafe {
+            DestroyWindow(h2).expect("destroy h2");
+            DestroyWindow(h3).expect("destroy h3");
+        }
     }
 }

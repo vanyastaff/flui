@@ -29,7 +29,6 @@ use windows::Win32::Graphics::Gdi::{COLOR_WINDOWTEXT, GetSysColor};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
-use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS,
@@ -43,7 +42,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MENU_ITEM_STATE, MENU_ITEM_TYPE, MENUITEMINFOW, MFS_CHECKED, MFS_DEFAULT, MFS_DISABLED,
     MFT_RADIOCHECK, MFT_SEPARATOR, MFT_STRING, MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING,
     MIIM_SUBMENU, MSG, MSGFLT_ALLOW, PostMessageW, PostQuitMessage, RegisterClassExW,
-    RegisterWindowMessageW, SM_CXSMICON, SM_MENUDROPALIGNMENT, SPI_GETHIGHCONTRAST,
+    RegisterWindowMessageW, SM_MENUDROPALIGNMENT, SPI_GETHIGHCONTRAST,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
     SystemParametersInfoW, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN,
     TPM_RIGHTBUTTON, TPMPARAMS, TrackPopupMenuEx, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY,
@@ -485,9 +484,7 @@ impl Shell for TaskbarShell {
     fn look(&self) -> Look {
         // SAFETY: a literal class name; no window of it is an error.
         let taskbar = unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.unwrap_or(self.window);
-        // SAFETY: plain values. A window that is gone has a scale of 0, for which
-        // the size is 0.
-        let side = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForWindow(taskbar)) };
+        let side = super::dpi::small_icon_side(taskbar);
         Look {
             side: (u16::try_from(side).ok())
                 .filter(|side| *side > 0)

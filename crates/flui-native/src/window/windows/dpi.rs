@@ -167,7 +167,8 @@ impl WindowContext {
         let framed = |dpi: u32| {
             let ratio = crate::owner::windows::WindowDpi::try_new(dpi)?.ratio();
             let (width, height) =
-                super::set::outer_size(style, ex_style, dpi, (0, 0), app_title_bar).ok()?;
+                super::set::outer_size(&self.dpi, style, ex_style, dpi, (0, 0), app_title_bar)
+                    .ok()?;
             Some(FramedScale {
                 ratio,
                 frame: super::limits::PixelSize::new(width, height),

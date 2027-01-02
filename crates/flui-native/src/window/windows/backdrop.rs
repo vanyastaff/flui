@@ -34,7 +34,6 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::Controls::MARGINS;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::core::w;
 
 use super::WindowsWindow;
@@ -605,9 +604,7 @@ impl Win32Window<'_> {
     /// The window is closed.
     pub fn dpi(self) -> Result<u32, Win32WindowError> {
         let hwnd = self.live()?;
-        // SAFETY: takes the live handle by value; `0` means it names no
-        // window, which `live` ruled out unless it closed in between.
-        match unsafe { GetDpiForWindow(hwnd) } {
+        match self.0.dpi_api().window_dpi(hwnd) {
             0 => Err(Win32WindowError::CLOSED),
             dpi => Ok(dpi),
         }
