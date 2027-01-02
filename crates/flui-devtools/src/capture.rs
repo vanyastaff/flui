@@ -345,13 +345,15 @@ struct RetainedRings {
 
 impl RetainedRings {
     fn touch(&mut self, key: Option<UiRuntimeId>) -> &mut Ring {
-        if let Some(pos) = self.order.iter().position(|existing| *existing == key) {
-            self.order.remove(pos);
-        }
-        self.order.push_back(key);
-        while self.order.len() > MAX_RETAINED_RUNTIMES {
-            if let Some(evicted) = self.order.pop_front() {
-                self.map.remove(&evicted);
+        if self.order.back() != Some(&key) {
+            if let Some(pos) = self.order.iter().position(|existing| *existing == key) {
+                self.order.remove(pos);
+            }
+            self.order.push_back(key);
+            while self.order.len() > MAX_RETAINED_RUNTIMES {
+                if let Some(evicted) = self.order.pop_front() {
+                    self.map.remove(&evicted);
+                }
             }
         }
         self.map.entry(key).or_default()
@@ -365,7 +367,9 @@ impl RetainedRings {
         if !self.map.contains_key(&key) {
             return None;
         }
-        if let Some(pos) = self.order.iter().position(|existing| *existing == key) {
+        if self.order.back() != Some(&key)
+            && let Some(pos) = self.order.iter().position(|existing| *existing == key)
+        {
             self.order.remove(pos);
             self.order.push_back(key);
         }
@@ -752,13 +756,13 @@ impl Capture {
         }
         // Cloned out so a sink that reads the capture, adds a sink or removes one does not
         // deadlock, and so a removal during this delivery leaves it as it started.
-        let sinks: Vec<FrameSink> = self
-            .shared
-            .sinks
-            .lock()
-            .iter()
-            .map(|(_, sink)| Arc::clone(sink))
-            .collect();
+        let sinks: Vec<FrameSink> = {
+            let guard = self.shared.sinks.lock();
+            if guard.is_empty() {
+                return;
+            }
+            guard.iter().map(|(_, sink)| Arc::clone(sink)).collect()
+        };
         deliver(self, sinks, &frame);
     }
 }
@@ -785,18 +789,30 @@ struct FinishedPhase {
     thread: ThreadId,
 }
 
-/// A phase or segment span's outermost entered visit, parked in its extensions.
-struct SpanVisit {
-    start: Instant,
-    thread: ThreadId,
-    entries: usize,
+/// A phase or segment span's visit state, parked in its extensions.
+enum SpanVisit {
+    /// Outermost entered visit still running.
+    Open {
+        start: Instant,
+        thread: ThreadId,
+        entries: usize,
+    },
+    /// Measurement is over; entering a retained clone again cannot restart it.
+    Closed,
+}
+
+impl SpanVisit {
+    const fn is_open(&self) -> bool {
+        matches!(self, Self::Open { .. })
+    }
+
+    const fn is_closed(&self) -> bool {
+        matches!(self, Self::Closed)
+    }
 }
 
 /// The presentation a segment span was opened for.
 struct SegmentPresentation(Option<u64>);
-
-/// A span whose measurement is over; entering a retained clone again cannot restart it.
-struct ClosedSpan;
 
 /// Reads the `u64` fields the layer cares about.
 #[derive(Default)]
@@ -843,8 +859,13 @@ impl std::fmt::Debug for CaptureLayer {
 /// One value per capture, kept in a span's extensions.
 ///
 /// A span's extensions hold one value per type, and two capture layers on one registry see the
-/// same spans, so each layer's state is filed under the capture that owns it.
-struct Slots<T>(Vec<(CaptureId, T)>);
+/// same spans, so each layer's state is filed under the capture that owns it. Single-capture
+/// sessions store their entry inline without allocating a heap `Vec`.
+enum Slots<T> {
+    Empty,
+    One(CaptureId, T),
+    Many(Vec<(CaptureId, T)>),
+}
 
 fn slot_has<'a, T, S>(span: &SpanRef<'a, S>, owner: CaptureId) -> bool
 where
@@ -864,12 +885,14 @@ where
     S: LookupSpan<'a>,
 {
     let extensions = span.extensions();
-    let slots = extensions.get::<Slots<T>>()?;
-    slots
-        .0
-        .iter()
-        .find(|(slot_owner, _)| *slot_owner == owner)
-        .map(|(_, value)| read(value))
+    match extensions.get::<Slots<T>>()? {
+        Slots::Empty => None,
+        Slots::One(slot_owner, value) => (*slot_owner == owner).then(|| read(value)),
+        Slots::Many(list) => list
+            .iter()
+            .find(|(slot_owner, _)| *slot_owner == owner)
+            .map(|(_, value)| read(value)),
+    }
 }
 
 fn slot_modify<'a, T, R, S>(
@@ -882,12 +905,14 @@ where
     S: LookupSpan<'a>,
 {
     let mut extensions = span.extensions_mut();
-    let slots = extensions.get_mut::<Slots<T>>()?;
-    slots
-        .0
-        .iter_mut()
-        .find(|(slot_owner, _)| *slot_owner == owner)
-        .map(|(_, value)| modify(value))
+    match extensions.get_mut::<Slots<T>>()? {
+        Slots::Empty => None,
+        Slots::One(slot_owner, value) => (*slot_owner == owner).then(|| modify(value)),
+        Slots::Many(list) => list
+            .iter_mut()
+            .find(|(slot_owner, _)| *slot_owner == owner)
+            .map(|(_, value)| modify(value)),
+    }
 }
 
 /// Files `value` under `owner`, replacing what that owner had.
@@ -897,11 +922,27 @@ where
     S: LookupSpan<'a>,
 {
     let mut extensions = span.extensions_mut();
-    if let Some(slots) = extensions.get_mut::<Slots<T>>() {
-        slots.0.retain(|(slot_owner, _)| *slot_owner != owner);
-        slots.0.push((owner, value));
-    } else {
-        extensions.insert(Slots(vec![(owner, value)]));
+    let Some(slots) = extensions.get_mut::<Slots<T>>() else {
+        extensions.insert(Slots::One(owner, value));
+        return;
+    };
+    match slots {
+        Slots::Empty => *slots = Slots::One(owner, value),
+        Slots::One(slot_owner, existing) if *slot_owner == owner => *existing = value,
+        Slots::One(_, _) => {
+            let Slots::One(first_owner, first_value) = std::mem::replace(slots, Slots::Empty)
+            else {
+                unreachable!("matched Slots::One");
+            };
+            *slots = Slots::Many(vec![(first_owner, first_value), (owner, value)]);
+        }
+        Slots::Many(list) => {
+            if let Some((_, existing)) = list.iter_mut().find(|(id, _)| *id == owner) {
+                *existing = value;
+            } else {
+                list.push((owner, value));
+            }
+        }
     }
 }
 
@@ -912,11 +953,21 @@ where
 {
     let mut extensions = span.extensions_mut();
     let slots = extensions.get_mut::<Slots<T>>()?;
-    let at = slots
-        .0
-        .iter()
-        .position(|(slot_owner, _)| *slot_owner == owner)?;
-    Some(slots.0.swap_remove(at).1)
+    match slots {
+        Slots::One(slot_owner, _) if *slot_owner == owner => {
+            let Slots::One(_, value) = std::mem::replace(slots, Slots::Empty) else {
+                unreachable!("matched Slots::One");
+            };
+            Some(value)
+        }
+        Slots::Empty | Slots::One(_, _) => None,
+        Slots::Many(list) => {
+            let at = list
+                .iter()
+                .position(|(slot_owner, _)| *slot_owner == owner)?;
+            Some(list.swap_remove(at).1)
+        }
+    }
 }
 
 /// The nearest frame span around `span`, open or already closed: work inside a frame that has
@@ -1014,7 +1065,7 @@ where
         if !is_segment(metadata) && Phase::of(metadata).is_none() {
             return;
         }
-        if slot_has::<ClosedSpan, S>(&span, owner) {
+        if slot_read::<SpanVisit, _, S>(&span, owner, SpanVisit::is_closed) == Some(true) {
             return;
         }
         // Only spans inside an entered frame count: a phase outside any frame is not a frame.
@@ -1035,18 +1086,23 @@ where
             .take_while(|ancestor| !is_frame(ancestor.metadata()))
             .any(|ancestor| {
                 (ancestor.metadata().target(), ancestor.metadata().name()) == key
-                    && slot_has::<SpanVisit, S>(&ancestor, owner)
+                    && slot_read::<SpanVisit, _, S>(&ancestor, owner, SpanVisit::is_open)
+                        .unwrap_or(false)
             });
         if covered {
             return;
         }
         // Re-entered without closing: the visit already running measures the full extent.
-        let reentered = slot_modify(&span, owner, |visit: &mut SpanVisit| visit.entries += 1);
+        let reentered = slot_modify(&span, owner, |visit: &mut SpanVisit| {
+            if let SpanVisit::Open { entries, .. } = visit {
+                *entries += 1;
+            }
+        });
         if reentered.is_none() {
             slot_put(
                 &span,
                 owner,
-                SpanVisit {
+                SpanVisit::Open {
                     start: Instant::now(),
                     thread: std::thread::current().id(),
                     entries: 1,
@@ -1075,32 +1131,39 @@ where
             return;
         }
         // The outermost exit ends the visit: a clone retained by user code cannot extend it.
-        let last = slot_modify(&span, owner, |visit: &mut SpanVisit| {
-            visit.entries = visit.entries.saturating_sub(1);
-            visit.entries == 0
+        let ended = slot_modify(&span, owner, |visit: &mut SpanVisit| match visit {
+            SpanVisit::Open {
+                start,
+                thread,
+                entries,
+            } => {
+                *entries = entries.saturating_sub(1);
+                if *entries == 0 {
+                    let finished = (*start, *thread);
+                    *visit = SpanVisit::Closed;
+                    Some(finished)
+                } else {
+                    None
+                }
+            }
+            SpanVisit::Closed => None,
         });
-        let visit = match last {
-            Some(true) => {
-                let visit = slot_take::<SpanVisit, S>(&span, owner);
-                slot_put(&span, owner, ClosedSpan);
-                visit
-            }
-            Some(false) => None,
+        let finished = ended.unwrap_or_else(|| {
             // Covered or unowned visits must not become new work later.
-            None => {
-                slot_put(&span, owner, ClosedSpan);
-                None
-            }
+            slot_put(&span, owner, SpanVisit::Closed);
+            None
+        });
+        let Some((visit_start, visit_thread)) = finished else {
+            return;
         };
-        let Some(visit) = visit else { return };
         let finished_phase = FinishedPhase {
             target: metadata.target(),
             name: metadata.name(),
             phase,
             presentation: presentation_of(&span, owner),
-            start: visit.start,
-            duration: visit.start.elapsed(),
-            thread: visit.thread,
+            start: visit_start,
+            duration: visit_start.elapsed(),
+            thread: visit_thread,
         };
         if let Some(frame) = owning_frame(&span) {
             slot_modify(&frame, owner, |state: &mut FrameState| {

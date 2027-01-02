@@ -135,6 +135,11 @@ impl MapStyle {
         self.layers.iter().zip(self.drawn.iter().copied())
     }
 
+    /// Direct `O(1)` lookup of layer `index` and its pick slot.
+    pub(crate) fn drawn_at(&self, index: usize) -> Option<(&MapLayer, usize)> {
+        Some((self.layers.get(index)?, *self.drawn.get(index)?))
+    }
+
     /// How many of the layers are there at `zoom`: the same number is the same layers.
     pub(crate) fn there_at(&self, zoom: f64) -> usize {
         self.layers.iter().filter(|it| it.is_at(zoom)).count()

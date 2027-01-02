@@ -513,7 +513,7 @@ impl State {
             if is_there {
                 continue;
             }
-            let Some((drawn, _)) = style.drawn().nth(layer) else {
+            let Some((drawn, _)) = style.drawn_at(layer) else {
                 continue;
             };
             let part = if along { Part::Along } else { Part::Name };
@@ -646,6 +646,16 @@ impl State {
             })
             .collect();
         let area = Rect::from_origin_size(Point::ZERO, moment.view).inflate(PAST, PAST);
+        let mut shown_at: FxHashMap<(usize, &str), SmallVec<[Offset<f64>; 2]>> =
+            FxHashMap::default();
+        for placed_word in &self.placed_words {
+            if placed_word.goes.is_none() {
+                shown_at
+                    .entry((placed_word.layer, &placed_word.says))
+                    .or_default()
+                    .push(moment.view_of(placed_word.anchor));
+            }
+        }
         self.points.clear();
         let mut candidates = Vec::new();
         let tiles: SmallVec<[_; 16]> = tiles.collect();
@@ -660,21 +670,36 @@ impl State {
                     if candidates.len() >= CANDIDATES || self.points.len() >= POINTS {
                         return candidates;
                     }
+                    let existing = shown_at
+                        .get(&(layer, &*name.says))
+                        .map_or(&[][..], SmallVec::as_slice);
                     if let [point] = *name.points {
                         let at = to_view.map(point);
                         if area.contains(Point::from(at)) {
+                            let is_shown = existing
+                                .iter()
+                                .any(|&shown| (shown - at).distance() < ONE_PLACE);
                             candidates.push(Candidate {
                                 layer,
                                 level: cell.level,
                                 name,
-                                is_shown: self.is_shown(layer, name, at, moment),
+                                is_shown,
                                 halved: 0,
                                 at: Place::Over(at),
                             });
                         }
                     } else {
                         let from = (layer, cell.level);
-                        self.along(from, name, size, &to_view, area, moment, &mut candidates);
+                        Self::along(
+                            &mut self.points,
+                            from,
+                            name,
+                            size,
+                            &to_view,
+                            area,
+                            existing,
+                            &mut candidates,
+                        );
                     }
                 }
             }
@@ -682,27 +707,18 @@ impl State {
         candidates
     }
 
-    fn is_shown(&self, layer: usize, name: &Name, at: Offset<f64>, moment: &Moment) -> bool {
-        self.placed_words.iter().any(|placed_word| {
-            placed_word.layer == layer
-                && placed_word.goes.is_none()
-                && placed_word.says == name.says
-                && (moment.view_of(placed_word.anchor) - at).distance() < ONE_PLACE
-        })
-    }
-
     /// Where the name of a street may stand: in its middle, in the middle of each half, and so on, and
     /// where it stands already. Those are places on the street, so they are the same ones on the next
     /// level and after a pan.
     #[expect(clippy::too_many_arguments, reason = "one step of `candidates`")]
     fn along<'t>(
-        &mut self,
+        points_buf: &mut Vec<(Offset<f64>, f64)>,
         (layer, level): (usize, u8),
         name: &'t Name,
         size: f64,
         to_view: &TileToView,
         area: Rect<f64>,
-        moment: &Moment,
+        shown_positions: &[Offset<f64>],
         candidates: &mut Vec<Candidate<'t>>,
     ) {
         // A letter is a third of its height wide at least: a street much shorter has no room.
@@ -710,7 +726,7 @@ impl State {
         if f64::from(name.length) * to_view.across.distance() < letters * size / 3.0 {
             return;
         }
-        let begins = self.points.len();
+        let begins = points_buf.len();
         let corners = name.corners().map(|at| to_view.map(at));
         let [first, ..] = corners;
         let bounds = corners
@@ -730,11 +746,11 @@ impl State {
         for &point in &name.points {
             let at = to_view.map(point);
             far += (at - last).distance();
-            self.points.push((at, far));
+            points_buf.push((at, far));
             last = at;
         }
-        let points = begins..self.points.len();
-        let line = &self.points[points.clone()];
+        let points = begins..points_buf.len();
+        let line = &points_buf[points.clone()];
         let mut add = |far: f64, is_shown: bool, halved: u32| {
             candidates.push(Candidate {
                 layer,
@@ -748,15 +764,10 @@ impl State {
                 },
             });
         };
-        for placed_word in &self.placed_words {
-            if placed_word.layer == layer
-                && placed_word.goes.is_none()
-                && placed_word.says == name.says
-            {
-                let (near, away) = nearest(line, moment.view_of(placed_word.anchor));
-                if away < size {
-                    add(near, true, 0);
-                }
+        for &shown in shown_positions {
+            let (near, away) = nearest(line, shown);
+            if away < size {
+                add(near, true, 0);
             }
         }
         for halved in 1..=HALVED {

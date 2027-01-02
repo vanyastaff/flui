@@ -15,8 +15,8 @@ use flui_sdk::foundation::{ChangeNotifier, Listenable};
 use flui_sdk::geometry::Offset;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::{
-    AreaMesh, AreaMeshError, Canvas, CustomPaintContext, CustomPainter, LineMesh, LineMeshBuilder,
-    LineMeshError, LinePattern,
+    AreaMesh, AreaMeshError, Canvas, CustomPaintContext, CustomPainter, LineMesh, LineMeshError,
+    LinePattern,
 };
 
 use crate::geo::{GeoPoint, World};
@@ -136,7 +136,7 @@ impl MapGeometry {
     pub fn many_lines<L: IntoIterator<Item = GeoPoint>>(
         lines: impl IntoIterator<Item = L>,
     ) -> Result<Self, MapGeometryError> {
-        Self::strokes(lines, LineMeshBuilder::line, Form::Lines)
+        Self::strokes(lines, Form::Lines)
     }
 
     /// A dot at each of `places`, as wide as the [stroke](MapShape::stroke) that draws them. For a great many
@@ -147,26 +147,26 @@ impl MapGeometry {
     /// [`MapGeometryError::TooManyPoints`]: there are a third as many dots as points at most.
     pub fn dots(places: impl IntoIterator<Item = GeoPoint>) -> Result<Self, MapGeometryError> {
         let each = places.into_iter().map(|place| [place]);
-        Self::strokes(each, LineMeshBuilder::line, Form::Dots)
+        Self::strokes(each, Form::Dots)
     }
 
     fn strokes<L: IntoIterator<Item = GeoPoint>>(
         lines: impl IntoIterator<Item = L>,
-        add: for<'a> fn(&'a mut LineMeshBuilder, Vec<[f32; 2]>) -> &'a mut LineMeshBuilder,
         form: impl FnOnce(LineMesh) -> Form,
     ) -> Result<Self, MapGeometryError> {
         let (mut mesh, mut plane) = (LineMesh::builder(), Plane::default());
+        let mut points = Vec::new();
         let mut left = LineMesh::MAX_POINTS;
         for line in lines {
             // An endless number of empty ones is refused too.
             left = left.checked_sub(1).ok_or(MapGeometryError::TooManyPoints)?;
             let mut last = None;
-            let mut points = Vec::new();
+            points.clear();
             for place in line {
                 left = left.checked_sub(1).ok_or(MapGeometryError::TooManyPoints)?;
                 points.push(plane.put(place, &mut last));
             }
-            add(&mut mesh, points);
+            mesh.line(points.iter().copied());
         }
         let mesh = mesh.finish()?;
         Ok(Self(Arc::new(Geometry {
@@ -254,8 +254,21 @@ impl MapGeometry {
     /// Which of its lines or dots, in the order they were given, is nearest to `place`, up to `within` of the
     /// world away.
     pub(crate) fn nearest(&self, place: World, within: f64) -> Option<usize> {
+        if within.is_nan() || within < 0.0 {
+            return None;
+        }
+        let reach = within * SIDE;
+        let reach_sq = reach * reach;
+        let bounds = self.lines().bounds();
         let mut best: Option<(f64, usize)> = None;
         for at in self.locals(place, within) {
+            if at[0] < bounds.left() - reach
+                || at[0] > bounds.right() + reach
+                || at[1] < bounds.top() - reach
+                || at[1] > bounds.bottom() + reach
+            {
+                continue;
+            }
             let mut line = 0;
             for four in self.lines().points().windows(4) {
                 let [before, a, b, after] = [four[0], four[1], four[2], four[3]];
@@ -267,9 +280,9 @@ impl MapGeometry {
                 {
                     continue;
                 }
-                let away = away(at, a, b);
-                if away <= within * SIDE && best.is_none_or(|(least, _)| away < least) {
-                    best = Some((away, line));
+                let away_sq = away_squared(at, a, b);
+                if away_sq <= reach_sq && best.is_none_or(|(least, _)| away_sq < least) {
+                    best = Some((away_sq, line));
                 }
                 line += usize::from(is_mark(after));
             }
@@ -282,6 +295,7 @@ impl MapGeometry {
         let Form::Area(mesh) = &self.0.form else {
             return false;
         };
+        let bounds = mesh.outline().bounds();
         let points = mesh.outline().points();
         let is_in = |[x, y]: [f64; 2], corners: &[u32; 3]| {
             let side = |a: u32, b: u32| {
@@ -293,7 +307,13 @@ impl MapGeometry {
             sides.iter().all(|side| *side >= 0.0) || sides.iter().all(|side| *side <= 0.0)
         };
         let triangles = mesh.outline().triangles().as_chunks::<3>().0;
-        (self.locals(place, 0.0)).any(|at| triangles.iter().any(|corners| is_in(at, corners)))
+        (self.locals(place, 0.0)).any(|at| {
+            at[0] >= bounds.left()
+                && at[0] <= bounds.right()
+                && at[1] >= bounds.top()
+                && at[1] <= bounds.bottom()
+                && triangles.iter().any(|corners| is_in(at, corners))
+        })
     }
 
     /// `place` in the numbers of the mesh, from each copy of it that comes `within` of the world: one that is
@@ -307,8 +327,8 @@ impl MapGeometry {
     }
 }
 
-/// How far `at` is from the segment between `a` and `b`.
-fn away(at: [f64; 2], a: [f32; 2], b: [f32; 2]) -> f64 {
+/// Squared distance from `at` to the segment between `a` and `b`.
+fn away_squared(at: [f64; 2], a: [f32; 2], b: [f32; 2]) -> f64 {
     let (a, b) = (a.map(f64::from), b.map(f64::from));
     let (from, on) = (
         Offset::new(at[0] - a[0], at[1] - a[1]),
@@ -320,7 +340,8 @@ fn away(at: [f64; 2], a: [f32; 2], b: [f32; 2]) -> f64 {
     } else {
         0.0
     };
-    (from - on * share).distance()
+    let delta = from - on * share;
+    delta.dot(delta)
 }
 
 /// How a [`MapGeometry`] is drawn.
@@ -517,5 +538,23 @@ impl CustomPainter for OverPainter {
 
     fn repaint(&self) -> Option<Rc<dyn Listenable>> {
         Some(Rc::clone(&self.sheet.over.changed) as Rc<dyn Listenable>)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dots_and_areas_hit_inside_bounds_and_reject_outside_aabb() {
+        let p = |lat, lon| GeoPoint::try_new(lat, lon).expect("valid coords");
+        let dots = MapGeometry::dots([p(10.0, 10.0), p(20.0, 20.0)]).expect("dots");
+        assert_eq!(dots.nearest(World::from(p(20.0, 20.0)), 0.001), Some(1));
+        assert_eq!(dots.nearest(World::from(p(-40.0, -40.0)), 0.001), None);
+
+        let square = MapGeometry::area([p(0.0, 0.0), p(0.0, 10.0), p(10.0, 10.0), p(10.0, 0.0)])
+            .expect("area");
+        assert!(square.is_at(World::from(p(5.0, 5.0)), 0.0));
+        assert!(!square.is_at(World::from(p(30.0, 30.0)), 0.0));
     }
 }

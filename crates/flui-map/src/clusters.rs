@@ -91,11 +91,12 @@ impl MapClusters {
             1.0
         };
         let mut there: Vec<u32> = (0..places as u32).collect();
+        let mut scratch = GroupScratch::with_capacity(places);
         let mut levels: Vec<Arc<[u32]>> = Vec::with_capacity(usize::from(DEEPEST) + 1);
         for level in (0..=DEEPEST).rev() {
             let before = nodes.len();
             let near = apart / (WORLD_SIDE * f64::from(level).exp2());
-            there = grouped(near, &there, &mut nodes, &mut parts);
+            scratch.group(near, &mut there, &mut nodes, &mut parts);
             let same = levels.last().filter(|_| nodes.len() == before).cloned();
             levels.push(same.unwrap_or_else(|| {
                 let mut southwards = there.clone();
@@ -132,68 +133,100 @@ impl MapClusters {
     }
 }
 
-/// Puts those of `there` that are less than `near` from one another into one group, and answers which nodes
-/// are there then.
-fn grouped(near: f64, there: &[u32], nodes: &mut Vec<Node>, parts: &mut Vec<u32>) -> Vec<u32> {
-    let square = |at: World| ((at.x / near) as i64, (at.y / near) as i64);
-    let mut squares: FxHashMap<(i64, i64), SmallVec<[u32; 2]>> = FxHashMap::default();
-    for &node in there {
-        let at = square(nodes[node as usize].middle);
-        squares.entry(at).or_default().push(node);
-    }
-    let mut next = Vec::new();
-    let mut is_taken = vec![false; nodes.len()];
-    for &node in there {
-        if std::mem::replace(&mut is_taken[node as usize], true) {
-            continue;
-        }
-        let middle = nodes[node as usize].middle;
-        let (x, y) = square(middle);
-        let begins = parts.len();
-        parts.push(node);
-        for square in (y - 1..=y + 1).flat_map(|y| (x - 1..=x + 1).map(move |x| (x, y))) {
-            // What is taken is let go of, so a crowd in one place is not walked by each of it.
-            let Some(square) = squares.get_mut(&square) else {
-                continue;
-            };
-            square.retain(|other| {
-                let at = nodes[*other as usize].middle;
-                let is_free = !is_taken[*other as usize];
-                let is_near = (at.x - middle.x).hypot(at.y - middle.y) < near;
-                if is_free && is_near {
-                    is_taken[*other as usize] = true;
-                    parts.push(*other);
-                }
-                is_free && !is_near
-            });
-        }
-        if parts.len() - begins == 1 {
-            parts.pop();
-            next.push(node);
-            continue;
-        }
-        let mut group = Node {
-            middle: World { x: 0.0, y: 0.0 },
-            corners: nodes[node as usize].corners,
-            places: 0,
-            parts: begins as u32..parts.len() as u32,
-        };
-        for &part in &parts[begins..] {
-            let part = &nodes[part as usize];
+/// Reusable spatial grid and generation stamps across zoom levels of [`MapClusters::new`].
+struct GroupScratch {
+    squares: FxHashMap<(i64, i64), SmallVec<[u32; 4]>>,
+    taken_stamp: Vec<u32>,
+    stamp: u32,
+    next: Vec<u32>,
+}
 
-            let [from, to] = &mut group.corners;
-            (from.x, from.y) = (from.x.min(part.corners[0].x), from.y.min(part.corners[0].y));
-            (to.x, to.y) = (to.x.max(part.corners[1].x), to.y.max(part.corners[1].y));
-            group.places += part.places;
-            group.middle.x += part.middle.x * f64::from(part.places);
-            group.middle.y += part.middle.y * f64::from(part.places);
+impl GroupScratch {
+    fn with_capacity(places: usize) -> Self {
+        Self {
+            squares: FxHashMap::with_capacity_and_hasher(places, rustc_hash::FxBuildHasher),
+            taken_stamp: vec![0; places * 2],
+            stamp: 0,
+            next: Vec::with_capacity(places),
         }
-        group.middle.x /= f64::from(group.places);
-        group.middle.y /= f64::from(group.places);
-        next.push(nodes.len() as u32);
-        nodes.push(group);
     }
-    next
+
+    /// Puts those of `there` that are less than `near` from one another into one group, updating
+    /// `there` in place with the resulting nodes.
+    fn group(
+        &mut self,
+        near: f64,
+        there: &mut Vec<u32>,
+        nodes: &mut Vec<Node>,
+        parts: &mut Vec<u32>,
+    ) {
+        self.squares.clear();
+        self.stamp += 1;
+        let stamp = self.stamp;
+        if self.taken_stamp.len() < nodes.len() {
+            self.taken_stamp.resize(nodes.len(), 0);
+        }
+        let near_sq = near * near;
+        let square = |at: World| ((at.x / near) as i64, (at.y / near) as i64);
+        for &node in &*there {
+            let at = square(nodes[node as usize].middle);
+            self.squares.entry(at).or_default().push(node);
+        }
+        self.next.clear();
+        for &node in &*there {
+            if std::mem::replace(&mut self.taken_stamp[node as usize], stamp) == stamp {
+                continue;
+            }
+            let middle = nodes[node as usize].middle;
+            let (x, y) = square(middle);
+            let begins = parts.len();
+            parts.push(node);
+            for cell in (y - 1..=y + 1).flat_map(|y| (x - 1..=x + 1).map(move |x| (x, y))) {
+                // What is taken is let go of, so a crowd in one place is not walked by each of it.
+                let Some(square) = self.squares.get_mut(&cell) else {
+                    continue;
+                };
+                let taken_stamp = &mut self.taken_stamp;
+                square.retain(|other| {
+                    let at = nodes[*other as usize].middle;
+                    let is_free = taken_stamp[*other as usize] != stamp;
+                    let (dx, dy) = (at.x - middle.x, at.y - middle.y);
+                    let is_near = dx.mul_add(dx, dy * dy) < near_sq;
+                    if is_free && is_near {
+                        taken_stamp[*other as usize] = stamp;
+                        parts.push(*other);
+                    }
+                    is_free && !is_near
+                });
+            }
+            if parts.len() - begins == 1 {
+                parts.pop();
+                self.next.push(node);
+                continue;
+            }
+            let mut group = Node {
+                middle: World { x: 0.0, y: 0.0 },
+                corners: nodes[node as usize].corners,
+                places: 0,
+                parts: begins as u32..parts.len() as u32,
+            };
+            for &part in &parts[begins..] {
+                let part = &nodes[part as usize];
+
+                let [from, to] = &mut group.corners;
+                (from.x, from.y) = (from.x.min(part.corners[0].x), from.y.min(part.corners[0].y));
+                (to.x, to.y) = (to.x.max(part.corners[1].x), to.y.max(part.corners[1].y));
+                group.places += part.places;
+                group.middle.x += part.middle.x * f64::from(part.places);
+                group.middle.y += part.middle.y * f64::from(part.places);
+            }
+            group.middle.x /= f64::from(group.places);
+            group.middle.y /= f64::from(group.places);
+            self.next.push(nodes.len() as u32);
+            nodes.push(group);
+        }
+        std::mem::swap(there, &mut self.next);
+    }
 }
 
 /// A group of places, or one that stands alone, as a map shows it.
