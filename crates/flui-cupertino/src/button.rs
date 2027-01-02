@@ -199,7 +199,7 @@ pub struct CupertinoButton {
 }
 
 impl CupertinoButton {
-    /// Builds a `CupertinoButton` with `fill_style`'s default settings —
+    /// Builds a `CupertinoButton` with `fill_style`'s default settings,
     /// shared by all three public constructors.
     #[track_caller]
     fn with_style(child: impl IntoView, style: ButtonFillStyle) -> Self {
