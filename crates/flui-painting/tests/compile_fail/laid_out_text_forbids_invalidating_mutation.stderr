@@ -1,0 +1,10 @@
+error[E0502]: cannot borrow `painter` as mutable because it is also borrowed as immutable
+  --> tests/compile_fail/laid_out_text_forbids_invalidating_mutation.rs:18:5
+   |
+15 |     let laid = painter
+   |                ------- immutable borrow occurs here
+...
+18 |     painter.set_max_lines(Some(1));
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable borrow occurs here
+19 |     let _size = laid.size();
+   |                 ---- immutable borrow later used here

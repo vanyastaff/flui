@@ -10,7 +10,8 @@ use super::placeholders::{Boxes, boxes_of};
 use super::probe::{NextShaping, Probe};
 use super::sizing::{INLINE_REQUESTS, Policy};
 use super::{
-    DEFAULT_FONT_SIZE, TextBaseline, TextConstraints, TextMeasurementError, TextPainter, TextSizing,
+    DEFAULT_FONT_SIZE, LaidOutText, TextBaseline, TextConstraints, TextMeasurementError,
+    TextPainter, TextSizing,
 };
 use crate::parley_text::{ParagraphLayout, Purpose, ReflowOutcome, ReusableShaping};
 use crate::typography::{PlaceholderDimensions, TextLanguage, TextStyle};
@@ -124,6 +125,18 @@ impl<'a> TextMeasurement<'a> {
             language,
         )?;
         Ok(())
+    }
+
+    /// Commit the shaped geometry and return a [`LaidOutText`] witness bound to
+    /// `painter`'s borrow, proving at compile time that post-layout queries can
+    /// run without `Option` checks while preventing invalidating mutations.
+    pub fn layout_checked<'p>(
+        &mut self,
+        painter: &'p mut TextPainter,
+        constraints: TextConstraints,
+    ) -> Result<LaidOutText<'p>, TextMeasurementError> {
+        self.layout(painter, constraints)?;
+        Ok(painter.expect_laid_out("layout_checked"))
     }
 
     /// Answers `read` of the painter's text laid out in `shaped`, around the boxes this
