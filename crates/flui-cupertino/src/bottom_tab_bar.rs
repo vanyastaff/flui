@@ -115,6 +115,27 @@ impl std::fmt::Debug for CupertinoTabBarItem {
 /// ADR-0027) — matches `GestureDetector::on_tap`'s own callback shape.
 type TabTapCallback = Rc<dyn Fn(&mut flui_sdk::view::EventContext<'_>, usize)>;
 
+#[derive(Clone)]
+struct TabBarOverrides {
+    background_color: Option<CupertinoColor>,
+    active_color: Option<CupertinoColor>,
+    inactive_color: Option<CupertinoColor>,
+    border: BarBorder,
+}
+
+impl Default for TabBarOverrides {
+    fn default() -> Self {
+        Self {
+            background_color: None,
+            active_color: None,
+            inactive_color: None,
+            border: BarBorder::Hairline,
+        }
+    }
+}
+
+const _: () = assert!(size_of::<CupertinoTabBar>() <= 96);
+
 /// An iOS-style bottom tab bar.
 ///
 /// - The default height is `50.0` ([`height`](Self::height)).
@@ -169,12 +190,9 @@ pub struct CupertinoTabBar {
     items: Vec<CupertinoTabBarItem>,
     on_tap: Option<TabTapCallback>,
     current_index: usize,
-    background_color: Option<CupertinoColor>,
-    active_color: Option<CupertinoColor>,
-    inactive_color: CupertinoColor,
     icon_size: f64,
     height: f64,
-    border: BarBorder,
+    overrides: Option<Rc<TabBarOverrides>>,
     #[view(site)]
     site: CreationSite,
 }
@@ -197,14 +215,15 @@ impl CupertinoTabBar {
             items,
             on_tap: None,
             current_index: 0,
-            background_color: None,
-            active_color: None,
-            inactive_color: CupertinoColor::Dynamic(CupertinoColors::INACTIVE_GRAY),
             icon_size: 30.0,
             height: TAB_BAR_HEIGHT,
-            border: BarBorder::Hairline,
+            overrides: None,
             site: CreationSite::here(),
         }
+    }
+
+    fn overrides_mut(&mut self) -> &mut TabBarOverrides {
+        Rc::make_mut(self.overrides.get_or_insert_with(Rc::default))
     }
 
     /// The configured items, in display order.
@@ -250,7 +269,7 @@ impl CupertinoTabBar {
     /// [`crate::CupertinoThemeData::bar_background_color`].
     #[must_use]
     pub fn background_color(mut self, color: impl Into<CupertinoColor>) -> Self {
-        self.background_color = Some(color.into());
+        self.overrides_mut().background_color = Some(color.into());
         self
     }
 
@@ -258,7 +277,7 @@ impl CupertinoTabBar {
     /// [`crate::CupertinoThemeData::primary_color`].
     #[must_use]
     pub fn active_color(mut self, color: impl Into<CupertinoColor>) -> Self {
-        self.active_color = Some(color.into());
+        self.overrides_mut().active_color = Some(color.into());
         self
     }
 
@@ -266,7 +285,7 @@ impl CupertinoTabBar {
     /// [`CupertinoColors::INACTIVE_GRAY`].
     #[must_use]
     pub fn inactive_color(mut self, color: impl Into<CupertinoColor>) -> Self {
-        self.inactive_color = color.into();
+        self.overrides_mut().inactive_color = Some(color.into());
         self
     }
 
@@ -296,7 +315,7 @@ impl CupertinoTabBar {
     /// the hairline border.
     #[must_use]
     pub fn border(mut self, border: Option<Border>) -> Self {
-        self.border = BarBorder::authored(border);
+        self.overrides_mut().border = BarBorder::authored(border);
         self
     }
 
@@ -310,7 +329,9 @@ impl CupertinoTabBar {
 
     /// The authored background resolved against `ctx`, or the theme's.
     fn background(&self, theme: &ResolvedCupertinoTheme, ctx: &dyn BuildContext) -> Color {
-        self.background_color
+        self.overrides
+            .as_ref()
+            .and_then(|overrides| overrides.background_color)
             .map_or(theme.bar_background_color, |color| color.resolve(ctx))
     }
 }
@@ -326,11 +347,15 @@ impl std::fmt::Debug for CupertinoTabBar {
 
 impl StatelessView for CupertinoTabBar {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        let overrides = self.overrides.as_deref();
         let theme = CupertinoTheme::of(ctx);
         let background = self.background(&theme, ctx);
-        let inactive = self.inactive_color.resolve(ctx);
-        let active = self
-            .active_color
+        let inactive = overrides
+            .and_then(|overrides| overrides.inactive_color)
+            .unwrap_or(CupertinoColor::Dynamic(CupertinoColors::INACTIVE_GRAY))
+            .resolve(ctx);
+        let active = overrides
+            .and_then(|overrides| overrides.active_color)
             .map_or(theme.primary_color, |color| color.resolve(ctx));
         let bottom_inset = MediaQuery::maybe_of(ctx).map_or(0.0, |data| data.padding().bottom);
 
@@ -425,7 +450,8 @@ impl StatelessView for CupertinoTabBar {
                     .child(Row::new(item_views).cross_axis_alignment(CrossAxisAlignment::End)),
             );
 
-        let border = self.border.resolve(|| {
+        let border_spec = overrides.map_or(&BarBorder::Hairline, |overrides| &overrides.border);
+        let border = border_spec.resolve(|| {
             Border::new(
                 Some(BorderSide::new(
                     CupertinoColors::SEPARATOR.resolve_from(ctx),

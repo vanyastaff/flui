@@ -186,6 +186,21 @@ impl fmt::Display for FrameStats {
     }
 }
 
+/// Maps each [`Phase`] to its `0..Phase::ALL.len()` slot.
+const fn phase_slot(phase: Phase) -> usize {
+    match phase {
+        Phase::Build => 0,
+        Phase::Layout => 1,
+        Phase::Paint => 2,
+        Phase::Semantics => 3,
+        Phase::Commit => 4,
+        Phase::Submit => 5,
+        Phase::AnimationTick => 6,
+        Phase::AnimationSampling => 7,
+        Phase::AnimationListeners => 8,
+    }
+}
+
 /// What a profiler has recorded, behind its handle's lock.
 struct ProfilerInner {
     config: ProfilerConfig,
@@ -226,25 +241,57 @@ impl ProfilerInner {
             return;
         }
         let frame_start = frame.span().start();
-        let mut spans: Vec<_> = frame
-            .spans()
-            .iter()
-            .filter_map(|span| span.phase().map(|phase| (phase, span)))
-            .collect();
-        spans.sort_by_key(|(_, span)| span.start());
-        let mut phases: Vec<PhaseTiming> = Vec::new();
-        for (phase, span) in spans {
-            // A phase can run more than once per frame (a layout-builder rebuild is still
-            // Build work); its segments merge so `FrameStats::phase` sees all of them.
-            if let Some(recorded) = phases.iter_mut().find(|info| info.phase == phase) {
-                recorded.duration = recorded.duration.saturating_add(span.duration());
-            } else {
-                phases.push(PhaseTiming {
-                    phase,
-                    duration: span.duration(),
-                    start_offset: span.start().saturating_sub(frame_start),
-                });
+        // Accumulate all segments of the <= 9 framework phases on the stack without allocating a
+        // temporary `Vec` to sort every span in the frame.
+        let mut by_phase: [Option<(Duration, usize, PhaseTiming)>; Phase::ALL.len()] =
+            [None; Phase::ALL.len()];
+        for (span_index, span) in frame.spans().iter().enumerate() {
+            let Some(phase) = span.phase() else {
+                continue;
+            };
+            let slot_index = phase_slot(phase);
+            let span_start = span.start();
+            let offset = span_start.saturating_sub(frame_start);
+            match &mut by_phase[slot_index] {
+                Some((first_start, first_index, recorded)) => {
+                    recorded.duration = recorded.duration.saturating_add(span.duration());
+                    if (span_start, span_index) < (*first_start, *first_index) {
+                        *first_start = span_start;
+                        *first_index = span_index;
+                        recorded.start_offset = offset;
+                    }
+                }
+                slot @ None => {
+                    *slot = Some((
+                        span_start,
+                        span_index,
+                        PhaseTiming {
+                            phase,
+                            duration: span.duration(),
+                            start_offset: offset,
+                        },
+                    ));
+                }
             }
+        }
+        let mut ordered = [(
+            Duration::ZERO,
+            0_usize,
+            PhaseTiming {
+                phase: Phase::Build,
+                duration: Duration::ZERO,
+                start_offset: Duration::ZERO,
+            },
+        ); Phase::ALL.len()];
+        let mut count = 0;
+        for entry in by_phase.into_iter().flatten() {
+            ordered[count] = entry;
+            count += 1;
+        }
+        ordered[..count].sort_unstable_by_key(|(start, index, _)| (*start, *index));
+        let mut phases = Vec::with_capacity(count);
+        for (_, _, timing) in &ordered[..count] {
+            phases.push(*timing);
         }
         let duration = frame.span().duration();
         let line = match self.config.jank_line {

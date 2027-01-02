@@ -17,7 +17,6 @@ use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_sdk::animation::{JumpAt, Keyframes, Stagger, StaggerOrigin, Steps};
 use flui_sdk::foundation::{CreationSite, Listenable};
 use flui_sdk::geometry::{Point, RRect, Rect, Size};
 use flui_sdk::painting::paint::Paint;
@@ -194,47 +193,21 @@ impl CupertinoActivityIndicator {
     }
 }
 
-/// The cycle's phase track and the per-tick delay.
-#[derive(Debug)]
-struct Phases {
-    /// The cycle's phase, `0, 1, …, 7`, as a staircase over one second.
-    phase: Keyframes<f64>,
-    stagger: Stagger,
+/// The alpha of tick `index` (`0..8`) at `elapsed` into the one-second cycle,
+/// matching `Steps(8, JumpAt::End)` staggered by `125 ms` per clockwise tick.
+fn tick_alpha(index: u32, elapsed: Duration) -> u8 {
+    const CYCLE_NANOS: u128 = CYCLE.as_nanos();
+    const STEP_NANOS: u128 = CYCLE_NANOS / (TICKS.get() as u128);
+    let delay = u128::from(index % TICKS) * STEP_NANOS;
+    let in_cycle = (elapsed.as_nanos() + CYCLE_NANOS - delay) % CYCLE_NANOS;
+    let phase = ((in_cycle / STEP_NANOS) as usize) % ALPHAS.len();
+    ALPHAS[(ALPHAS.len() - phase) % ALPHAS.len()]
 }
 
-impl Phases {
-    fn new() -> Self {
-        let phase = Keyframes::builder(0.0, CYCLE)
-            .to(
-                f64::from(TICKS.get()),
-                CYCLE,
-                Steps::new(TICKS.get(), JumpAt::End),
-            )
-            .build()
-            .expect("BUG: one segment of the cycle's length fits the cycle");
-        Self {
-            phase,
-            stagger: Stagger::new(CYCLE / TICKS.get(), StaggerOrigin::First),
-        }
-    }
-
-    /// The alpha of tick `index` at `elapsed` into the cycle.
-    fn alpha(&self, index: u32, elapsed: Duration) -> u8 {
-        let delay = self.stagger.delay(index as usize, TICKS.get() as usize);
-        // Shift by a whole cycle first so the delayed time never underflows.
-        let shifted = (elapsed + CYCLE).saturating_sub(delay);
-        let phase = self.phase.value_at_looped(shifted).round() as usize % ALPHAS.len();
-        // Tick `index` is `phase` steps behind the brightest tick.
-        ALPHAS[(ALPHAS.len() - phase) % ALPHAS.len()]
-    }
-}
-
-/// Persistent state for [`CupertinoActivityIndicator`]: the turn, by the raster side or by the tree,
-/// and the alphas of the ticks at each phase.
+/// Persistent state for [`CupertinoActivityIndicator`]: the turn, by the raster side or by the tree.
 #[derive(Debug)]
 pub struct CupertinoActivityIndicatorState {
     turn: RepeatingMotion,
-    phases: Rc<Phases>,
 }
 
 impl StatefulView for CupertinoActivityIndicator {
@@ -244,10 +217,7 @@ impl StatefulView for CupertinoActivityIndicator {
         let label = "CupertinoActivityIndicator";
         let turn = RepeatingMotion::new(label, CYCLE, ctx.rebuild_handle());
         turn.run(self.animates());
-        CupertinoActivityIndicatorState {
-            turn,
-            phases: Rc::new(Phases::new()),
-        }
+        CupertinoActivityIndicatorState { turn }
     }
 }
 
@@ -275,7 +245,6 @@ impl ViewState<CupertinoActivityIndicator> for CupertinoActivityIndicatorState {
         let progress = view.progress();
         let painter = TickPainter {
             turn: self.turn.shown(ctx),
-            phases: Rc::clone(&self.phases),
             color,
             progress,
         };
@@ -312,7 +281,6 @@ struct TickPainter {
     /// By a track the ticks at rest are turned by the raster side, one place at a time: the same picture
     /// as the alphas moved on by one, which is how the painter goes by the phase.
     turn: RepeatingPhase,
-    phases: Rc<Phases>,
     color: Color,
     /// The fraction of the ticks shown, in `0..=1`.
     progress: f64,
@@ -346,7 +314,6 @@ impl CustomPainter for TickPainter {
             old.color != self.color
                 || old.progress.to_bits() != self.progress.to_bits()
                 || old.turn != self.turn
-                || !Rc::ptr_eq(&old.phases, &self.phases)
         })
     }
 
@@ -382,7 +349,7 @@ impl TickPainter {
             let alpha = if partial {
                 REVEALED_ALPHA
             } else {
-                self.phases.alpha(index, elapsed)
+                tick_alpha(index, elapsed)
             };
             canvas.draw_rrect(tick, &Paint::fill(self.color.with_alpha(alpha)));
             canvas.rotate(TAU / f64::from(TICKS.get()));
@@ -399,4 +366,34 @@ impl TickPainter {
 )]
 fn whole_percent(percent: f64) -> i64 {
     percent as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tick_alpha_walks_brightest_tick_clockwise_every_eighth_of_a_second() {
+        // At t = 0 ms, tick 7 is brightest (147) and tick 0 is 47.
+        assert_eq!(
+            (0..8)
+                .map(|i| tick_alpha(i, Duration::ZERO))
+                .collect::<Vec<_>>(),
+            [47, 47, 47, 47, 72, 97, 122, 147]
+        );
+        // At t = 125 ms, tick 0 becomes brightest (147) and tick 7 drops to 122.
+        assert_eq!(
+            (0..8)
+                .map(|i| tick_alpha(i, Duration::from_millis(125)))
+                .collect::<Vec<_>>(),
+            [147, 47, 47, 47, 47, 72, 97, 122]
+        );
+        // Full 1 s revolution wraps back to t = 0.
+        assert_eq!(
+            (0..8)
+                .map(|i| tick_alpha(i, Duration::from_secs(1)))
+                .collect::<Vec<_>>(),
+            [47, 47, 47, 47, 72, 97, 122, 147]
+        );
+    }
 }

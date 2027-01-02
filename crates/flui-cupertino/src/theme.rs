@@ -12,7 +12,9 @@ use flui_sdk::painting::styling::Color;
 use flui_sdk::platform::Brightness;
 use flui_sdk::view::environment::MediaQuery;
 use flui_sdk::view::prelude::*;
-use flui_sdk::view::{BoxedView, InheritedView, impl_inherited_view};
+use flui_sdk::view::{
+    BoxedView, FieldMask, Fields, InheritedView, Observable, impl_inherited_view,
+};
 use flui_sdk::widgets::InheritedTheme;
 
 use crate::colors::{ColorResolver, CupertinoColor, CupertinoColors, CupertinoDynamicColor};
@@ -58,7 +60,7 @@ const RESOLUTION_CACHE_CAPACITY: usize = 8;
 /// assert_eq!(theme.text_theme.primary_color, None);
 /// ```
 #[non_exhaustive]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Observable)]
 pub struct CupertinoThemeData {
     /// The brightness every colour resolves for. `None`: an ancestor
     /// [`CupertinoTheme`]'s brightness, else the ambient
@@ -325,6 +327,14 @@ impl CupertinoTheme {
         Rc::new(data.resolve_for(data.inputs(ctx, MediaQuery::platform_brightness_of)))
     }
 
+    /// Subscribe only to the [`CupertinoThemeData`] fields read inside `f`.
+    pub fn depend_on_fields<R>(
+        ctx: &dyn BuildContext,
+        f: impl FnOnce(&Fields<'_, CupertinoThemeData>) -> R,
+    ) -> Option<R> {
+        ctx.depend_on_fields::<Self, _>(f)
+    }
+
     /// The brightness that descendant Cupertino widgets should use: the
     /// nearest ancestor [`CupertinoTheme`]'s explicit
     /// [`CupertinoThemeData::brightness`], falling back to
@@ -332,7 +342,10 @@ impl CupertinoTheme {
     /// available.
     #[must_use]
     pub fn maybe_brightness_of(ctx: &dyn BuildContext) -> Option<Brightness> {
-        match ctx.depend_on::<Self, _>(|theme| theme.source.data.brightness) {
+        match ctx
+            .depend_on_field::<Self, _, _>(CupertinoThemeData::FIELD_BRIGHTNESS, |brightness| {
+                *brightness
+            }) {
             Some(Some(brightness)) => Some(brightness),
             _ => MediaQuery::platform_brightness_of(ctx),
         }
@@ -374,6 +387,13 @@ impl InheritedView for CupertinoTheme {
     fn update_should_notify(&self, old: &Self) -> bool {
         !Rc::ptr_eq(&self.source, &old.source) && self.source.data != old.source.data
     }
+
+    fn changed_fields(&self, old: &Self) -> FieldMask<CupertinoThemeData> {
+        if Rc::ptr_eq(&self.source, &old.source) {
+            return FieldMask::NONE;
+        }
+        self.source.data.changed_fields(&old.source.data)
+    }
 }
 
 impl_inherited_view!(CupertinoTheme, site = site);
@@ -381,5 +401,26 @@ impl_inherited_view!(CupertinoTheme, site = site);
 impl InheritedTheme for CupertinoTheme {
     fn wrap(&self, _ctx: &dyn BuildContext, child: BoxedView) -> BoxedView {
         Self::from_source(Rc::clone(&self.source), self.site, child).boxed()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn observable_changed_fields_distinguishes_brightness_from_primary_color() {
+        let base = CupertinoThemeData::default();
+        let mut recolored = base.clone();
+        recolored.primary_color = Some(CupertinoColors::SYSTEM_RED.into());
+        let mask = recolored.changed_fields(&base);
+        assert_eq!(mask, CupertinoThemeData::FIELD_PRIMARY_COLOR.mask());
+        assert_ne!(mask, CupertinoThemeData::FIELD_BRIGHTNESS.mask());
+
+        let mut dark = base.clone();
+        dark.brightness = Some(Brightness::Dark);
+        let dark_mask = dark.changed_fields(&base);
+        assert_eq!(dark_mask, CupertinoThemeData::FIELD_BRIGHTNESS.mask());
+        assert_ne!(dark_mask, CupertinoThemeData::FIELD_PRIMARY_COLOR.mask());
     }
 }

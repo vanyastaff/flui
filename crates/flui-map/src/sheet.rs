@@ -515,28 +515,27 @@ impl Sheet {
         let zoom = self.camera(self.scene.place()).zoom().get();
         let tiles = self.loader.tiles().borrow();
         let ground = Paint::fill(style.ground()).with_anti_alias(false);
+        let mut shown = Vec::new();
         for level in drawn_pictures.chunk_by(|a, b| a.cell.level == b.cell.level) {
             let deeper = i32::from(level[0].cell.level) - i32::from(base.level);
             // The size of a point of the tiles in points of the level that is shown.
             let unit = f64::from(-deeper).exp2();
-            let shown = || {
-                level.iter().filter_map(|drawn_picture| {
-                    let Some(Content::Shapes(shapes)) = tiles.content(drawn_picture.cell.tile())
-                    else {
-                        return None;
-                    };
-                    Some((
-                        corner_of(
-                            drawn_picture.cell,
-                            base,
-                            source.side() * unit,
-                            source.side(),
-                        ),
-                        shapes,
-                    ))
-                })
-            };
-            for (corner, _) in shown() {
+            shown.clear();
+            shown.extend(level.iter().filter_map(|drawn_picture| {
+                let Some(Content::Shapes(shapes)) = tiles.content(drawn_picture.cell.tile()) else {
+                    return None;
+                };
+                Some((
+                    corner_of(
+                        drawn_picture.cell,
+                        base,
+                        source.side() * unit,
+                        source.side(),
+                    ),
+                    shapes,
+                ))
+            }));
+            for &(corner, _) in &shown {
                 let side = source.side() * unit + REACH;
                 canvas.draw_rect(Rect::from_ltwh(corner.dx, corner.dy, side, side), &ground);
             }
@@ -550,7 +549,7 @@ impl Sheet {
                 let is_seen_through = !layer.color().is_opaque();
                 let color = layer.color().with_alpha(u8::MAX);
                 let mut is_open = false;
-                for (corner, shapes) in shown() {
+                for &(corner, shapes) in &shown {
                     let shape = shapes.shape(pick);
                     if *shape == Shape::Nothing || layer.color().is_transparent() {
                         continue;

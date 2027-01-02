@@ -112,6 +112,20 @@ enum ButtonFillStyle {
     Filled,
 }
 
+#[derive(Clone, Default)]
+struct ButtonOverrides {
+    padding: Option<EdgeInsets>,
+    color: Option<CupertinoColor>,
+    foreground_color: Option<CupertinoColor>,
+    disabled_color: Option<CupertinoColor>,
+    minimum_size: Option<(f64, f64)>,
+    border_radius: Option<BorderRadius>,
+    on_long_press: Option<ButtonCallback>,
+    identifier: Option<std::sync::Arc<str>>,
+}
+
+const _: () = assert!(size_of::<CupertinoButton>() <= 176);
+
 /// An iOS-style button: plain ([`CupertinoButton::new`]), tinted
 /// ([`CupertinoButton::tinted`]) or filled ([`CupertinoButton::filled`]).
 ///
@@ -176,49 +190,42 @@ pub struct CupertinoButton {
     child: BoxedView,
     style: ButtonFillStyle,
     size_style: CupertinoButtonSize,
-    padding: Option<EdgeInsets>,
-    color: Option<CupertinoColor>,
-    foreground_color: Option<CupertinoColor>,
-    disabled_color: CupertinoColor,
-    minimum_size: Option<(f64, f64)>,
     pressed_opacity: Option<f64>,
-    border_radius: Option<BorderRadius>,
     alignment: Alignment,
     press: Option<Press>,
-    on_long_press: Option<ButtonCallback>,
-    identifier: Option<std::sync::Arc<str>>,
+    overrides: Option<Rc<ButtonOverrides>>,
     #[view(site)]
     site: CreationSite,
 }
 
 impl CupertinoButton {
-    /// Builds a `CupertinoButton` with `fill_style`'s default `disabled_color`
-    /// — shared by all three public constructors.
+    /// Builds a `CupertinoButton` with `fill_style`'s default settings —
+    /// shared by all three public constructors.
     #[track_caller]
     fn with_style(child: impl IntoView, style: ButtonFillStyle) -> Self {
-        let disabled_color = match style {
-            ButtonFillStyle::Plain => CupertinoColors::QUATERNARY_SYSTEM_FILL,
-            ButtonFillStyle::Tinted | ButtonFillStyle::Filled => {
-                CupertinoColors::TERTIARY_SYSTEM_FILL
-            }
-        };
         Self {
             child: child.into_view().boxed(),
             style,
             size_style: CupertinoButtonSize::default(),
-            padding: None,
-            color: None,
-            foreground_color: None,
-            disabled_color: CupertinoColor::Dynamic(disabled_color),
-            minimum_size: None,
             pressed_opacity: Some(0.4),
-            border_radius: None,
             alignment: Alignment::CENTER,
             press: None,
-            on_long_press: None,
-            identifier: None,
+            overrides: None,
             site: CreationSite::here(),
         }
+    }
+
+    fn overrides_mut(&mut self) -> &mut ButtonOverrides {
+        Rc::make_mut(self.overrides.get_or_insert_with(Rc::default))
+    }
+
+    fn default_disabled_color(&self) -> CupertinoColor {
+        CupertinoColor::Dynamic(match self.style {
+            ButtonFillStyle::Plain => CupertinoColors::QUATERNARY_SYSTEM_FILL,
+            ButtonFillStyle::Tinted | ButtonFillStyle::Filled => {
+                CupertinoColors::TERTIARY_SYSTEM_FILL
+            }
+        })
     }
 
     /// A plain button: no background, primary-color text.
@@ -254,7 +261,7 @@ impl CupertinoButton {
     /// `size_padding` for [`Self::size_style`].
     #[must_use]
     pub fn padding(mut self, padding: EdgeInsets) -> Self {
-        self.padding = Some(padding);
+        self.overrides_mut().padding = Some(padding);
         self
     }
 
@@ -264,7 +271,7 @@ impl CupertinoButton {
     /// back to the theme's primary color.
     #[must_use]
     pub fn color(mut self, color: impl Into<CupertinoColor>) -> Self {
-        self.color = Some(color.into());
+        self.overrides_mut().color = Some(color.into());
         self
     }
 
@@ -273,7 +280,7 @@ impl CupertinoButton {
     /// [`CupertinoColors::TERTIARY_LABEL`] when disabled.
     #[must_use]
     pub fn foreground_color(mut self, color: impl Into<CupertinoColor>) -> Self {
-        self.foreground_color = Some(color.into());
+        self.overrides_mut().foreground_color = Some(color.into());
         self
     }
 
@@ -281,7 +288,7 @@ impl CupertinoButton {
     /// background color is otherwise painted.
     #[must_use]
     pub fn disabled_color(mut self, color: impl Into<CupertinoColor>) -> Self {
-        self.disabled_color = color.into();
+        self.overrides_mut().disabled_color = Some(color.into());
         self
     }
 
@@ -289,7 +296,7 @@ impl CupertinoButton {
     /// `size_min_dimension` on both axes for [`Self::size_style`].
     #[must_use]
     pub fn minimum_size(mut self, width: f64, height: f64) -> Self {
-        self.minimum_size = Some((width, height));
+        self.overrides_mut().minimum_size = Some((width, height));
         self
     }
 
@@ -305,7 +312,7 @@ impl CupertinoButton {
     /// [`Self::size_style`].
     #[must_use]
     pub fn border_radius(mut self, border_radius: BorderRadius) -> Self {
-        self.border_radius = Some(border_radius);
+        self.overrides_mut().border_radius = Some(border_radius);
         self
     }
 
@@ -322,7 +329,7 @@ impl CupertinoButton {
     /// the button's semantics form or join (ADR-0407); see `Semantics::identifier`.
     #[must_use]
     pub fn identifier(mut self, identifier: impl Into<std::sync::Arc<str>>) -> Self {
-        self.identifier = Some(identifier.into());
+        self.overrides_mut().identifier = Some(identifier.into());
         self
     }
 
@@ -358,7 +365,7 @@ impl CupertinoButton {
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.on_long_press = Some(event_callback(callback));
+        self.overrides_mut().on_long_press = Some(event_callback(callback));
         self
     }
 }
@@ -369,7 +376,13 @@ impl std::fmt::Debug for CupertinoButton {
             .field("style", &self.style)
             .field("size_style", &self.size_style)
             .field("press", &self.press)
-            .field("long_press", &self.on_long_press.is_some())
+            .field(
+                "long_press",
+                &self
+                    .overrides
+                    .as_ref()
+                    .is_some_and(|overrides| overrides.on_long_press.is_some()),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -391,7 +404,11 @@ fn resolve_background_color(
     ctx: &dyn BuildContext,
     theme: &ResolvedCupertinoTheme,
 ) -> Option<Color> {
-    let base = match view.color {
+    let authored_color = view
+        .overrides
+        .as_ref()
+        .and_then(|overrides| overrides.color);
+    let base = match authored_color {
         Some(color) => Some(color.resolve(ctx)),
         None => match view.style {
             ButtonFillStyle::Plain => None,
@@ -419,7 +436,11 @@ fn resolve_foreground_color(
     theme: &ResolvedCupertinoTheme,
     enabled: bool,
 ) -> Color {
-    if let Some(color) = view.foreground_color {
+    if let Some(color) = view
+        .overrides
+        .as_ref()
+        .and_then(|overrides| overrides.foreground_color)
+    {
         return color.resolve(ctx);
     }
     match (view.style, enabled) {
@@ -594,6 +615,10 @@ pub struct CupertinoButtonState {
     /// The activation intents bound to `core`, made once, so the node keeps
     /// the chain it layered them in across builds.
     bindings: ActionBindings,
+    /// Shared idle opacity animation (`1.0`), avoiding a heap allocation per idle build.
+    full_opacity: Rc<dyn Animation<f64>>,
+    /// Pre-built tap bindings for buttons with an active press handler.
+    tap_with_press: ControlTap,
 }
 
 impl std::fmt::Debug for CupertinoButtonState {
@@ -624,7 +649,20 @@ impl StatefulView for CupertinoButton {
             ActionBinding::shared::<ActivateIntent, ButtonCore>(&core),
             ActionBinding::shared::<ButtonActivateIntent, ButtonCore>(&core),
         ]);
-        CupertinoButtonState { core, bindings }
+        let (down, up, cancel) = (Rc::clone(&core), Rc::clone(&core), Rc::clone(&core));
+        let tap_with_press = ControlTap::new()
+            .on_tap_down(move |_ctx, _details| down.hold(true))
+            .on_tap_up(move |_ctx, _details| up.hold(false))
+            .on_tap_cancel(move |_ctx, _details| cancel.hold(false))
+            .on_press(Rc::clone(&core) as Rc<dyn Pressable>);
+        let full_opacity: Rc<dyn Animation<f64>> =
+            Rc::new(flui_sdk::animation::ConstantAnimation::new(1.0));
+        CupertinoButtonState {
+            core,
+            bindings,
+            full_opacity,
+            tap_with_press,
+        }
     }
 }
 
@@ -665,7 +703,9 @@ impl CupertinoButton {
         press: Option<BoundPress>,
         ctx: &dyn BuildContext,
     ) -> BoxedView {
-        let enabled = press.is_some() || self.on_long_press.is_some();
+        let overrides = self.overrides.as_deref();
+        let on_long_press = overrides.and_then(|overrides| overrides.on_long_press.as_ref());
+        let enabled = press.is_some() || on_long_press.is_some();
         let theme = CupertinoTheme::of(ctx);
 
         let background_color = resolve_background_color(self, ctx, &theme);
@@ -679,11 +719,16 @@ impl CupertinoButton {
         let text_style = text_style.clone().with_color(foreground_color);
 
         let fill_color = match background_color {
-            Some(_) if !enabled => Some(self.disabled_color.resolve(ctx)),
+            Some(_) if !enabled => {
+                let disabled_color = overrides
+                    .and_then(|overrides| overrides.disabled_color)
+                    .unwrap_or_else(|| self.default_disabled_color());
+                Some(disabled_color.resolve(ctx))
+            }
             other => other,
         };
-        let corners = self
-            .border_radius
+        let corners = overrides
+            .and_then(|overrides| overrides.border_radius)
             .unwrap_or_else(|| size_border_radius(self.size_style));
         let decoration = BoxDecoration::<f64>::new()
             .set_color(fill_color)
@@ -693,16 +738,18 @@ impl CupertinoButton {
         // genuinely removes the floor) passes straight through unmodified —
         // see `size_min_dimension`'s doc for why no other fallback runs on
         // top of a caller-supplied value.
-        let (min_width, min_height) = self.minimum_size.unwrap_or_else(|| {
-            (
-                size_min_dimension(self.size_style),
-                size_min_dimension(self.size_style),
-            )
-        });
+        let (min_width, min_height) = overrides
+            .and_then(|overrides| overrides.minimum_size)
+            .unwrap_or_else(|| {
+                (
+                    size_min_dimension(self.size_style),
+                    size_min_dimension(self.size_style),
+                )
+            });
         let constraints = BoxConstraints::new(min_width, f64::INFINITY, min_height, f64::INFINITY);
 
-        let padding = self
-            .padding
+        let padding = overrides
+            .and_then(|overrides| overrides.padding)
             .unwrap_or_else(|| size_padding(self.size_style));
 
         let content = Align::new(self.alignment)
@@ -733,7 +780,7 @@ impl CupertinoButton {
                             .animate(curved as std::rc::Rc<dyn Animation<f64>>),
                     )
                 }
-                None => std::rc::Rc::new(flui_sdk::animation::ConstantAnimation::new(1.0)),
+                None => Rc::clone(&state.full_opacity),
             };
 
         // The replaced handler is dropped after the slot's borrow ends: its
@@ -742,20 +789,8 @@ impl CupertinoButton {
         state.core.fades.set(can_fade);
         drop(replaced);
 
-        // Flutter's `Semantics(button: true)`, `RawGestureDetector` and
-        // `FocusableActionDetector` around the button are one interactive
-        // node here (ADR-0322 §1): its description is the button, announced
-        // as one whether enabled or not (a disabled button is still a
-        // button, just an inert one), named by the identifier (ADR-0240);
-        // its switch says `enabled`, and its press group adds the click and,
-        // with a long press, the context menu. The node hosts the button's
-        // focus node and draws the ring while that focus is shown; Enter,
-        // Space and Select on the focused button reach the bindings through
-        // the root shortcuts (ADR-0079). A disabled node cannot take focus
-        // and keeps the bindings declared and switched off, so the intent
-        // stops at the button.
-        let description =
-            Description::new(SemanticsRole::Button).identifier(self.identifier.clone());
+        let identifier = overrides.and_then(|overrides| overrides.identifier.clone());
+        let description = Description::new(SemanticsRole::Button).identifier(identifier);
         let faded =
             ConstrainedBox::new(constraints).child(FadeTransition::new(opacity).child(decorated));
 
@@ -767,24 +802,16 @@ impl CupertinoButton {
             .focus_ring(SurfaceOutline::Rounded(corners))
             .bindings(&state.bindings);
         if enabled {
-            let mut tap = ControlTap::new();
             // The fade follows the press the tap recognizer shows (Flutter's
             // `_handleTapDown`/`_handleTapUp`/`_handleTapCancel`); only a
             // button with a tap handler has the tap family, so a
             // long-press-only button offers assistive technology no click.
-            if press.is_some() {
-                let (down, up, cancel) = (
-                    Rc::clone(&state.core),
-                    Rc::clone(&state.core),
-                    Rc::clone(&state.core),
-                );
-                tap = tap
-                    .on_tap_down(move |_ctx, _details| down.hold(true))
-                    .on_tap_up(move |_ctx, _details| up.hold(false))
-                    .on_tap_cancel(move |_ctx, _details| cancel.hold(false))
-                    .on_press(Rc::clone(&state.core) as Rc<dyn Pressable>);
-            }
-            if let Some(on_long_press) = self.on_long_press.clone() {
+            let mut tap = if press.is_some() {
+                state.tap_with_press.clone()
+            } else {
+                ControlTap::new()
+            };
+            if let Some(on_long_press) = on_long_press.cloned() {
                 tap = tap.on_long_press(move |ctx| on_long_press(ctx));
             }
             node = node.tap(tap);
