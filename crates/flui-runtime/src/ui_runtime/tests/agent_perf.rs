@@ -1217,4 +1217,19 @@ fn perf_report_collects_raster_work_excluding_present_and_late_gpu_times() {
         (gpu.max - 3.25).abs() < 1e-6,
         "late-arriving GPU time (3.25 ms) must land in PerfReport::gpu_time: {gpu:?}"
     );
+
+    // Eager same-frame GPU time (reported before `after_frame` calls `PerfSpan::pull`):
+    let mut eager_sink = ScriptedSink::always_presents().with_gpu_times(|epochs, into| {
+        if let Some(&epoch) = epochs.last() {
+            into.push(GpuFrameTime::new(epoch, Duration::from_micros(1_500)));
+        }
+    });
+    start(&ui_runtime, &lease).expect("third span starts");
+    presented_frame(&ui_runtime, &mut eager_sink);
+    let eager_report = stop(&ui_runtime, &lease).expect("third span stops");
+    let eager_gpu = eager_report.gpu_time.expect("eager gpu_time reported");
+    assert!(
+        (eager_gpu.max - 1.5).abs() < 1e-6,
+        "eager same-frame GPU time (1.5 ms) must land in PerfReport::gpu_time: {eager_gpu:?}"
+    );
 }
