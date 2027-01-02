@@ -173,5 +173,5 @@ fn PageScreen(ctx: &dyn BuildContext, page: &'static Page) -> impl IntoView {
 fn UnknownPage(slug: &str) -> impl IntoView {
     Scaffold::new()
         .app_bar(AppBar::new().title(Text::new("No such page")))
-        .body(Center::new().child(Text::new(format!("The gallery has no page \"{}\".", slug))))
+        .body(Center::new().child(Text::new(format!("The gallery has no page \"{slug}\"."))))
 }

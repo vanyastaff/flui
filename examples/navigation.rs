@@ -106,6 +106,6 @@ fn Message(ctx: &dyn BuildContext, id: u32) -> impl IntoView {
         });
     };
     Scaffold::new()
-        .app_bar(AppBar::new().title(Text::new(format!("Message {}", id))))
+        .app_bar(AppBar::new().title(Text::new(format!("Message {id}"))))
         .body(Center::new().child(TextButton::new(Text::new("Archive")).on_pressed(ask)))
 }

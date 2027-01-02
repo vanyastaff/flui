@@ -33,7 +33,7 @@ fn NativeWindowView(
     turns: &Rc<Cell<usize>>,
 ) -> impl IntoView {
     let controls: BoxedView = match &window {
-        Ok(window) => system::controls(window, status, &turns),
+        Ok(window) => system::controls(window, status, turns),
         Err(why) => Text::new(format!("This view has no window: {why}")).boxed(),
     };
     SafeArea::new(

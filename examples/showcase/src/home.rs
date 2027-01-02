@@ -66,7 +66,7 @@ pub fn Home(
             Padding::only(16.0, 56.0, 16.0, 0.0).child(
                 Column::new((
                     label("Good evening", 34.0, INK, FontWeight::BOLD),
-                    stage(Rc::clone(&room), lights.get(ctx)),
+                    stage(Rc::clone(room), lights.get(ctx)),
                     now_playing(playing),
                     group(vec![
                         switch_row(0xE0F0, ORANGE, "Ceiling lights", lights, ctx),

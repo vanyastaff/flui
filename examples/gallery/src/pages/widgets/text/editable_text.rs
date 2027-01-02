@@ -31,16 +31,16 @@ pub(in crate::pages::widgets) type Build = fn(Wiring) -> BoxedView;
 pub(in crate::pages::widgets) fn Field(
     ctx: &dyn BuildContext,
     text: &'static str,
-    build: &Build,
+    build: Build,
     echoes: bool,
     #[state(TextEditingController::with_text(text))] controller: TextEditingController,
-    #[state(FocusNode::new())] focus: &Rc<FocusNode>,
+    #[state(FocusNode::new())] focus: Rc<FocusNode>,
     #[state(ctx.signal(String::new()))] typed: Signal<String>,
     #[state(ctx.signal(String::new()))] submitted: Signal<String>,
 ) -> impl IntoView {
-    let field = SizedBox::width(240.0).child((build)(Wiring {
-        controller: controller.clone(),
-        focus: Rc::clone(&focus),
+    let field = SizedBox::width(240.0).child(build(Wiring {
+        controller,
+        focus,
         typed,
         submitted,
     }));

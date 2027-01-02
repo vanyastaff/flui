@@ -51,7 +51,7 @@ fn Opened(
     picker: fn(&ListWheelController) -> BoxedView,
     #[state(ListWheelController::with_initial_item(item))] controller: &ListWheelController,
 ) -> impl IntoView {
-    (picker)(&controller)
+    picker(controller)
 }
 
 /// Names the item the wheel under it stands on.
@@ -65,7 +65,7 @@ fn Selected(
         Text::new(format!("{} minutes", minute.get(ctx))),
         SizedBox::height(8.0),
         picker(
-            minutes(&controller).on_selected_item_changed(move |ctx, index| minute.set(ctx, index)),
+            minutes(controller).on_selected_item_changed(move |ctx, index| minute.set(ctx, index)),
         ),
     ))
     .cross_axis_alignment(CrossAxisAlignment::Stretch)

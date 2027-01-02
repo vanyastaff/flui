@@ -35,7 +35,7 @@ fn Editor(
             SizedBox::width(240.0).child(
                 Semantics::new()
                     .label("Note")
-                    .child(RawTextField::new(text.clone())),
+                    .child(RawTextField::new(text)),
             ),
             Text::new(format!("The bar did {}", last.get(ctx))),
         ))

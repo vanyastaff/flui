@@ -106,7 +106,7 @@ fn ReadMore(
     let text = Text::new(text)
         .max_lines(if is_open { 0 } else { 2 })
         .overflow(TextOverflow::Ellipsis)
-        .report_cut(&cut);
+        .report_cut(cut);
     let mut column = vec![text.boxed()];
     if is_open || cut.is_cut(ctx) {
         let label = if is_open { "Show less" } else { "Show more" };
