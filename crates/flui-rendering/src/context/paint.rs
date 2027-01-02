@@ -619,14 +619,17 @@ impl FragmentRecorder {
             self.ops.extend(measured.held.map(FragmentOp::Run));
             (measured.moves_with_start, measured.drawn_blind)
         } else {
-            let recorded = self.canvas.take();
+            let canvas_recording = self.canvas.take();
             self.open = false;
-            if recorded.list.is_empty() {
-                self.spare.keep(recorded.list);
+            if canvas_recording.list.is_empty() {
+                self.spare.keep(canvas_recording.list);
             } else {
-                self.ops.push(FragmentOp::Run(recorded.list));
+                self.ops.push(FragmentOp::Run(canvas_recording.list));
             }
-            (recorded.moves_with_start, recorded.drawn_blind)
+            (
+                canvas_recording.moves_with_start,
+                canvas_recording.drawn_blind,
+            )
         };
         // Of a run that drew nothing too: a painter that read where it is may
         // draw at another place, and one that read what it drew something else.

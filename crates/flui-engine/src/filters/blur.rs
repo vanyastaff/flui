@@ -208,19 +208,19 @@ impl<'a> BlurPassParams<'a> {
     }
 }
 
-/// What the shader reads for pass `index` of `plan`, drawn as `drawn`. Where it is `shared`, no read
-/// leaves its own part of the source.
+/// What the shader reads for pass `index` of `plan`, drawn as `blur_pass_params`. Where it is
+/// `shared`, no read leaves its own part of the source.
 fn uniforms(
     plan: &BlurPlan,
     index: usize,
-    drawn: &BlurPassParams<'_>,
+    blur_pass_params: &BlurPassParams<'_>,
     shared: Option<Between>,
 ) -> blur::BlurUniforms {
     let pass = &plan.passes()[index];
     let (scale, mut origin) = pass.target.onto(pass.source);
     let (width, height) = pass.source.size();
     let interior_of = |[left, top, right, bottom]: [f32; 4]| {
-        let reach = drawn.reach;
+        let reach = blur_pass_params.reach;
         [
             left + 0.5 + reach[0],
             top + 0.5 + reach[1],
@@ -259,12 +259,12 @@ fn uniforms(
         content,
         interior,
         [1.0 / size.0 as f32, 1.0 / size.1 as f32],
-        drawn.direction,
+        blur_pass_params.direction,
         encode_tile_mode(tile_mode),
-        u32::from(drawn.kernel.is_far),
-        drawn.kernel.centre,
+        u32::from(blur_pass_params.kernel.is_far),
+        blur_pass_params.kernel.centre,
         0.0,
-        drawn
+        blur_pass_params
             .kernel
             .taps
             .map(|[offset, weight]| [offset, weight, 0.0, 0.0]),
@@ -279,11 +279,11 @@ pub(super) fn draw<'a>(
     pipeline: &'a BlurPipeline,
     uniform_pool: &mut UniformPool,
 ) -> StepDraw<'a> {
-    let drawn = BlurPassParams::of(&plan.passes()[index], plan, pipeline);
-    let uniforms = uniforms(plan, index, &drawn, between);
+    let blur_pass_params = BlurPassParams::of(&plan.passes()[index], plan, pipeline);
+    let uniforms = uniforms(plan, index, &blur_pass_params, between);
     StepDraw {
-        label: drawn.label,
-        pipeline: drawn.pipeline,
+        label: blur_pass_params.label,
+        pipeline: blur_pass_params.pipeline,
         layout: &pipeline.bind_group_layout,
         uniforms: uniform_pool.alloc(cast_slice(&[uniforms])),
         sampler: Some(&pipeline.sampler),

@@ -173,8 +173,8 @@ fn answer(read: PayloadRead) -> ClipboardPayloadRead {
         PayloadRead::Found(found) => return found,
         PayloadRead::Elsewhere(reader) => reader,
     };
-    let (owed, answered) = PendingReply::to_waiter();
-    drop(reader.send(owed));
+    let (pending_reply, answered) = PendingReply::to_waiter();
+    drop(reader.send(pending_reply));
     answered.recv_timeout(LONG).expect("the read is answered")
 }
 

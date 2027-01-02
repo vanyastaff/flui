@@ -165,10 +165,10 @@ pub(crate) fn admit(sequence: &ActionSequence) -> Result<AdmittedPlan> {
 
 /// The events of an admitted plan, into the window `geometry` places.
 pub(crate) fn events_of(
-    admitted: &AdmittedPlan,
+    admitted_plan: &AdmittedPlan,
     geometry: &WindowGeometry,
 ) -> Result<Vec<OsEvent>> {
-    let AdmittedPlan(plan) = admitted;
+    let AdmittedPlan(plan) = admitted_plan;
     let sources = plan.sources();
     let mut states: Vec<SourceState> = sources.iter().map(|_| SourceState::default()).collect();
     let mut events = Vec::new();

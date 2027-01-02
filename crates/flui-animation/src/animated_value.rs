@@ -539,8 +539,8 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
         recovery: &mut RecoveryScope<'_>,
     ) -> Result<AnimationRunFuture, AnimationError> {
         for _ in 0..2 {
-            let prepared = self.prepare(target, motion, change, None)?;
-            match self.install(prepared, target, motion, recovery) {
+            let prepared_retarget = self.prepare(target, motion, change, None)?;
+            match self.install(prepared_retarget, target, motion, recovery) {
                 Err(AnimationError::ReentrantMotion) => {}
                 Ok(admission) => return Ok(admission.publish(recovery)),
                 Err(error) => return Err(error),
@@ -724,14 +724,14 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
 
     fn install(
         &mut self,
-        prepared: PreparedRetarget<T>,
+        prepared_retarget: PreparedRetarget<T>,
         target: &mut Terminal<Rc<T>>,
         motion: &mut Terminal<MotionSpec>,
         recovery: &mut RecoveryScope<'_>,
     ) -> Result<Admission<T>, AnimationError> {
         let controller = self.driven.controller().clone();
-        controller.validate_value_seam(&prepared.seam)?;
-        let Some(mut run) = prepared.run else {
+        controller.validate_value_seam(&prepared_retarget.seam)?;
+        let Some(mut run) = prepared_retarget.run else {
             let old_target = self.target.withdraw();
             let old_motion = self.motion.withdraw();
             self.target = target.withdraw();
@@ -751,14 +751,14 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
             });
         };
         let admission = controller.start_value_motion(
-            &prepared.seam,
+            &prepared_retarget.seam,
             run.source.withdraw().into_inner(),
             run.sample.done,
             || {
                 let old_target = self.target.withdraw();
                 let old_motion = self.motion.withdraw();
                 self.reversal = run.reversal;
-                self.target_vector = prepared.goal;
+                self.target_vector = prepared_retarget.goal;
                 self.target = target.withdraw();
                 self.motion = motion.withdraw();
                 self.deadline = run.deadline;

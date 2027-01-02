@@ -30,7 +30,7 @@ impl RetiredModelValues {
     pub(super) fn hold<T: Any>(&self, value: T) -> RetiringValue<T> {
         RetiringValue {
             value: Some(value),
-            retired: self.clone(),
+            retired_model_values: self.clone(),
         }
     }
 
@@ -61,7 +61,7 @@ impl Drop for Release {
 /// A value its [`RetiredModelValues`] keeps when it is dropped (see [`RetiredModelValues::hold`]).
 pub(super) struct RetiringValue<T: Any> {
     value: Option<T>,
-    retired: RetiredModelValues,
+    retired_model_values: RetiredModelValues,
 }
 
 impl<T: Any> RetiringValue<T> {
@@ -94,7 +94,7 @@ impl<T: Any> DerefMut for RetiringValue<T> {
 impl<T: Any> Drop for RetiringValue<T> {
     fn drop(&mut self) {
         if let Some(value) = self.value.take() {
-            self.retired.keep(value);
+            self.retired_model_values.keep(value);
         }
     }
 }

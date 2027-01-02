@@ -86,13 +86,19 @@ impl Tree {
         })
     }
 
-    /// Breaks the code as `named`, of `passed`'s package, says, runs `test`, and mends the code.
+    /// Breaks the code as `named`, of `passing_tests`'s package, says, runs `test`, and mends the
+    /// code.
     ///
     /// # Errors
     ///
     /// The break no longer applies, a file cannot be written, or cargo does not start.
-    pub fn judge(&self, passed: &PassingTests, named: &Break, test: &str) -> Result<Verdict> {
-        let package = &passed.package;
+    pub fn judge(
+        &self,
+        passing_tests: &PassingTests,
+        named: &Break,
+        test: &str,
+    ) -> Result<Verdict> {
+        let package = &passing_tests.package;
         let changed = named.file_from_checkout(package);
         let file = self.root.join(&changed);
         let whole =
@@ -102,7 +108,7 @@ impl Tree {
             self.nextest(package, "run")
                 .args(RUN)
                 .args(["--success-output", "immediate"])
-                .args(passed.targets_of(test))
+                .args(passing_tests.targets_of(test))
                 .args(["-E", &filter_of(&[test])]),
         );
         std::fs::write(&file, whole)?;

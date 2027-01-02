@@ -192,7 +192,7 @@ fn dylib(plan: &Plan, features: &BTreeMap<&PackageId, &[String]>) -> String {
     let mut lib = Table::new();
     lib.insert("crate-type".into(), Value::Array(vec!["dylib".into()]));
     let mut dependencies = Table::new();
-    for held in &plan.held {
+    for held in &plan.dylib_dependencies {
         let Some(features) = features.get(&held.id) else {
             continue;
         };
@@ -219,7 +219,7 @@ fn dylib_source(plan: &Plan, features: &BTreeMap<&PackageId, &[String]>) -> Stri
          //! linked once for the launcher and each image (ADR-0096 §3).\n\n",
     );
     for held in plan
-        .held
+        .dylib_dependencies
         .iter()
         .filter(|held| features.contains_key(&held.id))
     {

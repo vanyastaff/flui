@@ -266,11 +266,11 @@ impl ClusterEnds {
                 let Some(YieldData::LineBreak(line)) = breaker.break_next() else {
                     break None;
                 };
-                let broken = LineStart {
+                let line_start = LineStart {
                     start,
                     most: most.to_bits(),
                 };
-                let end = self.end_of(broken, before, &line);
+                let end = self.end_of(line_start, before, &line);
                 let hyphen = self.hyphen_at(end, &line);
                 let (advance, indent) = (line.metrics.advance, line.metrics.indent);
                 // A line that is as wide shaped again at its new end has no place before.
@@ -279,20 +279,20 @@ impl ClusterEnds {
                     || advance >= reach
                     || !breaker.revert()
                 {
-                    break Some((broken, end, hyphen, advance));
+                    break Some((line_start, end, hyphen, advance));
                 }
                 reach = advance;
                 // An indent leaves a line of one cluster past the box: it is asked for no wider one.
                 most = box_for(advance, indent).next_down().min(width);
             };
-            let Some((broken, end, hyphen, advance)) = line else {
+            let Some((line_start, end, hyphen, advance)) = line else {
                 break;
             };
             // Confines Parley's public line-width escape hatch to allocation alignment.
             if let Some((_, box_width)) = aligned {
                 breaker.set_prior_line_width(box_width - hyphen);
             }
-            told.push((broken, end));
+            told.push((line_start, end));
             before = self
                 .at(end)
                 .map_or(before + f64::from(advance), |end| end.sum);
@@ -306,7 +306,9 @@ impl ClusterEnds {
             .find(|((_, told), ended)| told != ended);
         // The lines before it are broken alike the next time, and so is it: an end is corrected
         // once.
-        wrong.is_none_or(|((broken, _), ended)| self.corrected.insert(broken, ended).is_some())
+        wrong.is_none_or(|((line_start, _), ended)| {
+            self.corrected.insert(line_start, ended).is_some()
+        })
     }
 
     /// The cluster that ends at `byte`; `None` where that is inside one, as Parley may end a line.
@@ -323,13 +325,15 @@ impl ClusterEnds {
         end.and_then(|end| end.hyphen).unwrap_or(0.0)
     }
 
-    /// The byte `line` ends at, `broken` with text `before` wide in front of it: the end its width
-    /// comes nearest to, where no hard break says it.
-    fn end_of(&self, broken: LineStart, before: f64, line: &LineBreakData) -> usize {
-        if let Some(&end) = self.corrected.get(&broken) {
+    /// The byte `line` ends at, `line_start` with text `before` wide in front of it: the end its
+    /// width comes nearest to, where no hard break says it.
+    fn end_of(&self, line_start: LineStart, before: f64, line: &LineBreakData) -> usize {
+        if let Some(&end) = self.corrected.get(&line_start) {
             return end;
         }
-        let first = self.ends.partition_point(|end| end.byte <= broken.start);
+        let first = self
+            .ends
+            .partition_point(|end| end.byte <= line_start.start);
         let rest = &self.ends[first..];
         let last = self.ends.last().map_or(0, |end| end.byte);
         let ends_there = |end: &&ClusterEnd| match line.reason {

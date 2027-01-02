@@ -143,7 +143,7 @@ struct ShownToplevel {
 
 impl ShownToplevels {
     fn toplevel_of(&self, id: WindowId) -> Option<XdgToplevel> {
-        (self.0.borrow().get(&id)).map(|shown| shown.toplevel.clone())
+        (self.0.borrow().get(&id)).map(|shown_toplevel| shown_toplevel.toplevel.clone())
     }
 
     fn insert(&self, id: WindowId, toplevel: XdgToplevel, owner: Option<WindowId>) {
@@ -159,11 +159,14 @@ impl ShownToplevels {
     /// Name the window `id` the parent of every shown window it owns: the
     /// compositor forgot that as it was hidden, or never heard of it.
     fn adopt(&self, id: WindowId) {
-        let shown = self.0.borrow();
-        let Some(owner) = shown.get(&id) else {
+        let shown_toplevels = self.0.borrow();
+        let Some(owner) = shown_toplevels.get(&id) else {
             return;
         };
-        for owned in shown.values().filter(|owned| owned.owner == Some(id)) {
+        for owned in shown_toplevels
+            .values()
+            .filter(|owned| owned.owner == Some(id))
+        {
             owned.toplevel.set_parent(Some(&owner.toplevel));
         }
     }
@@ -229,16 +232,16 @@ impl WaylandWindow {
             toplevel.set_parent(Some(&owner));
         }
         {
-            let mut applied = self.applied.borrow_mut();
-            toplevel.set_title(applied.title.clone());
+            let mut applied_state = self.applied_state.borrow_mut();
+            toplevel.set_title(applied_state.title.clone());
             // Asked before the first commit, so the first configure says who
             // draws the frame.
             if let Some(decoration) = &roles.decoration {
-                decoration.set_mode(frame_mode(applied.decoration_requested));
+                decoration.set_mode(frame_mode(applied_state.decoration_requested));
                 self.record.protocol.lock().request_frame_mode();
-                applied.decoration_answered = false;
+                applied_state.decoration_answered = false;
             }
-            let states = applied.sizing.states();
+            let states = applied_state.sizing.states();
             // Both of a window that was maximized before it went fullscreen.
             if states.maximized {
                 toplevel.set_maximized();
@@ -250,11 +253,11 @@ impl WaylandWindow {
             }
             // A compositor that offers no frames leaves the frame to the
             // window from the start: its limits carry the title bar already.
-            applied.limits_header =
-                applied.own_header(self.decoration(&applied), states, self.viewported);
-            applied.send_limits(toplevel);
+            applied_state.limits_header =
+                applied_state.own_header(self.decoration(&applied_state), states, self.viewported);
+            applied_state.send_limits(toplevel);
             if let Some(viewport) = &roles.viewport {
-                set_destination(viewport, applied.sizing.content());
+                set_destination(viewport, applied_state.sizing.content());
             }
         }
         // The first commit carries no buffer: the compositor answers it
@@ -281,20 +284,20 @@ impl WaylandWindow {
         let on_its_way = self.state.mode_in_flight(Instant::now());
         self.state.end_mode_wait();
         {
-            let mut applied = self.applied.borrow_mut();
-            let constraints = applied.constraints;
-            applied.sizing.unmapped(on_its_way, constraints);
+            let mut applied_state = self.applied_state.borrow_mut();
+            let constraints = applied_state.constraints;
+            applied_state.sizing.unmapped(on_its_way, constraints);
             // A window hidden as it covered an output, or was about to, covers that
             // one again: the last it entered, where the compositor tells of no output
             // left, or the one it was sent to, where it has told of none yet.
-            let entered = &applied.told.outputs;
+            let entered = &applied_state.told.outputs;
             let on = last_live(entered, |output| self.live.contains(output))
                 .or(self.opens_on.get())
-                .filter(|_| applied.sizing.states().fullscreen);
+                .filter(|_| applied_state.sizing.states().fullscreen);
             self.opens_on.set(on);
-            applied.configured = false;
-            applied.leaving_maximized = false;
-            applied.geometry = None;
+            applied_state.configured = false;
+            applied_state.leaving_maximized = false;
+            applied_state.geometry = None;
         }
         self.record.unmapped();
     }
@@ -310,7 +313,7 @@ impl WaylandWindow {
 
     /// Give the compositor the icon the window keeps, for its next commit.
     pub(super) fn show_kept_icon(&self) {
-        let icon = self.applied.borrow().icon.clone();
+        let icon = self.applied_state.borrow().icon.clone();
         if let Some(icon) = icon
             && let Err(error) = self.show_icon(Some(&icon))
         {
@@ -321,8 +324,8 @@ impl WaylandWindow {
     /// Take `mode` while the window is hidden: it is shown in it. A hidden
     /// window is not minimized, which says how a shown one is.
     pub(super) fn keep_mode(&self, mode: WindowMode) {
-        let mut applied = self.applied.borrow_mut();
-        let constraints = applied.constraints;
-        applied.sizing.keep_mode(mode, constraints);
+        let mut applied_state = self.applied_state.borrow_mut();
+        let constraints = applied_state.constraints;
+        applied_state.sizing.keep_mode(mode, constraints);
     }
 }

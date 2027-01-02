@@ -1858,7 +1858,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
             })),
         )
         .expect("the runtime answers");
-        let seen = WakeEffects {
+        let wake_effects = WakeEffects {
             asked: asked.lock().clone(),
             lent: slots
                 .calls()
@@ -1879,7 +1879,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
         close_this_window(dispatcher);
         teardown_platform_ui_runtime();
 
-        assert_eq!(seen, expected, "{case:?}");
+        assert_eq!(wake_effects, expected, "{case:?}");
     }
 }
 

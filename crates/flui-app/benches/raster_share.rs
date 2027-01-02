@@ -358,12 +358,12 @@ mod grid {
         ui_runtime
     }
 
-    fn report(n: usize, kind: &str, drawn: ExpectedDraw, frames: &[Split]) {
+    fn report(n: usize, kind: &str, expected_draw: ExpectedDraw, frames: &[Split]) {
         for split in frames {
             let passes = split.counts.region_passes;
             let partial = matches!(split.damage, Damaged::Region { .. }) && passes > 0;
             let full = matches!(split.damage, Damaged::Full(_)) && passes == 0;
-            match drawn {
+            match expected_draw {
                 ExpectedDraw::Partial => assert!(
                     partial,
                     "a {kind} frame at N = {n} must take the partial path: {split:?}"

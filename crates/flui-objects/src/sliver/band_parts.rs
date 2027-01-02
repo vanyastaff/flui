@@ -50,7 +50,7 @@ pub(super) struct BandParts<'a> {
     /// The children the walk positioned in the band, in slot order, without the stuck header:
     /// the list takes it out before its placement runs, so a header the walk placed is
     /// neither slid nor shown by the band step.
-    pub(super) placed: &'a [PlacedChild],
+    pub(super) placed_child: &'a [PlacedChild],
     /// The list's sticky rows.
     pub(super) rows: Option<&'a StickyRows>,
     /// The list's sticky rows and the header this pass sticks
@@ -101,13 +101,13 @@ impl BandParts<'_> {
         let is_header = |child: &&PlacedChild| {
             rows.is_some_and(|rows| rows.header_of(child.logical) == Some(child.logical))
         };
-        for child in self.placed {
+        for child in self.placed_child {
             if !is_header(&child) {
                 self.effects.show(child, &self.items, ctx, pass);
             }
         }
         // The headers yet to come to the edge, over the rows that will scroll under them there.
-        for child in self.placed.iter().filter(is_header) {
+        for child in self.placed_child.iter().filter(is_header) {
             if let Some(rows) = rows {
                 let within = rows.stays(child.logical, virtualizer, self.items.constraints);
                 pass.show_in_own_space(child.slot, within);

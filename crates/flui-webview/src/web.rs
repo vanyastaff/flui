@@ -66,7 +66,7 @@ struct State {
     /// Who shows it; `None` while it rests.
     view: Option<NativeViewEvents>,
     /// Where the frame is while no view shows it.
-    hidden: Option<HiddenElement>,
+    hidden_element: Option<HiddenElement>,
     frame: Option<Frame>,
     hearing: Option<Hearing>,
     /// What a screen reader calls the frame.
@@ -151,14 +151,14 @@ impl Page {
             frame.move_to(&parent);
         }
         let is_ready = frame.as_ref().is_some_and(|frame| frame.has_loaded);
-        let hidden = {
+        let hidden_element = {
             let mut state = self.state.borrow_mut();
             state.frame = frame;
             state.parent = Some(parent);
             state.view = Some(mounting.events.clone());
-            state.hidden.take()
+            state.hidden_element.take()
         };
-        drop(hidden);
+        drop(hidden_element);
         if is_ready {
             mounting.events.ready();
         }
@@ -170,15 +170,17 @@ impl Page {
             state.view = None;
             (state.parent.take(), state.frame.take())
         };
-        let hidden = parent.and_then(|parent| HiddenElement::beside(&parent).ok());
-        let is_kept = hidden
-            .as_ref()
-            .is_some_and(|hidden| (frame.as_ref()).is_none_or(|frame| frame.is_kept_in(&hidden.0)));
+        let hidden_element = parent.and_then(|parent| HiddenElement::beside(&parent).ok());
+        let is_kept = hidden_element.as_ref().is_some_and(|hidden_element| {
+            (frame.as_ref()).is_none_or(|frame| frame.is_kept_in(&hidden_element.0))
+        });
         {
             let mut state = self.state.borrow_mut();
             state.frame = frame;
-            state.parent = hidden.as_ref().map(|hidden| hidden.0.clone());
-            state.hidden = hidden;
+            state.parent = hidden_element
+                .as_ref()
+                .map(|hidden_element| hidden_element.0.clone());
+            state.hidden_element = hidden_element;
         }
         if !is_kept {
             self.end

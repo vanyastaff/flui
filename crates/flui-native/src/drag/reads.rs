@@ -185,7 +185,7 @@ impl<J> Reads<J> {
         // when every place is held by a read that blocks.
         after
             .gone
-            .extend(self.take_waiting(|wanted| wanted.completer.is_cancelled()));
+            .extend(self.take_waiting(|waiting_read| waiting_read.completer.is_cancelled()));
         if self.waiting.len() >= MAX_WAITING_TRANSFERS {
             return TransferRequest::ready(Err(TransferError::Busy));
         }
@@ -215,7 +215,10 @@ impl<J> Reads<J> {
                 .into_iter()
                 .partition(matches);
         self.waiting = kept;
-        taken.into_iter().map(|wanted| wanted.completer).collect()
+        taken
+            .into_iter()
+            .map(|waiting_read| waiting_read.completer)
+            .collect()
     }
 
     /// A watch starts through `after` when none runs.
@@ -232,34 +235,34 @@ impl<J> Reads<J> {
     /// at `now` times out.
     fn start_waiting(&mut self, now: Instant, after: &mut After<J>) {
         while self.reading.len() < MAX_TRANSFERS {
-            let Some(wanted) = self.waiting.pop_front() else {
+            let Some(waiting_read) = self.waiting.pop_front() else {
                 return;
             };
-            if wanted.completer.is_cancelled() {
-                after.gone.push(wanted.completer);
+            if waiting_read.completer.is_cancelled() {
+                after.gone.push(waiting_read.completer);
                 continue;
             }
-            if wanted.deadline <= now {
-                after.timed_out.push(wanted.completer);
+            if waiting_read.deadline <= now {
+                after.timed_out.push(waiting_read.completer);
                 continue;
             }
             let Ok(ticket) = self.tickets.next() else {
-                after.gone.push(wanted.completer);
+                after.gone.push(waiting_read.completer);
                 continue;
             };
             self.reading.insert(
                 ticket,
                 Reading {
-                    offer: wanted.offer,
-                    completer: Some(wanted.completer),
-                    deadline: wanted.deadline,
+                    offer: waiting_read.offer,
+                    completer: Some(waiting_read.completer),
+                    deadline: waiting_read.deadline,
                     entered: false,
                     cancelled: false,
                 },
             );
             after.start.push(PlacedRead {
                 ticket,
-                job: wanted.job,
+                job: waiting_read.job,
             });
             self.ensure_watch(after);
         }
@@ -333,8 +336,13 @@ impl<J> Reads<J> {
         // it, so reads that block for good hold up no deadline.
         after
             .timed_out
-            .extend(self.take_waiting(|wanted| wanted.deadline <= now));
-        if let Some(first) = self.waiting.iter().map(|wanted| wanted.deadline).min() {
+            .extend(self.take_waiting(|waiting_read| waiting_read.deadline <= now));
+        if let Some(first) = self
+            .waiting
+            .iter()
+            .map(|waiting_read| waiting_read.deadline)
+            .min()
+        {
             next = Some(next.map_or(first, |next| next.min(first)));
         }
         self.watching = next.is_some();
@@ -390,7 +398,7 @@ impl<J> Reads<J> {
         let unblock = self.stop_reading(|reading| reading.offer == offer, after);
         after
             .gone
-            .extend(self.take_waiting(|wanted| wanted.offer == offer));
+            .extend(self.take_waiting(|waiting_read| waiting_read.offer == offer));
         self.queue_cancels(unblock, after);
     }
 
@@ -418,7 +426,9 @@ impl<J> Reads<J> {
     #[cfg(test)]
     #[must_use]
     pub(super) fn owes(&self, offer: DataTransferId) -> bool {
-        self.waiting.iter().any(|wanted| wanted.offer == offer)
+        self.waiting
+            .iter()
+            .any(|waiting_read| waiting_read.offer == offer)
             || self
                 .reading
                 .values()

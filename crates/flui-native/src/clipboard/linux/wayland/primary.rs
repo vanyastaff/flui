@@ -68,7 +68,7 @@ pub(super) struct Primary {
     /// What the compositor told of the offers of the devices.
     told: ToldOffers<ZwpPrimarySelectionOfferV1>,
     /// The application's selection.
-    owned: Option<OwnedSelection>,
+    owned_selection: Option<OwnedSelection>,
     /// The application's closures the dispatch retired, dropped at the
     /// next turn: their captures' destructors are user code, which must not
     /// run inside the dispatch.
@@ -204,7 +204,7 @@ impl Primary {
         self.told = ToldOffers::default();
         ReleasedState {
             devices: std::mem::take(&mut self.devices),
-            owned: self.owned.take(),
+            owned_selection: self.owned_selection.take(),
             sends: std::mem::take(&mut self.sends),
             retired: std::mem::take(&mut self.retired),
         }
@@ -228,7 +228,7 @@ impl PrimaryDeviceGone {
 /// application's closure among it.
 pub(super) struct ReleasedState {
     devices: Vec<PrimaryDevice>,
-    owned: Option<OwnedSelection>,
+    owned_selection: Option<OwnedSelection>,
     sends: Vec<Request>,
     retired: Vec<SelectionText>,
 }
@@ -240,7 +240,7 @@ impl ReleasedState {
     pub(super) fn release(self) {
         self.devices.into_iter().for_each(PrimaryDevice::release);
         drop(self.sends);
-        let current = self.owned.map(OwnedSelection::release);
+        let current = self.owned_selection.map(OwnedSelection::release);
         drop_retired(current.into_iter().chain(self.retired).collect());
     }
 }
@@ -266,7 +266,9 @@ impl super::SeatClipboard {
                 device.device.set_selection(Some(&source), input.serial);
                 Some((input.seat, source))
             });
-            primary.owned.replace(OwnedSelection { text, source })
+            primary
+                .owned_selection
+                .replace(OwnedSelection { text, source })
         };
         // The closure replaced is dropped with nothing held.
         if let Some(previous) = previous {
@@ -275,7 +277,7 @@ impl super::SeatClipboard {
     }
 
     pub(super) fn withdraw_primary(&self) {
-        let previous = self.primary.borrow_mut().owned.take();
+        let previous = self.primary.borrow_mut().owned_selection.take();
         // Destroying the source unsets the selection it is.
         if let Some(previous) = previous {
             drop(previous.release());
@@ -283,12 +285,12 @@ impl super::SeatClipboard {
     }
 
     pub(super) fn owns_primary(&self) -> bool {
-        self.primary.borrow().owned.is_some()
+        self.primary.borrow().owned_selection.is_some()
     }
 
     pub(super) fn read_primary(&self, answer: Resolver<ClipboardRead>) {
         let last_seat = self.last_input.latest().map(|input| input.seat);
-        let read = {
+        let read_action = {
             let primary = self.primary.borrow();
             if primary.released {
                 ReadAction::Now(Err(ClipboardError::Gone))
@@ -303,10 +305,10 @@ impl super::SeatClipboard {
                             .iter()
                             .find(|device| device.offers.selection().is_some())
                     });
-                if let Some(owned) = &primary.owned
-                    && owned.holds(device.map(|device| &device.seat))
+                if let Some(owned_selection) = &primary.owned_selection
+                    && owned_selection.holds(device.map(|device| &device.seat))
                 {
-                    ReadAction::Ask(Rc::clone(&owned.text))
+                    ReadAction::Ask(Rc::clone(&owned_selection.text))
                 } else {
                     device
                         .and_then(|device| device.offers.selection())
@@ -318,7 +320,7 @@ impl super::SeatClipboard {
                 }
             }
         };
-        match read {
+        match read_action {
             // A retired owner has nobody left to answer.
             ReadAction::Now(text) => drop(answer.resolve(text)),
             // Asked with nothing held: the closure may call back in.
@@ -348,9 +350,14 @@ impl super::SeatClipboard {
             let mut primary = self.primary.borrow_mut();
             let sends = std::mem::take(&mut primary.sends);
             let current = primary
-                .owned
+                .owned_selection
                 .as_ref()
-                .and_then(|owned| Some((owned.source.as_ref()?.1.clone(), Rc::clone(&owned.text))));
+                .and_then(|owned_selection| {
+                    Some((
+                        owned_selection.source.as_ref()?.1.clone(),
+                        Rc::clone(&owned_selection.text),
+                    ))
+                });
             (sends, current)
         };
         if sends.is_empty() {
@@ -451,12 +458,12 @@ impl Dispatch<ZwpPrimarySelectionDeviceV1, DeviceData> for WaylandState {
                         // dropped at the next turn, outside the dispatch.
                         if foreign
                             && primary
-                                .owned
+                                .owned_selection
                                 .as_ref()
-                                .is_some_and(|owned| owned.source.is_none())
-                            && let Some(owned) = primary.owned.take()
+                                .is_some_and(|owned_selection| owned_selection.source.is_none())
+                            && let Some(owned_selection) = primary.owned_selection.take()
                         {
-                            primary.retired.push(owned.text);
+                            primary.retired.push(owned_selection.text);
                         }
                         replaced
                     }
@@ -538,15 +545,19 @@ impl Dispatch<ZwpPrimarySelectionSourceV1, SourceData> for WaylandState {
             zwp_primary_selection_source_v1::Event::Cancelled => {
                 {
                     let mut primary = clipboard.primary.borrow_mut();
-                    if primary.owned.as_ref().is_some_and(|owned| {
-                        owned
-                            .source
-                            .as_ref()
-                            .is_some_and(|(_, held)| held == source)
-                    }) && let Some(owned) = primary.owned.take()
+                    if primary
+                        .owned_selection
+                        .as_ref()
+                        .is_some_and(|owned_selection| {
+                            owned_selection
+                                .source
+                                .as_ref()
+                                .is_some_and(|(_, held)| held == source)
+                        })
+                        && let Some(owned_selection) = primary.owned_selection.take()
                     {
                         // Dropped at the next turn, outside the dispatch.
-                        primary.retired.push(owned.text);
+                        primary.retired.push(owned_selection.text);
                     }
                 }
                 // The source is the protocol's to destroy, once.
@@ -622,15 +633,15 @@ mod tests {
     #[test]
     fn the_loops_end_drops_the_retired_after_the_current_fails() {
         let drops = Rc::new(std::cell::Cell::new(0));
-        let released = ReleasedState {
+        let released_state = ReleasedState {
             devices: Vec::new(),
-            owned: Some(OwnedSelection {
+            owned_selection: Some(OwnedSelection {
                 text: counted(&drops),
                 source: None,
             }),
             sends: Vec::new(),
             retired: vec![counted(&drops)],
         };
-        fails_once(&drops, || released.release());
+        fails_once(&drops, || released_state.release());
     }
 }

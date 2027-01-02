@@ -219,7 +219,7 @@ impl StatelessView for Film {
         let pointed = self.pointed.get(ctx);
         let film = self.clone();
         strip(self, &self.focus, move |width| Cells {
-            spread: StepSpacing::new(width, film.reel.len()),
+            spacing: StepSpacing::new(width, film.reel.len()),
             film: film.clone(),
             pointed,
             inks,
@@ -328,7 +328,7 @@ impl Inks {
 #[derive(PartialEq)]
 struct Cells {
     film: Film,
-    spread: StepSpacing,
+    spacing: StepSpacing,
     pointed: Option<usize>,
     inks: Inks,
 }
@@ -342,7 +342,10 @@ impl std::fmt::Debug for Cells {
 impl CustomPainter for Cells {
     fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
         let Self {
-            film, spread, inks, ..
+            film,
+            spacing,
+            inks,
+            ..
         } = self;
         let height = ctx.size().height;
         let Place { step: at, side } = film.place;
@@ -352,26 +355,26 @@ impl CustomPainter for Cells {
             let Some(step) = film.reel.step(row) else {
                 break;
             };
-            let left = length(row) * spread.pitch;
+            let left = length(row) * spacing.pitch;
             let ground = |left: f64, width: f64| Rect::from_ltwh(left, 0.0, width.max(1.5), height);
             if step == at {
-                let half = spread.pitch / 2.0;
+                let half = spacing.pitch / 2.0;
                 let of_side = match side {
                     Side::Before => left,
                     Side::After => left + half,
                 };
-                let whole = ground(left, spread.pitch);
+                let whole = ground(left, spacing.pitch);
                 ctx.canvas().draw_rect(whole, &Paint::fill(inks.chosen));
                 let shown = ground(of_side, half);
                 ctx.canvas().draw_rect(shown, &Paint::fill(inks.side));
             } else if self.pointed == Some(step) {
-                let whole = ground(left, spread.pitch);
+                let whole = ground(left, spacing.pitch);
                 ctx.canvas().draw_rect(whole, &Paint::fill(inks.pointed));
             }
             let bar = Bar::of(&film.deck.steps()[step], left.floor());
             drawn = Some(match drawn {
-                Some(last) if last.left < bar.left || spread.pitch >= 1.0 => {
-                    last.draw(ctx, spread.pitch, inks);
+                Some(last) if last.left < bar.left || spacing.pitch >= 1.0 => {
+                    last.draw(ctx, spacing.pitch, inks);
                     bar
                 }
                 Some(last) => last.max(bar),
@@ -379,12 +382,12 @@ impl CustomPainter for Cells {
             });
         }
         if let Some(last) = drawn {
-            last.draw(ctx, spread.pitch, inks);
+            last.draw(ctx, spacing.pitch, inks);
         }
         // Where a step is narrow, the ground under it is not seen between the bars of its neighbours.
-        if spread.pitch < CURSOR * 2.0 && film.current().is_some() {
-            let left = length(film.reel.row_at(at)) * spread.pitch;
-            let left = (left + spread.pitch / 2.0 - CURSOR / 2.0).max(0.0);
+        if spacing.pitch < CURSOR * 2.0 && film.current().is_some() {
+            let left = length(film.reel.row_at(at)) * spacing.pitch;
+            let left = (left + spacing.pitch / 2.0 - CURSOR / 2.0).max(0.0);
             let line = Rect::from_ltwh(left, 0.0, CURSOR, height);
             ctx.canvas().draw_rect(line, &Paint::fill(inks.cursor));
         }

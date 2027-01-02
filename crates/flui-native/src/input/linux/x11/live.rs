@@ -234,7 +234,7 @@ pub(crate) struct X11Input {
     text: Rc<dyn LoopText>,
     /// The pointer a window holds: one at most, as the server grabs it
     /// for one window of the client.
-    held: Cell<Option<PointerHold>>,
+    pointer_hold: Cell<Option<PointerHold>>,
 }
 
 impl std::fmt::Debug for X11Input {
@@ -530,7 +530,7 @@ impl X11Input {
             layout_moved: Cell::new(false),
             keymap_stale: Cell::new(false),
             text,
-            held: Cell::new(None),
+            pointer_hold: Cell::new(None),
         });
         if xinput {
             input.select_root_events(false);
@@ -727,12 +727,12 @@ impl X11Input {
     }
 
     /// What a pointer, touch or gesture event delivers.
-    fn pointer_event(&self, reported: ReportedEvent) -> Vec<(Rc<WindowDelivery>, Delivery)> {
+    fn pointer_event(&self, reported_event: ReportedEvent) -> Vec<(Rc<WindowDelivery>, Delivery)> {
         let ReportedEvent {
             window,
             corner,
             event,
-        } = reported;
+        } = reported_event;
         self.with_state(|state| {
             let Some((xid, on, event)) = state.where_held(window, corner, event) else {
                 return Vec::new();
@@ -999,13 +999,13 @@ impl X11Input {
     /// Let go of the pointer a window holds, if one does: the grab ends,
     /// and a lock's raw motion is no longer heard.
     fn let_go(&self) {
-        let Some(held) = self.held.take() else {
+        let Some(pointer_hold) = self.pointer_hold.take() else {
             return;
         };
         if let Err(error) = self.connection.xcb().ungrab_pointer(x11rb::CURRENT_TIME) {
             tracing::debug!(%error, "cannot let go of the X11 pointer");
         }
-        if held.grab == CursorGrab::Locked {
+        if pointer_hold.grab == CursorGrab::Locked {
             self.select_root_events(false);
         }
     }
@@ -1014,7 +1014,11 @@ impl X11Input {
     /// window lost the focus or was unmapped, and the server ended the
     /// grab or will.
     fn let_go_of(&self, xid: xproto::Window) {
-        if self.held.get().is_some_and(|held| held.window.xid == xid) {
+        if self
+            .pointer_hold
+            .get()
+            .is_some_and(|pointer_hold| pointer_hold.window.xid == xid)
+        {
             self.let_go();
         }
     }
@@ -1087,39 +1091,38 @@ impl X11Input {
     /// is the window, and the server keeps the pointer inside it as it is
     /// reconfigured.
     fn window_reconfigured(&self, xid: xproto::Window, width: u16, height: u16) {
-        let Some(mut held) = self
-            .held
-            .get()
-            .filter(|held| held.grab == CursorGrab::Locked && held.window.xid == xid)
-        else {
+        let Some(mut pointer_hold) = self.pointer_hold.get().filter(|pointer_hold| {
+            pointer_hold.grab == CursorGrab::Locked && pointer_hold.window.xid == xid
+        }) else {
             return;
         };
         let inside = |at: i16, extent: u16| {
             let last = i16::try_from(extent.saturating_sub(1)).unwrap_or(i16::MAX);
             at.clamp(0, last)
         };
-        held.at = (inside(held.at.0, width), inside(held.at.1, height));
-        self.held.set(Some(held));
-        self.warp_to(xid, held.at);
+        pointer_hold.at = (
+            inside(pointer_hold.at.0, width),
+            inside(pointer_hold.at.1, height),
+        );
+        self.pointer_hold.set(Some(pointer_hold));
+        self.warp_to(xid, pointer_hold.at);
     }
 
     /// Whether `event`, over the window of X id `xid`, is a motion of the
     /// cursor that window holds in place: it is no move, and the pointer
     /// it took away from where the lock holds it is put back there.
     fn held_in_place(&self, xid: xproto::Window, event: &XiEvent) -> bool {
-        let Some(held) = self
-            .held
-            .get()
-            .filter(|held| held.grab == CursorGrab::Locked && held.window.xid == xid)
-        else {
+        let Some(pointer_hold) = self.pointer_hold.get().filter(|pointer_hold| {
+            pointer_hold.grab == CursorGrab::Locked && pointer_hold.window.xid == xid
+        }) else {
             return false;
         };
         if !self.with_state(|state| state.pointers.moves_cursor(event)) {
             return false;
         }
-        let at = (f64::from(held.at.0), f64::from(held.at.1));
+        let at = (f64::from(pointer_hold.at.0), f64::from(pointer_hold.at.1));
         if (event.position.0.round(), event.position.1.round()) != at {
-            self.warp_to(xid, held.at);
+            self.warp_to(xid, pointer_hold.at);
         }
         true
     }
@@ -1133,10 +1136,10 @@ impl X11Input {
     /// grabbed master's raw event to the grabbing client twice, through
     /// its grab and through its root selection, and its slave's once.
     fn raw_motion(&self, raw: &xinput::RawMotionEvent) -> Vec<(Rc<WindowDelivery>, Delivery)> {
-        let Some(held) = self
-            .held
+        let Some(pointer_hold) = self
+            .pointer_hold
             .get()
-            .filter(|held| held.grab == CursorGrab::Locked)
+            .filter(|pointer_hold| pointer_hold.grab == CursorGrab::Locked)
         else {
             return Vec::new();
         };
@@ -1161,8 +1164,8 @@ impl X11Input {
         self.with_state(|state| {
             let Some(target) = state
                 .windows
-                .get(&held.window.xid)
-                .filter(|target| target.window == held.window)
+                .get(&pointer_hold.window.xid)
+                .filter(|target| target.window == pointer_hold.window)
             else {
                 return Vec::new();
             };
@@ -1170,7 +1173,7 @@ impl X11Input {
                 .pointers
                 .raw_motion(
                     surface_of(target.window),
-                    held.master,
+                    pointer_hold.master,
                     XiSlave(raw.sourceid),
                     xi_time(raw.time),
                     delta,
@@ -1666,7 +1669,7 @@ impl LoopInput for X11Input {
             .and_then(|cookie| cookie.reply().ok())
             .map(|reply| XiMaster(reply.deviceid))
             .filter(|master| master.0 != 0);
-        self.held.set(Some(PointerHold {
+        self.pointer_hold.set(Some(PointerHold {
             window,
             grab,
             at,
@@ -1680,16 +1683,20 @@ impl LoopInput for X11Input {
     }
 
     fn let_pointer_go(&self, window: WindowRef) {
-        if self.held.get().is_some_and(|held| held.window == window) {
+        if self
+            .pointer_hold
+            .get()
+            .is_some_and(|pointer_hold| pointer_hold.window == window)
+        {
             self.let_go();
         }
     }
 
     fn pointer_grab(&self, window: WindowRef) -> CursorGrab {
-        self.held
+        self.pointer_hold
             .get()
-            .filter(|held| held.window == window)
-            .map_or(CursorGrab::None, |held| held.grab)
+            .filter(|pointer_hold| pointer_hold.window == window)
+            .map_or(CursorGrab::None, |pointer_hold| pointer_hold.grab)
     }
 
     fn keyboard_layout(&self) -> String {

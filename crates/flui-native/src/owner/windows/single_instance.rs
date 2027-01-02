@@ -160,10 +160,12 @@ impl LaunchHook {
         // A launch that opens nothing asks an application that shows no
         // window to reopen; the window it shows comes forward with the right.
         while self.instance.inbox.has_waiting() {
-            let Some((forwarded, delivery)) = self.instance.inbox.take_next() else {
+            let Some((forwarded_launch, delivery)) = self.instance.inbox.take_next() else {
                 break;
             };
-            if hand_on_forwarded(&app, forwarded.opened(), delivery, || windows.shows_any()) {
+            if hand_on_forwarded(&app, forwarded_launch.opened_items(), delivery, || {
+                windows.shows_any()
+            }) {
                 windows.activate_forwarded();
             }
         }
@@ -585,9 +587,12 @@ async fn answer(
             tracing::debug!(%error, "a later launch's frame is refused");
             Answer::HandedBack
         }
-        Ok(Ok(forwarded)) => match inbox.post(forwarded, connected_at) {
-            Err(refused) => {
-                tracing::debug!(reason = refused.reason(), "a later launch is refused");
+        Ok(Ok(forwarded_launch)) => match inbox.post(forwarded_launch, connected_at) {
+            Err(launch_refusal) => {
+                tracing::debug!(
+                    reason = launch_refusal.reason(),
+                    "a later launch is refused"
+                );
                 Answer::HandedBack
             }
             Ok(taken) => match inbox.answer(taken).await {
@@ -701,19 +706,19 @@ mod tests {
             "the second process ends with code 0: {status}"
         );
 
-        let [forwarded] = taken.as_slice() else {
+        let [forwarded_launch] = taken.as_slice() else {
             panic!("one forwarded launch, not {taken:?}");
         };
-        let opened = forwarded.opened();
-        assert_eq!(opened.urls, ["notes:///note/3"]);
+        let opened_items = forwarded_launch.opened_items();
+        assert_eq!(opened_items.urls, ["notes:///note/3"]);
         let note = std::fs::canonicalize(dir.path().join("a b.note")).expect("the note exists");
-        let files: Vec<_> = opened
+        let files: Vec<_> = opened_items
             .files
             .iter()
             .map(|file| std::fs::canonicalize(&file.path).expect("the forwarded file exists"))
             .collect();
         assert_eq!(files, [note]);
-        assert_eq!(opened.launch, flui_platform::Launch::Running);
+        assert_eq!(opened_items.launch, flui_platform::Launch::Running);
 
         // One whose link the application does not open is taken all the same,
         // and its process hears why.

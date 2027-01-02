@@ -143,7 +143,7 @@ impl BoundaryBuild {
     pub(super) fn into_record(
         self,
         node: SceneNodeId,
-        placed: SlotPlacement,
+        slot_placement: SlotPlacement,
         reach: Reach,
         effect_pool: &mut EffectSlotPool,
     ) -> BoundaryRecord {
@@ -158,7 +158,7 @@ impl BoundaryBuild {
             painted_in,
             node,
             content: self.builder.finish_shared(),
-            placed,
+            slot_placement,
             effect_slots,
             followers: RecordedFollowers {
                 entries: self.followers,
@@ -268,7 +268,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         work.reach.begin_pass();
         let staged = StagedScene {
             records: std::mem::take(&mut work.records),
-            placed: std::mem::take(&mut work.placed),
+            slot_placements: std::mem::take(&mut work.slot_placements),
             stale: std::mem::take(&mut work.stale),
             orphans: std::mem::take(&mut work.orphans),
             ..StagedScene::default()
@@ -631,7 +631,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
                 }
                 Some(None) | None => {}
             }
-            self.staged.placed.remove(&id);
+            self.staged.slot_placements.remove(&id);
             self.work.left_out.insert(id);
         }
         self.work.served_order.truncate(mark.served);
@@ -661,9 +661,9 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
 
     /// Stages what the pass made of `id`; the placement it carries, the
     /// committed one for a patched content, replaces any staged before.
-    pub(super) fn stage_record(&mut self, id: RenderId, refreshed: RefreshOutcome) {
-        self.staged.placed.remove(&id);
-        self.staged.records.insert(id, Some(refreshed));
+    pub(super) fn stage_record(&mut self, id: RenderId, refresh_outcome: RefreshOutcome) {
+        self.staged.slot_placements.remove(&id);
+        self.staged.records.insert(id, Some(refresh_outcome));
     }
 
     /// Leaves the committed frame as it is but for `content`, once the patch is applied.
@@ -674,9 +674,9 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
     /// The placement a repaint staged for `id` this pass, if any.
     pub(super) fn staged_placed(&self, id: RenderId) -> Option<SlotPlacement> {
         match self.staged.records.get(&id) {
-            Some(Some(RefreshOutcome::Repainted(record))) => Some(record.placed),
-            Some(Some(RefreshOutcome::Patched { placed, .. })) => Some(*placed),
-            _ => self.staged.placed.get(&id).copied(),
+            Some(Some(RefreshOutcome::Repainted(record))) => Some(record.slot_placement),
+            Some(Some(RefreshOutcome::Patched { slot_placement, .. })) => Some(*slot_placement),
+            _ => self.staged.slot_placements.get(&id).copied(),
         }
     }
 
@@ -693,11 +693,11 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         self.work.slotted.contains(&node)
     }
 
-    pub(super) fn stage_placed(&mut self, id: RenderId, placed: SlotPlacement) {
+    pub(super) fn stage_placed(&mut self, id: RenderId, slot_placement: SlotPlacement) {
         match self.staged.records.get_mut(&id) {
-            Some(Some(refreshed)) => *refreshed.placed_mut() = placed,
+            Some(Some(refresh_outcome)) => *refresh_outcome.placed_mut() = slot_placement,
             _ => {
-                self.staged.placed.insert(id, placed);
+                self.staged.slot_placements.insert(id, slot_placement);
             }
         }
     }
@@ -831,7 +831,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         spot: Spot,
         (start, open): (Place, Option<u64>),
         around: Around,
-        walked: WalkReport,
+        report: WalkReport,
     ) {
         // The last run of the subtree is one of another paint than any run after it, which would
         // seal it: sealed here, it is counted with the subtree.
@@ -844,7 +844,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             within: around.of,
             start: start.since(around.now),
             len,
-            walked,
+            report,
             left_by: serial,
             walked_in: serial,
         };
@@ -972,7 +972,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             EntryIndex::try_from(at.get() + base)
                 .expect("BUG: the entry was pushed under this index")
         });
-        self.keep_stretch(child, spot, begins, around, part.walked);
+        self.keep_stretch(child, spot, begins, around, part.report);
         // The stretches inside it were left by its own paint.
         (self.work.reach.stretches).walked_again(child, part.serial);
         self.discard_part(part);

@@ -136,17 +136,17 @@ mod tests {
     /// recorded stretches, which put together again must give the working copy.
     fn recorded(original: &str, writes: &[(Range<usize>, &str)]) -> Vec<(Range<usize>, String)> {
         let mut working = original.to_owned();
-        let mut replaced = ReplacedRanges::default();
+        let mut replaced_ranges = ReplacedRanges::default();
         for (range, text) in writes {
-            replaced.record(range, text.len());
+            replaced_ranges.record(range, text.len());
             working.replace_range(range.clone(), text);
         }
         let mut rebuilt = original.to_owned();
-        for stretch in replaced.0.iter().rev() {
+        for stretch in replaced_ranges.0.iter().rev() {
             rebuilt.replace_range(stretch.original.clone(), &working[stretch.written.clone()]);
         }
         assert_eq!(rebuilt, working, "{writes:?}");
-        let parts = replaced.0.into_iter();
+        let parts = replaced_ranges.0.into_iter();
         parts
             .map(|stretch| (stretch.original, working[stretch.written].to_owned()))
             .collect()

@@ -503,7 +503,7 @@ impl SemanticsOwner {
     /// Runs `rule` over the published tree.
     fn audit<R>(&self, rule: impl FnOnce(&TreeState, bool) -> R) -> Result<R, WireReadError> {
         self.with_published(rule)
-            .map_err(|published| match published {
+            .map_err(|no_tree_reason| match no_tree_reason {
                 NoTreeReason::NoTree => WireReadError::NoTree,
                 NoTreeReason::Malformed => WireReadError::Malformed,
             })

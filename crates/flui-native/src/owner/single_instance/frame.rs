@@ -122,9 +122,9 @@ impl ForwardedLaunch {
         if version != VERSION {
             return Err(FrameError::Version(version));
         }
-        let mut forwarded = Self::default();
+        let mut forwarded_launch = Self::default();
         while !rest.is_empty() {
-            if forwarded.links.len() + forwarded.files.len() == MAX_OPENED_ITEMS {
+            if forwarded_launch.links.len() + forwarded_launch.files.len() == MAX_OPENED_ITEMS {
                 return Err(FrameError::TooManyItems);
             }
             let (header, after) = rest
@@ -165,17 +165,17 @@ impl ForwardedLaunch {
                     .ok()
                     .filter(|link| link.len() <= MAX_OPENED_URL_LEN)
                     .ok_or(FrameError::Link)?;
-                forwarded.links.push(link);
+                forwarded_launch.links.push(link);
             } else {
                 let path = units.collect::<Vec<u16>>();
                 if !path_admitted(&path) {
                     return Err(FrameError::Path);
                 }
-                forwarded.files.push(path);
+                forwarded_launch.files.push(path);
             }
             rest = after;
         }
-        Ok(forwarded)
+        Ok(forwarded_launch)
     }
 }
 
@@ -303,7 +303,7 @@ impl ForwardedLaunch {
 
     /// What a forwarded launch opens in this instance: its links and files,
     /// as reaching the running application as a whole.
-    pub(crate) fn opened(&self) -> flui_platform::OpenedItems {
+    pub(crate) fn opened_items(&self) -> flui_platform::OpenedItems {
         use std::os::windows::ffi::OsStringExt as _;
 
         use flui_platform::{Launch, OpenTarget, OpenedFile};
@@ -339,9 +339,11 @@ mod tests {
         text.encode_utf16().collect()
     }
 
-    /// The body of `forwarded`'s frame, after its length.
-    fn body(forwarded: &ForwardedLaunch) -> Vec<u8> {
-        let frame = forwarded.encode().expect("a frame within its bounds");
+    /// The body of `forwarded_launch`'s frame, after its length.
+    fn body(forwarded_launch: &ForwardedLaunch) -> Vec<u8> {
+        let frame = forwarded_launch
+            .encode()
+            .expect("a frame within its bounds");
         let len = body_len(frame[..4].try_into().expect("a length prefix")).expect("a length");
         assert_eq!(len, frame.len() - 4, "the prefix counts the body");
         frame[4..].to_vec()
@@ -357,7 +359,7 @@ mod tests {
             path.push(0xD800);
             path
         };
-        for forwarded in [
+        for forwarded_launch in [
             ForwardedLaunch::default(),
             ForwardedLaunch {
                 links: vec![
@@ -372,8 +374,8 @@ mod tests {
             },
         ] {
             assert_eq!(
-                ForwardedLaunch::decode(&body(&forwarded)),
-                Ok(forwarded.clone())
+                ForwardedLaunch::decode(&body(&forwarded_launch)),
+                Ok(forwarded_launch.clone())
             );
         }
     }

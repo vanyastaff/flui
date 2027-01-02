@@ -121,15 +121,15 @@ mod inbox {
     /// handler in a modal loop while launches come): the launch is refused to
     /// its caller, which runs as an instance of its own, so it is neither lost
     /// nor opened twice. So is one the application cannot answer for.
-    fn hand_on(app: &AppDelivery, opened: OpenedItems, delivery: Delivery) -> bool {
-        let Some(refused) = app.refused_links(&opened) else {
+    fn hand_on(app: &AppDelivery, opened_items: OpenedItems, delivery: Delivery) -> bool {
+        let Some(refused) = app.refused_links(&opened_items) else {
             tracing::warn!(
                 "the application could not say which links of a forwarded launch it opens; the \
                  launch is refused and runs as an instance of its own"
             );
             return false;
         };
-        match app.try_opened(opened, move || delivery.delivered(refused)) {
+        match app.try_opened(opened_items, move || delivery.delivered(refused)) {
             Ok(called) => {
                 called.or_contain((), "a launch another instance forwarded");
                 true
@@ -155,12 +155,12 @@ mod inbox {
     /// URL it admits (ADR-0339), as it does for every host.
     pub(crate) fn hand_on_forwarded(
         app: &AppDelivery,
-        opened: OpenedItems,
+        opened_items: OpenedItems,
         delivery: Delivery,
         shows_any: impl FnOnce() -> bool,
     ) -> bool {
-        let bare = opened.is_empty();
-        let taken = hand_on(app, opened, delivery);
+        let bare = opened_items.is_empty();
+        let taken = hand_on(app, opened_items, delivery);
         if taken && bare && !shows_any() {
             app.reopen()
                 .or_contain((), "a launch another instance forwarded");
@@ -312,13 +312,13 @@ mod inbox {
         /// it past the hold, or could not deliver it.
         pub(crate) async fn answer(
             &self,
-            posted: PostedLaunch,
+            posted_launch: PostedLaunch,
         ) -> Result<RefusedLinks, &'static str> {
             const ENDED: &str = "the running instance ended before it took the launch";
             let PostedLaunch {
                 mut claimed,
                 reached,
-            } = posted;
+            } = posted_launch;
             // What is left of the hold since the launch reached the instance:
             // nothing, once reading it took the whole hold.
             let hold = self.hold.saturating_sub(reached.elapsed());
@@ -426,7 +426,7 @@ mod inbox {
         fn launches_waiting_for_the_owner_are_bounded() {
             let runtime = timers();
             let inbox = Inbox::new(Duration::from_secs(15), runtime.handle().clone());
-            let posted: Vec<PostedLaunch> = (0..MAX_WAITING)
+            let posted_launches: Vec<PostedLaunch> = (0..MAX_WAITING)
                 .map(|at| inbox.post(at, Instant::now()).expect("room to wait"))
                 .collect();
             assert_eq!(
@@ -445,9 +445,9 @@ mod inbox {
             for (_, delivery) in taken {
                 delivery.delivered(RefusedLinks::default());
             }
-            for posted in posted {
+            for posted_launch in posted_launches {
                 assert_eq!(
-                    runtime.block_on(inbox.answer(posted)),
+                    runtime.block_on(inbox.answer(posted_launch)),
                     Ok(RefusedLinks::default()),
                     "each caller hears its launch was taken"
                 );
@@ -462,8 +462,8 @@ mod inbox {
         fn a_launch_held_past_the_hold_is_handed_back_once() {
             let runtime = timers();
             let inbox = Inbox::new(Duration::from_millis(20), runtime.handle().clone());
-            let posted = inbox.post("flui:a", Instant::now()).expect("room to wait");
-            let handed_back = runtime.block_on(inbox.answer(posted));
+            let posted_launch = inbox.post("flui:a", Instant::now()).expect("room to wait");
+            let handed_back = runtime.block_on(inbox.answer(posted_launch));
             assert!(handed_back.is_err(), "the caller hears the refusal");
             assert!(
                 inbox.take_next().is_none(),
@@ -471,12 +471,12 @@ mod inbox {
             );
             assert_eq!(inbox.waiting(), 0, "nor kept waiting");
 
-            let posted = inbox.post("flui:b", Instant::now()).expect("room to wait");
+            let posted_launch = inbox.post("flui:b", Instant::now()).expect("room to wait");
             let (launch, delivery) = inbox.take_next().expect("the one launch is taken");
             assert_eq!(launch, "flui:b");
             delivery.delivered(RefusedLinks::default());
             assert_eq!(
-                runtime.block_on(inbox.answer(posted)),
+                runtime.block_on(inbox.answer(posted_launch)),
                 Ok(RefusedLinks::default())
             );
         }
@@ -494,9 +494,9 @@ mod inbox {
             let reached = Instant::now()
                 .checked_sub(hold)
                 .expect("the monotonic clock reaches back ten seconds");
-            let posted = inbox.post("flui:slow", reached).expect("room to wait");
+            let posted_launch = inbox.post("flui:slow", reached).expect("room to wait");
             let answered = runtime.block_on(async {
-                tokio::time::timeout(Duration::from_secs(1), inbox.answer(posted)).await
+                tokio::time::timeout(Duration::from_secs(1), inbox.answer(posted_launch)).await
             });
             assert!(
                 answered.is_ok_and(|answered| answered.is_err()),
@@ -520,13 +520,13 @@ mod inbox {
                 Duration::from_millis(20),
                 runtime.handle().clone(),
             ));
-            let posted = inbox
+            let posted_launch = inbox
                 .post("flui:held", Instant::now())
                 .expect("room to wait");
             let (_, delivery) = inbox.take_next().expect("the one launch is taken");
             let answering = runtime.spawn({
                 let inbox = Arc::clone(&inbox);
-                async move { inbox.answer(posted).await }
+                async move { inbox.answer(posted_launch).await }
             });
             runtime.block_on(async { tokio::time::sleep(Duration::from_millis(80)).await });
             assert!(
@@ -539,12 +539,12 @@ mod inbox {
                 Ok(RefusedLinks::default())
             );
 
-            let posted = inbox
+            let posted_launch = inbox
                 .post("flui:undelivered", Instant::now())
                 .expect("room to wait");
             drop(inbox.take_next());
             assert_eq!(
-                runtime.block_on(inbox.answer(posted)),
+                runtime.block_on(inbox.answer(posted_launch)),
                 Err("the running instance could not deliver the launch"),
                 "a launch the owner could not deliver is refused to its caller"
             );
@@ -667,14 +667,14 @@ mod inbox {
                 let log = AppLog::new();
                 let run = bound(Rc::clone(&log) as Rc<dyn crate::platform::AppHandler>);
                 let inbox = Inbox::new(Duration::from_secs(15), runtime.handle().clone());
-                let posted = inbox.post("launch", Instant::now()).expect("room to wait");
+                let posted_launch = inbox.post("launch", Instant::now()).expect("room to wait");
                 let (_, delivery) = inbox.take_next().expect("the launch is taken");
                 assert!(
                     super::hand_on_forwarded(&run.delivery, opened, delivery, || shown),
                     "{case}: the application takes the launch"
                 );
                 assert_eq!(
-                    runtime.block_on(inbox.answer(posted)),
+                    runtime.block_on(inbox.answer(posted_launch)),
                     Ok(RefusedLinks::default()),
                     "{case}: its caller is answered as taken"
                 );
@@ -728,8 +728,12 @@ mod inbox {
                 let taken = answers == Answers::Refusing;
                 let runtime = timers();
                 let log = AppLog::new();
-                log.answer_refused_links_with(move |opened| {
-                    assert_eq!(opened.urls.len(), 2, "the whole launch is asked about");
+                log.answer_refused_links_with(move |opened_items| {
+                    assert_eq!(
+                        opened_items.urls.len(),
+                        2,
+                        "the whole launch is asked about"
+                    );
                     match answers {
                         Answers::Refusing => Some(refused()),
                         Answers::NotKnowing => None,
@@ -738,7 +742,7 @@ mod inbox {
                 });
                 let run = Rc::new(bound(Rc::clone(&log) as Rc<dyn crate::platform::AppHandler>));
                 let inbox = Inbox::new(Duration::from_secs(15), runtime.handle().clone());
-                let posted = inbox.post("launch", Instant::now()).expect("room to wait");
+                let posted_launch = inbox.post("launch", Instant::now()).expect("room to wait");
                 let (_, delivery) = inbox.take_next().expect("the launch is taken");
                 let hand_on = {
                     let inside = Rc::downgrade(&run);
@@ -769,7 +773,7 @@ mod inbox {
                     hand_on.1.get()
                 };
                 assert_eq!(hand_on, Some(taken), "{case}: taken");
-                let answer = runtime.block_on(inbox.answer(posted));
+                let answer = runtime.block_on(inbox.answer(posted_launch));
                 assert_eq!(
                     answer.ok(),
                     taken.then(refused),

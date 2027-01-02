@@ -39,7 +39,7 @@ enum Panics {
 /// A hook that draws an empty scene and stays on the thread that built it.
 struct Drawing {
     scene: Rc<Scene>,
-    seen: Rc<HookCounts>,
+    hook_counts: Rc<HookCounts>,
     panics: Panics,
 }
 
@@ -51,7 +51,7 @@ impl DevSceneHook for Drawing {
         _height: f64,
         render: &mut dyn FnMut(&Scene, bool) -> bool,
     ) -> bool {
-        count(&self.seen.asked);
+        count(&self.hook_counts.asked);
         assert!(
             self.panics != Panics::InItsFrameAndItsDrop,
             "the hook's frame panics"
@@ -62,19 +62,19 @@ impl DevSceneHook for Drawing {
 
 impl Drop for Drawing {
     fn drop(&mut self) {
-        count(&self.seen.destroyed);
+        count(&self.hook_counts.destroyed);
         assert!(self.panics == Panics::Never, "the hook's drop panics");
     }
 }
 
-fn drawing(seen: &Rc<HookCounts>, panics: Panics) -> AppConfig {
-    let seen = Rc::clone(seen);
+fn drawing(hook_counts: &Rc<HookCounts>, panics: Panics) -> AppConfig {
+    let hook_counts = Rc::clone(hook_counts);
     AppConfig::new().dev_scene(move || {
-        count(&seen.built);
+        count(&hook_counts.built);
         assert!(panics != Panics::InItsFactory, "the factory panics");
         Drawing {
             scene: Rc::new(Scene::default()),
-            seen: Rc::clone(&seen),
+            hook_counts: Rc::clone(&hook_counts),
             panics,
         }
     })
@@ -113,18 +113,33 @@ fn quit(run: HeadlessRunHandle) {
 /// their own, once, and destroy it as they end.
 #[test]
 fn each_loop_builds_a_hook_of_its_own_and_destroys_it() {
-    let seen = Rc::new(HookCounts::default());
-    let config = drawing(&seen, Panics::Never);
-    assert_eq!(seen.built.get(), 0, "installing a factory builds nothing");
+    let hook_counts = Rc::new(HookCounts::default());
+    let config = drawing(&hook_counts, Panics::Never);
+    assert_eq!(
+        hook_counts.built.get(),
+        0,
+        "installing a factory builds nothing"
+    );
     for loops in 1..=2 {
-        let asked = seen.asked.get();
+        let asked = hook_counts.asked.get();
         let run = running(config.clone());
-        assert_eq!(seen.built.get(), loops, "one hook for the loop");
-        assert!(seen.asked.get() > asked, "the window's frame asks the hook");
+        assert_eq!(hook_counts.built.get(), loops, "one hook for the loop");
+        assert!(
+            hook_counts.asked.get() > asked,
+            "the window's frame asks the hook"
+        );
         assert!(frames_presented(&run) > 0, "the scene is shown");
-        assert_eq!(seen.destroyed.get(), loops - 1, "kept while the loop runs");
+        assert_eq!(
+            hook_counts.destroyed.get(),
+            loops - 1,
+            "kept while the loop runs"
+        );
         quit(run);
-        assert_eq!(seen.destroyed.get(), loops, "destroyed as the loop ends");
+        assert_eq!(
+            hook_counts.destroyed.get(),
+            loops,
+            "destroyed as the loop ends"
+        );
     }
 }
 
@@ -132,10 +147,10 @@ fn each_loop_builds_a_hook_of_its_own_and_destroys_it() {
 /// its widgets, and the loop does not call the factory again.
 #[test]
 fn a_factory_that_panics_leaves_the_window_its_widgets() {
-    let seen = Rc::new(HookCounts::default());
-    let run = running(drawing(&seen, Panics::InItsFactory));
+    let hook_counts = Rc::new(HookCounts::default());
+    let run = running(drawing(&hook_counts, Panics::InItsFactory));
     assert!(frames_presented(&run) > 0, "the widget frame is shown");
-    assert_eq!((seen.built.get(), seen.asked.get()), (1, 0));
+    assert_eq!((hook_counts.built.get(), hook_counts.asked.get()), (1, 0));
     quit(run);
 }
 
@@ -143,11 +158,15 @@ fn a_factory_that_panics_leaves_the_window_its_widgets() {
 /// asked once: the frame shows the widgets and the run ends as any other.
 #[test]
 fn a_hook_that_panics_is_dropped_and_the_frame_shows_the_widgets() {
-    let seen = Rc::new(HookCounts::default());
-    let run = running(drawing(&seen, Panics::InItsFrameAndItsDrop));
+    let hook_counts = Rc::new(HookCounts::default());
+    let run = running(drawing(&hook_counts, Panics::InItsFrameAndItsDrop));
     assert!(frames_presented(&run) > 0, "the widget frame is shown");
     assert_eq!(
-        (seen.built.get(), seen.asked.get(), seen.destroyed.get()),
+        (
+            hook_counts.built.get(),
+            hook_counts.asked.get(),
+            hook_counts.destroyed.get()
+        ),
         (1, 1, 1)
     );
     quit(run);
@@ -157,23 +176,26 @@ fn a_hook_that_panics_is_dropped_and_the_frame_shows_the_widgets() {
 /// returns as any other.
 #[test]
 fn a_hook_that_panics_as_the_loop_ends_ends_with_it() {
-    let seen = Rc::new(HookCounts::default());
-    let run = running(drawing(&seen, Panics::InItsDrop));
-    assert_eq!(seen.destroyed.get(), 0, "kept while the loop runs");
+    let hook_counts = Rc::new(HookCounts::default());
+    let run = running(drawing(&hook_counts, Panics::InItsDrop));
+    assert_eq!(hook_counts.destroyed.get(), 0, "kept while the loop runs");
     quit(run);
-    assert_eq!((seen.built.get(), seen.destroyed.get()), (1, 1));
+    assert_eq!(
+        (hook_counts.built.get(), hook_counts.destroyed.get()),
+        (1, 1)
+    );
 }
 
 /// A window opened beside the main one asks the loop's hook for its frame, and
 /// opening it builds no hook of its own.
 #[test]
 fn a_second_window_asks_the_loops_hook() {
-    let seen = Rc::new(HookCounts::default());
+    let hook_counts = Rc::new(HookCounts::default());
     let opened: Rc<RefCell<Option<OpenWindow>>> = Rc::default();
     let kept = Rc::clone(&opened);
     let run = HeadlessRun::start(
         Application::new()
-            .config(drawing(&seen, Panics::Never))
+            .config(drawing(&hook_counts, Panics::Never))
             .on_ready(move |_, windows| {
                 let window = windows
                     .expect("the desktop runner hands on_ready the capability")
@@ -192,8 +214,8 @@ fn a_second_window_asks_the_loops_hook() {
         let renderer = run.renderer(window).expect("the window renders");
         assert!(renderer.frames_presented() > 0, "the window shows a frame");
     }
-    assert_eq!(seen.built.get(), 1, "one hook for the loop");
-    assert!(seen.asked.get() >= 2, "each window's frame asks it");
+    assert_eq!(hook_counts.built.get(), 1, "one hook for the loop");
+    assert!(hook_counts.asked.get() >= 2, "each window's frame asks it");
     quit(run);
-    assert_eq!(seen.destroyed.get(), 1);
+    assert_eq!(hook_counts.destroyed.get(), 1);
 }

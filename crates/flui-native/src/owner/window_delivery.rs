@@ -814,12 +814,12 @@ impl WindowDelivery {
         let _after = AfterRun(self.run_hook.clone());
         let mut own_answer = None;
         let failure = loop {
-            let Some(taken) = drain.next() else {
+            let Some(taken_delivery) = drain.next() else {
                 return own_answer;
             };
             let outcome = catch(|| {
-                let answer = self.deliver(taken.delivery);
-                if taken.began_drain {
+                let answer = self.deliver(taken_delivery.delivery);
+                if taken_delivery.began_drain {
                     own_answer = answer;
                 }
             });
@@ -830,9 +830,9 @@ impl WindowDelivery {
         // Every delivery the platform queued was accepted: the tail is still
         // delivered, each in its own containment, and the first panic resumes
         // afterwards. A later panic does not replace it.
-        while let Some(taken) = drain.next() {
+        while let Some(taken_delivery) = drain.next() {
             contain_owner_callback(|| {
-                let _ = self.deliver(taken.delivery);
+                let _ = self.deliver(taken_delivery.delivery);
             });
         }
         failure.raise()
@@ -896,11 +896,11 @@ impl WindowDelivery {
                 if self.input.get().told.is_none() {
                     self.tell_capabilities(&mut first);
                 }
-                let called = call(&self.handler(), |handler| match popup {
+                let call_outcome = call(&self.handler(), |handler| match popup {
                     None => handler.input(event),
                     Some(popup) => handler.popup_input(popup, event),
                 });
-                let answer = answer_or_keep(called, &mut first);
+                let answer = answer_or_keep(call_outcome, &mut first);
                 if of_a_device {
                     self.tell_capabilities(&mut first);
                 }
@@ -915,7 +915,8 @@ impl WindowDelivery {
                 return Some(answer);
             }
             Delivery::Frame(request) => {
-                let called = call(&self.handler(), |handler| handler.frame_requested(request));
+                let call_outcome =
+                    call(&self.handler(), |handler| handler.frame_requested(request));
                 // A frame that unwinds or fails counts as one that ran: it
                 // had its chance at what was due, and a wake deadline answered
                 // before it is asked for again. A declined one serviced
@@ -923,14 +924,14 @@ impl WindowDelivery {
                 // at an OS entry that would be the entry's answer or an abort
                 // (ADR-0258 §4).
                 if matches!(
-                    called,
+                    call_outcome,
                     CallOutcome::Returned(
                         FrameRequestOutcome::Produced | FrameRequestOutcome::Failed
                     ) | CallOutcome::Panicked(_)
                 ) {
                     self.frames_run.raise();
                 }
-                called.or_resume(FrameRequestOutcome::Declined);
+                call_outcome.or_resume(FrameRequestOutcome::Declined);
             }
             Delivery::StateChanged => call(&self.handler(), |handler| {
                 handler.state_changed();
@@ -968,12 +969,12 @@ impl WindowDelivery {
                     }
                     return None;
                 }
-                let called = call(&self.handler(), |handler| handler.close_requested());
+                let call_outcome = call(&self.handler(), |handler| handler.close_requested());
                 #[cfg(all(debug_assertions, feature = "native-capture"))]
                 {
                     use flui_protocol::native_recording::CloseAnswer;
                     self.journal_close(crate::journal::capture::CapturedCall::CloseRequest {
-                        answer: match &called {
+                        answer: match &call_outcome {
                             CallOutcome::Vacant => CloseAnswer::NoHandler,
                             CallOutcome::Returned(CloseDecision::Close) => CloseAnswer::Close,
                             CallOutcome::Returned(CloseDecision::KeepOpen) => CloseAnswer::KeepOpen,
@@ -982,7 +983,7 @@ impl WindowDelivery {
                         queued: later.is_some(),
                     });
                 }
-                let decision = called.or_resume(CloseDecision::Close);
+                let decision = call_outcome.or_resume(CloseDecision::Close);
                 if decision == CloseDecision::Close {
                     self.close_granted.set(true);
                 }
@@ -1039,10 +1040,10 @@ impl WindowDelivery {
         }
         front.told = Some(now);
         self.input.set(front);
-        let called = call(&self.handler(), |handler| {
+        let call_outcome = call(&self.handler(), |handler| {
             handler.input(PlatformInput::Capabilities(now))
         });
-        answer_or_keep(called, first);
+        answer_or_keep(call_outcome, first);
     }
 
     /// Deliver an input event.
@@ -1335,10 +1336,10 @@ impl WindowDelivery {
 /// becomes `first`, the one to resume, unless an earlier one is: then it is
 /// logged and discarded.
 fn answer_or_keep(
-    called: CallOutcome<DispatchEventResult>,
+    call_outcome: CallOutcome<DispatchEventResult>,
     first: &mut Option<Failure>,
 ) -> DispatchEventResult {
-    match called {
+    match call_outcome {
         CallOutcome::Returned(answer) => return answer,
         CallOutcome::Vacant => {}
         CallOutcome::Panicked(failure) if first.is_none() => *first = Some(failure),

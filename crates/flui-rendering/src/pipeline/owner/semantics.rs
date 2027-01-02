@@ -195,7 +195,7 @@ impl PipelineOwner {
                     marks: &marks,
                 });
                 let mut memberships = FxHashMap::default();
-                let assembled = assemble_and_reconcile(
+                let assembled_semantics = assemble_and_reconcile(
                     Walk {
                         tree: render_tree,
                         last,
@@ -205,8 +205,8 @@ impl PipelineOwner {
                     &mut memberships,
                 );
                 self.semantics_regions.marks = marks;
-                let mut assembled = match assembled {
-                    Ok(assembled) => assembled,
+                let mut assembled_semantics = match assembled_semantics {
+                    Ok(assembled_semantics) => assembled_semantics,
                     Err(error) => {
                         regions.callbacks.rejected = true;
                         let _ = self.scheduler.exit_phase(PhaseKind::Semantics);
@@ -218,23 +218,28 @@ impl PipelineOwner {
                 if let Err(error) = self.semantics_regions.prepare(&regions, render_tree) {
                     regions.callbacks.rejected = true;
                     let _ = self.scheduler.exit_phase(PhaseKind::Semantics);
-                    retire_rejected_tree(assembled);
+                    retire_rejected_tree(assembled_semantics);
                     return Err(crate::error::RenderError::Semantics(error));
                 }
                 self.semantics_regions.assign_text_runs(
-                    assembled.roots_mut(),
+                    assembled_semantics.roots_mut(),
                     render_tree,
                     &self.frame_arena,
                 );
                 #[cfg(any(test, feature = "testing"))]
-                let assembly = assembly_record::SemanticsAssembly::of(&assembled, &regions);
-                let placed = place(&mut assembled, owner.tree(), &self.semantics_regions);
+                let assembly =
+                    assembly_record::SemanticsAssembly::of(&assembled_semantics, &regions);
+                let placed = place(
+                    &mut assembled_semantics,
+                    owner.tree(),
+                    &self.semantics_regions,
+                );
                 // Nothing authored runs while the arena changes: the nodes that leave it
                 // are handed on to be dropped with the pass's own handlers.
                 let mut kept = std::mem::take(&mut self.semantics_regions.kept);
                 regions.callbacks.replaced = replace_tree(
                     owner,
-                    assembled,
+                    assembled_semantics,
                     placed,
                     &self.semantics_regions,
                     &mut regions.hit_rects,
@@ -438,12 +443,17 @@ impl SemanticsChild<'_> {
 
 /// Release draft metadata while the validation error retains first-failure
 /// authority. Configuration callbacks are opaque ownership (ADR-0127).
-fn retire_rejected_tree(assembled: AssembledSemantics<'_>) {
-    let mut nodes: Vec<BuiltSemanticsNode<'_>> = match assembled.tree {
+fn retire_rejected_tree(assembled_semantics: AssembledSemantics<'_>) {
+    let mut nodes: Vec<BuiltSemanticsNode<'_>> = match assembled_semantics.tree {
         AssembledTree::New(root) => root.into_iter().map(|root| *root).collect(),
         AssembledTree::Stands => Vec::new(),
     };
-    nodes.extend(assembled.in_place.into_iter().map(|placed| *placed.node));
+    nodes.extend(
+        assembled_semantics
+            .in_place
+            .into_iter()
+            .map(|placed| *placed.node),
+    );
     let mut recovery = flui_foundation::panic::PanicRecovery::new();
     recovery.inherit_failure();
     while let Some(node) = nodes.pop() {
@@ -719,15 +729,17 @@ fn assemble_and_reconcile<'f>(
     regions: &mut AssemblyRegions<'f>,
     memberships: &mut FxHashMap<flui_semantics::AccessibilityNodeId, collections::Membership>,
 ) -> Result<AssembledSemantics<'f>, SemanticsError> {
-    let mut assembled = assemble_semantics_tree(walk, root, regions)?;
-    if regions.kept_too_much || reconcile_collections(&mut assembled, memberships).is_err() {
+    let mut assembled_semantics = assemble_semantics_tree(walk, root, regions)?;
+    if regions.kept_too_much
+        || reconcile_collections(&mut assembled_semantics, memberships).is_err()
+    {
         memberships.clear();
         regions.start_over();
-        assembled = assemble_semantics_tree(Walk { last: None, ..walk }, root, regions)?;
-        reconcile_collections(&mut assembled, memberships)
+        assembled_semantics = assemble_semantics_tree(Walk { last: None, ..walk }, root, regions)?;
+        reconcile_collections(&mut assembled_semantics, memberships)
             .expect("BUG: a walk that kept nothing has no collections to compare");
     }
-    Ok(assembled)
+    Ok(assembled_semantics)
 }
 
 fn assemble_semantics_tree<'f>(

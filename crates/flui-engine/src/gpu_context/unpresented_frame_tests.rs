@@ -125,7 +125,7 @@ fn a_frame_configures_its_surface_only_after_one_that_failed() {
 ///
 /// ```diff
 /// src/surface/slot.rs
-/// -            configured.owed_configures.configured();
+/// -            surface_settings.owed_configures.configured();
 /// ```
 #[test]
 fn a_resize_after_a_frame_that_failed_is_the_configure_it_owes() {

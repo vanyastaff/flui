@@ -102,7 +102,7 @@ enum GestureKind {
 
 impl DetectorEvent {
     /// The gesture this says the detector took, if it does.
-    fn taken(self) -> Option<GestureKind> {
+    fn kind(self) -> Option<GestureKind> {
         Some(match self {
             Self::Tap => GestureKind::Tap,
             Self::LongPress => GestureKind::LongPress,
@@ -162,9 +162,9 @@ impl ViewState<Nest> for NestState {
 }
 
 fn detector(at: usize, slots: Slots, log: &Log, child: BoxedView) -> GestureDetector {
-    let tell = |told: DetectorEvent| {
+    let tell = |detector_event: DetectorEvent| {
         let log = Rc::clone(log);
-        move |_: &mut EventContext<'_>| log.borrow_mut().push((at, told))
+        move |_: &mut EventContext<'_>| log.borrow_mut().push((at, detector_event))
     };
     macro_rules! tell {
         ($told:expr) => {{
@@ -262,14 +262,14 @@ enum Drag {
 
 impl UnderWay {
     /// Take what the detector told next, or say what is wrong with it.
-    fn take(&mut self, told: DetectorEvent) -> Result<(), &'static str> {
+    fn take(&mut self, detector_event: DetectorEvent) -> Result<(), &'static str> {
         let holds = |held: bool, wrong: &'static str| if held { Ok(()) } else { Err(wrong) };
         let lifted = std::mem::take(&mut self.lifted);
         holds(
-            !lifted || told == DetectorEvent::Tap,
+            !lifted || detector_event == DetectorEvent::Tap,
             "a tap up came without its tap",
         )?;
-        match told {
+        match detector_event {
             // The tree without the detectors: what is under way ends in the callbacks it began in,
             // and nothing new begins.
             DetectorEvent::Built(None) => {
@@ -537,14 +537,14 @@ impl<'a> Run<'a> {
     fn read(&mut self, step: &Step) -> Vec<(usize, DetectorEvent)> {
         let log = self.log.borrow();
         let new = log[self.read..].to_vec();
-        for (offset, &(at, told)) in new.iter().enumerate() {
-            let taken = self.under_way[at].take(told);
-            self.reached
-                .scaled
-                .reach_if(told == DetectorEvent::ScaleStart && !matches!(step, Step::Plain(..)));
+        for (offset, &(at, detector_event)) in new.iter().enumerate() {
+            let taken = self.under_way[at].take(detector_event);
+            self.reached.scaled.reach_if(
+                detector_event == DetectorEvent::ScaleStart && !matches!(step, Step::Plain(..)),
+            );
             self.reached
                 .lost
-                .reach_if(matches!(told, DetectorEvent::TapCancel(_)));
+                .reach_if(matches!(detector_event, DetectorEvent::TapCancel(_)));
             if let Err(wrong) = taken {
                 panic!(
                     "{wrong}: detector {at} at {step:?}, told {:?}, after {:?}, slots {:?}",
@@ -732,18 +732,18 @@ impl<'a> Run<'a> {
             one
         });
         self.tester.pump_for(REST);
-        let told = self.read(step);
-        let taken: Vec<(usize, GestureKind)> = told
+        let detector_events = self.read(step);
+        let kinds: Vec<(usize, GestureKind)> = detector_events
             .iter()
-            .filter_map(|&(at, told)| Some((at, told.taken()?)))
+            .filter_map(|&(at, detector_event)| Some((at, detector_event.kind()?)))
             .collect();
         if let Some(expected) = expected {
             assert_eq!(
-                taken, expected,
-                "{plain:?} in detector {depth} of {:?}, a mouse: {mouse}, told {told:?}",
+                kinds, expected,
+                "{plain:?} in detector {depth} of {:?}, a mouse: {mouse}, told {detector_events:?}",
                 self.slots
             );
-            for (_, taken) in taken {
+            for (_, taken) in kinds {
                 match taken {
                     GestureKind::Tap => self.reached.tapped.reach(),
                     GestureKind::LongPress => self.reached.pressed.reach(),
@@ -833,7 +833,7 @@ fn told_a_tap(run: &Run<'_>) -> bool {
     run.log
         .borrow()
         .iter()
-        .any(|&(_, told)| told == DetectorEvent::Tap)
+        .any(|&(_, detector_event)| detector_event == DetectorEvent::Tap)
 }
 
 #[test]

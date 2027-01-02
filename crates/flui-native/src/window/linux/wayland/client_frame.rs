@@ -993,7 +993,7 @@ struct SurfaceBuffer<B> {
     buffer: B,
     width: u32,
     height: u32,
-    lent: BufferLease,
+    buffer_lease: BufferLease,
 }
 
 /// The buffers one frame surface draws into, oldest first: at most
@@ -1035,31 +1035,34 @@ impl<B> BufferSet<B> {
         if let Some(index) = self
             .kept
             .iter()
-            .position(|kept| !kept.lent.is_lent() && fits(kept))
+            .position(|kept| !kept.buffer_lease.is_lent() && fits(kept))
         {
             let reused = self.kept.remove(index);
-            reused.lent.lend();
+            reused.buffer_lease.lend();
             self.kept.push(reused);
         } else {
             // A released buffer of another size is drawn into no more.
-            for stale in self.kept.extract_if(.., |kept| !kept.lent.is_lent()) {
+            for stale in self
+                .kept
+                .extract_if(.., |kept| !kept.buffer_lease.is_lent())
+            {
                 destroy(stale.buffer);
             }
             while self.kept.len() >= MAX_BUFFERS {
                 destroy(self.kept.remove(0).buffer);
             }
-            let lent = BufferLease::default();
-            let buffer = make(&lent)?;
+            let buffer_lease = BufferLease::default();
+            let buffer = make(&buffer_lease)?;
             #[cfg(any(test, feature = "testing"))]
             {
                 self.made = self.made.saturating_add(1);
             }
-            lent.lend();
+            buffer_lease.lend();
             self.kept.push(SurfaceBuffer {
                 buffer,
                 width,
                 height,
-                lent,
+                buffer_lease,
             });
         }
         self.kept.last().map(|kept| &kept.buffer)
@@ -2007,9 +2010,9 @@ pub(crate) mod surfaces {
     pub(crate) struct FrameBuffer(BufferLease);
 
     impl FrameBuffer {
-        /// The user data of a buffer whose release clears `lent`.
-        fn new(lent: &BufferLease) -> Self {
-            Self(lent.clone())
+        /// The user data of a buffer whose release clears `buffer_lease`.
+        fn new(buffer_lease: &BufferLease) -> Self {
+            Self(buffer_lease.clone())
         }
     }
 
@@ -2022,12 +2025,12 @@ pub(crate) mod surfaces {
 
     impl ShmBuffer {
         /// A buffer of `width` by `height` ARGB8888 pixels, whose release
-        /// clears `lent`; `None` where the memory cannot be had.
+        /// clears `buffer_lease`; `None` where the memory cannot be had.
         fn try_new(
             shm: &WlShm,
             queue: &QueueHandle<WaylandState>,
             (width, height): (u32, u32),
-            lent: &BufferLease,
+            buffer_lease: &BufferLease,
         ) -> Option<Self> {
             let width = i32::try_from(width).ok()?;
             let height = i32::try_from(height).ok()?;
@@ -2046,7 +2049,7 @@ pub(crate) mod surfaces {
                 stride,
                 wl_shm::Format::Argb8888,
                 queue,
-                FrameBuffer::new(lent),
+                FrameBuffer::new(buffer_lease),
             );
             // The buffer keeps the pool's memory mapped in the compositor.
             pool.destroy();
@@ -2219,7 +2222,7 @@ pub(crate) mod surfaces {
             let size = (pixels.width, pixels.height);
             let drawn = part.buffers.lend(
                 size,
-                |lent| ShmBuffer::try_new(shm, queue, size, lent),
+                |buffer_lease| ShmBuffer::try_new(shm, queue, size, buffer_lease),
                 |replaced| replaced.buffer.destroy(),
             )?;
             drawn.write(&pixels)?;
@@ -2308,12 +2311,12 @@ pub(crate) mod surfaces {
             _: &mut Self,
             _: &WlBuffer,
             event: wl_buffer::Event,
-            FrameBuffer(lent): &FrameBuffer,
+            FrameBuffer(buffer_lease): &FrameBuffer,
             _: &Connection,
             _: &QueueHandle<Self>,
         ) {
             if let wl_buffer::Event::Release = event {
-                lent.release();
+                buffer_lease.release();
             }
         }
     }

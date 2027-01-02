@@ -97,7 +97,7 @@ async fn stand_in(listener: Listener, heard: Heard, mut control: mpsc::Unbounded
     };
     let mut made = 0u16;
     loop {
-        let received = tokio::select! {
+        let received_data = tokio::select! {
             control = control.recv() => {
                 let goes = match control {
                     Some(Control::Go) | None => {
@@ -117,7 +117,7 @@ async fn stand_in(listener: Listener, heard: Heard, mut control: mpsc::Unbounded
             }
             received = link.receive() => received,
         };
-        let bytes = match received {
+        let bytes = match received_data {
             ReceivedData::Message(bytes) => bytes,
             ReceivedData::Other => continue,
             ReceivedData::Gone => return,

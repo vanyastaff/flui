@@ -88,7 +88,12 @@ impl DisplayHost {
         &self,
     ) -> Vec<(flui_foundation::PresentationAddress, Rc<dyn PlatformWindow>)> {
         (self.state.borrow().windows.iter())
-            .filter_map(|followed| Some((followed.dispatcher.address, followed.window.upgrade()?)))
+            .filter_map(|followed_window| {
+                Some((
+                    followed_window.dispatcher.address,
+                    followed_window.window.upgrade()?,
+                ))
+            })
             .collect()
     }
 
@@ -102,15 +107,15 @@ impl DisplayHost {
     ) {
         let window = {
             let mut state = self.state.borrow_mut();
-            let Some(followed) = state
+            let Some(followed_window) = state
                 .windows
                 .iter_mut()
-                .find(|followed| followed.dispatcher.address == address)
+                .find(|followed_window| followed_window.dispatcher.address == address)
             else {
                 return;
             };
-            followed.demand = demand;
-            followed.window.upgrade()
+            followed_window.demand = demand;
+            followed_window.window.upgrade()
         };
         // The window answers outside any host borrow: it is platform code.
         if let Some(window) = window {
@@ -124,14 +129,14 @@ impl DisplayHost {
     pub(super) fn reapply_frame_rate(&self, address: flui_foundation::PresentationAddress) {
         let (window, demand) = {
             let state = self.state.borrow();
-            let Some(followed) = state
+            let Some(followed_window) = state
                 .windows
                 .iter()
-                .find(|followed| followed.dispatcher.address == address)
+                .find(|followed_window| followed_window.dispatcher.address == address)
             else {
                 return;
             };
-            (followed.window.upgrade(), followed.demand)
+            (followed_window.window.upgrade(), followed_window.demand)
         };
         if let Some(window) = window {
             request_rate(window.as_ref(), demand);
@@ -143,7 +148,7 @@ impl DisplayHost {
         self.state
             .borrow_mut()
             .windows
-            .retain(|followed| followed.dispatcher.address != address);
+            .retain(|followed_window| followed_window.dispatcher.address != address);
     }
 
     /// The colour profile of the display `window` is on, by the accepted
@@ -170,11 +175,16 @@ impl DisplayHost {
             let mut state = self.state.borrow_mut();
             state
                 .windows
-                .retain(|followed| followed.window.strong_count() > 0);
+                .retain(|followed_window| followed_window.window.strong_count() > 0);
             state
                 .windows
                 .iter()
-                .filter_map(|followed| Some((followed.dispatcher, followed.window.upgrade()?)))
+                .filter_map(|followed_window| {
+                    Some((
+                        followed_window.dispatcher,
+                        followed_window.window.upgrade()?,
+                    ))
+                })
                 .collect()
         };
         live.into_iter()

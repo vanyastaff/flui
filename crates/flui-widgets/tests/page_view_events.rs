@@ -131,10 +131,10 @@ fn a_page_view_unmounted_before_it_rebuilds_drops_its_recorded_change() {
             if !show.get() {
                 return SizedBox::shrink().into_view().boxed();
             }
-            let held = DropProbe(Rc::clone(&drops));
+            let drop_probe = DropProbe(Rc::clone(&drops));
             page_view(&controller)
                 .on_page_changed(move |ctx, page| {
-                    let _held = &held;
+                    let _held = &drop_probe;
                     count.set(ctx, page as u32)
                 })
                 .into_view()
@@ -191,9 +191,9 @@ fn a_page_view_unmounted_after_queueing_a_change_delivers_nothing() {
                     return Some(SizedBox::new(PAGE, PAGE).into_view().boxed());
                 }
                 let delivered = Rc::clone(&delivered);
-                let held = DropProbe(Rc::clone(&drops));
+                let drop_probe = DropProbe(Rc::clone(&drops));
                 let pages = page_view(&controller).on_page_changed(move |ctx, page| {
-                    let _held = &held;
+                    let _held = &drop_probe;
                     delivered.borrow_mut().push(page);
                     count.set(ctx, page as u32)
                 });

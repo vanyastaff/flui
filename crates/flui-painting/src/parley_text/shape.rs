@@ -111,7 +111,7 @@ pub struct ParagraphLayout {
     /// The widths that break the lines it has now.
     stable_widths: StableWidths,
     /// The lines, where they were counted and the shaping's layout has others.
-    counted: Option<Box<CountedLines>>,
+    counted_lines: Option<Box<CountedLines>>,
     /// Whether something has read where the lines stand. A flag and not a `OnceLock<()>`, which is a
     /// pointer wide where `std` has no futex, macOS among them.
     read: AtomicBool,
@@ -218,7 +218,10 @@ impl ParagraphLayout {
             // A label ends in no hard break.
             return false;
         };
-        let counted = self.counted.as_ref().map(|counted| counted.total);
+        let counted = self
+            .counted_lines
+            .as_ref()
+            .map(|counted_lines| counted_lines.total);
         let count = counted.unwrap_or(layout.len()) - usize::from(out);
         if count == self.lines.count {
             return false;
@@ -416,10 +419,10 @@ impl ParagraphLayout {
             kept_text: self.kept_text,
             placed: OnceLock::new(),
             stable_widths: self.stable_widths,
-            counted: self
-                .counted
+            counted_lines: self
+                .counted_lines
                 .as_deref()
-                .map(|counted| Box::new(counted.to_measure())),
+                .map(|counted_lines| Box::new(counted_lines.to_measure())),
             read: AtomicBool::new(false),
         }
     }

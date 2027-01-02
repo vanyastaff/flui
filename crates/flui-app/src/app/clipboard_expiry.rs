@@ -62,7 +62,7 @@ pub(crate) const MAX_OWED: usize = 16;
 pub(crate) struct ClipboardExpiries {
     native: Rc<dyn NativeClipboard>,
     clock: RefCell<Rc<dyn MonotonicClock>>,
-    owed: RefCell<Vec<PendingClear>>,
+    pending_clears: RefCell<Vec<PendingClear>>,
     /// How many expiring writes the handles made: a lock's clear is
     /// [`ExpiredEntry::Any`], valid only while no later one was made.
     expiring_writes: Cell<u64>,
@@ -116,7 +116,7 @@ impl ClipboardExpiries {
         Rc::new(Self {
             native,
             clock: RefCell::new(clock),
-            owed: RefCell::new(Vec::new()),
+            pending_clears: RefCell::new(Vec::new()),
             expiring_writes: Cell::new(0),
             latest_writer: RefCell::new(None),
         })
@@ -164,14 +164,14 @@ impl ClipboardExpiries {
         // `ClipboardExpiry` is at most a day, which no clock overflows.
         let due = self.now() + expiry.get();
         let given_up = {
-            let mut owed = self.owed.borrow_mut();
-            owed.push(PendingClear {
+            let mut pending_clears = self.pending_clears.borrow_mut();
+            pending_clears.push(PendingClear {
                 which: Which::Entry(entry),
                 due: Due::At(due),
                 misses: 0,
                 completions: completions.clone(),
             });
-            (owed.len() > MAX_OWED).then(|| owed.remove(0))
+            (pending_clears.len() > MAX_OWED).then(|| pending_clears.remove(0))
         };
         if let Some(given_up) = given_up {
             tracing::debug!(
@@ -184,10 +184,10 @@ impl ClipboardExpiries {
     /// The earliest owed clear's time, part of the loop's turn deadline;
     /// `None` when nothing is owed at a time.
     pub(crate) fn next_due(&self) -> Option<Instant> {
-        self.owed
+        self.pending_clears
             .borrow()
             .iter()
-            .filter_map(|owed| match owed.due {
+            .filter_map(|pending_clear| match pending_clear.due {
                 Due::At(at) => Some(at),
                 Due::InFront => None,
             })
@@ -212,8 +212,8 @@ impl ClipboardExpiries {
     /// expiring write was made, the host is asked to clear whatever expiring
     /// entry it still holds, and nothing else is owed.
     pub(crate) fn session_locked(self: &Rc<Self>) {
-        let owed = std::mem::take(&mut *self.owed.borrow_mut());
-        drop(owed);
+        let pending_clears = std::mem::take(&mut *self.pending_clears.borrow_mut());
+        drop(pending_clears);
         let Some(completions) = self.latest_writer.borrow().clone() else {
             return;
         };
@@ -228,20 +228,20 @@ impl ClipboardExpiries {
 
     /// The owed clears whose time `due` says has come, out of the list.
     fn take(&self, due: impl Fn(Due) -> bool) -> Vec<PendingClear> {
-        let mut owed = self.owed.borrow_mut();
-        let (taken, later) = std::mem::take(&mut *owed)
+        let mut pending_clears = self.pending_clears.borrow_mut();
+        let (taken, later) = std::mem::take(&mut *pending_clears)
             .into_iter()
-            .partition(|owed| due(owed.due));
-        *owed = later;
+            .partition(|pending_clear| due(pending_clear.due));
+        *pending_clears = later;
         taken
     }
 
-    /// Ask the host for each of `owed`, every one asked though the host
+    /// Ask the host for each of `pending_clear`, every one asked though the host
     /// panics at one; the first panic resumes once all were asked.
-    fn ask_each(self: &Rc<Self>, owed: Vec<PendingClear>) {
+    fn ask_each(self: &Rc<Self>, pending_clears: Vec<PendingClear>) {
         let mut first = FirstPanic::new();
-        for owed in owed {
-            first.contain(|| self.ask(owed));
+        for pending_clear in pending_clears {
+            first.contain(|| self.ask(pending_clear));
         }
         first.resume();
     }
@@ -252,7 +252,7 @@ impl ClipboardExpiries {
     /// to ask at.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn before_exit(&self, within: Duration) -> Option<ExpiredClear> {
-        drop(std::mem::take(&mut *self.owed.borrow_mut()));
+        drop(std::mem::take(&mut *self.pending_clears.borrow_mut()));
         self.latest_writer.borrow().as_ref()?;
         let cleared = self.native.clear_expired_before_exit(within);
         tracing::debug!(
@@ -262,16 +262,16 @@ impl ClipboardExpiries {
         Some(cleared)
     }
 
-    /// Ask the host to clear what `owed` names if it is still there, with
+    /// Ask the host to clear what `pending_clear` names if it is still there, with
     /// nothing borrowed: the host's answer may come at once. A lock's clear
     /// made stale by a later expiring write is dropped.
-    fn ask(self: &Rc<Self>, owed: PendingClear) {
+    fn ask(self: &Rc<Self>, pending_clear: PendingClear) {
         let PendingClear {
             which,
             misses,
             completions,
             ..
-        } = owed;
+        } = pending_clear;
         if self.is_stale(which) {
             return;
         }
@@ -304,7 +304,7 @@ impl ClipboardExpiries {
         if cleared == ExpiredClear::Unseen && !self.is_stale(which) {
             // Owed until the application can see the clipboard, which no
             // time decides.
-            self.owed.borrow_mut().push(PendingClear {
+            self.pending_clears.borrow_mut().push(PendingClear {
                 which,
                 due: Due::InFront,
                 misses,
@@ -333,7 +333,7 @@ impl ClipboardExpiries {
             return;
         }
         let due = self.now() + CLEAR_RETRY.delay(misses);
-        self.owed.borrow_mut().push(PendingClear {
+        self.pending_clears.borrow_mut().push(PendingClear {
             which,
             due: Due::At(due),
             misses: misses + 1,

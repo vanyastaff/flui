@@ -218,7 +218,7 @@ pub(crate) struct ResizeSync {
     /// later one replaces it (EWMH: the counter takes the last value).
     requested: Option<SyncRequest>,
     /// The request of the last configure, not repainted for yet.
-    owed: Option<PendingConfigure>,
+    pending_configure: Option<PendingConfigure>,
     /// The one before that, for which a frame was started and none drawn.
     undrawn: Option<Undrawn>,
     /// The one before that, whose frame was drawn and is not shown yet. Its limit is
@@ -253,7 +253,7 @@ impl ResizeSync {
     /// once the window has repainted for it, and replaces one no frame was started for.
     pub(crate) fn configured(&mut self) {
         if let Some(request) = self.requested.take() {
-            self.owed = Some(PendingConfigure::AtRead(request));
+            self.pending_configure = Some(PendingConfigure::AtRead(request));
         }
     }
 
@@ -268,14 +268,14 @@ impl ResizeSync {
         last: DrawnFrame,
         now: Instant,
     ) -> CounterWrites {
-        let Some(PendingConfigure::AtRead(request)) = self.owed else {
+        let Some(PendingConfigure::AtRead(request)) = self.pending_configure else {
             return CounterWrites::default();
         };
         if frame_asked {
-            self.owed = Some(PendingConfigure::ByFrame(request));
+            self.pending_configure = Some(PendingConfigure::ByFrame(request));
             return CounterWrites::default();
         }
-        self.owed = None;
+        self.pending_configure = None;
         if let Some(undrawn) = &mut self.undrawn {
             // The frame that answers the older one is at this size.
             undrawn.request = request;
@@ -292,15 +292,15 @@ impl ResizeSync {
     /// holds. After one that drew nothing the next starts as any other, or the window would
     /// start them without end.
     pub(crate) const fn awaits_frame(&self) -> bool {
-        matches!(self.owed, Some(PendingConfigure::ByFrame(_)))
+        matches!(self.pending_configure, Some(PendingConfigure::ByFrame(_)))
     }
 
     /// The window is about to deliver a frame, which answers the requests owed.
     pub(crate) fn frame_begins(&mut self) -> RepaintedFor {
         let undrawn = self.undrawn.take();
-        match self.owed.take() {
-            Some(owed) => RepaintedFor {
-                newest: Some((owed.request(), None)),
+        match self.pending_configure.take() {
+            Some(pending_configure) => RepaintedFor {
+                newest: Some((pending_configure.request(), None)),
                 older: undrawn,
             },
             None => RepaintedFor {
@@ -311,13 +311,13 @@ impl ResizeSync {
     }
 
     /// The frame that `repainted` ended at `now`, however its handler returned: its
-    /// request is answered once what it has `drawn` is shown. Where nothing is on its
+    /// request is answered once what it has `drawn_frame` is shown. Where nothing is on its
     /// way, or the server does not say which presents it completes, it is answered
     /// now; and where the frame drew nothing yet, a later one answers it.
     pub(crate) fn frame_ends(
         &mut self,
         repainted: RepaintedFor,
-        drawn: DrawnFrame,
+        drawn_frame: DrawnFrame,
         now: Instant,
     ) -> CounterWrites {
         let RepaintedFor { newest, older } = repainted;
@@ -325,7 +325,7 @@ impl ResizeSync {
             return CounterWrites::default();
         };
         let until = until.unwrap_or(now + SHOWN_LIMIT);
-        match drawn {
+        match drawn_frame {
             DrawnFrame::By(on_its_way) => {
                 let older = older.map(|older| older.request);
                 self.answer_past(older, request, on_its_way, until, now)
@@ -1138,13 +1138,13 @@ mod tests {
                     Frame | Presented(_) | Sent(_) | Undrawn | Idle(_) => {
                         let before = sync.awaits_present_of();
                         let repainted = sync.frame_begins();
-                        let drawn = match *step {
+                        let drawn_frame = match *step {
                             Presented(nth) | Idle(nth) => DrawnFrame::By(Some(present(nth))),
                             Sent(epoch) => DrawnFrame::By(Some(OnItsWay::Frame(frame(epoch)))),
                             Undrawn => DrawnFrame::NotYet,
                             _ => DrawnFrame::By(None),
                         };
-                        let writes = sync.frame_ends(repainted, drawn, now);
+                        let writes = sync.frame_ends(repainted, drawn_frame, now);
                         let awaited = match *step {
                             Sent(epoch) => Some(frame(epoch)),
                             Undrawn => before,

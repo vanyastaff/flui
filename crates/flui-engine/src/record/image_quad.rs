@@ -123,8 +123,8 @@ impl ImageQuad {
             return None;
         }
         let (corners, smooth) = match placed {
-            Ok(fitted) => {
-                let device = fitted.device();
+            Ok(grid_rect) => {
+                let device = grid_rect.device();
                 let corners = [
                     [device.left(), device.top()],
                     [device.right(), device.top()],

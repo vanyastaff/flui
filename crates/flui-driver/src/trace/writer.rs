@@ -185,7 +185,7 @@ pub(crate) struct TraceWriter {
 /// What a look at a window found.
 #[derive(Debug)]
 struct WindowCapture {
-    shown: WindowEvidence,
+    window_evidence: WindowEvidence,
     /// Its pixels, which are not encoded again while they stay the same, and the file they are in.
     picture: Option<(Image, String)>,
 }
@@ -385,7 +385,7 @@ impl TraceWriter {
         method: &str,
         mut params: Value,
         locators: Vec<(String, DerivedLocator)>,
-        shown: Option<WindowEvidence>,
+        window_evidence: Option<WindowEvidence>,
         now: Duration,
     ) -> u64 {
         self.write_gap();
@@ -414,7 +414,7 @@ impl TraceWriter {
             method: method.to_owned(),
             params,
             locators,
-            shown,
+            shown: window_evidence,
         });
         self.write_row(&row);
         self.seq
@@ -439,7 +439,7 @@ impl TraceWriter {
         seq: u64,
         method: &str,
         outcome: std::result::Result<Value, &Error>,
-        shown: Option<WindowEvidence>,
+        window_evidence: Option<WindowEvidence>,
         now: Duration,
     ) {
         self.write_gap();
@@ -469,7 +469,7 @@ impl TraceWriter {
             error,
             evidence: std::mem::take(&mut self.pending_evidence),
             withheld,
-            shown,
+            shown: window_evidence,
         });
         self.write_row(&row);
     }
@@ -633,7 +633,9 @@ impl TraceWriter {
 
     /// What the last look found.
     pub(crate) fn showed_last(&self) -> Option<WindowEvidence> {
-        self.looked.as_ref().map(|looked| looked.shown.clone())
+        self.looked
+            .as_ref()
+            .map(|looked| looked.window_evidence.clone())
     }
 
     /// Keeps what a look at `window` found: the elements of the file `tree`, and its `picture`.
@@ -651,16 +653,16 @@ impl TraceWriter {
             };
             Some((image, name))
         });
-        let shown = WindowEvidence {
+        let window_evidence = WindowEvidence {
             window,
             tree,
             picture: picture.as_ref().map(|(_, name)| name.clone()),
         };
         self.looked = Some(WindowCapture {
-            shown: shown.clone(),
+            window_evidence: window_evidence.clone(),
             picture,
         });
-        shown
+        window_evidence
     }
 
     /// Counts a capture of the command being run that could not be read in its `gap`.

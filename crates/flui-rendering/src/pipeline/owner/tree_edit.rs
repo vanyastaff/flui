@@ -289,7 +289,7 @@ impl PipelineOwner {
     /// either way this scope's removals write their lists at once.
     pub(crate) fn begin_removal_batch(&mut self, parent: RenderId) -> bool {
         // A parent the tree does not hold (another owner's, a removed node's) opens no batch.
-        let Some(parent) = self.render_tree.held(parent) else {
+        let Some(parent) = self.render_tree.resolved_id(parent) else {
             return false;
         };
         match self.removal_batch.parent {

@@ -178,17 +178,17 @@ impl<S: StateStyle> ResolveSteps<S> for StateSource<S> {
         let mut round = 1;
         loop {
             let (painted, build) = self.style.resolve(&states);
-            let resolved = ResolvedStyle {
+            let resolved_style = ResolvedStyle {
                 states,
                 painted,
                 build,
             };
             let now = controller.value();
             if now == states {
-                return (resolved, true);
+                return (resolved_style, true);
             }
             if round == RESOLVE_ROUNDS {
-                return (resolved, false);
+                return (resolved_style, false);
             }
             states = now;
             round += 1;
@@ -238,7 +238,8 @@ impl<S: StateStyle> FollowStates<S> for StateSource<S> {
             return ListenerOutcome::Deferred;
         }
         let mut failure = FirstPanic::new();
-        let Some((resolved, settled)) = failure.contain(|| self.resolve_current(controller)) else {
+        let Some((resolved_style, settled)) = failure.contain(|| self.resolve_current(controller))
+        else {
             if let Some(payload) = failure.into_payload() {
                 discard_payload(payload);
             }
@@ -253,9 +254,9 @@ impl<S: StateStyle> FollowStates<S> for StateSource<S> {
             .built
             .borrow()
             .as_ref()
-            .is_none_or(|built| S::needs_build(built, &resolved.build));
-        self.commit(resolved.painted, &mut failure);
-        if differs || controller.value() != resolved.states {
+            .is_none_or(|built| S::needs_build(built, &resolved_style.build));
+        self.commit(resolved_style.painted, &mut failure);
+        if differs || controller.value() != resolved_style.states {
             rebuild();
         }
         failure.resume();
@@ -287,20 +288,21 @@ impl<S: StateStyle> FollowStates<S> for StateSource<S> {
         let previous = self.built.borrow_mut().take();
         let mut failure = FirstPanic::new();
         let mut commits = 1;
-        let resolved = loop {
-            let (resolved, settled) = self.resolve_current(controller);
-            self.commit(resolved.painted, &mut failure);
-            let moved = controller.value() != resolved.states;
+        let resolved_style = loop {
+            let (resolved_style, settled) = self.resolve_current(controller);
+            self.commit(resolved_style.painted, &mut failure);
+            let moved = controller.value() != resolved_style.states;
             if !settled || !moved || failure.is_held() || commits == RESOLVE_ROUNDS {
-                break resolved;
+                break resolved_style;
             }
             commits += 1;
         };
         if !failure.is_held() {
-            *self.built.borrow_mut() = Some(self.style.record_build(previous, &resolved.build));
+            *self.built.borrow_mut() =
+                Some(self.style.record_build(previous, &resolved_style.build));
         }
         failure.resume();
-        resolved.build
+        resolved_style.build
     }
 }
 

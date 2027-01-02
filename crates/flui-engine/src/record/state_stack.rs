@@ -611,7 +611,8 @@ impl GpuStateStack {
     /// holds (ADR-0425 §4); as it is off the grid or thinner than a device
     /// pixel.
     pub(crate) fn fit_rect_bounds(&self, rect: Rect<f64>) -> Rect<f64> {
-        self.fit_edges(rect).map_or(rect, |fitted| fitted.local())
+        self.fit_edges(rect)
+            .map_or(rect, |grid_rect| grid_rect.local())
     }
 
     /// `rrect` with its bounds on the grid and its radii as recorded, the
@@ -619,8 +620,8 @@ impl GpuStateStack {
     /// (ADR-0425 §4); as it is off the grid or thinner than a device pixel.
     pub(crate) fn fit_rrect_bounds(&self, rrect: RRect) -> RRect {
         match self.fit_edges(rrect.rect) {
-            Ok(fitted) => RRect {
-                rect: fitted.local(),
+            Ok(grid_rect) => RRect {
+                rect: grid_rect.local(),
                 ..rrect
             },
             Err(_) => rrect,
@@ -634,8 +635,8 @@ impl GpuStateStack {
         rse: flui_foundation::geometry::RSuperellipse,
     ) -> flui_foundation::geometry::RSuperellipse {
         match self.fit_edges(rse.outer_rect()) {
-            Ok(fitted) => flui_foundation::geometry::RSuperellipse::from_rect_and_corners(
-                fitted.local(),
+            Ok(grid_rect) => flui_foundation::geometry::RSuperellipse::from_rect_and_corners(
+                grid_rect.local(),
                 rse.tl_radius(),
                 rse.tr_radius(),
                 rse.br_radius(),

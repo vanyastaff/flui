@@ -93,7 +93,7 @@ pub(crate) fn answer(
     let mut queued = call.queued.take();
     let call = &*call;
     let mut patience = Patience::with(call, until);
-    let mut awaited = PendingReply::answer_to(id);
+    let mut pending_reply = PendingReply::answer_to(id);
     let mut is_withdrawn = false;
     loop {
         if patience.ends_now() && !call.outlasts_interrupts {
@@ -101,7 +101,7 @@ pub(crate) fn answer(
             is_withdrawn = true;
         }
         match wire.receive(patience.next_look()) {
-            Ok(Some(frame)) => match awaited.hear(frame)? {
+            Ok(Some(frame)) => match pending_reply.hear(frame)? {
                 AppFrame::Answer(answer) => return answer,
                 AppFrame::Queued => {
                     if let Some(queued) = queued.take() {

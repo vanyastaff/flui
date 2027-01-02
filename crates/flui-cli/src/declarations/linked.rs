@@ -154,7 +154,7 @@ impl LinkedCrates {
         // depth.
         let mut ancestors: Vec<&Package> = Vec::new();
         for line in listing.lines().filter(|line| !line.trim().is_empty()) {
-            let (depth, listed) = ListingLine::parse(line).ok_or_else(|| {
+            let (depth, listing_line) = ListingLine::parse(line).ok_or_else(|| {
                 format!(
                     "the line `{line}` is not \
                      `<depth>|<name> v<version>[ (proc-macro)][ (<source>)]|<features>`"
@@ -167,12 +167,12 @@ impl LinkedCrates {
             }
             ancestors.truncate(depth);
             let package = match ancestors.last() {
-                None => listed.one_of(
+                None => listing_line.one_of(
                     std::iter::once(root),
                     "the package the build compiles",
                     registries,
                 )?,
-                Some(parent) => listed.one_of(
+                Some(parent) => listing_line.one_of(
                     nodes
                         .get(&parent.id)
                         .into_iter()
@@ -188,7 +188,7 @@ impl LinkedCrates {
                 .entry(package.id.clone())
                 .or_default()
                 .extend(
-                    listed
+                    listing_line
                         .features
                         .split(',')
                         .map(str::trim)

@@ -69,12 +69,12 @@ impl RenderRotatedBox {
 
 /// The turn about the centre of the child, which is brought to the centre of the box; nothing to
 /// turn without a child.
-fn turned_about_centre(shown: &LaidOutNode<'_, RenderRotatedBox>) -> Option<Presented> {
-    let size = shown.size;
-    let child = shown.child_rect()?.size();
+fn turned_about_centre(laid_out_node: &LaidOutNode<'_, RenderRotatedBox>) -> Option<Presented> {
+    let size = laid_out_node.size;
+    let child = laid_out_node.child_rect()?.size();
     Some(Presented::through(
         Matrix4::translation(size.width / 2.0, size.height / 2.0, 0.0)
-            * Matrix4::quarter_turns(shown.node.quarter_turns)
+            * Matrix4::quarter_turns(laid_out_node.node.quarter_turns)
             * Matrix4::translation(-child.width / 2.0, -child.height / 2.0, 0.0),
     ))
 }

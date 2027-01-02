@@ -1041,7 +1041,7 @@ pub(crate) fn an_edit_during_a_long_press_ends_it() {
 /// line height).
 /// ```diff
 /// src/text/editable_text/handles.rs
-/// -if handles.shown.get().is_some() && placed {
+/// -                        if handles.shown_handles.get().is_some() && placed {
 /// +if false {
 /// ```
 #[test]

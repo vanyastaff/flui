@@ -145,7 +145,7 @@ impl AppliedState {
         viewported: bool,
     ) -> Option<Frame> {
         let app_margins = decoration.app_margins(self.app_title_bar.is_some());
-        (app_margins || decoration.drawn() == CurrentDrawer::Client).then_some(Frame {
+        (app_margins || decoration.drawer() == CurrentDrawer::Client).then_some(Frame {
             content: self.sizing.content(),
             states,
             resizable: self.resizable,
@@ -286,7 +286,7 @@ pub struct WaylandWindow {
     input: Rc<dyn WaylandInput>,
     /// Drag and drop, which the window joined as it opened.
     drag: Rc<dyn WaylandDrag>,
-    applied: RefCell<AppliedState>,
+    applied_state: RefCell<AppliedState>,
     /// The host's shown windows, this one among them while it has its role.
     toplevels: ShownToplevels,
     closed: Cell<bool>,
@@ -311,9 +311,9 @@ impl std::fmt::Debug for WaylandWindow {
     }
 }
 
-/// The window's state as `applied` and the compositor describe it.
+/// The window's state as `applied_state` and the compositor describe it.
 struct Sample<'a> {
-    applied: &'a AppliedState,
+    applied_state: &'a AppliedState,
     displays: &'a dyn WaylandDisplays,
     portal: &'a PortalSlot,
     live: &'a LiveOutputs,
@@ -346,21 +346,23 @@ struct Sample<'a> {
 impl Sample<'_> {
     /// The output the window is on, and the scale its buffer is drawn at.
     fn output_and_scale(&self) -> (Option<OutputFacts>, BufferScale) {
-        let applied = self.applied;
+        let applied_state = self.applied_state;
         let outputs = self
             .displays
-            .on_outputs(&applied.told.outputs, &|output| self.live.contains(output));
+            .on_outputs(&applied_state.told.outputs, &|output| {
+                self.live.contains(output)
+            });
         let scale = buffer_scale(
             self.viewported,
             ScaleTold {
-                fractional: applied.told.fractional_scale.fractional(),
-                preferred: applied.told.preferred_scale.ratio(),
+                fractional: applied_state.told.fractional_scale.fractional(),
+                preferred: applied_state.told.preferred_scale.ratio(),
                 outputs,
             },
             // The content is the one surface drawn at the scale: the
             // frame's title bar spans its width, and its margins are a
             // pixel the viewport stretches (`client_frame::margin_size`).
-            applied.sizing.content(),
+            applied_state.sizing.content(),
         );
         (outputs.first, scale)
     }
@@ -376,17 +378,19 @@ impl Sample<'_> {
     /// The read these facts make; a size that is no extent costs it its
     /// geometry and nothing else.
     fn state(&self) -> crate::window::state::Sample {
-        let applied = self.applied;
-        let entered = first_live(&applied.told.outputs, |output| self.live.contains(output));
+        let applied_state = self.applied_state;
+        let entered = first_live(&applied_state.told.outputs, |output| {
+            self.live.contains(output)
+        });
         let (output, scale) = self.output_and_scale();
-        let decoration = applied.decoration(self.offers_decorations, self.draws_own);
-        let content = applied.sizing.content();
-        let states = applied.sizing.states();
+        let decoration = applied_state.decoration(self.offers_decorations, self.draws_own);
+        let content = applied_state.sizing.content();
+        let states = applied_state.sizing.states();
         let mode = crate::window::state::mode_of(states.mode_flags());
         // The outer size is the window's geometry: the content, and the
         // title bar of a frame it draws itself.
         let framed = |content: Size<f64>, states: ToplevelStates| {
-            let header = applied.own_header(decoration, states, self.viewported);
+            let header = applied_state.own_header(decoration, states, self.viewported);
             Ok::<_, flui_platform::InvalidGeometry>(NormalGeometry::new(
                 WindowGeometry::try_new(None, Size::new(content.width, content.height + header))?,
                 WindowExtent::try_new(content)?,
@@ -400,7 +404,7 @@ impl Sample<'_> {
                 // the title bar the window draws in normal mode.
                 normal: (mode != flui_platform::WindowMode::Normal)
                     .then(|| {
-                        let returns_to = applied.sizing.returns_to(applied.constraints);
+                        let returns_to = applied_state.sizing.returns_to(applied_state.constraints);
                         framed(returns_to, ToplevelStates::default())
                     })
                     .transpose()?,
@@ -410,10 +414,10 @@ impl Sample<'_> {
             let state = state
                 .with_mode(mode)
                 .with_visible(self.visible)
-                .with_title(Some(applied.title.clone()))
-                .with_constraints(applied.constraints)
-                .with_resizable(applied.resizable)
-                .with_frame(applied.reported_frame(decoration))
+                .with_title(Some(applied_state.title.clone()))
+                .with_constraints(applied_state.constraints)
+                .with_resizable(applied_state.resizable)
+                .with_frame(applied_state.reported_frame(decoration))
                 .with_display(output.map(|output| output.display))
                 .with_popup_area(self.popup_area(output));
             ReportedFacts {
@@ -431,7 +435,7 @@ impl Sample<'_> {
                 // A hidden window stands nowhere another could cover it.
                 occluded: self.visible
                     && Sight {
-                        configured: applied.configured,
+                        configured: applied_state.configured,
                         shown: self.shown,
                         on_output: entered.is_some(),
                         suspended: states.suspended,
@@ -454,7 +458,7 @@ impl Sample<'_> {
                             pointer_reported(
                                 presented::reported(
                                     capabilities(
-                                        applied.told.wm,
+                                        applied_state.told.wm,
                                         decoration.absence(),
                                         decoration.app_title_bar_absence(),
                                         states,
@@ -546,7 +550,7 @@ impl WaylandWindow {
         // mapped, which needs a frame.
         sizing.keep_mode(options.mode, constraints);
         let size = sizing.content();
-        let applied = AppliedState {
+        let applied_state = AppliedState {
             title: options.title.clone(),
             sizing,
             constraints,
@@ -614,7 +618,7 @@ impl WaylandWindow {
             waker,
             input,
             drag,
-            applied: RefCell::new(applied),
+            applied_state: RefCell::new(applied_state),
             toplevels: windows.toplevels.clone(),
             closed: Cell::new(false),
             bridge_focus: Cell::new(false),
@@ -679,9 +683,9 @@ impl WaylandWindow {
 
     /// The window's state as the compositor and the owner describe it now.
     fn sample(&self) -> crate::window::state::Sample {
-        let applied = self.applied.borrow();
+        let applied_state = self.applied_state.borrow();
         Sample {
-            applied: &applied,
+            applied_state: &applied_state,
             displays: self.displays.as_ref(),
             portal: &self.portal,
             live: &self.live,
@@ -708,14 +712,14 @@ impl WaylandWindow {
     }
 
     /// The frame as asked for and answered now.
-    fn decoration(&self, applied: &AppliedState) -> Decoration {
-        applied.decoration(self.offers_decorations, self.frame_globals.is_some())
+    fn decoration(&self, applied_state: &AppliedState) -> Decoration {
+        applied_state.decoration(self.offers_decorations, self.frame_globals.is_some())
     }
 
     /// The scale the window's buffers are drawn at now.
-    fn buffer_scale(&self, applied: &AppliedState) -> BufferScale {
+    fn buffer_scale(&self, applied_state: &AppliedState) -> BufferScale {
         Sample {
-            applied,
+            applied_state,
             displays: self.displays.as_ref(),
             portal: &self.portal,
             live: &self.live,
@@ -749,28 +753,33 @@ impl WaylandWindow {
             return false;
         }
         {
-            let applied = self.applied.borrow();
-            let decoration = self.decoration(&applied);
-            let frameless = (applied.reported_frame(decoration) == WindowFrame::None).then(|| {
-                FramelessChrome {
-                    resizable: applied.resizable,
-                    maximized: applied.sizing.states().maximized,
-                    offers: Offers::from(applied.told.wm),
-                }
-            });
+            let applied_state = self.applied_state.borrow();
+            let decoration = self.decoration(&applied_state);
+            let frameless =
+                (applied_state.reported_frame(decoration) == WindowFrame::None).then(|| {
+                    FramelessChrome {
+                        resizable: applied_state.resizable,
+                        maximized: applied_state.sizing.states().maximized,
+                        offers: Offers::from(applied_state.told.wm),
+                    }
+                });
             self.frame_record.set_frameless(frameless);
         }
         let Some(globals) = &self.frame_globals else {
             return false;
         };
         let (frame, scale, title) = {
-            let applied = self.applied.borrow();
-            let frame = applied.own_frame(
-                self.decoration(&applied),
-                applied.sizing.states(),
+            let applied_state = self.applied_state.borrow();
+            let frame = applied_state.own_frame(
+                self.decoration(&applied_state),
+                applied_state.sizing.states(),
                 self.viewported,
             );
-            (frame, self.buffer_scale(&applied), applied.title.clone())
+            (
+                frame,
+                self.buffer_scale(&applied_state),
+                applied_state.title.clone(),
+            )
         };
         let mut committed = false;
         {
@@ -795,9 +804,9 @@ impl WaylandWindow {
         // The geometry, once the window drew a frame, is kept current:
         // the compositor holds the last one sent.
         let geometry = frame.map(|frame| frame.geometry()).or_else(|| {
-            let applied = self.applied.borrow();
-            applied.geometry.map(|_| {
-                let content = applied.sizing.content();
+            let applied_state = self.applied_state.borrow();
+            applied_state.geometry.map(|_| {
+                let content = applied_state.sizing.content();
                 client_frame::Rect {
                     x: 0.0,
                     y: 0.0,
@@ -808,13 +817,13 @@ impl WaylandWindow {
         });
         let header = frame.map_or(0.0, |frame| frame.header());
         let (geometry_changed, limits_changed) = {
-            let mut applied = self.applied.borrow_mut();
-            let geometry_changed = geometry.is_some() && applied.geometry != geometry;
+            let mut applied_state = self.applied_state.borrow_mut();
+            let geometry_changed = geometry.is_some() && applied_state.geometry != geometry;
             if geometry_changed {
-                applied.geometry = geometry;
+                applied_state.geometry = geometry;
             }
-            let limits_changed = applied.limits_header != header;
-            applied.limits_header = header;
+            let limits_changed = applied_state.limits_header != header;
+            applied_state.limits_header = header;
             (geometry_changed, limits_changed)
         };
         if let (true, Some(geometry), Some(roles)) =
@@ -828,9 +837,9 @@ impl WaylandWindow {
             );
         }
         if limits_changed {
-            let applied = self.applied.borrow();
+            let applied_state = self.applied_state.borrow();
             if let Some(roles) = self.roles.borrow().as_ref() {
-                applied.send_limits(&roles.toplevel);
+                applied_state.send_limits(&roles.toplevel);
             }
         }
         committed || geometry_changed || limits_changed
@@ -909,36 +918,37 @@ impl WaylandWindow {
         let close_requested = told.close_requested;
         let configure = told.configure;
         let (resized, size_only, activated) = {
-            let mut applied = self.applied.borrow_mut();
-            let first = !applied.configured;
-            let states = applied.sizing.states();
+            let mut applied_state = self.applied_state.borrow_mut();
+            let first = !applied_state.configured;
+            let states = applied_state.sizing.states();
             if told.frame_answered {
-                applied.decoration_answered = true;
+                applied_state.decoration_answered = true;
             }
-            applied.told = told;
-            let decoration = self.decoration(&applied);
+            applied_state.told = told;
+            let decoration = self.decoration(&applied_state);
             let resized = configure.is_some_and(|configure| {
-                applied.configured = true;
-                let constraints = applied.constraints;
+                applied_state.configured = true;
+                let constraints = applied_state.constraints;
                 // The configure sizes the window geometry: a title bar
                 // the window draws itself comes off the content's height.
                 let geometry = configure.geometry;
-                let frame = applied.own_frame(decoration, geometry.states, self.viewported);
-                let resized =
-                    applied
-                        .sizing
-                        .configure_geometry(geometry, constraints, |width, height| {
-                            frame
-                                .as_ref()
-                                .map_or((width, height), |frame| frame.content_of(width, height))
-                        });
+                let frame = applied_state.own_frame(decoration, geometry.states, self.viewported);
+                let resized = applied_state.sizing.configure_geometry(
+                    geometry,
+                    constraints,
+                    |width, height| {
+                        frame
+                            .as_ref()
+                            .map_or((width, height), |frame| frame.content_of(width, height))
+                    },
+                );
                 resized || first
             });
-            let same_states = applied.sizing.states() == states;
+            let same_states = applied_state.sizing.states() == states;
             (
                 resized,
                 !first && same_states,
-                applied.sizing.states().activated,
+                applied_state.sizing.states().activated,
             )
         };
         if resized {
@@ -961,7 +971,7 @@ impl WaylandWindow {
             // the states are committed.
             let draws = size_only
                 && self.record.asked.since().is_some()
-                && !self.applied.borrow().sizing.states().suspended;
+                && !self.applied_state.borrow().sizing.states().suspended;
             if draws {
                 self.record.configure_commit.lock().hold(
                     configure.serial,
@@ -1038,7 +1048,7 @@ impl WaylandWindow {
     /// activation.
     fn ask_attention(&self, asks: bool) -> bool {
         // The window the user is in asks for nothing.
-        let asks = asks && !self.applied.borrow().sizing.states().activated;
+        let asks = asks && !self.applied_state.borrow().sizing.states().activated;
         let needs_token = self.record.tokens.lock().ask_attention(asks);
         !needs_token || self.ask_for_token(TokenPurpose::Attention, None)
     }
@@ -1064,9 +1074,9 @@ impl WaylandWindow {
 
     /// Whether the compositor has shown the window since it has its role.
     fn is_mapped(&self) -> bool {
-        let applied = self.applied.borrow();
-        applied.configured
-            && (applied.told.stage == Stage::Entered
+        let applied_state = self.applied_state.borrow();
+        applied_state.configured
+            && (applied_state.told.stage == Stage::Entered
                 || self.record.frame_shown.load(Ordering::Acquire))
     }
 
@@ -1120,14 +1130,14 @@ impl WaylandWindow {
     /// itself. Nothing is told before the content has a drawable size.
     fn tell_bridge_bounds(&self) {
         let bounds = {
-            let applied = self.applied.borrow();
-            let header = applied.own_header(
-                self.decoration(&applied),
-                applied.sizing.states(),
+            let applied_state = self.applied_state.borrow();
+            let header = applied_state.own_header(
+                self.decoration(&applied_state),
+                applied_state.sizing.states(),
                 self.viewported,
             );
-            let scale = self.buffer_scale(&applied);
-            scale::metrics(applied.sizing.content(), scale)
+            let scale = self.buffer_scale(&applied_state);
+            scale::metrics(applied_state.sizing.content(), scale)
                 .and_then(|metrics| scale::unplaced_bounds(metrics, header))
         };
         if let Some(bounds) = bounds
@@ -1142,11 +1152,11 @@ impl WaylandWindow {
     /// leaves that too, once the configure out of fullscreen took effect.
     fn leave_restored_maximized(&self, states: ToplevelStates) {
         {
-            let mut applied = self.applied.borrow_mut();
-            if !applied.leaving_maximized || states.fullscreen {
+            let mut applied_state = self.applied_state.borrow_mut();
+            if !applied_state.leaving_maximized || states.fullscreen {
                 return;
             }
-            applied.leaving_maximized = false;
+            applied_state.leaving_maximized = false;
         }
         if states.maximized
             && let Some(roles) = self.roles.borrow().as_ref()
@@ -1157,8 +1167,8 @@ impl WaylandWindow {
 
     /// What holds back the window's next frame at `now`, or would if it were asked for.
     fn next_frame(&self, now: Instant) -> FrameHold {
-        let applied = self.applied.borrow();
-        let shows = applied.configured && !applied.sizing.states().suspended;
+        let applied_state = self.applied_state.borrow();
+        let shows = applied_state.configured && !applied_state.sizing.states().suspended;
         self.record.frame_hold(shows, now)
     }
 
@@ -1178,7 +1188,7 @@ impl WaylandWindow {
 
     /// The surface's destination: the content size.
     fn size_surface(&self) {
-        let content = self.applied.borrow().sizing.content();
+        let content = self.applied_state.borrow().sizing.content();
         if let Some(viewport) = self
             .roles
             .borrow()
@@ -1293,9 +1303,9 @@ impl WaylandWindow {
 
     /// Send the window's size limits, which a commit applies.
     fn send_limits(&self) {
-        let applied = self.applied.borrow();
+        let applied_state = self.applied_state.borrow();
         if let Some(roles) = self.roles.borrow().as_ref() {
-            applied.send_limits(&roles.toplevel);
+            applied_state.send_limits(&roles.toplevel);
         }
         self.commit_without_frame();
     }
@@ -1331,8 +1341,8 @@ impl WaylandWindow {
         }
         self.expect_mode(WindowMode::Normal);
         {
-            let mut applied = self.applied.borrow_mut();
-            applied.leaving_maximized = applied.sizing.states().fullscreen;
+            let mut applied_state = self.applied_state.borrow_mut();
+            applied_state.leaving_maximized = applied_state.sizing.states().fullscreen;
         }
         if let Some(roles) = self.roles.borrow().as_ref() {
             roles.toplevel.unset_fullscreen();
@@ -1543,21 +1553,21 @@ impl PlatformWindow for WaylandWindow {
                     roles.toplevel.set_title(title.clone());
                 }
                 self.facets.accessibility.title_changed(&title);
-                self.applied.borrow_mut().title = title;
+                self.applied_state.borrow_mut().title = title;
                 self.show_frame_change();
             }
             WindowCommand::SetIcon(icon) => {
                 self.show_icon(icon.as_ref())
                     .map_err(ApplyError::Platform)?;
-                self.applied.borrow_mut().icon = icon;
+                self.applied_state.borrow_mut().icon = icon;
                 self.commit_or_draw();
                 return Ok(());
             }
             WindowCommand::SetSize(size) => {
                 let leave = {
-                    let mut applied = self.applied.borrow_mut();
-                    let constraints = applied.constraints;
-                    applied.sizing.request(size.get(), constraints)
+                    let mut applied_state = self.applied_state.borrow_mut();
+                    let constraints = applied_state.constraints;
+                    applied_state.sizing.request(size.get(), constraints)
                 };
                 if leave {
                     self.leave_compositor_modes();
@@ -1568,16 +1578,16 @@ impl PlatformWindow for WaylandWindow {
             }
             WindowCommand::SetConstraints(constraints) => {
                 {
-                    let mut applied = self.applied.borrow_mut();
-                    applied.constraints = constraints;
-                    applied.sizing.constrain(constraints);
+                    let mut applied_state = self.applied_state.borrow_mut();
+                    applied_state.constraints = constraints;
+                    applied_state.sizing.constrain(constraints);
                 }
                 self.size_surface();
                 self.send_limits();
                 self.record.asked.ask();
             }
             WindowCommand::SetResizable(resizable) => {
-                self.applied.borrow_mut().resizable = resizable;
+                self.applied_state.borrow_mut().resizable = resizable;
                 self.send_limits();
                 self.show_frame_change();
             }
@@ -1594,22 +1604,22 @@ impl PlatformWindow for WaylandWindow {
                     // What the compositor said before this request
                     // answers the one before it.
                     self.record.protocol.lock().request_frame_mode();
-                    self.applied.borrow_mut().decoration_answered = false;
+                    self.applied_state.borrow_mut().decoration_answered = false;
                 } else if self.offers_decorations {
                     // Hidden: the compositor is asked as the window is
                     // shown, and has not said who draws this one.
                     drop(roles);
                     self.record.protocol.lock().frame = None;
-                    self.applied.borrow_mut().told.frame = None;
+                    self.applied_state.borrow_mut().told.frame = None;
                 } else if self.frame_globals.is_none() {
                     return Err(not_carried_out(&WindowCommand::SetFrame(frame)));
                 } else {
                     drop(roles);
                 }
                 {
-                    let mut applied = self.applied.borrow_mut();
-                    applied.decoration_requested = decorated;
-                    applied.app_title_bar = match frame {
+                    let mut applied_state = self.applied_state.borrow_mut();
+                    applied_state.decoration_requested = decorated;
+                    applied_state.app_title_bar = match frame {
                         WindowFrame::AppTitleBar(bar) => Some(bar),
                         _ => None,
                     };
@@ -1632,9 +1642,9 @@ impl PlatformWindow for WaylandWindow {
             WindowCommand::SetMode(mode) => {
                 self.expect_mode(mode);
                 let fullscreen = {
-                    let mut applied = self.applied.borrow_mut();
-                    applied.leaving_maximized = false;
-                    applied.sizing.states().fullscreen
+                    let mut applied_state = self.applied_state.borrow_mut();
+                    applied_state.leaving_maximized = false;
+                    applied_state.sizing.states().fullscreen
                 };
                 let roles = self.roles.borrow();
                 let Some(toplevel) = roles.as_ref().map(|roles| &roles.toplevel) else {

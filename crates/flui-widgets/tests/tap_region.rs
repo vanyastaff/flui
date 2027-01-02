@@ -285,7 +285,7 @@ impl ViewState<KeyedChild> for KeyedChildState {
 #[test]
 fn a_region_attached_again_is_live_again() {
     let log = Log::default();
-    let held = KeyedChild {
+    let keyed_child = KeyedChild {
         key: GlobalKey::new(),
         child: {
             let log = Rc::clone(&log);
@@ -294,9 +294,9 @@ fn a_region_attached_again_is_live_again() {
     };
     let view = |right: bool| {
         let (left, right) = if right {
-            (SizedBox::shrink().boxed(), held.clone().boxed())
+            (SizedBox::shrink().boxed(), keyed_child.clone().boxed())
         } else {
-            (held.clone().boxed(), SizedBox::shrink().boxed())
+            (keyed_child.clone().boxed(), SizedBox::shrink().boxed())
         };
         Stack::new((
             at(0.0, 0.0, Align::new(Alignment::TOP_LEFT).child(left)),

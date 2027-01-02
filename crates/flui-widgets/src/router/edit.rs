@@ -779,7 +779,7 @@ impl<R: Routable> RouterShared<R> {
         within: Option<RunKey>,
     ) -> RouterRetiredValues<Rc<R>> {
         let none = RouterRetiredValues(Vec::new());
-        if self.parked.borrow().is_empty() {
+        if self.parked_entries.borrow().is_empty() {
             return none;
         }
         let (kept, matched, _) = self.kept_by(location, within);

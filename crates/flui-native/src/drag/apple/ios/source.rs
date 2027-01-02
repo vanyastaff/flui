@@ -88,7 +88,7 @@ impl Drop for PendingReply {
 struct AskIvars {
     /// The type asked for.
     name: String,
-    owed: PendingReply,
+    pending_reply: PendingReply,
 }
 
 define_class!(
@@ -105,7 +105,7 @@ impl Ask {
     fn new(name: &str, completion: &DynBlock<Answer>) -> Retained<Self> {
         let this = Self::alloc().set_ivars(AskIvars {
             name: name.to_owned(),
-            owed: PendingReply(Cell::new(Some(completion.copy()))),
+            pending_reply: PendingReply(Cell::new(Some(completion.copy()))),
         });
         // SAFETY: `NSObject`'s initializer, sent once to the instance just allocated.
         unsafe { msg_send![super(this), init] }
@@ -126,10 +126,10 @@ define_class!(
         #[unsafe(method(answer:))]
         fn answer(&self, ask: &Ask) {
             os_entry("the data of a drag", (), AfterPanic::Answer(|()| ()), || {
-                let AskIvars { name, owed } = ask.ivars();
+                let AskIvars { name, pending_reply } = ask.ivars();
                 let drag = MainThreadMarker::new().map(|main| self.drag(main));
                 if let Some(payload) = drag.and_then(|drag| drag.serve_type(name)) {
-                    owed.answer(&NSData::with_bytes(&bytes_of(&payload)));
+                    pending_reply.answer(&NSData::with_bytes(&bytes_of(&payload)));
                 }
             });
         }

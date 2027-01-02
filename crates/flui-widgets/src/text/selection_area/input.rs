@@ -102,11 +102,11 @@ impl CaretMemory {
     }
 
     /// What a pointer selection whose moving end is `extent` leaves: the
-    /// affinity of `hit` when the end is where the pointer hit, so an end
+    /// affinity of `text_hit` when the end is where the pointer hit, so an end
     /// dropped at a soft wrap stays on the line it ends.
-    fn after_hit(extent: &DocumentPosition, hit: &TextHit) -> Self {
+    fn after_hit(extent: &DocumentPosition, text_hit: &TextHit) -> Self {
         Self {
-            upstream: *extent == hit.at && hit.affinity == TextAffinity::Upstream,
+            upstream: *extent == text_hit.at && text_hit.affinity == TextAffinity::Upstream,
             column: None,
             sides: None,
         }
@@ -285,20 +285,21 @@ impl SelectionModel {
             HandleSide::End => HandleSide::Start,
             _ => HandleSide::End,
         };
-        let (Some(hit), Some((_, _, fixed))) = (self.position_at(&ordered, held), self.end(other))
+        let (Some(text_hit), Some((_, _, fixed))) =
+            (self.position_at(&ordered, held), self.end(other))
         else {
             return;
         };
         let keeps_side = match side {
-            HandleSide::End => ordered.compare(&fixed, &hit.at) == Ordering::Less,
-            _ => ordered.compare(&hit.at, &fixed) == Ordering::Less,
+            HandleSide::End => ordered.compare(&fixed, &text_hit.at) == Ordering::Less,
+            _ => ordered.compare(&text_hit.at, &fixed) == Ordering::Less,
         };
         if !keeps_side {
             return;
         }
-        let caret = CaretMemory::after_hit(&hit.at, &hit);
+        let caret = CaretMemory::after_hit(&text_hit.at, &text_hit);
         self.select_from_input(
-            Some(DocumentSelection::new(fixed, hit.at)),
+            Some(DocumentSelection::new(fixed, text_hit.at)),
             caret,
             SelectionInput::Touch,
         );
@@ -309,11 +310,11 @@ impl SelectionModel {
     /// moves, keeping that word selected.
     fn long_pressed(self: &Rc<Self>, pointer: Offset<f64>) {
         let ordered = self.ordered();
-        let Some(hit) = self.position_under(&ordered, pointer) else {
+        let Some(text_hit) = self.position_under(&ordered, pointer) else {
             return;
         };
-        let (start, end) = self.unit_at(&ordered, &hit.at, Unit::Word);
-        let caret = CaretMemory::after_hit(&end, &hit);
+        let (start, end) = self.unit_at(&ordered, &text_hit.at, Unit::Word);
+        let caret = CaretMemory::after_hit(&end, &text_hit);
         let held = Drag {
             input: SelectionInput::Touch,
             unit: Unit::Word,
@@ -516,17 +517,17 @@ impl SelectionModel {
             });
             return;
         }
-        let Some(hit) = self.position_under(&ordered, pressed) else {
+        let Some(text_hit) = self.position_under(&ordered, pressed) else {
             return;
         };
-        let (start, end) = self.unit_at(&ordered, &hit.at, unit);
+        let (start, end) = self.unit_at(&ordered, &text_hit.at, unit);
         *self.pointer.drag.borrow_mut() = Some(Drag {
             input: SelectionInput::Pointer,
             unit,
             start: start.clone(),
             end: end.clone(),
         });
-        let caret = CaretMemory::after_hit(&end, &hit);
+        let caret = CaretMemory::after_hit(&end, &text_hit);
         self.select_from_input(
             Some(DocumentSelection::new(start, end)),
             caret,
@@ -542,16 +543,16 @@ impl SelectionModel {
             return;
         };
         let ordered = self.ordered();
-        let Some(hit) = self.position_under(&ordered, pointer) else {
+        let Some(text_hit) = self.position_under(&ordered, pointer) else {
             return;
         };
-        let (start, end) = self.unit_at(&ordered, &hit.at, drag.unit);
+        let (start, end) = self.unit_at(&ordered, &text_hit.at, drag.unit);
         let selection = if ordered.compare(&start, &drag.start) == Ordering::Less {
             DocumentSelection::new(drag.end, start)
         } else {
             DocumentSelection::new(drag.start, end)
         };
-        let caret = CaretMemory::after_hit(selection.focus(), &hit);
+        let caret = CaretMemory::after_hit(selection.focus(), &text_hit);
         self.select_from_input(Some(selection), caret, input);
     }
 
@@ -616,9 +617,13 @@ impl SelectionModel {
             .filter(|_| self.pointer.shift.get())
             .map(|selection| selection.anchor().clone());
         if let Some(anchor) = anchor {
-            if let Some(hit) = self.position_under(&ordered, pointer) {
-                let caret = CaretMemory::after_hit(&hit.at, &hit);
-                self.select_from_input(Some(DocumentSelection::new(anchor, hit.at)), caret, input);
+            if let Some(text_hit) = self.position_under(&ordered, pointer) {
+                let caret = CaretMemory::after_hit(&text_hit.at, &text_hit);
+                self.select_from_input(
+                    Some(DocumentSelection::new(anchor, text_hit.at)),
+                    caret,
+                    input,
+                );
             }
             return;
         }
@@ -627,9 +632,9 @@ impl SelectionModel {
             self.select_from_input(None, CaretMemory::default(), input);
             return;
         }
-        if let Some(hit) = self.position_under(&ordered, pointer) {
-            let (start, end) = self.unit_at(&ordered, &hit.at, unit);
-            let caret = CaretMemory::after_hit(&end, &hit);
+        if let Some(text_hit) = self.position_under(&ordered, pointer) {
+            let (start, end) = self.unit_at(&ordered, &text_hit.at, unit);
+            let caret = CaretMemory::after_hit(&end, &text_hit);
             self.select_from_input(Some(DocumentSelection::new(start, end)), caret, input);
         }
     }

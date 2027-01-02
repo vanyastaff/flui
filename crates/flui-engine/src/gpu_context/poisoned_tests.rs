@@ -795,10 +795,18 @@ fn a_list_that_panics_in_every_version_is_reported_once() {
     tracing::subscriber::with_default(subscriber, || {
         for frame in 0..4 {
             let list = stage.broken(1);
-            let drawn = stage.show(&[list]);
-            assert_eq!(drawn.status, FrameStatus::Presented, "frame {frame}");
-            assert_eq!(drawn.left_out.is_some(), frame == 0, "frame {frame}");
-            assert!(!drawn.owed, "frame {frame}");
+            let frame_outcome = stage.show(&[list]);
+            assert_eq!(
+                frame_outcome.status,
+                FrameStatus::Presented,
+                "frame {frame}"
+            );
+            assert_eq!(
+                frame_outcome.left_out.is_some(),
+                frame == 0,
+                "frame {frame}"
+            );
+            assert!(!frame_outcome.owed, "frame {frame}");
         }
     });
     let counts = [&panics, &held, &again].map(|count| count.load(Relaxed));
@@ -940,10 +948,10 @@ fn a_rebuilt_device_is_asked_for_a_held_list_again() {
             .slot_status(slot)
             .expect("the slot is attached");
         stage.generation = status.required_generation;
-        let drawn = stage.again();
-        assert_eq!(drawn.status, FrameStatus::Presented);
+        let frame_outcome = stage.again();
+        assert_eq!(frame_outcome.status, FrameStatus::Presented);
         assert!(
-            drawn.left_out.is_some(),
+            frame_outcome.left_out.is_some(),
             "a panic on the new device is told of"
         );
         assert_eq!(panics.load(Relaxed), 2);

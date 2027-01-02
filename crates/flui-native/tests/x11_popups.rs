@@ -433,7 +433,7 @@ fn until_destroyed(server: &RustConnection, window: u32) {
 /// Red-check: place it at its opening alone, or let it outlive a hidden window.
 /// ```diff linux
 /// src/window/linux/x11/window/popups.rs
-/// -popup.window.place(place, placed.page);
+/// -        popup.window.place(place, position.page);
 /// +let _ = place;
 /// ```
 /// ```diff linux
@@ -630,8 +630,14 @@ fn an_x11_window_closes_its_popups_before_itself() {
 /// ```
 /// ```diff linux
 /// src/window/popups.rs
-/// -.map(|shown| (shown.id, shown.native.clone(), room != Some(shown.shadow)))
-/// +.map(|shown| (shown.id, shown.native.clone(), false))
+/// -        .map(|shown_popup| {
+/// -            (
+/// -                shown_popup.id,
+/// -                shown_popup.native.clone(),
+/// -                room != Some(shown_popup.shadow),
+/// -            )
+/// -        })
+/// +.map(|shown_popup| (shown_popup.id, shown_popup.native.clone(), false))
 /// ```
 fn a_press_on_the_shadow_of_an_x11_popup_falls_through() {
     let (server, _) = RustConnection::connect(None).expect("the X server answers");

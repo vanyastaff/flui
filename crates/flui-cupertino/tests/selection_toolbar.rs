@@ -118,12 +118,12 @@ fn corners(path: &Path, map: impl Fn(Point<f64>) -> Point<f64>) -> Vec<Point<f64
         .collect()
 }
 
-fn drawn(t: &mut Tester, bar: Color, divider: Color, ratio: f64) -> ToolbarShapes {
+fn toolbar_shapes(t: &mut Tester, bar: Color, divider: Color, ratio: f64) -> ToolbarShapes {
     let commands = t
         .frame()
         .draw_commands(&find::role(Role::Toolbar))
         .expect("a long press shows the toolbar");
-    let mut drawn = ToolbarShapes {
+    let mut toolbar_shapes = ToolbarShapes {
         bars: Vec::new(),
         arrows: Vec::new(),
         shadows: Vec::new(),
@@ -138,24 +138,24 @@ fn drawn(t: &mut Tester, bar: Color, divider: Color, ratio: f64) -> ToolbarShape
         match &command.op {
             DrawOp::RRect { rrect, paint } if paint.color == bar => {
                 let shape: &RRect = command.payload(*rrect);
-                drawn.bars.push((
+                toolbar_shapes.bars.push((
                     logical(command.transform.transform_rect(&shape.rect), ratio),
                     shape.top_left.x,
                 ));
             }
             DrawOp::Path { path, paint } if paint.color == bar => {
                 let shape: &Path = command.payload(*path);
-                drawn.arrows.push(corners(shape, |point| {
+                toolbar_shapes.arrows.push(corners(shape, |point| {
                     let (x, y) = command.transform.transform_point(point.x, point.y);
                     Point::new(x / ratio, y / ratio)
                 }));
             }
-            DrawOp::BoxShadow { color, .. } => drawn.shadows.push(*color),
-            DrawOp::Paragraph { fill, .. } => drawn.labels.extend(fill.color()),
+            DrawOp::BoxShadow { color, .. } => toolbar_shapes.shadows.push(*color),
+            DrawOp::Paragraph { fill, .. } => toolbar_shapes.labels.extend(fill.color()),
             _ => {}
         }
     }
-    drawn
+    toolbar_shapes
 }
 
 /// `rect`, drawn in device pixels at `ratio`, in logical pixels.
@@ -314,7 +314,7 @@ fn the_toolbar_is_a_rounded_bar_whose_arrow_points_at_the_selection() {
             (BAR_LIGHT, DIVIDER_LIGHT, Color::BLACK)
         };
         let word = highlight(&mut t, ratio);
-        let found = drawn(&mut t, bar, divider, ratio);
+        let found = toolbar_shapes(&mut t, bar, divider, ratio);
         let [(body, radius)] = found.bars.as_slice() else {
             panic!("{name}: the toolbar draws one bar in {bar:?}: {found:?}");
         };
@@ -397,7 +397,7 @@ fn the_toolbar_is_a_rounded_bar_whose_arrow_points_at_the_selection() {
                 .boxed(),
         );
         long_press_middle(&mut t);
-        let found = drawn(&mut t, BAR_LIGHT, DIVIDER_LIGHT, 1.0);
+        let found = toolbar_shapes(&mut t, BAR_LIGHT, DIVIDER_LIGHT, 1.0);
         assert!(
             found.bars.is_empty() && found.arrows.is_empty(),
             "{platform:?}: no Cupertino bar shows: {found:?}"
@@ -429,7 +429,7 @@ fn a_toolbar_pushed_over_the_handle_still_points_at_the_line() {
                 .boxed(),
         );
         long_press_middle(&mut t);
-        let found = drawn(&mut t, BAR_LIGHT, DIVIDER_LIGHT, 1.0);
+        let found = toolbar_shapes(&mut t, BAR_LIGHT, DIVIDER_LIGHT, 1.0);
         let word = highlight(&mut t, 1.0);
         let [(body, _)] = found.bars.as_slice() else {
             panic!("the toolbar draws one bar: {found:?}");
@@ -481,7 +481,7 @@ fn a_toolbar_that_covers_the_selection_draws_no_arrow() {
                 .boxed(),
         );
         long_press_middle(&mut t);
-        let found = drawn(&mut t, BAR_LIGHT, DIVIDER_LIGHT, 1.0);
+        let found = toolbar_shapes(&mut t, BAR_LIGHT, DIVIDER_LIGHT, 1.0);
         let word = highlight(&mut t, 1.0);
         let [(body, _)] = found.bars.as_slice() else {
             panic!("{name}: the toolbar draws one bar: {found:?}");
@@ -703,7 +703,7 @@ fn a_pressed_button_is_tinted_while_its_tap_is_held() {
                 Brightness::Dark => (BAR_DARK, DIVIDER_DARK),
                 Brightness::Light => (BAR_LIGHT, DIVIDER_LIGHT),
             };
-            drawn(&mut t, bar, divider, 1.0).bars[0].0
+            toolbar_shapes(&mut t, bar, divider, 1.0).bars[0].0
         };
         assert!(
             clips(&mut t).iter().any(|(rect, radius)| {

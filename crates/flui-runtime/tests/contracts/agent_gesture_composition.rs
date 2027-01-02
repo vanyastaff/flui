@@ -97,16 +97,16 @@ struct GestureCounts {
 /// "Pad", a surface that recognises a long press, a double tap and a drag; and "Drop" below it.
 #[derive(Clone, StatelessView)]
 struct Pad {
-    heard: GestureCounts,
+    gesture_counts: GestureCounts,
     /// The pad's width, in logical pixels.
     width: u32,
 }
 
 impl StatelessView for Pad {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        let heard = self.heard.clone();
-        let (long_presses, double_taps) = (heard.long_presses, heard.double_taps);
-        let (drags, releases) = (heard.drags, heard.releases);
+        let gesture_counts = self.gesture_counts.clone();
+        let (long_presses, double_taps) = (gesture_counts.long_presses, gesture_counts.double_taps);
+        let (drags, releases) = (gesture_counts.drags, gesture_counts.releases);
         let pad = GestureDetector::new()
             .on_long_press(move |_| long_presses.set(long_presses.get() + 1))
             .on_double_tap(move |_| double_taps.set(double_taps.get() + 1))
@@ -198,9 +198,9 @@ impl Setting {
         host.set_system_preferences(SystemPreferences::default().with_gestures(preferences));
     }
 
-    fn pad(self, heard: &GestureCounts) -> Pad {
+    fn pad(self, gesture_counts: &GestureCounts) -> Pad {
         Pad {
-            heard: heard.clone(),
+            gesture_counts: gesture_counts.clone(),
             width: self.width,
         }
     }
@@ -296,8 +296,9 @@ fn a_default_gesture_is_recognised_as_that_gesture_in_every_window() {
     ];
     for setting in settings {
         for default in defaults {
-            let heard = GestureCounts::default();
-            let (mut host, _agent, _window, lease) = shown(setting.window(), &setting.pad(&heard));
+            let gesture_counts = GestureCounts::default();
+            let (mut host, _agent, _window, lease) =
+                shown(setting.window(), &setting.pad(&gesture_counts));
             setting.apply(&host);
             let _ = host.pump(Duration::from_millis(16));
             let mut asked = ask_default(&lease, default);
@@ -308,14 +309,14 @@ fn a_default_gesture_is_recognised_as_that_gesture_in_every_window() {
             let case = format!("{setting:?} {default:?}");
             match default {
                 Unnamed::LongPress => {
-                    assert_eq!(heard.long_presses.get(), 1, "{case}: a long press");
+                    assert_eq!(gesture_counts.long_presses.get(), 1, "{case}: a long press");
                 }
                 Unnamed::DoubleTap => {
-                    assert_eq!(heard.double_taps.get(), 1, "{case}: a double tap");
+                    assert_eq!(gesture_counts.double_taps.get(), 1, "{case}: a double tap");
                 }
                 Unnamed::Fling | Unnamed::Swipe => {
-                    assert_eq!(heard.drags.get(), 1, "{case}: a drag");
-                    let releases = heard.releases.borrow();
+                    assert_eq!(gesture_counts.drags.get(), 1, "{case}: a drag");
+                    let releases = gesture_counts.releases.borrow();
                     let [release] = releases.as_slice() else {
                         panic!("{case}: one release: {releases:?}");
                     };
@@ -330,8 +331,8 @@ fn a_default_gesture_is_recognised_as_that_gesture_in_every_window() {
                 Unnamed::DragTo => {
                     // A drag holds still before it lifts, so it is dropped where it ends, never
                     // flung on.
-                    assert_eq!(heard.drags.get(), 1, "{case}: a drag");
-                    let releases = heard.releases.borrow();
+                    assert_eq!(gesture_counts.drags.get(), 1, "{case}: a drag");
+                    let releases = gesture_counts.releases.borrow();
                     let [release] = releases.as_slice() else {
                         panic!("{case}: one release: {releases:?}");
                     };
@@ -355,8 +356,8 @@ fn a_long_press_past_the_ceiling_is_refused_until_its_duration_is_named() {
         long_press: Some(Duration::from_millis(3_900)),
         ..Setting::preset(TargetPlatform::Android)
     };
-    let heard = GestureCounts::default();
-    let (mut host, _agent, _window, lease) = shown(setting.window(), &setting.pad(&heard));
+    let gesture_counts = GestureCounts::default();
+    let (mut host, _agent, _window, lease) = shown(setting.window(), &setting.pad(&gesture_counts));
     setting.apply(&host);
     let _ = host.pump(Duration::from_millis(16));
     let mut refused = ask_default(&lease, Unnamed::LongPress);
@@ -375,7 +376,7 @@ fn a_long_press_past_the_ceiling_is_refused_until_its_duration_is_named() {
         .0
         .expect("a named long press plays");
     assert_eq!(
-        heard.long_presses.get(),
+        gesture_counts.long_presses.get(),
         1,
         "the named press is a long press"
     );
@@ -473,13 +474,13 @@ fn a_default_fling_is_composed_from_the_range_the_host_reports() {
         "the host's slowest fling is above twice the authored one: {authored:?}"
     );
     for (default, flings) in [(Unnamed::Fling, true), (Unnamed::Swipe, false)] {
-        let heard = GestureCounts::default();
+        let gesture_counts = GestureCounts::default();
         let window = crate::agent_rig::Rig::window_reporting(reported);
         let mut rig = crate::agent_rig::Rig::on(
             window,
             (800, 600),
             &Pad {
-                heard: heard.clone(),
+                gesture_counts: gesture_counts.clone(),
                 width: 800,
             },
         );
@@ -501,7 +502,7 @@ fn a_default_fling_is_composed_from_the_range_the_host_reports() {
             .expect("answered within 400 frames")
             .unwrap_or_else(|error| panic!("{default:?}: {error:?}"));
         assert_eq!(outcome.effect.kind, flui_protocol::act::EffectKind::Ran);
-        let releases = heard.releases.borrow();
+        let releases = gesture_counts.releases.borrow();
         let [release] = releases.as_slice() else {
             panic!("{default:?}: one release: {releases:?}");
         };
@@ -554,9 +555,10 @@ fn a_tap_and_a_drag_play_with_the_windows_primary_pointer() {
         (TargetPlatform::Windows, DeviceClass::Mouse),
     ];
     for (platform, device) in rows {
-        let heard = GestureCounts::default();
+        let gesture_counts = GestureCounts::default();
         let setting = Setting::preset(platform);
-        let (mut host, _agent, window, lease) = shown(setting.window(), &setting.pad(&heard));
+        let (mut host, _agent, window, lease) =
+            shown(setting.window(), &setting.pad(&gesture_counts));
         let _ = host.pump(Duration::from_millis(16));
         let mut tap = ask::<method::ElementTap>(&lease, TapParams::new(named("Pad")));
         let outcome = answered(&mut host, &mut tap, 30)
@@ -595,8 +597,9 @@ fn a_default_long_press_holds_the_timeout_and_its_margin_up_to_the_ceiling() {
             long_press: Some(Duration::from_millis(timeout_ms)),
             ..Setting::preset(TargetPlatform::Android)
         };
-        let heard = GestureCounts::default();
-        let (mut host, _agent, window, lease) = shown(setting.window(), &setting.pad(&heard));
+        let gesture_counts = GestureCounts::default();
+        let (mut host, _agent, window, lease) =
+            shown(setting.window(), &setting.pad(&gesture_counts));
         setting.apply(&host);
         let _ = host.pump(Duration::from_millis(16));
         let mut asked = ask_default(&lease, Unnamed::LongPress);

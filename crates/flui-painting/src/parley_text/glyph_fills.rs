@@ -145,26 +145,26 @@ struct SpanShape {
 /// The shaped spans of `root` and under it, in a paragraph drawn in `drawn` where that is one
 /// colour.
 fn shaped_under(root: &TextSpan, drawn: Option<Color>) -> SpanShape {
-    let mut shaped = SpanShape {
+    let mut span_shape = SpanShape {
         count: usize::from(shaped_text(root).is_some()),
         differ: false,
     };
     for child in &root.children {
         let InlineSpan::Text(child) = child else {
             // A placeholder is shaped as one span, whose box takes no fill.
-            shaped.count += 1;
+            span_shape.count += 1;
             continue;
         };
         let own = child.style.as_ref().and_then(span_fill);
         let under = shaped_under(child, drawn);
-        shaped.count += under.count;
-        shaped.differ |= under.differ
+        span_shape.count += under.count;
+        span_shape.differ |= under.differ
             || own.is_some_and(|own| match own {
                 TextFill::Color(color) => Some(*color) != drawn,
                 TextFill::Gradient(_) => true,
             });
     }
-    shaped
+    span_shape
 }
 
 /// The text of `span`'s own, a span of the shaping, where it has some.

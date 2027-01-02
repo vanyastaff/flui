@@ -256,8 +256,8 @@ fn shaded_fills_under_multiply_share_the_passes_of_the_page() {
 ///
 /// ```diff
 /// src/record/run_order/copy_levels.rs
-/// -            let level = self.raised.level_under(ink) + usize::from(reads);
-/// +            let level = self.raised.level_under(ink);
+/// -            let level = self.copy_waiters.level_under(ink) + usize::from(reads);
+/// +            let level = self.copy_waiters.level_under(ink);
 /// ```
 #[test]
 fn layers_on_each_other_read_one_another() {

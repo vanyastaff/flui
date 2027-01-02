@@ -270,10 +270,14 @@ impl AnchoredLayout {
     /// its memory holds, remembers the side it went on and tells the popup
     /// it is shown on, if it is on one.
     pub(crate) fn place_child(&self, size: Size, child_size: Size) -> PlacedPopup {
-        let placed = self.place_child_dry(size, child_size);
-        self.memory.0.set(Some(placed.side));
-        self.tell_popup(child_size, Point::ZERO + placed.offset, self.placement);
-        placed
+        let placed_popup = self.place_child_dry(size, child_size);
+        self.memory.0.set(Some(placed_popup.side));
+        self.tell_popup(
+            child_size,
+            Point::ZERO + placed_popup.offset,
+            self.placement,
+        );
+        placed_popup
     }
 
     /// Places a child of `child_size` in a delegate of `size` from the side

@@ -34,7 +34,7 @@ use objc2_ui_kit::{
 };
 
 use super::drops::{At, Drops, Event};
-use super::items::{Arrivals, Part, offered, parts_of, payload};
+use super::items::{Arrivals, Part, offered_representations, parts_of, payload};
 use super::session::OwnDrag;
 use crate::drag::reads::{self, After, ReadSource, Reads};
 use crate::host::{MAX_OFFERED_TYPES, MAX_TYPE_LEN, TRANSFER_TIMEOUT};
@@ -196,7 +196,7 @@ fn own(session: &ProtocolObject<dyn UIDropSession>) -> Option<Rc<OwnDrag>> {
 fn formats_of(session: &ProtocolObject<dyn UIDropSession>) -> Vec<TransferFormat> {
     own(session).map_or_else(
         || {
-            (offered(&types_of(&session.items())).into_iter())
+            (offered_representations(&types_of(&session.items())).into_iter())
                 .map(|one| one.format)
                 .collect()
         },

@@ -13,9 +13,9 @@ pub struct NamedPress {
     pub serial: u32,
 }
 
-/// The inputs of `routed`, wherever they go.
-pub(super) fn inputs(routed: &[InputRoute]) -> impl Iterator<Item = &PlatformInput> {
-    routed.iter().map(|routed| match routed {
+/// The inputs of `input_route`, wherever they go.
+pub(super) fn inputs(input_routes: &[InputRoute]) -> impl Iterator<Item = &PlatformInput> {
+    input_routes.iter().map(|input_route| match input_route {
         InputRoute::To(_, input) | InputRoute::Everywhere(input) => input,
     })
 }

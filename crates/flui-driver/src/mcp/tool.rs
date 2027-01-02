@@ -10,13 +10,13 @@ use crate::rows::schema::unlinked;
 
 /// `rows` as the entries of `tools/list`.
 pub(super) fn describe(rows: &[&Row]) -> Vec<Value> {
-    let mut written = WrittenDefinitions::default();
+    let mut written_definitions = WrittenDefinitions::default();
     rows.iter()
         .map(|row| {
             let mut tool = json!({
                 "name": row.method().tool_name(),
                 "description": unlinked(row.about),
-                "inputSchema": written.params(row),
+                "inputSchema": written_definitions.params(row),
                 "annotations": hints(row.method()),
             });
             if let Some(answer) = schema::of_answer(row) {

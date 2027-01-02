@@ -821,23 +821,24 @@ fn every_input_windows_took_is_said_to_the_run() {
             message: "no echo".into(),
         })
     };
-    let said = |delivered: &DeliveryCount| delivered.effect(1).is_some();
+    let said = |delivery_count: &DeliveryCount| delivery_count.effect(1).is_some();
     let control = Keystroke::Press(keys::CONTROL);
     // A keystroke taken whose echo never came.
-    let mut delivered = DeliveryCount::default();
-    let _ = HeldKeys::new().deliver(control, &mut delivered, || Ok(()), echo_never_comes);
-    assert!(said(&delivered));
+    let mut delivery_count = DeliveryCount::default();
+    let _ = HeldKeys::new().deliver(control, &mut delivery_count, || Ok(()), echo_never_comes);
+    assert!(said(&delivery_count));
     // A keystroke refused.
-    let mut delivered = DeliveryCount::default();
-    let _ = HeldKeys::new().deliver(control, &mut delivered, refused, || Ok(()));
-    assert!(!said(&delivered));
+    let mut delivery_count = DeliveryCount::default();
+    let _ = HeldKeys::new().deliver(control, &mut delivery_count, refused, || Ok(()));
+    assert!(!said(&delivery_count));
     // A button taken whose echo never came.
-    let mut delivered = DeliveryCount::default();
-    let _ = HeldButtons::default().deliver(0, true, &mut delivered, || Ok(()), echo_never_comes);
-    assert!(said(&delivered));
+    let mut delivery_count = DeliveryCount::default();
+    let _ =
+        HeldButtons::default().deliver(0, true, &mut delivery_count, || Ok(()), echo_never_comes);
+    assert!(said(&delivery_count));
     // Text whose third keystroke is refused: the two before it were typed.
     let mut keys = HeldKeys::new();
-    let mut delivered = DeliveryCount::default();
+    let mut delivery_count = DeliveryCount::default();
     let mut left = 2_u32;
     let typed = keys
         .plan(&KeyInput::Text("hello".to_owned()))
@@ -845,7 +846,7 @@ fn every_input_windows_took_is_said_to_the_run() {
         .try_for_each(|stroke| {
             keys.deliver(
                 stroke,
-                &mut delivered,
+                &mut delivery_count,
                 || {
                     if left == 0 {
                         return refused();
@@ -857,7 +858,7 @@ fn every_input_windows_took_is_said_to_the_run() {
             )
         });
     assert!(typed.is_err());
-    assert!(said(&delivered));
+    assert!(said(&delivery_count));
 }
 
 /// A `SendInput` call that inserted only some of its events (a character's press without its
@@ -868,28 +869,31 @@ fn every_input_windows_took_is_said_to_the_run() {
 #[test]
 fn a_send_windows_took_in_part_is_partly_sent() {
     assert!(windows::send_input::outcome(2, 2, "a character").is_ok());
-    let mut delivered = DeliveryCount::default();
-    let failed = delivered.send(&ActingInput, || {
+    let mut delivery_count = DeliveryCount::default();
+    let failed = delivery_count.send(&ActingInput, || {
         windows::send_input::outcome(1, 2, "a turn of the wheel")
     });
     assert!(failed.is_err_and(|failure| failure.is_partly_sent()));
-    assert!(delivered.effect(1).is_some(), "the inserted part went out");
-    let mut delivered = DeliveryCount::default();
-    let failed = delivered.send(&ActingInput, || {
+    assert!(
+        delivery_count.effect(1).is_some(),
+        "the inserted part went out"
+    );
+    let mut delivery_count = DeliveryCount::default();
+    let failed = delivery_count.send(&ActingInput, || {
         windows::send_input::outcome(0, 2, "a turn of the wheel")
     });
     assert!(failed.is_err_and(|failure| !failure.is_partly_sent()));
-    assert!(delivered.effect(1).is_none(), "nothing went out");
+    assert!(delivery_count.effect(1).is_none(), "nothing went out");
     let mut keys = HeldKeys::new();
-    let mut delivered = DeliveryCount::default();
+    let mut delivery_count = DeliveryCount::default();
     let failed = keys.deliver(
         Keystroke::Unit(u16::from(b'a')),
-        &mut delivered,
+        &mut delivery_count,
         || windows::send_input::outcome(1, 2, "a character"),
         || Ok(()),
     );
     assert!(failed.is_err());
-    assert!(delivered.effect(1).is_some());
+    assert!(delivery_count.effect(1).is_some());
     let unit = u16::from(b'a');
     assert_eq!(keys.packets(), [unit], "the packet's press is down");
     // The release of everything sends that packet's own release: the unit, as a Unicode

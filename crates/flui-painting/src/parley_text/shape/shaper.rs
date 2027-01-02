@@ -138,14 +138,14 @@ impl TextContext {
         // shares that layout (`shape_cache`).
         let generation = self.fonts().generation();
         self.prepared.retire_older_than(generation);
-        let (slots, held) = self.shape_cache.find(generation, paragraph);
+        let (slots, cache_lookup) = self.shape_cache.find(generation, paragraph);
         let (min_width, max_width) = (paragraph.min_width, paragraph.max_width);
         let before = match before {
             // Left by a measurement in another box, or in one the cache has let go of since.
             Some(ReusableShaping::Shaping(mut label))
                 if label.is_label()
                     && label.holds_whole(paragraph)
-                    && !matches!(held, CacheLookup::Paragraph(_)) =>
+                    && !matches!(cache_lookup, CacheLookup::Paragraph(_)) =>
             {
                 match label.move_to_box(min_width, max_width, paragraph.max_height) {
                     ReflowOutcome::Nothing => return Ok(label),
@@ -164,7 +164,7 @@ impl TextContext {
             }
             before => before,
         };
-        let (start, made) = match (Start::of(paragraph, before), held) {
+        let (start, paragraph_origin) = match (Start::of(paragraph, before), cache_lookup) {
             // Its own lines answer every box, and the label alone may be shaped again for the next.
             (start @ Start::Lines(_), CacheLookup::Paragraph(kept))
                 if kept.is_label() && !self.shape_cache.has_lines_of(slots, paragraph) =>
@@ -204,7 +204,8 @@ impl TextContext {
             Some(label) => label,
             None => self.lay_out(paragraph, start, purpose)?,
         };
-        self.shape_cache.offer(slots, paragraph, made, &mut layout);
+        self.shape_cache
+            .offer(slots, paragraph, paragraph_origin, &mut layout);
         Ok(layout)
     }
 
@@ -271,9 +272,9 @@ impl TextContext {
             }
             Start::Lines(before) => {
                 // Counted lines stand in no layout: this one was broken at a width before theirs.
-                broken = Some((before.stable_widths, before.counted.is_none()));
+                broken = Some((before.stable_widths, before.counted_lines.is_none()));
                 was_counted = before
-                    .counted
+                    .counted_lines
                     .as_ref()
                     .is_some_and(|counted| counted.total > 1);
                 cutting = before.cutting;
@@ -458,7 +459,7 @@ impl TextContext {
             kept_text: kept.text,
             placed: OnceLock::new(),
             stable_widths: kept.stable_widths,
-            counted: None,
+            counted_lines: None,
             read: AtomicBool::new(false),
         };
         validate_lines(&layout)?;
@@ -598,8 +599,8 @@ impl TextContext {
         let text = self.joined_text(spans);
         let breaks = breaks.unwrap_or_else(|| Breaks::of(paragraph, &text));
         let handed = one_break_per_crlf(&text);
-        let told = breaks.told_of(&handed);
-        let overrides = line_break_overrides(told, !paragraph.inline_boxes.is_empty());
+        let break_hints = breaks.told_of(&handed);
+        let overrides = line_break_overrides(break_hints, !paragraph.inline_boxes.is_empty());
 
         // Families are resolved against the collection before the builder
         // borrows it (`resolve_families`).
@@ -679,14 +680,14 @@ impl TextContext {
         }
 
         // Read before the builder borrows the fonts.
-        let mut shifted: SmallVec<[(Range<usize>, SpanShift); 2]> = SmallVec::new();
+        let mut span_shifts: SmallVec<[(Range<usize>, SpanShift); 2]> = SmallVec::new();
         for (index, (_, style)) in spans.iter().enumerate() {
             let (style, default) = (style.as_ref(), paragraph.default_style);
             let size = shaped_size(style, paragraph);
             let adjustment = paragraph.font_weight_adjustment;
             let shifted_span = SpanShift::of(&mut self.font_ctx, style, default, size, adjustment);
             if let Some(span) = shifted_span {
-                shifted.push((span_scratch[index].0.clone(), span));
+                span_shifts.push((span_scratch[index].0.clone(), span));
             }
         }
         // Unquantized: the layout is in logical pixels, and Parley's
@@ -776,7 +777,7 @@ impl TextContext {
             }
             taken = end;
         }
-        for (range, span) in shifted {
+        for (range, span) in span_shifts {
             for property in span.properties() {
                 builder.push(property, range.clone());
             }
@@ -884,20 +885,21 @@ pub(super) fn shaped_span(
     }
 }
 
-/// What Parley asks at each pair of characters whether a line may end between them: `told` first, and
-/// beside a box, where the text `has_boxes`, UAX #14 for its U+FFFC, since Parley's own answer for a box
-/// is a break on each side whatever stands there. `None` where neither says anything.
+/// What Parley asks at each pair of characters whether a line may end between them: `break_hints`
+/// first, and beside a box, where the text `has_boxes`, UAX #14 for its U+FFFC, since Parley's own
+/// answer for a box is a break on each side whatever stands there. `None` where neither says
+/// anything.
 fn line_break_overrides(
-    told: Option<BreakHints>,
+    break_hints: Option<BreakHints>,
     has_boxes: bool,
 ) -> Option<Box<LineBreakOverrideFn>> {
     let beside_a_box = inline_box::breaks_beside_an_object;
-    match (told, has_boxes) {
+    match (break_hints, has_boxes) {
         (None, false) => None,
         (None, true) => Some(Box::new(beside_a_box)),
-        (Some(told), false) => Some(Box::new(move |_| told.answer())),
-        (Some(told), true) => Some(Box::new(move |pair| {
-            told.answer().or_else(|| beside_a_box(pair))
+        (Some(break_hints), false) => Some(Box::new(move |_| break_hints.answer())),
+        (Some(break_hints), true) => Some(Box::new(move |pair| {
+            break_hints.answer().or_else(|| beside_a_box(pair))
         })),
     }
 }

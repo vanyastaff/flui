@@ -68,13 +68,13 @@ mod tests {
     #[test]
     fn a_contained_panic_is_logged_with_where_it_was_raised() {
         install_hook();
-        let told = EventFields::default();
+        let event_fields = EventFields::default();
         let caught = catch(|| panic!("a wake fails on purpose")).unwrap_err();
         let location = caught.location().cloned();
-        tracing::subscriber::with_default(told.clone(), || {
+        tracing::subscriber::with_default(event_fields.clone(), || {
             log_contained(caught, "a wake panicked");
         });
-        let told = std::mem::take(&mut *told.0.lock());
+        let told = std::mem::take(&mut *event_fields.0.lock());
         assert!(
             told.contains(&"message=a wake panicked".to_owned()),
             "{told:?}"

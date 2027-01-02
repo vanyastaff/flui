@@ -136,11 +136,11 @@ impl<'a> ViewAttrs<'a> {
                                         "expected `key` or `site`; `inspect` and `always_rebuild` go on the type",
                                     ));
                                 };
-                                let marked = MarkedField {
+                                let marked_field = MarkedField {
                                     member: member.clone(),
                                     field,
                                 };
-                                mark(slot, name, &meta, marked)
+                                mark(slot, name, &meta, marked_field)
                             });
                         }
                     }
@@ -174,10 +174,10 @@ fn mark<'a>(
     slot: &mut Option<MarkedField<'a>>,
     name: &str,
     meta: &ParseNestedMeta<'_>,
-    marked: MarkedField<'a>,
+    marked_field: MarkedField<'a>,
 ) -> syn::Result<()> {
     match slot {
-        Some(earlier) if earlier.member == marked.member => {
+        Some(earlier) if earlier.member == marked_field.member => {
             return Err(meta.error(format!("`{name}` is given twice for the field")));
         }
         Some(_) => {
@@ -185,7 +185,7 @@ fn mark<'a>(
         }
         None => {}
     }
-    *slot = Some(marked);
+    *slot = Some(marked_field);
     Ok(())
 }
 
@@ -539,8 +539,16 @@ mod tests {
         assert!(attrs.always_rebuild);
         let a: Member = parse_quote!(a);
         let b: Member = parse_quote!(b);
-        assert!(attrs.key.is_some_and(|marked| marked.member == a));
-        assert!(attrs.site.is_some_and(|marked| marked.member == b));
+        assert!(
+            attrs
+                .key
+                .is_some_and(|marked_field| marked_field.member == a)
+        );
+        assert!(
+            attrs
+                .site
+                .is_some_and(|marked_field| marked_field.member == b)
+        );
     }
 
     #[test]

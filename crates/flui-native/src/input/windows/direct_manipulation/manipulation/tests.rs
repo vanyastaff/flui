@@ -86,10 +86,10 @@ fn run(readings: &[ViewportReading]) -> Vec<String> {
     let mut assembler = TouchpadAssembler::new(NativeSurface(0));
     let mut lines = Vec::new();
     for (index, reading) in readings.iter().enumerate() {
-        let delivered =
+        let viewport_input =
             assembler.assemble(&mut contacts, *reading, frame(index as u64 * 1000, 1.0));
-        lines.extend(delivered.inputs.iter().map(describe));
-        if delivered.reset {
+        lines.extend(viewport_input.inputs.iter().map(describe));
+        if viewport_input.reset {
             lines.push("reset".to_owned());
         }
     }
@@ -163,16 +163,13 @@ fn a_mouse_moved_during_a_pan_leaves_the_pan_one_scroll() {
     .enumerate()
     {
         let at = frame(index as u64 * 1000, 1.0);
-        let delivered = assembler.assemble(&mut contacts, reading, at);
-        scrolls.extend(
-            delivered
-                .inputs
-                .iter()
-                .filter_map(|input| match input.as_pointer()? {
-                    PointerEvent::Scroll(scroll) => Some((scroll.pointer, scroll.phase)),
-                    _ => None,
-                }),
-        );
+        let viewport_input = assembler.assemble(&mut contacts, reading, at);
+        scrolls.extend(viewport_input.inputs.iter().filter_map(
+            |input| match input.as_pointer()? {
+                PointerEvent::Scroll(scroll) => Some((scroll.pointer, scroll.phase)),
+                _ => None,
+            },
+        ));
         moved(&mut contacts, 2 + index as u64, 2);
     }
     assert_eq!(scrolls.len(), 6, "{scrolls:?}");
@@ -319,12 +316,16 @@ fn abandoning_the_assembler_ends_what_is_open() {
     {
         let _ = assembler.assemble(&mut contacts, reading, frame(index as u64, 1.0));
     }
-    let delivered = assembler.abandon(&mut contacts, frame(10, 1.0));
+    let viewport_input = assembler.abandon(&mut contacts, frame(10, 1.0));
     assert_eq!(
-        delivered.inputs.iter().map(describe).collect::<Vec<_>>(),
+        viewport_input
+            .inputs
+            .iter()
+            .map(describe)
+            .collect::<Vec<_>>(),
         ["scroll Cancelled (0, 0)"]
     );
-    assert!(delivered.reset);
+    assert!(viewport_input.reset);
     let again = assembler.abandon(&mut contacts, frame(11, 1.0));
     assert!(again.inputs.is_empty() && !again.reset, "nothing left open");
 }

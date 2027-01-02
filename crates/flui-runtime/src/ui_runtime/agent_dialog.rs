@@ -195,8 +195,8 @@ fn refusal(refused: ReplyRefused, dialog: DialogId) -> AgentError {
     }
 }
 
-fn answered(taken: ReplyOutcome) -> DialogAnswered {
-    DialogAnswered::new(taken.saved.map(|saved| {
+fn answered(reply_outcome: ReplyOutcome) -> DialogAnswered {
+    DialogAnswered::new(reply_outcome.saved.map(|saved| {
         use std::fmt::Write as _;
 
         let mut digest = String::with_capacity(64);
@@ -222,7 +222,7 @@ fn answer(
     heard.on_complete(
         move |outcome: Result<Result<ReplyOutcome, ReplyRefused>, _>| {
             let answer = match outcome {
-                Ok(Ok(taken)) => Ok(answered(taken)),
+                Ok(Ok(reply_outcome)) => Ok(answered(reply_outcome)),
                 Ok(Err(refused)) => Err(refusal(refused, dialog)),
                 // Whoever looked at the reply panicked.
                 Err(_) => Err(AgentError::Panicked),
@@ -299,8 +299,8 @@ impl Serve for method::DialogAnswerPath {
         params: DialogAnswerPathParams,
     ) -> Answer<DialogAnswered> {
         let asked = (ctx.runtime.asked_in(ctx.state))
-            .filter(|asked| id(asked.number) == params.dialog)
-            .map(|asked| asked.question);
+            .filter(|pending_question| id(pending_question.number) == params.dialog)
+            .map(|pending_question| pending_question.question);
         let paths = params.paths.into_iter().map(PathBuf::from);
         let reply = match asked {
             Some(asked::Question::Save(_)) => {
@@ -415,13 +415,13 @@ impl Text {
     }
 }
 
-fn read(asked: PendingQuestion) -> OpenDialog {
+fn read(pending_question: PendingQuestion) -> OpenDialog {
     let mut text = Text {
         left: MAX_QUESTION_TEXT,
         omitted: 0,
     };
     let folder = |folder: Option<PathBuf>| folder.map(|at| at.to_string_lossy().into_owned());
-    let question = match asked.question {
+    let question = match pending_question.question {
         asked::Question::Open(open) => {
             let max_entries = open.max_entries as u64;
             Question::Open(
@@ -461,9 +461,9 @@ fn read(asked: PendingQuestion) -> OpenDialog {
         }
         _ => Question::Unknown,
     };
-    OpenDialog::new(id(asked.number), question)
-        .shown(asked.shown)
-        .answerable(asked.answerable)
+    OpenDialog::new(id(pending_question.number), question)
+        .shown(pending_question.shown)
+        .answerable(pending_question.answerable)
         .text_omitted(text.omitted)
 }
 

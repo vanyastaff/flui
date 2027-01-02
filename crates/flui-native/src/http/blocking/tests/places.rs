@@ -242,7 +242,7 @@ fn a_redirect_waits_for_a_place_at_its_new_origin() {
 /// ```
 /// ```diff
 /// src/http/blocking/watchdog.rs
-/// -            watched.set(self.id, None);
+/// -            watch_list.set(self.id, None);
 /// ```
 #[test]
 fn requests_in_a_row_leave_one_thread_and_no_deadline() {

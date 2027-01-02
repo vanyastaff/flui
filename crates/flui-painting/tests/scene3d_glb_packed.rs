@@ -463,8 +463,8 @@ fn packed_bytes_that_do_not_fit_refuse_the_file() {
 /// Red-check: a view that is packed elsewhere is not read where it stands
 /// ```diff
 /// src/scene3d/glb/buffers.rs
-/// -        let packed = PackedElements::read(view)?.filter(PackedElements::is_readable);
-/// +        let packed = PackedElements::read(view)?;
+/// -        let packed_elements = PackedElements::read(view)?.filter(PackedElements::is_readable);
+/// +        let packed_elements = PackedElements::read(view)?;
 /// ```
 ///
 /// Red-check: every buffer is the one in the file
@@ -477,8 +477,10 @@ fn packed_bytes_that_do_not_fit_refuse_the_file() {
 /// Red-check: a view may have another length than its elements
 /// ```diff
 /// src/scene3d/glb/buffers.rs
-/// -            let left = packed.unpacked_bytes().filter(|&bytes| bytes == length);
-/// +            let left = packed.unpacked_bytes().filter(|&bytes| bytes >= length);
+/// -            let left = packed_elements
+/// -                .unpacked_bytes()
+/// -                .filter(|&bytes| bytes == length);
+/// +            let left = packed_elements.unpacked_bytes().filter(|&bytes| bytes >= length);
 /// ```
 ///
 /// Red-check: each view may unpack to as much as all of them
@@ -559,8 +561,9 @@ fn a_view_is_read_where_the_file_holds_it() {
 /// Red-check: a packed view read from the buffer of the plain one
 /// ```diff
 /// src/scene3d/glb/buffers.rs
-/// -        let packed = packed.and_then(|packed| Some((held(packed.buffer())?, packed)));
-/// +        let packed = packed.and_then(|packed| Some((held(0)?, packed)));
+/// -        let packed_elements = packed_elements
+/// -            .and_then(|packed_elements| Some((held(packed_elements.buffer())?, packed_elements)));
+/// +        let packed_elements = packed_elements.and_then(|packed_elements| Some((held(0)?, packed_elements)));
 /// ```
 #[test]
 fn a_packed_view_is_read_from_a_file_beside_the_model() {

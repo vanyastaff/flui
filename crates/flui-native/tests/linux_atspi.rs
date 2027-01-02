@@ -360,7 +360,7 @@ mod cases {
                     .await
                     .expect("a match rule");
                 act();
-                let mut heard = ClientEvents::default();
+                let mut client_events = ClientEvents::default();
                 let deadline = Instant::now() + Duration::from_millis(500);
                 while let Some(Some(Ok(message))) = futures_lite::future::or(
                     async { Some(futures_lite::StreamExt::next(&mut stream).await) },
@@ -379,17 +379,17 @@ mod cases {
                         continue;
                     };
                     match member.as_str() {
-                        "Announcement" => heard.announcements.push((
+                        "Announcement" => client_events.announcements.push((
                             body.detail1,
                             String::try_from(body.any_data).unwrap_or_default(),
                         )),
                         "StateChanged" if body.kind == "focused" && body.detail1 == 1 => {
-                            heard.focused.push(path.to_string());
+                            client_events.focused.push(path.to_string());
                         }
                         _ => {}
                     }
                 }
-                heard
+                client_events
             })
         }
     }
@@ -677,7 +677,7 @@ mod cases {
         actions: Vec<String>,
     }
 
-    async fn read(node: &AccessibleProxy<'_>) -> ReadNode {
+    async fn read_node(node: &AccessibleProxy<'_>) -> ReadNode {
         let interfaces = node.get_interfaces().await.expect("interfaces");
         let proxies = node.proxies().await.expect("the node's interfaces");
         let text = if interfaces.contains(Interface::Text) {
@@ -775,7 +775,7 @@ mod cases {
             let mut nodes = Vec::new();
             for child in children(&session.bus, &window).await {
                 let state = child.get_state().await.expect("the state");
-                nodes.push((read(&child).await, state));
+                nodes.push((read_node(&child).await, state));
             }
             nodes
         });
@@ -869,7 +869,7 @@ mod cases {
         let nodes = block_on(async {
             let mut nodes = Vec::new();
             for child in children(&session.bus, &window).await {
-                nodes.push(read(&child).await);
+                nodes.push(read_node(&child).await);
             }
             nodes
         });
@@ -1161,7 +1161,7 @@ mod cases {
             session.marked("Archived"),
             session.marked("0:01"),
         );
-        let heard = session.hear(|| {
+        let client_events = session.hear(|| {
             fixture
                 .change(2, |c| c.set_label(saved.as_str()))
                 .change(4, |c| c.set_label(error.as_str()))
@@ -1174,7 +1174,7 @@ mod cases {
                 });
             fixture.owner.flush();
         });
-        let mut heard = heard.marked(&session.nonce);
+        let mut heard = client_events.marked(&session.nonce);
         heard.sort();
         let mut expected = vec![(1, saved), (2, error), (1, archived)];
         expected.sort();
@@ -1196,7 +1196,7 @@ mod cases {
         let _ = session.window(&name);
 
         let (copied, lost) = (session.marked("Copied"), session.marked("Connection lost"));
-        let heard = session.hear(|| {
+        let client_events = session.hear(|| {
             announcer
                 .announce(&copied, Urgency::Polite)
                 .expect("the announcement is accepted");
@@ -1209,7 +1209,7 @@ mod cases {
                 .expect("the announcement is accepted");
             fixture.owner.flush();
         });
-        let heard = heard.marked(&session.nonce);
+        let heard = client_events.marked(&session.nonce);
         let polite: Vec<&str> = heard
             .iter()
             .filter(|(politeness, _)| *politeness == 1)
@@ -1249,7 +1249,7 @@ mod cases {
         fixture.owner.flush();
         let _ = session.window(&name);
 
-        let heard = session.hear(|| {
+        let client_events = session.hear(|| {
             fixture.add(Some(1), 3, (0.0, 0.0, 400.0, 300.0), page(&settings));
             fixture.owner.flush();
             let (window, pushed) = (fixture.id_of(1), fixture.id_of(3));
@@ -1257,13 +1257,17 @@ mod cases {
             fixture.owner.remove(pushed);
             fixture.owner.flush();
         });
-        let marked = heard.marked(&session.nonce);
+        let marked = client_events.marked(&session.nonce);
         let polite: Vec<&str> = marked
             .iter()
             .filter(|(politeness, _)| *politeness == 1)
             .map(|(_, text)| text.as_str())
             .collect();
-        assert_eq!(polite, [settings.as_str(), home.as_str()], "{heard:?}");
+        assert_eq!(
+            polite,
+            [settings.as_str(), home.as_str()],
+            "{client_events:?}"
+        );
     }
 
     /// Once the window is the active one, each move of the tree's focus is
@@ -1290,12 +1294,12 @@ mod cases {
         });
         fixture.activate();
 
-        let heard = session.hear(|| {
+        let client_events = session.hear(|| {
             fixture
                 .change(2, |c| c.set_focused(false))
                 .change(3, |c| c.set_focused(true));
             fixture.owner.flush();
         });
-        assert_eq!(heard.focused, [second]);
+        assert_eq!(client_events.focused, [second]);
     }
 }

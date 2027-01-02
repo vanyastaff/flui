@@ -1297,7 +1297,7 @@ pub(super) mod tests {
             None,
             21.5,
         );
-        let shown = StepReport {
+        let step_report = StepReport {
             frames: measured,
             slow: vec![
                 SlowStep {
@@ -1340,7 +1340,7 @@ pub(super) mod tests {
             "flui check --seed 7 --steps 12 --for 45s".to_owned(),
             Duration::from_secs(9),
             &exploration,
-            shown,
+            step_report,
         );
         let text = report.to_string();
         // 40, 8 of the speed (15 ms late a second is half-way from 10 to 20), 20 (two defects), 10 (one
@@ -1451,14 +1451,14 @@ The same steps again: flui check --seed 7 --steps 12 --for 45s
         });
         explored["defects"] = vec![defect; 20].into();
         let explored: Exploration = serde_json::from_value(explored).expect("an exploration");
-        let shown = StepReport::default();
+        let step_report = StepReport::default();
         let told = Report::new(
             "shop",
             "shop",
             String::new(),
             Duration::ZERO,
             &explored,
-            shown,
+            step_report,
         );
         let told = told.answer();
         let steps = &told.found[0].steps;

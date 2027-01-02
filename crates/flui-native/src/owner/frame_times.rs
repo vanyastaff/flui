@@ -196,13 +196,13 @@ mod tests {
         }
     }
 
-    /// The frames that `told` measures, as the number of the start and milliseconds.
-    fn measured(told: &[FrameReading]) -> Vec<(u32, u64)> {
+    /// The frames that `frame_readings` measures, as the number of the start and milliseconds.
+    fn measured(frame_readings: &[FrameReading]) -> Vec<(u32, u64)> {
         let (mut times, origin) = (FrameTimes::default(), Instant::now());
         let at = |ms| origin + Duration::from_millis(ms);
         let mut started = 0;
         let mut took = Vec::new();
-        for &told in told {
+        for &told in frame_readings {
             match told {
                 Starts(planned) => {
                     started += 1;
@@ -408,7 +408,7 @@ mod tests {
     /// ```
     #[test]
     fn a_gpu_without_a_clock_is_not_waited_for() {
-        let told: Vec<_> = (1..=9)
+        let frame_readings: Vec<_> = (1..=9)
             .flat_map(|frame| {
                 [
                     Starts(frame * 10),
@@ -417,7 +417,10 @@ mod tests {
                 ]
             })
             .collect();
-        assert_eq!(measured(&told), [1, 2, 3, 4, 5].map(|frame| (frame, 3)));
+        assert_eq!(
+            measured(&frame_readings),
+            [1, 2, 3, 4, 5].map(|frame| (frame, 3))
+        );
     }
 
     /// Frames of which none is presented, as a covered window's, are not kept.
@@ -431,9 +434,9 @@ mod tests {
     #[test]
     fn frames_that_are_not_presented_are_given_up() {
         let unseen = (1..100).flat_map(|frame| [Starts(frame * 10), Drawn(frame)]);
-        let told: Vec<_> =
+        let frame_readings: Vec<_> =
             (unseen.chain([Starts(1000), Drawn(100), Presents(100, 1003), Gpu(100, 4)])).collect();
-        assert_eq!(measured(&told), [(100, 7)]);
+        assert_eq!(measured(&frame_readings), [(100, 7)]);
     }
 
     /// Red-check: take the GPU's time of a frame it does not name, as of one of an application

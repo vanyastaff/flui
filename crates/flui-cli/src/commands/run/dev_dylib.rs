@@ -297,7 +297,7 @@ pub(crate) struct Plan {
     /// The application's library and the workspace members it depends on by path.
     reloadable: BTreeSet<PackageId>,
     /// The dependencies of the reloadable crates the dylib holds, by key.
-    held: Vec<DylibDependency>,
+    dylib_dependencies: Vec<DylibDependency>,
     /// The reload package, from the facade's source.
     reload: Source,
 }
@@ -355,7 +355,7 @@ impl Plan {
         // The packages of one name are told apart by their order, which a version alone does not
         // do for one version from two sources.
         let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
-        let held = held_ids
+        let dylib_dependencies = held_ids
             .iter()
             .filter_map(|id| {
                 let package = &metadata[id];
@@ -378,9 +378,9 @@ impl Plan {
             .collect::<Result<Vec<DylibDependency>, DevDylibError>>()?;
         // The launcher links the facade from the dylib: one held copy, never a reloadable one,
         // which the image would hold beside the launcher's.
-        let facades = held
+        let facades = dylib_dependencies
             .iter()
-            .filter(|held| held.package == FACADE_PACKAGE)
+            .filter(|dylib_dependency| dylib_dependency.package == FACADE_PACKAGE)
             .count();
         if facades != 1 {
             let why = if facades > 1 {
@@ -405,14 +405,16 @@ impl Plan {
         Ok(Self {
             library: library.clone(),
             reloadable,
-            held,
+            dylib_dependencies,
             reload,
         })
     }
 
     /// The facade among the held dependencies, which the launcher names too.
     fn facade(&self) -> Option<&DylibDependency> {
-        self.held.iter().find(|held| held.package == FACADE_PACKAGE)
+        self.dylib_dependencies
+            .iter()
+            .find(|dylib_dependency| dylib_dependency.package == FACADE_PACKAGE)
     }
 }
 

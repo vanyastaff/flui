@@ -118,13 +118,13 @@ fn a_stage_that_differs_in_anything_has_bytecode_of_its_own() {
 /// than one.
 /// ```diff
 /// src/device/bytecode.rs
-/// -        let (code, found) = kept.compiled.get_or_build(key, || {
+/// -        let (code, object_origin) = kept.compiled.get_or_build(key, || {
 /// -            (kept.compiler.compile)(hlsl)
 /// -                .map(Code::new)
 /// -                .map_err(Arc::from)
 /// -        });
 /// +        let early = (kept.compiler.compile)(hlsl);
-/// +        let (code, found) = kept.compiled.get_or_build(key, || {
+/// +        let (code, object_origin) = kept.compiled.get_or_build(key, || {
 /// +            early.map(Code::new).map_err(Arc::from)
 /// +        });
 /// ```
@@ -204,8 +204,8 @@ fn what_is_refused_is_not_used_again_nor_saved() {
 /// `Bytecode::from_payload` too and it goes while runs still ask for it.
 /// ```diff
 /// src/device/bytecode.rs
-/// -                left.idle_runs.saturating_add(1)
-/// +                left.idle_runs
+/// -                stored_bytecode.idle_runs.saturating_add(1)
+/// +                stored_bytecode.idle_runs
 /// ```
 /// ```diff
 /// src/device/bytecode.rs
@@ -229,7 +229,7 @@ fn bytecode_no_run_uses_goes_after_a_while() {
     let last = run_after(&payload, compiler());
     // The one every run used, and what each of the runs compiled.
     assert_eq!(
-        last.run.left.lock().len(),
+        last.run.stored_bytecodes.lock().len(),
         1 + usize::from(MAX_IDLE_RUNS) + 1
     );
     assert!(last.code(&stage("old")).is_ok());
@@ -277,16 +277,16 @@ fn bytecode_used_after_a_save_does_not_age() {
 /// was let go, and a payload written in between lacks it.
 /// ```diff
 /// src/device/bytecode.rs
-/// -        let left = table.get_mut(&key)?;
-/// -        let before = std::mem::replace(&mut left.now, InThisRun::Used);
-/// -        let code = Arc::clone(&left.code);
+/// -        let stored_bytecode = table.get_mut(&key)?;
+/// -        let before = std::mem::replace(&mut stored_bytecode.now, InThisRun::Used);
+/// -        let code = Arc::clone(&stored_bytecode.code);
 /// -        drop(table);
-/// +        let mut left = table.remove(&key)?;
+/// +        let mut stored_bytecode = table.remove(&key)?;
 /// +        drop(table);
-/// +        let before = std::mem::replace(&mut left.now, InThisRun::Used);
-/// +        let code = Arc::clone(&left.code);
+/// +        let before = std::mem::replace(&mut stored_bytecode.now, InThisRun::Used);
+/// +        let code = Arc::clone(&stored_bytecode.code);
 /// +        std::thread::sleep(std::time::Duration::from_micros(50));
-/// +        self.0.left.lock().insert(key, left);
+/// +        self.run.stored_bytecodes.lock().insert(key, stored_bytecode);
 /// ```
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
@@ -414,9 +414,9 @@ fn each_binding_is_read_from_the_register_wgpu_gives_it() {
         }"
         .into(),
     );
-    let parsed = ParsedShader::read(&shader.wgsl()).expect("naga reads it");
+    let parsed_shader = ParsedShader::read(&shader.wgsl()).expect("naga reads it");
     let fragment = ParsedStage {
-        parsed: &parsed,
+        parsed_shader: &parsed_shader,
         stage: Stage::new(&shader, "fs"),
     };
     let hlsl = hlsl::fragment(&groups, fragment, false).expect("naga writes it");

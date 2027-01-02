@@ -324,9 +324,9 @@ impl StatelessView for WrapperButton {
     }
 }
 
-/// A button over `child`, made as `made` says; `on_pressed` absent disables it.
-fn button(made: ButtonKind, on_pressed: Option<OnPress>, child: impl IntoView) -> BoxedView {
-    match made {
+/// A button over `child`, made as `kind` says; `on_pressed` absent disables it.
+fn button(kind: ButtonKind, on_pressed: Option<OnPress>, child: impl IntoView) -> BoxedView {
+    match kind {
         ButtonKind::Raw => {
             let button = RawButton::new(child);
             match on_pressed {
@@ -367,13 +367,13 @@ fn logging(log: &PressLog, name: &'static str) -> OnPress {
 pub(crate) fn raw_button_a11y_tree_matches_wrappers() {
     for enabled in [true, false] {
         for focused in [false, true] {
-            let tree = |made: ButtonKind| {
+            let tree = |kind: ButtonKind| {
                 let log = PressLog::default();
                 let on_pressed = enabled.then(|| logging(&log, "press"));
                 let mut app = loosely(
                     Column::new((
                         Text::new("Above"),
-                        button(made, on_pressed, Text::new("Press")),
+                        button(kind, on_pressed, Text::new("Press")),
                     )),
                     400.0,
                 );
@@ -390,7 +390,7 @@ pub(crate) fn raw_button_a11y_tree_matches_wrappers() {
                     .supports_action(Action::Click);
                 assert_eq!(
                     clicks, enabled,
-                    "{made:?}: only an enabled button offers a click"
+                    "{kind:?}: only an enabled button offers a click"
                 );
                 let outcome = format!("{:#?}", tree.raw());
                 app.finish();
@@ -449,12 +449,12 @@ fn contact(app: &mut Tester, contact: Contact, x: f64, y: f64) {
 
 /// A button at the top of a vertical scrollable, over content taller than
 /// the viewport.
-fn scrollable_scene(made: ButtonKind, log: &PressLog) -> flui_widgets::SizedBox {
+fn scrollable_scene(kind: ButtonKind, log: &PressLog) -> flui_widgets::SizedBox {
     use flui_widgets::{SingleChildScrollView, SizedBox};
 
     SizedBox::new(300.0, 200.0).child(SingleChildScrollView::new().child(Column::new((
         button(
-            made,
+            kind,
             Some(logging(log, "press")),
             SizedBox::new(300.0, 60.0).child(Text::new("Press")),
         ),
@@ -482,9 +482,9 @@ fn outcome(app: &mut Tester, log: &PressLog) -> (Vec<&'static str>, String) {
 #[test]
 pub(crate) fn raw_button_in_scrollable_contests_like_gesture_detector() {
     for made_contact in CONTACTS {
-        let run = |made: ButtonKind| {
+        let run = |kind: ButtonKind| {
             let log = PressLog::default();
-            let mut app = loosely(scrollable_scene(made, &log), 400.0);
+            let mut app = loosely(scrollable_scene(kind, &log), 400.0);
             let before = outcome(&mut app, &log).1;
             contact(&mut app, made_contact, 150.0, 30.0);
             let (presses, after) = outcome(&mut app, &log);
@@ -519,15 +519,15 @@ pub(crate) fn nested_raw_button_contests_like_gesture_detector() {
 
     for made_contact in CONTACTS {
         for (place, y) in [("inner", 60.0), ("outer", 20.0)] {
-            let run = |made: ButtonKind| {
+            let run = |kind: ButtonKind| {
                 let log = PressLog::default();
                 let inner = button(
-                    made,
+                    kind,
                     Some(logging(&log, "inner")),
                     SizedBox::new(200.0, 40.0),
                 );
                 let outer = button(
-                    made,
+                    kind,
                     Some(logging(&log, "outer")),
                     Column::new((SizedBox::new(200.0, 40.0), inner)),
                 );

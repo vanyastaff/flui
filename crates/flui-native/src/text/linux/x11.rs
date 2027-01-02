@@ -178,9 +178,9 @@ struct BusWire {
     /// What the client stated since its last `commit`, behind what the bus had no
     /// room for then, which the owner sends again in its turn. Until the daemon
     /// answers a focus among them, what it sends stays the field's before.
-    stated: RefCell<PendingFieldState>,
+    pending_field_state: RefCell<PendingFieldState>,
     /// The surrounding text last stated, which a deletion counts in.
-    told: RefCell<SentSurroundingText>,
+    sent_surrounding_text: RefCell<SentSurroundingText>,
     /// The input method's preedit as it last sent it, which every batch
     /// states again: a commit or a deletion leaves it as it was.
     preedit: RefCell<(String, i32)>,
@@ -213,16 +213,17 @@ impl BusWire {
 
     /// Send what is stated, as far as the bus takes it: nothing once the context went.
     fn send(&self) {
-        let mut stated = self.stated.borrow_mut();
+        let mut pending_field_state = self.pending_field_state.borrow_mut();
         if self.lost.get() {
-            *stated = PendingFieldState::default();
+            *pending_field_state = PendingFieldState::default();
         }
-        self.bus.send_all(self.context.get(), &mut stated.0);
+        self.bus
+            .send_all(self.context.get(), &mut pending_field_state.0);
     }
 
     /// Whether the bus had no room for all that is stated.
     fn owes(&self) -> bool {
-        !self.stated.borrow().0.is_empty()
+        !self.pending_field_state.borrow().0.is_empty()
     }
 
     /// The composition ended (the field changed, or the window lost the
@@ -242,21 +243,25 @@ impl TextInputWire for BusWire {
         // forgets it too. A focus alone would not reach an engine already
         // focused, and one that keeps its composition across a focus out
         // would bring it to the next field.
-        self.stated.borrow_mut().push(Request::Reset);
+        self.pending_field_state.borrow_mut().push(Request::Reset);
         self.forget_preedit();
         // Out of fences, no focus can be told from the one before: the
         // input method is told the window has none, its keys go as typed,
         // and what it sends is never current again.
         let Ok(fence) = self.fences.ask() else {
             self.focused.set(false);
-            self.stated.borrow_mut().push(Request::FocusOut);
+            self.pending_field_state
+                .borrow_mut()
+                .push(Request::FocusOut);
             tracing::warn!(
                 "the input method's focus fences are exhausted: the field goes without it"
             );
             return;
         };
         self.focused.set(true);
-        self.stated.borrow_mut().push(Request::FocusIn { fence });
+        self.pending_field_state
+            .borrow_mut()
+            .push(Request::FocusIn { fence });
     }
 
     fn enable_resets(&self) -> bool {
@@ -266,21 +271,25 @@ impl TextInputWire for BusWire {
     fn disable(&self) {
         self.focused.set(false);
         self.forget_preedit();
-        self.stated.borrow_mut().push(Request::FocusOut);
+        self.pending_field_state
+            .borrow_mut()
+            .push(Request::FocusOut);
     }
 
     fn set_surrounding_text(&self, text: &str, cursor: usize, anchor: usize) {
         let (cursor_chars, anchor_chars) = (chars_before(text, cursor), chars_before(text, anchor));
-        *self.told.borrow_mut() = SentSurroundingText {
+        *self.sent_surrounding_text.borrow_mut() = SentSurroundingText {
             text: text.to_owned(),
             cursor,
             anchor,
         };
-        self.stated.borrow_mut().push(Request::Surrounding {
-            text: text.to_owned(),
-            cursor: cursor_chars,
-            anchor: anchor_chars,
-        });
+        self.pending_field_state
+            .borrow_mut()
+            .push(Request::Surrounding {
+                text: text.to_owned(),
+                cursor: cursor_chars,
+                anchor: anchor_chars,
+            });
     }
 
     // Neither daemon has a cause: a change the input method made is told
@@ -288,12 +297,14 @@ impl TextInputWire for BusWire {
     fn set_text_change_cause(&self, _cause: ChangeCause) {}
 
     fn set_content_type(&self, content: ContentType) {
-        self.stated.borrow_mut().push(Request::Content(content));
+        self.pending_field_state
+            .borrow_mut()
+            .push(Request::Content(content));
     }
 
     fn set_cursor_rectangle(&self, rect: Bounds<f64>) {
         if let Some((x, y, width, height)) = (self.locate)(rect) {
-            self.stated.borrow_mut().push(Request::Cursor {
+            self.pending_field_state.borrow_mut().push(Request::Cursor {
                 x,
                 y,
                 width,
@@ -558,7 +569,9 @@ impl X11Ime {
         let held = ime.by_id(id)?;
         let wire = Rc::clone(&held.wire);
         if wire.focused.replace(false) {
-            wire.stated.borrow_mut().push(Request::FocusOut);
+            wire.pending_field_state
+                .borrow_mut()
+                .push(Request::FocusOut);
             wire.send();
         }
         // The client takes the preedit out of the field as it hears the
@@ -600,7 +613,8 @@ impl X11Ime {
             // The keys the old context still holds go as typed too.
             ime.hold.release_where(|key| key.window.id == id);
             wire.fences.settle();
-            wire.stated.replace(PendingFieldState::default());
+            wire.pending_field_state
+                .replace(PendingFieldState::default());
             wire.forget_preedit();
             Some((old, next, wire, client))
         });
@@ -630,9 +644,9 @@ impl X11Ime {
     }
 
     /// Apply what the bus heard, taken at `now`.
-    fn apply(&self, heard: BusEvent, now: Instant, failure: &mut FirstPanic) {
-        let context = heard.context();
-        if let BusEvent::Spilled(_) = heard {
+    fn apply(&self, bus_event: BusEvent, now: Instant, failure: &mut FirstPanic) {
+        let context = bus_event.context();
+        if let BusEvent::Spilled(_) = bus_event {
             // The context's stream has a gap: it goes as one that left a key
             // unanswered.
             let window = self.ime(|ime| ime.by_context(context).map(|held| held.window.id));
@@ -643,7 +657,7 @@ impl X11Ime {
         }
         let mut forward = None;
         let target = self.ime(|ime| {
-            match &heard {
+            match &bus_event {
                 BusEvent::Forward(_, key) => {
                     // A key the input method sends while it decides on one
                     // the window typed is that key's effect: it is typed,
@@ -720,7 +734,7 @@ impl X11Ime {
         let Some((client, wire)) = target else {
             return;
         };
-        if matches!(heard, BusEvent::Lost(_)) {
+        if matches!(bus_event, BusEvent::Lost(_)) {
             // The input method went: the composition it made ends in the
             // field, before the keys it held go as typed, which a field
             // still composing would not take.
@@ -730,12 +744,12 @@ impl X11Ime {
         }
         if !wire.current() {
             tracing::debug!(
-                ?heard,
+                ?bus_event,
                 "the input method sent this for the field it served before"
             );
             return;
         }
-        match heard {
+        match bus_event {
             BusEvent::Commit(_, text) => {
                 failure.contain(|| client.commit_string(&*wire, Some(text)));
             }
@@ -743,7 +757,9 @@ impl X11Ime {
                 *wire.preedit.borrow_mut() = (text, caret);
             }
             BusEvent::Delete(_, offset, chars) => {
-                let Some((before, after)) = deletion(&wire.told.borrow(), offset, chars) else {
+                let Some((before, after)) =
+                    deletion(&wire.sent_surrounding_text.borrow(), offset, chars)
+                else {
                     tracing::debug!(
                         offset,
                         chars,
@@ -755,9 +771,9 @@ impl X11Ime {
                 // Both daemons count the span over the selection, which
                 // goes with it; the client's deletion keeps it, and an empty
                 // commit replaces it.
-                let told = wire.told.borrow();
-                if told.cursor != told.anchor {
-                    drop(told);
+                let sent_surrounding_text = wire.sent_surrounding_text.borrow();
+                if sent_surrounding_text.cursor != sent_surrounding_text.anchor {
+                    drop(sent_surrounding_text);
                     failure.contain(|| client.commit_string(&*wire, Some(String::new())));
                 }
             }
@@ -806,8 +822,8 @@ impl LoopText for X11Ime {
                 xid: window.xid,
                 bus: Arc::clone(&self.bus),
                 locate,
-                stated: RefCell::default(),
-                told: RefCell::new(SentSurroundingText::default()),
+                pending_field_state: RefCell::default(),
+                sent_surrounding_text: RefCell::new(SentSurroundingText::default()),
                 preedit: RefCell::new((String::new(), 0)),
                 commits: Cell::new(0),
                 last_word: RefCell::default(),
@@ -969,8 +985,8 @@ impl LoopText for X11Ime {
 
     fn deliver(&self, now: Instant) {
         let mut failure = FirstPanic::new();
-        while let Some(heard) = self.bus.inbox().take() {
-            self.apply(heard, now, &mut failure);
+        while let Some(bus_event) = self.bus.inbox().take() {
+            self.apply(bus_event, now, &mut failure);
             // An answer delivers the keys it let through before what the
             // input method sent after it.
             self.deliver_ready(&mut failure);

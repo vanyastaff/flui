@@ -239,20 +239,22 @@ impl ClassifyingVisitor {
     }
 
     fn scalar(&mut self, field: &Field, value: RecordedValue) {
-        let recorded = match FieldPrivacy::classify(field.name(), FieldKind::Scalar, self.origin) {
-            FieldPrivacy::Public => value,
-            FieldPrivacy::Private => RecordedValue::redacted(),
-        };
-        self.entries.push((field.clone(), recorded));
+        let recorded_value =
+            match FieldPrivacy::classify(field.name(), FieldKind::Scalar, self.origin) {
+                FieldPrivacy::Public => value,
+                FieldPrivacy::Private => RecordedValue::redacted(),
+            };
+        self.entries.push((field.clone(), recorded_value));
     }
 
     /// `render` is deferred so a redacted value is never even formatted.
     fn dynamic(&mut self, field: &Field, render: impl FnOnce() -> RecordedValue) {
-        let recorded = match FieldPrivacy::classify(field.name(), FieldKind::Dynamic, self.origin) {
-            FieldPrivacy::Public => render(),
-            FieldPrivacy::Private => RecordedValue::redacted(),
-        };
-        self.entries.push((field.clone(), recorded));
+        let recorded_value =
+            match FieldPrivacy::classify(field.name(), FieldKind::Dynamic, self.origin) {
+                FieldPrivacy::Public => render(),
+                FieldPrivacy::Private => RecordedValue::redacted(),
+            };
+        self.entries.push((field.clone(), recorded_value));
     }
 }
 

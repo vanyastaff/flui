@@ -183,7 +183,7 @@ where
     while let Some(attempt) = walk.next_attempt() {
         match try_one(attempt).await {
             Ok(device) => return Ok((attempt.backend, device)),
-            Err(refused) => walk.refused(attempt, refused),
+            Err(attempt_refusal) => walk.refused(attempt, attempt_refusal),
         }
     }
     Err(walk.into_failures())

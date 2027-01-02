@@ -65,14 +65,14 @@ impl<T: Send> Drop for Turn<'_, T> {
 impl<T: Clone + Send> BuiltOnce<T> {
     /// The object, built by `build` where the place holds none.
     pub(crate) fn get_or_build(&self, build: impl FnOnce() -> T) -> (T, ObjectOrigin) {
-        let mut found = ObjectOrigin::Ready;
+        let mut object_origin = ObjectOrigin::Ready;
         {
             let mut place = self.place.lock();
             loop {
                 match &*place {
-                    Place::Holds(built) => return (built.clone(), found),
+                    Place::Holds(built) => return (built.clone(), object_origin),
                     Place::Building => {
-                        found = ObjectOrigin::Awaited;
+                        object_origin = ObjectOrigin::Awaited;
                         self.ended.wait(&mut place);
                         // Whoever waits for this thread sees the other get on.
                         crate::pulse::beat();
@@ -268,7 +268,7 @@ mod tests {
         assert_eq!(answers.map(|(object, _)| object), [10; 4]);
         let built = answers
             .iter()
-            .filter(|(_, found)| *found == ObjectOrigin::Built);
+            .filter(|(_, object_origin)| *object_origin == ObjectOrigin::Built);
         assert_eq!(built.count(), 1, "{answers:?}");
         assert_eq!(
             table.get_or_build("pipeline", || 0),
@@ -329,11 +329,11 @@ mod tests {
         let _domain = DeviceDomain::new(Arc::clone(&device), queue);
         let table = InternTable::<u32, u32>::default();
         for refused in 0..3 {
-            let (_, found) = table.get_or_build(refused, || {
+            let (_, object_origin) = table.get_or_build(refused, || {
                 support::refused_allocation(&device);
                 refused
             });
-            assert_eq!(found, ObjectOrigin::Built);
+            assert_eq!(object_origin, ObjectOrigin::Built);
         }
         assert!(table.places.lock().is_empty());
 
@@ -391,7 +391,7 @@ mod tests {
             let place = BuiltOnce::default();
             let asked = web_time::Instant::now();
             let (began, begun) = mpsc::channel();
-            let found = thread::scope(|threads| {
+            let object_origin = thread::scope(|threads| {
                 threads.spawn(|| {
                     place.get_or_build(|| {
                         began.send(()).expect("the test listens");
@@ -401,7 +401,7 @@ mod tests {
                 begun.recv().expect("the build begins");
                 place.get_or_build(|| ()).1
             });
-            let waited = found == ObjectOrigin::Awaited;
+            let waited = object_origin == ObjectOrigin::Awaited;
             assert_eq!(own.beat_since(asked), waited);
             waited
         });

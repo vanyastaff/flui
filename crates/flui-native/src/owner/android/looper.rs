@@ -653,11 +653,11 @@ impl AndroidLoop {
         }
         for ready in turn.ready {
             log_refusals(&ready.refused);
-            if !ready.opened.is_empty() {
+            if !ready.opened_items.is_empty() {
                 // Before `ready` the delivery holds it, and a cold one joins
                 // the launch.
                 self.app_delivery
-                    .opened(ready.opened)
+                    .opened(ready.opened_items)
                     .or_contain((), "what an intent opened");
             }
         }

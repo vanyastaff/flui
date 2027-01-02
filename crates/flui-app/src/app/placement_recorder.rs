@@ -250,10 +250,10 @@ impl PlacementRecall {
     }
 
     /// A recall that settled before it started: what the run already knows.
-    pub(crate) fn settled(name: StorageName, recalled: RestoredPlacement) -> Self {
+    pub(crate) fn settled(name: StorageName, restored_placement: RestoredPlacement) -> Self {
         Self {
             name,
-            state: RecallState::Settled(recalled),
+            state: RecallState::Settled(restored_placement),
         }
     }
 
@@ -295,7 +295,7 @@ impl PlacementRecall {
     /// What the read settled as; `None` while it waits.
     pub(crate) fn outcome(&self) -> Option<&RestoredPlacement> {
         match &self.state {
-            RecallState::Settled(recalled) => Some(recalled),
+            RecallState::Settled(restored_placement) => Some(restored_placement),
             RecallState::Reading { .. } => None,
         }
     }
@@ -433,7 +433,7 @@ struct WriteRecord {
     /// The window's last report and what it was measured against, so the
     /// next one can be attributed ([`ChangeOrigin`]) and a change of the
     /// displays alone measured again ([`PlacementRecorder::redisplay`]).
-    seen: Option<PlacementReport>,
+    placement_report: Option<PlacementReport>,
 }
 
 /// One report of the window, as the recorder measured it.
@@ -474,7 +474,7 @@ impl WriteRecord {
             given_up: None,
             refused_in_flush: false,
             maximized_before: false,
-            seen: None,
+            placement_report: None,
         }
     }
 
@@ -536,11 +536,14 @@ impl WriteRecord {
     /// Who changed the window from its last report to `state`, measured as
     /// `bytes`.
     fn origin_of(&self, state: &WindowState, bytes: &[u8]) -> ChangeOrigin {
-        let Some(seen) = &self.seen else {
+        let Some(placement_report) = &self.placement_report else {
             // The first report is where the window opened.
             return ChangeOrigin::Other;
         };
-        ChangeOrigin::of(state.interaction, seen.bytes.as_slice() != bytes)
+        ChangeOrigin::of(
+            state.interaction,
+            placement_report.bytes.as_slice() != bytes,
+        )
     }
 }
 
@@ -656,9 +659,9 @@ impl PlacementRecorder {
         let last = self
             .record
             .borrow()
-            .seen
+            .placement_report
             .as_ref()
-            .map(|seen| seen.state.clone());
+            .map(|placement_report| placement_report.state.clone());
         if let Some(state) = last {
             self.measure(&state, displays, true);
             self.pump(now, false);
@@ -684,7 +687,7 @@ impl PlacementRecorder {
         } else {
             record.origin_of(state, &bytes)
         };
-        record.seen = Some(PlacementReport {
+        record.placement_report = Some(PlacementReport {
             state: state.clone(),
             bytes: bytes.clone(),
         });

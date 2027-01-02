@@ -118,7 +118,7 @@ pub struct FullscreenState {
     /// The user had left fullscreen as the page was covered: uncovered, it does
     /// not enter again.
     was_left: Cell<bool>,
-    watched: Rc<WatchedStates>,
+    watched_states: Rc<WatchedStates>,
     _states: Option<WindowSubscription>,
 }
 
@@ -142,7 +142,7 @@ impl FullscreenState {
             self.was_left.set(false);
         }
         let wanted = self.enabled && !self.out_of_sight && !self.was_left.get();
-        let held = self.watched.hold.borrow().is_some();
+        let held = self.watched_states.hold.borrow().is_some();
         if wanted == held {
             return;
         }
@@ -156,9 +156,9 @@ impl FullscreenState {
                 }
             }
         });
-        self.watched.told.set(false);
+        self.watched_states.told.set(false);
         // Let go with no borrow held: the drop asks the window.
-        let before = self.watched.hold.replace(hold);
+        let before = self.watched_states.hold.replace(hold);
         if self.enabled && before.as_ref().is_some_and(FullscreenHold::has_left) {
             self.was_left.set(true);
         }
@@ -171,17 +171,17 @@ impl StatefulView for Fullscreen {
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         let window = ctx.window();
-        let watched = Rc::new(WatchedStates {
+        let watched_states = Rc::new(WatchedStates {
             writer: ctx.writer_source(),
             hold: RefCell::new(None),
             told: Cell::new(false),
             on_leave: RefCell::new(self.on_leave.clone()),
         });
         let states = window.as_ref().and_then(|window| {
-            let watched = Rc::downgrade(&watched);
+            let watched_states = Rc::downgrade(&watched_states);
             let states = window.subscribe(move |_| {
-                if let Some(watched) = watched.upgrade() {
-                    watched.state_came();
+                if let Some(watched_states) = watched_states.upgrade() {
+                    watched_states.state_came();
                 }
             });
             Some(states.ok()?.1)
@@ -191,7 +191,7 @@ impl StatefulView for Fullscreen {
             enabled: self.enabled,
             out_of_sight: false,
             was_left: Cell::new(false),
-            watched,
+            watched_states,
             _states: states,
         }
     }
@@ -208,7 +208,7 @@ impl ViewState<Fullscreen> for FullscreenState {
 
     fn did_update_view(&mut self, _old: &Fullscreen, new: &Fullscreen) {
         self.enabled = new.enabled;
-        drop(self.watched.on_leave.replace(new.on_leave.clone()));
+        drop(self.watched_states.on_leave.replace(new.on_leave.clone()));
         self.follow();
     }
 

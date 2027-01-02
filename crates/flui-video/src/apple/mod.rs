@@ -513,7 +513,7 @@ impl Film {
         let (volume, speed) = (order.volume.get() as f32, order.speed.get() as f32);
         #[cfg(target_os = "ios")]
         if order.plays {
-            self.sound.set_heard(Some(order.heard));
+            self.sound.set_heard(Some(order.mixing));
         }
         // SAFETY: calls on an object of the main thread, with plain values.
         unsafe {

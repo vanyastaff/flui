@@ -372,13 +372,13 @@ impl OpenRouting {
     /// user code (the callback, each URL's navigation) runs contained, and
     /// the first panic resumes once every URL had its turn, which ends the
     /// run (ADR-0258 §4); what is held then is refused as the run ends.
-    pub(crate) fn deliver(&self, opened: OpenedItems) {
+    pub(crate) fn deliver(&self, opened_items: OpenedItems) {
         let OpenedItems {
             urls,
             files,
             target,
             ..
-        } = opened;
+        } = opened_items;
         let mut first = FirstPanic::new();
         self.files_to_callback(files, &mut first);
         let urls = self.admitted(urls, target);
@@ -427,9 +427,9 @@ impl OpenRouting {
     pub(crate) fn route_owed(&self) {
         let links = self.app_links.get().map(AppLinkQueue::take);
         if let Some(links) = links.filter(|links| !links.is_empty()) {
-            let (opened, _) =
+            let (opened_items, _) =
                 OpenedItems::bounded(links, [], OpenTarget::Application, Launch::Running);
-            self.deliver(opened);
+            self.deliver(opened_items);
         }
         if !self.returned.borrow().is_empty() || !self.held.borrow().is_empty() {
             self.route_held();
@@ -581,13 +581,13 @@ impl OpenRouting {
         }
     }
 
-    /// Why the application does not open each link of `opened` it refuses, by
+    /// Why the application does not open each link of `opened_items` it refuses, by
     /// the rule [`Self::deliver`] admits them by ([`Self::admission`]). It
     /// keeps nothing and routes nothing.
-    pub(crate) fn refused_links(&self, opened: &OpenedItems) -> flui_native::RefusedLinks {
+    pub(crate) fn refused_links(&self, opened_items: &OpenedItems) -> flui_native::RefusedLinks {
         let admits = self.admission();
         flui_native::RefusedLinks::new(
-            opened
+            opened_items
                 .urls
                 .iter()
                 .filter_map(|url| admits(url).err())

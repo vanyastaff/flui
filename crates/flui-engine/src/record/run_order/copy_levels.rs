@@ -84,7 +84,7 @@ struct Piece {
 /// The scratch of [`Self::order`], kept between segments.
 #[derive(Debug, Default)]
 pub(super) struct CopyLevels {
-    raised: CopyWaiters,
+    copy_waiters: CopyWaiters,
     /// The highest level of what is ordered so far.
     top: usize,
     /// The boxes of one run's draws.
@@ -102,7 +102,7 @@ impl CopyLevels {
         let Some(first) = segment.runs.iter().position(|run| reads(&run.kind)) else {
             return;
         };
-        self.raised.clear();
+        self.copy_waiters.clear();
         self.top = 0;
         self.pieces.clear();
         for at in first..segment.runs.len() {
@@ -148,8 +148,8 @@ impl CopyLevels {
         // The steps by which the draws of a run keep their coverage apart are counted together.
         let is_one = range.len() < 2 || run.single_coverage_steps > 0;
         if !reads {
-            let level = self.raised.level_under(whole);
-            if is_one || level == self.raised.floor {
+            let level = self.copy_waiters.level_under(whole);
+            if is_one || level == self.copy_waiters.floor {
                 run.ink = Some(whole);
                 self.push(run, level);
                 return;
@@ -165,7 +165,7 @@ impl CopyLevels {
         }
         let is_whole = drawn.len() < range.len();
         for (at, &ink) in range.clone().zip(&drawn) {
-            let level = self.raised.level_under(ink) + usize::from(reads);
+            let level = self.copy_waiters.level_under(ink) + usize::from(reads);
             let kind = if is_whole {
                 run.kind.clone()
             } else {
@@ -178,7 +178,7 @@ impl CopyLevels {
             {
                 piece.run.kind = piece.run.kind.joined_by(&kind);
                 piece.run.reach_further(Some(ink));
-                self.raised.add(ink, level);
+                self.copy_waiters.add(ink, level);
                 continue;
             }
             let (kind, ink) = (kind, Some(ink));
@@ -201,7 +201,7 @@ impl CopyLevels {
     }
 
     fn push(&mut self, run: RecordedRun, level: usize) {
-        self.raised
+        self.copy_waiters
             .add(run.ink.unwrap_or(PixelBox::EVERYWHERE), level);
         self.top = self.top.max(level);
         let place = (level, !reads(&run.kind), self.pieces.len());

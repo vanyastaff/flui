@@ -99,26 +99,26 @@ struct Latest {
 /// What is placed already, with the boxes a later draw is compared with.
 #[derive(Debug, Default)]
 struct PlacedBoxes {
-    placed: Vec<OrderedRun>,
+    ordered_runs: Vec<OrderedRun>,
     blocks: Vec<Block>,
     spans: Vec<Block>,
 }
 
 impl PlacedBoxes {
     fn clear(&mut self) {
-        self.placed.clear();
+        self.ordered_runs.clear();
         self.blocks.clear();
         self.spans.clear();
     }
 
     /// How many are placed.
     const fn len(&self) -> usize {
-        self.placed.len()
+        self.ordered_runs.len()
     }
 
     fn place(&mut self, run: OrderedRun) {
-        let at = self.placed.len();
-        self.placed.push(run);
+        let at = self.ordered_runs.len();
+        self.ordered_runs.push(run);
         for (bounds, size) in [(&mut self.blocks, BLOCK), (&mut self.spans, BLOCK * SPAN)] {
             if at.is_multiple_of(size) {
                 bounds.push(Block::EMPTY);
@@ -143,10 +143,11 @@ impl PlacedBoxes {
             let first = oldest.max(span * SPAN);
             let end = self.blocks.len().min((span + 1) * SPAN);
             (first..end).rev().all(|at| {
-                let end = self.placed.len().min((at + 1) * BLOCK);
+                let end = self.ordered_runs.len().min((at + 1) * BLOCK);
                 self.blocks[at].is_apart(place, ink)
-                    || (self.placed[at * BLOCK..end].iter())
-                        .all(|placed| placed.place <= place || !placed.ink.meets(ink))
+                    || (self.ordered_runs[at * BLOCK..end].iter()).all(|ordered_run| {
+                        ordered_run.place <= place || !ordered_run.ink.meets(ink)
+                    })
             })
         })
     }

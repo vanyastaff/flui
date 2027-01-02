@@ -312,7 +312,7 @@ pub(super) struct Commit<'a> {
     /// Borrowed for one call at a time: the layout of a child has a context of its own.
     walk: RefCell<&'a mut (dyn ErasedBoxLayoutContext + 'a)>,
     /// Where the run placed the children: the first, and the bounds of them all from the second on.
-    placed: Cell<Option<RunPlacement>>,
+    placement: Cell<Option<RunPlacement>>,
     /// The kind of the box, for the error that blames it.
     kind: &'static str,
 }
@@ -327,14 +327,14 @@ impl<'a> Commit<'a> {
     ) -> Self {
         Self {
             walk: RefCell::new(walk),
-            placed: Cell::new(None),
+            placement: Cell::new(None),
             kind,
         }
     }
 
     /// Where the run placed the children; `None` where it hid each.
-    pub(super) fn placed(&self) -> Option<RunPlacement> {
-        self.placed.get()
+    pub(super) fn placement(&self) -> Option<RunPlacement> {
+        self.placement.get()
     }
 }
 
@@ -406,7 +406,7 @@ impl Walk for Commit<'_> {
         let at = shown.rect.origin();
         let at = Offset::new(at.x, at.y);
         self.walk.borrow_mut().position_child(slot, at);
-        self.placed.set(Some(match self.placed.get() {
+        self.placement.set(Some(match self.placement.get() {
             Some(before) => RunPlacement {
                 rect: before.rect.union(&shown.rect),
                 is_sound: before.is_sound && shown.is_sound,

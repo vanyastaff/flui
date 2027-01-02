@@ -100,11 +100,13 @@ impl MeshPages {
     /// The ledger refuses a new page that would pass its hard limit.
     pub(super) fn prepare(&mut self, uploads: &mut PageUploads<'_>) -> crate::error::Result<u64> {
         let mut uploaded = 0;
-        for (held, shelf) in [
+        for (shelf_contents, shelf) in [
             (ShelfContents::Positions, &mut self.positions),
             (ShelfContents::Indices, &mut self.indices),
         ] {
-            let make = |device: &wgpu::Device, capacity| gpu_pages::buffer(device, held, capacity);
+            let make = |device: &wgpu::Device, capacity| {
+                gpu_pages::buffer(device, shelf_contents, capacity)
+            };
             uploaded += shelf.prepare(uploads, "resident path mesh bytes", make)?;
         }
         Ok(uploaded)

@@ -232,8 +232,8 @@ fn a_popup_hook_that_panics_costs_the_settlement_nothing_else() {
     assert_eq!(scene.downs(), [0, 0, 0], "held for the frame that commits");
 
     scene.trip.0.set(true);
-    let settled = flui_foundation::panic::catch(|| scene.settle(&sink));
-    assert!(settled.is_err(), "the hook's panic resumes");
+    let settle_outcome = flui_foundation::panic::catch(|| scene.settle(&sink));
+    assert!(settle_outcome.is_err(), "the hook's panic resumes");
     assert_eq!(scene.downs(), [1, 0, 0], "the held press is delivered");
     assert!(!scene.is_shown());
 

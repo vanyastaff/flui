@@ -1322,7 +1322,7 @@ fn the_thread_ends_in_time_while_another_client_holds_the_server() {
         (OwnerPhase::MidReply, REPLY_TIMEOUT + margin),
         (OwnerPhase::MidWrite, REPLY_TIMEOUT + margin),
     ];
-    for (held, bound) in rows {
+    for (owner_phase, bound) in rows {
         let owner = clipboard_on(&private.display);
         let asked = Rc::new(Cell::new(0));
         offer_primary_on(display, &owner, counted("selected", &asked));
@@ -1330,7 +1330,7 @@ fn the_thread_ends_in_time_while_another_client_holds_the_server() {
         let large = "x".repeat(250_000);
         write_unobserved(&owner, ClipboardWrite::text(large.clone()));
         assert_eq!(Answers::new().read(&owner).as_deref(), Some(large.as_str()));
-        let selection = if matches!(held, OwnerPhase::MidWrite) {
+        let selection = if matches!(owner_phase, OwnerPhase::MidWrite) {
             "CLIPBOARD"
         } else {
             "PRIMARY"
@@ -1352,7 +1352,7 @@ fn the_thread_ends_in_time_while_another_client_holds_the_server() {
                 .reply()
                 .expect("the server answers");
         };
-        match held {
+        match owner_phase {
             OwnerPhase::Idle => hold(),
             OwnerPhase::MidReply | OwnerPhase::MidWrite => {
                 // The request reaches the thread while it is held in a
@@ -1403,7 +1403,7 @@ fn the_thread_ends_in_time_while_another_client_holds_the_server() {
         holding.join().expect("the holder lets the server go");
         assert!(
             ended < bound,
-            "{held:?}: the clipboard ended after {ended:?}, past {bound:?}, waiting on a held server"
+            "{owner_phase:?}: the clipboard ended after {ended:?}, past {bound:?}, waiting on a held server"
         );
     }
 }

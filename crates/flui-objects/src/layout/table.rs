@@ -366,11 +366,11 @@ pub struct TableLines {
 }
 
 fn paint(
-    shown: &LaidOutNode<'_, RenderTable>,
+    laid_out_node: &LaidOutNode<'_, RenderTable>,
     ctx: &mut PaintContext<'_, flui_foundation::Variable>,
 ) {
-    let table = shown.node;
-    let Some(lines) = shown.kept() else {
+    let table = laid_out_node.node;
+    let Some(lines) = laid_out_node.kept() else {
         return ctx.paint_children();
     };
     for (row, decoration) in lines.rows.windows(2).zip(&table.row_decorations) {
@@ -416,11 +416,11 @@ impl Render for RenderTable {
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
         .paint(paint)
         .kept_line(|lines, _| lines.text)
-        .in_runs(|shown| {
-            let lines = shown.kept().filter(|lines| lines.holds_cells);
+        .in_runs(|laid_out_node| {
+            let lines = laid_out_node.kept().filter(|lines| lines.holds_cells);
             lines.map(|_| Runs {
                 along: Axis::Horizontal,
-                children_from_far: shown.node.text_direction.is_rtl(),
+                children_from_far: laid_out_node.node.text_direction.is_rtl(),
                 runs_from_far: false,
             })
         })

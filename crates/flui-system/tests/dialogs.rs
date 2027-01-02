@@ -144,7 +144,7 @@ impl flui_sdk::view::ViewState<Picker> for PickerState {
                         Ok(Ok(Some(picks))) => format!("picked {}", picks.len()),
                         Ok(Ok(None)) => "cancelled".to_owned(),
                         Ok(Err(error)) => format!("{error:?}"),
-                        Err(abandoned) => format!("{abandoned:?}"),
+                        Err(abandoned_reason) => format!("{abandoned_reason:?}"),
                     };
                     rebuild.schedule(flui_sdk::view::RebuildReason::StateChange);
                 });

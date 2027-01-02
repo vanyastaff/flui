@@ -38,7 +38,7 @@ impl KeptText {
     /// What is held of the paragraph of `spec`, a layout of this text: where it is not kept itself,
     /// one of its rules around boxes of its sizes, and of those one whose lines the box of `spec`
     /// leaves as they are.
-    pub(super) fn held(&mut self, spec: &ParagraphSpec<'_>) -> CacheLookup {
+    pub(super) fn lookup(&mut self, spec: &ParagraphSpec<'_>) -> CacheLookup {
         let (rules, within) = (LineRules::of(spec), BoxSides::of(spec));
         // The first whose lines stand in the box, then the first a box can break: a label Parley set is
         // shaped again for that.
@@ -98,7 +98,7 @@ impl KeptText {
         gone.is_some()
     }
 
-    /// Keeps `layout` too, of a spec [`held`](Self::held) had none for, in the room
+    /// Keeps `layout` too, of a spec [`lookup`](Self::lookup) had none for, in the room
     /// [`make_room`](Self::make_room) made.
     pub(super) fn keep(&mut self, layout: KeptParagraph) {
         self.layouts.push(layout);

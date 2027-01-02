@@ -127,7 +127,7 @@ impl RawTooltip {
         self
     }
 
-    fn said(&self, ctx: &dyn BuildContext) -> TipText {
+    fn tip_text(&self, ctx: &dyn BuildContext) -> TipText {
         TipText {
             message: Rc::clone(&self.message),
             look: Rc::clone(&self.look),
@@ -178,7 +178,7 @@ impl StatefulView for RawTooltip {
     type State = RawTooltipState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        let tip = Tip::new(self.said(ctx));
+        let tip = Tip::new(self.tip_text(ctx));
         let node = FocusNode::with_debug_label("RawTooltip");
         let (weak, around) = (Rc::downgrade(&tip), Rc::downgrade(&node));
         let focus = node.subscribe(move || {
@@ -221,7 +221,7 @@ impl ViewState<RawTooltip> for RawTooltipState {
     fn apply_view(&mut self, view: &RawTooltip, ctx: &dyn BuildContext) {
         self.tip
             .inside(ctx.depend_on::<AroundTip, _>(|around| Weak::clone(&around.0)));
-        self.tip.say(view.said(ctx));
+        self.tip.say(view.tip_text(ctx));
     }
 
     fn build(&self, view: &RawTooltip, _ctx: &dyn BuildContext) -> impl IntoView {

@@ -68,7 +68,7 @@ impl ReloadRequest {
 pub(crate) struct RunEndpoint {
     /// Dropped before the endpoint, whose last turns answer the requests not taken.
     requests: Receiver<ReloadRequest>,
-    served: ServedEndpoint,
+    served_endpoint: ServedEndpoint,
 }
 
 impl RunEndpoint {
@@ -103,13 +103,16 @@ impl RunEndpoint {
             processes,
             explorer: searches.map(Explorer::new),
         };
-        let served = ServedEndpoint::start("run", token, greeting_wait, run)?;
-        Ok(Self { requests, served })
+        let served_endpoint = ServedEndpoint::start("run", token, greeting_wait, run)?;
+        Ok(Self {
+            requests,
+            served_endpoint,
+        })
     }
 
     /// Where the endpoint is served.
     pub(crate) fn address(&self) -> &str {
-        self.served.address()
+        self.served_endpoint.address()
     }
 
     /// The next reload a client asked for, without waiting, past those whose clients withdrew them or
@@ -150,7 +153,7 @@ impl Answers for RunStatus {
     }
 
     fn take(&mut self, call: Call, role: ClientRole, is_waiting: bool) -> CallDisposition {
-        let taken = match call.method.as_str() {
+        let call_disposition = match call.method.as_str() {
             AppProcess::NAME => return self.process_state(&call.params).into(),
             AppCheck::NAME => {
                 self.search::<AppCheck>(&call.params, role, is_waiting, Explorer::check)
@@ -161,7 +164,7 @@ impl Answers for RunStatus {
             AppReload::NAME => self.reload(call.params, role, is_waiting),
             other => Err(self.not_here(other, role)),
         };
-        taken.unwrap_or_else(CallDisposition::from)
+        call_disposition.unwrap_or_else(CallDisposition::from)
     }
 }
 

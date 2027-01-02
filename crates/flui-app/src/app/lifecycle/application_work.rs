@@ -25,20 +25,20 @@ use super::CancellationSignal;
 /// closes it on purpose, and the loop's root reaches it at the loop's exit.
 #[derive(Debug)]
 pub(super) struct ApplicationWork {
-    shared: Arc<WorkState>,
+    work_state: Arc<WorkState>,
 }
 
 /// A spawner's reference to the node it spawns under.
 #[derive(Clone, Debug)]
 pub(super) struct WorkRef {
-    shared: Arc<WorkState>,
+    work_state: Arc<WorkState>,
 }
 
 /// A job's hold on the node, taken as the job starts and released as it
 /// returns; the node counts the job running in between.
 #[derive(Debug)]
 pub(super) struct Running {
-    shared: Arc<WorkState>,
+    work_state: Arc<WorkState>,
 }
 
 #[derive(Debug)]
@@ -61,7 +61,7 @@ impl ApplicationWork {
     /// A node under the loop's `root`.
     pub(super) fn child_of(root: &CancellationToken) -> Self {
         Self {
-            shared: Arc::new(WorkState {
+            work_state: Arc::new(WorkState {
                 token: root.child_token(),
                 state: CrossThreadMutex::new(State::default()),
                 idle: CrossThreadCondvar::new(),
@@ -71,14 +71,14 @@ impl ApplicationWork {
 
     pub(super) fn work_ref(&self) -> WorkRef {
         WorkRef {
-            shared: Arc::clone(&self.shared),
+            work_state: Arc::clone(&self.work_state),
         }
     }
 
     /// Whether [`Self::close_and_join`] ran, or the loop's root was
     /// cancelled.
     pub(super) fn is_closed(&self) -> bool {
-        self.shared.token.is_cancelled()
+        self.work_state.token.is_cancelled()
     }
 
     /// Refuse every later spawn, cancel every task and worker spawned under
@@ -90,14 +90,14 @@ impl ApplicationWork {
     /// thread can drive (an executor whose queue the owner thread drains)
     /// is waited for until `by` and counted.
     pub(super) fn close_and_join(&self, by: Instant) -> usize {
-        self.shared.state.lock().closed = true;
+        self.work_state.state.lock().closed = true;
         // Outside the lock: cancelling wakes the IO lane's futures, and an
         // executor that polls a woken future in place drops its `Running`
         // here, which takes the lock.
-        self.shared.token.cancel();
-        let mut state = self.shared.state.lock();
+        self.work_state.token.cancel();
+        let mut state = self.work_state.state.lock();
         while state.running > 0 {
-            if self.shared.idle.wait_until(&mut state, by) == WaitEnd::TimedOut {
+            if self.work_state.idle.wait_until(&mut state, by) == WaitEnd::TimedOut {
                 break;
             }
         }
@@ -109,12 +109,12 @@ impl WorkRef {
     /// Whether the node takes a new job: the registry has not closed it and
     /// the loop's root is not cancelled. Read under the state lock.
     fn is_open(&self, state: &State) -> bool {
-        !state.closed && !self.shared.token.is_cancelled()
+        !state.closed && !self.work_state.token.is_cancelled()
     }
 
     /// Refuse a new job once the node is closed.
     pub(super) fn check_open(&self) -> Result<(), SpawnError> {
-        if !self.is_open(&self.shared.state.lock()) {
+        if !self.is_open(&self.work_state.state.lock()) {
             return Err(SpawnError::ShuttingDown);
         }
         Ok(())
@@ -123,28 +123,28 @@ impl WorkRef {
     /// A starting job's hold on the node; `None` once the node is closed,
     /// when the job does not run.
     pub(super) fn enter(&self) -> Option<Running> {
-        let mut state = self.shared.state.lock();
+        let mut state = self.work_state.state.lock();
         if !self.is_open(&state) {
             return None;
         }
         state.running += 1;
         Some(Running {
-            shared: Arc::clone(&self.shared),
+            work_state: Arc::clone(&self.work_state),
         })
     }
 
     /// A new signal under the node: a task's, a worker's.
     pub(super) fn signal(&self) -> CancellationSignal {
-        CancellationSignal::child_of(&self.shared.token)
+        CancellationSignal::child_of(&self.work_state.token)
     }
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
-        let mut state = self.shared.state.lock();
+        let mut state = self.work_state.state.lock();
         state.running -= 1;
         if state.running == 0 {
-            self.shared.idle.notify_all();
+            self.work_state.idle.notify_all();
         }
     }
 }

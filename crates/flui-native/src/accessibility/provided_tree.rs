@@ -67,7 +67,7 @@ pub(crate) trait ProvidedAdapter: Default + Send {
 struct Watch {
     /// Whether Android reports an accessibility service enabled.
     services_enabled: AtomicBool,
-    held: CrossThreadMutex<AdapterTree>,
+    adapter_tree: CrossThreadMutex<AdapterTree>,
 }
 
 /// The adapter's activation handler: the bridge's own while a service is
@@ -89,7 +89,7 @@ impl ActivationHandler for ServiceActivation {
                 } else {
                     None
                 };
-                *self.watch.held.lock() = if answer.is_some() {
+                *self.watch.adapter_tree.lock() = if answer.is_some() {
                     AdapterTree::Tree
                 } else {
                     AdapterTree::Placeholder
@@ -116,7 +116,7 @@ pub(crate) struct Busy;
 /// The tree one view's node provider answers from (see the module doc).
 pub(crate) struct ProvidedTree<A: Send> {
     shared: Arc<BridgeShared>,
-    provided: CrossThreadMutex<Option<AdapterWithHandlers<A>>>,
+    adapter: CrossThreadMutex<Option<AdapterWithHandlers<A>>>,
     watch: Arc<Watch>,
     /// Set by a report of no service that must tell the composition root;
     /// it takes effect once no call is inside the adapter.
@@ -129,10 +129,10 @@ impl<A: ProvidedAdapter> ProvidedTree<A> {
     pub(crate) fn new(shared: Arc<BridgeShared>) -> Self {
         let watch = Arc::new(Watch {
             services_enabled: AtomicBool::new(false),
-            held: CrossThreadMutex::new(AdapterTree::Nothing),
+            adapter_tree: CrossThreadMutex::new(AdapterTree::Nothing),
         });
         Self {
-            provided: CrossThreadMutex::new(Some(AdapterWithHandlers {
+            adapter: CrossThreadMutex::new(Some(AdapterWithHandlers {
                 adapter: A::default(),
                 activation: ServiceActivation {
                     activation: Activation(Arc::clone(&shared)),
@@ -158,24 +158,24 @@ impl<A: ProvidedAdapter> ProvidedTree<A> {
     ) -> Result<R, Busy> {
         struct Lease<'a, A: Send> {
             slot: &'a CrossThreadMutex<Option<AdapterWithHandlers<A>>>,
-            provided: Option<AdapterWithHandlers<A>>,
+            adapter: Option<AdapterWithHandlers<A>>,
         }
         impl<A: Send> Drop for Lease<'_, A> {
             fn drop(&mut self) {
-                if let Some(provided) = self.provided.take() {
-                    *self.slot.lock() = Some(provided);
+                if let Some(adapter_with_handlers) = self.adapter.take() {
+                    *self.slot.lock() = Some(adapter_with_handlers);
                 }
             }
         }
-        let Some(taken) = self.provided.lock().take() else {
+        let Some(taken) = self.adapter.lock().take() else {
             return Err(Busy);
         };
         let answer = {
             let mut lease = Lease {
-                slot: &self.provided,
-                provided: Some(taken),
+                slot: &self.adapter,
+                adapter: Some(taken),
             };
-            f(lease.provided.as_mut().expect("checked out"))
+            f(lease.adapter.as_mut().expect("checked out"))
         };
         self.settle();
         Ok(answer)
@@ -192,17 +192,17 @@ impl<A: ProvidedAdapter> ProvidedTree<A> {
     /// the adapter, so a posted update does not meet it.
     pub(crate) fn apply(&self, update: TreeUpdate) -> Result<Option<A::Events>, Busy> {
         let mut fragment_refused = false;
-        let events = self.with(|provided| {
-            let held = *self.watch.held.lock();
-            match held {
+        let events = self.with(|adapter_with_handlers| {
+            let adapter_tree = *self.watch.adapter_tree.lock();
+            match adapter_tree {
                 AdapterTree::Nothing => None,
                 AdapterTree::Placeholder if update.tree.is_none() => {
                     fragment_refused = true;
                     None
                 }
                 AdapterTree::Placeholder | AdapterTree::Tree => {
-                    let events = provided.adapter.update_if_active(update);
-                    *self.watch.held.lock() = AdapterTree::Tree;
+                    let events = adapter_with_handlers.adapter.update_if_active(update);
+                    *self.watch.adapter_tree.lock() = AdapterTree::Tree;
                     events
                 }
             }
@@ -241,18 +241,18 @@ impl<A: ProvidedAdapter> ProvidedTree<A> {
     fn settle(&self) {
         let tell = self.stop_pending.load(Ordering::Acquire);
         let unread = !self.watch.services_enabled.load(Ordering::Acquire)
-            && *self.watch.held.lock() != AdapterTree::Nothing;
+            && *self.watch.adapter_tree.lock() != AdapterTree::Nothing;
         if !tell && !unread {
             return;
         }
         let ended = {
-            let mut slot = self.provided.lock();
-            let Some(provided) = slot.as_mut() else {
+            let mut slot = self.adapter.lock();
+            let Some(adapter_with_handlers) = slot.as_mut() else {
                 return;
             };
             self.stop_pending.store(false, Ordering::Release);
-            *self.watch.held.lock() = AdapterTree::Nothing;
-            std::mem::take(&mut provided.adapter)
+            *self.watch.adapter_tree.lock() = AdapterTree::Nothing;
+            std::mem::take(&mut adapter_with_handlers.adapter)
         };
         drop(ended);
         if tell {
@@ -315,12 +315,13 @@ mod tests {
 
     /// A question reaching the adapter (node info, a hover), as
     /// `accesskit_android` runs it: the activation when it holds nothing.
-    fn question(provided: &mut AdapterWithHandlers<HeldTree>) {
-        if matches!(provided.adapter.state, AdapterState::Inactive) {
-            provided.adapter.state = match provided.activation.request_initial_tree() {
-                Some(tree) => AdapterState::Active(tree),
-                None => AdapterState::Placeholder,
-            };
+    fn question(adapter_with_handlers: &mut AdapterWithHandlers<HeldTree>) {
+        if matches!(adapter_with_handlers.adapter.state, AdapterState::Inactive) {
+            adapter_with_handlers.adapter.state =
+                match adapter_with_handlers.activation.request_initial_tree() {
+                    Some(tree) => AdapterState::Active(tree),
+                    None => AdapterState::Placeholder,
+                };
         }
     }
 
@@ -368,19 +369,23 @@ mod tests {
 
     /// Whether the adapter holds anything.
     fn holds_tree(tree: &ProvidedTree<HeldTree>) -> bool {
-        tree.with(|provided| !matches!(provided.adapter.state, AdapterState::Inactive))
-            .expect("the adapter is free")
+        tree.with(|adapter_with_handlers| {
+            !matches!(adapter_with_handlers.adapter.state, AdapterState::Inactive)
+        })
+        .expect("the adapter is free")
     }
 
     /// The label the adapter's tree shows, if it holds one.
     fn shown(tree: &ProvidedTree<HeldTree>) -> Option<String> {
-        tree.with(|provided| match &provided.adapter.state {
-            AdapterState::Active(update) => update
-                .nodes
-                .first()
-                .and_then(|(_, node)| node.label().map(str::to_owned)),
-            AdapterState::Inactive | AdapterState::Placeholder => None,
-        })
+        tree.with(
+            |adapter_with_handlers| match &adapter_with_handlers.adapter.state {
+                AdapterState::Active(update) => update
+                    .nodes
+                    .first()
+                    .and_then(|(_, node)| node.label().map(str::to_owned)),
+                AdapterState::Inactive | AdapterState::Placeholder => None,
+            },
+        )
         .expect("the adapter is free")
     }
 
@@ -391,7 +396,7 @@ mod tests {
     /// tree).
     /// ```diff
     /// src/accessibility/provided_tree.rs
-    /// -            std::mem::take(&mut provided.adapter)
+    /// -            std::mem::take(&mut adapter_with_handlers.adapter)
     /// +            A::default()
     /// ```
     #[test]
@@ -414,7 +419,7 @@ mod tests {
             "an update posted before the root heard is not applied"
         );
         assert_eq!(
-            tree.with(|provided| provided.adapter.applied),
+            tree.with(|adapter_with_handlers| adapter_with_handlers.adapter.applied),
             Ok(0),
             "the adapter after the stop applied nothing"
         );
@@ -444,9 +449,9 @@ mod tests {
         tree.services_changed(false);
 
         let answered = tree
-            .with(|provided| {
-                question(provided);
-                !matches!(provided.adapter.state, AdapterState::Inactive)
+            .with(|adapter_with_handlers| {
+                question(adapter_with_handlers);
+                !matches!(adapter_with_handlers.adapter.state, AdapterState::Inactive)
             })
             .expect("the posted hover finds the adapter free");
         assert!(answered, "the hover is answered from a placeholder");
@@ -547,7 +552,9 @@ mod tests {
             }
             let reached = TOLD_TREE.with(|told| {
                 told.borrow().as_ref().map(|tree| {
-                    tree.with(|provided| !matches!(provided.adapter.state, AdapterState::Inactive))
+                    tree.with(|adapter_with_handlers| {
+                        !matches!(adapter_with_handlers.adapter.state, AdapterState::Inactive)
+                    })
                 })
             });
             log.lock()
@@ -567,17 +574,17 @@ mod tests {
     /// hears of it).
     /// ```diff
     /// src/accessibility/provided_tree.rs
-    ///              let Some(provided) = slot.as_mut() else {
+    ///              let Some(adapter_with_handlers) = slot.as_mut() else {
     /// +                self.stop_pending.store(false, Ordering::Release);
     /// ```
     #[test]
     fn a_stop_during_a_call_into_the_adapter_ends_the_tree_as_the_call_returns() {
         let (tree, shared, heard) = heard_tree();
         ask(&tree);
-        tree.with(|provided| {
+        tree.with(|adapter_with_handlers| {
             tree.services_changed(false);
             assert!(
-                !matches!(provided.adapter.state, AdapterState::Inactive),
+                !matches!(adapter_with_handlers.adapter.state, AdapterState::Inactive),
                 "not under the call"
             );
             assert_eq!(*heard.lock(), [true, true], "the root is not told yet");
@@ -600,14 +607,16 @@ mod tests {
         let log = Arc::clone(&actions);
         shared.set_action_listener(Arc::new(move |request| log.lock().push(request.action)));
         let inner = tree
-            .with(|provided| {
+            .with(|adapter_with_handlers| {
                 let inner = tree.with(|_| ());
-                provided.action.do_action(accesskit::ActionRequest {
-                    action: accesskit::Action::Click,
-                    target_tree: TreeId::ROOT,
-                    target_node: NodeId(1),
-                    data: None,
-                });
+                adapter_with_handlers
+                    .action
+                    .do_action(accesskit::ActionRequest {
+                        action: accesskit::Action::Click,
+                        target_tree: TreeId::ROOT,
+                        target_node: NodeId(1),
+                        data: None,
+                    });
                 inner
             })
             .expect("the outer call reaches the adapter");
@@ -621,7 +630,7 @@ mod tests {
     /// stop (the reader reads `Submit`).
     /// ```diff
     /// src/accessibility/provided_tree.rs
-    /// -            std::mem::take(&mut provided.adapter)
+    /// -            std::mem::take(&mut adapter_with_handlers.adapter)
     /// +            A::default()
     /// ```
     #[test]
@@ -641,7 +650,10 @@ mod tests {
             .publish(&update)
             .expect("a publish outside the activation is handed on");
         assert!(matches!(tree.apply(handed.take()), Ok(Some(()))));
-        assert_eq!(tree.with(|provided| provided.adapter.applied), Ok(1));
+        assert_eq!(
+            tree.with(|adapter_with_handlers| adapter_with_handlers.adapter.applied),
+            Ok(1)
+        );
     }
 
     /// A service that reads the screen once and leaves reads all of it: the

@@ -455,9 +455,9 @@ impl SceneOwner {
 
     /// Takes back what [`ReleasedContents::reclaim`] kept, up to the owner's
     /// caps; the rest is freed. Nothing it takes holds a value of the scene.
-    pub fn restock(&mut self, mut reclaimed: SpareStorage) {
-        self.scratch.spares.absorb(&mut reclaimed.versions);
-        let mut contents = reclaimed.contents;
+    pub fn restock(&mut self, mut spare_storage: SpareStorage) {
+        self.scratch.spares.absorb(&mut spare_storage.versions);
+        let mut contents = spare_storage.contents;
         let room = SPARE_CONTENTS
             .saturating_sub(self.spare_streams.len() + self.spare_layers.len())
             .min(contents.len());
@@ -475,7 +475,7 @@ impl SceneOwner {
         if self.content_bag.capacity() < contents.capacity() {
             self.content_bag = contents;
         }
-        let mut chunks = reclaimed.chunks;
+        let mut chunks = spare_storage.chunks;
         if self.spare_chunks.is_empty() {
             std::mem::swap(&mut self.spare_chunks, &mut chunks);
         } else {
@@ -743,7 +743,7 @@ impl SceneOwner {
         let mut ops = std::mem::take(&mut self.ops);
         #[cfg(feature = "testing")]
         self.lose_publishes(&mut ops);
-        let built = Patch::build(
+        let built_patch = Patch::build(
             &self.current,
             &self.slots,
             &mut self.scratch,
@@ -752,15 +752,15 @@ impl SceneOwner {
             planted,
             share,
         )
-        .and_then(|built| {
+        .and_then(|built_patch| {
             let seq = self
                 .mint
                 .next()
                 .map_err(|_| SceneError::VersionsExhausted)?;
-            Ok((built, seq))
+            Ok((built_patch, seq))
         });
-        let (built, seq) = match built {
-            Ok(built) => built,
+        let (built_patch, seq) = match built_patch {
+            Ok(built_patch) => built_patch,
             Err(error) => {
                 self.background = None;
                 self.slots.release_unused();
@@ -781,7 +781,7 @@ impl SceneOwner {
             damage,
             footprint,
             replaced: replaced_contents,
-        } = built;
+        } = built_patch;
         let id = SceneVersionId::new(self.lineage, seq);
         next.id = id;
         self.scratch.damage.applied(id);

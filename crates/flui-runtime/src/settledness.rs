@@ -96,8 +96,8 @@ impl UnsettledCauses {
     /// Says of the cause listed last that what asked for it was created at `site`, where a build
     /// keeps sites and one is known.
     pub(crate) fn asked_by(&mut self, site: CreationSite) {
-        if let (Some(listed), Some(at)) = (self.causes.last_mut(), site.location()) {
-            listed.cause.site = Some(SourceLocation::new(
+        if let (Some(listed_cause), Some(at)) = (self.causes.last_mut(), site.location()) {
+            listed_cause.cause.site = Some(SourceLocation::new(
                 at.file().to_owned(),
                 at.line(),
                 at.column(),
@@ -156,18 +156,18 @@ impl UnsettledCauses {
 
     /// The causes, in the order they were listed.
     pub fn causes(&self) -> impl ExactSizeIterator<Item = &UnsettledCause> + '_ {
-        self.causes.iter().map(|listed| &listed.cause)
+        self.causes.iter().map(|listed_cause| &listed_cause.cause)
     }
 
     /// The causes a turn at `instant` serves: the next turn's, and each deadline at or before it.
     pub(crate) fn due_by(&self, instant: Instant) -> impl Iterator<Item = &UnsettledCause> + '_ {
         self.causes
             .iter()
-            .filter(move |listed| match listed.due {
+            .filter(move |listed_cause| match listed_cause.due {
                 Some(due) => due <= instant,
-                None => listed.cause.cleared_by == ClearedBy::NextFrame,
+                None => listed_cause.cause.cleared_by == ClearedBy::NextFrame,
             })
-            .map(|listed| &listed.cause)
+            .map(|listed_cause| &listed_cause.cause)
     }
 
     fn push(&mut self, cause: UnsettledCause, due: Option<Instant>) {
@@ -259,15 +259,26 @@ mod tests {
     fn a_deadline_reports_whole_milliseconds_and_wakes_at_its_instant() {
         let at = Instant::now();
         let due = at + Duration::from_micros(1_999);
-        let mut unsettled = UnsettledCauses::new(at);
-        unsettled.deadline(UnsettledReason::Timer, None, due);
+        let mut unsettled_causes = UnsettledCauses::new(at);
+        unsettled_causes.deadline(UnsettledReason::Timer, None, due);
 
-        let timer = unsettled.causes().next().expect("the timer is listed");
+        let timer = unsettled_causes
+            .causes()
+            .next()
+            .expect("the timer is listed");
         assert_eq!(timer.cleared_by, ClearedBy::Deadline);
         assert_eq!(timer.due_in_ms, Some(1));
-        assert_eq!(unsettled.wake(), Some(due));
-        assert_eq!(unsettled.due_by(at).count(), 0, "not due at the gather");
-        assert_eq!(unsettled.due_by(due).count(), 1, "due at its instant");
+        assert_eq!(unsettled_causes.wake(), Some(due));
+        assert_eq!(
+            unsettled_causes.due_by(at).count(),
+            0,
+            "not due at the gather"
+        );
+        assert_eq!(
+            unsettled_causes.due_by(due).count(),
+            1,
+            "due at its instant"
+        );
 
         // A deadline further than the report's milliseconds can count reports the most.
         let beyond = at + Duration::from_secs(u64::MAX / 1_000 + 1);

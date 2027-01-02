@@ -928,7 +928,7 @@ fn a_release_counts_only_the_requests_it_answered() {
     camera.captures.answer_next(Answer::abandon());
     let hold = camera.captures.hold();
     let delayed = land(handle.capture(1));
-    let abandoned = land(handle.capture(2));
+    let abandoned_reasons = land(handle.capture(2));
     let unexpected = land(handle.capture(3));
     assert_eq!(
         hold.release(),
@@ -938,7 +938,7 @@ fn a_release_counts_only_the_requests_it_answered() {
     let _ = host.pump(Duration::from_millis(10));
     assert_eq!(taken(&delayed), Some(Ok(Ok(vec![1]))));
     assert_eq!(
-        taken(&abandoned),
+        taken(&abandoned_reasons),
         Some(Err(AbandonedReason::ProviderDropped))
     );
     assert_eq!(
@@ -2057,7 +2057,7 @@ fn a_scripts_observer_hears_every_answer_however_it_is_given() {
     let standing = land(handle.capture(3));
     let hold = camera.captures.hold();
     let released = land(handle.capture(4));
-    let abandoned = land(handle.capture(5));
+    let abandoned_reasons = land(handle.capture(5));
     assert!(camera.captures.release_oldest(Ok(vec![])));
     assert_eq!(camera.captures.abandon_held(), 1);
     assert_eq!(
@@ -2081,7 +2081,7 @@ fn a_scripts_observer_hears_every_answer_however_it_is_given() {
         assert!(taken(slot).is_some(), "every answered request settled");
     }
     assert_eq!(
-        taken(&abandoned),
+        taken(&abandoned_reasons),
         Some(Err(AbandonedReason::ProviderDropped))
     );
     scenario.verify().expect("every request was answered");

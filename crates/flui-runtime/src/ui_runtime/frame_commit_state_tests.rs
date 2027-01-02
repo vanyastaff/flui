@@ -1451,8 +1451,8 @@ fn input_a_panic_left_held_replays_at_the_next_commit() {
     });
     let second = queue_frame(&ui_runtime, &mut sink);
 
-    let settled = flui_foundation::panic::catch(|| settle(&mut ui_runtime, first));
-    assert!(settled.is_err(), "the press's panic resumes");
+    let settle_outcome = flui_foundation::panic::catch(|| settle(&mut ui_runtime, first));
+    assert!(settle_outcome.is_err(), "the press's panic resumes");
     assert_eq!(ups.get(), 0);
     assert_eq!(held_pointer_count(&ui_runtime), 1, "the release is kept");
 

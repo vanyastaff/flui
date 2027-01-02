@@ -974,9 +974,9 @@ fn a_retained_scene_is_a_fresh_one_after_random_edits() {
                 owed += 1;
                 assert!(owed < 4, "{after}: every frame owes another");
             }
-            let shown = SceneSummary::read(&retained.scene, &retained.owner);
+            let scene_summary = SceneSummary::read(&retained.scene, &retained.owner);
             assert_eq!(
-                shown, fresh,
+                scene_summary, fresh,
                 "{after}: the retained scene is not a fresh one of {:#?}",
                 retained.model.items,
             );
@@ -987,7 +987,7 @@ fn a_retained_scene_is_a_fresh_one_after_random_edits() {
                 .filter(|&&item| matches!(retained.model.items[item].kind, Kind::Boundary))
                 .count();
             boundaries += mounted;
-            hidden += mounted - shown.records;
+            hidden += mounted - scene_summary.records;
             for _ in 0..=retained.model.rng.next(3) {
                 retained.edit();
             }

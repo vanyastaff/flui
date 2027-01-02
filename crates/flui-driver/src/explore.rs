@@ -433,11 +433,11 @@ impl<'a> Explore<'a> {
             taken: 0,
             launches: 0,
             rounds: 0,
-            repeated: Vec::new(),
+            repeated_loops: Vec::new(),
             unread_heap: None,
             ways_back: 0,
             met: VecDeque::new(),
-            found: Vec::new(),
+            found_defects: Vec::new(),
             shortened: Duration::ZERO,
             defects: Defects::with(self.larger_text),
         };
@@ -469,7 +469,7 @@ impl<'a> Explore<'a> {
                 }
             }),
             (Some(_), _) if self.interrupt.is_raised() => Some(run::interrupted().to_string()),
-            (Some(error), _) if search.found.is_empty() => return Err(error),
+            (Some(error), _) if search.found_defects.is_empty() => return Err(error),
             (cut_short, _) => cut_short.map(|error| error.to_string()),
         };
         let cut_short = cut_short.or_else(|| {
@@ -497,10 +497,10 @@ impl<'a> Explore<'a> {
             places: search.places.into_iter().map(|place| place.0).collect(),
             silent: search.silent,
             refused: search.given.into_values().flatten().collect(),
-            repeated: search.repeated,
+            repeated: search.repeated_loops,
             unread_heap: search.unread_heap,
             ways_back: search.ways_back,
-            found: search.found,
+            found: search.found_defects,
             audits: defects.audits,
             audits_at_larger_text: defects.at_larger_text,
             defects: defects.found,
@@ -520,7 +520,9 @@ impl<'a> Explore<'a> {
 
     /// Whether the exploration has done or found all it may.
     fn is_over(&self, search: &Search, began: Instant) -> bool {
-        search.taken >= self.steps || search.found.len() >= self.failures || self.is_late(began)
+        search.taken >= self.steps
+            || search.found_defects.len() >= self.failures
+            || self.is_late(began)
     }
 
     /// Whether the time of the search is over.
@@ -551,7 +553,7 @@ impl<'a> Explore<'a> {
             );
         }
         search.places.append(&mut run.take_places());
-        let mut here = run.shown(&self.mix);
+        let mut here = run.window_view(&self.mix);
         search.map.opened(&here);
         let mut path = rounds::Path::default();
         match self.audit(search, &mut run, here, &mut path, began)? {
@@ -685,7 +687,7 @@ impl<'a> Explore<'a> {
                         ran: does_something,
                         step: &step,
                     };
-                    let there = run.shown(&self.mix);
+                    let there = run.window_view(&self.mix);
                     let was_worth_it = if is_awaited {
                         search.map.done(&here, what, &outcome, &there)
                     } else {
@@ -699,7 +701,7 @@ impl<'a> Explore<'a> {
                     if is_awaited {
                         search.map.missed(&here, what);
                     }
-                    let there = run.shown(&self.mix);
+                    let there = run.window_view(&self.mix);
                     // It may have changed by itself while the step waited.
                     is_unaudited |= there.place() != here.place();
                     here = there;
@@ -724,7 +726,7 @@ impl<'a> Explore<'a> {
             if let Came::Missed(Some(violation)) = came {
                 search.come_upon(FailureRecord::after(path, violation));
             } else if !matches!(came, Came::Left) {
-                let there = run.shown(&self.mix);
+                let there = run.window_view(&self.mix);
                 self.audit(search, &mut run, there, &mut path, began)?;
             }
         }
@@ -832,7 +834,7 @@ impl<'a> Explore<'a> {
         if !matches!(came, Came::Taken { .. }) || run.window() != window {
             return Ok(None);
         }
-        let there = run.shown(&self.mix);
+        let there = run.window_view(&self.mix);
         if there.in_view != here.in_view {
             // The text of another size left a trace: a way that leads on from here leads by it.
             path.steps = at_scale;
@@ -876,7 +878,7 @@ impl<'a> Explore<'a> {
             let share = u32::try_from(ways).unwrap_or(u32::MAX);
             let time = ends.saturating_duration_since(Instant::now()) / share;
             let until = Instant::now().checked_add(time);
-            let allowed = ShrinkBudget {
+            let shrink_budget = ShrinkBudget {
                 runs: runs.div_ceil(share),
                 until,
             };
@@ -892,26 +894,26 @@ impl<'a> Explore<'a> {
                 tell(&mut self.watched, progress);
                 let mut shown = false;
                 let mut audit = |run: &mut RunningApp<'_, '_>| {
-                    let here = run.shown(&mix);
+                    let here = run.window_view(&mix);
                     shown = defects.look(&rules, run, &here, steps, Some(nth))?;
                     Ok(())
                 };
-                let taken = self.take_steps(steps, until, &mut audit);
-                let mut taken = taken.map_err(Stop::Broke)?.ok_or(Stop::Spent)?;
-                if let Some(violation) = taken.violation.take()
-                    && !taken.is_barred
+                let steps_outcome = self.take_steps(steps, until, &mut audit);
+                let mut steps_outcome = steps_outcome.map_err(Stop::Broke)?.ok_or(Stop::Spent)?;
+                if let Some(violation) = steps_outcome.violation.take()
+                    && !steps_outcome.is_barred
                 {
                     met.push(FailureRecord {
                         violation,
-                        path: steps[..taken.steps.length].to_vec(),
-                        idle: taken.steps.idle.clone(),
-                        given: taken.given,
+                        path: steps[..steps_outcome.steps.length].to_vec(),
+                        idle: steps_outcome.steps.idle.clone(),
+                        given: steps_outcome.given,
                         guess: None,
                     });
                 }
-                Ok(shown.then_some(taken.steps))
+                Ok(shown.then_some(steps_outcome.steps))
             };
-            let shrunk = shrink::shrink(steps, guess, allowed, shows);
+            let shrunk = shrink::shrink(steps, guess, shrink_budget, shows);
             runs -= shrunk.runs;
             broke = shrunk.broke;
         }
@@ -991,7 +993,7 @@ impl<'a> Explore<'a> {
                 search.come_upon(FailureRecord::after(path, violation));
                 return Ok(());
             }
-            if came.is_some() || run.shown(&self.mix).state != round.state {
+            if came.is_some() || run.window_view(&self.mix).state != round.state {
                 if here.is_some() {
                     rounds.push_front(round);
                 }
@@ -1000,7 +1002,7 @@ impl<'a> Explore<'a> {
             // A window left open over one like it shows the same, and is no way back.
             let windows = run.windows();
             let is_back = |run: &RunningApp<'_, '_>| {
-                run.windows() == windows && run.shown(&self.mix).state == round.state
+                run.windows() == windows && run.window_view(&self.mix).state == round.state
             };
             let watched = &mut self.watched;
             let went = rounds::go(&mut run, &round.steps, &mut path, until, is_back, || {
@@ -1012,7 +1014,7 @@ impl<'a> Explore<'a> {
                 Went::Round(heap) => {
                     here = Some(round.state);
                     if heap.len() > 1 {
-                        search.repeated.push(RepeatedLoop {
+                        search.repeated_loops.push(RepeatedLoop {
                             growth: rounds::growth_of(&heap),
                             way: round.way,
                             round: round.steps,
@@ -1036,16 +1038,16 @@ impl<'a> Explore<'a> {
 
     /// Answer the failures come upon as they were, where the app cannot be run any more to shorten them.
     fn keep_all(&self, search: &mut Search) {
-        while search.found.len() < self.failures
+        while search.found_defects.len() < self.failures
             && let Some(failed) = search.met.pop_front()
         {
-            search.found.push(failed.as_it_was(self.patience));
+            search.found_defects.push(failed.as_it_was(self.patience));
         }
     }
 
     /// Shorten the failures come upon, as many as are looked for. Shortening one may come upon another.
     fn shorten_all(&mut self, search: &mut Search) -> Result<()> {
-        while search.found.len() < self.failures
+        while search.found_defects.len() < self.failures
             && let Some(failed) = search.met.pop_front()
         {
             self.shorten(failed, search)?;
@@ -1056,24 +1058,24 @@ impl<'a> Explore<'a> {
     /// Find the fewest steps of `failed` that fail as it did. It is found though the app cannot be run
     /// any more, as short as it was made until then.
     fn shorten(&mut self, failed: FailureRecord, search: &mut Search) -> Result<()> {
-        let mut found = failed.as_it_was(self.patience);
+        let mut found_defect = failed.as_it_was(self.patience);
         let began = Instant::now();
         let once = |spent: Duration| began.checked_add(spent);
         // A third of the time is kept to see how what is left of the steps fails.
         let until = self.shortening.and_then(|all| once(all / 3 * 2));
         let over = self.shortening.and_then(once);
-        let allowed = ShrinkBudget {
+        let shrink_budget = ShrinkBudget {
             runs: self.runs,
             until,
         };
         let mut others = Vec::new();
         let mut progress = search.progress();
         progress.failures += 1;
-        progress.shortening = Some(found.steps.len());
+        progress.shortening = Some(found_defect.steps.len());
         // What the list held came to when it last failed: another is only tried while it is no longer than that.
         let mut latest = None;
         let mut fails = |steps: &[Step]| -> std::result::Result<Option<Failing>, Stop<Error>> {
-            let came = self.run_again(&found.violation, steps, until, &mut others);
+            let came = self.run_again(&found_defect.violation, steps, until, &mut others);
             let came = came.map_err(Stop::Broke)?;
             if let Rerun::Failed(failing, ..) = &came {
                 progress.shortening = progress.shortening.min(Some(failing.length));
@@ -1088,15 +1090,20 @@ impl<'a> Explore<'a> {
                 Rerun::CutOff => Err(Stop::Spent),
             }
         };
-        let shrunk = shrink::shrink(found.steps.clone(), failed.guess, allowed, &mut fails);
+        let shrunk = shrink::shrink(
+            found_defect.steps.clone(),
+            failed.guess,
+            shrink_budget,
+            &mut fails,
+        );
         let mut broke = shrunk.broke;
-        while broke.is_none() && found.again.runs < AGAIN {
-            match self.run_again(&found.violation, &shrunk.list, over, &mut others) {
+        while broke.is_none() && found_defect.again.runs < AGAIN {
+            match self.run_again(&found_defect.violation, &shrunk.list, over, &mut others) {
                 Ok(Rerun::CutOff) => break,
-                Ok(Rerun::Otherwise) => found.again.runs += 1,
+                Ok(Rerun::Otherwise) => found_defect.again.runs += 1,
                 Ok(Rerun::Failed(failing, given, met)) => {
-                    found.again.runs += 1;
-                    found.again.failed += 1;
+                    found_defect.again.runs += 1;
+                    found_defect.again.failed += 1;
                     // One that failed before its last step says nothing of the rest.
                     if failing.length == shrunk.list.len() {
                         latest = Some((failing.idle, given, met));
@@ -1106,12 +1113,16 @@ impl<'a> Explore<'a> {
             }
         }
         if let Some((idle, given, violation)) = latest {
-            (found.idle, found.given, found.violation) = (idle, given, violation);
+            (
+                found_defect.idle,
+                found_defect.given,
+                found_defect.violation,
+            ) = (idle, given, violation);
         }
-        found.steps = shrunk.list;
-        found.runs = shrunk.runs;
-        found.is_minimal = shrunk.is_minimal;
-        search.found.push(found);
+        found_defect.steps = shrunk.list;
+        found_defect.runs = shrunk.runs;
+        found_defect.is_minimal = shrunk.is_minimal;
+        search.found_defects.push(found_defect);
         for other in others {
             search.meet(other);
         }
@@ -1128,20 +1139,20 @@ impl<'a> Explore<'a> {
         until: Option<Instant>,
         others: &mut Vec<FailureRecord>,
     ) -> Result<Rerun> {
-        let Some(taken) = self.take_steps(steps, until, &mut |_| Ok(()))? else {
+        let Some(steps_outcome) = self.take_steps(steps, until, &mut |_| Ok(()))? else {
             return Ok(Rerun::CutOff);
         };
-        let Some(met) = taken.violation.filter(|_| !taken.is_barred) else {
+        let Some(met) = steps_outcome.violation.filter(|_| !steps_outcome.is_barred) else {
             return Ok(Rerun::Otherwise);
         };
         if met.is_like(violation) {
-            return Ok(Rerun::Failed(taken.steps, taken.given, met));
+            return Ok(Rerun::Failed(steps_outcome.steps, steps_outcome.given, met));
         }
         others.push(FailureRecord {
             violation: met,
-            path: steps[..taken.steps.length].to_vec(),
-            idle: taken.steps.idle,
-            given: taken.given,
+            path: steps[..steps_outcome.steps.length].to_vec(),
+            idle: steps_outcome.steps.idle,
+            given: steps_outcome.given,
             guess: None,
         });
         Ok(Rerun::Otherwise)
@@ -1186,41 +1197,41 @@ impl<'a> Explore<'a> {
             return Ok(None);
         }
         let driver = self.started()?;
-        let mut taken = StepsOutcome::default();
+        let mut steps_outcome = StepsOutcome::default();
         let mut run = match RunningApp::open(driver, self.patience, &self.conditions)? {
             StartOutcome::Run(run) => run,
             StartOutcome::Wrong(violation) => {
-                taken.violation = Some(violation);
-                return Ok(Some(taken));
+                steps_outcome.violation = Some(violation);
+                return Ok(Some(steps_outcome));
             }
         };
         for (at, step) in steps.iter().enumerate() {
             if is_late() {
                 return Ok(None);
             }
-            taken.steps.length = at + 1;
+            steps_outcome.steps.length = at + 1;
             let came = run.take(step, at + 1 == steps.len())?;
             let values = run.take_values();
             if !values.is_empty() {
-                taken.given.insert(at, values);
+                steps_outcome.given.insert(at, values);
             }
             if matches!(came, Came::Barred | Came::Missed(_) | Came::Refused) {
-                taken.steps.idle.push(at);
+                steps_outcome.steps.idle.push(at);
             }
             match came {
-                Came::Barred => taken.is_barred = true,
+                Came::Barred => steps_outcome.is_barred = true,
                 Came::Missed(None) | Came::Refused | Came::Taken { .. } => {}
-                Came::Left => return Ok(Some(taken)),
+                Came::Left => return Ok(Some(steps_outcome)),
                 Came::Wrong(violation) | Came::Missed(Some(violation)) => {
-                    taken.violation = Some(violation);
-                    return Ok(Some(taken));
+                    steps_outcome.violation = Some(violation);
+                    return Ok(Some(steps_outcome));
                 }
             }
         }
-        if !taken.is_barred {
+        if !steps_outcome.is_barred {
             arrived(&mut run)?;
         }
-        Ok(Some(taken))
+        Ok(Some(steps_outcome))
     }
 }
 
@@ -1295,13 +1306,13 @@ struct Search {
     launches: u32,
     /// How often a way that leads back was gone.
     rounds: u32,
-    repeated: Vec<RepeatedLoop>,
+    repeated_loops: Vec<RepeatedLoop>,
     unread_heap: Option<String>,
     /// How many ways back were known as the repeating began.
     ways_back: usize,
     /// The failures come upon and not shortened yet, each once.
     met: VecDeque<FailureRecord>,
-    found: Vec<FoundDefect>,
+    found_defects: Vec<FoundDefect>,
     /// What of the clock was spent on shortening failures.
     shortened: Duration,
     /// What is wrong with the screens it came by.
@@ -1316,7 +1327,7 @@ impl Search {
             launches: self.launches,
             screens: self.map.screens(),
             places: self.places.len(),
-            failures: self.found.len() + self.met.len(),
+            failures: self.found_defects.len() + self.met.len(),
             rounds: self.rounds,
             shortening: None,
             ways: None,
@@ -1343,8 +1354,8 @@ impl Search {
 
     /// The exploration came upon `failed`.
     fn come_upon(&mut self, failed: FailureRecord) {
-        let mut found = self.found.iter_mut();
-        match found.find(|found| found.violation.is_like(&failed.violation)) {
+        let mut found_defects = self.found_defects.iter_mut();
+        match found_defects.find(|found_defect| found_defect.violation.is_like(&failed.violation)) {
             Some(known) => known.times += 1,
             None => self.meet(failed),
         }
@@ -1352,7 +1363,10 @@ impl Search {
 
     /// Keep `failed` to be shortened, unless it is known.
     fn meet(&mut self, failed: FailureRecord) {
-        let known = self.found.iter().map(|found| &found.violation);
+        let known = self
+            .found_defects
+            .iter()
+            .map(|found_defect| &found_defect.violation);
         let mut known = known.chain(self.met.iter().map(|met| &met.violation));
         if !known.any(|violation| violation.is_like(&failed.violation)) {
             self.met.push_back(failed);
@@ -1436,7 +1450,7 @@ fn aim(
     let gesture = match &offer.act {
         OfferedAction::Press(chord) => return Ok(Some(Step::press(*chord))),
         OfferedAction::Gesture(gesture) => gesture.clone(),
-        OfferedAction::Command { nth, given, .. } => {
+        OfferedAction::Command { nth, argument, .. } => {
             let node = shown(run, element);
             let Some((node, label)) = node.and_then(|node| Some((node, node.commands.get(*nth)?)))
             else {
@@ -1445,19 +1459,19 @@ fn aim(
             let takes = arguments_of(node, (ActionName::Command, Some(label)));
             Gesture::Command {
                 label: label.clone(),
-                given: given
+                given: argument
                     .as_ref()
-                    .map_or_default(|given| draw(rng, takes, given)),
+                    .map_or_default(|argument| draw(rng, takes, argument)),
             }
         }
-        OfferedAction::Action { action, given } => {
+        OfferedAction::Action { action, argument } => {
             let Some(node) = shown(run, element) else {
                 return Ok(None);
             };
             let takes = arguments_of(node, (*action, None));
             Gesture::Action {
                 action: *action,
-                given: draw(rng, takes, given),
+                given: draw(rng, takes, argument),
             }
         }
         OfferedAction::DragToAnother => {
@@ -1481,13 +1495,14 @@ fn shown<'r>(run: &'r RunningApp<'_, '_>, element: ElementId) -> Option<&'r Node
     nodes.find(|node| node.id == element)
 }
 
-/// `given`, and each other argument that is taken half of the time as it is filled and otherwise at one of its
-/// samples: what goes wrong for one value alone is found by the first, what does for two by the others.
-fn draw(rng: &mut Rng, takes: &[ArgumentForm], given: &SampleArgument) -> Samples {
+/// `argument`, and each other argument that is taken half of the time as it is filled and otherwise
+/// at one of its samples: what goes wrong for one value alone is found by the first, what does for
+/// two by the others.
+fn draw(rng: &mut Rng, takes: &[ArgumentForm], argument: &SampleArgument) -> Samples {
     let mut drawn = Samples::new();
     for form in takes {
-        let sample = if form.name == given.name {
-            Some(given.sample)
+        let sample = if form.name == argument.name {
+            Some(argument.sample)
         } else if rng.bool() {
             let samples = Sample::all_of(form);
             rng.choice(samples)
@@ -1625,15 +1640,15 @@ impl fmt::Display for Exploration {
             self.screens,
             self.places.len(),
         )?;
-        for found in &self.found {
-            write!(f, "\n{found}")?;
+        for found_defect in &self.found {
+            write!(f, "\n{found_defect}")?;
         }
-        for repeated in self
+        for repeated_loop in self
             .repeated
             .iter()
-            .filter(|repeated| repeated.keeps().is_some())
+            .filter(|repeated_loop| repeated_loop.keeps().is_some())
         {
-            write!(f, "\n{repeated}")?;
+            write!(f, "\n{repeated_loop}")?;
         }
         if let Some(why) = &self.unread_heap {
             write!(f, "\nwhat stays on the heap is not known: {why}")?;
@@ -1865,13 +1880,13 @@ mod tests {
             ArgumentForm::new("size", ArgumentKind::Variant { names }, "Small".into()),
         ];
         for tried in &takes {
-            let given = SampleArgument {
+            let argument = SampleArgument {
                 name: tried.name.to_string(),
                 sample: Sample::MIDDLE,
             };
             let mut together = 0;
             for seed in 0..200 {
-                let drawn = draw(&mut Rng::with_seed(seed), &takes, &given);
+                let drawn = draw(&mut Rng::with_seed(seed), &takes, &argument);
                 together += usize::from(drawn.len() == takes.len());
                 for form in &takes {
                     let Some(sample) = drawn.get(&*form.name) else {
@@ -1887,7 +1902,7 @@ mod tests {
 
     /// The body of the test written of an app that ended after `steps`.
     fn written(steps: Vec<Step>, idle: Vec<usize>) -> Vec<String> {
-        let found = FoundDefect {
+        let found_defect = FoundDefect {
             violation: Violation::Ended {
                 exit: None,
                 message: "gone".to_owned(),
@@ -1902,7 +1917,7 @@ mod tests {
             times: 1,
             patience: Duration::from_millis(5),
         };
-        let test = found.to_test(&CodegenOptions::new("it_ends", "launch()"));
+        let test = found_defect.to_test(&CodegenOptions::new("it_ends", "launch()"));
         let test = test.expect("a test");
         let body = test.lines().skip_while(|line| !line.contains("launch()"));
         body.skip(1)

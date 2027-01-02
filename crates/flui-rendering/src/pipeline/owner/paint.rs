@@ -550,22 +550,22 @@ impl PipelineOwner {
         let placed_of = |staged: &StagedScene, id: RenderId| match staged.records.get(&id) {
             // Left out after it was served: nothing slots it.
             Some(None) => None,
-            Some(Some(RefreshOutcome::Repainted(record))) => Some(record.placed),
-            Some(Some(RefreshOutcome::Patched { placed, .. })) => Some(*placed),
-            None => staged
-                .placed
-                .get(&id)
-                .copied()
-                .or_else(|| self.boundary_records.get(&id).map(|record| record.placed)),
+            Some(Some(RefreshOutcome::Repainted(record))) => Some(record.slot_placement),
+            Some(Some(RefreshOutcome::Patched { slot_placement, .. })) => Some(*slot_placement),
+            None => staged.slot_placements.get(&id).copied().or_else(|| {
+                self.boundary_records
+                    .get(&id)
+                    .map(|record| record.slot_placement)
+            }),
         };
         let mut settled = false;
         let mut at = id;
-        while let Some(placed) = placed_of(staged, at) {
-            if placed.clipped && !settled {
+        while let Some(slot_placement) = placed_of(staged, at) {
+            if slot_placement.clipped && !settled {
                 settled = true;
-                repaint_next.push(placed.parent.unwrap_or(root_id));
+                repaint_next.push(slot_placement.parent.unwrap_or(root_id));
             }
-            let Some(parent) = placed.parent else {
+            let Some(parent) = slot_placement.parent else {
                 break;
             };
             staged.reach_stale.push(parent);
@@ -586,14 +586,14 @@ impl PipelineOwner {
             let mut parent = self
                 .boundary_records
                 .get(&queued.id)
-                .and_then(|record| record.placed.parent);
+                .and_then(|record| record.slot_placement.parent);
             while let Some(id) = parent
                 && composer.work.unsettled.insert(id)
             {
                 parent = self
                     .boundary_records
                     .get(&id)
-                    .and_then(|record| record.placed.parent);
+                    .and_then(|record| record.slot_placement.parent);
             }
         }
     }
@@ -669,7 +669,7 @@ impl PipelineOwner {
                 // reaches `id` no further than the first clean boundary.
                 return Way::Unsettled;
             };
-            let parent = record.placed.parent;
+            let parent = record.slot_placement.parent;
             if parent.map_or(inputs.frame_dirty, |parent| inputs.repaints(parent)) {
                 return if nested { Way::Unsettled } else { Way::Slot };
             }
@@ -691,10 +691,10 @@ impl PipelineOwner {
     ) -> bool {
         let mut at = Some(id);
         while let Some(boundary) = at {
-            let Some(placed) = self.placed_of(composer, boundary, inputs) else {
+            let Some(slot_placement) = self.placed_of(composer, boundary, inputs) else {
                 return false;
             };
-            at = placed.parent;
+            at = slot_placement.parent;
         }
         true
     }
@@ -714,10 +714,13 @@ impl PipelineOwner {
     ) -> Option<SlotPlacement> {
         composer.staged_placed(id).or_else(|| {
             let record = self.boundary_records.get(&id)?;
-            let painted_again = record.placed.parent.map_or(inputs.frame_dirty, |parent| {
-                inputs.repaints(parent) || composer.repainted(parent)
-            });
-            (!painted_again || composer.slots(record.node)).then_some(record.placed)
+            let painted_again = record
+                .slot_placement
+                .parent
+                .map_or(inputs.frame_dirty, |parent| {
+                    inputs.repaints(parent) || composer.repainted(parent)
+                });
+            (!painted_again || composer.slots(record.node)).then_some(record.slot_placement)
         })
     }
 
@@ -734,23 +737,23 @@ impl PipelineOwner {
         let mut chain: SmallVec<[SlotPlacement; 8]> = SmallVec::new();
         let mut at = Some(id);
         while let Some(current) = at {
-            let placed = self.placed_of(composer, current, inputs)?;
-            chain.push(placed);
-            if placed.slot_anchor.is_some() {
+            let slot_placement = self.placed_of(composer, current, inputs)?;
+            chain.push(slot_placement);
+            if slot_placement.slot_anchor.is_some() {
                 break;
             }
-            at = placed.parent;
+            at = slot_placement.parent;
         }
         // Outermost first: the frame that reaches the slot of the innermost.
         let mut frame: Option<AnchorFrame> = None;
-        for (depth, placed) in chain.iter().enumerate().rev() {
-            let at_slot = placed
+        for (depth, slot_placement) in chain.iter().enumerate().rev() {
+            let at_slot = slot_placement
                 .slot_anchor
-                .or_else(|| frame.map(|anchor| anchor.moved(placed.space)));
+                .or_else(|| frame.map(|anchor| anchor.moved(slot_placement.space)));
             if depth == 0 {
                 return at_slot;
             }
-            frame = at_slot.map(|anchor| anchor.rebased(placed.placement));
+            frame = at_slot.map(|anchor| anchor.rebased(slot_placement.placement));
         }
         None
     }
@@ -779,7 +782,9 @@ impl PipelineOwner {
         }
         let placement = self
             .placed_of(composer, id, inputs)
-            .map_or(record.placed.placement, |placed| placed.placement);
+            .map_or(record.slot_placement.placement, |slot_placement| {
+                slot_placement.placement
+            });
         let region_anchor = self
             .inherited_anchor(composer, id, inputs)
             .map(|anchor| anchor.rebased(placement));
@@ -844,8 +849,9 @@ impl PipelineOwner {
             }
             NodeStep::Records(owed) => owed,
         };
-        let recorded = self.record_node(composer, node_id, render_node, site, RecordedFor::Paint);
-        let Some(recorded) = recorded else {
+        let recorded_fragment =
+            self.record_node(composer, node_id, render_node, site, RecordedFor::Paint);
+        let Some(recorded_fragment) = recorded_fragment else {
             let fill = self.paint_hole(composer, node_id, render_node, site.origin, children);
             return WalkReport::of(fill, cull).painted_only();
         };
@@ -855,7 +861,7 @@ impl PipelineOwner {
             own,
             read_anchor,
             inside,
-        } = recorded;
+        } = recorded_fragment;
         let mut standing = Standing::from(inside);
         // Where the fragment stood outside each moved space open now.
         let mut stood: SmallVec<[Standing; 1]> = SmallVec::new();
@@ -950,7 +956,7 @@ impl PipelineOwner {
                 if let Some(blocks) = &mut blocks
                     && offset_override.is_none()
                     && let Some(block) = blocks.starting_at(index, &slots)
-                    && let Some(walked) = self.step_over(
+                    && let Some(report) = self.step_over(
                         composer,
                         render_node,
                         blocks,
@@ -966,7 +972,7 @@ impl PipelineOwner {
                         block.clone(),
                     );
                     painted_children.paint_run(block.clone());
-                    reach.add_child(walked);
+                    reach.add_child(report);
                     next = block.end;
                     continue;
                 }
@@ -1171,7 +1177,7 @@ impl PipelineOwner {
         origin: Offset,
         cull: Cull,
     ) -> Option<WalkReport> {
-        let BlockLook::Hidden { walked, ask } = blocks.look(block.start, origin, cull) else {
+        let BlockLook::Hidden { report, ask } = blocks.look(block.start, origin, cull) else {
             return None;
         };
         if ask {
@@ -1188,7 +1194,7 @@ impl PipelineOwner {
         }
         // Seals the parent's open run.
         composer.mark();
-        Some(walked)
+        Some(report)
     }
 
     /// Paints the child `child_id` into the content the composer is building, or leaves it
@@ -1216,9 +1222,9 @@ impl PipelineOwner {
             self.look(composer, child_id, child_node, site, inputs)
         };
         match look {
-            Look::Hidden(walked) => {
+            Look::Hidden(report) => {
                 composer.work.reach.stretches.forget(child_id);
-                return walked;
+                return report;
             }
             // A chunk is kept unread by the flags of the node that drew it, and
             // these are spent: every run below is compared.
@@ -1251,19 +1257,19 @@ impl PipelineOwner {
         site: PaintSite,
         inputs: &PaintInputs<'_>,
     ) -> WalkReport {
-        if let Some(walked) = self.adopt_part(composer, child_id, site) {
-            return walked;
+        if let Some(report) = self.adopt_part(composer, child_id, site) {
+            return report;
         }
         let PaintSite { around, .. } = site;
         let spot = Spot::from(site);
         let left = composer.work.reach.stretches.left_in(around, child_id);
         if let Some((before, left, Some(stood))) = &left
-            && stood.records_alike(&spot, left.walked.reach, left.len.children > 0)
+            && stood.records_alike(&spot, left.report.reach, left.len.children > 0)
             && !child_node.owes_paint_work()
-            && !(left.walked.follows_scroll && stood.is_scrolled(&spot))
+            && !(left.report.follows_scroll && stood.is_scrolled(&spot))
             && composer.take_over(self, child_id, left, before.at, around.now)
         {
-            return left.walked;
+            return left.report;
         }
         let begins = (composer.place_now(), composer.open_visit());
         let site = PaintSite {
@@ -1274,9 +1280,9 @@ impl PipelineOwner {
             },
             ..site
         };
-        let walked = self.paint_subtree(composer, child_id, site, inputs);
-        composer.keep_stretch(child_id, spot, begins, around, walked);
-        walked
+        let report = self.paint_subtree(composer, child_id, site, inputs);
+        composer.keep_stretch(child_id, spot, begins, around, report);
+        report
     }
 
     /// Room for the list of children `node_id` paints, as long as its last one.
@@ -1422,12 +1428,12 @@ impl PipelineOwner {
                         Offset::ZERO
                     }
                 },
-                |record| record.placed.placement,
+                |record| record.slot_placement.placement,
             )
         };
         // A place in a moved space comes back within its rounding: the scene is not told of that.
         let placement = committed
-            .map(|record| record.placed.placement)
+            .map(|record| record.slot_placement.placement)
             .filter(|&before| stands_at(before, placement))
             .unwrap_or(placement);
         let region_anchor = anchor.map(|frame| frame.rebased(placement));
@@ -1451,7 +1457,7 @@ impl PipelineOwner {
                         || composer.work.unsettled.contains(&child_id)
                             && reach_at(record.reach).hidden_by(cull)
                 });
-            let refreshed = self.refresh_boundary(
+            let refresh_outcome = self.refresh_boundary(
                 composer,
                 child_id,
                 committed,
@@ -1459,12 +1465,12 @@ impl PipelineOwner {
                 unsettled,
                 inputs,
             );
-            let node = match &refreshed {
+            let node = match &refresh_outcome {
                 Some(RefreshOutcome::Repainted(fresh)) => Some(fresh.node),
                 Some(RefreshOutcome::Patched { .. }) | None => committed.map(|record| record.node),
             };
-            if let Some(refreshed) = refreshed {
-                composer.stage_record(child_id, refreshed);
+            if let Some(refresh_outcome) = refresh_outcome {
+                composer.stage_record(child_id, refresh_outcome);
             }
             node
         };
@@ -1484,7 +1490,7 @@ impl PipelineOwner {
             // served boundary has a node; one without stays out of the scene.
             return left_out;
         };
-        let placed = SlotPlacement {
+        let slot_placement = SlotPlacement {
             origin,
             offset_override,
             // A capture stores the frame only when the anchor is a node of the
@@ -1496,14 +1502,15 @@ impl PipelineOwner {
             placement,
             clipped: cull != Cull::Open,
         };
-        let slotted = composer.slot(child_id, node);
-        let before = committed.filter(|record| record.node == node && slotted == SlotOutcome::Once);
-        if slotted != SlotOutcome::StandsElsewhere {
-            if before.is_none_or(|record| record.placed.placement != placement) {
+        let slot_outcome = composer.slot(child_id, node);
+        let before =
+            committed.filter(|record| record.node == node && slot_outcome == SlotOutcome::Once);
+        if slot_outcome != SlotOutcome::StandsElsewhere {
+            if before.is_none_or(|record| record.slot_placement.placement != placement) {
                 composer.place(node, placement);
             }
-            if before.is_none_or(|record| record.placed != placed) {
-                composer.stage_placed(child_id, placed);
+            if before.is_none_or(|record| record.slot_placement != slot_placement) {
+                composer.stage_placed(child_id, slot_placement);
             }
         }
         WalkReport {
@@ -1575,7 +1582,7 @@ impl PipelineOwner {
             composer.republish(record.node, &content, &record.children, rebuilt);
             return Some(RefreshOutcome::Patched {
                 content,
-                placed: record.placed,
+                slot_placement: record.slot_placement,
             });
         }
         // A stale record's paint was owed and never made: the residue scan
@@ -1592,7 +1599,7 @@ impl PipelineOwner {
         composer.begin_boundary(Some(id), content, self.paint_serials.next());
         let painted = previous.and_then(|record| record.painted_in);
         let around = Around::content(Place::default(), painted);
-        let walked =
+        let report =
             self.paint_subtree(composer, id, PaintSite::root(region_anchor, around), inputs);
         let build = composer.end_boundary();
         let node = match committed {
@@ -1601,8 +1608,8 @@ impl PipelineOwner {
         };
         let fresh = build.into_record(
             node,
-            committed.map_or(SlotPlacement::UNPLACED, |record| record.placed),
-            walked.shown.unwrap_or(Reach::Nothing),
+            committed.map_or(SlotPlacement::UNPLACED, |record| record.slot_placement),
+            report.shown.unwrap_or(Reach::Nothing),
             composer.effect_slot_pool(),
         );
         composer.publish(node, Arc::clone(&fresh.content));

@@ -78,9 +78,9 @@ fn poll_resolution(
 ) -> Poll<RunOutcome> {
     {
         let state = inner.state.borrow();
-        if let Some(resolved) = state.resolution {
+        if let Some(run_outcome) = state.resolution {
             *registration = None;
-            return Poll::Ready(resolved);
+            return Poll::Ready(run_outcome);
         }
         if registration.is_some_and(|index| state.waiters[index].will_wake(ctx.waker())) {
             return Poll::Pending;
@@ -90,11 +90,11 @@ fn poll_resolution(
     // if cloning fails, and recheck publication after borrowing state again.
     let replacement = ctx.waker().clone();
     let mut state = inner.state.borrow_mut();
-    if let Some(resolved) = state.resolution {
+    if let Some(run_outcome) = state.resolution {
         *registration = None;
         drop(state);
         drop(replacement);
-        return Poll::Ready(resolved);
+        return Poll::Ready(run_outcome);
     }
     let previous = if let Some(index) = *registration {
         Some(std::mem::replace(&mut state.waiters[index], replacement))
@@ -235,13 +235,13 @@ impl AnimationRunFuture {
         F: FnOnce(Result<(), RunCanceled>) + 'static,
     {
         let mut state = self.inner.state.borrow_mut();
-        let Some(resolved) = state.resolution else {
+        let Some(run_outcome) = state.resolution else {
             state.continuations.push(Box::new(f));
             return;
         };
         drop(state);
         let mut first = FirstPanic::new();
-        let outcome = resolved.as_output();
+        let outcome = run_outcome.as_output();
         contain_reported(&mut first, move || f(outcome));
         first.resume();
     }
@@ -266,7 +266,7 @@ impl Future for AnimationRunFuture {
     fn poll(self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
         poll_resolution(&this.inner, &mut this.registration, ctx)
-            .map(|resolved| resolved.as_output())
+            .map(|run_outcome| run_outcome.as_output())
     }
 }
 

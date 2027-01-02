@@ -50,7 +50,7 @@ pub(super) struct ModelParts {
     /// In the order of a walk down from the roots: what a node holds follows it, up to its `end`.
     pub(super) nodes: Vec<Node>,
     /// What moves each instance of `scene`.
-    pub(super) held: Vec<InstanceMotion>,
+    pub(super) instance_motions: Vec<InstanceMotion>,
     pub(super) skins: Vec<Skin>,
     /// The nodes that hold a mesh with morph targets, ascending, and how much each shows of them at rest.
     pub(super) weights: Vec<(usize, MorphWeights3d)>,
@@ -180,8 +180,8 @@ impl ModelParts {
         let transforms = self.transforms(places);
         let poses = self.skins.iter().map(|skin| skin.pose(&transforms));
         let poses: Vec<Option<SkinPose3d>> = poses.collect();
-        let places = self.held.iter().map(|held| {
-            let place = match held.by {
+        let places = self.instance_motions.iter().map(|instance_motion| {
+            let place = match instance_motion.by {
                 InstanceAnchor::Node(node) => {
                     is_drawable(&transforms[node]).then_some((transforms[node], None))
                 }
@@ -195,7 +195,7 @@ impl ModelParts {
             InstancePlace {
                 transform,
                 pose,
-                weights: held.weights.map(|at| weights[at].clone()),
+                weights: instance_motion.weights.map(|at| weights[at].clone()),
             }
         });
         let scene = self.scene.with_places(places);

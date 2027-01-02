@@ -90,7 +90,7 @@ impl ForwardedLaunch {
 
     /// What a forwarded call opens in this instance: its URIs, split into
     /// links and documents, as reaching the running application as a whole.
-    pub(crate) fn opened(&self) -> OpenedItems {
+    pub(crate) fn opened_items(&self) -> OpenedItems {
         opened_by_urls(
             self.uris.iter().cloned(),
             PathConvention::Unix,
@@ -258,9 +258,9 @@ mod bus {
     }
 
     /// A refusal as D-Bus names it to the caller.
-    fn refusal(refused: LaunchRefusal) -> zbus::fdo::Error {
-        let reason = refused.reason().to_owned();
-        match refused {
+    fn refusal(launch_refusal: LaunchRefusal) -> zbus::fdo::Error {
+        let reason = launch_refusal.reason().to_owned();
+        match launch_refusal {
             LaunchRefusal::Full => zbus::fdo::Error::LimitsExceeded(reason),
             LaunchRefusal::Ending => zbus::fdo::Error::Failed(reason),
         }
@@ -320,8 +320,8 @@ mod bus {
                         respond(connection.clone(), Arc::clone(&inbox), refused).await;
                         continue;
                     };
-                    let asked = ask(&inbox, &path, &call);
-                    let answer = Answer::of(call, asked);
+                    let instance_call = ask(&inbox, &path, &call);
+                    let answer = Answer::of(call, instance_call);
                     let (connection, inbox) = (connection.clone(), Arc::clone(&inbox));
                     // The answer keeps the runtime it runs on: an executor the
                     // host owns shuts its runtime down with its last clone,
@@ -367,7 +367,7 @@ mod bus {
         }
         let invalid = |error: zbus::Error| Error::InvalidArgs(error.to_string());
         let body = call.body();
-        let forwarded = match member {
+        let forwarded_launch = match member {
             "Activate" => {
                 let (platform_data,) = body
                     .deserialize::<(DBusDict<String, OwnedValue>,)>()
@@ -414,7 +414,7 @@ mod bus {
         };
         // A call arrives whole: it reached the instance as it is read.
         inbox
-            .post(forwarded, Instant::now())
+            .post(forwarded_launch, Instant::now())
             .map(InstanceCall::Launch)
             .map_err(refusal)
     }
@@ -448,9 +448,9 @@ mod bus {
     }
 
     impl Answer {
-        /// The answer to `call`, which `asked` what is in it.
-        fn of(call: zbus::Message, asked: zbus::fdo::Result<InstanceCall>) -> Self {
-            match asked {
+        /// The answer to `call`, which `instance_call` what is in it.
+        fn of(call: zbus::Message, instance_call: zbus::fdo::Result<InstanceCall>) -> Self {
+            match instance_call {
                 Ok(InstanceCall::Launch(taken)) => {
                     let header = call.header();
                     let expects_answer = !header
@@ -804,26 +804,26 @@ mod tests {
             Launch::Cold,
         )
         .0;
-        let forwarded = ForwardedLaunch::of_launch(launch, Some("token-1".to_owned()));
+        let forwarded_launch = ForwardedLaunch::of_launch(launch, Some("token-1".to_owned()));
         assert_eq!(
-            forwarded.uris,
+            forwarded_launch.uris,
             ["notes:///note/3", "file:///home/ana/Notes/a%20b.note"]
         );
-        let opened = forwarded.opened();
-        assert_eq!(opened.urls, ["notes:///note/3"]);
+        let opened_items = forwarded_launch.opened_items();
+        assert_eq!(opened_items.urls, ["notes:///note/3"]);
         assert_eq!(
-            opened.files,
+            opened_items.files,
             [OpenedFile::new(PathBuf::from("/home/ana/Notes/a b.note"))]
         );
-        assert_eq!(opened.target, OpenTarget::Application);
-        assert_eq!(opened.launch, Launch::Running);
+        assert_eq!(opened_items.target, OpenTarget::Application);
+        assert_eq!(opened_items.launch, Launch::Running);
 
         // A launch with nothing to open still brings the window forward.
         let bare = ForwardedLaunch::of_launch(
             OpenedItems::bounded([], [], OpenTarget::Application, Launch::Cold).0,
             None,
         );
-        assert!(bare.uris.is_empty() && bare.opened().is_empty());
+        assert!(bare.uris.is_empty() && bare.opened_items().is_empty());
 
         // A path as long as Linux names one still travels; a launch that
         // carries a longer URI runs on its own instead of losing it.
@@ -1161,7 +1161,7 @@ mod bus_tests {
         assert!(handed_on(vec!["notes:a".into(), long.into()]).is_none());
         let links = |count: usize| {
             handed_on((0..count).map(|n| format!("notes:{n}").into()).collect())
-                .map(|opened| opened.urls.len())
+                .map(|opened_items| opened_items.urls.len())
         };
         assert_eq!(links(flui_platform::MAX_OPENED_ITEMS + 1), None);
         assert_eq!(
@@ -1545,20 +1545,20 @@ mod bus_tests {
             "the second process ends with code 0: {status}"
         );
 
-        let [forwarded] = taken.as_slice() else {
+        let [forwarded_launch] = taken.as_slice() else {
             panic!("one forwarded launch, not {taken:?}");
         };
-        assert_eq!(forwarded.token.as_deref(), Some("token-3"));
-        let opened = forwarded.opened();
-        assert_eq!(opened.urls, ["notes:///note/3"]);
+        assert_eq!(forwarded_launch.token.as_deref(), Some("token-3"));
+        let opened_items = forwarded_launch.opened_items();
+        assert_eq!(opened_items.urls, ["notes:///note/3"]);
         let note = std::fs::canonicalize(dir.path().join("a b.note")).expect("the note exists");
-        let files: Vec<_> = opened
+        let files: Vec<_> = opened_items
             .files
             .iter()
             .map(|file| std::fs::canonicalize(&file.path).expect("the forwarded file exists"))
             .collect();
         assert_eq!(files, [note]);
-        assert_eq!(opened.launch, flui_platform::Launch::Running);
-        assert_eq!(opened.target, flui_platform::OpenTarget::Application);
+        assert_eq!(opened_items.launch, flui_platform::Launch::Running);
+        assert_eq!(opened_items.target, flui_platform::OpenTarget::Application);
     }
 }

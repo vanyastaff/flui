@@ -617,12 +617,12 @@ fn moved_followers(
         facts.touched.as_slice(),
         &mut cost.pairing_reads,
     );
-    let mut unmoved = UnmovedCheck::new(base, next, changes, unmoved);
+    let mut unmoved_check = UnmovedCheck::new(base, next, changes, unmoved);
     for node in next.holders.of(Feature::Follower) {
         let content = next.record(node).map(NodeRecord::content);
         for (_, entry) in content.into_iter().flat_map(|content| content.followers()) {
             let after = Address { node, entry };
-            if facts.share && unmoved.holds(after) {
+            if facts.share && unmoved_check.holds(after) {
                 continue;
             }
             let Some(before) = pairs.before(base, next, after) else {

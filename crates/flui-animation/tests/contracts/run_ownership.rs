@@ -82,9 +82,9 @@ impl Simulation for Settled {
 #[test]
 fn forward_starts_a_run() {
     let (_owner, c) = controller();
-    let heard = OwnershipListener::on(&c);
+    let ownership_listener = OwnershipListener::on(&c);
     c.forward().unwrap();
-    heard.agrees_with(&c, "forward", 1);
+    ownership_listener.agrees_with(&c, "forward", 1);
     assert!(c.is_animating());
 }
 
@@ -92,18 +92,18 @@ fn forward_starts_a_run() {
 fn reverse_starts_a_run() {
     let (_owner, c) = controller();
     c.set_value(1.0).unwrap();
-    let heard = OwnershipListener::on(&c);
+    let ownership_listener = OwnershipListener::on(&c);
     c.reverse().unwrap();
-    heard.agrees_with(&c, "reverse", 1);
+    ownership_listener.agrees_with(&c, "reverse", 1);
     assert!(c.is_animating());
 }
 
 #[test]
 fn animate_to_starts_a_run() {
     let (_owner, c) = controller();
-    let heard = OwnershipListener::on(&c);
+    let ownership_listener = OwnershipListener::on(&c);
     c.animate_to(0.5, None).unwrap();
-    heard.agrees_with(&c, "animate_to", 1);
+    ownership_listener.agrees_with(&c, "animate_to", 1);
     assert!(c.is_animating());
 }
 
@@ -111,38 +111,38 @@ fn animate_to_starts_a_run() {
 fn animate_back_starts_a_run() {
     let (_owner, c) = controller();
     c.set_value(1.0).unwrap();
-    let heard = OwnershipListener::on(&c);
+    let ownership_listener = OwnershipListener::on(&c);
     c.animate_back(0.5, None).unwrap();
-    heard.agrees_with(&c, "animate_back", 1);
+    ownership_listener.agrees_with(&c, "animate_back", 1);
     assert!(c.is_animating());
 }
 
 #[test]
 fn repeat_starts_a_run() {
     let (_owner, c) = controller();
-    let heard = OwnershipListener::on(&c);
+    let ownership_listener = OwnershipListener::on(&c);
     c.repeat(RepeatSpec::new(RepeatMode::Restart)).unwrap();
-    heard.agrees_with(&c, "repeat", 1);
+    ownership_listener.agrees_with(&c, "repeat", 1);
     assert!(c.is_animating());
 }
 
 #[test]
 fn fling_starts_a_run() {
     let (_owner, c) = controller();
-    let heard = OwnershipListener::on(&c);
+    let ownership_listener = OwnershipListener::on(&c);
     c.fling(1.0).unwrap();
-    heard.agrees_with(&c, "fling", 1);
+    ownership_listener.agrees_with(&c, "fling", 1);
     assert!(c.is_animating());
 }
 
 #[test]
 fn animate_with_starts_a_run_that_holds_its_value() {
     let (_owner, c) = controller();
-    let heard = OwnershipListener::on(&c);
+    let ownership_listener = OwnershipListener::on(&c);
     c.animate_with(Settled(0.0)).unwrap();
-    heard.agrees_with(&c, "animate_with", 1);
+    ownership_listener.agrees_with(&c, "animate_with", 1);
     c.tick_at(Duration::from_millis(16));
-    heard.agrees_with(&c, "a tick that keeps the value", 2);
+    ownership_listener.agrees_with(&c, "a tick that keeps the value", 2);
     assert!(c.is_animating());
 }
 
@@ -151,9 +151,9 @@ fn stop_ends_a_run() {
     let (_owner, c) = controller();
     c.forward().unwrap();
     c.tick_at(Duration::from_millis(16));
-    let heard = OwnershipListener::on(&c);
+    let ownership_listener = OwnershipListener::on(&c);
     c.stop().unwrap();
-    heard.agrees_with(&c, "stop", 1);
+    ownership_listener.agrees_with(&c, "stop", 1);
     assert!(!c.is_animating());
 }
 
@@ -161,9 +161,9 @@ fn stop_ends_a_run() {
 fn set_value_at_the_current_value_ends_a_run() {
     let (_owner, c) = controller();
     c.forward().unwrap();
-    let heard = OwnershipListener::on(&c);
+    let ownership_listener = OwnershipListener::on(&c);
     c.set_value(c.value()).unwrap();
-    heard.agrees_with(&c, "set_value", 1);
+    ownership_listener.agrees_with(&c, "set_value", 1);
     assert!(!c.is_animating());
 }
 
@@ -171,9 +171,9 @@ fn set_value_at_the_current_value_ends_a_run() {
 fn reset_ends_a_run() {
     let (_owner, c) = controller();
     c.forward().unwrap();
-    let heard = OwnershipListener::on(&c);
+    let ownership_listener = OwnershipListener::on(&c);
     c.reset().unwrap();
-    heard.agrees_with(&c, "reset", 1);
+    ownership_listener.agrees_with(&c, "reset", 1);
     assert!(!c.is_animating());
 }
 
@@ -181,11 +181,11 @@ fn reset_ends_a_run() {
 fn the_last_tick_ends_a_run() {
     let (_owner, c) = controller();
     c.forward().unwrap();
-    let heard = OwnershipListener::on(&c);
+    let ownership_listener = OwnershipListener::on(&c);
     c.tick_at(Duration::from_millis(16));
-    heard.agrees_with(&c, "a tick inside the run", 1);
+    ownership_listener.agrees_with(&c, "a tick inside the run", 1);
     c.tick_at(Duration::from_millis(200));
-    heard.agrees_with(&c, "the last tick", 2);
+    ownership_listener.agrees_with(&c, "the last tick", 2);
     assert!(!c.is_animating());
 }
 
@@ -194,9 +194,9 @@ fn a_switch_over_a_stopped_controller_is_heard_at_rest() {
     let (_owner, c) = controller();
     c.forward().unwrap();
     let switch = AnimationSwitch::new(Rc::new(c.clone()), None);
-    let heard = OwnershipListener::on(&switch);
+    let ownership_listener = OwnershipListener::on(&switch);
     c.stop().unwrap();
-    heard.agrees_with(&switch, "stop of the switch's current controller", 1);
+    ownership_listener.agrees_with(&switch, "stop of the switch's current controller", 1);
     assert!(!switch.is_animating());
 }
 
@@ -204,9 +204,13 @@ fn a_switch_over_a_stopped_controller_is_heard_at_rest() {
 fn a_disposal_mid_run_calls_no_listener() {
     let (mut owner, c) = controller();
     c.forward().unwrap();
-    let heard = OwnershipListener::on(&c);
+    let ownership_listener = OwnershipListener::on(&c);
     owner.dispose();
-    assert_eq!(heard.calls.get(), 0, "a disposal called a value listener");
+    assert_eq!(
+        ownership_listener.calls.get(),
+        0,
+        "a disposal called a value listener"
+    );
     assert!(!c.is_animating());
 }
 
@@ -214,10 +218,14 @@ fn a_disposal_mid_run_calls_no_listener() {
 fn a_run_that_displaces_a_run_is_silent() {
     let (_owner, c) = controller();
     c.forward().unwrap();
-    let heard = OwnershipListener::on(&c);
+    let ownership_listener = OwnershipListener::on(&c);
     c.animate_to(0.5, None).unwrap();
     assert!(c.is_animating());
-    assert_eq!(heard.calls.get(), 0, "a run that displaced a run notified");
+    assert_eq!(
+        ownership_listener.calls.get(),
+        0,
+        "a run that displaced a run notified"
+    );
 }
 
 /// Without a clock a run settles at its call, inside the drain, and a status
@@ -237,17 +245,17 @@ fn a_restart_from_a_status_listener_without_a_clock_is_heard() {
             }
         }
     }));
-    let heard = OwnershipListener::on(&c);
+    let ownership_listener = OwnershipListener::on(&c);
     c.forward().unwrap();
     assert!(
         restarted.get(),
         "the status listener restarted the controller"
     );
     assert_eq!(
-        heard.animating.get(),
+        ownership_listener.animating.get(),
         c.is_animating(),
         "after a restart from a status listener, a value listener heard is_animating() = {}",
-        heard.animating.get()
+        ownership_listener.animating.get()
     );
     owner.dispose();
 }
@@ -256,7 +264,7 @@ fn a_restart_from_a_status_listener_without_a_clock_is_heard() {
 fn a_listener_that_panics_at_the_start_leaves_the_run() {
     let (_owner, c) = controller();
     let failing = c.listen(Rc::new(|| std::panic::panic_any("start listener failure")));
-    let heard = OwnershipListener::on(&c);
+    let ownership_listener = OwnershipListener::on(&c);
     let failure = flui_foundation::panic::catch(|| c.forward().map(drop))
         .expect_err("the listener's failure resumes from the command");
     assert_eq!(
@@ -264,8 +272,8 @@ fn a_listener_that_panics_at_the_start_leaves_the_run() {
         Some("start listener failure")
     );
     assert!(c.is_animating(), "the run outlives its listener's failure");
-    heard.agrees_with(&c, "forward under a failing listener", 1);
+    ownership_listener.agrees_with(&c, "forward under a failing listener", 1);
     drop(failing);
     c.stop().unwrap();
-    heard.agrees_with(&c, "stop after the failure", 2);
+    ownership_listener.agrees_with(&c, "stop after the failure", 2);
 }

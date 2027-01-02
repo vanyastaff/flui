@@ -4254,7 +4254,7 @@ fn a_refusal_of_a_released_session_ends_it() {
 /// -                if state.ended || state.moves != this_move {
 /// +                if state.ended {
 /// @@
-/// -                    .find(|entered| entered.is(&step.key, &step.receiver))
+/// -                    .find(|entered_target| entered_target.is(&step.key, &step.receiver))
 /// +                    .find(|_| false)
 /// ```
 #[test]

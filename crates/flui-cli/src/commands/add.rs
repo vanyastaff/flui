@@ -580,25 +580,30 @@ fn describe(dir: &Path, target: &Target) -> CliResult<CrateDescription> {
     })
 }
 
-fn report(added: &AddDoneEvent<'_>) {
-    ui::emit("add.done", added);
-    let what = match added.feature {
-        Some(feature) => format!("`{feature}` ({})", added.crate_name),
-        None => format!("`{}`", added.crate_name),
+fn report(add_done_event: &AddDoneEvent<'_>) {
+    ui::emit("add.done", add_done_event);
+    let what = match add_done_event.feature {
+        Some(feature) => format!("`{feature}` ({})", add_done_event.crate_name),
+        None => format!("`{}`", add_done_event.crate_name),
     };
-    let _ = if added.changed {
+    let _ = if add_done_event.changed {
         ui::success(format!("Added {what}"))
     } else {
         ui::info(format!("{what} is already linked"))
     };
-    let mut body = format!("Register it on the application:\n  {}", added.snippet);
-    if !added.android_permissions.is_empty() || !added.apple_accessed_apis.is_empty() {
+    let mut body = format!(
+        "Register it on the application:\n  {}",
+        add_done_event.snippet
+    );
+    if !add_done_event.android_permissions.is_empty()
+        || !add_done_event.apple_accessed_apis.is_empty()
+    {
         body.push_str("\n\n`flui build` declares what it needs:");
-        for permission in &added.android_permissions {
+        for permission in &add_done_event.android_permissions {
             body.push_str("\n  Android: ");
             body.push_str(permission);
         }
-        for api in &added.apple_accessed_apis {
+        for api in &add_done_event.apple_accessed_apis {
             body.push_str("\n  Apple privacy: ");
             body.push_str(api.category);
             body.push(' ');

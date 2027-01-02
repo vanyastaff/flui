@@ -64,7 +64,7 @@ impl Bars {
             let began = step.began_us as f64;
             (step, began, began + step.spent_us as f64)
         });
-        let steps = bars_drawn(steps, &self.shown, ctx.size().width);
+        let steps = bars_drawn(steps, &self.visible_part, ctx.size().width);
         self.draw_row(ctx, (top, ink), steps, |step, width| {
             timed(&step.name, step.spent_us as f64, width)
         });
@@ -73,7 +73,7 @@ impl Bars {
     /// Draws each input for as long as it waited for its picture.
     fn draw_inputs(&self, ctx: &mut CustomPaintContext<'_>, top: f64) {
         let width = ctx.size().width;
-        let inputs = self.sheet.tracks.inputs_drawn(&self.shown, width);
+        let inputs = self.sheet.tracks.inputs_drawn(&self.visible_part, width);
         let ink = (top, self.inks.input);
         self.draw_row(ctx, ink, inputs.into_iter(), |answered, width| {
             let name = answered.input.kind.name().replace('_', " ");
@@ -93,7 +93,8 @@ impl Bars {
         let foot = top + ROW;
         let fill = Paint::fill(self.inks.line.with_opacity(0.3));
         let drawn = &self.sheet.tracks;
-        for (left, right, level) in drawn.levels_drawn(memory, &self.shown, width, until_us) {
+        for (left, right, level) in drawn.levels_drawn(memory, &self.visible_part, width, until_us)
+        {
             let part = (level.bytes - least) as f64 / (most - least).max(1) as f64;
             let high = (LEAST + (1.0 - LEAST) * part) * (ROW - 2.0);
             let at = Rect::from_ltrb(left, foot - high, right, foot);

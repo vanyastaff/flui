@@ -10,7 +10,7 @@ impl App {
     /// The window refreshes once more, and the application makes a frame if it is asked for one by then.
     fn refresh(&mut self) -> bool {
         self.host.advance(REFRESH);
-        let asked = (self.host.unsettled().wake())
+        let asked = (self.host.unsettled_causes().wake())
             .is_some_and(|at| at <= flui_foundation::MonotonicClock::now(self.host.clock()));
         if asked {
             let _ = self.host.pump(Duration::ZERO);

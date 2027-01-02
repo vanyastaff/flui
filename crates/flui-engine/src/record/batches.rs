@@ -420,8 +420,8 @@ fn for_each_draw(items: &mut [DrawItem], visit: &mut impl FnMut(DrawGroup<'_>)) 
 /// Calls `visit` with every segment in `items`, in order, those of nested
 /// groups and surfaces included.
 fn for_each_segment(items: &mut [DrawItem], visit: &mut impl FnMut(&mut SealedSegment)) {
-    for_each_draw(items, &mut |drawn| {
-        if let DrawGroup::Segment(segment) = drawn {
+    for_each_draw(items, &mut |draw_group| {
+        if let DrawGroup::Segment(segment) = draw_group {
             visit(segment);
         }
     });
@@ -434,7 +434,7 @@ pub(crate) fn for_each_lasting_tiles(
     items: &mut [DrawItem],
     visit: &mut impl FnMut(EntryId, Generation),
 ) {
-    for_each_draw(items, &mut |drawn| match drawn {
+    for_each_draw(items, &mut |draw_group| match draw_group {
         DrawGroup::Segment(segment) => {
             for path in segment.hard_tile_batches() {
                 visit(path.slot, path.generation);

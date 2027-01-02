@@ -124,8 +124,8 @@ impl FramePainter {
         let passes = spec.into_passes();
         let plan = match self.image_filter_plan(&passes, &input, &items, composite_clip.as_ref()) {
             Ok(plan) => plan,
-            Err(unplanned) => {
-                if let NoFilterReason::Refused(error) = unplanned {
+            Err(no_filter_reason) => {
+                if let NoFilterReason::Refused(error) = no_filter_reason {
                     self.current_segment.budget.record_error(error);
                 }
                 self.segment_pool.recycle_draw_items(items);

@@ -111,7 +111,7 @@ mod cases {
         /// Pending since the last `done`.
         pending: InputMethodState,
         /// As of the last `done`.
-        told: InputMethodState,
+        input_method_state: InputMethodState,
         /// How many `done`s came: the serial each commit names.
         dones: u32,
     }
@@ -195,7 +195,7 @@ mod cases {
                 }
                 zwp_input_method_v2::Event::Done => {
                     state.dones = state.dones.wrapping_add(1);
-                    state.told = state.pending.clone();
+                    state.input_method_state = state.pending.clone();
                 }
                 zwp_input_method_v2::Event::Unavailable => {
                     panic!("another input method holds sway's seat");
@@ -271,7 +271,7 @@ mod cases {
         loop {
             client.turn();
             ime.roundtrip();
-            if done(&ime.state.told) {
+            if done(&ime.state.input_method_state) {
                 return;
             }
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
@@ -299,9 +299,12 @@ mod cases {
         let host = flui_native::testing::wayland::text_store_host(client.window.as_ref())
             .expect("sway offers zwp_text_input_v3");
         host.focus_store(Some(Rc::clone(store) as Rc<dyn TextStore>));
-        until(&client, &mut ime, "the input method to activate", |told| {
-            told.active
-        });
+        until(
+            &client,
+            &mut ime,
+            "the input method to activate",
+            |input_method_state| input_method_state.active,
+        );
         (client, ime)
     }
 
@@ -313,7 +316,7 @@ mod cases {
         let store = InMemoryTextStore::new("ab");
         let (client, mut ime) = field("compose", &store);
         assert_eq!(
-            ime.state.told.surrounding,
+            ime.state.input_method_state.surrounding,
             Some(("ab".to_owned(), 2, 2)),
             "the input method reads the field as it activates"
         );
@@ -343,7 +346,9 @@ mod cases {
             &client,
             &mut ime,
             "the field's text after the commit",
-            |told| told.surrounding == Some(("ab日本".to_owned(), 8, 8)),
+            |input_method_state| {
+                input_method_state.surrounding == Some(("ab日本".to_owned(), 8, 8))
+            },
         );
     }
 
@@ -351,7 +356,10 @@ mod cases {
         let store = InMemoryTextStore::new("aéb");
         store.app_select(Selection::collapsed(Utf16Offset::new(2)));
         let (client, mut ime) = field("delete", &store);
-        assert_eq!(ime.state.told.surrounding, Some(("aéb".to_owned(), 3, 3)));
+        assert_eq!(
+            ime.state.input_method_state.surrounding,
+            Some(("aéb".to_owned(), 3, 3))
+        );
 
         // `é` is two bytes before the caret, `b` one after.
         ime.method.delete_surrounding_text(2, 1);
@@ -364,8 +372,11 @@ mod cases {
         let store = InMemoryTextStore::new("");
         let (client, mut ime) = field("typed", &store);
         store.app_replace(span(0, 0), "héllo");
-        until(&client, &mut ime, "the application's text", |told| {
-            told.surrounding == Some(("héllo".to_owned(), 6, 6))
-        });
+        until(
+            &client,
+            &mut ime,
+            "the application's text",
+            |input_method_state| input_method_state.surrounding == Some(("héllo".to_owned(), 6, 6)),
+        );
     }
 }

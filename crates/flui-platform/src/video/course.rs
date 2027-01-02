@@ -89,7 +89,7 @@ pub(super) struct Course {
     failure: Option<VideoFailure>,
     /// The last order there was.
     order: VideoOrder,
-    owed: PendingOrders,
+    pending_orders: PendingOrders,
     seeking: Option<Seeking>,
     /// The place asked for that no engine has shown yet.
     begins_at: Option<Duration>,
@@ -119,7 +119,7 @@ impl Course {
             has_ended: false,
             failure: None,
             order: Self::order_of(rules, wish, false, OrderId::default()),
-            owed: PendingOrders::default(),
+            pending_orders: PendingOrders::default(),
             seeking: None,
             begins_at: None,
             last_seek: SeekId::default(),
@@ -153,7 +153,7 @@ impl Course {
             speed: wish.speed,
             goes_round: rules.does_go_round(),
             // Silence is no reason to stop what others play.
-            heard: if wish.is_muted {
+            mixing: if wish.is_muted {
                 AudioMixing::Mixed
             } else {
                 rules.sound()
@@ -172,13 +172,13 @@ impl Course {
         if anew || order != self.order {
             self.order = order;
             self.order.id = order.id.next();
-            self.owed.order = Some(self.order);
+            self.pending_orders.order = Some(self.order);
         }
     }
 
     /// What the engine is to be told now.
     pub(super) fn take_owed(&mut self) -> PendingOrders {
-        std::mem::take(&mut self.owed)
+        std::mem::take(&mut self.pending_orders)
     }
 
     pub(super) fn playing(&self) -> Playing {
@@ -262,7 +262,7 @@ impl Course {
         self.last_seek = self.last_seek.next();
         let id = self.last_seek;
         self.seeking = Some(Seeking { id, next: None });
-        self.owed.seek = Some((id, to, how));
+        self.pending_orders.seek = Some((id, to, how));
     }
 
     pub(super) fn set_volume(&mut self, volume: Volume) {
@@ -303,7 +303,7 @@ impl Course {
     pub(super) fn engine_comes(&mut self, now: Instant) -> (VideoOrder, Duration) {
         self.has_engine = true;
         self.update_order(false);
-        self.owed = PendingOrders::default();
+        self.pending_orders = PendingOrders::default();
         let is_live = self.facts.length == EngineValue::Is(Length::Live);
         let from = match self.begins_at {
             Some(asked) => asked,
@@ -323,7 +323,7 @@ impl Course {
         }
         self.set_position(at, now);
         self.has_engine = false;
-        self.owed = PendingOrders::default();
+        self.pending_orders = PendingOrders::default();
         self.holds.put(Hold::Opening, true);
         self.holds.put(Hold::Buffering, false);
     }

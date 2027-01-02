@@ -187,7 +187,7 @@ impl Drop for Running {
 pub(super) fn listen(
     launch: &Launch,
     epoch: Epoch,
-    composed: ServedApplication,
+    served_application: ServedApplication,
     disconnect: Option<Arc<Disconnect>>,
     records_native: bool,
 ) -> io::Result<Running> {
@@ -196,12 +196,12 @@ pub(super) fn listen(
         .map(|disconnect| -> Box<dyn Fn() + Send + Sync> { Box::new(move || disconnect.fire()) });
     let service = Service::new(ServiceConfig {
         records_native,
-        config: composed.config,
+        config: served_application.config,
         serves_window_screenshot: true,
         read_heap: Some(super::read_heap),
         token: launch.token.clone(),
         epoch,
-        app: composed.app,
+        app: served_application.app,
         limits: launch.limits,
         on_driver_gone,
     });
@@ -279,8 +279,8 @@ fn admit(
     }
     let session = match service.accept(Instant::now()) {
         Ok(session) => session,
-        Err(refused) => {
-            if refused == AcceptRefusal::Full {
+        Err(accept_refusal) => {
+            if accept_refusal == AcceptRefusal::Full {
                 super::trace(|| {
                     tracing::debug!("agent endpoint full; closing a connection unread");
                 });

@@ -112,15 +112,15 @@ impl RoomWait {
     /// later ones keep.
     pub(crate) fn hold(
         &mut self,
-        asked: StartQuery,
+        start_query: StartQuery,
         took: impl IntoIterator<Item = Took>,
         now: Instant,
     ) -> FrameHold {
         for (ticket, needed) in took {
             self.lead.took(ticket, needed);
         }
-        let paced = asked.chain != ChainState::Unawaited;
-        let until = if let Some(starts) = self.lead.asked(asked, now) {
+        let paced = start_query.chain != ChainState::Unawaited;
+        let until = if let Some(starts) = self.lead.asked(start_query, now) {
             self.until = None;
             self.unanswered = 0;
             starts
@@ -422,22 +422,23 @@ mod tests {
         // once.
         let mut frame = |number: u32, state, at_once: bool| {
             let refreshed = first + refresh * 2 * number;
-            let asked = StartQuery {
+            let start_query = StartQuery {
                 chain: state,
                 refreshed: Some(refreshed),
                 wanted: Some(refreshed),
                 ..chain(true)
             };
-            let hold = wait.hold(asked, taught.take(), refreshed);
+            let hold = wait.hold(start_query, taught.take(), refreshed);
             let time = if let FrameHold::Until(until) = hold {
                 until
             } else {
                 refreshed
             };
-            let begun = wait.start_frame(Some(saving), if at_once { refreshed } else { time });
-            taught = (begun.start).map(|start| (start.ticket, Duration::from_millis(1)));
-            assert_eq!(begun.pace, Some(saving), "the window's own pace");
-            (time - refreshed, begun.paced)
+            let frame_start =
+                wait.start_frame(Some(saving), if at_once { refreshed } else { time });
+            taught = (frame_start.start).map(|start| (start.ticket, Duration::from_millis(1)));
+            assert_eq!(frame_start.pace, Some(saving), "the window's own pace");
+            (time - refreshed, frame_start.paced)
         };
         let empty = ChainState::Holds {
             presents: 0,

@@ -59,17 +59,19 @@ impl KeptPaintPanics {
             ..
         } = &report.kind
         {
-            let mut kept = self.0.borrow_mut();
-            kept.unreported = kept.unreported.saturating_add(u64::from(*unreported));
-            if kept.reports.len() < PAINT_PANIC_REPORT_BOUND {
-                kept.reports.push(PaintPanicSeen {
+            let mut paint_panic_reports = self.0.borrow_mut();
+            paint_panic_reports.unreported = paint_panic_reports
+                .unreported
+                .saturating_add(u64::from(*unreported));
+            if paint_panic_reports.reports.len() < PAINT_PANIC_REPORT_BOUND {
+                paint_panic_reports.reports.push(PaintPanicSeen {
                     render_object,
                     render_id: *render_id,
                     site: *site,
                     message: message.to_string(),
                 });
             } else {
-                kept.unreported = kept.unreported.saturating_add(1);
+                paint_panic_reports.unreported = paint_panic_reports.unreported.saturating_add(1);
             }
         }
     }
@@ -77,9 +79,9 @@ impl KeptPaintPanics {
     /// Every report kept, oldest first; none is kept after, and the count past the bound
     /// starts again.
     pub(crate) fn take(&self) -> Vec<PaintPanicSeen> {
-        let mut kept = self.0.borrow_mut();
-        kept.unreported = 0;
-        std::mem::take(&mut kept.reports)
+        let mut paint_panic_reports = self.0.borrow_mut();
+        paint_panic_reports.unreported = 0;
+        std::mem::take(&mut paint_panic_reports.reports)
     }
 
     /// Panics with the first report kept, and the count of the others, forgetting every one,
@@ -87,11 +89,11 @@ impl KeptPaintPanics {
     #[track_caller]
     pub(crate) fn raise_first(&self) {
         let (first, others) = {
-            let mut kept = self.0.borrow_mut();
-            let mut reports = std::mem::take(&mut kept.reports).into_iter();
+            let mut paint_panic_reports = self.0.borrow_mut();
+            let mut reports = std::mem::take(&mut paint_panic_reports.reports).into_iter();
             let first = reports.next();
-            let others =
-                (reports.len() as u64).saturating_add(std::mem::take(&mut kept.unreported));
+            let others = (reports.len() as u64)
+                .saturating_add(std::mem::take(&mut paint_panic_reports.unreported));
             (first, others)
         };
         if let Some(first) = first {

@@ -80,14 +80,14 @@ pub(super) struct CollectionsChanged;
 /// under, and those publish what they did, so it must have the same to do with them.
 /// `memberships` receives that of each node with something to hold, for the record of it.
 pub(super) fn reconcile_collections(
-    assembled: &mut AssembledSemantics<'_>,
+    assembled_semantics: &mut AssembledSemantics<'_>,
     memberships: &mut FxHashMap<AccessibilityNodeId, Membership>,
 ) -> Result<(), CollectionsChanged> {
     let mut reconciliation = Reconciliation {
         sets: smallvec::SmallVec::new(),
         memberships,
     };
-    for placed in &mut assembled.in_place {
+    for placed in &mut assembled_semantics.in_place {
         let nearest = placed
             .membership
             .as_ref()
@@ -97,7 +97,7 @@ pub(super) fn reconcile_collections(
             return Err(CollectionsChanged);
         }
     }
-    if let AssembledTree::New(Some(root)) = &mut assembled.tree {
+    if let AssembledTree::New(Some(root)) = &mut assembled_semantics.tree {
         reconciliation.visit(root, None)?;
     }
     Ok(())

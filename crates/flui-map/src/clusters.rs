@@ -318,7 +318,7 @@ pub(crate) struct ClusterPinsState {
     /// Another number once others are to be built.
     round: Signal<u64>,
     writer: WriterSource,
-    built: Rc<WidgetBuildKey>,
+    widget_build_key: Rc<WidgetBuildKey>,
     /// What it is told of, and by which map.
     follows: Option<(SceneController<Place>, Subscription)>,
 }
@@ -337,7 +337,7 @@ impl StatefulView for ClusterPins {
         ClusterPinsState {
             round: ctx.signal(0),
             writer: ctx.writer_source(),
-            built: Rc::new(WidgetBuildKey {
+            widget_build_key: Rc::new(WidgetBuildKey {
                 look: Cell::new(self.look),
                 covers: Cell::new(None),
             }),
@@ -348,18 +348,22 @@ impl StatefulView for ClusterPins {
 
 impl ClusterPinsState {
     fn follow(&mut self, scene: &SceneController<Place>) {
-        let (round, writer, built) = (self.round, self.writer.clone(), Rc::clone(&self.built));
+        let (round, writer, widget_build_key) = (
+            self.round,
+            self.writer.clone(),
+            Rc::clone(&self.widget_build_key),
+        );
         let at = scene.clone();
         let told = scene.animation().listen(Rc::new(move || {
-            let (level, seen) = Area::seen(&at, built.look.get(), 0.0);
-            let is_covered = (built.covers.get())
+            let (level, seen) = Area::seen(&at, widget_build_key.look.get(), 0.0);
+            let is_covered = (widget_build_key.covers.get())
                 .is_some_and(|(built, area)| built == level && area.holds(&seen));
-            if !is_covered && built.covers.get().is_some() {
+            if !is_covered && widget_build_key.covers.get().is_some() {
                 // One whose widget is off the tree takes nothing.
                 let taken = writer.write(|ctx| round.update(ctx, |round| *round += 1));
                 if taken.is_ok() {
                     // Once is enough until they are built.
-                    built.covers.set(None);
+                    widget_build_key.covers.set(None);
                 }
             }
         }));
@@ -377,8 +381,8 @@ impl ViewState<ClusterPins> for ClusterPinsState {
     fn build(&self, view: &ClusterPins, ctx: &dyn BuildContext) -> impl IntoView {
         let _ = self.round.get(ctx);
         let (level, area) = Area::seen(&view.scene, view.look, 1.0);
-        self.built.look.set(view.look);
-        self.built.covers.set(Some((level, area)));
+        self.widget_build_key.look.set(view.look);
+        self.widget_build_key.covers.set(Some((level, area)));
         // A group is the same one where it stands in the same place for as many, also in clusters made anew
         // with a place more elsewhere. Two that agree in both are told apart by their order.
         let mut same: FxHashMap<([u64; 2], u32), u32> = FxHashMap::default();

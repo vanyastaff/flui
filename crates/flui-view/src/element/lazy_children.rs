@@ -51,7 +51,7 @@ pub(crate) struct LazyChildren<K: LazyKey> {
     /// The keys taken from the demand, ascending.
     wanted: Vec<K>,
     /// The keys the builder answered `None` for in this service.
-    declined: DeclinedKeys<K>,
+    declined_keys: DeclinedKeys<K>,
     /// How many children this service built.
     built: usize,
     /// The keys this service took and did not build, ascending: given back to the demand.
@@ -139,7 +139,7 @@ impl<K: LazyKey> LazyChildren<K> {
             spare: Vec::new(),
             stale: false,
             wanted: Vec::new(),
-            declined: DeclinedKeys::NONE,
+            declined_keys: DeclinedKeys::NONE,
             built: 0,
             unbuilt: Vec::new(),
             held: Vec::new(),
@@ -203,7 +203,7 @@ impl<K: LazyKey> LazyChildren<K> {
     /// Begins a service, and lends the buffer the demand's keys go to.
     pub(crate) fn begin(&mut self) -> &mut Vec<K> {
         self.wanted.clear();
-        self.declined.clear();
+        self.declined_keys.clear();
         self.built = 0;
         self.unbuilt.clear();
         &mut self.wanted
@@ -266,10 +266,10 @@ impl<K: LazyKey> LazyChildren<K> {
     /// What a service, one that unwound included, has to tell the render object. It calls no
     /// builder.
     pub(crate) fn outcome(&mut self) -> ServiceOutcome<'_, K> {
-        self.declined.sort();
+        self.declined_keys.sort();
         self.collect_unbuilt();
         ServiceOutcome {
-            declined: &self.declined.keys,
+            declined: &self.declined_keys.keys,
             pinned: &self.pinned_keys,
             unbuilt: &mut self.unbuilt,
         }
@@ -355,14 +355,14 @@ impl<K: LazyKey> LazyChildren<K> {
         let mut merge = Merge::of(&mut self.residents, &mut self.spare);
         let mut mounted = false;
         for &key in self.wanted.iter().filter(|&&key| admits(key)) {
-            if self.built == MAX_BUILT_PER_SERVICE || self.declined.ends_before(key) {
+            if self.built == MAX_BUILT_PER_SERVICE || self.declined_keys.ends_before(key) {
                 break;
             }
             if merge.resident_at(key).is_some() {
                 continue;
             }
             let Some(view) = build_item_or_report(key, source, scope) else {
-                self.declined.note(key, source.ends_at_decline);
+                self.declined_keys.note(key, source.ends_at_decline);
                 continue;
             };
             let child = mount_lazy_child(key, (source.slot_of)(key), &view, scope);
@@ -383,7 +383,7 @@ impl<K: LazyKey> LazyChildren<K> {
             .peekable();
         for &key in &self.wanted {
             while residents.next_if(|&held| held < key).is_some() {}
-            if residents.peek() != Some(&key) && !self.declined.covers(key) {
+            if residents.peek() != Some(&key) && !self.declined_keys.covers(key) {
                 self.unbuilt.push(key);
             }
         }
@@ -548,7 +548,7 @@ impl<K: LazyKey> LazyChildren<K> {
     ) -> Vec<NewChild<K>> {
         let mut new = Vec::with_capacity(self.keys.len());
         for &key in &self.keys {
-            if !(source.holds)(key) || self.declined.ends_before(key) {
+            if !(source.holds)(key) || self.declined_keys.ends_before(key) {
                 continue;
             }
             match build_item_or_report(key, source, scope) {
@@ -558,13 +558,13 @@ impl<K: LazyKey> LazyChildren<K> {
                     resident: None,
                     slot: None,
                 }),
-                None => self.declined.note(key, source.ends_at_decline),
+                None => self.declined_keys.note(key, source.ends_at_decline),
             }
         }
         // The keys are ascending, and so is what was declined among them. A wanted key among
         // those was asked for in this service already.
-        let declined = &self.declined;
-        self.wanted.retain(|&key| !declined.covers(key));
+        let declined_keys = &self.declined_keys;
+        self.wanted.retain(|&key| !declined_keys.covers(key));
         new
     }
 

@@ -421,28 +421,28 @@ impl<C: PhysicalClipSource> Render for RenderPhysicalClip<C> {
 
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
         .paint(paint_surface)
-        .hit_shape(|shown, at| {
-            shown
+        .hit_shape(|laid_out_node, at| {
+            laid_out_node
                 .node
-                .child_clip(shown.size)
+                .child_clip(laid_out_node.size)
                 .contains(Point::new(at.dx, at.dy))
         })
-        .clip_child(|shown| Some(shown.node.child_clip(shown.size)));
+        .clip_child(|laid_out_node| Some(laid_out_node.node.child_clip(laid_out_node.size)));
 }
 
 /// Flutter 3.50.3's `RenderPhysicalModel.paint` returns before the shadow when its child is null,
 /// so a sized `PhysicalModel` without one shows nothing there
 /// (`packages/flutter/lib/src/rendering/proxy_box.dart:2205`); here it is a surface.
 fn paint_surface<C: PhysicalClipSource>(
-    shown: &LaidOutNode<'_, RenderPhysicalClip<C>>,
+    laid_out_node: &LaidOutNode<'_, RenderPhysicalClip<C>>,
     ctx: &mut PaintContext<'_, Single>,
 ) {
-    let node = shown.node;
+    let node = laid_out_node.node;
     let has_child = ctx.child_count() != 0;
-    if !has_child && shown.size.is_empty() {
+    if !has_child && laid_out_node.size.is_empty() {
         return;
     }
-    let outline = node.clip_source.painted_clip(shown.size);
+    let outline = node.clip_source.painted_clip(laid_out_node.size);
     let side = node.surface.source().side();
     let sided = outline
         .sided()

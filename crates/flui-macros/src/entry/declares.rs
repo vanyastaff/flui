@@ -397,11 +397,11 @@ mod tests {
     // case's manifest declares nothing, so what a feature's part expands to is read here.
     #[test]
     fn a_features_part_tests_its_feature_through_core() {
-        let declared = DeclaredList {
+        let declared_list = DeclaredList {
             always: Vec::new(),
             by_feature: vec![("links".to_owned(), vec!["notes".to_owned()])],
         };
-        let part = declared
+        let part = declared_list
             .parts(
                 &quote::quote!(&'static str),
                 |scheme| quote::quote!(#scheme),

@@ -122,8 +122,8 @@ pub(super) fn affine_rect_instance(
 
 /// The four device corners of a fitted rectangle, clockwise from the top
 /// left: the four-vertex route's rectangle on the grid (ADR-0425 §4).
-fn fitted_corners(fitted: &crate::record::state_stack::GridRect) -> [Point<f64>; 4] {
-    let device = fitted.device();
+fn fitted_corners(grid_rect: &crate::record::state_stack::GridRect) -> [Point<f64>; 4] {
+    let device = grid_rect.device();
     [
         Point::new(device.left(), device.top()),
         Point::new(device.right(), device.top()),
@@ -281,7 +281,9 @@ impl DrawBatcher {
                 // identity affine. Anti-aliasing selects the aliased flag only;
                 // a fitted edge has coverage 0 or 1 either way.
                 let mut instance = match state.fit_edges(rect) {
-                    Ok(fitted) => crate::record::instancing::RectInstance::rect(&fitted, color),
+                    Ok(grid_rect) => {
+                        crate::record::instancing::RectInstance::rect(&grid_rect, color)
+                    }
                     Err(NotSnapped::Thin) if !(rect.width() > 0.0 && rect.height() > 0.0) => {
                         return;
                     }
@@ -312,8 +314,8 @@ impl DrawBatcher {
                 // The instanced pipelines blend source-over. Under another mode a
                 // rectangle on the grid is two triangles cut to pixels, which any pass
                 // draws (`TessEdges::OnPixels`), and one between pixels is its path.
-                let fitted = match state.fit_edges(rect) {
-                    Ok(fitted) => fitted,
+                let grid_rect = match state.fit_edges(rect) {
+                    Ok(grid_rect) => grid_rect,
                     Err(_) if !(rect.width() > 0.0 && rect.height() > 0.0) => return,
                     Err(_) => {
                         self.draw_path(
@@ -325,7 +327,7 @@ impl DrawBatcher {
                         return;
                     }
                 };
-                let [tl, tr, br, bl] = fitted_corners(&fitted);
+                let [tl, tr, br, bl] = fitted_corners(&grid_rect);
                 let rgba = color.to_rgba_f32_array();
                 let vertices = [
                     Vertex {
@@ -559,8 +561,8 @@ impl DrawBatcher {
             // The bounds go through the grid (ADR-0425 §4); the radii keep
             // their recorded values, clamped to the fitted size, and the corner
             // curves stay anti-aliased.
-            Ok(fitted) => {
-                let device = fitted.device();
+            Ok(grid_rect) => {
+                let device = grid_rect.device();
                 let packed = [
                     device.left() as f32,
                     device.top() as f32,
@@ -583,7 +585,7 @@ impl DrawBatcher {
                     .pixel_frame()
                     .expect("BUG: a fitted rectangle is fitted on a Direct grid")
                     .scale();
-                let placement = FittedPlacement::new(&fitted, scale);
+                let placement = FittedPlacement::new(&grid_rect, scale);
                 radius_scale = placement.radius_scale();
                 RectInstance::rounded_rect_corners(&placement, color, radii)
             }

@@ -362,19 +362,19 @@ mod tests {
     /// recording what it was shown with.
     struct AnsweringBox {
         button: MESSAGEBOX_RESULT,
-        shown: CrossThreadMutex<Vec<BoxArguments>>,
+        box_arguments: CrossThreadMutex<Vec<BoxArguments>>,
     }
 
     impl AnsweringBox {
         fn answering(button: MESSAGEBOX_RESULT) -> Arc<Self> {
             Arc::new(Self {
                 button,
-                shown: CrossThreadMutex::new(Vec::new()),
+                box_arguments: CrossThreadMutex::new(Vec::new()),
             })
         }
 
-        fn shown(&self) -> Vec<BoxArguments> {
-            self.shown.lock().clone()
+        fn box_arguments(&self) -> Vec<BoxArguments> {
+            self.box_arguments.lock().clone()
         }
     }
 
@@ -387,7 +387,7 @@ mod tests {
             style: MESSAGEBOX_STYLE,
             _: &Dismisser,
         ) -> Result<MESSAGEBOX_RESULT, i32> {
-            self.shown.lock().push(BoxArguments {
+            self.box_arguments.lock().push(BoxArguments {
                 owner,
                 text: text.to_owned(),
                 caption: caption.to_owned(),
@@ -472,7 +472,7 @@ mod tests {
 
         let owned_by = Owner(std::num::NonZeroIsize::new(OWNER).expect("not zero"));
         assert_eq!(
-            system.shown(),
+            system.box_arguments(),
             [
                 BoxArguments {
                     owner: owned_by,
@@ -505,7 +505,11 @@ mod tests {
             ))),
             "a box is modal to a window"
         );
-        assert_eq!(system.shown(), [], "no box was shown without an owner");
+        assert_eq!(
+            system.box_arguments(),
+            [],
+            "no box was shown without an owner"
+        );
     }
 
     #[test]
@@ -525,6 +529,10 @@ mod tests {
             ))),
             "MessageBoxW cannot show the label the request gives"
         );
-        assert_eq!(system.shown(), [], "no box was shown with other words");
+        assert_eq!(
+            system.box_arguments(),
+            [],
+            "no box was shown with other words"
+        );
     }
 }

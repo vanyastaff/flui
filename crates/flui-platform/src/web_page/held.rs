@@ -573,7 +573,7 @@ impl Core {
 
     fn turn(self: &Rc<Self>) {
         self.owed_turn.begin_turn();
-        let owed = {
+        let pending_turn = {
             let mut state = self.state.borrow_mut();
             let page = state.live_engine().filter(|_| state.is_go_owed);
             let target = page.map(|page| {
@@ -590,19 +590,19 @@ impl Core {
                 has_changed: std::mem::take(&mut state.has_changed),
             }
         };
-        drop(owed.gone);
-        if let Some((page, target)) = owed.target {
+        drop(pending_turn.gone);
+        if let Some((page, target)) = pending_turn.target {
             self.contain(&page, |page| page.go(&target));
         }
         // The browser is opened and the listeners are told, whichever of them panics.
         let mut failure = FirstPanic::new();
-        if let (Some(address), Some(browser)) = (owed.elsewhere, &self.browser) {
+        if let (Some(address), Some(browser)) = (pending_turn.elsewhere, &self.browser) {
             let schemes = [Scheme::HTTP, Scheme::HTTPS];
             if let Ok(uri) = ExternalUri::try_new(address.as_str(), &schemes) {
                 failure.contain(|| drop(browser.open_uri(&uri)));
             }
         }
-        if owed.has_changed {
+        if pending_turn.has_changed {
             failure.contain(|| self.changes.notify_listeners());
         }
         failure.resume();

@@ -86,7 +86,7 @@ struct SettleLists {
 #[derive(Debug, Default)]
 pub(crate) struct ReachTable {
     /// What the last delivered update told.
-    told: FxHashMap<AccessibilityNodeId, ReportedNode>,
+    reported_nodes: FxHashMap<AccessibilityNodeId, ReportedNode>,
     /// What the publication under way tells: [`Self::commit`] takes it over
     /// once it is delivered, so a retry tells the same again.
     telling: FxHashMap<AccessibilityNodeId, ReportedNode>,
@@ -106,11 +106,11 @@ impl ReachTable {
         node: &'a SemanticsNode,
     ) -> Option<PublishView<'a>> {
         let mut view = tree.publish_view(node)?;
-        let told = self
+        let reported_node = self
             .telling
             .get(&view.id)
-            .or_else(|| self.told.get(&view.id));
-        view.told_anew = told.is_some_and(|told| told.flagged);
+            .or_else(|| self.reported_nodes.get(&view.id));
+        view.told_anew = reported_node.is_some_and(|reported_node| reported_node.flagged);
         Some(view)
     }
 
@@ -154,7 +154,7 @@ impl ReachTable {
         for id in parents.drain(..) {
             let clips = clips_for_readers(tree, id);
             // Nothing the adapter was told of can have come in otherwise.
-            if !clips && self.told.is_empty() {
+            if !clips && self.reported_nodes.is_empty() {
                 continue;
             }
             children.clear();
@@ -189,7 +189,11 @@ impl ReachTable {
     /// Tells that `id` has `reach`; `true` when the adapter has to hear of it
     /// again.
     fn tell(&mut self, id: AccessibilityNodeId, reach: Reach) -> bool {
-        let last = self.told.get(&id).copied().unwrap_or(ReportedNode::PLAINLY);
+        let last = self
+            .reported_nodes
+            .get(&id)
+            .copied()
+            .unwrap_or(ReportedNode::PLAINLY);
         let anew = last.reach != reach || reach == Reach::Unsure;
         if anew {
             let flagged = !last.flagged;
@@ -201,11 +205,11 @@ impl ReachTable {
     /// Takes over what the update told, now that it is delivered: of the nodes
     /// the adapter has.
     pub(crate) fn commit(&mut self, has: impl Fn(AccessibilityNodeId) -> bool) {
-        for (id, told) in self.telling.drain() {
-            if !has(id) || told.reach == Reach::Within && !told.flagged {
-                self.told.remove(&id);
+        for (id, reported_node) in self.telling.drain() {
+            if !has(id) || reported_node.reach == Reach::Within && !reported_node.flagged {
+                self.reported_nodes.remove(&id);
             } else {
-                self.told.insert(id, told);
+                self.reported_nodes.insert(id, reported_node);
             }
         }
         if self.telling.capacity() > KEPT_TELLING_ROOM {
@@ -216,19 +220,19 @@ impl ReachTable {
     /// Forgets a node the adapter dropped.
     pub(crate) fn forget(&mut self, id: accesskit::NodeId) {
         if let Some(id) = AccessibilityNodeId::from_u64(id.0) {
-            self.told.remove(&id);
+            self.reported_nodes.remove(&id);
         }
     }
 
     /// Forgets the nodes the adapter does not have.
     pub(crate) fn retain(&mut self, has: impl Fn(AccessibilityNodeId) -> bool) {
-        self.told.retain(|&id, _| has(id));
+        self.reported_nodes.retain(|&id, _| has(id));
     }
 
     /// Whether every node the adapter has is in reach and without the flag.
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
-        self.told.is_empty()
+        self.reported_nodes.is_empty()
     }
 
     /// How many nodes the last flush went over to find those that came into
@@ -384,7 +388,7 @@ mod tests {
             assert!(table.tell(id, Reach::Beyond));
         }
         table.commit(|_| true);
-        assert_eq!(table.told.len(), 10_000);
+        assert_eq!(table.reported_nodes.len(), 10_000);
         assert!(table.telling.capacity() <= KEPT_TELLING_ROOM);
     }
 }

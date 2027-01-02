@@ -1391,7 +1391,7 @@ fn a_run_of_motions_is_one_move_through_them() {
                 scrolled(0.0, 100.0),
             ],
         );
-        let heard: Vec<DecodedInput> =
+        let decoded_inputs: Vec<DecodedInput> =
             pointer_events(pointers.motions(SURFACE, DevicePixelRatio::ONE, &run))
                 .into_iter()
                 .map(|event| match event {
@@ -1407,7 +1407,7 @@ fn a_run_of_motions_is_one_move_through_them() {
                     other => panic!("{case}: neither a move nor a scroll: {other:?}"),
                 })
                 .collect();
-        assert_eq!(heard, expected, "{case}");
+        assert_eq!(decoded_inputs, expected, "{case}");
     }
 }
 

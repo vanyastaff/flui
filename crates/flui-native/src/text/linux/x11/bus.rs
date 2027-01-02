@@ -221,25 +221,25 @@ struct Heards {
 }
 
 impl Inbox {
-    pub(super) fn post(&self, heard: BusEvent) {
+    pub(super) fn post(&self, bus_event: BusEvent) {
         {
             let mut heards = self.heard.lock();
             let Heards { queue, spilled } = &mut *heards;
-            let context = heard.context();
+            let context = bus_event.context();
             // A fence or a loss is kept past the bound: one comes of each
             // focus and each context the owner asked for, and without it the
             // owner would wait on that context for good.
-            let kept = matches!(heard, BusEvent::Fenced(..) | BusEvent::Lost(_));
+            let kept = matches!(bus_event, BusEvent::Fenced(..) | BusEvent::Lost(_));
             if !kept && spilled.contains(&context) {
                 return;
             }
-            if let BusEvent::Spilled(_) = heard {
+            if let BusEvent::Spilled(_) = bus_event {
                 // The one mark of a context retired.
                 spilled.insert(context);
-                queue.push_back(heard);
+                queue.push_back(bus_event);
             } else if queue.len() >= MAX_HEARD && !kept {
                 tracing::debug!(
-                    ?heard,
+                    ?bus_event,
                     "the input method's messages are not taken: its context is retired"
                 );
                 // An edit or an answer lost leaves the rest of that context's
@@ -248,7 +248,7 @@ impl Inbox {
                 spilled.insert(context);
                 queue.push_back(BusEvent::Spilled(context));
             } else {
-                queue.push_back(heard);
+                queue.push_back(bus_event);
             }
         }
         (self.wake)();
@@ -269,11 +269,11 @@ impl Inbox {
     /// The first thing heard and not taken yet.
     pub(crate) fn take(&self) -> Option<BusEvent> {
         let mut heards = self.heard.lock();
-        let heard = heards.queue.pop_front()?;
-        if let BusEvent::Spilled(context) = heard {
+        let bus_event = heards.queue.pop_front()?;
+        if let BusEvent::Spilled(context) = bus_event {
             heards.spilled.remove(&context);
         }
-        Some(heard)
+        Some(bus_event)
     }
 }
 
@@ -791,8 +791,8 @@ impl Session {
                 let Some(held) = self.contexts.get_mut(&context) else {
                     // Closed, or never opened: a key's answer is that it was
                     // not taken.
-                    if let Some(heard) = BusEvent::unanswered(context, &request) {
-                        self.inbox.post(heard);
+                    if let Some(bus_event) = BusEvent::unanswered(context, &request) {
+                        self.inbox.post(bus_event);
                     }
                     return;
                 };
@@ -812,8 +812,9 @@ impl Session {
                 };
                 // Its answers have no one to reach; the call that makes it
                 // stays, so a context made after all is destroyed.
-                self.calls.retain(|_, (_, awaited)| {
-                    matches!(awaited, AwaitedReply::Create(_)) || awaited.context() != context
+                self.calls.retain(|_, (_, awaited_reply)| {
+                    matches!(awaited_reply, AwaitedReply::Create(_))
+                        || awaited_reply.context() != context
                 });
                 let Some(path) = held.path else {
                     return;
@@ -840,21 +841,21 @@ impl Session {
             let Some(request) = held.waiting.pop_front() else {
                 return;
             };
-            let (call, awaited) = self.build(context, &path, request);
-            if self.ask(call, awaited).await {
+            let (call, awaited_reply) = self.build(context, &path, request);
+            if self.ask(call, awaited_reply).await {
                 return;
             }
-            if let Some(heard) = awaited.unanswered() {
-                self.inbox.post(heard);
+            if let Some(bus_event) = awaited_reply.unanswered() {
+                self.inbox.post(bus_event);
             }
         }
     }
 
-    /// Send `call` to the context `awaited` names, which is asked nothing
+    /// Send `call` to the context `awaited_reply` names, which is asked nothing
     /// more until it answers: `false` when it was not sent.
-    async fn ask(&mut self, call: zbus::Result<Message>, awaited: AwaitedReply) -> bool {
-        let sent = self.send(call, Some(awaited)).await;
-        if let Some(held) = self.contexts.get_mut(&awaited.context()) {
+    async fn ask(&mut self, call: zbus::Result<Message>, awaited_reply: AwaitedReply) -> bool {
+        let sent = self.send(call, Some(awaited_reply)).await;
+        if let Some(held) = self.contexts.get_mut(&awaited_reply.context()) {
             held.asked = sent;
         }
         sent
@@ -999,7 +1000,11 @@ impl Session {
 
     /// Send `call`, keeping what its answer is awaited for: `false` when it
     /// could not be built or sent.
-    async fn send(&mut self, call: zbus::Result<Message>, awaited: Option<AwaitedReply>) -> bool {
+    async fn send(
+        &mut self,
+        call: zbus::Result<Message>,
+        awaited_reply: Option<AwaitedReply>,
+    ) -> bool {
         let call = match call {
             Ok(call) => call,
             Err(error) => {
@@ -1007,8 +1012,8 @@ impl Session {
                 return false;
             }
         };
-        if let Some(awaited) = awaited {
-            let timeout = match awaited {
+        if let Some(awaited_reply) = awaited_reply {
+            let timeout = match awaited_reply {
                 AwaitedReply::Create(_) => CREATE_TIMEOUT,
                 AwaitedReply::Key(..) | AwaitedReply::Focus(..) | AwaitedReply::Handled(_) => {
                     self.inbox.call_timeout()
@@ -1016,7 +1021,7 @@ impl Session {
             };
             self.calls.insert(
                 call.primary_header().serial_num(),
-                (tokio::time::Instant::now() + timeout, awaited),
+                (tokio::time::Instant::now() + timeout, awaited_reply),
             );
         }
         match self.link.connection.send(&call).await {
@@ -1043,11 +1048,11 @@ impl Session {
     async fn expire(&mut self, now: tokio::time::Instant) {
         let mut overdue = Vec::new();
         let abandoned = &mut self.abandoned;
-        self.calls.retain(|serial, (due, awaited)| {
+        self.calls.retain(|serial, (due, awaited_reply)| {
             let live = *due > now;
             if !live {
-                overdue.push(*awaited);
-                if matches!(awaited, AwaitedReply::Create(_)) {
+                overdue.push(*awaited_reply);
+                if matches!(awaited_reply, AwaitedReply::Create(_)) {
                     if abandoned.len() == MAX_ABANDONED {
                         abandoned.pop_front();
                     }
@@ -1056,9 +1061,9 @@ impl Session {
             }
             live
         });
-        for awaited in overdue {
-            let context = awaited.context();
-            match awaited {
+        for awaited_reply in overdue {
+            let context = awaited_reply.context();
+            match awaited_reply {
                 AwaitedReply::Create(_) if self.contexts.contains_key(&context) => {
                     tracing::debug!("the input method did not make an input context in time");
                     self.lost(context);
@@ -1066,8 +1071,8 @@ impl Session {
                 // Its window closed meanwhile: nothing waits on it.
                 AwaitedReply::Create(_) => {}
                 AwaitedReply::Key(..) | AwaitedReply::Focus(..) | AwaitedReply::Handled(_) => {
-                    if let Some(heard) = awaited.unanswered() {
-                        self.inbox.post(heard);
+                    if let Some(bus_event) = awaited_reply.unanswered() {
+                        self.inbox.post(bus_event);
                     }
                     self.answered(context).await;
                 }
@@ -1082,8 +1087,8 @@ impl Session {
                 self.paths.remove(&path);
             }
             for request in held.waiting {
-                if let Some(heard) = BusEvent::unanswered(context, &request) {
-                    self.inbox.post(heard);
+                if let Some(bus_event) = BusEvent::unanswered(context, &request) {
+                    self.inbox.post(bus_event);
                 }
             }
         }
@@ -1131,7 +1136,7 @@ impl Session {
                 let Some(serial) = header.reply_serial() else {
                     return;
                 };
-                let Some((_, awaited)) = self.calls.remove(&serial) else {
+                let Some((_, awaited_reply)) = self.calls.remove(&serial) else {
                     // A context made after it was given up on is destroyed.
                     if let Some(index) = self.abandoned.iter().position(|late| *late == serial) {
                         self.abandoned.remove(index);
@@ -1143,7 +1148,7 @@ impl Session {
                     return;
                 };
                 let failed = message.message_type() == MessageType::Error;
-                match awaited {
+                match awaited_reply {
                     AwaitedReply::Key(context, ticket) => {
                         let taken =
                             !failed && message.body().deserialize::<bool>().unwrap_or(false);
@@ -1187,8 +1192,8 @@ impl Session {
                 let Some(member) = header.member() else {
                     return;
                 };
-                if let Some(heard) = self.signal(context, member.as_str(), message) {
-                    self.inbox.post(heard);
+                if let Some(bus_event) = self.signal(context, member.as_str(), message) {
+                    self.inbox.post(bus_event);
                 }
             }
             MessageType::MethodCall => {}
@@ -1418,8 +1423,8 @@ async fn refuse(
         match command {
             Command::Open(context, _) => inbox.post(BusEvent::Lost(context)),
             Command::Send(context, request) => {
-                if let Some(heard) = BusEvent::unanswered(context, &request) {
-                    inbox.post(heard);
+                if let Some(bus_event) = BusEvent::unanswered(context, &request) {
+                    inbox.post(bus_event);
                 }
             }
             Command::Close(_) => {}

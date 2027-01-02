@@ -173,12 +173,12 @@ impl LoopClipboard for X11Clipboard {
         };
         // The requests waiting are answered whatever the closure does: a
         // closure that panics answers them with nothing as it unwinds.
-        let unanswered = PendingTextRequest {
+        let pending_text_request = PendingTextRequest {
             clipboard: self,
             offer: asked,
         };
         let text = text.and_then(ask);
-        unanswered.answer(text);
+        pending_text_request.answer(text);
     }
 }
 

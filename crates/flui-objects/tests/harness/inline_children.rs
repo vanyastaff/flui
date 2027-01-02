@@ -57,7 +57,7 @@ pub(super) struct Chip {
     pub(super) refuses_dry: bool,
     /// Its layout panics.
     pub(super) panics: Rc<Cell<bool>>,
-    pub(super) asked: Rc<ChipCalls>,
+    pub(super) calls: Rc<ChipCalls>,
     pub(super) color: Color,
     pub(super) label: &'static str,
 }
@@ -70,7 +70,7 @@ impl Chip {
             baseline: None,
             refuses_dry: false,
             panics: Rc::default(),
-            asked: Rc::default(),
+            calls: Rc::default(),
             color: Color::RED,
             label: "chip",
         }
@@ -81,8 +81,8 @@ impl Chip {
         self
     }
 
-    pub(super) fn asked(&self) -> Rc<ChipCalls> {
-        Rc::clone(&self.asked)
+    pub(super) fn chip_calls(&self) -> Rc<ChipCalls> {
+        Rc::clone(&self.calls)
     }
 }
 
@@ -103,8 +103,8 @@ impl RenderBox for Chip {
         ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
     ) -> RenderResult<Size> {
         assert!(!self.panics.get(), "Chip: armed");
-        self.asked.layouts.set(self.asked.layouts.get() + 1);
-        self.asked.under.set(Some(*ctx.constraints()));
+        self.calls.layouts.set(self.calls.layouts.get() + 1);
+        self.calls.under.set(Some(*ctx.constraints()));
         Ok(ctx.constraints().constrain(self.size))
     }
 
@@ -132,7 +132,7 @@ impl RenderBox for Chip {
         &self,
         _baseline: TextBaseline,
     ) -> RenderResult<Option<f64>> {
-        self.asked.baselines.set(self.asked.baselines.get() + 1);
+        self.calls.baselines.set(self.calls.baselines.get() + 1);
         Ok(self.baseline)
     }
 
@@ -153,7 +153,7 @@ impl RenderBox for Chip {
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Leaf>) {
-        self.asked.paints.set(self.asked.paints.get() + 1);
+        self.calls.paints.set(self.calls.paints.get() + 1);
         let own = Rect::from_origin_size(Point::ZERO, ctx.size());
         ctx.canvas().draw_rect(own, &Paint::fill(self.color));
     }
@@ -332,7 +332,7 @@ fn harness_paragraph_aligns_an_inline_child_to_the_baseline() {
         ),
     ];
     for (alignment, chip, on_the_baseline) in cases {
-        let asked = chip.asked();
+        let chip_calls = chip.chip_calls();
         let text = paragraph(vec![words("x"), child(alignment), words("y")]);
         let run = shown(text, vec![chip], 1000.0);
         let line = of_paragraph(&run, |paragraph| {
@@ -342,9 +342,9 @@ fn harness_paragraph_aligns_an_inline_child_to_the_baseline() {
         match on_the_baseline {
             Some(distance) => {
                 assert!(near(top + distance, line), "{alignment:?}: {top} on {line}");
-                assert!(asked.baselines.get() > 0, "{alignment:?}: read");
+                assert!(chip_calls.baselines.get() > 0, "{alignment:?}: read");
             }
-            None => assert_eq!(asked.baselines.get(), 0, "{alignment:?}: not read"),
+            None => assert_eq!(chip_calls.baselines.get(), 0, "{alignment:?}: not read"),
         }
     }
 }
@@ -354,8 +354,13 @@ fn harness_paragraph_aligns_an_inline_child_to_the_baseline() {
 #[test]
 fn harness_paragraph_lays_each_inline_child_out_once() {
     let chips = vec![Chip::new(20.0, 10.0), Chip::new(30.0, 10.0)];
-    let asked: Vec<Rc<ChipCalls>> = chips.iter().map(Chip::asked).collect();
-    let layouts = || -> Vec<usize> { asked.iter().map(|asked| asked.layouts.get()).collect() };
+    let chip_calls: Vec<Rc<ChipCalls>> = chips.iter().map(Chip::chip_calls).collect();
+    let layouts = || -> Vec<usize> {
+        chip_calls
+            .iter()
+            .map(|chip_calls| chip_calls.layouts.get())
+            .collect()
+    };
     let text = paragraph(vec![words("a "), widget(), words(" b "), widget()]);
     let mut run = shown(text, chips, 1000.0);
     assert_eq!(layouts(), [1, 1]);
@@ -377,13 +382,13 @@ fn harness_paragraph_lays_each_inline_child_out_once() {
     ];
     for (alignment, is_asked) in alignments {
         let chip = Chip::new(20.0, 10.0).with_baseline(8.0);
-        let asked = chip.asked();
+        let chip_calls = chip.chip_calls();
         shown(
             paragraph(vec![words("a "), child(alignment)]),
             vec![chip],
             1000.0,
         );
-        assert_eq!(asked.baselines.get() > 0, is_asked, "{alignment:?}");
+        assert_eq!(chip_calls.baselines.get() > 0, is_asked, "{alignment:?}");
     }
 }
 
@@ -412,10 +417,10 @@ fn harness_paragraph_drops_a_truncated_inline_child_from_paint_hits_and_semantic
     assert_eq!(seen(&run, &colors), [SHOWN, SHOWN], "premise: both fit");
 
     let chips = chips().to_vec();
-    let asked = chips[1].asked();
+    let chip_calls = chips[1].chip_calls();
     let run = shown(text(), chips, 120.0);
     assert_eq!(seen(&run, &colors), [SHOWN, ABSENT]);
-    assert_eq!(asked.layouts.get(), 1, "the hidden child is laid out");
+    assert_eq!(chip_calls.layouts.get(), 1, "the hidden child is laid out");
 }
 
 /// The first child hidden, by an ellipsis at the start of the line, takes nothing from the one
@@ -603,11 +608,11 @@ fn harness_paragraph_bounds_a_child_by_its_own_width_when_it_does_not_wrap() {
     for wrap in [TextWrap::Wrap, TextWrap::NoWrap] {
         for (width, taken) in [(80.0, 80.0), (f64::INFINITY, 200.0)] {
             let chip = Chip::new(200.0, 10.0);
-            let asked = chip.asked();
+            let chip_calls = chip.chip_calls();
             let text = paragraph(vec![words("ab "), widget()]).with_wrap(wrap);
             let run = shown(text, vec![chip], width);
             assert_eq!(
-                asked.under.get(),
+                chip_calls.under.get(),
                 Some(BoxConstraints::new(0.0, width, 0.0, f64::INFINITY)),
                 "{wrap:?} in {width}"
             );

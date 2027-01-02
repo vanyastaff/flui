@@ -450,10 +450,10 @@ pub(crate) struct TextInputClient {
     /// `enable`.
     content: Cell<Option<ContentType>>,
     /// The state of the field it was last told under this `enable`.
-    told: RefCell<Option<SentFieldState>>,
+    sent_field_state: RefCell<Option<SentFieldState>>,
     /// What the input method composed in the focused field as it sent its last
     /// `done`.
-    composed: RefCell<Rc<CompositionSlot>>,
+    composition_slot: RefCell<Rc<CompositionSlot>>,
     /// The input method has yet to be enabled afresh for a status the field took: the
     /// field composes, or the query of the status failed.
     pending_restatus: Cell<bool>,
@@ -640,8 +640,8 @@ impl TextInputClient {
             heard: Cell::new(false),
 
             content: Cell::new(None),
-            told: RefCell::default(),
-            composed: RefCell::default(),
+            sent_field_state: RefCell::default(),
+            composition_slot: RefCell::default(),
             pending_restatus: Cell::new(false),
             pending: RefCell::new(Pending::default()),
             queue: HostQueue::new(),
@@ -740,11 +740,11 @@ impl TextInputClient {
     /// before its next `done` reaches the field, and it composes nothing there.
     fn input_method_leaves(&self) {
         *self.pending.borrow_mut() = Pending::default();
-        self.composed.replace(Rc::default());
+        self.composition_slot.replace(Rc::default());
     }
 
-    fn composed(&self) -> Rc<CompositionSlot> {
-        Rc::clone(&self.composed.borrow())
+    fn composition_slot(&self) -> Rc<CompositionSlot> {
+        Rc::clone(&self.composition_slot.borrow())
     }
 
     /// `preedit_string` on `wire`.
@@ -831,15 +831,15 @@ impl TextInputClient {
             return;
         }
         if sent == SentAs::Current && !self.heard.replace(true) {
-            self.composed.replace(Rc::default());
+            self.composition_slot.replace(Rc::default());
         }
         if written_again {
             pending.commit = None;
         }
         let forgets = sent == SentAs::BeforeReset;
-        let toward = self.composed();
+        let toward = self.composition_slot();
         let next = toward.after(&pending);
-        self.composed.replace(Rc::clone(&next));
+        self.composition_slot.replace(Rc::clone(&next));
         if forgets {
             pending.preedit = None;
         }
@@ -881,7 +881,7 @@ impl TextInputClient {
             return;
         };
         let state = SentFieldState::of(field);
-        if self.told.borrow().as_ref() != Some(&state) {
+        if self.sent_field_state.borrow().as_ref() != Some(&state) {
             self.tell(&*wire, state, ChangeCause::InputMethod);
         }
     }
@@ -889,7 +889,7 @@ impl TextInputClient {
     /// Send the field's `state` on `wire`, which it took for `cause`.
     fn tell(&self, wire: &dyn TextInputWire, state: SentFieldState, cause: ChangeCause) {
         state.send(wire, cause);
-        self.told.replace(Some(state));
+        self.sent_field_state.replace(Some(state));
     }
 
     /// The wire while the `enable` of `session` holds: the field it
@@ -907,7 +907,7 @@ impl TextInputClient {
         let session = self.session.get();
         let wire = || {
             self.wire_of(session)
-                .filter(|_| self.heard.get() && Rc::ptr_eq(&self.composed(), ended))
+                .filter(|_| self.heard.get() && Rc::ptr_eq(&self.composition_slot(), ended))
         };
         let Some(store) = wire().and_then(|_| self.focused()) else {
             return false;
@@ -942,7 +942,7 @@ impl TextInputClient {
         self.enabled_at.set(Some(next_commit(wire)));
         self.heard.set(false);
         self.content.set(Some(content));
-        self.told.replace(None);
+        self.sent_field_state.replace(None);
         wire.enable();
         wire.set_content_type(content);
     }
@@ -1038,7 +1038,7 @@ impl TextInputClient {
             // Due until the query returns, should it panic.
             self.pending_restatus.set(true);
             let differs = self.content.get() != Some(ContentType::of_store(&*store));
-            let waits = differs && self.composed().is_open();
+            let waits = differs && self.composition_slot().is_open();
             self.pending_restatus.set(waits);
             if differs && !waits {
                 crate::text::refusal::commit_in_place(&*store);
@@ -1057,12 +1057,14 @@ impl TextInputClient {
             return;
         };
         let this = self.this.clone();
-        let composed = self.composed();
+        let composition_slot = self.composition_slot();
         let _ = self.read(move |field| {
             let Some(client) = this.upgrade() else {
                 return;
             };
-            if !(composed.has_ended_in(field) && client.reset_past(&composed, field)) {
+            if !(composition_slot.has_ended_in(field)
+                && client.reset_past(&composition_slot, field))
+            {
                 client.tell(&*wire, SentFieldState::of(field), ChangeCause::Other);
             }
         });
@@ -1072,7 +1074,7 @@ impl TextInputClient {
     /// Enable the field afresh for the status it took while the input method
     /// composed in it, once it does not.
     fn restatus_if_due(&self) {
-        if !self.composed().is_open() && self.pending_restatus.get() {
+        if !self.composition_slot().is_open() && self.pending_restatus.get() {
             self.restatus();
         }
     }
@@ -1094,9 +1096,9 @@ impl TextInputClient {
             }
             wire.commit();
             if let Some(client) = this.upgrade()
-                && let Some(told) = client.told.borrow_mut().as_mut()
+                && let Some(sent_field_state) = client.sent_field_state.borrow_mut().as_mut()
             {
-                told.caret = caret;
+                sent_field_state.caret = caret;
             }
         });
     }
@@ -1190,12 +1192,12 @@ impl MirrorHost for TextInputClient {
     /// commit: once the field is found without the word, the input method is reset
     /// ([`Self::reset_past`]).
     fn end_composition(&self, store: &Rc<dyn TextStore>) -> CompositionEnd {
-        let (this, composed) = (self.this.clone(), self.composed());
+        let (this, composition_slot) = (self.this.clone(), self.composition_slot());
         let grant = LockGrant::read_write(move |edit| {
-            if composed.commit_in(edit)
+            if composition_slot.commit_in(edit)
                 && let Some(client) = this.upgrade()
             {
-                client.reset_past(&composed, edit);
+                client.reset_past(&composition_slot, edit);
             }
         });
         match store.request_lock(grant, LockTiming::Async) {

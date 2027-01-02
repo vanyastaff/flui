@@ -361,7 +361,7 @@ impl FeedState {
     fn hand_on(&mut self, mut event: ShortcutEvent) -> Option<ResolvedValue> {
         while let Some(waiting) = self.waiting.pop_front() {
             match waiting.try_resolve(event) {
-                Ok(resolved) => return Some(resolved),
+                Ok(resolved_value) => return Some(resolved_value),
                 Err(unheard) => event = unheard,
             }
         }
@@ -454,7 +454,7 @@ impl ShortcutFeed {
     pub fn send(&self, event: ShortcutEvent) {
         // Declared before the guard so that it drops after it, on an unwind
         // too: settling posts to the owner.
-        let resolved;
+        let resolved_value;
         let ended = {
             let mut state = self.lock();
             if state.ended.is_some() {
@@ -468,16 +468,16 @@ impl ShortcutFeed {
                     if state.waiting.is_empty() {
                         state.queue(ShortcutEvent::Ended(error));
                     }
-                    resolved = None;
+                    resolved_value = None;
                     Some((std::mem::take(&mut state.waiting), error))
                 }
                 event => {
-                    resolved = state.hand_on(event);
+                    resolved_value = state.hand_on(event);
                     None
                 }
             }
         };
-        drop(resolved);
+        drop(resolved_value);
         if let Some((waiting, error)) = ended {
             for waiting in waiting {
                 let _ = waiting.resolve(ShortcutEvent::Ended(error));

@@ -655,11 +655,11 @@ impl TextClient {
 
     /// The field served, held for no borrow: its store's calls may come back
     /// in.
-    fn served(&self) -> Option<ClientField> {
-        let served = self.focused.borrow();
-        served.as_ref().map(|served| ClientField {
-            store: Rc::clone(&served.store),
-            ranges: Rc::clone(&served.ranges),
+    fn client_field(&self) -> Option<ClientField> {
+        let client_field = self.focused.borrow();
+        client_field.as_ref().map(|client_field| ClientField {
+            store: Rc::clone(&client_field.store),
+            ranges: Rc::clone(&client_field.ranges),
         })
     }
 
@@ -667,7 +667,7 @@ impl TextClient {
     /// has then ([`ClientField::ranges`]): `None` when no field has focus or the
     /// store cannot grant a lock now.
     fn read<R: 'static>(&self, body: impl FnOnce(&dyn TextStoreRead) -> R + 'static) -> Option<R> {
-        let ClientField { store, ranges } = self.served()?;
+        let ClientField { store, ranges } = self.client_field()?;
         let mut failure = FirstPanic::new();
         let answer = failure
             .contain(|| {
@@ -717,7 +717,7 @@ impl TextClient {
     /// free, else when its frame transaction lets it. Returns `false` if no
     /// field was focused or the store refused the lock request.
     fn edit(&self, body: impl FnOnce(&mut dyn TextStoreEdit) + 'static) -> bool {
-        let Some(ClientField { store, ranges }) = self.served() else {
+        let Some(ClientField { store, ranges }) = self.client_field() else {
             tracing::trace!("an input method edit with no focused field; dropped");
             return false;
         };
@@ -1015,7 +1015,7 @@ impl TextClient {
     #[cfg(any(target_os = "ios", test))]
     pub(crate) fn perform_edit_command(&self, command: EditCommand) -> bool {
         let offered_here = match (&*self.offered.borrow(), &*self.focused.borrow()) {
-            (Some(offered), Some(served)) => Rc::ptr_eq(offered, &served.store),
+            (Some(offered), Some(client_field)) => Rc::ptr_eq(offered, &client_field.store),
             _ => false,
         };
         if !offered_here {
@@ -1134,7 +1134,9 @@ impl MirrorHost for TextClient {
 
     fn focused(&self) -> Option<Rc<dyn TextStore>> {
         let focused = self.focused.borrow();
-        focused.as_ref().map(|served| Rc::clone(&served.store))
+        focused
+            .as_ref()
+            .map(|client_field| Rc::clone(&client_field.store))
     }
 
     fn leave(&self) {
@@ -1305,9 +1307,13 @@ impl ClientObserver {
     /// publication under way when it lost focus) reaches no input method.
     fn serving(&self) -> Option<Rc<TextClient>> {
         let client = self.client.upgrade()?;
-        let serves = client.focused.borrow().as_ref().is_some_and(|served| {
-            std::ptr::addr_eq(Rc::as_ptr(&served.store), self.store.as_ptr())
-        });
+        let serves = client
+            .focused
+            .borrow()
+            .as_ref()
+            .is_some_and(|client_field| {
+                std::ptr::addr_eq(Rc::as_ptr(&client_field.store), self.store.as_ptr())
+            });
         serves.then_some(client)
     }
 }

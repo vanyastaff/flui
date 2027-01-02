@@ -256,7 +256,7 @@ impl Watch {
         } else {
             owner.with_published(|state, root_claims_focus| {
                 let outline = Outline::new(owner, state, root_claims_focus, placement);
-                let seen = TreeReading {
+                let tree_reading = TreeReading {
                     owner,
                     state,
                     outline,
@@ -264,7 +264,7 @@ impl Watch {
                 };
                 named
                     .iter()
-                    .map(|part| seen.meets(part, &mut observation))
+                    .map(|part| tree_reading.meets(part, &mut observation))
                     .collect()
             })
         };

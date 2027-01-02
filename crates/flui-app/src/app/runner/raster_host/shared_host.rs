@@ -29,7 +29,7 @@ use flui_platform::popup::PopupSurfaceChange;
 #[derive(Clone)]
 pub(crate) struct SharedRasterHost {
     host: Rc<RefCell<RasterHost>>,
-    deferred: Rc<DeferredWork>,
+    deferred_work: Rc<DeferredWork>,
     /// Where the executor turns, read by each frame's sink for its in-flight
     /// limit.
     pub(super) placement: RasterPlacement,
@@ -159,7 +159,7 @@ impl SharedRasterHost {
             device_reports: host.device_reports.clone(),
             programs: host.programs.clone(),
             host: Rc::new(RefCell::new(host)),
-            deferred: Rc::default(),
+            deferred_work: Rc::default(),
             placement,
             settled: Rc::default(),
         }
@@ -401,13 +401,13 @@ impl SharedRasterHost {
     /// ends.
     pub(crate) fn detach(&self, address: PresentationAddress) {
         if self.try_with(|host| host.detach(address)).is_none() {
-            self.deferred.detach.borrow_mut().push(address);
+            self.deferred_work.detach.borrow_mut().push(address);
             // A surface a popup of it was to have goes with it, before the host took it.
-            let popups = std::mem::take(&mut *self.deferred.popups.borrow_mut());
+            let popups = std::mem::take(&mut *self.deferred_work.popups.borrow_mut());
             let (kept, gone) = (popups.into_iter()).partition::<Vec<_>, _>(|(of, _, change)| {
                 *of != address || matches!(change, PopupSurfaceChange::Release)
             });
-            self.deferred.popups.replace(kept);
+            self.deferred_work.popups.replace(kept);
             let mut caught = FirstPanic::new();
             caught.contain(|| drop(gone));
             self.hold_deferred(caught);
@@ -512,7 +512,7 @@ impl SharedRasterHost {
             return restoring;
         }
         tracing::warn!("raster host: a window's surface change met the host turning");
-        self.deferred
+        self.deferred_work
             .surfaces
             .borrow_mut()
             .push((address, available));
@@ -549,7 +549,7 @@ impl SharedRasterHost {
             }
         });
         if let Some(change) = change {
-            let mut deferred = self.deferred.popups.borrow_mut();
+            let mut deferred = self.deferred_work.popups.borrow_mut();
             // One it was to have, and is gone before the host took it, is never drawn on.
             if matches!(change, PopupSurfaceChange::Release) {
                 deferred.retain(|(of, id, _)| (*of, *id) != (address, popup));
@@ -588,7 +588,7 @@ impl SharedRasterHost {
             resume_unless_unwinding(self.take_deferred_panic());
             return;
         }
-        self.deferred
+        self.deferred_work
             .visibilities
             .borrow_mut()
             .push((address, visibility));
@@ -603,11 +603,11 @@ impl SharedRasterHost {
             .is_none()
         {
             let strongest = self
-                .deferred
+                .deferred_work
                 .trim
                 .get()
                 .map_or(level, |held| held.max(level));
-            self.deferred.trim.set(Some(strongest));
+            self.deferred_work.trim.set(Some(strongest));
             return;
         }
         self.hold_deferred(caught);
@@ -618,7 +618,7 @@ impl SharedRasterHost {
     /// Take the first panic of the work that met the host busy, for a
     /// window's wake to resume once it has nothing left to answer.
     pub(crate) fn take_deferred_panic(&self) -> FirstPanic {
-        self.deferred
+        self.deferred_work
             .panic
             .try_borrow_mut()
             .map_or_else(|_| FirstPanic::new(), |mut held| std::mem::take(&mut *held))
@@ -631,11 +631,11 @@ impl SharedRasterHost {
     fn run_deferred(&self, host: &mut RasterHost) {
         let mut caught = FirstPanic::new();
         loop {
-            let surfaces = std::mem::take(&mut *self.deferred.surfaces.borrow_mut());
-            let visibilities = std::mem::take(&mut *self.deferred.visibilities.borrow_mut());
-            let popups = std::mem::take(&mut *self.deferred.popups.borrow_mut());
-            let detach = std::mem::take(&mut *self.deferred.detach.borrow_mut());
-            let trim = self.deferred.trim.take();
+            let surfaces = std::mem::take(&mut *self.deferred_work.surfaces.borrow_mut());
+            let visibilities = std::mem::take(&mut *self.deferred_work.visibilities.borrow_mut());
+            let popups = std::mem::take(&mut *self.deferred_work.popups.borrow_mut());
+            let detach = std::mem::take(&mut *self.deferred_work.detach.borrow_mut());
+            let trim = self.deferred_work.trim.take();
             if popups.is_empty()
                 && surfaces.is_empty()
                 && visibilities.is_empty()
@@ -679,7 +679,7 @@ impl SharedRasterHost {
 
     /// Hold `caught` for [`take_deferred_panic`](Self::take_deferred_panic).
     fn hold_deferred(&self, caught: FirstPanic) {
-        if let Ok(mut held) = self.deferred.panic.try_borrow_mut() {
+        if let Ok(mut held) = self.deferred_work.panic.try_borrow_mut() {
             held.absorb(caught);
         } else {
             // Only a payload's own `Drop` runs while it is borrowed.

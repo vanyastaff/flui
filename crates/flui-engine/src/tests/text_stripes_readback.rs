@@ -447,13 +447,13 @@ struct Case {
     background: SceneBackground,
     text: Text,
     paint: Paints,
-    shown: Antialiasing,
+    antialiasing: Antialiasing,
 }
 
 fn case(
     name: &'static str,
     background: SceneBackground,
-    shown: Antialiasing,
+    antialiasing: Antialiasing,
     paint: Paints,
 ) -> Case {
     Case {
@@ -461,7 +461,7 @@ fn case(
         background,
         text: Text::new("R", INK),
         paint,
-        shown,
+        antialiasing,
     }
 }
 
@@ -1009,14 +1009,14 @@ fn text_takes_stripes_where_its_place_is_opaque() {
             background,
             text,
             paint,
-            shown,
+            antialiasing,
         } in opaque_places().into_iter().chain(other_places())
         {
             let grays = window.frame(background, Some(&text), paint, None);
             let drawn = window.frame(background, Some(&text), paint, Some(order));
             let under = window.frame(background, None, paint, Some(order));
             assert_ne!(grays, under, "{name}: the text is seen");
-            let expected = match shown {
+            let expected = match antialiasing {
                 Antialiasing::Stripes => text.over(&under, None, &unveiled, order, &[true]),
                 Antialiasing::StripesIn(opacity) => {
                     let [red, green, blue, _] = PAPER.to_rgba8();

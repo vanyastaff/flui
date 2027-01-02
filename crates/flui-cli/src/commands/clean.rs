@@ -40,15 +40,15 @@ pub(crate) fn execute(deep: bool, platform: Option<String>) -> CliResult<()> {
         let spinner = ui::spinner();
         spinner.start(format!("Cleaning {plat_lower} artifacts..."));
         let root = std::env::current_dir()?;
-        let cleaned = clean_platform(
+        let clean_report = clean_platform(
             &root,
             &project_output_root(&root),
             &plat_lower,
             remove_dir_all,
         );
         spinner.stop(format!("{} {plat_lower} cleaned", style("✓").green()));
-        report_removed(&cleaned.removed)?;
-        if let Some(failure) = cleaned.failure {
+        report_removed(&clean_report.removed)?;
+        if let Some(failure) = clean_report.failure {
             return Err(failure.into());
         }
     } else {
@@ -56,9 +56,9 @@ pub(crate) fn execute(deep: bool, platform: Option<String>) -> CliResult<()> {
         // `cargo clean` removes the rest of the target-dir.
         let spinner = ui::spinner();
         spinner.start("Cleaning build outputs...");
-        let cleaned = clean_build_outputs(&std::env::current_dir()?, deep, remove_dir_all);
+        let clean_report = clean_build_outputs(&std::env::current_dir()?, deep, remove_dir_all);
         spinner.stop(format!("{} Build outputs cleaned", style("✓").green()));
-        report_removed(&cleaned.removed)?;
+        report_removed(&clean_report.removed)?;
 
         let spinner = ui::spinner();
         spinner.start("Cleaning cargo artifacts...");
@@ -67,7 +67,7 @@ pub(crate) fn execute(deep: bool, platform: Option<String>) -> CliResult<()> {
             .run()
             .map(drop);
         spinner.stop(format!("{} Cargo artifacts cleaned", style("✓").green()));
-        first_failure(cleaned.failure, cargo)?;
+        first_failure(clean_report.failure, cargo)?;
     }
 
     let mode = if deep { "deep" } else { "standard" };
@@ -104,15 +104,15 @@ fn first_failure(removal: Option<std::io::Error>, cargo: CliResult<()>) -> CliRe
 /// whose removal fails does not stop the others.
 fn clean_build_outputs(root: &Path, deep: bool, remove: RemoveDir) -> CleanReport {
     let output_root = project_output_root(root);
-    let mut cleaned = CleanReport::default();
+    let mut clean_report = CleanReport::default();
     for platform in VALID_PLATFORMS {
         if deep {
-            cleaned.merge(clean_platform(root, &output_root, platform, remove));
+            clean_report.merge(clean_platform(root, &output_root, platform, remove));
         } else {
-            cleaned.remove(output_root.join(platform), remove);
+            clean_report.remove(output_root.join(platform), remove);
         }
     }
-    cleaned
+    clean_report
 }
 
 /// Clean build artifacts for a specific platform: the build's default output
@@ -124,8 +124,8 @@ fn clean_platform(
     platform: &str,
     remove: RemoveDir,
 ) -> CleanReport {
-    let mut cleaned = CleanReport::default();
-    cleaned.remove(output_root.join(platform), remove);
+    let mut clean_report = CleanReport::default();
+    clean_report.remove(output_root.join(platform), remove);
 
     let platform_dir = root.join("platforms").join(platform);
     let tool_outputs: &[&str] = match platform {
@@ -134,9 +134,9 @@ fn clean_platform(
         _ => &[],
     };
     for sub_dir in tool_outputs {
-        cleaned.remove(platform_dir.join(sub_dir), remove);
+        clean_report.remove(platform_dir.join(sub_dir), remove);
     }
-    cleaned
+    clean_report
 }
 
 #[cfg(test)]
@@ -167,8 +167,8 @@ mod tests {
     #[test]
     fn a_plain_clean_removes_default_outputs() {
         let (_tmp, root, outputs, gradle) = built_project();
-        let cleaned = clean_build_outputs(&root, false, remove_dir_all);
-        assert!(cleaned.failure.is_none(), "clean failed");
+        let clean_report = clean_build_outputs(&root, false, remove_dir_all);
+        assert!(clean_report.failure.is_none(), "clean failed");
         for out in &outputs {
             assert!(!out.exists(), "{} survived a plain clean", out.display());
         }
@@ -178,8 +178,8 @@ mod tests {
     #[test]
     fn a_deep_clean_also_removes_build_tool_output() {
         let (_tmp, root, outputs, gradle) = built_project();
-        let cleaned = clean_build_outputs(&root, true, remove_dir_all);
-        assert!(cleaned.failure.is_none(), "clean failed");
+        let clean_report = clean_build_outputs(&root, true, remove_dir_all);
+        assert!(clean_report.failure.is_none(), "clean failed");
         for out in &outputs {
             assert!(!out.exists(), "{} survived a deep clean", out.display());
         }
@@ -197,9 +197,9 @@ mod tests {
     #[test]
     fn one_platforms_failure_does_not_stop_the_others() {
         let (_tmp, root, outputs, _gradle) = built_project();
-        let cleaned = clean_build_outputs(&root, false, remove_all_but_web);
+        let clean_report = clean_build_outputs(&root, false, remove_all_but_web);
         assert!(
-            cleaned.failure.is_some(),
+            clean_report.failure.is_some(),
             "the web failure was not reported"
         );
         assert!(outputs[0].is_dir(), "the locked web output was removed");

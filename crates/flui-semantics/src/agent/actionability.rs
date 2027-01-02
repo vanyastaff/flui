@@ -79,7 +79,7 @@ impl SemanticsOwner {
                 .then(|| point.or(facts.default_point))
                 .flatten()
         });
-        read.map_err(|published| match published {
+        read.map_err(|no_tree_reason| match no_tree_reason {
             super::NoTreeReason::NoTree => WireReadError::NoTree,
             super::NoTreeReason::Malformed => WireReadError::Malformed,
         })
@@ -129,7 +129,7 @@ impl SemanticsOwner {
             let facts = Facts::read(self, state, element, placement);
             facts.into_actionability(state, point, previous, &hit, published_ratio, revision)
         });
-        read.map_err(|published| match published {
+        read.map_err(|no_tree_reason| match no_tree_reason {
             super::NoTreeReason::NoTree => WireReadError::NoTree,
             super::NoTreeReason::Malformed => WireReadError::Malformed,
         })

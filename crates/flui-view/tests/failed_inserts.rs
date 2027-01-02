@@ -1071,11 +1071,11 @@ fn a_retaken_child_that_fails_under_its_new_parent_leaves_nothing_behind() {
         trees.build();
         let moved = trees.children(trees.children(trees.root)[from])[0];
 
-        let placed = FallibleParentData {
+        let fallible_parent_data = FallibleParentData {
             fails: Rc::clone(&fails),
             child,
         };
-        trees.declare(rows(to, placed.boxed()));
+        trees.declare(rows(to, fallible_parent_data.boxed()));
         armed.set(panics);
         for _ in 0..2 {
             assert_eq!(failure(&mut trees), "the parent data cannot be made");

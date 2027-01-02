@@ -544,8 +544,8 @@ mod tests {
         );
 
         ledger.advance_tick();
-        let evicted = pool.evict_oldest(MemoryClass::Transient, ledger.tick(), u64::MAX);
-        assert_eq!(evicted.bytes, 512);
+        let eviction_result = pool.evict_oldest(MemoryClass::Transient, ledger.tick(), u64::MAX);
+        assert_eq!(eviction_result.bytes, 512);
         assert_eq!(pool.total_capacity_bytes(), 0);
         ledger.sweep(SubmissionSerial::default(), SubmissionSerial::default());
         assert_eq!(ledger.measure(&mut [&mut pool]).transient, 0);

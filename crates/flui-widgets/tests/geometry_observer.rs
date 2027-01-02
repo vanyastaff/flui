@@ -624,13 +624,15 @@ fn a_geometry_observer_reports_where_its_moved_or_shown_subtree_lands() {
     let reports = Reports::default();
     let key = GlobalKey::<KeyedObserverState>::new();
     let created = Rc::new(Cell::new(0));
-    let held = KeyedObserver {
+    let keyed_observer = KeyedObserver {
         key,
         observer: GeometryObserver::new(recording(&reports), SizedBox::new(20.0, 20.0)),
         created: Rc::clone(&created),
     };
     let view = |right: bool, offstage: bool| {
-        let held = Offstage::new().offstage(offstage).child(held.clone());
+        let held = Offstage::new()
+            .offstage(offstage)
+            .child(keyed_observer.clone());
         let (left, right) = if right {
             (SizedBox::shrink().boxed(), held.boxed())
         } else {

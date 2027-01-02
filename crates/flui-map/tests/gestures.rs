@@ -35,7 +35,7 @@ fn is_near(is: MapCamera, to: MapCamera) {
 fn a_pan_moves_a_matrix_and_nothing_else() {
     let mut world = World::new(camera(10.0, 30.0, 2.0));
     world.until_quiet();
-    let before = world.seen();
+    let before = world.tile_pictures();
     let finger = HeldPointer::touch();
     finger.press(&mut world.t, at(300.0, 300.0));
     // The first moves say that it is a pan.
@@ -43,7 +43,7 @@ fn a_pan_moves_a_matrix_and_nothing_else() {
     let measured = world.t.measure(|t| {
         finger.sweep(t, &[at(268.0, 300.0), at(266.0, 301.0), at(264.0, 302.0)]);
     });
-    let after = world.seen();
+    let after = world.tile_pictures();
     assert_eq!(before.len(), after.len());
     assert!(after[0].place.left() < before[0].place.left() - 5.0);
     finger.release(&mut world.t);

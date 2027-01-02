@@ -27,7 +27,7 @@ struct List {
     suggestions: BTreeMap<String, Vec<String>>,
     learned: Vec<String>,
     checked: Vec<String>,
-    held: Option<VecDeque<DelayedCall>>,
+    delayed_calls: Option<VecDeque<DelayedCall>>,
     /// The user cannot teach it a word.
     is_fixed: bool,
 }
@@ -66,7 +66,7 @@ impl WordListChecker {
 
     /// Keep each later request unanswered.
     pub fn hold(&self) {
-        self.list.borrow_mut().held.get_or_insert_default();
+        self.list.borrow_mut().delayed_calls.get_or_insert_default();
     }
 
     /// Answer the oldest request kept; `false` where none is.
@@ -74,7 +74,7 @@ impl WordListChecker {
         let oldest = self
             .list
             .borrow_mut()
-            .held
+            .delayed_calls
             .as_mut()
             .and_then(VecDeque::pop_front);
         match oldest {
@@ -133,8 +133,8 @@ impl SpellChecker for WordListChecker {
     fn check(&self, text: String, answer: MisspelledReply) {
         let mut list = self.list.borrow_mut();
         list.checked.push(text.clone());
-        if let Some(held) = &mut list.held {
-            held.push_back(DelayedCall::Check(text, answer));
+        if let Some(delayed_calls) = &mut list.delayed_calls {
+            delayed_calls.push_back(DelayedCall::Check(text, answer));
             return;
         }
         drop(list);
@@ -142,8 +142,8 @@ impl SpellChecker for WordListChecker {
     }
 
     fn suggest(&self, word: String, answer: SuggestedReply) {
-        if let Some(held) = &mut self.list.borrow_mut().held {
-            held.push_back(DelayedCall::Suggest(word, answer));
+        if let Some(delayed_calls) = &mut self.list.borrow_mut().delayed_calls {
+            delayed_calls.push_back(DelayedCall::Suggest(word, answer));
             return;
         }
         self.answer_suggest(&word, answer);

@@ -186,10 +186,9 @@ impl TimelinePaneState {
                 ))
                 .boxed();
         };
-        let chosen = desk
-            .look
-            .chosen
-            .with(ctx, |chosen| Frames::chosen_of(&strip, chosen.as_ref()));
+        let chosen = desk.look.chosen_item.with(ctx, |chosen_item| {
+            Frames::chosen_of(&strip, chosen_item.as_ref())
+        });
         let frames = Frames {
             desk: desk.clone(),
             strip,
@@ -229,8 +228,8 @@ impl PartialEq for Frames {
 
 impl Frames {
     /// The frame that is `chosen`, if it is one of the window `strip` is of.
-    fn chosen_of(strip: &Strip, chosen: Option<&ChosenItem>) -> Option<ChosenFrame> {
-        match chosen {
+    fn chosen_of(strip: &Strip, chosen_item: Option<&ChosenItem>) -> Option<ChosenFrame> {
+        match chosen_item {
             Some(ChosenItem::Frame(chosen)) if chosen.stage == strip.stage => Some(chosen.clone()),
             _ => None,
         }
@@ -238,9 +237,11 @@ impl Frames {
 
     /// The frames with the one that is chosen by now.
     fn now(&self, ctx: &EventContext<'_>) -> Result<Self, SignalError> {
-        let chosen = self.desk.look.chosen;
+        let chosen_item = self.desk.look.chosen_item;
         Ok(Self {
-            chosen: chosen.peek(ctx, |chosen| Self::chosen_of(&self.strip, chosen.as_ref()))?,
+            chosen: chosen_item.peek(ctx, |chosen_item| {
+                Self::chosen_of(&self.strip, chosen_item.as_ref())
+            })?,
             ..self.clone()
         })
     }
@@ -357,8 +358,8 @@ impl Along for Frames {
         x: f64,
         width: f64,
     ) -> Result<(), SignalError> {
-        let spread = FrameSpacing::new(width, self.strip.frames.len());
-        self.choose(ctx, spread.nearest_to(x))
+        let frame_spacing = FrameSpacing::new(width, self.strip.frames.len());
+        self.choose(ctx, frame_spacing.nearest_to(x))
     }
 
     fn point_at(
@@ -367,8 +368,8 @@ impl Along for Frames {
         x: Option<f64>,
         width: f64,
     ) -> Result<(), SignalError> {
-        let spread = FrameSpacing::new(width, self.strip.frames.len());
-        let place = x.and_then(|x| spread.place_at(x));
+        let frame_spacing = FrameSpacing::new(width, self.strip.frames.len());
+        let place = x.and_then(|x| frame_spacing.place_at(x));
         let frame = place.and_then(|place| self.strip.frames.get(place));
         self.pointed
             .set_if_changed(ctx, frame.map(|frame| frame.number))?;
@@ -457,7 +458,7 @@ struct Bars {
 impl CustomPainter for Bars {
     fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
         let size = ctx.size();
-        let spread = FrameSpacing::new(size.width, self.strip.frames.len());
+        let frame_spacing = FrameSpacing::new(size.width, self.strip.frames.len());
         let scale = Scale {
             floor: size.height - MARKS,
             height: size.height - 2.0 * MARKS,
@@ -478,9 +479,9 @@ impl CustomPainter for Bars {
             }
         }
         for (place, frame) in self.strip.frames.iter().enumerate() {
-            let left = spread.left(place);
+            let left = frame_spacing.left(place);
             if left >= 0.0 {
-                self.draw(ctx, frame, left, spread.pitch, scale);
+                self.draw(ctx, frame, left, frame_spacing.pitch, scale);
             }
         }
     }

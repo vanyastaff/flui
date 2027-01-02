@@ -38,14 +38,14 @@ enum ShownSubject {
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
 fn main() -> ExitCode {
-    let shown = match shown(std::env::args_os().skip(1)) {
-        Ok(shown) => shown,
+    let shown_subject = match shown_subject(std::env::args_os().skip(1)) {
+        Ok(shown_subject) => shown_subject,
         Err(why) => {
             eprintln!("flui-inspector: {why}");
             return ExitCode::from(2);
         }
     };
-    match show(shown) {
+    match show(shown_subject) {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
             eprintln!("flui-inspector: {why}");
@@ -54,9 +54,9 @@ fn main() -> ExitCode {
     }
 }
 
-/// Shows `shown` in a window until that is closed.
-fn show(shown: ShownSubject) -> Result<(), Error> {
-    let find: Box<dyn Fn() -> Result<Credentials, Error> + Send + Sync> = match shown {
+/// Shows `shown_subject` in a window until that is closed.
+fn show(shown_subject: ShownSubject) -> Result<(), Error> {
+    let find: Box<dyn Fn() -> Result<Credentials, Error> + Send + Sync> = match shown_subject {
         ShownSubject::Trace(dir) => {
             let recording = Recording::open(&dir)?;
             let title = format!("{} - FLUI Inspector", recording.name());
@@ -89,7 +89,7 @@ fn run(title: &str, view: impl View + Clone + 'static) -> Result<(), Error> {
 }
 
 /// What the arguments `args` name.
-fn shown(mut args: impl Iterator<Item = OsString>) -> Result<ShownSubject, Error> {
+fn shown_subject(mut args: impl Iterator<Item = OsString>) -> Result<ShownSubject, Error> {
     let Some(flag) = args.next() else {
         return Ok(ShownSubject::File(None));
     };

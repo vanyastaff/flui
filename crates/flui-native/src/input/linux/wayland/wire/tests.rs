@@ -57,11 +57,11 @@ fn feed(assembly: &mut SeatAssembly, events: &[SeatEvent]) -> Vec<String> {
     let mut lines = Vec::new();
     for (index, event) in events.iter().enumerate() {
         let ms = 10 + 2 * u32::try_from(index).expect("few events");
-        for routed in assembly.assemble(SeatWire {
+        for input_route in assembly.assemble(SeatWire {
             time: at(ms),
             event: *event,
         }) {
-            let line = match routed {
+            let line = match input_route {
                 InputRoute::To(surface, input) => format!("s{} {}", surface.0, describe(&input)),
                 InputRoute::Everywhere(input) => format!("all {}", describe(&input)),
             };
@@ -437,12 +437,12 @@ fn a_scroll_carries_the_direction_the_compositor_reports() {
         let mut out = Vec::new();
         for (index, event) in wire.into_iter().enumerate() {
             let ms = 10 + 2 * u32::try_from(index).expect("few events");
-            for routed in assembly.assemble(SeatWire {
+            for input_route in assembly.assemble(SeatWire {
                 time: at(ms),
                 event,
             }) {
                 if let InputRoute::To(_, PlatformInput::Pointer(PointerEvent::Scroll(scroll))) =
-                    routed
+                    input_route
                 {
                     out.push(scroll.inversion);
                 }
@@ -982,13 +982,15 @@ fn a_removed_seat_ends_its_pens() {
 #[test]
 fn modifiers_leave_with_the_keyboard() {
     let mut assembly = seated();
-    let modifiers_of_down = |routed: Vec<InputRoute>| {
-        routed.into_iter().find_map(|routed| match routed {
-            InputRoute::To(_, PlatformInput::Pointer(PointerEvent::Down(press))) => {
-                Some(press.modifiers)
-            }
-            _ => None,
-        })
+    let modifiers_of_down = |input_routes: Vec<InputRoute>| {
+        input_routes
+            .into_iter()
+            .find_map(|input_route| match input_route {
+                InputRoute::To(_, PlatformInput::Pointer(PointerEvent::Down(press))) => {
+                    Some(press.modifiers)
+                }
+                _ => None,
+            })
     };
     let mut step = |ms, event| {
         assembly.assemble(SeatWire {
@@ -1161,8 +1163,8 @@ fn a_press_keeps_the_serial_it_was_reported_by() {
     let mut presses = Vec::new();
     for (index, event) in events.into_iter().enumerate() {
         let time = at(10 + u32::try_from(index).expect("few events"));
-        for routed in assembly.assemble(SeatWire { time, event }) {
-            let InputRoute::To(_, input) = routed else {
+        for input_route in assembly.assemble(SeatWire { time, event }) {
+            let InputRoute::To(_, input) = input_route else {
                 continue;
             };
             let events = match input {
@@ -1211,10 +1213,16 @@ fn the_oldest_press_is_forgotten() {
                 pressed,
                 serial,
             });
-            presses.extend(input(button).iter().filter_map(|routed| match routed {
-                InputRoute::To(_, PlatformInput::Pointer(PointerEvent::Down(down))) => down.press(),
-                _ => None,
-            }));
+            presses.extend(
+                input(button)
+                    .iter()
+                    .filter_map(|input_route| match input_route {
+                        InputRoute::To(_, PlatformInput::Pointer(PointerEvent::Down(down))) => {
+                            down.press()
+                        }
+                        _ => None,
+                    }),
+            );
         }
     }
     let kept = (presses.iter()).filter_map(|press| Some(assembly.press_named(*press)?.serial));
@@ -1266,9 +1274,9 @@ fn overlapping_or_cross_surface_touchpad_gestures_cancel_prior_surface() {
                 }),
             ),
         ] {
-            for routed in send(ms, ev) {
+            for input_route in send(ms, ev) {
                 if let InputRoute::To(surface, PlatformInput::Pointer(PointerEvent::PanZoom(pz))) =
-                    routed
+                    input_route
                 {
                     phases.push((surface, pz.phase));
                 }

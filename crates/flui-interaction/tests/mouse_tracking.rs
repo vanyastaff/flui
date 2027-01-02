@@ -1858,9 +1858,9 @@ fn scroll_delta_is_localized_as_a_vector() {
 fn scroll_target_delta_is_localized_as_a_vector() {
     let lane = InteractionLane::try_new().expect("lane");
     let handle = lane.dispatch_handle();
-    let seen = Rc::new(RefCell::new(Vec::new()));
+    let scroll_events = Rc::new(RefCell::new(Vec::new()));
     lane.enter(|| {
-        let sink = Rc::clone(&seen);
+        let sink = Rc::clone(&scroll_events);
         let target = handle
             .register_scroll(move |event| {
                 sink.borrow_mut().push(*event);
@@ -1881,9 +1881,9 @@ fn scroll_target_delta_is_localized_as_a_vector() {
         .with_modifiers(Modifiers::NONE);
         result.dispatch_scroll(&event);
     });
-    let seen = seen.take();
-    let [local] = seen.as_slice() else {
-        panic!("one localized scroll: {seen:?}");
+    let scroll_events = scroll_events.take();
+    let [local] = scroll_events.as_slice() else {
+        panic!("one localized scroll: {scroll_events:?}");
     };
     assert_close(
         (local.position.get().x, local.position.get().y),

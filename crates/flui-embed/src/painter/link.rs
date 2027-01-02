@@ -36,13 +36,13 @@ impl PaintLink {
 
     /// Whether the interface made no link after this one.
     pub(super) fn is_newest(&self) -> bool {
-        self.shared.said.lock().newest == self.ticket
+        self.shared.painter_messages.lock().newest == self.ticket
     }
 
     /// Asks the interface for a frame that draws the whole picture, for `owed`.
     pub(super) fn owe(&self, owed: PictureOwed) {
-        self.shared.say(self.ticket, |said| {
-            said.owe(owed);
+        self.shared.say(self.ticket, |painter_messages| {
+            painter_messages.owe(owed);
         });
     }
 
@@ -59,10 +59,10 @@ impl PaintLink {
         with: impl FnOnce(FrameSettlement) -> FrameSettlement,
     ) {
         {
-            let said = self.shared.said.lock();
+            let painter_messages = self.shared.painter_messages.lock();
             let verdict = match verdict {
                 SubmitVerdict::Presented | SubmitVerdict::NoPresent => verdict,
-                _ if said.newest != self.ticket => SubmitVerdict::Skipped,
+                _ if painter_messages.newest != self.ticket => SubmitVerdict::Skipped,
                 _ => verdict,
             };
             frame.leave(verdict, with);
@@ -74,16 +74,17 @@ impl PaintLink {
 
     /// Hands the interface a panic of the code a frame drew, for it to report as its own.
     pub(super) fn report(&self, caught: CaughtPanic) {
-        self.shared
-            .say(self.ticket, move |said| said.panics.push(caught));
+        self.shared.say(self.ticket, move |painter_messages| {
+            painter_messages.panics.push(caught);
+        });
     }
 
     /// What a late answer of the browser asks for, from whatever thread hears it.
     pub(super) fn fault_told_late(&self) -> impl Fn() + Send + Sync + 'static {
         let (shared, ticket) = (Arc::clone(&self.shared), self.ticket);
         move || {
-            shared.say(ticket, |said| {
-                said.owe(PictureOwed::Again);
+            shared.say(ticket, |painter_messages| {
+                painter_messages.owe(PictureOwed::Again);
             });
         }
     }
@@ -127,7 +128,7 @@ impl PainterMessages {
 /// The side of the link the interface keeps, shared with each [`PaintLink`] it makes.
 pub(crate) struct PainterLink {
     frames: Arc<FrameLink>,
-    said: CrossThreadMutex<PainterMessages>,
+    painter_messages: CrossThreadMutex<PainterMessages>,
     textures: LentTextures,
     wake: Arc<LoopWake>,
 }
@@ -140,7 +141,7 @@ impl PainterLink {
     ) -> Self {
         Self {
             frames,
-            said: CrossThreadMutex::default(),
+            painter_messages: CrossThreadMutex::default(),
             textures: LentTextures {
                 registry: textures,
                 kept: CrossThreadMutex::default(),
@@ -152,10 +153,10 @@ impl PainterLink {
     /// Makes the link the interface listens to from now on, for a painter that holds nothing.
     pub(crate) fn link(self: &Arc<Self>) -> PaintLink {
         let ticket = {
-            let mut said = self.said.lock();
-            said.newest += 1;
-            said.owe(PictureOwed::Anew);
-            said.newest
+            let mut painter_messages = self.painter_messages.lock();
+            painter_messages.newest += 1;
+            painter_messages.owe(PictureOwed::Anew);
+            painter_messages.newest
         };
         // Outside the lock: the wake is the application's code.
         self.wake.wake();
@@ -169,11 +170,11 @@ impl PainterLink {
     /// heard.
     fn say(&self, ticket: u64, word: impl FnOnce(&mut PainterMessages)) {
         {
-            let mut said = self.said.lock();
-            if said.newest != ticket {
+            let mut painter_messages = self.painter_messages.lock();
+            if painter_messages.newest != ticket {
                 return;
             }
-            word(&mut said);
+            word(&mut painter_messages);
         }
         // Outside the lock: the wake is the application's code.
         self.wake.wake();
@@ -181,22 +182,22 @@ impl PainterLink {
 
     /// Whether something was said that no turn has heard.
     pub(crate) fn has_word(&self) -> bool {
-        let said = self.said.lock();
-        said.owed.is_some() || !said.panics.is_empty()
+        let painter_messages = self.painter_messages.lock();
+        painter_messages.owed.is_some() || !painter_messages.panics.is_empty()
     }
 
     /// How many times a picture was owed so far, for [`take_owed`](Self::take_owed).
     pub(crate) fn words(&self) -> u64 {
-        self.said.lock().words
+        self.painter_messages.lock().words
     }
 
     /// The picture owed, unless more was said than the `words` read before the settlements were
     /// taken: a frame may have failed since, and the word that ends its wait stays for the turn
     /// that hears of it.
     pub(crate) fn take_owed(&self, words: u64) -> Option<PictureOwed> {
-        let mut said = self.said.lock();
-        if said.words == words {
-            said.owed.take()
+        let mut painter_messages = self.painter_messages.lock();
+        if painter_messages.words == words {
+            painter_messages.owed.take()
         } else {
             None
         }
@@ -205,8 +206,8 @@ impl PainterLink {
     /// The oldest panic not taken yet. One at a time: a report of one may unwind, which leaves the
     /// rest for the next turn.
     pub(crate) fn take_panic(&self) -> Option<CaughtPanic> {
-        let mut said = self.said.lock();
-        (!said.panics.is_empty()).then(|| said.panics.remove(0))
+        let mut painter_messages = self.painter_messages.lock();
+        (!painter_messages.panics.is_empty()).then(|| painter_messages.panics.remove(0))
     }
 }
 

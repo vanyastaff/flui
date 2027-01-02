@@ -128,7 +128,7 @@ impl Drop for ClipboardTest {
                     }
                     attempt.into_iter().all(|(format, bytes)| {
                         PreparedFormat::try_new(format, &bytes)
-                            .is_ok_and(|prepared| prepared.hand_over())
+                            .is_ok_and(|prepared_format| prepared_format.hand_over())
                     })
                 }
             });
@@ -480,11 +480,13 @@ unsafe extern "system" fn late_renderer(
                 ));
                 let wide: Vec<u16> = RENDERED.encode_utf16().chain(std::iter::once(0)).collect();
                 let bytes: Vec<u8> = wide.iter().flat_map(|unit| unit.to_le_bytes()).collect();
-                if let Ok(prepared) = PreparedFormat::try_new(CF_UNICODETEXT.0 as u32, &bytes) {
+                if let Ok(prepared_format) =
+                    PreparedFormat::try_new(CF_UNICODETEXT.0 as u32, &bytes)
+                {
                     // SAFETY: Win32 holds the clipboard open for the renderer
                     // while it answers `WM_RENDERFORMAT`, which is what
                     // `hand_over` asks.
-                    let _ = unsafe { prepared.hand_over() };
+                    let _ = unsafe { prepared_format.hand_over() };
                 }
                 return LRESULT(0);
             }
@@ -1010,12 +1012,13 @@ fn files_cross_the_clipboard_in_the_form_explorer_takes() {
 
     let foreign = crate::drag::file_drop::encode(&file).expect("a local file");
     submit(Task::Look(Box::new(move || {
-        let prepared = super::session::PreparedFormat::try_new(files, &foreign).expect("memory");
+        let prepared_format =
+            super::session::PreparedFormat::try_new(files, &foreign).expect("memory");
         // SAFETY: a look runs on the clipboard thread inside its open session,
         // which is emptied here before the memory is handed over.
         unsafe {
             windows::Win32::System::DataExchange::EmptyClipboard().expect("emptied");
-            assert!(prepared.hand_over());
+            assert!(prepared_format.hand_over());
         }
     })));
     assert_eq!(read(), Ok(Some(file)));

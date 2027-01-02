@@ -49,7 +49,7 @@ pub struct VideoRules {
     plays_at_once: bool,
     goes_round: bool,
     is_muted: bool,
-    heard: AudioMixing,
+    mixing: AudioMixing,
     plays_unseen: bool,
 }
 
@@ -85,8 +85,8 @@ impl VideoRules {
 
     /// What its sound does to that of other applications.
     #[must_use]
-    pub const fn heard(mut self, heard: AudioMixing) -> Self {
-        self.heard = heard;
+    pub const fn heard(mut self, mixing: AudioMixing) -> Self {
+        self.mixing = mixing;
         self
     }
 
@@ -114,7 +114,7 @@ impl VideoRules {
     }
 
     pub(super) const fn sound(self) -> AudioMixing {
-        self.heard
+        self.mixing
     }
 }
 

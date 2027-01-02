@@ -240,10 +240,10 @@ impl ScriptedPage {
         self.0.end.heard(origin, text);
     }
 
-    fn push_history(&self, navigation: NavigationId, shown: WebContent) {
+    fn push_history(&self, navigation: NavigationId, web_content: WebContent) {
         let kept = self.0.history.borrow().len().min(self.0.at.get() + 1);
         self.0.history.borrow_mut().truncate(kept);
-        self.0.history.borrow_mut().push(shown);
+        self.0.history.borrow_mut().push(web_content);
         self.0.at.set(self.0.history.borrow().len() - 1);
         self.report_shown(navigation);
     }
@@ -271,11 +271,11 @@ impl ScriptedPage {
     }
 
     fn step_to(&self, at: Option<usize>, by: GoingBy) {
-        let shown = at.and_then(|at| self.0.history.borrow().get(at).cloned());
-        let (Some(at), Some(shown)) = (at, shown) else {
+        let web_content = at.and_then(|at| self.0.history.borrow().get(at).cloned());
+        let (Some(at), Some(web_content)) = (at, web_content) else {
             return;
         };
-        let to = match &shown {
+        let to = match &web_content {
             WebContent::Address(address) => GoingTo::Address(address.as_str()),
             WebContent::Text => GoingTo::Text,
         };

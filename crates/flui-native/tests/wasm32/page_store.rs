@@ -176,9 +176,9 @@ async fn a_based_write_succeeds_from_its_base_and_conflicts_from_any_other() {
         .write(&NOTES, b"second", WriteMode::IfUnchanged(first))
         .await
         .expect("a write based on the stored version lands");
-    let stored = store.read(&NOTES, 1024).await.expect("read");
-    assert_eq!(stored.bytes.as_deref(), Some(&b"second"[..]));
-    assert_eq!(stored.version, second);
+    let stored_value = store.read(&NOTES, 1024).await.expect("read");
+    assert_eq!(stored_value.bytes.as_deref(), Some(&b"second"[..]));
+    assert_eq!(stored_value.version, second);
     assert_eq!(
         store
             .write(&NOTES, b"late", WriteMode::IfUnchanged(first))

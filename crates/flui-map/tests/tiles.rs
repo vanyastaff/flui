@@ -18,13 +18,13 @@ use crate::common::{
 /// The four round the middle of the world on level 2.
 const MIDDLE: [Tile; 4] = [(2, 1, 1), (2, 1, 2), (2, 2, 1), (2, 2, 2)];
 
-fn lies_at(seen: &TilePicture, place: Rect) -> bool {
+fn lies_at(tile_picture: &TilePicture, place: Rect) -> bool {
     // An opaque tile reaches a 64th of a point over its neighbours.
     let near = |a: f64, b: f64| (a - b).abs() < 0.02;
-    near(seen.place.left(), place.left())
-        && near(seen.place.top(), place.top())
-        && near(seen.place.right(), place.right())
-        && near(seen.place.bottom(), place.bottom())
+    near(tile_picture.place.left(), place.left())
+        && near(tile_picture.place.top(), place.top())
+        && near(tile_picture.place.right(), place.right())
+        && near(tile_picture.place.bottom(), place.bottom())
 }
 
 #[test]
@@ -32,13 +32,16 @@ fn a_view_shows_the_tiles_of_its_place_side_by_side() {
     let mut world = World::new(camera(0.0, 0.0, 2.0));
     world.until_quiet();
     assert_eq!(world.tiles(), MIDDLE);
-    for seen in world.seen() {
-        let (_, x, y) = seen.tile;
+    for tile_picture in world.tile_pictures() {
+        let (_, x, y) = tile_picture.tile;
         let corner = (f64::from(x - 1) * 256.0, f64::from(y - 1) * 256.0);
         let place = Rect::from_ltwh(corner.0, corner.1, 256.0, 256.0);
-        assert!(lies_at(&seen, place), "{seen:?} is not at {place:?}");
-        assert_eq!(seen.part, Rect::from_ltrb(0.0, 0.0, 1.0, 1.0));
-        assert!((seen.opacity - 1.0).abs() < f64::EPSILON);
+        assert!(
+            lies_at(&tile_picture, place),
+            "{tile_picture:?} is not at {place:?}"
+        );
+        assert_eq!(tile_picture.part, Rect::from_ltrb(0.0, 0.0, 1.0, 1.0));
+        assert!((tile_picture.opacity - 1.0).abs() < f64::EPSILON);
     }
 }
 
@@ -64,26 +67,30 @@ fn a_view_shows_the_tiles_of_its_place_side_by_side() {
 fn a_tile_reaches_under_the_next_two() {
     let mut world = World::new(camera(10.0, 30.0, 3.4));
     world.until_quiet();
-    let seen = world.seen();
+    let tile_pictures = world.tile_pictures();
     let mut neighbours = 0;
-    for (at, tile) in seen.iter().enumerate() {
+    for (at, tile) in tile_pictures.iter().enumerate() {
         let (level, x, y) = tile.tile;
         for (next, reaches) in [((level, x + 1, y), true), ((level, x, y + 1), false)] {
-            let Some(after) = seen.iter().position(|it| it.tile == next) else {
+            let Some(after) = tile_pictures.iter().position(|it| it.tile == next) else {
                 continue;
             };
             neighbours += 1;
-            let (place, other) = (tile.place, seen[after].place);
+            let (place, other) = (tile.place, tile_pictures[after].place);
             let over = if reaches {
                 place.right() - other.left()
             } else {
                 place.bottom() - other.top()
             };
-            assert!(over > 0.01, "{tile:?} and {:?}", seen[after]);
-            assert!(after > at, "{tile:?} is drawn after {:?}", seen[after]);
+            assert!(over > 0.01, "{tile:?} and {:?}", tile_pictures[after]);
+            assert!(
+                after > at,
+                "{tile:?} is drawn after {:?}",
+                tile_pictures[after]
+            );
         }
     }
-    assert!(neighbours >= 4, "{seen:#?}");
+    assert!(neighbours >= 4, "{tile_pictures:#?}");
 }
 
 /// Between two levels the tiles of the nearer one are drawn smaller or larger.
@@ -92,7 +99,10 @@ fn a_zoom_between_two_levels_scales_the_tiles() {
     let mut world = World::new(camera(0.0, 0.0, 2.25));
     world.until_quiet();
     let side = 256.0 * 0.25_f64.exp2();
-    let first = world.seen().into_iter().find(|it| it.tile == (2, 1, 1));
+    let first = world
+        .tile_pictures()
+        .into_iter()
+        .find(|it| it.tile == (2, 1, 1));
     let first = first.expect("the tile north-west of the middle");
     let corner = 256.0 - side;
     assert!(
@@ -164,11 +174,11 @@ fn a_map_that_moved_drops_what_it_no_longer_wants() {
 #[test]
 fn a_map_that_goes_out_is_never_empty() {
     let is_covered = |world: &mut World| {
-        let seen = world.seen();
+        let tile_pictures = world.tile_pictures();
         let steps = || (1..16).map(|step| f64::from(step) * f64::from(VIEW) / 16.0);
         steps().all(|x| {
             let at = |y| Point::new(x, y);
-            steps().all(|y| seen.iter().any(|it| it.place.contains(at(y))))
+            steps().all(|y| tile_pictures.iter().any(|it| it.place.contains(at(y))))
         })
     };
     let from = camera(38.7, -9.1, 5.0);
@@ -212,7 +222,7 @@ fn a_blank_is_asked_for_once_and_the_tile_above_stands_in() {
     );
     let mut world = World::with(server, camera(0.0, 0.0, 2.0), |view| view);
     world.until_quiet();
-    let stands_in = world.seen()[0];
+    let stands_in = world.tile_pictures()[0];
     assert_eq!(stands_in.tile, (0, 0, 0), "it lies under the others");
     assert_eq!(stands_in.part, Rect::from_ltrb(0.25, 0.25, 0.5, 0.5));
     assert!(lies_at(&stands_in, Rect::from_ltwh(0.0, 0.0, 256.0, 256.0)));
@@ -261,7 +271,10 @@ fn the_world_repeats_past_the_180th_meridian() {
     let mut world = World::new(camera(0.0, 180.0, 2.0));
     world.until_quiet();
     assert_eq!(world.tiles(), [(2, 0, 1), (2, 0, 2), (2, 3, 1), (2, 3, 2)]);
-    let west = world.seen().into_iter().find(|it| it.tile == (2, 3, 1));
+    let west = world
+        .tile_pictures()
+        .into_iter()
+        .find(|it| it.tile == (2, 3, 1));
     let place = Rect::from_ltwh(0.0, 0.0, 256.0, 256.0);
     assert!(lies_at(&west.expect("the last column"), place));
 }
@@ -289,7 +302,9 @@ fn a_dense_display_asks_for_dense_tiles() {
             MapView::new(map, source.expect("a source"))
         },
     );
-    world.until("the four are here", |world| world.seen().len() == 4);
+    world.until("the four are here", |world| {
+        world.tile_pictures().len() == 4
+    });
     let asked = world.server.requests();
     assert!(
         asked[..4]
@@ -299,7 +314,12 @@ fn a_dense_display_asks_for_dense_tiles() {
         asked[0].url
     );
     // In pixels of the display: each of the server's has its own.
-    let widths = Vec::from_iter(world.seen().iter().map(|seen| seen.place.width()));
+    let widths = Vec::from_iter(
+        world
+            .tile_pictures()
+            .iter()
+            .map(|tile_picture| tile_picture.place.width()),
+    );
     assert!(
         widths.iter().all(|width| (width - 512.0).abs() < 0.04),
         "{widths:?}"
@@ -322,8 +342,8 @@ fn two_views_show_one_map() {
     );
     world.until_quiet();
     let middle = |world: &mut World, left: bool| {
-        let seen = world.seen();
-        let mut of_view = (seen.iter()).filter(|it| it.tile == (2, 2, 2));
+        let tile_pictures = world.tile_pictures();
+        let mut of_view = (tile_pictures.iter()).filter(|it| it.tile == (2, 2, 2));
         let first = of_view.next().expect("in the first").place;
         let second = of_view.next().expect("in the second").place;
         if left { first } else { second }
@@ -387,7 +407,11 @@ fn a_picture_much_larger_than_its_tile_is_kept_smaller() {
     }
     let mut world = World::with(server, camera(0.0, 0.0, 2.0), |view| view);
     world.until_quiet();
-    let kept: Vec<_> = world.seen().iter().map(|seen| seen.pixels).collect();
+    let kept: Vec<_> = world
+        .tile_pictures()
+        .iter()
+        .map(|tile_picture| tile_picture.pixels)
+        .collect();
     assert_eq!(kept, [512; 4]);
 }
 
@@ -416,7 +440,7 @@ fn other_words_leave_the_tiles() {
     // The page reads where the map is, and is built again.
     world.map().jump_to(camera(0.0, 0.01, 2.0));
     world.t.pump();
-    assert_eq!(world.seen().len(), 6);
+    assert_eq!(world.tile_pictures().len(), 6);
     world.until_quiet();
     assert!(world.t.try_rect(&find::text("© nobody, 2")).is_ok());
     assert_eq!(world.asked().len(), asked);

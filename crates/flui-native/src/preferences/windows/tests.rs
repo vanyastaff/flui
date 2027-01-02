@@ -218,12 +218,12 @@ fn the_energy_saver_is_what_the_receiver_heard() {
     let receiver = Receiver::try_new([source.broadcasts()], Rc::default()).expect("a receiver");
     owner.run_posted();
     let tells = |setting, mode, length| {
-        let told = PowerSetting {
+        let power_setting = PowerSetting {
             setting,
             length,
             mode,
         };
-        let told = (&raw const told).expose_provenance().cast_signed();
+        let told = (&raw const power_setting).expose_provenance().cast_signed();
         receiver.send_with_for_test(WM_POWERBROADCAST, PBT_POWERSETTINGCHANGE as usize, told);
         (owner.run_posted(), source.system().energy.saves())
     };

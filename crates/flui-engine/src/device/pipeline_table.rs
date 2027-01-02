@@ -106,7 +106,7 @@ impl PipelineLayout {
             groups,
             made,
         } = &*self.0;
-        let (object, found) = made.get_or_build(|| {
+        let (object, object_origin) = made.get_or_build(|| {
             let groups: Vec<_> = groups.iter().map(|group| group.as_deref()).collect();
             #[expect(
                 clippy::disallowed_methods,
@@ -118,7 +118,10 @@ impl PipelineLayout {
                 immediate_size: 0,
             })
         });
-        (object, found == ObjectOrigin::Built && made.is_empty())
+        (
+            object,
+            object_origin == ObjectOrigin::Built && made.is_empty(),
+        )
     }
 }
 
@@ -406,11 +409,11 @@ pub(crate) mod watch {
 
         pub(in crate::device) fn on_build_started(&self, device: &wgpu::Device, label: &str) {
             let (hold, refused) = {
-                let mut watched = self.0.lock();
-                watched.begun.push(label.to_owned());
+                let mut watch_log = self.0.lock();
+                watch_log.begun.push(label.to_owned());
                 (
-                    watched.hold.take_if(|hold| hold.label == label),
-                    watched.refused.take_if(|refused| *refused == label),
+                    watch_log.hold.take_if(|hold| hold.label == label),
+                    watch_log.refused.take_if(|refused| *refused == label),
                 )
             };
             if let Some(hold) = hold {

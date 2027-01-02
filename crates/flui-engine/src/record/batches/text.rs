@@ -98,10 +98,10 @@ impl DrawBatcher {
 
         // What shows of it is found before a face is registered or a glyph
         // rasterized into the atlas.
-        let shown = (draw.cull).map_or(VisibleText::Whole, |cull| {
+        let visible_text = (draw.cull).map_or(VisibleText::Whole, |cull| {
             VisibleText::of(paragraph, position, state, cull)
         });
-        let Some((drawn, runs)) = shown.runs(paragraph) else {
+        let Some((drawn, runs)) = visible_text.runs(paragraph) else {
             return ParagraphDrawn::Part;
         };
         let cull = draw.cull.filter(|_| drawn == ParagraphDrawn::Part);
@@ -382,8 +382,8 @@ mod tests {
         let cull = RootRect::new(0, 200, 100, 100);
         let asked = |count: usize, position: Point<f64>, state: &GpuStateStack| {
             let paragraph = shaped_lines(count);
-            let shown = VisibleText::of(&paragraph, position, state, cull);
-            shown
+            let visible_text = VisibleText::of(&paragraph, position, state, cull);
+            visible_text
                 .runs(&paragraph)
                 .map(|(drawn, runs)| (drawn, runs.len()))
         };

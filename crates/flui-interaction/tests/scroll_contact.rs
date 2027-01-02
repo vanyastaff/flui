@@ -58,7 +58,7 @@ fn pan(phase: ScrollPhase, dy: f64, nanos: u64) -> PointerEvent {
 struct Rig {
     lane: InteractionLane,
     binding: GestureBinding,
-    seen: Rc<RefCell<Vec<ContactEvent>>>,
+    contact_events: Rc<RefCell<Vec<ContactEvent>>>,
     scrolled: Rc<RefCell<Vec<f64>>>,
     path: HitTestResult,
 }
@@ -68,11 +68,11 @@ struct Rig {
 fn rig(declared: bool) -> Rig {
     let lane = InteractionLane::try_new().expect("lane");
     let handle = lane.dispatch_handle();
-    let seen = Rc::new(RefCell::new(Vec::new()));
+    let contact_events = Rc::new(RefCell::new(Vec::new()));
     let scrolled = Rc::new(RefCell::new(Vec::new()));
     let mut path = HitTestResult::new();
     lane.enter(|| {
-        let log = Rc::clone(&seen);
+        let log = Rc::clone(&contact_events);
         let feed: PointerTarget = handle
             .register_pointer(move |dispatch| {
                 let entry = match dispatch.global {
@@ -105,7 +105,7 @@ fn rig(declared: bool) -> Rig {
     Rig {
         lane,
         binding: GestureBinding::new(),
-        seen,
+        contact_events,
         scrolled,
         path,
     }
@@ -131,7 +131,7 @@ fn a_touchpad_pan_drives_a_declared_feed() {
     // offset is 15 px up), and the pointer path coalesces the two moves into the
     // one it delivers before the Up, as it does for a touch.
     assert_eq!(
-        *rig.seen.borrow(),
+        *rig.contact_events.borrow(),
         vec![
             ContactEvent::Down(Point::new(50.0, 60.0)),
             ContactEvent::Move(Point::new(50.0, 45.0)),
@@ -150,7 +150,10 @@ fn an_undeclared_pointer_handler_leaves_the_pan_to_the_scroll_route() {
     rig.send(&pan(ScrollPhase::Began, 0.0, 1));
     rig.send(&pan(ScrollPhase::Changed, 10.0, 2));
     rig.send(&pan(ScrollPhase::Ended, 0.0, 3));
-    assert!(rig.seen.borrow().is_empty(), "a raw handler sees no sample");
+    assert!(
+        rig.contact_events.borrow().is_empty(),
+        "a raw handler sees no sample"
+    );
     assert_eq!(*rig.scrolled.borrow(), vec![0.0, 10.0, 0.0]);
 }
 
@@ -175,7 +178,7 @@ fn notched_and_phase_less_scrolls_never_open_a_contact() {
         0.0,
         3,
     ));
-    assert!(rig.seen.borrow().is_empty());
+    assert!(rig.contact_events.borrow().is_empty());
     assert_eq!(*rig.scrolled.borrow(), vec![0.0, 10.0, 0.0]);
 }
 
@@ -186,7 +189,7 @@ fn a_cancelled_pan_cancels_its_contact() {
     rig.send(&pan(ScrollPhase::Changed, 10.0, 2));
     rig.send(&pan(ScrollPhase::Cancelled, 0.0, 3));
     assert_eq!(
-        *rig.seen.borrow(),
+        *rig.contact_events.borrow(),
         vec![
             ContactEvent::Down(Point::new(50.0, 60.0)),
             ContactEvent::Move(Point::new(50.0, 50.0)),
@@ -202,7 +205,7 @@ fn a_second_began_cancels_the_contact_it_replaces() {
     rig.send(&pan(ScrollPhase::Changed, 10.0, 2));
     rig.send(&pan(ScrollPhase::Began, 0.0, 3));
     assert_eq!(
-        *rig.seen.borrow(),
+        *rig.contact_events.borrow(),
         vec![
             ContactEvent::Down(Point::new(50.0, 60.0)),
             ContactEvent::Move(Point::new(50.0, 50.0)),

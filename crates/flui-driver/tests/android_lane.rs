@@ -335,13 +335,13 @@ fn a_stream_is_cut_into_lines_and_json_objects_and_a_record_is_bounded() {
 
 #[test]
 fn a_command_fails_on_its_exit_code_or_on_what_the_device_printed() {
-    for printed in [CommandOutput::Status, CommandOutput::Data] {
-        assert_eq!(AdbReply::new(0, "ok").failure(printed), None);
-        assert!(AdbReply::new(1, "").failure(printed).is_some());
+    for output in [CommandOutput::Status, CommandOutput::Data] {
+        assert_eq!(AdbReply::new(0, "ok").failure(output), None);
+        assert!(AdbReply::new(1, "").failure(output).is_some());
         assert!(
             AdbReply::new(0, "")
                 .stderr("java.lang.IllegalArgumentException: Unknown action: HOVER")
-                .failure(printed)
+                .failure(output)
                 .is_some()
         );
     }
@@ -1874,12 +1874,15 @@ fn an_unanswered_hover_is_no_input_that_acts() {
     let mut lane = connected(&adb);
     let events = tap(PointerDevice::Pen, DevicePoint::new(300, 600));
     lane.check(&events).expect("a pen");
-    let mut delivered = DeliveryCount::default();
+    let mut delivery_count = DeliveryCount::default();
     let failed = lane
-        .send_counted(&events[0], &mut delivered)
+        .send_counted(&events[0], &mut delivery_count)
         .expect_err("the hover's sync goes unanswered");
     assert!(failed.may_have_run(), "{failed:?}");
-    assert!(delivered.effect(1).is_none(), "a hover acts on nothing");
+    assert!(
+        delivery_count.effect(1).is_none(),
+        "a hover acts on nothing"
+    );
 }
 
 /// A pen report the device never read (its `uinput` command ended) never reached the device: the
@@ -1901,9 +1904,12 @@ fn a_pen_report_counts_as_it_reached_the_device() {
     lane.check(&events).expect("a pen");
     lane.send(&events[0]).expect("the pen enters");
     adb.end_stream("shell uinput -");
-    let mut delivered = DeliveryCount::default();
-    assert!(lane.send_counted(&events[1], &mut delivered).is_err());
-    assert!(delivered.effect(1).is_none(), "nothing reached the device");
+    let mut delivery_count = DeliveryCount::default();
+    assert!(lane.send_counted(&events[1], &mut delivery_count).is_err());
+    assert!(
+        delivery_count.effect(1).is_none(),
+        "nothing reached the device"
+    );
     // The press written and never confirmed: its sync goes unanswered.
     fn no_answer_to_the_press(line: &str) -> Vec<String> {
         if line.contains("\"syncToken\":\"3\"") {
@@ -1915,9 +1921,9 @@ fn a_pen_report_counts_as_it_reached_the_device() {
     let mut lane = connected(&adb);
     lane.check(&events).expect("a pen");
     lane.send(&events[0]).expect("the pen enters");
-    let mut delivered = DeliveryCount::default();
-    assert!(lane.send_counted(&events[1], &mut delivered).is_err());
-    let detail = delivered.effect(1).and_then(|effect| effect.detail);
+    let mut delivery_count = DeliveryCount::default();
+    assert!(lane.send_counted(&events[1], &mut delivery_count).is_err());
+    let detail = delivery_count.effect(1).and_then(|effect| effect.detail);
     assert_eq!(
         detail.as_deref(),
         Some("1 command(s) of the run reached the device and may have run")
@@ -2806,18 +2812,18 @@ fn starting_the_app_hands_it_its_endpoint_and_token_and_forwards_a_port() {
         .expect("an app")
         .apk("app.apk");
     let mut lane = AndroidLane::connect(adb.device(), PACKAGE).expect("connects");
-    let started = lane.start(&app).expect("started");
+    let started_app = lane.start(&app).expect("started");
     // The lane forwards a loopback port it picked: the one its endpoint names.
-    let Endpoint::Forwarded(address) = &started.endpoint else {
-        panic!("{:?}", started.endpoint);
+    let Endpoint::Forwarded(address) = &started_app.endpoint else {
+        panic!("{:?}", started_app.endpoint);
     };
     assert!(address.ip().is_loopback());
     let port = address.port();
     assert_ne!(port, 0);
-    assert!(started.token.len() >= 32);
-    let shown = format!("{started:?}");
+    assert!(started_app.token.len() >= 32);
+    let shown = format!("{started_app:?}");
     assert!(
-        !shown.contains(&started.token) && shown.contains(&port.to_string()),
+        !shown.contains(&started_app.token) && shown.contains(&port.to_string()),
         "the token stays out of the debug form: {shown}"
     );
     let log = adb.log();
@@ -2839,7 +2845,7 @@ fn starting_the_app_hands_it_its_endpoint_and_token_and_forwards_a_port() {
         "{start}"
     );
     assert!(
-        start.contains(&format!("'flui.agent.token' '{}'", started.token)),
+        start.contains(&format!("'flui.agent.token' '{}'", started_app.token)),
         "{start}"
     );
     assert!(

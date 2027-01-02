@@ -539,13 +539,13 @@ impl fmt::Debug for FileDialogs {
 #[derive(Default)]
 struct DialogGuard {
     open: Weak<OpenDialogs>,
-    shown: Weak<OpenDialog>,
+    open_dialog: Weak<OpenDialog>,
 }
 
 impl Drop for DialogGuard {
     fn drop(&mut self) {
-        if let (Some(open), Some(shown)) = (self.open.upgrade(), self.shown.upgrade()) {
-            open.end(&shown, Ending::Dismissed);
+        if let (Some(open), Some(open_dialog)) = (self.open.upgrade(), self.open_dialog.upgrade()) {
+            open.end(&open_dialog, Ending::Dismissed);
         }
     }
 }

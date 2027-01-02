@@ -180,12 +180,12 @@ pub(crate) enum PageGpu {
 }
 
 impl PageGpu {
-    /// Writes `bytes`, elements of `held`, into the page from element `start` on.
-    fn write(&self, held: ShelfContents, queue: &wgpu::Queue, start: u32, bytes: &[u8]) {
+    /// Writes `bytes`, elements of `contents`, into the page from element `start` on.
+    fn write(&self, contents: ShelfContents, queue: &wgpu::Queue, start: u32, bytes: &[u8]) {
         match self {
             Self::Sheet { texture, .. } => write_texels(queue, texture, start, bytes),
             Self::Buffer(buffer) => {
-                let at = u64::from(start) * u64::from(held.each());
+                let at = u64::from(start) * u64::from(contents.each());
                 queue.write_buffer(buffer, at, bytes);
             }
         }
@@ -205,15 +205,15 @@ struct Page {
 }
 
 impl Page {
-    fn bytes(&self, held: ShelfContents) -> u64 {
-        u64::from(self.spans.capacity) * u64::from(held.each())
+    fn bytes(&self, contents: ShelfContents) -> u64 {
+        u64::from(self.spans.capacity) * u64::from(contents.each())
     }
 
     /// Makes the page by `make` from its capacity, unless it is there, and answers the bytes
     /// that took.
     fn make(
         &mut self,
-        held: ShelfContents,
+        contents: ShelfContents,
         uploads: &mut PageUploads<'_>,
         resource: &'static str,
         make: impl Fn(&wgpu::Device, u32) -> PageGpu,
@@ -221,7 +221,7 @@ impl Page {
         if self.gpu.is_some() {
             return Ok(0);
         }
-        let bytes = self.bytes(held);
+        let bytes = self.bytes(contents);
         uploads.ledger.admit(resource, bytes)?;
         self.gpu = Some(make(uploads.device, self.spans.capacity));
         Ok(bytes)
@@ -246,7 +246,7 @@ impl Span {
 /// The pages of one kind.
 #[derive(Debug)]
 pub(crate) struct Shelf {
-    held: ShelfContents,
+    contents: ShelfContents,
     pages: Vec<Option<Page>>,
     /// The bytes staged in the pages.
     staged: u64,
@@ -255,9 +255,9 @@ pub(crate) struct Shelf {
 }
 
 impl Shelf {
-    pub(crate) const fn new(held: ShelfContents) -> Self {
+    pub(crate) const fn new(contents: ShelfContents) -> Self {
         Self {
-            held,
+            contents,
             pages: Vec::new(),
             staged: 0,
             on_gpu: 0,
@@ -274,7 +274,7 @@ impl Shelf {
         let pages = self.pages.iter().flatten();
         let free = pages.flat_map(|page| &page.spans.free);
         let elements: u64 = free.map(|span| u64::from(span.end - span.start)).sum();
-        elements * u64::from(self.held.each())
+        elements * u64::from(self.contents.each())
     }
 
     /// The bytes of the pages the next [`Self::prepare`] makes.
@@ -282,14 +282,14 @@ impl Shelf {
         let pages = self.pages.iter().flatten();
         pages
             .filter(|page| page.gpu.is_none() && !page.staged.is_empty())
-            .map(|page| page.bytes(self.held))
+            .map(|page| page.bytes(self.contents))
             .sum()
     }
 
     /// Places `bytes`, whole elements and at least one, in a page with room,
     /// or in a new one.
     pub(crate) fn place(&mut self, bytes: &[u8]) -> Option<Span> {
-        let len = u32::try_from(bytes.len() / self.held.each() as usize).ok()?;
+        let len = u32::try_from(bytes.len() / self.contents.each() as usize).ok()?;
         for (index, page) in self.pages.iter_mut().enumerate() {
             if let Some(page) = page
                 && let Some(start) = page.spans.take(len)
@@ -304,7 +304,7 @@ impl Shelf {
             }
         }
         let made = self.pages.iter().flatten().count();
-        let capacity = self.held.capacity_for(len, made)?;
+        let capacity = self.contents.capacity_for(len, made)?;
         let index = match self.pages.iter().position(Option::is_none) {
             Some(index) => index,
             None if self.pages.len() < MAX_PAGES => {
@@ -346,7 +346,7 @@ impl Shelf {
             return;
         }
         if page.gpu.is_some() {
-            let bytes = page.bytes(self.held);
+            let bytes = page.bytes(self.contents);
             self.on_gpu -= bytes;
             dropped.add(MemoryClass::Cache, bytes);
         }
@@ -371,14 +371,14 @@ impl Shelf {
             if page.staged.is_empty() {
                 continue;
             }
-            self.on_gpu += page.make(self.held, uploads, resource, &make)?;
+            self.on_gpu += page.make(self.contents, uploads, resource, &make)?;
             let Some(gpu) = page.gpu.as_ref() else {
                 continue;
             };
             for (start, bytes) in page.staged.drain() {
                 uploaded += bytes.len() as u64;
                 self.staged -= bytes.len() as u64;
-                gpu.write(self.held, uploads.queue, start, &bytes);
+                gpu.write(self.contents, uploads.queue, start, &bytes);
             }
         }
         Ok(uploaded)
@@ -401,12 +401,12 @@ impl Shelf {
         else {
             return Ok(0);
         };
-        self.on_gpu += page.make(self.held, uploads, resource, make)?;
+        self.on_gpu += page.make(self.contents, uploads, resource, make)?;
         let (Some(gpu), Some(bytes)) = (page.gpu.as_ref(), page.staged.remove(&span.start)) else {
             return Ok(0);
         };
         self.staged -= bytes.len() as u64;
-        gpu.write(self.held, uploads.queue, span.start, &bytes);
+        gpu.write(self.contents, uploads.queue, span.start, &bytes);
         Ok(bytes.len() as u64)
     }
 
@@ -420,16 +420,16 @@ impl Shelf {
     }
 }
 
-/// A page of buffer that holds `capacity` elements of `held`.
-pub(crate) fn buffer(device: &wgpu::Device, held: ShelfContents, capacity: u32) -> PageGpu {
-    let usage = if held == ShelfContents::Indices {
+/// A page of buffer that holds `capacity` elements of `contents`.
+pub(crate) fn buffer(device: &wgpu::Device, contents: ShelfContents, capacity: u32) -> PageGpu {
+    let usage = if contents == ShelfContents::Indices {
         wgpu::BufferUsages::INDEX
     } else {
         wgpu::BufferUsages::VERTEX
     };
     PageGpu::Buffer(device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some(held.label()),
-        size: u64::from(capacity) * u64::from(held.each()),
+        label: Some(contents.label()),
+        size: u64::from(capacity) * u64::from(contents.each()),
         usage: usage | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     }))

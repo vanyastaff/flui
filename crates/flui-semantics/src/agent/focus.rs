@@ -82,8 +82,8 @@ fn focused_node(state: &TreeState, root_claims_focus: bool) -> Option<NodeRef<'_
     Some(state.focus_in_tree()).filter(|focused| !focused.is_root() || root_claims_focus)
 }
 
-fn unread(published: NoTreeReason) -> WireReadError {
-    match published {
+fn unread(no_tree_reason: NoTreeReason) -> WireReadError {
+    match no_tree_reason {
         NoTreeReason::NoTree => WireReadError::NoTree,
         NoTreeReason::Malformed => WireReadError::Malformed,
     }

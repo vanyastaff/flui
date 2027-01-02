@@ -475,8 +475,8 @@ mod tests {
         };
         let mut pipeline = PluginPipeline::mount(root, TextContextHandle::standalone())
             .expect("a test mounts one plugin pipeline");
-        let held: Rc<dyn SingleChildLayoutDelegate> = Rc::new(HeldPlugin);
-        let node = RenderCustomSingleChildLayoutBox::new(Rc::clone(&held));
+        let held_plugin: Rc<dyn SingleChildLayoutDelegate> = Rc::new(HeldPlugin);
+        let node = RenderCustomSingleChildLayoutBox::new(Rc::clone(&held_plugin));
         let cell = pipeline.pipeline_owner.clone();
         let shown = cell.with_mut(|owner| {
             let shown = owner.insert(Box::new(node));
@@ -488,10 +488,10 @@ mod tests {
             cell.with_mut(|owner| owner.set_root_id(None));
         }));
 
-        assert_eq!(Rc::strong_count(&held), 2);
+        assert_eq!(Rc::strong_count(&held_plugin), 2);
         let failed = pipeline.draw_frame(Size::new(10.0, 10.0));
         assert!(matches!(failed, Err(PluginFrameError::NothingPainted)));
-        assert_eq!(Rc::strong_count(&held), 1);
+        assert_eq!(Rc::strong_count(&held_plugin), 1);
     }
 
     #[test]

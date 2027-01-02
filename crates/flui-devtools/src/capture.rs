@@ -771,7 +771,7 @@ struct FrameState {
     runtime: Option<u64>,
     period: Option<Duration>,
     outermost: bool,
-    ended: Vec<FinishedPhase>,
+    finished_phases: Vec<FinishedPhase>,
 }
 
 /// A phase or segment that ended inside a frame, until the frame closes and names its runtime.
@@ -973,7 +973,7 @@ where
                     runtime: fields.runtime,
                     period: fields.period(),
                     outermost,
-                    ended: Vec::new(),
+                    finished_phases: Vec::new(),
                 },
             );
         } else if is_segment(metadata) {
@@ -1093,7 +1093,7 @@ where
             }
         };
         let Some(visit) = visit else { return };
-        let ended = FinishedPhase {
+        let finished_phase = FinishedPhase {
             target: metadata.target(),
             name: metadata.name(),
             phase,
@@ -1104,7 +1104,7 @@ where
         };
         if let Some(frame) = owning_frame(&span) {
             slot_modify(&frame, owner, |state: &mut FrameState| {
-                state.ended.push(ended);
+                state.finished_phases.push(finished_phase);
             });
         }
     }
@@ -1129,17 +1129,19 @@ impl CaptureLayer {
         let Some(start) = state.start else { return };
         let epoch = self.capture.shared.epoch;
         let runtime = state.runtime.and_then(UiRuntimeId::from_u64);
-        let span_of = |ended: &FinishedPhase| CapturedSpan {
-            target: ended.target,
-            name: ended.name,
-            phase: ended.phase,
+        let span_of = |finished_phase: &FinishedPhase| CapturedSpan {
+            target: finished_phase.target,
+            name: finished_phase.name,
+            phase: finished_phase.phase,
             partition: Partition::new(
                 runtime,
-                ended.presentation.and_then(PresentationId::from_u64),
+                finished_phase
+                    .presentation
+                    .and_then(PresentationId::from_u64),
             ),
-            start: ended.start.saturating_duration_since(epoch),
-            duration: ended.duration,
-            thread: ended.thread,
+            start: finished_phase.start.saturating_duration_since(epoch),
+            duration: finished_phase.duration,
+            thread: finished_phase.thread,
         };
         let frame = CapturedFrame {
             span: CapturedSpan {
@@ -1152,7 +1154,7 @@ impl CaptureLayer {
                 thread: state.thread,
             },
             period: state.period,
-            spans: state.ended.iter().map(span_of).collect(),
+            spans: state.finished_phases.iter().map(span_of).collect(),
             outermost: state.outermost,
         };
         self.capture.publish(frame);

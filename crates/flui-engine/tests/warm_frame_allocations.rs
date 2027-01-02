@@ -1008,8 +1008,8 @@ fn a_warm_walk_of_nested_clips_and_transforms_allocates_nothing() {
 /// +        let armed = true;
 /// @@
 /// -        if self.armed_by_reader
-/// -            && let Some(submitted_at) = stamped.submitted_at
-/// +        if let Some(submitted_at) = stamped.submitted_at
+/// -            && let Some(submitted_at) = timestamped_frame.submitted_at
+/// +        if let Some(submitted_at) = timestamped_frame.submitted_at
 /// ```
 #[test]
 fn a_warm_timed_frame_allocates_only_the_pass_times_it_was_asked_for() {

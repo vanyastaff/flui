@@ -253,7 +253,9 @@ fn drawn(renderer: &crate::headless::HeadlessRenderer, scene: &Scene) -> (Vec<u8
 /// another draw's.
 /// ```diff
 /// src/record/run_order.rs
-/// -                .all(|placed| placed.place <= place || !placed.ink.meets(ink))
+/// -                    || (self.ordered_runs[at * BLOCK..end].iter()).all(|ordered_run| {
+/// -                        ordered_run.place <= place || !ordered_run.ink.meets(ink)
+/// -                    })
 /// +                .all(|_| true)
 /// ```
 /// Red-check: with the scissor of a circle left out, some pixel is another draw's.

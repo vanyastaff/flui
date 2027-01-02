@@ -289,9 +289,13 @@ impl RenderTargetPass for RenderTarget<'_> {
     ) -> crate::error::Result<CountedPass<'e>> {
         if edges == TessellatedEdges::Present {
             match four_sample_attachment(self, encoder, &mut gpu, depth_use, load)? {
-                FourSample::Granted(granted) => {
+                FourSample::Granted(sample_pass_grant) => {
                     return Ok(open_four_sample_pass(
-                        encoder, label, granted, self.view, load,
+                        encoder,
+                        label,
+                        sample_pass_grant,
+                        self.view,
+                        load,
                     ));
                 }
                 FourSample::Downgraded(reason) => {
@@ -632,7 +636,7 @@ fn four_sample_attachment(
 fn open_four_sample_pass<'e>(
     encoder: &'e mut FrameEncoder,
     label: &'static str,
-    granted: SamplePassGrant,
+    sample_pass_grant: SamplePassGrant,
     image: &wgpu::TextureView,
     load: wgpu::LoadOp<wgpu::Color>,
 ) -> CountedPass<'e> {
@@ -640,24 +644,22 @@ fn open_four_sample_pass<'e>(
         wgpu::LoadOp::Clear(color) => color,
         wgpu::LoadOp::Load | wgpu::LoadOp::DontCare(_) => wgpu::Color::TRANSPARENT,
     };
-    let depth_stencil_attachment =
-        granted
-            .depth_attachment
-            .as_ref()
-            .map(|view| wgpu::RenderPassDepthStencilAttachment {
-                view,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(0.0),
-                    store: wgpu::StoreOp::Discard,
-                }),
-                stencil_ops: None,
-            });
+    let depth_stencil_attachment = sample_pass_grant.depth_attachment.as_ref().map(|view| {
+        wgpu::RenderPassDepthStencilAttachment {
+            view,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(0.0),
+                store: wgpu::StoreOp::Discard,
+            }),
+            stencil_ops: None,
+        }
+    });
     let mut pass = encoder.begin_multisample_pass(
         label,
         &wgpu::RenderPassDescriptor {
             label: None,
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &granted.attachment,
+                view: &sample_pass_grant.attachment,
                 resolve_target: Some(image),
                 depth_slice: None,
                 ops: wgpu::Operations {
@@ -670,10 +672,10 @@ fn open_four_sample_pass<'e>(
             occlusion_query_set: None,
             multiview_mask: None,
         },
-        Some(granted.empty_draw),
-        granted.depth_use,
+        Some(sample_pass_grant.empty_draw),
+        sample_pass_grant.depth_use,
     );
-    if let Some(seed) = granted.seed {
+    if let Some(seed) = sample_pass_grant.seed {
         pass.set_pipeline(&seed.pipeline);
         pass.set_bind_group(0, &seed.bind_group, &[]);
         pass.draw(0..3, 0..1);
