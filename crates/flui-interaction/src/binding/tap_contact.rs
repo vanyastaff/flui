@@ -110,7 +110,7 @@ impl TapContact {
         let marks = path
             .path()
             .iter()
-            .filter_map(|entry| entry.metadata.as_ref().map(|mark| (entry.target, mark)))
+            .filter_map(|entry| entry.hit_metadata().map(|mark| (entry.target, mark)))
             .chain(enclosing.iter().map(|(id, mark)| (*id, mark)));
         for (target, mark) in marks {
             if let Some(member) = mark.downcast_ref::<TapRegionMember>() {

@@ -888,7 +888,9 @@ fn a_dropped_hit_path_lends_its_storage_to_the_next_two() {
     let (queued, refresh) = walk_twice();
     assert_eq!(allocations(), 0, "both walks fill kept storage");
     assert_eq!((queued.len(), refresh.len()), (48, 48));
-    let deepest = queued.path()[0].transform.expect("add sets the transform");
+    let deepest = queued.path()[0]
+        .transform()
+        .expect("add sets the transform");
     assert_eq!(
         deepest.transform_point(48.0, 96.0),
         (0.0, 0.0),
@@ -927,8 +929,10 @@ fn a_hit_path_of_unusual_depth_does_not_keep_its_memory() {
     }
     let held = HeapCounts::now().live_bytes;
     drop(deep);
+    let min_freed =
+        u64::try_from(1_000 * std::mem::size_of::<HitTestEntry>()).expect("entry bytes fit u64");
     assert!(
-        held - HeapCounts::now().live_bytes > 200_000,
+        held - HeapCounts::now().live_bytes >= min_freed,
         "the storage of a thousand entries is freed"
     );
 }
