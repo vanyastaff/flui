@@ -448,7 +448,7 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Model<N> {
         self.roster
             .rows()
             .iter()
-            .filter(|row| row.has_children && self.expansion.is_expanded(&row.node))
+            .filter(|row| row.has_children && row.is_expanded)
             .map(|row| &row.node)
             .collect::<HashSet<&N>>()
     }
@@ -504,6 +504,7 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Model<N> {
                 position,
                 sibling_count,
                 has_children: false,
+                is_expanded: false,
             });
             let node = &rows[at].node;
             let has_children = self.source.has_children(node);
@@ -513,6 +514,7 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Model<N> {
                 Some(false)
             };
             let expanded = decided.unwrap_or_else(|| self.source.is_initially_expanded(node));
+            let mut row_expanded = decided == Some(true);
             let children = if expanded {
                 let hash = hasher.hash_one(node);
                 let listed_again = under.is_some_and(|under| {
@@ -531,6 +533,7 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Model<N> {
                     );
                     Vec::new()
                 } else {
+                    row_expanded = true;
                     shown_here.entry(hash).or_default().push(at);
                     if decided.is_none() {
                         starting.push(at);
@@ -541,6 +544,7 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Model<N> {
                 Vec::new()
             };
             rows[at].has_children = has_children;
+            rows[at].is_expanded = has_children && row_expanded;
             if !children.is_empty() {
                 let child_count = children.len();
                 levels.push((depth + 1, child_count, children.into_iter().enumerate()));
@@ -601,6 +605,8 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Model<N> {
         let starts_expanded = !expand && self.source.is_initially_expanded(node);
         if let Some(reveal) = self.reveals.iter().find(|reveal| reveal.node == *node) {
             let controller = reveal.driver.controller().clone();
+            self.roster
+                .set_expanded(node, expand, &self.retired_model_values);
             // Decided before the clock turns: a clock that turned under a node still decided
             // the other way settles where nothing ends its block.
             self.expansion
@@ -619,6 +625,8 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Model<N> {
             let walk = self.rows_of(children, depth + 1, room, Some(node));
             let revealed = (animates && !walk.rows.is_empty())
                 .then(|| self.retired_model_values.hold(node.clone()));
+            self.roster
+                .set_expanded(node, true, &self.retired_model_values);
             self.roster.unshare(&self.retired_model_values);
             self.start_expanded(&walk);
             self.expansion
@@ -632,11 +640,15 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Model<N> {
             }
         } else if animates && !self.roster.block(at).is_empty() {
             let hidden = self.retired_model_values.hold(node.clone());
+            self.roster
+                .set_expanded(node, false, &self.retired_model_values);
             self.expansion
                 .decide(node, false, starts_expanded, &self.retired_model_values);
             self.start(hidden.take(), 1.0, false);
         } else {
             let removal = self.removal_of(at);
+            self.roster
+                .set_expanded(node, false, &self.retired_model_values);
             self.expansion
                 .decide(node, false, starts_expanded, &self.retired_model_values);
             let _animations_inside = self.remove(removal);
@@ -1061,7 +1073,7 @@ impl<S: TreeNodeSource> ViewState<TreeSliver<S>> for TreeSliverState<S::Node> {
     }
 
     fn build(&self, view: &TreeSliver<S>, ctx: &dyn BuildContext) -> impl IntoView {
-        let (revision, reveals, animating, expanded) = commit_model(&self.model, |model| {
+        let (revision, reveals, animating) = commit_model(&self.model, |model| {
             model.settle();
             let revision = model.roster.revision();
             let blocks: Vec<(Range<usize>, Rc<dyn Animation<f64>>)> = model
@@ -1079,8 +1091,7 @@ impl<S: TreeNodeSource> ViewState<TreeSliver<S>> for TreeSliverState<S::Node> {
                 .into_iter()
                 .map(|(block, progress)| TreeReveal::new(block, progress))
                 .collect();
-            let expanded = Rc::new(model.expansion.snapshot(&model.retired_model_values));
-            (revision, reveals, animating, expanded)
+            (revision, reveals, animating)
         });
 
         let item_count = revision.len();
@@ -1100,7 +1111,7 @@ impl<S: TreeNodeSource> ViewState<TreeSliver<S>> for TreeSliverState<S::Node> {
             let tree_row = TreeRow {
                 node: row.node.clone(),
                 depth: row.depth,
-                is_expanded: row.has_children && expanded.is_expanded(&row.node),
+                is_expanded: row.has_children && row.is_expanded,
                 has_children: row.has_children,
                 controller: controller.clone(),
             };

@@ -88,21 +88,4 @@ impl<N: Clone + Eq + Hash + 'static> Expansion<N> {
             (None, false) => {}
         }
     }
-
-    /// A copy of the decisions as they are, for the rows a build hands out. A node's `Clone`
-    /// that panics leaves the nodes copied so far kept by `retired_model_values`.
-    pub(super) fn snapshot(&self, retired_model_values: &RetiredModelValues) -> Self {
-        let mut copy =
-            retired_model_values.hold(FxHashMap::<u64, SmallVec<[(N, bool); 1]>>::default());
-        for (&hash, bucket) in &self.decided {
-            for (node, expanded) in bucket {
-                let kept = node.clone();
-                copy.entry(hash).or_default().push((kept, *expanded));
-            }
-        }
-        Self {
-            hasher: self.hasher.clone(),
-            decided: copy.take(),
-        }
-    }
 }

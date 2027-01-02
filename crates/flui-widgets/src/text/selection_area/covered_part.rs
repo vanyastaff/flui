@@ -100,9 +100,12 @@ impl SelectionRegistry {
         };
         let before = part.bytes();
         let entries = self.entries.borrow();
+        let by_anchor = self.by_anchor.borrow();
         let placeholders = entry.placeholders.borrow();
         part.settle(&entry.text.borrow(), |nested| {
-            let nested = entries.iter().find(|entry| entry.anchor == *nested)?;
+            let nested = by_anchor
+                .get(nested)
+                .and_then(|&index| entries.get(index))?;
             let host = nested.host.borrow();
             let host = host.as_ref().filter(|host| host.text == entry.anchor)?;
             let is_its = |&&(_, ordinal): &&(usize, _)| ordinal == Some(host.ordinal);
