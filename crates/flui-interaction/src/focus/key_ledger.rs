@@ -11,7 +11,6 @@
 //! key was cancelled instead, so what the press began (a keyboard scroll) ends
 //! without anything activating.
 
-use rustc_hash::FxHashMap;
 use std::rc::{Rc, Weak};
 
 use flui_platform::input::keyboard::{
@@ -98,8 +97,46 @@ pub(super) enum Admission {
 }
 
 #[derive(Debug, Default)]
+struct PressedKeys(smallvec::SmallVec<[(KeyId, KeyOrigin); 4]>);
+
+impl PressedKeys {
+    fn get(&self, id: &KeyId) -> Option<&KeyOrigin> {
+        self.0
+            .iter()
+            .find_map(|(held, origin)| (held == id).then_some(origin))
+    }
+
+    fn get_mut(&mut self, id: &KeyId) -> Option<&mut KeyOrigin> {
+        self.0
+            .iter_mut()
+            .find_map(|(held, origin)| (held == id).then_some(origin))
+    }
+
+    fn insert(&mut self, id: KeyId, origin: KeyOrigin) {
+        if let Some(existing) = self.get_mut(&id) {
+            *existing = origin;
+        } else {
+            self.0.push((id, origin));
+        }
+    }
+
+    fn remove(&mut self, id: &KeyId) -> Option<KeyOrigin> {
+        let at = self.0.iter().position(|(held, _)| held == id)?;
+        Some(self.0.swap_remove(at).1)
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &KeyId> {
+        self.0.iter().map(|(held, _)| held)
+    }
+
+    fn drain(&mut self) -> impl Iterator<Item = (KeyId, KeyOrigin)> + '_ {
+        self.0.drain(..)
+    }
+}
+
+#[derive(Debug, Default)]
 pub(super) struct KeyLedger {
-    pressed: FxHashMap<KeyId, KeyOrigin>,
+    pressed: PressedKeys,
 }
 
 impl KeyLedger {

@@ -362,20 +362,28 @@ where
 }
 
 fn samples_of(nodes: Vec<PresentedNode>) -> Vec<Sample> {
-    let mut locators: FxHashMap<RenderId, String> = FxHashMap::default();
-    let mut samples = Vec::with_capacity(nodes.len());
+    use std::fmt::Write as _;
+
+    let mut indices: FxHashMap<RenderId, usize> =
+        FxHashMap::with_capacity_and_hasher(nodes.len(), rustc_hash::FxBuildHasher);
+    let mut samples: Vec<Sample> = Vec::with_capacity(nodes.len());
     for node in nodes {
-        let segment = if node.slot == 0 {
-            node.name.to_owned()
-        } else {
-            format!("{}[{}]", node.name, node.slot)
-        };
         // Paint order puts a parent before its children, so its locator is known.
-        let locator = match node.parent.and_then(|parent| locators.get(&parent)) {
-            Some(parent) => format!("{parent}/{segment}"),
-            None => segment,
+        let mut locator = match node.parent.and_then(|parent| indices.get(&parent)) {
+            Some(&parent_idx) => {
+                let parent_locator = &samples[parent_idx].locator;
+                let mut buf = String::with_capacity(parent_locator.len() + 1 + node.name.len() + 4);
+                buf.push_str(parent_locator);
+                buf.push('/');
+                buf
+            }
+            None => String::with_capacity(node.name.len() + 4),
         };
-        locators.insert(node.id, locator.clone());
+        locator.push_str(node.name);
+        if node.slot != 0 {
+            let _ = write!(locator, "[{}]", node.slot);
+        }
+        indices.insert(node.id, samples.len());
         samples.push(Sample {
             id: node.id,
             parent: node.parent,

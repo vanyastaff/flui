@@ -229,7 +229,8 @@ pub struct UiRuntime {
     /// The origin of the page the application runs in on the web, whose URLs
     /// [`Self::open_url`] admits beside the declarations; `None` elsewhere.
     page_origin: RefCell<Option<flui_view::navigation::OpenedUrl>>,
-    geometry_turn: std::rc::Rc<RefCell<Option<Vec<flui_foundation::PresentationId>>>>,
+    geometry_turn:
+        std::rc::Rc<RefCell<Option<smallvec::SmallVec<[flui_foundation::PresentationId; 2]>>>>,
     /// The UI runtime's owner-local frame state — its post-frame queue and its
     /// async tasks — of which the UI runtime is the only strong owner (ADR-0136
     /// §2). Every frame drive passes it; teardown retires it in `Drop`, on
@@ -300,6 +301,9 @@ pub struct UiRuntime {
     /// Room for the GPU times a sink hands back after a submit, kept between frames so taking
     /// them allocates nothing once it has held a frame's worth (ADR-0388).
     gpu_times: Cell<Vec<flui_foundation::GpuFrameTime>>,
+    /// Room for the step and pass timings a sink hands back while a time line is active
+    /// (ADR-0603 §3), reused across frames.
+    frame_timings: Cell<Vec<flui_foundation::FrameTiming>>,
     /// Whether a redraw has been requested since the last
     /// [`Self::mark_rendered`] — a clone of `AppRuntime`'s own
     /// `needs_redraw` flag (production; a fresh, unshared flag for the

@@ -17,7 +17,7 @@ use crate::{
 #[cfg(test)]
 pub(crate) mod tests;
 
-type RetryBudget = Rc<RefCell<Option<Vec<PresentationId>>>>;
+type RetryBudget = Rc<RefCell<Option<smallvec::SmallVec<[PresentationId; 2]>>>>;
 
 /// An owner operation and its nested gates/pumps share one retry budget. The
 /// owned guard leaves no borrow on the runtime while the host drives a frame.
@@ -421,7 +421,7 @@ impl UiRuntime {
         if turn.is_some() {
             GeometryTurn::Joined(Rc::clone(&self.geometry_turn))
         } else {
-            *turn = Some(Vec::new());
+            *turn = Some(smallvec::SmallVec::new());
             GeometryTurn::Owner(Rc::clone(&self.geometry_turn))
         }
     }
@@ -521,6 +521,12 @@ impl UiRuntime {
     }
 
     pub(super) fn service_gesture_geometry(&self, turn: &GeometryTurn) {
+        if !self.presentations.iter().any(|presentation| {
+            !presentation.closing_requested.get()
+                && presentation.gesture_geometry.borrow().next_wake().is_some()
+        }) {
+            return;
+        }
         let values = self
             .preferences
             .borrow()

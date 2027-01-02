@@ -111,8 +111,9 @@ struct ForcePressState {
     timeline: EventTimeline,
     /// Event-clock time of the latest sample.
     sample_time: Option<Instant>,
-    /// Post-recognition smoothing of updates, captured with the settings.
-    smoother: Option<PositionSmoother>,
+    /// Post-recognition smoothing of updates, boxed so idle recognizers omit
+    /// the dual 2D One-Euro filter state.
+    smoother: Option<Box<PositionSmoother>>,
 }
 
 impl ForcePressState {
@@ -471,7 +472,7 @@ impl GestureRecognizer for ForcePressGestureRecognizer {
                 smoother: contact
                     .settings
                     .position_smoothing()
-                    .map(PositionSmoother::new),
+                    .map(|smoothing| Box::new(PositionSmoother::new(smoothing))),
                 ..ForcePressState::default()
             };
             if let PointerEvent::Down(data) = down.local

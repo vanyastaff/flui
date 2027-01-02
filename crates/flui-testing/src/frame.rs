@@ -487,13 +487,16 @@ impl Frame<'_, ObservedWindow> {
         let (step, _running) = self.tester.begin("frame.draw_commands", Location::caller());
         let found = self.tester.resolve(&step, at)?;
         let render = self.render_of(&step, at, &found)?;
-        let painters = self.with_pipeline(|owner| reads::subtree(owner, render));
+        let painters: flui_foundation::SlotSet<RenderId> = self
+            .with_pipeline(|owner| reads::subtree(owner, render))
+            .into_iter()
+            .collect();
         let commands = DrawList::of_scene(
             self.tester
                 .connection()
                 .host()
                 .and_then(|host| host.sink().version()),
-            |painter| painters.contains(&painter),
+            |painter| painters.contains(painter),
         );
         Ok(self.tester.returned(&step, commands))
     }

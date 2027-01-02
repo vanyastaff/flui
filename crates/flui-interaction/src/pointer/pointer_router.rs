@@ -92,8 +92,11 @@ pub struct PointerRouter {
     close_mode: crate::close::CloseTombstone,
     next_id: flui_foundation::IdMint<core::num::NonZeroU64>,
     removals: std::cell::Cell<u64>,
+    /// Total live registrations across `routes` and `global_handlers`, letting
+    /// idle pointer events exit in O(1) without borrowing `RefCell`s.
+    registered_count: std::cell::Cell<usize>,
     /// Routes per pointer ID
-    routes: RefCell<FxHashMap<PointerId, Vec<RouteRegistration>>>,
+    routes: RefCell<FxHashMap<PointerId, SmallVec<[RouteRegistration; 2]>>>,
 
     /// Global handlers (receive all events)
     global_handlers: RefCell<Vec<RouteRegistration>>,
@@ -146,6 +149,7 @@ impl PointerRouter {
             close_mode: crate::close::CloseTombstone::default(),
             next_id: flui_foundation::IdMint::new(),
             removals: std::cell::Cell::new(0),
+            registered_count: std::cell::Cell::new(0),
             routes: RefCell::new(FxHashMap::default()),
             global_handlers: RefCell::new(Vec::new()),
             withdrawn: RefCell::new(Vec::new()),
@@ -182,6 +186,7 @@ impl PointerRouter {
             .entry(pointer)
             .or_default()
             .push(RouteRegistration::new(id, handler));
+        self.registered_count.set(self.registered_count.get() + 1);
 
         tracing::trace!(?pointer, "Added pointer route");
     }
@@ -191,13 +196,12 @@ impl PointerRouter {
     /// Uses `Rc` pointer equality to find and remove the handler.
     /// Returns `true` if the handler was found and removed.
     pub fn remove_route(&self, pointer: PointerId, handler: &PointerRouteHandler) -> bool {
-        let removed = {
+        let removed_count = {
             let mut routes = self.routes.borrow_mut();
             if let Some(handlers) = routes.get_mut(&pointer) {
                 let initial_len = handlers.len();
                 handlers.retain(|h| !Rc::ptr_eq(&h.handler, handler));
-
-                let removed = handlers.len() < initial_len;
+                let removed = initial_len - handlers.len();
 
                 // Clean up empty entries
                 if handlers.is_empty() {
@@ -206,10 +210,13 @@ impl PointerRouter {
 
                 removed
             } else {
-                false
+                0
             }
         };
+        let removed = removed_count > 0;
         if removed {
+            self.registered_count
+                .set(self.registered_count.get().saturating_sub(removed_count));
             self.note_removal();
             tracing::trace!(?pointer, "Removed pointer route");
         }
@@ -226,10 +233,12 @@ impl PointerRouter {
     /// destroyed under containment (ADR-0281 §3).
     pub fn remove_all_routes(&self, pointer: PointerId) {
         let removed = self.routes.borrow_mut().remove(&pointer);
-        let had_routes = removed.is_some();
-        if had_routes {
+        if let Some(handlers) = &removed {
+            self.registered_count
+                .set(self.registered_count.get().saturating_sub(handlers.len()));
             self.note_removal();
         }
+        let had_routes = removed.is_some();
         // Callback captures are user code. Retire them after the registry's
         // borrow ends, including when they register another route for this ID.
         Self::retire_handlers(removed.into_iter().flatten());
@@ -253,6 +262,7 @@ impl PointerRouter {
         self.global_handlers
             .borrow_mut()
             .push(RouteRegistration::new(id, handler));
+        self.registered_count.set(self.registered_count.get() + 1);
         tracing::trace!("Added global pointer handler");
     }
 
@@ -275,6 +285,7 @@ impl PointerRouter {
     /// running callback code. The handlers wait for [`Self::close_with_mode`].
     pub(crate) fn withdraw(&self) {
         self.closed.set(true);
+        self.registered_count.set(0);
         self.note_removal();
         let routes = std::mem::take(&mut *self.routes.borrow_mut());
         let globals = std::mem::take(&mut *self.global_handlers.borrow_mut());
@@ -287,14 +298,17 @@ impl PointerRouter {
     ///
     /// Returns `true` if the handler was found and removed.
     pub fn remove_global_handler(&self, handler: &GlobalPointerHandler) -> bool {
-        let removed = {
+        let removed_count = {
             let mut handlers = self.global_handlers.borrow_mut();
             let initial_len = handlers.len();
             handlers.retain(|h| !Rc::ptr_eq(&h.handler, handler));
-            handlers.len() < initial_len
+            initial_len - handlers.len()
         };
+        let removed = removed_count > 0;
 
         if removed {
+            self.registered_count
+                .set(self.registered_count.get().saturating_sub(removed_count));
             self.note_removal();
             tracing::trace!("Removed global pointer handler");
         }
@@ -310,6 +324,8 @@ impl PointerRouter {
     pub fn clear_global_handlers(&self) {
         let removed = std::mem::take(&mut *self.global_handlers.borrow_mut());
         if !removed.is_empty() {
+            self.registered_count
+                .set(self.registered_count.get().saturating_sub(removed.len()));
             self.note_removal();
         }
         Self::retire_handlers(removed);
@@ -336,7 +352,7 @@ impl PointerRouter {
     /// Per-pointer handlers run in their registration order (insertion order in the
     /// map entry's Vec); global handlers fire afterward.
     pub fn route(&self, event: &PointerEvent) {
-        if self.closed.get() {
+        if self.closed.get() || self.registered_count.get() == 0 {
             return;
         }
         self.route_capturing_panics(event).resume();
@@ -345,7 +361,7 @@ impl PointerRouter {
     /// Route every callback while returning the first captured panic to the
     /// binding transaction that owns later hit-route/lifecycle cleanup.
     pub(crate) fn route_capturing_panics(&self, event: &PointerEvent) -> FirstPanic {
-        if self.closed.get() {
+        if self.closed.get() || self.registered_count.get() == 0 {
             return FirstPanic::new();
         }
         let pointer = crate::events::PointerEventExt::pointer_id(event);
@@ -441,10 +457,7 @@ impl PointerRouter {
 
     /// Get the number of handlers registered for a pointer.
     pub fn route_count(&self, pointer: PointerId) -> usize {
-        self.routes
-            .borrow()
-            .get(&pointer)
-            .map_or(0, std::vec::Vec::len)
+        self.routes.borrow().get(&pointer).map_or(0, SmallVec::len)
     }
 
     /// Get the total number of pointers with registered handlers.
@@ -461,6 +474,7 @@ impl PointerRouter {
         let routes = std::mem::take(&mut *self.routes.borrow_mut());
         let global_handlers = std::mem::take(&mut *self.global_handlers.borrow_mut());
         if !routes.is_empty() || !global_handlers.is_empty() {
+            self.registered_count.set(0);
             self.note_removal();
         }
         Self::retire_handlers(routes.into_values().flatten().chain(global_handlers));

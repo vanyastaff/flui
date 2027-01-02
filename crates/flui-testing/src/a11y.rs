@@ -13,7 +13,7 @@
 //! — the semantics phase is a no-op until something asks for it, exactly as in
 //! production.
 
-use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap};
 use std::fmt::{self, Write as _};
 
 use accesskit::{Node, TreeUpdate};
@@ -74,50 +74,72 @@ pub struct A11yTree {
     update: TreeUpdate,
     /// Indices into `update.nodes`, pre-order from the root.
     order: Vec<usize>,
-    /// Each reachable node's parent.
-    parents: FxHashMap<NodeId, NodeId>,
+    /// Single index over `update.nodes` mapping each `NodeId` to its slot,
+    /// parent slot, and queryability.
+    by_id: FxHashMap<NodeId, IndexedNode>,
     /// The presentation's announcer nodes, which carry announcements rather
     /// than authored content and so are not queryable nodes.
     announcers: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct IndexedNode {
+    pos: usize,
+    parent_pos: Option<usize>,
+    visited: bool,
+    queryable: bool,
 }
 
 impl A11yTree {
     /// Builds the queryable snapshot from a raw update.
     #[must_use]
     pub fn new(update: TreeUpdate) -> Self {
-        let index: FxHashMap<NodeId, usize> = update
-            .nodes
-            .iter()
-            .enumerate()
-            .map(|(i, (id, _))| (*id, i))
-            .collect();
+        let mut by_id: FxHashMap<NodeId, IndexedNode> =
+            FxHashMap::with_capacity_and_hasher(update.nodes.len(), FxBuildHasher);
+        for (i, (id, _)) in update.nodes.iter().enumerate() {
+            by_id.insert(
+                *id,
+                IndexedNode {
+                    pos: i,
+                    parent_pos: None,
+                    visited: false,
+                    queryable: false,
+                },
+            );
+        }
 
         let mut order = Vec::with_capacity(update.nodes.len());
-        let mut seen: FxHashSet<NodeId> =
-            FxHashSet::with_capacity_and_hasher(update.nodes.len(), FxBuildHasher);
-        let mut parents: FxHashMap<NodeId, NodeId> =
-            FxHashMap::with_capacity_and_hasher(update.nodes.len(), FxBuildHasher);
         let mut announcers = Vec::new();
 
         if let Some(tree) = update.tree.as_ref() {
             let mut stack = vec![tree.root];
             while let Some(id) = stack.pop() {
-                let Some(&i) = index.get(&id) else { continue };
-                // `seen` doubles as the cycle guard: a malformed update whose
-                // children loop back to an ancestor terminates here rather than
-                // spinning a test run forever.
-                if !seen.insert(id) {
+                let Some(entry) = by_id.get_mut(&id) else {
+                    continue;
+                };
+                // `visited` doubles as the cycle guard: a malformed update
+                // whose children loop back to an ancestor terminates here
+                // rather than spinning a test run forever.
+                if entry.visited {
                     continue;
                 }
+                entry.visited = true;
+                let i = entry.pos;
                 let node = &update.nodes[i].1;
                 if is_announcer(node) {
                     announcers.push(i);
                     continue;
                 }
+                entry.queryable = true;
                 order.push(i);
                 // Reversed, so popping yields children left-to-right.
                 for &child in node.children().iter().rev() {
-                    parents.entry(child).or_insert(id);
+                    if child != tree.root
+                        && let Some(child_entry) = by_id.get_mut(&child)
+                        && child_entry.parent_pos.is_none()
+                    {
+                        child_entry.parent_pos = Some(i);
+                    }
                     stack.push(child);
                 }
             }
@@ -126,7 +148,7 @@ impl A11yTree {
         Self {
             update,
             order,
-            parents,
+            by_id,
             announcers,
         }
     }
@@ -181,7 +203,13 @@ impl A11yTree {
     /// The focused node, if the update's focus target is reachable.
     #[must_use]
     pub fn focus(&self) -> Option<A11yNode<'_>> {
-        self.nodes().find(|n| n.id == self.update.focus)
+        let entry = self.by_id.get(&self.update.focus).filter(|e| e.queryable)?;
+        let (id, node) = &self.update.nodes[entry.pos];
+        Some(A11yNode {
+            id: *id,
+            node,
+            tree: self,
+        })
     }
 
     /// Every node with `role`, in pre-order.
@@ -255,17 +283,14 @@ impl A11yTree {
         if let Some(transform) = node.raw().transform() {
             rect = transform.transform_rect_bbox(rect);
         }
-        let mut current = node.id();
-        while let Some((parent, parent_node)) = self
-            .update
-            .nodes
-            .iter()
-            .find(|(_, candidate)| candidate.children().contains(&current))
-        {
+        let mut parent_pos = self.by_id.get(&node.id()).and_then(|e| e.parent_pos);
+        for _ in 0..self.update.nodes.len() {
+            let Some(pos) = parent_pos else { break };
+            let (parent_id, parent_node) = &self.update.nodes[pos];
             if let Some(transform) = parent_node.transform() {
                 rect = transform.transform_rect_bbox(rect);
             }
-            current = *parent;
+            parent_pos = self.by_id.get(parent_id).and_then(|e| e.parent_pos);
         }
         Some(rect)
     }
@@ -400,20 +425,16 @@ impl<'a> A11yNode<'a> {
     /// containers and text runs it does not keep.
     #[must_use]
     pub fn size_of_containing_set(&self) -> Option<usize> {
-        let mut current = self.id;
-        while let Some(&parent) = self.tree.parents.get(&current) {
-            let (_, node) = self
-                .tree
-                .update
-                .nodes
-                .iter()
-                .find(|(id, _)| *id == parent)?;
+        let mut parent_pos = self.tree.by_id.get(&self.id).and_then(|e| e.parent_pos);
+        for _ in 0..self.tree.update.nodes.len() {
+            let pos = parent_pos?;
+            let (parent_id, node) = &self.tree.update.nodes[pos];
             if !matches!(node.role(), Role::GenericContainer | Role::TextRun)
                 && let Some(size) = node.size_of_set()
             {
                 return Some(size);
             }
-            current = parent;
+            parent_pos = self.tree.by_id.get(parent_id).and_then(|e| e.parent_pos);
         }
         None
     }
@@ -725,6 +746,36 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["a", "b"],
             "`find_all(...)[0]` must be the first button a screen reader reaches"
+        );
+    }
+
+    #[test]
+    fn window_bounds_composes_ancestors_and_terminates_on_cyclic_updates() {
+        let (root, group, button) = (NodeId(10), NodeId(11), NodeId(12));
+        let mut root_node = node(Role::Window, "win", &[group]);
+        root_node.set_transform(accesskit::Affine::translate(accesskit::Vec2::new(5.0, 7.0)));
+        let mut group_node = node(Role::GenericContainer, "group", &[button]);
+        group_node.set_transform(accesskit::Affine::translate(accesskit::Vec2::new(
+            10.0, 20.0,
+        )));
+        let mut button_node = node(Role::Button, "ok", &[root]);
+        button_node.set_bounds(A11yRect::new(1.0, 2.0, 31.0, 22.0));
+
+        let tree = A11yTree::new(TreeUpdate {
+            nodes: vec![
+                (button, button_node),
+                (group, group_node),
+                (root, root_node),
+            ],
+            tree: Some(TreeInfo::new(root)),
+            tree_id: TreeId::ROOT,
+            focus: button,
+        });
+        let found = tree.focus().expect("focused button is reachable");
+        assert_eq!(found.id(), button);
+        assert_eq!(
+            tree.window_bounds(&found),
+            Some(A11yRect::new(16.0, 29.0, 46.0, 49.0))
         );
     }
 }

@@ -71,7 +71,7 @@ mod near_miss;
 mod off_centre;
 
 use flui_foundation::geometry::{Offset, Point};
-use flui_foundation::{FocusNodeId, RenderId, SlotSet};
+use flui_foundation::{FocusNodeId, RenderId};
 use flui_interaction::events::PointerKind;
 use flui_interaction::pointer::HitTestResult;
 use flui_protocol::audit::{AuditFinding, AuditParams, AuditReport, AuditRule};
@@ -232,8 +232,13 @@ fn covered(state: &PresentationState, window: WindowId) -> RuleOutcome {
     let placement = placement_of(state, window);
     let pointer = primary_pointer(state);
     state.pipeline().with(|pipeline| {
+        let hits = std::cell::RefCell::new(HitTestResult::new());
         let takes = |at: Point<f64>, one, other| {
-            let mut hits = HitTestResult::new();
+            if scroll_apart(pipeline.render_tree(), one, other) {
+                return false;
+            }
+            let mut hits = hits.borrow_mut();
+            hits.clear();
             pipeline.hit_test_with_popups(Offset::new(at.x, at.y), pointer, &mut hits);
             let comes_to = |id| {
                 (hits.path().iter()).any(|hit| {
@@ -241,14 +246,16 @@ fn covered(state: &PresentationState, window: WindowId) -> RuleOutcome {
                         .any(|at| at == id)
                 })
             };
-            !scroll_apart(pipeline.render_tree(), one, other) && comes_to(one) && !comes_to(other)
+            comes_to(one) && !comes_to(other)
         };
         let level_box = |id| pipeline.level_box(id);
-        semantics_outcome(
+        let outcome = semantics_outcome(
             pipeline
                 .semantics_owner()
                 .map(|owner| owner.audit_covered(placement, takes, level_box)),
-        )
+        );
+        hits.borrow_mut().clear();
+        outcome
     })
 }
 
@@ -257,11 +264,11 @@ fn covered(state: &PresentationState, window: WindowId) -> RuleOutcome {
 /// rows of one list are apart as well.
 fn scroll_apart(tree: &RenderTree, one: RenderId, other: RenderId) -> bool {
     let above = |id| std::iter::successors(Some(id), |&at| tree.parent(at));
-    let holds_other: SlotSet<RenderId> = above(other).collect();
+    let holds_other: smallvec::SmallVec<[RenderId; 32]> = above(other).collect();
     let is_sliver = |id| tree.get(id).is_some_and(|node| node.as_box().is_none());
     let mut below = one;
     for at in above(one) {
-        if holds_other.contains(at) {
+        if holds_other.contains(&at) {
             return is_sliver(at) || is_sliver(below);
         }
         below = at;
@@ -349,6 +356,9 @@ fn text_contrast(
     else {
         return RuleOutcome::NotChecked("the window has not painted a frame yet".to_owned());
     };
+    if texts.is_empty() {
+        return RuleOutcome::Checked(Vec::new());
+    }
     let activity = Activity::read(state, window, inactive_read_nodes);
     let mut findings = Vec::new();
     let mut unchecked: Vec<String> = Vec::new();
