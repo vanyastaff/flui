@@ -1,8 +1,10 @@
 use std::sync::Arc;
 
 use super::{
-    Bytecode, Compiler, ENTRY_HEADER_BYTES, Key, MAX_IDLE_RUNS, MalformedPayload, Stages,
+    Bytecode, Compiler, ENTRY_HEADER_BYTES, Key, LeftToWgpu, MAX_IDLE_RUNS, MalformedPayload,
+    Stages,
     hlsl::{self, Group, Hlsl, ParsedShader, ParsedStage},
+    shipped::ShippedBytecode,
 };
 use crate::device::{pipeline_descriptor::Stage, shader::Shader};
 
@@ -226,7 +228,10 @@ fn bytecode_no_run_uses_goes_after_a_while() {
     let payload = next.unsaved_payload().expect("something was compiled");
     let last = run_after(&payload, compiler());
     // The one every run used, and what each of the runs compiled.
-    assert_eq!(last.0.left.lock().len(), 1 + usize::from(MAX_IDLE_RUNS) + 1);
+    assert_eq!(
+        last.run.left.lock().len(),
+        1 + usize::from(MAX_IDLE_RUNS) + 1
+    );
     assert!(last.code(&stage("old")).is_ok());
     assert!(
         last.unsaved_payload().is_some(),
@@ -460,4 +465,83 @@ fn each_binding_is_read_from_the_register_wgpu_gives_it() {
     let mut unknown = groups.clone();
     unknown.push(Some(&storage));
     assert!(hlsl::fragment(&unknown, fragment, false).is_err());
+}
+
+/// A table with `groups` of sources, compiled as [`compiler`] does.
+fn shipped(groups: &[&[&str]]) -> ShippedBytecode {
+    let compiled = |source: &&str| (stage(source), source.as_bytes().into());
+    let groups: Vec<Vec<_>> = groups
+        .iter()
+        .map(|group| group.iter().map(compiled).collect())
+        .collect();
+    ShippedBytecode::read(ShippedBytecode::write(&groups))
+}
+
+/// A stage the engine ships is not compiled, and not saved for the next run either.
+///
+/// Red-check: leave `shipped` out of `Bytecode::code` and the stage is compiled.
+/// ```diff
+/// src/device/bytecode.rs
+/// -        let code = match self.shipped.code(key).or_else(|| self.left(key)) {
+/// +        let code = match self.left(key) {
+/// ```
+#[test]
+fn a_shipped_stage_is_neither_compiled_nor_saved() {
+    let run = Bytecode::empty(no_compiler()).shipping(shipped(&[&["one", "another"], &["third"]]));
+    for source in ["third", "one", "another"] {
+        assert_eq!(bytes_of(&run, source).as_deref(), Some(source.as_bytes()));
+    }
+    assert_eq!(run.unsaved_payload(), None);
+
+    let run = Bytecode::empty(compiler()).shipping(shipped(&[&["one"]]));
+    assert_eq!(bytes_of(&run, "two").as_deref(), Some(&b"two"[..]));
+    let next = run_after(&run.unsaved_payload().expect("compiled"), no_compiler());
+    assert_eq!(bytes_of(&next, "two").as_deref(), Some(&b"two"[..]));
+}
+
+/// A block is inflated for the first of its stages that is asked for, and let go of when nothing
+/// more is built; what the device refused is not handed to it again.
+///
+/// Red-check: inflate every block in `ShippedBytecode::from_bytes`, or let go of a block with
+/// a refused stage, and the count or the refusal is lost.
+/// ```diff
+/// src/device/bytecode/shipped.rs
+/// -            if inflated.as_deref().is_some_and(|codes| !has_refused(codes)) {
+/// +            if inflated.is_some() {
+/// ```
+/// ```diff
+/// src/device/bytecode/shipped.rs
+/// -                *inflated = None;
+/// ```
+#[test]
+fn a_shipped_block_is_inflated_while_pipelines_are_built_and_keeps_a_refusal() {
+    let run = Bytecode::empty(no_compiler()).shipping(shipped(&[&["one"], &["two"], &["three"]]));
+    assert_eq!(run.shipped.inflated(), 0);
+    let stages = Stages {
+        vertex: run.code(&stage("one")).expect("shipped"),
+        fragment: None,
+    };
+    assert!(run.code(&stage("two")).is_ok());
+    assert_eq!(run.shipped.inflated(), 2);
+
+    run.refuse(&stages, &"no such register".into());
+    run.forget_inflated();
+    assert_eq!(run.shipped.inflated(), 1, "the block of the refused stage");
+    assert!(matches!(
+        run.code(&stage("one")),
+        Err(LeftToWgpu::Refused(_))
+    ));
+    assert_eq!(bytes_of(&run, "two").as_deref(), Some(&b"two"[..]));
+}
+
+/// A large group is cut into blocks, and each of its stages is found.
+#[test]
+fn a_group_of_many_stages_is_cut_into_blocks() {
+    let sources: Vec<String> = (0..5).map(|n| n.to_string().repeat(60 * 1024)).collect();
+    let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
+    let run = Bytecode::empty(no_compiler()).shipping(shipped(&[&sources]));
+    for source in &sources {
+        assert_eq!(bytes_of(&run, source).as_deref(), Some(source.as_bytes()));
+    }
+    assert_eq!(run.shipped.inflated(), 3, "two stages of 60 KiB a block");
 }

@@ -1592,6 +1592,8 @@ mod sequence_tests;
 #[cfg(all(test, feature = "testing"))]
 mod shared_glyph_atlas_tests;
 #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
+mod shipped_bytecode_tests;
+#[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
 mod standing_tests;
 #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
 mod swap_mode_tests;

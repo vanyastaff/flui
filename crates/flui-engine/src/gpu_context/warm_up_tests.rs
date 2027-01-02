@@ -1323,6 +1323,33 @@ fn a_processors_warm_up_builds_the_likely_pipelines_alone() {
     }
 }
 
+/// The first frame of a list with round pictures builds nothing once the likely pipelines are
+/// there: its boxes hide much of it, so it opens a pass with occluders and draws the rings there.
+///
+/// Red-check: leave the elliptical rectangle of the pass with occluders out of
+/// `DeferredPipeline::LIKELY` and the frame builds it.
+/// ```diff
+/// src/replay/pipeline_deferred.rs
+/// -    pub(crate) const LIKELY: [Self; 25] = {
+/// +    pub(crate) const LIKELY: [Self; 24] = {
+/// -            Self::Run(R::EllipticalRect, OCCLUDED.0, OCCLUDED.1),
+/// ```
+#[test]
+fn a_ring_on_a_covered_page_is_drawn_by_a_likely_pipeline() {
+    let (mut context, slot, _mint) = with_slot(two_source_context());
+    context.warm_up_extent = WarmUpExtent::Likely;
+    context.order([Order::Frames(FORMAT)]);
+    context.finish_warmup();
+    let list = picture(|canvas| {
+        draw_covered_page(canvas);
+        canvas.draw_oval(
+            Rect::from_xywh(0.25, 0.25, 12.5, 8.5),
+            &Paint::fill(Color::rgba(255, 0, 0, 128)),
+        );
+    });
+    assert_eq!(builds_of(&mut context, slot, &list), 0);
+}
+
 /// Builds every pipeline there is for a window of one format: those its frames draw with, those
 /// that put a finished frame on a surface and draw the overlays on it, and those of an
 /// application's program in each use and geometry.
@@ -1347,7 +1374,7 @@ pub(super) fn warm_every_pipeline(context: &mut GpuContext) {
 }
 
 /// A context that keeps its bytecode, on a device that takes none.
-fn context_keeping_bytecode() -> GpuContext {
+pub(super) fn context_keeping_bytecode() -> GpuContext {
     use crate::pipelines::store::PipelineStore;
 
     let (mut context, _factory) = super::tests::noop_context_with(

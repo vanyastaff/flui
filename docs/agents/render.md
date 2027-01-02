@@ -39,6 +39,8 @@ that needs a decision no accepted ADR makes does not land ahead of that ADR.
   control flow, before the first branch on a per-fragment value. A branch on a uniform value above one
   carries `// wgsl-uniformity: uniform` and why. Native naga accepts a shader that breaks this; Tint,
   in every browser, refuses it.
+- **A changed shader** of the engine carries a new `shipped.bin`, its Direct3D bytecode
+  (`tools/shipped-bytecode.sh`, on Windows or under Wine, ADR-0646). A test on every system asks for it.
 - **Layout answers from the real value:** no geometry from a stand-in (ADR-0054), and intrinsics,
   baselines and hit-testing are implemented, not left at their defaults. `SliverGeometry` comes from
   `new` or `with_extents` and the `with_*` builders; a field assigned afterwards leaves the derived

@@ -31,7 +31,7 @@ use flui_platform::{Storage, StorageError, StorageName, WriteMode};
 use std::hash::Hasher as _;
 
 #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
-use crate::device::bytecode::{Bytecode, Compiler, MalformedPayload};
+use crate::device::bytecode::{Bytecode, Compiler, MalformedPayload, shipped::ShippedBytecode};
 use crate::device::pipeline_device::KeptCode;
 
 /// The [`Storage`] name the engine keeps the compiled code of its pipelines under:
@@ -323,6 +323,9 @@ impl PipelineStore {
                 });
                 let seeded = earlier.is_some();
                 let bytecode = earlier.unwrap_or_else(|| Bytecode::empty(compiler));
+                // Away from Windows the compiler is a stand-in, and no device takes this bytecode.
+                #[cfg(windows)]
+                let bytecode = bytecode.shipping(ShippedBytecode::of_the_engine());
                 (CacheBackend::Bytecode(bytecode), seeded)
             }
         };
@@ -347,14 +350,14 @@ impl PipelineStore {
         empty(&*self.storage);
     }
 
-    /// The store with its bytecode compiled by `compiler` from now on.
-    #[cfg(all(test, feature = "testing", windows))]
-    pub(crate) fn compiled_by(self, compiler: Compiler) -> Self {
+    /// The store with its bytecode taken from `shipped` or compiled by `compiler` from now on.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn compiled_by(self, compiler: Compiler, shipped: ShippedBytecode) -> Self {
         let CacheBackend::Bytecode(bytecode) = self.kept else {
             panic!("the device keeps no bytecode");
         };
         Self {
-            kept: CacheBackend::Bytecode(bytecode.compiled_by(compiler)),
+            kept: CacheBackend::Bytecode(bytecode.compiled_by(compiler).shipping(shipped)),
             ..self
         }
     }

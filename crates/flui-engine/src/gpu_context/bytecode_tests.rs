@@ -3,6 +3,7 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use flui_foundation::sync::CrossThreadMutex;
+use flui_layer::Scene;
 use flui_platform::testing::MemoryStorage;
 
 use super::{
@@ -10,12 +11,14 @@ use super::{
     slots::ContextSlot,
     tests::context_or_skip,
     warm_up_tests::{
-        SIDE, builds_of, card_scene, every_cache_scene, everyday_scenes, filtered_scene, program,
-        warm_every_pipeline, with_slot,
+        FORMAT, SIDE, builds_of, card_scene, every_cache_scene, everyday_scenes, filtered_scene,
+        program, warm_every_pipeline, with_slot,
     },
 };
 use crate::{
-    device::bytecode::Compiler, pipelines::store::PIPELINE_CACHE, tests::support::readback_bytes,
+    device::bytecode::{Compiler, shipped::ShippedBytecode},
+    pipelines::store::PIPELINE_CACHE,
+    tests::support::readback_bytes,
 };
 
 /// A context on Direct3D 12 that keeps its bytecode in `storage`; `None` on another backend.
@@ -97,7 +100,7 @@ fn every_stage_is_the_text_wgpu_compiles() {
     context.pipeline_store = context
         .pipeline_store
         .take()
-        .map(|store| store.compiled_by(listed));
+        .map(|store| store.compiled_by(listed, ShippedBytecode::default()));
     log::set_logger(&Listener).expect("the test's process has no other logger");
     log::set_max_level(log::LevelFilter::Debug);
     warm_every_pipeline(&mut context);
@@ -127,13 +130,20 @@ fn every_stage_is_the_text_wgpu_compiles() {
 
 /// The pixels of every scene, drawn by a context that builds what it needs.
 fn pixels_of_every_scene(context: GpuContext) -> (GpuContext, Vec<Vec<u8>>) {
-    let (mut context, slot, _mint) = with_slot(context);
-    let mut scenes = vec![
-        every_cache_scene(&program()),
-        card_scene(),
-        filtered_scene(),
-    ];
+    let mut scenes = vec![every_cache_scene(&program())];
+    scenes.extend(scenes_of_the_engine());
+    pixels_of(context, &scenes)
+}
+
+/// Scenes drawn with the shaders of the engine alone.
+fn scenes_of_the_engine() -> Vec<Scene> {
+    let mut scenes = vec![card_scene(), filtered_scene()];
     scenes.extend(everyday_scenes());
+    scenes
+}
+
+fn pixels_of(context: GpuContext, scenes: &[Scene]) -> (GpuContext, Vec<Vec<u8>>) {
+    let (mut context, slot, _mint) = with_slot(context);
     let pixels = scenes
         .iter()
         .map(|scene| {
@@ -176,9 +186,14 @@ fn a_second_launch_compiles_no_shader_and_draws_the_same() {
         Err(format!("{} was not kept", hlsl.entry_point))
     });
     let storage = MemoryStorage::new();
-    let Some(first) = keeping_context(&storage) else {
+    let Some(mut first) = keeping_context(&storage) else {
         return;
     };
+    let system = Compiler::of_system().expect("the context has it");
+    first.pipeline_store = first
+        .pipeline_store
+        .take()
+        .map(|store| store.compiled_by(system, ShippedBytecode::default()));
     // What a frame builds is saved with the warm-up's next order.
     let (mut first, _) = pixels_of_every_scene(first);
     warm_every_pipeline(&mut first);
@@ -193,7 +208,7 @@ fn a_second_launch_compiles_no_shader_and_draws_the_same() {
     second.pipeline_store = second
         .pipeline_store
         .take()
-        .map(|store| store.compiled_by(nothing));
+        .map(|store| store.compiled_by(nothing, ShippedBytecode::default()));
     warm_every_pipeline(&mut second);
     let (second, kept) = pixels_of_every_scene(second);
     assert_eq!(compiled_by_wgpu(&second), Vec::<String>::new());
@@ -206,6 +221,38 @@ fn a_second_launch_compiles_no_shader_and_draws_the_same() {
     let (_plain, compiled) = pixels_of_every_scene(plain);
     for (scene, (kept, compiled)) in kept.iter().zip(&compiled).enumerate() {
         let apart = kept.iter().zip(compiled).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(apart <= Some(1), "scene {scene} is {apart:?} apart");
+    }
+}
+
+/// The first launch of an application compiles none of the engine's own shaders: their bytecode
+/// is built in, and draws what the shaders' texts do.
+///
+/// Red-check: leave `ShippedBytecode::of_the_engine` out of `PipelineStore::with` and the compiler
+/// is asked for every stage.
+#[test]
+fn a_first_launch_compiles_no_shader_of_the_engine_and_draws_the_same() {
+    let storage = MemoryStorage::new();
+    let Some(mut first) = keeping_context(&storage) else {
+        return;
+    };
+    first.warm_every_key(FORMAT);
+    let scenes = scenes_of_the_engine();
+    let (mut first, shipped) = pixels_of(first, &scenes);
+    first.finish_warmup();
+    let compiled = first.domain.pipeline_table().watch.take_compiled();
+    assert_eq!(compiled, Vec::<String>::new(), "by wgpu");
+    assert_eq!(storage.contents(&PIPELINE_CACHE), None, "by the engine");
+    assert_eq!(first.domain.frame_errors().take_log(), Vec::<String>::new());
+
+    let plain = context_or_skip().expect("the same adapter");
+    let (_plain, compiled) = pixels_of(plain, &scenes);
+    for (scene, (shipped, compiled)) in shipped.iter().zip(&compiled).enumerate() {
+        let apart = shipped
+            .iter()
+            .zip(compiled)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max();
         assert!(apart <= Some(1), "scene {scene} is {apart:?} apart");
     }
 }

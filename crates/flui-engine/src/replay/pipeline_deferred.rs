@@ -116,7 +116,7 @@ impl DeferredPipeline {
     /// What a plain first frame draws with, the cheapest to compile first: rectangles, rounded
     /// boxes, circles among them, and text without a clip, the same under one, an icon, then what takes a
     /// driver a quarter of a second.
-    pub(crate) const LIKELY: [Self; 24] = {
+    pub(crate) const LIKELY: [Self; 25] = {
         use EarlyZPipeline as Z;
         use RunPipeline as R;
 
@@ -157,6 +157,8 @@ impl DeferredPipeline {
             Self::EarlyZ(Z::LinearGradient),
             gradient(GradientKind::Linear),
             run(R::EllipticalRect),
+            // A ring, an oval or a border of four widths on a page whose boxes hide much of it.
+            Self::Run(R::EllipticalRect, OCCLUDED.0, OCCLUDED.1),
             run(R::Arc),
             gradient(GradientKind::Radial),
             gradient(GradientKind::Sweep),
@@ -567,7 +569,8 @@ fn occluded_twins() -> impl Iterator<Item = DeferredPipeline> {
     let runs = RunPipeline::ALL
         .into_iter()
         .filter(|kind| !kind.takes_stripes() && !kind.is_compact_among_occluders())
-        .map(move |kind| DeferredPipeline::Run(kind, samples, depth_use));
+        .map(move |kind| DeferredPipeline::Run(kind, samples, depth_use))
+        .filter(|twin| !DeferredPipeline::LIKELY.contains(twin));
     let gradients = GradientKind::ALL.into_iter().flat_map(move |kind| {
         [UNCLIPPED_OVER, OVER]
             .map(|blend| DeferredPipeline::Gradient(kind, blend, samples, PassDepth::Tested))
@@ -911,8 +914,8 @@ mod tests {
     /// pipeline of `Clear` and `Src`, which a device with one source isolates.
     /// `SrcOver` of an image, of a gradient, of a line mesh, whole or by a pattern, and of an area mesh is there
     /// twice, under a clip and under none.
-    const UNLIKELY_ENTRIES: usize = 701;
-    const UNLIKELY_PIPELINES: u32 = 733;
+    const UNLIKELY_ENTRIES: usize = 700;
+    const UNLIKELY_PIPELINES: u32 = 732;
 
     /// Every entry names a pipeline no other entry names, and the likeliest to be drawn come
     /// first: a frame that draws a path opens a four-sample pass (ADR-0454 §1), every partial
