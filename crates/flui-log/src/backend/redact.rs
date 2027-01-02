@@ -77,6 +77,7 @@ type PreparedEntry = (ThreadId, Identifier, Vec<(Field, RecordedValue)>);
 pub(crate) struct RedactLayer<L> {
     inner: L,
     prepared: CrossThreadMutex<Vec<PreparedEntry>>,
+    prepared_count: std::sync::atomic::AtomicUsize,
 }
 
 impl<L> RedactLayer<L> {
@@ -84,6 +85,7 @@ impl<L> RedactLayer<L> {
         Self {
             inner,
             prepared: CrossThreadMutex::new(Vec::new()),
+            prepared_count: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 }
@@ -437,10 +439,14 @@ where
     }
 
     fn event_enabled(&self, event: &Event<'_>, context: Context<'_, S>) -> bool {
+        use std::sync::atomic::Ordering;
+
         let tid = std::thread::current().id();
-        self.prepared
-            .lock()
-            .retain(|(thread_id, _, _)| *thread_id != tid);
+        if self.prepared_count.load(Ordering::Acquire) != 0 {
+            let mut prepared = self.prepared.lock();
+            prepared.retain(|(thread_id, _, _)| *thread_id != tid);
+            self.prepared_count.store(prepared.len(), Ordering::Release);
+        }
         let Some(entries) = classify_event(event) else {
             return self.inner.event_enabled(event, context);
         };
@@ -455,19 +461,28 @@ where
                 prepared.remove(0);
             }
             prepared.push((tid, callsite, entries));
+            self.prepared_count.store(prepared.len(), Ordering::Release);
         }
         enabled
     }
 
     fn on_event(&self, event: &Event<'_>, context: Context<'_, S>) {
-        let tid = std::thread::current().id();
-        let callsite = event.metadata().callsite();
-        let prepared = {
+        use std::sync::atomic::Ordering;
+
+        let prepared = if self.prepared_count.load(Ordering::Acquire) != 0 {
+            let tid = std::thread::current().id();
+            let callsite = event.metadata().callsite();
             let mut slots = self.prepared.lock();
-            slots
+            let taken = slots
                 .iter()
                 .position(|(thread_id, site, _)| *thread_id == tid && *site == callsite)
-                .map(|idx| slots.remove(idx).2)
+                .map(|idx| slots.remove(idx).2);
+            if taken.is_some() {
+                self.prepared_count.store(slots.len(), Ordering::Release);
+            }
+            taken
+        } else {
+            None
         };
         let entries = if let Some(entries) = prepared {
             entries

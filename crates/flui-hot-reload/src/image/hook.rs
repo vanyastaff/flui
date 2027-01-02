@@ -218,11 +218,17 @@ impl DevReloadHook for ImageReloadHook {
             .images
             .iter()
             .position(|image| image.version == version)?;
-        // The images up to this one: an address of an image mapped after it is newer code, which
-        // reads as current, as the development dylib's does.
+        // Flat sorted executable ranges of images mapped strictly before `at`: an address of an
+        // image mapped after `at` is newer code, which reads as current, as the development
+        // dylib's does.
+        let mut prior_code: Vec<std::ops::Range<usize>> = self.images[..at]
+            .iter()
+            .flat_map(|image| image.code.iter().cloned())
+            .collect();
+        prior_code.sort_unstable_by_key(|range| range.start);
         Some(Rc::new(LentImage {
             image: Rc::clone(&self.images[at]),
-            mapped: self.images[..=at].to_vec(),
+            prior_code: prior_code.into_boxed_slice(),
         }))
     }
 }

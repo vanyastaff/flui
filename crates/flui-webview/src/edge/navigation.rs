@@ -18,12 +18,15 @@ pub(super) fn names_a_text(uri: &str) -> bool {
 /// user: with what is encoded in it read, and without `http://`.
 pub(super) fn title<'a>(title: &'a str, source: &str) -> &'a str {
     let is_the_address = || {
+        if title.bytes().any(|byte| byte.is_ascii_whitespace()) {
+            return Some(false);
+        }
         let source = HttpUrl::try_new(source).ok()?;
-        let named = [title.to_owned(), format!("http://{title}")];
-        let is_it = named
-            .iter()
-            .any(|named| HttpUrl::try_new(named).is_ok_and(|named| named == source));
-        Some(is_it)
+        if HttpUrl::try_new(title).is_ok_and(|named| named == source) {
+            return Some(true);
+        }
+        let prefixed = format!("http://{title}");
+        Some(HttpUrl::try_new(&prefixed).is_ok_and(|named| named == source))
     };
     if title == source
         || title == "about:blank"

@@ -60,8 +60,9 @@ impl Orders {
     /// Where the ordered navigation to `uri` is, which is the engine's word for a text if
     /// `is_a_text`.
     fn position(&self, uri: &str, is_a_text: bool) -> Option<usize> {
+        let parsed = (!is_a_text).then(|| HttpUrl::try_new(uri).ok()).flatten();
         self.0.iter().position(|(order, _)| match order {
-            Order::Address(address) => HttpUrl::try_new(uri).is_ok_and(|uri| uri == *address),
+            Order::Address(address) => parsed.as_ref().is_some_and(|uri| uri == address),
             Order::Text => is_a_text,
         })
     }

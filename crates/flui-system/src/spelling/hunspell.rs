@@ -3,6 +3,7 @@
 //!
 //! No system calls beyond files: the languages, the folders and the user's list are given.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -39,10 +40,45 @@ pub(crate) struct Dictionaries {
     list: Option<PathBuf>,
 }
 
+struct LetterSet {
+    /// Bitset for `U+0000..=U+00FF` (ASCII and Latin-1).
+    latin1: [u64; 4],
+    /// Sorted unique alphabetic codepoints above `U+00FF`.
+    rest: Box<[char]>,
+}
+
+impl LetterSet {
+    fn from_set(set: BTreeSet<char>) -> Self {
+        let mut latin1 = [0_u64; 4];
+        let mut rest = Vec::new();
+        for ch in set {
+            let code = u32::from(ch);
+            if code < 256 {
+                latin1[(code / 64) as usize] |= 1_u64 << (code % 64);
+            } else {
+                rest.push(ch);
+            }
+        }
+        Self {
+            latin1,
+            rest: rest.into_boxed_slice(),
+        }
+    }
+
+    fn contains(&self, ch: char) -> bool {
+        let code = u32::from(ch);
+        if code < 256 {
+            (self.latin1[(code / 64) as usize] & (1_u64 << (code % 64))) != 0
+        } else {
+            self.rest.binary_search(&ch).is_ok()
+        }
+    }
+}
+
 struct Language {
     words: spellbook::Dictionary,
     /// The letters its words are written in: it says nothing of a word that has another.
-    letters: BTreeSet<char>,
+    letters: LetterSet,
 }
 
 impl Dictionaries {
@@ -113,8 +149,9 @@ impl Dictionaries {
             .peekable();
         concerned.peek().is_none()
             || concerned.any(|language| language.words.check(&word))
-            || self.taught.contains(&word)
-            || self.taught.contains(&word.to_lowercase())
+            || (!self.taught.is_empty()
+                && (self.taught.contains(word.as_ref())
+                    || self.taught.contains(&word.to_lowercase())))
     }
 
     /// What else `word` may have been: the best of each language in turn.
@@ -141,7 +178,7 @@ impl Dictionaries {
 
     /// Adds `word` to the list of the user's first language.
     pub(crate) fn learn(&mut self, word: &str) -> io::Result<()> {
-        let word = plain(word);
+        let word = plain(word).into_owned();
         // A line is a word, and one that begins with `#` is a remark.
         if word.is_empty() || word.contains(char::is_control) || word.starts_with('#') {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -158,7 +195,7 @@ impl Language {
     fn speaks(&self, word: &str) -> bool {
         word.chars()
             .filter(|c| c.is_alphabetic())
-            .all(|c| self.letters.contains(&c))
+            .all(|c| self.letters.contains(c))
     }
 
     fn read(dictionary: &Path) -> io::Result<Self> {
@@ -175,7 +212,10 @@ impl Language {
         }
         let capitals: Vec<char> = letters.iter().flat_map(|c| c.to_uppercase()).collect();
         letters.extend(capitals);
-        Ok(Self { words, letters })
+        Ok(Self {
+            words,
+            letters: LetterSet::from_set(letters),
+        })
     }
 }
 
@@ -237,8 +277,12 @@ fn encoding(rules: &[u8]) -> &'static encoding_rs::Encoding {
 
 fn decoded(bytes: Vec<u8>, encoding: &'static encoding_rs::Encoding) -> String {
     match String::from_utf8(bytes) {
-        Ok(text) if encoding == encoding_rs::UTF_8 || text.is_ascii() => {
-            text.trim_start_matches('\u{feff}').to_owned()
+        Ok(mut text) if encoding == encoding_rs::UTF_8 || text.is_ascii() => {
+            if text.starts_with('\u{feff}') {
+                let trimmed_len = text.len() - text.trim_start_matches('\u{feff}').len();
+                text.drain(..trimmed_len);
+            }
+            text
         }
         Ok(text) => encoding.decode(text.as_bytes()).0.into_owned(),
         Err(error) => encoding.decode(error.as_bytes()).0.into_owned(),
@@ -270,11 +314,17 @@ fn writes_no_spaces(c: char) -> bool {
     matches!(c, '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}')
 }
 
-/// `word` as a dictionary spells it.
-fn plain(word: &str) -> String {
+/// `word` as a dictionary spells it, borrowing directly when no soft hyphen or curly apostrophe
+/// is present.
+fn plain(word: &str) -> Cow<'_, str> {
+    if !word.contains(['\u{ad}', '\u{2019}']) {
+        return Cow::Borrowed(word);
+    }
     let kept = word.chars().filter(|&c| c != '\u{ad}');
-    kept.map(|c| if c == '\u{2019}' { '\'' } else { c })
-        .collect()
+    Cow::Owned(
+        kept.map(|c| if c == '\u{2019}' { '\'' } else { c })
+            .collect(),
+    )
 }
 
 /// The words of a list of Enchant: one a line, `#` before a remark.

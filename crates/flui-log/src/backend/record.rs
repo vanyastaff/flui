@@ -43,8 +43,14 @@ pub(crate) struct FieldRecorder {
 impl FieldRecorder {
     pub(crate) fn new() -> Self {
         Self {
-            output: String::with_capacity(DEFAULT_CAPACITY),
+            output: String::new(),
             has_fields: false,
+        }
+    }
+
+    fn ensure_capacity(&mut self, needed: usize) {
+        if self.output.capacity() == 0 {
+            self.output.reserve(needed.max(DEFAULT_CAPACITY));
         }
     }
 
@@ -63,6 +69,7 @@ impl FieldRecorder {
         if fields.is_empty() {
             return;
         }
+        self.ensure_capacity(fields.len());
         self.begin_field();
         self.output.push_str(fields);
     }
@@ -70,10 +77,13 @@ impl FieldRecorder {
     /// Place the event's message ahead of everything recorded so far.
     pub(crate) fn push_message(&mut self, message: &str) {
         if self.output.is_empty() {
-            self.output.push_str(message);
+            if !message.is_empty() {
+                self.ensure_capacity(message.len());
+                self.output.push_str(message);
+            }
         } else {
             // Fields arrived first. Prepend rather than rebuild, so the buffer
-            // allocated in `new` is still the only allocation.
+            // stays the only allocation.
             self.output.insert_str(0, MESSAGE_SEPARATOR);
             self.output.insert_str(0, message);
         }
@@ -81,6 +91,7 @@ impl FieldRecorder {
 
     /// Append a `name=value` pair with an already-rendered value.
     pub(crate) fn push_field(&mut self, name: &str, value: &str) {
+        self.ensure_capacity(name.len() + 1 + value.len());
         self.begin_field();
         // Writing into a String is infallible.
         let _ = write!(self.output, "{name}={value}");
@@ -111,8 +122,14 @@ impl Visit for FieldRecorder {
 
     fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
         if field.name() == "message" {
-            self.push_message(&format!("{value:?}"));
+            if self.output.is_empty() {
+                self.ensure_capacity(DEFAULT_CAPACITY);
+                let _ = write!(self.output, "{value:?}");
+            } else {
+                self.push_message(&format!("{value:?}"));
+            }
         } else {
+            self.ensure_capacity(DEFAULT_CAPACITY);
             self.begin_field();
             let _ = write!(self.output, "{}={value:?}", field.name());
         }

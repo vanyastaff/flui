@@ -1,5 +1,6 @@
 //! Windows' spell checkers, one per language of the user (`ISpellChecker`, Windows 8).
 
+use std::cell::Cell;
 use std::ops::Range;
 
 use flui_platform::Unsupported;
@@ -12,7 +13,7 @@ use windows::Win32::Globalization::{
     ISpellChecker, ISpellCheckerFactory, LOCALE_SSCRIPTS, SpellCheckerFactory,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
-use windows::core::{HSTRING, PWSTR, Result};
+use windows::core::{HSTRING, PCWSTR, PWSTR, Result};
 
 use super::languages::{in_turn, refused_by_all};
 use super::{CheckerThread, Dictionary, Words};
@@ -47,8 +48,8 @@ struct Checkers {
 
 struct Language {
     checker: ISpellChecker,
-    /// The scripts it is written in, as [`GetStringScripts`] names them.
-    scripts: String,
+    /// Packed 4-byte ISO-15924 script tags (`"Latn"`, `"Cyrl"`), empty when Windows reports none.
+    script_tags: Vec<u32>,
 }
 
 impl Checkers {
@@ -70,10 +71,12 @@ impl Checkers {
     }
 
     fn speaking<'a>(&'a self, word: &str) -> impl Iterator<Item = &'a Language> {
-        let scripts = scripts_of(word);
+        let mut buf = [0_u32; 16];
+        let units: Vec<u16> = word.encode_utf16().collect();
+        let len = scripts_of_utf16(&units, &mut buf);
         self.languages
             .iter()
-            .filter(move |language| language.speaks(&scripts))
+            .filter(move |language| language.speaks_tags(&buf[..len]))
     }
 }
 
@@ -91,14 +94,20 @@ impl Language {
             // borrowed for it with its length.
             unsafe { GetLocaleInfoEx(tag, LOCALE_SSCRIPTS, buffer) }
         });
-        Some(Self { checker, scripts })
+        let script_tags = parts(&scripts).filter_map(pack_script_tag).collect();
+        Some(Self {
+            checker,
+            script_tags,
+        })
     }
 
-    /// Whether the language is written in each of `scripts`. It says nothing of a word in
+    /// Whether the language is written in each of `word_tags`. It says nothing of a word in
     /// another, and one the system names no script of speaks for every word.
-    fn speaks(&self, scripts: &str) -> bool {
-        self.scripts.is_empty()
-            || parts(scripts).all(|script| parts(&self.scripts).any(|own| own == script))
+    fn speaks_tags(&self, word_tags: &[u32]) -> bool {
+        self.script_tags.is_empty()
+            || word_tags
+                .iter()
+                .all(|script| self.script_tags.contains(script))
     }
 
     /// The UTF-16 units of the words of `text` it refuses.
@@ -175,9 +184,17 @@ impl Dictionary for Checkers {
             .iter()
             .map(|language| language.refused(&text))
             .collect();
+        let cached: Cell<((usize, usize), [u32; 16], usize)> =
+            Cell::new(((usize::MAX, usize::MAX), [0; 16], 0));
         let speaks = |language: usize, word: &Range<usize>| {
-            let word = units.get(word.clone()).unwrap_or_default();
-            self.languages[language].speaks(&scripts_of(&String::from_utf16_lossy(word)))
+            let span = (word.start, word.end);
+            let (last_span, mut tags, mut len) = cached.get();
+            if last_span != span {
+                let slice = units.get(word.clone()).unwrap_or_default();
+                len = scripts_of_utf16(slice, &mut tags);
+                cached.set((span, tags, len));
+            }
+            self.languages[language].speaks_tags(&tags[..len])
         };
         Words::Utf16(refused_by_all(&refused, speaks))
     }
@@ -203,7 +220,56 @@ impl Dictionary for Checkers {
     }
 }
 
+/// Packs a 4-ASCII-byte ISO-15924 script tag (`"Latn"`) into a `u32`.
+fn pack_script_tag(tag: &str) -> Option<u32> {
+    let bytes: [u8; 4] = tag.as_bytes().try_into().ok()?;
+    Some(u32::from_le_bytes(bytes))
+}
+
+/// Extracts packed 4-byte ISO-15924 script tags directly from a UTF-16 word slice without
+/// allocating intermediate `String`, `Vec<u16>`, or `HSTRING` buffers.
+fn scripts_of_utf16(units: &[u16], out: &mut [u32; 16]) -> usize {
+    if units.is_empty() {
+        return 0;
+    }
+    let Ok(length) = i32::try_from(units.len()) else {
+        return 0;
+    };
+    let mut buffer = [0_u16; 128];
+    // SAFETY: `units` is valid for `length` UTF-16 code units (`length > 0`, so `GetStringScripts`
+    // reads exactly `length` units without requiring a trailing NUL), and `buffer` is stack-live.
+    let written = usize::try_from(unsafe {
+        GetStringScripts(
+            GSS_ALLOW_INHERITED_COMMON,
+            PCWSTR(units.as_ptr()),
+            length,
+            Some(&mut buffer),
+        )
+    })
+    .unwrap_or_default();
+    let slice = &buffer[..written.saturating_sub(1).min(buffer.len())];
+    let mut count = 0;
+    for chunk in slice.split(|&u| u == u16::from(b';')) {
+        if let [a, b, c, d] = *chunk
+            && let (Ok(a), Ok(b), Ok(c), Ok(d)) = (
+                u8::try_from(a),
+                u8::try_from(b),
+                u8::try_from(c),
+                u8::try_from(d),
+            )
+        {
+            let bytes = [a, b, c, d];
+            if !matches!(&bytes, b"Zyyy" | b"Qaii" | b"Zinh") && count < out.len() {
+                out[count] = u32::from_le_bytes(bytes);
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
 /// The scripts of `word`, each before a `;`: `Latn;`. Marks and signs of every script are none.
+#[cfg(test)]
 fn scripts_of(word: &str) -> String {
     let units: Vec<u16> = word.encode_utf16().collect();
     let Ok(length) = i32::try_from(units.len()) else {

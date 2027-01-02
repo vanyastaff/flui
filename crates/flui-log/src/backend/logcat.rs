@@ -96,11 +96,18 @@ pub(crate) fn logcat_tag(target: &str, display_name: &str) -> CString {
 /// losing the tail of a message is a smaller loss than losing the fact that it
 /// happened.
 pub(crate) fn logcat_message(rendered: &str) -> CString {
+    logcat_message_owned(rendered.to_owned())
+}
+
+/// Convert an owned rendered event into a C string in place without cloning its bytes.
+pub(crate) fn logcat_message_owned(rendered: String) -> CString {
     match CString::new(rendered) {
         Ok(message) => message,
         Err(error) => {
-            let truncated = &rendered[..error.nul_position()];
-            CString::new(truncated).unwrap_or_else(|_| {
+            let pos = error.nul_position();
+            let mut bytes = error.into_vec();
+            bytes.truncate(pos);
+            CString::new(bytes).unwrap_or_else(|_| {
                 CString::new(UNRENDERABLE_MESSAGE)
                     .expect("BUG: the unrenderable-message literal contains no NUL")
             })
@@ -120,15 +127,15 @@ mod android {
     use tracing_subscriber::layer::Context;
     use tracing_subscriber::registry::LookupSpan;
 
-    use super::{LogcatPriority, logcat_message, logcat_tag};
+    use super::{LogcatPriority, logcat_message_owned, logcat_tag};
     use crate::backend::record::FieldRecorder;
 
     /// Write one already-rendered line to logcat under an already-resolved tag.
     ///
     /// The single FFI call site in the crate, so its safety argument is made
     /// once.
-    fn write_to_logcat(priority: LogcatPriority, tag: &std::ffi::CStr, rendered: &str) {
-        let message = logcat_message(rendered);
+    fn write_to_logcat(priority: LogcatPriority, tag: &std::ffi::CStr, rendered: String) {
+        let message = logcat_message_owned(rendered);
 
         // The workspace warns on `unsafe_code`; logcat has no safe binding.
         #[expect(unsafe_code, reason = "logcat is only reachable through NDK FFI")]
@@ -173,6 +180,9 @@ mod android {
             let Some(span) = context.span(id) else {
                 return;
             };
+            if attributes.is_empty() {
+                return;
+            }
             let mut fields = FieldRecorder::new();
             attributes.record(&mut fields);
             span.extensions_mut().insert(SpanFields(fields));
@@ -185,6 +195,10 @@ mod android {
             let mut extensions = span.extensions_mut();
             if let Some(fields) = extensions.get_mut::<SpanFields>() {
                 values.record(&mut fields.0);
+            } else {
+                let mut fields = FieldRecorder::new();
+                values.record(&mut fields);
+                extensions.insert(SpanFields(fields));
             }
         }
 
@@ -219,7 +233,7 @@ mod android {
             let priority = LogcatPriority::for_level(*metadata.level());
             let tag = logcat_tag(metadata.target(), &self.display_name);
 
-            write_to_logcat(priority, &tag, &rendered);
+            write_to_logcat(priority, &tag, rendered);
         }
     }
 }
