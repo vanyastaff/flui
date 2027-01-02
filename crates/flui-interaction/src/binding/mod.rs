@@ -2061,15 +2061,18 @@ impl GestureBinding {
                     // Take the older accepted packet before any callback. A
                     // callback may enqueue its successor or replace this contact;
                     // neither belongs to the button edge admitted here.
-                    let pending = self.moves.remove((admitted, pointer_id));
+                    let mut pending = self.moves.remove((admitted, pointer_id));
                     if let Some(PendingMove::Contact {
                         event: movement,
                         sequence: queued,
-                    }) = pending.as_ref().and_then(|state| state.pending.as_ref())
+                    }) = pending.as_mut().and_then(|state| state.pending.as_mut())
                         && *queued == sequence
                         && self.contacts.is_current(pointer_id, sequence)
                     {
-                        let delivered = self.dispatch_event(movement, token.as_ref());
+                        if let Some(now) = self.followed_now() {
+                            self.contacts.aim(pointer_id, movement, now);
+                        }
+                        let delivered = self.dispatch_on_cached_route(pointer_id, movement);
                         keep_first(&mut first_panic, delivered, "button pending Move dispatch");
                     }
                     // A failed movement still owes the accepted edge, but an

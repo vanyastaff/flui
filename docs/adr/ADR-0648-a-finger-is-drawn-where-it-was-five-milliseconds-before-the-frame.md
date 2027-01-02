@@ -60,7 +60,7 @@ Chosen option: 4.
 moment among them it answers on the line between the two around it. Past the newest it continues at
 the contact's speed, the least-squares line through the readings of 20 ms, for the time to the next
 reading and 1 ms more, 12 ms at most; readings that span less than 2 ms tell no speed. When the next reading is overdue (one and a half intervals and
-5 ms) the finger rests, and the answer is its newest reading.
+5 ms) the finger rests, and the answer is its newest reading. A reading older than the newest starts the path anew.
 
 A frame asks about `ContactPath::AGE`, 5 ms, before its vsync. Most readings arrive within it, so the
 answer is mostly measured. A frame more than 50 ms behind the newest reading is told by another clock,
@@ -86,9 +86,12 @@ A guess past a finger that stops is taken back by the next frame. Where a moveme
 return: a list at its end has dropped the step forward and would hear the step back, and a header that
 reads the direction of the scroll would hear a turn. So the delta of a drag along one axis never goes
 against the finger: the difference waits, and the next movement takes it in, or the turn of the finger,
-which is 1 px measured the other way. A list that stops stays the few pixels ahead. Chromium's scroll does
-the same. The positions of the update stay those of the finger, and a free drag, whose box has to end
-under the finger, steps back.
+which is 1 px measured the other way. Up to the place where the finger turned the frames, which are behind
+it, still go the old way, since the finger was measured there. A list that stops stays the few pixels
+ahead, and so does the sum of the deltas when the finger lifts. Chromium's scroll does the same. The
+positions of the update stay those of the finger, and a free drag, whose box has to end under the
+finger, steps back. One that is stopped at an end keeps the way it refused, as the thumb of a scrollbar
+does: it leaves the end when the finger is back at it.
 
 ### §4 Which contacts
 
@@ -119,7 +122,9 @@ position gets that position.
 `crates/flui-interaction/tests/followed_contacts.rs`:
 `a_moving_finger_is_drawn_at_one_age_whatever_the_rates` holds the lag and the evenness,
 `a_finger_that_stops_is_passed_by_a_few_pixels_at_most` the price,
-`every_gesture_with_a_position_follows_the_frame_and_comes_to_rest` and its neighbours §2 and §4, `an_axis_drag_goes_back_with_the_finger_alone` and
+`every_gesture_with_a_position_follows_the_frame_and_comes_to_rest` and its neighbours §2 and §4, `an_axis_drag_goes_back_with_the_finger_alone`,
+`a_finger_that_turns_just_before_it_lifts_loses_no_way`,
+`a_thumb_dragged_to_its_end_stays_there_when_the_finger_stops` (`crates/flui-widgets/tests/scrollbar.rs`) and
 `a_list_dragged_to_its_end_stays_there_when_the_finger_stops` (`crates/flui-widgets/tests/scroll.rs`) §3.
 `a_finger_is_drawn_at_the_time_of_the_vsync` (`crates/flui-runtime/tests/contracts/display_timing.rs`)
 holds the time a frame asks about, `a_listener_hears_each_frames_reading_once`

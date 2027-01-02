@@ -230,7 +230,7 @@ impl TapContact {
     }
 
     /// Latches the slop on a sample of the contact the binding admitted, before it is
-    /// coalesced or resampled. Allocates nothing.
+    /// coalesced. Allocates nothing.
     pub(super) fn latch_motion(&self, at: Offset<f64>) {
         if !self.slop_exceeded.get() && self.settings.exceeds_hit_slop(self.kind, at - self.down_at)
         {

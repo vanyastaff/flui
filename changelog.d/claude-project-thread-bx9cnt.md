@@ -10,6 +10,8 @@
   finger, so a list dragged to its end stays there when the finger stops. A recognizer of your own gets such frames where
   `GestureRecognizer::follows_frames` answers `true`, and reads
   `PointerMove::frame_position` and `PointerMove::is_repeat`.
+- **`flui-widgets`**: a scrollbar's thumb dragged past the end of its track stays at the end until the
+  finger is back at it; before, it left the end as soon as the finger turned.
 
 ### Removed
 

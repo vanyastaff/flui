@@ -537,12 +537,11 @@ fn a_lift_leaves_the_gesture_at_the_measured_position() {
     }
 }
 
-/// A list dragged to its end, a header that reads the direction of a scroll:
-/// what moves along an axis hears no step back when a frame took the finger for
-/// further than it went. The next movement takes the difference in.
-#[test]
-fn an_axis_drag_goes_back_with_the_finger_alone() {
-    let steps = Rc::new(RefCell::new(Vec::new()));
+type Steps = Rc<RefCell<Vec<f64>>>;
+
+/// A horizontal drag and what it moved, update by update.
+fn horizontal_drag() -> (Rig, Steps, Rc<DragGestureRecognizer>) {
+    let steps = Steps::default();
     let kept = RefCell::new(None);
     let heard = Rc::clone(&steps);
     let rig = Rig::new(|binding, set| {
@@ -552,9 +551,22 @@ fn an_axis_drag_goes_back_with_the_finger_alone() {
         set.attach(&drag);
         *kept.borrow_mut() = Some(drag);
     });
+    let drag = kept.into_inner().expect("attached");
+    (rig, steps, drag)
+}
+
+fn went(steps: &Steps) -> f64 {
+    steps.borrow().iter().sum()
+}
+
+/// A list dragged to its end, a header that reads the direction of a scroll:
+/// what moves along an axis hears no step back when a frame took the finger for
+/// further than it went. The next movement takes the difference in.
+#[test]
+fn an_axis_drag_goes_back_with_the_finger_alone() {
+    let (rig, steps, _drag) = horizontal_drag();
     drag_evenly(&rig);
     rig.frame(158.0);
-    let went = |steps: &RefCell<Vec<f64>>| steps.borrow().iter().sum::<f64>();
     let guessed = went(&steps);
     rig.frame(175.0);
     rig.frame(183.0);
@@ -578,6 +590,41 @@ fn an_axis_drag_goes_back_with_the_finger_alone() {
     rig.read(206.0, finger(1), 150.0);
     rig.frame(211.0);
     assert_eq!(steps.borrow().last(), Some(&-18.0), "the finger turns");
+}
+
+/// A drag that won with a single reading already knows its way.
+#[test]
+fn a_finger_that_stops_at_its_first_reading_pulls_nothing_back() {
+    let (rig, steps, _drag) = horizontal_drag();
+    rig.press(100.0, finger(1), 0.0);
+    rig.read(108.0, finger(1), 40.0);
+    rig.frame(110.0);
+    rig.frame(118.0);
+    assert!(went(&steps) > 0.0, "the frame guesses past the finger");
+    rig.frame(135.0);
+    assert!(!rig.binding.has_pending_motion(), "the finger rests");
+    assert!(
+        steps.borrow().iter().all(|step| *step >= 0.0),
+        "{:?}",
+        steps.borrow()
+    );
+}
+
+/// Frames are behind the finger: one that turns is still on its way there in
+/// the next of them, and a lift must not cut that way off.
+#[test]
+fn a_finger_that_turns_just_before_it_lifts_loses_no_way() {
+    let (rig, steps, _drag) = horizontal_drag();
+    drag_evenly(&rig);
+    let before = went(&steps);
+    rig.read(156.0, finger(1), 147.0);
+    rig.frame(156.0);
+    rig.lift(158.0, finger(1), 147.0);
+    assert!(
+        (went(&steps) - before - 2.0).abs() < 1e-9,
+        "drawn at 145, lifted at 147: {:?}",
+        steps.borrow()
+    );
 }
 
 /// A callback may end another finger that the same frame has still to move. The

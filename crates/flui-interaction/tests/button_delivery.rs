@@ -17,22 +17,29 @@ use flui_platform::{
 
 #[test]
 fn queued_move_precedes_button_edges_without_restarting_the_contact() {
-    assert_button_contacts(false, false, false);
+    assert_button_contacts(PointerKind::Mouse, false, false, false);
 }
 
 #[test]
 fn resampled_move_precedes_button_edges_without_restarting_the_contact() {
-    assert_button_contacts(false, false, true);
+    for kind in [PointerKind::Mouse, PointerKind::Touch] {
+        assert_button_contacts(kind, false, false, true);
+    }
 }
 
 #[test]
 fn queued_move_failure_still_delivers_button_edge_and_preserves_first_failure() {
     for (resampling, edge_panics) in [(false, false), (false, true), (true, false), (true, true)] {
-        assert_button_contacts(true, edge_panics, resampling);
+        assert_button_contacts(PointerKind::Mouse, true, edge_panics, resampling);
     }
 }
 
-fn assert_button_contacts(move_panics: bool, edge_panics: bool, resampling: bool) {
+fn assert_button_contacts(
+    kind: PointerKind,
+    move_panics: bool,
+    edge_panics: bool,
+    resampling: bool,
+) {
     let lane = InteractionLane::try_new().expect("owner lane");
     let clock = Rc::new(flui_foundation::ManualClock::new());
     let binding = GestureBinding::with_clock(clock.clone());
@@ -52,6 +59,8 @@ fn assert_button_contacts(move_panics: bool, edge_panics: bool, resampling: bool
                         event.buttons(),
                         Vec::new(),
                     ),
+                    // A frame that puts a finger elsewhere measured nothing.
+                    PointerEvent::Move(event) if event.is_repeat() => return,
                     PointerEvent::Move(event) => (
                         "move",
                         event.current().time.as_nanos(),
@@ -100,7 +109,7 @@ fn assert_button_contacts(move_panics: bool, edge_panics: bool, resampling: bool
             observed.borrow_mut().clear();
             let pointer = PointerSource::new(
                 PointerId::try_from(identity).expect("nonzero contact"),
-                PointerKind::Mouse,
+                kind,
             )
             .with_device(DeviceId::try_from(1).expect("nonzero hardware"))
             .with_role(PointerRole::Primary);
