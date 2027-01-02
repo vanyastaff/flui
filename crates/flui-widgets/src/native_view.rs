@@ -325,8 +325,8 @@ impl ViewState<NativeView> for NativeViewState {
         let opened = self.view_change.view.get().filter(|_| is_ready);
         let is_seen = self.view_change.is_placed.get(ctx);
         let mut filling = SizedBox::expand();
-        if let Some(placeholder) = view.placeholder.as_ref() {
-            filling = filling.child(TickerMode::new(placeholder.clone()).enabled(!is_seen));
+        if let Some(placeholder) = view.placeholder.get() {
+            filling = filling.child(TickerMode::new(placeholder).enabled(!is_seen));
         }
         let place = Place {
             stands: self.stands.clone(),

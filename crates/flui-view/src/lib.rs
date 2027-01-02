@@ -133,6 +133,7 @@ pub mod __runtime;
 /// only their expansions name it.
 #[doc(hidden)]
 pub mod __private {
+    pub use crate::child::OnlyChild;
     pub use flui_foundation::CreationSite;
 }
 // Lifecycle notifications

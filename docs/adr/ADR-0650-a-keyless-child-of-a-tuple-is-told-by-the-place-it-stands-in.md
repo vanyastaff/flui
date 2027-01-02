@@ -74,7 +74,7 @@ place: a keyed item that leaves one list of the tuple for another keeps its stat
 among all children of the tuple.
 
 A child given to a parent by another way has no place and matches by index as before. The mark stays on
-a `BoxedView` until another tuple takes it, or a component or a `Child` holds it as its only child: these
+a `BoxedView` until another tuple takes it, or a component, a `Child` or a render view of one child holds it: these
 have no sibling to tell it from. So a `Vec` filled by `into_boxed_vec` of one tuple keeps the places, and
 the children of two tuples joined in one `Vec` share them.
 
@@ -93,7 +93,7 @@ it is matched by index, as all were.
 - Good: a conditional child is `show.then(|| view)` and a list is a `Vec` among the others.
 - Good: a tuple whose children change their type keeps the state of the ones between them.
 - Good: a tuple that changes nothing is matched by the same scan, with one comparison more a child.
-- Bad: `BoxedView` takes 24 bytes where it took 16.
+- Bad: `BoxedView` takes 24 bytes where it took 16. A `Child` stays at 16, as it keeps no place.
 - Bad: a `Vec<BoxedView>` built child by child has no places. It keeps the old matching.
 - Bad: the rule does not reach the rows of a lazy list.
 - Neutral: an `if` with two types still needs `.boxed()` on both arms.

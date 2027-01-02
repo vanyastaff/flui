@@ -13,6 +13,7 @@
   `AnimatedContainer`, `AnimatedOpacity` and `AnimatedSwitcher`, and with Material `InputDecoration`.
 - **`flui-foundation`**: `signal.get(ctx)` in a callback is refused with the form that reads there,
   `signal.peek(ctx, ..)`.
+- **`flui-view`**: `Child::get` replaces `Child::as_ref` and gives the child by value, sharing it.
 
 ### Fixed
 

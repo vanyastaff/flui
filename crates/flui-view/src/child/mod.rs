@@ -7,5 +7,5 @@
 mod child;
 mod children;
 
-pub use child::Child;
+pub use child::{Child, OnlyChild};
 pub use children::Children;

@@ -163,9 +163,9 @@ impl ViewState<VideoView> for VideoViewState {
     fn build(&self, view: &VideoView, ctx: &dyn BuildContext) -> impl IntoView {
         let shown = self.shown.get(ctx);
         let mut filling = SizedBox::expand();
-        if let Some(placeholder) = view.placeholder.as_ref() {
+        if let Some(placeholder) = view.placeholder.get() {
             // Under the picture it neither moves nor takes the focus.
-            let still = TickerMode::new(placeholder.clone()).enabled(!shown.is_placed);
+            let still = TickerMode::new(placeholder).enabled(!shown.is_placed);
             filling = filling.child(ExcludeFocus::new(still).excluding(shown.is_placed));
         }
         let picture = PicturePlace {

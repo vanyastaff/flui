@@ -922,8 +922,8 @@ macro_rules! single_child_view_children {
         }
 
         fn visit_child_views(&self, visitor: &mut dyn FnMut(&$crate::BoxedView)) {
-            if let Some(child) = self.$field.as_ref() {
-                visitor(child);
+            if let Some(child) = $crate::__private::OnlyChild::only_child(&self.$field) {
+                visitor(&child);
             }
         }
     };

@@ -143,7 +143,13 @@ impl BoxedView {
         ))
     }
 
-    const fn unplaced(view: Rc<dyn View>) -> Self {
+    /// The shared view itself, without its place.
+    pub(crate) fn into_shared(self) -> Rc<dyn View> {
+        self.view
+    }
+
+    /// `view` at no place of a tuple.
+    pub(crate) const fn unplaced(view: Rc<dyn View>) -> Self {
         Self {
             view,
             place: TuplePlace::NONE,
