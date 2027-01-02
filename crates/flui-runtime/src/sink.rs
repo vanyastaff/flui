@@ -309,13 +309,13 @@ pub trait FrameSink {
     }
 
     /// Move into `into` the timings of the frames this sink was handed, kept since the last
-    /// call, each under the epoch its frame was submitted with. The runtime asks after each
-    /// frame it sends while [`Self::keep_frame_timings`] was told `true`, so the timings of a
-    /// window's last frame wait for its next one. A frame's steps come with or after its
-    /// verdict, its passes a frame or two later, and a frame redrawn at a tick of its motion
-    /// tracks has a second set under the same epoch.
-    fn take_frame_timings(&mut self, into: &mut Vec<flui_foundation::FrameTiming>) {
+    /// call, each under the epoch its frame was submitted with, and return how many timing sets
+    /// the sink dropped before this drain due to inbox overflow (ADR-0603 §3). A frame's steps
+    /// come with or after its verdict, its passes a frame or two later, and a frame redrawn at a
+    /// tick of its motion tracks has a second set under the same epoch.
+    fn take_frame_timings(&mut self, into: &mut Vec<flui_foundation::FrameTiming>) -> u64 {
         let _ = into;
+        0
     }
 
     /// Take the raster counters of the frame this sink just answered inline in

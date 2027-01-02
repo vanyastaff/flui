@@ -347,6 +347,8 @@ pub struct UiRuntime {
     window_snapshot: Option<crate::snapshot::WindowSnapshotHandler>,
     /// The ticks of a window's motion tracks ([`RuntimeHostServices::with_track_ticks`]).
     track_ticks: Option<crate::runtime_services::TrackTicksSource>,
+    /// Out-of-frame time-line sync ([`RuntimeHostServices::with_time_line_sink`]).
+    time_line_sink: Option<crate::runtime_services::TimeLineSink>,
     /// Whether frames move the motion tracks ([`RuntimeHostServices::with_tracks_in_frames`]).
     tracks_in_frames: bool,
     /// The fan-out of the host's native journal, once the host attached one: the recordings of

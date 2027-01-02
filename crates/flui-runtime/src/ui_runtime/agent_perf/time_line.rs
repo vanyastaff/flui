@@ -77,6 +77,8 @@ pub(crate) enum FrameFact {
     Settled(FrameEpoch, u64),
     /// The raster steps or the GPU passes of a frame.
     Timed(FrameTiming),
+    /// Timing sets evicted by the engine's inbox before the owner drained them (ADR-0603 §3).
+    TimingsDropped(u64),
 }
 
 /// A fact as the journal keeps it.
@@ -154,6 +156,12 @@ struct Facts {
 }
 
 impl Facts {
+    /// Advances sequence numbers for `count` timing sets the engine's inbox dropped before
+    /// the owner drained them, so `perf.read` reports the gap in `dropped` (ADR-0603 §3).
+    fn note_dropped(&mut self, count: u64) {
+        self.last_seq = self.last_seq.saturating_add(count);
+    }
+
     /// Adds `fact`, and lets some of those go that are of segments before `oldest_segment`.
     fn push(&mut self, fact: JournalFact, oldest_segment: u64) {
         self.leave(oldest_segment);
@@ -375,6 +383,12 @@ impl WindowTimeLine {
             FrameFact::Timed(FrameTiming::Steps(steps)) => JournalFact::Steps(steps),
             FrameFact::Timed(FrameTiming::Passes(passes)) => JournalFact::Passes(passes),
             FrameFact::Timed(_) => return,
+            FrameFact::TimingsDropped(count) => {
+                if count > 0 && self.first_epoch.get().is_some() {
+                    self.facts.borrow_mut().note_dropped(count);
+                }
+                return;
+            }
         };
         let oldest = self.track.oldest_segment();
         self.facts.borrow_mut().push(kept, oldest);

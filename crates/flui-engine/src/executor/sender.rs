@@ -349,13 +349,30 @@ impl RasterSender {
     /// epoch. A frame that settled `NotShown` or failed has no steps, though its passes may come. A slot
     /// holds at most sixteen undrained, dropping the oldest.
     pub fn drain_timings(&self, slot: SlotId, into: &mut Vec<FrameTiming>) -> usize {
+        self.drain_timings_with_dropped(slot, into).0
+    }
+
+    /// Like [`Self::drain_timings`], also atomically taking the count of timing sets evicted
+    /// before this drain when the slot's 16-entry inbox overflowed (ADR-0603 §3). Returns
+    /// `(drained, dropped)`.
+    pub fn drain_timings_with_dropped(
+        &self,
+        slot: SlotId,
+        into: &mut Vec<FrameTiming>,
+    ) -> (usize, u64) {
         let Some(inbox) = self.inbox(slot) else {
-            return 0;
+            return (0, 0);
         };
-        let held = std::mem::take(&mut inbox.lock().timings);
+        let (held, dropped) = {
+            let mut state = inbox.lock();
+            (
+                std::mem::take(&mut state.timings),
+                std::mem::take(&mut state.dropped_timings),
+            )
+        };
         let drained = held.len();
         into.extend(held);
-        drained
+        (drained, dropped)
     }
 
     /// Whether an asynchronous GPU error scope reported a late fault since the

@@ -41,6 +41,7 @@ pub struct RuntimeHostServices<'a> {
     pub(crate) floor_owed: Option<Rc<dyn Fn(PresentationAddress) -> bool>>,
     pub(crate) window_snapshot: Option<crate::snapshot::WindowSnapshotHandler>,
     pub(crate) track_ticks: Option<TrackTicksSource>,
+    pub(crate) time_line_sink: Option<TimeLineSink>,
     pub(crate) render_owners: crate::render_owners::RenderOwners,
     pub(crate) tracks_in_frames: bool,
 }
@@ -91,6 +92,7 @@ impl<'a> RuntimeHostServices<'a> {
             floor_owed: None,
             window_snapshot: None,
             track_ticks: None,
+            time_line_sink: None,
             render_owners: crate::render_owners::RenderOwners::default(),
             tracks_in_frames: false,
         }
@@ -215,6 +217,21 @@ impl<'a> RuntimeHostServices<'a> {
         self
     }
 
+    /// Installs the host's out-of-frame time-line sync hook for a presentation (ADR-0603 §3):
+    /// tells the raster slot whether to keep frame timings (`keep`) and drains any ready
+    /// [`FrameTiming`](flui_foundation::FrameTiming) sets into `into`, returning how many sets
+    /// were dropped by inbox overflow before this drain. Called on `perf.start`, `perf.read`,
+    /// and `perf.stop` so idle windows drain tail frames and disable engine timing immediately.
+    #[must_use]
+    pub fn with_time_line_sink(
+        mut self,
+        sync: impl Fn(PresentationAddress, bool, &mut Vec<flui_foundation::FrameTiming>) -> u64
+        + 'static,
+    ) -> Self {
+        self.time_line_sink = Some(Rc::new(sync));
+        self
+    }
+
     /// Has the frames of this runtime move the motion tracks of its scenes (ADR-0554 §4): the host
     /// draws a frame when it likes and has no clock beside it, so while a track is on its way each
     /// frame publishes the scene again, painting nothing, and hit tests read the tracks where the
@@ -298,6 +315,8 @@ pub(crate) struct RuntimeServices {
     pub(crate) window_snapshot: Option<crate::snapshot::WindowSnapshotHandler>,
     /// The ticks of a window's motion tracks ([`RuntimeHostServices::with_track_ticks`]).
     pub(crate) track_ticks: Option<TrackTicksSource>,
+    /// Out-of-frame time-line sync ([`RuntimeHostServices::with_time_line_sink`]).
+    pub(crate) time_line_sink: Option<TimeLineSink>,
     /// Where the runtime's render owners lease (ADR-0565 §3).
     pub(crate) render_owners: crate::render_owners::RenderOwners,
     /// Whether frames move the motion tracks ([`RuntimeHostServices::with_tracks_in_frames`]).
@@ -306,6 +325,10 @@ pub(crate) struct RuntimeServices {
 
 /// The count [`RuntimeHostServices::with_track_ticks`] installs.
 pub(crate) type TrackTicksSource = Rc<dyn Fn(PresentationAddress) -> Option<TrackTicks>>;
+
+/// The out-of-frame time-line sync [`RuntimeHostServices::with_time_line_sink`] installs.
+pub(crate) type TimeLineSink =
+    Rc<dyn Fn(PresentationAddress, bool, &mut Vec<flui_foundation::FrameTiming>) -> u64>;
 
 impl RuntimeServices {
     /// Builds a brand-new `UpdateScheduler` for a UI runtime about to be
@@ -332,6 +355,7 @@ impl RuntimeServices {
             floor_owed,
             window_snapshot,
             track_ticks,
+            time_line_sink,
             render_owners,
             tracks_in_frames,
         } = host;
@@ -362,6 +386,7 @@ impl RuntimeServices {
             floor_owed,
             window_snapshot,
             track_ticks,
+            time_line_sink,
             render_owners,
             tracks_in_frames,
         }

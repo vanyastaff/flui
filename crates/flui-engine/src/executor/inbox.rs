@@ -171,6 +171,9 @@ pub(crate) struct InboxState {
     /// Parts of the frames' time lines not drained yet, oldest first, at most
     /// [`UNDRAINED_TIMINGS`].
     pub(crate) timings: VecDeque<FrameTiming>,
+    /// Count of timing sets evicted from `timings` when [`UNDRAINED_TIMINGS`]
+    /// overflowed before the owner drained them (ADR-0603 §3).
+    pub(crate) dropped_timings: u64,
     /// Late GPU fault corrections for already-drained frames, oldest first, at
     /// most [`UNDRAINED_LATE_FAULTS`] (ADR-0460 §1).
     pub(crate) late_faults: VecDeque<LateFrameFault>,
@@ -241,6 +244,7 @@ impl SlotInbox {
                 snapshots: SnapshotAnswers::new(),
                 gpu_times: VecDeque::with_capacity(UNDRAINED_GPU_TIMES),
                 timings: VecDeque::new(),
+                dropped_timings: 0,
                 late_faults: VecDeque::with_capacity(UNDRAINED_LATE_FAULTS),
                 written: 0,
                 announced: 0,
@@ -345,10 +349,11 @@ impl InboxState {
     }
 
     /// Hold `timing` for the owner's drain, dropping the oldest held one once
-    /// [`UNDRAINED_TIMINGS`] are.
+    /// [`UNDRAINED_TIMINGS`] are and recording the eviction in `dropped_timings`.
     pub(crate) fn hold_timing(&mut self, timing: FrameTiming) {
         if self.timings.len() >= UNDRAINED_TIMINGS {
             let _oldest = self.timings.pop_front();
+            self.dropped_timings = self.dropped_timings.saturating_add(1);
         }
         self.timings.push_back(timing);
     }

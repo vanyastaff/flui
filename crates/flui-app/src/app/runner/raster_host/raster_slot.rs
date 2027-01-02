@@ -103,10 +103,12 @@ impl FrameSink for SlotFrame {
             .try_with(|host| host.follow_time_line(address, keep));
     }
 
-    fn take_frame_timings(&mut self, into: &mut Vec<flui_foundation::FrameTiming>) {
+    fn take_frame_timings(&mut self, into: &mut Vec<flui_foundation::FrameTiming>) -> u64 {
         // A host that is turning keeps them for a later frame of the window.
         let address = self.address;
-        let _taken = self.host.try_read(|host| host.drain_timings(address, into));
+        self.host
+            .try_read(|host| host.drain_timings(address, into))
+            .unwrap_or(0)
     }
 
     fn take_raster_counters(&mut self) -> Option<flui_foundation::RasterCounters> {

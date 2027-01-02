@@ -139,6 +139,7 @@ impl UiRuntime {
             floor_owed,
             window_snapshot,
             track_ticks,
+            time_line_sink,
             render_owners,
             tracks_in_frames,
         } = services;
@@ -265,6 +266,7 @@ impl UiRuntime {
             floor_owed,
             window_snapshot,
             track_ticks,
+            time_line_sink,
             tracks_in_frames,
             native_lines: RefCell::new(None),
             wake,
