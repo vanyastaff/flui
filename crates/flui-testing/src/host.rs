@@ -228,6 +228,9 @@ pub struct HeadlessHost {
     /// The window table every window's widgets open windows through, and
     /// what it asked of the host for the next turn (ADR-0446).
     windows: windows::HostWindows,
+    /// Reusable scratch list for internal settling and wake queries, avoiding
+    /// repeated `Vec<ListedCause>` allocations across frame loops.
+    unsettled_scratch: RefCell<Option<flui_runtime::settledness::UnsettledCauses>>,
 }
 
 impl std::fmt::Debug for HeadlessHost {
@@ -567,6 +570,7 @@ impl HeadlessHost {
             text_sizing: None,
             windows,
             app_links: app_links::KitLinks::default(),
+            unsettled_scratch: RefCell::new(None),
         }
     }
 

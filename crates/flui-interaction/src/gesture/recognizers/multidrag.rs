@@ -27,7 +27,6 @@ use flui_foundation::geometry::Offset;
 use flui_platform::input::capabilities::PointerKindSet;
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
     rc::{Rc, Weak},
 };
 use web_time::Instant;
@@ -199,10 +198,58 @@ impl MultiDragGestureRecognizerBuilder {
                 settings: self.settings,
                 allowed_devices: self.allowed_devices,
                 callbacks: self.callbacks,
-                pointers: RefCell::new(BTreeMap::new()),
+                pointers: RefCell::new(ActivePointers::default()),
                 generation: Cell::new(0),
             }
         })
+    }
+}
+
+/// Active per-pointer drag states sorted by `PointerId`, avoiding `BTreeMap`'s
+/// 11-slot (~9.5 KiB) leaf allocation on single-pointer `Draggable` contacts.
+#[derive(Default)]
+struct ActivePointers(Vec<(PointerId, MultiDragPointerState)>);
+
+impl ActivePointers {
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn contains_key(&self, pointer: &PointerId) -> bool {
+        self.0
+            .binary_search_by_key(pointer, |(key, _)| *key)
+            .is_ok()
+    }
+
+    fn get(&self, pointer: &PointerId) -> Option<&MultiDragPointerState> {
+        let at = self.0.binary_search_by_key(pointer, |(key, _)| *key).ok()?;
+        Some(&self.0[at].1)
+    }
+
+    fn get_mut(&mut self, pointer: &PointerId) -> Option<&mut MultiDragPointerState> {
+        let at = self.0.binary_search_by_key(pointer, |(key, _)| *key).ok()?;
+        Some(&mut self.0[at].1)
+    }
+
+    fn insert(&mut self, pointer: PointerId, state: MultiDragPointerState) {
+        match self.0.binary_search_by_key(&pointer, |(key, _)| *key) {
+            Ok(at) => self.0[at].1 = state,
+            Err(at) => self.0.insert(at, (pointer, state)),
+        }
+    }
+
+    fn remove(&mut self, pointer: &PointerId) -> Option<MultiDragPointerState> {
+        let at = self.0.binary_search_by_key(pointer, |(key, _)| *key).ok()?;
+        Some(self.0.remove(at).1)
+    }
+}
+
+impl IntoIterator for ActivePointers {
+    type Item = (PointerId, MultiDragPointerState);
+    type IntoIter = std::vec::IntoIter<(PointerId, MultiDragPointerState)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
     }
 }
 
@@ -241,7 +288,7 @@ pub struct MultiDragGestureRecognizer {
     settings: GestureSettingsProvider,
     allowed_devices: PointerKindSet,
     callbacks: MultiDragCallbacks,
-    pointers: RefCell<BTreeMap<PointerId, MultiDragPointerState>>,
+    pointers: RefCell<ActivePointers>,
     generation: Cell<u64>,
 }
 impl std::fmt::Debug for MultiDragGestureRecognizer {

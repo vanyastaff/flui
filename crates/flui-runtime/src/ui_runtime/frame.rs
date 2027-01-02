@@ -1776,16 +1776,18 @@ impl UiRuntime {
         // The steps and passes the sink timed, while a perf span holds a time line (ADR-0603 §3).
         // The sink serves this presentation alone, so each set is filed with its own window.
         if presentation.times_frames() {
-            let mut timings = Vec::new();
+            let mut timings = self.frame_timings.take();
+            timings.clear();
             let dropped = caught
                 .contain(|| sink.take_frame_timings(&mut timings))
                 .unwrap_or(0);
             if dropped > 0 {
                 presentation.tell_time_line(FrameFact::TimingsDropped(dropped));
             }
-            for timing in timings {
+            for timing in timings.drain(..) {
                 presentation.tell_time_line(FrameFact::Timed(timing));
             }
+            self.frame_timings.set(timings);
         }
         caught
     }
@@ -1849,37 +1851,38 @@ impl UiRuntime {
 /// anchor after the drive, never from a destructor. A rejected nested drive
 /// restores the enclosing transaction instead of reopening its commits.
 struct TextCommitsClosed<'a> {
-    first: Option<(&'a PresentationState, bool)>,
-    remaining: Vec<(&'a PresentationState, bool)>,
+    entries: smallvec::SmallVec<[(&'a PresentationState, bool); 2]>,
 }
 
 impl<'a> TextCommitsClosed<'a> {
     fn close(ui_runtime: &'a UiRuntime) -> Self {
-        let mut previous = ui_runtime.presentations.iter().map(|presentation| {
-            // Admission precedes this guard. A preexisting native wait is not
-            // an enclosing frame transaction: completing that wait must reopen
-            // commits instead of restoring the old preparation barrier.
-            let retained = presentation
-                .text_preparation
-                .borrow()
-                .holds_document_barrier();
-            (
-                presentation,
-                presentation.text_input().is_transaction_open() && !retained,
-            )
-        });
-        let first = previous.next();
-        let remaining: Vec<_> = previous.collect();
-        for (presentation, _) in first.iter().chain(&remaining) {
+        let entries: smallvec::SmallVec<[(&'a PresentationState, bool); 2]> = ui_runtime
+            .presentations
+            .iter()
+            .map(|presentation| {
+                // Admission precedes this guard. A preexisting native wait is not
+                // an enclosing frame transaction: completing that wait must reopen
+                // commits instead of restoring the old preparation barrier.
+                let retained = presentation
+                    .text_preparation
+                    .borrow()
+                    .holds_document_barrier();
+                (
+                    presentation,
+                    presentation.text_input().is_transaction_open() && !retained,
+                )
+            })
+            .collect();
+        for (presentation, _) in &entries {
             presentation.text_input().set_transaction_open(true);
         }
-        Self { first, remaining }
+        Self { entries }
     }
 }
 
 impl Drop for TextCommitsClosed<'_> {
     fn drop(&mut self) {
-        for (presentation, open) in self.first.iter().chain(&self.remaining) {
+        for (presentation, open) in &self.entries {
             let retained = presentation
                 .text_preparation
                 .borrow()

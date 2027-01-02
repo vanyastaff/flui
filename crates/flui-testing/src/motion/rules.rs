@@ -54,10 +54,45 @@ pub fn charge_to_outermost(findings: Vec<Finding>, recording: &Recording) -> Vec
         .iter()
         .map(|finding| (finding.rule, finding.frame, finding.id))
         .collect();
+    if findings.len() <= 4 {
+        return findings
+            .into_iter()
+            .filter(|finding| {
+                let parent = parent_in(recording, finding.frame, finding.id);
+                !parent.is_some_and(|parent| shown.contains(&(finding.rule, finding.frame, parent)))
+            })
+            .collect();
+    }
+    let frames = recording.frames();
+    let mut frame_parents: rustc_hash::FxHashMap<
+        usize,
+        rustc_hash::FxHashMap<RenderId, Option<RenderId>>,
+    > = rustc_hash::FxHashMap::default();
+    let mut lookup_parent = |frame_idx: usize, id: RenderId| -> Option<RenderId> {
+        for candidate in [Some(frame_idx), frame_idx.checked_sub(1)]
+            .into_iter()
+            .flatten()
+        {
+            let Some(frame) = frames.get(candidate) else {
+                continue;
+            };
+            let map = frame_parents.entry(candidate).or_insert_with(|| {
+                frame
+                    .samples
+                    .iter()
+                    .map(|sample| (sample.id, sample.parent))
+                    .collect()
+            });
+            if let Some(&parent) = map.get(&id) {
+                return parent;
+            }
+        }
+        None
+    };
     findings
         .into_iter()
         .filter(|finding| {
-            let parent = parent_in(recording, finding.frame, finding.id);
+            let parent = lookup_parent(finding.frame, finding.id);
             !parent.is_some_and(|parent| shown.contains(&(finding.rule, finding.frame, parent)))
         })
         .collect()

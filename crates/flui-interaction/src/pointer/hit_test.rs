@@ -66,17 +66,17 @@ pub(crate) struct ScrollRoute {
 
 impl ScrollRoute {
     pub(crate) fn dispatch(&self, event: &ScrollEvent, claimed: impl FnOnce()) -> bool {
-        let local_event = match self.transform {
+        let local_event = match &self.transform {
             super::interaction_lane::LocalEventTransform::Global => *event,
             super::interaction_lane::LocalEventTransform::NonInvertible => return false,
             super::interaction_lane::LocalEventTransform::Offset(offset) => {
-                let Some(local) = transform_scroll_event_offset(event, offset) else {
+                let Some(local) = transform_scroll_event_offset(event, *offset) else {
                     return false;
                 };
                 local
             }
             super::interaction_lane::LocalEventTransform::Local(transform) => {
-                let Some(local) = transform_scroll_event(event, &transform) else {
+                let Some(local) = transform_scroll_event(event, transform) else {
                     return false;
                 };
                 local
@@ -123,17 +123,17 @@ impl PanZoomRoute {
         claimed: impl FnOnce(),
         admission: Option<super::PanZoomAdmissionAuthority<'_>>,
     ) -> bool {
-        let local_event = match self.transform {
+        let local_event = match &self.transform {
             super::interaction_lane::LocalEventTransform::Global => *event,
             super::interaction_lane::LocalEventTransform::NonInvertible => return false,
             super::interaction_lane::LocalEventTransform::Offset(offset) => {
-                let Some(local) = transform_pan_zoom_event_offset(event, offset) else {
+                let Some(local) = transform_pan_zoom_event_offset(event, *offset) else {
                     return false;
                 };
                 local
             }
             super::interaction_lane::LocalEventTransform::Local(transform) => {
-                let Some(local) = transform_pan_zoom_event(event, &transform) else {
+                let Some(local) = transform_pan_zoom_event(event, transform) else {
                     return false;
                 };
                 local
