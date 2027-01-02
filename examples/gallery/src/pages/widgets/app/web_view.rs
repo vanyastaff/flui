@@ -28,7 +28,6 @@ fn HiddenPage(
     #[state(form(ctx))] page: &WebPage,
     #[state(ctx.signal(true))] is_shown: Signal<bool>,
 ) -> impl IntoView {
-    let (page, is_shown) = (page.clone(), is_shown);
     let title = match page.title().get(ctx) {
         EngineValue::Is(title) => title.to_string(),
         EngineValue::NotYet => "No title yet".to_owned(),
@@ -42,7 +41,7 @@ fn HiddenPage(
     };
     let shown = is_shown.get(ctx);
     let place = if shown {
-        let page = WebView::new(&page)
+        let page = WebView::new(page)
             .semantic_label("A form")
             .placeholder(Text::new("No web page here"));
         page.boxed()

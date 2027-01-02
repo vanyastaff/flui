@@ -59,7 +59,7 @@ fn OnPress(
                 .on_pressed(move |ctx| presses.update(ctx, |presses| *presses += 1)),
         ),
         SizedBox::height(8.0),
-        (build)(presses.get(ctx)),
+        build(presses.get(ctx)),
     ))
     .cross_axis_alignment(CrossAxisAlignment::Stretch)
 }

@@ -257,9 +257,9 @@ pub fn derive_stateful_view(input: TokenStream) -> TokenStream {
 ///
 /// `#[view(key)]` marks a parameter as it marks a field of [`macro@StatelessView`]. Documentation,
 /// `#[derive(..)]` and `#[view(inspect)]` or `#[view(always_rebuild)]`, written below
-/// `#[component]`, go to the struct. A lint level holds for the struct and the code, an
-/// `#[expect(..)]` for the body. A `#[cfg(..)]` stands above
-/// `#[component]`; any other attribute is refused.
+/// `#[component]`, go to the struct, and a derive's own attribute on a parameter to its field. A
+/// lint level holds for the structs and the code, an `#[expect(..)]` for the body. A `#[cfg(..)]`
+/// stands above `#[component]`; any other attribute is refused.
 #[proc_macro_attribute]
 pub fn component(args: TokenStream, item: TokenStream) -> TokenStream {
     component::expand(&args.into(), item.into())

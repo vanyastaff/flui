@@ -3,6 +3,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use flui_foundation::inspect::Inspect;
 use flui_testing::scenario::{Tester, find, matcher::exists, matcher::gone};
 use flui_widgets::prelude::*;
 
@@ -197,7 +198,7 @@ fn a_component_handed_back_equal_is_not_built_again() {
 /// the last of them alone: no part of the expansion warns of the rest.
 #[component]
 #[expect(
-    clippy::needless_return,
+    unused_variables,
     reason = "the lint is met in the body and nowhere else"
 )]
 fn Tally(
@@ -210,12 +211,13 @@ fn Tally(
 ) -> impl IntoView {
     step += 1;
     builds.set(builds.get() + 1);
-    return RawButton::new(Text::new(format!(
+    let spare = 0;
+    RawButton::new(Text::new(format!(
         "{step} {} in build {}",
         shown.get(ctx),
         builds.get()
     )))
-    .on_pressed(move |ctx| plural.set(ctx, "steps".to_owned()));
+    .on_pressed(move |ctx| plural.set(ctx, "steps".to_owned()))
 }
 
 #[test]
@@ -233,5 +235,55 @@ fn a_cell_of_the_state_keeps_what_a_build_writes() {
     });
     t.tap(&find::button("3 metres in build 1"));
     t.expect(&find::text("3 steps in build 2"), exists());
+    t.finish();
+}
+
+mod board {
+    /// A square with a stone of `0` or `1` on it.
+    #[derive(Clone, Debug, PartialEq)]
+    pub(super) struct Cell(pub(super) u8);
+}
+
+/// A derive's attributes on a parameter reach the field.
+#[component]
+#[derive(Inspect)]
+#[view(inspect)]
+fn Square(
+    #[inspect(default = 0)] column: u32,
+    #[inspect(skip)] stone: board::Cell,
+) -> impl IntoView {
+    Text::new(format!("{column}: {}", stone.0))
+}
+
+#[test]
+fn a_parameter_passes_the_attributes_of_a_derive_on() {
+    let square = Square {
+        column: 4,
+        stone: board::Cell(1),
+    };
+    assert_eq!(square.kind(), "Square");
+    let mut t = Tester::mount(square);
+    t.expect(&find::text("4: 1"), exists());
+    t.finish();
+}
+
+/// Writes a component over types a macro was given.
+macro_rules! labelled {
+    ($name:ident, $ctx:ty, $label:ty) => {
+        #[component]
+        fn $name(_ctx: $ctx, label: $label) -> impl IntoView {
+            Text::new(label.to_owned())
+        }
+    };
+}
+
+labelled!(Labelled, &dyn BuildContext, &str);
+
+#[test]
+fn a_type_given_to_a_macro_is_read_as_it_was_written() {
+    let mut t = Tester::mount(Labelled {
+        label: "given".to_owned(),
+    });
+    t.expect(&find::text("given"), exists());
     t.finish();
 }

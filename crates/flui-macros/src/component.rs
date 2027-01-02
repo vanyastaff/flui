@@ -11,8 +11,6 @@
 //! place in the source, and a branch or a loop around it would mix them up; a
 //! parameter cannot stand in a branch.
 
-use std::collections::HashSet;
-
 use proc_macro2::{Ident, TokenStream};
 use quote::{ToTokens, format_ident, quote};
 use syn::ext::IdentExt as _;
@@ -179,7 +177,7 @@ impl<'a> Attributes<'a> {
 impl<'a> Parameters<'a> {
     fn of(function: &'a ItemFn, refusals: &mut Refusals) -> Self {
         let mut parameters = Self::default();
-        let mut names = HashSet::new();
+        let mut names: Vec<&Ident> = Vec::new();
         for (place, argument) in function.sig.inputs.iter().enumerate() {
             let argument = match argument {
                 FnArg::Typed(argument) => argument,
@@ -199,7 +197,7 @@ impl<'a> Parameters<'a> {
                     ));
                 } else if place == 0 {
                     if let Pat::Ident(ctx) = &*argument.pat {
-                        names.insert(&ctx.ident);
+                        names.push(&ctx.ident);
                     }
                     parameters.ctx = Some(argument);
                 } else {
@@ -215,12 +213,13 @@ impl<'a> Parameters<'a> {
                     Parameter::Field(field) => field.name,
                     Parameter::State(state) => state.field.name,
                 };
-                if !names.insert(name) {
+                if names.contains(&name) {
                     refusals.push(syn::Error::new_spanned(
                         name,
                         format!("`{name}` names two parameters"),
                     ));
                 }
+                names.push(name);
                 match parameter {
                     Parameter::Field(field) => parameters.fields.push(field),
                     Parameter::State(state) => parameters.states.push(state),
@@ -256,11 +255,17 @@ impl<'a> Parameter<'a> {
             .iter()
             .partition(|attr| attr.path().is_ident("state"));
         for attr in &attrs {
-            if !attr.path().is_ident("doc") && !attr.path().is_ident("view") {
+            let path = attr.path();
+            let is_lost = if state.is_empty() {
+                path.is_ident("cfg") || path.is_ident("cfg_attr")
+            } else {
+                !path.is_ident("doc") && !path.is_ident("view")
+            };
+            if is_lost {
                 return Err(syn::Error::new_spanned(
                     attr,
-                    "a parameter keeps its documentation, `#[view(..)]` and `#[state(..)]`; this \
-                     attribute would be lost",
+                    "a field passes the attributes of its derives on and a state keeps its \
+                     documentation; this attribute would be lost",
                 ));
             }
         }
@@ -325,11 +330,13 @@ fn cell_by_value(ty: &Type) -> Option<&Ident> {
     let Type::Path(path) = bare(ty) else {
         return None;
     };
-    let last = &path.path.segments.last()?.ident;
-    ["Cell", "RefCell", "OnceCell"]
+    let last = path.path.segments.last()?;
+    // An application's own `Cell`, of a board or a table, has no parameter.
+    let is_cell = ["Cell", "RefCell", "OnceCell"]
         .iter()
-        .any(|cell| last == cell)
-        .then_some(last)
+        .any(|cell| last.ident == cell)
+        && !last.arguments.is_none();
+    is_cell.then_some(&last.ident)
 }
 
 /// Whether `ty` is a shared reference to a `dyn BuildContext`.
@@ -512,6 +519,7 @@ fn emit(
         #(#levels)*
         #structure
 
+        #(#levels)*
         #[doc(hidden)]
         #vis struct #state_type #declared #where_clause {
             #(#state_fields,)*
@@ -593,6 +601,7 @@ mod tests {
                         #[state] empty: u8,
                         #[state(Cell::new(0))] seen: Cell<u8>,
                         #[cfg(test)] extra: u8,
+                        #[state(1)] #[inspect(skip)] mark: u8,
                         painter: &dyn Painter,
                         name: u8,
                         name: u8,
@@ -618,11 +627,23 @@ mod tests {
                 "holds the expression that makes the state",
                 "take `&Cell<..>`",
                 "this attribute would be lost",
+                "this attribute would be lost",
                 "a trait object has no size",
                 "`name` names two parameters",
                 "has one `#[state(..)]`",
                 "a state is the view's own",
             ],
+        );
+    }
+
+    #[test]
+    fn a_component_is_neither_const_nor_variadic() {
+        assert_refused(
+            expand(
+                &TokenStream::new(),
+                quote! { const fn Row(more: ...) -> Text { Text::new("") } },
+            ),
+            &["cannot be `const`", "cannot be variadic"],
         );
     }
 
