@@ -732,7 +732,7 @@ impl MouseTracker {
             return;
         }
         let region_id = annotation.region_id;
-        if let Some(resolved) = resolve_annotation(annotation) {
+        if let Some(resolved) = resolve_annotation(&annotation) {
             let outgoing = {
                 let mut inner = self.inner.borrow_mut();
                 inner.refreshed_at = None;
@@ -988,10 +988,18 @@ impl MouseTracker {
     /// so the caller can hand the path on before [`apply_motion_on`](Self::apply_motion_on)
     /// runs any callback. Resolution runs no user code.
     pub(crate) fn resolve_motion(hit_test_result: &HitTestResult) -> HoverResolution {
+        let pending = HoverResolution {
+            annotations: ResolvedHitAnnotations::new(),
+            cursor: ARROW,
+            awaits_frame: hit_test_result.awaits_frame(),
+        };
+        if pending.awaits_frame {
+            return pending;
+        }
         HoverResolution {
             annotations: resolve_hit_test_annotations(hit_test_result),
             cursor: hit_test_result.resolve_cursor(),
-            awaits_frame: hit_test_result.awaits_frame(),
+            awaits_frame: false,
         }
     }
 
@@ -1459,7 +1467,7 @@ fn resolve_hit_test_annotations(result: &HitTestResult) -> ResolvedHitAnnotation
         {
             continue;
         }
-        if let Some(fresh) = resolve_annotation(annotation.clone()) {
+        if let Some(fresh) = resolve_annotation(annotation) {
             resolved.push((annotation.region_id, fresh));
         }
     }
@@ -1467,19 +1475,11 @@ fn resolve_hit_test_annotations(result: &HitTestResult) -> ResolvedHitAnnotation
 }
 
 fn resolve_annotation(
-    annotation: MouseTrackerAnnotation,
+    annotation: &MouseTrackerAnnotation,
 ) -> Option<ResolvedMouseTrackerAnnotation> {
-    let handle = annotation.target.lane_handle().ok()?;
-    resolve_annotation_with_handle(&handle, annotation)
-}
-
-fn resolve_annotation_with_handle(
-    handle: &super::InteractionDispatchHandle,
-    annotation: MouseTrackerAnnotation,
-) -> Option<ResolvedMouseTrackerAnnotation> {
-    match handle.resolve_mouse_region(annotation.target.clone()) {
+    match annotation.target.resolve() {
         Ok((cell, latch)) => Some(ResolvedMouseTrackerAnnotation {
-            target: annotation.target,
+            target: annotation.target.clone(),
             cell: Some(cell),
             latch,
         }),
@@ -1994,5 +1994,32 @@ mod tests {
             completed.get(),
             "apply_motion_on during active PreservingFailure close must discard both callback drops without aborting"
         );
+    }
+
+    #[test]
+    fn resolve_motion_short_circuits_annotation_and_cursor_resolution_while_awaiting_frame() {
+        use crate::events::CursorIcon;
+        use crate::pointer::interaction_lane::{InteractionLane, MouseRegionCallbacks};
+        use crate::pointer::{HitTestEntry, RenderId};
+
+        let lane = InteractionLane::try_new().expect("lane");
+        let handle = lane.dispatch_handle();
+        lane.enter(|| {
+            let target = handle
+                .register_mouse_region(MouseRegionCallbacks::default())
+                .expect("region");
+            let mut hit = HitTestResult::new();
+            hit.add(
+                HitTestEntry::new(RenderId::new(1))
+                    .cursor(CursorIcon::Pointer)
+                    .mouse_annotation(MouseTrackerAnnotation::new(RenderId::new(1), target)),
+            );
+            hit.await_frame();
+
+            let resolution = MouseTracker::resolve_motion(&hit);
+            assert!(resolution.awaits_frame);
+            assert!(resolution.annotations.is_empty());
+            assert_eq!(resolution.cursor, ARROW);
+        });
     }
 }

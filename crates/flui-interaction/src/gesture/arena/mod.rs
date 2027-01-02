@@ -64,7 +64,7 @@
 use flui_foundation::ShortSort as _;
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, VecDeque},
+    collections::VecDeque,
     rc::{Rc, Weak},
 };
 
@@ -1027,6 +1027,76 @@ pub struct GestureArena {
     shared: Rc<ArenaShared>,
 }
 
+/// Sorted inline slot map avoiding `BTreeMap` heap node allocations on every
+/// pointer contact while preserving ascending key traversal order.
+struct SortedSlots<K, const N: usize>(SmallVec<[(K, Rc<ArenaSlot>); N]>);
+
+impl<K: Copy + Ord, const N: usize> SortedSlots<K, N> {
+    const fn new() -> Self {
+        Self(SmallVec::new_const())
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    #[inline]
+    fn contains_key(&self, key: &K) -> bool {
+        self.0.binary_search_by_key(key, |(k, _)| *k).is_ok()
+    }
+
+    #[inline]
+    fn get(&self, key: &K) -> Option<&Rc<ArenaSlot>> {
+        let idx = self.0.binary_search_by_key(key, |(k, _)| *k).ok()?;
+        Some(&self.0[idx].1)
+    }
+
+    fn insert(&mut self, key: K, slot: Rc<ArenaSlot>) -> Option<Rc<ArenaSlot>> {
+        match self.0.binary_search_by_key(&key, |(k, _)| *k) {
+            Ok(idx) => Some(std::mem::replace(&mut self.0[idx].1, slot)),
+            Err(idx) => {
+                self.0.insert(idx, (key, slot));
+                None
+            }
+        }
+    }
+
+    fn remove(&mut self, key: &K) -> Option<Rc<ArenaSlot>> {
+        let idx = self.0.binary_search_by_key(key, |(k, _)| *k).ok()?;
+        Some(self.0.remove(idx).1)
+    }
+
+    fn retain(&mut self, mut f: impl FnMut(&K, &mut Rc<ArenaSlot>) -> bool) {
+        self.0.retain(|(k, v)| f(k, v));
+    }
+
+    #[inline]
+    fn iter(&self) -> impl Iterator<Item = (&K, &Rc<ArenaSlot>)> {
+        self.0.iter().map(|(k, v)| (k, v))
+    }
+
+    #[inline]
+    fn keys(&self) -> impl Iterator<Item = &K> {
+        self.0.iter().map(|(k, _)| k)
+    }
+
+    #[inline]
+    fn values(&self) -> impl Iterator<Item = &Rc<ArenaSlot>> {
+        self.0.iter().map(|(_, v)| v)
+    }
+
+    #[cfg(test)]
+    fn spilled(&self) -> bool {
+        self.0.spilled()
+    }
+}
+
 /// The state every handle of one arena shares.
 struct ArenaShared {
     /// Successors their hold's win kept admitted, until hand-off or the end
@@ -1035,12 +1105,12 @@ struct ArenaShared {
     owner_closed: Cell<bool>,
     close_mode: CloseTombstone,
     /// Active exact-generation slots, visited in ascending pointer order.
-    entries: RefCell<BTreeMap<PointerId, Rc<ArenaSlot>>>,
+    entries: RefCell<SortedSlots<PointerId, 4>>,
     /// Held arenas detached from the active pointer map during an Up
     /// transaction. Exact entry tokens can still release these generations,
     /// while a reused pointer ID opens a fresh active slot. Retained slots
     /// are visited in ascending generation order.
-    retained: RefCell<BTreeMap<ArenaGeneration, Rc<ArenaSlot>>>,
+    retained: RefCell<SortedSlots<ArenaGeneration, 2>>,
     /// Typed queue of deferred single-member resolutions.
     deferred: RefCell<VecDeque<DeferredResolution>>,
     /// Owner-frame deadline polling, independent from arena-slot lifetime;
@@ -1735,8 +1805,8 @@ impl GestureArena {
             settings: GestureSettingsProvider::default(),
             shared: Rc::new(ArenaShared {
                 carried: RefCell::new(SmallVec::new()),
-                entries: RefCell::new(BTreeMap::new()),
-                retained: RefCell::new(BTreeMap::new()),
+                entries: RefCell::new(SortedSlots::new()),
+                retained: RefCell::new(SortedSlots::new()),
                 deferred: RefCell::new(deferred),
                 deadlines: Rc::new(DeadlineRegistry::new(Rc::clone(&recovery))),
                 recovery,
@@ -2645,7 +2715,8 @@ impl GestureArena {
         self.shared.owner_closed.set(true);
         self.shared.deadlines.close();
         self.shared.contacts.motion_latches.borrow_mut().clear();
-        let mut pointers: Vec<_> = self.shared.entries.borrow().keys().copied().collect();
+        let mut pointers: SmallVec<[PointerId; 4]> =
+            self.shared.entries.borrow().keys().copied().collect();
         pointers.extend(
             self.shared
                 .retained
@@ -2719,7 +2790,8 @@ impl GestureArena {
     /// live arena state.
     pub(crate) fn abandon_all(&self) {
         self.shared.contacts.motion_latches.borrow_mut().clear();
-        let mut pointers: Vec<PointerId> = self.shared.entries.borrow().keys().copied().collect();
+        let mut pointers: SmallVec<[PointerId; 4]> =
+            self.shared.entries.borrow().keys().copied().collect();
         pointers.extend(
             self.shared
                 .retained
@@ -3355,6 +3427,33 @@ mod tests {
 
         assert!(member1.was_accepted());
         assert!(member2.was_rejected());
+    }
+
+    #[test]
+    fn sorted_slots_keep_four_active_pointers_inline_and_visit_in_ascending_order() {
+        let arena = GestureArena::new();
+        let ids = [4_u64, 2, 3, 1].map(|n| PointerId::try_from(n).expect("nonzero"));
+        let members = [
+            Rc::new(MockMember::new()),
+            Rc::new(MockMember::new()),
+            Rc::new(MockMember::new()),
+            Rc::new(MockMember::new()),
+        ];
+        for (pointer, member) in ids.into_iter().zip(&members) {
+            let _entry = arena.add(pointer, member);
+        }
+        assert!(
+            !arena.shared.entries.borrow().spilled(),
+            "up to four simultaneous pointers stay inline without spilling to the heap"
+        );
+        let stored_keys: Vec<u64> = arena
+            .shared
+            .entries
+            .borrow()
+            .keys()
+            .map(|id| id.get().get())
+            .collect();
+        assert_eq!(stored_keys, vec![1, 2, 3, 4]);
     }
 
     // ========================================================================
